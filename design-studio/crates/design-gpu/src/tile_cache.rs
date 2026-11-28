@@ -79,6 +79,10 @@ pub struct TileCacheStats {
     pub full_frames: usize,
     /// SHA-256 fingerprinting + influence computation time.
     pub key_ms: f64,
+    /// Per-node content fingerprints (serialized command bytes plus the
+    /// analytic curve words they reference); charged separately from
+    /// `key_ms` so the two phases stay comparable across builds.
+    pub fingerprint_ms: f64,
     /// Scene compile time (full scene plus per-tile crops).
     pub compile_ms: f64,
     /// Whole render call, including assembly.
@@ -516,6 +520,64 @@ impl TileCache {
         self.global_key = None;
     }
 
+    /// Rebuild one frame's fingerprints without composing any pixels.
+    ///
+    /// Diagnostics and the key stress benchmark use this to isolate
+    /// fingerprint cost from GPU work. It walks the same
+    /// [`global_key`]/[`node_key`]/[`tile_key`] primitives as
+    /// [`TileCache::render`] and maintains the same cache invalidation, then
+    /// returns before any composition; `stats` is reset per call.
+    pub fn fingerprint_only(
+        &mut self,
+        scene: &GpuScene,
+        options: &RenderOptions,
+    ) -> Result<(), String> {
+        self.stats = TileCacheStats::default();
+        let tiles = tiles_for(options.width, options.height);
+        if tiles.is_empty() || tiles.len() > MAX_CACHE_TILES {
+            return Err("Viewport tile count outside cache budget".into());
+        }
+        self.stats.tiles_total = tiles.len();
+        let partitioned = needs_partitioned_crops(scene, options.raster_profile);
+        let key_started = Instant::now();
+        let mut global = global_key(scene)?;
+        let fingerprint_started = Instant::now();
+        let node_keys: BTreeMap<&str, Key> = scene
+            .nodes
+            .iter()
+            .map(|(id, node)| node_key(scene, node).map(|key| (id.as_str(), key)))
+            .collect::<Result<_, _>>()?;
+        self.stats.fingerprint_ms = fingerprint_started.elapsed().as_secs_f64() * 1000.;
+        if partitioned {
+            let mut whole = Sha256::new();
+            whole.update(global);
+            for key in node_keys.values() {
+                whole.update(key);
+            }
+            global = whole.finalize().into();
+        }
+        if self.global_key != Some((global, partitioned)) {
+            self.entries.clear();
+            self.global_key = Some((global, partitioned));
+        }
+        let influence = influence_rects(scene);
+        let keyed: Vec<(Tile, Key)> = tiles
+            .iter()
+            .map(|tile| (*tile, tile_key(&global, &influence, &node_keys, *tile)))
+            .collect();
+        self.stats.key_ms = key_started.elapsed().as_secs_f64() * 1000.;
+        self.stats.tiles_cached = keyed
+            .iter()
+            .filter(|(tile, key)| {
+                self.entries
+                    .get(&(tile.col, tile.row))
+                    .is_some_and(|entry| entry.key == *key)
+            })
+            .count();
+        self.stats.tiles_rendered = tiles.len() - self.stats.tiles_cached;
+        Ok(())
+    }
+
     /// Render `options` through the tile cache. On any condition this module
     /// cannot serve exactly — pixel preview, presentation crops, oversized
     /// viewports — returns `Err` and the caller must run the ordinary
@@ -578,15 +640,17 @@ impl TileCache {
             );
         }
         let partitioned = needs_partitioned_crops(scene, options.raster_profile);
+        self.stats.compile_ms += compile_started.elapsed().as_secs_f64() * 1000.;
+        let key_started = Instant::now();
         let mut global = global_key(scene)?;
+        let fingerprint_started = Instant::now();
         let node_keys: BTreeMap<&str, Key> = scene
             .nodes
             .iter()
             .map(|(id, node)| node_key(scene, node).map(|key| (id.as_str(), key)))
             .collect::<Result<_, _>>()?;
-        self.stats.compile_ms += compile_started.elapsed().as_secs_f64() * 1000.;
+        self.stats.fingerprint_ms = fingerprint_started.elapsed().as_secs_f64() * 1000.;
 
-        let key_started = Instant::now();
         if partitioned {
             // Compound backdrop dependencies can extend beyond the usual
             // one-hop influence keys. A content change invalidates every
