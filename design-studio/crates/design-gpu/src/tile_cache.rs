@@ -17,6 +17,8 @@
 //!   tile, each contributing a SHA-256 of its serialized GPU command form
 //!   plus the exact analytic curve segments it references (indices alone
 //!   would alias when another node shifts the shared curve buffer).
+//!   `TileCache::node_keys` memoises those per-node digests by node content,
+//!   so an edit re-serializes and re-hashes only the nodes it changed.
 //!
 //! Influence rectangles start at each node's compiled working rect (which
 //! already includes effect bleed and stroke margins) and are widened by two
@@ -48,8 +50,13 @@ use futureox_design_kernel::scene::selected_backdrop;
 use futureox_design_kernel::tile_stack::TILE_SIZE;
 use futureox_design_kernel::{Engine, RenderOptions};
 use serde::Serialize;
+use serde::ser::{
+    SerializeMap, SerializeSeq, SerializeStruct, SerializeStructVariant, SerializeTuple,
+    SerializeTupleStruct, SerializeTupleVariant, Serializer,
+};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::convert::Infallible;
 use std::time::Instant;
 
 /// Cache upper bound: a viewport larger than this many tiles falls back to
@@ -80,8 +87,7 @@ pub struct TileCacheStats {
     /// SHA-256 fingerprinting + influence computation time.
     pub key_ms: f64,
     /// Per-node content fingerprints (serialized command bytes plus the
-    /// analytic curve words they reference); charged separately from
-    /// `key_ms` so the two phases stay comparable across builds.
+    /// analytic curve words they reference).
     pub fingerprint_ms: f64,
     /// Scene compile time (full scene plus per-tile crops).
     pub compile_ms: f64,
@@ -93,6 +99,8 @@ pub struct TileCacheStats {
 pub struct TileCache {
     entries: HashMap<(i32, i32), CachedTile>,
     global_key: Option<(Key, bool)>,
+    /// Per-node fingerprints; see [`TileCache::node_keys`].
+    fingerprints: HashMap<String, NodeFingerprint>,
     pub stats: TileCacheStats,
 }
 
@@ -206,28 +214,36 @@ fn curve_slice(scene: &GpuScene, first: u32, count: u32) -> &[f32] {
     range.and_then(|range| scene.curves.get(range)).unwrap_or(&[])
 }
 
-fn curves_bits(scene: &GpuScene, n: &GpuNode) -> Vec<u8> {
-    let mut bits = Vec::new();
-    let mut push = |first: u32, count: u32| {
+/// Visit the exact curve words a node references, in the order the byte
+/// encoding fed them to the hash.
+fn visit_curves(scene: &GpuScene, n: &GpuNode, mut push: impl FnMut(u32)) {
+    let mut emit = |first: u32, count: u32| {
         for value in curve_slice(scene, first, count) {
-            bits.extend_from_slice(&value.to_bits().to_le_bytes());
+            push(value.to_bits());
         }
     };
     if let Some(area) = &n.fill.area {
-        push(area.first, area.count);
+        emit(area.first, area.count);
     }
     if let Some(analytic) = &n.fill.analytic {
         // Legacy analytic paths count segments, each occupying four vec4s.
-        push(analytic.first, analytic.count.saturating_mul(4));
+        emit(analytic.first, analytic.count.saturating_mul(4));
     }
     for stroke in &n.strokes {
         if let Some(area) = &stroke.path.area {
-            push(area.first, area.count);
+            emit(area.first, area.count);
         }
         if let Some(analytic) = &stroke.path.analytic {
-            push(analytic.first, analytic.count.saturating_mul(4));
+            emit(analytic.first, analytic.count.saturating_mul(4));
         }
     }
+}
+
+fn curves_bits(scene: &GpuScene, n: &GpuNode) -> Vec<u8> {
+    let mut bits = Vec::new();
+    visit_curves(scene, n, |word| {
+        bits.extend_from_slice(&word.to_le_bytes());
+    });
     bits
 }
 
@@ -238,6 +254,429 @@ fn node_key(scene: &GpuScene, n: &GpuNode) -> Result<Key, String> {
     let curves = curves_bits(scene, n);
     Ok(digest(&[json.as_bytes(), &curves]))
 }
+
+/// Cheap content digest that decides whether [`node_key`] must be recomputed.
+///
+/// Rebuilding a node's JSON text and hashing it costs microseconds and ran on
+/// every frame. This visits the same value tree through its `Serialize` impl
+/// and folds it into two 64-bit lanes as tagged words instead — no allocation
+/// and no float formatting. Every field name, container boundary, string
+/// length and primitive bit pattern the JSON text would expose also changes
+/// the digest, so a digest hit replays the exact previous key and only a
+/// digest change re-serializes the node.
+fn node_content_digest(scene: &GpuScene, n: &GpuNode) -> u128 {
+    let mut digest = ContentDigest::new();
+    n.serialize(DigestSerializer { digest: &mut digest })
+        .expect("content digests cannot fail");
+    visit_curves(scene, n, |word| digest.word(u64::from(word)));
+    digest.finish()
+}
+
+// Value kinds: every serialized value writes its kind before its payload, so
+// the digest distinguishes `0` from `0.0`, an empty list from a missing field
+// and every other shape change the JSON text would show.
+const KIND_BOOL: u8 = 1;
+const KIND_INT: u8 = 2;
+const KIND_F32: u8 = 3;
+const KIND_F64: u8 = 4;
+const KIND_CHAR: u8 = 5;
+const KIND_STR: u8 = 6;
+const KIND_BYTES: u8 = 7;
+const KIND_NONE: u8 = 8;
+const KIND_SOME: u8 = 9;
+const KIND_UNIT: u8 = 10;
+const KIND_UNIT_STRUCT: u8 = 11;
+const KIND_UNIT_VARIANT: u8 = 12;
+const KIND_NEWTYPE_STRUCT: u8 = 13;
+const KIND_NEWTYPE_VARIANT: u8 = 14;
+const KIND_SEQ: u8 = 15;
+const KIND_SEQ_ELEMENT: u8 = 16;
+const KIND_SEQ_END: u8 = 17;
+const KIND_TUPLE: u8 = 18;
+const KIND_TUPLE_ELEMENT: u8 = 19;
+const KIND_TUPLE_END: u8 = 20;
+const KIND_TUPLE_STRUCT: u8 = 21;
+const KIND_TUPLE_VARIANT: u8 = 22;
+const KIND_MAP: u8 = 23;
+const KIND_MAP_KEY: u8 = 24;
+const KIND_MAP_VALUE: u8 = 25;
+const KIND_MAP_END: u8 = 26;
+const KIND_STRUCT: u8 = 27;
+const KIND_STRUCT_FIELD: u8 = 28;
+const KIND_STRUCT_END: u8 = 29;
+const KIND_STRUCT_VARIANT: u8 = 30;
+
+/// Two-lane multiply-xor digest. This is a change detector, not an
+/// adversarial-resistance hash: a digest collision could only skip a
+/// re-hash, so 128 bits of lane state keeps that far below the SHA-256
+/// collision bound of the key it guards.
+struct ContentDigest {
+    lo: u64,
+    hi: u64,
+}
+
+impl ContentDigest {
+    const MIX: u64 = 0x9e37_79b9_7f4a_7c15;
+
+    fn new() -> Self {
+        ContentDigest {
+            lo: 0x243f_6a88_85a3_08d3,
+            hi: 0x1319_8a2e_0370_7344,
+        }
+    }
+
+    #[inline]
+    fn word(&mut self, value: u64) {
+        self.lo = (self.lo ^ value).wrapping_mul(Self::MIX).rotate_left(29);
+        self.hi = (self.hi.rotate_left(23) ^ value.wrapping_mul(Self::MIX | 1))
+            .wrapping_add(self.lo);
+    }
+
+    #[inline]
+    fn kind(&mut self, kind: u8) {
+        self.lo = self.lo.rotate_left(11) ^ u64::from(kind).wrapping_mul(Self::MIX);
+        self.hi = self.hi.rotate_left(17).wrapping_add(u64::from(kind) | 0x100);
+    }
+
+    fn bytes(&mut self, bytes: &[u8]) {
+        self.word(bytes.len() as u64);
+        let mut chunks = bytes.chunks_exact(8);
+        for chunk in &mut chunks {
+            self.word(u64::from_le_bytes(
+                chunk.try_into().expect("eight-byte chunk"),
+            ));
+        }
+        let tail = chunks.remainder();
+        if !tail.is_empty() {
+            let mut word = [0u8; 8];
+            word[..tail.len()].copy_from_slice(tail);
+            self.word(u64::from_le_bytes(word));
+        }
+    }
+
+    fn finish(self) -> u128 {
+        (u128::from(self.hi) << 64) | u128::from(self.lo)
+    }
+}
+
+/// `serde::Serializer` that feeds [`ContentDigest`].
+struct DigestSerializer<'a> {
+    digest: &'a mut ContentDigest,
+}
+
+impl DigestSerializer<'_> {
+    fn int(self, bits: u64) -> Result<(), Infallible> {
+        self.digest.kind(KIND_INT);
+        self.digest.word(bits);
+        Ok(())
+    }
+}
+
+impl Serializer for DigestSerializer<'_> {
+    type Ok = ();
+    type Error = Infallible;
+    type SerializeSeq = Self;
+    type SerializeTuple = Self;
+    type SerializeTupleStruct = Self;
+    type SerializeTupleVariant = Self;
+    type SerializeMap = Self;
+    type SerializeStruct = Self;
+    type SerializeStructVariant = Self;
+
+    fn serialize_bool(self, value: bool) -> Result<(), Infallible> {
+        self.digest.kind(KIND_BOOL);
+        self.digest.word(u64::from(value));
+        Ok(())
+    }
+    fn serialize_i8(self, value: i8) -> Result<(), Infallible> {
+        self.int(value as i64 as u64)
+    }
+    fn serialize_i16(self, value: i16) -> Result<(), Infallible> {
+        self.int(value as i64 as u64)
+    }
+    fn serialize_i32(self, value: i32) -> Result<(), Infallible> {
+        self.int(value as i64 as u64)
+    }
+    fn serialize_i64(self, value: i64) -> Result<(), Infallible> {
+        self.int(value as u64)
+    }
+    fn serialize_u8(self, value: u8) -> Result<(), Infallible> {
+        self.int(u64::from(value))
+    }
+    fn serialize_u16(self, value: u16) -> Result<(), Infallible> {
+        self.int(u64::from(value))
+    }
+    fn serialize_u32(self, value: u32) -> Result<(), Infallible> {
+        self.int(u64::from(value))
+    }
+    fn serialize_u64(self, value: u64) -> Result<(), Infallible> {
+        self.int(value)
+    }
+    fn serialize_f32(self, value: f32) -> Result<(), Infallible> {
+        self.digest.kind(KIND_F32);
+        self.digest.word(u64::from(value.to_bits()));
+        Ok(())
+    }
+    fn serialize_f64(self, value: f64) -> Result<(), Infallible> {
+        self.digest.kind(KIND_F64);
+        self.digest.word(value.to_bits());
+        Ok(())
+    }
+    fn serialize_char(self, value: char) -> Result<(), Infallible> {
+        self.digest.kind(KIND_CHAR);
+        self.digest.word(u64::from(value as u32));
+        Ok(())
+    }
+    fn serialize_str(self, value: &str) -> Result<(), Infallible> {
+        self.digest.kind(KIND_STR);
+        self.digest.bytes(value.as_bytes());
+        Ok(())
+    }
+    fn serialize_bytes(self, value: &[u8]) -> Result<(), Infallible> {
+        self.digest.kind(KIND_BYTES);
+        self.digest.bytes(value);
+        Ok(())
+    }
+    fn serialize_none(self) -> Result<(), Infallible> {
+        self.digest.kind(KIND_NONE);
+        Ok(())
+    }
+    fn serialize_some<T: ?Sized + Serialize>(self, value: &T) -> Result<(), Infallible> {
+        self.digest.kind(KIND_SOME);
+        value.serialize(self)
+    }
+    fn serialize_unit(self) -> Result<(), Infallible> {
+        self.digest.kind(KIND_UNIT);
+        Ok(())
+    }
+    fn serialize_unit_struct(self, name: &'static str) -> Result<(), Infallible> {
+        self.digest.kind(KIND_UNIT_STRUCT);
+        self.digest.bytes(name.as_bytes());
+        Ok(())
+    }
+    fn serialize_unit_variant(
+        self,
+        _name: &'static str,
+        _index: u32,
+        variant: &'static str,
+    ) -> Result<(), Infallible> {
+        self.digest.kind(KIND_UNIT_VARIANT);
+        self.digest.bytes(variant.as_bytes());
+        Ok(())
+    }
+    fn serialize_newtype_struct<T: ?Sized + Serialize>(
+        self,
+        name: &'static str,
+        value: &T,
+    ) -> Result<(), Infallible> {
+        self.digest.kind(KIND_NEWTYPE_STRUCT);
+        self.digest.bytes(name.as_bytes());
+        value.serialize(self)
+    }
+    fn serialize_newtype_variant<T: ?Sized + Serialize>(
+        self,
+        _name: &'static str,
+        _index: u32,
+        variant: &'static str,
+        value: &T,
+    ) -> Result<(), Infallible> {
+        self.digest.kind(KIND_NEWTYPE_VARIANT);
+        self.digest.bytes(variant.as_bytes());
+        value.serialize(self)
+    }
+    fn serialize_seq(self, _len: Option<usize>) -> Result<Self, Infallible> {
+        self.digest.kind(KIND_SEQ);
+        Ok(self)
+    }
+    fn serialize_tuple(self, _len: usize) -> Result<Self, Infallible> {
+        self.digest.kind(KIND_TUPLE);
+        Ok(self)
+    }
+    fn serialize_tuple_struct(self, name: &'static str, _len: usize) -> Result<Self, Infallible> {
+        self.digest.kind(KIND_TUPLE_STRUCT);
+        self.digest.bytes(name.as_bytes());
+        Ok(self)
+    }
+    fn serialize_tuple_variant(
+        self,
+        _name: &'static str,
+        _index: u32,
+        variant: &'static str,
+        _len: usize,
+    ) -> Result<Self, Infallible> {
+        self.digest.kind(KIND_TUPLE_VARIANT);
+        self.digest.bytes(variant.as_bytes());
+        Ok(self)
+    }
+    fn serialize_map(self, _len: Option<usize>) -> Result<Self, Infallible> {
+        self.digest.kind(KIND_MAP);
+        Ok(self)
+    }
+    fn serialize_struct(self, name: &'static str, _len: usize) -> Result<Self, Infallible> {
+        self.digest.kind(KIND_STRUCT);
+        self.digest.bytes(name.as_bytes());
+        Ok(self)
+    }
+    fn serialize_struct_variant(
+        self,
+        _name: &'static str,
+        _index: u32,
+        variant: &'static str,
+        _len: usize,
+    ) -> Result<Self, Infallible> {
+        self.digest.kind(KIND_STRUCT_VARIANT);
+        self.digest.bytes(variant.as_bytes());
+        Ok(self)
+    }
+}
+
+impl SerializeSeq for DigestSerializer<'_> {
+    type Ok = ();
+    type Error = Infallible;
+
+    fn serialize_element<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Infallible> {
+        self.digest.kind(KIND_SEQ_ELEMENT);
+        value.serialize(DigestSerializer {
+            digest: &mut *self.digest,
+        })
+    }
+
+    fn end(self) -> Result<(), Infallible> {
+        self.digest.kind(KIND_SEQ_END);
+        Ok(())
+    }
+}
+
+impl SerializeTuple for DigestSerializer<'_> {
+    type Ok = ();
+    type Error = Infallible;
+
+    fn serialize_element<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Infallible> {
+        self.digest.kind(KIND_TUPLE_ELEMENT);
+        value.serialize(DigestSerializer {
+            digest: &mut *self.digest,
+        })
+    }
+
+    fn end(self) -> Result<(), Infallible> {
+        self.digest.kind(KIND_TUPLE_END);
+        Ok(())
+    }
+}
+
+impl SerializeTupleStruct for DigestSerializer<'_> {
+    type Ok = ();
+    type Error = Infallible;
+
+    fn serialize_field<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Infallible> {
+        self.digest.kind(KIND_TUPLE_ELEMENT);
+        value.serialize(DigestSerializer {
+            digest: &mut *self.digest,
+        })
+    }
+
+    fn end(self) -> Result<(), Infallible> {
+        self.digest.kind(KIND_TUPLE_END);
+        Ok(())
+    }
+}
+
+impl SerializeTupleVariant for DigestSerializer<'_> {
+    type Ok = ();
+    type Error = Infallible;
+
+    fn serialize_field<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Infallible> {
+        self.digest.kind(KIND_TUPLE_ELEMENT);
+        value.serialize(DigestSerializer {
+            digest: &mut *self.digest,
+        })
+    }
+
+    fn end(self) -> Result<(), Infallible> {
+        self.digest.kind(KIND_TUPLE_END);
+        Ok(())
+    }
+}
+
+impl SerializeMap for DigestSerializer<'_> {
+    type Ok = ();
+    type Error = Infallible;
+
+    fn serialize_key<T: ?Sized + Serialize>(&mut self, key: &T) -> Result<(), Infallible> {
+        self.digest.kind(KIND_MAP_KEY);
+        key.serialize(DigestSerializer {
+            digest: &mut *self.digest,
+        })
+    }
+
+    fn serialize_value<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Infallible> {
+        self.digest.kind(KIND_MAP_VALUE);
+        value.serialize(DigestSerializer {
+            digest: &mut *self.digest,
+        })
+    }
+
+    fn end(self) -> Result<(), Infallible> {
+        self.digest.kind(KIND_MAP_END);
+        Ok(())
+    }
+}
+
+impl SerializeStruct for DigestSerializer<'_> {
+    type Ok = ();
+    type Error = Infallible;
+
+    fn serialize_field<T: ?Sized + Serialize>(
+        &mut self,
+        key: &'static str,
+        value: &T,
+    ) -> Result<(), Infallible> {
+        self.digest.kind(KIND_STRUCT_FIELD);
+        self.digest.bytes(key.as_bytes());
+        value.serialize(DigestSerializer {
+            digest: &mut *self.digest,
+        })
+    }
+
+    fn end(self) -> Result<(), Infallible> {
+        self.digest.kind(KIND_STRUCT_END);
+        Ok(())
+    }
+}
+
+impl SerializeStructVariant for DigestSerializer<'_> {
+    type Ok = ();
+    type Error = Infallible;
+
+    fn serialize_field<T: ?Sized + Serialize>(
+        &mut self,
+        key: &'static str,
+        value: &T,
+    ) -> Result<(), Infallible> {
+        self.digest.kind(KIND_STRUCT_FIELD);
+        self.digest.bytes(key.as_bytes());
+        value.serialize(DigestSerializer {
+            digest: &mut *self.digest,
+        })
+    }
+
+    fn end(self) -> Result<(), Infallible> {
+        self.digest.kind(KIND_STRUCT_END);
+        Ok(())
+    }
+}
+
+/// One node's cached fingerprint: the exact [`node_key`] plus the content
+/// digest that produced it.
+struct NodeFingerprint {
+    content: u128,
+    key: Key,
+}
+
+/// Retained per-node fingerprints (`node id -> digest + key`). Each entry costs
+/// roughly 60 bytes plus the id, so outsized documents skip the memo and keep
+/// the uncached behaviour rather than growing host memory without a bound.
+const MAX_NODE_FINGERPRINTS: usize = 65_536;
 
 /// Influence rectangle per node: where edits to this node can change pixels.
 /// Starts at the compiled working rect; see the module docs for the mask and
@@ -510,8 +949,39 @@ impl TileCache {
         TileCache {
             entries: HashMap::new(),
             global_key: None,
+            fingerprints: HashMap::new(),
             stats: TileCacheStats::default(),
         }
+    }
+
+    /// Per-node fingerprints, re-hashing only the nodes whose content changed.
+    ///
+    /// The memo is content-addressed, so it survives [`TileCache::clear`] and
+    /// global-key changes: a pan or zoom recompiles every node with different
+    /// device coordinates and therefore honestly misses, but an edit to one
+    /// node no longer re-serializes the other ten thousand.
+    fn node_keys<'s>(&mut self, scene: &'s GpuScene) -> Result<BTreeMap<&'s str, Key>, String> {
+        let memoize = scene.nodes.len() <= MAX_NODE_FINGERPRINTS;
+        if memoize && self.fingerprints.len() > MAX_NODE_FINGERPRINTS {
+            self.fingerprints.clear();
+        }
+        let mut keys = BTreeMap::new();
+        for (id, node) in &scene.nodes {
+            let content = node_content_digest(scene, node);
+            let key = match self.fingerprints.get(id) {
+                Some(memo) if memo.content == content => memo.key,
+                _ => {
+                    let key = node_key(scene, node)?;
+                    if memoize {
+                        self.fingerprints
+                            .insert(id.clone(), NodeFingerprint { content, key });
+                    }
+                    key
+                }
+            };
+            keys.insert(id.as_str(), key);
+        }
+        Ok(keys)
     }
 
     /// Drop all cached tiles (for example when the GPU device is lost).
@@ -542,11 +1012,7 @@ impl TileCache {
         let key_started = Instant::now();
         let mut global = global_key(scene)?;
         let fingerprint_started = Instant::now();
-        let node_keys: BTreeMap<&str, Key> = scene
-            .nodes
-            .iter()
-            .map(|(id, node)| node_key(scene, node).map(|key| (id.as_str(), key)))
-            .collect::<Result<_, _>>()?;
+        let node_keys = self.node_keys(scene)?;
         self.stats.fingerprint_ms = fingerprint_started.elapsed().as_secs_f64() * 1000.;
         if partitioned {
             let mut whole = Sha256::new();
@@ -644,11 +1110,7 @@ impl TileCache {
         let key_started = Instant::now();
         let mut global = global_key(scene)?;
         let fingerprint_started = Instant::now();
-        let node_keys: BTreeMap<&str, Key> = scene
-            .nodes
-            .iter()
-            .map(|(id, node)| node_key(scene, node).map(|key| (id.as_str(), key)))
-            .collect::<Result<_, _>>()?;
+        let node_keys = self.node_keys(scene)?;
         self.stats.fingerprint_ms = fingerprint_started.elapsed().as_secs_f64() * 1000.;
 
         if partitioned {
@@ -1012,6 +1474,110 @@ mod tests {
         let expected: Vec<u8> = scene.curves[4..20]
             .iter().flat_map(|value| value.to_bits().to_le_bytes()).collect();
         assert_eq!(curves_bits(&scene, &scene.nodes["a"]), expected);
+    }
+
+    #[test]
+    fn incremental_fingerprints_match_full_recompute_across_edits() {
+        let first = scene();
+        let mut cache = TileCache::new();
+        let before = cache.node_keys(&first).unwrap();
+        for (id, node) in &first.nodes {
+            assert_eq!(before[id.as_str()], node_key(&first, node).unwrap(), "{id}");
+        }
+
+        // Recompile with one paint edit and one geometry edit. The memo must
+        // report exactly the key a full serialization would, for every node.
+        let mut second = scene();
+        second.nodes.get_mut("a").unwrap().opacity = 0.5;
+        second.nodes.get_mut("b").unwrap().rect = Rect::new(1, 2, 3, 4);
+        let after = cache.node_keys(&second).unwrap();
+        for (id, node) in &second.nodes {
+            assert_eq!(after[id.as_str()], node_key(&second, node).unwrap(), "{id}");
+        }
+        assert_ne!(after["a"], before["a"]);
+        assert_ne!(after["b"], before["b"]);
+
+        // Returning to the authored content returns the authored key.
+        let third = scene();
+        let restored = cache.node_keys(&third).unwrap();
+        assert_eq!(restored["a"], before["a"]);
+        assert_eq!(restored["b"], before["b"]);
+    }
+
+    #[test]
+    fn incremental_fingerprint_tracks_referenced_curve_words() {
+        let mut scene = scene();
+        scene.curves = (0..20).map(|i| i as f32).collect();
+        scene.nodes.get_mut("a").unwrap().fill.area =
+            Some(futureox_design_kernel::gpu::AreaPath {
+                first: 0,
+                count: 2,
+                fingerprint: None,
+            });
+        let mut cache = TileCache::new();
+        let before = {
+            let keys = cache.node_keys(&scene).unwrap();
+            keys["a"]
+        };
+        assert_eq!(before, node_key(&scene, &scene.nodes["a"]).unwrap());
+        // Same indices, different shared-buffer words: indices alone alias.
+        scene.curves[1] = 99.;
+        let after = {
+            let keys = cache.node_keys(&scene).unwrap();
+            keys["a"]
+        };
+        assert_eq!(after, node_key(&scene, &scene.nodes["a"]).unwrap());
+        assert_ne!(before, after);
+    }
+
+    #[test]
+    fn content_digest_tracks_serialized_command_fields() {
+        let scene = scene();
+        let base = scene.nodes["a"].clone();
+        let reference = node_content_digest(&scene, &base);
+        assert_eq!(reference, node_content_digest(&scene, &base.clone()));
+
+        let mut variants: Vec<GpuNode> = Vec::new();
+        let mut variant = base.clone();
+        variant.opacity = 0.25;
+        variants.push(variant);
+        let mut variant = base.clone();
+        variant.rect = Rect::new(1, 2, 3, 4);
+        variants.push(variant);
+        let mut variant = base.clone();
+        variant.matrix.0[4] = 3.;
+        variants.push(variant);
+        let mut variant = base.clone();
+        variant.opaque_coverage = !variant.opaque_coverage;
+        variants.push(variant);
+        let mut variant = base.clone();
+        variant.backdrop_box[2] += 1.;
+        variants.push(variant);
+        let mut variant = base.clone();
+        variant.mask = !variant.mask;
+        variants.push(variant);
+        let mut variant = base.clone();
+        variant.blend = "multiply".into();
+        variants.push(variant);
+        let mut variant = base.clone();
+        variant.children.push("b".into());
+        variants.push(variant);
+        let mut variant = base.clone();
+        variant.fills.push(base.fills[0].clone());
+        variants.push(variant);
+        let mut variant = base.clone();
+        variant.effects.push(
+            serde_json::from_value(json!({"kind": "shadow", "radius": 15, "color": "#000000"}))
+                .unwrap(),
+        );
+        variants.push(variant);
+        for (index, variant) in variants.iter().enumerate() {
+            assert_ne!(
+                node_content_digest(&scene, variant),
+                reference,
+                "variant {index} kept the digest"
+            );
+        }
     }
 
     #[test]
