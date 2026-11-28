@@ -56,7 +56,6 @@ use serde::ser::{
 };
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::convert::Infallible;
 use std::time::Instant;
 
 /// Cache upper bound: a viewport larger than this many tiles falls back to
@@ -264,12 +263,11 @@ fn node_key(scene: &GpuScene, n: &GpuNode) -> Result<Key, String> {
 /// length and primitive bit pattern the JSON text would expose also changes
 /// the digest, so a digest hit replays the exact previous key and only a
 /// digest change re-serializes the node.
-fn node_content_digest(scene: &GpuScene, n: &GpuNode) -> u128 {
+fn node_content_digest(scene: &GpuScene, n: &GpuNode) -> Option<u128> {
     let mut digest = ContentDigest::new();
-    n.serialize(DigestSerializer { digest: &mut digest })
-        .expect("content digests cannot fail");
+    n.serialize(DigestSerializer { digest: &mut digest }).ok()?;
     visit_curves(scene, n, |word| digest.word(u64::from(word)));
-    digest.finish()
+    Some(digest.finish())
 }
 
 // Value kinds: every serialized value writes its kind before its payload, so
@@ -290,19 +288,14 @@ const KIND_UNIT_VARIANT: u8 = 12;
 const KIND_NEWTYPE_STRUCT: u8 = 13;
 const KIND_NEWTYPE_VARIANT: u8 = 14;
 const KIND_SEQ: u8 = 15;
-const KIND_SEQ_ELEMENT: u8 = 16;
 const KIND_SEQ_END: u8 = 17;
 const KIND_TUPLE: u8 = 18;
-const KIND_TUPLE_ELEMENT: u8 = 19;
 const KIND_TUPLE_END: u8 = 20;
 const KIND_TUPLE_STRUCT: u8 = 21;
 const KIND_TUPLE_VARIANT: u8 = 22;
 const KIND_MAP: u8 = 23;
-const KIND_MAP_KEY: u8 = 24;
-const KIND_MAP_VALUE: u8 = 25;
 const KIND_MAP_END: u8 = 26;
 const KIND_STRUCT: u8 = 27;
-const KIND_STRUCT_FIELD: u8 = 28;
 const KIND_STRUCT_END: u8 = 29;
 const KIND_STRUCT_VARIANT: u8 = 30;
 
@@ -328,10 +321,19 @@ impl ContentDigest {
     #[inline]
     fn word(&mut self, value: u64) {
         self.lo = (self.lo ^ value).wrapping_mul(Self::MIX).rotate_left(29);
-        self.hi = (self.hi.rotate_left(23) ^ value.wrapping_mul(Self::MIX | 1))
-            .wrapping_add(self.lo);
+        self.hi = self.hi.rotate_left(31).wrapping_add(value).wrapping_mul(3);
     }
 
+    /// Value plus its kind in one mix. Distinct shapes that the JSON text
+    /// would separate (`0` vs `0.0`, present vs absent) stay separate here.
+    #[inline]
+    fn tagged(&mut self, kind: u8, value: u64) {
+        let word = value.rotate_left(13) ^ (u64::from(kind) << 58);
+        self.lo = (self.lo ^ word).wrapping_mul(Self::MIX).rotate_left(29);
+        self.hi = self.hi.rotate_left(31).wrapping_add(word).wrapping_mul(3);
+    }
+
+    /// Container boundary marker: no payload, distinct from every value.
     #[inline]
     fn kind(&mut self, kind: u8) {
         self.lo = self.lo.rotate_left(11) ^ u64::from(kind).wrapping_mul(Self::MIX);
@@ -340,6 +342,10 @@ impl ContentDigest {
 
     fn bytes(&mut self, bytes: &[u8]) {
         self.word(bytes.len() as u64);
+        self.raw(bytes);
+    }
+
+    fn raw(&mut self, bytes: &[u8]) {
         let mut chunks = bytes.chunks_exact(8);
         for chunk in &mut chunks {
             self.word(u64::from_le_bytes(
@@ -355,7 +361,29 @@ impl ContentDigest {
     }
 
     fn finish(self) -> u128 {
-        (u128::from(self.hi) << 64) | u128::from(self.lo)
+        let lo = self.lo ^ self.hi.rotate_left(32);
+        let hi = self.hi ^ lo.rotate_left(21);
+        (u128::from(hi) << 64) | u128::from(lo)
+    }
+}
+
+/// Error type for [`DigestSerializer`]. The visitor itself cannot fail; a
+/// `Serialize` impl that reports an error only costs the memo hit for that
+/// node, which then falls back to the ordinary JSON key every frame.
+#[derive(Debug)]
+struct DigestError(String);
+
+impl std::fmt::Display for DigestError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for DigestError {}
+
+impl serde::ser::Error for DigestError {
+    fn custom<T: std::fmt::Display>(message: T) -> Self {
+        DigestError(message.to_string())
     }
 }
 
@@ -365,16 +393,15 @@ struct DigestSerializer<'a> {
 }
 
 impl DigestSerializer<'_> {
-    fn int(self, bits: u64) -> Result<(), Infallible> {
-        self.digest.kind(KIND_INT);
-        self.digest.word(bits);
+    fn int(self, bits: u64) -> Result<(), DigestError> {
+        self.digest.tagged(KIND_INT, bits);
         Ok(())
     }
 }
 
 impl Serializer for DigestSerializer<'_> {
     type Ok = ();
-    type Error = Infallible;
+    type Error = DigestError;
     type SerializeSeq = Self;
     type SerializeTuple = Self;
     type SerializeTupleStruct = Self;
@@ -383,73 +410,69 @@ impl Serializer for DigestSerializer<'_> {
     type SerializeStruct = Self;
     type SerializeStructVariant = Self;
 
-    fn serialize_bool(self, value: bool) -> Result<(), Infallible> {
-        self.digest.kind(KIND_BOOL);
-        self.digest.word(u64::from(value));
+    fn serialize_bool(self, value: bool) -> Result<(), DigestError> {
+        self.digest.tagged(KIND_BOOL, u64::from(value));
         Ok(())
     }
-    fn serialize_i8(self, value: i8) -> Result<(), Infallible> {
+    fn serialize_i8(self, value: i8) -> Result<(), DigestError> {
         self.int(value as i64 as u64)
     }
-    fn serialize_i16(self, value: i16) -> Result<(), Infallible> {
+    fn serialize_i16(self, value: i16) -> Result<(), DigestError> {
         self.int(value as i64 as u64)
     }
-    fn serialize_i32(self, value: i32) -> Result<(), Infallible> {
+    fn serialize_i32(self, value: i32) -> Result<(), DigestError> {
         self.int(value as i64 as u64)
     }
-    fn serialize_i64(self, value: i64) -> Result<(), Infallible> {
+    fn serialize_i64(self, value: i64) -> Result<(), DigestError> {
         self.int(value as u64)
     }
-    fn serialize_u8(self, value: u8) -> Result<(), Infallible> {
+    fn serialize_u8(self, value: u8) -> Result<(), DigestError> {
         self.int(u64::from(value))
     }
-    fn serialize_u16(self, value: u16) -> Result<(), Infallible> {
+    fn serialize_u16(self, value: u16) -> Result<(), DigestError> {
         self.int(u64::from(value))
     }
-    fn serialize_u32(self, value: u32) -> Result<(), Infallible> {
+    fn serialize_u32(self, value: u32) -> Result<(), DigestError> {
         self.int(u64::from(value))
     }
-    fn serialize_u64(self, value: u64) -> Result<(), Infallible> {
+    fn serialize_u64(self, value: u64) -> Result<(), DigestError> {
         self.int(value)
     }
-    fn serialize_f32(self, value: f32) -> Result<(), Infallible> {
-        self.digest.kind(KIND_F32);
-        self.digest.word(u64::from(value.to_bits()));
+    fn serialize_f32(self, value: f32) -> Result<(), DigestError> {
+        self.digest.tagged(KIND_F32, u64::from(value.to_bits()));
         Ok(())
     }
-    fn serialize_f64(self, value: f64) -> Result<(), Infallible> {
-        self.digest.kind(KIND_F64);
-        self.digest.word(value.to_bits());
+    fn serialize_f64(self, value: f64) -> Result<(), DigestError> {
+        self.digest.tagged(KIND_F64, value.to_bits());
         Ok(())
     }
-    fn serialize_char(self, value: char) -> Result<(), Infallible> {
-        self.digest.kind(KIND_CHAR);
-        self.digest.word(u64::from(value as u32));
+    fn serialize_char(self, value: char) -> Result<(), DigestError> {
+        self.digest.tagged(KIND_CHAR, u64::from(value as u32));
         Ok(())
     }
-    fn serialize_str(self, value: &str) -> Result<(), Infallible> {
-        self.digest.kind(KIND_STR);
-        self.digest.bytes(value.as_bytes());
+    fn serialize_str(self, value: &str) -> Result<(), DigestError> {
+        self.digest.tagged(KIND_STR, value.len() as u64);
+        self.digest.raw(value.as_bytes());
         Ok(())
     }
-    fn serialize_bytes(self, value: &[u8]) -> Result<(), Infallible> {
-        self.digest.kind(KIND_BYTES);
-        self.digest.bytes(value);
+    fn serialize_bytes(self, value: &[u8]) -> Result<(), DigestError> {
+        self.digest.tagged(KIND_BYTES, value.len() as u64);
+        self.digest.raw(value);
         Ok(())
     }
-    fn serialize_none(self) -> Result<(), Infallible> {
+    fn serialize_none(self) -> Result<(), DigestError> {
         self.digest.kind(KIND_NONE);
         Ok(())
     }
-    fn serialize_some<T: ?Sized + Serialize>(self, value: &T) -> Result<(), Infallible> {
+    fn serialize_some<T: ?Sized + Serialize>(self, value: &T) -> Result<(), DigestError> {
         self.digest.kind(KIND_SOME);
         value.serialize(self)
     }
-    fn serialize_unit(self) -> Result<(), Infallible> {
+    fn serialize_unit(self) -> Result<(), DigestError> {
         self.digest.kind(KIND_UNIT);
         Ok(())
     }
-    fn serialize_unit_struct(self, name: &'static str) -> Result<(), Infallible> {
+    fn serialize_unit_struct(self, name: &'static str) -> Result<(), DigestError> {
         self.digest.kind(KIND_UNIT_STRUCT);
         self.digest.bytes(name.as_bytes());
         Ok(())
@@ -459,7 +482,7 @@ impl Serializer for DigestSerializer<'_> {
         _name: &'static str,
         _index: u32,
         variant: &'static str,
-    ) -> Result<(), Infallible> {
+    ) -> Result<(), DigestError> {
         self.digest.kind(KIND_UNIT_VARIANT);
         self.digest.bytes(variant.as_bytes());
         Ok(())
@@ -468,7 +491,7 @@ impl Serializer for DigestSerializer<'_> {
         self,
         name: &'static str,
         value: &T,
-    ) -> Result<(), Infallible> {
+    ) -> Result<(), DigestError> {
         self.digest.kind(KIND_NEWTYPE_STRUCT);
         self.digest.bytes(name.as_bytes());
         value.serialize(self)
@@ -479,20 +502,20 @@ impl Serializer for DigestSerializer<'_> {
         _index: u32,
         variant: &'static str,
         value: &T,
-    ) -> Result<(), Infallible> {
+    ) -> Result<(), DigestError> {
         self.digest.kind(KIND_NEWTYPE_VARIANT);
         self.digest.bytes(variant.as_bytes());
         value.serialize(self)
     }
-    fn serialize_seq(self, _len: Option<usize>) -> Result<Self, Infallible> {
+    fn serialize_seq(self, _len: Option<usize>) -> Result<Self, DigestError> {
         self.digest.kind(KIND_SEQ);
         Ok(self)
     }
-    fn serialize_tuple(self, _len: usize) -> Result<Self, Infallible> {
+    fn serialize_tuple(self, _len: usize) -> Result<Self, DigestError> {
         self.digest.kind(KIND_TUPLE);
         Ok(self)
     }
-    fn serialize_tuple_struct(self, name: &'static str, _len: usize) -> Result<Self, Infallible> {
+    fn serialize_tuple_struct(self, name: &'static str, _len: usize) -> Result<Self, DigestError> {
         self.digest.kind(KIND_TUPLE_STRUCT);
         self.digest.bytes(name.as_bytes());
         Ok(self)
@@ -503,16 +526,16 @@ impl Serializer for DigestSerializer<'_> {
         _index: u32,
         variant: &'static str,
         _len: usize,
-    ) -> Result<Self, Infallible> {
+    ) -> Result<Self, DigestError> {
         self.digest.kind(KIND_TUPLE_VARIANT);
         self.digest.bytes(variant.as_bytes());
         Ok(self)
     }
-    fn serialize_map(self, _len: Option<usize>) -> Result<Self, Infallible> {
+    fn serialize_map(self, _len: Option<usize>) -> Result<Self, DigestError> {
         self.digest.kind(KIND_MAP);
         Ok(self)
     }
-    fn serialize_struct(self, name: &'static str, _len: usize) -> Result<Self, Infallible> {
+    fn serialize_struct(self, name: &'static str, _len: usize) -> Result<Self, DigestError> {
         self.digest.kind(KIND_STRUCT);
         self.digest.bytes(name.as_bytes());
         Ok(self)
@@ -523,7 +546,7 @@ impl Serializer for DigestSerializer<'_> {
         _index: u32,
         variant: &'static str,
         _len: usize,
-    ) -> Result<Self, Infallible> {
+    ) -> Result<Self, DigestError> {
         self.digest.kind(KIND_STRUCT_VARIANT);
         self.digest.bytes(variant.as_bytes());
         Ok(self)
@@ -532,16 +555,15 @@ impl Serializer for DigestSerializer<'_> {
 
 impl SerializeSeq for DigestSerializer<'_> {
     type Ok = ();
-    type Error = Infallible;
+    type Error = DigestError;
 
-    fn serialize_element<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Infallible> {
-        self.digest.kind(KIND_SEQ_ELEMENT);
+    fn serialize_element<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), DigestError> {
         value.serialize(DigestSerializer {
             digest: &mut *self.digest,
         })
     }
 
-    fn end(self) -> Result<(), Infallible> {
+    fn end(self) -> Result<(), DigestError> {
         self.digest.kind(KIND_SEQ_END);
         Ok(())
     }
@@ -549,16 +571,15 @@ impl SerializeSeq for DigestSerializer<'_> {
 
 impl SerializeTuple for DigestSerializer<'_> {
     type Ok = ();
-    type Error = Infallible;
+    type Error = DigestError;
 
-    fn serialize_element<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Infallible> {
-        self.digest.kind(KIND_TUPLE_ELEMENT);
+    fn serialize_element<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), DigestError> {
         value.serialize(DigestSerializer {
             digest: &mut *self.digest,
         })
     }
 
-    fn end(self) -> Result<(), Infallible> {
+    fn end(self) -> Result<(), DigestError> {
         self.digest.kind(KIND_TUPLE_END);
         Ok(())
     }
@@ -566,16 +587,15 @@ impl SerializeTuple for DigestSerializer<'_> {
 
 impl SerializeTupleStruct for DigestSerializer<'_> {
     type Ok = ();
-    type Error = Infallible;
+    type Error = DigestError;
 
-    fn serialize_field<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Infallible> {
-        self.digest.kind(KIND_TUPLE_ELEMENT);
+    fn serialize_field<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), DigestError> {
         value.serialize(DigestSerializer {
             digest: &mut *self.digest,
         })
     }
 
-    fn end(self) -> Result<(), Infallible> {
+    fn end(self) -> Result<(), DigestError> {
         self.digest.kind(KIND_TUPLE_END);
         Ok(())
     }
@@ -583,16 +603,15 @@ impl SerializeTupleStruct for DigestSerializer<'_> {
 
 impl SerializeTupleVariant for DigestSerializer<'_> {
     type Ok = ();
-    type Error = Infallible;
+    type Error = DigestError;
 
-    fn serialize_field<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Infallible> {
-        self.digest.kind(KIND_TUPLE_ELEMENT);
+    fn serialize_field<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), DigestError> {
         value.serialize(DigestSerializer {
             digest: &mut *self.digest,
         })
     }
 
-    fn end(self) -> Result<(), Infallible> {
+    fn end(self) -> Result<(), DigestError> {
         self.digest.kind(KIND_TUPLE_END);
         Ok(())
     }
@@ -600,23 +619,21 @@ impl SerializeTupleVariant for DigestSerializer<'_> {
 
 impl SerializeMap for DigestSerializer<'_> {
     type Ok = ();
-    type Error = Infallible;
+    type Error = DigestError;
 
-    fn serialize_key<T: ?Sized + Serialize>(&mut self, key: &T) -> Result<(), Infallible> {
-        self.digest.kind(KIND_MAP_KEY);
+    fn serialize_key<T: ?Sized + Serialize>(&mut self, key: &T) -> Result<(), DigestError> {
         key.serialize(DigestSerializer {
             digest: &mut *self.digest,
         })
     }
 
-    fn serialize_value<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Infallible> {
-        self.digest.kind(KIND_MAP_VALUE);
+    fn serialize_value<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), DigestError> {
         value.serialize(DigestSerializer {
             digest: &mut *self.digest,
         })
     }
 
-    fn end(self) -> Result<(), Infallible> {
+    fn end(self) -> Result<(), DigestError> {
         self.digest.kind(KIND_MAP_END);
         Ok(())
     }
@@ -624,21 +641,20 @@ impl SerializeMap for DigestSerializer<'_> {
 
 impl SerializeStruct for DigestSerializer<'_> {
     type Ok = ();
-    type Error = Infallible;
+    type Error = DigestError;
 
     fn serialize_field<T: ?Sized + Serialize>(
         &mut self,
         key: &'static str,
         value: &T,
-    ) -> Result<(), Infallible> {
-        self.digest.kind(KIND_STRUCT_FIELD);
+    ) -> Result<(), DigestError> {
         self.digest.bytes(key.as_bytes());
         value.serialize(DigestSerializer {
             digest: &mut *self.digest,
         })
     }
 
-    fn end(self) -> Result<(), Infallible> {
+    fn end(self) -> Result<(), DigestError> {
         self.digest.kind(KIND_STRUCT_END);
         Ok(())
     }
@@ -646,21 +662,20 @@ impl SerializeStruct for DigestSerializer<'_> {
 
 impl SerializeStructVariant for DigestSerializer<'_> {
     type Ok = ();
-    type Error = Infallible;
+    type Error = DigestError;
 
     fn serialize_field<T: ?Sized + Serialize>(
         &mut self,
         key: &'static str,
         value: &T,
-    ) -> Result<(), Infallible> {
-        self.digest.kind(KIND_STRUCT_FIELD);
+    ) -> Result<(), DigestError> {
         self.digest.bytes(key.as_bytes());
         value.serialize(DigestSerializer {
             digest: &mut *self.digest,
         })
     }
 
-    fn end(self) -> Result<(), Infallible> {
+    fn end(self) -> Result<(), DigestError> {
         self.digest.kind(KIND_STRUCT_END);
         Ok(())
     }
@@ -968,16 +983,20 @@ impl TileCache {
         let mut keys = BTreeMap::new();
         for (id, node) in &scene.nodes {
             let content = node_content_digest(scene, node);
-            let key = match self.fingerprints.get(id) {
-                Some(memo) if memo.content == content => memo.key,
-                _ => {
-                    let key = node_key(scene, node)?;
-                    if memoize {
-                        self.fingerprints
-                            .insert(id.clone(), NodeFingerprint { content, key });
+            let key = match content {
+                Some(content) => match self.fingerprints.get(id) {
+                    Some(memo) if memo.content == content => memo.key,
+                    _ => {
+                        let key = node_key(scene, node)?;
+                        if memoize {
+                            self.fingerprints
+                                .insert(id.clone(), NodeFingerprint { content, key });
+                        }
+                        key
                     }
-                    key
-                }
+                },
+                // A command type the digest cannot visit keeps the old cost.
+                None => node_key(scene, node)?,
             };
             keys.insert(id.as_str(), key);
         }
@@ -1534,8 +1553,8 @@ mod tests {
     fn content_digest_tracks_serialized_command_fields() {
         let scene = scene();
         let base = scene.nodes["a"].clone();
-        let reference = node_content_digest(&scene, &base);
-        assert_eq!(reference, node_content_digest(&scene, &base.clone()));
+        let reference = node_content_digest(&scene, &base).unwrap();
+        assert_eq!(reference, node_content_digest(&scene, &base.clone()).unwrap());
 
         let mut variants: Vec<GpuNode> = Vec::new();
         let mut variant = base.clone();
@@ -1573,7 +1592,7 @@ mod tests {
         variants.push(variant);
         for (index, variant) in variants.iter().enumerate() {
             assert_ne!(
-                node_content_digest(&scene, variant),
+                node_content_digest(&scene, variant).unwrap(),
                 reference,
                 "variant {index} kept the digest"
             );
