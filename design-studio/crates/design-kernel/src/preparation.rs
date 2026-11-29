@@ -82,6 +82,13 @@ impl Preparation {
             lane.engine.fonts.enable_local_sketch_ui();
         }
     }
+    /// Resolve non-embedded Sketch source names from the host font directories
+    /// on every document load. This is independent of the macOS UI face set.
+    pub fn enable_local_source_fonts(&mut self) {
+        for lane in &mut self.lanes {
+            lane.engine.fonts.enable_local_source_fonts();
+        }
+    }
     fn mint(&mut self, index: usize, previous: Option<StateReceipt>, new_document: bool) -> StateReceipt {
         self.sequence = self.sequence.checked_add(1).expect("preparation receipt exhausted");
         let serial = self.sequence.to_string();
@@ -218,6 +225,13 @@ impl Preparation {
         #[cfg(not(target_arch = "wasm32"))]
         let mut pack_pose = false;
         match method {
+            "host_fonts_v1" => {
+                if !args.is_empty() {
+                    return Err("Invalid host font request".into());
+                }
+                bytes = engine.fonts.host_font_payload_json().into_bytes();
+                encoding = Some("u8");
+            }
             "warm_resources" => (),
             "initialize" => engine.set_image_mips(args.first().and_then(Value::as_bool).ok_or("Expected mip flag")?),
             "load_document" => {
@@ -991,6 +1005,18 @@ mod tests {
         assert_eq!(session.request("canvas", "not-a-method", &[]).err().expect("unknown method"), "Unsupported native preparation method");
         assert_eq!(session.request("canvas", "serialize", &[]).err().expect("codec method"), "Unsupported native preparation method");
         assert_eq!(session.lanes[0].receipt, receipt);
+    }
+
+    #[test]
+    fn host_font_request_is_empty_without_source_names_and_rejects_arguments() {
+        let mut session = session();
+        let reply = session.request("canvas", "host_fonts_v1", &[]).unwrap();
+        assert_eq!(reply.metadata["encoding"], "u8");
+        assert_eq!(reply.bytes, b"[]");
+        assert_eq!(
+            session.request("canvas", "host_fonts_v1", &[json!("unexpected")]).err().expect("arguments"),
+            "Invalid host font request"
+        );
     }
 
     #[test]

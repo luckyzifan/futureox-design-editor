@@ -2056,6 +2056,17 @@ mod wasm {
             self.inner.load_font(bytes).map_err(|e| JsValue::from_str(&e))?;
             self.component_updates.clear();Ok(())
         }
+        /// Replace the runtime host faces used for retained `sketchSourceFonts`
+        /// names. The payload is this document's complete set. An empty array
+        /// drops the previous document's faces. The authored font table is
+        /// unchanged, so save and Sketch export keep the source names.
+        pub fn load_local_fonts(&mut self, resources: &str) -> Result<u32, JsValue> {
+            self.inner
+                .fonts
+                .install_local_fonts_json(resources)
+                .map(|count| count as u32)
+                .map_err(|error| JsValue::from_str(&error))
+        }
         pub fn load_document(&mut self, json: &str) -> Result<(), JsValue> {
             self.inner
                 .load_document(json)
