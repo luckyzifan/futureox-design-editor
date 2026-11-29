@@ -56,6 +56,10 @@ pub struct Variable {
     pub collection: String,
     pub kind: String,
     pub values: BTreeMap<String, Value>,
+    /// Figma variable scopes. Absent means every field of this kind.
+    /// An empty list is hidden from pickers; existing bindings still resolve.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scopes: Option<Vec<String>>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -174,6 +178,18 @@ pub(crate) fn binding_kind(path: &str) -> Option<&'static str> {
     }
 }
 
+/// Text content accepts a string or a number. The number is written as text
+/// when the binding resolves, so a mode switch can change the characters.
+pub fn binding_accepts(path: &str, kind: &str) -> bool {
+    if !valid_property(path) {
+        return false;
+    }
+    if path == "text" {
+        return matches!(kind, "string" | "number");
+    }
+    kind == expected(path)
+}
+
 pub fn valid_property(path: &str) -> bool {
     matches!(
         path,
@@ -195,14 +211,28 @@ pub fn valid_property(path: &str) -> bool {
             | "sizing.maxWidth"
             | "sizing.minHeight"
             | "sizing.maxHeight"
-    ) || indexed_field(path, "fills.", &["color", "opacity"], 16)
+    )         || indexed_field(path, "fills.", &["color", "opacity"], 16)
         || indexed_field(path, "strokes.", &["width"], 16)
+        || stroke_color_path(path)
         || path
             .strip_prefix("radii.")
             .is_some_and(|index| index.parse::<usize>().is_ok_and(|index| index < 4))
         || path
             .strip_prefix("layout.padding.")
             .is_some_and(|index| index.parse::<usize>().is_ok_and(|index| index < 4))
+}
+
+fn stroke_color_path(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("strokes.") else {
+        return false;
+    };
+    let mut parts = rest.split('.');
+    let (Some(index), Some("paint"), Some("color"), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    index.parse::<usize>().is_ok_and(|index| index < 16)
 }
 
 fn indexed_field(path: &str, prefix: &str, fields: &[&str], limit: usize) -> bool {
@@ -225,6 +255,143 @@ fn expected(path: &str) -> &'static str {
     } else {
         "number"
     }
+}
+
+const COLOR_SCOPES: &[&str] = &[
+    "ALL_FILLS",
+    "FRAME_FILL",
+    "SHAPE_FILL",
+    "TEXT_FILL",
+    "STROKE_COLOR",
+    "EFFECT_COLOR",
+];
+const NUMBER_SCOPES: &[&str] = &[
+    "TEXT_CONTENT",
+    "CORNER_RADIUS",
+    "WIDTH_HEIGHT",
+    "GAP",
+    "STROKE_FLOAT",
+    "EFFECT_FLOAT",
+    "OPACITY",
+    "COLOR_OPACITY",
+    "FONT_WEIGHT",
+    "FONT_SIZE",
+    "LINE_HEIGHT",
+    "LETTER_SPACING",
+    "PARAGRAPH_SPACING",
+    "PARAGRAPH_INDENT",
+];
+const STRING_SCOPES: &[&str] = &["TEXT_CONTENT", "FONT_FAMILY", "FONT_STYLE"];
+const FILL_COLOR_SCOPES: &[&str] = &["ALL_FILLS", "FRAME_FILL", "SHAPE_FILL", "TEXT_FILL"];
+const STROKE_COLOR_SCOPES: &[&str] = &["STROKE_COLOR"];
+const WIDTH_HEIGHT_SCOPES: &[&str] = &["WIDTH_HEIGHT"];
+const OPACITY_SCOPES: &[&str] = &["OPACITY"];
+const COLOR_OPACITY_SCOPES: &[&str] = &["COLOR_OPACITY"];
+const TEXT_CONTENT_SCOPES: &[&str] = &["TEXT_CONTENT"];
+const FONT_SIZE_SCOPES: &[&str] = &["FONT_SIZE"];
+const GAP_SCOPES: &[&str] = &["GAP"];
+const FONT_WEIGHT_SCOPES: &[&str] = &["FONT_WEIGHT"];
+const LINE_HEIGHT_SCOPES: &[&str] = &["LINE_HEIGHT"];
+const LETTER_SPACING_SCOPES: &[&str] = &["LETTER_SPACING"];
+const PARAGRAPH_SPACING_SCOPES: &[&str] = &["PARAGRAPH_SPACING"];
+const PARAGRAPH_INDENT_SCOPES: &[&str] = &["PARAGRAPH_INDENT"];
+const CORNER_RADIUS_SCOPES: &[&str] = &["CORNER_RADIUS"];
+const STROKE_FLOAT_SCOPES: &[&str] = &["STROKE_FLOAT"];
+
+fn allowed_scopes(kind: &str) -> &'static [&'static str] {
+    match kind {
+        "color" => COLOR_SCOPES,
+        "number" => NUMBER_SCOPES,
+        "string" => STRING_SCOPES,
+        _ => &[],
+    }
+}
+
+/// Absent scopes show the variable for every field of its kind. `ALL_SCOPES`
+/// does the same. An empty list is hidden from pickers.
+pub fn scope_allows(scopes: Option<&[String]>, path: &str) -> bool {
+    let Some(scopes) = scopes else {
+        return true;
+    };
+    if scopes.iter().any(|scope| scope == "ALL_SCOPES") {
+        return true;
+    }
+    let Some(needed) = property_scopes(path) else {
+        return false;
+    };
+    scopes.iter().any(|scope| needed.contains(&scope.as_str()))
+}
+
+pub fn scopes_valid(kind: &str, scopes: Option<&[String]>) -> bool {
+    let Some(scopes) = scopes else {
+        return true;
+    };
+    let allowed = allowed_scopes(kind);
+    if allowed.is_empty() || scopes.len() > allowed.len() {
+        return false;
+    }
+    let mut seen = BTreeSet::new();
+    scopes
+        .iter()
+        .all(|scope| seen.insert(scope.as_str()) && allowed.contains(&scope.as_str()))
+}
+
+fn property_scopes(path: &str) -> Option<&'static [&'static str]> {
+    if path == "width" || path == "height" || path.starts_with("sizing.") {
+        return Some(WIDTH_HEIGHT_SCOPES);
+    }
+    if path == "opacity" {
+        return Some(OPACITY_SCOPES);
+    }
+    if path == "text" {
+        return Some(TEXT_CONTENT_SCOPES);
+    }
+    if path == "fontSize" {
+        return Some(FONT_SIZE_SCOPES);
+    }
+    if path == "layout.gap" || path == "layout.lineGap" {
+        return Some(GAP_SCOPES);
+    }
+    if path == "textStyle.weight" {
+        return Some(FONT_WEIGHT_SCOPES);
+    }
+    if path == "textStyle.lineHeight" {
+        return Some(LINE_HEIGHT_SCOPES);
+    }
+    if path == "textStyle.letterSpacing" {
+        return Some(LETTER_SPACING_SCOPES);
+    }
+    if path == "textStyle.paragraphSpacing" {
+        return Some(PARAGRAPH_SPACING_SCOPES);
+    }
+    if path == "textStyle.paragraphIndent" {
+        return Some(PARAGRAPH_INDENT_SCOPES);
+    }
+    if path == "cornerRadius" || path.starts_with("radii.") {
+        return Some(CORNER_RADIUS_SCOPES);
+    }
+    if let Some(rest) = path.strip_prefix("fills.") {
+        let mut parts = rest.split('.');
+        return match (parts.next(), parts.next(), parts.next()) {
+            (Some(_), Some("color"), None) => Some(FILL_COLOR_SCOPES),
+            (Some(_), Some("opacity"), None) => Some(COLOR_OPACITY_SCOPES),
+            _ => None,
+        };
+    }
+    if stroke_color_path(path) {
+        return Some(STROKE_COLOR_SCOPES);
+    }
+    if path.strip_prefix("strokes.").is_some_and(|rest| rest.ends_with(".width")) {
+        return Some(STROKE_FLOAT_SCOPES);
+    }
+    None
+}
+
+fn format_bound_number(value: f64) -> String {
+    let text = serde_json::Number::from_f64(value)
+        .map(|number| number.to_string())
+        .unwrap_or_else(|| "0".into());
+    text.strip_suffix(".0").unwrap_or(&text).to_string()
 }
 pub fn set_path(root: &mut Value, path: &str, value: Value) -> Result<(), String> {
     let parts: Vec<_> = path.split('.').collect();
@@ -414,6 +581,7 @@ pub fn validate(doc: &Document) -> Result<(), String> {
             || v.name.len() > 512
             || v.values.len() != c.modes.len()
             || !matches!(v.kind.as_str(), "color" | "number" | "boolean" | "string" | "timing" | "easing")
+            || !scopes_valid(&v.kind, v.scopes.as_deref())
         {
             return Err("Invalid variable".into());
         }
@@ -502,7 +670,7 @@ fn validate_node(s: &DesignSystem, n: &Node) -> Result<(), String> {
     validate_modes(s, &n.variable_modes)?;
     for (path, id) in &n.bindings {
         let v = s.variables.get(id).ok_or("Missing bound variable")?;
-        if !valid_property(path) || v.kind != expected(path) {
+        if !binding_accepts(path, &v.kind) {
             return Err("Variable/property type mismatch".into());
         }
     }
@@ -592,7 +760,11 @@ pub(crate) fn resolve_node(
     }
     for (field, id) in &n.bindings {
         if !overridden(field.split('.').next().unwrap()) {
-            set_path(&mut json, field, value_in(s, id, modes)?)?;
+            let mut resolved = value_in(s, id, modes)?;
+            if field == "text" && let Some(number) = resolved.as_f64() {
+                resolved = Value::String(format_bound_number(number));
+            }
+            set_path(&mut json, field, resolved)?;
         }
     }
     let mut next = serde_json::from_value(json).map_err(|e| e.to_string())?;
@@ -733,6 +905,15 @@ mod mode_scope_tests {
         assert!(valid_property("radii.0") && valid_property("radii.3"));
         assert!(!valid_property("radii.4") && !valid_property("strokes.16.width"));
         assert!(valid_property("strokes.0.width") && valid_property("strokes.15.width"));
+        assert!(valid_property("strokes.0.paint.color") && !valid_property("strokes.16.paint.color"));
+        assert_eq!(binding_kind("strokes.0.paint.color"), Some("color"));
+        assert!(binding_accepts("text", "number") && binding_accepts("text", "string"));
+        assert!(!binding_accepts("width", "timing") && !binding_accepts("width", "easing"));
+        let stroke_only = vec!["STROKE_COLOR".into()];
+        assert!(!scope_allows(Some(&stroke_only), "fills.0.color"));
+        assert!(scope_allows(Some(&stroke_only), "strokes.0.paint.color"));
+        assert!(scope_allows(None, "fills.0.color"));
+        assert!(!scope_allows(Some(&Vec::new()), "fills.0.color"));
         assert!(valid_property("layout.padding.2") && valid_property("cornerRadius"));
         assert!(valid_property("textStyle.paragraphSpacing") && valid_property("sizing.minWidth"));
         assert_eq!(binding_kind("strokes.0.width"), Some("number"));
@@ -858,5 +1039,48 @@ mod mode_scope_tests {
         for context in contexts.values() {
             assert!(Arc::ptr_eq(context.effective.0.as_ref().unwrap(), ancestor));
         }
+    }
+
+    #[test]
+    fn number_text_and_stroke_color_follow_the_active_mode() {
+        let mut doc: Document = serde_json::from_value(json!({
+            "schemaVersion":4,"id":"d","name":"Live bindings",
+            "pages":[{"id":"p","name":"Page","background":"#ffffff","children":["frame","label"]}],
+            "designSystem":{
+                "collections":{"theme":{"name":"Theme","modes":["Mode 1","Mode 2"],"defaultMode":"Mode 1"}},
+                "activeModes":{"theme":"Mode 2"},
+                "variables":{
+                    "gap":{"name":"Gap QA 2","collection":"theme","kind":"number","values":{"Mode 1":42.5,"Mode 2":73}},
+                    "accent":{"name":"Accent QA 4","collection":"theme","kind":"color","scopes":["STROKE_COLOR"],
+                        "values":{"Mode 1":"#ffffff","Mode 2":"#112233"}}
+                }
+            },
+            "nodes":{
+                "frame":{"id":"frame","kind":"frame","width":40,"height":24,"variableModes":{"theme":"Mode 2"},
+                    "strokes":[{"width":1,"paint":{"kind":"solid","color":"#ffffff"}}],
+                    "bindings":{"strokes.0.paint.color":"accent"}},
+                "label":{"id":"label","kind":"text","width":40,"height":24,"text":"73","fontSize":16,
+                    "variableModes":{"theme":"Mode 2"},"bindings":{"text":"gap"}}
+            }
+        }))
+        .unwrap();
+        resolve(&mut doc).unwrap();
+        assert_eq!(doc.nodes["label"].text, "73");
+        assert_eq!(doc.nodes["frame"].strokes[0].paint.color, "#112233");
+        doc.nodes.get_mut("label").unwrap().variable_modes.clear();
+        doc.nodes.get_mut("frame").unwrap().variable_modes.clear();
+        doc.design_system.as_mut().unwrap().active_modes.insert("theme".into(), "Mode 1".into());
+        resolve(&mut doc).unwrap();
+        assert_eq!(doc.nodes["label"].text, "42.5");
+        assert_eq!(doc.nodes["frame"].strokes[0].paint.color, "#ffffff");
+        assert_eq!(doc.nodes["label"].bindings["text"], "gap");
+        assert_eq!(doc.nodes["frame"].bindings["strokes.0.paint.color"], "accent");
+        let opened = crate::binfmt::decode(&crate::binfmt::encode(&doc)).unwrap();
+        assert_eq!(
+            opened.design_system.as_ref().unwrap().variables["accent"].scopes.as_deref(),
+            Some(["STROKE_COLOR".to_string()].as_slice())
+        );
+        assert_eq!(opened.nodes["label"].bindings["text"], "gap");
+        opened.validate().unwrap();
     }
 }

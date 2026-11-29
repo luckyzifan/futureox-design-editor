@@ -2,7 +2,7 @@ import type { ComponentProperty, DesignDocument, Effect, Paint, Stroke } from '.
 import { defaultLayout, defaultSizing, defaultTextStyle, validNodeTransform } from './model'
 import type { FigReceipts } from './import-fig-nodes'
 import { figExportSettings } from './import-fig-properties'
-import { figCollectionModes, figReferenceGuid } from './import-fig-document'
+import { figBindingAccepts, figCollectionModes, figReferenceGuid, figVariableKind } from './import-fig-document'
 import { figInstanceTextFace, figTextCase, type FigInstanceTextLayout } from './import-fig-text'
 const guid = (g: any): string => typeof g === 'string' ? g : g ? `${g.sessionID}:${g.localID}` : ''
 function literal(kind: ComponentProperty['kind'], value: any, ids: Map<string,string>): string | boolean {
@@ -712,18 +712,11 @@ function variableCatalog(records: Map<string, any>) {
       continue
     }
     if(record.type !== 'VARIABLE') continue
-    const resolved = String(record.variableResolvedType || '')
-    kindById.set(id, resolved === 'COLOR' ? 'color' : resolved === 'BOOLEAN' ? 'boolean' : resolved === 'STRING' ? 'string' : 'number')
+    kindById.set(id, figVariableKind(record))
     idByKey.set(id, id)
     if(typeof record.key === 'string' && record.key) idByKey.set(record.key, id)
   }
   return { idByKey, kindById, collectionBySet, collectionModes, modeName }
-}
-
-function bindingKind(path: string) {
-  if(path === 'text') return 'string'
-  if(path === 'visible') return 'boolean'
-  return 'number'
 }
 
 function aliasId(value: any, variables: ReturnType<typeof variableCatalog>) {
@@ -780,7 +773,7 @@ function bindConsumption(entries: any[], prefix: string, fields: Record<string, 
     const paths = consumptionPaths(field, fields, target)
     const bound = aliasId(entry?.variableData?.value, variables)
     const replace = field.startsWith('RECTANGLE_') && field.endsWith('CORNER_RADIUS')
-    if(!paths?.length || !bound || paths.some(path => variables.kindById.get(bound) !== bindingKind(path))) {
+    if(!paths?.length || !bound || paths.some(path => !figBindingAccepts(path, variables.kindById.get(bound) || ''))) {
       warnings?.add(`FIG 实例覆盖 ${prefix}.${field} 暂不能执行，消费表已保留`)
       continue
     }

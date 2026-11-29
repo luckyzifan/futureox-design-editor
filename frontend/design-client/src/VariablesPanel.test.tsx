@@ -8,7 +8,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Editor } from './engine'
-import { blank, node, type DesignDocument } from './model'
+import { blank, node, paint, stroke, type DesignDocument } from './model'
 import { emptySystem } from './design-system'
 import { VariablesPanel } from './VariablesPanel'
 import { DesignTools } from './DesignTools'
@@ -295,4 +295,46 @@ test('explicit multi-layer variable binding includes locked selection and undoes
   for (const id of [layer.id, other.id]) { expect(e.state.doc.nodes[id].bindings?.width).toBe('v1'); expect(e.state.doc.nodes[id].width).toBe(11) }
   expect(e.state.doc.nodes[layer.id].locked).toBe(true)
   click(button('撤销')); expect(e.state.doc).toEqual(before)
+})
+
+test('stroke scopes stay out of fill candidates, can be edited, and timing stays out of width', async () => {
+  const { doc, layer } = fixture()
+  doc.schemaVersion = 36
+  doc.designSystem!.activeModes.theme = 'Dark'
+  layer.strokes = [{ ...stroke(), width: 1, paint: paint('#ffffff') }]
+  const values = { Light: '#ffffff', Dark: '#112233' }
+  const s = doc.designSystem!
+  s.variables.stroke = { name: 'Accent QA 4', collection: 'theme', kind: 'color', scopes: ['STROKE_COLOR'], values }
+  s.variables.fill = { name: 'Accent QA 2', collection: 'theme', kind: 'color', scopes: ['ALL_FILLS'], values: { Light: '#ff0000', Dark: '#00ff00' } }
+  s.variables.open = { name: 'Accent QA 3', collection: 'theme', kind: 'color', values: { Light: '#0000ff', Dark: '#000000' } }
+  s.variables.duration = { name: 'Duration', collection: 'theme', kind: 'timing', values: { Light: 200, Dark: 420 } }
+  s.variables.curve = { name: 'Curve', collection: 'theme', kind: 'easing', values: { Light: 'cubic-bezier(0.5, 0, 0.5, 1)', Dark: 'linear' } }
+  const e = editor(doc); e.select([layer.id]); const before = e.state.doc
+  await act(async () => root.render(<VariablesPanel editor={e} />))
+  const names = () => [...label<HTMLSelectElement>('绑定变量').options].map(option => option.textContent || '')
+  choose('绑定属性', 'fills.0.color')
+  expect(names().some(name => name.includes('Accent QA 4'))).toBe(false)
+  expect(names().some(name => name.includes('Accent QA 2'))).toBe(true)
+  expect(names().some(name => name.includes('Accent QA 3'))).toBe(true)
+  choose('绑定属性', 'strokes.0.paint.color')
+  expect(names().some(name => name.includes('Accent QA 4'))).toBe(true)
+  expect(names().some(name => name.includes('Accent QA 2'))).toBe(false)
+  choose('绑定变量', 'stroke')
+  expect(e.state.doc.nodes[layer.id].bindings?.['strokes.0.paint.color']).toBe('stroke')
+  expect(e.state.doc.nodes[layer.id].strokes[0].paint.color).toBe('#112233')
+  choose('绑定变量', '')
+  expect(e.state.doc.nodes[layer.id].bindings?.['strokes.0.paint.color']).toBeUndefined()
+  choose('绑定属性', 'width')
+  expect(names().some(name => name.includes('Duration') || name.includes('Curve'))).toBe(false)
+  expect(names().some(name => name.includes('Spacing/0000'))).toBe(true)
+  const box = label<HTMLInputElement>('Accent QA 3 描边')
+  act(() => { box.click() })
+  expect(e.state.doc.designSystem!.variables.open.scopes).toEqual(['STROKE_COLOR'])
+  choose('绑定属性', 'fills.0.color')
+  expect(names().some(name => name.includes('Accent QA 3'))).toBe(false)
+  click(button('撤销'))
+  expect(e.state.doc.designSystem!.variables.open.scopes).toBeUndefined()
+  click(button('撤销'))
+  click(button('撤销'))
+  expect(e.state.doc).toEqual(before)
 })

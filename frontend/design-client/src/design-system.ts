@@ -24,6 +24,8 @@ export type DesignSystem = {
       name: string
       collection: string
       kind: VariableKind
+      /** Absent means every field of this kind. An empty list is hidden from pickers. */
+      scopes?: string[]
       values: Record<string, VariableValue>
     }
   >

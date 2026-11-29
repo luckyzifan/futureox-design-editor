@@ -28,6 +28,9 @@
 .variables-panel .variables-table input, .variables-panel .variables-table select { width: 100%; min-width: 0; max-width: none; box-sizing: border-box; margin: 0 0 5px; }
 .variables-panel .variables-table td:first-child { min-width: 160px; }
 .variables-panel .variables-table td:first-child small { display: block; }
+.variables-panel .variables-scopes { margin-top: 4px; }
+.variables-panel .variables-scopes summary { cursor: pointer; color: var(--variables-muted); }
+.variables-panel .variables-scopes label { display: flex; gap: 4px; align-items: center; margin: 2px 0; }
 .variables-panel .variables-group th { font-weight: 600; padding: 8px; background: var(--workspace-selected, #efebff); overflow-wrap: anywhere; }
 .variables-panel .variables-cell { display: grid; }
 .variables-panel .variables-pager { display: flex; gap: 5px; align-items: center; justify-content: flex-end; margin: 8px 0; color: var(--variables-muted); }
