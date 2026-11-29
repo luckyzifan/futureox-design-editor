@@ -2763,6 +2763,9 @@ impl Engine {
             return Err("Invalid GPU viewport".into());
         }
         let doc = self.doc.as_ref().ok_or("Load document first")?;
+        if doc.nodes.values().any(|node| node.paint_projection.is_some()) {
+            return Err("Projective gradient and image paints require CPU rendering".into());
+        }
         let page = doc
             .pages
             .iter()

@@ -252,6 +252,9 @@ pub struct Node {
     /// Coverage for a resolved 3D fill/stroke boundary, regenerated for rendering.
     #[serde(skip)]
     pub(crate) projected_inset_stroke: Option<Box<crate::spatial_material::InsetStroke>>,
+    /// Device-local to authored-local paint mapping, regenerated for rendering.
+    #[serde(skip)]
+    pub(crate) paint_projection: Option<crate::spatial::PaintProjection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vector_brush: Option<Box<crate::vector_brush::VectorBrush>>,
     #[serde(default, skip_serializing_if = "cold_node_vec_is_empty")]
@@ -2063,7 +2066,7 @@ impl Document {
         if seen.len() != self.nodes.len() {
             return Err("Unreachable node".into());
         }
-        if crate::spatial::has_spatial(self) { crate::spatial::projections(self)?; }
+        if crate::spatial::has_spatial(self) { crate::spatial::validate_projections(self)?; }
         crate::repeat::validate_document(self)?;
         crate::components::validate(self)?;
         crate::animation::validate(self)?;

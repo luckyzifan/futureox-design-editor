@@ -120,6 +120,71 @@ impl Plane {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PaintProjection {
+    inverse: [f64; 9],
+    size: [f64; 2],
+}
+
+impl PaintProjection {
+    fn new(size: [f64; 2], quad: [Point; 4]) -> Result<Self, String> {
+        let [a, b, c, d] = quad;
+        let dx1 = b.x - c.x;
+        let dx2 = d.x - c.x;
+        let dx3 = a.x - b.x + c.x - d.x;
+        let dy1 = b.y - c.y;
+        let dy2 = d.y - c.y;
+        let dy3 = a.y - b.y + c.y - d.y;
+        let determinant = dx1 * dy2 - dx2 * dy1;
+        if determinant == 0. || !determinant.is_finite() {
+            return Err("Projected paint requires a nondegenerate plane".into());
+        }
+        let g = (dx3 * dy2 - dx2 * dy3) / determinant;
+        let h = (dx1 * dy3 - dx3 * dy1) / determinant;
+        let forward = [
+            b.x - a.x + g * b.x, d.x - a.x + h * d.x, a.x,
+            b.y - a.y + g * b.y, d.y - a.y + h * d.y, a.y,
+            g, h, 1.,
+        ];
+        let m = forward;
+        let determinant = m[0] * (m[4] * m[8] - m[5] * m[7])
+            - m[1] * (m[3] * m[8] - m[5] * m[6])
+            + m[2] * (m[3] * m[7] - m[4] * m[6]);
+        if determinant == 0. || !determinant.is_finite() {
+            return Err("Projected paint requires an invertible plane".into());
+        }
+        let inverse = [
+            m[4] * m[8] - m[5] * m[7], m[2] * m[7] - m[1] * m[8], m[1] * m[5] - m[2] * m[4],
+            m[5] * m[6] - m[3] * m[8], m[0] * m[8] - m[2] * m[6], m[2] * m[3] - m[0] * m[5],
+            m[3] * m[7] - m[4] * m[6], m[1] * m[6] - m[0] * m[7], m[0] * m[4] - m[1] * m[3],
+        ].map(|value| value / determinant);
+        let projection = Self { inverse, size };
+        if inverse.iter().any(|value| !value.is_finite()) {
+            return Err("Invalid projected paint mapping".into());
+        }
+        for (source, divided) in [(0., 0.), (1., 0.), (1., 1.), (0., 1.)].into_iter().zip(quad) {
+            let point = projection.point(divided);
+            if !point.finite()
+                || (point.x / size[0] - source.0).abs() > 1e-8
+                || (point.y / size[1] - source.1).abs() > 1e-8
+            {
+                return Err("Projected paint mapping failed its corner check".into());
+            }
+        }
+        Ok(projection)
+    }
+
+    pub(crate) fn point(self, point: Point) -> Point {
+        let m = self.inverse;
+        let w = m[6] * point.x + m[7] * point.y + m[8];
+        Point::new(
+            (m[0] * point.x + m[1] * point.y + m[2]) / w * self.size[0],
+            (m[3] * point.x + m[4] * point.y + m[5]) / w * self.size[1],
+        )
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Projection {
@@ -142,12 +207,15 @@ pub(crate) struct Projection {
     pub(crate) appearances: Vec<Appearance>,
     #[serde(skip)]
     pub(crate) inset: Option<spatial_material::InsetAppearance>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) paint_projection: Option<PaintProjection>,
 }
 
 impl Projection {
     pub(crate) fn new(transform: Transform, visible: bool) -> Self {
         Self { transform, visible, hide_fills: false, vector_geometry: None,
-            hide_strokes: false, composed: false, pivot_plane: None, selection_corners: None, appearances: Vec::new(), inset: None }
+            hide_strokes: false, composed: false, pivot_plane: None, selection_corners: None, appearances: Vec::new(), inset: None,
+            paint_projection: None }
     }
 }
 
@@ -180,7 +248,15 @@ pub(crate) fn supports_projected_outline(node: &Node) -> bool {
         || node.kind == "frame" && node.children.is_empty() && !node.graphic
 }
 
-fn project(node: &Node, pose: &Pose, camera: Option<Camera>, page_parent: Transform, color_managed: bool) -> Result<Projection, String> {
+fn project(
+    node: &Node,
+    pose: &Pose,
+    camera: Option<Camera>,
+    page_parent: Transform,
+    color_managed: bool,
+    fonts: Option<&crate::font::Fonts>,
+    defer_text: bool,
+) -> Result<Projection, String> {
     let plane = Plane::new(node, pose);
     let affine = node.transform.concat(plane.xy);
     let mut fallback = Projection::new(node.transform, false);
@@ -226,14 +302,17 @@ fn project(node: &Node, pose: &Pose, camera: Option<Camera>, page_parent: Transf
         return Ok(patch);
     }
 
-    // The outline projects independently from the paint. Paints and styles
-    // that need inverse projective sampling keep their explicit admission gate.
-    if !supports_projected_outline(node)
+    let sampled_fill = node.fills.iter().any(|paint| paint.visible && matches!(paint.kind.as_str(), "linear" | "image"));
+    let deferred_text = node.kind == "text" && fonts.is_none() && defer_text;
+    let text = node.kind == "text" && (deferred_text || fonts.is_some()) && !spatial_material::has_strokes(node);
+    if !(supports_projected_outline(node) || text)
         || !node.children.is_empty() || node.mask || node.clip && node.kind != "frame" || node.path_offset != 0.
         || node.vector_brush.is_some() || node.repeat.is_some()
         || !node.bindings.is_empty() || !node.style_refs.is_empty()
-        || node.fills.iter().any(|p| p.visible && p.kind != "solid")
-        || node.effects.iter().any(|e| e.visible)
+        || node.fills.iter().any(|paint| paint.visible && !matches!(paint.kind.as_str(), "solid" | "linear" | "image"))
+        || node.effects.iter().any(|effect| effect.visible && effect.kind != "shadow")
+        || spatial_material::has_strokes(node)
+            && (sampled_fill || node.effects.iter().any(|effect| effect.visible))
     {
         return Err("Tilt with perspective requires solid vector layers without other enabled effects".into());
     }
@@ -242,6 +321,15 @@ fn project(node: &Node, pose: &Pose, camera: Option<Camera>, page_parent: Transf
     let mut patch=Projection::new(node.transform,true);
     patch.pivot_plane = fallback.pivot_plane;
     patch.selection_corners = selection_corners;
+    if sampled_fill {
+        patch.paint_projection = Some(PaintProjection::new(
+            [node.width, node.height],
+            [tl, tr, br, bl].map(|point| inverse.point(point)),
+        )?);
+    }
+    if deferred_text {
+        return Ok(patch);
+    }
     if spatial_material::has_strokes(node) {
         if color_managed || node.blend != "normal" {
             return Err("Projected strokes require normal SDR compositing".into());
@@ -258,7 +346,12 @@ fn project(node: &Node, pose: &Pose, camera: Option<Camera>, page_parent: Transf
         patch.hide_strokes=true;
         patch.visible=!patch.appearances.is_empty();
     } else {
-        let contours = project_contours(&node.paths()?.0, tolerance, point)?;
+        let path = if node.kind == "text" {
+            fonts.expect("text projection has resident fonts").node_path_shared(node)?
+        } else {
+            std::sync::Arc::new(node.paths()?.0)
+        };
+        let contours = project_contours(&path, tolerance, point)?;
         patch.vector_geometry=Some(outline_geometry(&contours,inverse,node.fill_even_odd())?);
     }
     Ok(patch)
@@ -292,9 +385,29 @@ pub(crate) fn has_spatial(doc: &Document) -> bool {
 }
 
 pub(crate) fn projections(doc: &Document) -> Result<BTreeMap<String, Projection>, String> {
+    projections_with_text(doc, None, false)
+}
+
+pub(crate) fn validate_projections(doc: &Document) -> Result<(), String> {
+    projections_with_text(doc, None, true).map(|_| ())
+}
+
+fn projections_with_text(
+    doc: &Document,
+    fonts: Option<&crate::font::Fonts>,
+    defer_text: bool,
+) -> Result<BTreeMap<String, Projection>, String> {
     let mut result = BTreeMap::new();
     if !has_spatial(doc) { return Ok(result); }
-    fn visit(doc: &Document, id: &str, camera: Option<Camera>, page_parent: Transform, result: &mut BTreeMap<String, Projection>) -> Result<(), String> {
+    fn visit(
+        doc: &Document,
+        id: &str,
+        camera: Option<Camera>,
+        page_parent: Transform,
+        fonts: Option<&crate::font::Fonts>,
+        defer_text: bool,
+        result: &mut BTreeMap<String, Projection>,
+    ) -> Result<(), String> {
         let node = &doc.nodes[id];
         let mut next = camera.map(|mut camera| {
             camera.parent_to_scene = camera.parent_to_scene.concat(node.transform);
@@ -315,7 +428,7 @@ pub(crate) fn projections(doc: &Document) -> Result<BTreeMap<String, Projection>
                 return Ok(());
             }
             let projection = match pose {
-                Some(pose) => project(node, &pose, camera, page_parent, doc.color_management.is_some())?,
+                Some(pose) => project(node, &pose, camera, page_parent, doc.color_management.is_some(), fonts, defer_text)?,
                 None => Projection::new(node.transform,node.visible),
             };
             result.insert(id.to_owned(), projection);
@@ -330,17 +443,17 @@ pub(crate) fn projections(doc: &Document) -> Result<BTreeMap<String, Projection>
             next = None;
         }
         let transform = result.get(id).map_or(node.transform, |patch| patch.transform);
-        for child in &node.children { visit(doc, child, next, page_parent.concat(transform), result)?; }
+        for child in &node.children { visit(doc, child, next, page_parent.concat(transform), fonts, defer_text, result)?; }
         Ok(())
     }
     for page in &doc.pages {
-        for id in &page.children { visit(doc, id, None, Transform::default(), &mut result)?; }
+        for id in &page.children { visit(doc, id, None, Transform::default(), fonts, defer_text, &mut result)?; }
     }
     Ok(result)
 }
 
-pub(crate) fn resolve(doc: &mut Document) -> Result<(), String> {
-    let patches = projections(doc)?;
+pub(crate) fn resolve_with_fonts(doc: &mut Document, fonts: &crate::font::Fonts) -> Result<(), String> {
+    let patches = projections_with_text(doc, Some(fonts), false)?;
     apply_projection(doc, patches)
 }
 
@@ -355,6 +468,7 @@ fn apply_projection(doc: &mut Document, patches: BTreeMap<String, Projection>) -
         node.spatial = None;
         node.transform = projection.transform;
         node.visible = projection.visible;
+        node.paint_projection = projection.paint_projection;
         if projection.hide_fills {
             for paint in &mut node.fills { paint.visible = false; }
         }
@@ -900,5 +1014,291 @@ mod tests {
             }
         }
         assert_eq!((min,max),([99,55],[188,135]));
+    }
+
+    fn issue_1128_options() -> RenderOptions {
+        serde_json::from_value(json!({
+            "pageId":"p","width":300,"height":200,"transparent":true,
+            "view":{"x":0,"y":0,"zoom":1},
+        })).unwrap()
+    }
+
+    fn issue_1128_engine() -> Engine {
+        let mut engine = Engine::new();
+        engine.load_font(include_bytes!(
+            "../../../../frontend/design-client/public/fonts/poppins/v2.000/Poppins-Bold.ttf"
+        )).unwrap();
+        engine
+    }
+
+    fn issue_1128_load_and_render(document: &Value) -> (Engine, Vec<u8>) {
+        let mut engine = issue_1128_engine();
+        engine.load_document(&document.to_string()).unwrap();
+        let bytes = engine.render(&issue_1128_options()).unwrap();
+        (engine, bytes)
+    }
+
+    fn issue_1128_project_source(point: crate::math::Point) -> crate::math::Point {
+        let (sx, cx) = 30_f64.to_radians().sin_cos();
+        let (sy, cy) = 25_f64.to_radians().sin_cos();
+        let x = cy * point.x + 50. * (1. - cy);
+        let y = sx * sy * point.x + cx * point.y + 30. - 50. * sx * sy - 30. * cx;
+        let z = 40. - cx * sy * (point.x - 50.) + sx * (point.y - 30.);
+        let w = 1. - z / 540.;
+        crate::math::Point::new(
+            150. + (x + 60. - 150.) / w,
+            100. + (y + 80. - 100.) / w,
+        )
+    }
+
+    fn issue_1128_source_at_page(page: crate::math::Point) -> crate::math::Point {
+        let (sx, cx) = 30_f64.to_radians().sin_cos();
+        let (sy, cy) = 25_f64.to_radians().sin_cos();
+        let a = page.x - 150.;
+        let b = page.y - 100.;
+        let zx = -cx * sy;
+        let zy = sx;
+        let z0 = 40. - zx * 50. - zy * 30.;
+        let e = 50. * (1. - cy);
+        let f = 30. - 50. * sx * sy - 30. * cx;
+        let m00 = cy + a * zx / 540.;
+        let m01 = a * zy / 540.;
+        let m10 = sx * sy + b * zx / 540.;
+        let m11 = cx + b * zy / 540.;
+        let r0 = a + 90. - e - a * z0 / 540.;
+        let r1 = b + 20. - f - b * z0 / 540.;
+        let determinant = m00 * m11 - m01 * m10;
+        crate::math::Point::new(
+            (r0 * m11 - m01 * r1) / determinant,
+            (m00 * r1 - r0 * m10) / determinant,
+        )
+    }
+
+    fn issue_1128_outline_oracle(document: &Value) -> Value {
+        let mut oracle = document.clone();
+        oracle["nodes"]["parent"].as_object_mut().unwrap().remove("spatial");
+        let shape = oracle["nodes"]["shape"].as_object_mut().unwrap();
+        shape.remove("spatial");
+        shape.insert("kind".into(), json!("vector"));
+        shape.insert("vectorGeometry".into(), json!({"fillRule":"evenodd","fill":[
+            {"move":[-2.752771640693055,-8.860389382591933]},
+            {"line":[95.38216903737631,14.516659450954108]},
+            {"line":[95.70298187422136,69.94031927749359]},
+            {"line":[-8.715022761203684,49.407032973625604]},
+            "close"
+        ]}));
+        oracle
+    }
+
+    fn issue_1128_quantize(value: f32) -> u8 {
+        (value.clamp(0., 1.) * 255.).round_ties_even() as u8
+    }
+
+    #[test]
+    fn issue_1128_linear_gradient_loads_and_projects_its_actual_paint() {
+        let mut document = fixture();
+        document["nodes"]["shape"]["fills"] = json!([{
+            "kind":"linear","color":"#ffffff","angle":0,
+            "stops":[{"offset":0,"color":"#ff0000"},{"offset":1,"color":"#0000ff"}]
+        }]);
+        let (engine, actual) = issue_1128_load_and_render(&document);
+        assert_eq!(engine.authored_document().unwrap(), &serde_json::from_value::<crate::scene::Document>(document.clone()).unwrap());
+        for source in [(12., 15.), (50., 30.), (88., 45.)] {
+            let point = crate::math::Point::new(source.0, source.1);
+            let projected = issue_1128_project_source(point);
+            let recovered = issue_1128_source_at_page(projected);
+            assert!((recovered - point).length() < 1e-9);
+        }
+        let resolved = engine.doc.as_ref().unwrap();
+        let node = &resolved.nodes["shape"];
+        let inverse = node.transform.inverse().unwrap();
+        let projection = node.paint_projection.unwrap();
+        for y in 0..200 {
+            for x in 0..300 {
+                let page = crate::math::Point::new(x as f64 + 0.375, y as f64 + 0.625);
+                let error = (projection.point(inverse.point(page)) - issue_1128_source_at_page(page)).length();
+                assert!(error < 1e-9, "projected paint geometry error {error} at {x},{y}");
+            }
+        }
+        let mut checked = 0;
+        let mut maximum_error = 0;
+        for y in 0..200 {
+            for x in 0..300 {
+                let mut expected = [0_f32; 4];
+                let mut interior = true;
+                for (sx, sy) in [(0.5, 0.5)] {
+                    let source = issue_1128_source_at_page(crate::math::Point::new(
+                        x as f64 + sx, y as f64 + sy,
+                    ));
+                    interior &= (1. ..99.).contains(&source.x) && (1. ..59.).contains(&source.y);
+                    let t = (source.x / 100.).clamp(0., 1.) as f32;
+                    expected[0] = 1. - t;
+                    expected[2] = t;
+                    expected[3] = 1.;
+                }
+                if !interior { continue; }
+                let offset = (y * 300 + x) * 4;
+                assert_eq!(actual[offset + 3], 255);
+                for channel in 0..4 {
+                    maximum_error = maximum_error.max(actual[offset + channel].abs_diff(issue_1128_quantize(expected[channel])));
+                }
+                checked += 1;
+            }
+        }
+        assert!(checked > 1000, "only {checked} independent interior samples");
+        assert!(maximum_error <= 1, "gradient oracle error {maximum_error}");
+    }
+
+    fn issue_1128_image_texel(x: i32, y: i32) -> [f32; 4] {
+        if !(0 .. 4).contains(&x) || !(0 .. 4).contains(&y) { return [0.; 4]; }
+        [
+            ((x * 50 + y * 17) % 256) as f32 / 255.,
+            ((x * 31 + y * 53) % 256) as f32 / 255.,
+            ((x * 79 + y * 11) % 256) as f32 / 255.,
+            1.,
+        ]
+    }
+
+    fn issue_1128_image_uri() -> String {
+        use base64::Engine as _;
+        let mut image = image::RgbaImage::new(4, 4);
+        for y in 0..4 {
+            for x in 0..4 {
+                let texel = issue_1128_image_texel(x, y).map(|channel| (channel * 255.).round_ties_even() as u8);
+                image.put_pixel(x as u32, y as u32, image::Rgba(texel));
+            }
+        }
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(image).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes.into_inner()))
+    }
+
+    #[test]
+    fn issue_1128_image_fill_loads_and_projects_real_decoded_texels() {
+        let mut document = fixture();
+        document["nodes"]["shape"]["fills"] = json!([{
+            "kind":"image","color":"#ffffff","image":issue_1128_image_uri(),"fit":"stretch"
+        }]);
+        let (engine, actual) = issue_1128_load_and_render(&document);
+        assert_eq!(engine.authored_document().unwrap(), &serde_json::from_value::<crate::scene::Document>(document.clone()).unwrap());
+        let mut checked = 0;
+        let mut maximum_error = 0;
+        for y in 0..200 {
+            for x in 0..300 {
+                let mut expected = [0_f32; 4];
+                let mut interior = true;
+                for (sx, sy) in [(0.5, 0.5)] {
+                    let source = issue_1128_source_at_page(crate::math::Point::new(
+                        x as f64 + sx, y as f64 + sy,
+                    ));
+                    interior &= (1. ..99.).contains(&source.x) && (1. ..59.).contains(&source.y);
+                    let qx = (source.x * 0.04).clamp(0.5, 3.5) - 0.5;
+                    let qy = (source.y / 15.).clamp(0.5, 3.5) - 0.5;
+                    let ix = qx.floor() as i32;
+                    let iy = qy.floor() as i32;
+                    let u = (qx - qx.floor()) as f32;
+                    let v = (qy - qy.floor()) as f32;
+                    let texels = [
+                        issue_1128_image_texel(ix, iy), issue_1128_image_texel(ix + 1, iy),
+                        issue_1128_image_texel(ix, iy + 1), issue_1128_image_texel(ix + 1, iy + 1),
+                    ];
+                    for channel in 0..4 {
+                        let sample = crate::sampling::bilinear(texels.map(|texel| texel[channel]), u, v);
+                        expected[channel] = sample;
+                    }
+                }
+                if !interior { continue; }
+                let offset = (y * 300 + x) * 4;
+                assert_eq!(actual[offset + 3], 255);
+                for channel in 0..4 {
+                    maximum_error = maximum_error.max(actual[offset + channel].abs_diff(issue_1128_quantize(expected[channel])));
+                }
+                checked += 1;
+            }
+        }
+        assert!(checked > 1000, "only {checked} independent interior samples");
+        assert!(maximum_error <= 1, "image oracle error {maximum_error}");
+    }
+
+    #[test]
+    fn issue_1128_shadow_stays_in_the_existing_effect_layer() {
+        let mut document = fixture();
+        document["nodes"]["shape"]["effects"] = json!([{
+            "kind":"shadow","visible":true,"radius":4,"x":8,"y":6,
+            "color":"#000000","opacity":0.5
+        }]);
+        let (engine, actual) = issue_1128_load_and_render(&document);
+        assert_eq!(engine.authored_document().unwrap(), &serde_json::from_value::<crate::scene::Document>(document.clone()).unwrap());
+        let (_, expected) = issue_1128_load_and_render(&issue_1128_outline_oracle(&document));
+        assert_eq!(actual, expected);
+        let mut without_shadow = document.clone();
+        without_shadow["nodes"]["shape"]["effects"] = json!([]);
+        let (_, control) = issue_1128_load_and_render(&without_shadow);
+        assert_ne!(actual, control);
+    }
+
+    #[test]
+    fn issue_1128_text_loads_shapes_and_projects_real_glyph_outlines() {
+        let mut document = fixture();
+        let shape = document["nodes"]["shape"].as_object_mut().unwrap();
+        shape.insert("kind".into(), json!("text"));
+        shape.insert("text".into(), json!("3D"));
+        shape.insert("fontSize".into(), json!(28));
+        let (engine, actual) = issue_1128_load_and_render(&document);
+        assert_eq!(engine.authored_document().unwrap(), &serde_json::from_value::<crate::scene::Document>(document.clone()).unwrap());
+
+        let parsed: crate::scene::Document = serde_json::from_value(document.clone()).unwrap();
+        let glyphs = engine.fonts.node_path_shared(&parsed.nodes["shape"]).unwrap();
+        let mut contours = glyphs.flatten(crate::math::Transform::default(), crate::spatial_curve::PAGE_TOLERANCE).unwrap();
+        assert!(contours.iter().map(|contour| contour.points.len()).sum::<usize>() > 10);
+        for point in contours.iter_mut().flat_map(|contour| &mut contour.points) {
+            let projected = issue_1128_project_source(*point);
+            *point = crate::math::Point::new(projected.x - 60., projected.y - 80.);
+        }
+        let geometry = super::outline_geometry(&contours, crate::math::Transform::default(), true).unwrap();
+        let mut oracle = document.clone();
+        oracle["nodes"]["parent"].as_object_mut().unwrap().remove("spatial");
+        let shape = oracle["nodes"]["shape"].as_object_mut().unwrap();
+        shape.remove("spatial");
+        shape.insert("kind".into(), json!("vector"));
+        shape.insert("vectorGeometry".into(), serde_json::to_value(geometry).unwrap());
+        let (_, expected) = issue_1128_load_and_render(&oracle);
+        let mut compared = 0;
+        for y in 1..199 {
+            for x in 1..299 {
+                let offset = (y * 300 + x) * 4;
+                let center = &expected[offset..offset + 4];
+                let stable = (y - 1..=y + 1).all(|ny| (x - 1..=x + 1).all(|nx| {
+                    let index = (ny * 300 + nx) * 4;
+                    &expected[index..index + 4] == center
+                }));
+                if stable {
+                    assert_eq!(&actual[offset..offset + 4], center, "unstable glyph oracle at {x},{y}");
+                    compared += 1;
+                }
+            }
+        }
+        assert!(compared > 10000, "only {compared} stable glyph pixels");
+        assert!(actual.chunks_exact(4).any(|rgba| rgba != [255, 255, 255, 255]));
+    }
+
+    #[test]
+    fn issue_1128_empty_frame_loads_renders_and_does_not_acquire_paint() {
+        let mut document = fixture();
+        document["nodes"]["shape"]["kind"] = json!("frame");
+        let (engine, actual) = issue_1128_load_and_render(&document);
+        assert_eq!(engine.authored_document().unwrap(), &serde_json::from_value::<crate::scene::Document>(document.clone()).unwrap());
+        let (_, expected) = issue_1128_load_and_render(&issue_1128_outline_oracle(&document));
+        assert_eq!(actual, expected);
+
+        document["nodes"]["shape"]["fills"] = json!([]);
+        let (engine, actual) = issue_1128_load_and_render(&document);
+        assert_eq!(engine.authored_document().unwrap(), &serde_json::from_value::<crate::scene::Document>(document.clone()).unwrap());
+        let mut empty = document.clone();
+        empty["nodes"]["parent"].as_object_mut().unwrap().remove("spatial");
+        empty["nodes"]["shape"].as_object_mut().unwrap().remove("spatial");
+        empty["nodes"]["shape"]["visible"] = json!(false);
+        let (_, expected) = issue_1128_load_and_render(&empty);
+        assert_eq!(actual, expected);
     }
 }

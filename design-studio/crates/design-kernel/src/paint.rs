@@ -372,6 +372,7 @@ fn admit_image_pixels(
 }
 struct ImageCoordinates {
     inverse: Transform,
+    projection: Option<crate::spatial::PaintProjection>,
     paint_inverse: Option<Transform>,
     linear_placement: Option<(f64, [f64; 2])>,
     size: [f64; 2],
@@ -417,6 +418,7 @@ impl ImageCoordinates {
         let image = image.map(f64::from);
         Ok(Self {
             inverse,
+            projection: None,
             paint_inverse,
             linear_placement: Self::place_linear_image(paint_inverse, &paint.fit, size, image),
             size,
@@ -428,8 +430,18 @@ impl ImageCoordinates {
         })
     }
 
+    fn with_projection(mut self, projection: Option<crate::spatial::PaintProjection>) -> Self {
+        self.projection = projection;
+        self
+    }
+
+    fn local(&self, device: Point) -> Point {
+        let point = self.inverse.point(device);
+        self.projection.map_or(point, |projection| projection.point(point))
+    }
+
     fn with_sketch_magnification(mut self, matrix: Transform, imported: bool) -> Self {
-        if !imported || self.pattern.is_some() || self.paint_inverse.is_some() {
+        if !imported || self.projection.is_some() || self.pattern.is_some() || self.paint_inverse.is_some() {
             return self;
         }
         let [a, b, c, d, x, y] = matrix.0;
@@ -456,7 +468,7 @@ impl ImageCoordinates {
     fn with_sketch_motion_phase(mut self, matrix: Transform, axis: Option<u8>) -> Self {
         let Some(axis @ 0..=1) = axis else { return self; };
         let [a, b, c, d, x, y] = matrix.0;
-        if b != 0. || c != 0. || self.fit != "stretch" || self.pattern.is_some()
+        if b != 0. || c != 0. || self.fit != "stretch" || self.projection.is_some() || self.pattern.is_some()
             || self.paint_inverse.is_some() || self.size != self.image || a <= 0. || d <= 0.
         {
             return self;
@@ -506,7 +518,7 @@ impl ImageCoordinates {
     /// into the tiling math, so the transform scales/rotates the whole
     /// pattern rather than the single placement.
     fn pattern_uv(&self, device: Point) -> Point {
-        let p = self.inverse.point(device);
+        let p = self.local(device);
         let q = self.paint_inverse.map_or(p, |m| {
             let uv = m.point(Point::new(p.x / self.size[0], p.y / self.size[1]));
             Point::new(uv.x * self.size[0], uv.y * self.size[1])
@@ -519,7 +531,7 @@ impl ImageCoordinates {
     // division, then rounds the complete clamped index exactly once to f32.
     // Keep this order shared with GPU metadata; reassociation changes half bytes.
     fn byte_point(&self, device: Point) -> Point {
-        let p = self.inverse.point(device);
+        let p = self.local(device);
         if self.pattern.is_some() {
             // Pattern phase follows the transform branch's first-texel-centre
             // convention (q = uv·extent − 0.5); the contain margin never
@@ -620,6 +632,9 @@ impl ImageCoordinates {
             ));
         }
         let q = self.linear_point(device);
+        if !q.finite() {
+            return None;
+        }
         let p = Point::new(self.motion_coordinate(0, device, q.x), self.motion_coordinate(1, device, q.y));
         let (iw, ih) = (self.image[0], self.image[1]);
         if self.fit == "contain" && (p.x < 0. || p.y < 0. || p.x >= iw || p.y >= ih) {
@@ -629,7 +644,7 @@ impl ImageCoordinates {
         }
     }
     fn linear_point(&self, device: Point) -> Point {
-        let p = self.inverse.point(device);
+        let p = self.local(device);
         if let Some((ratio, inset)) = self.linear_placement {
             return Point::new((p.x - inset[0]) / ratio, (p.y - inset[1]) / ratio);
         }
@@ -640,6 +655,9 @@ impl ImageCoordinates {
     /// Source y changes along a device scanline. The two-line window then
     /// rereads a source row for every pixel. Pattern fills are not affine.
     fn device_x_moves_source_y(&self) -> bool {
+        if self.projection.is_some() {
+            return true;
+        }
         if self.pattern.is_some() {
             return false;
         }
@@ -1369,6 +1387,7 @@ pub fn image_byte_sampling_field_placed(
 pub(crate) struct GradientCoordinates {
     kind: String,
     inverse: Transform,
+    projection: Option<crate::spatial::PaintProjection>,
     w: f64,
     h: f64,
     angle: f64,
@@ -1385,6 +1404,7 @@ impl GradientCoordinates {
         Ok(Self {
             kind: paint.kind.clone(),
             inverse,
+            projection: None,
             w: size[0],
             h: size[1],
             angle: paint.angle.to_radians(),
@@ -1395,11 +1415,22 @@ impl GradientCoordinates {
             offsets,
         })
     }
+    fn with_projection(mut self, projection: Option<crate::spatial::PaintProjection>) -> Self {
+        self.projection = projection;
+        if projection.is_some() {
+            self.fixed_gradient = None;
+        }
+        self
+    }
     pub(crate) fn locate(&self, device: Point) -> Option<(usize, usize, f32)> {
         if self.offsets.is_empty() {
             return None;
         }
-        let local = self.inverse.point(device);
+        let point = self.inverse.point(device);
+        let local = self.projection.map_or(point, |projection| projection.point(point));
+        if !local.finite() {
+            return None;
+        }
         let uv = Point::new(local.x / self.w, local.y / self.h);
         let uv = self.paint_inverse.map_or(uv, |m| m.point(uv));
         let t = self
@@ -1760,7 +1791,9 @@ impl Sampler {
             // Coordinate compilation and surface must agree on the level, so
             // the selection stays inside the same pure geometry the exported
             // grid compilers use.
-            let level = if images.mips_enabled() {
+            let level = if n.paint_projection.is_some() {
+                0
+            } else if images.mips_enabled() {
                 image_mip_level(
                     samples,
                     m,
@@ -1784,7 +1817,7 @@ impl Sampler {
                     // The large-document editor keeps its PNG in the owned
                     // source directory. Use the same admitted shrink policy
                     // as an inline Sketch bitmap before choosing streamed rows.
-                    let level = if sketch_bitmap && images.settings.is_none() {
+                    let level = if n.paint_projection.is_none() && sketch_bitmap && images.settings.is_none() {
                         sketch_bitmap_mip_level(samples, m, [n.width, n.height], asset.size(), p)?
                     } else {
                         0
@@ -1815,7 +1848,7 @@ impl Sampler {
                     samples,
                     image.size(),
                 )
-                .map(|coords| coords.with_sketch_magnification(m,
+                .map(|coords| coords.with_projection(n.paint_projection).with_sketch_magnification(m,
                     sketch_bitmap && !images.mips_enabled() && images.settings.is_none()
                         && p.image.as_deref().is_some_and(|uri| uri.starts_with("data:"))
                         && p.adjust.is_none())
@@ -1840,7 +1873,7 @@ impl Sampler {
                     [n.width, n.height],
                     m,
                     samples,
-                )?)
+                )?.with_projection(n.paint_projection))
             } else {
                 None
             };
@@ -1934,6 +1967,7 @@ impl Sampler {
     fn half_scale_stretch(&self, image: &SampleImage, device: Point) -> Option<Pixel> {
         let coords = self.image_coordinates.as_ref()?;
         if self.adjust.is_some()
+            || coords.projection.is_some()
             || coords.pattern.is_some()
             || coords.paint_inverse.is_some()
             || !matches!(coords.fit.as_str(), "stretch" | "cover" | "contain")
@@ -2378,7 +2412,7 @@ mod tests {
                 for paint_inverse in [None, Some(Transform([0.7, -0., 0., -1.1, 0.2, 0.4]))] {
                     for size in [[1920., 1080.], [31., 19.], [1e-300, 1e300]] {
                         for image in [[1920., 1080.], [1., 1.], [4_294_967_295., 7.]] {
-                            let coordinates = ImageCoordinates { inverse, paint_inverse, size, image, fit: fit.into(), pattern: None, sketch_integer_magnification: false, sketch_motion_phase: None,
+                            let coordinates = ImageCoordinates { inverse, projection: None, paint_inverse, size, image, fit: fit.into(), pattern: None, sketch_integer_magnification: false, sketch_motion_phase: None,
                                 linear_placement: ImageCoordinates::place_linear_image(paint_inverse, fit, size, image) };
                             for x in [-2_147_483_648., -0.5, -0., 0., f64::from_bits(0.5f64.to_bits() - 1), 0.5, f64::from_bits(0.5f64.to_bits() + 1), 2_147_483_646.875] {
                                 for y in [-1281.875, -0., 0.125, 0.5, 3480.875] {
