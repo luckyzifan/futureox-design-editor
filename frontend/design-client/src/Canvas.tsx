@@ -2307,13 +2307,15 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     const el = host.current!
     const wheelGesture=new WheelCameraGesture()
     let wheelScope=''
-    let lastOutward: { view: typeof state.view; at: number; scope: string; document: typeof state.doc } | undefined
+    let lastOutward: { view: typeof state.view; at: number; handledAt: number; scope: string; document: typeof state.doc } | undefined
     let releaseFrame: number | undefined
     const currentScope = () => `${editor.sessionGeneration}/${editor.state.page}`
     const queueOutwardEnd = (releasedAt: number) => {
       const wheel = lastOutward
+      // The input timestamp proves physical ordering. Navigation quiet
+      // begins when the renderer handles the event, even after a backlog.
       if (!wheel || wheel.scope !== currentScope() || wheel.at > releasedAt ||
-          releasedAt - wheel.at > NAVIGATION_ZOOM_QUIET_MS) return
+          performance.now() - wheel.handledAt > NAVIGATION_ZOOM_QUIET_MS) return
       if (releaseFrame !== undefined) cancelAnimationFrame(releaseFrame)
       releaseFrame = requestAnimationFrame(() => {
         releaseFrame = undefined
@@ -2363,7 +2365,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       scheduleView(next)
       lastOutward = e.isTrusted && !pinch && next.zoom < v.zoom &&
         ((e.ctrlKey && physical.ctrl) || (e.metaKey && physical.meta))
-        ? { view: next, at: e.timeStamp, scope, document: editor.state.doc } : undefined
+        ? { view: next, at: e.timeStamp, handledAt: performance.now(), scope, document: editor.state.doc } : undefined
     }
     el.addEventListener('wheel', wheel, { passive: false })
     const modifiers = (e: KeyboardEvent) => {
