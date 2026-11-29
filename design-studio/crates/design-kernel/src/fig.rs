@@ -20,6 +20,9 @@
 mod components;
 mod document;
 mod properties;
+mod singular;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use singular::{singular_container_decision, SingularRequest};
 
 use crate::math::Transform;
 use crate::scene::{Document, Effect, Node, Page, Paint, Stroke};
@@ -3393,6 +3396,10 @@ pub fn document_from_canvas(
             );
         }
     }
+    // #1343 stores the objectBoundingBox mask at a normalized size with a
+    // zero matrix. Rewrite only that shape, and zero-size singular groups,
+    // before validation. Positive singular layers stay invalid.
+    singular::admit(&mut nodes, &doc.pages, &records);
     doc.nodes = nodes.into();
     let mut document_notes = Vec::new();
     document::import_styles(&mut doc, &records, &importer, &mut document_notes)?;

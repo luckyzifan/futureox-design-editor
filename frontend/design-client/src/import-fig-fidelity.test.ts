@@ -667,6 +667,123 @@ test('legacy FIG unions use stroke-only operands without filling their holes', (
   } finally { engine.free() }
 })
 
+const zeroMatrix = { m00: 0, m01: 0, m02: 0, m10: 0, m11: 0, m12: 0 }
+
+function measuredClip(
+  maskTransform: Record<string, number>,
+  maskSize: { x: number; y: number } = { x: 0.5, y: 1 },
+  mask = true,
+  childTransform?: Record<string, number>,
+) {
+  const solid = (r: number, g: number, b: number) => [{ type: 'SOLID', color: { r, g, b, a: 1 } }]
+  return encoded({
+    type: 'FRAME', name: 'Parent artboard', size: { x: 120, y: 80 }, fillPaints: [],
+  }, {}, [], [
+    { guid: guid(9), type: 'CANVAS', name: 'Internal', internalOnly: true,
+      parentIndex: { guid: guid(1), position: '!' } },
+    { guid: guid(4), type: 'FRAME', resizeToFit: true, name: 'Clip path group',
+      parentIndex: { guid: guid(3), position: 'a' }, size: { x: 0, y: 0 }, fillPaints: [] },
+    { guid: guid(5), type: 'FRAME', resizeToFit: true, name: 'left-half', mask, maskType: 'ALPHA',
+      parentIndex: { guid: guid(4), position: 'a' }, size: maskSize, transform: maskTransform, fillPaints: [] },
+    { guid: guid(6), type: 'RECTANGLE', name: 'Mask fill', parentIndex: { guid: guid(5), position: 'a' },
+      size: { x: 0.5, y: 1 }, fillPaints: solid(1, 1, 1), ...(childTransform ? { transform: childTransform } : {}) },
+    { guid: guid(7), type: 'FRAME', resizeToFit: true, name: 'Content group',
+      parentIndex: { guid: guid(4), position: 'b' }, size: { x: 120, y: 80 }, fillPaints: [] },
+    { guid: guid(8), type: 'RECTANGLE', name: 'Content fill', parentIndex: { guid: guid(7), position: 'a' },
+      size: { x: 120, y: 80 }, fillPaints: solid(1, 0, 0) },
+  ])
+}
+
+test('a normalized objectBoundingBox mask with a zero matrix opens and clips the following object', () => {
+  const bytes = measuredClip(zeroMatrix)
+  const originalBytes = bytes.slice()
+  const result = importFig(bytes, 'Synthetic object bounding box clip')
+  validateDocument(result.document)
+  const named = (name: string) => Object.values(result.document.nodes).find(node => node.name === name)!
+  const mask = named('left-half')
+  const content = named('Content group')
+  expect(result.document.pages.map(page => page.name).sort()).toEqual(['Internal', 'Page'])
+  expect(Object.keys(result.document.nodes)).toHaveLength(6)
+  expect(mask).toMatchObject({ width: 0.5, height: 1, mask: true, transform: [120, 0, 0, 80, 0, 0] })
+  expect(mask.children).toHaveLength(1)
+  expect(result.warnings.some(warning => warning.includes('left-half') && warning.includes('0.5×1') &&
+    warning.includes('120×80') && warning.includes('userSpaceOnUse') && warning.includes('重新导入'))).toBe(true)
+  const receipts = result.document.designSystem?.sketchContainers?.nodeMetadata as
+    Record<string, { bindings: Record<string, string> }>
+  expect(receipts[mask.id].bindings.figUntranslated).toContain('[0,0,0,0,0,0]')
+  expect(receipts[mask.id].bindings.figUntranslated).toContain('userSpaceOnUse')
+  const saved = forma_encode_json(JSON.stringify(result.document))
+  expect(JSON.parse(forma_decode_json(saved))).toEqual(result.document)
+  expect(bytes).toEqual(originalBytes)
+  const page = result.document.pages.find(item => item.name === 'Page')!
+  const engine = new VectorEngine()
+  try {
+    engine.load_document(JSON.stringify(result.document))
+    const pixels = engine.render_rgba(JSON.stringify({
+      pageId: page.id, width: 120, height: 80, view: { x: 0, y: 0, zoom: 1 }, transparent: true,
+    }))
+    const pixel = (x: number, y: number) => [...pixels.subarray((y * 120 + x) * 4, (y * 120 + x) * 4 + 4)]
+    expect(pixel(20, 40)).toEqual([255, 0, 0, 255])
+    expect(pixel(90, 40)).toEqual([0, 0, 0, 0])
+    expect(content.width).toBe(120)
+  } finally { engine.free() }
+})
+
+test('a singular normalized mask child stays inside the mapped mask', () => {
+  const result = importFig(measuredClip(zeroMatrix, { x: 0.5, y: 1 }, true, zeroMatrix))
+  validateDocument(result.document)
+  const child = Object.values(result.document.nodes).find(node => node.name === 'Mask fill')!
+  expect(child.transform).toEqual([1, 0, 0, 1, 0, 0])
+  expect(result.warnings.some(warning => warning.includes('Mask fill') && warning.includes('userSpaceOnUse'))).toBe(true)
+})
+
+test('an editable page after the normalized mask can be changed and reopened', () => {
+  const extra = encoded({
+    type: 'FRAME', name: 'Parent artboard', size: { x: 120, y: 80 }, fillPaints: [],
+  }, {}, [], [
+    { guid: guid(4), type: 'FRAME', resizeToFit: true, name: 'Clip path group',
+      parentIndex: { guid: guid(3), position: 'a' }, size: { x: 0, y: 0 }, fillPaints: [] },
+    { guid: guid(5), type: 'FRAME', resizeToFit: true, name: 'left-half', mask: true, maskType: 'ALPHA',
+      parentIndex: { guid: guid(4), position: 'a' }, size: { x: 0.5, y: 1 }, transform: zeroMatrix, fillPaints: [] },
+    { guid: guid(6), type: 'RECTANGLE', name: 'Mask fill', parentIndex: { guid: guid(5), position: 'a' },
+      size: { x: 0.5, y: 1 }, fillPaints: [{ type: 'SOLID', color: { r: 1, g: 1, b: 1, a: 1 } }] },
+    { guid: guid(7), type: 'FRAME', resizeToFit: true, name: 'Content group',
+      parentIndex: { guid: guid(4), position: 'b' }, size: { x: 120, y: 80 }, fillPaints: [] },
+    { guid: guid(8), type: 'RECTANGLE', name: 'Content fill', parentIndex: { guid: guid(7), position: 'a' },
+      size: { x: 120, y: 80 }, fillPaints: [{ type: 'SOLID', color: { r: 1, g: 0, b: 0, a: 1 } }] },
+    { guid: guid(10), type: 'CANVAS', name: 'Editable following page',
+      parentIndex: { guid: guid(1), position: 'b' } },
+    { guid: guid(11), type: 'RECTANGLE', name: 'Following page rectangle',
+      parentIndex: { guid: guid(10), position: 'a' }, size: { x: 32, y: 20 },
+      fillPaints: [{ type: 'SOLID', color: { r: 0, g: 0, b: 1, a: 1 } }] },
+  ])
+  const originalBytes = extra.slice()
+  const result = importFig(extra)
+  validateDocument(result.document)
+  expect(extra).toEqual(originalBytes)
+  const workingCopy = createImportedCopy(result.document)
+  const reopened = prepareDocumentForEditing(JSON.parse(forma_decode_json(forma_encode_json(JSON.stringify(workingCopy)))))
+  validateDocument(reopened)
+  const following = Object.values(reopened.nodes).find(node => node.name === 'Following page rectangle')!
+  const editor = new Editor(reopened)
+  try {
+    editor.change('Edit following page', doc => { doc.nodes[following.id].width = 48 })
+    expect(editor.state.doc.nodes[following.id].width).toBe(48)
+    editor.undo()
+    expect(editor.state.doc.nodes[following.id].width).toBe(32)
+    editor.redo()
+    expect(editor.state.doc.nodes[following.id].width).toBe(48)
+  } finally { editor.dispose() }
+})
+
+test('positive singular layers and invertible normalized masks keep the existing admission boundary', () => {
+  expect(() => validateDocument(importFig(measuredClip(zeroMatrix, { x: 10, y: 10 })).document)).toThrow('图层数据无效')
+  expect(() => validateDocument(importFig(measuredClip(zeroMatrix, { x: 0.5, y: 1 }, false)).document)).toThrow('图层数据无效')
+  const invertible = importFig(measuredClip({ m00: 1, m01: 0, m02: 0, m10: 0, m11: 1, m12: 0 }))
+  validateDocument(invertible.document)
+  expect(invertible.warnings.some(warning => warning.includes('userSpaceOnUse'))).toBe(false)
+})
+
 test('legacy FIG instances retain the outer ring of a union with a collapsed stroke interior', () => {
   const strokePaints = [{ type: 'SOLID', color: { r: 0, g: 0, b: 1, a: 1 } }]
   const { document } = importFig(encoded({

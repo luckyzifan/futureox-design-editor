@@ -590,6 +590,16 @@ mod wasm {
         let size = (width.is_finite() && height.is_finite()).then_some([width, height]);
         serde_json::to_string(&fig::progressive_background_import(&effect, size, kind)).map_err(|e| JsValue::from_str(&e.to_string()))
     }
+    /// Shared admission for a singular FIG container. `null` keeps the source matrix.
+    #[wasm_bindgen]
+    pub fn fig_singular_container_json(query: &str) -> Result<String, JsValue> {
+        if query.len() > 2_000_000 {
+            return Err(JsValue::from_str("FIG singular container query is too large"));
+        }
+        let request: fig::SingularRequest = serde_json::from_str(query).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let decision = fig::singular_container_decision(&request);
+        serde_json::to_string(&decision).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
     #[wasm_bindgen]
     pub fn decode_fig_network_json(bytes:&[u8],sx:f64,sy:f64)->Result<String,JsValue>{
         let decoded=fig_geometry::decode_network(bytes,sx,sy).map_err(|e|JsValue::from_str(&e))?;
