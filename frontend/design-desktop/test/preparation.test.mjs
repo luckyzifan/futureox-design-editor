@@ -159,7 +159,7 @@ test('host admission is shared across sessions and cancellation retains clones u
 test('pose transport binds one native interaction owner and retains the physical cancellation fence',async()=>{
  const port=new EventEmitter(),sent=[],transfers=[],jobs=[],cancels=[]
  let resolve,valid=true,retired=0
- Object.assign(port,{start(){},close(){this.emit('close')},postMessage(value,transfer){if(transfer?.some(item=>item instanceof ArrayBuffer))throw new TypeError('Port at index 0 is not a valid port');sent.push(value);transfers.push(transfer||[])}})
+ Object.assign(port,{start(){},close(){this.emit('close')},postMessage(value,transfer){if(transfer?.some(item=>item instanceof ArrayBuffer))throw new TypeError('Port at index 0 is not a valid port');sent.push(structuredClone(value));transfers.push(transfer||[])}})
  const worker={request(request){jobs.push(request);return new Promise(done=>{resolve=done})},cancel:id=>cancels.push(id)}
  bindPosePreparationPort(port,worker,()=>valid,()=>{retired++;valid=false})
  const send=data=>port.emit('message',{data})
@@ -174,7 +174,7 @@ test('pose transport binds one native interaction owner and retains the physical
  const packetBytes=new Uint8Array([3,4]);resolve({value:packetBytes,unpackedPoseBytes:8*1024*1024,packedPoseSplit:1})
  await new Promise(done=>setImmediate(done));assert.equal(sent.at(-1).value[0],3)
  assert.equal(sent.at(-1).unpackedPoseBytes,8*1024*1024);assert.equal(sent.at(-1).packedPoseSplit,1)
- assert.deepEqual(transfers.at(-1),[]);assert.equal(packetBytes.byteLength,2)
+ assert.deepEqual(transfers.at(-1),[]);assert.deepEqual(sent.at(-1).value,new Uint8Array([3,4]));assert.equal(packetBytes.byteLength,0)
  send(packet);assert.match(sent.at(-1).error,/Invalid/);assert.equal(jobs.length,1)
  const patch={id:5,lane:'interaction',method:'apply_document_patch_with_damage',args:['{"fields":{},"nodes":{}}']}
  send({...patch,lane:'canvas'});assert.match(sent.at(-1).error,/Invalid/)
@@ -253,6 +253,15 @@ test('an event-target pose port moves an exact buffer and keeps a pooled subview
     assert.equal(floats.buffer.byteLength, 16)
     const text = await send({ id: 5, lane: 'interaction', method: 'apply_document_patch_with_damage', args: ['{"fields":{},"nodes":{}}'] }, 'paint damage')
     assert.equal(text.value, 'paint damage')
+    const exactBuffer = Buffer.allocUnsafeSlow(8)
+    exactBuffer.set([1, 2, 3, 4, 5, 6, 7, 8])
+    const bufferReply = await send({ id: 6, lane: 'interaction', method: 'compile_gpu_packet', args: ['{}'] }, exactBuffer)
+    assert.deepEqual(bufferReply.value, new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]))
+    assert.equal(exactBuffer.byteLength, 0)
+    const exactFloats = new Float32Array([1.5, -3])
+    const exactFloatReply = await send({ id: 7, lane: 'interaction', method: 'compile_gpu_packet', args: ['{}'] }, exactFloats)
+    assert.deepEqual(exactFloatReply.value, new Float32Array([1.5, -3]))
+    assert.equal(exactFloats.byteLength, 0)
   } finally { port.close() }
 })
 
@@ -265,7 +274,7 @@ test('a desktop pose port delivers an exact buffer when ArrayBuffer transfer is 
     close() { this.emit('close') },
     postMessage(value, transfer) {
       if (transfer?.some(item => item instanceof ArrayBuffer)) throw new TypeError('Port at index 0 is not a valid port')
-      sent.push(value)
+      sent.push(structuredClone(value))
     },
   })
   let resolve
@@ -284,13 +293,14 @@ test('a desktop pose port delivers an exact buffer when ArrayBuffer transfer is 
   assert.equal(reply.value[reply.value.byteLength - 1], 8)
   assert.equal(reply.value.byteLength, 256 * 1024)
   assert.equal(reply.compileStats.compilations, 1)
-  assert.equal(packet.byteLength, 256 * 1024)
-  assert.equal(packet[0], 9)
+  assert.equal(packet.byteLength, 0)
+  assert.notEqual(reply.value.buffer, packet.buffer)
 })
 
 test('a rejecting port pays one transfer throw and still sends exact pooled bytes', async () => {
   const port = new EventEmitter()
   const sent = []
+  const thrown = []
   let attempts = 0
   Object.assign(port, {
     start() {},
@@ -298,9 +308,10 @@ test('a rejecting port pays one transfer throw and still sends exact pooled byte
     postMessage(value, transfer) {
       if (transfer?.some(item => item instanceof ArrayBuffer)) {
         attempts++
+        thrown.push(transfer[0].byteLength)
         throw new TypeError('Port at index 0 is not a valid port')
       }
-      sent.push(value)
+      sent.push(structuredClone(value))
     },
   })
   let resolve
@@ -315,6 +326,7 @@ test('a rejecting port pays one transfer throw and still sends exact pooled byte
   }
   assert.equal(retired, 0)
   assert.equal(attempts, 1)
+  assert.deepEqual(thrown, [1])
   assert.deepEqual(sent.at(-1).value, new Uint8Array([7, 7, 7, 7, 7, 7, 7, 7]))
   assert.equal(sent.at(-1).value.byteOffset, 0)
   assert.equal(sent.at(-1).value.buffer.byteLength, 8)
@@ -331,5 +343,10 @@ test('pose packet buffers move across a message port without a second byte copy'
   const message = await received
   assert.deepEqual([...message.value], [9, 8, 7, 6, 5, 4])
   assert.equal(value.byteLength, 0)
+  const exact = Buffer.allocUnsafeSlow(4)
+  exact.set([1, 2, 3, 4])
+  assert.deepEqual(poseReplyTransfers({ value: exact }), [exact.buffer])
+  assert.deepEqual(poseReplyTransfers({ value: Buffer.allocUnsafe(64).subarray(8, 16) }), [])
+  assert.deepEqual(poseReplyTransfers({ value: 'paint damage' }), [])
   port1.close(); port2.close()
 })
