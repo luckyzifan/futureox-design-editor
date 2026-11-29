@@ -34,10 +34,13 @@
 
 ## Watch a real session
 
-[Watch the 18-second desktop recording (MP4)](docs/assets/editor-demo.mp4)
+<a href="docs/assets/editor-demo.mp4"><img src="docs/assets/workspace.png" alt="Play the 18-second desktop recording of Futureox Design" width="100%"></a>
+
+[Play editor-demo.mp4](docs/assets/editor-demo.mp4)
 
 <p align="center"><sub>
 Electron 44.7.0 on Ubuntu 24.04, with no display GPU. The clip starts at Home, creates a design, opens the built-in exploration canvas, pans, zooms from 87.8% to 125%, selects the star, and drags it. The status chip stays on CPU. Export is not in this clip.
+Opening the MP4 plays it on GitHub's file page. An inline player on this README needs the file dropped in the website editor; that upload is not available from the token used here.
 <a href="docs/assets/README.md">Capture notes</a>.
 </sub></p>
 

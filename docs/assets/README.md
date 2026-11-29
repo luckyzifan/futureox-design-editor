@@ -12,6 +12,8 @@ An original vector cover using the existing Futureox mark, indigo palette, and p
 
 An 18-second H.264 recording of the live Electron window. It is not a slideshow, a mock, or a stitched set of stills.
 
+GitHub's README renderer does not play a committed MP4 inline. A relative `video` tag is stripped, and image syntax points an `img` at the file. The file page for this MP4 does play it. An inline README player requires a `user-attachments` URL from the website editor. `POST /upload/policies/assets` with this environment's token returned HTTP 422, so that URL was not created.
+
 What the clip shows, in order:
 
 1. The local Home screen on a fresh profile.

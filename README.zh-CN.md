@@ -34,10 +34,13 @@
 
 ## 看一段真实操作
 
-[观看 18 秒桌面录像（MP4）](docs/assets/editor-demo.mp4)
+<a href="docs/assets/editor-demo.mp4"><img src="docs/assets/workspace.png" alt="播放 Futureox Design 的 18 秒桌面录像" width="100%"></a>
+
+[播放 editor-demo.mp4](docs/assets/editor-demo.mp4)
 
 <p align="center"><sub>
 Ubuntu 24.04 上的 Electron 44.7.0，这台机器没有可用的显示 GPU。录像从首页开始，新建设计，打开内置探索画布，平移，从 87.8% 放大到 125%，选中星形并拖动。状态标记一直是 CPU。这段录像没有演示导出。
+打开 MP4 会在 GitHub 的文件页播放。README 里的内嵌播放器只能由网页编辑器拖入文件生成；这里使用的令牌做不到那次上传。
 <a href="docs/assets/README.md">录制说明</a>。
 </sub></p>
 
