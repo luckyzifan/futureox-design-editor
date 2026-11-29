@@ -6,7 +6,7 @@ import { sketchBooleanCommands, sketchBooleanCommandIds } from './sketch-boolean
 export type ShortcutProfile = 'figma-like' | 'sketch-like'
 export type ShortcutPlatform = 'mac' | 'windows' | 'linux'
 export type ShortcutAction = EditorCommand | 'opacity-digit' | 'toggle-lock' | 'toggle-visibility' | 'open-command-search' | 'open-quick-insert' | 'open-layer-find' | 'toggle-layout-guides' | 'toggle-pixel-grid' | 'toggle-pixel-snapping' | 'select-parent' | 'open-shortcut-reference' | 'keyboard-box-select' | 'decrease-font-size' | 'increase-font-size' | 'decrease-font-weight' | 'increase-font-weight' | 'decrease-letter-spacing' | 'increase-letter-spacing' | 'decrease-line-height' | 'increase-line-height' | 'toggle-text-underline' | 'text-bullet-list' | 'text-numbered-list'
-export type ShortcutContext = { profile: ShortcutProfile; platform: ShortcutPlatform; desktop?: boolean; uiMode?: UiMode; keyboardLayout?: FigmaKeyboardLayout }
+export type ShortcutContext = { profile: ShortcutProfile; platform: ShortcutPlatform; desktop?: boolean; uiMode?: UiMode; keyboardLayout?: FigmaKeyboardLayout; figmaDraw?: boolean }
 export type ShortcutBinding = { command: ShortcutAction; combo: string; repeat?: boolean; preserveFrameContents?: true; physicalCode?: string }
 export type ShortcutKey = Pick<KeyboardEvent, 'key' | 'code' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'repeat' | 'isComposing' | 'defaultPrevented'> & { keyCode?: number; getModifierState?: (key: string) => boolean }
 export function shortcutProfileForUiMode(mode: UiMode): ShortcutProfile {
@@ -53,9 +53,12 @@ const figmaBindings: ShortcutBinding[] = [
 /** Bindings belong to the active editor layout; portable editing keys are shared. */
 const bindingCache = new Map<string, readonly ShortcutBinding[]>()
 export function shortcutBindings(context: ShortcutContext): readonly ShortcutBinding[] {
-  const { profile, platform, desktop = false, uiMode } = shortcutContextForLayout(context)
+  const layout = shortcutContextForLayout(context)
+  const { profile, platform, desktop = false, uiMode } = layout
+  // Design is the default Figma toolbelt. Draw is the documented exception that keeps B on the brush.
+  const figmaDraw = layout.figmaDraw === true
   const keyboardLayout = context.keyboardLayout ?? (uiMode === 'figma' ? interfacePreference.getSnapshot().figmaKeyboardLayout : 'us-qwerty')
-  const cacheKey = `${profile}:${platform}:${desktop}:${uiMode ?? ''}:${keyboardLayout}`
+  const cacheKey = `${profile}:${platform}:${desktop}:${uiMode ?? ''}:${keyboardLayout}:${figmaDraw ? 'draw' : 'design'}`
   const cached = bindingCache.get(cacheKey)
   if (cached) return cached
   const tools = new Map<string, string | undefined>(TOOL_COMMANDS.filter(c => c.tool && c.shortcut).map(c => [c.id, c.shortcut]))
@@ -68,6 +71,12 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
   if (uiMode === 'sketch' || !uiMode && profile === 'sketch-like') {
     for (const command of ['set-tool-brush', 'set-tool-annotate', 'set-tool-cut']) tools.delete(command)
   } else bindings.push(...figmaBindings)
+  // Figma Design: B selects Code (the code-block tool). The same account's Draw mode still uses B for the brush.
+  // https://help.figma.com/hc/en-us/articles/44193259600535-Code-layers-in-Figma-Design
+  if (profile === 'figma-like' && uiMode !== 'sketch' && !figmaDraw) {
+    tools.delete('set-tool-brush')
+    tools.set('set-tool-code-block', 'B')
+  }
   if (uiMode === 'sketch') for (const command of sketchBooleanCommandIds) {
     const { letter } = sketchBooleanCommands[command]
     bindings.push({ command, combo: `Mod+Alt+${letter}`, physicalCode: `Key${letter}` })
