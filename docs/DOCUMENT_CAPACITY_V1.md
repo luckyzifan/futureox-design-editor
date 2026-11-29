@@ -11,11 +11,13 @@ sidecar and WASM. Unknown runtimes use a conservative fallback.
 `CORE_DOCUMENT_MEMORY_BYTES` is trusted launch policy, not authored metadata or
 an MCP/renderer operation. The host forwards its exact admitted value to owned
 children so changing free RAM cannot change limits halfway through an edit/save.
-A serialized-document allowance of one sixteenth of this working budget leaves
+A serialized-document allowance of one eighth of this working budget leaves
 headroom for simultaneous JSON, native model, staging and history representations.
 This factor is a heuristic, not a measured RSS guarantee or protection against
-all concurrent system memory pressure. The user can still encounter a clear,
-non-mutating resource refusal on a constrained machine.
+all concurrent system memory pressure. One eighth admits the expanded editable
+form of a real component file that is about 102 MiB and 38,323 nodes inside a
+1 GiB working session. The user can still encounter a clear, non-mutating
+resource refusal on a constrained machine.
 
 ## Private desktop wire protocol
 

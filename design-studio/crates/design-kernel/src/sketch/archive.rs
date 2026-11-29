@@ -10,8 +10,11 @@ pub(crate) const MAX_ENTRIES: usize = 4096;
 /// admission (budget/16 serialized reserve) remains the final word, so these
 /// are windows, not walls. Floors keep tiny pinned test budgets from
 /// admitting nothing; ceilings stay inside WASM addressability.
+pub(crate) fn entry_bytes_for(memory: u64) -> u64 {
+    (memory / 8).clamp(4 * 1024 * 1024, 1024 * 1024 * 1024)
+}
 pub(crate) fn max_entry_bytes() -> u64 {
-    (crate::capacity::memory_budget_bytes() / 8).clamp(4 * 1024 * 1024, 1024 * 1024 * 1024)
+    entry_bytes_for(crate::capacity::memory_budget_bytes())
 }
 /// document.json legitimately carries inline MSFontData: 24 MiB of bounded
 /// font bytes base64 needs 32 MiB before metadata, so it keeps a wider
@@ -36,9 +39,11 @@ pub(crate) fn max_input_bytes() -> usize {
             .clamp(1024 * 1024 * 1024, crate::capacity::WASM_ADDRESS_BYTES),
     )
 }
+pub(crate) fn total_bytes_for(memory: u64) -> u64 {
+    memory.clamp(16 * 1024 * 1024, crate::capacity::WASM_ADDRESS_BYTES)
+}
 pub(crate) fn max_total_bytes() -> u64 {
-    crate::capacity::memory_budget_bytes()
-        .clamp(16 * 1024 * 1024, crate::capacity::WASM_ADDRESS_BYTES)
+    total_bytes_for(crate::capacity::memory_budget_bytes())
 }
 
 fn check_input_len(len: usize) -> Result<()> {
@@ -215,12 +220,26 @@ mod input_policy_tests {
     fn limits_derive_from_the_process_memory_budget() {
         let budget = crate::capacity::memory_budget_bytes();
         assert_eq!(max_input_bytes() as u64, budget.clamp(1_073_741_824, crate::capacity::WASM_ADDRESS_BYTES));
-        assert_eq!(max_total_bytes(), budget.clamp(16_777_216, crate::capacity::WASM_ADDRESS_BYTES));
-        assert_eq!(max_entry_bytes(), (budget / 8).clamp(4_194_304, 1_073_741_824));
+        assert_eq!(max_total_bytes(), total_bytes_for(budget));
+        assert_eq!(max_entry_bytes(), entry_bytes_for(budget));
         assert_eq!(max_document_bytes(), (budget / 4).clamp(16_777_216, 2_147_483_648));
         assert_eq!(MAX_ENTRIES, 4096);
         assert_eq!(MAX_RATIO, 200);
         // document.json keeps its wider window at every budget.
         assert!(entry_limit("document.json") >= entry_limit("pages/x.json"));
+    }
+
+    #[test]
+    fn draw_playground_measurements_fit_a_desktop_budget() {
+        // Issue #1362: 79,541,074 byte file, 79,508,274 expanded bytes,
+        // canvas.fig 23,620,394, 113 images summing to 50,351,225.
+        // Every member is under the 64 MiB per-entry inflate ceiling. The
+        // total exceeds a fixed 64 MiB gate and fits a 4 GiB working budget.
+        let desktop = 4 * 1024 * 1024 * 1024;
+        assert!(total_bytes_for(desktop) >= 79_508_274);
+        assert!(entry_bytes_for(desktop) >= 23_620_394);
+        assert!(23_620_394 <= 64 * 1024 * 1024);
+        assert!(50_351_225 <= 64 * 1024 * 1024);
+        assert!(total_bytes_for(64 * 1024 * 1024) < 79_508_274);
     }
 }

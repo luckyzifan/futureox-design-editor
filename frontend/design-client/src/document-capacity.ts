@@ -1,8 +1,8 @@
 /** Resource admission, never document metadata or an automation permission.
- * The 16x reserve is a conservative heuristic, not an application RSS promise.
+ * The 8x reserve is a heuristic, not an application RSS promise.
  * The pinned budget is shared by the main thread, preparation and rendering.
  */
-export const DOCUMENT_REPRESENTATION_RESERVE = 16
+export const DOCUMENT_REPRESENTATION_RESERVE = 8
 export const WASM_ADDRESS_BYTES = 2 ** 32
 export const UNKNOWN_RUNTIME_MEMORY_BYTES = 512 * 1024 * 1024
 export type DocumentCapacity = Readonly<{ memoryBytes: number; documentBytes: number; nodeCount: number; pageCount: number; source: string }>
