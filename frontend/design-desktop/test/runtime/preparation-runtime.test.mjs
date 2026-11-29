@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFile } from 'node:fs/promises'
+import { availableParallelism } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { NativePreparation } from '../../src/preparation.mjs'
 import { decodeFrameValue } from '../../../design-client/src/kernel/gpu/frame-wire.ts'
 const bindings=process.env.DESIGN_WASM_BINDINGS
   ?pathToFileURL(process.env.DESIGN_WASM_BINDINGS+'/design_kernel.js')
   :new URL('../../../design-client/src/generated/design-kernel/design_kernel.js',import.meta.url)
-const {default:initialize,VectorEngine}=await import(bindings)
+const {default:initialize,VectorEngine,unpack_native_pose_packet}=await import(bindings)
 const core=new URL('../../../../',import.meta.url)
 const executable=process.platform==='win32'?'design-prepare.exe':'design-prepare'
 const binary=process.env.DESIGN_PREPARE_BINARY||fileURLToPath(new URL(`design-studio/target/debug/${executable}`,core))
@@ -117,4 +118,46 @@ test('missing native executable fails promptly and retires the host worker',asyn
  const host=new NativePreparation(binary+'-missing',fontPath)
  try{await assert.rejects(host.request({lane:'canvas',method:'warm_resources',args:[]}),/ENOENT/)}
  finally{await host.close()}
+})
+
+test('large native pose blocks decode to the legacy packet and reject invalid boundaries', {
+  skip: process.platform !== 'darwin' || availableParallelism() < 4,
+}, async () => {
+  const host = new NativePreparation(binary, fontPath)
+  const call = (method, args) => host.request({ lane: 'interaction', method, args })
+  const nodes = Object.fromEntries(Array.from({ length: 48 }, (_, index) => {
+    const id = 'ellipse-' + index
+    return [id, {
+      id, kind: 'ellipse', width: 120 + index * .7, height: 420 + index * .3,
+      transform: [1, 0, 0, 1, 15 + index * .43, 10 + index * .21],
+      fills: [{ kind: 'solid', color: '#3159a1' }],
+    }]
+  }))
+  const document = {
+    schemaVersion: 1, id: 'large-pose', name: 'Large pose', nodes,
+    pages: [{ id: 'p', name: 'Page', children: Object.keys(nodes), background: '#ffffff' }],
+  }
+  const options = JSON.stringify({
+    pageId: 'p', width: 600, height: 770, view: { x: .375, y: -.125, zoom: 1.6 },
+    captureViewport: { x: 0, y: 0, w: 600, h: 770 }, rasterProfile: 'analytic',
+    frameResources: { clippedPoseTransport: true, ranges: [] },
+  })
+  try {
+    const loaded = await call('load_document', [JSON.stringify(document)])
+    assert.equal(loaded.error, undefined)
+    const single = await call('compile_gpu_packet', [options])
+    assert.equal(single.error, undefined)
+    assert.ok(single.unpackedPoseBytes >= 8 * 1024 * 1024)
+    assert.equal(single.packedPoseSplit, undefined)
+    const two = await call('compile_gpu_packet', [options, 2])
+    assert.equal(two.error, undefined)
+    assert.equal(two.unpackedPoseBytes, single.unpackedPoseBytes)
+    assert.ok(two.packedPoseSplit > 0 && two.packedPoseSplit < two.value.length)
+    const legacy = unpack_native_pose_packet(single.value, single.unpackedPoseBytes)
+    const decoded = unpack_native_pose_packet(two.value, two.unpackedPoseBytes, two.packedPoseSplit)
+    assert.equal(Buffer.compare(legacy, decoded), 0)
+    for (const split of [0, two.value.length, two.packedPoseSplit - 1, two.packedPoseSplit + 1]) {
+      assert.throws(() => unpack_native_pose_packet(two.value, two.unpackedPoseBytes, split))
+    }
+  } finally { await host.close() }
 })

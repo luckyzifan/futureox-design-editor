@@ -15,8 +15,14 @@ struct Request {
     #[serde(rename="sourceBitmaps",default)]
     source_bitmaps:Option<futureox_design_kernel::source_bitmap_pixels::Directory>,
 }
+struct PackedPose {
+    bytes: Vec<u8>,
+    // Compressed boundary. Each block expands to its half of the original packet.
+    split: Option<usize>,
+}
+
 #[cfg(target_os = "macos")]
-fn pack_pose_packet(bytes: &[u8]) -> Option<Vec<u8>> {
+fn compress_pose_block(bytes: &[u8], destination: &mut [u8]) -> Option<usize> {
     // The SDK exposes a raw LZ4 block; the renderer uses the same raw block
     // decoder on every host. An incompressible packet stays inline.
     const LZ4_RAW: u32 = 0x101;
@@ -31,19 +37,46 @@ fn pack_pose_packet(bytes: &[u8]) -> Option<Vec<u8>> {
             algorithm: u32,
         ) -> usize;
     }
-    let mut destination = vec![0; bytes.len() * 3 / 4];
     // Both buffers are live and disjoint. The SDK bounds all writes by the
     // supplied destination length; null scratch requests framework storage.
     let size = unsafe {
         compression_encode_buffer(destination.as_mut_ptr(), destination.len(),
             bytes.as_ptr(), bytes.len(), std::ptr::null_mut(), LZ4_RAW)
     };
-    if size == 0 || size >= destination.len() { return None; }
+    (size > 0 && size < destination.len()).then_some(size)
+}
+
+#[cfg(target_os = "macos")]
+fn pack_two_pose_blocks(bytes: &[u8], destination: &mut [u8]) -> Option<(usize, usize)> {
+    let (first, second) = bytes.split_at(bytes.len() / 2);
+    let boundary = first.len() * 3 / 4;
+    let (left, right) = destination.split_at_mut(boundary);
+    let (first_len, second_len) = std::thread::scope(|scope| {
+        let first_job = std::thread::Builder::new()
+            .spawn_scoped(scope, || compress_pose_block(first, left)).ok()?;
+        let second_len = compress_pose_block(second, right);
+        Some((first_job.join().ok()??, second_len?))
+    })?;
+    destination.copy_within(boundary..boundary + second_len, first_len);
+    Some((first_len, first_len + second_len))
+}
+
+#[cfg(target_os = "macos")]
+fn pack_pose_packet(bytes: &[u8], two_blocks: bool) -> Option<PackedPose> {
+    let mut destination = vec![0; bytes.len() * 3 / 4];
+    if two_blocks && bytes.len() >= 8 * 1024 * 1024 &&
+        std::thread::available_parallelism().is_ok_and(|cores| cores.get() >= 4) &&
+        let Some((split, size)) = pack_two_pose_blocks(bytes, &mut destination)
+    {
+        destination.truncate(size);
+        return Some(PackedPose { bytes: destination, split: Some(split) });
+    }
+    let size = compress_pose_block(bytes, &mut destination)?;
     destination.truncate(size);
-    Some(destination)
+    Some(PackedPose { bytes: destination, split: None })
 }
 #[cfg(not(target_os = "macos"))]
-fn pack_pose_packet(_bytes: &[u8]) -> Option<Vec<u8>> { None }
+fn pack_pose_packet(_bytes: &[u8], _two_blocks: bool) -> Option<PackedPose> { None }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
@@ -107,9 +140,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if pack && !cancelled.load(Ordering::Acquire) && (262_144..=33_554_432).contains(&bytes.len()) {
             let encoding = metadata["compileStats"]["nativeEncodeMs"].as_f64();
             let start = encoding.map(|_| std::time::Instant::now());
-            if let Some(packed) = pack_pose_packet(&bytes) {
+            // Older consumers omit this argument and keep one raw block.
+            let two_blocks = request.args.get(1).and_then(Value::as_u64) == Some(2);
+            if let Some(packed) = pack_pose_packet(&bytes, two_blocks) {
                 metadata["unpackedPoseBytes"] = json!(bytes.len());
-                bytes = packed;
+                if let Some(split) = packed.split {
+                    metadata["packedPoseSplit"] = json!(split);
+                }
+                bytes = packed.bytes;
             }
             if let (Some(encoding), Some(start)) = (encoding, start) {
                 metadata["compileStats"]["nativeEncodeMs"] = json!(encoding + start.elapsed().as_secs_f64() * 1000.0);
