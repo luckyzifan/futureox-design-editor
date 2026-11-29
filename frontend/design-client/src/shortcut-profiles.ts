@@ -65,8 +65,9 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
   const bindings = common.filter(binding => (uiMode !== 'sketch' || binding.command !== 'select-matching') &&
     (!sketchMacSelection || binding.command !== 'select-inverse'))
     .map(binding => ({ ...binding }))
-  if (uiMode === 'sketch' || !uiMode && profile === 'sketch-like') tools.delete('set-tool-brush')
-  else bindings.push(...figmaBindings)
+  if (uiMode === 'sketch' || !uiMode && profile === 'sketch-like') {
+    for (const command of ['set-tool-brush', 'set-tool-annotate', 'set-tool-cut']) tools.delete(command)
+  } else bindings.push(...figmaBindings)
   if (uiMode === 'sketch') for (const command of sketchBooleanCommandIds) {
     const { letter } = sketchBooleanCommands[command]
     bindings.push({ command, combo: `Mod+Alt+${letter}`, physicalCode: `Key${letter}` })

@@ -74,7 +74,16 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
     <aside
       className="inspector local-reviews"
       aria-label={tr('本地评论与标注')}
-      onKeyDown={(e) => e.stopPropagation()}
+      onKeyDown={(e) => {
+        e.stopPropagation()
+        if (e.key !== 'Escape' || !draft || e.nativeEvent.isComposing) return
+        e.preventDefault()
+        if (e.repeat) return
+        dirty.current = ''
+        setText('')
+        editor.set({ tool: 'select', commentDraft: undefined, commentSelection: undefined })
+        pendingEditsChanged(editor)
+      }}
     >
       <header className="panel-title">
         <strong>{tr(draft?.kind === 'annotation' ? '标注' : '评论')}</strong>
