@@ -24,6 +24,7 @@ import { copyProperties } from './property-clipboard'
 import { nudgePreference } from './nudge-preference'
 import * as persistence from './persistence'
 import { shortcutPreference } from './shortcut-preference'
+import { replaceCodeToolFontCache } from './tool-activation'
 import { setPrototypeTab } from './prototype-chrome'
 import { authorSketchHotspot, isSketchHotspot } from './sketch-hotspot'
 import * as localStore from './local-store'
@@ -62,7 +63,7 @@ beforeEach(async () => {
   mount = document.createElement('div'); document.body.append(mount); root = (await import('react-dom/client')).createRoot(mount)
 })
 afterEach(async () => {
-  await act(async () => root.unmount()); editor?.dispose(); interfacePreference.reset(); nudgePreference.reset(); shortcutPreference.set('figma-like')
+  await act(async () => root.unmount()); editor?.dispose(); interfacePreference.reset(); nudgePreference.reset(); shortcutPreference.set('figma-like'); replaceCodeToolFontCache()
   dom.window.close(); vi.restoreAllMocks(); vi.unstubAllGlobals(); expect(errors).toEqual([])
 })
 async function render() {
@@ -2273,8 +2274,10 @@ test('Sketch releases Figma-only key events before dispatch, even with a shape s
   await act(async () => applyInterfaceLayout('figma'))
   expect(await press('O', 'KeyO', modifiers)).toBe(true)
   expect(editorInstance.state.outlines).toBe(true)
+  replaceCodeToolFontCache({ id: 'code-tool-test', family: 'Menlo', data: 'QQ==' })
   expect(await press('b', 'KeyB')).toBe(true)
-  expect(editorInstance.state.tool).toBe('brush')
+  expect(editorInstance.state.tool).toBe('code-block')
+  expect(editorInstance.state.busy).toBe(false)
   expect(editorInstance.authoredDocument).toBe(before[0])
 })
 

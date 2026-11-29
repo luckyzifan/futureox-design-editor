@@ -37,6 +37,13 @@
 //! crops, oversized viewports —
 //! returns an error the caller answers with the ordinary full-frame path; it
 //! never silently substitutes different pixels.
+//!
+//! Desktop `design-render serve` compiles a scene and then draws that prepared
+//! scene. [`TileCache::prepare_desktop_draw`] runs before that compile: an
+//! identical static direct-viewport request replays the presented bytes and
+//! does not compile or draw again. A prepared scene that does get compiled is
+//! still retained after it is presented. A resampled crop is never inserted
+//! into this direct-viewport cache.
 use crate::device::{
     MAX_COMMANDS, MAX_SCENE_CURVE_WORDS, MAX_SCENE_NODES, NativeGpu, RenderedFrame,
     SCENE_WORK_BUDGET_ERROR, present_bytes,
@@ -84,11 +91,48 @@ pub struct TileCacheStats {
     /// Whole render call, including assembly.
     pub render_ms: f64,
     pub cache_bytes: usize,
+    /// Full-scene compiles the desktop serve path performed for this call.
+    pub scene_compiles: usize,
+    /// Desktop frames replayed from presented bytes without compiling.
+    pub scene_reuses: usize,
+}
+
+/// How a compiled desktop scene may use the direct-viewport cache.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DesktopAdmission {
+    /// Oversized analytic scene. Draw it through the partitioned tile cache,
+    /// then retain the presented bytes.
+    Partition,
+    /// Direct viewport that fits one native scene. The caller draws it once
+    /// and the presented bytes are retained.
+    Present,
+    /// Resampled crop, or a viewport this cache will not store. The caller
+    /// draws it and nothing is retained.
+    Reject,
+}
+
+/// Desktop serve decision. `Replay` has already skipped scene compilation.
+pub enum DesktopPrepare {
+    Replay(RenderedFrame),
+    Miss {
+        scene: Box<GpuScene>,
+        admission: DesktopAdmission,
+    },
+}
+
+/// Presented desktop frame retained for an identical static request.
+struct RetainedDesktop {
+    lineage: (u64, bool, bool),
+    options: String,
+    width: u32,
+    height: u32,
+    managed: bool,
 }
 
 pub struct TileCache {
     entries: HashMap<(i32, i32), CachedTile>,
     global_key: Option<(Key, bool)>,
+    retained: Option<RetainedDesktop>,
     pub stats: TileCacheStats,
 }
 
@@ -506,6 +550,7 @@ impl TileCache {
         TileCache {
             entries: HashMap::new(),
             global_key: None,
+            retained: None,
             stats: TileCacheStats::default(),
         }
     }
@@ -514,6 +559,194 @@ impl TileCache {
     pub fn clear(&mut self) {
         self.entries.clear();
         self.global_key = None;
+        self.retained = None;
+    }
+
+    /// Decide the next desktop `serve_frame` draw.
+    ///
+    /// An identical static direct viewport replays retained presented bytes
+    /// and does not call [`Engine::compile_gpu`]. Any other request compiles
+    /// once. The compiled scene is returned to the caller; retaining it is
+    /// [`Self::finish_desktop_draw`]'s job, including when the caller already
+    /// holds that prepared scene.
+    pub fn prepare_desktop_draw(
+        &mut self,
+        engine: &mut Engine,
+        options: &RenderOptions,
+    ) -> Result<DesktopPrepare, String> {
+        if let Some(frame) = self.replay_retained(engine, options)? {
+            return Ok(DesktopPrepare::Replay(frame));
+        }
+        self.stats = TileCacheStats::default();
+        let scene = engine.compile_gpu(options)?;
+        let admission = self.admit_desktop(options, &scene);
+        Ok(DesktopPrepare::Miss {
+            scene: Box::new(scene),
+            admission,
+        })
+    }
+
+    /// Forget a retained desktop frame before a draw that rebuilds tile bytes.
+    ///
+    /// Partitioned composition replaces `entries` as it runs. Keeping the old
+    /// identity across that rebuild would replay another camera's pixels.
+    pub fn invalidate_desktop_retention(&mut self) {
+        self.retained = None;
+    }
+
+    /// Record one desktop compile and, when `admission` allows it, retain the
+    /// bytes that were actually presented. A rejected resampled crop leaves
+    /// any previous direct-viewport frame in place.
+    pub fn finish_desktop_draw(
+        &mut self,
+        engine: &Engine,
+        options: &RenderOptions,
+        admission: DesktopAdmission,
+        frame: &RenderedFrame,
+    ) {
+        self.stats.scene_compiles = 1;
+        self.stats.scene_reuses = 0;
+        if admission == DesktopAdmission::Reject {
+            return;
+        }
+        self.store_presented(engine, options, frame);
+    }
+
+    fn admit_desktop(&self, options: &RenderOptions, scene: &GpuScene) -> DesktopAdmission {
+        // Pixel preview and export publish a resampled crop. Those scenes are
+        // valid ordinary renders and are not direct-viewport cache entries.
+        if options.pixel_preview.is_some()
+            || scene.presentation.is_some()
+            || scene.resolve.is_some()
+            || scene.output.is_some()
+            || scene.width != options.width
+            || scene.height != options.height
+        {
+            return DesktopAdmission::Reject;
+        }
+        let tiles = tiles_for(options.width, options.height);
+        if tiles.is_empty() || tiles.len() > MAX_CACHE_TILES {
+            return DesktopAdmission::Reject;
+        }
+        if needs_partitioned_crops(scene, options.raster_profile) {
+            DesktopAdmission::Partition
+        } else {
+            DesktopAdmission::Present
+        }
+    }
+
+    fn replay_retained(
+        &mut self,
+        engine: &Engine,
+        options: &RenderOptions,
+    ) -> Result<Option<RenderedFrame>, String> {
+        let (managed, width, height) = {
+            let Some(retained) = &self.retained else {
+                return Ok(None);
+            };
+            let Some(lineage) = engine.gpu_scene_lineage() else {
+                return Ok(None);
+            };
+            if retained.lineage != lineage
+                || retained.width != options.width
+                || retained.height != options.height
+            {
+                return Ok(None);
+            }
+            let options_key = serde_json::to_string(options).map_err(|error| error.to_string())?;
+            if retained.options != options_key {
+                return Ok(None);
+            }
+            (retained.managed, retained.width, retained.height)
+        };
+        let tiles = tiles_for(width, height);
+        if tiles.is_empty()
+            || tiles
+                .iter()
+                .any(|tile| !self.entries.contains_key(&(tile.col, tile.row)))
+        {
+            return Ok(None);
+        }
+        let started = Instant::now();
+        let (rgba, linear) = self.assemble(&tiles, width, height, &HashMap::new(), managed);
+        let render_ms = started.elapsed().as_secs_f64() * 1000.;
+        self.stats = TileCacheStats {
+            tiles_total: tiles.len(),
+            tiles_cached: tiles.len(),
+            tiles_rendered: 0,
+            render_ms,
+            cache_bytes: self.retained_bytes(),
+            scene_reuses: 1,
+            ..TileCacheStats::default()
+        };
+        Ok(Some(RenderedFrame {
+            width,
+            height,
+            rgba,
+            linear,
+            draw_calls: 0,
+            submissions: 0,
+            peak_texture_bytes: 0,
+            render_ms,
+            encode_ms: 0.,
+            readback_ms: 0.,
+        }))
+    }
+
+    /// Replace the retained frame only after the new bytes are known to be a
+    /// complete direct viewport. A refusal leaves the previous frame alone.
+    fn store_presented(&mut self, engine: &Engine, options: &RenderOptions, frame: &RenderedFrame) {
+        let Some(lineage) = engine.gpu_scene_lineage() else {
+            return;
+        };
+        if frame.width != options.width || frame.height != options.height {
+            return;
+        }
+        let pixels = (frame.width as usize).saturating_mul(frame.height as usize);
+        if frame.rgba.len() != pixels.saturating_mul(4) {
+            return;
+        }
+        let managed = match &frame.linear {
+            Some(values) if values.len() == pixels.saturating_mul(4) => true,
+            Some(_) => return,
+            None => false,
+        };
+        let tiles = tiles_for(frame.width, frame.height);
+        if tiles.is_empty() || tiles.len() > MAX_CACHE_TILES {
+            return;
+        }
+        let Ok(options_key) = serde_json::to_string(options) else {
+            return;
+        };
+        let keys = tiles
+            .iter()
+            .map(|tile| ((tile.col, tile.row), [0u8; 32]))
+            .collect();
+        self.entries = split_frame(
+            &tiles,
+            &keys,
+            frame.width,
+            &frame.rgba,
+            frame.linear.as_deref(),
+        );
+        self.global_key = None;
+        self.retained = Some(RetainedDesktop {
+            lineage,
+            options: options_key,
+            width: frame.width,
+            height: frame.height,
+            managed,
+        });
+        self.stats.cache_bytes = self.retained_bytes();
+    }
+
+    fn retained_bytes(&self) -> usize {
+        self.entries
+            .values()
+            .map(|entry| {
+                entry.rgba.len() + entry.linear.as_ref().map_or(0, |values| values.len() * 4)
+            })
+            .sum()
     }
 
     /// Render `options` through the tile cache. On any condition this module
@@ -971,5 +1204,279 @@ mod tests {
         let (rgba, linear) = cache.assemble(&tiles_for(1, 1), 1, 1, &HashMap::new(), false);
         assert_eq!(rgba, [1, 2, 3, 4]);
         assert!(linear.is_none());
+    }
+
+    fn desktop_document() -> String {
+        json!({
+            "schemaVersion": 1, "id": "desktop-serve", "name": "desktop-serve",
+            "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": ["a"]}],
+            "nodes": {
+                "a": {"id": "a", "kind": "rectangle", "width": 8, "height": 8,
+                    "fills": [{"kind": "solid", "color": "#ff0000"}]}
+            }
+        })
+        .to_string()
+    }
+
+    fn desktop_options(width: u32, height: u32) -> RenderOptions {
+        serde_json::from_value(json!({
+            "pageId": "p", "width": width, "height": height,
+            "view": {"x": 0.0, "y": 0.0, "zoom": 1.0}, "rasterProfile": "analytic"
+        }))
+        .unwrap()
+    }
+
+    fn presented(width: u32, height: u32, seed: u8) -> RenderedFrame {
+        let pixels = width as usize * height as usize;
+        RenderedFrame {
+            width,
+            height,
+            rgba: (0..pixels * 4)
+                .map(|i| seed.wrapping_add((i % 251) as u8))
+                .collect(),
+            linear: None,
+            draw_calls: 40,
+            submissions: 4,
+            peak_texture_bytes: 128,
+            render_ms: 3.0,
+            encode_ms: 2.0,
+            readback_ms: 0.5,
+        }
+    }
+
+    fn prepare_reuses(engine: &Engine) -> u64 {
+        engine.gpu_compile_cache_stats()["prepareReuses"]
+            .as_u64()
+            .unwrap()
+    }
+
+    #[test]
+    fn desktop_serve_replays_identical_prepared_frames_without_compiling() {
+        let mut engine = Engine::new();
+        engine.load_document(&desktop_document()).unwrap();
+        let options = desktop_options(600, 600);
+        let mut cache = TileCache::new();
+        let pattern = presented(600, 600, 9);
+        let mut misses = 0;
+        let mut reuses_after_compile = None;
+        for _ in 0..4 {
+            match cache.prepare_desktop_draw(&mut engine, &options).unwrap() {
+                DesktopPrepare::Replay(frame) => {
+                    assert_eq!(frame.draw_calls, 0);
+                    assert_eq!(frame.submissions, 0);
+                    assert_eq!(frame.rgba, pattern.rgba);
+                    assert!(frame.linear.is_none());
+                    assert_eq!(cache.stats.scene_compiles, 0);
+                    assert_eq!(cache.stats.scene_reuses, 1);
+                    assert_eq!(cache.stats.tiles_rendered, 0);
+                    assert!(cache.stats.tiles_cached > 1);
+                    assert_eq!(prepare_reuses(&engine), reuses_after_compile.unwrap());
+                }
+                DesktopPrepare::Miss { scene, admission } => {
+                    misses += 1;
+                    assert_eq!(admission, DesktopAdmission::Present);
+                    assert!(scene.presentation.is_none() && scene.resolve.is_none());
+                    cache.finish_desktop_draw(&engine, &options, admission, &pattern);
+                    assert_eq!(cache.stats.scene_compiles, 1);
+                    assert_eq!(cache.stats.scene_reuses, 0);
+                    reuses_after_compile = Some(prepare_reuses(&engine));
+                }
+            }
+        }
+        assert_eq!(misses, 1);
+        let mut broken = presented(600, 600, 9);
+        broken.rgba.pop();
+        cache.finish_desktop_draw(&engine, &options, DesktopAdmission::Present, &broken);
+        match cache.prepare_desktop_draw(&mut engine, &options).unwrap() {
+            DesktopPrepare::Replay(frame) => assert_eq!(frame.rgba, pattern.rgba),
+            DesktopPrepare::Miss { .. } => panic!("a short buffer replaced the retained frame"),
+        }
+    }
+
+    #[test]
+    fn desktop_serve_keeps_linear_bytes_on_replay() {
+        let mut engine = Engine::new();
+        engine.load_document(&desktop_document()).unwrap();
+        let options = desktop_options(16, 16);
+        let mut cache = TileCache::new();
+        let mut pattern = presented(16, 16, 4);
+        pattern.linear = Some((0..16 * 16 * 4).map(|i| i as f32 * 0.25).collect());
+        match cache.prepare_desktop_draw(&mut engine, &options).unwrap() {
+            DesktopPrepare::Miss { admission, .. } => {
+                cache.finish_desktop_draw(&engine, &options, admission, &pattern);
+            }
+            DesktopPrepare::Replay(_) => panic!("cold frame"),
+        }
+        match cache.prepare_desktop_draw(&mut engine, &options).unwrap() {
+            DesktopPrepare::Replay(frame) => {
+                assert_eq!(frame.rgba, pattern.rgba);
+                assert_eq!(frame.linear, pattern.linear);
+                assert_eq!(frame.draw_calls, 0);
+            }
+            DesktopPrepare::Miss { .. } => panic!("linear frame was not retained"),
+        }
+    }
+
+    #[test]
+    fn desktop_serve_does_not_cache_a_resampled_crop() {
+        let mut engine = Engine::new();
+        engine.load_document(&desktop_document()).unwrap();
+        let direct = desktop_options(64, 48);
+        let mut cache = TileCache::new();
+        let direct_pixels = presented(64, 48, 3);
+        match cache.prepare_desktop_draw(&mut engine, &direct).unwrap() {
+            DesktopPrepare::Miss { admission, .. } => {
+                assert_eq!(admission, DesktopAdmission::Present);
+                cache.finish_desktop_draw(&engine, &direct, admission, &direct_pixels);
+            }
+            DesktopPrepare::Replay(_) => panic!("cold frame"),
+        }
+        let mut preview = direct.clone();
+        preview.pixel_preview = Some(2);
+        match cache.prepare_desktop_draw(&mut engine, &preview).unwrap() {
+            DesktopPrepare::Miss { scene, admission } => {
+                assert!(scene.presentation.is_some());
+                assert_eq!(admission, DesktopAdmission::Reject);
+                cache.finish_desktop_draw(
+                    &engine,
+                    &preview,
+                    admission,
+                    &presented(preview.width, preview.height, 8),
+                );
+            }
+            DesktopPrepare::Replay(_) => panic!("resampled crop entered the direct cache"),
+        }
+        let reuses = prepare_reuses(&engine);
+        match cache.prepare_desktop_draw(&mut engine, &direct).unwrap() {
+            DesktopPrepare::Replay(frame) => {
+                assert_eq!(frame.rgba, direct_pixels.rgba);
+                assert_eq!(frame.draw_calls, 0);
+                assert_eq!(prepare_reuses(&engine), reuses);
+            }
+            DesktopPrepare::Miss { .. } => panic!("rejected preview dropped the direct frame"),
+        }
+
+        let mut export = desktop_options(32, 32);
+        export.raster_profile = serde_json::from_value(json!("figma")).unwrap();
+        match cache.prepare_desktop_draw(&mut engine, &export).unwrap() {
+            DesktopPrepare::Miss { scene, admission } => {
+                assert!(scene.resolve.is_some());
+                assert_eq!(admission, DesktopAdmission::Reject);
+            }
+            DesktopPrepare::Replay(_) => panic!("export resolve entered the direct cache"),
+        }
+    }
+
+    #[test]
+    fn desktop_serve_misses_when_the_camera_or_document_changes() {
+        let mut engine = Engine::new();
+        engine.load_document(&desktop_document()).unwrap();
+        let options = desktop_options(32, 24);
+        let mut cache = TileCache::new();
+        let first = presented(32, 24, 5);
+        match cache.prepare_desktop_draw(&mut engine, &options).unwrap() {
+            DesktopPrepare::Miss { admission, .. } => {
+                cache.finish_desktop_draw(&engine, &options, admission, &first);
+            }
+            DesktopPrepare::Replay(_) => panic!("cold frame"),
+        }
+        let mut shifted = options.clone();
+        shifted.view.x = 12.5;
+        let second = presented(32, 24, 6);
+        match cache.prepare_desktop_draw(&mut engine, &shifted).unwrap() {
+            DesktopPrepare::Miss { admission, .. } => {
+                assert_eq!(admission, DesktopAdmission::Present);
+                cache.finish_desktop_draw(&engine, &shifted, admission, &second);
+            }
+            DesktopPrepare::Replay(_) => panic!("camera change replayed the previous viewport"),
+        }
+        match cache.prepare_desktop_draw(&mut engine, &shifted).unwrap() {
+            DesktopPrepare::Replay(frame) => assert_eq!(frame.rgba, second.rgba),
+            DesktopPrepare::Miss { .. } => panic!("shifted frame was not retained"),
+        }
+        match cache.prepare_desktop_draw(&mut engine, &options).unwrap() {
+            DesktopPrepare::Miss { .. } => {}
+            DesktopPrepare::Replay(_) => panic!("one retained frame served a different camera"),
+        }
+
+        engine.load_document(&desktop_document()).unwrap();
+        cache.clear();
+        assert!(matches!(
+            cache.prepare_desktop_draw(&mut engine, &options).unwrap(),
+            DesktopPrepare::Miss { .. }
+        ));
+    }
+
+    #[test]
+    fn desktop_serve_does_not_retain_a_frame_without_lineage() {
+        let mut engine = Engine::new();
+        engine.load_document(&desktop_document()).unwrap();
+        assert!(engine.gpu_scene_lineage().is_none());
+        let options = desktop_options(16, 16);
+        let mut cache = TileCache::new();
+        cache.finish_desktop_draw(
+            &engine,
+            &options,
+            DesktopAdmission::Present,
+            &presented(16, 16, 1),
+        );
+        match cache.prepare_desktop_draw(&mut engine, &options).unwrap() {
+            DesktopPrepare::Replay(_) => panic!("dirty layout was retained"),
+            DesktopPrepare::Miss { admission, .. } => {
+                assert_eq!(admission, DesktopAdmission::Present);
+            }
+        }
+
+        let doc: serde_json::Value = serde_json::from_str(&desktop_document()).unwrap();
+        let node: futureox_design_kernel::scene::Node =
+            serde_json::from_value(doc["nodes"]["a"].clone()).unwrap();
+        let pose = futureox_design_kernel::animation::Pose::from(&node);
+        let mut animated = doc;
+        animated["animations"] = json!([{
+            "id": "clip", "name": "clip", "pageId": "p", "durationMs": 100,
+            "tracks": [{"nodeId": "a", "keyframes": [{"timeMs": 0, "value": pose}]}]
+        }]);
+        engine.load_document(&animated.to_string()).unwrap();
+        let mut animated_cache = TileCache::new();
+        let frame = presented(16, 16, 2);
+        match animated_cache.prepare_desktop_draw(&mut engine, &options).unwrap() {
+            DesktopPrepare::Miss { admission, .. } => {
+                assert!(engine.gpu_scene_lineage().is_none());
+                animated_cache.finish_desktop_draw(&engine, &options, admission, &frame);
+            }
+            DesktopPrepare::Replay(_) => panic!("animated cold frame"),
+        }
+        match animated_cache.prepare_desktop_draw(&mut engine, &options).unwrap() {
+            DesktopPrepare::Miss { .. } => {}
+            DesktopPrepare::Replay(_) => panic!("animated frame was retained"),
+        }
+    }
+
+    #[test]
+    fn resampled_oversized_scene_is_rejected_before_partition() {
+        let mut scene = scene();
+        scene.float_compositing = true;
+        scene.integrated_blur = false;
+        scene.coherent_samples = false;
+        scene.backdrop_samples = false;
+        scene.curves.resize(MAX_SCENE_CURVE_WORDS + 4, 0.);
+        let options = desktop_options(16, 16);
+        let cache = TileCache::new();
+        assert_eq!(
+            cache.admit_desktop(&options, &scene),
+            DesktopAdmission::Partition
+        );
+        scene.presentation = Some(futureox_design_kernel::preview::Presentation {
+            width: 16,
+            height: 16,
+            offset_x: 0.,
+            offset_y: 0.,
+            scale: 0.5,
+            software_color_coverage: false,
+        });
+        assert_eq!(
+            cache.admit_desktop(&options, &scene),
+            DesktopAdmission::Reject
+        );
     }
 }

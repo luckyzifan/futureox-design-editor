@@ -17,6 +17,7 @@ import { defaultLayerExportSetting } from './export-metadata'
 import { SketchComponentsView, sketchComponentCategories, type SketchComponentCategory } from './SketchComponentsView'
 import { DrawPencilToolbar, FigmaDevModeToggle, FigmaToolbeltMode } from './FigmaDrawTools'
 import { useFigmaDevMode } from './figma-dev-mode'
+import { setFigmaDrawMode, useFigmaDrawMode } from './figma-toolbelt'
 import { DevInspector } from './DevInspector'
 import { frameSizePresetGate } from './frame-presets'
 import { LocalHome, HomeCanvasGate } from './LocalHome'
@@ -219,7 +220,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const commandSearchLabels = commandSearchCopy(uiMode, locale)
   const shortcutProfile = useShortcutProfile()
   const commandSearchOpen = useSyncExternalStore(subscribeCommandSearch, commandSearchSnapshot, () => 0) !== 0
-  const shortcutContext = useMemo(() => ({ profile: shortcutProfile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode }), [shortcutProfile, uiMode])
+  const figmaDraw = useFigmaDrawMode()
+  useEffect(() => () => setFigmaDrawMode(false), [])
+  const shortcutContext = useMemo(() => ({ profile: shortcutProfile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode, figmaDraw: uiMode === 'figma' && figmaDraw }), [shortcutProfile, uiMode, figmaDraw])
   const tools = useMemo(() => toolItems.map(tool => ({ ...tool, label: localizedToolLabel(tool.id, locale, tool.label), key: toolShortcutLabel(tool.id, shortcutContext) })), [shortcutContext, locale])
   const utilityTools = useMemo(() => utilityToolItems.map(tool => ({ ...tool, label: localizedToolLabel(tool.id, locale, tool.label), key: toolShortcutLabel(tool.id, shortcutContext) })), [shortcutContext, locale])
   const [importReport, setImportReport] = useState<{ documentId: string; warnings: string[] } | null>(null)
@@ -295,7 +298,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [lastMoveTool, setLastMoveTool] = useState<Tool>('select')
   const [lastRegionTool, setLastRegionTool] = useState<Tool>('frame')
   const [lastDrawingTool, setLastDrawingTool] = useState<Tool>('pen')
-  const [figmaDraw, setFigmaDraw] = useState(false)
   const [lastUtilityTool, setLastUtilityTool] = useState<Tool>('eraser')
   const [showColor, setShowColor] = useState(false)
   const [showExport, setShowExport] = useState(false)
@@ -1550,6 +1552,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       }}>{locale === 'en' ? en : zh}</button>)}
   </ToolPopover>
   const handToolLabel = localizedToolLabel('hand', locale, '平移')
+  const codeToolLabel = localizedToolLabel('code-block', locale, boardToolNames['code-block'])
+  const codeToolKey = toolShortcutLabel('code-block', shortcutContext)
   const english = locale === 'en'
   const resourcesLabel = english ? 'Insert component' : '插入组件'
   const insertResource = () => requestCommandSearch(document.querySelector('[data-testid="canvas"]'), 'components')
@@ -1623,7 +1627,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               </ToolPopover>
               {figmaDraw && tools.filter(({ id }) => id === 'pencil' || id === 'brush').map(({ id, label, key, icon: Icon }) =>
                 <button key={id} type="button" aria-label={label} aria-pressed={s.tool === id}
-                  data-tooltip={key ? `${label} (${key})` : label} className={s.tool === id ? 'active' : undefined}
+                  aria-keyshortcuts={key || undefined} data-tooltip={key ? `${label} (${key})` : label}
+                  className={s.tool === id ? 'active' : undefined}
                   onClick={() => chooseTool(id)}><Icon size={18} aria-hidden="true" /></button>)}
               <ToolPopover label={figmaDesignTools ? toolbarText.creationTools : toolbarText.drawingTools} icon={<DrawingIcon size={18} />} open={showDrawing} onOpenChange={open => openToolbarMenu('drawing', open)}
                 primary={figmaDraw ? undefined : { label: drawingTool.label, title: `${drawingTool.label}${drawingTool.key ? ` (${drawingTool.key})` : ''}`, active: s.tool === drawingTool.id, onClick: () => chooseTool(drawingTool.id) }}>
@@ -1637,8 +1642,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
                 </>}
               </ToolPopover>
               <button type="button" data-tooltip={`${localizedToolLabel('text', locale, '文字')}${toolShortcutLabel('text', shortcutContext) ? ` (${toolShortcutLabel('text', shortcutContext)})` : ''}`} aria-label={localizedToolLabel('text', locale, '文字')} aria-pressed={s.tool === 'text'} className={s.tool === 'text' ? 'active' : ''} onClick={() => chooseTool('text')}><toolGlyph.text size={18} /></button>
-              {!figmaDraw && <button type="button" aria-label={localizedToolLabel('code-block', locale, boardToolNames['code-block'])}
-                data-tooltip={localizedToolLabel('code-block', locale, boardToolNames['code-block'])} aria-pressed={s.tool === 'code-block'}
+              {!figmaDraw && <button type="button" aria-label={codeToolLabel}
+                data-tooltip={codeToolKey ? `${codeToolLabel} (${codeToolKey})` : codeToolLabel}
+                aria-keyshortcuts={codeToolKey || undefined} aria-pressed={s.tool === 'code-block'}
+                className={s.tool === 'code-block' ? 'active' : ''}
                 onClick={() => chooseTool('code-block')}><Braces size={17} aria-hidden="true" /></button>}
               <button type="button" data-tooltip={`${localizedToolLabel('comments', locale, '评论')}${toolShortcutLabel('comments', shortcutContext) ? ` (${toolShortcutLabel('comments', shortcutContext)})` : ''}`} aria-label={localizedToolLabel('comments', locale, '评论')} aria-pressed={s.tool==='comments'} className={s.tool === 'comments' ? 'active' : ''} onClick={()=>chooseTool('comments')}><toolGlyph.comments size={18} /></button>
               <ToolPopover label={toolbarText.utilityTools} icon={<UtilityIcon size={18} />} open={showUtility} onOpenChange={open => openToolbarMenu('utility', open)}
@@ -1696,7 +1703,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               <FigmaToolbeltMode draw={figmaDraw} onChange={next => {
                 if (toolbarDisabled || !commitPendingEdits(editor) || editor.interactionActive) return false
                 openToolbarMenu('drawing', false)
-                setFigmaDraw(next)
+                setFigmaDrawMode(next)
                 return true
               }} />
               <button type="button" aria-label={locale === 'en' ? 'Motion' : '动效'} data-tooltip={locale === 'en' ? 'Motion' : '动效'}

@@ -106,7 +106,7 @@ export const REMOTE_FIGMA_TOOLS = Object.freeze([
     },
     ttlSeconds: { type: 'integer', minimum: 30, maximum: 604800 },
   }, ['fileKey']),
-  tool('upload_assets', 'Import up to 60 assets of at most 10 MB each into the local document. This local server has no upload-URL endpoint: pass assets inline with dataUrl (PNG, JPEG, GIF, WebP) or SVG content. SVG becomes editable vector layers through svg.import; raster becomes a rectangle with the exact embedded image fill. Each item is written with the revision returned by the previous item, so a multi-asset call follows the real Design API revision contract; a later failure reports the items already imported. nodeId or nodeIds select a parent container, not an existing fill. scaleMode and batchCommit are accepted and ignored.', {
+  tool('upload_assets', 'Import up to 60 assets of at most 10 MB each into the local document. This local server has no upload-URL endpoint: pass assets inline with dataUrl (PNG, JPEG, GIF, WebP) or SVG content. SVG becomes editable vector layers through svg.import; raster becomes a rectangle with the exact embedded image fill. Every asset in the call is staged in one batch.apply against the revision read before the call, so a revision conflict commits none of them. nodeId or nodeIds select a parent container, not an existing fill. scaleMode and batchCommit are accepted and do not split the upload into separate commits.', {
     count: { type: 'integer', minimum: 1, maximum: UPLOAD_ASSET_LIMIT },
     currentPageId: ID,
     nodeId: ID,
@@ -746,6 +746,64 @@ function prepareAsset(asset, index) {
   }
 }
 
+const uploadParentId = (args, index) => Array.isArray(args.nodeIds) ? args.nodeIds[index] : args.nodeId
+
+/** One Design API operation per asset. The caller submits the whole list
+ * through batch.apply so the editor either commits every asset or none. */
+function assetOperation(asset, index, args) {
+  const parentId = uploadParentId(args, index)
+  if (asset.kind === 'svg') {
+    return {
+      method: 'svg.import',
+      params: {
+        format: 'svg', content: asset.content, name: asset.name,
+        ...(args.currentPageId ? { pageId: args.currentPageId } : {}),
+      },
+    }
+  }
+  return {
+    method: 'node.create',
+    params: {
+      kind: 'rectangle',
+      ...(parentId ? { parentId } : args.currentPageId ? { parentId: args.currentPageId } : {}),
+      x: index * 24, y: index * 24, width: asset.width, height: asset.height,
+      patch: {
+        name: asset.name,
+        fills: [{ kind: 'image', color: '#000000', opacity: 1, visible: true, angle: 0, stops: [], image: asset.dataUrl, fit: 'cover' }],
+      },
+    },
+  }
+}
+
+function importedAsset(asset, operation, index, args) {
+  const parentId = uploadParentId(args, index)
+  const result = isRecord(operation?.result) ? operation.result : isRecord(operation) ? operation : {}
+  if (asset.kind === 'svg') {
+    return {
+      index, name: asset.name, mimeType: 'image/svg+xml', kind: 'svg',
+      nodeId: Array.isArray(result.rootIds) ? result.rootIds[0] : undefined,
+      rootIds: result.rootIds, warnings: result.warnings,
+      ...(parentId ? { parentIdIgnored: parentId } : {}),
+    }
+  }
+  return { index, name: asset.name, mimeType: asset.mime, kind: 'raster', nodeId: result.id, width: asset.width, height: asset.height }
+}
+
+function rejectedUpload(result, fences) {
+  const prior = isRecord(result.error?.details) ? result.error.details : {}
+  return {
+    ...result,
+    method: 'upload_assets',
+    documentId: result.documentId || fences.documentId,
+    session: result.session || fences.session,
+    revision: Number.isSafeInteger(result.revision) ? result.revision : fences.revision,
+    error: {
+      ...result.error,
+      details: { ...prior, committed: false, imported: [] },
+    },
+  }
+}
+
 async function uploadAssets(facade, args, context, { failure, done, identityOf }) {
   const problem = remoteToolArgumentsProblem('upload_assets', args)
   if (problem) return failure('upload_assets', 'invalid_params', problem)
@@ -760,57 +818,36 @@ async function uploadAssets(facade, args, context, { failure, done, identityOf }
     if (asset.error) return failure('upload_assets', asset.code ?? 'invalid_params', asset.error)
     prepared.push(asset)
   }
-  let fences = await facade.fences(context)
+  const requiredMethods = ['batch.apply']
+  if (prepared.some(asset => asset.kind === 'svg')) requiredMethods.push('svg.import')
+  if (prepared.some(asset => asset.kind === 'raster')) requiredMethods.push('node.create')
+  const missing = requiredMethods.find(method => !facade.methodNames.has(method))
+  if (missing) return failure('upload_assets', 'method_unavailable', `${missing} is not available in this Design API session, so the upload was not started. Nothing was imported.`)
+  const fences = await facade.fences(context)
   if (!fences.ok) return fences
-  const imported = []
-  for (let index = 0; index < prepared.length; index++) {
-    context.signal?.throwIfAborted()
-    const asset = prepared[index]
-    const parentId = Array.isArray(args.nodeIds) ? args.nodeIds[index] : args.nodeId
-    let result
-    if (asset.kind === 'svg') {
-      result = await facade.call('svg.import', {
-        format: 'svg', content: asset.content, name: asset.name,
-        ...(args.currentPageId ? { pageId: args.currentPageId } : {}),
-      }, context, fences)
-    } else {
-      result = await facade.call('node.create', {
-        kind: 'rectangle',
-        ...(parentId ? { parentId } : args.currentPageId ? { parentId: args.currentPageId } : {}),
-        x: index * 24, y: index * 24, width: asset.width, height: asset.height,
-        patch: {
-          name: asset.name,
-          fills: [{ kind: 'image', color: '#000000', opacity: 1, visible: true, angle: 0, stops: [], image: asset.dataUrl, fit: 'cover' }],
-        },
-      }, context, fences)
-    }
-    if (!result.ok) return { ...result, method: 'upload_assets', error: { ...result.error, details: { imported, failedIndex: index } } }
-    // The real editor increments the document revision after each committed
-    // mutation. Continue with the revision returned by the item that just
-    // committed instead of replaying the initial fence.
-    if (result.documentId !== fences.documentId || result.session !== fences.session)
-      return failure('upload_assets', 'stale_session', 'The document or editor session changed during the asset import. Start a new call.', identityOf(fences))
-    if (!Number.isSafeInteger(result.revision) || result.revision < 0)
-      return failure('upload_assets', 'invalid_backend', 'Design API returned an invalid revision after an asset import', identityOf(fences))
-    fences = { documentId: result.documentId, session: result.session, revision: result.revision }
-    if (asset.kind === 'svg') {
-      imported.push({
-        index, name: asset.name, mimeType: 'image/svg+xml', kind: 'svg',
-        nodeId: Array.isArray(result.result?.rootIds) ? result.result.rootIds[0] : undefined,
-        rootIds: result.result?.rootIds, warnings: result.result?.warnings,
-        ...(parentId ? { parentIdIgnored: parentId } : {}),
-      })
-    } else {
-      imported.push({ index, name: asset.name, mimeType: asset.mime, kind: 'raster', nodeId: result.result?.id, width: asset.width, height: asset.height })
-    }
-  }
-  return done('upload_assets', identityOf(fences), {
+  context.signal?.throwIfAborted()
+  const operations = prepared.map((asset, index) => assetOperation(asset, index, args))
+  // One expectedRevision for the whole call. batch.apply stages every
+  // operation and publishes one undo entry, or publishes nothing. A later
+  // item must not observe a revision the previous item already advanced.
+  const result = await facade.call('batch.apply', { operations, label: 'Upload inline assets' }, context, fences)
+  if (!result.ok) return rejectedUpload(result, fences)
+  if (result.documentId !== fences.documentId || result.session !== fences.session)
+    return failure('upload_assets', 'stale_session', 'The document or editor session changed during the asset import. Read the document before another upload.', identityOf(result), { committed: true, imported: [] })
+  if (!Number.isSafeInteger(result.revision) || result.revision <= fences.revision)
+    return failure('upload_assets', 'invalid_backend', 'Design API acknowledged the upload without advancing the document revision. Read the document before another upload.', identityOf(result), { acknowledged: true, revisionAdvanced: false, imported: [] })
+  const staged = Array.isArray(result.result?.operations) ? result.result.operations : null
+  if (!staged || staged.length !== prepared.length)
+    return failure('upload_assets', 'invalid_backend', 'Design API committed the upload without one result per asset. Read the document before another upload.', identityOf(result), { committed: true, imported: [] })
+  const imported = prepared.map((asset, index) => importedAsset(asset, staged[index], index, args))
+  return done('upload_assets', identityOf(result), {
     format: 'futureox.local-upload.v1',
     assets: imported,
     imported: imported.length,
+    atomic: true,
     scaleModeIgnored: args.scaleMode !== undefined,
     batchCommitIgnored: args.batchCommit !== undefined,
-    note: 'Inline local import only. SVG content becomes editable vector layers; raster data becomes a rectangle with the exact embedded image bytes. Each item was fenced with the revision returned by the previous item; a later failure reports the items already imported. nodeId/nodeIds select a parent container, not an existing fill. No upload URL, temporary URL, or remote storage was created.',
+    note: 'Inline local import only. SVG content becomes editable vector layers; raster data becomes a rectangle with the exact embedded image bytes. Every asset was submitted in one batch.apply against the revision read before the call. A revision conflict commits none of them. nodeId/nodeIds select a parent container, not an existing fill. No upload URL, temporary URL, or remote storage was created.',
   })
 }
 

@@ -6,6 +6,7 @@ import { interfacePreference, useInterfacePreferences, type FigmaKeyboardLayout,
 import { formatShortcutCombo, shortcutBindings, shortcutPlatform, type ShortcutAction, type ShortcutBinding } from './shortcut-profiles'
 import { closeShortcutReference, shortcutReferenceOpen, shortcutUseKey, subscribeShortcutReference, subscribeUsedShortcuts, usedShortcutSnapshot } from './shortcut-reference-session'
 import { localizedToolCommands } from './tool-registry'
+import { useFigmaDrawMode } from './figma-toolbelt'
 
 const tabs = ['tools', 'edit', 'view', 'layout'] as const
 type Tab = typeof tabs[number]
@@ -53,6 +54,7 @@ export function ShortcutReference() {
 
 function ShortcutDock() {
   const { locale, figmaKeyboardLayout } = useInterfacePreferences()
+  const figmaDraw = useFigmaDrawMode()
   const used = useSyncExternalStore(subscribeUsedShortcuts, usedShortcutSnapshot)
   const [tab, setTab] = useState<Tab>('tools')
   const id = useId(), text = copy[locale], platform = shortcutPlatform()
@@ -62,7 +64,7 @@ function ShortcutDock() {
     return map
   }, [locale])
   const bindings = shortcutBindings({ profile: 'figma-like', uiMode: 'figma', platform,
-    desktop: !!desktopBridge(), keyboardLayout: figmaKeyboardLayout })
+    desktop: !!desktopBridge(), keyboardLayout: figmaKeyboardLayout, figmaDraw })
   const rows = useMemo(() => {
     const result = new Map<ShortcutAction, ShortcutBinding[]>()
     for (const binding of bindings) {

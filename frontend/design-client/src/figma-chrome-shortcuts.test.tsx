@@ -12,6 +12,8 @@ import { applyInterfaceLayout } from './interface-layout'
 import { interfacePreference } from './interface-preference'
 import { blank, node } from './model'
 import { shortcutPreference } from './shortcut-preference'
+import { setFigmaDrawMode } from './figma-toolbelt'
+import { replaceCodeToolFontCache } from './tool-activation'
 import * as localStore from './local-store'
 import * as startupPreview from './startup-preview'
 
@@ -54,7 +56,7 @@ beforeEach(async () => {
 })
 afterEach(async () => {
   await act(async () => root.unmount()); editor?.dispose()
-  interfacePreference.reset(); shortcutPreference.set('figma-like')
+  interfacePreference.reset(); shortcutPreference.set('figma-like'); setFigmaDrawMode(false); replaceCodeToolFontCache()
   dom.window.close(); vi.restoreAllMocks(); vi.unstubAllGlobals(); expect(errors).toEqual([])
 })
 
@@ -270,4 +272,76 @@ test('German Figma chrome uses period or circumflex and leaves the hash pixel-gr
   expect(shown('.floating-toolbar')).toBe(true)
   expect(editor!.authoredDocument).toBe(before)
   expect(editor!.canUndo).toBe(false)
+})
+
+test('Design B selects the code tool, Draw B keeps the brush, and text fields keep the key', async () => {
+  replaceCodeToolFontCache({ id: 'code-tool-test', family: 'Menlo', data: 'QQ==' })
+  await render()
+  const current = editor!
+  await act(async () => { current.load(blank('Code shortcut')); canvas().focus() })
+  const before = current.authoredDocument
+  const codeButton = () => document.querySelector<HTMLButtonElement>('.figma-workspace-tools button[aria-label="代码块"]')
+  const brushButton = () => document.querySelector<HTMLButtonElement>('.figma-workspace-tools button[aria-label="画笔"]')
+  const name = () => document.querySelector<HTMLInputElement>('input[aria-label="文档名称"]')!
+  const reference = () => document.querySelector<HTMLElement>('.shortcut-reference')
+  const shortcutRow = (command: string) => reference()?.querySelector(`[data-shortcut-command="${command}"] kbd`)
+  const mode = (label: string) => document.querySelector<HTMLButtonElement>(`.figma-toolbelt-mode [aria-label="${label}"]`)!
+
+  expect(codeButton()?.getAttribute('data-tooltip')).toBe('代码块 (B)')
+  expect(codeButton()?.getAttribute('aria-keyshortcuts')).toBe('B')
+  expect(codeButton()?.getAttribute('aria-pressed')).toBe('false')
+  expect(brushButton()).toBeNull()
+
+  await act(async () => name().focus())
+  expect(document.activeElement).toBe(name())
+  const typed = await press(name(), 'b', { code: 'KeyB' })
+  expect(typed.defaultPrevented).toBe(false)
+  expect(current.state.tool).toBe('select')
+  expect(current.authoredDocument).toBe(before)
+
+  await act(async () => canvas().focus())
+  const selected = await press(canvas(), 'b', { code: 'KeyB' })
+  expect(selected.defaultPrevented).toBe(true)
+  expect(current.state.tool).toBe('code-block')
+  expect(current.state.busy).toBe(false)
+  expect(codeButton()?.getAttribute('aria-pressed')).toBe('true')
+  expect(current.authoredDocument).toBe(before)
+  expect(current.canUndo).toBe(false)
+
+  await press(canvas(), '?', { code: 'Slash', ctrlKey: true, shiftKey: true })
+  expect(shortcutRow('set-tool-code-block')?.textContent).toBe('B')
+  expect(shortcutRow('set-tool-brush')).toBeNull()
+
+  await act(async () => mode('绘制').click())
+  expect(mode('绘制').getAttribute('aria-checked')).toBe('true')
+  expect(codeButton()).toBeNull()
+  expect(brushButton()?.getAttribute('data-tooltip')).toBe('画笔 (B)')
+  expect(brushButton()?.getAttribute('aria-keyshortcuts')).toBe('B')
+  expect(shortcutRow('set-tool-brush')?.textContent).toBe('B')
+  expect(shortcutRow('set-tool-code-block')).toBeNull()
+
+  await act(async () => name().focus())
+  expect(document.activeElement).toBe(name())
+  const drawTyped = await press(name(), 'b', { code: 'KeyB' })
+  expect(drawTyped.defaultPrevented).toBe(false)
+  expect(current.state.tool).toBe('code-block')
+  expect(current.authoredDocument).toBe(before)
+
+  await act(async () => canvas().focus())
+  const brushed = await press(canvas(), 'b', { code: 'KeyB' })
+  expect(brushed.defaultPrevented).toBe(true)
+  expect(current.state.tool).toBe('brush')
+  expect(brushButton()?.getAttribute('aria-pressed')).toBe('true')
+  expect(current.authoredDocument).toBe(before)
+  expect(current.canUndo).toBe(false)
+
+  await act(async () => mode('设计').click())
+  expect(codeButton()?.getAttribute('data-tooltip')).toBe('代码块 (B)')
+  expect(brushButton()).toBeNull()
+  await press(canvas(), 'b', { code: 'KeyB' })
+  expect(current.state.tool).toBe('code-block')
+  expect(codeButton()?.getAttribute('aria-pressed')).toBe('true')
+  expect(shortcutRow('set-tool-code-block')?.textContent).toBe('B')
+  expect(current.authoredDocument).toBe(before)
+  expect(current.canUndo).toBe(false)
 })

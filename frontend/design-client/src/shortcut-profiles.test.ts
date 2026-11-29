@@ -8,9 +8,10 @@ import { closeLayerFind } from './layer-find-session'
 import { dispatchEditorShortcut } from './editor-shortcuts'
 import { canvasMenuItems } from './canvas-menu-model'
 import { createShortcutPreference, SHORTCUT_PROFILE_KEY } from './shortcut-preference'
-import { formatShortcutCombo, resolveShortcut, shortcutBindings, shortcutLabel, shortcutLabels, shortcutPlatform, type ShortcutContext, type ShortcutKey } from './shortcut-profiles'
+import { formatShortcutCombo, resolveShortcut, shortcutBindings, shortcutLabel, shortcutLabels, shortcutPlatform, toolShortcutLabel, type ShortcutContext, type ShortcutKey } from './shortcut-profiles'
+import { replaceCodeToolFontCache } from './tool-activation'
 const editors: Editor[] = []
-afterEach(() => { closeCommandSearch(); closeLayerFind(); editors.splice(0).forEach(editor => editor.dispose()); vi.unstubAllGlobals() })
+afterEach(() => { replaceCodeToolFontCache(); closeCommandSearch(); closeLayerFind(); editors.splice(0).forEach(editor => editor.dispose()); vi.unstubAllGlobals() })
 function fixture() {
   const doc = blank('Shortcuts'), a = node('rectangle', 10, 20, 30, 40), b = node('rectangle', 100, 90, 50, 60)
   doc.nodes[a.id] = a; doc.nodes[b.id] = b; doc.pages[0].children = [a.id, b.id]
@@ -86,6 +87,54 @@ describe('bounded keyboard presets', () => {
     expect(resolveShortcut(key('E', { code: 'KeyE', shiftKey: true }), { profile: 'figma-like', platform: 'mac', desktop: true })?.command).toBe('eraser-or-prototype')
     expect(shortcutLabel('set-tool-eraser', { profile: 'figma-like', platform: 'mac', desktop: true })).toBe('E')
     expect(shortcutLabel('bring-to-front', { ...context, profile: 'figma-like' })).toBe(']')
+  })
+  test('Figma Design uses B for the code tool and Draw keeps the brush', async () => {
+    const design: ShortcutContext = { profile: 'figma-like', platform: 'mac', uiMode: 'figma' }
+    const draw: ShortcutContext = { ...design, figmaDraw: true }
+    const windows: ShortcutContext = { ...design, platform: 'windows' }
+    const sketch: ShortcutContext = { profile: 'sketch-like', platform: 'mac', uiMode: 'sketch', figmaDraw: true }
+    for (const context of [design, windows]) {
+      expect(resolveShortcut(key('b'), context)?.command).toBe('set-tool-code-block')
+      expect(resolveShortcut(key('B', { code: 'KeyB', shiftKey: true }), context)).toBeNull()
+      expect(shortcutLabel('set-tool-code-block', context)).toBe('B')
+      expect(toolShortcutLabel('code-block', context)).toBe('B')
+      expect(shortcutLabel('set-tool-brush', context)).toBeUndefined()
+      expect(toolShortcutLabel('brush', context)).toBe('')
+    }
+    expect(resolveShortcut(key('b'), draw)?.command).toBe('set-tool-brush')
+    expect(shortcutLabel('set-tool-brush', draw)).toBe('B')
+    expect(toolShortcutLabel('brush', draw)).toBe('B')
+    expect(shortcutLabel('set-tool-code-block', draw)).toBeUndefined()
+    expect(toolShortcutLabel('code-block', draw)).toBe('')
+    expect(resolveShortcut(key('b'), sketch)).toBeNull()
+    expect(resolveShortcut(key('B', { code: 'KeyB', shiftKey: true }), sketch)?.command).toBe('toggle-sketch-borders')
+
+    const { editor } = fixture(), before = editor.state.doc
+    expect(editor.state.tool).toBe('select')
+    const owned = { closest: () => owned } as unknown as EventTarget
+    const typing = key('b', { target: owned })
+    expect(await dispatchEditorShortcut(editor, typing, design)).toBe(false)
+    expect(typing.preventDefault).not.toHaveBeenCalled()
+    expect(editor.state.tool).toBe('select')
+    expect(editor.state.doc).toBe(before)
+
+    replaceCodeToolFontCache({ id: 'code-tool-test', family: 'Menlo', data: 'QQ==' })
+    const canvasKey = key('b')
+    expect(await dispatchEditorShortcut(editor, canvasKey, design)).toBe(true)
+    expect(canvasKey.preventDefault).toHaveBeenCalled()
+    expect(editor.state.tool).toBe('code-block')
+    expect(editor.state.busy).toBe(false)
+    expect(editor.state.doc).toBe(before)
+    expect(editor.canUndo).toBe(false)
+
+    const drawTyping = key('b', { target: owned })
+    expect(await dispatchEditorShortcut(editor, drawTyping, draw)).toBe(false)
+    expect(drawTyping.preventDefault).not.toHaveBeenCalled()
+    expect(editor.state.tool).toBe('code-block')
+    expect(await dispatchEditorShortcut(editor, key('b'), draw)).toBe(true)
+    expect(editor.state.tool).toBe('brush')
+    expect(editor.state.doc).toBe(before)
+    expect(editor.canUndo).toBe(false)
   })
   test.each(contexts)('menu hints match the actual dispatcher: $profile $platform desktop=$desktop', context => {
     const { editor, a, b } = fixture(); editor.select([a.id, b.id]);

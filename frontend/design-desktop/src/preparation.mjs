@@ -1,4 +1,4 @@
-import { Worker } from 'node:worker_threads'
+import { MessageChannel, Worker } from 'node:worker_threads'
 import { documentChildEnvironment, DOCUMENT_TRANSFER_BYTES, assertDocumentSerialization } from './document-capacity.mjs'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
@@ -111,45 +111,56 @@ export class NativePreparation {
   return this.done
  }
 }
-/** A pooled Node Buffer stays copied: transferring it would detach the pool
- * and move unrelated bytes. */
+/** An exact view can move, including an exact Node Buffer. A shorter view stays
+ * put: transferring it would detach bytes the sender still owns. */
 export function poseReplyTransfers(reply) {
   const value = reply?.value
-  if (!value || typeof value.byteLength !== 'number' || typeof value.byteOffset !== 'number') return []
-  if (typeof Buffer !== 'undefined' && Buffer.isBuffer(value)) return []
+  if (!(value instanceof Uint8Array || value instanceof Float32Array)) return []
   const buffer = value.buffer
   if (!(buffer instanceof ArrayBuffer) || value.byteOffset !== 0 || value.byteLength !== buffer.byteLength) return []
   return [buffer]
 }
 
 /** Exact-buffer transport plan. A pool-exposed subview is copied once so the
- * owned pool can stay with its sender; everything else moves its own buffer.
- * A capable port detaches the moved bytes; an incapable one clones them, and
- * the copied packet is still only held by the sender until that clone. */
+ * owned pool can stay with its sender; an exact view moves its own buffer. */
 export function poseReplyPlan(reply) {
   const value = reply?.value
   if (!(value instanceof Uint8Array || value instanceof Float32Array)) return { reply, transfers: [] }
   const buffer = value.buffer
   if (!(buffer instanceof ArrayBuffer)) return { reply, transfers: [] }
-  const exact = value.byteOffset === 0 && value.byteLength === buffer.byteLength
-  // A Node Buffer may share a larger slab; it is never transferred, but an
-  // exact Buffer reply still clones as-is.
-  if (typeof Buffer !== 'undefined' && Buffer.isBuffer(value)) {
-    if (exact) return { reply, transfers: [] }
-  } else if (exact) return { reply, transfers: [buffer] }
+  if (value.byteOffset === 0 && value.byteLength === buffer.byteLength) return { reply, transfers: [buffer] }
   // Structured cloning a subview also clones its backing store. Keep the
   // owned pool in place and send an exact copy of the exposed bytes.
   const copy = new Uint8Array(buffer, value.byteOffset, value.byteLength).slice()
   const moved = value instanceof Float32Array ? new Float32Array(copy.buffer) : copy
   return { reply: { ...reply, value: moved }, transfers: [copy.buffer] }
 }
+/** MessagePortMain serializes the message before rejecting an ArrayBuffer
+ * transfer list. Probe with one byte so a pose packet is never that discarded
+ * copy. A port that cannot move buffers clones once; the source is then released. */
+function portMovesArrayBuffers(port) {
+  const probe = new Uint8Array(1)
+  try {
+    port.postMessage({ terminalReady: true }, [probe.buffer])
+    return probe.byteLength === 0
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error
+    port.postMessage({ terminalReady: true })
+    return false
+  }
+}
+function releasePoseBuffers(transfers) {
+  if (!transfers.length) return
+  const sink = new MessageChannel()
+  try { sink.port1.postMessage(null, transfers) }
+  catch { /* The peer already holds its clone. Keeping the source is safer than retiring the session. */ }
+  finally { sink.port1.close(); sink.port2.close() }
+}
 /** The renderer owns its existing preparation process. Only real pose mutations
  * and packets cross this port, in the same physical queue as ordinary calls. */
 export function bindPosePreparationPort(port,worker,current,retire){
  let active=0,last=0,closed=false
- // null = untried, false = this port rejects ArrayBuffer transfers
- // (MessagePortMain only moves MessagePortMain objects).
- let movesBuffers=null
+ let movesBuffers=false
  const fatal=error=>{
   if(!closed&&current())port.postMessage({fatal:String(error)})
   closed=true;retire();port.close()
@@ -174,21 +185,13 @@ export function bindPosePreparationPort(port,worker,current,retire){
    if(!closed&&current()){
     const plan=poseReplyPlan(reply)
     const message={...plan.reply,id}
-    if(!plan.transfers.length||movesBuffers===false)port.postMessage(message)
-    else try{
-     port.postMessage(message,plan.transfers);movesBuffers=true
-    }catch(error){
-     // MessagePortMain answers an ArrayBuffer transfer list with a TypeError.
-     // The failed transfer detached nothing, so clone the same bytes once and
-     // stop paying a throw per pose on this port.
-     if(!(error instanceof TypeError))throw error
-     movesBuffers=false;port.postMessage(message)
-    }
+    if(plan.transfers.length&&movesBuffers)port.postMessage(message,plan.transfers)
+    else{port.postMessage(message);releasePoseBuffers(plan.transfers)}
    }
   }catch(error){if(!closed&&current())fatal(error)}finally{active=0}
  })
  port.on('close',()=>{closed=true;if(active&&current())retire()})
- port.start();port.postMessage({terminalReady:true})
+ port.start();movesBuffers=portMovesArrayBuffers(port)
 }
 
 export function registerNativePreparation(ipcMain,{resourcesRoot,assertSender,resolveSourceSnapshot,sourceBitmaps}){

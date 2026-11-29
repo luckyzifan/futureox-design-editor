@@ -19,7 +19,8 @@
 | 快捷键一览 | Ctrl+Shift+?，按类别显示当前键位，支持 US QWERTY 和德语 QWERTZ | — |
 | 查找图层 | 桌面 Mod+F 打开左侧查找，不写入文档。浏览器保留 Mod+F | 底栏搜索过滤图层树；Ctrl+F 仅显示相关图层。桌面 Mod+F 仍是框选成画板 |
 | 评论 | C | N |
-| 画笔 | B | 工具菜单 |
+| 画笔 | Draw 模式 B | 工具菜单 |
+| 代码块 | Design 模式 B | — |
 | 复制为 PNG | Mod+Shift+C | 菜单 |
 | 切换轮廓 | Mod+Shift+O | — |
 | 添加 / 移除自动布局 | Shift+A / Alt+Shift+A | Shift+S / Alt+Shift+S |
@@ -44,7 +45,7 @@
 
 Figma-like 的 Shift+/ 对应官方键盘布局表中的 Remove stroke。US 键盘按住 Shift 时该键产生 `?`，物理键仍是 Slash。它清掉当前选区里每一个带描边图层的整组描边，包括隐藏描边、锁定图层、隐藏图层、与父图层一起选中的子图层、描边样式引用和描边宽度绑定。选区不变，一步撤销恢复同一图层。空选区、没有描边，以及没有被选中的子图层不写入历史；编组本身没有描边时不改组内图层。填充样式本身保持链接；若该样式还携带描边，解析会把描边写回，这条快捷键不解除填充样式。绑定不含 Control，因此不占用 ⌃⇧?。Mac 的 ⌥ / 去掉填充，Windows 与 Linux 的 US QWERTY 去掉填充是 Alt+,。Sketch 的 ⇧B 切换描边可见性不在这条绑定里。其它键盘布局把 Remove stroke 改到逗号或冒号等键上，本机预设仍按 US/Generic 的 Shift+/。
 
-Sketch 布局的命令搜索复用现有编辑命令、对齐和几何入口，按名称、别名和完整快捷键过滤，并显示禁用原因。查询、高亮和焦点只留在界面会话里，不进入文档历史。Figma 布局的 S 仍是切片。Sketch 文档已改为 F=Frame；不是旧版 Artboard 的 A。Windows/Linux 用 Ctrl 替代 Cmd。Sketch 的 stack layout 在此只对应已有自动布局命令，不代表布局语义完全一致。双方原有的本地编组、复制属性、导出 PNG、反选等命令继续保留；抓手 H、区域缩放 Z 等共用工具仍可使用。Mod+Shift+C 复制 PNG、Mod+Shift+O 切换轮廓和 B 启动画笔只在 Figma 布局拦截；Sketch 的画笔和 PNG 仍可从菜单访问。Sketch-like 的 E 归切片使用，橡皮不再显示错误的 E 提示。
+Sketch 布局的命令搜索复用现有编辑命令、对齐和几何入口，按名称、别名和完整快捷键过滤，并显示禁用原因。查询、高亮和焦点只留在界面会话里，不进入文档历史。Figma 布局的 S 仍是切片。Sketch 文档已改为 F=Frame；不是旧版 Artboard 的 A。Windows/Linux 用 Ctrl 替代 Cmd。Sketch 的 stack layout 在此只对应已有自动布局命令，不代表布局语义完全一致。双方原有的本地编组、复制属性、导出 PNG、反选等命令继续保留；抓手 H、区域缩放 Z 等共用工具仍可使用。Mod+Shift+C 复制 PNG 与 Mod+Shift+O 切换轮廓只在 Figma 布局拦截。Figma Design 的 B 进入代码块；同一布局的 Draw 模式仍用 B 进入画笔。Sketch 的画笔和 PNG 仍可从菜单访问。Sketch-like 的 E 归切片使用，橡皮不再显示错误的 E 提示。
 
 浏览器保留 Cmd/Ctrl+R、Shift+Cmd/Ctrl+R、Cmd/Ctrl+F、Cmd/Ctrl+0/1/2/3/4；重命名用 F2，粘贴替换用菜单。桌面 Figma 方案的 Mod+F 打开左侧查找：默认当前页，可切到全部页面，按类型筛选，设置里有匹配大小写和全词匹配，上一条 / 下一条定位页面和图层，Escape 关闭并恢复焦点。查找和跳转不写入文档历史。文本输入、文本编辑和模态框仍拥有该快捷键。桌面 Sketch 的 Mod+F 仍是框选成画板，底栏 Ctrl+F 仍是相关图层过滤，Mod+Alt+F 仍是布局切换。Ctrl+Alt 输入在 Windows/Linux 原生入口交由 DOM 的 AltGraph 判断，避免把文本输入误当复制属性。
 
@@ -57,7 +58,7 @@ Sketch 布局且快捷键方案为默认 Sketch-like 时，Option/Alt+Mod+F 聚�
 - 合成输入、229/Dead/Process、AltGraph、已处理事件和不匹配的修饰键不会触发画布命令。破坏性/切换命令不因按住重复执行；缩放和微移允许重复。
 - 画布右键菜单的提示随平台与方案变化；忙碌/交互期间全部命令禁用。菜单的合成输入和重复 Enter 不会触发点击。
 - 画布聚焦时，Shift+F10 / ContextMenu 键在当前选区附近打开菜单，并保留选择。Escape 恢复之前焦点。
-- 预设绑定按方案/平台/宿主缓存，工具提示仅在方案变化时重新计算；不改绘制或渲染管线。
+- 预设绑定按方案、平台、宿主和 Figma Design/Draw 工具带缓存。工具提示随这些条件变化，不改绘制或渲染管线。
 
 ## 官方参考
 
@@ -67,6 +68,7 @@ Sketch 布局且快捷键方案为默认 Sketch-like 时，Option/Alt+Mod+F 聚�
 - [Figma：键盘布局和平台修饰键](https://help.figma.com/hc/en-us/articles/5665442977431-Select-keyboard-layout)
 - [Figma：缩放和视图](https://help.figma.com/hc/en-us/articles/360041065034-Adjust-your-zoom-and-view-options)
 - [Figma：铅笔工具](https://help.figma.com/hc/en-us/articles/4402723791511-Sketch-on-the-canvas-with-the-pencil-tool)
+- [Figma：Design 中的代码图层](https://help.figma.com/hc/en-us/articles/44193259600535-Code-layers-in-Figma-Design)
 - [Sketch：Mac 快捷键，页面更新于 2026-10-01](https://www.sketch.com/docs/shortcuts/mac/)
 - [Electron：before-input-event 的 isComposing、isAutoRepeat 与菜单抑制](https://www.electronjs.org/docs/latest/api/web-contents#event-before-input-event)
 
