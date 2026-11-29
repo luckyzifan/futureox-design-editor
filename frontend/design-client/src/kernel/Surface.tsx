@@ -64,6 +64,8 @@ export type PresentedFrame = ExactPresentation & {
 export type SurfaceProps = {
   /** Opaque Canvas identity for opt-in numeric input diagnostics only. */
   navigationInputOwner?: object
+  /** Exact camera observed after the user's physical zoom modifier release. */
+  outwardWheelEnd?: KernelOptions['view']
   /** Explicit hand/space/middle-button pan ownership; never object editing. */
   panGestureActive?: boolean
   livePanCamera?: Pick<import('../engine').Editor, 'effectiveView' | 'subscribeCamera'>

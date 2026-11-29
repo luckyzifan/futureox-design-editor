@@ -70,8 +70,9 @@ export class NavigationZoom {
     return this.options.settleAtMaximumZoom && !pointerHeld &&
       view.zoom === MAX_CANVAS_ZOOM && view.zoom > this.target.zoom
   }
-  update(view: CanvasCamera, now: number, pointerHeld = false): NavigationZoomSample {
+  update(view: CanvasCamera, now: number, pointerHeld = false, outwardWheelEnded = false): NavigationZoomSample {
     const atMaximumZoom = this.reachedMaximumZoom(view, pointerHeld)
+    const atWheelEnd = outwardWheelEnded && !pointerHeld && this.isZoomingOut(view)
     const held = !!this.options.includeTranslation && pointerHeld
     const released = this.held && !held
     const changed = this.inputChanged(view) || held && !this.held
@@ -92,7 +93,7 @@ export class NavigationZoom {
     // A known release needs no guessed quiet interval before exact refinement.
     // Extra inward wheel events cannot move a camera at the existing zoom
     // endpoint. Start its exact tiles without waiting for gesture silence.
-    if (released || atMaximumZoom) {
+    if (released || atMaximumZoom || atWheelEnd) {
       this.direction = undefined
       this.changedAt = now; this.stableFrames = 0
       return this.publish(false, now)

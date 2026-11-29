@@ -31,14 +31,15 @@ function harness() {
   owners.push(dispose)
   return {
     render(zoom: number, identity = 'document', enabled = true,
-      pan: { enabled?: boolean; held?: boolean; x?: number; y?: number; sampleOnFrame?: boolean; adaptiveQuiet?: boolean; settleAtMaximumZoom?: boolean } = {}) {
+      pan: { enabled?: boolean; held?: boolean; x?: number; y?: number; sampleOnFrame?: boolean; adaptiveQuiet?: boolean; settleAtMaximumZoom?: boolean;
+        outwardWheelEnd?: { x: number; y: number; zoom: number } } = {}) {
       state = ref = effect = 0; layouts = []
       const internal = (React as any).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE
       const previous = internal.H
       let value: ReturnType<typeof useNavigationZoom>
       try { internal.H = dispatcher; value = useNavigationZoom({ x: pan.x || 0, y: pan.y || 0, zoom },
         identity, enabled, pan.enabled === true, pan.held === true, pan.sampleOnFrame === true,
-        { adaptiveQuiet: pan.adaptiveQuiet === true, settleAtMaximumZoom: pan.settleAtMaximumZoom }) }
+        { adaptiveQuiet: pan.adaptiveQuiet === true, settleAtMaximumZoom: pan.settleAtMaximumZoom, outwardWheelEnd: pan.outwardWheelEnd }) }
       finally { internal.H = previous }
       layouts.forEach(run => run()); return value!
     },
@@ -69,6 +70,28 @@ test('the inward maximum starts exact work immediately and a reversal still ente
   expect(h.pending).toBe(0)
   expect(h.render(256, 'document', true, { ...options, x: .375 }).active).toBe(false)
   expect(h.render(240, 'document', true, options).active).toBe(true)
+})
+
+test('a physical release admits the matching outward camera and later input supersedes it', () => {
+  const h = harness()
+  h.render(256)
+  expect(h.render(1.25).active).toBe(true)
+  expect(h.render(1, 'document', true, { x: .25 }).active).toBe(true)
+  const ended = { x: .25, y: 0, zoom: 1 }
+  expect(h.render(1, 'document', true, { x: .25, outwardWheelEnd: ended }).active).toBe(false)
+  expect(h.pending).toBe(0)
+  // A wheel task generated before physical release can still arrive later.
+  expect(h.render(.99, 'document', true, { x: .5, outwardWheelEnd: ended }).active).toBe(true)
+  expect(h.render(.99, 'document', true, { x: .5, outwardWheelEnd: { x: .5, y: 0, zoom: .99 } }).active).toBe(false)
+  expect(h.pending).toBe(0)
+})
+
+test('a stale outward release cannot settle another camera or owner', () => {
+  const h = harness(), ended = { x: .25, y: 0, zoom: 1 }
+  h.render(256)
+  expect(h.render(1, 'document', true, { x: .5, outwardWheelEnd: ended }).active).toBe(true)
+  h.render(1, 'replacement', true, { x: .25, outwardWheelEnd: ended })
+  expect(h.render(.99, 'replacement', true, { x: .56, outwardWheelEnd: ended }).active).toBe(true)
 })
 
 test('dense opt-in input begins final refinement after measured cadence without the fixed 160ms tail',()=>{

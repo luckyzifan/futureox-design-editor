@@ -652,6 +652,7 @@ export function ProgressiveSurfaceImpl(
       adaptiveQuiet: import.meta.env.VITE_DESIGN_NAVIGATION_ADAPTIVE_QUIET!=='0' && residentDisplay &&
         (!filteredContent || (progressiveNativeRepair && !cameraDependent ? 'filtered' : false)),
       settleAtMaximumZoom,
+      outwardWheelEnd: props.outwardWheelEnd,
     })
   // The navigation state already knows this camera is final. The two-frame
   // activity signals must not restart its exact fill after it has begun.

@@ -25,6 +25,7 @@ import { recordCanvasGrid } from './kernel/grid-measurements'
 import { canvasActions, CanvasAction, ActionSource, ActionOutcome, ActionReason, modifierBits, type ActionReasonCode, type ActionOutcomeCode } from './canvas-action-diagnostics'
 import { actionGeometry, compareActionGeometry } from './canvas-action-geometry'
 import { recordNavigationInput } from './kernel/navigation-input'
+import { NAVIGATION_ZOOM_QUIET_MS } from './kernel/navigation-zoom'
 import { desktopPet } from './desktop-pet'
 import { nudgePreference } from './nudge-preference'
 import { createKeyboardNudgeGesture, keyboardNudgeActive } from './keyboard-nudge-gesture'
@@ -1100,6 +1101,12 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     })
   },[])
   const [wheelModifiers] = useState(() => new WheelModifierHistory())
+  const [outwardWheelEnd, setOutwardWheelEnd] = useState<{
+    view: typeof state.view
+    document: typeof state.doc
+    page: string
+    session: number
+  }>()
   const space = useRef(false)
   type KeyboardBox = { page: string; session: number; original: string[]; point: Point; anchor?: Point; parent?: string; mode: 'box' | 'pick'; pick?: string }
   const keyboardBox = useRef<KeyboardBox | null>(null)
@@ -2300,6 +2307,28 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     const el = host.current!
     const wheelGesture=new WheelCameraGesture()
     let wheelScope=''
+    let lastOutward: { view: typeof state.view; at: number; scope: string; document: typeof state.doc } | undefined
+    let release: { at: number; scope: string } | undefined
+    let releaseFrame: number | undefined
+    const currentScope = () => `${editor.sessionGeneration}/${editor.state.page}`
+    const queueOutwardEnd = () => {
+      const wheel = lastOutward
+      if (!wheel || !release || wheel.scope !== release.scope || wheel.at > release.at ||
+          release.at - wheel.at > NAVIGATION_ZOOM_QUIET_MS) return
+      if (releaseFrame !== undefined) cancelAnimationFrame(releaseFrame)
+      releaseFrame = requestAnimationFrame(() => {
+        releaseFrame = undefined
+        const physical = wheelModifiers.at(wheel.at)
+        const latest = editor.effectiveView()
+        if (document.hidden || lastOutward !== wheel || wheel.scope !== currentScope() ||
+            wheel.document !== editor.state.doc || !(physical.ctrl || physical.meta) ||
+            latest.x !== wheel.view.x || latest.y !== wheel.view.y || latest.zoom !== wheel.view.zoom) return
+        // Commit the matching parked camera. Late wheel tasks from the same
+        // physical modifier interval can replace this cue with a newer camera.
+        const view = editor.flushPendingView()
+        setOutwardWheelEnd({ view, document: wheel.document, page: editor.state.page, session: editor.sessionGeneration })
+      })
+    }
     const wheel = (e: WheelEvent) => {
       if (pencil.current || (drag.current && drag.current.kind !== 'pan')) {
         e.preventDefault()
@@ -2315,9 +2344,10 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       // A native Chromium pinch synthesizes ctrlKey without a physical Ctrl
       // keydown. Track keyboard modifiers separately so Ctrl/⌘+wheel keeps
       // its mouse-wheel step instead of being magnified as a pinch.
-      const pinch = isNativePinch(e, wheelModifiers.at(e.timeStamp))
+      const physical = wheelModifiers.at(e.timeStamp)
+      const pinch = isNativePinch(e, physical)
       const wheelSize = { width: el.clientWidth, height: el.clientHeight }
-      const scope=`${editor.sessionGeneration}/${editor.state.page}`
+      const scope=currentScope()
       if(scope!==wheelScope){wheelGesture.reset();wheelScope=scope}
       const anchor = screenPoint(e)
       const next = wheelGesture.update(v, e, wheelSize, anchor, editor.state.scrollWheelZoom, pinch)
@@ -2332,12 +2362,29 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       if (nativeSource && next.zoom !== v.zoom) sourceWheel.current = {token:nativeSource.token, view:next}
       recordNavigationInput(editor, e, wheelSize, next, pinch)
       scheduleView(next)
+      lastOutward = e.isTrusted && !pinch && next.zoom < v.zoom &&
+        ((e.ctrlKey && physical.ctrl) || (e.metaKey && physical.meta))
+        ? { view: next, at: e.timeStamp, scope, document: editor.state.doc } : undefined
+      queueOutwardEnd()
     }
     el.addEventListener('wheel', wheel, { passive: false })
-    const modifiers = (e: KeyboardEvent) => wheelModifiers.record(e)
+    const modifiers = (e: KeyboardEvent) => {
+      wheelModifiers.record(e)
+      if (!e.isTrusted || (e.key !== 'Control' && e.key !== 'Meta')) return
+      if (e.type === 'keydown' && !e.repeat) {
+        release = undefined
+        lastOutward = undefined
+        if (releaseFrame !== undefined) cancelAnimationFrame(releaseFrame)
+        releaseFrame = undefined
+      } else if (e.type === 'keyup' && !e.ctrlKey && !e.metaKey) {
+        release = { at: e.timeStamp, scope: currentScope() }
+        queueOutwardEnd()
+      }
+    }
     window.addEventListener('keydown', modifiers, true)
     window.addEventListener('keyup', modifiers, true)
     return () => {
+      if (releaseFrame !== undefined) cancelAnimationFrame(releaseFrame)
       el.removeEventListener('wheel', wheel)
       window.removeEventListener('keydown', modifiers, true)
       window.removeEventListener('keyup', modifiers, true)
@@ -4247,6 +4294,8 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         if(complete||nativeSource?.materialKeys&&frame.ids.length&&(!frame.preview||frame.previewGaps))onSourcePresented?.(frame.view)
       }}/>:<KernelSurface
         navigationInputOwner={editor}
+        outwardWheelEnd={outwardWheelEnd?.document === state.doc && outwardWheelEnd.page === state.page &&
+          outwardWheelEnd.session === editor.sessionGeneration ? outwardWheelEnd.view : undefined}
         panGestureActive={panning}
         livePanCamera={import.meta.env.VITE_DESIGN_LIVE_RESIDENT_PAN === '1' ? editor : undefined}
         overlay={overlay}
