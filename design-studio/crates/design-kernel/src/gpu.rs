@@ -685,6 +685,92 @@ fn warm_pose_area_programs(
     Ok(())
 }
 
+/// Page roots are disjoint subtrees, so a whole-frame pass that only reads the
+/// document and prepared geometry can split them across the idle cores. Each
+/// chunk index is written by exactly one worker and the caller folds the
+/// chunks in document order, so the result equals the single-threaded fold
+/// bit for bit. Cancellation uses the same shared flag as tile batches: a
+/// worker stops before its next chunk once the caller's probe fires, and the
+/// caller then reports the same `PREVIEW_CANCELLED` contract as a checkpoint.
+fn parallel_root_map<T: Send, F: Fn(&str) -> T + Sync>(
+    roots: &[String],
+    evaluate: F,
+) -> Result<Vec<T>, String> {
+    // Below this many roots a scoped fan-out costs more than it saves.
+    const MIN_ROOTS: usize = 512;
+    let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+    if workers < 2 || roots.len() < MIN_ROOTS {
+        return Ok(roots.iter().map(|id| evaluate(id)).collect());
+    }
+    let workers = workers.min(8);
+    // Four chunks per worker keeps a document whose roots differ in cost from
+    // leaving one worker idle at the tail.
+    let chunk = roots.len().div_ceil(workers * 4).max(1);
+    let chunks = roots.len().div_ceil(chunk);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let slots: std::sync::Mutex<Vec<Option<Vec<T>>>> =
+        std::sync::Mutex::new((0..chunks).map(|_| None).collect());
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let arrived = Arc::new((std::sync::Mutex::new(0usize), std::sync::Condvar::new()));
+    struct Arrival<'a>(&'a (std::sync::Mutex<usize>, std::sync::Condvar));
+    impl Drop for Arrival<'_> {
+        fn drop(&mut self) {
+            let (lock, cvar) = self.0;
+            if let Ok(mut count) = lock.lock() {
+                *count += 1;
+                cvar.notify_one();
+            }
+        }
+    }
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            let next = &next;
+            let slots = &slots;
+            let evaluate = &evaluate;
+            let cancel = Arc::clone(&cancel);
+            let arrived = Arc::clone(&arrived);
+            scope.spawn(move || {
+                let _arrived = Arrival(&arrived);
+                let _guard = crate::render_cancellation::SharedCancelGuard::bind(Arc::clone(&cancel));
+                loop {
+                    if cancel.load(std::sync::atomic::Ordering::Acquire) { break; }
+                    let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if index >= chunks { break; }
+                    let start = index * chunk;
+                    let end = (start + chunk).min(roots.len());
+                    let mut local = Vec::with_capacity(end - start);
+                    for id in &roots[start..end] {
+                        local.push(evaluate(id));
+                    }
+                    if let Ok(mut slots) = slots.lock() {
+                        slots[index] = Some(local);
+                    }
+                }
+            });
+        }
+        let (lock, cvar) = &*arrived;
+        loop {
+            if crate::render_cancellation::checkpoint().is_err() {
+                cancel.store(true, std::sync::atomic::Ordering::Release);
+            }
+            let guard = lock.lock().unwrap_or_else(|error| error.into_inner());
+            if *guard == workers { break; }
+            let (guard, _) = cvar.wait_timeout(guard, std::time::Duration::from_millis(2))
+                .unwrap_or_else(|error| error.into_inner());
+            drop(guard);
+        }
+    });
+    if cancel.load(std::sync::atomic::Ordering::Acquire) {
+        return Err("PREVIEW_CANCELLED".into());
+    }
+    let mut result = Vec::with_capacity(roots.len());
+    for slot in slots.into_inner().unwrap_or_else(|error| error.into_inner()) {
+        let Some(mut values) = slot else { return Err("PREVIEW_CANCELLED".into()); };
+        result.append(&mut values);
+    }
+    Ok(result)
+}
+
 #[derive(Clone, Serialize)]
 pub struct AnalyticPath {
     pub first: u32,
@@ -3140,24 +3226,22 @@ impl Engine {
             if regional_foreground {
                 viewport.expand(2)
             } else {
-                let halo = page
-                    .children
-                    .iter()
-                    .map(|id| {
-                        required_halo(
-                            doc,
-                            id,
-                            viewport,
-                            &prepared,
-                            padding,
-                            analytic_managed,
-                            true,
-                            backdrop_chain,
-                        )
-                    })
-                    .max()
-                    .unwrap_or(0);
-                viewport.expand(halo)
+                // Every root is an independent subtree, and this bound is a
+                // pure maximum over them: evaluating the roots on the idle
+                // cores returns the same halo as the sequential fold.
+                let halos = parallel_root_map(&page.children, |id| {
+                    required_halo(
+                        doc,
+                        id,
+                        viewport,
+                        &prepared,
+                        padding,
+                        analytic_managed,
+                        true,
+                        backdrop_chain,
+                    )
+                })?;
+                viewport.expand(halos.into_iter().max().unwrap_or(0))
             }
         };
         // Radial source planning already includes painter/backdrop dependencies.
@@ -3302,6 +3386,39 @@ impl Engine {
             warm_pose_area_programs(doc, &prepared, &mut programs, extent,
                 options.raster_profile != crate::fidelity::RasterProfile::Analytic, keep_program_phase, device_shift)?;
         }
+        // A whole-frame compile still visits every offscreen root only to
+        // reject it on prepared bounds. A leaf's rejection reads immutable
+        // inputs and returns an empty rect, which the parent's union treats as
+        // the identity, so these rejections can be proved on the idle cores
+        // before the painter-order walk emits the surviving roots. Regions,
+        // painter stages, backdrop/shadow outputs, fragment replay and
+        // Gaussian field sources keep the unchanged single-threaded walk.
+        let survivors: Option<Vec<usize>> = if !regional_foreground
+            && analytic.is_none() && stages.is_none()
+            && backdrop_outputs.is_empty() && shadow_outputs.is_empty()
+            && !gaussian_regions && !source_filter_fields
+            && wide_image_gaussians.is_empty() && !retain_fragments
+        {
+            let offscreen = |id: &str| -> bool {
+                let Some(node) = doc.nodes.get(id) else { return false; };
+                // An outline mask paints a projected copy of this id instead.
+                if node.outline_mask_node(false).is_some() { return false; }
+                if !node.visible { return true; }
+                let Some(entry) = prepared.get(id) else { return false; };
+                if entry.support_culled { return true; }
+                if !node.render_children().is_empty() { return false; }
+                // The walk owns the precision-budget error; an unbounded
+                // transform must still reach it.
+                let scale = entry.matrix.max_scale();
+                if !scale.is_finite() || entry.matrix.0.iter().any(|value| value.abs() > 1e12) {
+                    return false;
+                }
+                entry.bounds.intersect(extent).empty()
+            };
+            let visible = parallel_root_map(&page.children, |id| !offscreen(id))?;
+            Some(visible.iter().enumerate()
+                .filter_map(|(index, visible)| visible.then_some(index)).collect())
+        } else { None };
         let mut compiler = Compiler {
             analytic_regions: analytic.map(|plan| plan.nodes),
             wide_image_gaussians,
@@ -3331,8 +3448,13 @@ impl Engine {
             nodes: BTreeMap::new(),
             vertices: scratch::take_vertices(),
         };
-        for root in &page.children {
-            compiler.node(root, camera, regional_foreground.then_some(viewport))?;
+        match &survivors {
+            Some(indices) => for &index in indices {
+                compiler.node(&page.children[index], camera, None)?;
+            },
+            None => for root in &page.children {
+                compiler.node(root, camera, regional_foreground.then_some(viewport))?;
+            },
         }
         if cache_key.is_some() {
             if let Some(cache) = self.camera_prepare.as_mut() {
