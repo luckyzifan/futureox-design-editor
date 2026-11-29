@@ -308,6 +308,7 @@ fn style(layer: &Layer, scene: &mut GpuScene) -> Result<(Vec<GpuPaint>, f64)> {
             sketch_bitmap_sampling: false,
             sketch_cover_fill_footprint: false,
             sketch_gradient: false,
+            paint_projection: None,
         });
     }
     Ok((out, opacity))

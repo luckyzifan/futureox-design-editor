@@ -587,6 +587,7 @@ pub fn sample_node(id: &str, kind: &str) -> Node {
         repeat: None,
         repeat_origin: None,
         projected_inset_stroke: None,
+        paint_projection: None,
         guides: Default::default(),
         board: None,
         layout_grid: None,

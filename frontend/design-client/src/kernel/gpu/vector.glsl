@@ -193,6 +193,7 @@ float colourMix(float a,float b,float t){
  return scaledPositive64(add64(base,term),shift);
 }
 vec2 paintUV(vec2 q){vec2 uv=vec2(divideRN(q.x,u[6].z),divideRN(q.y,u[6].w));if(u[62].z>.5)return vec2(dot(uv,u[61].xz),dot(uv,u[61].yw))+u[62].xy;return uv;}
+vec2 projectiveLocal(vec2 q){vec3 h=vec3(q,1.);float w=dot(u[51].xyz,h);if(!(abs(w)>1e-6))return q;return vec2(dot(u[48].xyz,h),dot(u[50].xyz,h))/w*u[6].zw;}
 float gradientT(vec2 p,vec2 q,int kind){vec2 uv=paintUV(q);vec2 delta=(uv-.5)*2.;float t=sqrt(delta.x*delta.x+delta.y*delta.y);if(delta.x==0.)t=abs(delta.y);else if(delta.y==0.)t=abs(delta.x);if(kind==1)t=u[63].x>=24.?fixedLinear(p+u[46].xy):u[62].z>.5?uv.x:(u[50].w>.5?dot(p+u[46].xy-u[51].xy,u[50].xy)+u[50].z:dot(uv-.5,u[49].xy)/max(u[49].z,1e-8)+.5);else if(kind==4){float a=(atan(uv.y-.5,uv.x-.5)-u[8].y)/6.28318530718;t=a-floor(a);}else if(kind==5){vec2 d=uv-.5;t=2.*max(abs(dot(d,u[49].xy)),abs(dot(d,vec2(-u[49].y,u[49].x))));}return clamp(t,0.,1.);}
 // Gradient-modulated blur, composited in one pass (mode 46), mirroring
 // vector.wgsl. The host precomputes f64 affine field coefficients (u[9].xyz,
@@ -237,6 +238,7 @@ vec2 halfScaleTexel(vec2 localPx){
  return (localPx-inset)/ratio;
 }
 vec4 halfScaleStretch(vec2 p){
+ if(u[11].w>1.5)return vec4(-1.);
  if(u[62].z>.5||u[46].z>.5||u[5].y!=0.||u[5].z!=0.)return vec4(-1.);
  float fit=u[8].z;
  if(fit<0.||fit>2.)return vec4(-1.);
@@ -1268,7 +1270,7 @@ vec4 shade(vec2 p){
  if(mode==17){vec2 q=p-u[0].xy;vec2 extent=clamp(min(q+.5,u[9].zw)-max(q-.5,u[9].xy),vec2(0),vec2(1));return vec4(extent.x*extent.y);}
  if(mode==0||mode==14)return a;
  if(mode==1){float v=at(sourceA,p,u[1]).a,b=at(sourceB,p,u[2]).a;v*=u[9].x>.5?1.-b:b;return vec4(v);}
- if(mode==2||mode==16){vec2 q=local(p+u[46].xy);int kind=int(u[7].x);float opacity=u[8].x;vec4 paint=vec4(u[7].yzw*opacity*u[60].y,opacity*u[60].y);if(kind==0&&u[46].z>.5)paint=u[48];
+ if(mode==2||mode==16){vec2 q=local(p+u[46].xy);if(u[11].w>1.5)q=projectiveLocal(q);int kind=int(u[7].x);float opacity=u[8].x;vec4 paint=vec4(u[7].yzw*opacity*u[60].y,opacity*u[60].y);if(kind==0&&u[46].z>.5)paint=u[48];
   // The nonnegative fixed-gradient words also use this slot.
   bool sketch=kind==1&&u[49].w==-1.;
   if(sketch)paint=sketchGradientPaint(q);

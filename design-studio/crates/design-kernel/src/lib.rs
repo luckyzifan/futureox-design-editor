@@ -956,7 +956,7 @@ mod wasm {
         let size: [f64; 2] = size
             .try_into()
             .map_err(|_| JsValue::from_str("Invalid gradient node dimensions"))?;
-        let paint = serde_json::from_str(paint).map_err(|e| JsValue::from_str(&format!("{e}")))?;
+        let (paint, _projection) = crate::paint::parse_sampling_paint(paint).map_err(|e| JsValue::from_str(&e))?;
         if sample > 4 {
             return Err(JsValue::from_str("Invalid gradient sample index"));
         }
@@ -973,29 +973,33 @@ mod wasm {
     pub fn gradient_sampling_axes(rect:&str,matrix:&[f64],size:&[f64],paint:&str,sample:u32)->Result<Vec<f32>,JsValue>{
         let compute=||->Result<Vec<f32>,String>{
             if sample>4{return Err("Invalid gradient sample index".into());}
+            let (paint, _projection) = crate::paint::parse_sampling_paint(paint)?;
             crate::paint::gradient_sampling_axes(serde_json::from_str(rect).map_err(|e|format!("{e}"))?,
                 math::Transform(matrix.try_into().map_err(|_|"Invalid gradient transform")?),
                 size.try_into().map_err(|_|"Invalid gradient dimensions")?,
-                &serde_json::from_str(paint).map_err(|e|format!("{e}"))?,(sample<4).then_some(sample as usize))
+                &paint,(sample<4).then_some(sample as usize))
         };compute().map_err(|e|JsValue::from_str(&e))
     }
     #[wasm_bindgen]
     pub fn source_linear_parameters(rect:&str,matrix:&[f64],size:&[f64],paint:&str,sample:u32)->Result<Vec<f32>,JsValue>{
-        let compute=||->Result<Vec<f32>,String>{crate::paint::source_linear_parameters(
+        let compute=||->Result<Vec<f32>,String>{
+            let (paint, _projection) = crate::paint::parse_sampling_paint(paint)?;
+            crate::paint::source_linear_parameters(
             serde_json::from_str(rect).map_err(|e|format!("{e}"))?,
             crate::math::Transform(matrix.try_into().map_err(|_|"Invalid gradient transform")?),
             size.try_into().map_err(|_|"Invalid gradient dimensions")?,
-            &serde_json::from_str(paint).map_err(|e|format!("{e}"))?,sample as usize)};
+            &paint,sample as usize)};
         compute().map_err(|e|JsValue::from_str(&e))
     }
     #[wasm_bindgen]
     pub fn source_linear_phase_parameters(rect: &str, matrix: &[f64], size: &[f64], paint: &str) -> Result<Vec<f32>, JsValue> {
         let compute = || -> Result<Vec<f32>, String> {
+            let (paint, _projection) = crate::paint::parse_sampling_paint(paint)?;
             crate::paint::source_linear_phase_parameters(
                 serde_json::from_str(rect).map_err(|e| format!("{e}"))?,
                 math::Transform(matrix.try_into().map_err(|_| "Invalid gradient transform")?),
                 size.try_into().map_err(|_| "Invalid gradient dimensions")?,
-                &serde_json::from_str(paint).map_err(|e| format!("{e}"))?,
+                &paint,
             )
         };
         compute().map_err(|e| JsValue::from_str(&e))
@@ -1006,11 +1010,13 @@ mod wasm {
     impl GradientPhaseFieldBuilder {
         #[wasm_bindgen(constructor)]
         pub fn new(rect:&str,matrix:&[f64],size:&[f64],paint:&str)->Result<Self,JsValue>{
-            let build=||->Result<Self,String>{Ok(Self{inner:crate::paint::phase_field::Builder::new(
+            let build=||->Result<Self,String>{
+                let (paint, _projection) = crate::paint::parse_sampling_paint(paint)?;
+                Ok(Self{inner:crate::paint::phase_field::Builder::new(
                 serde_json::from_str(rect).map_err(|e|format!("{e}"))?,
                 math::Transform(matrix.try_into().map_err(|_|"Invalid gradient transform")?),
                 size.try_into().map_err(|_|"Invalid gradient dimensions")?,
-                &serde_json::from_str(paint).map_err(|e|format!("{e}"))?)?})};
+                &paint)?})};
             build().map_err(|e|JsValue::from_str(&e))
         }
         pub fn advance(&mut self)->Result<bool,JsValue>{self.inner.advance().map_err(|e|JsValue::from_str(&e))}
@@ -1020,12 +1026,13 @@ mod wasm {
     pub fn gradient_sampling_grid_region(original:&str, region:&str, matrix:&[f64], size:&[f64], paint:&str, sample:u32) -> Result<Vec<f32>,JsValue> {
         let parse=||->Result<Vec<f32>,String>{
             if sample>4{return Err("Invalid gradient sample index".into());}
+            let (paint, _projection) = crate::paint::parse_sampling_paint(paint)?;
             crate::paint::gradient_sampling_grid_region(
                 serde_json::from_str(original).map_err(|e|format!("{e}"))?,
                 serde_json::from_str(region).map_err(|e|format!("{e}"))?,
                 math::Transform(matrix.try_into().map_err(|_|"Invalid gradient transform")?),
                 size.try_into().map_err(|_|"Invalid gradient node dimensions")?,
-                &serde_json::from_str(paint).map_err(|e|format!("{e}"))?, (sample<4).then_some(sample as usize))
+                &paint, (sample<4).then_some(sample as usize))
         };parse().map_err(|e|JsValue::from_str(&e))
     }
     #[wasm_bindgen]
@@ -1047,7 +1054,7 @@ mod wasm {
         let image: [u32; 2] = image
             .try_into()
             .map_err(|_| JsValue::from_str("Invalid image dimensions"))?;
-        let paint = serde_json::from_str(paint).map_err(|e| JsValue::from_str(&format!("{e}")))?;
+        let (paint, _projection) = crate::paint::parse_sampling_paint(paint).map_err(|e| JsValue::from_str(&e))?;
         if sample > 4 {
             return Err(JsValue::from_str("Invalid image sample index"));
         }
@@ -1113,7 +1120,7 @@ mod wasm {
         let image: [u32; 2] = image
             .try_into()
             .map_err(|_| JsValue::from_str("Invalid image dimensions"))?;
-        let paint = serde_json::from_str(paint).map_err(|e| JsValue::from_str(&format!("{e}")))?;
+        let (paint, _projection) = crate::paint::parse_sampling_paint(paint).map_err(|e| JsValue::from_str(&e))?;
         if sample > 4 {
             return Err(JsValue::from_str("Invalid image sample index"));
         }
@@ -1146,7 +1153,7 @@ mod wasm {
         let image: [u32; 2] = image
             .try_into()
             .map_err(|_| JsValue::from_str("Invalid image dimensions"))?;
-        let paint = serde_json::from_str(paint).map_err(|e| JsValue::from_str(&format!("{e}")))?;
+        let (paint, _projection) = crate::paint::parse_sampling_paint(paint).map_err(|e| JsValue::from_str(&e))?;
         if sample > 4 {
             return Err(JsValue::from_str("Invalid image sample index"));
         }
@@ -1179,7 +1186,7 @@ mod wasm {
         let image: [u32; 2] = image
             .try_into()
             .map_err(|_| JsValue::from_str("Invalid image dimensions"))?;
-        let paint = serde_json::from_str(paint).map_err(|e| JsValue::from_str(&format!("{e}")))?;
+        let (paint, _projection) = crate::paint::parse_sampling_paint(paint).map_err(|e| JsValue::from_str(&e))?;
         let select = if sketch_bitmap == Some(true) {
             crate::paint::sketch_bitmap_mip_level
         } else {
@@ -1208,7 +1215,7 @@ mod wasm {
         let image: [u32; 2] = image
             .try_into()
             .map_err(|_| JsValue::from_str("Invalid image dimensions"))?;
-        let paint = serde_json::from_str(paint).map_err(|e| JsValue::from_str(&format!("{e}")))?;
+        let (paint, _projection) = crate::paint::parse_sampling_paint(paint).map_err(|e| JsValue::from_str(&e))?;
         if sample > 4 {
             return Err(JsValue::from_str("Invalid image sample index"));
         }
@@ -1249,7 +1256,7 @@ mod wasm {
         let origin: [i32; 2] = origin
             .try_into()
             .map_err(|_| JsValue::from_str("Invalid image atlas origin"))?;
-        let paint = serde_json::from_str(paint).map_err(|e| JsValue::from_str(&format!("{e}")))?;
+        let (paint, _projection) = crate::paint::parse_sampling_paint(paint).map_err(|e| JsValue::from_str(&e))?;
         if sample > 4 {
             return Err(JsValue::from_str("Invalid image sample index"));
         }
@@ -1293,7 +1300,7 @@ mod wasm {
         let origin: [i32; 2] = origin
             .try_into()
             .map_err(|_| JsValue::from_str("Invalid image atlas origin"))?;
-        let paint = serde_json::from_str(paint).map_err(|e| JsValue::from_str(&format!("{e}")))?;
+        let (paint, _projection) = crate::paint::parse_sampling_paint(paint).map_err(|e| JsValue::from_str(&e))?;
         if sample > 4 {
             return Err(JsValue::from_str("Invalid image sample index"));
         }
@@ -1331,7 +1338,7 @@ mod wasm {
         let image: [u32; 2] = image
             .try_into()
             .map_err(|_| JsValue::from_str("Invalid image dimensions"))?;
-        let paint = serde_json::from_str(paint).map_err(|e| JsValue::from_str(&format!("{e}")))?;
+        let (paint, _projection) = crate::paint::parse_sampling_paint(paint).map_err(|e| JsValue::from_str(&e))?;
         if sample > 4 {
             return Err(JsValue::from_str("Invalid image sample index"));
         }
@@ -1366,7 +1373,7 @@ mod wasm {
         let image: [u32; 2] = image
             .try_into()
             .map_err(|_| JsValue::from_str("Invalid image dimensions"))?;
-        let paint = serde_json::from_str(paint).map_err(|e| JsValue::from_str(&format!("{e}")))?;
+        let (paint, _projection) = crate::paint::parse_sampling_paint(paint).map_err(|e| JsValue::from_str(&e))?;
         if sample > 4 {
             return Err(JsValue::from_str("Invalid image sample index"));
         }
@@ -1405,7 +1412,7 @@ mod wasm {
         let origin: [i32; 2] = origin
             .try_into()
             .map_err(|_| JsValue::from_str("Invalid image atlas origin"))?;
-        let paint = serde_json::from_str(paint).map_err(|e| JsValue::from_str(&format!("{e}")))?;
+        let (paint, _projection) = crate::paint::parse_sampling_paint(paint).map_err(|e| JsValue::from_str(&e))?;
         if sample > 4 {
             return Err(JsValue::from_str("Invalid image sample index"));
         }

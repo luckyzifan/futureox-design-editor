@@ -1604,12 +1604,14 @@ if retain_translated_roots {
     }
     fn install_document_policy(&mut self, input: DocumentInstall) -> Result<(), String> {
         let (mut doc, retain_index, measure_size, checked_bytes, local_nodes, stable_images) = match input {
-            DocumentInstall::Load { document, measure_size } => {
+            DocumentInstall::Load { mut document, measure_size } => {
                 document.validate()?;
+                document.normalize_spatial_schema();
                 (document, false, measure_size, None, None, false)
             }
             DocumentInstall::Patch { applied, retain_index } => {
-                let (document, bytes, local_nodes, stable_images) = applied.into_install_parts();
+                let (mut document, bytes, local_nodes, stable_images) = applied.into_install_parts();
+                document.normalize_spatial_schema();
                 (document, retain_index, false, Some(bytes), local_nodes, stable_images)
             }
         };
@@ -1822,7 +1824,7 @@ if retain_translated_roots {
             crate::repeat::resolve(&mut sampled)?;
             if self.has_sketch_masks() { crate::sketch_masks::resolve(&mut sampled)?; }
             crate::font::expand_rich_text(&mut sampled, &self.fonts)?;
-            crate::spatial::resolve(&mut sampled)?;
+            crate::spatial::resolve_with_fonts(&mut sampled, &self.fonts)?;
             self.doc = Some(sampled.into());
             // Sample resolved layout geometry. Timeline recording captures the
             // selected subtree, so auto-layout does not overwrite interpolated poses.
@@ -1839,7 +1841,7 @@ if retain_translated_roots {
             crate::repeat::resolve(&mut base)?;
             if self.has_sketch_masks() { crate::sketch_masks::resolve(&mut base)?; }
             crate::font::expand_rich_text(&mut base, &self.fonts)?;
-            crate::spatial::resolve(&mut base)?;
+            crate::spatial::resolve_with_fonts(&mut base, &self.fonts)?;
             self.doc = Some(base);
             self.animation_sample = None;
             self.layout_dirty = false;
@@ -1919,7 +1921,7 @@ if retain_translated_roots {
                         .then(|| doc.clone());
                     if sketch_masks { crate::sketch_masks::resolve(doc)?; }
                     crate::font::expand_rich_text(doc, &self.fonts)?;
-                    crate::spatial::resolve(doc)
+                    crate::spatial::resolve_with_fonts(doc, &self.fonts)
                 })
             {
                 *doc = before;
@@ -4925,6 +4927,7 @@ impl Painter<'_> {
         };
         let measured_gradient = if self.compatible
             && self.profile.is_export()
+            && n.paint_projection.is_none()
             && crate::figma_gradient::supported(p, m)
         {
             self.sample

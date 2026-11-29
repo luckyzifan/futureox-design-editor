@@ -2203,6 +2203,7 @@ export class GpuRenderer {
       fixed.words.every(word=>word.length===4 && word.every(v=>Number.isInteger(v) && v>=0 && v<=65535))
   }
   private gradientFusionEligible(n:GpuNode,paint:GpuPaint,mask:Surface,dst:Surface,clip?:Surface,allowNormalizedCoverage=false){
+    if(paint.paintProjection)return false
     if(!this.optimized||!this.gradientFusionActive||!this.driver.exactGradientPaintOver||!['linear','radial','angular','diamond'].includes(paint.kind))return false
     if(paint.blend!=='normal'||!paint.visible||dst.logicalBounds||n.rect.w*n.rect.h>262144||clip&&paint.stops.length>32){this.fastWork.add('fastGradientPaintReject');return false}
     if(!exactBlendLattice([n.rect,mask.rect,dst.rect,...(clip?[clip.rect]:[])])){this.fastWork.add('fastGradientLatticeReject');return false}
@@ -2509,6 +2510,7 @@ export class GpuRenderer {
    * demand; the page's zoom percentage alone cannot choose a correct level.
    */
   private imageLevel(n: GpuNode, p: GpuPaint): number {
+    if (p.paintProjection) return 0
     if ((!this.imageMips && !p.sketchBitmapSampling) || !p.image) return 0
 
     const dims = this.baseDims(p.image)
@@ -2862,7 +2864,16 @@ export class GpuRenderer {
     // The grid compiles against the BASE dimensions plus level and page
     // origin so the coordinates land in the (atlas) level surface's texel space.
     const baseDims = p.image ? this.baseDims(p.image) : [image.rect.w, image.rect.h] as [number, number]
-    const paintJson = JSON.stringify({ kind: 'image', color: p.color, fit: p.fit, transform: p.transform, tile: p.tile })
+    const imagePaint: {
+      kind: 'image'
+      color: string
+      fit: string
+      transform?: GpuPaint['transform']
+      tile?: GpuPaint['tile']
+      paintProjection?: GpuPaint['paintProjection']
+    } = { kind: 'image', color: p.color, fit: p.fit, transform: p.transform, tile: p.tile }
+    if (p.paintProjection) imagePaint.paintProjection = p.paintProjection
+    const paintJson = JSON.stringify(imagePaint)
     const sketchBitmap = p.sketchBitmapSampling === true && !this.imageMips && !p.adjust
     const motionAxis = sketchBitmap ? n.sketchMotionPhaseAxis : undefined
     const sketchArgs: [boolean, number?] = motionAxis === undefined ? [sketchBitmap] : [sketchBitmap, motionAxis]
@@ -3050,6 +3061,7 @@ export class GpuRenderer {
   }
   private gradientPhaseEligible(n:GpuNode,p:GpuPaint){
     const source=n.previewSource||n
+    if (p.paintProjection) return false
     return this.gradientPhaseRequest&&!!this.driver.gradientPhaseFields&&!!this.driver.uploadGradientPhaseField&&
       this.sampleIndex!==undefined&&this.sampleIndex<4&&p.stops.length<=3&&
       ['linear','radial','angular','diamond'].includes(p.kind)&&n.rect.w*n.rect.h>4096&&n.rect.w*n.rect.h<=4_194_304&&
@@ -3172,13 +3184,21 @@ export class GpuRenderer {
     }
     const axis=this.gradientAxisGrid(n,p);if(axis)return axis
     if (!this.driver.uploadLinear) throw new Error('后端不支持精确渐变参数字段')
-    const parameters = {
+    const parameters: {
+      kind: string
+      color: string
+      angle: number
+      transform?: GpuPaint['transform']
+      stops: { offset: number; color: string }[]
+      paintProjection?: GpuPaint['paintProjection']
+    } = {
       kind: p.kind,
       color: '#000000',
       angle: p.angle,
       transform: p.transform,
       stops: p.stops.map((s) => ({ offset: s.offset, color: '#000000' })),
     }
+    if (p.paintProjection) parameters.paintProjection = p.paintProjection
     const source=n.previewSource||n
     const surface=this.materialField(['gradient-grid',[n.rect.w,n.rect.h],source.rect,source.matrix,n.size,parameters,sample],n.rect,
       ()=>{
@@ -3591,6 +3611,14 @@ export class GpuRenderer {
     if (p.sketchGradient) {
       u.set(sketchGradientRanksPacked, 60)
       u[199] = -1
+    }
+    if (p.paintProjection) {
+      const m = p.paintProjection.inverse
+      u.set([m[0], m[1], m[2], 0], 192)
+      u.set([m[3], m[4], m[5], 0], 200)
+      u.set([m[6], m[7], m[8], 0], 204)
+      u[47] = 2
+      u[252] = 0
     }
   }
   private direct(n: GpuNode | undefined) {
