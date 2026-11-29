@@ -401,3 +401,49 @@ fn svg_outline_text_and_bicubic_export_presets_stay_incomplete() {
     // DOCUMENT PNG with bicubic sampling and one SVG preset that outlines text.
     assert_eq!(partial, 55);
 }
+
+fn zero_clip_tree(transform: Value, clip_size: Value) -> Value {
+    let solid = |r, g, b| json!([{"type":"SOLID","color":{"r":r,"g":g,"b":b,"a":1}}]);
+    json!({"nodeChanges":[
+        {"guid":{"sessionID":1,"localID":1},"type":"DOCUMENT","documentColorProfile":"SRGB"},
+        {"guid":{"sessionID":1,"localID":2},"type":"CANVAS","name":"Page","parentIndex":{"guid":{"sessionID":1,"localID":1},"position":"a"}},
+        {"guid":{"sessionID":1,"localID":3},"type":"FRAME","name":"Parent artboard","parentIndex":{"guid":{"sessionID":1,"localID":2},"position":"a"},"size":{"x":120,"y":80},"fillPaints":[]},
+        {"guid":{"sessionID":1,"localID":4},"type":"FRAME","resizeToFit":true,"name":"Clip path group","parentIndex":{"guid":{"sessionID":1,"localID":3},"position":"a"},"size":clip_size,"transform":transform,"fillPaints":[]},
+        {"guid":{"sessionID":1,"localID":5},"type":"FRAME","resizeToFit":true,"name":"left-half","parentIndex":{"guid":{"sessionID":1,"localID":3},"position":"b"},"size":{"x":0.5,"y":1},"mask":true,"maskType":"ALPHA","fillPaints":[]},
+        {"guid":{"sessionID":1,"localID":6},"type":"RECTANGLE","name":"Mask fill","parentIndex":{"guid":{"sessionID":1,"localID":5},"position":"a"},"size":{"x":0.5,"y":1},"fillPaints":solid(1,1,1)},
+        {"guid":{"sessionID":1,"localID":7},"type":"FRAME","resizeToFit":true,"name":"Content group","parentIndex":{"guid":{"sessionID":1,"localID":3},"position":"c"},"size":{"x":120,"y":80},"fillPaints":[]},
+        {"guid":{"sessionID":1,"localID":8},"type":"RECTANGLE","name":"Content fill","parentIndex":{"guid":{"sessionID":1,"localID":7},"position":"a"},"size":{"x":120,"y":80},"fillPaints":solid(1,0,0)},
+        {"guid":{"sessionID":1,"localID":9},"type":"CANVAS","name":"Editable following page","parentIndex":{"guid":{"sessionID":1,"localID":1},"position":"b"}},
+        {"guid":{"sessionID":1,"localID":10},"type":"RECTANGLE","name":"Following page rectangle","parentIndex":{"guid":{"sessionID":1,"localID":9},"position":"a"},"size":{"x":32,"y":20},"fillPaints":solid(0,0,1)}
+    ]})
+}
+
+#[test]
+fn zero_size_singular_clip_group_preserves_following_page_and_fd_reopen() {
+    let singular = json!({"m00":0,"m01":0,"m02":0,"m10":0,"m11":0,"m12":0});
+    let doc = fig::document_from_canvas(
+        &zero_clip_tree(singular.clone(), json!({"x":0,"y":0})), BTreeMap::new(), vec![]).unwrap();
+    assert_eq!(doc.pages.iter().map(|page| page.name.as_str()).collect::<Vec<_>>(),
+        ["Page", "Editable following page"]);
+    let clip = &doc.nodes["fig-1-4"];
+    assert_eq!([clip.width, clip.height], [0.01, 0.01]);
+    assert_eq!(clip.transform, futureox_design_kernel::math::Transform::default());
+    let note = untranslated(&doc, &clip.id);
+    assert!(note.contains("transform") && note.contains("Clip path group")
+        && note.contains("userSpaceOnUse") && note.contains("Figma"), "{note}");
+    assert!(doc.nodes["fig-1-5"].mask);
+    assert!(doc.nodes.values().any(|node| node.children.contains(&"fig-1-5".into())
+        && node.children.contains(&"fig-1-7".into())));
+    assert_eq!(doc.nodes["fig-1-10"].name, "Following page rectangle");
+    let reopened = futureox_design_kernel::binfmt::decode(&futureox_design_kernel::binfmt::encode(&doc)).unwrap();
+    reopened.validate().unwrap();
+    assert_eq!(reopened, doc);
+
+    let ordinary = fig::document_from_canvas(&zero_clip_tree(
+        json!({"m00":1,"m01":0,"m02":0,"m10":0,"m11":1,"m12":0}), json!({"x":0,"y":0})),
+        BTreeMap::new(), vec![]).unwrap();
+    assert!(!untranslated(&ordinary, "fig-1-4").contains("userSpaceOnUse"));
+    let error = fig::document_from_canvas(
+        &zero_clip_tree(singular, json!({"x":10,"y":10})), BTreeMap::new(), vec![]).unwrap_err();
+    assert!(error.to_string().contains("Invalid scene node"), "{error}");
+}

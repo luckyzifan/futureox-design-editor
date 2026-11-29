@@ -1611,7 +1611,7 @@ impl FigImporter {
             node.height = node.height.max(0.01);
         }
         if let Some(m) = change.get("transform") {
-            node.transform = Transform([
+            let source = Transform([
                 f64_of(Some(m), "m00"),
                 f64_of(Some(m), "m10"),
                 f64_of(Some(m), "m01"),
@@ -1619,6 +1619,20 @@ impl FigImporter {
                 f64_of(Some(m), "m02"),
                 f64_of(Some(m), "m12"),
             ]);
+            let zero_extent = ["x", "y"].iter().any(|axis| {
+                size.get(*axis).and_then(Value::as_f64) == Some(0.)
+            });
+            let bounded = source.0.iter().all(|value| value.is_finite() && value.abs() <= 1e7);
+            let determinant = source.0[0] * source.0[3] - source.0[1] * source.0[2];
+            if zero_extent && matches!(kind, "group" | "frame") && bounded && determinant.abs() < 1e-9 {
+                untranslated.push(format!(
+                    "zero-size group '{}': original transform={}; identity linear compatibility; use clipPathUnits=userSpaceOnUse in the source SVG and reimport through Figma",
+                    node.name, m,
+                ));
+                node.transform = Transform([1., 0., 0., 1., source.0[4], source.0[5]]);
+            } else {
+                node.transform = source;
+            }
         }
         node.mask = bool_of(change, "mask").unwrap_or(false);
         if str_of(change, "maskType") == Some("OUTLINE") {

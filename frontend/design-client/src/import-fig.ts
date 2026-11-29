@@ -868,7 +868,17 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     if (unresolvedSize) figNote(receipts, n.id, `size=${String(rawWidth)},${String(rawHeight)}`)
     else if (!zeroLine && (width < 0.01 || height < 0.01)) figNote(receipts, n.id, `size=${width},${height}`)
     n.name = r.name || r.type
-    n.transform = matrix(r.transform)
+    const sourceTransform = matrix(r.transform)
+    const zeroSizeSingularGroup = (width === 0 || height === 0) && (kind === 'group' || kind === 'frame') &&
+      sourceTransform.every(value => Number.isFinite(value) && Math.abs(value) <= 1e7) &&
+      Math.abs(sourceTransform[0] * sourceTransform[3] - sourceTransform[1] * sourceTransform[2]) < 1e-9
+    if (zeroSizeSingularGroup) {
+      figNote(receipts, n.id, `zero-size group ${n.name}: original transform=${JSON.stringify(r.transform)}; identity linear compatibility; use clipPathUnits=userSpaceOnUse in the source SVG and reimport through Figma`)
+      warnings.add(`FIG 零尺寸组「${n.name}」的变换不可逆；已保留节点，线性部分按单位矩阵兼容编辑，原变换已记入源元数据。若它来自 objectBoundingBox 裁剪，请将源 SVG 的 clipPathUnits 改为 userSpaceOnUse，再经 Figma 保存新副本并重新导入；原文件未修改`)
+    }
+    n.transform = zeroSizeSingularGroup
+      ? [1, 0, 0, 1, sourceTransform[4], sourceTransform[5]]
+      : sourceTransform
     n.visible = r.visible !== false
     n.locked = !!r.locked
     n.opacity = r.opacity ?? 1

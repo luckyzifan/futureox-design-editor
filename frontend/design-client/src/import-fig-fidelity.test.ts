@@ -694,3 +694,79 @@ test('legacy FIG instances retain the outer ring of a union with a collapsed str
     expect(alpha(30, 8)).toBe(0)
   } finally { engine.free() }
 })
+
+function zeroClipFig(transform: Record<string, number> | undefined, clipSize = { x: 0, y: 0 }) {
+  const solid = (r: number, g: number, b: number) => [{ type: 'SOLID', color: { r, g, b, a: 1 } }]
+  return encoded({
+    type: 'FRAME', name: 'Parent artboard', size: { x: 120, y: 80 }, fillPaints: [],
+  }, {}, [], [
+    { guid: guid(4), type: 'FRAME', resizeToFit: true, name: 'Clip path group',
+      parentIndex: { guid: guid(3), position: 'a' }, size: clipSize, fillPaints: [],
+      ...(transform ? { transform } : {}) },
+    { guid: guid(5), type: 'FRAME', resizeToFit: true, name: 'left-half', mask: true, maskType: 'ALPHA',
+      parentIndex: { guid: guid(3), position: 'b' }, size: { x: 0.5, y: 1 }, fillPaints: [] },
+    { guid: guid(6), type: 'RECTANGLE', name: 'Mask fill', parentIndex: { guid: guid(5), position: 'a' },
+      size: { x: 0.5, y: 1 }, fillPaints: solid(1, 1, 1) },
+    { guid: guid(7), type: 'FRAME', resizeToFit: true, name: 'Content group',
+      parentIndex: { guid: guid(3), position: 'c' }, size: { x: 120, y: 80 }, fillPaints: [] },
+    { guid: guid(8), type: 'RECTANGLE', name: 'Content fill', parentIndex: { guid: guid(7), position: 'a' },
+      size: { x: 120, y: 80 }, fillPaints: solid(1, 0, 0) },
+    { guid: guid(9), type: 'CANVAS', name: 'Editable following page',
+      parentIndex: { guid: guid(1), position: 'b' } },
+    { guid: guid(10), type: 'RECTANGLE', name: 'Following page rectangle',
+      parentIndex: { guid: guid(9), position: 'a' }, size: { x: 32, y: 20 }, fillPaints: solid(0, 0, 1) },
+  ])
+}
+
+const zeroMatrix = { m00: 0, m01: 0, m02: 0, m10: 0, m11: 0, m12: 0 }
+
+test('a zero-size clip compatibility node does not hold the following editable page hostage', () => {
+  const bytes = zeroClipFig(zeroMatrix), originalBytes = bytes.slice()
+  const result = importFig(bytes, 'Synthetic zero clip')
+  validateDocument(result.document)
+  const named = (name: string) => Object.values(result.document.nodes).find(node => node.name === name)!
+  const clip = named('Clip path group'), mask = named('left-half'), content = named('Content group')
+  expect(clip).toMatchObject({ width: 0.01, height: 0.01, kind: 'group' })
+  expect(mask.mask).toBe(true)
+  const maskScope = Object.values(result.document.nodes).find(node =>
+    node.children.includes(mask.id) && node.children.includes(content.id))!
+  expect(maskScope.children.indexOf(mask.id)).toBeLessThan(maskScope.children.indexOf(content.id))
+  expect(named('Following page rectangle')).toMatchObject({ width: 32, height: 20 })
+  expect(result.document.pages.map(page => page.name)).toEqual(['Page', 'Editable following page'])
+  expect(result.warnings.some(warning => warning.includes('Clip path group') &&
+    warning.includes('userSpaceOnUse') && warning.includes('Figma') && warning.includes('重新导入'))).toBe(true)
+  const originalDocument = JSON.stringify(result.document), workingCopy = createImportedCopy(result.document)
+  expect(workingCopy.id).not.toBe(result.document.id)
+  const saved = forma_encode_json(JSON.stringify(workingCopy))
+  const decoded = JSON.parse(forma_decode_json(saved))
+  expect(decoded).toEqual(workingCopy)
+  const reopened = prepareDocumentForEditing(decoded)
+  validateDocument(reopened)
+  expect(reopened.id).toBe(workingCopy.id)
+  const following = Object.values(reopened.nodes).find(node => node.name === 'Following page rectangle')!
+  const receipts = reopened.designSystem?.sketchContainers?.nodeMetadata as Record<string, { bindings: Record<string, string> }>
+  expect(receipts[clip.id]?.bindings.figUntranslated).toContain('transform')
+  expect(receipts[clip.id]?.bindings.figUntranslated).toContain('m00')
+  const editor = new Editor(reopened)
+  try {
+    editor.change('Edit following page', doc => { doc.nodes[following.id].width = 48 })
+    expect(editor.state.doc.nodes[following.id].width).toBe(48)
+    editor.undo()
+    expect(editor.state.doc.nodes[following.id].width).toBe(32)
+    editor.redo()
+    expect(editor.state.doc.nodes[following.id].width).toBe(48)
+  } finally { editor.dispose() }
+  expect(JSON.stringify(result.document)).toBe(originalDocument)
+  expect(bytes).toEqual(originalBytes)
+})
+
+test('an invertible zero-size clip group imports without an unsupported-transform warning', () => {
+  const result = importFig(zeroClipFig(undefined))
+  validateDocument(result.document)
+  expect(result.warnings.some(warning => warning.includes('Clip path group') && warning.includes('userSpaceOnUse'))).toBe(false)
+})
+
+test('a positive-size singular group remains an invalid-layer negative control', () => {
+  const result = importFig(zeroClipFig(zeroMatrix, { x: 10, y: 10 }))
+  expect(() => validateDocument(result.document)).toThrow('图层数据无效')
+})
