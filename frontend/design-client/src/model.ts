@@ -189,6 +189,13 @@ export function hasSchema21Features(d: DesignDocument): boolean {
 export function hasSchema22Features(d: DesignDocument): boolean {
   return Object.values(d.nodes).some(node => node.layout?.reverseFlow === true)
 }
+export function hasSchema37Features(d: DesignDocument): boolean {
+  const marked = (style: { wrapStyle?: unknown; truncation?: unknown } | null | undefined) =>
+    !!style && (style.wrapStyle === 'balance' || style.truncation === 'ending')
+  return Object.values(d.nodes).some(node => marked(node.textStyle) ||
+    Object.values(node.instance?.overrides || {}).some(override => marked(override.textStyle as { wrapStyle?: unknown; truncation?: unknown } | undefined)))
+    || Object.values(d.designSystem?.styles || {}).some(style => style.kind === 'text' && marked(style.value as { wrapStyle?: unknown; truncation?: unknown }))
+}
 export function hasSchema33Features(d: DesignDocument): boolean {
   const listed = (style: { list?: unknown; listLevel?: unknown } | null | undefined) =>
     !!style && (style.list !== undefined || style.listLevel !== undefined)
@@ -474,6 +481,10 @@ export type TextStyle = {
   lineHeightAuto?: boolean
   letterSpacing: number
   wrap: boolean
+  /** Absent and `auto` keep greedy wrapping. `balance` evens the lines. */
+  wrapStyle?: 'auto' | 'balance'
+  /** Absent and `none` paint every line. `ending` draws a trailing ellipsis. */
+  truncation?: 'none' | 'ending'
   align: 'start' | 'center' | 'end' | 'justify'
   direction: 'auto' | 'ltr' | 'rtl'
   /** OpenType feature toggles in harfbuzz syntax ("-liga", "kern", "ss01"). */
@@ -553,7 +564,7 @@ export type DesignDocument = {
   rasterProfile?: 'analytic' | 'figma' | 'figmaSoftware'
   fonts?: Record<string, { family: string; data: string; index?: number; postscript?: string }>
   animations?: AnimationClip[]
-  schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36
+  schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37
   id: string
   name: string
   pages: Page[]
@@ -901,7 +912,7 @@ export type DocumentValidationScope = { pageId: string; ids: readonly string[] }
 export function validateDocument(value: unknown, scope?: DocumentValidationScope): DesignDocument {
   if (
     !isObject(value) ||
-    ![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36].includes(value.schemaVersion as number) ||
+    ![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37].includes(value.schemaVersion as number) ||
     typeof value.id !== 'string' ||
     typeof value.name !== 'string' ||
     !Array.isArray(value.pages) ||
@@ -966,6 +977,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
   if (d.schemaVersion < 8 && (hasStrokeMarkers(featureDoc) || hasLayerExports(featureDoc))) throw new Error('描边端点需要设计文件版本 8')
   if (d.schemaVersion < 21 && hasSchema21Features(featureDoc)) throw new Error('片段字距或行高需要设计文件版本 21')
   if (d.schemaVersion < 33 && hasSchema33Features(featureDoc)) throw new Error('文字列表需要设计文件版本 33')
+  if (d.schemaVersion < 37 && hasSchema37Features(featureDoc)) throw new Error('平衡换行和末尾截断需要设计文件版本 37')
   // Mirror scene::Document::validate and animation::validate schema gates.
   // This pre-initialization boundary is not a replacement for full Rust validation.
   for (const events of Object.values(d.prototype?.interactions || {})) for (const event of events) {
@@ -1085,6 +1097,9 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
         (style.lineHeightPixels !== undefined && !finite(style.lineHeightPixels, 0.1, 40960)) ||
         !finite(style.letterSpacing, -1000, 1000) ||
         typeof style.wrap !== 'boolean' ||
+        (style.wrapStyle !== undefined && style.wrapStyle !== 'auto' && style.wrapStyle !== 'balance') ||
+        (style.truncation !== undefined && style.truncation !== 'none' && style.truncation !== 'ending') ||
+        (d.schemaVersion < 37 && (style.wrapStyle === 'balance' || style.truncation === 'ending')) ||
         !['start', 'center', 'end', 'justify'].includes(style.align) ||
         !['top','center','bottom'].includes(style.verticalAlign ?? 'top') ||
         !['auto', 'ltr', 'rtl'].includes(style.direction) ||

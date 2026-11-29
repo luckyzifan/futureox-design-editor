@@ -295,6 +295,28 @@ export function TextStylePanel({
           checked={style.wrap}
           onChange={(e) => update({ wrap: e.target.checked })}
         />{tr("按文本框宽度换行")}</label>
+      {(uiMode === 'figma' || style.wrapStyle === 'balance') && style.wrap && <label>{tr('换行方式')}<select
+        aria-label={tr('换行方式')}
+        value={style.wrapStyle === 'balance' ? 'balance' : 'auto'}
+        onChange={(event) => update({ wrapStyle: event.target.value === 'balance' ? 'balance' : undefined })}
+      >
+        <option value="auto">{tr('自动')}</option>
+        <option value="balance">{tr('平衡')}</option>
+      </select></label>}
+      {(uiMode === 'figma' || style.truncation === 'ending') && <label>
+        <input
+          type="checkbox"
+          checked={style.truncation === 'ending'}
+          onChange={(event) => {
+            const ending = event.target.checked
+            editor.updateProperties(ids, (n) => {
+              applyWholeTextStyle(n, { truncation: ending ? 'ending' : undefined })
+              if (!ending) return
+              applyWholeTextStyle(n, { wrap: true })
+              n.sizing = { ...defaultSizing(), ...n.sizing, width: 'fixed', height: 'fixed' }
+            }, '修改文字排版')
+          }}
+        />{tr('末尾截断')}</label>}
       {uiMode === 'sketch' ? <div className="sketch-text-alignment" role="group" aria-label={tr("文字对齐")}>
         {([
           ['start', '起始', AlignLeft], ['center', '居中', AlignCenter],

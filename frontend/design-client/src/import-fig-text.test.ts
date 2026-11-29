@@ -1,6 +1,6 @@
 import { expect,test } from 'vitest'
 import { node,defaultTextStyle } from './model'
-import { importFigTextExtras, importFigTextRuns } from './import-fig-text'
+import { applyFigTextLayout, importFigTextExtras, importFigTextRuns } from './import-fig-text'
 test('mixed native FIG styles preserve UTF-16 ranges, casing, alpha and font identities',()=>{
   const n=node('text');n.text='a😀CDz';n.textStyle=defaultTextStyle()
   const warnings=new Set<string>()
@@ -56,6 +56,28 @@ test('node-level OpenType toggles, variation axes, vertical alignment and decora
   expect(n.textStyle?.verticalAlign).toBe('center')
   expect(n.textRuns).toEqual([{ start: 0, end: 2, underline: true }])
   expect(warnings.size).toBe(0)
+})
+
+test('FIG Balance and ending truncation stay on the style and keep the source string', () => {
+  const balance = node('text')
+  balance.text = 'Alpha Delta Gamma Theta Sigma Omega'
+  balance.textStyle = defaultTextStyle()
+  const warnings = new Set<string>()
+  applyFigTextLayout(balance.textStyle, { textWrapStyle: 'BALANCE', textTruncation: 'DISABLED' }, warnings)
+  expect(balance.textStyle.wrapStyle).toBe('balance')
+  expect(balance.textStyle.truncation).toBeUndefined()
+  expect(balance.text).toBe('Alpha Delta Gamma Theta Sigma Omega')
+
+  const truncated = node('text')
+  truncated.text = 'Parity text Esc QA'
+  truncated.textStyle = defaultTextStyle()
+  applyFigTextLayout(truncated.textStyle, { textAutoResize: 'NONE', textTruncation: 'ENDING', truncationStartIndex: 9 }, warnings)
+  expect(truncated.textStyle.truncation).toBe('ending')
+  expect(truncated.text).toBe('Parity text Esc QA')
+  expect(warnings.size).toBe(0)
+
+  applyFigTextLayout(truncated.textStyle, { textWrapStyle: 'PRETTY', textTruncation: 'MIDDLE' }, warnings)
+  expect([...warnings]).toEqual(expect.arrayContaining([expect.stringContaining('PRETTY'), expect.stringContaining('MIDDLE')]))
 })
 
 test('node decoration is not stacked on top of styled runs', () => {

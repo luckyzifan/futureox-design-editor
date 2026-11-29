@@ -109,6 +109,14 @@ pub struct TextStyle {
     pub line_height_auto: bool,
     pub letter_spacing: f64,
     pub wrap: bool,
+    /// Empty and `auto` keep greedy wrapping. `balance` evens line lengths
+    /// the way Figma Wrap → Balance does, without changing the line count.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub wrap_style: String,
+    /// Empty and `none` paint every wrapped line. `ending` keeps the authored
+    /// string and draws a trailing ellipsis once a fixed box cannot show it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub truncation: String,
     pub align: String,
     pub direction: String,
     /// OpenType feature toggles in harfbuzz syntax ("liga", "-liga", "kern",
@@ -194,6 +202,8 @@ impl Default for TextStyle {
             line_height_auto: false,
             letter_spacing: 0.,
             wrap: false,
+            wrap_style: String::new(),
+            truncation: String::new(),
             align: "start".into(),
             direction: "auto".into(),
             features: vec![],
@@ -659,6 +669,8 @@ impl TextStyle {
             || !self.paragraph_indent.is_finite()
             || self.paragraph_indent.abs() > 10000.
             || !["start", "center", "end", "justify"].contains(&self.align.as_str())
+            || !["", "auto", "balance"].contains(&self.wrap_style.as_str())
+            || !["", "none", "ending"].contains(&self.truncation.as_str())
             || !["auto", "ltr", "rtl"].contains(&self.direction.as_str())
             || !["horizontal", "vertical"].contains(&self.writing_mode.as_str())
             || self.features.len() > 16
@@ -856,6 +868,145 @@ fn sketch_font_line_box(style: &TextStyle) -> bool {
 fn uses_figma_line_metrics(style: &TextStyle) -> bool {
     style.writing_mode == "horizontal"
         && matches!(style.line_box_baseline.as_str(), "figma-pixel-leading" | "figma-font-metrics")
+}
+
+/// Fixed-height text with Figma ending truncation. Hug height must keep every
+/// line so the box can grow; the painted path is what drops the overflow.
+fn text_truncation_limit(node: &crate::scene::Node) -> Option<f64> {
+    let style = node.text_style.as_ref()?;
+    if style.truncation != "ending"
+        || !style.wrap
+        || style.writing_mode == "vertical"
+        || node.text_path.is_some()
+        || node
+            .sizing
+            .as_ref()
+            .is_some_and(|sizing| sizing.height == crate::layout::SizeMode::Hug)
+    {
+        return None;
+    }
+    (node.height.is_finite() && node.height > 0.).then_some(node.height)
+}
+
+fn greedy_wrap_ranges(
+    text: &str,
+    entries: &[(usize, f64)],
+    breaks: &BTreeSet<usize>,
+    paragraph: std::ops::Range<usize>,
+    maximum: f64,
+    list_indent: f64,
+    runs: &[TextRun],
+    utf16: &[usize],
+    style: &TextStyle,
+) -> Vec<std::ops::Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut begin = 0;
+    while begin < entries.len() {
+        let mut end = begin;
+        let mut advance = 0.;
+        let mut legal = None;
+        while end < entries.len() {
+            // Compare occupied width directly: subtracting the inset from an
+            // exact-fit Hug width can round down. A space that itself
+            // overflows hangs on this line. Breaking there rewinds to the
+            // previous legal break and drops the word that already fit.
+            let byte = entries[end].0;
+            let hanging = text[byte..]
+                .chars()
+                .next()
+                .is_some_and(|ch| matches!(ch, ' ' | '\t'));
+            let tracking = cluster_tracking(runs, utf16[byte], style);
+            if end > begin
+                && !hanging
+                && advance + entries[end].1 - tracking
+                    + list_indent
+                    + if begin == 0 {
+                        style.paragraph_indent.max(0.)
+                    } else {
+                        0.
+                    }
+                    > maximum
+            {
+                break;
+            }
+            advance += entries[end].1;
+            end += 1;
+            let byte = entries.get(end).map_or(paragraph.end, |entry| entry.0);
+            if breaks.contains(&byte) {
+                legal = Some(end);
+            }
+        }
+        if end < entries.len() {
+            end = legal.filter(|index| *index > begin).unwrap_or(end);
+        }
+        let from = if begin == 0 {
+            paragraph.start
+        } else {
+            entries[begin].0
+        };
+        let to = entries.get(end).map_or(paragraph.end, |entry| entry.0);
+        ranges.push(from..to);
+        begin = end;
+    }
+    ranges
+}
+
+/// Smallest width that still wraps into the greedy line count. That is the
+/// Figma Balance result: the same number of lines, with the longest one as
+/// short as the legal breaks allow.
+fn balanced_wrap_width(
+    text: &str,
+    entries: &[(usize, f64)],
+    breaks: &BTreeSet<usize>,
+    paragraph: std::ops::Range<usize>,
+    maximum: f64,
+    list_indent: f64,
+    runs: &[TextRun],
+    utf16: &[usize],
+    style: &TextStyle,
+    target_lines: usize,
+) -> f64 {
+    if target_lines < 2 || entries.is_empty() {
+        return maximum;
+    }
+    let widest = entries
+        .iter()
+        .map(|(_, advance)| *advance)
+        .fold(0., f64::max);
+    let mut low = widest.min(maximum);
+    let mut high = maximum;
+    if low >= high - 1e-4 {
+        return maximum;
+    }
+    let lines_at = |width: f64| {
+        greedy_wrap_ranges(
+            text,
+            entries,
+            breaks,
+            paragraph.clone(),
+            width,
+            list_indent,
+            runs,
+            utf16,
+            style,
+        )
+        .len()
+    };
+    if lines_at(low) <= target_lines {
+        return low;
+    }
+    for _ in 0..32 {
+        if high - low <= 0.01 {
+            break;
+        }
+        let mid = (low + high) * 0.5;
+        if lines_at(mid) <= target_lines {
+            high = mid;
+        } else {
+            low = mid;
+        }
+    }
+    high
 }
 
 /// Underline top offset and thickness for a Figma line box, in pixels below
@@ -1475,6 +1626,7 @@ impl Fonts {
                 OutlineOutput::Geometry,
                 None,
                 false,
+                None,
             )?
             .path)
     }
@@ -1488,6 +1640,7 @@ impl Fonts {
             OutlineOutput::None,
             None,
             false,
+            None,
         )?;
         Ok((l.width.max(0.01), l.height))
     }
@@ -1526,6 +1679,7 @@ impl Fonts {
             output,
             node.text_path.as_deref(),
             sketch_font_line_box(style),
+            text_truncation_limit(node),
         )?;
         if style.writing_mode == "horizontal" && node.text_path.is_none() {
             let offset = (node.height - result.height).max(0.)
@@ -1580,6 +1734,7 @@ impl Fonts {
             OutlineOutput::None,
             node.text_path.as_deref(),
             sketch_font_line_box(style),
+            None,
         )
     }
     pub fn node_path(&self, node: &Node) -> Result<Path, String> {
@@ -1596,6 +1751,9 @@ impl Fonts {
             &node.text_runs,
             &node.text_path,
             self.quantize_glyph_origins,
+            // Hug and fixed boxes can share a height while only the fixed box
+            // hides overflow. The style alone does not record that choice.
+            text_truncation_limit(node).map(f64::to_bits),
         ))
         .map_err(|e| e.to_string())?;
         let cached = self
@@ -2008,6 +2166,7 @@ impl Fonts {
         output: OutlineOutput,
         text_path: Option<&crate::text_path::TextPath>,
         font_line_box: bool,
+        max_height: Option<f64>,
     ) -> Result<TextLayout, String> {
         if style.text_case == TextCase::Original
             && runs
@@ -2023,6 +2182,7 @@ impl Fonts {
                 output,
                 text_path,
                 font_line_box,
+                max_height,
             );
         }
         let display = crate::text_case::display_text(text, style.text_case, runs);
@@ -2035,6 +2195,7 @@ impl Fonts {
             output,
             text_path,
             font_line_box,
+            max_height,
         )?;
         for glyph in &mut result.glyphs {
             glyph.cluster = display.starts[glyph.cluster];
@@ -2056,6 +2217,7 @@ impl Fonts {
         output: OutlineOutput,
         text_path: Option<&crate::text_path::TextPath>,
         font_line_box: bool,
+        max_height: Option<f64>,
     ) -> Result<TextLayout, String> {
         style.validate()?;
         if !size.is_finite() || size <= 0. || size > 4096. || text.len() > 400000 {
@@ -2269,56 +2431,56 @@ impl Fonts {
                     .map(|(p, _)| paragraph.start + p)
                     .collect();
                 let entries: Vec<_> = clusters.into_iter().collect();
-                let mut begin = 0;
-                while begin < entries.len() {
-                    let mut end = begin;
-                    let mut advance = 0.;
-                    let mut legal = None;
-                    while end < entries.len() {
-                        // Compare occupied width directly: subtracting the
-                        // inset from an exact-fit Hug width can round down.
-                        // A space that itself overflows hangs on this line.
-                        // Breaking there rewinds to the previous legal break
-                        // and drops the word that already fit, which is how a
-                        // Sketch title that is three lines becomes four or five.
-                        let byte = entries[end].0;
-                        let hanging = text[byte..]
-                            .chars()
-                            .next()
-                            .is_some_and(|ch| matches!(ch, ' ' | '\t'));
-                        let tracking = cluster_tracking(runs, utf16[byte], style);
-                        if end > begin
-                            && !hanging
-                            && advance + entries[end].1 - tracking
-                                + list_indent
-                                + if begin == 0 {
-                                    style.paragraph_indent.max(0.)
-                                } else {
-                                    0.
-                                }
-                                > maximum
-                        {
-                            break;
-                        }
-                        advance += entries[end].1;
-                        end += 1;
-                        let byte = entries.get(end).map_or(paragraph.end, |e| e.0);
-                        if breaks.contains(&byte) {
-                            legal = Some(end);
-                        }
-                    }
-                    if end < entries.len() {
-                        end = legal.filter(|i| *i > begin).unwrap_or(end);
-                    }
-                    let from = if begin == 0 {
-                        paragraph.start
+                let greedy = greedy_wrap_ranges(
+                    text,
+                    &entries,
+                    &breaks,
+                    paragraph.clone(),
+                    maximum,
+                    list_indent,
+                    runs,
+                    &utf16,
+                    style,
+                );
+                ranges = if style.wrap_style == "balance"
+                    && style.writing_mode != "vertical"
+                    && greedy.len() > 1
+                {
+                    let balanced = balanced_wrap_width(
+                        text,
+                        &entries,
+                        &breaks,
+                        paragraph.clone(),
+                        maximum,
+                        list_indent,
+                        runs,
+                        &utf16,
+                        style,
+                        greedy.len(),
+                    );
+                    let balanced_ranges = if (balanced - maximum).abs() <= 1e-4 {
+                        greedy.clone()
                     } else {
-                        entries[begin].0
+                        greedy_wrap_ranges(
+                            text,
+                            &entries,
+                            &breaks,
+                            paragraph.clone(),
+                            balanced,
+                            list_indent,
+                            runs,
+                            &utf16,
+                            style,
+                        )
                     };
-                    let to = entries.get(end).map_or(paragraph.end, |e| e.0);
-                    ranges.push(from..to);
-                    begin = end;
-                }
+                    if balanced_ranges.len() > greedy.len() {
+                        greedy
+                    } else {
+                        balanced_ranges
+                    }
+                } else {
+                    greedy
+                };
             } else {
                 ranges.push(paragraph.clone());
             }
@@ -2724,6 +2886,26 @@ impl Fonts {
                 }
             }
         }
+        if let Some(max_height) =
+            max_height.filter(|_| style.truncation == "ending" && style.writing_mode != "vertical")
+        {
+            self.apply_ending_truncation(
+                text,
+                &utf16,
+                size,
+                style,
+                runs,
+                width,
+                max_height,
+                &mut lines,
+                &mut glyphs,
+                &mut list_marker_glyphs,
+                &mut list_markers,
+                &mut y,
+                &mut measurement,
+                sketch_display_fallback,
+            )?;
+        }
         let mut path = Path::default();
         let mut spans: Vec<TextSpan> = Vec::new();
         let figma_decoration = uses_figma_line_metrics(style);
@@ -2883,6 +3065,267 @@ impl Fonts {
             measurement,
             list_markers,
         })
+    }
+
+    /// Distance from the current pen to the glyph ink's right edge.
+    fn glyph_ink_right(&self, glyph: &Glyph) -> f64 {
+        let Ok(face) = self.face_with(&glyph.font_id, glyph.weight, &glyph.vars) else {
+            return glyph.advance;
+        };
+        let face = face.borrow_face();
+        let Some(bounds) = face.glyph_bounding_box(ttf_parser::GlyphId(glyph.id)) else {
+            return glyph.advance;
+        };
+        glyph.x + f64::from(bounds.x_max) * glyph.size / f64::from(face.units_per_em())
+    }
+
+    /// Drop lines that do not fit in a fixed text box and end the last visible
+    /// line with an ellipsis. The authored string stays intact; only this
+    /// layout's glyphs change, so a later width edit lays the full text out again.
+    #[allow(clippy::too_many_arguments)]
+    fn apply_ending_truncation(
+        &self,
+        text: &str,
+        utf16: &[usize],
+        size: f64,
+        style: &TextStyle,
+        runs: &[TextRun],
+        box_width: Option<f64>,
+        max_height: f64,
+        lines: &mut Vec<TextLine>,
+        glyphs: &mut Vec<Glyph>,
+        list_marker_glyphs: &mut Vec<Glyph>,
+        list_markers: &mut Vec<ListMarker>,
+        height: &mut f64,
+        measurement: &mut Option<TextVerticalMeasurement>,
+        sketch_display_fallback: bool,
+    ) -> Result<(), String> {
+        if lines.is_empty() {
+            return Ok(());
+        }
+        const EPS: f64 = 1e-3;
+        // The first line stays even when its box is taller than the frame.
+        // Later lines stay only when the whole line box is inside the frame,
+        // so a second line cannot leave a sliver on the clip edge.
+        let mut keep = 0usize;
+        for (index, line) in lines.iter().enumerate().skip(1) {
+            if line.y + line.height <= max_height + EPS {
+                keep = index;
+            } else {
+                break;
+            }
+        }
+        let overflows = lines
+            .iter()
+            .enumerate()
+            .any(|(index, line)| index > 0 && line.y + line.height > max_height + EPS);
+        if !overflows {
+            return Ok(());
+        }
+        let hidden = lines
+            .iter()
+            .skip(keep + 1)
+            .any(|line| line.end > line.start);
+        glyphs.retain(|glyph| {
+            lines
+                .iter()
+                .take(keep + 1)
+                .any(|line| line.start <= glyph.cluster && glyph.cluster < line.end)
+        });
+        lines.truncate(keep + 1);
+        let marker_limit = lines[keep].y + lines[keep].height;
+        list_markers.retain(|marker| marker.y <= marker_limit + EPS);
+        list_marker_glyphs.retain(|glyph| glyph.y <= marker_limit + EPS);
+        if !hidden {
+            *height = marker_limit;
+            return Ok(());
+        }
+        let line_start = lines[keep].start;
+        let line_end = lines[keep].end;
+        let split = glyphs
+            .iter()
+            .position(|glyph| line_start <= glyph.cluster && glyph.cluster < line_end)
+            .unwrap_or(glyphs.len());
+        let line_glyphs = glyphs.split_off(split);
+        let baseline_y = line_glyphs
+            .first()
+            .map(|glyph| glyph.y)
+            .unwrap_or(lines[keep].y);
+        let origin = line_glyphs.first().map(|glyph| glyph.x).unwrap_or(0.);
+        let ink_y = line_glyphs
+            .first()
+            .map(|glyph| glyph.ink_offset.y)
+            .unwrap_or(0.);
+        let start_byte = utf16
+            .iter()
+            .position(|&index| index == line_start)
+            .unwrap_or(0);
+        let paragraph_end = text[start_byte..]
+            .find(['\n', '\r', '\u{2028}', '\u{2029}'])
+            .map(|offset| start_byte + offset)
+            .unwrap_or(text.len());
+        // The greedy break can stop before the box is full. Ending truncation
+        // keeps filling that last visible line until the ellipsis no longer fits.
+        let mut shaped = self.shape(
+            &text[start_byte..paragraph_end],
+            start_byte,
+            size,
+            style,
+            runs,
+            utf16,
+            sketch_display_fallback,
+        )?;
+        let mut boundaries: Vec<usize> = shaped.iter().map(|glyph| glyph.cluster).collect();
+        boundaries.push(utf16[paragraph_end]);
+        boundaries.sort_unstable();
+        boundaries.dedup();
+        for glyph in &mut shaped {
+            glyph.cluster_end = boundaries[boundaries
+                .partition_point(|point| *point <= glyph.cluster)
+                .min(boundaries.len() - 1)];
+        }
+        let budget = match box_width {
+            Some(width) if style.align == "start" && style.direction != "rtl" => {
+                (width - origin).max(0.)
+            }
+            Some(width) => width,
+            None => f64::MAX / 4.,
+        };
+        let sample = shaped.first();
+        let mut ellipsis_style = style.clone();
+        let ellipsis_size = sample.map(|glyph| glyph.size).unwrap_or(size);
+        if let Some(glyph) = sample {
+            ellipsis_style.font_id.clone_from(&glyph.font_id);
+            ellipsis_style.weight = glyph.weight;
+            ellipsis_style.letter_spacing = cluster_tracking(runs, glyph.cluster, style);
+        }
+        let ellipsis_text = "…";
+        let mut ellipsis_utf16 = vec![0; ellipsis_text.len() + 1];
+        let mut position = 0usize;
+        for (byte, ch) in ellipsis_text.char_indices() {
+            ellipsis_utf16[byte] = position;
+            position += ch.len_utf16();
+        }
+        ellipsis_utf16[ellipsis_text.len()] = position;
+        let mut ellipsis_glyphs = self.shape(
+            ellipsis_text,
+            0,
+            ellipsis_size,
+            &ellipsis_style,
+            &[],
+            &ellipsis_utf16,
+            sketch_display_fallback,
+        )?;
+        // The ellipsis may hang its right side bearing. Figma's fixed box keeps
+        // the visible dots inside the width and still fits the last letter.
+        let ellipsis_ink = {
+            let mut pen: f64 = 0.;
+            let mut right: f64 = 0.;
+            for glyph in &ellipsis_glyphs {
+                right = right.max(pen + self.glyph_ink_right(glyph));
+                pen += glyph.advance;
+            }
+            if right > 0. { right } else { pen }
+        };
+        let mut keep_glyphs = 0usize;
+        let mut index = 0usize;
+        let mut acc = 0.;
+        while index < shaped.len() {
+            let cluster = shaped[index].cluster;
+            let mut next = index;
+            let mut cluster_advance = 0.;
+            while next < shaped.len() && shaped[next].cluster == cluster {
+                cluster_advance += shaped[next].advance;
+                next += 1;
+            }
+            if acc + cluster_advance + ellipsis_ink > budget + EPS {
+                break;
+            }
+            acc += cluster_advance;
+            keep_glyphs = next;
+            index = next;
+        }
+        while keep_glyphs > 0 {
+            let cluster = shaped[keep_glyphs - 1].cluster;
+            let start = shaped[..keep_glyphs]
+                .iter()
+                .position(|glyph| glyph.cluster == cluster)
+                .unwrap_or(0);
+            let whitespace = shaped[start..keep_glyphs].iter().all(|glyph| {
+                text.get(glyph.byte..)
+                    .is_some_and(|rest| rest.starts_with(' ') || rest.starts_with('\t'))
+            });
+            if !whitespace {
+                break;
+            }
+            keep_glyphs = start;
+        }
+        let kept_span = shaped[..keep_glyphs]
+            .iter()
+            .map(|glyph| glyph.advance)
+            .sum::<f64>();
+        let ellipsis_advance = ellipsis_glyphs
+            .iter()
+            .map(|glyph| glyph.advance)
+            .sum::<f64>();
+        let new_span = kept_span + ellipsis_advance;
+        let start_x = match style.align.as_str() {
+            "center" => box_width
+                .map(|width| (width - new_span) / 2.)
+                .unwrap_or(origin),
+            "end" if style.direction != "rtl" => {
+                box_width.map(|width| width - new_span).unwrap_or(origin)
+            }
+            "start" if style.direction == "rtl" => {
+                box_width.map(|width| width - new_span).unwrap_or(origin)
+            }
+            _ => origin,
+        };
+        let mut pen = start_x;
+        for glyph in &mut shaped[..keep_glyphs] {
+            let local_x = glyph.x;
+            let local_y = glyph.y;
+            glyph.x = pen + local_x;
+            glyph.y = baseline_y + local_y;
+            if glyph.ink_offset.y == 0. {
+                glyph.ink_offset.y = ink_y;
+            }
+            pen += glyph.advance;
+        }
+        let (cluster, cluster_end) = if keep_glyphs > 0 {
+            let glyph = &shaped[keep_glyphs - 1];
+            (glyph.cluster, glyph.cluster_end)
+        } else {
+            (line_start, line_start)
+        };
+        for glyph in &mut ellipsis_glyphs {
+            let local_x = glyph.x;
+            let local_y = glyph.y;
+            glyph.cluster = cluster;
+            glyph.cluster_end = cluster_end;
+            glyph.x = pen + local_x;
+            glyph.y = baseline_y + local_y;
+            if glyph.ink_offset == Point::default() {
+                glyph.ink_offset.y = ink_y;
+            }
+            pen += glyph.advance;
+        }
+        lines[keep].end = if keep_glyphs < shaped.len() {
+            shaped[keep_glyphs].cluster
+        } else {
+            utf16[paragraph_end]
+        };
+        lines[keep].width = new_span.max(0.);
+        shaped.truncate(keep_glyphs);
+        glyphs.extend(shaped);
+        glyphs.extend(ellipsis_glyphs);
+        *height = lines[keep].y + lines[keep].height;
+        if let Some(measurement) = measurement {
+            if measurement.baseline_y > baseline_y {
+                measurement.baseline_y = baseline_y;
+            }
+        }
+        Ok(())
     }
 }
 /// Whether vertical wrapping engages for a node: mirrors the `layout`
@@ -4725,5 +5168,163 @@ mod list_tests {
             .node_layout(&node("ab\ncd", serde_json::json!({"list":"bullet","direction":"rtl"}), 400.), None)
             .unwrap();
         assert!(rtl.list_markers.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod fig_text_flow_tests {
+    use super::*;
+
+    fn fonts() -> Fonts {
+        let mut fonts = Fonts::new();
+        fonts
+            .load(
+                &std::fs::read(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../../frontend/design-client/public/fonts/inter/Inter-Regular.ttf"
+                ))
+                .unwrap(),
+            )
+            .unwrap();
+        fonts
+    }
+
+    fn sample(text: &str, style: serde_json::Value, width: f64, height: f64) -> Node {
+        serde_json::from_value(serde_json::json!({
+            "id": "t", "kind": "text", "text": text, "fontSize": 12.0,
+            "width": width, "height": height, "textStyle": style,
+            "fills": [{"kind": "solid", "color": "#111111"}]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn balance_keeps_the_line_count_and_evens_the_issue_phrase() {
+        let fonts = fonts();
+        let text = "Alpha Delta Gamma Theta Sigma Omega";
+        let auto = sample(
+            text,
+            serde_json::json!({
+                "wrap": true, "fontId": "default", "lineHeight": 1.25,
+                "lineBoxBaseline": "figma-pixel-leading"
+            }),
+            155.,
+            30.,
+        );
+        let mut balance = auto.clone();
+        balance.text_style.as_mut().unwrap().wrap_style = "balance".into();
+        let auto_layout = fonts.node_layout(&auto, Some(155.)).unwrap();
+        let balance_layout = fonts.node_layout(&balance, Some(155.)).unwrap();
+        assert_eq!(
+            auto_layout.lines.len(),
+            2,
+            "auto widths {:?}",
+            auto_layout
+                .lines
+                .iter()
+                .map(|line| line.width)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            balance_layout.lines.len(),
+            2,
+            "balance widths {:?}",
+            balance_layout
+                .lines
+                .iter()
+                .map(|line| line.width)
+                .collect::<Vec<_>>()
+        );
+        let spread = |layout: &TextLayout| (layout.lines[0].width - layout.lines[1].width).abs();
+        let auto_widths: Vec<_> = auto_layout.lines.iter().map(|line| line.width).collect();
+        let balance_widths: Vec<_> = balance_layout.lines.iter().map(|line| line.width).collect();
+        assert!(
+            spread(&balance_layout) < spread(&auto_layout),
+            "auto {auto_widths:?} balance {balance_widths:?}"
+        );
+        assert!(balance_layout.lines[0].width < auto_layout.lines[0].width);
+        assert_eq!(
+            balance_layout.lines.last().unwrap().end,
+            text.encode_utf16().count()
+        );
+        assert!((balance_layout.height - auto_layout.height).abs() < 1e-6);
+        // Hug height follows the balanced line count: the same two lines stay
+        // one box, and the breaks themselves are what changed.
+        let hugged = fonts.node_measure(&balance, Some(155.)).unwrap();
+        assert_eq!(hugged.lines.len(), 2);
+        assert!((hugged.height - balance_layout.height).abs() < 1e-6);
+    }
+
+    #[test]
+    fn ending_truncation_draws_an_ellipsis_and_keeps_the_second_line_out() {
+        let fonts = fonts();
+        let text = "Parity text Esc QA";
+        let node = sample(
+            text,
+            serde_json::json!({
+                "wrap": true, "truncation": "ending", "fontId": "default", "lineHeight": 1.25,
+                "lineBoxBaseline": "figma-pixel-leading"
+            }),
+            55.,
+            15.,
+        );
+        let layout = fonts.node_layout(&node, Some(55.)).unwrap();
+        let plain = fonts.node_measure(&node, Some(55.)).unwrap();
+        assert!(
+            plain.lines.len() > 1,
+            "untruncated lines {}",
+            plain.lines.len()
+        );
+        assert_eq!(layout.lines.len(), 1);
+        // Fill past the greedy word break, then stop before the string ends.
+        assert!(
+            layout.lines[0].end > plain.lines[0].end,
+            "truncated {} greedy {}",
+            layout.lines[0].end,
+            plain.lines[0].end
+        );
+        assert!(layout.lines[0].end < text.encode_utf16().count());
+        assert!(layout.lines[0].width <= 55. + 2.);
+        assert!(layout.lines[0].end < text.encode_utf16().count());
+        let ellipsis = fonts
+            .face("default", 400.)
+            .unwrap()
+            .borrow_face()
+            .glyph_index('…')
+            .unwrap();
+        assert_eq!(layout.glyphs.last().unwrap().id, ellipsis.0);
+        assert!(
+            layout
+                .glyphs
+                .iter()
+                .all(|glyph| (glyph.y - layout.glyphs[0].y).abs() < 1e-6)
+        );
+        assert_eq!(node.text, text);
+
+        let mut open = node.clone();
+        open.text_style.as_mut().unwrap().truncation.clear();
+        let restored = fonts.node_layout(&open, Some(55.)).unwrap();
+        assert!(restored.lines.len() > 1);
+        assert_ne!(restored.glyphs.last().unwrap().id, ellipsis.0);
+
+        let mut wide = node.clone();
+        wide.width = 400.;
+        wide.height = 40.;
+        let wide_layout = fonts.node_layout(&wide, Some(400.)).unwrap();
+        assert_eq!(wide_layout.lines.len(), 1);
+        assert_eq!(wide_layout.lines[0].end, text.encode_utf16().count());
+        assert_ne!(wide_layout.glyphs.last().unwrap().id, ellipsis.0);
+
+        let short = sample(
+            "Hi",
+            serde_json::json!({
+                "wrap": true, "truncation": "ending", "fontId": "default", "lineHeight": 1.25
+            }),
+            200.,
+            5.,
+        );
+        let short_layout = fonts.node_layout(&short, Some(200.)).unwrap();
+        assert_eq!(short_layout.lines.len(), 1);
+        assert_ne!(short_layout.glyphs.last().unwrap().id, ellipsis.0);
     }
 }

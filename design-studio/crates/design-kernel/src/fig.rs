@@ -1219,6 +1219,23 @@ const TEXT_CASES: [&str; 6] = [
     "SMALL_CAPS_FORCED",
 ];
 
+fn apply_fig_text_flow(
+    style: &mut crate::font::TextStyle,
+    change: &Value,
+    untranslated: &mut Vec<String>,
+) {
+    match str_of(change, "textWrapStyle") {
+        None | Some("AUTO") => {}
+        Some("BALANCE") => style.wrap_style = "balance".into(),
+        Some(other) => untranslated.push(format!("textWrapStyle={other}")),
+    }
+    match str_of(change, "textTruncation") {
+        None | Some("DISABLED") => {}
+        Some("ENDING") => style.truncation = "ending".into(),
+        Some(other) => untranslated.push(format!("textTruncation={other}")),
+    }
+}
+
 fn text_case_of(v: Option<&str>) -> Option<crate::font::TextCase> {
     Some(match v? {
         "ORIGINAL" => crate::font::TextCase::Original,
@@ -2377,6 +2394,7 @@ impl FigImporter {
             wrap: str_of(change,"textAutoResize") != Some("WIDTH_AND_HEIGHT"),
             ..Default::default()
         };
+        apply_fig_text_flow(&mut style, change, untranslated);
         style.paragraph_spacing = change
             .get("paragraphSpacing")
             .and_then(Value::as_f64)
@@ -3445,6 +3463,9 @@ pub fn document_from_canvas(
             .any(|r| r.letter_spacing.is_some() || r.line_height.is_some())
     }) {
         version = version.max(21);
+    }
+    if doc.requires_schema37() {
+        version = version.max(37);
     }
     if doc.nodes.values().any(|n| {
         n.fills
@@ -5370,6 +5391,70 @@ mod tests {
             let note = source_note(&doc, n, "figUntranslated").unwrap();
             assert!(!note.contains("textCase=UPPER"), "{note}");
             assert!(note.contains("fontName.family=Inter"), "{note}");
+        }
+
+        #[test]
+        fn balance_wrap_and_ending_truncation_stay_editable_on_the_full_string() {
+            let mut changes = canvas_only();
+            let mut balanced = base_change("TEXT", 1, 2);
+            balanced["textData"] = json!({"characters": "Alpha Delta Gamma Theta Sigma Omega"});
+            balanced["fontSize"] = json!(12);
+            balanced["textAutoResize"] = json!("HEIGHT");
+            balanced["textWrapStyle"] = json!("BALANCE");
+            changes.push(balanced);
+            let doc = document_from_canvas(
+                &json!({"nodeChanges": changes}),
+                BTreeMap::new(),
+                Vec::new(),
+            )
+            .unwrap();
+            let style = node_of(&doc, 1, 2).text_style.as_ref().unwrap();
+            assert!(style.wrap);
+            assert_eq!(style.wrap_style, "balance");
+            assert!(style.truncation.is_empty());
+            assert!(doc.schema_version >= 37, "{}", doc.schema_version);
+
+            let mut changes = canvas_only();
+            let mut truncated = base_change("TEXT", 1, 2);
+            truncated["textData"] = json!({"characters": "Parity text Esc QA"});
+            truncated["fontSize"] = json!(12);
+            truncated["textAutoResize"] = json!("NONE");
+            truncated["textTruncation"] = json!("ENDING");
+            truncated["derivedTextData"] = json!({"truncationStartIndex": 9});
+            changes.push(truncated);
+            let doc = document_from_canvas(
+                &json!({"nodeChanges": changes}),
+                BTreeMap::new(),
+                Vec::new(),
+            )
+            .unwrap();
+            let node = node_of(&doc, 1, 2);
+            assert_eq!(node.text, "Parity text Esc QA");
+            let style = node.text_style.as_ref().unwrap();
+            assert!(style.wrap);
+            assert_eq!(style.truncation, "ending");
+            assert!(style.wrap_style.is_empty());
+            assert!(doc.schema_version >= 37);
+
+            let mut changes = canvas_only();
+            let mut unknown = base_change("TEXT", 1, 2);
+            unknown["textData"] = json!({"characters": "x"});
+            unknown["textWrapStyle"] = json!("PRETTY");
+            unknown["textTruncation"] = json!("MIDDLE");
+            changes.push(unknown);
+            let doc = document_from_canvas(
+                &json!({"nodeChanges": changes}),
+                BTreeMap::new(),
+                Vec::new(),
+            )
+            .unwrap();
+            let node = node_of(&doc, 1, 2);
+            let style = node.text_style.as_ref().unwrap();
+            assert!(style.wrap_style.is_empty());
+            assert!(style.truncation.is_empty());
+            let note = source_note(&doc, node, "figUntranslated").unwrap();
+            assert!(note.contains("textWrapStyle=PRETTY"), "{note}");
+            assert!(note.contains("textTruncation=MIDDLE"), "{note}");
         }
 
         #[test]

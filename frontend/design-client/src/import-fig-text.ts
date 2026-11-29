@@ -1,5 +1,5 @@
 import type { ImportWarningSink } from './import-warnings'
-import type { DesignNode, Matrix, TextRun } from './model'
+import type { DesignNode, Matrix, TextRun, TextStyle } from './model'
 
 export type FigInstanceTextLayout = {
   owner: string
@@ -57,6 +57,21 @@ function letterSpacingPixels(value: any, size: number): number | undefined {
   if (value.units === 'PIXELS') return value.value
   if (value.units === 'PERCENT' && size >= 1) return size * value.value / 100
 }
+/** Figma wrap Balance and ending truncation. The full string stays editable;
+ * layout recomputes the break and the ellipsis from the box. */
+export function applyFigTextLayout(style: TextStyle, record: any, warnings?: { add(message: string): unknown }) {
+  const wrap = record?.textWrapStyle
+  if (wrap !== undefined && wrap !== 'AUTO') {
+    if (wrap === 'BALANCE') style.wrapStyle = 'balance'
+    else warnings?.add(`文字换行 ${wrap} 尚需核对`)
+  }
+  const truncation = record?.textTruncation
+  if (truncation !== undefined && truncation !== 'DISABLED') {
+    if (truncation === 'ENDING') style.truncation = 'ending'
+    else warnings?.add(`文字截断 ${truncation} 尚需核对`)
+  }
+}
+
 export function figTextCase(value: unknown): TextRun['textCase'] {
   switch (value) {
     case 'UPPER': return 'upper'
