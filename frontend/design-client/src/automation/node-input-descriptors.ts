@@ -66,7 +66,7 @@ const textParagraph = obj({ align: en('start','center','end','justify'), minimum
 const textStyle = obj({ verticalAlign: en('top','center','bottom'), fontId: describe(id, 'default or an existing document font ID.'), fallbacks: array(id, 16), weight: num(1, 1000), lineHeight: num(0.1, 10), letterSpacing: num(-1000, 1000), wrap: bool, align: en('start', 'center', 'end', 'justify'), direction: en('auto', 'ltr', 'rtl'), paragraphSpacing: num(0, 10000), paragraphIndent: num(-10000, 10000), textCase, writingMode: en('horizontal', 'vertical'), features: describe(array(str(32), 16), 'Valid HarfBuzz/OpenType feature syntax, e.g. -liga or kern.'), variations: array(obj({ tag: describe({ type: 'string', minLength: 4, maxLength: 4 }, 'Four ASCII alphanumeric characters; wght is reserved, use weight instead.'), value: num(-10000, 10000) }, ['tag', 'value']), 16) })
 const endpoint = obj({ point, nodeId: nullable(id), anchor: nullable(obj({ x: unit, y: unit }, ['x', 'y'])) }, ['point'])
 /** Null on these top-level fields removes the property, preserving patchNode semantics. */
-export const OPTIONAL_NODE_FIELDS = new Set<string>(['vectorGeometry','vectorBrush', 'repeat', 'network', 'textStyle', 'textRuns', 'layout', 'sizing', 'constraints', 'layoutGrid', 'layoutGrids', 'prototypeOverflow', 'guides', 'arc', 'cornerRadius', 'constrainProportions', 'booleanOperation', 'exportSettings', 'textPath', 'pathOffset', 'connector', 'board', 'maskType'])
+export const OPTIONAL_NODE_FIELDS = new Set<string>(['vectorGeometry','vectorBrush', 'repeat', 'network', 'textStyle', 'textRuns', 'layout', 'sizing', 'constraints', 'layoutGrid', 'layoutGrids', 'prototypeOverflow', 'fixedToViewport', 'guides', 'arc', 'cornerRadius', 'constrainProportions', 'booleanOperation', 'exportSettings', 'textPath', 'pathOffset', 'connector', 'board', 'maskType'])
 const layoutGrid = obj({ axis: en('column', 'row', 'uniform'), count: integer(0, 64),
   gutter: num(0), margin: num(0), color, visible: bool, opacity: unit,
   alignment: en('start','center','end','stretch'), sectionSize: num(0.01) }, ['axis','count','color'])
@@ -87,6 +87,7 @@ const fields = {
   layoutGrid: describe(layoutGrid, 'Single frame grid. Count 0 uses Auto with a fixed section size.'),
   layoutGrids: describe(array(layoutGrid, 16), 'Ordered frame guides. Replaces the whole list and is mutually exclusive with a single layoutGrid.'),
   prototypeOverflow: en('none', 'horizontal', 'vertical', 'both'),
+  fixedToViewport: describe(bool, 'Sketch fix position when scrolling. Presence requires document schema 37. True keeps the layer in the prototype viewport while its frame scrolls.'),
   guides: describe(array(obj({ id, axis: en('x', 'y'), position: num() }, ['id', 'axis', 'position']), 1000), 'Frame/section only for nonempty lists; IDs unique per owner; document total <=20000.'),
   arc: describe(obj({ startAngle: num(), sweepAngle: num(-2 * Math.PI, 2 * Math.PI), innerRadius: unit }, ['startAngle', 'sweepAngle', 'innerRadius']), 'Ellipse without an explicit network; angles in radians.'),
   cornerRadius: describe(num(0), 'Nonzero only on polygon/star without an explicit network.'), constrainProportions: bool, booleanOperation: en('union', 'subtract', 'intersect', 'exclude', 'compoundNonzero', 'compoundEvenodd'),

@@ -3566,6 +3566,9 @@ fn sketch_layer_flags(layer: &Value) -> Map<String, Value> {
 
 fn store_sketch_layer_flags(node: &mut Node, layer: &Value) {
     let flags = sketch_layer_flags(layer);
+    if flags.get("isFixedToViewport").and_then(Value::as_bool) == Some(true) {
+        node.fixed_to_viewport = Some(true);
+    }
     if flags.is_empty() {
         return;
     }
@@ -3651,7 +3654,11 @@ fn apply_sketch_layer_flags(layer: &mut Map<String, Value>, node: &Node) {
     if let Some(value) = flags.get("layerListExpandedType").filter(|value| value.as_i64().is_some_and(|code| code != 0)) {
         layer.insert("layerListExpandedType".into(), value.clone());
     }
-    if flags.get("isFixedToViewport").and_then(Value::as_bool) == Some(true) {
+    // An authored schema-37 value wins. Older documents keep the flag that
+    // import stored before the field existed.
+    if node.fixed_to_viewport.is_none()
+        && flags.get("isFixedToViewport").and_then(Value::as_bool) == Some(true)
+    {
         layer.insert("isFixedToViewport".into(), json!(true));
     }
     if class == "symbolMaster" && flags.get("allowsOverrides").and_then(Value::as_bool) == Some(false) {
@@ -4659,6 +4666,9 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
     }
     if doc.nodes.values().any(|n| n.sketch_template) {
         version = version.max(32);
+    }
+    if doc.nodes.values().any(|n| n.fixed_to_viewport.is_some()) {
+        version = version.max(37);
     }
     doc.schema_version = version;
     Ok(doc)
@@ -7419,6 +7429,9 @@ fn export_layer_impl(
         layer.insert("name".into(), json!(n.name));
         layer.insert("isVisible".into(), json!(n.visible));
         layer.insert("isLocked".into(), json!(n.locked));
+        if n.fixed_to_viewport == Some(true) {
+            layer.insert("isFixedToViewport".into(), json!(true));
+        }
         layer.insert("rotation".into(), json!(0));
         let t = n.transform.0;
         layer.insert(

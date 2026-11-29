@@ -1,6 +1,6 @@
 import { animation_plan_json } from './generated/design-kernel/design_kernel'
 import { resolvePrototypeMotion } from './prototype-motion'
-import type { DesignDocument } from './model'
+import type { DesignDocument, DesignNode } from './model'
 import { variableValue } from './design-system'
 import { evaluate, tick, validateLogicActions, type Expr } from './prototype-logic'
 import { defaultPrototypeStart, invalidatedFlowStarts, type PrototypeFlow } from './prototype-flows'
@@ -266,6 +266,75 @@ export function prototypeFrameView(doc: DesignDocument, root: string, allowOverf
   }
   if(!doc.pages.some(p=>p.id===at))throw new Error('原型目标不属于页面')
   return {document:{...doc,nodes},pageId:at}
+}
+
+/** Author the Sketch pin and keep an imported layer flag from resurrecting it. */
+export function assignFixedToViewport(node: DesignNode, pinned: boolean) {
+  if (pinned) node.fixedToViewport = true
+  else delete node.fixedToViewport
+  const raw = node.bindings?.sketchLayerFlags
+  if (typeof raw !== 'string') return
+  let flags: Record<string, unknown>
+  try { flags = JSON.parse(raw) as Record<string, unknown> }
+  catch { return }
+  if (!flags || typeof flags !== 'object' || Array.isArray(flags)) return
+  if (pinned) {
+    if (flags.isFixedToViewport === true) return
+    flags.isFixedToViewport = true
+  } else if (!Object.hasOwn(flags, 'isFixedToViewport')) return
+  else delete flags.isFixedToViewport
+  const bindings = node.bindings ?? (node.bindings = {})
+  if (Object.keys(flags).length) bindings.sketchLayerFlags = JSON.stringify(flags)
+  else {
+    delete bindings.sketchLayerFlags
+    if (!Object.keys(bindings).length) delete node.bindings
+  }
+}
+
+/** Split a scrolling frame into a moving view and a pinned overlay.
+ * Pinned roots are hidden while the frame scrolls. Ancestors in the overlay
+ * lose their own paint so they do not cover the scrolling content. */
+export function prototypeFixedViews(doc: DesignDocument, root: string, allowOverflow = false):
+  { main: DesignDocument; fixed: DesignDocument; pageId: string; ids: string[]; topIds: string[] } | null {
+  if (!doc.nodes[root]) throw new Error('原型目标已删除')
+  const fixed: string[] = []
+  const visit = (id: string) => {
+    const node = doc.nodes[id]
+    if (!node) return
+    if (node.fixedToViewport === true) fixed.push(id)
+    node.children.forEach(visit)
+  }
+  doc.nodes[root].children.forEach(visit)
+  if (!fixed.length) return null
+  const base = prototypeFrameView(doc, root, allowOverflow)
+  const parents = new Map<string, string>()
+  for (const page of doc.pages) for (const id of page.children) parents.set(id, page.id)
+  for (const node of Object.values(doc.nodes)) for (const id of node.children) parents.set(id, node.id)
+  const chosen = new Set(fixed)
+  const top = fixed.filter(id => {
+    for (let at = parents.get(id); at && at !== root; at = parents.get(at))
+      if (chosen.has(at)) return false
+    return true
+  })
+  const pinned = new Set<string>()
+  const collect = (id: string) => { pinned.add(id); doc.nodes[id]?.children.forEach(collect) }
+  top.forEach(collect)
+  const keep = new Set(pinned)
+  for (const id of top) for (let at = parents.get(id); at; at = parents.get(at)) keep.add(at!)
+  const fixedNodes = { ...base.document.nodes }
+  const mainNodes = { ...base.document.nodes }
+  for (const id of Object.keys(fixedNodes)) {
+    if (!keep.has(id)) fixedNodes[id] = { ...fixedNodes[id], visible: false }
+    else if (!pinned.has(id)) fixedNodes[id] = { ...fixedNodes[id], fills: [], strokes: [], effects: [] }
+  }
+  for (const id of top) mainNodes[id] = { ...mainNodes[id], visible: false }
+  const fixedPages = base.document.pages.map(page => page.id === base.pageId
+    ? { ...page, background: 'rgba(0,0,0,0)' } : page)
+  return {
+    main: { ...base.document, nodes: mainNodes },
+    fixed: { ...base.document, nodes: fixedNodes, pages: fixedPages },
+    pageId: base.pageId, ids: fixed, topIds: top,
+  }
 }
 export function initialPrototype(doc: DesignDocument, preferred?: string, pageId?: string): PrototypeState {
   const current = defaultPrototypeStart(doc, preferred, pageId)

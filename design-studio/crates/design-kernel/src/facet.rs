@@ -592,6 +592,7 @@ pub fn sample_node(id: &str, kind: &str) -> Node {
         layout_grid: None,
         layout_grids: Default::default(),
         prototype_overflow: None,
+        fixed_to_viewport: None,
         connector: None,
         path_offset: 0.,
         text_path: None,
