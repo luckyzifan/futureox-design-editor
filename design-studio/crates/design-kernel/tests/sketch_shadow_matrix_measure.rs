@@ -13,7 +13,7 @@ use futureox_design_kernel::math::Point;
 use futureox_design_kernel::scene::Document;
 use futureox_design_kernel::sketch::geometry::layer_transform;
 use futureox_design_kernel::{Engine, RenderOptions, View};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::io::Write;
 
 const W: usize = 512;
@@ -937,9 +937,7 @@ fn diagnose_rotated_shadow_against_area_coverage() {
 
 #[test]
 fn issue_177_matrix_edit_undo_reopen_and_scaled_exports() {
-    println!(
-        "STAGE\tcell\tsource\tcompositing\tcoverage\torder\tsupport\tnative\tgpu"
-    );
+    println!("STAGE\tcell\tsource\tcompositing\tcoverage\torder\tsupport\tnative\tgpu");
     for cell in cells() {
         let doc = import_cell(&cell);
         let mut editor = DocumentEditor::new(doc).unwrap();
@@ -958,10 +956,7 @@ fn issue_177_matrix_edit_undo_reopen_and_scaled_exports() {
         *paint(&mut edited, &id) = "#3366cc".into();
         assert_ne!(base, "#3366cc", "{} edit target", cell.name);
         editor
-            .apply(
-                0,
-                DocumentPatch::between(&original, &edited).unwrap(),
-            )
+            .apply(0, DocumentPatch::between(&original, &edited).unwrap())
             .unwrap();
         let mut check = editor.document().clone();
         assert_eq!(*paint(&mut check, &id), "#3366cc", "{} edit", cell.name);
@@ -978,7 +973,8 @@ fn issue_177_matrix_edit_undo_reopen_and_scaled_exports() {
         let reopened = futureox_design_kernel::binfmt::decode_value(&bytes).unwrap();
         let reopened: Document = serde_json::from_value(reopened).unwrap();
         assert_eq!(
-            shape(&reopened).effects, shape(editor.document()).effects,
+            shape(&reopened).effects,
+            shape(editor.document()).effects,
             "{} reopen keeps shadow fields",
             cell.name
         );
@@ -987,7 +983,11 @@ fn issue_177_matrix_edit_undo_reopen_and_scaled_exports() {
             let (ms, peak, rejections) =
                 region(editor.document(), scale, RasterProfile::Analytic).unwrap();
             assert_eq!(rejections, 0, "{} scale {scale} rejected", cell.name);
-            assert!(peak <= 256 * 1024 * 1024, "{} scale {scale} peak {peak}", cell.name);
+            assert!(
+                peak <= 256 * 1024 * 1024,
+                "{} scale {scale} peak {peak}",
+                cell.name
+            );
             exports.push(format!("{scale}x:{ms}ms"));
         }
         let order = if !cell.shadows.is_empty() && !cell.inner.is_empty() {
@@ -1000,7 +1000,7 @@ fn issue_177_matrix_edit_undo_reopen_and_scaled_exports() {
             "single"
         };
         println!(
-            "MATRIX\t{}\tpublished-params\tencoded-srgb-source-over\t{}\t{order}\t{}\tnative=UNKNOWN\tgpu=UNKNOWN\texports={}",
+            "MATRIX\t{}\tpublished-params\tencoded-srgb-source-over\t{}\t{order}\t{}\tnative=NOT_RUN\tgpu=NOT_RUN\texports={}",
             cell.name,
             if cell.exact_coverage { "binary-exact" } else { "area-supersampled" },
             exported_classes(&reopened),
@@ -1206,7 +1206,12 @@ fn region_rgba(doc: &Document, scale: f64) -> Result<Vec<u8>, String> {
     engine.load_document(&serde_json::to_string(doc).unwrap())?;
     let png = engine.render_region_png(&RegionRequest {
         page_id: doc.pages[0].id.clone(),
-        bounds: ExportBounds { x: 0., y: 0., width: 256., height: 256. },
+        bounds: ExportBounds {
+            x: 0.,
+            y: 0.,
+            width: 256.,
+            height: 256.,
+        },
         scale,
         node_ids: None,
         raster_profile: Some(RasterProfile::Analytic),
@@ -1219,7 +1224,11 @@ fn region_rgba(doc: &Document, scale: f64) -> Result<Vec<u8>, String> {
     let image = image::load_from_memory(&png).map_err(|error| error.to_string())?;
     let rgba = image.to_rgba8();
     if rgba.width() != side || rgba.height() != side {
-        return Err(format!("png {}x{} expected {side}", rgba.width(), rgba.height()));
+        return Err(format!(
+            "png {}x{} expected {side}",
+            rgba.width(),
+            rgba.height()
+        ));
     }
     Ok(rgba.into_raw())
 }
@@ -1250,19 +1259,38 @@ fn first_diff(actual: &[u8], expected: &[u8]) -> Option<(usize, [u8; 4], [u8; 4]
 
 #[test]
 fn issue_177_single_tile_wide_shadow_keeps_the_viewport_alpha() {
-    let cell = cells().into_iter().find(|cell| cell.name == "drop-wide64").unwrap();
+    let cell = cells()
+        .into_iter()
+        .find(|cell| cell.name == "drop-wide64")
+        .unwrap();
     let doc = import_cell(&cell);
     let mut engine = Engine::new();
-    engine.load_document(&serde_json::to_string(&doc).unwrap()).unwrap();
-    let viewport = engine.render(&render_options(&doc, 256, 256, 1., true)).unwrap();
+    engine
+        .load_document(&serde_json::to_string(&doc).unwrap())
+        .unwrap();
+    let viewport = engine
+        .render(&render_options(&doc, 256, 256, 1., true))
+        .unwrap();
     let full = render_unretained_view(&doc, 256, 256, 1.).unwrap();
     let exported = region_rgba(&doc, 1.).unwrap();
     let (max, count, ..) = diff_summary(&exported, &viewport);
     let at = (8 * 256 + 71) * 4 + 3;
-    println!("WIDE64_1X x71,y8 viewport={} unretained={} export={} differences={:?}",
-        viewport[at], full[at], exported[at], diff_summary(&full, &viewport));
-    assert_eq!((count, max), (0, 0), "1× single-tile PNG lost the viewport shadow's alpha");
-    assert_eq!(full, exported, "the unretained viewport must use the same shadow taps");
+    println!(
+        "WIDE64_1X x71,y8 viewport={} unretained={} export={} differences={:?}",
+        viewport[at],
+        full[at],
+        exported[at],
+        diff_summary(&full, &viewport)
+    );
+    assert_eq!(
+        (count, max),
+        (0, 0),
+        "1× single-tile PNG lost the viewport shadow's alpha"
+    );
+    assert_eq!(
+        full, exported,
+        "the unretained viewport must use the same shadow taps"
+    );
     // Three boxes of radius 31, 31 and 32 over the sharp source rectangle
     // contribute alpha 7 at (71, -2), then the painter offsets it down by 10.
     assert_eq!(exported[at], 7);
@@ -1294,7 +1322,8 @@ fn issue_177_export_reimport_and_isolated_group_match_the_full_frame() {
             let side = (256.0_f64 * scale).round() as u32;
             let reference = render_unretained_view(&doc, side, side, scale).unwrap();
             let exported = region_rgba(&doc, scale).unwrap();
-            let (export_max, export_n, export_rgb, export_over) = diff_summary(&exported, &reference);
+            let (export_max, export_n, export_rgb, export_over) =
+                diff_summary(&exported, &reference);
             let name = cell.name;
             println!(
                 "EXPORT_FRAME\t{name}\tscale={scale}\tmax={export_max}\tn={export_n}\trgb={export_rgb}\tover16={export_over}"
@@ -1334,7 +1363,9 @@ fn issue_177_export_reimport_and_isolated_group_match_the_full_frame() {
         },
         "layers": [shape]
     });
-    let grouped = import_sketch_report(&png_archive(json!([group]))).unwrap().document;
+    let grouped = import_sketch_report(&png_archive(json!([group])))
+        .unwrap()
+        .document;
     let mut flat = Cell {
         name: "layer-opacity-0.35",
         layer_opacity: 0.5,
@@ -1352,11 +1383,62 @@ fn issue_177_export_reimport_and_isolated_group_match_the_full_frame() {
     let layer_px = render(&layered, RasterProfile::Analytic).unwrap();
     let (over, mae, max) = score(&group_px, &layer_px);
     println!("GROUP\tisolated-vs-layer-opacity\tover={over:.4}\tmae={mae:.4}\tmax={max}");
-    let group_node = grouped.nodes.values().find(|node| node.name == "Group").unwrap();
+    let group_node = grouped
+        .nodes
+        .values()
+        .find(|node| node.name == "Group")
+        .unwrap();
     assert_eq!(group_node.opacity, 0.5);
     assert_eq!(group_node.blend, "normal");
     assert!(
         max == 0,
         "isolated group opacity diverged from the same rectangle layer opacity: over={over:.4}% mae={mae:.4} max={max}"
+    );
+}
+
+/// Outer shadows are imported before inner shadows and must stay under the
+/// fill. Sketch desktop and hardware WebGPU are not available here.
+#[test]
+fn outer_then_inner_matches_the_independent_gaussian() {
+    println!("ENV linux-cpu sketch_cli=NOT_RUN webgpu_readback=NOT_RUN electron_metal=NOT_RUN");
+    let cell = Cell {
+        name: "outer-and-inner",
+        layer_opacity: 1.,
+        rotation: 0.,
+        stroke: false,
+        shadows: vec![shadow("shadow", 12., 4., 8., 0., [0., 0., 0.], PROBE_ALPHA)],
+        inner: vec![shadow(
+            "innerShadow",
+            12.,
+            4.,
+            6.,
+            8.,
+            [0., 0., 0.],
+            PROBE_ALPHA,
+        )],
+        exact_coverage: true,
+    };
+    let doc = import_cell(&cell);
+    assert_eq!(
+        exported_classes(&doc),
+        "shadows=[shadow] inner=[innerShadow]"
+    );
+    assert_eq!(shape(&doc).effects[0].kind, "shadow");
+    assert_eq!(shape(&doc).effects[1].kind, "inner-shadow");
+    let pixels = render(&doc, RasterProfile::Analytic).unwrap();
+    let reference = oracle(&cell);
+    let (over, mae, max) = score(&pixels, &reference);
+    println!("ORDER\touter-then-inner\tover={over:.4}\tmae={mae:.4}\tmax={max}\tnative=NOT_RUN\tgpu=NOT_RUN");
+    assert!(
+        over <= 1.,
+        "outer-then-inner left the independent Gaussian screen: over={over:.4}% mae={mae:.4} max={max}"
+    );
+    let mut outer_only = cell;
+    outer_only.inner.clear();
+    outer_only.name = "outer-only";
+    let outer = render(&import_cell(&outer_only), RasterProfile::Analytic).unwrap();
+    assert_ne!(
+        pixels, outer,
+        "the inner shadow was dropped after the outer shadow"
     );
 }

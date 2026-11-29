@@ -282,12 +282,22 @@ fn sketchBlurBox(p:vec2<f32>)->vec4<f32>{
   sharp_weight=1.-clamp((sigma-sharp_start)/fade,0.,1.);
   if(sharp_weight==1.){return at(sourceB,p,u(2));}
  }
- let variance=sigma*sigma/3.;
- let r=floor((sqrt(4.*sigma*sigma+1.)-1.)*0.5);
- let edge=r+1.;
- let fraction=clamp((2.*r+1.)*(variance-r*edge/3.)/(2.*(edge*edge-variance)),0.,1.);
- let axis=select(vec2<f32>(1.,0.),vec2<f32>(0.,1.),settings.y>0.5);
+ // Same split as sketch_progressive_blur::local_box_count. A sharp stop does
+ // not keep the strong end on three boxes. u(12).w is this pair's index.
+ let variable=a.w>0.5||b.w>2.5;
+ let boxes=select(3.,4.,variable&&sigma>=4.);
  let bounds=u(1);
+ if(u(12).w>=boxes){
+  let kept=at(sourceA,p,bounds);
+  if(sharp_weight>0.){return mix(kept,at(sourceB,p,u(2)),sharp_weight);}
+  return kept;
+ }
+ let variance=sigma*sigma/boxes;
+ let r=floor((sqrt(12.*variance+1.)-1.)*0.5);
+ let edge=r+1.;
+ let denom=2.*(edge*edge-variance);
+ let fraction=select(0.,clamp((2.*r+1.)*(variance-r*edge/3.)/denom,0.,1.),denom!=0.);
+ let axis=select(vec2<f32>(1.,0.),vec2<f32>(0.,1.),settings.y>0.5);
  var sum=vec4<f32>(0.);
  for(var tap=-i32(r);tap<=i32(r);tap++){
   var q=p+axis*f32(tap);

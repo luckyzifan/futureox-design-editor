@@ -7846,15 +7846,23 @@ export class GpuRenderer {
     const [a, b, c, d, x, y] = node.matrix
     const preservesSharp = axisAlignedBackdrop || !clampEdges && node.sharpLinearLayer && b === 0 && c === 0 &&
       a > 0 && d > 0 && [x, y, x + a * node.size[0], y + d * node.size[1]].every(Number.isInteger)
+    // scheduled_boxes in sketch_progressive_blur.rs. A sharp stop must not
+    // keep the strong end on three boxes; the shader skips the fourth pair
+    // where the local radius is still below four device pixels.
+    const ramp = effect.gradientBlur?.sketch
+    const maxStrength = ramp?.stops.reduce((max, stop) => Math.max(max, stop.strength), 0) ?? 0
+    const variable = !!ramp && (ramp.shape === 'radial' || ramp.stops.length > 2)
+    const boxes = variable && sigma * maxStrength >= 4 ? 4 : 3
     let current = input
     try {
-      for (let pass = 0; pass < 6; pass++) {
+      for (let pass = 0; pass < boxes * 2; pass++) {
         if (this.surfaceNeedsAdmission(input.rect)) await this.reclaimForSurface(input.rect)
         this.checkFrameCurrent()
-        const blendSharp = preservesSharp && pass === 5
+        const blendSharp = preservesSharp && pass + 1 === boxes * 2
         const next = this.run(64, input.rect, blendSharp ? [current, input] : [current], params => {
           params.set(field.subarray(0, 8), 36)
           params.set([sigma, pass % 2, Number(clampEdges), 0, 0, Number(blendSharp)], 44)
+          params[51] = Math.floor(pass / 2)
           params.set(field.subarray(8), 64)
         })
         if (current !== input) this.release(current)

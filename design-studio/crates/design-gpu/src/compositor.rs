@@ -2488,12 +2488,13 @@ impl Compositor<'_, '_, '_> {
         }
         let ramp = effect.gradient_blur.as_ref().ok_or("Missing Sketch blur ramp")?;
         let field = futureox_design_kernel::sketch_progressive_blur::uniforms(ramp, node.matrix, input.rect.expand(1))?;
+        let boxes = futureox_design_kernel::sketch_progressive_blur::scheduled_boxes(ramp, sigma);
         let axis_aligned_backdrop = clamp_edges && node.matrix.0[1] == 0. && node.matrix.0[2] == 0.;
         let preserves_sharp = axis_aligned_backdrop || !clamp_edges && node.sharp_linear_layer &&
             futureox_design_kernel::sketch_progressive_blur::layer_edges_on_pixels(node.size, node.matrix);
         let mut current = input;
-        for pass in 0..6 {
-            let blend_sharp = preserves_sharp && pass == 5;
+        for pass in 0..2 * boxes {
+            let blend_sharp = preserves_sharp && pass + 1 == 2 * boxes;
             let sources = [current, input];
             let next = self.frame.run(64., input.rect, &sources[..1 + usize::from(blend_sharp)], |u| {
                 u[36..44].copy_from_slice(&field[..8]);
@@ -2501,6 +2502,9 @@ impl Compositor<'_, '_, '_> {
                     sigma as f32, (pass % 2) as f32, f32::from(clamp_edges),
                     origin[0] as f32, origin[1] as f32, f32::from(blend_sharp),
                 ]);
+                // u(12).w is the box pair. u(12).z stays free for the compute
+                // line halo, which overwrites that slot before dispatch.
+                u[51] = (pass / 2) as f32;
                 u[64..64 + field.len() - 8].copy_from_slice(&field[8..]);
             });
             if current.id != input.id {
