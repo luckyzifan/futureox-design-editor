@@ -3,7 +3,7 @@ import React from 'react'
 import { Editor } from '../engine'
 import { afterEach, expect, test, vi } from 'vitest'
 import { blank, node as makeNode, effect as makeEffect } from '../model'
-import { ProgressiveSurfaceImpl } from './ProgressiveSurface'
+import { ProgressiveSurface, ProgressiveSurfaceImpl } from './ProgressiveSurface'
 import { NavigationZoom } from './navigation-zoom'
 import { compositeDrawPlan, compositeRasterQuad } from './gpu/composite-draw-plan'
 import {presentedFragmentQuality} from './gpu/presented-fragment-quality'
@@ -86,6 +86,16 @@ vi.mock('./presentation', async importOriginal => ({
   ...await importOriginal<any>(), useDevicePixelRatio: () => worker.dpr,
   useDisplayCapability: () => undefined,
 }))
+
+test('a wheel release at the same camera reaches the memoized tile surface', () => {
+  type Props = React.ComponentProps<typeof ProgressiveSurface>
+  const surface = ProgressiveSurface as typeof ProgressiveSurface & { compare: (before: Props, after: Props) => boolean }
+  const document = blank('outward wheel release'), view = { x: 3, y: -2, zoom: 1 }
+  const props: Props = { document, pageId: document.pages[0].id, width: 1024, height: 512,
+    view, grid: false, backend: 'webgpu', onFallback: vi.fn() }
+  expect(surface.compare(props, { ...props })).toBe(true)
+  expect(surface.compare(props, { ...props, outwardWheelEnd: view })).toBe(false)
+})
 
 /** Run the production surface's hooks/effects with already painted residents.
  * Worker synchronization is deliberately controllable so stale/cancelled

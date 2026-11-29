@@ -646,13 +646,15 @@ export function ProgressiveSurfaceImpl(
   const navigationEnabled = singleCanvas && !props.paused && props.visible !== false &&
     !sharpNavigation && !gestureHeadroom && !nativeVisibleTiles && !props.interaction?.active && !props.grid && !props.checkerboard && !props.pixelPreview && !hdrCompositing
   const settleAtMaximumZoom = navigationEnabled && residentDisplay && progressiveNativeRepair && filteredContent && !cameraDependent
+  const requestedView = props.requestedView || view
+  const renderingRequestedView = view.x === requestedView.x && view.y === requestedView.y && view.zoom === requestedView.zoom
   const navigationGesture = useNavigationZoom(view, identity, navigationEnabled,
     residentDisplay && filteredContent, props.panGestureActive === true, nativeNavigation,
     {
       adaptiveQuiet: import.meta.env.VITE_DESIGN_NAVIGATION_ADAPTIVE_QUIET!=='0' && residentDisplay &&
         (!filteredContent || (progressiveNativeRepair && !cameraDependent ? 'filtered' : false)),
       settleAtMaximumZoom,
-      outwardWheelEnd: props.outwardWheelEnd,
+      outwardWheelEnd: renderingRequestedView ? props.outwardWheelEnd : undefined,
     })
   // The navigation state already knows this camera is final. The two-frame
   // activity signals must not restart its exact fill after it has begun.
@@ -686,7 +688,6 @@ export function ProgressiveSurfaceImpl(
     lodSnapshots.beginRevision(contract.revision)
   }, [contract.revision, lodSnapshots])
   const detailLevel = view.zoom * dpr
-  const requestedView = props.requestedView || view
   const backing = nativePageBacking.current
   const fit = backing?.fit
   const atRequestedCamera = (camera: CanvasCamera) =>
@@ -706,7 +707,7 @@ export function ProgressiveSurfaceImpl(
   // use tiles prepared for this exact camera, pending the usual display ACK.
   const retainedNativeKeys = navigationGesture.active && residentDisplay && filteredContent &&
     !nativeNavigation && !cameraDependent && !props.panGestureActive && !props.animation &&
-    syncedDoc.current === doc && view.x === requestedView.x && view.y === requestedView.y && view.zoom === requestedView.zoom
+    syncedDoc.current === doc && renderingRequestedView
     ? coverageRetention.current.nativeKeys(contract.revision, view, width, height, dpr) ?? primedFitKeys : undefined
   const nativeReturnReady = !!retainedNativeKeys && previewDevice.current.client === rasterClient &&
     !!previewDevice.current.key && [...retainedNativeKeys].every(key => {
@@ -3401,6 +3402,7 @@ export const ProgressiveSurface = memo(ProgressiveSurfaceImpl, (prev, next) =>
   prev.onFallback === next.onFallback &&
   prev.onRenderFailure === next.onRenderFailure &&
   prev.navigationInputOwner === next.navigationInputOwner &&
+  prev.outwardWheelEnd === next.outwardWheelEnd &&
   prev.panGestureActive === next.panGestureActive &&
   prev.livePanCamera === next.livePanCamera &&
   (prev.requestedView || prev.view).x === (next.requestedView || next.view).x &&
