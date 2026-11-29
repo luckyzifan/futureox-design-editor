@@ -2672,16 +2672,11 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                   [(sourceBand || commitBand) && Math.max(tile.width,tile.height) > TILE_SIDE+2 ? 'captureViewport' : 'gpuViewport']:{x:tile.x+Math.floor(renderOptions.view.x),y:tile.y+Math.floor(renderOptions.view.y),w:tile.width,h:tile.height},
                   ...(prepareViewport ? {prepareViewport:prepareForTile(tile)} : {})}
                 const signal = tilePreparation?.controller.signal ?? packetWait?.controller.signal
-                // Share immutable programs across visible endpoint tiles.
-                // At actual size the native preparer also sees one camera
-                // across the batch, even though these tiles do not need the
-                // high-density cancellation probe.
-                const live = displayFrame
-                const reuseTileCurves = !tile.prefetch && executionPolicy?.desktopDisplay && live &&
-                  tile.zoom === live.view.zoom * live.dpr &&
-                  ((!!tilePreparation && live.view.zoom === MAX_CANVAS_ZOOM) ||
-                    (cancelOversampledTile && kernel.canPrepareConcurrently && !live.interaction &&
-                      tileViewport.length > 1 && live.view.zoom <= 1))
+                // Adjacent visible tiles at the full endpoint density share
+                // immutable curve programs. Reuse the receiver's acknowledged
+                // programs while keeping the same exact crop and sample lattice.
+                const reuseTileCurves = !!tilePreparation && !tile.prefetch && executionPolicy?.desktopDisplay &&
+                  displayFrame?.view.zoom === MAX_CANVAS_ZOOM && tile.zoom === displayFrame.view.zoom * displayFrame.dpr
                 const ordinary = () => {
                   const serialized = JSON.stringify(options)
                   if (reuseUnusedPacket && !tile.prefetch && tile.zoom <= LOW_ZOOM_SAMPLING_LIMIT && serialized.length <= 65536) {
