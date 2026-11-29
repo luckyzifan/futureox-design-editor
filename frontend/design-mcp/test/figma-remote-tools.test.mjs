@@ -18,9 +18,15 @@ const METHODS = [
 
 /** Deterministic Design API substitute. Methods named in `mutate` require the
  * current expectedRevision and increment it after a successful commit, which
- * is the real editor contract. Everything else is a read or host operation. */
-function facade(handlers = {}, { scope = 'write', methods = METHODS, revision = 4, mutate = [], localSessionId } = {}) {
+ * is the real editor contract. A constant revision cannot hide a second write
+ * that still carries the first fence. `splitAfterFirstLeaf` reports the
+ * incremented revision and then advances once more, so a later per-item write
+ * conflicts while the first item stays committed. `divergeAfterRead` advances
+ * after document.get without telling the caller, so the following write
+ * conflicts before any asset commit. */
+function facade(handlers = {}, { scope = 'write', methods = METHODS, revision = 4, mutate = [], localSessionId, splitAfterFirstLeaf = false, divergeAfterRead = false } = {}) {
   const calls = []
+  const commits = []
   let current = revision
   const increment = new Set(mutate)
   const execute = async request => {
@@ -31,11 +37,24 @@ function facade(handlers = {}, { scope = 'write', methods = METHODS, revision = 
       return { ok: false, method: request.method, documentId: 'doc-1', session: 3, revision: current, error: { code: 'revision_conflict', message: `${request.method} expected ${request.expectedRevision}, actual ${current}` } }
     const result = await handler(request)
     if (result?.__fail) return { ok: false, method: request.method, documentId: 'doc-1', session: 3, revision: current, error: result.__fail }
-    if (increment.has(request.method)) current += 1
+    if (increment.has(request.method)) {
+      current += 1
+      commits.push({ method: request.method, revision: current })
+      if (splitAfterFirstLeaf && request.method !== 'batch.apply' && commits.length === 1) {
+        const reported = current
+        current += 1
+        return { ok: true, method: request.method, documentId: 'doc-1', session: 3, revision: reported, result }
+      }
+    }
+    if (divergeAfterRead && request.method === 'document.get') {
+      const reported = current
+      current += 1
+      return { ok: true, method: request.method, documentId: 'doc-1', session: 3, revision: reported, result }
+    }
     return { ok: true, method: request.method, documentId: 'doc-1', session: 3, revision: current, result }
   }
   return {
-    calls,
+    calls, commits,
     get revision() { return current },
     api: new FigmaFacade({
       execute, scope, localSessionId,
@@ -44,6 +63,15 @@ function facade(handlers = {}, { scope = 'write', methods = METHODS, revision = 
     }),
   }
 }
+
+const batchUploadResult = request => ({
+  operations: request.params.operations.map(operation => ({
+    method: operation.method,
+    result: operation.method === 'svg.import'
+      ? { rootIds: [`svg-root-${operation.params.name}`], warnings: operation.params.name === 'icon' ? ['foreign SVG approximation'] : [] }
+      : { id: `image-${operation.params.width}x${operation.params.height}`, patch: operation.params.patch },
+  })),
+})
 
 const ok = response => { assert.equal(response.ok, true, JSON.stringify(response.error)); return response }
 const pngDataUrl = (width, height) => {
@@ -378,16 +406,18 @@ test('export_video validates the documented settings and refuses remote renderin
   assert.equal(calls.length, 0)
 })
 
-test('upload_assets fences every item with the revision returned by the previous commit', async () => {
+test('upload_assets commits every asset in one batch against an incrementing revision', async () => {
   const pngSmall = pngDataUrl(2, 3)
   const pngLarge = pngDataUrl(4, 5)
-  const { api, calls } = facade({
+  const backend = facade({
     'document.get': () => ({}),
     'svg.import': request => ({ rootIds: ['svg-root'], warnings: ['foreign SVG approximation'], content: request.params.content }),
     'node.create': request => ({ id: `image-${request.params.width}x${request.params.height}`, patch: request.params.patch }),
-  }, { mutate: ['svg.import', 'node.create'] })
+    'batch.apply': batchUploadResult,
+  }, { mutate: ['batch.apply', 'svg.import', 'node.create'] })
+  const { api, calls, commits } = backend
   const response = ok(await api.callTool('upload_assets', {
-    fileKey: 'f', count: 3, currentPageId: 'page-1', scaleMode: 'FILL',
+    fileKey: 'f', count: 3, currentPageId: 'page-1', scaleMode: 'FILL', batchCommit: false,
     assets: [
       { name: 'icon', mimeType: 'image/svg+xml', content: SVG },
       { name: 'photo', mimeType: 'image/png', dataUrl: pngSmall },
@@ -395,34 +425,45 @@ test('upload_assets fences every item with the revision returned by the previous
     ],
   }))
   assert.equal(response.result.imported, 3)
+  assert.equal(response.result.atomic, true)
   assert.equal(response.result.assets[0].kind, 'svg')
-  assert.equal(response.result.assets[0].nodeId, 'svg-root')
+  assert.equal(response.result.assets[0].nodeId, 'svg-root-icon')
+  assert.deepEqual(response.result.assets[0].warnings, ['foreign SVG approximation'])
   assert.equal(response.result.assets[1].kind, 'raster')
   assert.equal(response.result.assets[1].width, 2)
   assert.equal(response.result.assets[1].height, 3)
+  assert.equal(response.result.assets[1].nodeId, 'image-2x3')
   assert.equal(response.result.assets[2].width, 4)
   assert.equal(response.result.scaleModeIgnored, true)
-  assert.equal(response.revision, 7)
-  const writes = calls.filter(call => ['svg.import', 'node.create'].includes(call.method))
-  assert.deepEqual(writes.map(call => [call.method, call.expectedRevision]), [['svg.import', 4], ['node.create', 5], ['node.create', 6]])
-  const firstCreate = writes[1]
-  assert.equal(firstCreate.params.kind, 'rectangle')
-  assert.equal(firstCreate.params.parentId, 'page-1')
-  assert.equal(firstCreate.params.width, 2)
-  assert.equal(firstCreate.params.height, 3)
-  assert.equal(firstCreate.params.patch.fills[0].kind, 'image')
-  assert.equal(firstCreate.params.patch.fills[0].image, pngSmall)
-  const secondCreate = writes[2]
-  assert.equal(secondCreate.expectedRevision, 6)
-  assert.equal(secondCreate.params.patch.fills[0].image, pngLarge)
-  assert.match(response.result.note, /revision returned by the previous item/)
+  assert.equal(response.result.batchCommitIgnored, true)
+  assert.equal(response.revision, 5)
+  assert.equal(backend.revision, 5)
+  assert.deepEqual(commits, [{ method: 'batch.apply', revision: 5 }])
+  const writes = calls.filter(call => ['batch.apply', 'svg.import', 'node.create'].includes(call.method))
+  assert.deepEqual(writes.map(call => [call.method, call.expectedRevision]), [['batch.apply', 4]])
+  const operations = writes[0].params.operations
+  assert.deepEqual(operations.map(operation => operation.method), ['svg.import', 'node.create', 'node.create'])
+  assert.equal(operations[0].params.content, SVG)
+  assert.equal(operations[0].params.pageId, 'page-1')
+  const firstCreate = operations[1].params
+  assert.equal(firstCreate.kind, 'rectangle')
+  assert.equal(firstCreate.parentId, 'page-1')
+  assert.equal(firstCreate.width, 2)
+  assert.equal(firstCreate.height, 3)
+  assert.equal(firstCreate.patch.fills[0].kind, 'image')
+  assert.equal(firstCreate.patch.fills[0].image, pngSmall)
+  assert.equal(operations[2].params.patch.fills[0].image, pngLarge)
+  assert.match(response.result.note, /one batch.apply/)
+  assert.match(response.result.note, /revision conflict commits none/)
 })
 
-test('upload_assets commits consecutive inline SVGs with the incremented revision', async () => {
-  const { api, calls } = facade({
+test('upload_assets commits consecutive inline SVGs once when the backend increments revision', async () => {
+  const backend = facade({
     'document.get': () => ({}),
     'svg.import': request => ({ rootIds: [`svg-root-${request.params.name}`], warnings: [] }),
-  }, { mutate: ['svg.import'] })
+    'batch.apply': batchUploadResult,
+  }, { mutate: ['batch.apply', 'svg.import'], splitAfterFirstLeaf: true })
+  const { api, calls, commits } = backend
   const response = ok(await api.callTool('upload_assets', {
     fileKey: 'f',
     assets: [
@@ -431,30 +472,52 @@ test('upload_assets commits consecutive inline SVGs with the incremented revisio
     ],
   }))
   assert.equal(response.result.imported, 2)
-  assert.equal(response.revision, 6)
-  const writes = calls.filter(call => call.method === 'svg.import')
-  assert.deepEqual(writes.map(call => call.expectedRevision), [4, 5])
+  assert.deepEqual(response.result.assets.map(asset => asset.nodeId), ['svg-root-first', 'svg-root-second'])
+  assert.equal(response.revision, 5)
+  assert.equal(backend.revision, 5)
+  assert.deepEqual(commits, [{ method: 'batch.apply', revision: 5 }])
+  const writes = calls.filter(call => call.method === 'svg.import' || call.method === 'batch.apply')
+  assert.deepEqual(writes.map(call => [call.method, call.expectedRevision]), [['batch.apply', 4]])
+  assert.equal(response.error, undefined)
 })
 
-test('upload_assets reports already-imported items when a later revision fence fails', async () => {
-  const { api, calls } = facade({
+test('upload_assets returns revision_conflict without committing any asset', async () => {
+  const backend = facade({
     'document.get': () => ({}),
     'svg.import': () => ({ rootIds: ['svg-root'], warnings: [] }),
-    'node.create': () => ({ __fail: { code: 'stale_revision', message: 'The document changed during the import' } }),
-  }, { mutate: ['svg.import', 'node.create'] })
-  const partial = await api.callTool('upload_assets', {
+    'node.create': () => ({ id: 'image-node' }),
+    'batch.apply': batchUploadResult,
+  }, { mutate: ['batch.apply', 'svg.import', 'node.create'], divergeAfterRead: true })
+  const { api, calls, commits } = backend
+  const rejected = await api.callTool('upload_assets', {
     fileKey: 'f', currentPageId: 'page-1',
     assets: [
-      { mimeType: 'image/svg+xml', content: SVG },
-      { mimeType: 'image/png', dataUrl: pngDataUrl(2, 2) },
+      { name: 'first', mimeType: 'image/svg+xml', content: SVG },
+      { name: 'second', mimeType: 'image/svg+xml', content: SVG },
     ],
   })
-  assert.equal(partial.ok, false)
-  assert.equal(partial.method, 'upload_assets')
-  assert.equal(partial.error.code, 'stale_revision')
-  assert.deepEqual(partial.error.details.imported.map(asset => asset.kind), ['svg'])
-  assert.equal(partial.error.details.failedIndex, 1)
-  assert.deepEqual(calls.filter(call => ['svg.import', 'node.create'].includes(call.method)).map(call => call.expectedRevision), [4, 5])
+  assert.equal(rejected.ok, false)
+  assert.equal(rejected.method, 'upload_assets')
+  assert.equal(rejected.error.code, 'revision_conflict')
+  assert.equal(rejected.error.details.committed, false)
+  assert.deepEqual(rejected.error.details.imported, [])
+  assert.deepEqual(commits, [])
+  assert.equal(backend.revision, 5)
+  const writes = calls.filter(call => ['batch.apply', 'svg.import', 'node.create'].includes(call.method))
+  assert.deepEqual(writes.map(call => [call.method, call.expectedRevision]), [['batch.apply', 4]])
+})
+
+test('upload_assets does not start a write when the atomic batch method is absent', async () => {
+  const { api, calls, commits } = facade({
+    'document.get': () => ({}),
+    'svg.import': () => ({ rootIds: ['svg-root'], warnings: [] }),
+  }, { methods: METHODS.filter(name => name !== 'batch.apply'), mutate: ['svg.import'] })
+  const missing = await api.callTool('upload_assets', { fileKey: 'f', assets: [{ content: SVG }] })
+  assert.equal(missing.error.code, 'method_unavailable')
+  assert.match(missing.error.message, /batch\.apply/)
+  assert.match(missing.error.message, /Nothing was imported/)
+  assert.equal(calls.length, 0)
+  assert.deepEqual(commits, [])
 })
 
 test('upload_assets pre-validates every asset before the first Design API call', async () => {
@@ -462,7 +525,8 @@ test('upload_assets pre-validates every asset before the first Design API call',
     'document.get': () => ({}),
     'svg.import': () => ({ rootIds: ['svg-root'], warnings: [] }),
     'node.create': () => ({ id: 'image-node' }),
-  }, { mutate: ['svg.import', 'node.create'] })
+    'batch.apply': batchUploadResult,
+  }, { mutate: ['batch.apply', 'svg.import', 'node.create'] })
   const noPayload = await api.callTool('upload_assets', { fileKey: 'f' })
   assert.equal(noPayload.error.code, 'inline_assets_required')
   assert.equal(calls.length, 0)
@@ -478,7 +542,9 @@ test('upload_assets pre-validates every asset before the first Design API call',
   const inferredSvg = await api.callTool('upload_assets', { fileKey: 'f', assets: [{ content: SVG }] })
   assert.equal(inferredSvg.ok, true)
   assert.equal(inferredSvg.result.assets[0].kind, 'svg')
-  assert.equal(calls.filter(call => call.method === 'svg.import').length, 1)
+  assert.equal(inferredSvg.revision, 5)
+  assert.equal(calls.filter(call => call.method === 'batch.apply').length, 1)
+  assert.equal(calls.filter(call => call.method === 'svg.import').length, 0)
   calls.length = 0
   const mimeMismatch = await api.callTool('upload_assets', { fileKey: 'f', assets: [{ mimeType: 'image/jpeg', dataUrl: pngDataUrl(1, 1) }] })
   assert.equal(mimeMismatch.error.code, 'invalid_params')
