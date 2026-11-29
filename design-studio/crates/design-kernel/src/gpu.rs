@@ -685,6 +685,10 @@ fn warm_pose_area_programs(
     Ok(())
 }
 
+/// Below this many roots a scoped fan-out (spawn plus join) costs more than
+/// it saves; the sequential folds are already ~0.6 ms at 1k roots.
+const PARALLEL_ROOTS: usize = 2048;
+
 /// Page roots are disjoint subtrees, so a whole-frame pass that only reads the
 /// document and prepared geometry can split them across the idle cores. Each
 /// chunk index is written by exactly one worker and the caller folds the
@@ -696,10 +700,8 @@ fn parallel_root_map<T: Send, F: Fn(&str) -> T + Sync>(
     roots: &[String],
     evaluate: F,
 ) -> Result<Vec<T>, String> {
-    // Below this many roots a scoped fan-out costs more than it saves.
-    const MIN_ROOTS: usize = 512;
     let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
-    if workers < 2 || roots.len() < MIN_ROOTS {
+    if workers < 2 || roots.len() < PARALLEL_ROOTS {
         return Ok(roots.iter().map(|id| evaluate(id)).collect());
     }
     let workers = workers.min(8);
@@ -3393,7 +3395,9 @@ impl Engine {
         // before the painter-order walk emits the surviving roots. Regions,
         // painter stages, backdrop/shadow outputs, fragment replay and
         // Gaussian field sources keep the unchanged single-threaded walk.
-        let survivors: Option<Vec<usize>> = if !regional_foreground
+        let survivors: Option<Vec<usize>> = if page.children.len() >= PARALLEL_ROOTS
+            && std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) >= 2
+            && !regional_foreground
             && analytic.is_none() && stages.is_none()
             && backdrop_outputs.is_empty() && shadow_outputs.is_empty()
             && !gaussian_regions && !source_filter_fields
