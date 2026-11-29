@@ -9,7 +9,7 @@
 ## 来源与环境
 
 - 基线：`b8d76fb36872279a820eca4df212e7d7bafa28b7`（`origin/main`，本次 fetch 未前移）。
-- 候选：包含本记录的分支提交。
+- 候选实现：`68075f906cb7602f757f59267930dc39facc4620`。
 - 工具链：`rustc 1.99.1 (58cf8f9c3 2026-10-13)`。
 - 平台：Linux 6.12.113+ x86_64。无 `/dev/dri`，无 `vulkaninfo`。
 - 链接：本机需要 `LIBRARY_PATH=/usr/lib/gcc/x86_64-linux-gnu/13` 才能找到 `libstdc++`。该环境设置不进入源码。
