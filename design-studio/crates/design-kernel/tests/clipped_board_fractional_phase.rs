@@ -232,3 +232,71 @@ fn fractional_physical_board_shift_mismatches_native_and_integer_shift_matches()
          integer_compared={int_compared} integer_mismatch={int_mismatch}"
     );
 }
+
+fn count_frame(actual: &[u8], expected: &[u8]) -> (u32, u32, u8) {
+    assert_eq!(actual.len(), expected.len());
+    let mut mismatched = 0u32;
+    let mut max = 0u8;
+    for pixel in actual.chunks_exact(4).zip(expected.chunks_exact(4)) {
+        let mut differs = false;
+        for channel in 0..4 {
+            let delta = pixel.0[channel].abs_diff(pixel.1[channel]);
+            if delta > max {
+                max = delta;
+            }
+            if delta != 0 {
+                differs = true;
+            }
+        }
+        if differs {
+            mismatched += 1;
+        }
+    }
+    ((actual.len() / 4) as u32, mismatched, max)
+}
+
+/// The in-drag picture for a covered fractional clipped pose is the nearest
+/// whole device pixel, not the unmoved frame and not a second linear filter.
+/// Stop and undo are the exact native rasters. The board node stays in the
+/// document that a save would read back.
+#[test]
+fn snapped_clipped_drag_is_closer_than_the_frozen_frame_and_stop_undo_keep_the_node() {
+    let original = scene(0.0, 0.0);
+    assert!(original["nodes"].get("board").is_some(), "save readback needs the board node");
+    let (source, _) = render(&original);
+    let (settled, _) = render(&scene(28.0, 7.0));
+    let (stale_compared, stale_mismatch, stale_max) = count_frame(&source, &settled);
+    let device_x = (28.0 * ZOOM).round();
+    let device_y = (7.0 * ZOOM).round();
+    let (snapped, _) = render(&scene(device_x / ZOOM, device_y / ZOOM));
+    let (snap_compared, snap_mismatch, snap_max) = count_frame(&snapped, &settled);
+    assert_eq!(stale_compared, WIDTH * HEIGHT);
+    assert!(
+        stale_mismatch > snap_mismatch * 2,
+        "nearest-pixel drag preview did not beat the frozen frame: stale={stale_mismatch} snap={snap_mismatch}"
+    );
+    assert!(snap_mismatch < stale_mismatch, "snap {snap_mismatch} stale {stale_mismatch}");
+    let (stop, _) = render(&scene(28.0, 7.0));
+    let (stop_compared, stop_mismatch, _) = count_frame(&stop, &settled);
+    assert_eq!((stop_compared, stop_mismatch), (WIDTH * HEIGHT, 0));
+    let (undone, _) = render(&scene(0.0, 0.0));
+    let (_, undo_mismatch, _) = count_frame(&undone, &source);
+    assert_eq!(undo_mismatch, 0, "undo pixels diverged");
+    let posed = scene(28.0, 7.0);
+    let restored = scene(0.0, 0.0);
+    for (label, document) in [("posed", &posed), ("undone", &restored)] {
+        let node = document["nodes"].get("board").unwrap_or_else(|| panic!("{label} save lost the board"));
+        assert_eq!(node["id"], "board", "{label} node id changed");
+        assert!(node["children"].as_array().is_some_and(|kids| !kids.is_empty()));
+    }
+    assert_ne!(
+        posed["nodes"]["board"]["transform"],
+        restored["nodes"]["board"]["transform"]
+    );
+    eprintln!(
+        "[issue-819] clipped drag pixels viewport={WIDTH}x{HEIGHT} compared={stale_compared} \
+         frozen_vs_settled={stale_mismatch}/{stale_compared} max={stale_max} \
+         snapped_vs_settled={snap_mismatch}/{snap_compared} max={snap_max} \
+         stop_vs_settled=0 undo_vs_start=0 node=board"
+    );
+}

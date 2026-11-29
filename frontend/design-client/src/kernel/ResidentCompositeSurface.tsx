@@ -249,7 +249,9 @@ const projection = cameraProjection.current
     const overviewHistory = p.allowPanPreview && !p.interaction?.active &&
       p.overviewTiles?.length && typeof p.client.copyNavigationTile === 'function' ? cameraProjection.current?.history : undefined
     overviewHistory?.bind(currentHistoryScope.current)
-    const moved = moving?.items(p.view)
+    const moved = moving === pageTranslation.current
+      ? pageTranslation.current.items(p.view, pageTranslation.current.handingOff ? p.interaction?.document : undefined)
+      : moving?.items(p.view)
     const projected=projectCamera(),camera=acceptedCamera.current
     if(projected?.active&&projected.changed&&camera&&!moved){
       // This receipt describes a DOM projection of previously accepted pixels,
@@ -398,7 +400,9 @@ const projection = cameraProjection.current
     if (canvas.current && moving)
       Object.assign(canvas.current.dataset, {
         interactionReady: String(moving.ready),
-        interactionActive: String(!!moving.items(p.view)),
+        interactionActive: String(!!(moving === pageTranslation.current
+          ? pageTranslation.current.items(p.view, pageTranslation.current.handingOff ? p.interaction?.document : undefined)
+          : moving.items(p.view))),
         interactionWarming: String(moving.warming),
         interactionError: moving.error,
         interactionMoves: String(moving.moves),
