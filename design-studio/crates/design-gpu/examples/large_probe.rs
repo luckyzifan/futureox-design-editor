@@ -27,17 +27,19 @@ fn rect_node(i: usize, fractional: bool) -> Value {
     let y = 8.0 + (i / 90) as f64 * 19.0 + oy;
     let w = 18.0 + (i % 4) as f64;
     let h = 14.0 + (i % 5) as f64;
+    let color = ["#336699", "#cc5533", "#228855", "#665588"][i % 4];
     json!({"id": format!("n{i}"), "kind": "rectangle",
         "transform": [1, 0, 0, 1, x, y], "width": w, "height": h,
-        "fills": [{"kind": "solid", "color": ["#336699", "#cc5533", "#228855", "#665588"][i % 4]}]})
+        "fills": [{"kind": "solid", "color": color}]})
 }
 
 fn ellipse_node(i: usize) -> Value {
     let x = 8.0 + (i % 90) as f64 * 21.0 + [0.125, 0.5, 0.875][i % 3];
     let y = 8.0 + (i / 90) as f64 * 19.0 + [0.25, 0.75][i % 2];
+    let color = ["#336699", "#cc5533", "#228855", "#665588"][i % 4];
     json!({"id": format!("n{i}"), "kind": "ellipse",
         "transform": [1, 0, 0, 1, x, y], "width": 18.0 + (i % 4) as f64, "height": 14.0 + (i % 5) as f64,
-        "fills": [{"kind": "solid", "color": ["#336699", "#cc5533", "#228855", "#665588"][i % 4]}]})
+        "fills": [{"kind": "solid", "color": color}]})
 }
 
 fn stroke_node(i: usize, filled: bool) -> Value {
@@ -141,18 +143,32 @@ fn main() {
             };
             let compile_ms = compile.elapsed().as_secs_f64() * 1000.;
             let started = Instant::now();
-            match gpu.render(&scene) {
-                Ok(frame) => {
-                    let ms = started.elapsed().as_secs_f64() * 1000.;
+            gpu.set_instanced_area_batch(false);
+            let old = gpu.render(&scene);
+            gpu.set_instanced_area_batch(true);
+            let batched = gpu.render(&scene);
+            let ms = started.elapsed().as_secs_f64() * 1000.;
+            match (old, batched) {
+                (Ok(old), Ok(batched)) => {
+                    let differ = old
+                        .rgba
+                        .chunks_exact(4)
+                        .zip(batched.rgba.chunks_exact(4))
+                        .filter(|(a, b)| a != b)
+                        .count();
                     println!(
-                        "{class} n={count}: draw_calls={} passes={} submissions={} render_ms={ms:.1} compile_ms={compile_ms:.1} load_ms={:.1}",
-                        frame.draw_calls,
+                        "{class} n={count}: draws old={} batched={} differ_px={} passes={} submissions={} render_ms={ms:.1} compile_ms={compile_ms:.1} load_ms={:.1}",
+                        old.draw_calls,
+                        batched.draw_calls,
+                        differ,
                         gpu.last_render_passes(),
-                        frame.submissions,
+                        batched.submissions,
                         load.elapsed().as_secs_f64() * 1000. - compile_ms - ms,
                     );
                 }
-                Err(e) => println!("{class} n={count}: RENDER REJECTED {e}"),
+                (Err(e), _) | (_, Err(e)) => {
+                    println!("{class} n={count}: RENDER REJECTED {e}")
+                }
             }
         }
     }

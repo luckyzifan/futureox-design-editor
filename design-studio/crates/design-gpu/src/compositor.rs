@@ -170,6 +170,13 @@ fn leaf_instances(
                 stroke.paint.opacity as f32,
             )?
             .0;
+        // A translucent stroke layers through the mask pipeline's rounded
+        // alpha multiply, which does not reproduce the premultiplied bytes at
+        // partial coherent coverage (measured: blue 90 vs 85 at alpha 48).
+        // Only a fully opaque stroke replaces the layer with identical bytes.
+        if color[3] != 1. {
+            return Ok(false);
+        }
         out.push(BatchInstance {
             rect: stroke.path.rect,
             shape: BatchShape::Area { first },
@@ -189,7 +196,7 @@ fn leaf_instances(
         BatchShape::Winding {
             first: a.first,
             count: a.count,
-            bands: a.map_or(-1., |b| b as f32),
+            bands: a.bands.map_or(-1., |b| b as f32),
             even_odd: n.fill.rule == "evenodd",
         }
     } else {
@@ -3210,17 +3217,19 @@ mod solid_batch_admission_tests {
     fn opaque_center_stroke_and_stroke_only_leaves_join_the_batch() {
         let mut painted = solid("a", 10., 12., 40., 24.);
         painted["strokes"] = json!([{"paint":{"kind":"solid","color":"#000000"},"width":2.}]);
-        let stroke_only = json!({"id":"b","kind":"vector","width":40,"height":24,
+        let stroke_only = |id: &str, opacity: f64| {
+            json!({"id":id,"kind":"vector","width":40,"height":24,
             "transform":[1,0,0,1,60,12],
             "network":{
                 "fillRule":"nonzero",
                 "vertices":[{"id":"p","x":2,"y":2},{"id":"q","x":30,"y":4},{"id":"r","x":20,"y":20}],
                 "edges":[{"id":"pq","from":"p","to":"q"},{"id":"qr","from":"q","to":"r"},{"id":"rp","from":"r","to":"p"}]
             },
-            "strokes":[{"paint":{"kind":"solid","color":"#204060","opacity":0.5},"width":3.}]});
+            "strokes":[{"paint":{"kind":"solid","color":"#204060","opacity":opacity},"width":3.}]})
+        };
         let scene = compile(
-            json!(["a", "b"]),
-            json!({"a": painted, "b": stroke_only}),
+            json!(["a", "b", "c"]),
+            json!({"a": painted, "b": stroke_only("b", 1.), "c": stroke_only("c", 0.5)}),
         );
         let mut out = Vec::new();
         assert!(leaf_instances(&scene, node(&scene, "a"), true, &mut out).unwrap());
@@ -3229,11 +3238,14 @@ mod solid_batch_admission_tests {
         assert!(matches!(out[1].shape, BatchShape::Area { .. }));
         assert_eq!(out[1].color[3], 1., "premultiplied stroke is opaque");
         out.clear();
-        // A single centre stroke without a fill is one ordered record; a
-        // translucent stroke is exact there because the layer starts empty.
         assert!(leaf_instances(&scene, node(&scene, "b"), true, &mut out).unwrap());
         assert_eq!(out.len(), 1);
         assert!(matches!(out[0].shape, BatchShape::Area { .. }));
+        out.clear();
+        // A translucent stroke's partial coherent coverage rounds through the
+        // mask multiply on the historical path; only opaque paint is identical.
+        assert!(!leaf_instances(&scene, node(&scene, "c"), true, &mut out).unwrap());
+        assert!(out.is_empty());
     }
 
     #[test]
