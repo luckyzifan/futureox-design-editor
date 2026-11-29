@@ -277,6 +277,22 @@ test('a scale or document change still interrupts obsolete batches', async () =>
   expect(worker.clients[0].cancelTileFill).toHaveBeenCalledTimes(3)
 })
 
+test('late wheel motion cancels an in-flight early release batch exactly once', async () => {
+  vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1))
+  vi.stubGlobal('cancelAnimationFrame', vi.fn())
+  const h = harness(false), released = { x: 0, y: 0, zoom: 4 }
+  h.render({ view: released, outwardWheelEnd: released })
+  await vi.waitFor(() => expect(worker.calls).toHaveLength(1))
+  worker.calls[0].resolve()
+  await vi.waitFor(() => expect(worker.calls).toHaveLength(2))
+  expect(worker.calls[1].options.tileViewport.length).toBeGreaterThan(0)
+  const client = worker.clients[0], cancellations = client.cancelPreview.mock.calls.length
+  h.render({ view: { x: 16, y: 8, zoom: 3 } })
+  expect(client.cancelPreview).toHaveBeenCalledTimes(cancellations + 1)
+  h.render({ view: { x: 29, y: 12, zoom: 2 } })
+  expect(client.cancelPreview).toHaveBeenCalledTimes(cancellations + 1)
+})
+
 test('the first low-zoom frame requests native detail before any coarse preview', async () => {
   worker.forceLod = true
   const h = harness(); h.render({ width: 4096, height: 2048, view: { x: 0, y: 0, zoom: .2 } })

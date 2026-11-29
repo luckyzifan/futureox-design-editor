@@ -481,6 +481,7 @@ export function ProgressiveSurfaceImpl(
   const [failure, setFailure] = useState('')
   const cacheAdmission = useRef({ reserveBytes: 0, admissionBudget: 0, activeHighWater: 0, totalHighWater: 0 })
   const [displayRetry, setDisplayRetry] = useState(0)
+  const wheelReleaseFill = useRef<{ contract: object; view: CanvasCamera } | undefined>(undefined)
   const rejectedEdgeCrop = useRef('')
   const [sharpHeadroomBlocked, setSharpHeadroomBlocked] = useState<object | null>(null)
   const sequentialPending = useRef<{ contract: object; key: string; tile: RasterTile;
@@ -648,13 +649,14 @@ export function ProgressiveSurfaceImpl(
   const settleAtMaximumZoom = navigationEnabled && residentDisplay && progressiveNativeRepair && filteredContent && !cameraDependent
   const requestedView = props.requestedView || view
   const renderingRequestedView = view.x === requestedView.x && view.y === requestedView.y && view.zoom === requestedView.zoom
+  const outwardWheelEnd = renderingRequestedView ? props.outwardWheelEnd : undefined
   const navigationGesture = useNavigationZoom(view, identity, navigationEnabled,
     residentDisplay && filteredContent, props.panGestureActive === true, nativeNavigation,
     {
       adaptiveQuiet: import.meta.env.VITE_DESIGN_NAVIGATION_ADAPTIVE_QUIET!=='0' && residentDisplay &&
         (!filteredContent || (progressiveNativeRepair && !cameraDependent ? 'filtered' : false)),
       settleAtMaximumZoom,
-      outwardWheelEnd: renderingRequestedView ? props.outwardWheelEnd : undefined,
+      outwardWheelEnd,
     })
   // The navigation state already knows this camera is final. The two-frame
   // activity signals must not restart its exact fill after it has begun.
@@ -1070,6 +1072,13 @@ export function ProgressiveSurfaceImpl(
     const repairScope = repair?.contract === contract && repair.width === width && repair.height === height && repair.dpr === dpr &&
       !props.paused && props.visible !== false && !navigationZoom.suspended
     if (repair && !repairScope) sequentialRepair.current = null
+    const earlyFill = wheelReleaseFill.current
+    if (earlyFill?.contract === contract && !atRequestedCamera(earlyFill.view)) {
+      // Wheel input can arrive after the physical release. An exact batch
+      // started for that release must give way to the new camera.
+      wheelReleaseFill.current = undefined
+      c.cancelPreview()
+    }
     if (fillOwner.current?.contract !== contract || fillOwner.current.key !== fillKey) {
       // A declined optional capture owes one real native batch a turn. Camera
       // changes may supersede its queued successors, not cancel that batch.
@@ -1452,6 +1461,7 @@ focus?: SurfaceProps['overview'],
         const ownsRepair = () => !!repair && sequentialRepair.current === repair && repair.owner === repairOwner && repairCurrent()
         let submittedRepair = false, completedRepair = false
         let result: Awaited<ReturnType<typeof c.render>> | undefined
+        let earlyFill: typeof wheelReleaseFill.current
         try {
           result = await mailbox.run(repair ? ownsRepair : current, () => {
             // A previous in-flight batch may have delivered these tiles while
@@ -1461,6 +1471,10 @@ focus?: SurfaceProps['overview'],
             const priorities = new Map<RasterTile, import('./tile-cache').TileFillPriority>()
             const ordered = orderVisibleWork(pending, priorities)
             if (repair) submittedRepair = true
+            if (!prefetchOnly && !navigationZoom.active && outwardWheelEnd && atRequestedCamera(outwardWheelEnd)) {
+              earlyFill = { contract, view }
+              wheelReleaseFill.current = earlyFill
+            }
             return c.render(
             doc,
             {
@@ -1503,6 +1517,7 @@ focus?: SurfaceProps['overview'],
             retryIncompleteFrame()
           throw error
         } finally {
+          if (earlyFill && wheelReleaseFill.current === earlyFill) wheelReleaseFill.current = undefined
           if (repair && sequentialRepair.current === repair && repair.owner === repairOwner) {
             delete repair.owner
             if (submittedRepair) {

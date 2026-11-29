@@ -2308,13 +2308,12 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     const wheelGesture=new WheelCameraGesture()
     let wheelScope=''
     let lastOutward: { view: typeof state.view; at: number; scope: string; document: typeof state.doc } | undefined
-    let release: { at: number; scope: string } | undefined
     let releaseFrame: number | undefined
     const currentScope = () => `${editor.sessionGeneration}/${editor.state.page}`
-    const queueOutwardEnd = () => {
+    const queueOutwardEnd = (releasedAt: number) => {
       const wheel = lastOutward
-      if (!wheel || !release || wheel.scope !== release.scope || wheel.at > release.at ||
-          release.at - wheel.at > NAVIGATION_ZOOM_QUIET_MS) return
+      if (!wheel || wheel.scope !== currentScope() || wheel.at > releasedAt ||
+          releasedAt - wheel.at > NAVIGATION_ZOOM_QUIET_MS) return
       if (releaseFrame !== undefined) cancelAnimationFrame(releaseFrame)
       releaseFrame = requestAnimationFrame(() => {
         releaseFrame = undefined
@@ -2323,8 +2322,8 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         if (document.hidden || lastOutward !== wheel || wheel.scope !== currentScope() ||
             wheel.document !== editor.state.doc || !(physical.ctrl || physical.meta) ||
             latest.x !== wheel.view.x || latest.y !== wheel.view.y || latest.zoom !== wheel.view.zoom) return
-        // Commit the matching parked camera. Late wheel tasks from the same
-        // physical modifier interval can replace this cue with a newer camera.
+        // Commit the matching parked camera once. A late wheel task can
+        // move it again and settle through the ordinary navigation timer.
         const view = editor.flushPendingView()
         setOutwardWheelEnd({ view, document: wheel.document, page: editor.state.page, session: editor.sessionGeneration })
       })
@@ -2365,20 +2364,17 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       lastOutward = e.isTrusted && !pinch && next.zoom < v.zoom &&
         ((e.ctrlKey && physical.ctrl) || (e.metaKey && physical.meta))
         ? { view: next, at: e.timeStamp, scope, document: editor.state.doc } : undefined
-      queueOutwardEnd()
     }
     el.addEventListener('wheel', wheel, { passive: false })
     const modifiers = (e: KeyboardEvent) => {
       wheelModifiers.record(e)
       if (!e.isTrusted || (e.key !== 'Control' && e.key !== 'Meta')) return
       if (e.type === 'keydown' && !e.repeat) {
-        release = undefined
         lastOutward = undefined
         if (releaseFrame !== undefined) cancelAnimationFrame(releaseFrame)
         releaseFrame = undefined
       } else if (e.type === 'keyup' && !e.ctrlKey && !e.metaKey) {
-        release = { at: e.timeStamp, scope: currentScope() }
-        queueOutwardEnd()
+        queueOutwardEnd(e.timeStamp)
       }
     }
     window.addEventListener('keydown', modifiers, true)
@@ -4294,7 +4290,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         if(complete||nativeSource?.materialKeys&&frame.ids.length&&(!frame.preview||frame.previewGaps))onSourcePresented?.(frame.view)
       }}/>:<KernelSurface
         navigationInputOwner={editor}
-        outwardWheelEnd={outwardWheelEnd?.document === state.doc && outwardWheelEnd.page === state.page &&
+        outwardWheelEnd={outwardWheelEnd?.view === state.view && outwardWheelEnd.document === state.doc && outwardWheelEnd.page === state.page &&
           outwardWheelEnd.session === editor.sessionGeneration ? outwardWheelEnd.view : undefined}
         panGestureActive={panning}
         livePanCamera={import.meta.env.VITE_DESIGN_LIVE_RESIDENT_PAN === '1' ? editor : undefined}
