@@ -36,7 +36,7 @@ import { emptyManagedComposeScene } from './empty-scene-compose'
 import { TexturePrefix, PREFIX_SCRATCH_BYTES } from './texture-prefix'
 import { ByteTentPrefix, type ByteTentPrefixLease, planByteTentPrefix, type ByteTentOptions } from './byte-tent-prefix'
 import { prefixModule } from './prefix-module'
-import { PREFIX_MIN_RADIUS } from './prefix-band'
+import { POLICY1_BOX_PREFIX_MIN_RADIUS, PREFIX_MIN_RADIUS } from './prefix-band'
 import { certifyPrefixRationalBound, prefixRationalBoundBits, type PrefixRationalBoundCertificate } from './prefix-preflight'
 import {certifyWidePrefix,certifyLargeWidePrefix,certifyShadowWidePrefix,widePrefixBoundBits,type WidePrefixCertificate} from './prefix-wide-bound'
 import { completeFilterAxisSupport } from './opaque-filter'
@@ -2113,8 +2113,15 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       source.width === u[6] && source.height === u[7] && target.width === u[2] && target.height === u[3]
   }
   private exactRegionalBoxPrefix(target: Texture, u: Float32Array, inputs: Texture[], channels: number) {
-    if (!this.prefix || !this.managed || this.hdr || this.displayMath || u[16] !== 22 || u[39] !== 3 ||
-        u[36] < 32 || (channels !== 8 && channels !== 15)) return
+    // Policy 3 is the analytic display box. Policy 1 is the same zero-support
+    // uniform box on backdrop, layer and shadow passes that stay on marker 1.
+    // Policy 2 keeps the float canvas selector: those display bytes are not
+    // the rational reducer, so the integer prefix must not replace them.
+    const policyOne = u[39] === 1 && u[38] === 0
+    const uniformBox = u[39] === 3 || policyOne
+    const minRadius = policyOne ? POLICY1_BOX_PREFIX_MIN_RADIUS : 32
+    if (!this.prefix || !this.managed || this.hdr || this.displayMath || u[16] !== 22 || !uniformBox ||
+        u[36] < minRadius || (channels !== 8 && channels !== 15)) return
     const [source, kernel] = inputs, proof = kernel && this.boxKernels.get(kernel)
     if (proof?.radius === u[36] &&
         proof.resource === kernel.resource && proof.width === kernel.width && proof.height === kernel.height &&

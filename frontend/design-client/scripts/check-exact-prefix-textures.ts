@@ -119,6 +119,13 @@ await runProof('forma-prefix-textures', [], async (proof) => {
     fixtures.push({name:`${channels===8?'shadow':'backdrop'}-box-${w}x${h}`,kind:'box',w,h,r,origin:[31949,25297],channels,
       values:Array.from(new Uint32Array(rgba.buffer))})
   }
+  // Marker 1 is the production backdrop/layer box. It must take the same
+  // integer prefix as marker 3 and match the direct rational shader.
+  for (const [w,h,r,channels] of [[367,17,147,15], [1031,13,119,8]] as [number,number,number,number][]) {
+    const rgba = Float32Array.from({length:w*h*4}, (_,i) => channels === 15 || i % 4 === 3 ? ((i * 19) % 113) / 112 : 0)
+    fixtures.push({name:`policy1-box-${w}x${h}`,kind:'box',boxPolicy:1,w,h,r,origin:[31949,25297],channels,
+      values:Array.from(new Uint32Array(rgba.buffer))})
+  }
   // 800% shadow alpha across multiple 256-lane scan chunks with a partial final
   // block, both axes, and a fractional-origin addressing proof at the low zoom.
   for (const [w,h,r] of [[3484,2,120], [2,3484,119], [769,3,120]]) {
@@ -244,7 +251,7 @@ await runProof('forma-prefix-textures', [], async (proof) => {
             const u = new Float32Array(256)
             u.set([...f.origin, f.w, f.h], 0)
             u.set([...f.origin, f.w, f.h], 4)
-            u.set([f.r, axis, 0, f.kind === 'box' && !direct ? 3 : 1], 36)
+            u.set([f.r, axis, 0, f.kind === 'box' && !direct ? (f.boxPolicy ?? 3) : 1], 36)
             return u
           }
           const refEncode = (
@@ -395,13 +402,17 @@ await runProof('forma-prefix-textures', [], async (proof) => {
             if (prefix.canEncode(horizontal, [source,kernel,certifiedKernel], outside, f.r,
               f.kind ?? 'tent', {...rect,x:1048576}, f.channels)) protocolFailures++
             // Admission rejects original f64 values that happen to round to an integer.
-            for (const [radius, kind, mutate] of [
-              [1.0000000000000002, 'tent', false],
-              [f.r, 'box', false],
-              [f.r, 'tent', true],
-            ] as [number, 'tent' | 'box', boolean][]) {
+            // Policy 2 and a clamped policy-1 edge stay on the per-tap reducer.
+            // Unclamped policy 1 is a real box admission and is covered above.
+            for (const [radius, kind, mutate, marker] of [
+              [1.0000000000000002, 'tent', false, 1],
+              [f.r, 'box', false, 2],
+              [f.r, 'box', false, 4],
+              [f.r, 'box', true, 1],
+              [f.r, 'tent', true, 1],
+            ] as [number, 'tent' | 'box', boolean, number][]) {
               const u = params(f, 0)
-              if (kind === 'box') u[39] = 1 // A box cannot borrow a tent request's marker.
+              u[39] = marker
               if (mutate) u[38] = 1
               if (
                 prefix.encode(

@@ -123,8 +123,15 @@ export async function runProof(
           })
           browser = await chromium.launch({
             headless: true,
-            chromiumSandbox: true,
-            args: process.platform === 'darwin' ? ['--use-angle=metal'] : [],
+            chromiumSandbox: !process.env.DESIGN_CHROME,
+            executablePath: process.env.DESIGN_CHROME || undefined,
+            args: [
+              ...(process.platform === 'darwin' ? ['--use-angle=metal'] : []),
+              ...(process.env.DESIGN_CHROME ? ['--no-sandbox', '--disable-dev-shm-usage'] : []),
+              ...(process.env.DESIGN_WEBGPU_SWIFTSHADER === '1'
+                ? ['--enable-unsafe-webgpu', '--use-angle=swiftshader', '--enable-features=Vulkan']
+                : []),
+            ],
           })
           const page = await browser.newPage()
           page.on('pageerror', (error) =>

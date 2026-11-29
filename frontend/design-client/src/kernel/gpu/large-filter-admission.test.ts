@@ -26,7 +26,20 @@ test('clamped and unsupported kernels keep the established exact fallback', () =
   expect(prefix.canEncode(texture(64, 64), inputs, u, 64, 'tent', r)).toBe(false)
   u[38] = 0
   expect(prefix.canEncode(texture(64, 64), inputs, u, 2048.5, 'tent', r)).toBe(false)
+  // Unclamped policy 1 joins the integer prefix at radius 80. Smaller boxes,
+  // policy 2 and a clamped edge stay on the original reducer.
   expect(prefix.canEncode(texture(64, 64), inputs, u, 64, 'box', r)).toBe(false)
+  u[36] = 80
+  expect(prefix.canEncode(texture(64, 64), inputs, u, 80, 'box', r)).toBe(true)
+  u[36] = 64
+  u[39] = 2
+  expect(prefix.canEncode(texture(64, 64), inputs, u, 64, 'box', r)).toBe(false)
+  u[39] = 1
+  u[38] = 1
+  expect(prefix.canEncode(texture(64, 64), inputs, u, 64, 'box', r)).toBe(false)
+  u[38] = 0
+  u[39] = 3
+  expect(prefix.canEncode(texture(64, 64), inputs, u, 64, 'box', r)).toBe(true)
   expect(prefix.canEncode(texture(64, 64), inputs, u, NaN, 'tent', r)).toBe(false)
 })
 

@@ -1,5 +1,5 @@
 import {widePrefixBoundBits,type WidePrefixCertificate} from './prefix-wide-bound'
-import { PREFIX_BYTES, RESULT_BYTES, METADATA_BYTES, READBACK_BYTES, prefixBandSize, prefixRgbBandSize } from './prefix-band'
+import { POLICY1_BOX_PREFIX_MIN_RADIUS, PREFIX_BYTES, RESULT_BYTES, METADATA_BYTES, READBACK_BYTES, prefixBandSize, prefixRgbBandSize } from './prefix-band'
 import { filterSourceWindowUniforms, snapshotFilterSourceWindow, type FilterSourceWindow } from './filter-source-window'
 import { prefixSamplingGeometry } from './prefix-sampling-geometry'
 import { recordGpuDiagnostic, gpuDiagnosticsEnabled } from '../../../../design-desktop/src/render-terminal-diagnostics.mjs'
@@ -197,7 +197,9 @@ export class TexturePrefix {
     if (sourceWindow !== undefined && (import.meta.env.VITE_DESIGN_FILTER_SOURCE_WINDOW !== '1' || !window)) return false
     if (
       (kind !== 'tent' && !box) ||
-      (box && (!Number.isInteger(originalRadius) || originalRadius > 1024 || base[39] !== 3 || !!sourceWindow)) ||
+      (box && (!Number.isInteger(originalRadius) || originalRadius > 1024 ||
+        !(base[39] === 3 || (base[39] === 1 && base[38] === 0 && originalRadius >= POLICY1_BOX_PREFIX_MIN_RADIUS)) ||
+        !!sourceWindow)) ||
       !Number.isFinite(originalRadius) ||
       originalRadius < 1 ||
       originalRadius > (import.meta.env.VITE_DESIGN_LARGE_SHADOW_TENT === '1' || shadow ? 4096 : 2048) ||
