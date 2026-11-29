@@ -7,7 +7,7 @@ pub mod tile_cache;
 pub mod tiled_host;
 
 pub use device::{AdapterDescription, NativeGpu, RenderedFrame};
-pub use tile_cache::{TileCache, TileCacheStats};
+pub use tile_cache::{DesktopAdmission, DesktopPrepare, TileCache, TileCacheStats};
 pub use tiled_host::{TiledFrameHost, TiledHostStats};
 pub use wgpu::Backends;
 

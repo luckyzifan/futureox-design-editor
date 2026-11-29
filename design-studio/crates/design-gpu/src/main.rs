@@ -3,7 +3,9 @@
 use base64::Engine as _;
 mod serve_protocol;
 use serve_protocol::{Correlation, Protocol, Reply};
-use futureox_design_gpu::{Backends, NativeGpu, TiledFrameHost, TileCache, encode_png};
+use futureox_design_gpu::{
+    Backends, DesktopAdmission, DesktopPrepare, NativeGpu, TileCache, TiledFrameHost, encode_png,
+};
 use futureox_design_kernel::tiled_renderer::RenderFeatureFlags;
 use futureox_design_kernel::{
     Engine,
@@ -391,6 +393,8 @@ fn serve_loop(
         let result = match message.get("cmd").and_then(|cmd| cmd.as_str()) {
             Some("load") => serve_load(&message, &font, gpu.as_mut(), cpu_tiled, &mut engine, &mut host)
                 .map(|()| {
+                    // A replacement engine starts content revision again.
+                    // Retained desktop pixels belong to the engine that presented them.
                     native_tiles.cache.clear();
                     Reply::control(json!({"type":"loaded"}))
                 }),
@@ -499,23 +503,58 @@ fn serve_frame(
         }
         _ => None,
     };
+    let mut desktop_scene_compiles = None;
+    let mut desktop_scene_reuses = None;
     let frame = if let Some(host) = host.as_deref_mut() {
         host.render(engine, &options, damage.as_deref())?
     } else if let Some(gpu) = gpu {
-        let scene = engine.compile_gpu(&options)?;
-        if let Ok(Some(frame)) = native_tiles.cache.render_oversized_scene(gpu, engine, &options, &scene) {
-            let tiled = &native_tiles.cache.stats;
-            native_tiles.tiles_rasterised += tiled.tiles_rendered;
-            native_tiles.tiles_cached += tiled.tiles_cached;
-            native_tiles.unchanged_frames += usize::from(tiled.tiles_rendered == 0);
-            frame
-        } else {
-            // An unsupported partition still receives the ordinary native
-            // admission error. Ordinary scenes use the same direct path.
-            let frame = gpu.render(&scene)?;
-            native_tiles.full_frames += 1;
-            frame
-        }
+        let frame = match native_tiles.cache.prepare_desktop_draw(engine, &options)? {
+            // Identical static direct viewport: the prepared scene from the
+            // previous serve is replayed, so this call does not compile.
+            DesktopPrepare::Replay(frame) => {
+                let tiled = &native_tiles.cache.stats;
+                native_tiles.tiles_rasterised += tiled.tiles_rendered;
+                native_tiles.tiles_cached += tiled.tiles_cached;
+                native_tiles.unchanged_frames += usize::from(tiled.tiles_rendered == 0);
+                frame
+            }
+            DesktopPrepare::Miss { scene, admission } => {
+                let (frame, from_tiles) = if admission == DesktopAdmission::Partition {
+                    // Partitioned composition replaces cached tile bytes.
+                    // Drop the previous identity first so a failed rebuild
+                    // cannot replay another camera.
+                    native_tiles.cache.invalidate_desktop_retention();
+                    if let Ok(Some(frame)) =
+                        native_tiles.cache.render_oversized_scene(gpu, engine, &options, &scene)
+                    {
+                        (frame, true)
+                    } else {
+                        // An unsupported partition still receives the ordinary
+                        // native admission error.
+                        (gpu.render(&scene)?, false)
+                    }
+                } else {
+                    (gpu.render(&scene)?, false)
+                };
+                // The scene above was already compiled. Retain that presented
+                // frame unless admission rejected a resampled crop.
+                native_tiles
+                    .cache
+                    .finish_desktop_draw(engine, &options, admission, &frame);
+                if from_tiles {
+                    let tiled = &native_tiles.cache.stats;
+                    native_tiles.tiles_rasterised += tiled.tiles_rendered;
+                    native_tiles.tiles_cached += tiled.tiles_cached;
+                    native_tiles.unchanged_frames += usize::from(tiled.tiles_rendered == 0);
+                } else {
+                    native_tiles.full_frames += 1;
+                }
+                frame
+            }
+        };
+        desktop_scene_compiles = Some(native_tiles.cache.stats.scene_compiles);
+        desktop_scene_reuses = Some(native_tiles.cache.stats.scene_reuses);
+        frame
     } else {
         let started = Instant::now();
         let rgba = engine.render(&options)?;
@@ -558,6 +597,10 @@ fn serve_frame(
         stats["tiles_rasterised"] = json!(native_tiles.tiles_rasterised);
         stats["tiles_cached"] = json!(native_tiles.tiles_cached);
         stats["full_frames"] = json!(if backend.is_some() { native_tiles.full_frames } else { *frames });
+        if let (Some(compiles), Some(reuses)) = (desktop_scene_compiles, desktop_scene_reuses) {
+            stats["scene_compiles"] = json!(compiles);
+            stats["scene_reuses"] = json!(reuses);
+        }
     }
     Ok(Reply { metadata: json!({
         "type":"frame",
