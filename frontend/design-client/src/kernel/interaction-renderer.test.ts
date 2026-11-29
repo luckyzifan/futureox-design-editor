@@ -25,6 +25,35 @@ vi.mock('./client', () => ({ KernelClient: class {
 
 const owners: InteractionRenderer[] = []
 afterEach(() => { owners.splice(0).forEach(owner => owner.dispose()); worker.jobs.length = 0; worker.poses.length=worker.stops.length=worker.released.length=0;worker.disposed = 0; vi.unstubAllEnvs() })
+test('a disabled interaction retires its generation once across camera updates', () => {
+  const doc = blank()
+  const pageId = doc.pages[0].id
+  const start = { x: 0, y: 0, zoom: 1 }
+  const owner = new InteractionRenderer(vi.fn())
+  owners.push(owner)
+  const abort = vi.spyOn(AbortController.prototype, 'abort')
+  try {
+    owner.prepare(undefined, pageId, start, 2, 'analytic', 'webgpu')
+    for (let sample = 1; sample <= 20; sample++) {
+      owner.prepare(undefined, pageId, { x: sample, y: 0, zoom: 1 }, 2, 'analytic', 'webgpu')
+    }
+    expect(abort).not.toHaveBeenCalled()
+
+    const props: InteractionProps = { document: doc, selection: [], active: false, epoch: 1,
+      control: { current: null }, onReady: vi.fn() }
+    owner.prepare(props, pageId, start, 2, 'analytic', 'webgpu')
+    expect(props.control.current).toBe(owner.control)
+    abort.mockClear()
+    owner.prepare(undefined, pageId, start, 2, 'analytic', 'webgpu')
+    expect(props.control.current).toBeNull()
+    expect(abort).toHaveBeenCalledTimes(1)
+    owner.prepare(undefined, pageId, { x: 128, y: 32, zoom: 2 }, 2, 'analytic', 'webgpu')
+    expect(abort).toHaveBeenCalledTimes(1)
+  } finally {
+    abort.mockRestore()
+  }
+})
+
 test('reparent before the first capture preserves the original erase footprint until the exact page takes over',async()=>{
  const doc=blank(),root=node('frame',0,0,1000,700),a=node('frame',20,30,100,100),b=node('frame',300,150,100,100),child=node('rectangle',10,10,20,20)
  root.children=[a.id,b.id];a.children=[child.id];for(const n of [root,a,b,child])n.blend='normal'

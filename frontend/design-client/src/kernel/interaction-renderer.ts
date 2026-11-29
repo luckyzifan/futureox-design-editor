@@ -759,6 +759,9 @@ export class InteractionRenderer {
   prepare(props: InteractionProps | undefined, pageId: string, view: CanvasCamera, dpr: number,
     profile: KernelOptions['rasterProfile'], backend: BackendPreference, settledDocument?: DesignDocument,
     size?: { width: number; height: number }, overlay?: SurfaceProps['overlay']) {
+    // The first disabled update retires the interaction owner. Camera frames
+    // that keep it disabled need no new controller or cancellation.
+    if (!props && !this.props) return
     this.prepareCurrent(props,pageId,view,dpr,profile,backend,settledDocument,size,overlay)
     if (this.resident && props && !props.active && settledDocument === props.document) this.resident.repairBounds = undefined
     // Selection/capture replacement can close residents without replacing the
