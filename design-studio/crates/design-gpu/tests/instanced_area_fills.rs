@@ -130,7 +130,7 @@ async fn mixed_leaf_kinds_stay_byte_identical() {
 }
 
 #[tokio::test]
-async fn fractional_rectangles_keep_the_analytic_mask() {
+async fn fractional_rectangles_batch_through_the_exact_sampled_program() {
     let mut gpu = NativeGpu::new(Backends::PRIMARY).await.unwrap();
     let opts = options(280, 120);
     let mut nodes = serde_json::Map::new();
@@ -141,7 +141,87 @@ async fn fractional_rectangles_keep_the_analytic_mask() {
         nodes.insert(id.clone(), solid(&id, x, 20.25, 24., 60., "#336699"));
         roots.push(Value::String(id));
     }
+    // The sampled interval program classifies each coherent sample exactly;
+    // CPU parity is asserted inside `render`, so the batch is byte-identical.
     let (_, draw_calls) = render(&mut gpu, &document(nodes.into(), roots.into()), &opts);
     println!("10 fractional rects: {draw_calls} draw calls");
-    assert!(draw_calls >= 80, "fractional leaves must keep their masks, got {draw_calls}");
+    assert!(draw_calls < 30, "fractional leaves should batch, got {draw_calls}");
+}
+
+/// A leaf grid mixing every shape class the instanced batch admits: sampled
+/// fractional rectangles, ellipses, single centre strokes (translucent), and
+/// fill plus one fully opaque stroke.
+fn mixed_grid(count: usize) -> (Value, Value) {
+    let mut nodes = serde_json::Map::new();
+    let mut roots = Vec::new();
+    let mut push = |id: String, node: Value| {
+        nodes.insert(id.clone(), node);
+        roots.push(Value::String(id));
+    };
+    for i in 0..count {
+        let x = 4. + (i % 25) as f64 * 38. + [0.25, 0.5, 0.75][i % 3];
+        let y = 4. + (i / 25) as f64 * 38. + [0.125, 0.625][i % 2];
+        let id = format!("n{i}");
+        let mut node = match i % 4 {
+            0 => solid(&id, x, y, 30., 22., "#336699"),
+            1 => json!({"id":id,"kind":"ellipse","transform":[1,0,0,1,x,y],
+                "width":30.,"height":22.,
+                "fills":[{"kind":"solid","color":"#cc5533"}]}),
+            2 => json!({"id":id,"kind":"vector","transform":[1,0,0,1,x,y],
+                "width":30.,"height":22.,
+                "network":{"fillRule":"nonzero",
+                    "vertices":[{"id":"a","x":2,"y":2},{"id":"b","x":26,"y":4},{"id":"c","x":14,"y":20}],
+                    "edges":[{"id":"ab","from":"a","to":"b"},{"id":"bc","from":"b","to":"c"},{"id":"ca","from":"c","to":"a"}]},
+                "strokes":[{"paint":{"kind":"solid","color":"#228855","opacity":0.5},"width":3.}]}),
+            _ => {
+                let mut node = solid(&id, x, y, 30., 22., "#665588");
+                node["strokes"] = json!([{"paint":{"kind":"solid","color":"#101010"},"width":2.}]);
+                node
+            }
+        };
+        if i % 4 == 0 {
+            node["transform"] = json!([1, 0, 0, 1, x, y]);
+        }
+        push(id, node);
+    }
+    (Value::Object(nodes), Value::Array(roots))
+}
+
+#[tokio::test]
+async fn mixed_shape_classes_batch_with_identical_bytes_and_old_draws_off() {
+    let mut gpu = NativeGpu::new(Backends::PRIMARY).await.unwrap();
+    let opts = options(1000, 800);
+    let (nodes, roots) = mixed_grid(120);
+    let doc = document(nodes, roots);
+    let mut engine = Engine::new();
+    engine.load_document(&doc).unwrap();
+    let scene = engine.compile_gpu(&opts).unwrap();
+    let cpu = engine.render(&opts).unwrap();
+
+    let batched = gpu.render(&scene).unwrap();
+    let different = batched
+        .rgba
+        .chunks_exact(4)
+        .zip(cpu.chunks_exact(4))
+        .filter(|(a, b)| a != b)
+        .count();
+    assert_eq!(different, 0, "batched native differs from CPU on {different} pixels");
+
+    // Negative control: the historical batch admits whole-pixel rectangles
+    // only, so the same scene keeps the per-leaf mask and paint draws.
+    gpu.set_instanced_area_batch(false);
+    let old = gpu.render(&scene).unwrap();
+    gpu.set_instanced_area_batch(true);
+    assert_eq!(old.rgba, batched.rgba, "batched bytes must equal the old path");
+    println!(
+        "120 mixed leaves: batched={} draws, old={} draws",
+        batched.draw_calls, old.draw_calls
+    );
+    assert!(
+        batched.draw_calls * 8 < old.draw_calls,
+        "batch should cut draws sharply: {} vs {}",
+        batched.draw_calls,
+        old.draw_calls
+    );
+    assert!(batched.draw_calls < 20, "got {} draws", batched.draw_calls);
 }

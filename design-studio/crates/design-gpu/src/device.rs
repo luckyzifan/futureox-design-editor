@@ -91,6 +91,10 @@ pub struct NativeGpu {
     /// Render-pass count of the last public [`Self::render`], for draw/pass
     /// evidence in hardware tests and benchmarks.
     last_passes: std::cell::Cell<usize>,
+    /// Diagnostic switch for the sampled-interval-program instances. Off
+    /// keeps the historical whole-pixel rectangle batch, so byte-parity gates
+    /// can render the same scene with the widened batch disabled.
+    instanced_area_batch: std::cell::Cell<bool>,
 }
 
 enum FloatPaintPipelines {
@@ -516,6 +520,7 @@ impl NativeGpu {
             image_domain: None,
             ledger: GpuMemoryLedger::default(),
             last_passes: std::cell::Cell::new(0),
+            instanced_area_batch: std::cell::Cell::new(true),
         })
     }
     fn float_paint_pipeline(&self, raw_mode: f32) -> Result<&wgpu::RenderPipeline, String> {
@@ -602,6 +607,13 @@ impl NativeGpu {
     /// copy; the tile-cache sub-frame path reports through [`FrameStats`].
     pub fn last_render_passes(&self) -> usize {
         self.last_passes.get()
+    }
+    /// Enables or disables sampled-interval-program instances. Disabled keeps
+    /// the historical whole-pixel rectangle batch only; exactness gates render
+    /// one scene both ways and require identical bytes with fewer draws when
+    /// enabled.
+    pub fn set_instanced_area_batch(&mut self, enabled: bool) {
+        self.instanced_area_batch.set(enabled);
     }
     /// Surface for the tile cache to observe asynchronous device errors after
     /// sub-frame compositions without re-entering the device borrow.
@@ -1301,6 +1313,16 @@ impl<'a> Frame<'a> {
         let base = (self.instance_data.len() / 4) as u32;
         self.instance_data.extend_from_slice(data);
         Ok((base, (data.len() / 20) as u32))
+    }
+    /// Remaining records in the frame's fixed instance arena. Batch runs stop
+    /// here so a large leaf list keeps the ordinary draws instead of failing
+    /// the frame's unchanged instance budget.
+    pub fn instance_capacity(&self) -> usize {
+        MAX_INSTANCES.saturating_sub(self.instance_data.len()) / 20
+    }
+    /// Whether sampled interval programs may join the solid batch.
+    pub fn instanced_area_batch(&self) -> bool {
+        self.gpu.instanced_area_batch.get()
     }
     pub fn draw(
         &mut self,

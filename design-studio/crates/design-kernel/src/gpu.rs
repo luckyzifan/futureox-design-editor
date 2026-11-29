@@ -25,14 +25,24 @@ pub const VECTOR_SHADER: &str = concat!(
     "\n",
     include_str!("../shaders/rational-filter.wgsl"),
     "\n",
-    include_str!("../shaders/vector.wgsl")
+    include_str!("../shaders/vector.wgsl"),
+    "\n",
+    // Exact sampled interval sampling for instanced solid batches. The area
+    // entry points in vector.wgsl resolve cvFetch/cvSampleIndex here.
+    include_str!("../shaders/coverage64.wgsl"),
+    "\n",
+    include_str!("../shaders/area.wgsl")
 );
 pub const BYTE_VECTOR_SHADER: &str = concat!(
     "const BYTE_SURFACE:bool=true;\n",
     include_str!("../shaders/byte-sampling.wgsl"),
     "\n",
     "fn rationalBlur(point:vec2<f32>,axis:vec2<f32>)->vec4<f32>{return vec4<f32>(0);}\n",
-    include_str!("../shaders/vector.wgsl")
+    include_str!("../shaders/vector.wgsl"),
+    "\n",
+    include_str!("../shaders/coverage64.wgsl"),
+    "\n",
+    include_str!("../shaders/area.wgsl")
 );
 pub fn area_shader() -> String {
     let source = include_str!("../shaders/vector.wgsl");

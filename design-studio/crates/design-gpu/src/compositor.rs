@@ -78,19 +78,175 @@ fn seed_parameters(scene: &GpuScene, color: [f32; 3], checker: [f32; 3], u: &mut
         f32::from(scene.grid && !scene.transparent),
     ]);
 }
+/// Test-visible admission predicate for the instanced solid batch.
+#[cfg(test)]
 fn batchable(scene: &GpuScene, n: &GpuNode) -> bool {
-    n.opacity == 1.
+    let mut out = Vec::new();
+    leaf_instances(scene, n, true, &mut out).unwrap_or(false)
+}
+/// First vec4 word of a path's sampled interval program when every coherent
+/// sample is classified 0/1 by the shared `sampleCoverage` evaluator. Header 3
+/// holds four correlated spans per row and header 4 the sampled rectangle
+/// record; the continuous area (0/1) and compact (5) programs keep their
+/// fractional masks and ordinary draws. The instanced batch evaluates the same
+/// program words at the same sample positions, so batching is byte-exact.
+fn area_program_first(scene: &GpuScene, p: &GpuPath) -> Option<u32> {
+    let area = p.area.as_ref()?;
+    if p.rect.empty() {
+        return None;
+    }
+    let header = *scene.curves.get(area.first as usize * 4)?;
+    (header == 3. || header == 4.).then_some(area.first)
+}
+/// One ordered solid-batch record: either the whole-pixel rectangle test, a
+/// sampled interval program, or the legacy winding program (`analytic`).
+#[derive(Clone, Copy)]
+enum BatchShape {
+    Rect { bounds: [f32; 4], even_odd: bool },
+    Area { first: u32 },
+    Winding { first: u32, count: u32, bands: f32, even_odd: bool },
+}
+#[derive(Clone, Copy)]
+struct BatchInstance {
+    /// Program/geometry rectangle in device coordinates (shape-local origin).
+    rect: Rect,
+    shape: BatchShape,
+    /// Premultiplied byte colour, exactly what the ordinary solid pass stores.
+    color: [f32; 4],
+}
+/// Records for one solid leaf in painter order. A leaf without strokes is one
+/// fill record. A leaf whose single centre stroke is fully opaque adds the
+/// stroke record: source-over is associative and both intermediates are exact
+/// byte bytes, so painting fill then stroke on the transparent layer and
+/// merging is the same sequence of byte blends as painting both on the target.
+fn leaf_instances(
+    scene: &GpuScene,
+    n: &GpuNode,
+    sampled_areas: bool,
+    out: &mut Vec<BatchInstance>,
+) -> Result<bool, String> {
+    let start = out.len();
+    let simple = n.opacity == 1.
         && n.blend == "normal"
         && !n.passthrough
         && n.children.is_empty()
         && n.effects.is_empty()
-        && n.strokes.is_empty()
         && n.fills.len() == 1
         && n.fills[0].visible
         && n.fills[0].kind == "solid"
         && n.fills[0].blend == "normal"
-        && n.fills[0].stops.len() <= 32
-        && (n.fill.analytic.is_some() || rect_box(scene, n).is_some())
+        && n.fills[0].opacity == 1.
+        && !n.fills[0].figma_gradient
+        && n.fills[0].stops.len() <= 32;
+    if !simple {
+        // A stroke-only leaf owns no fill mask; its single centre outline is a
+        // sampled interval program painted straight over the destination.
+        if n.opacity != 1.
+            || n.blend != "normal"
+            || n.passthrough
+            || !n.children.is_empty()
+            || !n.effects.is_empty()
+            || !n.fills.is_empty()
+            || n.strokes.len() != 1
+            || n.mask_id.is_some()
+        {
+            return Ok(false);
+        }
+        let stroke = &n.strokes[0];
+        if !sampled_areas
+            || stroke.align != "center"
+            || stroke.paint.kind != "solid"
+            || stroke.paint.blend != "normal"
+            || stroke.paint.constant_color().is_none()
+        {
+            return Ok(false);
+        }
+        let Some(first) = area_program_first(scene, &stroke.path) else {
+            return Ok(false);
+        };
+        let color =
+            futureox_design_kernel::paint::solid_rgba8(
+                &stroke.paint.color,
+                stroke.paint.opacity as f32,
+            )?
+            .0;
+        out.push(BatchInstance {
+            rect: stroke.path.rect,
+            shape: BatchShape::Area { first },
+            color,
+        });
+        return Ok(true);
+    }
+    let paint = &n.fills[0];
+    let fill_shape = if let Some(bounds) = rect_box(scene, n) {
+        BatchShape::Rect {
+            bounds,
+            even_odd: n.fill.rule == "evenodd",
+        }
+    } else if sampled_areas && let Some(first) = area_program_first(scene, &n.fill) {
+        BatchShape::Area { first }
+    } else if let Some(a) = &n.fill.analytic {
+        BatchShape::Winding {
+            first: a.first,
+            count: a.count,
+            bands: a.map_or(-1., |b| b as f32),
+            even_odd: n.fill.rule == "evenodd",
+        }
+    } else {
+        return Ok(false);
+    };
+    let fill_color = futureox_design_kernel::paint::solid_rgba8(
+        &paint.color,
+        paint.opacity as f32,
+    )?
+    .0;
+    out.push(BatchInstance {
+        rect: n.fill.rect,
+        shape: fill_shape,
+        color: fill_color,
+    });
+    // One opaque centre stroke on top keeps the ordinary layer sequence
+    // byte-identical: the stroke's exact bytes replace the layer, so the
+    // intermediate quantisation cannot change the final merge.
+    if !n.strokes.is_empty() {
+        if !sampled_areas || n.strokes.len() != 1 || n.mask_id.is_some() {
+            out.truncate(start);
+            return Ok(false);
+        }
+        let stroke = &n.strokes[0];
+        let opaque = stroke.align == "center"
+            && stroke.paint.kind == "solid"
+            && stroke.paint.blend == "normal"
+            && stroke.paint.constant_color().is_some();
+        let stroke_color = if opaque {
+            futureox_design_kernel::paint::solid_rgba8(
+                &stroke.paint.color,
+                stroke.paint.opacity as f32,
+            )?
+            .0
+        } else {
+            [0.; 4]
+        };
+        let Some(first) = opaque
+            .then(|| area_program_first(scene, &stroke.path))
+            .flatten()
+        else {
+            out.truncate(start);
+            return Ok(false);
+        };
+        // The transparent layer is 8-bit; only a premultiplied alpha of exactly
+        // one replaces it with the same bytes the batch writes.
+        if stroke_color[3] != 1. {
+            out.truncate(start);
+            return Ok(false);
+        }
+        out.push(BatchInstance {
+            rect: stroke.path.rect,
+            shape: BatchShape::Area { first },
+            color: stroke_color,
+        });
+    }
+    Ok(true)
 }
 /// Local rectangle edges of a mask whose stored program is the four-sample
 /// rectangle record (`AreaProgram::samples_at_rect`) with whole-device-pixel
@@ -1688,41 +1844,44 @@ impl Compositor<'_, '_, '_> {
     }
     fn batch(
         &mut self,
-        nodes: &[&GpuNode],
+        instances: &[BatchInstance],
         targets: &[Surface],
         clip: Option<&[Surface]>,
     ) -> Result<(), String> {
-        let mut data = Vec::with_capacity(nodes.len() * 20);
-        for n in nodes {
-            let p = &n.fill;
-            let r = p.rect;
+        let mut data = Vec::with_capacity(instances.len() * 20);
+        for instance in instances {
+            let r = instance.rect;
             let b = r.intersect(targets[0].rect);
             if b.empty() {
                 continue;
             }
-            let (first, count, bands, flags, bounds) = match (&p.analytic, rect_box(self.scene, n)) {
-                (Some(a), _) => {
-                    if a.count == 0 {
+            let (first, count, bands, flags, bounds) = match instance.shape {
+                BatchShape::Winding {
+                    first,
+                    count,
+                    bands,
+                    even_odd,
+                } => {
+                    if count == 0 {
                         continue;
                     }
                     (
-                        a.first as f32,
-                        a.count as f32,
-                        a.bands.map_or(-1., |b| b as f32),
-                        f32::from(p.rule == "evenodd"),
+                        first as f32,
+                        count as f32,
+                        bands,
+                        f32::from(even_odd),
                         [0.; 4],
                     )
                 }
                 // Flag 2 selects the exact axis-aligned rectangle test; bit 0
                 // still records the fill rule the single-path shader shares.
-                (None, Some(bounds)) => (0., 0., -1., 2. + f32::from(p.rule == "evenodd"), bounds),
-                (None, None) => continue,
+                BatchShape::Rect { bounds, even_odd } => {
+                    (0., 0., -1., 2. + f32::from(even_odd), bounds)
+                }
+                // Flag 4 selects the shared sampled interval program evaluator.
+                BatchShape::Area { first } => (first as f32, 0., -1., 4., [0.; 4]),
             };
-            let color = futureox_design_kernel::paint::solid_rgba8(
-                &n.fills[0].color,
-                n.fills[0].opacity as f32,
-            )?
-            .0;
+            let color = instance.color;
             data.extend([
                 r.x as f32,
                 r.y as f32,
@@ -1865,22 +2024,36 @@ impl Compositor<'_, '_, '_> {
             if self.replay_texture(n, &mut targets, clip)? {
                 continue;
             }
-            if !scene.float_compositing && batchable(scene, n) {
-                let mut end = at;
-                while end < ids.len()
-                    && scene
-                        .nodes
-                        .get(&ids[end])
-                        .is_some_and(|n| batchable(scene, n))
-                {
-                    end += 1;
-                }
-                if end - at + 1 >= 8 {
-                    let mut nodes = vec![n];
-                    nodes.extend(ids[at..end].iter().map(|id| &scene.nodes[id]));
-                    self.batch(&nodes, &targets, clip)?;
-                    at = end;
-                    continue;
+            if !scene.float_compositing {
+                // One ordered run of independent solid leaves becomes one
+                // instanced pass. Leaves that own an opaque centre stroke add
+                // a second ordered record. The frame's fixed instance budget
+                // bounds the run; overflow keeps the ordinary draws.
+                let capacity = self.frame.instance_capacity();
+                let sampled_areas = self.frame.instanced_area_batch();
+                let mut instances: Vec<BatchInstance> = Vec::new();
+                if leaf_instances(scene, n, sampled_areas, &mut instances)? {
+                    let mut end = at;
+                    while end < ids.len() {
+                        let Some(next) = scene.nodes.get(&ids[end]) else {
+                            break;
+                        };
+                        let before = instances.len();
+                        if !leaf_instances(scene, next, sampled_areas, &mut instances)? {
+                            instances.truncate(before);
+                            break;
+                        }
+                        if instances.len() > capacity {
+                            instances.truncate(before);
+                            break;
+                        }
+                        end += 1;
+                    }
+                    if end - at + 1 >= 8 && instances.len() <= capacity {
+                        self.batch(&instances, &targets, clip)?;
+                        at = end;
+                        continue;
+                    }
                 }
             }
             if !scene.float_compositing
@@ -2949,17 +3122,26 @@ mod solid_batch_admission_tests {
     }
 
     #[test]
-    fn fractional_edges_keep_the_exact_analytic_mask() {
+    fn fractional_edges_batch_through_the_exact_sampled_program() {
         let scene = compile(json!(["a"]), json!({"a": solid("a", 10.5, 12.25, 40., 24.)}));
         let n = node(&scene, "a");
+        // The rectangle fast test needs whole-pixel edges, but the sampled
+        // interval program classifies each coherent sample exactly, so the
+        // instanced batch evaluates the same program words.
         assert_eq!(rect_box(&scene, n), None);
-        assert!(!batchable(&scene, n));
-        // The same leaf keeps its area program, so the ordinary mask draws stay.
-        assert!(n.fill.area.is_some());
+        assert_eq!(area_program_first(&scene, &n.fill), n.fill.area.as_ref().map(|a| a.first));
+        assert!(batchable(&scene, n));
+        let mut out = Vec::new();
+        assert!(leaf_instances(&scene, n, true, &mut out).unwrap());
+        assert_eq!(out.len(), 1);
+        assert!(matches!(out[0].shape, BatchShape::Area { .. }));
+        // The diagnostic switch restores the historical draws.
+        out.clear();
+        assert!(!leaf_instances(&scene, n, false, &mut out).unwrap());
     }
 
     #[test]
-    fn rounded_and_rotated_rectangles_keep_the_analytic_mask() {
+    fn rounded_and_rotated_rectangles_batch_through_the_sampled_program() {
         let mut rounded = solid("a", 10., 12., 40., 24.);
         rounded["radii"] = json!([6, 6, 6, 6]);
         let mut rotated = solid("b", 10., 12., 40., 24.);
@@ -2972,7 +3154,10 @@ mod solid_batch_admission_tests {
         for id in ["a", "b"] {
             let n = node(&scene, id);
             assert_eq!(rect_box(&scene, n), None, "{id}");
-            assert!(!batchable(&scene, n), "{id}");
+            assert!(batchable(&scene, n), "{id}");
+            let mut out = Vec::new();
+            assert!(leaf_instances(&scene, n, true, &mut out).unwrap(), "{id}");
+            assert!(matches!(out[0].shape, BatchShape::Area { .. }), "{id}");
         }
     }
 
@@ -3003,9 +3188,9 @@ mod solid_batch_admission_tests {
     }
 
     #[test]
-    fn strokes_effects_opacity_and_blend_keep_their_draws() {
+    fn translucent_strokes_effects_opacity_and_blend_keep_their_draws() {
         let mut stroked = solid("a", 10., 12., 40., 24.);
-        stroked["strokes"] = json!([{"paint":{"kind":"solid","color":"#000000"},"width":2.}]);
+        stroked["strokes"] = json!([{"paint":{"kind":"solid","color":"#000000","opacity":0.5},"width":2.}]);
         let mut shadowed = solid("b", 10., 12., 40., 24.);
         shadowed["effects"] = json!([{"kind":"shadow","radius":4.,"color":"#000000"}]);
         let mut translucent = solid("c", 10., 12., 40., 24.);
@@ -3019,6 +3204,36 @@ mod solid_batch_admission_tests {
         for id in ["a", "b", "c", "d"] {
             assert!(!batchable(&scene, node(&scene, id)), "{id}");
         }
+    }
+
+    #[test]
+    fn opaque_center_stroke_and_stroke_only_leaves_join_the_batch() {
+        let mut painted = solid("a", 10., 12., 40., 24.);
+        painted["strokes"] = json!([{"paint":{"kind":"solid","color":"#000000"},"width":2.}]);
+        let stroke_only = json!({"id":"b","kind":"vector","width":40,"height":24,
+            "transform":[1,0,0,1,60,12],
+            "network":{
+                "fillRule":"nonzero",
+                "vertices":[{"id":"p","x":2,"y":2},{"id":"q","x":30,"y":4},{"id":"r","x":20,"y":20}],
+                "edges":[{"id":"pq","from":"p","to":"q"},{"id":"qr","from":"q","to":"r"},{"id":"rp","from":"r","to":"p"}]
+            },
+            "strokes":[{"paint":{"kind":"solid","color":"#204060","opacity":0.5},"width":3.}]});
+        let scene = compile(
+            json!(["a", "b"]),
+            json!({"a": painted, "b": stroke_only}),
+        );
+        let mut out = Vec::new();
+        assert!(leaf_instances(&scene, node(&scene, "a"), true, &mut out).unwrap());
+        assert_eq!(out.len(), 2, "fill first, opaque stroke second");
+        assert!(matches!(out[0].shape, BatchShape::Area { .. } | BatchShape::Rect { .. }));
+        assert!(matches!(out[1].shape, BatchShape::Area { .. }));
+        assert_eq!(out[1].color[3], 1., "premultiplied stroke is opaque");
+        out.clear();
+        // A single centre stroke without a fill is one ordered record; a
+        // translucent stroke is exact there because the layer starts empty.
+        assert!(leaf_instances(&scene, node(&scene, "b"), true, &mut out).unwrap());
+        assert_eq!(out.len(), 1);
+        assert!(matches!(out[0].shape, BatchShape::Area { .. }));
     }
 
     #[test]
@@ -3040,7 +3255,7 @@ mod solid_batch_admission_tests {
     }
 
     #[test]
-    fn rectangles_below_a_rotated_parent_keep_the_analytic_mask() {
+    fn rectangles_below_a_rotated_parent_use_the_sampled_program() {
         let (sin, cos) = 0.25_f64.sin_cos();
         let frame = json!({"id":"frame","kind":"frame","clip":true,"children":["a"],
             "transform":[cos, sin, -sin, cos, 40., 40.],"width":80,"height":60,
@@ -3049,6 +3264,10 @@ mod solid_batch_admission_tests {
             json!(["frame"]),
             json!({"frame": frame, "a": solid("a", 10., 12., 40., 24.)}),
         );
-        assert_eq!(rect_box(&scene, node(&scene, "a")), None);
+        let n = node(&scene, "a");
+        assert_eq!(rect_box(&scene, n), None);
+        // Transformed rectangles no longer satisfy the whole-pixel fast test
+        // but still carry an exact sampled interval program.
+        assert!(area_program_first(&scene, &n.fill).is_some());
     }
 }
