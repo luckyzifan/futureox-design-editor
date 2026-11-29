@@ -106,7 +106,7 @@ function fixture(t, { selection = [], vectorSupported = true, canCapture = false
     for (const child of [tree.props?.children].flat(Infinity)) commit(child)
   }
   function render(patch = {}) {
-    Object.assign(props, patch); cursor = 0
+    Object.assign(props, patch); props.requestedView = patch.requestedView ?? props.view; cursor = 0
     const old = internals.H; internals.H = dispatcher
     let tree
     try { tree = CanvasEditPreview.type(props) } finally { internals.H = old }
@@ -250,6 +250,40 @@ test('preferred SVG prepares no bitmap or split-document plan until a fallback i
   assert.equal(f.env.splitPlans, 1)
   assert.equal(f.env.svgPlans, 1, 'current-pose support receipts do not rebuild the immutable base plan')
   assert.equal(f.env.captures, 0)
+})
+
+test('camera changes defer hidden SVG until the requested exact frame has stayed quiet', t => {
+  const f = fixture(t, { selection: ['board'] })
+  const oldView = f.props.view
+  const target = { x: 0, y: 0, zoom: 32 }
+  f.env.svgAvailable = true
+  const hasRetainedSvg = tree => tree.props.children?.type === 'svg'
+  const apply = () => f.props.control.current.apply(f.props.document, 'board', [1, 0, 0, 1, 1, 0])
+  const assertPending = tree => {
+    assert.equal(hasRetainedSvg(tree), false)
+    assert.equal(apply(), false)
+    assert.equal(f.host().style.visibility, 'hidden')
+  }
+  assertPending(f.render())
+  // Overlay chrome may still read the old camera after the new one was accepted.
+  assertPending(f.render({ view: oldView, requestedView: target }))
+  t.mock.timers.tick(200)
+  assertPending(f.render({ view: target, captureFrame: f.frame({ view: target, preview: true }) }))
+  t.mock.timers.tick(200)
+  assertPending(f.renderFrame())
+  t.mock.timers.tick(149)
+  assertPending(f.render())
+  t.mock.timers.tick(1)
+  const settled = f.render()
+  assert.equal(hasRetainedSvg(settled), true)
+  const viewport = settled.props.children.props.children.props.children.props.viewport
+  const zoomedOut = f.render({ view: oldView })
+  assert.equal(zoomedOut.props.children.props.children.props.children.props.viewport, viewport,
+    'navigation keeps the warmed definitions instead of reculling them before paint')
+  assert.equal(apply(), false, 'a partial warmed viewport cannot be shown as the current drag preview')
+  const edit = f.render({ visible: true })
+  assert.equal(edit.props['data-active'], 'true', 'a real edit can use the regular vector fallback immediately')
+  assert.equal(edit.props.children.props.children.props.children.props.retainedNodeId, undefined)
 })
 
 test('continuous camera input performs no copy and captures only the final quiet presentation', t => {
