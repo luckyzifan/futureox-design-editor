@@ -384,11 +384,16 @@ test('repeated camera changes and document replacement retire queued stale point
 })
 
 test('GPU-ineligible translation reuses retained SVG content and selection without changing the layer tree',async()=>{
+ vi.useFakeTimers({toFake:['setTimeout','clearTimeout']})
  const rectangle=node('rectangle',100,100,100,80)
  const before=await render([rectangle]);await act(async()=>editor.select([rectangle.id]))
  const preview=vi.spyOn(editor,'preview')
  recordedOverlay.control={apply:vi.fn(()=>null),end:vi.fn(),isActive:()=>false,covers:()=>false}
- await act(async()=>editor.set({snap:false}))
+ try {
+   await act(async()=>editor.set({snap:false}))
+   await act(async()=>vi.advanceTimersByTimeAsync(150))
+ } finally { vi.useRealTimers() }
+ expect(mount.querySelector(`[data-edit-node="${rectangle.id}"]`)).not.toBeNull()
  await act(async()=>pointer('pointerdown',150,150))
  await act(async()=>{pointer('pointermove',180,170);const queued=[...frames.values()];frames.clear();queued.forEach(fn=>fn(performance.now()))})
  expect(mount.querySelector('[data-testid="canvas-edit-preview"]')).not.toBeNull()

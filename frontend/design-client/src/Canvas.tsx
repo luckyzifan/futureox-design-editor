@@ -4279,7 +4279,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       {geometryReady && !gpuPreviewAvailable && <CanvasEditPreview document={renderedDocument} baseDocument={editBaseDocument.current} selection={state.selection} pageId={state.page}
         vectorSupport={vectorPreviewSupport} captureFrame={presented} epoch={editor.sessionGeneration} scene={interactionScene}
         vectorSupported={vectorPreviewSupported} sourceHost={host} control={retainedMove} canCapture={!state.grid && !state.checkerboard && !!presentationScopeMatches && presented.document === state.doc && !presented.preview}
-        view={displayView} size={size} visible={!!editPreviewVisible} inputAt={editInputAt.current}/>}
+        view={displayView} requestedView={state.view} size={size} visible={!!editPreviewVisible} inputAt={editInputAt.current}/>}
       {editPreviewVisible && <span className="canvas-edit-status" role="status">{chromeCopy.editPreviewRefining}</span>}
       {outlineScene && <CanvasOutlines source={outlineScene} view={displayView} size={size} selected={selection} />}
       {['pencil', 'brush', 'marker', 'washi-tape'].includes(state.tool) && (

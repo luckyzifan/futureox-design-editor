@@ -9,13 +9,14 @@ import { useDevicePixelRatio, type ExactPresentation } from './kernel/presentati
 import { retainedCaptureMatches, retainedFrameMatches, retainedPixelOffset } from './edit-preview-pixels'
 import type { CanvasSceneBorrow } from './canvas-scene-snapshots'
 const EditScene = memo(Scene)
+const PREVIEW_WARM_QUIET_MS = 150
 export type RetainedMoveControl = { apply(document: DesignDocument, id: string, transform: Matrix): boolean; covers(document: DesignDocument, selection: string[], view: CanvasCamera): boolean; restore(): void }
 
 /** Warm immutable paths before the first gesture, then update the browser's
  * composited vector scene at input cadence while the exact worker catches up.
  * This is explicitly transient and never used for export or exact readiness. */
-export const CanvasEditPreview = memo(function CanvasEditPreview({ document, baseDocument, selection, pageId, view, size, visible, inputAt, sourceHost, canCapture, control, vectorSupported, vectorSupport, captureFrame, epoch, scene }:
-  { document: DesignDocument; baseDocument: DesignDocument; selection: string[]; pageId: string; view: CanvasCamera; size: CanvasSize; visible: boolean; inputAt: number; sourceHost: RefObject<HTMLDivElement|null>; canCapture: boolean; control: RefObject<RetainedMoveControl|null>; vectorSupported: boolean;
+export const CanvasEditPreview = memo(function CanvasEditPreview({ document, baseDocument, selection, pageId, view, requestedView, size, visible, inputAt, sourceHost, canCapture, control, vectorSupported, vectorSupport, captureFrame, epoch, scene }:
+  { document: DesignDocument; baseDocument: DesignDocument; selection: string[]; pageId: string; view: CanvasCamera; requestedView: CanvasCamera; size: CanvasSize; visible: boolean; inputAt: number; sourceHost: RefObject<HTMLDivElement|null>; canCapture: boolean; control: RefObject<RetainedMoveControl|null>; vectorSupported: boolean;
     vectorSupport?: EditPreviewSupport; captureFrame: ExactPresentation | null; epoch: number; scene?: CanvasSceneBorrow }) {
   const host = useRef<HTMLDivElement>(null)
   const samples = useRef<number[]>([])
@@ -31,6 +32,28 @@ export const CanvasEditPreview = memo(function CanvasEditPreview({ document, bas
   // receipts during a drag do not invalidate this immutable base plan.
   const svgPlan = useMemo(() => vectorSupported ? retainedSvgMove(baseDocument, pageId, selection, vectorSupport) : null,
     [baseDocument, pageId, selectionKey, vectorSupported])
+  const viewport = useMemo(() => ({ x: -view.x / view.zoom, y: -view.y / view.zoom,
+    width: size.width / view.zoom, height: size.height / view.zoom }), [view.x, view.y, view.zoom, size.width, size.height])
+  const [warmedSvg, setWarmedSvg] = useState<{ plan: NonNullable<typeof svgPlan>; epoch: number; box: typeof viewport } | null>(null)
+  const warmedBox = warmedSvg && warmedSvg.plan === svgPlan && warmedSvg.epoch === epoch ? warmedSvg.box : null
+  const warmedCoversViewport = !!warmedBox && viewport.x >= warmedBox.x && viewport.y >= warmedBox.y &&
+    viewport.x + viewport.width <= warmedBox.x + warmedBox.width &&
+    viewport.y + viewport.height <= warmedBox.y + warmedBox.height
+  const retainedSvgReady = warmedCoversViewport && document === baseDocument
+  const exactRequestedFrame = retainedFrameMatches(captureFrame, document, pageId, epoch, requestedView, size, pixelRatio)
+  useLayoutEffect(() => {
+    if (warmedSvg && !warmedBox) setWarmedSvg(null)
+    // The GPU move layer can release its capture while the camera is changing.
+    // Mounting a hidden fallback scene at that point competes with the first
+    // visible frame and may rebuild thousands of SVG definitions.
+    if (!svgPlan || visible || document !== baseDocument || warmedCoversViewport || !exactRequestedFrame) return
+    const timer = setTimeout(() => {
+      // Keep the padded window across nearby camera moves.
+      setWarmedSvg({ plan: svgPlan, epoch, box: { x: viewport.x - viewport.width * .25,
+        y: viewport.y - viewport.height * .25, width: viewport.width * 1.5, height: viewport.height * 1.5 } })
+    }, PREVIEW_WARM_QUIET_MS)
+    return () => clearTimeout(timer)
+  }, [svgPlan, visible, document, baseDocument, epoch, warmedSvg, warmedBox, warmedCoversViewport, exactRequestedFrame, viewport])
   const boardPlanCache = useRef<{ document: DesignDocument; pageId: string; selection: string; epoch: number; scene?: CanvasSceneBorrow; plan: ReturnType<typeof retainedBoardPlan> } | null>(null)
   useLayoutEffect(() => {
     if (visible || svgPlan || !canCapture || !sourceHost.current || document.colorManagement ||
@@ -47,7 +70,7 @@ export const CanvasEditPreview = memo(function CanvasEditPreview({ document, bas
       if (host.current) host.current.dataset.retainPlan = plan ? JSON.stringify(plan.box) : 'ineligible'
       const pixels = plan && captureBoardFrame(sourceHost.current, plan.box, view)
       setRetained(plan && pixels ? { plan, pixels, view, size, frame: captureFrame! } : null)
-    }, 150)
+    }, PREVIEW_WARM_QUIET_MS)
     return () => clearTimeout(timer)
   }, [document, pageId, selectionKey, view.x, view.y, view.zoom, size.width, size.height, pixelRatio, visible, canCapture, svgPlan, captureFrame, epoch, scene, sourceHost])
   const retainedCurrent = retained && retained.frame === captureFrame && retained.frame.epoch === epoch && retained.frame.pageId === pageId &&
@@ -91,7 +114,7 @@ export const CanvasEditPreview = memo(function CanvasEditPreview({ document, bas
           offset = retainedPixelOffset(retainedBoardTransformOffset(retainedCurrent.plan, transform), view.zoom, pixelRatio)
           if (offset) retainedCurrent.pixels.foreground.style.transform = `translate(${offset.x * view.zoom}px,${offset.y * view.zoom}px)`
         }
-        if (!offset && svgPlan?.id === id && current === svgPlan.source && vectorHost.current &&
+        if (!offset && retainedSvgReady && svgPlan?.id === id && current === svgPlan.source && vectorHost.current &&
           transform.slice(0, 4).every((value, i) => value === current.nodes[id].transform[i])) {
           const definition = vectorHost.current.querySelector<SVGElement>(`[data-edit-node="${CSS.escape(id)}"]`)
           if (!definition) return false
@@ -116,7 +139,7 @@ export const CanvasEditPreview = memo(function CanvasEditPreview({ document, bas
       },
     }
     return () => { restore(); control.current = null }
-  }, [retained, retainedCurrent, document, retainedDocumentOffset, retainedOffset?.x, retainedOffset?.y, visible, view.zoom, size.width, size.height, pixelRatio, control, sourceHost, svgPlan])
+  }, [retained, retainedCurrent, document, retainedDocumentOffset, retainedOffset?.x, retainedOffset?.y, visible, view.zoom, size.width, size.height, pixelRatio, control, sourceHost, svgPlan, retainedSvgReady])
   useLayoutEffect(() => {
     if (!retained || !retainedHost.current || !retainedOffset) return
     const { background, foreground, crop, width, height } = retained.pixels
@@ -126,23 +149,10 @@ export const CanvasEditPreview = memo(function CanvasEditPreview({ document, bas
   }, [retained, retainedOffset?.x, retainedOffset?.y, view.zoom])
   // Split SVG documents are a fallback for an actual visible edit. The direct
   // retained definition or bitmap already handles the preferred path.
-  const needsSplitPlan = vectorSupported && visible && !retainedOffset && !(svgPlan && document === baseDocument)
+  const needsSplitPlan = vectorSupported && visible && !retainedOffset && !retainedSvgReady
   const plan = useMemo(() => needsSplitPlan ? movePreviewPlan(baseDocument, pageId, selection) : null,
     [baseDocument, pageId, selectionKey, needsSplitPlan])
   const offset = useMemo(() => plan && movePreviewOffset(plan, document), [plan, document])
-  const viewport = useMemo(() => ({ x: -view.x / view.zoom, y: -view.y / view.zoom,
-    width: size.width / view.zoom, height: size.height / view.zoom }), [view.x, view.y, view.zoom, size.width, size.height])
-  // Keep a padded culling window stable through camera gestures. Otherwise
-  // warming a retained selection would rebuild the hidden SVG on every pan.
-  const retainedViewport = useRef<{ document: DesignDocument; page: string; box: typeof viewport } | null>(null)
-  const cached = retainedViewport.current
-  if (!cached || cached.document !== baseDocument || cached.page !== pageId ||
-    viewport.x < cached.box.x || viewport.y < cached.box.y ||
-    viewport.x + viewport.width > cached.box.x + cached.box.width ||
-    viewport.y + viewport.height > cached.box.y + cached.box.height) {
-    retainedViewport.current = { document: baseDocument, page: pageId,
-      box: { x: viewport.x - viewport.width * .25, y: viewport.y - viewport.height * .25, width: viewport.width * 1.5, height: viewport.height * 1.5 } }
-  }
   useLayoutEffect(() => {
     if (!visible || !host.current) return
     const elapsed = inputAt ? performance.now() - inputAt : 0
@@ -161,9 +171,9 @@ export const CanvasEditPreview = memo(function CanvasEditPreview({ document, bas
   return <div ref={host} data-testid="canvas-edit-preview" data-active={String(visible && hasContent)} data-can-capture={String(canCapture)} data-layered={String(!!offset)} data-retained-board={String(!!retainedOffset)} aria-hidden="true"
     style={{ position: 'absolute', inset: 0, overflow:'hidden', pointerEvents: 'none', visibility: visible && hasContent ? 'visible' : 'hidden',
       background: document.pages.find(p => p.id === pageId)?.background || '#ffffff' }}>
-    {retainedOffset ? <div ref={retainedHost}/> : svgPlan && document === baseDocument ?
+    {retainedOffset ? <div ref={retainedHost}/> : svgPlan && warmedBox && document === baseDocument && (retainedSvgReady || !visible) ?
       <svg ref={vectorHost} width={size.width} height={size.height} style={{position:'absolute',inset:0,overflow:'visible'}}>
-        <g transform={`translate(${view.x} ${view.y}) scale(${view.zoom})`}><EditScene doc={baseDocument} pageId={pageId} viewport={retainedViewport.current!.box} retainedNodeId={svgPlan.id} exporting/></g>
+        <g transform={`translate(${view.x} ${view.y}) scale(${view.zoom})`}><EditScene doc={baseDocument} pageId={pageId} viewport={warmedBox} retainedNodeId={svgPlan.id} exporting/></g>
       </svg> : vectorSupported && visible &&
       (offset ? <>{layer(plan!.background)}{layer(plan!.foreground, true)}</> : layer(document))}
   </div>
