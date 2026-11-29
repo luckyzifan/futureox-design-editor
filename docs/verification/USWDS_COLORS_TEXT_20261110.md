@@ -135,3 +135,25 @@ historical 1.31% / 71% figures are still unreproduced. `uswds-colors.sketch`
 and `text-previews.pdf` are not in the tree, the GitHub tree request returned
 no data from this machine, and `pdftoppm` is absent. No Mac Sketch export,
 Electron, Metal, or WebGPU.
+
+## 2026-11-29 imported line boxes
+
+Baseline `origin/main` `b8d76fb36872279a820eca4df212e7d7bafa28b7`. Linux x86_64, CPU analytic, Poppler 24.02.0. No Metal, Electron, or a hardware WebGPU device.
+
+A run color turns the layer into one derived vector span. The mask was only substituted when `lineBoxBaseline` was `nearest-point` and `sketchLineSpacingBehaviour` was stored. USWDS colors labels with no minimum or maximum line height keep the default spacing code 2, so that binding is absent. Those spans stayed on glyph outlines. Imported `Old` was then 22/280 pixels with channel delta > 16 (max 45). A two-run column (`S` in Public Sans Bold, the numbers in Regular, both `#000000`) was 225/2464 (max 88). The synthetic nodes without a run color were already on the mask and were not this class.
+
+The same span now keeps the source glyphs when the line box is a Sketch mask box (fixed nearest-point, font leading, fixed advance, or the unspecified 1.35 auto box) and the layer is still native Sketch text. Several same-color runs that paint as one span share that mask. A second color stays on outlines. The official WebGPU scene for this fill is the eight-span area program (program header 0), not uploaded coverage bytes. CPU stamp bits match that eight-span integral for every coverage byte 1..=255 and for two adjacent partial pixels.
+
+Real layers from `uswds-colors.sketch` (`64ae57e92d8500e003334f5cdaeab37089af5d43e1f8825e180ae34eafbfe995`), fonts embedded, analytic 1×, versus the Poppler rasters:
+
+| Crop | delta > 0 | delta > 16 | max |
+| --- | ---: | ---: | ---: |
+| `Old` | 0 / 280 | 0 | 0 |
+| Column `5…90` | 0 / 2240 | 0 | 0 |
+| `Changed values in 2.6.0` | 0 / 5256 | 0 | 0 |
+| `50v` | 0 / 264 | 0 | 0 |
+| Bold `S` + Regular column | 0 / 2464 | 0 | 0 |
+
+The 952-page analytic sweep on this baseline, before this span change, was colors-page text 638/475258 pixels with delta > 16 (0.134% of that neighborhood, 0.0052% of the 3193×3821 artboard, max 59). That is under the historical >16/255 on >1% line. The sweep was not repeated after the span change; those oracle nodes have no run color and do not take this path. Thresholds were not raised. Figma-profile outline sampling is unchanged (`50v` Figma delta > 0 remains 127/264).
+
+Not run: wasm32 (FreeType is not linked there, so that build still keeps outlines), a hardware WebGPU readback, Electron, Metal, and the full artboard against a Sketch page export.
