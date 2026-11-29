@@ -12,6 +12,9 @@ import { shortcutPreference } from './shortcut-preference'
 import { worldMatrix, apply } from './geometry'
 import { dispatchEditorCommand } from './editor-commands'
 import { ReviewsPanel } from './ReviewsPanel'
+import { ShortcutReference } from './ShortcutReference'
+import { closeShortcutReference } from './shortcut-reference-session'
+import { interfacePreference } from './interface-preference'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -68,12 +71,12 @@ beforeEach(() => {
   vi.stubGlobal('getComputedStyle', () => ({ display: 'block', visibility: 'visible', opacity: '1', backgroundColor: 'rgb(255, 255, 255)' }))
   errors = []; const error = console.error.bind(console)
   vi.spyOn(console, 'error').mockImplementation((...args) => { errors.push(args); error(...args) })
-  localStorage.clear(); shortcutPreference.set('sketch-like')
+  localStorage.clear(); shortcutPreference.set('sketch-like'); interfacePreference.reset()
   editor = new Editor(blank()); editor.set({ view: { x: 0, y: 0, zoom: 1 }, snap: false, snapPixels: false })
   mount = document.createElement('div'); document.body.append(mount); root = createRoot(mount)
 })
 afterEach(async () => {
-  await act(async () => root.unmount()); editor.dispose(); dom.window.close()
+  await act(async () => { closeShortcutReference(false); root.unmount() }); editor.dispose(); dom.window.close()
   vi.unstubAllGlobals(); vi.restoreAllMocks(); expect(errors).toEqual([])
 })
 const host = () => mount.querySelector<HTMLElement>('[data-testid="canvas"]')!
@@ -81,7 +84,7 @@ async function render(nodes: DesignNode[], roots = nodes.map(n => n.id), otherRo
   const doc = blank('Local board workflows'); if (fonts) { doc.schemaVersion = 4; doc.fonts = fonts }; doc.nodes = Object.fromEntries(nodes.map(n => [n.id, n])); doc.pages[0].children = roots
   if (otherRoots.length) doc.pages.push({ ...doc.pages[0], id: uid(), name: 'Other page', children: otherRoots })
   editor.load(doc); editor.set({ view: { x: 0, y: 0, zoom: 1 }, snap: false, snapPixels: false })
-  await act(async () => { root.render(<><Canvas editor={editor} /><ReviewsPanel editor={editor} /></>); for (let i = 0; i < 6; i++) await Promise.resolve() })
+  await act(async () => { root.render(<><Canvas editor={editor} /><ReviewsPanel editor={editor} /><ShortcutReference /></>); for (let i = 0; i < 6; i++) await Promise.resolve() })
   host().focus(); return editor.state.doc
 }
 function pointer(type: string, x: number, y: number, options: MouseEventInit = {}, target: Element = host(), pointerId = 7) {
@@ -168,6 +171,54 @@ for (const tool of ['comments', 'annotate'] as const) test(`set-tool-${tool}: ac
   expect(editor.state.doc.nodes).toEqual(before.nodes); expect(editor.state.commentDraft).toBeUndefined()
   const after = editor.state.doc; await act(async () => editor.undo()); expect(editor.state.doc).toEqual(before); expect(editor.canUndo).toBe(false)
   await act(async () => editor.redo()); expect(editor.state.doc).toEqual(after)
+})
+test('Figma Design Y activates annotation, preserves text editing and lists the shortcut', async () => {
+  const n = node('rectangle', 100, 100, 200, 160); await render([n]); const before = editor.state.doc
+  await act(async () => { key('y'); for (let i = 0; i < 6; i++) await Promise.resolve() })
+  expect(editor.state.tool).toBe('annotate'); expect(editor.state.doc).toBe(before)
+  await act(async () => pointer('pointerdown', 140, 150)); await act(async () => pointer('pointerup', 140, 150))
+  const input = mount.querySelector<HTMLTextAreaElement>('textarea[aria-label="评论正文"]')!
+  expect(input).not.toBeNull(); expect(editor.state.commentDraft?.kind).toBe('annotation')
+  const writeText = vi.fn(async (_text: string) => {})
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+  await act(async () => {
+    input.focus()
+    Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, 'value')!.set!.call(input, 'Y X B 标注文字')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  expect(input.value).toBe('Y X B 标注文字')
+  for (const value of ['y', 'x', 'b']) {
+    let typing!: KeyboardEvent
+    await act(async () => { typing = key(value, { code: `Key${value.toUpperCase()}` }, 'keydown', input); for (let i = 0; i < 4; i++) await Promise.resolve() })
+    expect(typing.defaultPrevented).toBe(false); expect(editor.state.tool).toBe('annotate')
+  }
+  let textCut!: KeyboardEvent
+  await act(async () => { textCut = key('x', { code: 'KeyX', metaKey: true }, 'keydown', input); for (let i = 0; i < 6; i++) await Promise.resolve() })
+  expect(textCut.defaultPrevented).toBe(false); expect(writeText).not.toHaveBeenCalled()
+  expect(input.value).toBe('Y X B 标注文字'); expect(editor.state.doc).toBe(before)
+  await act(async () => key('Escape', { code: 'Escape' }, 'keydown', input))
+  expect(editor.state.tool).toBe('select'); expect(editor.state.commentDraft).toBeUndefined()
+  expect(editor.state.doc).toBe(before); expect(editor.canUndo).toBe(false)
+  host().focus()
+  await act(async () => { key('?', { code: 'Slash', ctrlKey: true, shiftKey: true }); for (let i = 0; i < 6; i++) await Promise.resolve() })
+  const row = mount.querySelector('[data-shortcut-command="set-tool-annotate"]')!
+  expect(row.querySelector('dt')!.textContent).toBe('标注')
+  expect(row.querySelector('kbd')!.textContent).toBe('Y')
+  expect(row.querySelector('kbd')!.getAttribute('data-used')).toBe('true')
+})
+test('annotation Escape cancels a dirty draft and restores the select tool without document history', async () => {
+  const n = node('rectangle', 100, 100, 200, 160); await render([n]); const before = editor.state.doc
+  await act(async () => { await dispatchEditorCommand(editor, 'set-tool-annotate') })
+  await act(async () => pointer('pointerdown', 140, 150)); await act(async () => pointer('pointerup', 140, 150))
+  const input = mount.querySelector<HTMLTextAreaElement>('textarea[aria-label="评论正文"]')!
+  await act(async () => {
+    input.focus()
+    Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, 'value')!.set!.call(input, ' discard me ')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => key('Escape', { code: 'Escape' }, 'keydown', input))
+  expect(editor.state.tool).toBe('select'); expect(editor.state.commentDraft).toBeUndefined()
+  expect(editor.state.doc).toBe(before); expect(editor.canUndo).toBe(false); expect(editor.canRedo).toBe(false)
 })
 test('set-tool-eyedropper: actual Canvas bounded published-pixel read applies color, cancels, and preserves history', async () => {
   const n = node('rectangle', 100, 100, 200, 160); await render([n])

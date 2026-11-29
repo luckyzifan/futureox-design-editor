@@ -12,6 +12,7 @@ import { shortcutPreference } from './shortcut-preference'
 import { scene, worldMatrix, apply } from './geometry'
 import { dispatchEditorCommand } from './editor-commands'
 import { editableNetwork } from './editable-network'
+import { interfacePreference } from './interface-preference'
 
 // React must detect DOM input event support before its module is evaluated.
 // Match the existing real-text integration harness without suppressing errors.
@@ -58,7 +59,7 @@ beforeEach(() => {
   vi.spyOn(dom.window.HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
   errors = []; const error = console.error.bind(console)
   vi.spyOn(console, 'error').mockImplementation((...args) => { errors.push(args); error(...args) })
-  localStorage.clear(); shortcutPreference.set('sketch-like')
+  localStorage.clear(); shortcutPreference.set('sketch-like'); interfacePreference.reset()
   editor = new Editor(blank()); editor.set({ view: { x: 0, y: 0, zoom: 1 }, snap: false, snapPixels: false })
   mount = document.createElement('div'); document.body.append(mount); root = createRoot(mount)
 })
@@ -151,6 +152,43 @@ test('set-tool-cut: actual midpoint click splits a path into independent endpoin
   expect(points).toContainEqual({ x: 100, y: 100 }); expect(points).toContainEqual({ x: 200, y: 200 })
   expect(new Set(net.vertices.map(v => v.id)).size).toBe(4); expect(editor.state.selection).toEqual([n.id])
   await history(before)
+})
+test('Figma vector editing routes X to Cut only in context and preserves Escape, undo and clipboard Cut', async () => {
+  const n = node('rectangle', 100, 100, 200, 160); n.radii = [12, 12, 12, 12]
+  await render([n]); await act(async () => editor.select([n.id]))
+  const before = editor.state.doc, original = editableNetwork(before.nodes[n.id])
+  await act(async () => key('Enter'))
+  expect(editor.state.tool).toBe('vector'); expect(editor.state.doc).toBe(before)
+  await act(async () => { key('x'); for (let i = 0; i < 6; i++) await Promise.resolve() })
+  expect(editor.state.tool).toBe('cut')
+  await act(async () => key('Escape'))
+  expect(editor.state.tool).toBe('select'); expect(editor.state.doc).toBe(before)
+  let outsideVector!: KeyboardEvent
+  await act(async () => { outsideVector = key('x'); for (let i = 0; i < 6; i++) await Promise.resolve() })
+  expect(editor.state.tool).toBe('select'); expect(outsideVector.defaultPrevented).toBe(false)
+  await act(async () => key('Enter'))
+  await act(async () => { key('x'); for (let i = 0; i < 6; i++) await Promise.resolve() })
+  expect(editor.state.tool).toBe('cut')
+  await clickPoint(150, 100)
+  const result = editor.state.doc.nodes[n.id], network = result.network!
+  expect(result.kind).toBe('vector')
+  expect(network.vertices).toHaveLength(original.vertices.length + 2)
+  expect(network.edges).toHaveLength(original.edges.length + 1)
+  const split = network.vertices.filter(vertex => {
+    const point = apply(worldMatrix(editor.state.doc, n.id), vertex)
+    return Math.abs(point.x - 150) < 5e-6 && Math.abs(point.y - 100) < 5e-6
+  })
+  expect(split).toHaveLength(2); expect(split[0].id).not.toBe(split[1].id)
+  expect({ x: split[0].x, y: split[0].y }).toEqual({ x: split[1].x, y: split[1].y })
+  await act(async () => { key('z', { code: 'KeyZ', metaKey: true }); for (let i = 0; i < 6; i++) await Promise.resolve() })
+  expect(editor.state.doc).toEqual(before); expect(editor.canUndo).toBe(false)
+  const writeText = vi.fn(async (_text: string) => {})
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+  await act(async () => { key('x', { code: 'KeyX', metaKey: true }); for (let i = 0; i < 8; i++) await Promise.resolve() })
+  expect(writeText).toHaveBeenCalledTimes(1)
+  expect(editor.state.doc.nodes[n.id]).toBeUndefined(); expect(editor.state.tool).toBe('select')
+  await act(async () => { key('z', { code: 'KeyZ', metaKey: true }); for (let i = 0; i < 6; i++) await Promise.resolve() })
+  expect(editor.state.doc).toEqual(before); expect(editor.canUndo).toBe(false)
 })
 test('set-tool-measure: actual Canvas final release reports distance and deltas without authored history', async () => {
   await render([]); const before = editor.state.doc
