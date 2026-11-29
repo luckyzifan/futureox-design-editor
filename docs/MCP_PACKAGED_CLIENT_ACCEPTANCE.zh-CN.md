@@ -85,3 +85,15 @@ node frontend/design-desktop/scripts/verify-packaged-mcp-path.mjs
 实际 0.0.0.1 包的 `design-mcp/src/cli.mjs` SHA-256 是 `d5fe76c5d5fe4105eee04f316b09e06a0a9522ce9bbcb7a4afcc17f1b6c7a75e`，`figma-cli.mjs` 是 `0c628d3d553dd740604b5f878162bc9c82b3f695cbf3379a7b01cd6424a3aa77`，与当前源码不同；包内 host 的配置函数参数形态也不同。当前探针不能直接套到这份旧包上。外部客户端六步必须在安装后的包上重做，或用当前源码重建正式包后再验。
 
 本轮另一个 campaign 正在做真实 GUI 性能测量，`test/packaged-local-mcp.mjs --live-clients --clients` 需要可见窗口，记为 `NOT_RUN`。完整身份、命令和门槛见 [0.0.0.1 release 包验收复核](verification/RELEASE_ACCEPTANCE_20261128.zh-CN.md)。
+
+## 2026-11-29 已安装的 Linux 0.0.0.1 包
+
+在 Ubuntu 24.04 x64 上，`dpkg --root` 安装了发布的 `futureox-design-0.0.0.1-linux-x64.deb`（SHA-256 `092798551707d6c4016127afcded7404a37ada975a06262ae3b93a0877ff300c`）。然后对安装出来的可执行文件运行：
+
+```bash
+node frontend/design-desktop/test/packaged-local-mcp.mjs \
+  /absolute/opt/futureox-desgin/futureox-desgin \
+  --live-clients --clients
+```
+
+退出码 0。stdio 配置的 `command` 就是这个已安装可执行文件。包内适配器完成了读取、编辑、PNG 截图、撤销，以及停用后旧资源被拒绝。`externalClientAcceptance` 仍是 false。Claude Code、Codex、Kimi Code CLI、Kimi CLI 1.x 和 DeepSeek Harness 都是 `missing_environment`，六步是 `NOT_RUN`。macOS DMG 和 Windows ZIP 没有启动，它们的客户端会话是 `NOT_RUN`。身份和哈希见 [2026-11-29 安装包验收](verification/RELEASE_ACCEPTANCE_20261129.zh-CN.md)。

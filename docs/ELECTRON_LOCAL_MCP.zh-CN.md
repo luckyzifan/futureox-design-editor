@@ -71,3 +71,5 @@ HTTP 客户端可从「复制连接详情」取 **原样的 `figmaMcp.url`**，�
 | Claude Code 2.1.83 | `mcp get` 和非交互会话初始化均显示连接成功。合成文档测试在模型鉴权阶段失败，后续编辑、截图与撤销仍待验。 |
 | Kimi Code 2.5.2 | ACP 初始化成功。隔离配置下创建会话返回 `-32000`，尚未进入 MCP 握手。 |
 | DSH | 本机未找到可启动的客户端。 |
+
+2026-11-29 在 Linux 云端机器上安装了同一份 `v0.0.0.1` deb，并让包内 stdio 适配器完成读取、编辑、截图、撤销和停用后拒绝。这台机器没有 Claude Code、Codex、Kimi 或 DSH，这些客户端的六步是 `NOT_RUN`。DMG 与 ZIP 没有在这台机器上启动。记录见 [2026-11-29 安装包验收](verification/RELEASE_ACCEPTANCE_20261129.zh-CN.md)。
