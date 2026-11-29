@@ -70,7 +70,7 @@ The browser page does not listen on a port and cannot host stdio. The in-app Des
 | `weave_list_tools`, `weave_get_tool_inputs`, `weave_run_tool`, `weave_get_tool_run_output`, `weave_cancel_tool_run`, `weave_upload_asset` | none | Listed for Figma clients. Every call returns `unsupported_remote_capability`; this document session exposes no Weave account, credits, hosted recipe catalog, upload ticket, or run queue. |
 | `weave_find_model`, `weave_run_model`, `weave_get_model_run_output` | none | Listed for Figma clients. Every call returns `unsupported_remote_capability`; this document session exposes no Weave-compatible model catalog, pricing, or prediction service. |
 | `weave_request_report` | none | Connected Figma server only; not in the public tools-and-prompts index. Listed and returns `unsupported_remote_capability`. |
-| `create_session` | `document.get` | Returns the active local automation session as `sessionId`, which other facade tools accept. Not a Figma cloud file session. |
+| `create_session` | `document.get` | Returns the active local automation session as `sessionId`, which other facade tools accept. Official `description` text is accepted when it is 1–2000 characters and is ignored. Not a Figma cloud file session. |
 | `create_branch` | none | Connected Figma server only; not in the public index. Returns `unsupported_remote_capability`; Futureox has no branch or merge model. |
 
 ### Local catalog additions
@@ -142,7 +142,7 @@ run({ code, description, documentId, session, revision }, context) => Automation
 
 - The nine `weave_*` names and `weave_request_report` return `unsupported_remote_capability` with `error.details.capability` and `error.details.docs`. Weave runs recipes and models on a Figma account with credits; this document session exposes no Weave account, credits, hosted catalog, upload ticket, job queue, or hosted prediction service, and no remote request is made. The desktop Design Assistant is a separate editor feature and is not reachable from this MCP session. Advertised arguments follow the capability summary in [DESIGN_AUTOMATION_PARITY.zh-CN.md](DESIGN_AUTOMATION_PARITY.zh-CN.md) section 3.7 and are not interpreted; the connected server's exact published schemas were not available offline.
 - `weave_request_report`, `create_session`, and `create_branch` appear on the connected Figma MCP server but not in the public tools-and-prompts index. They are registered for comparison and labeled here rather than presented as documented public tools.
-- `create_session` is the one supported mapping. It returns the active local automation transport session (`Mcp-Session-Id` over HTTP, `FUTUREOX_DESIGN_SESSION` over packaged stdio) with the current `documentId` and `revision`. That value is exactly what other facade tools accept as `sessionId`. It does not create a Figma cloud file session. A transport with no session assertion returns `session_unavailable`.
+- `create_session` is the one supported mapping. It returns the active local automation transport session (`Mcp-Session-Id` over HTTP, `FUTUREOX_DESIGN_SESSION` over packaged stdio) with the current `documentId` and `revision`. That value is exactly what other facade tools accept as `sessionId`. Official clients send `fileKey` and `description`; both are accepted and ignored. When `description` is present it must be text of 1–2000 characters, the same bound as `use_figma`'s description, because the connected schema does not publish a numeric maximum. Omitting `description` still issues the local session. The text does not select a document, grant access, or create a Figma cloud file session. A transport with no session assertion returns `session_unavailable`. The listener still requires its bearer token.
 - `create_branch` returns `unsupported_remote_capability`. Futureox has no cloud branch or merge model; save a copy of the design and open it with `open_document`.
 - These names stay on the Figma-shaped entry. The shared `design_*` registry still advertises only `design_*` operations, so a native client never sees a name that always fails.
 
@@ -209,7 +209,7 @@ Listed but unsupported (Weave, session, branch):
 
 Partial:
 
-- `create_session` returns the active local automation transport session, which other facade tools accept as `sessionId`. It does not create a Figma cloud session and is not in the public tools-and-prompts index.
+- `create_session` returns the active local automation transport session, which other facade tools accept as `sessionId`. Official `description` text of 1–2000 characters is accepted and ignored. It does not create a Figma cloud session and is not in the public tools-and-prompts index.
 - Code Connect tools read and write a bounded process-local map keyed by the live document revision and local component identity. There is no Figma cloud Code Connect store, no team library, and no persistence across MCP processes. The map is not part of the design document and `send_code_connect_mappings` does not modify the document.
 - `get_motion_context` reads authored local animation and prototype data and derives CSS. It is not Figma timeline playback, Motion (motion.dev) generation, or rendered output.
 - `get_selection` and `open_document` are labeled Futureox extension tools, listed by default; `FUTUREOX_FIGMA_STRICT_TOOLS=1` removes them from `tools/list` only.

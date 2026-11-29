@@ -6,7 +6,7 @@ import { DesignMcpServer, PROTOCOL_VERSION } from '../src/server.mjs'
 import { startLoopbackFigmaMcp } from '../src/figma-http.mjs'
 import { FIGMA_MCP_GAPS, FIGMA_MCP_TOOLS, FigmaFacade } from '../src/figma-facade.mjs'
 import {
-  FIGMA_COMPATIBILITY_TOOLS, FIGMA_WEAVE_TOOL_NAMES, UNSUPPORTED_REMOTE_CAPABILITY, isCompatibilityTool,
+  CREATE_SESSION_DESCRIPTION_MAX, FIGMA_COMPATIBILITY_TOOLS, FIGMA_WEAVE_TOOL_NAMES, UNSUPPORTED_REMOTE_CAPABILITY, isCompatibilityTool,
 } from '../src/figma-weave-tools.mjs'
 import { FIGMA_DESKTOP_TOOL_NAMES, FIGMA_DESKTOP_WRITE_TOOLS } from '../src/figma-desktop-tools.mjs'
 import { REMOTE_FIGMA_TOOLS } from '../src/figma-remote-tools.mjs'
@@ -66,7 +66,9 @@ test('weave schemas follow the documented capability summary without inventing f
   assert.deepEqual(Object.keys(byName('weave_upload_asset').inputSchema.properties), ['sessionId'])
   assert.deepEqual(Object.keys(byName('weave_run_tool').inputSchema.properties).sort(), ['acknowledgedCost', 'inputs', 'numberOfRuns', 'recipeId', 'sessionId', 'version'])
   assert.deepEqual(byName('weave_run_tool').inputSchema.properties.inputs.items.required, ['nodeId', 'value'])
-  assert.deepEqual(Object.keys(byName('create_session').inputSchema.properties), ['fileKey'])
+  assert.deepEqual(Object.keys(byName('create_session').inputSchema.properties), ['fileKey', 'description'])
+  assert.deepEqual(byName('create_session').inputSchema.required, [])
+  assert.equal(byName('create_session').inputSchema.properties.description.maxLength, CREATE_SESSION_DESCRIPTION_MAX)
   assert.equal(byName('create_session').inputSchema.properties.sessionId, undefined)
   for (const name of FIGMA_WEAVE_TOOL_NAMES)
     assert.equal(byName(name).inputSchema.properties.fileKey, undefined, name)
@@ -125,19 +127,22 @@ test('weave arguments are advertised but not interpreted', async () => {
 
 test('create_session issues the active local session that the facade accepts as sessionId', async () => {
   const { api, calls } = facade({ localSessionId: 'desktop-grant-1' })
-  const created = await api.callTool('create_session', { fileKey: 'figma-file-key' })
+  const created = await api.callTool('create_session', { fileKey: 'figma-file-key', description: 'Review the button styles' })
   assert.equal(created.ok, true)
   assert.equal(created.method, 'create_session')
   assert.equal(created.result.sessionId, 'desktop-grant-1')
   assert.equal(created.result.documentId, 'doc-1')
   assert.equal(created.result.revision, 4)
   assert.equal(created.result.fileKeyIgnored, true)
+  assert.equal(created.result.descriptionIgnored, true)
+  assert.equal(created.result.description, undefined)
   assert.match(created.result.note, /not a Figma cloud file session/)
   assert.deepEqual(calls.map(call => call.method), ['document.get'])
-  const accepted = await api.callTool('get_selection', { sessionId: 'desktop-grant-1' })
+  const accepted = await api.callTool('get_selection', { sessionId: created.result.sessionId })
   assert.equal(accepted.ok, true)
   const rejected = await api.callTool('get_selection', { sessionId: 'another-session' })
   assert.equal(rejected.error.code, 'invalid_local_session')
+  assert.deepEqual(calls.map(call => call.method), ['document.get', 'selection.get'])
 })
 
 test('create_session validates its arguments and reports a transport without a session', async () => {
@@ -147,8 +152,23 @@ test('create_session validates its arguments and reports a transport without a s
   assert.match(asserted.error.message, /does not accept a sessionId assertion/)
   const unknown = await api.callTool('create_session', { fileName: 'Board' })
   assert.equal(unknown.error.code, 'invalid_params')
-  assert.deepEqual(calls, [])
-  const unbound = await facade().api.callTool('create_session', {})
+  const emptyDescription = await api.callTool('create_session', { description: '   ' })
+  assert.equal(emptyDescription.error.code, 'invalid_params')
+  assert.match(emptyDescription.error.message, /description must be text of 1 to 2000 characters/)
+  const nonText = await api.callTool('create_session', { fileKey: 'figma-file-key', description: 12 })
+  assert.equal(nonText.error.code, 'invalid_params')
+  const tooLong = await api.callTool('create_session', { description: 'a'.repeat(CREATE_SESSION_DESCRIPTION_MAX + 1) })
+  assert.equal(tooLong.error.code, 'invalid_params')
+  const bounded = await api.callTool('create_session', { description: 'a'.repeat(CREATE_SESSION_DESCRIPTION_MAX) })
+  assert.equal(bounded.ok, true)
+  assert.equal(bounded.result.descriptionIgnored, true)
+  assert.equal(bounded.result.sessionId, 'desktop-grant-1')
+  const omitted = await api.callTool('create_session', {})
+  assert.equal(omitted.ok, true)
+  assert.equal(omitted.result.descriptionIgnored, false)
+  assert.equal(omitted.result.sessionId, 'desktop-grant-1')
+  assert.deepEqual(calls.map(call => call.method), ['document.get', 'document.get'])
+  const unbound = await facade().api.callTool('create_session', { fileKey: 'figma-file-key', description: 'Review the button styles' })
   assert.equal(unbound.ok, false)
   assert.equal(unbound.error.code, 'session_unavailable')
   assert.match(unbound.error.message, /Omit sessionId/)
@@ -170,6 +190,7 @@ test('the gaps table records each compatibility boundary', () => {
   assert.match(gap('weave_recipes').tool, /weave_list_tools/)
   assert.equal(gap('weave_models').status, 'unsupported')
   assert.equal(gap('create_session').status, 'partial')
+  assert.match(gap('create_session').detail, /description/)
   assert.match(gap('create_branch').detail, /Connected Figma server only/)
 })
 
@@ -201,7 +222,7 @@ test('tools/list over MCP advertises the names and tools/call returns isError wi
 })
 
 test('the loopback HTTP entry lists the names and create_session returns its MCP session id', async t => {
-  const { api, calls } = facade()
+  const { api, calls } = facade({ methods: WRITE_METHODS, scope: 'write' })
   const token = 'ab'.repeat(16)
   const server = await startLoopbackFigmaMcp({ backend: api, token, host: '127.0.0.1', port: 0 })
   t.after(() => server.close())
@@ -211,14 +232,27 @@ test('the loopback HTTP entry lists the names and create_session returns its MCP
     headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization, ...headers },
     body: JSON.stringify(body),
   })
+  const anonymous = await fetch(server.url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: 'weave-client', version: '1' } } }),
+  })
+  assert.equal(anonymous.status, 401)
+  assert.equal(anonymous.headers.get('www-authenticate'), 'Bearer')
   const init = await post({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: 'weave-client', version: '1' } } })
   assert.equal(init.status, 200)
   const mcpSessionId = init.headers.get('mcp-session-id')
   assert.ok(mcpSessionId)
   const headers = { 'mcp-session-id': mcpSessionId, 'mcp-protocol-version': (await init.json()).result.protocolVersion }
   assert.equal((await post({ jsonrpc: '2.0', method: 'notifications/initialized' }, headers)).status, 202)
-  const listed = (await (await post({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }, headers)).json()).result.tools.map(tool => tool.name)
+  const listedTools = (await (await post({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }, headers)).json()).result.tools
+  const listed = listedTools.map(tool => tool.name)
   for (const name of COMPATIBILITY_NAMES) assert.ok(listed.includes(name), name)
+  assert.ok(listed.includes('get_selection'))
+  assert.ok(listed.includes('open_document'))
+  const sessionTool = listedTools.find(tool => tool.name === 'create_session')
+  assert.equal(sessionTool.inputSchema.properties.description.type, 'string')
+  assert.equal(sessionTool.inputSchema.properties.description.maxLength, CREATE_SESSION_DESCRIPTION_MAX)
   const weave = (await (await post({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'weave_list_tools', arguments: {} } }, headers)).json()).result
   assert.equal(weave.isError, true)
   assert.equal(weave.structuredContent.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
@@ -227,5 +261,16 @@ test('the loopback HTTP entry lists the names and create_session returns its MCP
   assert.equal(session.structuredContent.result.sessionId, mcpSessionId)
   const selection = (await (await post({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'get_selection', arguments: { sessionId: mcpSessionId } } }, headers)).json()).result
   assert.equal(selection.isError, false)
-  assert.deepEqual(calls.filter(call => call.method === 'document.get').length, 1)
+  const official = (await (await post({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'create_session', arguments: { fileKey: 'figma-file-key', description: 'Review the button styles' } } }, headers)).json()).result
+  assert.equal(official.isError, false)
+  assert.equal(official.structuredContent.result.sessionId, mcpSessionId)
+  assert.equal(official.structuredContent.result.descriptionIgnored, true)
+  assert.equal(official.structuredContent.error, undefined)
+  const reused = (await (await post({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'get_selection', arguments: { sessionId: official.structuredContent.result.sessionId } } }, headers)).json()).result
+  assert.equal(reused.isError, false)
+  const overlong = (await (await post({ jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 'create_session', arguments: { fileKey: 'figma-file-key', description: 'a'.repeat(CREATE_SESSION_DESCRIPTION_MAX + 1) } } }, headers)).json()).result
+  assert.equal(overlong.isError, true)
+  assert.equal(overlong.structuredContent.error.code, 'invalid_params')
+  assert.match(overlong.structuredContent.error.message, /description must be text/)
+  assert.deepEqual(calls.filter(call => call.method === 'document.get').length, 2)
 })

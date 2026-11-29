@@ -14,9 +14,11 @@
  *
  * create_session is the one supported mapping: it returns the active local
  * automation transport session, which is exactly the value the facade accepts
- * as sessionId. It does not create a Figma cloud file session and does not
- * contact Figma. create_branch stays unsupported because Futureox has no
- * branch or merge model; open_document opens a saved local copy instead. */
+ * as sessionId. The official fileKey and description pair is accepted.
+ * description is bounded text and is ignored: it does not select a document,
+ * grant access, or create a Figma cloud file session, and Figma is not
+ * contacted. create_branch stays unsupported because Futureox has no branch
+ * or merge model; open_document opens a saved local copy instead. */
 
 import { isRecord } from './framing.mjs'
 
@@ -32,6 +34,14 @@ const SESSION_ASSERTION = {
 const FILE_KEY = {
   type: 'string', minLength: 1, maxLength: 512,
   description: 'Accepted and ignored. This server is bound to the enabled local document.',
+}
+/** Official create_session notes are short work descriptions. The connected
+ * schema does not publish a numeric maxLength; 2000 matches the local
+ * use_figma description bound and still accepts a normal official note. */
+export const CREATE_SESSION_DESCRIPTION_MAX = 2000
+const SESSION_DESCRIPTION = {
+  type: 'string', minLength: 1, maxLength: CREATE_SESSION_DESCRIPTION_MAX,
+  description: 'Official note of the requested work. Accepted and ignored: it does not select a document, grant access, or create a Figma cloud session.',
 }
 
 const tool = (name, description, properties = {}, required = [], options = {}) => ({
@@ -93,7 +103,7 @@ export const FIGMA_COMPATIBILITY_TOOLS = Object.freeze([
     predictionIds: { type: 'array', minItems: 1, maxItems: 100, items: { type: 'string', minLength: 1, maxLength: 256 } },
   }, ['predictionIds']),
   tool('weave_request_report', 'Compatibility name that appears on the connected Figma MCP server but not in the public tools-and-prompts index. Futureox has no report pipeline or account, so the call returns unsupported_remote_capability. Unknown arguments are accepted because the connected schema is not published.', {}, [], { additionalProperties: true }),
-  tool('create_session', 'Issue the active Futureox local automation session for this connection. The returned sessionId is the value other facade tools accept as sessionId. This is not a Figma cloud file session and does not contact Figma; fileKey is accepted and ignored.', { fileKey: FILE_KEY }, [], { sessionAssertion: false, openWorldHint: false }),
+  tool('create_session', `Issue the active Futureox local automation session for this connection. The returned sessionId is the value other facade tools accept as sessionId. fileKey and description match the official request shape and are both accepted and ignored; when description is present it must be 1 to ${CREATE_SESSION_DESCRIPTION_MAX} characters of text. Omitting description still issues the local session. This is not a Figma cloud file session and does not contact Figma.`, { fileKey: FILE_KEY, description: SESSION_DESCRIPTION }, [], { sessionAssertion: false, openWorldHint: false }),
   tool('create_branch', 'Compatibility name that appears on the connected Figma MCP server but not in the public tools-and-prompts index. Futureox has no cloud branch or merge model, so the call returns unsupported_remote_capability and creates nothing. Save a copy of the design and open it with open_document. Unknown arguments are accepted because the connected schema is not published.', { fileKey: FILE_KEY }, [], { additionalProperties: true }),
 ])
 
@@ -116,7 +126,7 @@ export const FIGMA_COMPATIBILITY_GAPS = Object.freeze([
   },
   {
     id: 'create_session', tool: 'create_session', status: 'partial',
-    detail: 'Returns the active local automation transport session, which other facade tools accept as sessionId. No Figma cloud file session is created and Figma is not contacted.',
+    detail: `Returns the active local automation transport session, which other facade tools accept as sessionId. Official description text is accepted when it is 1 to ${CREATE_SESSION_DESCRIPTION_MAX} characters and is ignored. No Figma cloud file session is created and Figma is not contacted.`,
   },
   {
     id: 'create_branch', tool: 'create_branch', status: 'unsupported',
@@ -149,10 +159,21 @@ const failure = (method, code, message, details) => ({
   error: { code, message, ...(details === undefined ? {} : { details }) },
 })
 
+function sessionDescriptionError(value) {
+  if (typeof value !== 'string' || !value.trim() || value.length > CREATE_SESSION_DESCRIPTION_MAX) {
+    return `description must be text of 1 to ${CREATE_SESSION_DESCRIPTION_MAX} characters`
+  }
+  return undefined
+}
+
 async function createSession(args, sessionId, call) {
   if (!isRecord(args)) return failure('create_session', 'invalid_params', 'Tool arguments must be an object')
-  const extra = Object.keys(args).filter(key => key !== 'fileKey')
+  const extra = Object.keys(args).filter(key => key !== 'fileKey' && key !== 'description')
   if (extra.length) return failure('create_session', 'invalid_params', `Unknown arguments: ${extra.join(', ')}. create_session issues the local session; it does not accept a sessionId assertion.`)
+  if (Object.hasOwn(args, 'description')) {
+    const invalid = sessionDescriptionError(args.description)
+    if (invalid) return failure('create_session', 'invalid_params', invalid)
+  }
   if (typeof sessionId !== 'string' || !sessionId.length || sessionId.length > 256) {
     return failure('create_session', 'session_unavailable', 'This transport does not bind a local session assertion, so there is no sessionId to issue. Omit sessionId on facade calls, or connect through the desktop automation grant or HTTP listener, which supply one.', { docs: FIGMA_COMPATIBILITY_DOC })
   }
@@ -163,6 +184,7 @@ async function createSession(args, sessionId, call) {
     ok: true, method: 'create_session', documentId: read.documentId, session: read.session, revision: read.revision,
     result: {
       sessionId, documentId: read.documentId, revision: read.revision, fileKeyIgnored: args.fileKey !== undefined,
+      descriptionIgnored: args.description !== undefined,
       note: 'Active local automation session, not a Figma cloud file session. Other facade tools accept this value as sessionId. It ends when this MCP connection or the desktop grant ends.',
     },
   }
