@@ -2559,6 +2559,172 @@ mod gradient_blur_pipeline_tests {
         }
     }
 
+    /// `vector.wgsl` `tentSideQ24` is this limb routine. Fractional progressive
+    /// taps must use the portable Q24 kernel, not an f32 tent approximation.
+    #[test]
+    fn rational_q24_matches_the_portable_kernel() {
+        fn q24(numer: u128, denom: u128) -> u32 {
+            if denom == 0 || numer == 0 { return 0; }
+            let q = numer / denom;
+            let r = numer % denom;
+            let up = r > denom - r || (r == denom - r && q % 2 == 1);
+            q as u32 + u32::from(up)
+        }
+        fn shift(value: u128, power: i32) -> (u128, u128) {
+            if power >= 0 { (value << power, 1) } else { (value, 1u128 << (-power) as u32) }
+        }
+        fn side(radius: f32, offset: u32) -> u32 {
+            if !(radius > 0.) || offset == 0 { return 0; }
+            let bits = radius.to_bits();
+            let biased = ((bits >> 23) & 255) as i32;
+            if biased == 0 || biased == 255 { return 0; }
+            let sig = ((bits & 0x7fffff) | 0x800000) as u128;
+            let exp = biased - 150;
+            let x = u128::from(offset);
+            let square = sig * sig;
+            if radius <= 1. {
+                if offset != 1 { return 0; }
+                let (n, d) = shift(sig, exp + 24);
+                return q24(n, d * 6);
+            }
+            let within = if exp >= 0 {
+                u128::from(offset) + 1 <= sig << exp
+            } else {
+                (u128::from(offset) + 1) << (-exp) as u32 <= sig
+            };
+            if within {
+                if exp >= 0 {
+                    let gap = (sig << exp) - x;
+                    let (n, d) = shift(gap, 24 - 2 * exp);
+                    return q24(n, square * d);
+                }
+                let k = (-exp) as u32;
+                return q24((sig - (x << k)) << (k + 24), square);
+            }
+            let cube = |v: u128| v * v * v;
+            if exp >= 0 {
+                let whole = sig << exp;
+                let edge = |delta: i128| {
+                    let raw = whole as i128 + delta;
+                    if raw > 0 { cube(raw as u128) } else { 0 }
+                };
+                let numer = edge(1 - x as i128).saturating_sub(2 * edge(-(x as i128)));
+                let (n, d) = shift(numer, 24 - 2 * exp);
+                return q24(n, square * d * 6);
+            }
+            let k = (-exp) as u32;
+            let edge = |delta: i128| {
+                let raw = sig as i128 + delta * (1u128 << k) as i128;
+                if raw > 0 { cube(raw as u128) } else { 0 }
+            };
+            let numer = edge(1 - x as i128).saturating_sub(2 * edge(-(x as i128)));
+            let (n, d) = shift(numer, 24 - (k as i32));
+            q24(n, square * d * 6)
+        }
+        fn shl128(a: [u32; 4], shift: u32) -> [u32; 4] {
+            if shift == 0 { return a; }
+            if shift >= 128 { return [0; 4]; }
+            let words = (shift >> 5) as usize;
+            let bits = shift & 31;
+            let mut out = [0u32; 4];
+            for i in words..4 {
+                let src = i - words;
+                out[i] = a[src] << bits;
+                if bits != 0 && src > 0 { out[i] |= a[src - 1] >> (32 - bits); }
+            }
+            out
+        }
+        fn sub128(a: [u32; 4], b: [u32; 4]) -> [u32; 4] {
+            let mut out = [0u32; 4];
+            let mut borrow = 0u32;
+            for i in 0..4 {
+                let (d1, b1) = a[i].overflowing_sub(b[i]);
+                let (d2, b2) = d1.overflowing_sub(borrow);
+                out[i] = d2;
+                borrow = u32::from(b1 || b2);
+            }
+            out
+        }
+        fn ge128(a: [u32; 4], b: [u32; 4]) -> bool {
+            for i in (0..4).rev() {
+                if a[i] != b[i] { return a[i] > b[i]; }
+            }
+            true
+        }
+        fn q24_limb(numer: [u32; 4], den_lo: u32, den_hi: u32) -> u32 {
+            if den_lo == 0 && den_hi == 0 { return 0; }
+            let den = [den_lo, den_hi, 0, 0];
+            let mut rem = numer;
+            let mut q = 0u32;
+            for bit in (0..24).rev() {
+                let trial = shl128(den, bit);
+                if ge128(rem, trial) {
+                    rem = sub128(rem, trial);
+                    q |= 1 << bit;
+                }
+            }
+            let twice = shl128(rem, 1);
+            if !ge128(den, twice) || (twice == den && q % 2 == 1) { q += 1; }
+            q
+        }
+        fn split(value: u128) -> (u32, u32) {
+            (value as u32, (value >> 32) as u32)
+        }
+        fn side_limb(radius: f32, offset: u32) -> u32 {
+            if !(radius > 0.) || offset == 0 { return 0; }
+            let bits = radius.to_bits();
+            let biased = ((bits >> 23) & 255) as i32;
+            if biased == 0 || biased == 255 { return 0; }
+            let sig = (bits & 0x7fffff) | 0x800000;
+            let exp = biased - 150;
+            let square = (sig as u64) * (sig as u64);
+            let (sq_lo, sq_hi) = (square as u32, (square >> 32) as u32);
+            if radius <= 1. {
+                if offset != 1 { return 0; }
+                let power = exp + 24;
+                let (n, d) = if power >= 0 {
+                    (shl128([sig, 0, 0, 0], power as u32), 6u128)
+                } else {
+                    ([sig, 0, 0, 0], 6u128 << (-power) as u32)
+                };
+                let (d_lo, d_hi) = split(d);
+                return q24_limb(n, d_lo, d_hi);
+            }
+            let k = (-exp) as u32;
+            let within = ((u64::from(offset) + 1) << k) <= u64::from(sig);
+            if within {
+                let gap = u64::from(sig) - (u64::from(offset) << k);
+                let (g_lo, g_hi) = (gap as u32, (gap >> 32) as u32);
+                return q24_limb(shl128([g_lo, g_hi, 0, 0], k + 24), sq_lo, sq_hi);
+            }
+            let cube = |raw: u128| raw * raw * raw;
+            let edge = |delta: i64| {
+                let raw = sig as i64 + delta * (1i64 << k);
+                if raw > 0 { cube(raw as u128) } else { 0 }
+            };
+            let numer = edge(1 - offset as i64).saturating_sub(2 * edge(-(offset as i64)));
+            let power = 24 - k as i32;
+            let (n, d) = if power >= 0 {
+                (shl128([numer as u32, (numer >> 32) as u32, (numer >> 64) as u32, (numer >> 96) as u32], power as u32), u128::from(square) * 6)
+            } else {
+                let packed = [numer as u32, (numer >> 32) as u32, (numer >> 64) as u32, (numer >> 96) as u32];
+                (packed, (u128::from(square) * 6) << (-power) as u32)
+            };
+            let (d_lo, d_hi) = split(d);
+            q24_limb(n, d_lo, d_hi)
+        }
+        for step in 1..512u32 {
+            for &radius in &[step as f32 / 32., step as f32 * 0.125, 0.015625, 1.5, 12.25, 20.5] {
+                if !(radius > 0. && radius <= 64.) { continue; }
+                let kernel = quantized_tent_kernel(f64::from(radius)).unwrap();
+                for (i, weight) in kernel.iter().enumerate().skip(1) {
+                    assert_eq!(side(radius, i as u32), *weight, "radius {radius} offset {i}");
+                    assert_eq!(side_limb(radius, i as u32), *weight, "limb radius {radius} offset {i}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn endpoint_mix_keeps_each_authored_radius_image() {
         let rect = Rect::new(0, 0, 8, 1);
