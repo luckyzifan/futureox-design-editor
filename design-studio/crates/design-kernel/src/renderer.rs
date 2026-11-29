@@ -5205,6 +5205,7 @@ impl Painter<'_> {
             } else if fx.kind == "blur" {
                 let blur_filter = self.blur_filter(fx.blur_radius() * scale);
                 let compatible = self.compatible;
+                let figma_profile = self.profile == crate::fidelity::RasterProfile::Figma;
                 let correct_export_ties = fx.gradient_blur.is_none()
                     && self.compatible
                     && self.profile == crate::fidelity::RasterProfile::Figma
@@ -5227,6 +5228,11 @@ impl Painter<'_> {
                         // Correct half-code ties on the layer before later
                         // siblings and clips composite with the device samples.
                         effects::figma_portable_layer_blur(source)
+                    } else if compatible && figma_profile && n.blend != "pass-through" {
+                        // Flat interiors in the root PNGs are this device-lattice
+                        // dither, not the unrounded byte. Pass-through keeps the
+                        // backdrop composite on the undithered tent.
+                        effects::portable_tent_blur_dithered(&source, fx.blur_radius() * scale)
                     } else {
                         blur_filter.apply(&source)
                     }

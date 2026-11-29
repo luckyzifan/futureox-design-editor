@@ -261,7 +261,7 @@ pub fn tent_blur_edge(
     radius: f64,
     clamp_edges: bool,
 ) -> Result<Surface, String> {
-    tent_blur_impl(surface.try_clone()?, radius, clamp_edges, false, false, [None; 2])
+    tent_blur_impl(surface.try_clone()?, radius, clamp_edges, false, false, [None; 2], false)
 }
 pub const TENT_WEIGHT_SCALE: u32 = 1 << 24;
 /// Symmetric Q24 coefficients with exact unit mass. The same bytes are uploaded
@@ -303,6 +303,23 @@ pub(crate) fn portable_tent_blur_with_trailing_samples(
         radius > 0. && radius <= 512. && radius.fract() != 0.,
         false,
         trailing_samples,
+        false,
+    )
+}
+
+/// Final-pass RGB dither for an opaque flat color, on the device lattice
+/// already used by saturated radius-1 layer blur. Fractional halo samples
+/// stay on the tent bytes.
+pub fn portable_tent_blur_dithered(surface: &Surface, radius: f64) -> Result<Surface, String> {
+    let radius = f64::from(radius as f32);
+    tent_blur_impl(
+        surface.try_clone()?,
+        radius,
+        false,
+        radius > 0. && radius <= 512. && radius.fract() != 0.,
+        false,
+        [None; 2],
+        true,
     )
 }
 pub fn linear_tent_blur(
@@ -326,6 +343,7 @@ fn tent_blur_impl(
     portable: bool,
     linear: bool,
     trailing_samples: [Option<&[Pixel]>; 2],
+    dither: bool,
 ) -> Result<Surface, String> {
     if radius <= 0. {
         return Ok(current);
@@ -545,6 +563,23 @@ fn tent_blur_impl(
                         (q + u32::from(r > 0x800000 || (r == 0x800000 && q % 2 == 1))) as f32 / 255.
                     }));
                 } else {
+                    let mut bytes = bytes;
+                    if dither && !horizontal {
+                        let noise = crate::figma_gradient::dither_offset([
+                            (rect.x + line).rem_euclid(512) as u32,
+                            (rect.y + at).rem_euclid(512) as u32,
+                        ]).map_err(|error| error.to_string())? as f64 * 255.;
+                        let opaque = (bytes[3] - 255.).abs() < 1e-4;
+                        let flat = opaque && (0..3).all(|channel| {
+                            let nearest = bytes[channel].round();
+                            (bytes[channel] - nearest).abs() < 1e-4 && nearest > 0. && nearest < 255.
+                        });
+                        if flat {
+                            for channel in 0..3 {
+                                bytes[channel] = (bytes[channel].round() + noise).clamp(0., 255.);
+                            }
+                        }
+                    }
                     current.pixels[index] = Pixel(bytes.map(|b| b.round_ties_even() as f32 / 255.));
                 }
             }
@@ -1764,9 +1799,10 @@ fn blur_shadow_alpha(alpha: Surface, filter: BlurFilter) -> Result<Surface, Stri
                 radius > 0. && radius <= 512. && radius.fract() != 0.,
                 false,
                 [None; 2],
+                false,
             )
         }
-        BlurFilter::IntegratedTent(radius) => tent_blur_impl(alpha, radius, false, false, false, [None; 2]),
+        BlurFilter::IntegratedTent(radius) => tent_blur_impl(alpha, radius, false, false, false, [None; 2], false),
         BlurFilter::LinearTent(radius) => linear_tent_blur_owned(alpha, radius, false),
     }
 }
@@ -2881,7 +2917,7 @@ mod figma_layer_half_up_tests {
             }
         }
         for radius in [1.0, 1.0039999485015869, 1.332, 2.0, 4.0] {
-            let linear = tent_blur_impl(source.try_clone().unwrap(), radius, false, false, true, [None; 2]).unwrap();
+            let linear = tent_blur_impl(source.try_clone().unwrap(), radius, false, false, true, [None; 2], false).unwrap();
             for y in 0..8 {
                 for x in 0..16 {
                     let got = unrounded_tent_pixel(&source, radius, x, y);
