@@ -161,7 +161,8 @@ export function bindPosePreparationPort(port,worker,current,retire){
   const {id,lane,method,args,cancellable,diagnostics}=data??{}
   if(active||!Number.isSafeInteger(id)||id<=last||lane!=='interaction'||
      !['apply_interaction_transforms','apply_document_patch_with_damage','compile_gpu_packet'].includes(method)||
-     !Array.isArray(args)||args.length!==1||typeof args[0]!=='string'){
+     !Array.isArray(args)||typeof args[0]!=='string'||
+     (args.length!==1&&!(method==='compile_gpu_packet'&&args.length===2&&args[1]===2))){
    port.postMessage({id,error:'Invalid terminal preparation request'});return
   }
   active=last=id

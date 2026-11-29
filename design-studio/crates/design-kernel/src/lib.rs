@@ -490,14 +490,30 @@ mod wasm {
     /// Undo the optional native IPC encoding before interpreting any FGSC
     /// fields. The expanded pose retains the existing 32 MiB capture limit.
     #[wasm_bindgen]
-    pub fn unpack_native_pose_packet(bytes: &[u8], size: usize) -> Result<Vec<u8>, JsValue> {
+    pub fn unpack_native_pose_packet(
+        bytes: &[u8], size: usize, split: Option<usize>,
+    ) -> Result<Vec<u8>, JsValue> {
         if !(262_144..=33_554_432).contains(&size) || bytes.len() >= size {
             return Err(JsValue::from_str("Invalid native pose packet size"));
         }
-        let packet = lz4_flex::block::decompress(bytes, size)
-            .map_err(|_| JsValue::from_str("Invalid packed native pose packet"))?;
-        if packet.len() != size {
-            return Err(JsValue::from_str("Packed native pose length changed"));
+        if split.is_some_and(|at| at == 0 || at >= bytes.len()) {
+            return Err(JsValue::from_str("Invalid native pose block boundary"));
+        }
+        let mut packet = vec![0; size];
+        let decode = |block: &[u8], output: &mut [u8]| -> Result<(), JsValue> {
+            let written = lz4_flex::block::decompress_into(block, output)
+                .map_err(|_| JsValue::from_str("Invalid packed native pose packet"))?;
+            if written != output.len() {
+                return Err(JsValue::from_str("Packed native pose length changed"));
+            }
+            Ok(())
+        };
+        if let Some(at) = split {
+            let (first, second) = packet.split_at_mut(size / 2);
+            decode(&bytes[..at], first)?;
+            decode(&bytes[at..], second)?;
+        } else {
+            decode(bytes, &mut packet)?;
         }
         Ok(packet)
     }

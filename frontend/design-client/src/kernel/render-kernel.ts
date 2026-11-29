@@ -132,13 +132,15 @@ export class RenderKernel {
           rasterProfile: colorManagement ? 'figma' : 'analytic', colorManagement }))
         this.settings = reply.settings
       }
-      if (reply.unpackedPoseBytes !== undefined) {
-        const size = reply.unpackedPoseBytes
-        if (method !== 'compile_gpu_packet' || this.lane !== 'interaction' ||
+      const { unpackedPoseBytes: size, packedPoseSplit: split } = reply
+      if (size !== undefined || split !== undefined) {
+        if (method !== 'compile_gpu_packet' || this.lane !== 'interaction' || size === undefined ||
             !(reply.value instanceof Uint8Array) || !Number.isSafeInteger(size) ||
-            size < 262_144 || size > 33_554_432 || reply.value.length >= size)
+            size < 262_144 || size > 33_554_432 || reply.value.length >= size ||
+            (split !== undefined && (args[1] !== 2 || !Number.isSafeInteger(split) ||
+              split <= 0 || split >= reply.value.length)))
           throw Error('Invalid packed native pose reply')
-        return unpack_native_pose_packet(reply.value, size) as T
+        return unpack_native_pose_packet(reply.value, size, split) as T
       }
       return reply.value as T
     }
@@ -260,15 +262,19 @@ export class RenderKernel {
   private async compileFrame(options:string, revision:number, signal?:AbortSignal, transport: ScenePacketTransport = 'exact') {
     const lease=this.resources.capture(),owner=this.contentOwner
     try {
-const acknowledgement = lease.acknowledgement
+      const acknowledgement = lease.acknowledgement
       const { clippedPoseEncoding, ...renderOptions } = JSON.parse(options)
+      const clippedNativePose = this.preparation &&
+        (clippedPoseEncoding === 'resources' || clippedPoseEncoding === 'inline')
       const reuseCurves = transport === 'curves' || transport === 'confirmed-curves' && this.resources.hasCurvePrograms
-      const frameResources = this.preparation && (clippedPoseEncoding === 'resources' || clippedPoseEncoding === 'inline')
+      const frameResources = clippedNativePose
         ? { ...acknowledgement, curvePrograms: clippedPoseEncoding === 'resources', clippedPoseTransport: true }
         : transport === 'exact' ? acknowledgement
         : { ...acknowledgement, sceneLz4: true, ...(reuseCurves ? { curvePrograms: true } : {}) }
       const request=JSON.stringify({...renderOptions,frameResources})
-      const bytes=await this.call<Uint8Array>('compile_gpu_packet',[request],signal)
+      // Advertise support for two independent LZ4 blocks on the clipped lane.
+      const args = clippedNativePose ? [request, 2] : [request]
+      const bytes=await this.call<Uint8Array>('compile_gpu_packet',args,signal)
       const scene=decodeScenePacket(bytes,revision===this.revision&&!this.pendingMutations?this.resources:undefined,lease)
       bindContentOwner(scene,owner,pixelSourceContract(renderOptions))
       return bytes
