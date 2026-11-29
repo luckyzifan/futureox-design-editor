@@ -3,6 +3,8 @@ import { assertDocumentStructure } from './document-capacity'
 import { hasSchema15Features } from './schema-features'
 import { validateRepeat, validateRepeatDocument, type RepeatTransform } from './repeat-transforms'
 import { hasLogic, validateLogicActions } from './prototype-logic'
+import { hasExtendedPrototypeTriggers, isPrototypeTrigger, normalizePrototypeKey, PROTOTYPE_TRIGGER_SCHEMA } from './prototype-triggers'
+export { hasExtendedPrototypeTriggers, PROTOTYPE_TRIGGER_SCHEMA } from './prototype-triggers'
 import { validateFdCompatibility, type FdCompatibility } from './fd-extensions'
 import { validateVectorBrush } from './vector-brush'
 import { validStroke, validProfiles } from './stroke-profile'
@@ -198,7 +200,7 @@ export function hasSchema33Features(d: DesignDocument): boolean {
 }
 export function hasSchema20Features(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
   const action = (a: import('./prototype').PrototypeAction): boolean => a.transitionStyle !== undefined || !!a.thenActions?.some(action) || !!a.elseActions?.some(action)
-  if (Object.values(d.prototype?.interactions||{}).some(es=>es.some(e=>e.actions.some(action)))) return true
+  if (Object.values(d.prototype?.interactions||{}).some(es=>es.some(e=>e.actions.some(action) || !!e.endActions?.some(action)))) return true
   const style = (s: any) => s?.verticalAlign !== undefined && s.verticalAlign !== 'top'
   const runs = (r: any) => Array.isArray(r) && r.some(r=>r?.paragraph != null)
   return nodes.some(n => style(n.textStyle) || runs(n.textRuns) ||
@@ -553,7 +555,7 @@ export type DesignDocument = {
   rasterProfile?: 'analytic' | 'figma' | 'figmaSoftware'
   fonts?: Record<string, { family: string; data: string; index?: number; postscript?: string }>
   animations?: AnimationClip[]
-  schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36
+  schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37
   id: string
   name: string
   pages: Page[]
@@ -901,7 +903,7 @@ export type DocumentValidationScope = { pageId: string; ids: readonly string[] }
 export function validateDocument(value: unknown, scope?: DocumentValidationScope): DesignDocument {
   if (
     !isObject(value) ||
-    ![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36].includes(value.schemaVersion as number) ||
+    ![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37].includes(value.schemaVersion as number) ||
     typeof value.id !== 'string' ||
     typeof value.name !== 'string' ||
     !Array.isArray(value.pages) ||
@@ -914,6 +916,8 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
     if (d.schemaVersion < PROTOTYPE_FLOW_SCHEMA) throw new Error('多原型流程需要设计文件版本 35')
     validatePrototypeFlows(d, d.prototype.flows)
   }
+  if (hasExtendedPrototypeTriggers(d) && d.schemaVersion < PROTOTYPE_TRIGGER_SCHEMA)
+    throw new Error('扩展原型触发器需要设计文件版本 37')
   // Reuse one local enumeration while retaining every validation below.
   // This is not a cached validity certificate for mutable document objects.
   // A page scope validates the edited nodes only. The caller has already proved
@@ -969,8 +973,16 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
   // Mirror scene::Document::validate and animation::validate schema gates.
   // This pre-initialization boundary is not a replacement for full Rust validation.
   for (const events of Object.values(d.prototype?.interactions || {})) for (const event of events) {
+    if (!isPrototypeTrigger(event?.trigger)) throw new Error('无效的原型触发器')
+    if (event.key !== undefined && (event.trigger !== 'key' || normalizePrototypeKey(event.key) !== event.key))
+      throw new Error('无效的原型按键')
+    if (event.trigger === 'key' && event.key === undefined) throw new Error('无效的原型按键')
+    if (event.endActions !== undefined && event.trigger !== 'while-hovering' && event.trigger !== 'while-pressing')
+      throw new Error('悬停或按住的结束动作不能挂在一次性触发器上')
     if (hasLogic(event.actions) && d.schemaVersion < 15) throw new Error('Prototype logic requires schema 15')
+    if (event.endActions && hasLogic(event.endActions) && d.schemaVersion < 15) throw new Error('Prototype logic requires schema 15')
     validateLogicActions(d, event.actions)
+    if (event.endActions) validateLogicActions(d, event.endActions)
   }
   if (d.schemaVersion < 4 && (d.designSystem != null || d.prototype != null))
     throw new Error('设计系统和原型需要设计文件版本 4')

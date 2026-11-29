@@ -87,7 +87,7 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
     for (const [id, events] of Object.entries(source.prototype.interactions)) {
       if (!ids.has(id)) continue
       target.prototype.interactions[ids.get(id)!] = cloneValue(events).map(event => {
-        for (const action of allActions(event.actions))
+        for (const action of [...allActions(event.actions), ...allActions(event.endActions || [])])
           if (action.target && ['navigate', 'overlay', 'scroll-to', 'change-to'].includes(action.kind))
             action.target = ids.get(action.target) || action.target
         return event

@@ -4550,6 +4550,8 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
                     }],
                     delay_ms: 0,
                     condition: None,
+                    key: None,
+                    end_actions: None,
                 });
         }
         if !notes.is_empty()
@@ -12423,6 +12425,8 @@ mod tests {
                     }],
                     delay_ms: 0,
                     condition: None,
+                    key: None,
+                    end_actions: None,
                 }],
             )]
             .into_iter()

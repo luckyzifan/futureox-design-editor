@@ -20,7 +20,7 @@ test('component sets map to frames and unsupported shapes or tables are named', 
   }, sink)).toBe('frame')
 })
 
-test('plaintext code blocks and prototype clicks stay non-executable receipts', () => {
+test('plaintext code blocks stay executable and prototype clicks become playable', () => {
   const sink = warnings()
   const receipts: FigReceipts = new Map()
   const code = node('group')
@@ -35,11 +35,11 @@ test('plaintext code blocks and prototype clicks stay non-executable receipts', 
   const ids = new Map([['1:3', layer.id]])
   importFigPrototype(records, ids, doc, receipts)
   parkFigReceipts(doc, receipts)
-  const stored = (doc.designSystem?.sketchContainers?.nodeMetadata as Record<string, { format: string; bindings: { prototypeFlow: string } }>)[layer.id]
-  expect(stored.format).toBe('fig')
-  expect(JSON.parse(stored.bindings.prototypeFlow)).toEqual([{
-    trigger: 'ON_CLICK', destinationId: layer.id, navigation: 'NAVIGATE', transition: null, duration: 0.3,
+  expect(doc.prototype?.interactions[layer.id]).toEqual([{
+    trigger: 'click', actions: [{ kind: 'navigate', target: layer.id, durationMs: 300 }],
   }])
+  const stored = (doc.designSystem?.sketchContainers?.nodeMetadata as Record<string, { bindings?: { prototypeFlow?: string } }> | undefined)?.[layer.id]
+  expect(stored?.bindings?.prototypeFlow).toBeUndefined()
   expect(layer.bindings).toBeUndefined()
   doc.schemaVersion = 4
   expect(() => validateDocument(doc)).not.toThrow()

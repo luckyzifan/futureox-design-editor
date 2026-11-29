@@ -47,6 +47,7 @@ pub mod fidelity;
 #[cfg(any(test, feature = "frame-split-profile"))]
 pub mod frame_split_profile;
 pub mod fig;
+pub mod fig_prototype;
 pub mod figma_gradient;
 pub mod figma_sampling;
 pub mod figma_rotation;

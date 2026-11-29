@@ -10,6 +10,12 @@ function triggerOf(event: Interaction) {
     case 'click': return { type: 'ON_CLICK' }
     case 'hover': return { type: 'MOUSE_ENTER', delay: 0, deprecatedVersion: false }
     case 'leave': return { type: 'MOUSE_LEAVE', delay: 0, deprecatedVersion: false }
+    case 'drag': return { type: 'ON_DRAG' }
+    case 'mouse-down': return { type: 'MOUSE_DOWN', delay: 0, deprecatedVersion: false }
+    case 'mouse-up': return { type: 'MOUSE_UP', delay: 0, deprecatedVersion: false }
+    case 'while-hovering': return { type: 'ON_HOVER', delay: 0, deprecatedVersion: false }
+    case 'while-pressing': return { type: 'ON_PRESS', delay: 0, deprecatedVersion: false }
+    case 'key': return { type: 'ON_KEY_DOWN', keyCodes: event.key === 'Enter' ? [13] : [] }
     case 'after-delay': return { type: 'AFTER_TIMEOUT', timeout: event.delayMs ?? 0 }
   }
 }

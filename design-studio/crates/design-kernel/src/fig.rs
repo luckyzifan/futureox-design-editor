@@ -1858,43 +1858,8 @@ impl FigImporter {
             }
         }
 
-        // prototype interactions (schema field name is prototypeInteractions;
-        // `reactions` does not exist in any fig-kiwi schema generation)
-        if let Some(interactions) = change
-            .get("prototypeInteractions")
-            .and_then(Value::as_array)
-        {
-            let mut flows = Vec::new();
-            for interaction in interactions {
-                if bool_of(interaction, "isDeleted").unwrap_or(false) {
-                    continue;
-                }
-                let trigger = interaction
-                    .get("event")
-                    .and_then(|ev| str_of(ev, "interactionType"))
-                    .unwrap_or("ON_CLICK");
-                for action in interaction
-                    .get("actions")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                {
-                    flows.push(serde_json::json!({
-                        "trigger": trigger,
-                        "destinationId": action.get("transitionNodeID").map(guid_string),
-                        "navigation": str_of(action, "navigationType"),
-                        "transition": str_of(action, "transitionType"),
-                        "duration": action.get("transitionDuration").and_then(Value::as_f64),
-                    }));
-                }
-            }
-            if !flows.is_empty() {
-                node.bindings.insert(
-                    "prototypeFlow".into(),
-                    serde_json::to_string(&flows).unwrap_or_default(),
-                );
-            }
-        }
+        // Prototype reactions are assembled after node ids exist. See
+        // fig_prototype::install_fig_prototype. `reactions` is not a kiwi field.
 
         match fig_type {
             "TEXT" | "TABLE_CELL" => self.import_text(&mut node, change, untranslated),
@@ -3394,7 +3359,9 @@ pub fn document_from_canvas(
         }
     }
     doc.nodes = nodes.into();
-    let mut document_notes = Vec::new();
+    let prototype = crate::fig_prototype::install_fig_prototype(&mut doc, &records);
+    let mut document_notes = prototype.notes;
+    let prototype_floor = prototype.schema_floor;
     document::import_styles(&mut doc, &records, &importer, &mut document_notes)?;
     components::import(&mut doc, &records, &importer, &mut document_notes)?;
     normalize_mask_runs(&mut doc)?;
@@ -3506,7 +3473,7 @@ pub fn document_from_canvas(
         doc.design_system.get_or_insert_with(Default::default).sketch_containers
             .insert("textSourceLayouts".into(), Value::Object(text_layouts));
     }
-    version = version.max(components::schema_floor(&doc));
+    version = version.max(components::schema_floor(&doc)).max(prototype_floor);
     document::raise_schema(&doc, &mut version);
     doc.schema_version = version;
     doc.validate().map_err(|e| Error::Unsupported(format!("imported document: {e}")))?;
@@ -5454,6 +5421,60 @@ mod tests {
         }
 
         // ---------------- prototype ----------------
+
+        #[test]
+        fn two_flow_starts_and_instant_click_navigate_are_playable() {
+            let changes = vec![
+                json!({
+                    "guid": guid(0, 1), "phase": "CREATED", "type": "CANVAS", "name": "Page 1",
+                    "parentIndex": {"guid": guid(0, 0), "position": ""},
+                }),
+                {
+                    let mut frame = base_change("FRAME", 1, 2);
+                    frame["name"] = json!("Frame 2");
+                    frame["size"] = json!({"x": 125.0, "y": 100.0});
+                    frame["parentIndex"]["position"] = json!("!");
+                    frame["prototypeStartingPoint"] = json!({"name": "Details QA", "description": "", "position": "!"});
+                    frame["prototypeInteractions"] = json!([{
+                        "event": {"interactionType": "ON_CLICK"},
+                        "actions": [{
+                            "transitionNodeID": guid(1, 3),
+                            "connectionType": "INTERNAL_NODE",
+                            "navigationType": "NAVIGATE",
+                            "transitionType": "INSTANT_TRANSITION",
+                            "transitionDuration": 0.0
+                        }]
+                    }]);
+                    frame
+                },
+                {
+                    let mut frame = base_change("FRAME", 1, 3);
+                    frame["name"] = json!("Frame 3");
+                    frame["size"] = json!({"x": 100.0, "y": 80.0});
+                    frame["parentIndex"]["position"] = json!("\"");
+                    frame["prototypeStartingPoint"] = json!({"name": "Flow 1", "description": "", "position": "\""});
+                    frame
+                },
+            ];
+            let doc = document_from_canvas(&json!({"nodeChanges": changes}), BTreeMap::new(), Vec::new()).unwrap();
+            assert!(doc.validate().is_ok(), "{:?}", doc.validate());
+            let flows = doc.prototype.as_ref().unwrap().flows.as_ref().unwrap();
+            assert_eq!(flows[0].name, "Details QA");
+            assert_eq!(flows[0].start_node, "fig-1-2");
+            assert_eq!(flows[1].name, "Flow 1");
+            assert_eq!(flows[1].start_node, "fig-1-3");
+            let click = &doc.prototype.as_ref().unwrap().interactions["fig-1-2"][0];
+            assert_eq!(click.trigger, "click");
+            assert_eq!(click.actions[0].target.as_deref(), Some("fig-1-3"));
+            assert_eq!(click.actions[0].transition_style.as_deref(), Some("none"));
+            assert!(doc.schema_version >= 35);
+            assert!(source_note(&doc, node_of(&doc, 1, 2), "prototypeFlow").is_none());
+            let encoded = crate::binfmt::encode_authored_json(&serde_json::to_string(&doc).unwrap()).unwrap();
+            let reopened = crate::binfmt::decode(&encoded).unwrap();
+            assert_eq!(reopened.prototype, doc.prototype);
+            assert_eq!(reopened.nodes["fig-1-2"].width, 125.);
+            assert_eq!(reopened.nodes["fig-1-3"].height, 80.);
+        }
 
         #[test]
         fn prototype_interactions_bind_with_schema_field_names() {

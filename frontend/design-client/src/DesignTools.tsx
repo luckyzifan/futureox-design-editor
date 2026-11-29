@@ -1,6 +1,7 @@
 import { PrototypeLogicBuilder } from './PrototypeLogicBuilder'
 import { interactionsHeading, libraryPublishedLine, saveStyleButton, useProfessionalDialogText } from './professional-dialog-messages'
 import { hasLogic } from './prototype-logic'
+import { normalizePrototypeKey, type PrototypeTrigger } from './prototype-triggers'
 import { validatePrototype } from './automation/interactions'
 import { modalKeyDown } from './modal-keyboard'
 import { VariablesPanel } from './VariablesPanel'
@@ -338,14 +339,100 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                         value={e.trigger}
                         onChange={(ev) =>
                           interaction(i, (e) => {
-                            e.trigger = ev.target.value as Interaction['trigger']
+                            const next = ev.target.value as PrototypeTrigger
+                            e.trigger = next
+                            if (next === 'after-delay') e.delayMs ??= 0
+                            else delete e.delayMs
+                            if (next === 'key') e.key = normalizePrototypeKey(e.key) ?? 'Enter'
+                            else delete e.key
+                            if (next !== 'while-hovering' && next !== 'while-pressing') delete e.endActions
                           })
                         }
                       >
-                        {[['click', '点击'], ['hover', '鼠标移入'], ['leave', '鼠标移出'], ['after-delay', '延迟后']].map(([t, label]) => (
+                        {([
+                          ['click', '点击'],
+                          ['drag', '拖动'],
+                          ['mouse-down', '鼠标按下'],
+                          ['mouse-up', '鼠标松开'],
+                          ['hover', '鼠标移入'],
+                          ['leave', '鼠标移出'],
+                          ['while-hovering', '悬停期间'],
+                          ['while-pressing', '按住期间'],
+                          ['key', '键盘/手柄'],
+                          ['after-delay', '延迟后'],
+                        ] as const).map(([t, label]) => (
                           <option key={t} value={t}>{tr(label)}</option>
                         ))}
                       </select>
+                      {e.trigger === 'key' && (
+                        <>
+                          <input
+                            aria-label={tr('按键')}
+                            readOnly
+                            value={e.key?.startsWith('Gamepad:') ? '' : (e.key || 'Enter')}
+                            onKeyDown={(ev) => {
+                              ev.preventDefault()
+                              ev.stopPropagation()
+                              const key = normalizePrototypeKey(ev.key)
+                              if (key && !key.startsWith('Gamepad:')) interaction(i, (event) => { event.key = key })
+                            }}
+                          />
+                          <input
+                            aria-label={tr('手柄按钮')}
+                            type="number"
+                            min={0}
+                            max={16}
+                            value={e.key?.startsWith('Gamepad:') ? e.key.slice('Gamepad:'.length) : ''}
+                            onChange={(ev) => interaction(i, (event) => {
+                              if (ev.target.value === '') { event.key = 'Enter'; return }
+                              const button = Number(ev.target.value)
+                              if (Number.isInteger(button) && button >= 0 && button <= 16) event.key = `Gamepad:${button}`
+                            })}
+                          />
+                        </>
+                      )}
+                      {(e.trigger === 'while-hovering' || e.trigger === 'while-pressing') && (
+                        <div className="feature-row">
+                          <span>{e.trigger === 'while-hovering' ? tr('移出时') : tr('松开时')}</span>
+                          <button type="button" onClick={() => interaction(i, (event) => { (event.endActions ??= []).push({ kind: 'back' }) })}>
+                            {tr('添加结束动作')}
+                          </button>
+                          {(e.endActions || []).map((endAction, endIndex) => (
+                            <span key={endIndex}>
+                              <select
+                                aria-label={e.trigger === 'while-hovering' ? tr('移出时') : tr('松开时')}
+                                value={endAction.kind}
+                                onChange={(ev) => interaction(i, (event) => {
+                                  const kind = ev.target.value as PrototypeAction['kind']
+                                  event.endActions![endIndex] = {
+                                    kind,
+                                    target: kind === 'navigate' || kind === 'overlay' || kind === 'scroll-to' ? n.id : undefined,
+                                  }
+                                })}
+                              >
+                                {[['back', '返回'], ['close-overlay', '关闭浮层'], ['navigate', '跳转到']].map(([kind, label]) => (
+                                  <option key={kind} value={kind}>{tr(label)}</option>
+                                ))}
+                              </select>
+                              {endAction.kind === 'navigate' && (
+                                <select
+                                  aria-label={tr('动作目标')}
+                                  value={endAction.target || ''}
+                                  onChange={(ev) => interaction(i, (event) => { event.endActions![endIndex].target = ev.target.value })}
+                                >
+                                  {Object.values(doc.nodes).filter(node => node.kind === 'frame').map(node => (
+                                    <option key={node.id} value={node.id}>{node.name}</option>
+                                  ))}
+                                </select>
+                              )}
+                              <button type="button" aria-label={tr('删除结束动作')} onClick={() => interaction(i, (event) => {
+                                event.endActions = event.endActions?.filter((_, index) => index !== endIndex)
+                                if (!event.endActions?.length) delete event.endActions
+                              })}>{tr('删除')}</button>
+                            </span>
+                          ))}
+                        </div>
+                      )}
                       {e.trigger === 'after-delay' && (
                         <input
                           aria-label={tr('延迟毫秒')}

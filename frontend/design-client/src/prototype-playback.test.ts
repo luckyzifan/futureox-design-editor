@@ -34,6 +34,40 @@ test('explicit variable modes and overlay placement persist only in the playback
   expect(prototypeDocument(d, next).designSystem!.variables.duration.values).toEqual({ base: 400, other: 950 })
   expect(d.designSystem!.variables.duration.values.other).toBe(800)
 })
+test('drag, key, and mouse down or up navigate independently of hover end', () => {
+  const { d, a, b } = fixture()
+  d.schemaVersion = 37
+  d.prototype = { interactions: { [a.id]: [
+    { trigger: 'drag', actions: [{ kind: 'navigate', target: b.id, transitionStyle: 'none' }] },
+    { trigger: 'key', key: 'Enter', actions: [{ kind: 'navigate', target: b.id, transitionStyle: 'none' }] },
+    { trigger: 'mouse-down', actions: [{ kind: 'navigate', target: b.id, transitionStyle: 'none' }] },
+    { trigger: 'mouse-up', actions: [{ kind: 'overlay', target: b.id }] },
+    { trigger: 'click', actions: [{ kind: 'navigate', target: b.id, transitionStyle: 'none' }] },
+    { trigger: 'hover', actions: [{ kind: 'scroll-to', target: b.id }] },
+    { trigger: 'leave', actions: [{ kind: 'close-overlay' }] },
+    { trigger: 'while-hovering', actions: [{ kind: 'navigate', target: b.id, transitionStyle: 'none' }], endActions: [{ kind: 'back' }] },
+    { trigger: 'while-pressing', actions: [{ kind: 'overlay', target: b.id }], endActions: [{ kind: 'close-overlay' }] },
+    { trigger: 'after-delay', delayMs: 40, actions: [{ kind: 'navigate', target: b.id, transitionStyle: 'none' }] },
+  ] } }
+  const state = initialPrototype(d)
+  expect(prototypeEvent(d, state, a.id, 'drag').current).toBe(b.id)
+  expect(prototypeEvent(d, state, a.id, 'key', undefined, { key: 'Enter' }).current).toBe(b.id)
+  expect(prototypeEvent(d, state, a.id, 'key', undefined, { key: 'a' })).toBe(state)
+  expect(prototypeEvent(d, state, a.id, 'mouse-down').current).toBe(b.id)
+  expect(prototypeEvent(d, state, a.id, 'mouse-up').overlays).toEqual([b.id])
+  expect(prototypeEvent(d, state, a.id, 'click').current).toBe(b.id)
+  expect(prototypeEvent(d, state, a.id, 'hover').scrollTarget).toBe(b.id)
+  expect(prototypeEvent(d, state, a.id, 'leave').overlays).toEqual([])
+  const hovered = prototypeEvent(d, state, a.id, 'while-hovering')
+  expect(hovered.current).toBe(b.id)
+  const ended = prototypeEvent(d, hovered, a.id, 'while-hovering', { trigger: 'while-hovering', actions: [{ kind: 'back' }] })
+  expect(ended.current).toBe(a.id)
+  const pressed = prototypeEvent(d, state, a.id, 'while-pressing')
+  expect(pressed.overlays).toEqual([b.id])
+  const released = prototypeEvent(d, pressed, a.id, 'while-pressing', { trigger: 'while-pressing', actions: [{ kind: 'close-overlay' }] })
+  expect(released.overlays).toEqual([])
+  expect(prototypeEvent(d, state, a.id, 'after-delay').current).toBe(b.id)
+})
 test('unbound hover events do not restart a transition or dirty the render document', () => {
   const { d, a } = fixture(), state = initialPrototype(d)
   expect(prototypeEvent(d, state, a.id, 'hover')).toBe(state)

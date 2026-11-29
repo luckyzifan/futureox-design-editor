@@ -1,6 +1,7 @@
 import type { Editor } from './engine'
 import type { DesignDocument } from './model'
 import type { Interaction, PrototypeAction, PrototypeEasing, PrototypeOverflow, PrototypeTransitionStyle } from './prototype'
+import { normalizePrototypeKey } from './prototype-triggers'
 import { isSketchHotspot } from './sketch-hotspot'
 import { usePropertyText } from './property-interface-messages'
 import { DraftInput } from './DraftInput'
@@ -26,8 +27,14 @@ function validTiming(raw: string, limit: number) {
 
 const triggers: readonly { value: Interaction['trigger']; zh: string; en: string }[] = [
   { value: 'click', zh: '单击时', en: 'On click' },
+  { value: 'drag', zh: '拖动时', en: 'On drag' },
+  { value: 'mouse-down', zh: '鼠标按下', en: 'Mouse down' },
+  { value: 'mouse-up', zh: '鼠标松开', en: 'Mouse up' },
   { value: 'hover', zh: '悬停时', en: 'On hover' },
   { value: 'leave', zh: '离开时', en: 'On leave' },
+  { value: 'while-hovering', zh: '悬停期间', en: 'While hovering' },
+  { value: 'while-pressing', zh: '按住期间', en: 'While pressing' },
+  { value: 'key', zh: '键盘/手柄', en: 'Key/Gamepad' },
   { value: 'after-delay', zh: '延迟后', en: 'After delay' },
 ]
 
@@ -183,10 +190,35 @@ export function SketchInteractionPanel({ editor, doc, selection, armed }: {
           event.trigger = next
           if (next === 'after-delay') event.delayMs ??= 500
           else delete event.delayMs
+          if (next === 'key') event.key = normalizePrototypeKey(event.key) ?? 'Enter'
+          else delete event.key
+          if (next !== 'while-hovering' && next !== 'while-pressing') delete event.endActions
         })
       }}>
       {triggers.map(item => <option key={item.value} value={item.value}>{english ? item.en : item.zh}</option>)}
     </select></label>
+    {trigger === 'key' && <label>{english ? 'Key' : '按键'}<input aria-label={english ? 'Key' : '按键'} readOnly value={event?.key?.startsWith('Gamepad:') ? '' : (event?.key || 'Enter')}
+      onKeyDown={change => {
+        change.preventDefault()
+        const key = normalizePrototypeKey(change.key)
+        if (!key || key.startsWith('Gamepad:')) return
+        update('修改交互触发', (_draft, current) => { if (current) current.key = key })
+      }} /></label>}
+    {(trigger === 'while-hovering' || trigger === 'while-pressing') && <label>{english ? 'When it ends' : '结束时'}<select
+      aria-label={english ? 'When it ends' : '结束时'}
+      value={event?.endActions?.[0]?.kind ?? ''}
+      onChange={change => {
+        const kind = change.currentTarget.value
+        update('修改交互触发', (_draft, current) => {
+          if (!current) return
+          if (!kind) delete current.endActions
+          else current.endActions = [{ kind: kind as 'back' | 'close-overlay' }]
+        })
+      }}>
+      <option value="">{english ? 'No extra action' : '无额外动作'}</option>
+      <option value="back">{english ? 'Go back' : '返回'}</option>
+      <option value="close-overlay">{english ? 'Close overlay' : '关闭浮层'}</option>
+    </select></label>}
     {trigger === 'after-delay' && <label>{delayLabel}<DraftInput key={layer.id} editor={editor}
       type="number" aria-label={delayLabel} min={0} max={600000} step={100}
       disabled={!action} value={String(event?.delayMs ?? 0)}
