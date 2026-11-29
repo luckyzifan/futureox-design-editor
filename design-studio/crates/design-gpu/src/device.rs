@@ -63,6 +63,10 @@ pub struct NativeGpu {
     over: wgpu::RenderPipeline,
     solid: wgpu::RenderPipeline,
     solid_over: wgpu::RenderPipeline,
+    /// One solid batch writing all four coherent sample planes as MRT targets.
+    solid_planes: wgpu::RenderPipeline,
+    /// Identical seed content for all four coherent sample planes in one pass.
+    planes_paint: wgpu::RenderPipeline,
     slide_layout: wgpu::BindGroupLayout,
     slide_box: wgpu::ComputePipeline,
     errors: Arc<Mutex<Vec<String>>>,
@@ -84,6 +88,9 @@ pub struct NativeGpu {
     image_generation: std::cell::Cell<u64>,
     image_domain: Option<ImageDomain>,
     ledger: GpuMemoryLedger,
+    /// Render-pass count of the last public [`Self::render`], for draw/pass
+    /// evidence in hardware tests and benchmarks.
+    last_passes: std::cell::Cell<usize>,
 }
 
 enum FloatPaintPipelines {
@@ -170,6 +177,59 @@ fn create_vector_pipeline(
                 blend: over.then_some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                 write_mask: wgpu::ColorWrites::ALL,
             })],
+        }),
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// Four coherent sample planes as one MRT render target set. The batch variant
+/// uses the same premultiplied source-over blend as the byte solid batch, so a
+/// zero source keeps the destination exactly (the MRT equivalent of discard)
+/// and a colour source blends identically to the single-target pass it
+/// replaces. The seed variant overwrites all planes with the identical
+/// background content the four single-target clears used to write.
+fn create_planes_pipeline(
+    device: &wgpu::Device,
+    module: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    batch: bool,
+) -> wgpu::RenderPipeline {
+    let target = wgpu::ColorTargetState {
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        blend: batch.then_some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+        write_mask: wgpu::ColorWrites::ALL,
+    };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(if batch {
+            "Vector solid sample planes"
+        } else {
+            "Vector sample plane seeds"
+        }),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some(if batch { "solidQuad" } else { "quad" }),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some(if batch {
+                "solidPlanesFragment"
+            } else {
+                "fragmentPlanes"
+            }),
+            compilation_options: Default::default(),
+            targets: &[
+                Some(target.clone()),
+                Some(target.clone()),
+                Some(target.clone()),
+                Some(target),
+            ],
         }),
         primitive: Default::default(),
         depth_stencil: None,
@@ -338,6 +398,18 @@ impl NativeGpu {
         let over = pipeline(false, true, wgpu::TextureFormat::Rgba8Unorm, false, None);
         let solid = pipeline(true, false, wgpu::TextureFormat::Rgba8Unorm, false, None);
         let solid_over = pipeline(true, true, wgpu::TextureFormat::Rgba8Unorm, false, None);
+        let planes_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Vector solid sample planes"),
+            bind_group_layouts: &[Some(&layout), Some(&solid_layout)],
+            ..Default::default()
+        });
+        let solid_planes = create_planes_pipeline(&device, &byte_module, &planes_layout, true);
+        let paint_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Vector sample plane seeds"),
+            bind_group_layouts: &[Some(&layout)],
+            ..Default::default()
+        });
+        let planes_paint = create_planes_pipeline(&device, &byte_module, &paint_layout, false);
         let float_paint = if info.backend == wgpu::Backend::Metal {
             // Metal emits a fragment variant synchronously. Keep the module
             // and bindings ready, then compile only the passes this frame
@@ -425,6 +497,8 @@ impl NativeGpu {
             byte_area,
             solid,
             solid_over,
+            solid_planes,
+            planes_paint,
             slide_layout,
             slide_box,
             errors,
@@ -441,6 +515,7 @@ impl NativeGpu {
             image_generation: std::cell::Cell::new(0),
             image_domain: None,
             ledger: GpuMemoryLedger::default(),
+            last_passes: std::cell::Cell::new(0),
         })
     }
     fn float_paint_pipeline(&self, raw_mode: f32) -> Result<&wgpu::RenderPipeline, String> {
@@ -522,6 +597,12 @@ impl NativeGpu {
     pub fn description(&self) -> &AdapterDescription {
         &self.description
     }
+    /// Render-pass count encoded by the last [`Self::render`] call. Includes
+    /// plane initialisation, layer clears, draws and the final presentation
+    /// copy; the tile-cache sub-frame path reports through [`FrameStats`].
+    pub fn last_render_passes(&self) -> usize {
+        self.last_passes.get()
+    }
     /// Surface for the tile cache to observe asynchronous device errors after
     /// sub-frame compositions without re-entering the device borrow.
     pub(crate) fn check_public_errors(&self) -> Result<(), String> {
@@ -545,6 +626,7 @@ impl NativeGpu {
             return Err("Unsupported GPU command version".into());
         }
         let (frame, output, width, height) = self.compose(scene)?;
+        let passes = frame.stats().passes;
         let encode_ms = started.elapsed().as_secs_f64() * 1000.;
         let wait_started = Instant::now();
         let readback = frame.readback(
@@ -559,6 +641,7 @@ impl NativeGpu {
         result.render_ms = started.elapsed().as_secs_f64() * 1000.;
         result.encode_ms = encode_ms;
         result.readback_ms = wait_started.elapsed().as_secs_f64() * 1000.;
+        self.last_passes.set(passes);
         Ok(result)
     }
 
@@ -640,6 +723,7 @@ pub(crate) struct FrameStats {
     pub commands: usize,
     pub draw_calls: usize,
     pub submissions: usize,
+    pub passes: usize,
     pub peak_texture_bytes: u64,
 }
 struct Texture {
@@ -667,6 +751,7 @@ pub(crate) struct Frame<'a> {
     command_limit: usize,
     draw_calls: usize,
     submissions: usize,
+    passes: usize,
     bytes: u64,
     blank: Surface,
     replay_parameters: Option<usize>,
@@ -691,6 +776,19 @@ impl Drop for LedgerBlob {
 }
 pub(crate) fn floats(data: &[f32]) -> Vec<u8> {
     data.iter().flat_map(|v| v.to_le_bytes()).collect()
+}
+/// Attachment for one coherent sample plane: preserve the destination content
+/// around the batch exactly like the four single-target passes did.
+fn planes_attachment(view: &wgpu::TextureView) -> wgpu::RenderPassColorAttachment<'_> {
+    wgpu::RenderPassColorAttachment {
+        view,
+        depth_slice: None,
+        resolve_target: None,
+        ops: wgpu::Operations {
+            load: wgpu::LoadOp::Load,
+            store: wgpu::StoreOp::Store,
+        },
+    }
 }
 pub(crate) fn parameters(output: Rect, inputs: &[Surface]) -> [f32; 256] {
     let mut u = [0.; 256];
@@ -763,6 +861,7 @@ impl<'a> Frame<'a> {
             command_limit: MAX_COMMANDS,
             draw_calls: 0,
             submissions: 0,
+            passes: 0,
             bytes: 0,
             blank: Surface {
                 id: 0,
@@ -1006,6 +1105,7 @@ impl<'a> Frame<'a> {
     }
     pub fn empty(&mut self, rect: Rect) -> Result<Surface, String> {
         let out = self.acquire(rect)?;
+        self.passes += 1;
         self.encoder
             .as_mut()
             .unwrap()
@@ -1256,6 +1356,7 @@ impl<'a> Frame<'a> {
             explicit_region
         };
         self.commands += 1;
+        self.passes += 1;
         if self.commands > self.command_limit {
             return Err("GPU command work budget exceeded".into());
         }
@@ -1357,6 +1458,151 @@ impl<'a> Frame<'a> {
         pass.set_bind_group(0, &bind, &[]);
         if let (Some(bind), Some((_, count))) = (&solid_bind, instances) {
             pass.set_bind_group(1, bind, &[]);
+            pass.draw(0..6, 0..count);
+        } else {
+            pass.draw(0..3, 0..1);
+        }
+        self.draw_calls += 1;
+        Ok(())
+    }
+    /// One render pass writing the four coherent sample planes as MRT colour
+    /// attachments. The uniform bytes, instance range and bind groups match the
+    /// per-plane `draw` loop this replaces; the fragment stage emits one output
+    /// per plane and the premultiplied blend reproduces both source-over writes
+    /// and the discarded (destination-preserving) samples byte for byte.
+    pub fn draw_instances_planes(
+        &mut self,
+        targets: [Surface; 4],
+        u: [f32; 256],
+        inputs: &[Surface],
+        instances: (u32, u32),
+    ) -> Result<(), String> {
+        if self.floating {
+            return Err("Managed solid batches must use the float paint path".into());
+        }
+        let gpu = self.gpu;
+        self.draw_planes(targets, u, inputs, Some(instances), &gpu.solid_planes)
+    }
+    /// Seed all four coherent sample planes with the same background content in
+    /// one render pass. The four `run(12., …)` seed draws this replaces encoded
+    /// identical uniform bytes and identical fragments, so four identical
+    /// outputs reproduce their per-plane stores exactly.
+    pub fn run_planes(
+        &mut self,
+        mode: f32,
+        rect: Rect,
+        configure: impl FnOnce(&mut [f32; 256]),
+    ) -> Result<Vec<Surface>, String> {
+        let targets = [
+            self.acquire(rect)?,
+            self.acquire(rect)?,
+            self.acquire(rect)?,
+            self.acquire(rect)?,
+        ];
+        let mut u = parameters(rect, &[]);
+        u[16] = mode;
+        configure(&mut u);
+        let gpu = self.gpu;
+        self.draw_planes(targets, u, &[], None, &gpu.planes_paint)?;
+        Ok(targets.to_vec())
+    }
+    fn draw_planes(
+        &mut self,
+        targets: [Surface; 4],
+        mut u: [f32; 256],
+        inputs: &[Surface],
+        instances: Option<(u32, u32)>,
+        pipeline: &wgpu::RenderPipeline,
+    ) -> Result<(), String> {
+        if inputs.iter().any(|s| targets.iter().any(|t| s.id == t.id)) {
+            return Err("GPU texture feedback loop".into());
+        }
+        if targets.iter().any(|t| t.rect != targets[0].rect) {
+            return Err("MRT sample planes must share one rectangle".into());
+        }
+        u[240] = f32::from(self.floating);
+        u[253] = f32::from(self.software_raster);
+        u[254] = 9.;
+        u[255] = 19.;
+        self.commands += 1;
+        if self.commands > self.command_limit {
+            return Err("GPU command work budget exceeded".into());
+        }
+        if self.uniforms.len() + 1024 > UNIFORM_BYTES as usize
+            || self.uniforms.len() / 1024 >= COMMANDS_PER_SUBMISSION
+        {
+            self.submit();
+        }
+        let offset = self.uniforms.len() as u64;
+        self.uniforms.extend(floats(&u));
+        let mut entries = vec![
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &self.uniform,
+                    offset,
+                    size: NonZeroU64::new(1024),
+                }),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: self.curves.as_entire_binding(),
+            },
+        ];
+        for (i, binding) in [1, 2, 3, 5].into_iter().enumerate() {
+            let s = inputs.get(i).copied().unwrap_or(self.blank);
+            entries.push(wgpu::BindGroupEntry {
+                binding,
+                resource: wgpu::BindingResource::TextureView(&self.textures[s.id].view),
+            });
+        }
+        let bind = self
+            .gpu
+            .device
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &self.gpu.layout,
+                entries: &entries,
+            });
+        let solid_bind = instances.map(|_| {
+            self.gpu
+                .device
+                .create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: None,
+                    layout: &self.gpu.solid_layout,
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.instances.as_entire_binding(),
+                    }],
+                })
+        });
+        let views = [
+            &self.textures[targets[0].id].view,
+            &self.textures[targets[1].id].view,
+            &self.textures[targets[2].id].view,
+            &self.textures[targets[3].id].view,
+        ];
+        self.passes += 1;
+        let mut pass =
+            self.encoder
+                .as_mut()
+                .unwrap()
+                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("Vector sample planes"),
+                    color_attachments: &[
+                        Some(planes_attachment(views[0])),
+                        Some(planes_attachment(views[1])),
+                        Some(planes_attachment(views[2])),
+                        Some(planes_attachment(views[3])),
+                    ],
+                    ..Default::default()
+                });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &bind, &[]);
+        if let Some(bind) = &solid_bind {
+            pass.set_bind_group(1, bind, &[]);
+        }
+        if let Some((_, count)) = instances {
             pass.draw(0..6, 0..count);
         } else {
             pass.draw(0..3, 0..1);
@@ -1543,6 +1789,7 @@ impl<'a> Frame<'a> {
             commands: self.commands,
             draw_calls: self.draw_calls,
             submissions: self.submissions,
+            passes: self.passes,
             peak_texture_bytes: self.bytes,
         }
     }

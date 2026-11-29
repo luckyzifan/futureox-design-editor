@@ -1462,10 +1462,19 @@ fn displayColor(value:vec4<f32>)->vec4<f32>{
  let x=abs(c);let encoded=select(1.055*pow(x,vec3<f32>(1./2.4))-0.055,12.92*x,x<=vec3<f32>(0.0031308));
  return vec4<f32>(sign(c)*encoded*value.a,value.a);
 }
-@fragment fn fragment(@builtin(position) p:vec4<f32>)->@location(0) vec4<f32>{let value=shade(p.xy+u(0).xy);if(u(60).z>0.5){return displayColor(value);}let mode=i32(u(4).x);if(u(60).x<0.5&&mode!=15&&mode!=16&&mode!=44){return round(clamp(value,vec4<f32>(0),vec4<f32>(1))*255.)/255.;}return value;}
+fn composedFragment(point:vec2<f32>)->vec4<f32>{let value=shade(point+u(0).xy);if(u(60).z>0.5){return displayColor(value);}let mode=i32(u(4).x);if(u(60).x<0.5&&mode!=15&&mode!=16&&mode!=44){return round(clamp(value,vec4<f32>(0),vec4<f32>(1))*255.)/255.;}return value;}
+@fragment fn fragment(@builtin(position) p:vec4<f32>)->@location(0) vec4<f32>{return composedFragment(p.xy);}
+// Identical seed content for all four coherent sample planes in one pass.
+@fragment fn fragmentPlanes(@builtin(position) p:vec4<f32>)->SolidPlanes {
+ let value=composedFragment(p.xy);var out:SolidPlanes;
+ out.plane0=value;out.plane1=value;out.plane2=value;out.plane3=value;
+ return out;
+}
 
 @group(1) @binding(0) var<storage,read> solidData:array<vec4<f32>>;
 struct SolidVertex { @builtin(position) position:vec4<f32>, @location(0) @interpolate(flat) item:u32 }
+// Four coherent sample plane outputs of one MRT solid batch.
+struct SolidPlanes { @location(0) plane0:vec4<f32>, @location(1) plane1:vec4<f32>, @location(2) plane2:vec4<f32>, @location(3) plane3:vec4<f32> }
 @vertex fn solidQuad(@builtin(vertex_index) vertex:u32,@builtin(instance_index) instance:u32)->SolidVertex {
  let corners=array<vec2<f32>,6>(vec2<f32>(0,0),vec2<f32>(1,0),vec2<f32>(0,1),vec2<f32>(0,1),vec2<f32>(1,0),vec2<f32>(1,1));
  let item=u32(u(9).x)+instance*5u;let r=solidData[item+4u];let p=(r.xy+corners[vertex]*r.zw-u(0).xy)/u(0).zw;
@@ -1478,4 +1487,25 @@ struct SolidVertex { @builtin(position) position:vec4<f32>, @location(0) @interp
  if(shapeInfo.w>=2.){let b=solidData[input.item+2u];inside=all(q>=b.xy)&&all(q<b.zw);}
  else {let bands=vec2<f32>(max(0.,shapeInfo.z),select(0.,ceil(r.w/16.),shapeInfo.z>=0.));let w=windingFor(q,shapeInfo.xy,bands);inside=select(w!=0,abs(w)%2!=0,(u32(shapeInfo.w)&1u)!=0u);}
  if(!inside){discard;}return solidData[input.item+3u];
+}
+// Four-plane MRT solid batch. One invocation evaluates the same ordered batch
+// record at the four coherent sample offsets and writes one output per plane;
+// a zero output under premultiplied source-over keeps the destination exactly,
+// which is byte-equivalent to the per-plane discard above.
+fn solidPlaneCovered(q:vec2<f32>,shapeInfo:vec4<f32>,rw:f32,bounds:vec4<f32>)->bool {
+ if(shapeInfo.w>=2.){return all(q>=bounds.xy)&&all(q<bounds.zw);}
+ let bands=vec2<f32>(max(0.,shapeInfo.z),select(0.,ceil(rw/16.),shapeInfo.z>=0.));
+ let w=windingFor(q,shapeInfo.xy,bands);
+ return select(w!=0,abs(w)%2!=0,(u32(shapeInfo.w)&1u)!=0u);
+}
+@fragment fn solidPlanesFragment(input:SolidVertex)->SolidPlanes {
+ let p=input.position.xy+u(0).xy;
+ let offsets=array<vec2<f32>,4>(vec2<f32>(0.375,0.125),vec2<f32>(0.875,0.375),vec2<f32>(0.125,0.625),vec2<f32>(0.625,0.875));
+ let r=solidData[input.item];let shapeInfo=solidData[input.item+1u];let bounds=solidData[input.item+2u];
+ let color=solidData[input.item+3u];let clip=u(4).w>0.5;var out:SolidPlanes;
+ out.plane0=select(vec4<f32>(0),color,(!clip||at(sourceA,p,u(1)).a>=0.5)&&solidPlaneCovered(p-r.xy-0.5+offsets[0],shapeInfo,r.w,bounds));
+ out.plane1=select(vec4<f32>(0),color,(!clip||at(sourceB,p,u(2)).a>=0.5)&&solidPlaneCovered(p-r.xy-0.5+offsets[1],shapeInfo,r.w,bounds));
+ out.plane2=select(vec4<f32>(0),color,(!clip||at(sourceC,p,u(3)).a>=0.5)&&solidPlaneCovered(p-r.xy-0.5+offsets[2],shapeInfo,r.w,bounds));
+ out.plane3=select(vec4<f32>(0),color,(!clip||at(sourceD,p,u(1)).a>=0.5)&&solidPlaneCovered(p-r.xy-0.5+offsets[3],shapeInfo,r.w,bounds));
+ return out;
 }

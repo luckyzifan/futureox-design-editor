@@ -50,6 +50,34 @@ fn rgb(scene: &GpuScene, color: &str) -> Result<[f32; 3], String> {
     let p = Pixel::hex(color, 1.)?;
     Ok([p.0[0], p.0[1], p.0[2]])
 }
+/// Background/checker uniforms shared by the coherent sample-plane seeds and
+/// the SDR fallback. Every plane starts with these exact bytes.
+fn seed_parameters(scene: &GpuScene, color: [f32; 3], checker: [f32; 3], u: &mut [f32; 256]) {
+    if scene.checkerboard && !scene.transparent {
+        u[52..56].copy_from_slice(&[
+            checker[0],
+            checker[1],
+            checker[2],
+            scene.checkerboard_size as f32,
+        ]);
+    }
+    u[48..52].copy_from_slice(&[
+        color[0],
+        color[1],
+        color[2],
+        if scene.transparent {
+            0.
+        } else {
+            scene.colors.get(&scene.background).map_or(1., |c| c[3])
+        },
+    ]);
+    u[44..48].copy_from_slice(&[
+        scene.view.x as f32,
+        scene.view.y as f32,
+        scene.view.zoom as f32,
+        f32::from(scene.grid && !scene.transparent),
+    ]);
+}
 fn batchable(scene: &GpuScene, n: &GpuNode) -> bool {
     n.opacity == 1.
         && n.blend == "normal"
@@ -215,31 +243,23 @@ pub(crate) fn render(
         pack_atlas_pages(&mut c, decoder, &packable)?;
     }
     let color = rgb(scene, &scene.background)?;
-    let mut planes = Vec::new();
-    for _ in 0..if scene.coherent_samples { 4 } else { 1 } {
-        let checker = rgb(scene, "#eeeeee")?;
-        planes.push(c.frame.run(12., scene.extent, &[], |u| {
-            if scene.checkerboard && !scene.transparent {
-                u[52..56].copy_from_slice(&[checker[0], checker[1], checker[2], scene.checkerboard_size as f32]);
-            }
-            u[48..52].copy_from_slice(&[
-                color[0],
-                color[1],
-                color[2],
-                if scene.transparent {
-                    0.
-                } else {
-                    scene.colors.get(&scene.background).map_or(1., |c| c[3])
-                },
-            ]);
-            u[44..48].copy_from_slice(&[
-                scene.view.x as f32,
-                scene.view.y as f32,
-                scene.view.zoom as f32,
-                f32::from(scene.grid && !scene.transparent),
-            ]);
-        })?);
-    }
+    let checker = rgb(scene, "#eeeeee")?;
+    let mut planes = if scene.coherent_samples && !scene.float_compositing {
+        // Byte coherent frames seed all four sample planes with identical
+        // content; one MRT pass stores exactly what the four single-plane
+        // seed draws wrote.
+        c.frame.run_planes(12., scene.extent, |u| {
+            seed_parameters(scene, color, checker, u);
+        })?
+    } else {
+        let mut planes = Vec::new();
+        for _ in 0..if scene.coherent_samples { 4 } else { 1 } {
+            planes.push(c.frame.run(12., scene.extent, &[], |u| {
+                seed_parameters(scene, color, checker, u);
+            })?);
+        }
+        planes
+    };
     if scene.coherent_samples {
         planes = c.draw_list(&scene.roots, planes, None, 0)?;
     } else {
@@ -1730,6 +1750,25 @@ impl Compositor<'_, '_, '_> {
             return Ok(());
         }
         let range = self.frame.add_instances(&data)?;
+        // Every scene path allocates the four coherent sample planes at one
+        // rectangle (scope targets, scoped layers and masks all reuse the same
+        // rect), so the batch becomes a single MRT pass: each attachment gets
+        // exactly the writes of the single-plane pass it replaces, and a zero
+        // output blends to the untouched destination where the old pass
+        // discarded. Mismatched rectangles keep the per-plane loop below.
+        let aligned = targets.iter().all(|t| t.rect == targets[0].rect)
+            && clip.is_none_or(|c| c.iter().all(|s| s.rect == c[0].rect));
+        if aligned {
+            let inputs = clip.unwrap_or(&[]);
+            let mut u = parameters(targets[0].rect, inputs);
+            u[36] = range.0 as f32;
+            u[37] = 0.;
+            if clip.is_some() {
+                u[19] = 1.;
+            }
+            let planes = [targets[0], targets[1], targets[2], targets[3]];
+            return self.frame.draw_instances_planes(planes, u, inputs, range);
+        }
         for i in 0..4 {
             let mut u = parameters(targets[i].rect, &[]);
             u[36] = range.0 as f32;
