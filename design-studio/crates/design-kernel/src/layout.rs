@@ -931,11 +931,18 @@ fn constrained_axis(
         };
         return (start, extent);
     }
-    if old != new
-        && let Some(bits) = legacy_bits
-        && let Ok(geometry) = crate::sketch::resize_legacy_axis(position, size, old, new, bits)
-    {
-        return geometry;
+    if old != new && let Some(bits) = legacy_bits {
+        // Bits 3 and 6 pin one edge and scale size with the parent. The strict
+        // solver rejects a result that leaves the parent; falling through to
+        // Scale would move the pinned edge.
+        let solved = if matches!(bits, 3 | 5 | 6) {
+            crate::sketch::pin_axis(position, size, old, new, bits).ok()
+        } else {
+            crate::sketch::resize_legacy_axis(position, size, old, new, bits).ok()
+        };
+        if let Some(geometry) = solved {
+            return geometry;
+        }
     }
     anchor(position, size, old, new, mode)
 }

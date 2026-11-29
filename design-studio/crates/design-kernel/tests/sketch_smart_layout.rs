@@ -76,6 +76,28 @@ fn hiding_a_direct_child_hugs_the_group_and_keeps_the_start_edge() {
 }
 
 #[test]
+fn hiding_the_leading_block_reflows_a_vertical_smart_layout() {
+    let fonts = Fonts::new();
+    let archive = sketch_archive(meta(), inferred("g", [0., 0., 86., 76.], 1, 0, vec![
+        shape("title", "Group title", 0., 0., 46., 21.),
+        shape("link-a", "Link", 1., 24., 85., 26.),
+        shape("link-b", "Link", 1., 50., 85., 26.),
+    ]));
+    let mut doc = import_sketch_report(&archive).unwrap().document;
+    layout::resolve(&mut doc, &fonts).unwrap();
+    assert_eq!(box_at(&doc, "g"), [0., 0., 86., 76.]);
+    assert_eq!(box_at(&doc, "title"), [0., 0., 46., 21.]);
+
+    doc.nodes.get_mut("title").unwrap().visible = false;
+    layout::resolve(&mut doc, &fonts).unwrap();
+    // The archived gap of 3 stays between the remaining blocks. X is the cross axis.
+    assert_eq!(box_at(&doc, "g"), [0., 0., 86., 55.]);
+    assert_eq!(box_at(&doc, "link-a"), [1., 0., 85., 26.]);
+    assert_eq!(box_at(&doc, "link-b"), [1., 29., 85., 26.]);
+    assert_eq!(box_at(&doc, "title"), [0., 0., 46., 21.]);
+}
+
+#[test]
 fn layout_anchors_keep_the_center_or_trailing_edge_when_a_child_hides() {
     let fonts = Fonts::new();
     for (anchor, group) in [

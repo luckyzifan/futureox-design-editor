@@ -53,7 +53,11 @@ function readSketchSmartLayout(document: DesignDocument, node: DesignNode) {
         (fields.layoutAnchor !== 0 && fields.layoutAnchor !== 1 && fields.layoutAnchor !== 2)) return
     const horizontal = fields.axis === 0
     const anchors = horizontal ? ['左侧', '居中', '右侧'] : ['顶部', '居中', '底部']
-    return { direction: horizontal ? '横向' : '纵向', anchor: anchors[fields.layoutAnchor] }
+    return {
+      direction: horizontal ? '横向' : '纵向',
+      axis: horizontal ? 'horizontal' as const : 'vertical' as const,
+      anchor: anchors[fields.layoutAnchor],
+    }
   } catch {
     return undefined
   }
@@ -262,9 +266,11 @@ export function LayoutPanel({
       </div>}
       {container(n) && <div className="layout-flow" role="radiogroup" aria-label={tr("布局方向")}>
         {([['none','自由布局',LayoutDashboard],['vertical','纵向布局',Rows3],['horizontal','横向布局',Columns3],['grid','网格布局',Grid2X2]] as const)
-          .filter(([mode]) => (allowsGrid || mode !== 'grid') && (!legacySmartLayout || mode !== 'none')).map(([mode,label,Icon]) =>
-          <button key={mode} type="button" role="radio" aria-label={tr(label)} title={tr(label)} aria-checked={(active ? layout.mode : 'none') === mode}
-            onClick={() => { if ((active ? layout.mode : 'none') !== mode) setLayoutMode(mode) }}><Icon size={16} /></button>)}
+          .filter(([mode]) => (allowsGrid || mode !== 'grid') && (!legacySmartLayout || mode !== 'none')).map(([mode,label,Icon]) => {
+          const flowMode = active ? layout.mode : legacySmartLayout?.axis ?? 'none'
+          return <button key={mode} type="button" role="radio" aria-label={tr(label)} title={tr(label)} aria-checked={flowMode === mode}
+            onClick={() => { if (flowMode !== mode) setLayoutMode(mode) }}><Icon size={16} /></button>
+        })}
       </div>}
       {compact && <div className="layout-field-label">{tr('尺寸')}</div>}
       {geometry}

@@ -396,6 +396,46 @@ fn sketch_start_center_end_and_distribution_keep_their_geometry() {
 }
 
 #[test]
+fn sketch_overflow_center_and_end_stay_on_the_leading_edge() {
+    let fonts = Fonts::new();
+    let stack = |width: f64, gap: f64, justify: &str| {
+        serde_json::from_value(json!({
+            "schemaVersion": 29, "id": "d", "name": "Sketch stack overflow",
+            "pages": [{"id":"p","name":"Page","background":"#ffffff","children":["stack"]}],
+            "nodes": {
+                "stack": {"id":"stack","kind":"frame","width":width,"height":40,"children":["a","b"],
+                    "layout":{"mode":"horizontal","gap":gap,"padding":[0,0,0,0],
+                        "justify":justify,"align":"start"}},
+                "a": {"id":"a","kind":"rectangle","width":80,"height":10},
+                "b": {"id":"b","kind":"rectangle","width":80,"height":10}
+            }
+        })).unwrap()
+    };
+    let mut overflowing = stack(100., 0., "center");
+    layout::resolve(&mut overflowing, &fonts).unwrap();
+    assert_eq!(box_at(&overflowing, "a"), [0., 0., 80., 10.]);
+    assert_eq!(box_at(&overflowing, "b"), [80., 0., 80., 10.]);
+    let mut end = stack(100., 0., "end");
+    layout::resolve(&mut end, &fonts).unwrap();
+    assert_eq!(box_at(&end, "a"), [0., 0., 80., 10.]);
+    assert_eq!(box_at(&end, "b"), [80., 0., 80., 10.]);
+
+    let mut fitting = stack(200., 10., "center");
+    layout::resolve(&mut fitting, &fonts).unwrap();
+    assert_eq!(box_at(&fitting, "a"), [15., 0., 80., 10.]);
+    assert_eq!(box_at(&fitting, "b"), [105., 0., 80., 10.]);
+
+    let archive = export_sketch(&overflowing).unwrap();
+    let layer = first_sketch_layer(&archive);
+    assert_eq!(layer["groupLayout"]["justifyContent"], 1);
+    let mut reopened = import_sketch_report(&archive).unwrap().document;
+    layout::resolve(&mut reopened, &fonts).unwrap();
+    assert_eq!(reopened.nodes["stack"].layout.as_ref().unwrap().justify, layout::Align::Center);
+    assert_eq!(box_at(&reopened, "a"), [0., 0., 80., 10.]);
+    assert_eq!(box_at(&reopened, "b"), [80., 0., 80., 10.]);
+}
+
+#[test]
 fn sketch_center_keeps_overflow_at_the_leading_edge_after_reopen() {
     let fonts = Fonts::new();
     let mut doc: Document = serde_json::from_value(json!({

@@ -86,6 +86,40 @@ fn legacy_fixed_and_flexible_axes_match_native_and_retain_the_mask() {
 }
 
 #[test]
+fn one_edge_flexible_size_keeps_the_pinned_edge_outside_the_parent() {
+    let fonts = Fonts::new();
+    // Shrinking past the unpinned edge used to miss the strict solver and fall
+    // back to whole-axis scale, which moves the pinned edge.
+    let mut document = import_sketch_report(&legacy_frame(27)).unwrap().document;
+    {
+        let child = document.nodes.get_mut("child").unwrap();
+        child.transform.0[4] = 60.;
+        child.transform.0[5] = 10.;
+        child.width = 30.;
+        child.height = 20.;
+    }
+    layout::resolve(&mut document, &fonts).unwrap();
+    resize_parent(&mut document, "frame", Size { width: 50., height: 40. }, &fonts);
+    // Both axes are bit 3: leading edges stay, sizes halve.
+    assert_box(&document, "child", [60., 10., 15., 10.]);
+    assert_eq!(export_sketch_layer_fields(&document, "child").unwrap()["resizingConstraint"], 27);
+
+    let mut end = import_sketch_report(&legacy_frame(54)).unwrap().document;
+    {
+        let child = end.nodes.get_mut("child").unwrap();
+        child.transform.0[4] = 10.;
+        child.transform.0[5] = 10.;
+        child.width = 20.;
+        child.height = 20.;
+    }
+    layout::resolve(&mut end, &fonts).unwrap();
+    resize_parent(&mut end, "frame", Size { width: 40., height: 30. }, &fonts);
+    // Trailing margins stay 70 and 50. Scaled sizes sit outside the parent.
+    assert_box(&end, "child", [-38., -27.5, 8., 7.5]);
+    assert_eq!(export_sketch_layer_fields(&end, "child").unwrap()["resizingConstraint"], 54);
+}
+
+#[test]
 fn editing_one_pin_keeps_the_other_imported_legacy_axis() {
     let fonts = Fonts::new();
     let mut doc = import_sketch_report(&legacy_frame(27)).unwrap().document;
