@@ -228,6 +228,19 @@ export class LocalAutomationBridge {
         if (message.method !== 'execute') throw fail('METHOD_NOT_FOUND', 'Unknown bridge method')
         const request = message.params
         if (!ownKeys(request, ['id', 'method', 'params', 'expectedRevision', 'documentId', 'session']) || !validMethod(request.method)) throw fail('INVALID_REQUEST', 'Invalid automation request')
+        if (request.method === 'plugin.run') {
+          if (state.scope !== 'write') throw fail('PERMISSION_DENIED', 'This connection only permits reading')
+          if (request.documentId !== state.editor.documentId || request.session !== state.editor.session) throw fail('STALE_SESSION', 'Every request must target the explicitly selected document and session')
+          if (!Number.isSafeInteger(request.expectedRevision) || request.expectedRevision < 0) throw fail('REVISION_REQUIRED', 'Writes require the observed expectedRevision')
+          const params = request.params
+          if (!ownKeys(params, ['code', 'description', 'fileKey']) || typeof params.code !== 'string' || !params.code.trim() || params.code.length > 50000 || typeof params.description !== 'string' || !params.description.trim() || params.description.length > 2000 || typeof params.fileKey !== 'string' || !/^[0-9a-zA-Z]{22,128}$/.test(params.fileKey))
+            throw fail('INVALID_PARAMS', 'plugin.run requires fileKey, description, and Plugin API code')
+          const result = await dispatch(id, 'execute', request, frameBytes)
+          this.audit(state, { method: 'plugin.run', scope: state.scope, requestId: id, status: result?.ok === false ? 'error' : 'ok', ...(result?.ok === false ? { code: result.error?.code || 'API_ERROR' } : {}), ...(Number.isSafeInteger(result?.revision) ? { revision: result.revision } : {}), durationMs: Date.now() - started })
+          audited = true
+          send({ id, result })
+          return
+        }
         const method = [...state.editor.methods.filter(entry => !isWorkspaceAutomationMethod(entry.name)), ...(this.workspaceHost?.methods(state.sessionId) ?? [])].find(entry => entry.name === request.method)
         if (!method) throw fail('METHOD_NOT_FOUND', 'Unknown design automation method')
         if (!permitsAutomationMethod(method, state.scope, state.grants)) throw fail('PERMISSION_DENIED', 'This connection only permits reading')

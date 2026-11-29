@@ -187,6 +187,24 @@ function replayMutation(store, name, mutationId, fingerprint) {
   return { ...structuredClone(previous.response), result: { ...structuredClone(previous.response.result), replayed: true } }
 }
 
+/** Mappings already stored for these nodes. Omit frameworks to use the stored Dev Mode labels; pass clientFrameworks to filter by label. */
+export function codeConnectMappingsFor(documentId, nodeIds, frameworks) {
+  const store = codeConnectStores.get(documentId)
+  if (!store || !Array.isArray(nodeIds)) return []
+  const wanted = new Set(nodeIds.filter(id => typeof id === 'string'))
+  const labels = Array.isArray(frameworks) ? new Set(frameworks.filter(value => typeof value === 'string')) : null
+  const found = []
+  for (const mapping of store.mappings.values()) {
+    if (!wanted.has(mapping.nodeId) && !wanted.has(mapping.componentId)) continue
+    if (labels && labels.size && !labels.has(mapping.label)) continue
+    found.push({
+      nodeId: mapping.nodeId, componentId: mapping.componentId, label: mapping.label,
+      componentName: mapping.componentName, source: mapping.source, snippet: mapping.snippet ?? '',
+    })
+  }
+  return found
+}
+
 export function isFigmaDesktopTool(name) {
   return FIGMA_DESKTOP_READ_TOOLS.has(name) || FIGMA_DESKTOP_WRITE_TOOLS.has(name)
 }

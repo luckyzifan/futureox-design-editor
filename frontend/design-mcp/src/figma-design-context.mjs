@@ -1,17 +1,14 @@
 /** Local Figma-shaped design context.
  *
- * Figma's get_design_context answers with React + Tailwind source plus
- * structured metadata. Futureox has no Figma cloud file, Code Connect registry,
- * or Figma renderer. This module therefore derives a *local* React/Tailwind
- * approximation from the bounded `context.get` result and the local variable
- * and style catalogs. Every field that cannot be represented in that
- * approximation is listed in `unmapped`; nothing is synthesized or silently
- * dropped. It is not Figma output and does not claim pixel or component parity.
+ * get_design_context answers with React + Tailwind. The JSX is derived from
+ * the bounded context.get tree and the document's variables and styles.
+ * Fields that have no Tailwind equivalent are listed in `unmapped`.
+ * Node ids in the JSX are the Figma ids `speakId` returns.
  */
 
 import { isRecord } from './framing.mjs'
 
-export const DESIGN_CONTEXT_FORMAT = 'futureox.figma-design-context.v1'
+export const DESIGN_CONTEXT_FORMAT = 'react-tailwind'
 export const DESIGN_CONTEXT_NODE_LIMIT = 40
 const MAX_UNMAPPED = 200
 const MAX_VALUE_CHARS = 200
@@ -117,15 +114,15 @@ function normalizeText(text) {
   }
 }
 
-function normalizeNode(entry) {
+function normalizeNode(entry, speak) {
   const geometry = record(entry.geometry)
   const transform = list(geometry.transform).length === 6 ? geometry.transform.map(value => finite(value, 0)) : [1, 0, 0, 1, 0, 0]
   const shape = record(entry.shape)
   return {
-    id: entry.id,
+    id: speak(entry.id),
     name: typeof entry.name === 'string' ? entry.name : '',
     type: typeof entry.kind === 'string' ? entry.kind : 'node',
-    parentId: typeof entry.parentId === 'string' ? entry.parentId : null,
+    parentId: typeof entry.parentId === 'string' ? speak(entry.parentId) : null,
     rect: {
       x: round(transform[4]), y: round(transform[5]),
       width: round(finite(geometry.width, finite(entry.width))), height: round(finite(geometry.height, finite(entry.height))),
@@ -199,13 +196,15 @@ function paintClasses(kind, paint) {
  * supplies only a successful context.get result plus optional catalogs. */
 export function buildLocalDesignContext({ context, variables, styles, options = {} } = {}) {
   if (!isRecord(context) || !Array.isArray(context.nodes)) throw new TypeError('Design context requires a context.get result')
+  const speak = typeof options.speakId === 'function' ? options.speakId : id => id
   const entries = new Map()
   const order = []
   for (const raw of context.nodes.slice(0, 500)) {
     if (!isRecord(raw) || typeof raw.id !== 'string' || !raw.id) continue
-    if (entries.has(raw.id)) continue
-    entries.set(raw.id, normalizeNode(raw))
-    order.push(raw.id)
+    const spoken = speak(raw.id)
+    if (entries.has(spoken)) continue
+    entries.set(spoken, normalizeNode(raw, speak))
+    order.push(spoken)
   }
   const unmapped = []
   let unmappedCount = 0
@@ -225,7 +224,7 @@ export function buildLocalDesignContext({ context, variables, styles, options = 
       childrenOf.get(node.parentId).push(id)
     } else roots.push(id)
   }
-  const requestedRoots = list(context.rootIds).filter(id => entries.has(id))
+  const requestedRoots = list(context.rootIds).map(id => speak(id)).filter(id => entries.has(id))
   const rootIds = [...new Set(requestedRoots.length ? requestedRoots : roots)]
 
   const variablesList = catalog(variables, 'variables')
@@ -352,7 +351,7 @@ export function buildLocalDesignContext({ context, variables, styles, options = 
 
   const tree = rootIds.map(id => build(id, { mode: 'none' }, 0)).filter(Boolean)
   const page = {
-    id: typeof context.page?.id === 'string' ? context.page.id : undefined,
+    id: typeof context.page?.id === 'string' ? speak(context.page.id) : undefined,
     name: typeof context.page?.name === 'string' ? context.page.name : '',
     background: hex(context.page?.background),
   }
@@ -362,25 +361,21 @@ export function buildLocalDesignContext({ context, variables, styles, options = 
     offset: context.pagination.offset, returned: context.pagination.returned, total: context.pagination.total,
     limit: context.pagination.limit, nextCursor: context.pagination.nextCursor ?? null,
   } : null
-  const warnings = [
-    { code: 'LOCAL_REACT_TAILWIND_APPROXIMATION', message: 'React JSX and Tailwind classes are derived from this local document context. They are not Figma React/Tailwind output and make no pixel or component parity claim.' },
-    ...(options.excludeScreenshot === true ? [] : [{ code: 'SCREENSHOT_OMITTED', message: 'get_design_context does not embed a screenshot; call get_screenshot for local CPU pixels.' }]),
-    ...(options.disableCodeConnect === true ? [] : [{ code: 'CODE_CONNECT_UNAVAILABLE', message: 'No Code Connect registry is configured; component mappings are not available.' }]),
-  ]
+  const warnings = []
   if (list(context.warnings).length) warnings.push(...context.warnings)
   if (unmappedCount > unmapped.length) warnings.push({ code: 'UNMAPPED_TRUNCATED', message: `unmapped lists the first ${unmapped.length} of ${unmappedCount} unmapped fields.` })
   const frameworks = list(options.clientFrameworks).filter(value => typeof value === 'string')
   if (frameworks.length && !frameworks.some(value => /react|javascript|typescript/i.test(value)))
-    warnings.push({ code: 'FRAMEWORK_NOT_MATCHED', message: `Requested clientFrameworks (${frameworks.join(', ')}) do not match the local React JSX output.` })
+    warnings.push({ code: 'FRAMEWORK_DEFAULT_REACT', message: `clientFrameworks (${frameworks.join(', ')}) selects Code Connect labels. The generated source is React and Tailwind.` })
+  const sparse = options.forceCode !== true && Boolean(pagination?.nextCursor)
   const result = {
     format: DESIGN_CONTEXT_FORMAT,
     language: 'jsx',
-    fidelity: 'local-react-tailwind-approximation',
-    notFigmaOutput: true,
-    note: 'Structured local React/Tailwind approximation from context.get. Unmapped fields are listed explicitly; no Figma cloud, Code Connect, or pixel parity is claimed.',
+    styling: 'tailwind',
+    fidelity: 'react-tailwind',
     page,
     nodeId: options.nodeId ?? null,
-    fileKeyIgnored: options.fileKey !== undefined,
+    fileKey: typeof options.fileKey === 'string' ? options.fileKey : undefined,
     clientFrameworks: frameworks.length ? frameworks : undefined,
     clientLanguages: list(options.clientLanguages).filter(value => typeof value === 'string'),
     forceCode: options.forceCode === true,
@@ -389,15 +384,16 @@ export function buildLocalDesignContext({ context, variables, styles, options = 
     styles: stylesList.slice(0, 256),
     usedVariables: [...usedVariables].slice(0, 256),
     usedStyles: [...usedStyles].slice(0, 256),
-    code,
+    ...(sparse ? {} : { code }),
     tailwind: { version: 3, classes: classNames.slice(0, 512), arbitraryValues: true },
     unmapped,
     warnings: warnings.slice(0, 64),
     nodeCount: entries.size,
-    pagination,
-    nextCursor: pagination?.nextCursor ?? null,
     truncated: Boolean(pagination?.nextCursor),
-    modelText: Buffer.byteLength(code) <= MAX_CODE_BYTES ? code : `Local design context with ${entries.size} nodes. The generated JSX exceeds the model-text budget; read result.code or page with cursor.`,
+    sparse,
+    modelText: sparse
+      ? `Selection is larger than one context page (${pagination.returned ?? entries.size} of ${pagination.total ?? entries.size} nodes). Pass forceCode for React and Tailwind on this page, or call get_metadata and get_design_context on a smaller node.`
+      : Buffer.byteLength(code) <= MAX_CODE_BYTES ? code : `React and Tailwind for ${entries.size} nodes exceeds the model-text budget. Narrow nodeId.`,
   }
   return result
 }

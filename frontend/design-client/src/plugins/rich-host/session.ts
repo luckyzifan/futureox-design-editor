@@ -101,6 +101,8 @@ export type PluginSessionOptions = {
   permissions?: readonly string[]
   /** Values supplied by the host for a quick-action run. No parameter prompt is opened. */
   parameters?: Readonly<Record<string, string | boolean>> | null
+  /** Open-document file key for a use_figma run. The Plugins panel leaves this unset. */
+  fileKey?: string | null
   fetch?: PluginFetch
   hooks?: Hooks
   systemFonts?: PluginSystemFonts
@@ -1399,7 +1401,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         throw new PluginClosed(closeMessage)
       }
       if (op === 'meta') return {
-        pluginId, command: options.command ?? null, editorType: pluginEditorType(mode), mode, fileKey: null,
+        pluginId, command: options.command ?? null, editorType: pluginEditorType(mode), mode, fileKey: options.fileKey ?? null,
         currentUser: LOCAL_USER, permissions, parameters,
       }
       if (op === 'listen') {

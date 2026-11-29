@@ -1,29 +1,34 @@
-import { createHash } from 'node:crypto'
 import { isRecord } from './framing.mjs'
 import { buildLocalDesignContext, DESIGN_CONTEXT_NODE_LIMIT } from './figma-design-context.mjs'
 import { FIGMA_COMPATIBILITY_GAPS, FIGMA_COMPATIBILITY_TOOLS, callCompatibilityTool, isCompatibilityTool } from './figma-weave-tools.mjs'
-import { FIGMA_DESKTOP_TOOL_SPECS, FIGMA_DESKTOP_WRITE_TOOLS, callFigmaDesktopTool, isFigmaDesktopTool } from './figma-desktop-tools.mjs'
+import { FIGMA_DESKTOP_TOOL_SPECS, FIGMA_DESKTOP_WRITE_TOOLS, callFigmaDesktopTool, codeConnectMappingsFor, isFigmaDesktopTool } from './figma-desktop-tools.mjs'
 import { REMOTE_FIGMA_GAPS, REMOTE_FIGMA_TOOL_NAMES, REMOTE_FIGMA_TOOLS, callRemoteFigmaTool } from './figma-remote-tools.mjs'
+import { TemporaryAssetStore, curlForAsset } from './figma-assets.mjs'
+import {
+  FILE_KEY_PATTERN, SIMPLE_NODE_ID, fileKeyForDocument, isMetadataNodeId, isSimpleNodeId,
+  metadataXml, normalizeNodeId, pageIdMap, spokenNodeId,
+} from './figma-ids.mjs'
+
+export { fileKeyForDocument, metadataXml, normalizeNodeId as normalizeFigmaNodeId, spokenNodeId }
 
 /** Explicit compatibility surface for AI clients that already speak Figma MCP.
  * These names are not added to the shared Design API registry. Every call is
  * translated into that API. This module does not store a document, eval plugin
  * code, or claim Figma account, library, or pixel parity. */
-export const FIGMA_MCP_INSTRUCTIONS = 'Futureox Design Figma-shaped MCP facade for the document whose desktop automation bridge is enabled. Tools call the existing Design API; this server applies document/session/revision fences itself. Loopback Streamable HTTP supports POST JSON-RPC, one GET text/event-stream per session, Mcp-Session-Id, MCP-Protocol-Version, and DELETE. get_metadata, get_design_context, get_screenshot, get_variable_defs and download_assets read. get_design_context returns a deterministic local React JSX + Tailwind approximation (not Figma output) and lists unmapped fields. The desktop/Dev Mode names get_code_connect_map, get_code_connect_suggestions, get_figjam, get_motion_context, get_shader and list_shaders are listed: motion reads authored local animation and prototype data, Code Connect reads and writes a bounded process-local map, and FigJam/shader calls return unsupported_remote_capability because no local model exists. add_code_connect_map and send_code_connect_mappings write only that process-local map at the current document revision; they do not modify the design document. use_figma writes structured create/update/delete/move/select operations as one undo step. Plugin JavaScript in use_figma code is forwarded only when the host registered or injected a plugin bridge; otherwise the tool returns plugin_host_unavailable and does not eval. whoami returns a local application identity and one local plan key, not a Figma account. create_new_file saves a blank local design through workspace.importCopy. get_comments reads local reviews. get_libraries and search_design_system read local components, variables, collections, and shared styles. upload_assets imports inline SVG or raster assets because no upload-URL endpoint exists locally. Other Figma remote tools stay visible and return unsupported_remote_capability with a capability name and hint; none fabricates remote storage, AI generation, or a Figma account. get_selection and open_document are Futureox extension tools, not names in the Figma tools index; they are labeled [Futureox extension] and listed by default. Set FUTUREOX_FIGMA_STRICT_TOOLS=1 to omit those two from tools/list; calls stay available. open_document is a local workspace open, not a Figma cloud file. fileKey is ignored. Screenshots are CPU exports of design content with no temporary URL. Team libraries, Code Connect and remote asset URLs return typed boundaries. Cancellation cannot undo a committed edit.'
+export const FIGMA_MCP_INSTRUCTIONS = 'Futureox Design Figma-shaped MCP facade for the document whose desktop automation bridge is enabled. Tools call the existing Design API; this server applies document/session/revision fences itself. Loopback Streamable HTTP supports POST JSON-RPC, one GET text/event-stream per session, Mcp-Session-Id, MCP-Protocol-Version, and DELETE. The MCP endpoint and temporary asset URLs both require Authorization: Bearer; asset ids are unguessable and expire. fileKey selects the open document. get_metadata speaks Figma node ids, lists pages when nodeId is omitted or unknown, and has no cursor. get_design_context returns React and Tailwind. get_screenshot returns a PNG URL (inline PNG only when enableBase64Response is true) and separates rendered size from natural size. get_variable_defs requires a node and returns the variables and styles used on it, including ones installed from a library. download_assets returns temporary URLs for up to 20 nodes in png, jpg, svg, or pdf, plus original uploaded images. use_figma runs JavaScript with the figma global on the editor Plugin API host. loadAllPagesAsync, setPluginData, and createImageAsync are unsupported. This process does not eval plugin source. get_selection and open_document are Futureox extension tools, labeled [Futureox extension] and listed by default. Set FUTUREOX_FIGMA_STRICT_TOOLS=1 to omit those two from tools/list; calls stay available. Cancellation cannot undo a committed edit.'
 export const FIGMA_ASSET_LIMIT = 20
 export const FIGMA_EXTENSION_TOOLS = Object.freeze(['get_selection', 'open_document'])
 export const FUTUREOX_FIGMA_STRICT_TOOLS_ENV = 'FUTUREOX_FIGMA_STRICT_TOOLS'
 const EXTENSION_TOOL_NAMES = new Set(FIGMA_EXTENSION_TOOLS)
 const ASSET_BATCH_BYTES = 32 * 1024 * 1024
 const ASSET_MIN_SCALE = 0.01
-const ASSET_URL_BOUNDARY = Object.freeze({
-  supported: false,
-  code: 'unsupported_remote_capability',
-  message: 'No temporary asset URL service exists. On this local-first build, export bytes are delivered as exact MCP resources in the same authorized session; no remote URL is invented.',
-})
-const localAssetDelivery = result => ({
-  ...result, delivery: 'mcp-resources', temporaryUrls: false, urls: false, urlExport: ASSET_URL_BOUNDARY,
-})
+const ASSET_ONE_X_MAX = 4096
+const FIND_PAGE = 1000
+const OUTLINE_LIMIT = 2000
+const VARIABLE_WALK = 200
+const FILE_KEY_SCHEMA = { type: 'string', minLength: 22, maxLength: 128, pattern: '^[0-9a-zA-Z]{22,128}$', description: 'Key of the open document. A document UUID without hyphens is that key; any other document id uses the SHA-256 hex of futureox-file-key and the id. whoami returns it.' }
+const SIMPLE_NODE_SCHEMA = { type: 'string', pattern: '^\\d+[:-]\\d+$', description: 'Figma node id, for example 1:2 or the URL form 1-2.' }
+const METADATA_NODE_SCHEMA = { type: 'string', pattern: '^(?:I\\d+[:-]\\d+(?:;\\d+[:-]\\d+)+|T\\d+[:-]\\d+[:-]\\d+|\\d+[:-]\\d+(?:;\\d+[:-]\\d+)*)$', description: 'Figma node id: 1:2, an instance id such as I1:2;3:4, or a three-part T id such as T1:2:3. Omit it to list pages.' }
 
 export const FIGMA_MCP_GAPS = Object.freeze([
   { id: 'whoami', tool: 'whoami', status: 'local', detail: 'Returns the local Futureox identity, one local plan key, and the local owner seat. No Figma email, plan, team, or OAuth grant.' },
@@ -40,25 +45,20 @@ export const FIGMA_MCP_GAPS = Object.freeze([
   { id: 'shaders', tool: 'get_shader, list_shaders, list_file_shaders, create_shader, update_shader', status: 'unsupported', detail: 'All five are listed and discoverable, but Futureox has no shader library or shader source model. Every call returns unsupported_remote_capability and does not call the Design API.' },
   { id: 'futureox_extension_tools', tool: 'get_selection, open_document', status: 'partial', detail: 'Futureox extension tools, not names in the Figma tools index. Descriptions are prefixed [Futureox extension] and the names are listed by default so existing clients keep working. FUTUREOX_FIGMA_STRICT_TOOLS=1 omits them from tools/list only; calls remain available.' },
   ...REMOTE_FIGMA_GAPS.filter(gap => gap.id !== 'shaders'),
-  { id: 'use_figma_plugin_javascript', tool: 'use_figma', status: 'partial', detail: 'Structured operations map to Design API batches. code is sent to a host-registered or host-injected plugin bridge (the desktop QuickJS host satisfies this contract). Without a bridge the call returns plugin_host_unavailable and is not evaluated in Node.' },
-  { id: 'download_assets_urls_pdf_raw', tool: 'download_assets', status: 'partial', detail: 'PNG, JPEG, WebP, SVG or bitmap PDF for up to 20 local nodes uses MCP resources (also rawImagesOnly). External fetch URLs and temporary asset URLs are unavailable and reported as a typed boundary, never invented.' },
-  { id: 'design_context_not_react', tool: 'get_design_context', status: 'partial', detail: 'Returns a deterministic local React JSX + Tailwind approximation with node tree, layout, paints, text metrics, variables and shared styles. Explicitly not Figma cloud output; unmapped fields are listed.' },
-  { id: 'screenshot_is_cpu_export', tool: 'get_screenshot', status: 'partial', detail: 'preview.capture CPU raster of design content with Figma nodeId/format/scale/contentsOnly/maxDimension parameters and a 1024 default max side. No temporary URL; bytes are inline or a session resource.' },
-  { id: 'file_key_ignored', tool: 'fileKey', status: 'partial', detail: 'The server is bound to the enabled local document. A Figma URL or file key does not select a different file. Figma-style node ids are accepted; an unknown id returns the page list like Figma.' },
-  { id: 'team_libraries', tool: 'get_variable_defs', status: 'unsupported', detail: 'Local variables and shared styles only. Team libraries and published design systems return a typed unsupported boundary, not an empty catalog; nodeId is optional and omitted means a document-level catalog.' },
+  { id: 'use_figma_plugin_javascript', tool: 'use_figma', status: 'local', detail: 'Requires fileKey, code, and description. code runs on the editor QuickJS Plugin API host with the figma global. loadAllPagesAsync, setPluginData, and createImageAsync return unsupported_api. The MCP process does not eval the source. There is no operations array.' },
+  { id: 'download_assets_urls_pdf_raw', tool: 'download_assets', status: 'local', detail: 'Requires fileKey and nodeId. Up to 20 nodes, comma-separated. defaultFormat is png, jpg, svg, or pdf. defaultScale is 0.01 to 4. Each call returns temporary bearer-protected URLs for the renders and for up to 20 original JPEG, PNG, GIF, or WebP fills, with rawImagesTruncated. 1x renders without export settings are capped at 4096 px.' },
+  { id: 'design_context_not_react', tool: 'get_design_context', status: 'local', detail: 'Requires fileKey and nodeId. Returns React and Tailwind. clientFrameworks filters Code Connect labels; omitting it uses the stored Dev Mode mappings. disableCodeConnect, excludeScreenshot, forceCode, and skillNames are accepted. A screenshot is included unless excludeScreenshot is true.' },
+  { id: 'screenshot_is_cpu_export', tool: 'get_screenshot', status: 'local', detail: 'Requires fileKey and a Figma node id. PNG only. maxDimension defaults to 1024 and caps at 65536. The default result is a temporary URL and curl instructions; enableBase64Response includes the PNG. renderedSize and naturalSize are separate. Pixels are the product CPU export of the node.' },
+  { id: 'file_key_ignored', tool: 'fileKey', status: 'local', detail: 'fileKey must match the open document. A different key is rejected and does not read another file. Figma node ids are the ids get_metadata returns, including 0:1 for the first page that does not already have a Figma guid.' },
+  { id: 'team_libraries', tool: 'get_variable_defs', status: 'local', detail: 'Requires fileKey and nodeId. Returns variables and styles used on that node, including variables installed from a library, with libraryKey and libraryName. It does not dump the document catalog.' },
   { id: 'streamable_http_get', tool: 'GET /mcp', status: 'partial', detail: 'POST JSON-RPC, one GET text/event-stream per session, Mcp-Session-Id, MCP-Protocol-Version and DELETE are implemented on loopback with the desktop bearer grant. There is no remote OAuth or multi-user service.' },
   { id: 'no_remote_account', tool: 'remote MCP', status: 'absent', detail: 'Loopback HTTP and stdio only. No mcp.figma.com, OAuth, or multi-user account.' },
   ...FIGMA_COMPATIBILITY_GAPS,
 ])
 
 const KINDS = new Set(['slice', 'frame', 'section', 'group', 'rectangle', 'ellipse', 'polygon', 'star', 'line', 'vector', 'text'])
-const IGNORED = new Set(['fileKey', 'clientFrameworks', 'clientLanguages', 'skillNames', 'dir'])
-const LOOSE = { description: 'Accepted and ignored. This server is bound to the enabled local document.' }
-const NODE_LIMIT = 100
-const METADATA_CURSOR_PATTERN = /^([A-Za-z0-9_-]{43})\.([A-Za-z0-9_-]{2,171})$/
+const IGNORED = new Set()
 const SELECTION_DETAIL = 20
-const FIGMA_NODE_ID_PATTERN = /^(?:[IT])?\d+[:-]\d+(?:[;:]\d+(?::\d+)?)*$/
-const FIGMA_URL_NODE_ID_PATTERN = /^\d+-\d+$/
 
 let registeredBridge = null
 
@@ -73,101 +73,111 @@ const tool = (name, description, properties, required = [], annotations) => ({
   name,
   description,
   inputSchema: { type: 'object', additionalProperties: false, properties: { ...properties,
-    sessionId: { type: 'string', minLength: 1, maxLength: 256, description: 'Optional Futureox session assertion. Use the current HTTP Mcp-Session-Id or the packaged Figma stdio desktop grant session.' },
-    fileKey: { type: 'string', ...LOOSE }, clientFrameworks: LOOSE, clientLanguages: LOOSE, skillNames: LOOSE }, required },
+    sessionId: { type: 'string', minLength: 1, maxLength: 256, description: 'Optional local session assertion. Use the current HTTP Mcp-Session-Id or the packaged stdio session. A different value is rejected.' },
+  }, required },
   annotations: annotations ?? { readOnlyHint: name !== 'use_figma' && name !== 'open_document', destructiveHint: name === 'use_figma' || name === 'open_document', idempotentHint: name !== 'use_figma' && name !== 'open_document', openWorldHint: false },
 })
 
 export const FIGMA_MCP_TOOLS = Object.freeze([
-  tool('get_metadata', 'Lightweight XML outline of the open Futureox document. Omit nodeId for pages. A page id outlines that page; any other id outlines that subtree in pages of up to 100 nodes. Figma-style ids such as 1:23 or the URL form 1-23 are accepted; an id that is not a local page or node returns the page list, matching Figma behavior for an unknown node id. fileKey is ignored.', {
-    nodeId: { type: 'string', minLength: 1, maxLength: 128 },
-    limit: { type: 'integer', minimum: 1, maximum: NODE_LIMIT, description: 'Nodes per outline page. Defaults to 100.' },
-    cursor: { type: 'string', minLength: 46, maxLength: 215, description: 'nextCursor from the same nodeId, editor session, and revision.' },
-  }),
+  tool('get_metadata', 'Lightweight XML outline of ids, names, types, positions, and sizes. Omit nodeId to list top-level pages as canvas elements with Figma ids (the first page that is not already a Figma guid is 0:1). An unknown node id returns that page list. There is no cursor.', {
+    fileKey: FILE_KEY_SCHEMA,
+    nodeId: METADATA_NODE_SCHEMA,
+  }, ['fileKey']),
   tool('get_selection', '[Futureox extension] Read the active page and current selection. Up to 20 nodes include id, name, kind, size, and world bounds. This is not a name in the Figma MCP tools index; the Figma desktop server implies selection in other tools. Listed by default and omitted from tools/list when FUTUREOX_FIGMA_STRICT_TOOLS=1.', {}),
-  tool('get_design_context', 'Bounded local design context for nodeId or the current selection. Returns a deterministic React JSX + Tailwind approximation with the node tree, layout, paints, text metrics, variables and shared styles; unsupported fields are listed in unmapped. fileKey and clientFrameworks are accepted; this is not Figma cloud output and no Code Connect registry exists. Page with cursor and limit.', {
-    nodeId: { type: 'string', minLength: 1, maxLength: 128 },
-    cursor: { type: 'string', minLength: 1, maxLength: 512 },
-    limit: { type: 'integer', minimum: 1, maximum: DESIGN_CONTEXT_NODE_LIMIT, description: 'Nodes per context page. Defaults to 40.' },
-    disableCodeConnect: { type: 'boolean', description: 'Accepted. No Code Connect registry exists locally.' }, excludeScreenshot: { type: 'boolean', description: 'Accepted. Local context never embeds a screenshot; call get_screenshot for pixels.' }, forceCode: { type: 'boolean', description: 'Accepted. Local context always generates JSX code.' },
-  }),
-  tool('get_screenshot', 'CPU PNG (or JPEG/WebP) of the local node, selection or active page. maxDimension fits the rendered size and defaults to 1024 when scale is omitted. Set contentsOnly to false to include background and other page layers inside the crop. enableBase64Response false requests a resource link without inline image content. Returns local bytes, not a temporary URL.', {
-    nodeId: { type: 'string', minLength: 1, maxLength: 128 },
-    format: { type: 'string', enum: ['png', 'jpeg', 'webp'], description: 'Defaults to png.' },
-    scale: { type: 'number', minimum: 0.1, maximum: 4 },
-    maxDimension: { type: 'integer', minimum: 1, maximum: 65536, description: 'Longest rendered side. Defaults to 1024 when scale is omitted.' },
-    contentsOnly: { type: 'boolean' }, enableBase64Response: { type: 'boolean' },
-  }),
-  tool('get_variable_defs', 'Local variable definitions and their alias dependencies, plus shared styles referenced by nodeId or the first 20 selected nodes. nodeId is optional here: without it the result is a bounded document-level catalog. Team libraries are not available and are reported as a typed unsupported boundary, not an empty library list.', { nodeId: { type: 'string', minLength: 1, maxLength: 128 } }),
-  tool('download_assets', 'Export up to 20 local nodes as individual MCP resources in png, jpeg, webp, svg, or bitmap pdf. Set rawImagesOnly to read up to 20 original embedded image fills in the selected subtrees instead.', { nodeId: { type: 'string', minLength: 1, maxLength: 128 }, nodeIds: { type: 'array', minItems: 1, maxItems: FIGMA_ASSET_LIMIT, items: { type: 'string', minLength: 1, maxLength: 128 } }, defaultFormat: { type: 'string', enum: ['png', 'jpeg', 'jpg', 'webp', 'svg', 'pdf'] }, defaultScale: { type: 'number', minimum: ASSET_MIN_SCALE, maximum: 4 }, rawImagesOnly: { type: 'boolean' } }),
-  tool('use_figma', 'Write the open document. Preferred input is operations (at most 40), applied as one Design API batch and one undo step: create {kind,parentId?,x?,y?,width?,height?,name?,text?,fontSize?,fill?}, update {nodeId,name?,x?,y?,width?,height?,text?,fill?,transform?}, delete {nodeId|nodeIds}, select {nodeIds}, move {nodeId,parentId,index?}. fill is #RRGGBB. Coordinates are parent-local document units. code is plugin JavaScript and is forwarded to the registered plugin host bridge; this Node process never evals it. Without a bridge the result is plugin_host_unavailable and the source is not evaluated. description is required.', { description: { type: 'string', minLength: 1, maxLength: 2000 }, operations: { type: 'array', maxItems: 40 }, code: { type: 'string', maxLength: 50000 }, mutationId: { type: 'string', minLength: 1, maxLength: 128 } }, ['description']),
+  tool('get_design_context', 'React and Tailwind for one node, plus the variables and styles it uses. A screenshot is included unless excludeScreenshot is true. clientFrameworks filters Code Connect labels; omitting it uses the stored Dev Mode mappings. disableCodeConnect skips those mappings. forceCode returns React and Tailwind even when the node is larger than one context page. skillNames is accepted.', {
+    fileKey: FILE_KEY_SCHEMA,
+    nodeId: METADATA_NODE_SCHEMA,
+    clientFrameworks: { type: 'array', maxItems: 20, items: { type: 'string', minLength: 1, maxLength: 128 } },
+    clientLanguages: { type: 'array', maxItems: 20, items: { type: 'string', minLength: 1, maxLength: 128 } },
+    disableCodeConnect: { type: 'boolean' },
+    excludeScreenshot: { type: 'boolean' },
+    forceCode: { type: 'boolean' },
+    skillNames: { type: 'array', maxItems: 20, items: { type: 'string', minLength: 1, maxLength: 128 }, description: 'Accepted. Skill execution is not part of this document session.' },
+  }, ['fileKey', 'nodeId']),
+  tool('get_screenshot', 'PNG of one node. The default result is a short-lived URL and curl instructions that send the same Authorization bearer as this connection. Set enableBase64Response to include the PNG inline. maxDimension defaults to 1024 and must be an integer from 1 to 65536. contentsOnly false includes overlapping page content inside the node bounds. renderedSize is the PNG; naturalSize is the node bounds.', {
+    fileKey: FILE_KEY_SCHEMA,
+    nodeId: SIMPLE_NODE_SCHEMA,
+    maxDimension: { type: 'integer', minimum: 1, maximum: 65536, description: 'Longest rendered side. Default 1024.' },
+    contentsOnly: { type: 'boolean' },
+    enableBase64Response: { type: 'boolean', description: 'Default false. True includes the PNG inline as well as the URL.' },
+  }, ['fileKey', 'nodeId']),
+  tool('get_variable_defs', 'Variables and styles used on the node: colors, spacing, and typography, including variables installed from a library. Requires the node.', {
+    fileKey: FILE_KEY_SCHEMA,
+    nodeId: SIMPLE_NODE_SCHEMA,
+  }, ['fileKey', 'nodeId']),
+  tool('download_assets', 'Export up to 20 nodes and return temporary URLs. nodeId is one Figma id or a comma-separated list of up to 20. Each call returns rendered files (png, jpg, svg, or pdf; defaultScale 0.01 to 4, or the node export settings) and the original uploaded JPEG, PNG, GIF, or WebP fills inside those nodes (at most 20, with rawImagesTruncated). 1x renders without export settings are capped at 4096 px on the longest edge. Figma marks this tool remote-only; this loopback server implements that export for the open document.', {
+    fileKey: FILE_KEY_SCHEMA,
+    nodeId: { type: 'string', minLength: 3, maxLength: 2000, description: 'One Figma node id, or a comma-separated list of up to 20 ids (1:2 or 1-2).' },
+    defaultFormat: { type: 'string', enum: ['png', 'jpg', 'svg', 'pdf'], description: 'Used when the node has no export settings. Default png.' },
+    defaultScale: { type: 'number', minimum: ASSET_MIN_SCALE, maximum: 4, description: 'Used when the node has no export settings. Default 1. Range 0.01 to 4.' },
+  }, ['fileKey', 'nodeId']),
+  tool('use_figma', 'Run JavaScript with the figma global against the open document. code is Plugin API JavaScript, at most 50000 characters. description is required and at most 2000 characters. loadAllPagesAsync, setPluginData, and createImageAsync are not supported. This process does not eval code; the editor Plugin API host runs it. Figma marks this tool remote-only; it is listed here so a write client can run that code on the open document.', {
+    fileKey: FILE_KEY_SCHEMA,
+    code: { type: 'string', minLength: 1, maxLength: 50000, description: 'JavaScript with the figma global. loadAllPagesAsync, setPluginData, and createImageAsync are unsupported.' },
+    description: { type: 'string', minLength: 1, maxLength: 2000 },
+  }, ['fileKey', 'code', 'description']),
   tool('open_document', '[Futureox extension] Open a saved local design through workspace.open. Requires rootHandle, documentHandle, and mutationId from a workspace grant. This is not Figma create_new_file or a Figma URL open, and it is not in the Figma MCP tools index. Listed by default and omitted from tools/list when FUTUREOX_FIGMA_STRICT_TOOLS=1. A successful open can end this automation session.', { rootHandle: { type: 'string', minLength: 1, maxLength: 512 }, documentHandle: { type: 'string', minLength: 1, maxLength: 512 }, mutationId: { type: 'string', minLength: 1, maxLength: 128 } }, ['rootHandle', 'documentHandle', 'mutationId']),
 ])
 
-const failure = (method, code, message, identity = {}) => ({
+const failure = (method, code, message, identity = {}, details) => ({
   ok: false, method, documentId: identity.documentId ?? '', session: identity.session ?? 0, revision: identity.revision ?? 0,
-  error: { code, message },
+  error: { code, message, ...(details === undefined ? {} : { details }) },
 })
 const done = (method, identity, result) => ({ ok: true, method, documentId: identity.documentId, session: identity.session, revision: identity.revision, result })
-const identityOf = response => ({ documentId: response.documentId, session: response.session, revision: response.revision })
 
-function rejectCursor(args) {
-  if (args.cursor !== undefined) return 'This tool returns one bounded result. Narrow nodeId instead of passing a cursor.'
+function downloadNodeIds(value) {
+  if (typeof value !== 'string') return { error: 'nodeId is required' }
+  const parts = value.split(',').map(part => part.trim()).filter(Boolean)
+  if (!parts.length || parts.length > FIGMA_ASSET_LIMIT) return { error: `nodeId lists 1 to ${FIGMA_ASSET_LIMIT} Figma node ids` }
+  const ids = []
+  for (const part of parts) {
+    const normalized = normalizeNodeId(part)
+    if (!SIMPLE_NODE_ID.test(normalized)) return { error: 'Each nodeId must match ^\\d+[:-]\\d+$, for example 1:2 or 1-2' }
+    if (!ids.includes(normalized)) ids.push(normalized)
+  }
+  return { ids }
 }
 
-function unknownArguments(args, allowed, { pagination = false } = {}) {
+function exportPlan(node, args) {
+  const settings = Array.isArray(node?.exportSettings) ? node.exportSettings : []
+  const setting = settings.find(item => isRecord(item) && ['png', 'jpg', 'jpeg', 'svg', 'pdf'].includes(item.format))
+  if (setting) {
+    const format = setting.format === 'jpeg' ? 'jpg' : setting.format
+    const scale = Number.isFinite(setting.scale) && setting.scale >= ASSET_MIN_SCALE && setting.scale <= 4 ? setting.scale : (args.defaultScale ?? 1)
+    return { format, scale, fromSettings: true }
+  }
+  return { format: args.defaultFormat ?? 'png', scale: args.defaultScale ?? 1, fromSettings: false }
+}
+
+function bytesFromPreview(result, mime) {
+  const prefix = `data:${mime};base64,`
+  if (typeof result?.dataUrl === 'string' && result.dataUrl.startsWith(prefix)) return Buffer.from(result.dataUrl.slice(prefix.length), 'base64')
+  if (mime === 'image/svg+xml' && typeof result?.content === 'string') return Buffer.from(result.content)
+  return null
+}
+
+function libraryCatalog(document) {
+  const libraries = isRecord(document?.designSystem?.libraries) ? document.designSystem.libraries : {}
+  return libraries
+}
+
+function libraryFor(id, libraries) {
+  if (typeof id === 'string') {
+    const slash = id.indexOf('/')
+    if (slash > 0) {
+      const key = id.slice(0, slash)
+      const library = libraries?.[key]
+      if (isRecord(library)) return { key, name: typeof library.name === 'string' && library.name ? library.name : key }
+    }
+  }
+  return { key: 'local-document', name: 'Local document' }
+}
+const identityOf = response => ({ documentId: response.documentId, session: response.session, revision: response.revision })
+
+function unknownArguments(args, allowed) {
   if (!isRecord(args)) return 'Tool arguments must be an object'
   const extra = Object.keys(args).filter(key => !allowed.has(key) && !IGNORED.has(key))
   if (extra.length) return `Unknown arguments: ${extra.join(', ')}`
-  if (!pagination) return rejectCursor(args)
-}
-
-function metadataCursorBinding({ documentId, session }, nodeId, scope) {
-  return createHash('sha256').update(JSON.stringify([documentId, session, nodeId, scope])).digest('base64url')
-}
-
-/** Figma URLs spell a node id with hyphens (`?node-id=1-23`); the API and MCP
- * parameter use colons (`1:23`). Only digit/hyphen forms are rewritten, so a
- * local UUID or arbitrary local id is never modified. */
-export function normalizeFigmaNodeId(value) {
-  if (typeof value !== 'string') return value
-  return FIGMA_URL_NODE_ID_PATTERN.test(value) ? value.replaceAll('-', ':') : value
-}
-
-export function isFigmaNodeId(value) {
-  return typeof value === 'string' && FIGMA_NODE_ID_PATTERN.test(value)
-}
-
-function xmlEscape(value) {
-  return String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
-}
-
-function boxAttrs(node) {
-  const bounds = isRecord(node.worldBounds) ? node.worldBounds : null
-  const x = bounds && Number.isFinite(bounds.x) ? bounds.x : undefined
-  const y = bounds && Number.isFinite(bounds.y) ? bounds.y : undefined
-  const width = Number.isFinite(node.width) ? node.width : bounds?.width
-  const height = Number.isFinite(node.height) ? node.height : bounds?.height
-  return `${x === undefined ? '' : ` x="${x}"`}${y === undefined ? '' : ` y="${y}"`}${Number.isFinite(width) ? ` width="${width}"` : ''}${Number.isFinite(height) ? ` height="${height}"` : ''}`
-}
-
-export function metadataXml(name, nodes) {
-  const list = Array.isArray(nodes) ? nodes : []
-  const ids = new Set(list.map(node => node.id))
-  const children = new Map()
-  for (const node of list) {
-    const parent = ids.has(node.parentId) ? node.parentId : ''
-    if (!children.has(parent)) children.set(parent, [])
-    children.get(parent).push(node)
-  }
-  const tagFor = kind => typeof kind === 'string' && /^[a-z][a-z0-9-]*$/.test(kind) ? kind : 'node'
-  const render = node => {
-    const kids = children.get(node.id) ?? []
-    const open = `<${tagFor(node.kind)} id="${xmlEscape(node.id)}" name="${xmlEscape(node.name)}"${boxAttrs(node)}`
-    return kids.length ? `${open}>${kids.map(render).join('')}</${tagFor(node.kind)}>` : `${open} />`
-  }
-  const roots = children.get('') ?? []
-  return `<canvas name="${xmlEscape(name)}">${roots.map(render).join('')}</canvas>`
 }
 
 function solidFill(color) {
@@ -244,7 +254,7 @@ function patchFrom(operation) {
 }
 
 export class FigmaFacade {
-  constructor({ execute, methods, scope = 'write', pluginBridge = undefined, target, terminalSignal, localSessionId, strictFigmaTools } = {}) {
+  constructor({ execute, methods, scope = 'write', pluginBridge = undefined, target, terminalSignal, localSessionId, strictFigmaTools, assets, assetBaseUrl, pluginRun = false } = {}) {
     if (typeof execute !== 'function') throw new TypeError('FigmaFacade requires the Design API execute function')
     if (!Array.isArray(methods) || methods.some(method => !isRecord(method) || typeof method.name !== 'string')) throw new TypeError('FigmaFacade requires Design API method descriptors')
     if (!['read', 'write'].includes(scope)) throw new TypeError('FigmaFacade scope must be read or write')
@@ -255,6 +265,10 @@ export class FigmaFacade {
     this.target = target
     this.terminalSignal = terminalSignal
     this.localSessionId = localSessionId
+    this.assets = assets ?? new TemporaryAssetStore()
+    this.assetBaseUrl = assetBaseUrl ?? null
+    this.pluginRun = pluginRun === true
+    this.nodeIndex = null
     // Tools/list presentation only. Calls remain available, and the default
     // keeps the existing Futureox extension tools listed.
     this.strictFigmaTools = strictFigmaTools === undefined
@@ -264,7 +278,7 @@ export class FigmaFacade {
 
   listTools() {
     const canWrite = this.scope === 'write' && this.methodNames.has('document.get')
-    const canUseFigma = canWrite && (this.methodNames.has('batch.apply') || this.pluginHost() !== null)
+    const canUseFigma = canWrite && (this.methodNames.has('batch.apply') || this.pluginHost() !== null || this.pluginRun)
     const canOpenDocument = canWrite && this.methodNames.has('workspace.open')
     const base = FIGMA_MCP_TOOLS.filter(entry =>
       entry.annotations.readOnlyHint ||
@@ -335,75 +349,141 @@ export class FigmaFacade {
     return { ok: true, ...identityOf(read) }
   }
 
-  nodeId(args) {
-    if (args.nodeId === undefined) return undefined
-    if (typeof args.nodeId !== 'string' || !args.nodeId.trim() || args.nodeId.length > 128) return { error: 'nodeId must be a nonempty string of at most 128 characters' }
-    return args.nodeId
+  fileKeyProblem(fileKey) {
+    if (typeof fileKey !== 'string' || !FILE_KEY_PATTERN.test(fileKey)) return 'fileKey is required and must match ^[0-9a-zA-Z]{22,128}$'
+  }
+
+  async boundFile(args, context, toolName) {
+    const problem = this.fileKeyProblem(args.fileKey)
+    if (problem) return failure(toolName, 'invalid_params', problem)
+    const read = await this.call('document.get', {}, context)
+    if (!read.ok) return read
+    const identity = identityOf(read)
+    const fileKey = fileKeyForDocument(identity.documentId)
+    if (args.fileKey !== fileKey) {
+      return failure(toolName, 'file_key_mismatch', 'fileKey does not select the open document.', identity, { fileKey })
+    }
+    return { ok: true, identity, fileKey, document: read.result }
+  }
+
+  async loadPages(context, identity) {
+    const pages = await this.call('page.list', {}, context, identity)
+    if (!pages.ok) return pages
+    const pageList = Array.isArray(pages.result?.pages) ? pages.result.pages.filter(page => page && typeof page.id === 'string') : []
+    return { ok: true, pages: pageList, map: pageIdMap(pageList), identity: identity ?? identityOf(pages) }
+  }
+
+  speak(localId, pages) {
+    return spokenNodeId(localId, pages)
+  }
+
+  async collectNodes(query, context, identity) {
+    const nodes = []
+    let cursor
+    for (let page = 0; page < 8 && nodes.length < OUTLINE_LIMIT; page += 1) {
+      const found = await this.call('node.find', { ...query, limit: FIND_PAGE, ...(cursor ? { cursor } : {}) }, context, identity)
+      if (!found.ok) return found
+      const batch = Array.isArray(found.result?.nodes) ? found.result.nodes : []
+      nodes.push(...batch)
+      cursor = typeof found.result?.nextCursor === 'string' && found.result.nextCursor ? found.result.nextCursor : null
+      if (!cursor) return { ok: true, nodes: nodes.slice(0, OUTLINE_LIMIT), truncated: false, identity: identityOf(found) }
+    }
+    return { ok: true, nodes: nodes.slice(0, OUTLINE_LIMIT), truncated: true, identity }
+  }
+
+  async resolveNode(figmaId, context, identity, { pattern = 'simple' } = {}) {
+    const normalized = normalizeNodeId(figmaId)
+    const valid = pattern === 'metadata' ? isMetadataNodeId(normalized) : isSimpleNodeId(normalized)
+    if (!valid) return { error: 'nodeId must be a Figma node id such as 1:2 or 1-2' }
+    const pages = await this.loadPages(context, identity)
+    if (!pages.ok) return pages
+    const pageLocal = pages.map.figmaToLocal.get(normalized)
+    if (pageLocal) return { ok: true, localId: pageLocal, figmaId: normalized, kind: 'page', pages: pages.pages, identity: pages.identity }
+    const key = `${pages.identity.documentId}:${pages.identity.session}:${pages.identity.revision}`
+    if (this.nodeIndex?.key !== key) {
+      let scanned = this.methodNames.has('node.find')
+        ? await this.collectNodes({ allPages: true }, context, pages.identity) : { ok: true, nodes: [] }
+      if (!scanned.ok && scanned.error?.code === 'not_found') scanned = { ok: true, nodes: [] }
+      if (!scanned.ok) return scanned
+      const figmaToLocal = new Map(pages.map.figmaToLocal)
+      for (const node of scanned.nodes ?? []) {
+        if (typeof node?.id !== 'string') continue
+        const spoken = this.speak(node.id, pages.pages)
+        if (!figmaToLocal.has(spoken)) figmaToLocal.set(spoken, node.id)
+      }
+      this.nodeIndex = { key, figmaToLocal }
+    }
+    const localId = this.nodeIndex.figmaToLocal.get(normalized)
+    if (!localId) return { ok: true, missing: true, figmaId: normalized, pages: pages.pages, identity: pages.identity }
+    return { ok: true, localId, figmaId: normalized, kind: 'node', pages: pages.pages, identity: pages.identity }
+  }
+
+  assetBase() {
+    const base = typeof this.assetBaseUrl === 'function' ? this.assetBaseUrl() : this.assetBaseUrl
+    return typeof base === 'string' && base ? base.replace(/\/$/, '') : null
+  }
+
+  publishAsset(bytes, mimeType, filename) {
+    const base = this.assetBase()
+    if (!base) return { error: 'Temporary asset URLs are not available on this connection.' }
+    let published
+    try { published = this.assets.publish({ bytes, mimeType, filename }) }
+    catch (error) { return { error: error?.message || 'The export could not be published', code: error?.code || 'artifact_unavailable' } }
+    const url = `${base}/assets/${published.id}`
+    return { url, expiresAt: new Date(published.expiresAt).toISOString(), curl: curlForAsset(url) }
+  }
+
+  pageXml(pages) {
+    return metadataXml(pages.map(page => ({ id: this.speak(page.id, pages), name: page.name ?? '', type: 'canvas' })))
   }
 
   async metadata(args, context) {
-    const invalid = unknownArguments(args, new Set(['nodeId', 'limit', 'cursor']), { pagination: true })
+    const invalid = unknownArguments(args, new Set(['fileKey', 'nodeId']))
     if (invalid) return failure('get_metadata', 'invalid_params', invalid)
-    const requestedNodeId = this.nodeId(args)
-    if (isRecord(requestedNodeId)) return failure('get_metadata', 'invalid_params', requestedNodeId.error)
-    const nodeId = normalizeFigmaNodeId(requestedNodeId)
-    if (args.limit !== undefined && (nodeId === undefined || !Number.isInteger(args.limit) || args.limit < 1 || args.limit > NODE_LIMIT)) return failure('get_metadata', 'invalid_params', 'limit requires nodeId and must be an integer from 1 to 100')
-    const continuation = typeof args.cursor === 'string' && args.cursor.length <= 215 ? METADATA_CURSOR_PATTERN.exec(args.cursor) : null
-    if (args.cursor !== undefined && (nodeId === undefined || !continuation)) return failure('get_metadata', 'invalid_params', 'Pass nextCursor from an earlier result with the same nodeId')
-    const pages = await this.call('page.list', {}, context)
+    if (args.nodeId !== undefined && (typeof args.nodeId !== 'string' || !isMetadataNodeId(normalizeNodeId(args.nodeId))))
+      return failure('get_metadata', 'invalid_params', 'nodeId must be a Figma id such as 1:2, an instance id, or a three-part T id')
+    const bound = await this.boundFile(args, context, 'get_metadata')
+    if (!bound.ok) return bound
+    const pages = await this.loadPages(context, bound.identity)
     if (!pages.ok) return pages
-    const pageList = Array.isArray(pages.result?.pages) ? pages.result.pages.map(({ id, name }) => ({ id, name })) : []
-    if (nodeId === undefined) {
-      const xml = metadataXml(pages.documentId, pageList.map(page => ({ id: page.id, name: page.name, kind: 'page' })))
-      return done('get_metadata', identityOf(pages), { format: 'futureox.figma-metadata.v1', scope: 'pages', xml, pages: pageList, fileKeyIgnored: args.fileKey !== undefined, modelText: xml })
+    const pageRecords = pages.pages.map(page => ({ id: this.speak(page.id, pages.pages), name: page.name ?? '' }))
+    if (args.nodeId === undefined) {
+      const xml = this.pageXml(pages.pages)
+      return done('get_metadata', bound.identity, { scope: 'pages', fileKey: bound.fileKey, xml, pages: pageRecords, modelText: xml })
     }
-    const page = pageList.find(entry => entry.id === nodeId)
-    const scope = page ? 'page' : 'subtree'
-    const identity = identityOf(pages)
-    const binding = metadataCursorBinding(identity, nodeId, scope)
-    if (continuation && continuation[1] !== binding) return failure('get_metadata', 'invalid_params', 'Cursor belongs to another document, editor session, or nodeId', identity)
-    const found = await this.call('node.find', {
-      ...(page ? { pageId: nodeId } : { rootId: nodeId }),
-      limit: args.limit ?? NODE_LIMIT,
-      ...(continuation ? { cursor: Buffer.from(continuation[2], 'base64url').toString('utf8') } : {}),
-    }, context, identity)
-    if (!found.ok && continuation && ['stale_revision', 'stale_cursor'].includes(found.error?.code)) {
-      return failure('get_metadata', 'stale_cursor', 'The document changed. Restart the outline without a cursor.', identityOf(found))
-    }
-    if (!found.ok && found.error?.code === 'not_found') {
-      if (continuation) return failure('get_metadata', 'stale_cursor', 'The requested node no longer exists. Restart the outline without a cursor.', identity)
-      if (!isFigmaNodeId(nodeId)) {
-        // A local id that does not exist stays an explicit not_found. Only the
-        // Figma id namespace uses Figma's page-list response, so a typo in a
-        // local id is not silently converted into a page listing.
-        return { ...found, method: 'get_metadata', error: { ...found.error, details: { pages: pageList } } }
-      }
-      // Figma returns the top-level page list for a node id that is not in the
-      // file. The local file has no Figma id namespace, so an unknown Figma id
-      // is reported as unresolved instead of an invented subtree.
-      const xml = metadataXml(pages.documentId, pageList.map(entry => ({ id: entry.id, name: entry.name, kind: 'page' })))
-      return done('get_metadata', identity, {
-        format: 'futureox.figma-metadata.v1', scope: 'pages', xml, pages: pageList,
-        requestedNodeId, nodeId, unresolvedNodeId: nodeId, figmaStyleNodeId: true,
-        ...(requestedNodeId === nodeId ? {} : { normalizedFrom: requestedNodeId }),
-        fileKeyIgnored: args.fileKey !== undefined, modelText: xml,
-        note: 'The requested Figma-style id is not a page or node in this local document. An unknown Figma node id returns the page list; local ids are not Figma cloud ids.',
+    const resolved = await this.resolveNode(args.nodeId, context, bound.identity, { pattern: 'metadata' })
+    if (resolved.error) return failure('get_metadata', 'invalid_params', resolved.error, bound.identity)
+    if (!resolved.ok) return resolved
+    if (resolved.missing) {
+      const xml = this.pageXml(pages.pages)
+      return done('get_metadata', bound.identity, {
+        scope: 'pages', fileKey: bound.fileKey, xml, pages: pageRecords, unresolvedNodeId: normalizeNodeId(args.nodeId), modelText: xml,
       })
     }
+    const query = resolved.kind === 'page' ? { pageId: resolved.localId } : { rootId: resolved.localId }
+    const found = await this.collectNodes(query, context, bound.identity)
+    if (!found.ok && found.error?.code === 'not_found') {
+      const xml = this.pageXml(pages.pages)
+      return done('get_metadata', bound.identity, { scope: 'pages', fileKey: bound.fileKey, xml, pages: pageRecords, unresolvedNodeId: resolved.figmaId, modelText: xml })
+    }
     if (!found.ok) return found
-    const nodes = Array.isArray(found.result?.nodes) ? found.result.nodes : []
-    const xml = metadataXml(nodeId, nodes)
-    const nextCursor = found.result?.nextCursor ? `${binding}.${Buffer.from(found.result.nextCursor).toString('base64url')}` : null
-    return done('get_metadata', identityOf(found), {
-      format: 'futureox.figma-metadata.v1', scope, nodeId,
-      ...(requestedNodeId === nodeId ? {} : { requestedNodeId, normalizedFrom: requestedNodeId }),
-      figmaStyleNodeId: isFigmaNodeId(nodeId), xml, nodes, truncated: nextCursor !== null, nextCursor,
-      total: found.result?.total, fileKeyIgnored: args.fileKey !== undefined, modelText: xml,
+    const source = found.nodes ?? []
+    const spoken = source.map(node => ({
+      ...node, id: this.speak(node.id, pages.pages),
+      parentId: typeof node.parentId === 'string' ? this.speak(node.parentId, pages.pages) : undefined,
+    }))
+    const roots = resolved.kind === 'page'
+      ? [{ id: resolved.figmaId, name: pages.pages.find(page => page.id === resolved.localId)?.name ?? '', type: 'canvas' }, ...spoken]
+      : spoken
+    const xml = metadataXml(roots)
+    return done('get_metadata', found.identity ?? bound.identity, {
+      scope: resolved.kind === 'page' ? 'page' : 'subtree', fileKey: bound.fileKey, nodeId: resolved.figmaId,
+      xml, nodes: roots, truncated: found.truncated === true, modelText: xml,
     })
   }
 
   async selection(args, context) {
-    const invalid = unknownArguments(args, new Set(['cursor']))
+    const invalid = unknownArguments(args, new Set())
     if (invalid) return failure('get_selection', 'invalid_params', invalid)
     const selected = await this.call('selection.get', {}, context)
     if (!selected.ok) return selected
@@ -419,242 +499,301 @@ export class FigmaFacade {
     })
   }
 
-  async resolveNodes(args, context, toolName) {
-    const nodeId = this.nodeId(args)
-    if (isRecord(nodeId)) return failure(toolName, 'invalid_params', nodeId.error)
-    if (nodeId) return { ok: true, ids: [nodeId] }
-    const selected = await this.call('selection.get', {}, context)
-    if (!selected.ok) return selected
-    return { ok: true, ids: Array.isArray(selected.result?.ids) ? selected.result.ids : [], identity: identityOf(selected), pageId: selected.result?.pageId }
-  }
-
   async designContext(args, context) {
-    const invalid = unknownArguments(args, new Set(['nodeId', 'cursor', 'limit', 'disableCodeConnect', 'excludeScreenshot', 'forceCode']), { pagination: true })
+    const invalid = unknownArguments(args, new Set(['fileKey', 'nodeId', 'clientFrameworks', 'clientLanguages', 'disableCodeConnect', 'excludeScreenshot', 'forceCode', 'skillNames']))
     if (invalid) return failure('get_design_context', 'invalid_params', invalid)
-    if (args.cursor !== undefined && (typeof args.cursor !== 'string' || !args.cursor.length || args.cursor.length > 512))
-      return failure('get_design_context', 'invalid_params', 'cursor must be a nonempty string of at most 512 characters')
-    if (args.limit !== undefined && (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > DESIGN_CONTEXT_NODE_LIMIT))
-      return failure('get_design_context', 'invalid_params', `limit must be an integer from 1 to ${DESIGN_CONTEXT_NODE_LIMIT}`)
+    if (args.nodeId === undefined || typeof args.nodeId !== 'string' || !isMetadataNodeId(normalizeNodeId(args.nodeId)))
+      return failure('get_design_context', 'invalid_params', 'nodeId is required and must be a Figma node id')
     for (const key of ['disableCodeConnect', 'excludeScreenshot', 'forceCode']) {
       if (args[key] !== undefined && typeof args[key] !== 'boolean') return failure('get_design_context', 'invalid_params', `${key} must be a boolean`)
     }
-    const target = await this.resolveNodes(args, context, 'get_design_context')
-    if (!target.ok) return target
-    const roots = target.ids?.length ? { nodeIds: target.ids.slice(0, DESIGN_CONTEXT_NODE_LIMIT) } : {}
+    for (const key of ['clientFrameworks', 'clientLanguages', 'skillNames']) {
+      if (args[key] !== undefined && (!Array.isArray(args[key]) || args[key].length > 20 || args[key].some(value => typeof value !== 'string' || !value || value.length > 128)))
+        return failure('get_design_context', 'invalid_params', `${key} must be an array of up to 20 nonempty strings`)
+    }
+    const bound = await this.boundFile(args, context, 'get_design_context')
+    if (!bound.ok) return bound
+    const resolved = await this.resolveNode(args.nodeId, context, bound.identity, { pattern: 'metadata' })
+    if (resolved.error) return failure('get_design_context', 'invalid_params', resolved.error, bound.identity)
+    if (!resolved.ok) return resolved
+    if (resolved.missing) return failure('get_design_context', 'not_found', `Node ${normalizeNodeId(args.nodeId)} is not in this document.`, bound.identity)
     const contextResult = await this.call('context.get', {
-      ...roots,
-      limit: args.limit ?? DESIGN_CONTEXT_NODE_LIMIT,
-      ...(args.cursor === undefined ? {} : { cursor: args.cursor }),
-    }, context)
+      ...(resolved.kind === 'page' ? { pageId: resolved.localId } : { nodeIds: [resolved.localId] }),
+      limit: DESIGN_CONTEXT_NODE_LIMIT,
+    }, context, bound.identity)
     if (!contextResult.ok) return contextResult
     const identity = identityOf(contextResult)
     let variables
     let styles
-    let variablesError
-    let stylesError
     if (this.methodNames.has('variable.list')) {
       const response = await this.call('variable.list', {}, context, identity)
-      if (response.ok) variables = response.result
-      else variablesError = response.error
+      if (!response.ok) return response
+      variables = response.result
     }
     if (this.methodNames.has('style.list')) {
       const response = await this.call('style.list', {}, context, identity)
-      if (response.ok) styles = response.result
-      else stylesError = response.error
+      if (!response.ok) return response
+      styles = response.result
     }
     const result = buildLocalDesignContext({
       context: contextResult.result, variables, styles,
-      options: { ...args, nodeId: target.ids?.length === 1 ? target.ids[0] : args.nodeId },
+      options: {
+        ...args, fileKey: bound.fileKey, nodeId: resolved.figmaId,
+        speakId: id => this.speak(id, resolved.pages),
+      },
     })
-    if (variablesError) result.variablesError = variablesError
-    if (stylesError) result.stylesError = stylesError
-    if (!this.methodNames.has('variable.list')) result.variablesError = { code: 'method_unavailable', message: 'variable.list is not available in this session' }
-    if (!this.methodNames.has('style.list')) result.stylesError = { code: 'method_unavailable', message: 'style.list is not available in this session' }
-    // Keep the existing deterministic HTML/CSS export as a supplemental
-    // artifact when the session advertises it. It stays a resource-projected
-    // `futureox.design-code.v1` payload; the JSX context above is separate.
-    if (this.methodNames.has('code.export')) {
-      const code = await this.call('code.export', { ...roots, ...(contextResult.result?.page?.id ? { pageId: contextResult.result.page.id } : {}), maxNodes: DESIGN_CONTEXT_NODE_LIMIT }, context, identity)
-      if (code.ok && isRecord(code.result) && typeof code.result.html === 'string' && typeof code.result.css === 'string') {
-        result.format = 'futureox.design-code.v1'
-        result.html = code.result.html
-        result.css = code.result.css
-        result.warnings = [...result.warnings, ...(Array.isArray(code.result.warnings) ? code.result.warnings : [])].slice(0, 64)
-        result.codeFidelity = code.result.fidelity
-      } else if (!code.ok) result.codeExportError = code.error
-    } else result.codeExportError = { code: 'method_unavailable', message: 'code.export is not available in this session' }
-    result.modelText = result.modelText.replace(/\n?$/, '\n\n// Local React/Tailwind approximation of this document. This is not Figma React + Tailwind output; see result.unmapped for fields without a mapping.')
+    if (args.disableCodeConnect !== true) {
+      const mappings = codeConnectMappingsFor(identity.documentId, [resolved.localId, resolved.figmaId], args.clientFrameworks)
+      if (mappings.length && typeof result.code === 'string') {
+        const block = mappings.map(mapping => `/* Code Connect ${mapping.label}: ${mapping.componentName} (${mapping.source}) */\n${mapping.snippet}`).join('\n')
+        result.code = `${result.code}\n${block}`
+        if (!result.sparse) result.modelText = result.code
+        result.codeConnect = mappings
+      }
+    }
+    if (args.excludeScreenshot !== true && this.methodNames.has('preview.capture')) {
+      const shot = await this.capturePng(resolved, context, identity, { inline: true })
+      if (shot.ok) result.screenshot = shot.shot
+      else result.screenshotError = shot.error
+    }
     return done('get_design_context', identity, result)
   }
 
+  async capturePng(target, context, identity, { maxDimension = 1024, contentsOnly, inline = false, tool = 'get_screenshot' } = {}) {
+    const params = {
+      format: 'png', maxDimension,
+      ...(contentsOnly === undefined ? {} : { contentsOnly }),
+      ...(target.kind === 'page' ? { pageId: target.localId } : { nodeIds: [target.localId] }),
+    }
+    const captured = await this.call('preview.capture', params, context, identity)
+    if (!captured.ok) return captured
+    const bytes = bytesFromPreview(captured.result, 'image/png')
+    if (!bytes) return failure(tool, 'invalid_backend', 'The export did not return PNG bytes', identity)
+    const published = this.publishAsset(bytes, 'image/png', `${String(target.figmaId).replace(/[^0-9A-Za-z_-]+/g, '-')}.png`)
+    if (published.error) return failure(tool, published.code || 'artifact_unavailable', published.error, identity)
+    const renderedSize = { width: captured.result?.width ?? null, height: captured.result?.height ?? null }
+    const naturalSize = { width: captured.result?.naturalWidth ?? null, height: captured.result?.naturalHeight ?? null }
+    const shot = {
+      url: published.url, expiresAt: published.expiresAt, curl: published.curl, mimeType: 'image/png',
+      renderedSize, naturalSize, nodeId: target.figmaId,
+      ...(inline ? {
+        format: 'futureox.design-preview.v1', dataUrl: `data:image/png;base64,${bytes.toString('base64')}`,
+        width: renderedSize.width, height: renderedSize.height, naturalWidth: naturalSize.width, naturalHeight: naturalSize.height,
+      } : { inlineImage: false }),
+    }
+    return { ok: true, identity: identityOf(captured), shot }
+  }
+
   async screenshot(args, context) {
-    const invalid = unknownArguments(args, new Set(['nodeId', 'format', 'scale', 'maxDimension', 'contentsOnly', 'enableBase64Response', 'cursor']))
+    const invalid = unknownArguments(args, new Set(['fileKey', 'nodeId', 'maxDimension', 'contentsOnly', 'enableBase64Response']))
     if (invalid) return failure('get_screenshot', 'invalid_params', invalid)
-    if (args.format !== undefined && !['png', 'jpeg', 'webp'].includes(args.format)) return failure('get_screenshot', 'invalid_params', 'format must be png, jpeg, or webp')
-    if (args.scale !== undefined && (!Number.isFinite(args.scale) || args.scale < 0.1 || args.scale > 4)) return failure('get_screenshot', 'invalid_params', 'scale must be a number from 0.1 to 4')
-    const { maxDimension, contentsOnly, enableBase64Response, scale } = args
+    if (args.nodeId === undefined) return failure('get_screenshot', 'invalid_params', 'nodeId is required')
+    const { maxDimension, contentsOnly, enableBase64Response } = args
     if (maxDimension !== undefined && (!Number.isSafeInteger(maxDimension) || maxDimension < 1 || maxDimension > 65536))
       return failure('get_screenshot', 'invalid_params', 'maxDimension must be an integer from 1 to 65536')
     if ([contentsOnly, enableBase64Response].some(value => value !== undefined && typeof value !== 'boolean'))
       return failure('get_screenshot', 'invalid_params', 'contentsOnly and enableBase64Response must be booleans')
-    const target = await this.resolveNodes(args, context, 'get_screenshot')
-    if (!target.ok) return target
-    // Figma documents a 1024-pixel default maximum side. An explicit scale is
-    // the caller's own size request and is not clipped by that default.
-    const fitted = maxDimension === undefined && scale === undefined ? 1024 : maxDimension
-    const params = { format: args.format ?? 'png', ...(scale === undefined ? {} : { scale }),
-      ...(fitted === undefined ? {} : { maxDimension: fitted }),
-      ...(contentsOnly === undefined ? {} : { contentsOnly }),
-      ...(target.pageId ? { pageId: target.pageId } : {}),
-      ...(target.ids?.length ? { nodeIds: target.ids.slice(0, 256) } : {}),
-    }
-    const captured = await this.call('preview.capture', params, context, target.identity)
-    if (!captured.ok) return captured
-    const result = {
-      ...captured.result,
-      delivery: 'mcp-image-or-resource',
-      temporaryUrl: false,
-      urlExport: { supported: false, code: 'unsupported_remote_capability', message: 'No temporary screenshot URL service exists. Pixels are delivered as MCP image content or an exact session-local resource.' },
-      ...(enableBase64Response === false ? { inlineImage: false } : {}),
-    }
-    return { ...captured, result }
+    const bound = await this.boundFile(args, context, 'get_screenshot')
+    if (!bound.ok) return bound
+    const resolved = await this.resolveNode(args.nodeId, context, bound.identity)
+    if (resolved.error) return failure('get_screenshot', 'invalid_params', resolved.error, bound.identity)
+    if (!resolved.ok) return resolved
+    if (resolved.missing) return failure('get_screenshot', 'not_found', `Node ${normalizeNodeId(args.nodeId)} is not in this document.`, bound.identity)
+    const shot = await this.capturePng(resolved, context, bound.identity, {
+      maxDimension: maxDimension ?? 1024, contentsOnly, inline: enableBase64Response === true,
+    })
+    if (!shot.ok) return shot
+    const text = `Rendered ${shot.shot.renderedSize.width}×${shot.shot.renderedSize.height}. Natural ${shot.shot.naturalSize.width}×${shot.shot.naturalSize.height}.\n${shot.shot.url}\n${shot.shot.curl}`
+    return done('get_screenshot', shot.identity, { ...shot.shot, fileKey: bound.fileKey, maxDimension: maxDimension ?? 1024, modelText: text })
   }
 
   async variables(args, context) {
-    const invalid = unknownArguments(args, new Set(['nodeId', 'cursor']))
+    const invalid = unknownArguments(args, new Set(['fileKey', 'nodeId']))
     if (invalid) return failure('get_variable_defs', 'invalid_params', invalid)
-    const target = await this.resolveNodes(args, context, 'get_variable_defs')
-    if (!target.ok) return target
-    const variables = await this.call('variable.list', {}, context, target.identity)
+    if (args.nodeId === undefined) return failure('get_variable_defs', 'invalid_params', 'nodeId is required')
+    const bound = await this.boundFile(args, context, 'get_variable_defs')
+    if (!bound.ok) return bound
+    const resolved = await this.resolveNode(args.nodeId, context, bound.identity)
+    if (resolved.error) return failure('get_variable_defs', 'invalid_params', resolved.error, bound.identity)
+    if (!resolved.ok) return resolved
+    if (resolved.missing) return failure('get_variable_defs', 'not_found', `Node ${normalizeNodeId(args.nodeId)} is not in this document.`, bound.identity)
+    const variables = await this.call('variable.list', {}, context, bound.identity)
     if (!variables.ok) return variables
-    const identity = target.identity ?? identityOf(variables)
+    const identity = bound.identity
     const styles = await this.call('style.list', {}, context, identity)
     if (!styles.ok) return styles
     const usedVariables = new Set()
     const usedStyles = new Set()
-    const ids = target.ids.slice(0, SELECTION_DETAIL)
-    for (const id of ids) {
+    const ids = [resolved.localId]
+    if (resolved.kind !== 'page' && this.methodNames.has('node.find')) {
+      const found = await this.collectNodes({ rootId: resolved.localId }, context, identity)
+      if (found.ok) for (const node of found.nodes) if (typeof node?.id === 'string' && !ids.includes(node.id)) ids.push(node.id)
+    }
+    const walked = ids.slice(0, VARIABLE_WALK)
+    for (const id of walked) {
       const node = await this.call('node.get', { id }, context, identity)
       if (!node.ok) return node
-      const source = node.result?.node ?? {}
+      const source = node.result?.node ?? node.result ?? {}
       for (const value of Object.values(source.bindings ?? {})) if (typeof value === 'string') usedVariables.add(value)
       for (const value of Object.values(source.styleRefs ?? {})) if (typeof value === 'string') usedStyles.add(value)
     }
     const variableList = asList(variables.result)
     const styleList = asList(styles.result)
     const byId = new Map(variableList.map(variable => [variable.id, variable]))
-    for (const id of usedVariables) {
+    const pending = [...usedVariables]
+    const seen = new Set()
+    while (pending.length && seen.size < 200) {
+      const id = pending.pop()
+      if (seen.has(id)) continue
+      seen.add(id)
+      usedVariables.add(id)
       for (const value of Object.values(byId.get(id)?.values ?? {})) {
-        if (isRecord(value) && typeof value.alias === 'string') usedVariables.add(value.alias)
+        if (isRecord(value) && typeof value.alias === 'string' && !seen.has(value.alias)) pending.push(value.alias)
       }
     }
-    const scoped = ids.length
-      ? { scope: 'selection', variables: variableList.filter(entry => usedVariables.has(entry.id)), styles: styleList.filter(entry => usedStyles.has(entry.id)), truncated: ids.length < target.ids.length }
-      : { scope: 'document', variables: variableList.slice(0, 50), styles: styleList.slice(0, 50), truncated: variableList.length > 50 || styleList.length > 50 }
+    const libraries = libraryCatalog(bound.document)
+    const annotate = entry => {
+      const library = libraryFor(entry?.id, libraries)
+      return { ...entry, libraryKey: library.key, libraryName: library.name }
+    }
+    const selectedVariables = variableList.filter(entry => usedVariables.has(entry.id)).map(annotate)
+    const selectedStyles = styleList.filter(entry => usedStyles.has(entry.id)).map(annotate)
+    const usedLibraries = []
+    for (const entry of [...selectedVariables, ...selectedStyles]) {
+      if (!usedLibraries.some(library => library.key === entry.libraryKey)) usedLibraries.push({ key: entry.libraryKey, name: entry.libraryName })
+    }
     return done('get_variable_defs', identityOf(styles), {
-      ...scoped,
-      nodeIds: ids.slice(0, SELECTION_DETAIL),
-      fileKeyIgnored: args.fileKey !== undefined,
-      librarySupport: false,
-      libraries: {
-        status: 'unsupported', code: 'unsupported_remote_capability',
-        message: 'Team libraries and published design systems are not available in this local document session. variables and styles contain local document definitions only; no empty library catalog is invented.',
-        docs: 'docs/FIGMA_MCP_FACADE.md',
-      },
-      note: 'Local document variables and styles only. nodeId is optional; without it the document catalog is bounded instead of claiming the selection has no tokens.',
+      nodeId: resolved.figmaId, fileKey: bound.fileKey,
+      variables: selectedVariables, styles: selectedStyles, libraries: usedLibraries,
+      truncated: ids.length > walked.length,
     })
   }
 
   async download(args, context) {
-    const invalid = unknownArguments(args, new Set(['nodeId', 'nodeIds', 'defaultFormat', 'defaultScale', 'rawImagesOnly', 'cursor']))
+    const invalid = unknownArguments(args, new Set(['fileKey', 'nodeId', 'defaultFormat', 'defaultScale']))
     if (invalid) return failure('download_assets', 'invalid_params', invalid)
-    const nodeId = this.nodeId(args)
-    if (isRecord(nodeId)) return failure('download_assets', 'invalid_params', nodeId.error)
-    if (args.nodeIds !== undefined && (!Array.isArray(args.nodeIds) ||
-        args.nodeIds.some(id => typeof id !== 'string' || !id.trim() || id.length > 128)))
-      return failure('download_assets', 'invalid_params', 'nodeIds must be an array of nonempty ids of at most 128 characters')
-    const ids = [...(nodeId ? [nodeId] : []), ...(args.nodeIds ?? [])]
-    if (ids.length > FIGMA_ASSET_LIMIT) return failure('download_assets', 'too_many_nodes', `Use at most ${FIGMA_ASSET_LIMIT} node ids`)
-    const unique = [...new Set(ids)]
-    if (!unique.length) return failure('download_assets', 'invalid_params', 'download_assets requires nodeId or nodeIds')
-    if (args.rawImagesOnly !== undefined && typeof args.rawImagesOnly !== 'boolean')
-      return failure('download_assets', 'invalid_params', 'rawImagesOnly must be a boolean')
-    if (args.rawImagesOnly) {
-      if (args.defaultFormat !== undefined || args.defaultScale !== undefined)
-        return failure('download_assets', 'invalid_params', 'Omit format and scale when requesting original images')
-      const fences = await this.fences(context)
-      if (!fences.ok) return fences
-      const captured = await this.call('raster.sourceAssets', { nodeIds: unique }, context, fences)
-      if (!captured.ok) return captured
-      return { ...captured, result: localAssetDelivery(captured.result) }
-    }
-    const format = args.defaultFormat ?? 'png'
-    if (!['png', 'jpeg', 'jpg', 'webp', 'svg', 'pdf'].includes(format)) return failure('download_assets', 'invalid_params', 'defaultFormat must be png, jpeg, webp, svg, or pdf')
+    const parsed = downloadNodeIds(args.nodeId)
+    if (parsed.error) return failure('download_assets', 'invalid_params', parsed.error)
+    const formatProblem = args.defaultFormat !== undefined && !['png', 'jpg', 'svg', 'pdf'].includes(args.defaultFormat)
+    if (formatProblem) return failure('download_assets', 'invalid_params', 'defaultFormat must be png, jpg, svg, or pdf')
     if (args.defaultScale !== undefined && (!Number.isFinite(args.defaultScale) || args.defaultScale < ASSET_MIN_SCALE || args.defaultScale > 4))
       return failure('download_assets', 'invalid_params', `defaultScale must be a number from ${ASSET_MIN_SCALE} to 4`)
-    const vector = format === 'svg'
-    const kind = format === 'jpg' ? 'jpeg' : format
-    const params = { ...(vector ? {} : { format: kind }), ...(args.defaultScale === undefined ? {} : { scale: args.defaultScale }) }
-    const method = vector ? 'vector.export' : 'preview.capture'
-    if (unique.length === 1) {
-      const captured = await this.call(method, { ...params, nodeIds: unique }, context)
-      if (!captured.ok) return captured
-      if (vector) return { ...captured, result: localAssetDelivery(captured.result) }
-      return { ...captured, result: localAssetDelivery({ ...captured.result, rawImages: [], rawImagesUnsupported: !this.methodNames.has('raster.sourceAssets') }) }
+    const bound = await this.boundFile(args, context, 'download_assets')
+    if (!bound.ok) return bound
+    const targets = []
+    for (const figmaId of parsed.ids) {
+      const resolved = await this.resolveNode(figmaId, context, bound.identity)
+      if (resolved.error) return failure('download_assets', 'invalid_params', resolved.error, bound.identity)
+      if (!resolved.ok) return resolved
+      if (resolved.missing || resolved.kind === 'page') return failure('download_assets', 'not_found', `Node ${figmaId} is not in this document.`, bound.identity)
+      targets.push(resolved)
     }
-
-    const fences = await this.fences(context)
-    if (!fences.ok) return fences
-    const mimeType = vector ? 'image/svg+xml' : kind === 'pdf' ? 'application/pdf' : `image/${kind}`
-    const prefix = `data:${mimeType};base64,`
-    const assets = []
-    let bytes = 0
-    for (const id of unique) {
+    const exports = []
+    let exportBytes = 0
+    for (const target of targets) {
       context.signal?.throwIfAborted()
-      const captured = await this.call(method, { ...params, nodeIds: [id] }, context, fences)
-      if (!captured.ok) return captured
-      if (captured.documentId !== fences.documentId || captured.session !== fences.session || captured.revision !== fences.revision)
-        return failure('download_assets', 'stale_revision', 'Document changed during export. Start a new batch.', fences)
-      const payload = captured.result
-      const base64 = vector && typeof payload?.content === 'string'
-        ? Buffer.from(payload.content).toString('base64')
-        : typeof payload?.dataUrl === 'string' && payload.dataUrl.startsWith(prefix) ? payload.dataUrl.slice(prefix.length) : undefined
-      if (!base64) return failure('download_assets', 'invalid_backend', 'The export did not return media bytes', fences)
-      bytes += base64.length
-      if (bytes > ASSET_BATCH_BYTES)
-        return failure('download_assets', 'artifact_unavailable', 'The batch exceeds the export byte budget. Use fewer nodes or a smaller scale.', fences)
-      assets.push({ nodeId: id, mimeType, base64 })
+      const node = await this.call('node.get', { id: target.localId }, context, bound.identity)
+      if (!node.ok) return node
+      if (node.revision !== bound.identity.revision) return failure('download_assets', 'stale_revision', 'Document changed during export. Start a new batch.', bound.identity)
+      const plan = exportPlan(node.result?.node ?? node.result, args)
+      const rendered = await this.renderAsset(target, plan, context, bound.identity)
+      if (!rendered.ok) return rendered
+      exportBytes += rendered.bytes.length
+      if (exportBytes > ASSET_BATCH_BYTES) return failure('download_assets', 'artifact_unavailable', 'The batch exceeds the export byte budget. Use fewer nodes or a smaller scale.', bound.identity)
+      const extension = plan.format === 'jpg' ? 'jpg' : plan.format
+      const mimeType = plan.format === 'svg' ? 'image/svg+xml' : plan.format === 'pdf' ? 'application/pdf' : plan.format === 'jpg' ? 'image/jpeg' : 'image/png'
+      const published = this.publishAsset(rendered.bytes, mimeType, `${target.figmaId.replace(/[^0-9A-Za-z_-]+/g, '-')}.${extension}`)
+      if (published.error) return failure('download_assets', published.code || 'artifact_unavailable', published.error, bound.identity)
+      exports.push({
+        nodeId: target.figmaId, format: plan.format, scale: plan.scale, url: published.url, expiresAt: published.expiresAt, curl: published.curl,
+        renderedSize: rendered.renderedSize, naturalSize: rendered.naturalSize,
+      })
     }
-    return done('download_assets', fences, localAssetDelivery({
-      format: 'futureox.design-asset-batch.v1', assets,
-      rawImagesUnsupported: !this.methodNames.has('raster.sourceAssets'),
-    }))
+    let rawImages = []
+    let rawImagesTruncated = false
+    if (this.methodNames.has('raster.sourceAssets')) {
+      const raw = await this.call('raster.sourceAssets', { nodeIds: targets.map(target => target.localId) }, context, bound.identity)
+      if (!raw.ok) return raw
+      rawImagesTruncated = raw.result?.rawImagesTruncated === true
+      const assets = Array.isArray(raw.result?.assets) ? raw.result.assets.slice(0, FIGMA_ASSET_LIMIT) : []
+      for (const [index, asset] of assets.entries()) {
+        if (typeof asset?.base64 !== 'string' || typeof asset.mimeType !== 'string') continue
+        const bytes = Buffer.from(asset.base64, 'base64')
+        const extension = asset.mimeType === 'image/jpeg' ? 'jpg' : asset.mimeType === 'image/webp' ? 'webp' : asset.mimeType === 'image/gif' ? 'gif' : 'png'
+        const published = this.publishAsset(bytes, asset.mimeType, `raw-${index + 1}.${extension}`)
+        if (published.error) return failure('download_assets', published.code || 'artifact_unavailable', published.error, bound.identity)
+        rawImages.push({
+          nodeId: this.speak(asset.nodeId, targets[0].pages), url: published.url, expiresAt: published.expiresAt, curl: published.curl, mimeType: asset.mimeType,
+        })
+      }
+    }
+    const lines = [
+      ...exports.map(item => `${item.nodeId} ${item.format} ${item.url}`),
+      ...rawImages.map(item => `raw ${item.nodeId} ${item.url}`),
+    ]
+    return done('download_assets', bound.identity, {
+      fileKey: bound.fileKey, temporaryUrls: true, exports, rawImages, rawImagesTruncated,
+      modelText: `${lines.join('\n')}${lines.length ? '\n' : ''}${exports[0]?.curl ?? ''}`.trim(),
+    })
+  }
+
+  async renderAsset(target, plan, context, identity) {
+    if (plan.format === 'svg') {
+      const captured = await this.call('vector.export', { nodeIds: [target.localId], scale: plan.scale }, context, identity)
+      if (!captured.ok) return captured
+      if (captured.revision !== identity.revision) return failure('download_assets', 'stale_revision', 'Document changed during export. Start a new batch.', identity)
+      if (typeof captured.result?.content !== 'string') return failure('download_assets', 'invalid_backend', 'The export did not return SVG', identity)
+      return { ok: true, bytes: Buffer.from(captured.result.content), renderedSize: null, naturalSize: null }
+    }
+    const format = plan.format === 'jpg' ? 'jpeg' : plan.format
+    const params = {
+      format, nodeIds: [target.localId], scale: plan.scale,
+      ...(!plan.fromSettings && plan.scale === 1 ? { maxDimension: ASSET_ONE_X_MAX } : {}),
+    }
+    const captured = await this.call('preview.capture', params, context, identity)
+    if (!captured.ok) return captured
+    if (captured.revision !== identity.revision) return failure('download_assets', 'stale_revision', 'Document changed during export. Start a new batch.', identity)
+    const mime = format === 'pdf' ? 'application/pdf' : `image/${format}`
+    const bytes = bytesFromPreview(captured.result, mime)
+    if (!bytes) return failure('download_assets', 'invalid_backend', 'The export did not return media bytes', identity)
+    return {
+      ok: true, bytes,
+      renderedSize: { width: captured.result?.width ?? null, height: captured.result?.height ?? null },
+      naturalSize: { width: captured.result?.naturalWidth ?? null, height: captured.result?.naturalHeight ?? null },
+    }
   }
 
   async useFigma(args, context) {
-    const invalid = unknownArguments(args, new Set(['description', 'operations', 'code', 'mutationId', 'cursor']))
+    const invalid = unknownArguments(args, new Set(['fileKey', 'code', 'description']))
     if (invalid) return failure('use_figma', 'invalid_params', invalid)
-    if (typeof args.description !== 'string' || !args.description.trim() || args.description.length > 2000) return failure('use_figma', 'invalid_params', 'description is required and must be at most 2000 characters')
-    if (args.code !== undefined && args.operations !== undefined) return failure('use_figma', 'invalid_params', 'Pass code or operations, not both')
-    if (args.mutationId !== undefined && !/^[A-Za-z0-9_-]{1,128}$/.test(args.mutationId)) return failure('use_figma', 'invalid_params', 'mutationId must be 1–128 ASCII letters, digits, hyphens, or underscores')
+    if (typeof args.description !== 'string' || !args.description.trim() || args.description.length > 2000)
+      return failure('use_figma', 'invalid_params', 'description is required and must be at most 2000 characters')
+    if (typeof args.code !== 'string' || !args.code.trim() || args.code.length > 50000)
+      return failure('use_figma', 'invalid_params', 'code is required and must be Plugin API JavaScript of at most 50000 characters')
+    const keyProblem = this.fileKeyProblem(args.fileKey)
+    if (keyProblem) return failure('use_figma', 'invalid_params', keyProblem)
     if (this.scope !== 'write') return failure('use_figma', 'read_only', 'This connection is read-only. Enable read and edit access to write.')
-    if (args.code !== undefined) return this.pluginCode(args, context)
-    if (!Array.isArray(args.operations) || !args.operations.length || args.operations.length > 40) return failure('use_figma', 'invalid_params', 'operations must contain 1–40 structured operations')
-    for (const operation of args.operations) {
-      const problem = validateFigmaOperation(operation)
-      if (problem) return failure('use_figma', 'invalid_params', problem)
+    const bound = await this.boundFile(args, context, 'use_figma')
+    if (!bound.ok) return bound
+    const bridge = this.pluginHost()
+    if (bridge) {
+      const result = await bridge.run({ code: args.code, description: args.description, fileKey: args.fileKey, ...bound.identity }, context)
+      if (!isRecord(result) || typeof result.ok !== 'boolean') return failure('use_figma', 'invalid_plugin_bridge', 'Plugin bridge returned an invalid response', bound.identity)
+      return result
     }
-    const fences = await this.fences(context)
-    if (!fences.ok) return fences
-    // The shared draft evaluates these leaves in order, including creates and
-    // reparenting earlier in the same transaction. Never reread the old matrix.
-    const operations = args.operations.flatMap(operation => this.compile(operation))
-    const applied = await this.call('batch.apply', { operations, ...(args.mutationId ? { mutationId: args.mutationId } : {}) }, context, fences)
-    if (!applied.ok) return applied
-    return done('use_figma', identityOf(applied), {
-      description: args.description, operations: applied.result, revision: applied.revision,
-      modelText: `Applied ${args.operations.length} structured operations. Revision ${applied.revision}. Plugin JavaScript was not evaluated.`,
-    })
+    if (!this.pluginRun) return failure('use_figma', 'plugin_host_unavailable', 'No plugin host is registered. use_figma did not evaluate code.', bound.identity)
+    try {
+      const response = await this.execute({
+        method: 'plugin.run', params: { code: args.code, description: args.description, fileKey: args.fileKey },
+        documentId: bound.identity.documentId, session: bound.identity.session, expectedRevision: bound.identity.revision,
+      }, context)
+      if (!isRecord(response) || typeof response.ok !== 'boolean') return failure('use_figma', 'invalid_plugin_bridge', 'Plugin host returned an invalid response', bound.identity)
+      return response.method ? response : { ...response, method: 'use_figma' }
+    } catch (error) {
+      const unavailable = error?.code === 'METHOD_NOT_FOUND'
+      return failure('use_figma', unavailable ? 'plugin_host_unavailable' : (typeof error?.code === 'string' ? error.code : 'plugin_failed'),
+        unavailable ? 'No plugin host is registered. use_figma did not evaluate code.' : (error?.message || 'Plugin code failed'), bound.identity)
+    }
   }
 
   compile(operation) {
@@ -683,19 +822,6 @@ export class FigmaFacade {
   pluginHost() {
     const bridge = this.pluginBridge === undefined ? figmaPluginBridge() : this.pluginBridge
     return typeof bridge?.run === 'function' ? bridge : null
-  }
-
-  async pluginCode(args, context) {
-    if (typeof args.code !== 'string' || !args.code.trim() || args.code.length > 50000) return failure('use_figma', 'invalid_params', 'code must be plugin source of at most 50000 characters')
-    const bridge = this.pluginHost()
-    if (!bridge) {
-      return failure('use_figma', 'plugin_host_unavailable', 'No plugin host is registered. use_figma did not evaluate code. Send structured operations, or run this document in a desktop build that registers a Figma plugin bridge.')
-    }
-    const fences = await this.fences(context)
-    if (!fences.ok) return fences
-    const result = await bridge.run({ code: args.code, description: args.description, ...fences }, context)
-    if (!isRecord(result) || typeof result.ok !== 'boolean') return failure('use_figma', 'invalid_plugin_bridge', 'Plugin bridge returned an invalid response', fences)
-    return result
   }
 
   async openDocument(args, context) {
