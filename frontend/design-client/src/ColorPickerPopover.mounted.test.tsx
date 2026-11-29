@@ -107,10 +107,11 @@ test('Figma picker binds an existing color variable to the exact fill as one und
   await click(button('颜色'))
   await type(field('填充不透明度 %'), '45')
   await click(button('变量'))
-  const picker = dialog()!.querySelector<HTMLSelectElement>('select[aria-label="本地颜色变量"]')!
-  expect(document.activeElement).toBe(picker)
-  expect([...picker.options].map(option => option.value)).toEqual(['', 'brand'])
-  await act(async () => { picker.value = 'brand'; picker.dispatchEvent(new Event('change', { bubbles: true })) })
+  const search = dialog()!.querySelector<HTMLInputElement>('input[aria-label="搜索颜色变量"]')!
+  expect(document.activeElement).toBe(search)
+  const options = [...dialog()!.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+  expect(options.map(option => option.dataset.variableId)).toEqual(['brand'])
+  await act(async () => options[0].click())
   expect(dialog()).toBeNull()
   expect(editor.state.version).toBe(version + 1)
   expect(editor.state.doc.nodes[id].bindings).toEqual({ 'fills.0.color': 'brand' })
@@ -306,6 +307,42 @@ test('the Mac picker shows the saturation square, eyedropper, and RGB 217 217 21
   expect(field('填充 G').value).toBe('217')
   expect(field('填充 B').value).toBe('217')
   expect(field('填充不透明度 %').value).toBe('60')
+})
+
+test('color variable search filters by name and collection, then arrow and enter bind the remaining match', async () => {
+  interfacePreference.set({ uiMode: 'figma', locale: 'zh-CN' })
+  const doc = structuredClone(editor.authoredDocument)
+  const system = doc.designSystem = emptySystem()
+  doc.schemaVersion = 6
+  system.collections.a = { name: 'Accent', defaultMode: 'Value', modes: ['Value'] }
+  system.collections.b = { name: 'Other', defaultMode: 'Value', modes: ['Value'] }
+  for (const [id, name, collection] of [
+    ['a1', 'Accent QA', 'a'], ['a2', 'Accent QA 2', 'a'], ['a3', 'Accent QA 3', 'a'], ['a4', 'Accent QA 4', 'a'], ['b4', 'Accent QA 4', 'b'],
+  ] as const) system.variables[id] = { name, kind: 'color', collection, values: { Value: id === 'a4' ? '#112233' : '#abcdef' } }
+  editor.load(doc); editor.select([id])
+  await act(async () => root.render(<PendingEditContext.Provider value={editor}><Inspector editor={editor} /></PendingEditContext.Provider>))
+  await click(button('颜色'))
+  await click(button('变量'))
+  const search = dialog()!.querySelector<HTMLInputElement>('input[aria-label="搜索颜色变量"]')!
+  expect(document.activeElement).toBe(search)
+  const filter = dialog()!.querySelector<HTMLSelectElement>('select[aria-label="颜色变量集合"]')!
+  await act(async () => { filter.value = 'a'; filter.dispatchEvent(new Event('change', { bubbles: true })) })
+  await type(search, 'Accent QA 4')
+  expect([...dialog()!.querySelectorAll<HTMLButtonElement>('[role="option"]')].map(option => option.dataset.variableId)).toEqual(['a4'])
+  await key(search, 'ArrowDown')
+  await key(search, 'Enter')
+  expect(dialog()).toBeNull()
+  expect(editor.state.doc.nodes[id].bindings).toEqual({ 'fills.0.color': 'a4' })
+  expect(editor.state.doc.nodes[id].fills[0].color).toBe('#112233')
+  await act(async () => editor.undo())
+  expect(editor.state.doc.nodes[id].bindings).toBeUndefined()
+  await click(button('颜色'))
+  await click(button('变量'))
+  const again = dialog()!.querySelector<HTMLInputElement>('input[aria-label="搜索颜色变量"]')!
+  await key(again, 'Escape')
+  expect(dialog()!.querySelector('input[aria-label="搜索颜色变量"]')).toBeNull()
+  expect(document.activeElement).toBe(button('变量'))
+  expect(editor.state.doc.nodes[id].bindings).toBeUndefined()
 })
 
 test('I inside the picker starts the canvas sampler without committing', async () => {

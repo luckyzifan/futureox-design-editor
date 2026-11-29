@@ -1,0 +1,261 @@
+import { validColor } from './color'
+import type { DesignSystem, VariableCodeSyntax, VariableValue } from './design-system'
+import { uid, type DesignDocument } from './model'
+import { validVariableCode, validVariableDescription } from './variable-editing'
+
+type TokenKind = 'color' | 'number' | 'boolean' | 'string'
+type ModeToken = {
+  name: string
+  kind: TokenKind
+  value: unknown
+  description?: string
+  codeSyntax?: VariableCodeSyntax
+  variableId?: string
+}
+const unsafe = new Set(['__proto__', 'constructor', 'prototype'])
+
+/** One collection mode as a DTCG document with Figma's mode extension. */
+export function exportVariableModeTokens(doc: DesignDocument, collectionId: string, mode: string) {
+  const system = doc.designSystem
+  const collection = system?.collections[collectionId]
+  if (!system || !collection) throw new Error('变量集合不存在')
+  if (!collection.modes.includes(mode)) throw new Error('变量模式不存在')
+  const root: Record<string, unknown> = {}
+  const variables = Object.entries(system.variables)
+    .filter(([, variable]) => variable.collection === collectionId)
+    .sort((a, b) => a[1].name.localeCompare(b[1].name) || a[0].localeCompare(b[0]))
+  for (const [id, variable] of variables) {
+    if (variable.kind !== 'color' && variable.kind !== 'number' && variable.kind !== 'boolean' && variable.kind !== 'string')
+      throw new Error(`变量「${variable.name}」不能写入模式文件`)
+    const raw = variable.values[mode]
+    const value = raw && typeof raw === 'object'
+      ? referenceFor(system, raw.alias, collectionId)
+      : raw
+    const token: Record<string, unknown> = { $type: variable.kind, $value: value }
+    if (variable.description) token.$description = variable.description
+    const extensions: Record<string, unknown> = { 'com.figma.variableId': id }
+    const syntax = codeSyntaxRecord(variable.codeSyntax)
+    if (syntax) extensions['com.figma.codeSyntax'] = syntax
+    token.$extensions = extensions
+    insertToken(root, tokenParts(variable.name), token)
+  }
+  root.$extensions = { 'com.figma.modeName': mode }
+  return { fileName: variableModeFileName(mode), json: `${JSON.stringify(root, null, 2)}\n` }
+}
+
+export function variableModeFileName(mode: string) {
+  const cleaned = mode.replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim() || 'mode'
+  return `${cleaned}.tokens.json`
+}
+
+export function downloadVariableModeTokens(file: { fileName: string; json: string }) {
+  if (typeof document === 'undefined' || typeof URL === 'undefined' || !URL.createObjectURL) return
+  const url = URL.createObjectURL(new Blob([file.json], { type: 'application/json' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = file.fileName
+  link.rel = 'noopener'
+  document.body.append(link)
+  link.click()
+  link.remove()
+  URL.revokeObjectURL(url)
+}
+
+/** Apply one exported mode onto the selected collection. Other modes stay. */
+export function importVariableModeTokens(doc: DesignDocument, collectionId: string, json: string) {
+  const system = doc.designSystem
+  const collection = system?.collections[collectionId]
+  if (!system || !collection) throw new Error('变量集合不存在')
+  let parsed: unknown
+  try { parsed = JSON.parse(json) } catch { throw new Error('模式文件不是 JSON') }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('模式文件格式无效')
+  const root = parsed as Record<string, unknown>
+  const extensions = root.$extensions
+  const mode = extensions && typeof extensions === 'object' && !Array.isArray(extensions)
+    ? (extensions as Record<string, unknown>)['com.figma.modeName'] : undefined
+  if (typeof mode !== 'string' || !mode || !collection.modes.includes(mode)) throw new Error('导出文件缺少模式名称')
+  const tokens: ModeToken[] = []
+  walkTokens(root, [], tokens)
+  if (tokens.length > 4096) throw new Error('模式文件中的变量过多')
+  const seen = new Set<string>()
+  for (const token of tokens) {
+    if (seen.has(token.name)) throw new Error(`模式文件中的变量名称「${token.name}」重复`)
+    seen.add(token.name)
+  }
+  const reserved = new Set(Object.keys(system.variables))
+  const planned = tokens.map(token => {
+    const existing = token.variableId && system.variables[token.variableId]?.collection === collectionId
+      ? token.variableId : findByName(system, collectionId, token.name)
+    if (existing) return { token, id: existing, created: false }
+    let id = token.variableId && !reserved.has(token.variableId) ? token.variableId : ''
+    if (!id) {
+      do { id = uid() } while (reserved.has(id))
+    }
+    reserved.add(id)
+    return { token, id, created: true }
+  })
+  for (const item of planned) {
+    if (!item.created) continue
+    const fallback = fallbackValue(item.token.kind)
+    system.variables[item.id] = {
+      name: item.token.name, collection: collectionId, kind: item.token.kind,
+      values: Object.fromEntries(collection.modes.map(name => [name, fallback])),
+    }
+  }
+  for (const item of planned) {
+    const variable = system.variables[item.id]
+    if (variable.kind !== item.token.kind || variable.collection !== collectionId)
+      throw new Error(`变量「${item.token.name}」的类型与模式文件不一致`)
+    variable.values[mode] = tokenValue(system, collectionId, item.token, !!doc.colorManagement)
+    if (item.token.description !== undefined) {
+      if (item.token.description) variable.description = item.token.description
+      else delete variable.description
+    }
+    if (item.token.codeSyntax) {
+      if (item.token.codeSyntax.WEB || item.token.codeSyntax.ANDROID || item.token.codeSyntax.iOS)
+        variable.codeSyntax = item.token.codeSyntax
+      else delete variable.codeSyntax
+    }
+  }
+}
+
+function tokenParts(name: string) {
+  const parts = name.split('/')
+  if (!parts.length || parts.some(part => !part || part.startsWith('$') || part.includes('{') || part.includes('}')))
+    throw new Error(`变量名称「${name}」不能作为令牌路径`)
+  return parts
+}
+
+function insertToken(root: Record<string, unknown>, parts: string[], token: Record<string, unknown>) {
+  let cursor = root
+  for (let index = 0; index < parts.length - 1; index++) {
+    const key = parts[index]
+    const next = cursor[key]
+    if (next === undefined) {
+      const child: Record<string, unknown> = {}
+      cursor[key] = child
+      cursor = child
+      continue
+    }
+    if (!next || typeof next !== 'object' || Array.isArray(next) || '$value' in next || '$type' in next)
+      throw new Error(`变量名称「${parts.join('/')}」与分组冲突`)
+    cursor = next as Record<string, unknown>
+  }
+  const leaf = parts[parts.length - 1]
+  if (cursor[leaf] !== undefined) throw new Error(`变量名称「${parts.join('/')}」重复或与分组冲突`)
+  cursor[leaf] = token
+}
+
+function referenceFor(system: DesignSystem, id: string, collectionId: string) {
+  const target = system.variables[id]
+  if (!target) throw new Error('别名目标不存在')
+  const path = tokenParts(target.name).join('.')
+  if (target.collection === collectionId) return `{${path}}`
+  const collection = system.collections[target.collection]?.name
+  if (!collection || /[.{}$]/.test(collection)) throw new Error(`变量「${target.name}」的集合名称不能写入别名`)
+  return `{${collection}.${path}}`
+}
+
+function codeSyntaxRecord(syntax: VariableCodeSyntax | undefined) {
+  if (!syntax) return
+  const record: Record<string, string> = {}
+  if (syntax.WEB) record.WEB = syntax.WEB
+  if (syntax.ANDROID) record.ANDROID = syntax.ANDROID
+  if (syntax.iOS) record.iOS = syntax.iOS
+  return Object.keys(record).length ? record : undefined
+}
+
+function walkTokens(node: unknown, prefix: string[], out: ModeToken[]) {
+  if (!node || typeof node !== 'object' || Array.isArray(node)) throw new Error('模式文件格式无效')
+  const record = node as Record<string, unknown>
+  if ('$value' in record || '$type' in record) {
+    if (!prefix.length) throw new Error('模式文件格式无效')
+    const kind = record.$type
+    if (kind !== 'color' && kind !== 'number' && kind !== 'boolean' && kind !== 'string')
+      throw new Error('模式文件包含不支持的变量类型')
+    const token: ModeToken = { name: prefix.join('/'), kind, value: record.$value }
+    if ('$description' in record) {
+      if (typeof record.$description !== 'string' || !validVariableDescription(record.$description.replace(/\r\n/g, '\n')))
+        throw new Error('变量描述无效')
+      token.description = record.$description.replace(/\r\n/g, '\n')
+    }
+    const extensions = record.$extensions
+    if (extensions !== undefined) {
+      if (!extensions || typeof extensions !== 'object' || Array.isArray(extensions)) throw new Error('模式文件格式无效')
+      const extra = extensions as Record<string, unknown>
+      const variableId = safeId(extra['com.figma.variableId'])
+      if (variableId) token.variableId = variableId
+      if ('com.figma.codeSyntax' in extra) token.codeSyntax = readCodeSyntax(extra['com.figma.codeSyntax'])
+    }
+    out.push(token)
+    return
+  }
+  for (const [key, child] of Object.entries(record)) {
+    if (key.startsWith('$')) continue
+    if (!key || key.includes('{') || key.includes('}')) throw new Error('模式文件格式无效')
+    walkTokens(child, [...prefix, key], out)
+  }
+}
+
+function readCodeSyntax(value: unknown): VariableCodeSyntax {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('变量代码名无效')
+  const source = value as Record<string, unknown>
+  const syntax: VariableCodeSyntax = {}
+  for (const platform of ['WEB', 'ANDROID', 'iOS'] as const) {
+    if (!(platform in source)) continue
+    if (typeof source[platform] !== 'string' || !validVariableCode(source[platform])) throw new Error('变量代码名无效')
+    if (source[platform]) syntax[platform] = source[platform]
+  }
+  return syntax
+}
+
+function safeId(value: unknown) {
+  if (typeof value !== 'string' || !value || value.length > 128 || unsafe.has(value) || /[\u0000-\u001f\u007f]/.test(value)) return
+  return value
+}
+
+function findByName(system: DesignSystem, collectionId: string, name: string) {
+  const hits = Object.entries(system.variables).filter(([, variable]) => variable.collection === collectionId && variable.name === name)
+  if (hits.length > 1) throw new Error(`集合内有多个名为「${name}」的变量`)
+  return hits[0]?.[0]
+}
+
+function fallbackValue(kind: TokenKind): VariableValue {
+  return kind === 'boolean' ? false : kind === 'number' ? 0 : kind === 'color' ? '#000000' : ''
+}
+
+function aliasBody(value: unknown) {
+  if (typeof value !== 'string' || value.length < 3 || !value.startsWith('{') || !value.endsWith('}')) return
+  const body = value.slice(1, -1)
+  if (!body || /[{}]/.test(body)) return
+  return body
+}
+
+function tokenValue(system: DesignSystem, collectionId: string, token: ModeToken, managed = false): VariableValue {
+  const body = aliasBody(token.value)
+  if (body) {
+    const target = resolveAlias(system, collectionId, body)
+    if (target) {
+      if (system.variables[target]?.kind !== token.kind) throw new Error(`别名「${token.name}」的类型不一致`)
+      return { alias: target }
+    }
+    if (token.kind !== 'string') throw new Error(`找不到别名目标 {${body}}`)
+  }
+  if (token.kind === 'number' && typeof token.value === 'number' && Number.isFinite(token.value) && Math.abs(token.value) <= 1e7) return token.value
+  if (token.kind === 'boolean' && typeof token.value === 'boolean') return token.value
+  if (token.kind === 'color' && validColor(token.value, !!managed)) return token.value as string
+  if (token.kind === 'string' && typeof token.value === 'string' && new TextEncoder().encode(token.value).length <= 100000) return token.value
+  throw new Error(`变量「${token.name}」的值无效`)
+}
+
+function resolveAlias(system: DesignSystem, collectionId: string, body: string) {
+  const direct = findByName(system, collectionId, body) || findByName(system, collectionId, body.replaceAll('.', '/'))
+  if (direct) return direct
+  const dot = body.indexOf('.')
+  if (dot <= 0) return
+  const collectionName = body.slice(0, dot)
+  const rest = body.slice(dot + 1)
+  const collection = Object.entries(system.collections).find(([, value]) => value.name === collectionName)?.[0]
+  if (!collection) return
+  return findByName(system, collection, rest) || findByName(system, collection, rest.replaceAll('.', '/'))
+}

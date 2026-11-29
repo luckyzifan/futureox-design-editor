@@ -10,7 +10,7 @@ import {
   type ComponentProperty, type DesignDocument, type DesignNode,
 } from '../model'
 import { validColor } from '../color'
-import { prototypeVariableModeReferences, remapVariableModeReferences, variableKinds } from '../variable-editing'
+import { bindingKindsForProperty, prototypeVariableModeReferences, remapVariableModeReferences, validVariableCode, validVariableDescription, variableKinds } from '../variable-editing'
 import { isPrototypeEasing } from '../prototype'
 import { allParents } from '../geometry'
 import { unmatchedSourceFonts } from '../font-matching'
@@ -124,12 +124,10 @@ function bindings(n: DesignNode) {
   }>
 }
 function variableKindForPath(path: string): Variable['kind'] {
-  if (/^fills\.(?:[0-9]|1[0-5])\.color$/.test(path)) return 'color'
-  if (path === 'text') return 'string'
-  if (path === 'visible') return 'boolean'
-  const numberPaths = ['width', 'height', 'opacity', 'fontSize', 'cornerRadius', 'layout.gap', 'layout.lineGap', 'textStyle.weight', 'textStyle.lineHeight', 'textStyle.letterSpacing', 'textStyle.paragraphSpacing', 'textStyle.paragraphIndent', 'sizing.minWidth', 'sizing.maxWidth', 'sizing.minHeight', 'sizing.maxHeight']
-  if (numberPaths.includes(path) || /^fills\.(?:[0-9]|1[0-5])\.opacity$/.test(path) || /^strokes\.(?:[0-9]|1[0-5])\.width$/.test(path) || /^radii\.[0-3]$/.test(path) || /^layout\.padding\.[0-3]$/.test(path)) return 'number'
-  throw new Error(`Unsupported variable binding path: ${path}`)
+  return bindingKindsForProperty(path)[0]
+}
+function variableMatchesPath(path: string, kind: Variable['kind']) {
+  return bindingKindsForProperty(path).includes(kind)
 }
 const styleFields = { fills: 'paint', strokes: 'paint', textStyle: 'text', effects: 'effect' } as const
 const styleFieldSchema = { enum: Object.keys(styleFields) }
@@ -142,7 +140,7 @@ function nodeReferences(d: DesignDocument, n: DesignNode) {
   for (const refs of bindings(n)) {
     for (const [path, id] of Object.entries(refs.bindings || {})) {
       const v = resource(d.designSystem?.variables, id, 'variable')
-      if (v.kind !== variableKindForPath(path)) throw new Error(`Variable/property type mismatch: ${path}`)
+      if (!variableMatchesPath(path, v.kind)) throw new Error(`Variable/property type mismatch: ${path}`)
     }
     for (const [field, id] of Object.entries(refs.styleRefs || {})) {
       const s = resource(d.designSystem?.styles, id, 'style')
@@ -272,6 +270,9 @@ export function validateDesignSystemDocument(d: DesignDocument): void {
       key(id); key(v.name, 'variable name', 512)
       const c = resource(s.collections, v.collection, 'collection')
       if (!variableKinds.includes(v.kind)) throw new Error('Unknown variable kind')
+      if ((v.description !== undefined && !validVariableDescription(v.description)) ||
+        (v.codeSyntax && [v.codeSyntax.WEB, v.codeSyntax.ANDROID, v.codeSyntax.iOS].some(code => code !== undefined && !validVariableCode(code))))
+        throw new Error('Invalid variable description or code syntax')
       if (isMotionVariable(v.kind) && d.schemaVersion < MOTION_VARIABLE_SCHEMA) throw new Error('Motion variable requires document schema 36')
       if (Object.keys(object(v.values, 'values')).length !== c.modes.length || c.modes.some(m => !Object.hasOwn(v.values, m))) throw new Error('Variable requires exactly one value for every collection mode')
       Object.values(v.values).forEach(value => validateVariableValue(d, v, value))
@@ -719,7 +720,7 @@ export const designSystemExtensions: AutomationExtension[] = [
   }),
   extension('variable.bind', 'Bind a supported node property to a compatible local variable.', { nodeId: str, path: str, variableId: str }, ['nodeId', 'path', 'variableId'], true, (d, p) => {
     const n = requiredNode(d, p.nodeId), path = key(p.path, 'path'), id = key(p.variableId), v = resource(d.designSystem?.variables, id, 'variable')
-    if (v.kind !== variableKindForPath(path)) throw new Error('Variable/property type mismatch')
+    if (!variableMatchesPath(path, v.kind)) throw new Error('Variable/property type mismatch')
     if (path.startsWith('layout.') && !n.layout) throw new Error('Binding requires an existing layout')
     if (path.startsWith('sizing.') && !n.sizing) throw new Error('Binding requires sizing')
     if (/^strokes\.(?:[0-9]|1[0-5])\.width$/.test(path) && !n.strokes[Number(path.split('.')[1])]) throw new Error('Binding stroke index does not exist')

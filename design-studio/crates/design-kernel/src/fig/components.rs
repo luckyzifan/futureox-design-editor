@@ -276,18 +276,6 @@ fn binding_path(field: &str) -> Option<&'static str> {
     })
 }
 
-fn binding_kind(path: &str) -> &'static str {
-    if path.ends_with("color") {
-        "color"
-    } else if path == "text" {
-        "string"
-    } else if path == "visible" {
-        "boolean"
-    } else {
-        "number"
-    }
-}
-
 enum Consumption {
     Paths(Vec<String>),
     Unsupported,
@@ -421,10 +409,12 @@ fn bind_consumption_entries(
             unsupported.insert(format!("{prefix}.{field}"));
             continue;
         };
-        if paths
-            .iter()
-            .any(|path| vars.kind_by_id.get(&target).map(String::as_str) != Some(binding_kind(path)))
-        {
+        if paths.iter().any(|path| {
+            !crate::design_system::binding_accepts(
+                path,
+                vars.kind_by_id.get(&target).map(String::as_str).unwrap_or(""),
+            )
+        }) {
             unsupported.insert(format!("{prefix}.{field}"));
             continue;
         }

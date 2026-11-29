@@ -1,6 +1,7 @@
 import type { DesignDocument, Effect, Paint, RulerGuide, Stroke } from './model'
 import { defaultTextStyle } from './model'
 import { figTextCase } from './import-fig-text'
+import { validVariableCode, validVariableDescription, type Variable } from './variable-editing'
 
 type FigRecord = Record<string, any>
 type Warnings = { add(message: string): unknown }
@@ -271,6 +272,42 @@ function bindingKind(path: string) {
   return path === 'text' ? 'string' : path === 'visible' ? 'boolean' : path.endsWith('color') ? 'color' : 'number'
 }
 
+function bindingAccepts(path: string, kind: string | undefined) {
+  if (!kind) return false
+  return path === 'text' ? kind === 'string' || kind === 'number' : kind === bindingKind(path)
+}
+
+const CODE_PLATFORMS = ['WEB', 'ANDROID', 'iOS'] as const
+
+function figCodeText(value: unknown): string | undefined {
+  const text = typeof value === 'string' ? value : value && typeof value === 'object' && typeof (value as FigRecord).characters === 'string' ? (value as FigRecord).characters : ''
+  const trimmed = text.trim()
+  return trimmed && validVariableCode(trimmed) ? trimmed : undefined
+}
+
+export function figVariableDescription(record: FigRecord): string | undefined {
+  if (typeof record.description !== 'string') return
+  const text = record.description.replace(/\r\n/g, '\n')
+  return text && validVariableDescription(text) ? text : undefined
+}
+
+export function figVariableCodeSyntax(record: FigRecord): Variable['codeSyntax'] | undefined {
+  const raw = record.codeSyntax
+  if (!raw || typeof raw !== 'object') return
+  const syntax: NonNullable<Variable['codeSyntax']> = {}
+  const entries = Array.isArray(raw.entries) ? raw.entries : []
+  for (const entry of entries) {
+    const platform = String(entry?.platform || entry?.codeSyntaxPlatform || entry?.syntax || '')
+    const code = figCodeText(entry?.value ?? entry?.code ?? entry?.syntaxValue)
+    if ((CODE_PLATFORMS as readonly string[]).includes(platform) && code) syntax[platform as 'WEB'] = code
+  }
+  for (const platform of CODE_PLATFORMS) {
+    const code = figCodeText(raw[platform])
+    if (code) syntax[platform] = code
+  }
+  return syntax.WEB || syntax.ANDROID || syntax.iOS ? syntax : undefined
+}
+
 /** VARIABLE_SET / VARIABLE records are design-system data, not layers. */
 function pushFigNote(doc: DesignDocument, note: string) {
   const systemDoc = system(doc)
@@ -341,7 +378,12 @@ export function importFigVariableNodes(doc: DesignDocument, records: Map<string,
     if (!Object.keys(values).length) values[modes[0]] = fallback
     for (const mode of modes) if (values[mode] === undefined) values[mode] = values[modes[0]] ?? fallback
     for (const key of Object.keys(values)) if (!modes.includes(key)) delete values[key]
-    systemDoc.variables[id] = { name: String(record.name || 'Variable').slice(0, 512), collection, kind, values }
+    const description = figVariableDescription(record)
+    const codeSyntax = figVariableCodeSyntax(record)
+    systemDoc.variables[id] = {
+      name: String(record.name || 'Variable').slice(0, 512), collection, kind, values,
+      ...(description ? { description } : {}), ...(codeSyntax ? { codeSyntax } : {}),
+    }
   }
   if (unresolvedAliases) {
     const receipt = (systemDoc.sketchContainers?.figDocument ?? { source: 'figma' }) as FigRecord
@@ -367,7 +409,7 @@ export function importFigVariableNodes(doc: DesignDocument, records: Map<string,
         seen.add(path)
         const target = aliasTarget(entry?.variableData?.value, keyToId, known)
         const variable = target ? systemDoc.variables[target] : undefined
-        if (!target || !variable || variable.kind !== bindingKind(path)) {
+        if (!target || !variable || !bindingAccepts(path, variable.kind)) {
           unsupportedField = true
           continue
         }

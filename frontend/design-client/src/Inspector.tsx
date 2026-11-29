@@ -40,6 +40,8 @@ import { ComponentPanel } from './ComponentPanel'
 import { CornerRadiusFields } from './corner-radius-fields'
 import { VectorCornerFields } from './VectorCornerFields'
 import { CalculatedDimension, NumberField } from './fields'
+import { LayerVariableModes } from './LayerVariableModes'
+import { PropertyVariableSlot } from './PropertyVariableSlot'
 import { formatPercent, propertyExpression } from './numeric-expression'
 import { sketchNumericAnchor } from './sketch-numeric-anchor'
 import { LayoutPanel } from './LayoutPanel'
@@ -806,7 +808,11 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     onChange={value => update(node => { node.cornerRadius = value })} />
   const dimensions = <>
     <div className="geometry-dimensions">
-      {dimensionField('width')}
+      {uiMode === 'figma' ? <PropertyVariableSlot editor={editor} nodeId={n.id} path="width" kinds={['number']}
+        applyLabel="应用宽度变量" boundPrefix={{ zh: '宽度变量', en: 'Width variable' }} unbindLabel="解除宽度变量"
+        searchLabel="搜索宽度变量" filterLabel="宽度变量集合" listLabel="宽度变量" emptyLabel="没有匹配的数值变量">
+        {dimensionField('width')}
+      </PropertyVariableSlot> : dimensionField('width')}
       {uiMode === 'sketch' && proportion}
       {dimensionField('height')}
       {uiMode === 'sketch' ? <div className="geometry-actions"><FlipControls editor={editor} /></div> : proportion}
@@ -1041,6 +1047,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         </section>
         {n.kind!=='slice' && <section data-property-section="appearance">
           <h3>{tr("外观")}</h3>
+          {uiMode === 'figma' && <LayerVariableModes editor={editor} ids={ids} />}
           {uiMode === 'sketch' && ids.length === 1 && <SketchLayerStyle key={n.id} editor={editor} node={n} />}
           <div className={uiMode === 'sketch' ? 'sketch-appearance-opacity' : 'layer-opacity-field'}>
             <NumberField historyLabel="透明度 %" diagnosticFamily={10} unit="percent"
@@ -1095,7 +1102,11 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         {n.kind === 'text' && (
             <section data-property-section="typography">
               <h3>{tr(uiMode === 'sketch' ? '字符' : '排版')}</h3>
-              <TextInput key={`${editor.sessionGeneration}:${n.id}`} node={n} editor={editor} />
+              {uiMode === 'figma' ? <PropertyVariableSlot editor={editor} nodeId={n.id} path="text" kinds={['string', 'number']} preserveField
+                applyLabel="应用文字变量" boundPrefix={{ zh: '文字变量', en: 'Text variable' }} unbindLabel="解除文字变量"
+                searchLabel="搜索文字变量" filterLabel="文字变量集合" listLabel="文字变量" emptyLabel="没有匹配的文字变量">
+                <TextInput key={`${editor.sessionGeneration}:${n.id}`} node={n} editor={editor} />
+              </PropertyVariableSlot> : <TextInput key={`${editor.sessionGeneration}:${n.id}`} node={n} editor={editor} />}
               {n.textPath&&<><NumberField historyLabel="沿路径偏移" diagnosticFamily={2} unit="number" label={tr("沿路径偏移")} value={n.textPath.offset} onChange={v=>update(n=>{n.textPath!.offset=v})}/><NumberField historyLabel="路径基线偏移" diagnosticFamily={2} unit="number" label={tr("路径基线偏移")} value={n.textPath.normal} onChange={v=>update(n=>{n.textPath!.normal=v})}/><label><input type="checkbox" checked={n.textPath.reverse} onChange={e=>update(n=>{n.textPath!.reverse=e.target.checked})}/>{tr("反向路径")}</label></>}
               <TextStylePanel editor={editor} node={n} ids={ids} />
               <UnitNumberField unitDescription={styleDescription} historyLabel="字号" diagnosticFamily={2} unit="length" unitScale={units.style}

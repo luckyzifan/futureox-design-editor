@@ -856,3 +856,58 @@ fn variable_modes_bindings_and_edits_match_the_fig_source() {
         "{report}"
     );
 }
+
+#[test]
+fn variable_details_and_number_text_bindings_import() {
+    let input = json!({"nodeChanges":[
+        {"guid":{"sessionID":1,"localID":1},"type":"DOCUMENT","name":"Tokens"},
+        {"guid":{"sessionID":1,"localID":2},"type":"CANVAS","name":"Page","parentIndex":{"guid":{"sessionID":1,"localID":1},"position":"a"}},
+        {"guid":{"sessionID":1,"localID":3},"type":"VARIABLE_SET","name":"Primitives","key":"set-key",
+            "variableSetModes":[
+                {"name":"Mode 1","id":{"sessionID":9,"localID":1}},
+                {"name":"Mode 2","id":{"sessionID":9,"localID":2}}
+            ]},
+        {"guid":{"sessionID":1,"localID":4},"type":"VARIABLE","name":"Accent QA 4","key":"accent",
+            "description":"Stroke only QA",
+            "codeSyntax":{"WEB":"arity4","ANDROID":"arity_4","iOS":"arityFour"},
+            "variableResolvedType":"COLOR","variableSetID":{"assetRef":{"key":"set-key"}},
+            "variableDataValues":{"entries":[
+                {"modeID":{"sessionID":9,"localID":1},"variableData":{"value":{"colorValue":{"r":1.0,"g":0.0,"b":0.0,"a":1.0}}}}
+            ]}},
+        {"guid":{"sessionID":1,"localID":5},"type":"VARIABLE","name":"Gap QA 2","key":"gap",
+            "variableResolvedType":"FLOAT","variableSetID":{"assetRef":{"key":"set-key"}},
+            "codeSyntax":{"entries":[{"platform":"WEB","value":"gapQa2"}]},
+            "variableDataValues":{"entries":[
+                {"modeID":{"sessionID":9,"localID":1},"variableData":{"value":{"floatValue":42.5}}},
+                {"modeID":{"sessionID":9,"localID":2},"variableData":{"value":{"floatValue":73.0}}}
+            ]}},
+        {"guid":{"sessionID":1,"localID":6},"type":"RECTANGLE","name":"Label","parentIndex":{"guid":{"sessionID":1,"localID":2},"position":"a"},
+            "size":{"x":80,"y":24},
+            "variableConsumptionMap":{"entries":[
+                {"variableField":"CHARACTERS","variableData":{"value":{"alias":{"assetRef":{"key":"gap"}}}}}
+            ]}}
+    ]});
+    let mut doc = fig::document_from_canvas(&input, BTreeMap::new(), Vec::new()).unwrap();
+    doc.validate().unwrap();
+    let accent = &doc.design_system.as_ref().unwrap().variables["fig-1-4"];
+    assert_eq!(accent.description, "Stroke only QA");
+    assert_eq!(accent.code_syntax.web, "arity4");
+    assert_eq!(accent.code_syntax.android, "arity_4");
+    assert_eq!(accent.code_syntax.ios, "arityFour");
+    let gap = &doc.design_system.as_ref().unwrap().variables["fig-1-5"];
+    assert_eq!(gap.code_syntax.web, "gapQa2");
+    assert_eq!(doc.nodes["fig-1-6"].bindings["text"], "fig-1-5");
+    futureox_design_kernel::design_system::resolve(&mut doc).unwrap();
+    assert_eq!(doc.nodes["fig-1-6"].text, "42.50");
+    doc.design_system
+        .as_mut()
+        .unwrap()
+        .active_modes
+        .insert("set-key".into(), "Mode 2".into());
+    futureox_design_kernel::design_system::resolve(&mut doc).unwrap();
+    assert_eq!(doc.nodes["fig-1-6"].text, "73");
+    let opened = binfmt::decode(&binfmt::encode(&doc)).unwrap();
+    let again = &opened.design_system.as_ref().unwrap().variables["fig-1-4"];
+    assert_eq!(again.description, "Stroke only QA");
+    assert_eq!(again.code_syntax.web, "arity4");
+}

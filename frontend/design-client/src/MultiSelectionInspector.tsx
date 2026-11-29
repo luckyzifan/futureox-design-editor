@@ -21,6 +21,7 @@ import { useInterfacePreferences } from './interface-preference'
 import { canAutoPinChild } from './layout-constraints'
 import { dispatchEditorCommand } from './editor-commands'
 import { LayoutTemplate } from 'lucide-react'
+import { LayerVariableModes } from './LayerVariableModes'
 
 export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nodes: DesignNode[] }) {
   const { locale, tr } = usePropertyText()
@@ -124,6 +125,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
       </section>}
       <section data-property-section="appearance">
         <h3>{tr('外观')}</h3>
+        {uiMode === 'figma' && <LayerVariableModes editor={editor} ids={ids} />}
         <div className={sketch ? undefined : 'field-grid'}>
           {metricField('opacity', '透明度 %')}
           {roundedLayers && <MixedNumberField label={tr('圆角')} historyLabel="圆角" unit="length" diagnosticFamily={2}

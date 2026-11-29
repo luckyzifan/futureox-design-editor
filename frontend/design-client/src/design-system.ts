@@ -10,6 +10,7 @@ import { cloneValue } from './draft'
 import { importFonts } from './text'
 import { remapReferences } from './components'
 export type VariableValue = string | number | boolean | { alias: string }
+export type VariableCodeSyntax = { WEB?: string; ANDROID?: string; iOS?: string }
 export const MOTION_VARIABLE_SCHEMA = 36
 export type VariableKind = 'color' | 'number' | 'boolean' | 'string' | 'timing' | 'easing'
 export const isMotionVariable = (kind: unknown) => kind === 'timing' || kind === 'easing'
@@ -25,6 +26,9 @@ export type DesignSystem = {
       collection: string
       kind: VariableKind
       values: Record<string, VariableValue>
+      /** Empty or omitted means the variable has no description. */
+      description?: string
+      codeSyntax?: VariableCodeSyntax
     }
   >
   activeModes: Record<string, string>

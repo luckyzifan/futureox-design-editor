@@ -49,6 +49,21 @@ pub struct Collection {
     pub modes: Vec<String>,
     pub default_mode: String,
 }
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CodeSyntax {
+    #[serde(default, rename = "WEB", skip_serializing_if = "String::is_empty")]
+    pub web: String,
+    #[serde(default, rename = "ANDROID", skip_serializing_if = "String::is_empty")]
+    pub android: String,
+    #[serde(default, rename = "iOS", skip_serializing_if = "String::is_empty")]
+    pub ios: String,
+}
+impl CodeSyntax {
+    pub fn is_empty(&self) -> bool {
+        self.web.is_empty() && self.android.is_empty() && self.ios.is_empty()
+    }
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Variable {
@@ -56,6 +71,15 @@ pub struct Variable {
     pub collection: String,
     pub kind: String,
     pub values: BTreeMap<String, Value>,
+    /// Figma variable details. Empty means unset and is omitted from the file.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    #[serde(
+        default,
+        rename = "codeSyntax",
+        skip_serializing_if = "CodeSyntax::is_empty"
+    )]
+    pub code_syntax: CodeSyntax,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -172,6 +196,52 @@ pub(crate) fn binding_kind(path: &str) -> Option<&'static str> {
     } else {
         None
     }
+}
+/// Text content accepts a string or a number. A number is formatted when the
+/// binding is resolved; the variable itself stays numeric.
+pub(crate) fn binding_accepts(path: &str, kind: &str) -> bool {
+    let Some(expected_kind) = binding_kind(path) else {
+        return false;
+    };
+    (path == "text" && (kind == "string" || kind == "number")) || kind == expected_kind
+}
+pub(crate) fn valid_variable_description(value: &str) -> bool {
+    valid_variable_text(value, 4096, true)
+}
+pub(crate) fn valid_variable_code(value: &str) -> bool {
+    valid_variable_text(value, 256, false)
+}
+fn valid_variable_text(value: &str, limit: usize, allow_break: bool) -> bool {
+    value.len() <= limit
+        && value
+            .chars()
+            .all(|c| !c.is_control() || (allow_break && (c == '\n' || c == '\t')))
+}
+/// Whole numbers stay unpadded. A value that is exact at two decimal places
+/// uses those places (`42.5` → `42.50`); any finer value keeps its digits.
+pub(crate) fn number_variable_text(value: f64) -> String {
+    if !value.is_finite() {
+        return String::new();
+    }
+    if value == 0.0 {
+        return "0".into();
+    }
+    let nearest = value.round();
+    if (value - nearest).abs() <= 1e-9 && nearest.abs() <= 10_000_000.0 {
+        return format!("{}", nearest as i64);
+    }
+    let cents = (value * 100.0).round() / 100.0;
+    if (cents - value).abs() <= 1e-9 {
+        return format!("{:.2}", value);
+    }
+    let mut text = format!("{value:.10}");
+    while text.ends_with('0') {
+        text.pop();
+    }
+    if text.ends_with('.') {
+        text.pop();
+    }
+    text
 }
 
 pub fn valid_property(path: &str) -> bool {
@@ -414,6 +484,10 @@ pub fn validate(doc: &Document) -> Result<(), String> {
             || v.name.len() > 512
             || v.values.len() != c.modes.len()
             || !matches!(v.kind.as_str(), "color" | "number" | "boolean" | "string" | "timing" | "easing")
+            || !valid_variable_description(&v.description)
+            || !valid_variable_code(&v.code_syntax.web)
+            || !valid_variable_code(&v.code_syntax.android)
+            || !valid_variable_code(&v.code_syntax.ios)
         {
             return Err("Invalid variable".into());
         }
@@ -502,7 +576,7 @@ fn validate_node(s: &DesignSystem, n: &Node) -> Result<(), String> {
     validate_modes(s, &n.variable_modes)?;
     for (path, id) in &n.bindings {
         let v = s.variables.get(id).ok_or("Missing bound variable")?;
-        if !valid_property(path) || v.kind != expected(path) {
+        if !binding_accepts(path, &v.kind) {
             return Err("Variable/property type mismatch".into());
         }
     }
@@ -592,7 +666,13 @@ pub(crate) fn resolve_node(
     }
     for (field, id) in &n.bindings {
         if !overridden(field.split('.').next().unwrap()) {
-            set_path(&mut json, field, value_in(s, id, modes)?)?;
+            let mut resolved = value_in(s, id, modes)?;
+            if field == "text" {
+                if let Some(number) = resolved.as_f64().filter(|number| number.is_finite()) {
+                    resolved = Value::String(number_variable_text(number));
+                }
+            }
+            set_path(&mut json, field, resolved)?;
         }
     }
     let mut next = serde_json::from_value(json).map_err(|e| e.to_string())?;
@@ -858,5 +938,62 @@ mod mode_scope_tests {
         for context in contexts.values() {
             assert!(Arc::ptr_eq(context.effective.0.as_ref().unwrap(), ancestor));
         }
+    }
+    #[test]
+    fn number_text_uses_two_places_and_variable_details_round_trip() {
+        assert_eq!(number_variable_text(42.5), "42.50");
+        assert_eq!(number_variable_text(73.0), "73");
+        assert_eq!(number_variable_text(42.256), "42.256");
+        assert_eq!(number_variable_text(-0.0), "0");
+        let mut doc: Document = serde_json::from_value(json!({
+            "schemaVersion": 6, "id": "d", "name": "Text",
+            "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["t", "s"]}],
+            "nodes": {
+                "t": {"id": "t", "kind": "text", "name": "Label", "text": "old", "fontSize": 16.0,
+                    "width": 80.0, "height": 24.0, "transform": [1, 0, 0, 1, 0, 0],
+                    "fills": [{"kind": "solid", "color": "#111111"}], "bindings": {"text": "gap"}},
+                "s": {"id": "s", "kind": "text", "name": "String", "text": "old", "fontSize": 16.0,
+                    "width": 80.0, "height": 24.0, "transform": [1, 0, 0, 1, 0, 32],
+                    "fills": [{"kind": "solid", "color": "#111111"}], "bindings": {"text": "label"}}
+            },
+            "designSystem": {
+                "collections": {"c": {"name": "C", "modes": ["Mode 1", "Mode 2"], "defaultMode": "Mode 1"}},
+                "variables": {
+                    "gap": {"name": "Gap QA 2", "collection": "c", "kind": "number",
+                        "description": "Stroke only QA",
+                        "codeSyntax": {"WEB": "arity4", "ANDROID": "arity_4", "iOS": "arityFour"},
+                        "values": {"Mode 1": 42.5, "Mode 2": 73}},
+                    "label": {"name": "Label", "collection": "c", "kind": "string",
+                        "values": {"Mode 1": "42.5", "Mode 2": "kept"}}
+                },
+                "activeModes": {"c": "Mode 1"}
+            }
+        }))
+        .unwrap();
+        validate(&doc).unwrap();
+        resolve(&mut doc).unwrap();
+        assert_eq!(doc.nodes["t"].text, "42.50");
+        assert_eq!(doc.nodes["t"].bindings["text"], "gap");
+        assert_eq!(doc.nodes["s"].text, "42.5");
+        doc.design_system
+            .as_mut()
+            .unwrap()
+            .active_modes
+            .insert("c".into(), "Mode 2".into());
+        resolve(&mut doc).unwrap();
+        assert_eq!(doc.nodes["t"].text, "73");
+        assert_eq!(doc.nodes["s"].text, "kept");
+        let stored = serde_json::to_value(&doc.design_system).unwrap();
+        assert_eq!(stored["variables"]["gap"]["description"], "Stroke only QA");
+        assert_eq!(stored["variables"]["gap"]["codeSyntax"]["WEB"], "arity4");
+        assert!(stored["variables"]["label"].get("codeSyntax").is_none());
+        doc.design_system
+            .as_mut()
+            .unwrap()
+            .variables
+            .get_mut("gap")
+            .unwrap()
+            .description = "\u{0001}".into();
+        assert!(validate(&doc).is_err());
     }
 }

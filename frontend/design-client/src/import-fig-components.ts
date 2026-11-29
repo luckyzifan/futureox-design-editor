@@ -726,6 +726,11 @@ function bindingKind(path: string) {
   return 'number'
 }
 
+function bindingAccepts(path: string, kind: string | undefined) {
+  if(!kind) return false
+  return path === 'text' ? kind === 'string' || kind === 'number' : kind === bindingKind(path)
+}
+
 function aliasId(value: any, variables: ReturnType<typeof variableCatalog>) {
   const alias = value?.alias ?? value?.variableAlias
   const key = alias?.assetRef?.key
@@ -780,7 +785,7 @@ function bindConsumption(entries: any[], prefix: string, fields: Record<string, 
     const paths = consumptionPaths(field, fields, target)
     const bound = aliasId(entry?.variableData?.value, variables)
     const replace = field.startsWith('RECTANGLE_') && field.endsWith('CORNER_RADIUS')
-    if(!paths?.length || !bound || paths.some(path => variables.kindById.get(bound) !== bindingKind(path))) {
+    if(!paths?.length || !bound || paths.some(path => !bindingAccepts(path, variables.kindById.get(bound)))) {
       warnings?.add(`FIG 实例覆盖 ${prefix}.${field} 暂不能执行，消费表已保留`)
       continue
     }

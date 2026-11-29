@@ -549,6 +549,11 @@ main {
   text-overflow: ellipsis;
   flex: 1;
 }
+.layer-mode-badge {
+  margin-left: 6px;
+  color: var(--workspace-muted);
+  font-size: 10px;
+}
 .layer-row button {
   padding: 3px;
   opacity: 0;
@@ -2215,6 +2220,15 @@ body:has(.app-shell[data-color-picking="true"]) .feature-backdrop{visibility:hid
 .sketch-inspector-alignment .compact-alignment { margin: 0; grid-template-columns: repeat(9, minmax(0, 1fr)); }
 .sketch-inspector-alignment .compact-alignment > button { padding: 0; }
 .geometry-position, .geometry-rotation, .geometry-dimensions { display: grid; gap: 6px; align-items: center; margin: 4px 0 8px; }
+.property-variable-slot, .property-variable-field, .variable-picker, .layer-variable-modes { display: grid; gap: 4px; min-width: 0; }
+.property-variable-field { grid-template-columns: minmax(0, 1fr); }
+.property-variable-slot > button, .property-variable-field > button { justify-self: start; }
+.variable-capsule { display: flex; gap: 6px; align-items: center; max-width: 100%; min-width: 0; }
+.variable-capsule b, .variable-capsule span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.variable-picker [role="listbox"] { display: grid; max-height: 160px; overflow: auto; }
+.variable-picker [role="option"] { justify-content: flex-start; text-align: left; }
+.variable-picker [role="option"][data-active="true"] { outline: 2px solid var(--workspace-accent, #4597f7); }
+.layer-variable-modes label { display: grid; gap: 2px; }
 .geometry-position { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .geometry-rotation { grid-template-columns: minmax(0, 1fr) auto; }
 .geometry-primitive-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(60px, 1fr)); gap: 6px; margin-bottom: 8px; }
