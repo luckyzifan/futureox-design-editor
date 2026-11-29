@@ -31,7 +31,6 @@ export function useNavigationZoom(view: CanvasCamera, identity: string, enabled:
       state.current = new NavigationZoom(view, { includeTranslation, sampleOnFrame, adaptiveQuiet, settleAtMaximumZoom }); owner.current = identity
       translationOwner.current = includeTranslation; schedulingOwner.current = sampleOnFrame; quietOwner.current = adaptiveQuiet
       maximumZoomOwner.current = settleAtMaximumZoom
-      seenWheelEnd.current = outwardWheelEnd
     }
     const current = state.current
     let live = true
@@ -41,7 +40,8 @@ export function useNavigationZoom(view: CanvasCamera, identity: string, enabled:
     const publish = (sample: NavigationZoomSample) => {
       if (owns()) setPublished(old => old === sample ? old : sample)
     }
-    if (releasedWheel) seenWheelEnd.current = outwardWheelEnd
+    // A cue rejected for this camera must stay rejected if a later gesture revisits it.
+    if (outwardWheelEnd) seenWheelEnd.current = outwardWheelEnd
     publish(current.update(view, performance.now(), pointerHeld, releasedWheel))
     let handle: number | undefined
     const tick = () => {

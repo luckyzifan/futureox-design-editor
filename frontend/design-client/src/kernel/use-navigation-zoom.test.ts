@@ -90,6 +90,8 @@ test('a stale outward release cannot settle another camera or owner', () => {
   const h = harness(), ended = { x: .25, y: 0, zoom: 1 }
   h.render(256)
   expect(h.render(1, 'document', true, { x: .5, outwardWheelEnd: ended }).active).toBe(true)
+  h.render(2, 'document', true, { outwardWheelEnd: ended })
+  expect(h.render(1, 'document', true, { x: .25, outwardWheelEnd: ended }).active).toBe(true)
   h.render(1, 'replacement', true, { x: .25, outwardWheelEnd: ended })
   expect(h.render(.99, 'replacement', true, { x: .56, outwardWheelEnd: ended }).active).toBe(true)
 })
