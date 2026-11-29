@@ -1548,6 +1548,19 @@ impl Compositor<'_, '_, '_> {
             u[60..146].copy_from_slice(futureox_design_kernel::sketch_gradient::phase_uniforms());
             u[199] = -1.;
         }
+        if let Some(matrix) = p.projective {
+            let scale = matrix[8];
+            if scale == 0. || !scale.is_finite() || matrix.iter().any(|value| !value.is_finite()) {
+                return Err("Invalid projected paint mapping".into());
+            }
+            let normalized = matrix.map(|value| (value / scale) as f32);
+            // u(49).w selects the homography. u(50)/u(51) hold the eight
+            // coefficients with the last one normalized to 1. This write is
+            // last so an affine gradient plane cannot replace it.
+            u[199] = 1.;
+            u[200..204].copy_from_slice(&normalized[0..4]);
+            u[204..208].copy_from_slice(&normalized[4..8]);
+        }
         Ok(())
     }
     fn paint(
@@ -1596,12 +1609,12 @@ impl Compositor<'_, '_, '_> {
                     let values = if self.scene.float_compositing {
                         // Large axis-aligned bitmap layers keep two address rows.
                         // Rotated and patterned fills still receive the dense grid.
-                        futureox_design_kernel::paint::image_sampling_field_with_sketch_sampling(
-                            n.rect, n.matrix, n.size, dims, &p.paint, phase, level, origin, sketch_bitmap, motion_axis,
+                        futureox_design_kernel::paint::image_sampling_field_projected(
+                            n.rect, n.matrix, n.size, dims, &p.paint, phase, level, origin, sketch_bitmap, motion_axis, p.projective,
                         )?
                     } else {
-                        futureox_design_kernel::paint::image_byte_sampling_field_placed(
-                            n.rect, n.matrix, n.size, dims, &p.paint, phase, level, origin,
+                        futureox_design_kernel::paint::image_byte_sampling_field_projected(
+                            n.rect, n.matrix, n.size, dims, &p.paint, phase, level, origin, p.projective,
                         )?
                     };
                     let compact = (!self.scene.float_compositing && values.get(3) == Some(&1.))
@@ -1639,12 +1652,13 @@ impl Compositor<'_, '_, '_> {
             let grid = if let Some(grid) = self.gradient_grids.get(&key) {
                 *grid
             } else {
-                let values = futureox_design_kernel::paint::gradient_sampling_grid(
+                let values = futureox_design_kernel::paint::gradient_sampling_grid_projected(
                     n.rect,
                     n.matrix,
                     n.size,
                     &p.paint,
                     (sample < 4).then_some(sample),
+                    p.projective,
                 )?;
                 let grid = self.frame.upload_linear(n.rect, &values)?;
                 self.gradient_grids.insert(key, grid);

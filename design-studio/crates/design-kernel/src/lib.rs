@@ -487,6 +487,17 @@ mod wasm {
     use wasm_bindgen::prelude::*;
     use wasm_bindgen::JsCast;
 
+    fn paint_query(json: &str) -> Result<(scene::Paint, Option<[f64; 9]>), String> {
+        let mut value: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        let projective = value.as_object_mut().and_then(|object| object.remove("projective"));
+        let projective = match projective {
+            None | Some(serde_json::Value::Null) => None,
+            Some(value) => Some(serde_json::from_value(value).map_err(|e| e.to_string())?),
+        };
+        let paint = serde_json::from_value(value).map_err(|e| e.to_string())?;
+        Ok((paint, projective))
+    }
+
     /// Undo the optional native IPC encoding before interpreting any FGSC
     /// fields. The expanded pose retains the existing 32 MiB capture limit.
     #[wasm_bindgen]
@@ -956,16 +967,17 @@ mod wasm {
         let size: [f64; 2] = size
             .try_into()
             .map_err(|_| JsValue::from_str("Invalid gradient node dimensions"))?;
-        let paint = serde_json::from_str(paint).map_err(|e| JsValue::from_str(&format!("{e}")))?;
+        let (paint, projective) = paint_query(paint).map_err(|e| JsValue::from_str(&e))?;
         if sample > 4 {
             return Err(JsValue::from_str("Invalid gradient sample index"));
         }
-        crate::paint::gradient_sampling_grid(
+        crate::paint::gradient_sampling_grid_projected(
             rect,
             math::Transform(matrix),
             size,
             &paint,
             (sample < 4).then_some(sample as usize),
+            projective,
         )
         .map_err(|e| JsValue::from_str(&e))
     }
@@ -1249,11 +1261,11 @@ mod wasm {
         let origin: [i32; 2] = origin
             .try_into()
             .map_err(|_| JsValue::from_str("Invalid image atlas origin"))?;
-        let paint = serde_json::from_str(paint).map_err(|e| JsValue::from_str(&format!("{e}")))?;
+        let (paint, projective) = paint_query(paint).map_err(|e| JsValue::from_str(&e))?;
         if sample > 4 {
             return Err(JsValue::from_str("Invalid image sample index"));
         }
-        crate::paint::image_sampling_grid_with_sketch_sampling(
+        crate::paint::image_sampling_grid_projected(
             rect,
             math::Transform(matrix),
             size,
@@ -1264,6 +1276,7 @@ mod wasm {
             origin,
             sketch_bitmap == Some(true),
             motion_axis,
+            projective,
         )
         .map_err(|e| JsValue::from_str(&e))
     }
@@ -1293,7 +1306,7 @@ mod wasm {
         let origin: [i32; 2] = origin
             .try_into()
             .map_err(|_| JsValue::from_str("Invalid image atlas origin"))?;
-        let paint = serde_json::from_str(paint).map_err(|e| JsValue::from_str(&format!("{e}")))?;
+        let (paint, projective) = paint_query(paint).map_err(|e| JsValue::from_str(&e))?;
         if sample > 4 {
             return Err(JsValue::from_str("Invalid image sample index"));
         }
@@ -1308,6 +1321,7 @@ mod wasm {
             origin,
             sketch_bitmap == Some(true),
             motion_axis,
+            projective,
         )
         .map_err(|e| JsValue::from_str(&e))
     }
@@ -1405,11 +1419,11 @@ mod wasm {
         let origin: [i32; 2] = origin
             .try_into()
             .map_err(|_| JsValue::from_str("Invalid image atlas origin"))?;
-        let paint = serde_json::from_str(paint).map_err(|e| JsValue::from_str(&format!("{e}")))?;
+        let (paint, projective) = paint_query(paint).map_err(|e| JsValue::from_str(&e))?;
         if sample > 4 {
             return Err(JsValue::from_str("Invalid image sample index"));
         }
-        crate::paint::image_byte_sampling_field_placed(
+        crate::paint::image_byte_sampling_field_projected(
             rect,
             math::Transform(matrix),
             size,
@@ -1418,6 +1432,7 @@ mod wasm {
             (sample < 4).then_some(sample as usize),
             level,
             origin,
+            projective,
         )
         .map_err(|e| JsValue::from_str(&e))
     }

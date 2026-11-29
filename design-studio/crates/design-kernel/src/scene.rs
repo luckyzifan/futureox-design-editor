@@ -252,6 +252,9 @@ pub struct Node {
     /// Coverage for a resolved 3D fill/stroke boundary, regenerated for rendering.
     #[serde(skip)]
     pub(crate) projected_inset_stroke: Option<Box<crate::spatial_material::InsetStroke>>,
+    /// Device-local to authored-local paint mapping, regenerated for rendering.
+    #[serde(skip)]
+    pub(crate) paint_projection: Option<crate::spatial::PaintProjection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vector_brush: Option<Box<crate::vector_brush::VectorBrush>>,
     #[serde(default, skip_serializing_if = "cold_node_vec_is_empty")]

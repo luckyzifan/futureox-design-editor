@@ -120,6 +120,82 @@ impl Plane {
     }
 }
 
+/// Device-local to authored-local paint mapping. The outline is projected on
+/// its own; this homography only chooses the paint sample inside that outline.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub(crate) struct PaintProjection {
+    pub(crate) inverse: [f64; 9],
+    size: [f64; 2],
+}
+
+impl PaintProjection {
+    fn new(size: [f64; 2], quad: [Point; 4]) -> Result<Self, String> {
+        if size.iter().any(|axis| !axis.is_finite() || *axis <= 0.) {
+            return Err("Projected paint requires a positive layer size".into());
+        }
+        let [a, b, c, d] = quad;
+        let dx1 = b.x - c.x;
+        let dx2 = d.x - c.x;
+        let dx3 = a.x - b.x + c.x - d.x;
+        let dy1 = b.y - c.y;
+        let dy2 = d.y - c.y;
+        let dy3 = a.y - b.y + c.y - d.y;
+        let determinant = dx1 * dy2 - dx2 * dy1;
+        if determinant == 0. || !determinant.is_finite() {
+            return Err("Projected paint requires a nondegenerate plane".into());
+        }
+        let g = (dx3 * dy2 - dx2 * dy3) / determinant;
+        let h = (dx1 * dy3 - dx3 * dy1) / determinant;
+        let forward = [
+            b.x - a.x + g * b.x, d.x - a.x + h * d.x, a.x,
+            b.y - a.y + g * b.y, d.y - a.y + h * d.y, a.y,
+            g, h, 1.,
+        ];
+        let m = forward;
+        let determinant = m[0] * (m[4] * m[8] - m[5] * m[7])
+            - m[1] * (m[3] * m[8] - m[5] * m[6])
+            + m[2] * (m[3] * m[7] - m[4] * m[6]);
+        if determinant == 0. || !determinant.is_finite() {
+            return Err("Projected paint requires an invertible plane".into());
+        }
+        let inverse = [
+            m[4] * m[8] - m[5] * m[7], m[2] * m[7] - m[1] * m[8], m[1] * m[5] - m[2] * m[4],
+            m[5] * m[6] - m[3] * m[8], m[0] * m[8] - m[2] * m[6], m[2] * m[3] - m[0] * m[5],
+            m[3] * m[7] - m[4] * m[6], m[1] * m[6] - m[0] * m[7], m[0] * m[4] - m[1] * m[3],
+        ].map(|value| value / determinant);
+        let projection = Self { inverse, size };
+        if inverse.iter().any(|value| !value.is_finite()) {
+            return Err("Invalid projected paint mapping".into());
+        }
+        for (source, divided) in [(0., 0.), (1., 0.), (1., 1.), (0., 1.)].into_iter().zip(quad) {
+            let point = projection.point(divided);
+            if !point.finite()
+                || (point.x / size[0] - source.0).abs() > 1e-6
+                || (point.y / size[1] - source.1).abs() > 1e-6
+            {
+                return Err("Projected paint mapping failed its corner check".into());
+            }
+        }
+        Ok(projection)
+    }
+
+    pub(crate) fn from_inverse(inverse: [f64; 9], size: [f64; 2]) -> Option<Self> {
+        if inverse.iter().any(|value| !value.is_finite()) || size.iter().any(|axis| !axis.is_finite() || *axis <= 0.) {
+            return None;
+        }
+        Some(Self { inverse, size })
+    }
+
+    pub(crate) fn point(self, point: Point) -> Point {
+        let m = self.inverse;
+        let w = m[6] * point.x + m[7] * point.y + m[8];
+        Point::new(
+            (m[0] * point.x + m[1] * point.y + m[2]) / w * self.size[0],
+            (m[3] * point.x + m[4] * point.y + m[5]) / w * self.size[1],
+        )
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Projection {
@@ -142,12 +218,15 @@ pub(crate) struct Projection {
     pub(crate) appearances: Vec<Appearance>,
     #[serde(skip)]
     pub(crate) inset: Option<spatial_material::InsetAppearance>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) paint_projection: Option<PaintProjection>,
 }
 
 impl Projection {
     pub(crate) fn new(transform: Transform, visible: bool) -> Self {
         Self { transform, visible, hide_fills: false, vector_geometry: None,
-            hide_strokes: false, composed: false, pivot_plane: None, selection_corners: None, appearances: Vec::new(), inset: None }
+            hide_strokes: false, composed: false, pivot_plane: None, selection_corners: None, appearances: Vec::new(), inset: None,
+            paint_projection: None }
     }
 }
 
@@ -180,7 +259,14 @@ pub(crate) fn supports_projected_outline(node: &Node) -> bool {
         || node.kind == "frame" && node.children.is_empty() && !node.graphic
 }
 
-fn project(node: &Node, pose: &Pose, camera: Option<Camera>, page_parent: Transform, color_managed: bool) -> Result<Projection, String> {
+fn project(
+    node: &Node,
+    pose: &Pose,
+    camera: Option<Camera>,
+    page_parent: Transform,
+    color_managed: bool,
+    fonts: Option<&crate::font::Fonts>,
+) -> Result<Projection, String> {
     let plane = Plane::new(node, pose);
     let affine = node.transform.concat(plane.xy);
     let mut fallback = Projection::new(node.transform, false);
@@ -226,14 +312,21 @@ fn project(node: &Node, pose: &Pose, camera: Option<Camera>, page_parent: Transf
         return Ok(patch);
     }
 
-    // The outline projects independently from the paint. Paints and styles
-    // that need inverse projective sampling keep their explicit admission gate.
-    if !supports_projected_outline(node)
+    // The outline is the perspective contour. Solid, same-colour and varying
+    // paints share that contour; only linear and image samples need the
+    // inverse homography. Masks, offsets, repeats, brushes and style refs
+    // still need a sampling path this plane does not provide.
+    let sampled = node.fills.iter().any(|paint| paint.visible && matches!(paint.kind.as_str(), "linear" | "image"));
+    let text = node.kind == "text";
+    let only_shadows = node.effects.iter().all(|effect| !effect.visible || effect.kind == "shadow");
+    let stroked = spatial_material::has_strokes(node);
+    if (!supports_projected_outline(node) && !text)
         || !node.children.is_empty() || node.mask || node.clip && node.kind != "frame" || node.path_offset != 0.
         || node.vector_brush.is_some() || node.repeat.is_some()
         || !node.bindings.is_empty() || !node.style_refs.is_empty()
-        || node.fills.iter().any(|p| p.visible && p.kind != "solid")
-        || node.effects.iter().any(|e| e.visible)
+        || node.fills.iter().any(|paint| paint.visible && !matches!(paint.kind.as_str(), "solid" | "linear" | "image"))
+        || !only_shadows
+        || stroked && (sampled || text || node.effects.iter().any(|effect| effect.visible))
     {
         return Err("Tilt with perspective requires solid vector layers without other enabled effects".into());
     }
@@ -242,7 +335,16 @@ fn project(node: &Node, pose: &Pose, camera: Option<Camera>, page_parent: Transf
     let mut patch=Projection::new(node.transform,true);
     patch.pivot_plane = fallback.pivot_plane;
     patch.selection_corners = selection_corners;
-    if spatial_material::has_strokes(node) {
+    if sampled {
+        patch.paint_projection = Some(PaintProjection::new(
+            [node.width, node.height],
+            [tl, tr, br, bl].map(|corner| inverse.point(corner)),
+        )?);
+    }
+    if text && fonts.is_none() {
+        return Ok(patch);
+    }
+    if stroked {
         if color_managed || node.blend != "normal" {
             return Err("Projected strokes require normal SDR compositing".into());
         }
@@ -258,7 +360,14 @@ fn project(node: &Node, pose: &Pose, camera: Option<Camera>, page_parent: Transf
         patch.hide_strokes=true;
         patch.visible=!patch.appearances.is_empty();
     } else {
-        let contours = project_contours(&node.paths()?.0, tolerance, point)?;
+        let owned;
+        let path = if text {
+            fonts.expect("text projection has resident fonts").node_path_shared(node)?
+        } else {
+            owned = node.paths()?.0;
+            std::sync::Arc::new(owned)
+        };
+        let contours = project_contours(&path, tolerance, point)?;
         patch.vector_geometry=Some(outline_geometry(&contours,inverse,node.fill_even_odd())?);
     }
     Ok(patch)
@@ -292,9 +401,23 @@ pub(crate) fn has_spatial(doc: &Document) -> bool {
 }
 
 pub(crate) fn projections(doc: &Document) -> Result<BTreeMap<String, Projection>, String> {
+    projections_with_fonts(doc, None)
+}
+
+fn projections_with_fonts(
+    doc: &Document,
+    fonts: Option<&crate::font::Fonts>,
+) -> Result<BTreeMap<String, Projection>, String> {
     let mut result = BTreeMap::new();
     if !has_spatial(doc) { return Ok(result); }
-    fn visit(doc: &Document, id: &str, camera: Option<Camera>, page_parent: Transform, result: &mut BTreeMap<String, Projection>) -> Result<(), String> {
+    fn visit(
+        doc: &Document,
+        id: &str,
+        camera: Option<Camera>,
+        page_parent: Transform,
+        fonts: Option<&crate::font::Fonts>,
+        result: &mut BTreeMap<String, Projection>,
+    ) -> Result<(), String> {
         let node = &doc.nodes[id];
         let mut next = camera.map(|mut camera| {
             camera.parent_to_scene = camera.parent_to_scene.concat(node.transform);
@@ -315,7 +438,7 @@ pub(crate) fn projections(doc: &Document) -> Result<BTreeMap<String, Projection>
                 return Ok(());
             }
             let projection = match pose {
-                Some(pose) => project(node, &pose, camera, page_parent, doc.color_management.is_some())?,
+                Some(pose) => project(node, &pose, camera, page_parent, doc.color_management.is_some(), fonts)?,
                 None => Projection::new(node.transform,node.visible),
             };
             result.insert(id.to_owned(), projection);
@@ -330,17 +453,17 @@ pub(crate) fn projections(doc: &Document) -> Result<BTreeMap<String, Projection>
             next = None;
         }
         let transform = result.get(id).map_or(node.transform, |patch| patch.transform);
-        for child in &node.children { visit(doc, child, next, page_parent.concat(transform), result)?; }
+        for child in &node.children { visit(doc, child, next, page_parent.concat(transform), fonts, result)?; }
         Ok(())
     }
     for page in &doc.pages {
-        for id in &page.children { visit(doc, id, None, Transform::default(), &mut result)?; }
+        for id in &page.children { visit(doc, id, None, Transform::default(), fonts, &mut result)?; }
     }
     Ok(result)
 }
 
-pub(crate) fn resolve(doc: &mut Document) -> Result<(), String> {
-    let patches = projections(doc)?;
+pub(crate) fn resolve_with_fonts(doc: &mut Document, fonts: Option<&crate::font::Fonts>) -> Result<(), String> {
+    let patches = projections_with_fonts(doc, fonts)?;
     apply_projection(doc, patches)
 }
 
@@ -355,6 +478,7 @@ fn apply_projection(doc: &mut Document, patches: BTreeMap<String, Projection>) -
         node.spatial = None;
         node.transform = projection.transform;
         node.visible = projection.visible;
+        node.paint_projection = projection.paint_projection;
         if projection.hide_fills {
             for paint in &mut node.fills { paint.visible = false; }
         }
@@ -900,5 +1024,130 @@ mod tests {
             }
         }
         assert_eq!((min,max),([99,55],[188,135]));
+    }
+
+    fn profile_pixels(doc: &Value, profile: Option<&str>) -> Vec<u8> {
+        let mut request = json!({"pageId":"p","width":300,"height":200,"transparent":true,
+            "view":{"x":0,"y":0,"zoom":1}});
+        if let Some(profile) = profile { request["rasterProfile"] = json!(profile); }
+        let options: RenderOptions = serde_json::from_value(request).unwrap();
+        let mut engine = Engine::new();
+        engine.load_document(&doc.to_string()).unwrap();
+        engine.render(&options).unwrap()
+    }
+
+    fn differing_pixels(left: &[u8], right: &[u8]) -> usize {
+        left.chunks_exact(4).zip(right.chunks_exact(4)).filter(|(a, b)| a != b).count()
+    }
+
+    #[test]
+    fn explicit_analytic_stays_distinct_from_the_figma_profile() {
+        let doc = fixture();
+        let analytic = profile_pixels(&doc, Some("analytic"));
+        let figma = profile_pixels(&doc, Some("figma"));
+        let default = profile_pixels(&doc, None);
+        assert_eq!(default, analytic, "an omitted profile is the explicit analytic profile");
+        let apart = differing_pixels(&analytic, &figma);
+        assert!(apart > 0, "explicit analytic and figma collapsed");
+    }
+
+    #[test]
+    fn a_same_color_gradient_keeps_the_solid_perspective_silhouette() {
+        let solid = fixture();
+        let mut gradient = solid.clone();
+        gradient["nodes"]["shape"]["fills"] = json!([{
+            "kind":"linear","color":"#d9d9d9","angle":0,
+            "stops":[{"offset":0,"color":"#d9d9d9"},{"offset":1,"color":"#d9d9d9"}]
+        }]);
+        for profile in ["analytic", "figma"] {
+            let solid_pixels = profile_pixels(&solid, Some(profile));
+            let gradient_pixels = profile_pixels(&gradient, Some(profile));
+            let apart = differing_pixels(&solid_pixels, &gradient_pixels);
+            assert_eq!(apart, 0, "{profile} same-color gradient left the solid silhouette");
+        }
+    }
+
+    #[test]
+    fn projective_paints_compile_without_rejecting_a_solid_page() {
+        let mut mixed = fixture();
+        mixed["pages"] = json!([
+            {"id":"solid","name":"Solid","children":["parent"],"background":"#ffffff"},
+            {"id":"rich","name":"Rich","children":["rich-parent"],"background":"#ffffff"},
+        ]);
+        let mut rich_parent = mixed["nodes"]["parent"].clone();
+        rich_parent["id"] = json!("rich-parent");
+        rich_parent["children"] = json!(["rich-shape"]);
+        let mut rich_shape = mixed["nodes"]["shape"].clone();
+        rich_shape["id"] = json!("rich-shape");
+        rich_shape["fills"] = json!([{
+            "kind":"linear","color":"#ffffff","angle":0,
+            "stops":[{"offset":0,"color":"#ff0000"},{"offset":1,"color":"#0000ff"}]
+        }]);
+        mixed["nodes"]["rich-parent"] = rich_parent;
+        mixed["nodes"]["rich-shape"] = rich_shape;
+
+        let mut solo = fixture();
+        solo["pages"][0]["id"] = json!("solid");
+        let request = |page: &str| json!({"pageId":page,"width":300,"height":200,"transparent":true,
+            "view":{"x":0,"y":0,"zoom":1},"rasterProfile":"analytic"}).to_string();
+        let compile = |doc: &Value, page: &str| {
+            let mut engine = Engine::new();
+            engine.load_document(&doc.to_string()).unwrap();
+            engine.compile_gpu_request(&request(page)).unwrap()
+        };
+        let solid_page = compile(&mixed, "solid");
+        let solo_page = compile(&solo, "solid");
+        assert!(solid_page.nodes["shape"].fills[0].projective.is_none());
+        assert_eq!(solid_page.into_packet().unwrap(), solo_page.into_packet().unwrap(),
+            "a solid page in a projective document changed its GPU plan");
+        let rich = compile(&mixed, "rich");
+        let homography = rich.nodes["rich-shape"].fills[0].projective.expect("projective gradient reached the GPU scene");
+        assert!(homography.iter().all(|value| value.is_finite()));
+        assert!(rich.into_packet().is_ok());
+    }
+
+    #[test]
+    fn projective_image_shadow_and_text_keep_a_visible_contour() {
+        let solid = profile_pixels(&fixture(), Some("figma"));
+        let mut image_doc = fixture();
+        let mut pixels = image::RgbaImage::new(2, 2);
+        for pixel in pixels.pixels_mut() { *pixel = image::Rgba([217, 217, 217, 255]); }
+        let mut encoded = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(pixels).write_to(&mut encoded, image::ImageFormat::Png).unwrap();
+        use base64::Engine as _;
+        let uri = format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(encoded.into_inner()));
+        image_doc["nodes"]["shape"]["fills"] = json!([{
+            "kind":"image","color":"#ffffff","image":uri,"fit":"stretch"
+        }]);
+        let image_pixels = profile_pixels(&image_doc, Some("figma"));
+        let outside = solid.chunks_exact(4).zip(image_pixels.chunks_exact(4))
+            .filter(|(solid_px, image_px)| solid_px[3] == 0 && image_px[3] != 0)
+            .count();
+        assert_eq!(outside, 0, "image fill painted outside the solid perspective contour");
+        assert!(image_pixels.chunks_exact(4).any(|px| px[3] == 255), "image fill did not cover the contour");
+
+        let mut shadow = fixture();
+        shadow["nodes"]["shape"]["effects"] = json!([{
+            "kind":"shadow","visible":true,"radius":4,"x":8,"y":6,"color":"#000000","opacity":0.5
+        }]);
+        let shadow_pixels = profile_pixels(&shadow, Some("figma"));
+        assert_ne!(shadow_pixels, solid, "shadow did not change the projected layer");
+
+        let mut text = fixture();
+        let shape = text["nodes"]["shape"].as_object_mut().unwrap();
+        shape.insert("kind".into(), json!("text"));
+        shape.insert("text".into(), json!("3D"));
+        shape.insert("fontSize".into(), json!(28.));
+        let mut engine = Engine::new();
+        engine.load_font(include_bytes!(
+            "../../../../frontend/design-client/public/fonts/poppins/v2.000/Poppins-Bold.ttf"
+        )).unwrap();
+        engine.load_document(&text.to_string()).unwrap();
+        let options: RenderOptions = serde_json::from_value(json!({
+            "pageId":"p","width":300,"height":200,"transparent":true,
+            "view":{"x":0,"y":0,"zoom":1},"rasterProfile":"figma"
+        })).unwrap();
+        let text_pixels = engine.render(&options).unwrap();
+        assert!(text_pixels.chunks_exact(4).any(|px| px != [255, 255, 255, 255]), "projected text did not paint");
     }
 }

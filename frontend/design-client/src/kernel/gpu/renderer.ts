@@ -2862,7 +2862,7 @@ export class GpuRenderer {
     // The grid compiles against the BASE dimensions plus level and page
     // origin so the coordinates land in the (atlas) level surface's texel space.
     const baseDims = p.image ? this.baseDims(p.image) : [image.rect.w, image.rect.h] as [number, number]
-    const paintJson = JSON.stringify({ kind: 'image', color: p.color, fit: p.fit, transform: p.transform, tile: p.tile })
+    const paintJson = JSON.stringify({ kind: 'image', color: p.color, fit: p.fit, transform: p.transform, tile: p.tile, projective: p.projective })
     const sketchBitmap = p.sketchBitmapSampling === true && !this.imageMips && !p.adjust
     const motionAxis = sketchBitmap ? n.sketchMotionPhaseAxis : undefined
     const sketchArgs: [boolean, number?] = motionAxis === undefined ? [sketchBitmap] : [sketchBitmap, motionAxis]
@@ -2948,6 +2948,7 @@ export class GpuRenderer {
     return surface
   }
   private gradientAxisGrid(n:GpuNode,p:GpuPaint):Surface|undefined {
+    if (p.projective) return
     if(this.sourceTileOcclusion && p.kind==='radial' && this.driver.gradientPhaseFields && this.driver.uploadParameters &&
         this.sampleIndex!==undefined && this.sampleIndex<4 && p.stops.length>=2 && p.stops.length<=32 &&
         p.blend==='normal'&&p.stops.every((stop,i)=>(!i||stop.offset-p.stops[i-1].offset>=1/64)&&
@@ -3178,6 +3179,7 @@ export class GpuRenderer {
       angle: p.angle,
       transform: p.transform,
       stops: p.stops.map((s) => ({ offset: s.offset, color: '#000000' })),
+      projective: p.projective,
     }
     const source=n.previewSource||n
     const surface=this.materialField(['gradient-grid',[n.rect.w,n.rect.h],source.rect,source.matrix,n.size,parameters,sample],n.rect,
@@ -3591,6 +3593,14 @@ export class GpuRenderer {
     if (p.sketchGradient) {
       u.set(sketchGradientRanksPacked, 60)
       u[199] = -1
+    }
+    const homography = p.projective
+    if (homography && homography.length === 9 && homography[8] !== 0 && homography.every(Number.isFinite)) {
+      const scale = homography[8]
+      const normalized = homography.map(value => value / scale)
+      u[199] = 1
+      u.set(normalized.slice(0, 4), 200)
+      u.set(normalized.slice(4, 8), 204)
     }
   }
   private direct(n: GpuNode | undefined) {

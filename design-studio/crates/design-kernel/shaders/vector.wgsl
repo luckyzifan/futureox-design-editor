@@ -192,7 +192,7 @@ fn colourMix(a:f32,b:f32,t:f32)->f32{
  return scaledPositive64(add64(base,term),shift);
 }
 fn paintUV(q:vec2<f32>)->vec2<f32>{let uv=vec2<f32>(divideRN(q.x,u(6).z),divideRN(q.y,u(6).w));if(u(62).z>0.5){return vec2<f32>(dot(uv,u(61).xz),dot(uv,u(61).yw))+u(62).xy;}return uv;}
-fn gradientT(p:vec2<f32>,q:vec2<f32>,kind:i32)->f32{let uv=paintUV(q);let delta=(uv-0.5)*2.;var t=sqrt(delta.x*delta.x+delta.y*delta.y);if(delta.x==0.){t=abs(delta.y);}else if(delta.y==0.){t=abs(delta.x);}if(kind==1){if(u(63).x>=24.){t=fixedLinear(p+u(46).xy);}else if(u(62).z>0.5){t=uv.x;}else if(u(50).w>0.5){let relative=p+u(46).xy-u(51).xy;t=dot(relative,u(50).xy)+u(50).z;}else{t=dot(uv-0.5,u(49).xy)/max(u(49).z,1e-8)+0.5;}}else if(kind==4){let a=(atan2(uv.y-0.5,uv.x-0.5)-u(8).y)/6.28318530718;t=a-floor(a);}else if(kind==5){let d=uv-0.5;t=2.*max(abs(dot(d,u(49).xy)),abs(dot(d,vec2<f32>(-u(49).y,u(49).x))));}return clamp(t,0.,1.);}
+fn gradientT(p:vec2<f32>,q:vec2<f32>,kind:i32)->f32{let uv=paintUV(q);let delta=(uv-0.5)*2.;var t=sqrt(delta.x*delta.x+delta.y*delta.y);if(delta.x==0.){t=abs(delta.y);}else if(delta.y==0.){t=abs(delta.x);}if(kind==1){if(u(49).w<0.5&&u(63).x>=24.){t=fixedLinear(p+u(46).xy);}else if(u(62).z>0.5){t=uv.x;}else if(u(49).w<0.5&&u(50).w>0.5){let relative=p+u(46).xy-u(51).xy;t=dot(relative,u(50).xy)+u(50).z;}else{t=dot(uv-0.5,u(49).xy)/max(u(49).z,1e-8)+0.5;}}else if(kind==4){let a=(atan2(uv.y-0.5,uv.x-0.5)-u(8).y)/6.28318530718;t=a-floor(a);}else if(kind==5){let d=uv-0.5;t=2.*max(abs(dot(d,u(49).xy)),abs(dot(d,vec2<f32>(-u(49).y,u(49).x))));}return clamp(t,0.,1.);}
 // Gradient-modulated blur, composited in one pass (mode 46). The projection
 // t along the node-space gradient segment is affine in the device pixel, so
 // the host precomputes f64 coefficients (u(9).xyz); the shader evaluates the
@@ -332,6 +332,15 @@ fn sketchGradientOver(b:vec4<f32>,s:vec4<f32>)->vec4<f32>{
 fn over(b:vec4<f32>,s:vec4<f32>,mode:i32)->vec4<f32>{if(mode==19){return sketchGradientOver(b,s);}if(mode==18){return min(vec4<f32>(1.),addRN4(b,s));}if(s.a<=0.){return b;}if(b.a<=0.){return s;}if(mode==0){if(u(60).x>0.5){return addRN4(s,mulRN4(b,vec4<f32>(addRN(1.,-s.a))));}return s+b*(1.-s.a);}if(u(60).x>0.5){return blendRN(b,s,mode);}let cb=b.rgb/b.a;let cs=s.rgb/s.a;var m=vec3<f32>(channel(cb.r,cs.r,mode),channel(cb.g,cs.g,mode),channel(cb.b,cs.b,mode));if(mode==12){m=setLum(setSat(cs,sat(cb)),lum(cb));}if(mode==13){m=setLum(setSat(cb,sat(cs)),lum(cb));}if(mode==14){m=setLum(cs,lum(cb));}if(mode==15){m=setLum(cb,lum(cs));}return vec4<f32>(s.rgb*(1.-b.a)+s.a*b.a*m+b.rgb*(1.-s.a),s.a+b.a*(1.-s.a));}
 fn noise(p:vec2<i32>,seed:u32)->f32{var h=(bitcast<u32>(p.x)*0x9e3779b1u)^(bitcast<u32>(p.y)*0x85ebca77u)^seed;h=h^(h>>16u);h=h*0x7feb352du;h=h^(h>>15u);h=h*0x846ca68bu;h=h^(h>>16u);return divideRN(f32(h&0x00ffffffu),16777215.);}
 fn local(p:vec2<f32>)->vec2<f32>{return vec2<f32>(u(5).x*p.x+u(5).z*p.y+u(6).x,u(5).y*p.x+u(5).w*p.y+u(6).y);}
+// Projective fills set u(49).w. The eight normalized coefficients live in
+// u(50) and u(51); the last coefficient is 1. Affine paints return unchanged.
+fn projected(q:vec2<f32>)->vec2<f32>{
+ if(u(49).w<0.5){return q;}
+ let a=u(50);let b=u(51);
+ let denom=addRN(addRN(mulRN(b.z,q.x),mulRN(b.w,q.y)),1.);
+ let size=u(6).zw;
+ return vec2<f32>(mulRN(divideRN(addRN(addRN(mulRN(a.x,q.x),mulRN(a.y,q.y)),a.z),denom),size.x),mulRN(divideRN(addRN(addRN(mulRN(a.w,q.x),mulRN(b.x,q.y)),b.y),denom),size.y));
+}
 fn encodePoint(p:vec2<f32>)->vec4<f32>{if(p.x<0.){return vec4<f32>(1);}let q=vec2<u32>(round(p));return vec4<f32>(f32(q.x&255u),f32(q.x>>8u),f32(q.y&255u),f32(q.y>>8u))/255.;}
 fn decodePoint(v:vec4<f32>)->vec2<f32>{let q=vec4<u32>(round(v*255.));if(q.x==255u&&q.y==255u){return vec2<f32>(-1);}return vec2<f32>(f32(q.x|(q.y<<8u)),f32(q.z|(q.w<<8u)));}
 fn distanceField(p:vec2<f32>)->f32{let q=decodePoint(at(sourceB,p,u(2)));if(q.x<0.){return 1000000.;}return length(p-u(2).xy-0.5-q);}
@@ -1216,7 +1225,7 @@ fn halfScaleTexel(localPx:vec2<f32>)->vec2<f32>{
  return (localPx-inset)/ratio;
 }
 fn halfScaleStretch(p:vec2<f32>)->vec4<f32>{
- if(u(62).z>0.5||u(46).z>0.5||u(51).w==1.||u(5).y!=0.||u(5).z!=0.){return vec4<f32>(-1.);}
+ if(u(49).w>0.5||u(62).z>0.5||u(46).z>0.5||u(51).w==1.||u(5).y!=0.||u(5).z!=0.){return vec4<f32>(-1.);}
  let fit=u(8).z;
  if(fit<0.||fit>2.){return vec4<f32>(-1.);}
  let size=u(2).zw;let node=u(6).zw;
@@ -1417,7 +1426,7 @@ fn shade(p:vec2<f32>)->vec4<f32>{let mode=select(i32(u(4).x),COMPOSITOR_MODE,COM
  if(mode==17){let q=p-u(0).xy;let extent=clamp(min(q+0.5,u(9).zw)-max(q-0.5,u(9).xy),vec2<f32>(0),vec2<f32>(1));return vec4<f32>(extent.x*extent.y);}
  if(mode==0||mode==14){return a;}
  if(mode==1){let b=at(sourceB,p,u(2)).a;return vec4<f32>(at(sourceA,p,u(1)).a*select(b,1.-b,u(9).x>0.5));}
- if(mode==2||mode==16){let q=local(p+u(46).xy);let kind=i32(u(7).x);let opacity=u(8).x;var paint=vec4<f32>(u(7).yzw*opacity*u(60).y,opacity*u(60).y);if(kind==0&&u(46).z>0.5){paint=u(48);}
+ if(mode==2||mode==16){let q=projected(local(p+u(46).xy));let kind=i32(u(7).x);let opacity=u(8).x;var paint=vec4<f32>(u(7).yzw*opacity*u(60).y,opacity*u(60).y);if(kind==0&&u(46).z>0.5){paint=u(48);}
   // The nonnegative fixed-gradient words also use this slot.
   let sketch=kind==1&&u(49).w==-1.;
   if(sketch){paint=sketchGradientPaint(q);}

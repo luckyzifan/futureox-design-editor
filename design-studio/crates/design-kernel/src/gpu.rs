@@ -741,6 +741,11 @@ pub struct GpuPaint {
     /// Use the measured Sketch RGBA8 gradient source pass.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub sketch_gradient: bool,
+    /// Inverse homography from node-local geometry to authored pixels.
+    /// Present only for a projective linear or image fill. The official
+    /// shader applies it before the existing paint coordinate math.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projective: Option<[f64; 9]>,
 }
 impl std::ops::Deref for GpuPaint {
     type Target = Paint;
@@ -788,6 +793,7 @@ impl GpuPaint {
             sketch_bitmap_sampling: false,
             sketch_cover_fill_footprint: false,
             sketch_gradient: false,
+            projective: None,
         })
     }
 }
@@ -2459,6 +2465,14 @@ impl Compiler<'_> {
                             paint.sketch_gradient = sketch_gradient;
                             if sketch_gradient {
                                 paint.fixed_gradient = None;
+                            }
+                            if let Some(projection) = n.paint_projection {
+                                paint.projective = Some(projection.inverse);
+                                paint.gradient_plane = None;
+                                paint.fixed_gradient = None;
+                                paint.figma_gradient = false;
+                                paint.sketch_gradient = false;
+                                paint.constant_color = None;
                             }
                             paint
                         })

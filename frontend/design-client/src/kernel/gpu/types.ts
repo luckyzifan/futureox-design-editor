@@ -166,6 +166,8 @@ export type GpuPaint = Paint & {
   sketchBitmapSampling?: boolean
   sketchCoverFillFootprint?: boolean
   sketchGradient?: boolean
+  /** Inverse homography from node-local geometry to authored pixels. */
+  projective?: number[]
 }
 export type GpuScene = {
   /** Worker-owned exact regional display request. */
