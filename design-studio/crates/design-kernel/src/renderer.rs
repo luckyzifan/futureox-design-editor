@@ -3332,6 +3332,16 @@ impl Engine {
         self.geo_revision
     }
 
+    /// Identity of a compiled scene that render options do not carry: content
+    /// revision, glyph-origin quantisation, and image-mip selection.
+    ///
+    /// `None` while layout is dirty or the document is animated. Callers must
+    /// not retain a frame for a missing lineage: the next compile can change
+    /// pixels without a further revision bump.
+    pub fn gpu_scene_lineage(&self) -> Option<(u64, bool, bool)> {
+        self.static_scene_revision()
+    }
+
     /// Read/write access to the Sketch-parity tiled renderer owned by this
     /// engine. Created on first use with default (sequential) flags.
     /// `render_tiled_frame` and `update_tiled_frame` enable native parallelism
