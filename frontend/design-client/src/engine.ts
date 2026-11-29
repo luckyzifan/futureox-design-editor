@@ -43,7 +43,7 @@ import { cloneValue, produceDraft } from './draft'
 import { keepSketchLayerStyleEdit } from './sketch-layer-style'
 import { validStroke, validProfiles } from './stroke-profile'
 import { isMotionVariable, MOTION_VARIABLE_SCHEMA, remapDesignDependencies } from './design-system'
-import { pruneAnimations } from './animation'
+import { pruneAnimations, promoteLayoutSpacingSchema } from './animation'
 import { prunePrototypeReferences, prototypeNeedsSchema12 } from './prototype'
 import { invalidatedFlowStarts } from './prototype-flows'
 import { PROTOTYPE_FLOW_SCHEMA } from './model'
@@ -847,6 +847,7 @@ export class Editor {
         if (draft.schemaVersion < MOTION_VARIABLE_SCHEMA && authored.designSystem !== before.doc.designSystem &&
             Object.values(authored.designSystem?.variables ?? {}).some(variable => isMotionVariable(variable.kind)))
           draft.schemaVersion = MOTION_VARIABLE_SCHEMA
+        promoteLayoutSpacingSchema(draft as DesignDocument)
         if(draft.schemaVersion < 19 && hasSchema19Features(featureDocOf(authored)))draft.schemaVersion=19
         draft.rasterProfile ??= before.doc.rasterProfile || (draft.colorManagement ? 'figma' : 'analytic')
         // Before component/dependency cleanup, only root schema/profile fields

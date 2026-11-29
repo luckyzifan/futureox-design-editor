@@ -282,3 +282,169 @@ fn gpu_compile_animation_then_document_reload_restores_geometry() {
     options.animation = None;
     assert_eq!(initial, engine.render(&options).unwrap());
 }
+
+fn spacing_document() -> (Document, Pose, Pose) {
+    let mut doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 37,
+        "id": "d",
+        "name": "spacing",
+        "pages": [{"id":"p","name":"p","background":"#ffffff","children":["board"]}],
+        "nodes": {
+            "board": {
+                "id":"board","kind":"frame","name":"Board","width":392,"height":96,
+                "transform":[1,0,0,1,-109,0],
+                "layout":{"mode":"horizontal","gap":24,"lineGap":0,"padding":[0,0,0,0],"justify":"start","align":"start"},
+                "fills":[{"kind":"solid","color":"#ffffff"}],
+                "children":["a","b","c"]
+            },
+            "a":{"id":"a","kind":"rectangle","width":40,"height":40,"fills":[{"kind":"solid","color":"#2244aa"}]},
+            "b":{"id":"b","kind":"rectangle","width":40,"height":40,"fills":[{"kind":"solid","color":"#cc3344"}]},
+            "c":{"id":"c","kind":"rectangle","width":20,"height":40,"fills":[{"kind":"solid","color":"#22aa66"}]}
+        }
+    })).unwrap();
+    let fonts = futureox_design_kernel::font::Fonts::new();
+    futureox_design_kernel::layout::resolve(&mut doc, &fonts).unwrap();
+    assert!((doc.nodes["board"].transform.0[4] + 109.).abs() < 1e-6);
+    assert!((doc.nodes["b"].transform.0[4] - 64.).abs() < 1e-6, "gap 24 places the second child");
+    let start = Pose::from(&doc.nodes["board"]);
+    doc.nodes.get_mut("board").unwrap().transform.0[4] = -69.;
+    let layout = doc.nodes.get_mut("board").unwrap().layout.as_mut().unwrap();
+    layout.gap = 72.;
+    // [top, right, bottom, left]. Left inset stays static while gap is keyed.
+    layout.padding = [0., 0., 0., 5.];
+    futureox_design_kernel::layout::resolve(&mut doc, &fonts).unwrap();
+    let middle = Pose::from(&doc.nodes["board"]);
+    assert_eq!(start.layout_gap, Some(24.));
+    assert_eq!(middle.layout_gap, Some(72.));
+    assert_ne!(middle.layout_gap, start.layout_gap);
+    doc.animations = vec![Clip {
+        id: "move".into(),
+        name: "Move".into(),
+        page_id: "p".into(),
+        duration_ms: 1000.,
+        delay_ms: 0.,
+        repeat: Repeat::Once,
+        tracks: vec![Track {
+            node_id: "board".into(),
+            rotation_turns: 0,
+            keyframes: vec![
+                Keyframe { time_ms: 0., value: start.clone(), easing: Easing::Linear },
+                Keyframe { time_ms: 500., value: middle.clone(), easing: Easing::Linear },
+                Keyframe { time_ms: 1000., value: start.clone(), easing: Easing::Linear },
+            ],
+        }],
+    }];
+    doc.validate().unwrap();
+    (doc, start, middle)
+}
+
+#[test]
+fn recorded_layout_spacing_reflows_children_and_survives_reopen() {
+    let (doc, start, middle) = spacing_document();
+    let original = doc.clone();
+    let at = |time: f64| sample(&doc, time);
+    let at0 = at(0.);
+    let at250 = at(250.);
+    let at500 = at(500.);
+    let at1000 = at(1000.);
+    assert_eq!(doc, original, "sampling must not rewrite the static document");
+    assert!((doc.nodes["board"].layout.as_ref().unwrap().gap - 72.).abs() < 1e-9);
+    assert_eq!(doc.nodes["board"].layout.as_ref().unwrap().padding, [0., 0., 0., 5.]);
+    // Static padding stays on the node. Only the keyframed gap changes.
+    for sampled in [&at0, &at250, &at500, &at1000] {
+        let layout = sampled.nodes["board"].layout.as_ref().unwrap();
+        assert_eq!(layout.padding, [0., 0., 0., 5.]);
+        assert_eq!(layout.mode, futureox_design_kernel::layout::Flow::Horizontal);
+    }
+    let child_x = |doc: &Document| doc.nodes["b"].transform.0[4];
+    assert!((child_x(&at0) - 69.).abs() < 1e-6, "gap 24 plus static padding");
+    assert!((child_x(&at250) - 93.).abs() < 1e-6, "interpolated gap 48");
+    assert!((child_x(&at500) - 117.).abs() < 1e-6, "gap 72");
+    assert!((child_x(&at1000) - 69.).abs() < 1e-6);
+    assert!((at0.nodes["board"].transform.0[4] + 109.).abs() < 1e-6);
+    assert!((at250.nodes["board"].transform.0[4] + 89.).abs() < 1e-6);
+    assert!((at500.nodes["board"].transform.0[4] + 69.).abs() < 1e-6);
+    assert_eq!(Pose::from(&at0.nodes["board"]), start);
+    assert_eq!(Pose::from(&at500.nodes["board"]), middle);
+    let bytes = futureox_design_kernel::binfmt::encode(&doc);
+    let reopened = futureox_design_kernel::binfmt::decode(&bytes).unwrap();
+    let gaps: Vec<_> = reopened.animations[0].tracks[0]
+        .keyframes
+        .iter()
+        .map(|key| key.value.layout_gap)
+        .collect();
+    assert_eq!(gaps, vec![Some(24.), Some(72.), Some(24.)]);
+    assert!((reopened.nodes["board"].layout.as_ref().unwrap().gap - 72.).abs() < 1e-9);
+    let authored = serde_json::to_string(&doc).unwrap();
+    let portable = futureox_design_kernel::binfmt::encode_authored_json(&authored).unwrap();
+    let restored: Document = serde_json::from_str(
+        &futureox_design_kernel::binfmt::decode_authored_json(&portable).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        restored.animations[0].tracks[0].keyframes[1].value.layout_gap,
+        Some(72.)
+    );
+    let mut legacy = doc.clone();
+    for key in &mut legacy.animations[0].tracks[0].keyframes {
+        key.value.layout_gap = None;
+    }
+    let held = sample(&legacy, 0.);
+    assert!(
+        (held.nodes["b"].transform.0[4] - doc.nodes["b"].transform.0[4]).abs() < 1e-6,
+        "clips without spacing keep the resolved static layout"
+    );
+    assert!((held.nodes["board"].layout.as_ref().unwrap().gap - 72.).abs() < 1e-9);
+    assert!((held.nodes["board"].transform.0[4] + 109.).abs() < 1e-6);
+    let mut too_old = doc.clone();
+    too_old.schema_version = 36;
+    assert!(too_old.validate().unwrap_err().contains("schema 37"));
+    let mut engine = Engine::new();
+    engine.load_document(&serde_json::to_string(&doc).unwrap()).unwrap();
+    let mut options: RenderOptions = serde_json::from_value(json!({
+        "pageId":"p","width":480,"height":120,"transparent":true,
+        "view":{"x":-160.,"y":-16.,"zoom":1.},"rasterProfile":"figma"
+    }))
+    .unwrap();
+    let mut pixels_at = |time: f64| {
+        options.animation = Some(Sample { clip_id: "move".into(), time_ms: time });
+        engine.render(&options).unwrap()
+    };
+    let preview_start = pixels_at(0.);
+    let preview_mid = pixels_at(500.);
+    assert_ne!(preview_start, preview_mid, "preview time must move the spaced children");
+    let mut sampled = at(0.);
+    sampled.animations.clear();
+    let mut other = Engine::new();
+    other.load_document(&serde_json::to_string(&sampled).unwrap()).unwrap();
+    let mut plain = options.clone();
+    plain.animation = None;
+    assert_eq!(preview_start, other.render(&plain).unwrap());
+}
+
+#[test]
+fn spacing_reflow_keeps_existing_position_tracks() {
+    let (mut doc, _, _) = spacing_document();
+    let locked = Pose::from(&doc.nodes["b"]);
+    // The static document is the edited gap-72 layout. Lock the child at that
+    // solved position so the spacing pass must not move it, while the
+    // untracked sibling still follows the keyframed gap.
+    assert!((locked.transform.0[4] - 117.).abs() < 1e-6);
+    doc.animations[0].tracks.push(Track {
+        node_id: "b".into(),
+        rotation_turns: 0,
+        keyframes: vec![
+            Keyframe { time_ms: 0., value: locked.clone(), easing: Easing::Linear },
+            Keyframe { time_ms: 500., value: locked.clone(), easing: Easing::Linear },
+            Keyframe { time_ms: 1000., value: locked, easing: Easing::Linear },
+        ],
+    });
+    doc.validate().unwrap();
+    let at0 = sample(&doc, 0.);
+    let at500 = sample(&doc, 500.);
+    assert!((at0.nodes["b"].transform.0[4] - 117.).abs() < 1e-6);
+    assert!((at500.nodes["b"].transform.0[4] - 117.).abs() < 1e-6);
+    assert!((at0.nodes["c"].transform.0[4] - 133.).abs() < 1e-6, "untracked child follows gap 24");
+    assert!((at500.nodes["c"].transform.0[4] - 229.).abs() < 1e-6, "untracked child follows gap 72");
+    assert!((doc.nodes["b"].transform.0[4] - 117.).abs() < 1e-6);
+}

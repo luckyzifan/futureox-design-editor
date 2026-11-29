@@ -288,6 +288,8 @@ export type LayoutAlign =
   | 'unsafe-center'
   | 'unsafe-end'
 export const LAYOUT_GAP_LIMIT = 1e5
+/** Keyframed auto-layout item spacing. Older documents omit the field. */
+export const LAYOUT_SPACING_SCHEMA = 37 as const
 export type StackingOrder = 'first-on-top' | 'last-on-top'
 export type AutoLayout = {
   mode: 'none' | 'horizontal' | 'vertical' | 'grid'
@@ -553,7 +555,7 @@ export type DesignDocument = {
   rasterProfile?: 'analytic' | 'figma' | 'figmaSoftware'
   fonts?: Record<string, { family: string; data: string; index?: number; postscript?: string }>
   animations?: AnimationClip[]
-  schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36
+  schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37
   id: string
   name: string
   pages: Page[]
@@ -901,7 +903,7 @@ export type DocumentValidationScope = { pageId: string; ids: readonly string[] }
 export function validateDocument(value: unknown, scope?: DocumentValidationScope): DesignDocument {
   if (
     !isObject(value) ||
-    ![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36].includes(value.schemaVersion as number) ||
+    ![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37].includes(value.schemaVersion as number) ||
     typeof value.id !== 'string' ||
     typeof value.name !== 'string' ||
     !Array.isArray(value.pages) ||
@@ -982,6 +984,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
       Array.isArray(c?.tracks) && c.tracks.some((t) =>
         Array.isArray(t?.keyframes) && t.keyframes.some((k) => hasMaterialParameters(k?.value?.effects)))))
   )) throw new Error('材质参数需要设计文件版本 5')
+  validateAnimatedLayoutSpacing(d)
   if (
     d.fonts !== undefined &&
     (!isObject(d.fonts) ||
@@ -1548,6 +1551,22 @@ export function validateStructure(doc: DesignDocument) {
   if (seen.size !== count) throw new Error('存在未归属页面的图层；本次操作未应用')
 }
 
+export function hasAnimatedLayoutSpacing(d: { animations?: { tracks?: { keyframes?: { value?: { layoutGap?: number } }[] }[] }[] }): boolean {
+  return !!d.animations?.some(clip => clip.tracks?.some(track => track.keyframes?.some(key => key.value?.layoutGap !== undefined)))
+}
+export function validateAnimatedLayoutSpacing(d: DesignDocument) {
+  for (const clip of d.animations ?? []) for (const track of clip.tracks ?? []) {
+    const node = d.nodes[track.nodeId]
+    for (const key of track.keyframes ?? []) {
+      const gap = key.value?.layoutGap
+      if (gap === undefined) continue
+      if (typeof gap !== 'number' || !Number.isFinite(gap) || gap < -LAYOUT_GAP_LIMIT || gap > LAYOUT_GAP_LIMIT)
+        throw new Error('动画布局间距无效')
+      if (!node?.layout || node.layout.mode === 'none') throw new Error('动画布局间距需要自动布局')
+      if (d.schemaVersion < LAYOUT_SPACING_SCHEMA) throw new Error('自动布局间距关键帧需要设计文件版本 37')
+    }
+  }
+}
 export function hasStrokeMarkers(d: DesignDocument): boolean {
   const marked = (value: unknown) => Array.isArray(value) && value.some(s => s &&
     ((s.startMarker != null && s.startMarker !== 'none') || (s.endMarker != null && s.endMarker !== 'none')))

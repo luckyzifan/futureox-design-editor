@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { blank, node, paint } from './model'
+import { blank, defaultLayout, node, paint, validateDocument } from './model'
 import { createClip, recordKeyframe, pruneAnimations, PlaybackClock, easeInOut } from './animation'
 test('whole-board motion records selected roots without thousands of static descendant tracks', () => {
   const d = blank(), roots = Array.from({ length: 3 }, () => node('frame'))
@@ -38,6 +38,33 @@ test('recorded subtrees are immutable and replacing a keyframe does not duplicat
   g.children = []
   pruneAnimations(d)
   expect(d.animations[0].tracks.map((t) => t.nodeId)).toEqual([g.id])
+})
+test('recording an auto-layout frame keeps two spacing values on the same track', () => {
+  const d = blank()
+  const frame = node('frame', -109, 0, 392, 96)
+  const child = node('rectangle', 0, 0, 40, 40)
+  frame.layout = { ...defaultLayout(), gap: 24, padding: [0, 0, 0, 0] }
+  frame.children = [child.id]
+  d.nodes[frame.id] = frame
+  d.nodes[child.id] = child
+  d.pages[0].children = [frame.id]
+  const clip = createClip(d, d.pages[0].id, [frame.id], false)
+  expect(clip.tracks).toHaveLength(1)
+  expect(clip.tracks[0].keyframes.map(key => key.value.layoutGap)).toEqual([24, 24])
+  expect(clip.tracks[0].keyframes.map(key => key.value.transform[4])).toEqual([-109, -109])
+  d.animations = [clip]
+  frame.transform[4] = -69
+  frame.layout.gap = 72
+  recordKeyframe(d, clip, [frame.id], 500, { kind: 'linear' }, false)
+  expect(clip.tracks[0].keyframes.map(key => [key.timeMs, key.value.layoutGap, key.value.transform[4]])).toEqual([
+    [0, 24, -109],
+    [500, 72, -69],
+    [1000, 24, -109],
+  ])
+  expect(frame.layout.gap).toBe(72)
+  expect(d.schemaVersion).toBe(37)
+  validateDocument(d)
+  expect(() => validateDocument({ ...d, schemaVersion: 36 })).toThrow(/版本 37/)
 })
 test('playback pause, seek, resume and speed changes preserve absolute elapsed time', () => {
   const c = new PlaybackClock()

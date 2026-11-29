@@ -1,6 +1,6 @@
 import { cloneValue } from './draft'
 import { current, isDraft } from 'immer'
-import { uid, type DesignDocument, type DesignNode } from './model'
+import { hasAnimatedLayoutSpacing, LAYOUT_SPACING_SCHEMA, uid, type DesignDocument, type DesignNode } from './model'
 export type Easing =
   | { kind: 'linear' | 'hold' }
   | { kind: 'named'; name: NamedEasing }
@@ -23,7 +23,7 @@ export type Pose = Pick<
   | 'vectorGeometry'
   | 'arc'
   | 'cornerRadius'
->
+> & { layoutGap?: number }
 export type Keyframe = { timeMs: number; value: Pose; easing: Easing }
 export type AnimationTrack = { nodeId: string; keyframes: Keyframe[]; rotationTurns: number }
 export type AnimationClip = {
@@ -55,6 +55,7 @@ export function pose(n: DesignNode): Pose {
     effects,
     network,
   } = source
+  const layoutGap = source.layout && source.layout.mode !== 'none' ? source.layout.gap : undefined
   return cloneValue({
     kind,
     transform,
@@ -70,7 +71,12 @@ export function pose(n: DesignNode): Pose {
     ...(source.vectorGeometry?{vectorGeometry:source.vectorGeometry}:{}),
     ...(n.arc ? { arc: n.arc } : {}),
     ...(n.cornerRadius ? { cornerRadius: n.cornerRadius } : {}),
+    ...(layoutGap !== undefined ? { layoutGap } : {}),
   })
+}
+export function promoteLayoutSpacingSchema(doc: DesignDocument) {
+  if (doc.schemaVersion < LAYOUT_SPACING_SCHEMA && hasAnimatedLayoutSpacing(doc))
+    doc.schemaVersion = LAYOUT_SPACING_SCHEMA
 }
 function subtree(doc: DesignDocument, roots: string[], descendants = true) {
   const seen = new Set<string>(),
@@ -136,6 +142,7 @@ export function recordKeyframe(
     else track.keyframes[at] = key
     track.keyframes.sort((a, b) => a.timeMs - b.timeMs)
   }
+  promoteLayoutSpacingSchema(doc)
 }
 // --- Timeline helpers (pure; shared between the panel UI and tests) ---
 /** Snap granularity for keyframe drags and timeline clicks, in milliseconds. */

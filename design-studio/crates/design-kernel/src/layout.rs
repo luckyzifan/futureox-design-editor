@@ -1066,6 +1066,48 @@ fn state(doc: &Document) -> Vec<(Transform, f64, f64)> {
         .map(|n| (n.transform, n.width, n.height))
         .collect()
 }
+/// Place children of auto-layout frames whose item spacing was just sampled.
+/// Callers restore tracked nodes afterwards so position keyframes win.
+pub(crate) fn reflow_animated_stacks(doc: &mut Document, ids: &[String]) -> Result<(), String> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let mut parent = BTreeMap::<String, String>::new();
+    for (id, node) in &doc.nodes {
+        for child in &node.children {
+            parent.insert(child.clone(), id.clone());
+        }
+    }
+    let depth = |id: &str| {
+        let mut depth = 0usize;
+        let mut at = id.to_string();
+        while let Some(next) = parent.get(&at).cloned() {
+            depth += 1;
+            at = next;
+            if depth > 64 {
+                break;
+            }
+        }
+        depth
+    };
+    let mut ordered: Vec<&str> = ids
+        .iter()
+        .map(String::as_str)
+        .filter(|id| doc.nodes.contains_key(*id))
+        .collect();
+    ordered.sort_by(|a, b| depth(b).cmp(&depth(a)).then_with(|| a.cmp(b)));
+    for id in ordered {
+        let Some(layout) = doc.nodes[id].layout.clone() else {
+            continue;
+        };
+        match layout.mode {
+            Flow::Horizontal | Flow::Vertical => flex(doc, id, &layout)?,
+            Flow::Grid => grid(doc, id, &layout)?,
+            Flow::None => {}
+        }
+    }
+    Ok(())
+}
 pub fn resolve(doc: &mut Document, fonts: &Fonts) -> Result<(), String> {
     resolve_roots(doc,fonts,None)
 }

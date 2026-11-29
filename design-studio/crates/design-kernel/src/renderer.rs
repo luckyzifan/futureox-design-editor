@@ -1824,8 +1824,9 @@ if retain_translated_roots {
             crate::font::expand_rich_text(&mut sampled, &self.fonts)?;
             crate::spatial::resolve(&mut sampled)?;
             self.doc = Some(sampled.into());
-            // Sample resolved layout geometry. Timeline recording captures the
-            // selected subtree, so auto-layout does not overwrite interpolated poses.
+            // Spacing keyframes already reflowed untracked children inside
+            // sample_validated and restored tracked poses. Do not solve layout
+            // again: that would overwrite interpolated position tracks.
             self.layout_dirty = false;
             self.animation_sample = Some(request.clone());
         } else if let Some(mut base) = self.animation_base.take() {
