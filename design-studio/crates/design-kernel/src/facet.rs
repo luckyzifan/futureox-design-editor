@@ -643,6 +643,7 @@ pub fn sample_node(id: &str, kind: &str) -> Node {
         component_key: None,
         instance: None,
         instance_origin: None,
+        dev_status: None,
         derived_path: None,
         derived_text_paint: false,
     }

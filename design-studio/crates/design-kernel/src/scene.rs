@@ -369,6 +369,11 @@ pub struct Node {
     pub instance: Option<Box<crate::components::Instance>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance_origin: Option<Box<crate::components::Origin>>,
+    /// Handoff status for an authored frame or section. Absent means unmarked.
+    /// `ready` is ready for development; `completed` means development is done.
+    /// Generated instance children do not keep a copy of a template status.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dev_status: Option<String>,
 }
 impl Node {
     /// Freeze owned large-element vectors before publishing an immutable
@@ -1780,6 +1785,14 @@ impl Document {
             if n.sketch_template && (self.schema_version < 32 || n.kind != "frame") {
                 return Err("Sketch templates require a frame or graphic and schema 32".into());
             }
+            if n.dev_status.is_some()
+                && (self.schema_version < 37
+                    || n.instance_origin.is_some()
+                    || !matches!(n.kind.as_str(), "frame" | "section")
+                    || !matches!(n.dev_status.as_deref(), Some("ready" | "completed")))
+            {
+                return Err("Dev status requires schema 37 on an authored frame or section".into());
+            }
             n.validate_layout()?;
             n.validate_strokes()?;
             if (n.blend != "pass-through" && !crate::blend::valid_mode(&n.blend))
@@ -2018,7 +2031,7 @@ impl Document {
         {
             return Err("Ruler guide limit exceeded".into());
         }
-        if !(1..=36).contains(&self.schema_version)
+        if !(1..=37).contains(&self.schema_version)
             || self.name.trim().is_empty()
             || self.name.encode_utf16().count() > 200
             || self.fonts.len() > 32

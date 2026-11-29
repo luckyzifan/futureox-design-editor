@@ -1,19 +1,38 @@
 import { useState } from 'react'
 import { exportDesignCode } from './automation/export'
+import { devStatusApplies, devStatusLocked, setDevStatus } from './dev-status'
+import type { Editor } from './engine'
 import type { DesignDocument } from './model'
 
-export function DevInspector({ document, page, selection, locale }: {
-  document: DesignDocument; page: string; selection: string[]; locale: string
+export function DevInspector({ editor, document, page, selection, locale }: {
+  editor: Editor; document: DesignDocument; page: string; selection: string[]; locale: string
 }) {
   const [code, setCode] = useState('')
   const [message, setMessage] = useState('')
   const en = locale === 'en'
   const formatNumber = (value: number) => value.toLocaleString(locale, { maximumFractionDigits: 3 })
   const layers = selection.flatMap(id => document.nodes[id] ?? [])
+  const handoff = layers.filter(devStatusApplies)
+  const marked = handoff.length > 0 && handoff.every(layer => layer.devStatus === 'ready' || layer.devStatus === 'completed')
+  const locked = handoff.some(layer => devStatusLocked(document, layer.id))
   if (!layers.length) return <div className="dev-inspector">
     <p>{en ? 'Select a layer to inspect its properties.' : '选择图层以检查属性。'}</p>
   </div>
   return <div className="dev-inspector">
+    {handoff.length > 0 && <section aria-label={en ? 'Ready for dev' : '待开发'}>
+      <h3>{en ? 'Ready for dev' : '待开发'}</h3>
+      <label className="dev-status-toggle">
+        <input type="checkbox" role="switch" data-testid="dev-status-toggle"
+          aria-label={en ? 'Toggle ready for dev status' : '切换待开发状态'}
+          checked={marked} disabled={locked}
+          onChange={() => { setDevStatus(editor, handoff.map(layer => layer.id), marked ? null : 'ready') }} />
+        <span>{marked
+          ? (handoff.every(layer => layer.devStatus === 'completed')
+            ? (en ? 'Completed' : '已完成')
+            : (en ? 'Ready for dev' : '待开发'))
+          : (en ? 'Mark as ready for dev' : '标为待开发')}</span>
+      </label>
+    </section>}
     {layers.map(layer => <section key={layer.id} aria-label={layer.name}>
       <h3>{layer.name}</h3>
       <dl>

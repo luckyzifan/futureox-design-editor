@@ -842,6 +842,7 @@ export class Editor {
         if (draft.schemaVersion < 31 && featureNodesOf(authored).some(n => n.layout?.stackingOrder)) draft.schemaVersion = 31
         if (draft.schemaVersion < 32 && featureNodesOf(authored).some(n => n.sketchTemplate)) draft.schemaVersion = 32
         if (draft.schemaVersion < 33 && hasSchema33Features(featureDocOf(authored))) draft.schemaVersion = 33
+        if (draft.schemaVersion < 37 && featureNodesOf(authored).some(n => n.devStatus)) draft.schemaVersion = 37
         if (draft.schemaVersion < PROTOTYPE_FLOW_SCHEMA && draft.prototype?.flows !== undefined)
           draft.schemaVersion = PROTOTYPE_FLOW_SCHEMA
         if (draft.schemaVersion < MOTION_VARIABLE_SCHEMA && authored.designSystem !== before.doc.designSystem &&

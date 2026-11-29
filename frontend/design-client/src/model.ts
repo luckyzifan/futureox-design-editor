@@ -448,6 +448,8 @@ export type DesignNode = {
   componentKey?: string
   instance?: ComponentInstance
   instanceOrigin?: { owner: string; key: string; source: string }
+  /** Handoff status for an authored frame or section. Absent means unmarked. */
+  devStatus?: 'ready' | 'completed'
 }
 export const TEXT_CASES = ['original', 'upper', 'lower', 'title', 'smallCaps', 'smallCapsForced'] as const
 export type TextCase = typeof TEXT_CASES[number]
@@ -553,7 +555,7 @@ export type DesignDocument = {
   rasterProfile?: 'analytic' | 'figma' | 'figmaSoftware'
   fonts?: Record<string, { family: string; data: string; index?: number; postscript?: string }>
   animations?: AnimationClip[]
-  schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36
+  schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37
   id: string
   name: string
   pages: Page[]
@@ -901,7 +903,7 @@ export type DocumentValidationScope = { pageId: string; ids: readonly string[] }
 export function validateDocument(value: unknown, scope?: DocumentValidationScope): DesignDocument {
   if (
     !isObject(value) ||
-    ![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36].includes(value.schemaVersion as number) ||
+    ![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37].includes(value.schemaVersion as number) ||
     typeof value.id !== 'string' ||
     typeof value.name !== 'string' ||
     !Array.isArray(value.pages) ||
@@ -1181,6 +1183,9 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
     if (n.sketchTemplate !== undefined && (typeof n.sketchTemplate !== 'boolean' ||
         n.sketchTemplate && (d.schemaVersion < 32 || n.kind !== 'frame')))
       throw new Error('Sketch 模板需要设计文件版本 32 及画框或图形')
+    if (n.devStatus !== undefined && (d.schemaVersion < 37 || !!n.instanceOrigin ||
+        (n.kind !== 'frame' && n.kind !== 'section') || (n.devStatus !== 'ready' && n.devStatus !== 'completed')))
+      throw new Error('交付状态需要设计文件版本 37，且只能属于画板或分区')
     if (n?.layoutGrid !== undefined || n?.layoutGrids !== undefined) {
       if (d.schemaVersion < 12 || n.kind !== 'frame' ||
           (n.layoutGrids !== undefined && (!Array.isArray(n.layoutGrids) ||

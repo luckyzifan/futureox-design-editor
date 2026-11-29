@@ -597,6 +597,37 @@ html[data-reduced-motion="true"] .prototype-hotspot { transition: none; }
 .dev-inspector > :is(p, section) { margin: 0; padding: 12px; }
 .dev-inspector section { border-bottom: 1px solid var(--workspace-border); }
 .dev-inspector h3 { margin: 0 0 8px; font-size: 13px; overflow-wrap: anywhere; }
+.dev-status-toggle { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.dev-status-toggle input { margin: 0; }
+.ready-for-development {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 180px;
+  margin: 0;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--workspace-border);
+}
+.ready-for-development h2 { margin: 0; font-size: 12px; font-weight: 650; }
+.ready-for-development p { margin: 0; color: var(--workspace-muted); font-size: 12px; }
+.ready-for-development ul { list-style: none; margin: 0; padding: 0; overflow: auto; min-height: 0; }
+.ready-for-development button {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  font-size: 12px;
+}
+.ready-for-development button:hover, .ready-for-development button[aria-current="true"] { background: var(--workspace-hover); }
+.ready-for-development button span:last-child { color: var(--workspace-muted); font-size: 11px; flex: none; }
 .dev-inspector dl { margin: 0; }
 .dev-inspector dl div { display: flex; gap: 12px; justify-content: space-between; padding-block: 4px; }
 .dev-inspector dt { color: var(--workspace-muted); }
