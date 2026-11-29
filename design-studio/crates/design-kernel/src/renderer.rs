@@ -4578,14 +4578,11 @@ impl Painter<'_> {
             planes = self.apply_foreground_coverage(id, planes, &mut coverage)?;
         }
         let blend_mode=crate::blend::BlendMode::from_name(n.composite_blend());
-        // An alpha/luminance mask is a coverage factor for later siblings, not a
-        // displayed layer. Quantizing opacity 0.5 to UNORM 128/255 and blending
-        // again turns Figma's 128 gray into 127. Keep the authored factor exact
-        // and quantize only the final composite.
-        let exact_mask_factor = n.mask
-            && n.opacity < 1.
-            && !matches!(n.mask_type.as_deref(), Some("outline") | Some("shape"));
-        let byte_opacity=self.compatible && !exact_mask_factor && matches!(blend_mode,crate::blend::BlendMode::Normal|crate::blend::BlendMode::Multiply|crate::blend::BlendMode::Screen)
+        // Partial opacity, including an alpha mask used as coverage, takes the
+        // same UNORM weight as official WebGPU mode 29: round(opacity*65535).
+        // Keeping an authored 0.5 exact and quantizing only the final composite
+        // is one code above that contract (128 instead of 127 over white).
+        let byte_opacity=self.compatible && matches!(blend_mode,crate::blend::BlendMode::Normal|crate::blend::BlendMode::Multiply|crate::blend::BlendMode::Screen)
             && n.opacity<1. && backdrop.is_none();
         for sample in 0..4 {
             let source = &planes[sample];
@@ -4618,7 +4615,7 @@ impl Painter<'_> {
                         }
                     }
                     target.pixels[target.rect.index(x, y).expect("composite")] =
-                        if self.compatible && !exact_mask_factor {
+                        if self.compatible {
                             value.rgba8_quantized()
                         } else {
                             value
@@ -5837,9 +5834,6 @@ impl Painter<'_> {
         let Some((layer, backdrop_coverage)) = self.node_layer(id, target, true, output, original_target, geometric)? else {
             return Ok(());
         };
-        let exact_mask_factor = n.mask
-            && n.opacity < 1.
-            && !matches!(n.mask_type.as_deref(), Some("outline") | Some("shape"));
         if n.passes_backdrop() {
             target.interpolate(
                 &layer,
@@ -5848,7 +5842,6 @@ impl Painter<'_> {
             );
         } else if self.compatible
             && backdrop_coverage.is_none()
-            && !exact_mask_factor
             && n.composite_blend() == "normal"
             && n.opacity < 1.
         {
@@ -5884,7 +5877,7 @@ impl Painter<'_> {
                 clip.map_or(1., |m| m.at(x, y))
             });
         }
-        if self.compatible && !exact_mask_factor {
+        if self.compatible {
             target.quantize_rgba8();
         }
 

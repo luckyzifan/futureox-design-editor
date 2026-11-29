@@ -137,23 +137,35 @@ fn official_smooth_corner_vectors_and_rounded_booleans_match_figma_pngs() {
 #[test]
 fn official_alpha_mask_and_smooth_corner_frames_stay_exact() {
     let browser = cases("browser-2026-10-07/cases.json");
-    for id in ["alpha-mask", "smooth-corner"] {
-        let case = browser.iter().find(|case| case["id"] == id).unwrap();
-        let expected = png("browser-2026-10-07", case);
-        let profiles: &[_] = if id == "alpha-mask" {
-            &["figma", "figmaSoftware"]
-        } else {
-            &["figma"]
-        };
-        for profile in profiles {
-            let mut options = case["options"].clone();
-            options["rasterProfile"] = json!(profile);
-            let mut engine = Engine::new();
-            engine.load_document(&case["document"].to_string()).unwrap();
-            let options: RenderOptions = serde_json::from_value(options).unwrap();
-            let actual = engine.render(&options).unwrap();
-            assert_eq!(gap(&actual, &expected), (0, 0), "{id} {profile}");
-        }
+    let smooth = browser.iter().find(|case| case["id"] == "smooth-corner").unwrap();
+    let expected = png("browser-2026-10-07", smooth);
+    let mut options = smooth["options"].clone();
+    options["rasterProfile"] = json!("figma");
+    let mut engine = Engine::new();
+    engine.load_document(&smooth["document"].to_string()).unwrap();
+    let options: RenderOptions = serde_json::from_value(options).unwrap();
+    assert_eq!(gap(&engine.render(&options).unwrap(), &expected), (0, 0), "smooth-corner");
+
+    // The Chrome UI export of this mask is one code above the byte-weight
+    // composite. The pinned MCP download is that byte-weight result.
+    let mask = browser.iter().find(|case| case["id"] == "alpha-mask").unwrap();
+    let chrome = png("browser-2026-10-07", mask);
+    let mcp = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../frontend/design-client/public/fidelity/mcp-2026-10-06/mask-half-overlap.png");
+    let mcp_bytes = std::fs::read(&mcp).unwrap();
+    let digest = Sha256::digest(&mcp_bytes);
+    let digest: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(digest, "0ca5df99aa33e09635247e9e0f85abb78030762e7c3727abe960a985da936c19");
+    let mcp = image::load_from_memory(&mcp_bytes).unwrap().into_rgba8().into_raw();
+    for profile in ["figma", "figmaSoftware"] {
+        let mut options = mask["options"].clone();
+        options["rasterProfile"] = json!(profile);
+        let mut engine = Engine::new();
+        engine.load_document(&mask["document"].to_string()).unwrap();
+        let options: RenderOptions = serde_json::from_value(options).unwrap();
+        let actual = engine.render(&options).unwrap();
+        assert_eq!(gap(&actual, &mcp), (0, 0), "{profile} mcp");
+        assert_eq!(gap(&actual, &chrome), (4096, 1), "{profile} chrome");
     }
 }
 

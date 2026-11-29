@@ -5450,6 +5450,9 @@ export class GpuRenderer {
           targets[i] = this.replaceBackdrop(layers[i], old, n, mask, knockout, output)
           this.release(old)
         } else if (n.blend === 'normal' && n.opacity < 1) {
+          // Mode 29 is the byte weight round(opacity*65535). The CPU figma
+          // export uses the same weight, including for a partial alpha mask.
+          // An exact 0.5 factor would quantize one code higher over white.
           const old = targets[i],
             mask = clip?.[i]
           targets[i] = this.run(
