@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 mod compositor;
 mod device;
+mod exact_node_witness;
 pub mod tile_cache;
 pub mod tiled_host;
 
