@@ -8,6 +8,7 @@ import { useInterfacePreferences } from './interface-preference'
 import { useModalOwnership } from './modal-keyboard'
 import { hasPendingEdits } from './pending-edits'
 import { shortcutPlatform } from './shortcut-profiles'
+import { useFigmaDrawMode } from './figma-toolbelt'
 import { useShortcutProfile } from './shortcut-preference'
 import './command-search.css'
 
@@ -20,6 +21,7 @@ export function CommandSearch({ editor }: { editor: Editor }) {
 
 function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: CommandSearchScope }) {
   const { locale, uiMode } = useInterfacePreferences()
+  const figmaDraw = useFigmaDrawMode()
   const profile = useShortcutProfile()
   const inserting = scope === 'components'
   const commandText = commandSearchCopy(uiMode, locale)
@@ -43,7 +45,7 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
     editor.sessionGeneration, editor.state.version, editor.state.selection.join('\n'), editor.state.tool, editor.state.page,
     editor.state.busy, editor.interactionActive, editor.canUndo, editor.canRedo,
   ].join('|'), () => '')
-  const context = useMemo(() => ({ profile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode }), [profile, uiMode])
+  const context = useMemo(() => ({ profile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode, figmaDraw: uiMode === 'figma' && figmaDraw }), [profile, uiMode, figmaDraw])
   const entries = useMemo(() => inserting ? quickInsertEntries(editor, locale) : commandSearchEntries(editor, context, locale),
     [editor, context, locale, revision, inserting])
   const groups = useMemo(() => [...new Set(entries.map(entry => entry.group))], [entries])

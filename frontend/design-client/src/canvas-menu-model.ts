@@ -1,4 +1,5 @@
 import { interfacePreference, type UiMode } from './interface-preference'
+import { figmaDrawMode } from './figma-toolbelt'
 import { canvasCommandLabel, canvasText } from './canvas-interface-messages'
 import type { Editor } from './engine'
 import type { EditorCommand } from './editor-commands'
@@ -28,7 +29,7 @@ export function lockedSelectionIds(editor: Editor): string[] {
   }
   return [...locked]
 }
-export function canvasMenuItems(editor: Editor, context: ShortcutContext = { profile: getShortcutProfile(), platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode: interfacePreference.getSnapshot().uiMode }): CanvasMenuItem[] {
+export function canvasMenuItems(editor: Editor, context: ShortcutContext = { profile: getShortcutProfile(), platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode: interfacePreference.getSnapshot().uiMode, figmaDraw: interfacePreference.getSnapshot().uiMode === 'figma' && figmaDrawMode() }): CanvasMenuItem[] {
   const { doc, selection, busy } = editor.state, nodes = selection.map((id) => doc.nodes[id]).filter(Boolean)
   const roots = editor.topSelection(), parents = editor.parentMap(), locks = lockedSelectionIds(editor)
   const mutable = !!roots.length && !locks.length && !busy && !editor.interactionActive

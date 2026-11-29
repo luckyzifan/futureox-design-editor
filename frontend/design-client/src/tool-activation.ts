@@ -21,6 +21,12 @@ async function loadCodeFont(document:DesignDocument){
  codeFont={id:`font:code:${hash}`,resource:{family:result.font.family,data:result.data}}
 }
 const owners=new WeakMap<Editor,{generation:number}>()
+/** The code tool reads this cache before the desktop font list.
+ * Tests replace it so selection does not depend on a machine font, then clear it. */
+export function replaceCodeToolFontCache(font?: { id: string; family: string; data: string }) {
+  codeFont = font ? { id: font.id, resource: { family: font.family, data: font.data } } : undefined
+  loading = undefined
+}
 export function cancelToolActivation(editor:Editor){const owner=owners.get(editor);if(owner){owners.delete(editor);if(owner.generation===editor.sessionGeneration)editor.set({busy:false})}}
 export async function activateTool(editor:Editor,tool:Tool){
  const action=beginEditorAction(editor,CanvasAction.tool,ActionSource.unknown)
