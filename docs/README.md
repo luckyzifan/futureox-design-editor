@@ -2,7 +2,7 @@
 
 ## 开始与参与
 
-- [项目介绍与快速开始](../README.md) · [English introduction](../README.en.md)。
+- [English introduction and quick start](../README.md) · [简体中文介绍与快速开始](../README.zh-CN.md)。
 - [桌面使用方式](USAGE.zh-CN.md)。打开、导入、编辑、自动保存与导出的常用操作。
 - [贡献指南 · Contributing](../CONTRIBUTING.md)：开发环境、PR 流程、验证与文档要求。
 - [项目路线图 · Roadmap](ROADMAP.md)：当前阶段、优先事项与参与入口。

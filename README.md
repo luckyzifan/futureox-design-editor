@@ -2,54 +2,92 @@
   <img src="docs/assets/readme-banner.svg" alt="Futureox Design — A local-first canvas, built in the open." width="100%" />
 </p>
 
-# Futureox Design — Rust Vector & UI Design Editor
+# Futureox Design
 
 <p align="center">
-  <strong>让设计工具更开放，让创作留在你手中。</strong><br />
-  基于 Rust 的开源矢量编辑器与 UI 设计工具，本地优先的 Electron 桌面版。
+  <strong>A local-first vector and UI editor. The document lives in Rust.</strong><br />
+  An open-source canvas for interface design and vector drawing, on your machine.
 </p>
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-3459D4?style=flat-square" alt="License: MIT" /></a>
-  <a href="docs/ROADMAP.md"><img src="https://img.shields.io/badge/stage-Developer%20Alpha-D9A441?style=flat-square" alt="Stage: Developer Alpha" /></a>
+  <a href="docs/ROADMAP.md#english"><img src="https://img.shields.io/badge/stage-Developer%20Alpha-D9A441?style=flat-square" alt="Stage: Developer Alpha" /></a>
   <a href="rust-toolchain.toml"><img src="https://img.shields.io/badge/core-Rust-242938?style=flat-square" alt="Core: Rust" /></a>
-  <a href="https://github.com/luckyzifan/futureox-design-editor/graphs/contributors"><img src="https://img.shields.io/github/contributors/luckyzifan/futureox-design-editor?style=flat-square&color=3459D4" alt="GitHub contributors" /></a>
+  <a href="https://github.com/luckyzifan/futureox-design-editor/releases/tag/v0.0.0.1"><img src="https://img.shields.io/badge/release-v0.0.0.1-3459D4?style=flat-square" alt="Release v0.0.0.1" /></a>
 </p>
 
 <p align="center">
-  <strong>简体中文</strong> · <a href="README.en.md">English</a><br />
-  <a href="#快速开始">快速开始</a> · <a href="docs/README.md">文档</a> · <a href="docs/ROADMAP.md">路线图</a> · <a href="CONTRIBUTING.md">参与贡献</a> · <a href="https://github.com/luckyzifan/futureox-design-editor/issues/new/choose">反馈问题</a>
+  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a><br />
+  <a href="#watch-a-real-session">Demo</a> ·
+  <a href="#download">Download</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="docs/README.md">Docs</a> ·
+  <a href="docs/ROADMAP.md#english">Roadmap</a> ·
+  <a href="CONTRIBUTING.md#english">Contribute</a>
 </p>
-
----
-
-## 一个可以一起改进的设计工作空间
-
-Futureox Design 是一个基于 Rust 的开源矢量编辑器（**Rust vector editor**）与 **UI design tool（界面设计工具）**。作为开发中的 **open-source Figma alternative** 和 **Sketch alternative**，它面向界面设计、矢量绘制与本地设计文件处理。我们希望把画布、文档格式与自动化能力放在一个开放的代码库里，让设计师能够反馈真实工作流，让开发者能够理解、修改和扩展自己的工具。
-
-项目以 **Rust 内核**承载文档与编辑语义，通过 **WebAssembly（WASM）** 接入 Electron 的 **React 渲染器**，配合 **WebGPU／CPU 渲染**与本地 **Model Context Protocol（MCP）** 自动化接口。基础编辑围绕本地运行与本地存储展开。
 
 <p align="center">
-  <img src="docs/assets/workspace.png" alt="Futureox Design 真实编辑器界面：图层面板、探索画布和设计属性面板" width="100%" />
+  <img src="docs/assets/social-preview.png" alt="Futureox Design desktop editor with the built-in exploration canvas: a gradient card, a star, type, and a second color board" width="100%" />
 </p>
 
-<p align="center"><sub>桌面端内置「探索画布」示例。<a href="docs/assets/README.md">截图来源与复现方式</a></sub></p>
+<p align="center"><sub>The built-in exploration canvas in the desktop editor. <a href="docs/assets/workspace.png">Full window</a> · <a href="docs/assets/README.md">How this frame was captured</a>.</sub></p>
 
-## 可以从这里开始探索
+## Watch a real session
 
-| 方向 | 当前已有基础 | 了解更多 |
+[Watch the 18-second desktop recording (MP4)](docs/assets/editor-demo.mp4)
+
+<p align="center"><sub>
+Electron 44.7.0 on Ubuntu 24.04, with no display GPU. The clip starts at Home, creates a design, opens the built-in exploration canvas, pans, zooms from 87.8% to 125%, selects the star, and drags it. The status chip stays on CPU. Export is not in this clip.
+<a href="docs/assets/README.md">Capture notes</a>.
+</sub></p>
+
+## The same session, held still
+
+<p align="center">
+  <img src="docs/assets/star-edit.png" alt="The star selected in the layers list and the inspector after it was dragged to X 165, Y 235" width="100%" />
+</p>
+
+<p align="center"><sub>After the drag, the inspector reads X 165, Y 235. The star is still 125×125, and the layers row stays on that star. The interface language is the default, Simplified Chinese.</sub></p>
+
+## An editor you can build and read
+
+Futureox Design is an open-source **Rust vector editor** and **UI design tool** for interface layouts, vector drawing, and local design files. It is a Developer Alpha **Figma alternative** and **Sketch alternative**: a local-first Electron workspace, not a photo editor and not a finished clone of either desktop app.
+
+A **Rust kernel** owns the document, geometry, layout, history, and file meaning. **WebAssembly** brings that kernel to the shared **React** renderer. Electron adds the local window, files, and SQLite workspace. The canvas can render through **WebGPU or a CPU path**. A local **Model Context Protocol (MCP)** adapter calls the same editing transactions the interface uses.
+
+## What you can explore
+
+| Area | What is in the tree today | Read next |
 | --- | --- | --- |
-| **矢量与界面设计** | 形状、钢笔与路径编辑、图层、文字、填充、描边和蒙版 | [能力核对表](docs/LOCAL_DESIGN_FEATURE_MATRIX.zh-CN.md) |
-| **布局与复用** | 自动布局、组件与实例、变体、本地变量和样式 | [功能文档](docs/README.md#5-编辑功能) |
-| **本地工作区** | Rust／SQLite 工作区、文件保存与恢复 | [桌面开发](frontend/design-desktop/README.md) |
-| **设计文件互通** | `.fd` 原生文档；FIG／Sketch／SVG／PDF 等导入入口及受支持的导出路径 | [导入与本地操作契约](docs/IMPORT_AND_LOCAL_OPERATION_CONTRACT_V1.md) |
-| **自动化与扩展** | 本地 MCP 适配器，通过共享编辑事务查询、修改和导出文档 | [MCP 入门](frontend/design-mcp/README.md) |
+| **Vector and interface design** | Shapes, pen and path editing, layers, text, fills, strokes, and masks | [Capability review (Chinese)](docs/LOCAL_DESIGN_FEATURE_MATRIX.zh-CN.md) |
+| **Layout and reuse** | Auto layout, components and instances, variants, local variables, and styles | [Feature index](docs/README.md#5-编辑功能) |
+| **Local workspace** | Rust and SQLite on disk, save, and recovery | [Desktop development](frontend/design-desktop/README.md) |
+| **Design files** | Native `.fd` documents. Import entry points for FIG, Sketch, SVG, and PDF, plus the export paths those notes actually describe | [File contract](docs/IMPORT_AND_LOCAL_OPERATION_CONTRACT_V1.md) |
+| **Automation** | A local MCP adapter for query, edit, and export through the shared transaction | [MCP guide](frontend/design-mcp/README.md) |
 
-**当前阶段：开发者 Alpha。** 欢迎构建、试用和参与开发。连续缩放、大文件与重效果渲染、格式保真和跨平台桌面体验仍在完善中；已有实现的覆盖范围以具体功能文档和验证记录为准。当前优先事项见[路线图](docs/ROADMAP.md)，近期问题见[跟踪索引 #91](https://github.com/luckyzifan/futureox-design-editor/issues/91)。
+The capability review is a map of modules and entry points. It is not a claim that every edge, pixel, or operating system has been accepted.
 
-## 快速开始
+## Developer Alpha
 
-准备 Git、[Rust 工具链](rust-toolchain.toml)、Bun 1.4+、Node.js 24+ 和 Python 3。
+Build it, try it, and tell us where the real work breaks. Continuous zoom, large documents, heavy effects, format fidelity, and cross-platform desktop behavior are still open work. What a feature covers is written in its own note and in the verification records, not in a slogan.
+
+Current direction: [roadmap](docs/ROADMAP.md#english). Open questions are collected in [issue index #91](https://github.com/luckyzifan/futureox-design-editor/issues/91).
+
+## Download
+
+The published desktop build is [**v0.0.0.1**](https://github.com/luckyzifan/futureox-design-editor/releases/tag/v0.0.0.1) (12 November 2026). This page does not cut a newer release. The demo above is a later source build on Linux, not a retest of those installers.
+
+| Platform | File | What the release note says |
+| --- | --- | --- |
+| macOS Apple silicon | [DMG](https://github.com/luckyzifan/futureox-design-editor/releases/download/v0.0.0.1/futureox-design-0.0.0.1-macos-arm64.dmg) | Launch, a new design, and a first frame were tried. The package is ad-hoc signed and not notarized. |
+| Windows x64 | [ZIP](https://github.com/luckyzifan/futureox-design-editor/releases/download/v0.0.0.1/futureox-design-0.0.0.1-windows-x64.zip) | Version and architecture were checked. A real Windows launch was still pending in that note. The package is unsigned. |
+| Linux x64 deb | [deb](https://github.com/luckyzifan/futureox-design-editor/releases/download/v0.0.0.1/futureox-design-0.0.0.1-linux-x64.deb) | Install, save, and recovery were tried in an Ubuntu 24.04 container. GUI checks were limited there. |
+
+Check downloads with [SHA256SUMS.txt](https://github.com/luckyzifan/futureox-design-editor/releases/download/v0.0.0.1/SHA256SUMS.txt). Per-platform notes are in [release-verification.json](https://github.com/luckyzifan/futureox-design-editor/releases/download/v0.0.0.1/release-verification.json).
+
+## Quick start
+
+Prepare Git, [the Rust toolchain](rust-toolchain.toml), Bun 1.4+, Node.js 24+, and Python 3.
 
 ```bash
 git clone https://github.com/luckyzifan/futureox-design-editor.git
@@ -62,45 +100,43 @@ bun install --frozen-lockfile
 bun run dev
 ```
 
-[桌面使用方式](docs/USAGE.zh-CN.md) · [桌面开发与构建](frontend/design-desktop/README.md#develop-and-test) · [本地 MCP](frontend/design-mcp/README.md)
+[Using the desktop app (Chinese)](docs/USAGE.zh-CN.md) · [Desktop build and development](frontend/design-desktop/README.md#develop-and-test) · [Local MCP](frontend/design-mcp/README.md)
 
-### 云端协作
+### Cloud collaboration
 
-桌面默认使用本机 SQLite。在「设置 → 保存与范围」启用云端协作，填写服务地址和工作区令牌，再从「服务器工作区」打开或同步设计。Web 和独立 PostgreSQL 服务在 [futureox-desgin-server](https://github.com/luckyzifan/futureox-desgin-server) 维护。云端入口为 [futureox.com/desgin](https://futureox.com/desgin/)。
+Desktop starts on local SQLite. In **Settings → Saving and scope**, turn on collaboration, enter the service address and workspace token, then open a design from **Server workspace**. The web app and the PostgreSQL service live in [futureox-desgin-server](https://github.com/luckyzifan/futureox-desgin-server). The hosted site is [futureox.com/desgin](https://futureox.com/desgin/).
 
-## 项目结构
+## Repository
 
 ```text
 frontend/
-├── design-client/             Electron 的 React 渲染器和 WASM
-├── design-desktop/            Electron 宿主、原生桥接与打包
-└── design-mcp/                本地 MCP 协议适配
+├── design-client/                  React renderer and WASM for Electron and the web shell
+├── design-desktop/                 Electron host, native bridges, packaging
+└── design-mcp/                     Local MCP protocol adapter
 design-studio/
-├── crates/design-kernel/      文档、几何、布局、历史、格式与 CPU 渲染
-├── crates/design-gpu/         原生 GPU 设备、资源与渲染执行
-├── crates/design-desktop-backend/  本地文件、SQLite 与恢复
-├── crates/design-agent/       本地 Agent 进程与工具适配
-└── scripts/                  内核构建与验证工具
-scripts/                      本地测试隔离及工程工具
-docs/                         架构、使用说明、功能契约与验证结论
-testing/                      测试使用方式与回归夹具
+├── crates/design-kernel/           Documents, geometry, layout, history, formats, CPU rendering
+├── crates/design-gpu/              Native GPU devices, resources, rendering
+├── crates/design-desktop-backend/  Local files, SQLite, recovery
+├── crates/design-agent/            Local agent process and tool adapters
+└── scripts/                        Kernel builds and verification tools
+scripts/                            Local test isolation and engineering tools
+docs/                               Architecture, guides, feature contracts, test conclusions
+testing/                            Test commands and regression fixtures
 ```
 
-界面与自动化使用同一套编辑事务，桌面能力通过宿主适配接入。[架构分层](docs/architecture/README.zh-CN.md) · [本地测试使用方式](testing/README.md) · [文档索引](docs/README.md)
+Interface actions and automation share one editing transaction. Desktop capabilities attach through host adapters. [Architecture (Chinese)](docs/architecture/README.zh-CN.md) · [How to run tests](testing/README.md) · [Documentation index](docs/README.md)
 
-## 一起把它做得更好
+## Help shape it
 
-不必从一个大功能开始。复现一个问题、改进一处界面、修正文档、补充翻译，或为一个边界情况提供原创测试样本，都是很好的贡献。
+A useful change can be small: a reproduction, a clearer sentence, a translation, or an original fixture for a case that fails.
 
-- **遇到问题**：通过 [Bug 表单](https://github.com/luckyzifan/futureox-design-editor/issues/new?template=bug_report.yml)提供版本、复现步骤和预期结果。
-- **有新想法**：通过[功能建议](https://github.com/luckyzifan/futureox-design-editor/issues/new?template=feature_request.yml)描述你希望完成的设计工作流。
-- **准备提交代码**：阅读[贡献指南](CONTRIBUTING.md)，选择一个范围清晰的改动，提交 [Pull Request](https://github.com/luckyzifan/futureox-design-editor/pulls)。
+- **Found a bug?** Use the [bug report form](https://github.com/luckyzifan/futureox-design-editor/issues/new?template=bug_report.yml) with the version, steps, and the result you expected.
+- **Have a workflow in mind?** Describe it in a [feature request](https://github.com/luckyzifan/futureox-design-editor/issues/new?template=feature_request.yml).
+- **Ready to change the code?** Read [CONTRIBUTING.md](CONTRIBUTING.md#english), keep the diff focused, and open a [pull request](https://github.com/luckyzifan/futureox-design-editor/pulls).
 
-较大的功能和架构调整，欢迎先在 Issue 中交流方向。渲染相关贡献优先解决真实体验问题，沿用[渲染优先工程规范](docs/RENDERING_FIRST_ENGINEERING_CONTRACT.zh-CN.md)。
+Talk through a large feature or an architecture change in an issue first. Rendering work follows the [rendering-first engineering contract (Chinese)](docs/RENDERING_FIRST_ENGINEERING_CONTRACT.zh-CN.md). Real interaction problems come before new art tools.
 
-## 贡献者
-
-感谢一起打磨 Futureox Design 的朋友，也欢迎你的加入。
+## Contributors
 
 <p>
   <a href="https://github.com/luckyzifan"><img src="https://avatars.githubusercontent.com/u/148890608?s=96&amp;v=4" width="56" height="56" alt="luckyzifan" /></a>
@@ -108,14 +144,14 @@ testing/                      测试使用方式与回归夹具
   <a href="https://github.com/cursoragent"><img src="https://github.com/cursoragent.png?size=96" width="56" height="56" alt="Cursor Agent" /></a>
 </p>
 
-[查看完整贡献记录 →](https://github.com/luckyzifan/futureox-design-editor/graphs/contributors)
+[View the full contribution history →](https://github.com/luckyzifan/futureox-design-editor/graphs/contributors)
 
 [@luckyzifan](https://github.com/luckyzifan) · [@wangly19](https://github.com/wangly19) · [@cursoragent](https://github.com/cursoragent)
 
-也感谢所有报告问题、参与讨论和测试的朋友，以及项目所依赖的开源社区。
+Thanks also to everyone who reports issues, joins discussions, and tests, and to the open-source projects this editor is built on.
 
-## 许可证
+## License
 
-项目自有代码采用 [MIT License](LICENSE)。第三方依赖、字体、素材和工具保留各自的许可证，详见[第三方声明](THIRD_PARTY_NOTICES.md)。
+The project's original code is under the [MIT License](LICENSE). Dependencies, fonts, assets, and tools keep their own licenses. See [third-party notices](THIRD_PARTY_NOTICES.md).
 
 Copyright (c) 2026 Cookieboty and contributors

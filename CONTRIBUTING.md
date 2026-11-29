@@ -17,7 +17,7 @@
 
 ## 准备开发环境
 
-按[首页快速开始](README.md#快速开始)启动共享客户端。Rust 版本以 [rust-toolchain.toml](rust-toolchain.toml) 为准；WASM 绑定工具固定为 `wasm-bindgen-cli 0.2.130`。
+按[中文首页快速开始](README.zh-CN.md#快速开始)或[英文首页](README.md#quick-start)启动共享客户端。Rust 版本以 [rust-toolchain.toml](rust-toolchain.toml) 为准；WASM 绑定工具固定为 `wasm-bindgen-cli 0.2.130`。
 
 各前端包分别安装依赖，保留各自的锁文件。桌面开发步骤见 [Electron 开发指南](frontend/design-desktop/README.md#develop-and-test)。
 
@@ -57,7 +57,7 @@ Rust 修改后，重建本次源码的 WASM／受影响原生程序再引用前�
 ## 文档、翻译与视觉素材
 
 - 项目名统一为 **Futureox Design**；GitHub 仓库使用 `luckyzifan/futureox-design-editor`，首页与简介保持 Rust、vector editor、UI design、Figma alternative 等功能关键词和实际开发阶段一致。
-- 修改首页时同步维护 [中文](README.md)与[英文](README.en.md)的事实、命令、链接和项目阶段。
+- 修改首页时同步维护 [英文](README.md)与[简体中文](README.zh-CN.md)的事实、命令、链接和项目阶段。`README.en.md` 只保留指向英文首页的短链接。
 - 功能描述区分已有实现、已验证范围和未来计划。不要把局部测试结果写成全应用保证。
 - 截图使用当前应用与原创示例，记录来源；品牌素材沿用[现有标识](docs/BRANDING.md)。
 
@@ -67,7 +67,7 @@ Thank you for helping build Futureox Design. Code, design feedback, reproduction
 
 Start with the [open issues](https://github.com/luckyzifan/futureox-design-editor/issues), [roadmap](docs/ROADMAP.md#english), and [current issue index](https://github.com/luckyzifan/futureox-design-editor/issues/91). Describe your approach before a substantial feature or architecture change. A clear reproduction or an original minimal fixture is a useful contribution on its own.
 
-Follow the [quick start](README.en.md#quick-start). Use the pinned Rust toolchain and `wasm-bindgen-cli 0.2.130`; install each frontend package from its own lockfile. See the [desktop guide](frontend/design-desktop/README.md#develop-and-test) for Electron.
+Follow the [quick start](README.md#quick-start). Use the pinned Rust toolchain and `wasm-bindgen-cli 0.2.130`; install each frontend package from its own lockfile. See the [desktop guide](frontend/design-desktop/README.md#develop-and-test) for Electron.
 
 Fork the repository, branch from current `main`, and keep each PR focused on one problem. Explain the resulting behavior, related issue, exact checks, and limits of verification. Use `Refs #number` for partial fixes. Preserve contributor attribution when merging.
 
@@ -75,4 +75,4 @@ For documentation, check facts, links, and formatting. For behavior changes, dem
 
 Read the [architecture guide](docs/architecture/README.zh-CN.md), [development contract](docs/DEVELOPMENT_CONTRACT_V1.md), and the relevant rendering or MCP contract before changing those boundaries. Keep temporary outputs and personal configuration out of commits. Use original, redistributable fixtures with documented provenance.
 
-Keep the Chinese and English READMEs aligned. Use the product name **Futureox Design** and the GitHub repository `luckyzifan/futureox-design-editor`. Keep search terms such as Rust, vector editor, UI design, and Figma alternative consistent with the actual features and development stage, and separate implemented behavior, verified scope, and plans. Screenshots should show the current application with original examples and reuse the existing brand assets.
+Keep [README.md](README.md) and [README.zh-CN.md](README.zh-CN.md) aligned. Use the product name **Futureox Design** and the GitHub repository `luckyzifan/futureox-design-editor`. Keep search terms such as Rust, vector editor, UI design, and Figma alternative consistent with the actual features and development stage, and separate implemented behavior, verified scope, and plans. Screenshots should show the current application with original examples and reuse the existing brand assets.
