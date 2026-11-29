@@ -3,13 +3,23 @@ use std::{
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
 };
+#[cfg(test)]
+use std::sync::Mutex;
 
 const RESERVE_BYTES: usize = 256 * 1024;
+const WAL_HEADER_BYTES: u64 = 32;
+const WAL_INDEX_VERSION: u32 = 3_007_000;
 
 fn reserve_path(database: &Path) -> PathBuf {
     let mut name = std::ffi::OsString::from(".");
     name.push(database.file_name().expect("validated workspace filename"));
     name.push(".reopen-space-v1");
+    database.with_file_name(name)
+}
+
+fn sibling(database: &Path, suffix: &str) -> PathBuf {
+    let mut name = std::ffi::OsString::from(database.file_name().expect("validated workspace filename"));
+    name.push(suffix);
     database.with_file_name(name)
 }
 
@@ -20,24 +30,85 @@ fn marker(database: &Path) -> String {
     )
 }
 
-pub(super) fn replenish(database: &Path) {
-    let path = reserve_path(database);
-    if !matches!(fs::symlink_metadata(&path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
-        || !matches!(fs2::available_space(path.parent().expect("validated workspace parent")), Ok(bytes) if bytes >= 2 * RESERVE_BYTES as u64)
+#[cfg(test)]
+static FORCED_FULL: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+#[cfg(test)]
+pub(super) fn force_volume_full_for_test(database: &Path, enabled: bool) {
+    let mut volumes = FORCED_FULL.lock().expect("forced volume set");
+    if enabled {
+        if !volumes.iter().any(|path| path == database) {
+            volumes.push(database.to_path_buf());
+        }
+    } else {
+        volumes.retain(|path| path != database);
+    }
+}
+
+fn forced_full(database: &Path) -> bool {
+    #[cfg(test)]
     {
-        return;
+        FORCED_FULL
+            .lock()
+            .ok()
+            .is_some_and(|volumes| volumes.iter().any(|path| path == database))
+    }
+    #[cfg(not(test))]
+    {
+        let _ = database;
+        false
+    }
+}
+
+fn enough_for_reserve(database: &Path) -> bool {
+    if forced_full(database) {
+        return false;
+    }
+    let Some(parent) = database.parent() else {
+        return false;
+    };
+    matches!(
+        fs2::available_space(parent),
+        Ok(bytes) if bytes >= 2 * RESERVE_BYTES as u64
+    )
+}
+
+/// `Some(true)` only when this volume is known to have no free bytes.
+fn volume_exhausted(database: &Path) -> Option<bool> {
+    if forced_full(database) {
+        return Some(true);
+    }
+    let parent = database.parent()?;
+    match fs2::available_space(parent) {
+        Ok(0) => Some(true),
+        Ok(_) => Some(false),
+        Err(_) => None,
+    }
+}
+
+pub(super) fn replenish(database: &Path) -> bool {
+    let path = reserve_path(database);
+    if verified_reserve(database, &path) {
+        return true;
+    }
+    if !matches!(fs::symlink_metadata(&path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+        || !enough_for_reserve(database)
+    {
+        return false;
     }
     // Atomic creation stages fully allocated bytes before publishing the reserve.
     // The absent-target path never replaces an existing entry.
     let mut bytes = vec![0; RESERVE_BYTES];
     let marker = marker(database);
     bytes[RESERVE_BYTES - marker.len()..].copy_from_slice(marker.as_bytes());
-    let _ = crate::storage::atomic_write(&path, &bytes, None, RESERVE_BYTES);
+    if crate::storage::atomic_write(&path, &bytes, None, RESERVE_BYTES).is_err() {
+        return false;
+    }
+    verified_reserve(database, &path)
 }
 
 fn regular_reserve(metadata: &fs::Metadata) -> bool {
-    if !metadata.is_file() || metadata.file_type().is_symlink()
-        || metadata.len() != RESERVE_BYTES as u64
+    if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() != RESERVE_BYTES as u64
     {
         return false;
     }
@@ -58,47 +129,180 @@ fn regular_reserve(metadata: &fs::Metadata) -> bool {
     true
 }
 
-fn release(database: &Path) -> Option<()> {
-    let path = reserve_path(database);
-    if !regular_reserve(&fs::symlink_metadata(&path).ok()?) {
-        return None;
+fn verified_reserve(database: &Path, path: &Path) -> bool {
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !regular_reserve(&metadata) {
+        return false;
     }
-    let mut file = crate::storage::open_read_no_follow(&path).ok()?;
-    let opened = file.metadata().ok()?;
+    let Ok(mut file) = crate::storage::open_read_no_follow(path) else {
+        return false;
+    };
+    let Ok(opened) = file.metadata() else {
+        return false;
+    };
     if !regular_reserve(&opened) {
-        return None;
+        return false;
     }
     let marker = marker(database);
     let mut footer = vec![0; marker.len()];
-    file.seek(SeekFrom::End(-(footer.len() as i64))).ok()?;
-    file.read_exact(&mut footer).ok()?;
-    let current = fs::symlink_metadata(&path).ok()?;
+    if file.seek(SeekFrom::End(-(footer.len() as i64))).is_err() || file.read_exact(&mut footer).is_err() {
+        return false;
+    }
+    let Ok(current) = fs::symlink_metadata(path) else {
+        return false;
+    };
     if footer != marker.as_bytes() || !regular_reserve(&current) {
-        return None;
+        return false;
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         if opened.dev() != current.dev() || opened.ino() != current.ino() {
-            return None;
+            return false;
         }
     }
     #[cfg(windows)]
-    if same_file::Handle::from_file(file.try_clone().ok()?).ok()?
-        != same_file::Handle::from_path(&path).ok()?
     {
-        return None;
+        let Some(opened_handle) = file
+            .try_clone()
+            .ok()
+            .and_then(|opened| same_file::Handle::from_file(opened).ok())
+        else {
+            return false;
+        };
+        let Some(current_handle) = same_file::Handle::from_path(path).ok() else {
+            return false;
+        };
+        if opened_handle != current_handle {
+            return false;
+        }
     }
-    // Removing the reserved directory entry never truncates its target.
-    drop(file);
-    fs::remove_file(path).ok()
+    let _ = file;
+    true
 }
 
-/// None when the volume has space or cannot be measured. Some records whether
-/// a verified reservation was released on a volume with no available bytes.
-pub(super) fn release_if_full(database: &Path) -> Option<bool> {
-    let parent = database.parent().expect("validated workspace parent");
-    matches!(fs2::available_space(parent), Ok(0)).then(|| release(database).is_some())
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReserveRelease {
+    Released,
+    Busy,
+    Absent,
+}
+
+fn try_release(database: &Path) -> ReserveRelease {
+    let path = reserve_path(database);
+    if !verified_reserve(database, &path) {
+        return ReserveRelease::Absent;
+    }
+    let Ok(file) = crate::storage::open_read_no_follow(&path) else {
+        return ReserveRelease::Absent;
+    };
+    // A live writer holds a shared lock for the whole time its commits can
+    // still sit in the WAL. Unlinking that file would spend the only bytes
+    // a crash replay can use.
+    if file.try_lock().is_err() {
+        return ReserveRelease::Busy;
+    }
+    if !verified_reserve(database, &path) {
+        return ReserveRelease::Absent;
+    }
+    drop(file);
+    match fs::remove_file(&path) {
+        Ok(()) => ReserveRelease::Released,
+        Err(_) => ReserveRelease::Absent,
+    }
+}
+
+/// None when the volume has space or cannot be measured. Otherwise records
+/// whether a verified reservation was released, is still held by a live
+/// writer, or is already gone.
+pub(super) fn release_if_full(database: &Path) -> Option<ReserveRelease> {
+    match volume_exhausted(database) {
+        Some(true) => Some(try_release(database)),
+        _ => None,
+    }
+}
+
+/// Hold this database's reopen reserve until the store is dropped. Crash
+/// recovery can unlink it only after this process no longer needs it.
+pub(super) fn acquire(database: &Path) -> Option<fs::File> {
+    hold_shared(database).or_else(|| {
+        replenish(database);
+        hold_shared(database)
+    })
+}
+
+fn hold_shared(database: &Path) -> Option<fs::File> {
+    let path = reserve_path(database);
+    if !verified_reserve(database, &path) {
+        return None;
+    }
+    let file = crate::storage::open_read_no_follow(&path).ok()?;
+    if file.try_lock_shared().is_err() || !verified_reserve(database, &path) {
+        return None;
+    }
+    Some(file)
+}
+
+/// True when every committed WAL frame is already in the main database, so a
+/// read of that file cannot hide a newer commit. A missing or header-only WAL
+/// has no frames. A larger WAL is safe only when both index headers agree and
+/// `nBackfill` covers `mxFrame`.
+pub(super) fn wal_checkpointed(database: &Path) -> bool {
+    let wal = sibling(database, "-wal");
+    match fs::symlink_metadata(&wal) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => false,
+        Ok(metadata) if metadata.len() <= WAL_HEADER_BYTES => true,
+        Ok(_) => shm_covers_wal(&sibling(database, "-shm")),
+        Err(_) => false,
+    }
+}
+
+fn shm_covers_wal(path: &Path) -> bool {
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() < 136 {
+        return false;
+    }
+    let Ok(mut file) = crate::storage::open_read_no_follow(path) else {
+        return false;
+    };
+    let mut header = [0u8; 136];
+    if file.read_exact(&mut header).is_err() || header[..48] != header[48..96] {
+        return false;
+    }
+    let Some((sum_a, sum_b)) = wal_index_checksum(&header[..40]) else {
+        return false;
+    };
+    let stored_a = u32::from_ne_bytes(header[40..44].try_into().unwrap());
+    let stored_b = u32::from_ne_bytes(header[44..48].try_into().unwrap());
+    if sum_a != stored_a || sum_b != stored_b || header[12] != 1 {
+        return false;
+    }
+    let version = u32::from_ne_bytes(header[0..4].try_into().unwrap());
+    let mx_frame = u32::from_ne_bytes(header[16..20].try_into().unwrap());
+    let backfill = u32::from_ne_bytes(header[96..100].try_into().unwrap());
+    version == WAL_INDEX_VERSION && backfill >= mx_frame
+}
+
+fn wal_index_checksum(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() != 40 {
+        return None;
+    }
+    let mut sum_a = 0u32;
+    let mut sum_b = 0u32;
+    let mut offset = 0;
+    while offset + 8 <= bytes.len() {
+        let word_a = u32::from_ne_bytes(bytes[offset..offset + 4].try_into().ok()?);
+        let word_b = u32::from_ne_bytes(bytes[offset + 4..offset + 8].try_into().ok()?);
+        sum_a = sum_a.wrapping_add(word_a).wrapping_add(sum_b);
+        sum_b = sum_b.wrapping_add(word_b).wrapping_add(sum_a);
+        offset += 8;
+    }
+    Some((sum_a, sum_b))
 }
 
 #[cfg(test)]
@@ -114,7 +318,7 @@ mod tests {
         // A regular file with the correct size still needs this database's marker.
         fs::write(&reserve, vec![7; RESERVE_BYTES]).unwrap();
         replenish(&database);
-        assert!(release(&database).is_none());
+        assert_eq!(try_release(&database), ReserveRelease::Absent);
         assert_eq!(fs::read(&reserve).unwrap(), vec![7; RESERVE_BYTES]);
         fs::remove_file(&reserve).unwrap();
 
@@ -125,7 +329,7 @@ mod tests {
             fs::write(&original, vec![8; RESERVE_BYTES]).unwrap();
             symlink(&original, &reserve).unwrap();
             replenish(&database);
-            assert!(release(&database).is_none());
+            assert_eq!(try_release(&database), ReserveRelease::Absent);
             assert_eq!(fs::read(&original).unwrap(), vec![8; RESERVE_BYTES]);
             assert!(fs::symlink_metadata(&reserve).unwrap().file_type().is_symlink());
             fs::remove_file(&reserve).unwrap();
@@ -133,8 +337,47 @@ mod tests {
 
         replenish(&database);
         assert_eq!(fs::metadata(&reserve).unwrap().len(), RESERVE_BYTES as u64);
-        release(&database).expect("verified reservation can be released");
+        let held = hold_shared(&database).expect("verified reservation can be held");
+        assert_eq!(try_release(&database), ReserveRelease::Busy);
+        assert!(reserve.exists());
+        drop(held);
+        assert_eq!(try_release(&database), ReserveRelease::Released);
         assert!(!reserve.exists());
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn wal_frames_are_checkpointed_only_when_the_index_covers_them() {
+        let directory = std::env::temp_dir().join(format!("futureox-wal-index-{}", crate::unique_id()));
+        fs::create_dir(&directory).unwrap();
+        let database = directory.join("workspace.sqlite3");
+        fs::write(&database, b"sqlite").unwrap();
+        assert!(wal_checkpointed(&database));
+        let wal = sibling(&database, "-wal");
+        fs::write(&wal, vec![1; 64]).unwrap();
+        assert!(!wal_checkpointed(&database));
+        let shm = sibling(&database, "-shm");
+        fs::write(&shm, index_header(4, 4)).unwrap();
+        assert!(wal_checkpointed(&database));
+        fs::write(&shm, index_header(4, 3)).unwrap();
+        assert!(!wal_checkpointed(&database));
+        let mut torn = index_header(4, 4);
+        torn[50] ^= 1;
+        fs::write(&shm, torn).unwrap();
+        assert!(!wal_checkpointed(&database));
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    fn index_header(mx_frame: u32, backfill: u32) -> Vec<u8> {
+        let mut header = vec![0u8; 136];
+        header[..4].copy_from_slice(&WAL_INDEX_VERSION.to_ne_bytes());
+        header[12] = 1;
+        header[16..20].copy_from_slice(&mx_frame.to_ne_bytes());
+        let (sum_a, sum_b) = wal_index_checksum(&header[..40]).unwrap();
+        header[40..44].copy_from_slice(&sum_a.to_ne_bytes());
+        header[44..48].copy_from_slice(&sum_b.to_ne_bytes());
+        header.copy_within(0..48, 48);
+        header[96..100].copy_from_slice(&backfill.to_ne_bytes());
+        header
     }
 }

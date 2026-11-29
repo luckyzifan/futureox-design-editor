@@ -76,7 +76,7 @@ FIG 二进制网络和预计算路径统一经过 Rust 解码，网页 Worker �
 
 读取内存索引可打开上一个已提交修订。新编辑仍要成功写入并原子发布磁盘检查点。释放空间后，同一会话可继续保存，结构编辑先在工作卷暂存索引记录。
 
-在 macOS 26.3 arm64、Rust 1.99.1 上以隔离的 80 MiB HFS+ 测试卷验收。将工作目录和 `TMPDIR` 放在同一卷并写至实际 ENOSPC 后，基线 `f7197b6f4` 的重开失败。修复版读取修订 1，满盘拒绝新写入且片段哈希匹配。释放空间后在原会话提交修订 2，独立后端重开读回编辑并校验原件字节。5 项实卷用例、21 项自动保存回归、5 项索引测试均通过。签名安装包 GUI 和 SQLite 恢复预留耗尽的边界仍在 [#86](https://github.com/luckyzifan/futureox-design-editor/issues/86) 跟踪。
+在 macOS 26.3 arm64、Rust 1.99.1 上以隔离的 80 MiB HFS+ 测试卷验收。将工作目录和 `TMPDIR` 放在同一卷并写至实际 ENOSPC 后，基线 `f7197b6f4` 的重开失败。修复版读取修订 1，满盘拒绝新写入且片段哈希匹配。释放空间后在原会话提交修订 2，独立后端重开读回编辑并校验原件字节。5 项实卷用例、21 项自动保存回归、5 项索引测试均通过。SQLite 恢复预留耗尽后，已回填的最后提交可以只读重开，未回填日志不会被当成更旧快照，新写入明确失败。签名安装包 GUI 仍在 [#86](https://github.com/luckyzifan/futureox-design-editor/issues/86) 跟踪。
 
 ```sh
 CARGO_BUILD_JOBS=2 node scripts/run-test.mjs -- /bin/bash -c '

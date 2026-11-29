@@ -194,6 +194,9 @@ impl RecoveryStore {
             if fs::rename(&path, &dest).is_err() {
                 continue;
             }
+            // The temporary snapshot was already synced. Make the rename durable
+            // before the next crash, without turning a published file into an error.
+            let _ = storage::sync_directory(&self.root);
         }
         Ok(())
     }
