@@ -68,6 +68,22 @@ async fn whole_pixel_rectangles_batch_into_few_draws_with_identical_bytes() {
 }
 
 #[tokio::test]
+async fn one_mrt_pass_replaces_the_four_plane_passes() {
+    let mut gpu = NativeGpu::new(Backends::PRIMARY).await.unwrap();
+    let opts = options(1000, 800);
+    // One MRT plane seed, one instanced MRT batch, the mode-36 coherent
+    // resolve and the presentation copy. The four per-plane passes this
+    // replaces need 4 + 4 + 1 + 1 = 10, independent of batch entries.
+    for count in [8, 500] {
+        let (nodes, roots) = grid(count);
+        render(&mut gpu, &document(nodes, roots), &opts);
+        let passes = gpu.last_render_passes();
+        println!("{count} batched rects: {passes} render passes");
+        assert_eq!(passes, 4, "{count} leaves must cost one MRT batch pass");
+    }
+}
+
+#[tokio::test]
 async fn mixed_leaf_kinds_stay_byte_identical() {
     let mut gpu = NativeGpu::new(Backends::PRIMARY).await.unwrap();
     let opts = options(320, 260);
