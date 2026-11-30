@@ -12,6 +12,17 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 ## 记录
 
 - [2026-12-01 页面优先级受限驻留与连续滚轮缩放去重投射](PAGE_RESIDENCY_AND_ZOOM_COMPOSITING_20261201.zh-CN.md)
+- [2026-11-30 Figma 原型交互组件、覆盖层切换与 .fig 动作导入](FIGMA_PROTOTYPE_INTERACTIVE_COMPONENTS_20261130.zh-CN.md)
+- [2026-11-30 Shape Builder 主画布直接交互与描边/填色输入映射](SHAPE_BUILDER_MAIN_CANVAS_20261130.zh-CN.md)
+- [2026-11-30 Figma Draw 画笔、参数化 .fig 导入与动态描边](FIGMA_DRAW_BRUSHES_DYNAMIC_STROKE_20261130.zh-CN.md)
+- [2026-11-30 FIG 大归档/万级矢量/组件展开容量准入与文字变量绑定](FIG_IMPORT_CAPACITY_AND_TEXT_VARS_20261130.zh-CN.md)
+- [2026-11-30 Sketch 2025.1.3 菜单栏、交互检查器、命令栏与快捷键](SKETCH_2025_UI_MENUS_SHORTCUTS_20261130.zh-CN.md)
+- [2026-11-30 渐进背景模糊对拍与 Figma 20 项根像素门禁](PROGRESSIVE_BACKDROP_BLUR_AND_ROOT_GATE_20261130.zh-CN.md)
+- [2026-11-30 SQLite 自动保存异常退出、存储失败与迁移恢复](SQLITE_AUTOSAVE_CRASH_RECOVERY_20261130.zh-CN.md)
+- [2026-11-30 MCP Streamable HTTP、FigmaFacade 契约与本地 Weave 运行时](MCP_FIGMA_FACADE_STREAMABLE_WEAVE_20261130.zh-CN.md)
+- [2026-11-30 Sketch 单边钉扎、堆栈溢出裁剪与 Smart Layout 重排](SKETCH_LAYOUT_PINNING_STACK_SMART_20261130.zh-CN.md)
+- [2026-11-30 IPC 位姿精确传输、Figma B 快捷键与 Sketch Tidy 负间距](IPC_SHORTCUT_SKETCH_TIDY_20261130.zh-CN.md)
+- [2026-11-30 常驻工作线程池、WebGPU GPURenderBundle 缓存与半精度显示层候选](WORKER_POOL_WEBGPU_BUNDLE_FP16_20261130.zh-CN.md)
 - [2026-11-30 WGSL 着色器模块物理隔离与未接线原型清理](SHADER_MODULE_ISOLATION_20261130.zh-CN.md)
 - [2026-11-30 已发布 deb 的 MCP 会话头验收](MCP_PACKAGED_SESSION_20261130.zh-CN.md)
 - [2026-11-30 分数相位手形平移复用上一帧](EXACT_PAN_FRAME_20261130.zh-CN.md)

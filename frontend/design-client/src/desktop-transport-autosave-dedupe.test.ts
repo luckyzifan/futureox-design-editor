@@ -191,7 +191,7 @@ describe('zero-decompression autosave and lazy deflate materialization', () => {
     // Streaming mismatch aborts on the first chunk without materializing snapshot.json.
     h.editor.change('move 1', d => { d.nodes[h.shape.id].transform[4] = 120 })
     await vi.advanceTimersByTimeAsync(AUTOSAVE_IDLE_MS + 50)
-    expect(h.deflateCommits).toHaveLength(1)
+    await vi.waitFor(() => expect(h.deflateCommits).toHaveLength(1))
     expect(h.jsonCommits).toHaveLength(0)
     expect(h.session.dirty).toBe(false)
     const firstSavedText = (h.session as unknown as { baselineTextValue: Parameters<typeof hasMaterializedDocumentJson>[0] }).baselineTextValue
@@ -202,12 +202,12 @@ describe('zero-decompression autosave and lazy deflate materialization', () => {
     decompressions = 0
     h.editor.change('move 2', d => { d.nodes[h.shape.id].transform[4] = 240 })
     await vi.advanceTimersByTimeAsync(AUTOSAVE_IDLE_MS + 50)
-    expect(h.deflateCommits).toHaveLength(2)
+    await vi.waitFor(() => expect(h.deflateCommits).toHaveLength(2))
     expect(decompressions).toBe(0)
 
     h.editor.change('move 3', d => { d.nodes[h.shape.id].transform[4] = 360 })
     await vi.advanceTimersByTimeAsync(AUTOSAVE_IDLE_MS + 50)
-    expect(h.deflateCommits).toHaveLength(3)
+    await vi.waitFor(() => expect(h.deflateCommits).toHaveLength(3))
     expect(decompressions).toBe(0)
     const thirdSavedText = (h.session as unknown as { baselineTextValue: Parameters<typeof hasMaterializedDocumentJson>[0] }).baselineTextValue
     expect(hasMaterializedDocumentJson(thirdSavedText)).toBe(false)

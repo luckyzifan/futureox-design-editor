@@ -103,7 +103,19 @@ export async function flattenSelectionToBitmap(editor: Editor): Promise<boolean>
       delete draft.nodes[id]
     }
     draft.nodes[bitmap.id] = bitmap
-    list.splice(Number.isFinite(slot) ? slot : list.length, 0, bitmap.id)
+    const safeSlot = Number.isFinite(slot) ? slot : list.length
+    if (parentId === page) {
+      const hadBreak = ordered.some(id => draft.nodes[id]?.maskChain === 'break')
+      let openMaskBefore = false
+      for (let i = 0; i < safeSlot; i++) {
+        const sibling = draft.nodes[list[i]]
+        if (!sibling) continue
+        if (sibling.maskChain === 'break') openMaskBefore = false
+        if (sibling.mask) openMaskBefore = true
+      }
+      if (hadBreak || openMaskBefore) bitmap.maskChain = 'break'
+    }
+    list.splice(safeSlot, 0, bitmap.id)
     for (const id of ordered) {
       const at = list.indexOf(id)
       if (at >= 0) list.splice(at, 1)

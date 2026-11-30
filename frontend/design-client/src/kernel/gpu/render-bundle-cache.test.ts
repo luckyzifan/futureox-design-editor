@@ -12,7 +12,8 @@ test('selectManagedLayerFormat halves interactive display-math layer bytes while
   expect(selectManagedLayerFormat(true, false, false)).toBe('rgba32float')
   expect(selectManagedLayerFormat(true, true, false)).toBe('rgba32float')
   expect(selectManagedLayerFormat(true, true, true)).toBe('rgba32float')
-  expect(selectManagedLayerFormat(true, false, true)).toBe('rgba16float')
+  expect(selectManagedLayerFormat(true, false, true)).toBe('rgba32float')
+  expect(selectManagedLayerFormat(true, false, true, true)).toBe('rgba16float')
   expect(selectManagedLayerFormat(true, false, true, false)).toBe('rgba32float')
 
   expect(formatBytesPerPixel('rgba32float')).toBe(16)

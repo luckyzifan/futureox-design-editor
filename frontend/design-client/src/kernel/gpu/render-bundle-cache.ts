@@ -12,7 +12,7 @@ export function selectManagedLayerFormat(
   managed: boolean,
   hdr: boolean,
   displayMath: boolean,
-  halfFloatEnabled = true,
+  halfFloatEnabled = false,
 ): ManagedLayerFormat {
   if (!managed) return 'rgba8unorm'
   // Exact export / desktopFullMath (!displayMath) and HDR surfaces always keep

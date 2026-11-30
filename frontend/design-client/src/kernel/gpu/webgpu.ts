@@ -231,8 +231,8 @@ export class WebGpuDriver implements Driver {
   }
   private bindingCache = new GpuBindingCache()
   private renderBundles = new RenderBundleCache()
-  private renderBundlesEnabled = import.meta.env.VITE_DESIGN_RENDER_BUNDLES !== '0'
-  private displayHalfFloatEnabled = import.meta.env.VITE_DESIGN_DISPLAY_HALF_FLOAT !== '0'
+  private renderBundlesEnabled = import.meta.env.VITE_DESIGN_RENDER_BUNDLES === '1'
+  private displayHalfFloatEnabled = import.meta.env.VITE_DESIGN_DISPLAY_HALF_FLOAT === '1'
   // Rollout gate until real-device validation and timings are available. The
   // static-offset route remains an exact negative control for bisection.
   private dynamicUniformBindings = import.meta.env.VITE_DESIGN_DYNAMIC_UNIFORMS !== '0'
@@ -2760,7 +2760,9 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
   }
   async readSurface(source: Texture): Promise<Float32Array> {
     await this.checkpoint('readback')
-    const width=source.width,height=source.height,floating=source.bytes===width*height*16,bpp=floating?16:4
+    const width=source.width,height=source.height
+    const format=(source.resource as GPUTexture|undefined)?.format
+    const bpp=source.scalarCoverage?4:format?formatBytesPerPixel(format):source.bytes===width*height*16?16:source.bytes===width*height*8?8:4
     const stride=Math.ceil(width*bpp/256)*256
     const buffer=this.device.createBuffer({size:stride*height,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ})
     try {
@@ -2771,7 +2773,9 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       const raw=new Uint8Array(buffer.getMappedRange()),packed=new Uint8Array(width*height*bpp)
       for(let y=0;y<height;y++)packed.set(raw.subarray(y*stride,y*stride+width*bpp),y*width*bpp)
       if(source.scalarCoverage){const values=new Float32Array(packed.buffer);return Float32Array.from({length:values.length*4},(_,i)=>values[Math.floor(i/4)])}
-      return floating?new Float32Array(packed.buffer):unorm8ToFloat32(packed)
+      if(bpp===16)return new Float32Array(packed.buffer)
+      if(bpp===8)return decodeFloat16ToFloat32(new Uint16Array(packed.buffer))
+      return unorm8ToFloat32(packed)
     } finally { buffer.destroy() }
   }
   /** Bit-preserving copy for completed, privately owned filter intermediates.
@@ -4290,6 +4294,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     this.vertices = undefined
     this.vertexCapacity = 0
     this.curves?.destroy()
+    this.renderBundles.clear()
     this.curveMirror.reset(); this.vertexMirror.reset()
     this.programArena.reset();this.programOffsets=undefined;this.programGpuValid=false;this.programArenaActive=false
     this.curves = undefined

@@ -1798,11 +1798,11 @@ mod tests {
         // Populate component set + designSystem variables just as fig.rs does after install_fig_prototype
         doc.nodes.get_mut("fig-1-10").unwrap().component_set = true;
         for (vid, state_val) in [("fig-1-11", "Off"), ("fig-1-12", "On"), ("fig-1-13", "Hover")] {
-            doc.nodes.get_mut(vid).unwrap().component = Some(crate::components::Component {
+            doc.nodes.get_mut(vid).unwrap().component = Some(Box::new(crate::components::Component {
                 slots: Default::default(),
                 variants: BTreeMap::from([("State".into(), state_val.into())]),
                 properties: Default::default(),
-            });
+            }));
         }
         doc.design_system = Some(serde_json::from_value(json!({
             "collections": {"theme-set": {"name": "Theme", "modes": ["Light", "Dark"], "defaultMode": "Light"}},

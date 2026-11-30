@@ -112,16 +112,14 @@ impl WorkerPool {
         }
         if self.worker_count == 0 || total == 1 {
             for index in 0..total {
-                if crate::render_cancellation::checkpoint().is_err()
-                    || cancel.load(Ordering::Acquire)
-                {
+                if crate::render_cancellation::checkpoint().is_err() {
                     cancel.store(true, Ordering::Release);
                     return Err("PREVIEW_CANCELLED".into());
                 }
+                if cancel.load(Ordering::Acquire) {
+                    break;
+                }
                 work(index, &cancel);
-            }
-            if cancel.load(Ordering::Acquire) {
-                return Err("PREVIEW_CANCELLED".into());
             }
             return Ok(());
         }
@@ -198,6 +196,7 @@ impl WorkerPool {
         if batch.panicked.load(Ordering::Acquire) {
             return Err("Kernel worker thread panicked".into());
         }
+        crate::render_cancellation::checkpoint()?;
         Ok(())
     }
 }
