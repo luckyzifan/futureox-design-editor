@@ -8,6 +8,7 @@ import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { stdioClient } from './runtime/packaged-mcp-transport.mjs'
+import { fileKeyForDocument } from '../../design-mcp/src/figma-ids.mjs'
 const require = createRequire(new URL('../../design-client/package.json', import.meta.url))
 const { _electron, expect } = require('@playwright/test')
 const executablePath = await realpath(process.argv[2])
@@ -88,19 +89,33 @@ try {
   assert.equal((await invoke('design_node_get', { id })).structuredContent.result.node.name, 'External MCP card')
   // Also check the actual packaged HTTP facade + its resource ownership (real editor, real exports).
   let serial = 0
+  const headers = { authorization: 'Bearer ' + details.token, 'content-type': 'application/json', accept: 'application/json, text/event-stream' }
   const post = async (method, params, note = false) => {
-    const r = await fetch(details.figmaMcp.url, { method: 'POST', headers: { authorization: 'Bearer ' + details.token, 'content-type': 'application/json' },
-      body: JSON.stringify({ jsonrpc: '2.0', ...note ? {} : { id: ++serial }, method, params }), signal: AbortSignal.timeout(15000) })
-    assert.equal(r.status, note ? 202 : 200); if (!note) return (await r.json()).result
+    const r = await fetch(details.figmaMcp.url, { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', ...note ? {} : { id: ++serial }, method, params }), signal: AbortSignal.timeout(15000) })
+    if (method === 'initialize') {
+      headers['mcp-session-id'] = r.headers.get('mcp-session-id')
+      assert.ok(headers['mcp-session-id'])
+    }
+    assert.equal(r.status, note ? 202 : 200)
+    if (note) return undefined
+    const body = await r.json()
+    if (method === 'initialize') headers['mcp-protocol-version'] = body.result.protocolVersion
+    return body.result
   }
   await post('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'local-package', version: '1' } })
   await post('notifications/initialized', {}, true)
-  const fc = await post('tools/call', { name: 'get_design_context', arguments: { nodeId: id } })
-  for (const mime of ['text/html', 'text/css']) {
-    const uri = fc.content.find(x => x.type === 'resource_link' && x.mimeType === mime)?.uri
-    assert.ok(uri, mime); assert.ok((await post('resources/read', { uri })).contents[0].text.length)
-  }
-  const moved = await post('tools/call', { name: 'use_figma', arguments: { description: 'Place card', operations: [{ op: 'update', nodeId: id, x: 100 }, { op: 'update', nodeId: id, y: 200 }] } })
+  const fileKey = fileKeyForDocument((await invoke('design_document_get')).structuredContent.documentId)
+  const pages = await post('tools/call', { name: 'get_metadata', arguments: { fileKey } })
+  const pageId = pages.structuredContent.result.pages[0].id
+  const outline = await post('tools/call', { name: 'get_metadata', arguments: { fileKey, nodeId: pageId } })
+  const spokenId = outline.structuredContent.result.nodes.find(node => node.name === 'External MCP card').id
+  const fc = await post('tools/call', { name: 'get_design_context', arguments: { fileKey, nodeId: spokenId, excludeScreenshot: true, forceCode: true } })
+  assert.equal(fc.structuredContent.result.format, 'react-tailwind')
+  assert.match(fc.structuredContent.result.code, /External MCP card/)
+  const moved = await post('tools/call', { name: 'use_figma', arguments: {
+    fileKey, description: 'Place card',
+    code: `const node = figma.getNodeById(${JSON.stringify(id)}); node.x = 100; node.y = 200; figma.closePlugin('moved')`,
+  } })
   assert.equal(moved.isError, false)
   assert.deepEqual((await invoke('design_node_get', { id })).structuredContent.result.node.transform.slice(4), [100, 200])
   const shot = await invoke('design_preview_capture', { nodeIds: [id], format: 'png' }, await fence())

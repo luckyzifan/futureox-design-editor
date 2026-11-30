@@ -1,0 +1,129 @@
+import http from 'node:http'
+import { randomBytes, timingSafeEqual } from 'node:crypto'
+
+const TOKEN_BYTES = 32
+const ID_PATTERN = /^[A-Za-z0-9_-]{43}$/
+export const ASSET_TTL_MS = 60 * 60 * 1000
+
+function authorized(header, token) {
+  if (typeof header !== 'string' || !header.startsWith('Bearer ')) return false
+  const presented = Buffer.from(header.slice('Bearer '.length))
+  const expected = Buffer.from(token)
+  return presented.length === expected.length && timingSafeEqual(presented, expected)
+}
+
+/** Loopback export bytes behind an unguessable id. Fetching still requires the desktop bearer. */
+export class TemporaryAssetStore {
+  constructor({ ttlMs = ASSET_TTL_MS, maxEntries = 64, maxBytes = 32 * 1024 * 1024 } = {}) {
+    this.ttlMs = ttlMs
+    this.maxEntries = maxEntries
+    this.maxBytes = maxBytes
+    this.entries = new Map()
+    this.bytes = 0
+  }
+
+  prune(now = Date.now()) {
+    for (const [id, entry] of this.entries) {
+      if (entry.expiresAt <= now) this.delete(id)
+    }
+  }
+
+  delete(id) {
+    const entry = this.entries.get(id)
+    if (!entry) return
+    this.entries.delete(id)
+    this.bytes -= entry.bytes.length
+  }
+
+  publish({ bytes, mimeType, filename }) {
+    if (!Buffer.isBuffer(bytes) || !bytes.length) throw Object.assign(new Error('Asset bytes are empty'), { code: 'artifact_unavailable' })
+    if (bytes.length > this.maxBytes) throw Object.assign(new Error('Asset exceeds the export byte budget'), { code: 'artifact_unavailable' })
+    this.prune()
+    while (this.entries.size >= this.maxEntries || this.bytes + bytes.length > this.maxBytes) {
+      const oldest = this.entries.keys().next().value
+      if (oldest === undefined) break
+      this.delete(oldest)
+    }
+    if (this.bytes + bytes.length > this.maxBytes) throw Object.assign(new Error('Asset store is full'), { code: 'artifact_unavailable' })
+    const id = randomBytes(TOKEN_BYTES).toString('base64url')
+    const expiresAt = Date.now() + this.ttlMs
+    this.entries.set(id, { bytes, mimeType, filename, expiresAt })
+    this.bytes += bytes.length
+    return { id, expiresAt }
+  }
+
+  read(id, now = Date.now()) {
+    if (typeof id !== 'string' || !ID_PATTERN.test(id)) return null
+    const entry = this.entries.get(id)
+    if (!entry) return null
+    if (entry.expiresAt <= now) {
+      this.delete(id)
+      return null
+    }
+    return entry
+  }
+}
+
+export function assetIdFromPath(url) {
+  const path = typeof url === 'string' ? url.split('?')[0] : ''
+  const match = /^\/assets\/([A-Za-z0-9_-]{43})$/.exec(path)
+  return match ? match[1] : null
+}
+
+export function curlForAsset(url) {
+  return `curl -fsSL -H "Authorization: Bearer $FUTUREOX_DESIGN_BRIDGE_TOKEN" -o asset.bin ${JSON.stringify(url)}`
+}
+
+/**
+ * Stdio clients have no MCP HTTP port of their own. This listener is loopback-only
+ * and rejects every request that does not present the same desktop bearer.
+ */
+export function startTemporaryAssetServer({ token, store, host = '127.0.0.1' } = {}) {
+  if (host !== '127.0.0.1' && host !== '::1') throw new TypeError('Temporary asset URLs listen on loopback only')
+  if (typeof token !== 'string' || token.length < 16) throw new TypeError('An ephemeral bridge token is required')
+  if (!(store instanceof TemporaryAssetStore)) throw new TypeError('Temporary asset server requires a store')
+  const server = http.createServer((request, response) => {
+    const remote = request.socket.remoteAddress
+    if (remote !== '127.0.0.1' && remote !== '::1' && remote !== '::ffff:127.0.0.1') {
+      response.writeHead(403).end()
+      return
+    }
+    if (!authorized(request.headers.authorization, token)) {
+      response.writeHead(401, { 'www-authenticate': 'Bearer' }).end()
+      return
+    }
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      response.writeHead(405, { allow: 'GET, HEAD' }).end()
+      return
+    }
+    const id = assetIdFromPath(request.url)
+    const entry = id ? store.read(id) : null
+    if (!entry) {
+      response.writeHead(404).end()
+      return
+    }
+    response.writeHead(200, {
+      'content-type': entry.mimeType,
+      'content-length': entry.bytes.length,
+      'cache-control': 'private, no-store',
+      'content-disposition': `attachment; filename="${entry.filename.replace(/["\r\n]/g, '')}"`,
+    })
+    response.end(request.method === 'HEAD' ? undefined : entry.bytes)
+  })
+  return new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, host, () => {
+      server.off('error', reject)
+      const address = server.address()
+      const port = typeof address === 'object' && address ? address.port : 0
+      const urlHost = host === '::1' ? '[::1]' : host
+      resolve({
+        url: `http://${urlHost}:${port}`,
+        close: () => new Promise(done => {
+          server.close(() => done())
+          server.closeAllConnections?.()
+        }),
+      })
+    })
+  })
+}

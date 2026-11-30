@@ -8,12 +8,14 @@ const previewMedia = { 'image/png': 'png', 'image/jpeg': 'jpeg', 'image/webp': '
 /** Attach actual small preview bytes, never fabricate/re-render. */
 export function previewImage(response, maxBytes = 256 * 1024) {
   const result = response?.result
-  if (response?.ok !== true || result?.format !== 'futureox.design-preview.v1' || result.inlineImage === false || !['image/png', 'image/jpeg', 'image/webp'].includes(result.mimeType) || typeof result.dataUrl !== 'string') return
-  const prefix = `data:${result.mimeType};base64,`
-  if (!result.dataUrl.startsWith(prefix)) return
-  const data = result.dataUrl.slice(prefix.length)
+  const preview = result?.format === 'futureox.design-preview.v1' ? result
+    : result?.screenshot?.format === 'futureox.design-preview.v1' ? result.screenshot : null
+  if (response?.ok !== true || !preview || preview.inlineImage === false || !['image/png', 'image/jpeg', 'image/webp'].includes(preview.mimeType) || typeof preview.dataUrl !== 'string') return
+  const prefix = `data:${preview.mimeType};base64,`
+  if (!preview.dataUrl.startsWith(prefix)) return
+  const data = preview.dataUrl.slice(prefix.length)
   if (!data || !validBase64(data)) return
-  const image = { type: 'image', data, mimeType: result.mimeType }
+  const image = { type: 'image', data, mimeType: preview.mimeType }
   if (jsonBytes(image) > maxBytes) return
   return image
 }
@@ -34,6 +36,10 @@ export class ArtifactResources {
     if (response?.ok === true && response.method === 'clipboard.export' && !isRecord(response.result)) throw unavailable('The clipboard exporter returned invalid result data')
     if (response.ok !== true || !isRecord(response.result)) return { value: response, links: [] }
     const result = response.result, metadata = { ...result }, candidates = []
+    if (isRecord(result.screenshot) && typeof result.screenshot.dataUrl === 'string') {
+      metadata.screenshot = { ...result.screenshot }
+      delete metadata.screenshot.dataUrl
+    }
     if (response.method === 'clipboard.export' && result.format !== 'futureox.design-clipboard.v1') throw unavailable('The clipboard exporter returned an unsupported format')
     const text = (field, name, mimeType, encoding = 'text') => {
       if (typeof result[field] !== 'string') return

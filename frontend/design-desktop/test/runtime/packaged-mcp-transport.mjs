@@ -10,6 +10,7 @@ import { mkdtemp, readFile, realpath, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileKeyForDocument } from '../../../design-mcp/src/figma-ids.mjs'
 
 const PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII='
 const SVG = '<svg xmlns="http://www.w3.org/2000/svg"><title>Packaged MCP</title></svg>'
@@ -73,6 +74,8 @@ function packagedSession(target) {
   const undo = []
   const methods = [
     method('document.get', false),
+    method('page.list', false),
+    method('node.find', false),
     method('node.get', false, { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] }),
     method('selection.get', false),
     method('batch.apply', true, { type: 'object', properties: { operations: { type: 'array' } }, required: ['operations'] }),
@@ -122,6 +125,23 @@ function packagedSession(target) {
       const name = request.method
       if ((name === 'batch.apply' || name === 'history.undo') && request.expectedRevision !== revision) return fail(name, 'conflict', 'stale revision')
       if (name === 'document.get') return ok(name, { name: 'Packaged MCP document', revision })
+      if (name === 'page.list') return ok(name, { pages: [{ id: 'page-1', name: 'Page 1' }] })
+      if (name === 'node.find') return ok(name, { nodes: [...nodes.values()].map(node => ({ id: node.id, name: node.name, kind: node.kind, width: node.width, height: node.height, transform: [...node.transform], parentId: 'page-1' })) })
+      if (name === 'plugin.run') {
+        if (request.expectedRevision !== revision) return fail(name, 'conflict', 'stale revision')
+        const code = String(request.params?.code ?? '')
+        const idMatch = /getNodeById\("([^"]+)"\)/.exec(code)
+        const x = /\.x\s*=\s*(-?\d+(?:\.\d+)?)/.exec(code)
+        const y = /\.y\s*=\s*(-?\d+(?:\.\d+)?)/.exec(code)
+        const node = idMatch ? nodes.get(idMatch[1]) : undefined
+        if (!node || !x || !y) return fail(name, 'plugin_failed', 'fixture host did not see a node move')
+        const saved = copyNodes(nodes)
+        node.transform[4] = Number(x[1])
+        node.transform[5] = Number(y[1])
+        undo.push(saved)
+        revision += 1
+        return ok(name, { closeMessage: 'moved', revision })
+      }
       if (name === 'node.get') {
         const node = nodes.get(request.params?.id)
         if (!node) return fail(name, 'not_found', 'missing node')
@@ -145,7 +165,7 @@ function packagedSession(target) {
         revision += 1
         return ok(name, { undone: true })
       }
-      if (name === 'preview.capture') return ok(name, { format: 'futureox.design-preview.v1', mimeType: 'image/png', width: 1, height: 1, renderer: 'product-cpu-export', dataUrl: `data:image/png;base64,${PNG_BASE64}` })
+      if (name === 'preview.capture') return ok(name, { format: 'futureox.design-preview.v1', mimeType: 'image/png', width: 1, height: 1, naturalWidth: 130, naturalHeight: 45, renderer: 'product-cpu-export', dataUrl: `data:image/png;base64,${PNG_BASE64}` })
       if (name === 'vector.export') return ok(name, { format: 'futureox.design-vector.v1', mimeType: 'image/svg+xml', filename: 'design.svg', encoding: 'text', content: SVG })
       return fail(name, 'unsupported_method', 'fixture does not implement ' + name)
     },
@@ -275,19 +295,30 @@ export async function verifyPackagedMcpTransport({ resources, executable, hostSo
     const selection = await call(figma, 'get_selection', {})
     assert.equal(selection.structuredContent.result.nodes[0].name, 'External MCP card')
     mark('read', 'figma-cli.mjs')
-    const edited = await call(figma, 'use_figma', { description: 'Move card', operations: [{ op: 'update', nodeId: id, x: 80, y: 40 }] })
+    const fileKey = fileKeyForDocument(target.documentId)
+    const pages = await call(figma, 'get_metadata', { fileKey })
+    assert.equal(pages.structuredContent.result.pages[0].id, '0:1')
+    const outline = await call(figma, 'get_metadata', { fileKey, nodeId: '0:1' })
+    const spokenId = outline.structuredContent.result.nodes.find(node => node.name === 'External MCP card').id
+    const edited = await call(figma, 'use_figma', {
+      fileKey, description: 'Move card',
+      code: 'const node = figma.getNodeById("card-1")\nnode.x = 80\nnode.y = 40\n',
+    })
     assert.equal(edited.structuredContent.ok, true)
     assert.deepEqual((await call(design, 'design_node_get', { params: { id } })).structuredContent.result.node.transform.slice(4), [80, 40])
     mark('edit', 'figma-cli.mjs')
-    const asset = await call(figma, 'download_assets', { nodeId: id, defaultFormat: 'svg' })
-    const assetUri = asset.content.find(item => item.type === 'resource_link').uri
-    assert.equal((await figma.rpc('resources/read', { uri: assetUri })).result.contents[0].text, SVG)
+    const asset = await call(figma, 'download_assets', { fileKey, nodeId: spokenId, defaultFormat: 'svg' })
+    const assetUrl = asset.structuredContent.result.exports[0].url
+    const fetched = await fetch(assetUrl, { headers: { authorization: 'Bearer ' + token } })
+    assert.equal(fetched.status, 200)
+    assert.equal(await fetched.text(), SVG)
+    assert.equal((await fetch(assetUrl)).status, 401)
     const localSessionId = figmaConfig.env.FUTUREOX_DESIGN_SESSION
     const rejectedAssertion = await figma.rpc('tools/call', {
       name: 'get_screenshot', arguments: { nodeId: id, sessionId: 'another-local-transport-session' },
     })
     assert.equal(rejectedAssertion.result.structuredContent.error.code, 'invalid_local_session')
-    const figmaShot = await call(figma, 'get_screenshot', { nodeId: id, sessionId: localSessionId })
+    const figmaShot = await call(figma, 'get_screenshot', { fileKey, nodeId: spokenId, sessionId: localSessionId, enableBase64Response: true })
     const figmaShotUri = png(figmaShot)
     mark('screenshot', 'figma-cli.mjs')
     await call(design, 'design_history_undo', { params: {}, ...(await fence(design)) })

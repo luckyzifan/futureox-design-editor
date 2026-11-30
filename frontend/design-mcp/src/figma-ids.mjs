@@ -1,0 +1,115 @@
+import { createHash } from 'node:crypto'
+
+/** Connected Figma file keys are 22–128 unreserved alphanumeric characters. */
+export const FILE_KEY_PATTERN = /^[0-9a-zA-Z]{22,128}$/
+/** Connected get_screenshot / get_variable_defs / download node id. */
+export const SIMPLE_NODE_ID = /^\d+[:-]\d+$/
+/**
+ * get_metadata node id: `1:2`, a URL hyphen form, an instance id (`I1:2;3:4`
+ * or `1:2;3:4`), or a three-part `T` id (`T1:2:3`).
+ */
+export const METADATA_NODE_ID = /^(?:I\d+[:-]\d+(?:;\d+[:-]\d+)+|T\d+[:-]\d+[:-]\d+|\d+[:-]\d+(?:;\d+[:-]\d+)*)$/
+
+export function fileKeyForDocument(documentId) {
+  const compact = String(documentId ?? '').replace(/-/g, '')
+  if (FILE_KEY_PATTERN.test(compact)) return compact
+  return createHash('sha256').update(`futureox-file-key\0${String(documentId ?? '')}`).digest('hex')
+}
+
+/** Rewrite URL hyphens (`1-23`, `I1-2;3-4`) to the colon form the rest of the API uses. */
+export function normalizeNodeId(value) {
+  return typeof value === 'string' ? value.replace(/(\d)-(\d)/g, '$1:$2') : value
+}
+
+export function isSimpleNodeId(value) {
+  return typeof value === 'string' && SIMPLE_NODE_ID.test(value)
+}
+
+export function isMetadataNodeId(value) {
+  return typeof value === 'string' && METADATA_NODE_ID.test(value)
+}
+
+/** Stable non-page id for a local id that is not already a Figma guid. Session 0 is reserved for pages. */
+export function syntheticNodeId(localId) {
+  const hash = createHash('sha256').update(`futureox-node\0${String(localId)}`).digest()
+  const session = hash.readUInt32BE(0) || 1
+  const local = hash.readUInt32BE(4) || 1
+  return `${session}:${local}`
+}
+
+/** First page that is not already a Figma guid is `0:1`, then `0:2`, skipping ids a page already owns. */
+export function pageIdMap(pages) {
+  const localToFigma = new Map()
+  const figmaToLocal = new Map()
+  const list = Array.isArray(pages) ? pages : []
+  for (const page of list) {
+    if (!page || typeof page.id !== 'string' || !isSimpleNodeId(page.id)) continue
+    const figmaId = normalizeNodeId(page.id)
+    if (figmaToLocal.has(figmaId)) continue
+    localToFigma.set(page.id, figmaId)
+    figmaToLocal.set(figmaId, page.id)
+  }
+  let ordinal = 1
+  for (const page of list) {
+    if (!page || typeof page.id !== 'string' || localToFigma.has(page.id)) continue
+    while (figmaToLocal.has(`0:${ordinal}`)) ordinal += 1
+    const figmaId = `0:${ordinal}`
+    ordinal += 1
+    localToFigma.set(page.id, figmaId)
+    figmaToLocal.set(figmaId, page.id)
+  }
+  return { localToFigma, figmaToLocal }
+}
+
+/** Id a Figma client should send back. Pages use the `0:n` map; existing Figma guids pass through. */
+export function spokenNodeId(localId, pages) {
+  if (typeof localId !== 'string' || !localId) return localId
+  const pagesOnly = pageIdMap(pages)
+  if (pagesOnly.localToFigma.has(localId)) return pagesOnly.localToFigma.get(localId)
+  if (isSimpleNodeId(localId)) return normalizeNodeId(localId)
+  if (isMetadataNodeId(localId)) return normalizeNodeId(localId)
+  return syntheticNodeId(localId)
+}
+
+function xmlEscape(value) {
+  return String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+}
+
+const TAGS = new Set(['canvas', 'frame', 'rectangle', 'ellipse', 'text', 'group', 'section', 'vector', 'line', 'star', 'polygon', 'slice', 'component', 'instance'])
+
+function tagFor(node) {
+  if (node?.type === 'instance' || node?.instance) return 'instance'
+  if (node?.type === 'component' || node?.component || node?.componentSet) return 'component'
+  const kind = node?.type || node?.kind
+  if (kind === 'page' || kind === 'canvas') return 'canvas'
+  return typeof kind === 'string' && TAGS.has(kind) ? kind : 'frame'
+}
+
+function positionAttrs(node) {
+  const transform = Array.isArray(node?.transform) && node.transform.length === 6 ? node.transform : null
+  const bounds = node?.worldBounds && typeof node.worldBounds === 'object' ? node.worldBounds : null
+  const x = Number.isFinite(node?.x) ? node.x : transform ? transform[4] : Number.isFinite(bounds?.x) ? bounds.x : undefined
+  const y = Number.isFinite(node?.y) ? node.y : transform ? transform[5] : Number.isFinite(bounds?.y) ? bounds.y : undefined
+  const width = Number.isFinite(node?.width) ? node.width : Number.isFinite(bounds?.width) ? bounds.width : undefined
+  const height = Number.isFinite(node?.height) ? node.height : Number.isFinite(bounds?.height) ? bounds.height : undefined
+  return `${x === undefined ? '' : ` x="${x}"`}${y === undefined ? '' : ` y="${y}"`}${width === undefined ? '' : ` width="${width}"`}${height === undefined ? '' : ` height="${height}"`}`
+}
+
+/** Lightweight Figma metadata XML. The root elements are the nodes themselves; a page is a `<canvas>`. */
+export function metadataXml(nodes) {
+  const list = Array.isArray(nodes) ? nodes : []
+  const ids = new Set(list.map(node => node.id))
+  const children = new Map()
+  for (const node of list) {
+    const parent = ids.has(node.parentId) ? node.parentId : ''
+    if (!children.has(parent)) children.set(parent, [])
+    children.get(parent).push(node)
+  }
+  const render = node => {
+    const tag = tagFor(node)
+    const kids = children.get(node.id) ?? []
+    const open = `<${tag} id="${xmlEscape(node.id)}" name="${xmlEscape(node.name)}"${positionAttrs(node)}`
+    return kids.length ? `${open}>${kids.map(render).join('')}</${tag}>` : `${open} />`
+  }
+  return (children.get('') ?? []).map(render).join('')
+}
