@@ -347,3 +347,11 @@ node frontend/design-desktop/scripts/release-desktop-session.mjs \
 - macOS DMG 的打开、导航、编辑、撤销、自动保存、关闭重开和原生导出因并发 GUI 性能测量没有执行，`releaseAcceptance` 保持 `not_closed`。签名与公证仍是 `not_run`。
 
 完整命令、退出码、哈希和复跑门槛见 [0.0.0.1 release 包验收复核](verification/RELEASE_ACCEPTANCE_20261128.zh-CN.md)。
+
+## 2026-11-29 三个已发布安装包
+
+在 Ubuntu 24.04 x64 上下载了 GitHub release `v0.0.0.1` 的 DMG、ZIP、deb、`SHA256SUMS.txt` 和 `release-verification.json`，哈希与发布附件一致。没有新 tag。
+
+Linux deb 用 `release-desktop-session.mjs` 做了 `dpkg --root` 安装并跑完打开、导航、编辑、撤销、自动保存、关闭重开和原生导出。退出码 0，`packageFlow` 是 `executed_unsigned_release`，`releaseAcceptance` 仍是 `not_closed`。macOS DMG 和 Windows ZIP 的安装与启动是 `NOT_RUN`。签名、公证和 Authenticode 是 `NOT_RUN`。硬件 GPU 是 `NOT_RUN`。
+
+同一批字节重新生成了组件清单。Linux 与 macOS 清单和已提交文件一致。Windows x64 清单是 [release-component-inventory-0.0.0.1-win32-x64.json](publication/release-component-inventory-0.0.0.1-win32-x64.json)。三份包的 `--require-package` 都因许可缺口退出 1。命令、哈希和缺口表见 [2026-11-29 安装包验收](verification/RELEASE_ACCEPTANCE_20261129.zh-CN.md)。
