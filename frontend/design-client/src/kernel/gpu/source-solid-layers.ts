@@ -12,11 +12,13 @@ export function sourceSolidLayerDisplay(scene:GpuScene,driver:Pick<Driver,'name'
     Number.isFinite(zoom)&&zoom>0&&zoom<=.5&&!!output&&output.w>0&&output.h>0&&output.w<=514&&output.h<=514
 }
 
-/** Opaque normal leaves preserve both the original binary sample coverage and
- * the destination texel outside it. No alpha or gradient arithmetic is fused. */
+/** Normal solid leaves preserve the original binary sample coverage and the
+ * destination texel outside it. Node opacity is the mode 76 factor already
+ * used for source-detail tiles. Paint opacity, gradients and effects stay
+ * on the per-leaf path, including mode 29. */
 export function sourceSolidLayer(node:GpuNode,programOffset:Parameters<typeof sourceLayer>[1],
   colour:Parameters<typeof sourceLayer>[2],availableFloats=SOURCE_LAYER_FLOATS):SourceLayerProgram|undefined {
-  if(node.opacity!==1||node.effects.some(e=>e.visible)||node.opticalPrefixNext)return
+  if(!(node.opacity>0&&node.opacity<=1)||node.effects.some(e=>e.visible)||node.opticalPrefixNext)return
   let brushes=0
   for(const paint of [...node.fills,...node.strokes.map(stroke=>stroke.paint)]){
     if(!paint)return

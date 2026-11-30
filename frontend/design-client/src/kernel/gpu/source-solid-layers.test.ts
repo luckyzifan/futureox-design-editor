@@ -36,14 +36,18 @@ test('opaque source programs preserve original four phase offsets and decline un
   }
   expect(sourceSolidLayer(n,()=>undefined,colour)).toBeUndefined()
   expect(sourceSolidLayer(n,()=>29,()=>[0,0,0,.999])).toBeUndefined()
-  for(const change of [{opacity:.9},{blend:'multiply'},{mask:true},{maskId:'mask'},{children:['child']},{clip:true},
+  const faded=sourceSolidLayer({...n,opacity:.5},()=>29,colour)!
+  expect(faded.data[0][1]).toBe(.5);expect(faded.data.map(d=>d[0])).toEqual([0,1,2,3])
+  for(const opacity of [0,-.1,1.1,Number.NaN])
+    expect(sourceSolidLayer({...n,opacity},()=>29,colour)).toBeUndefined()
+  for(const change of [{blend:'multiply'},{mask:true},{maskId:'mask'},{children:['child']},{clip:true},
     {opticalPrefixNext:'backdrop'},{effects:[{kind:'blur',visible:true}]},{strokes:[{}]},
     {fills:[{...n.fills[0],opacity:.5}]},{fills:[{...n.fills[0],kind:'linear'}]}] as Partial<GpuNode>[])
     expect(sourceSolidLayer({...n,...change},()=>29,colour)).toBeUndefined()
 })
 test('renderer batches in painter order, binds each actual binary clip and retains soft-mask fallback',async()=>{
   const r=new GpuRenderer({...driver,sourceLayersReady:true,sourceProgramOffset:()=>29} as Driver) as any
-  r.sourceSolidLayers=true;r.scene={nodes:{a:node('a'),b:node('b'),stop:{...node('stop'),opacity:.5}}}
+  r.sourceSolidLayers=true;r.scene={nodes:{a:node('a'),b:node('b'),stop:{...node('stop'),effects:[{kind:'blur',visible:true}]}}}
   r.color=()=>[.125,.25,.5];r.alpha=()=>1
   const texture={binaryCoverage:true} as Texture,rect={x:0,y:0,w:32,h:32}
   const targets=Array.from({length:4},()=>({texture:{},rect})),clip=targets.map(()=>({texture,rect}))
@@ -78,4 +82,43 @@ test('opaque source leaves stop on the uniform budget',async()=>{
   const result=await r.drawSourceSolidLayers(ids,0,targets,[0,1,2,3])
   expect(result.end).toBe(count)
   expect(count).toBe(7)
+})
+
+test('coherent tiles fold node opacity into the existing solid batch',async()=>{
+  const passes:number[]=[]
+  const create=(width:number,height:number)=>({width,height,bytes:width*height*16,resource:{}}) as Texture
+  const driver:any={name:'webgpu',managed:true,hdr:false,displayMath:false,scratchBytes:0,zeroTextureSampling:true,
+    sourceLayersReady:true,sourceProgramOffset:()=>4,create,createBinaryCoverage:create,createScalarCoverage:create,
+    clear(){},destroy(){},checkpoint:async()=>{},mask(){},
+    pass(target:Texture,u:Float32Array){passes.push(u[16]);expect(target.width*target.height).toBeGreaterThan(0)}}
+  const renderer=new GpuRenderer(driver,true,false) as any
+  const tile={x:0,y:0,w:514,h:514}
+  const nodes:Record<string,GpuNode>={}
+  const ids:string[]=[]
+  for(let i=0;i<32;i++){
+    const id=`n${i}`;ids.push(id)
+    const rect={x:4+(i%28)*18,y:8,w:12,h:10}
+    nodes[id]={id,rect,size:[12,10],matrix:[1,0,0,1,rect.x,8],inverse:[1,0,0,1,-rect.x,-8],
+      fill:{count:6,area:{first:0,count:4},rect,sampleCount:4},
+      fills:[{kind:'solid',color:'#336699',opacity:1,visible:true,blend:'normal',stops:[]}],
+      strokes:[],effects:[],children:[],opacity:.5,blend:'normal'} as unknown as GpuNode
+  }
+  const curves=new Float32Array(64);curves[0]=4
+  renderer.curveBits=new Uint32Array(curves.buffer)
+  renderer.scene={nodes,roots:ids,curves,sourceImageDisplay:true,coherentSamples:true,
+    colorManagement:{documentSpace:'srgb'},view:{x:0,y:0,zoom:.25},output:tile,extent:tile}
+  renderer.sourceSolidLayers=true
+  renderer.outputFrame={present:true,readback:false}
+  renderer.fastWork.reset(true)
+  const targets=Array.from({length:4},()=>renderer.acquire(tile))
+  for(const target of targets)target.texture.transparentZero=true
+  const started=performance.now()
+  await renderer.drawBundle(ids,targets)
+  const ms=performance.now()-started
+  const hist:Record<string,number>={}
+  for(const mode of passes)hist['mode'+mode]=(hist['mode'+mode]||0)+1
+  expect(hist).toEqual({mode76:20})
+  expect(renderer.fastWork.snapshot().sourceLayerNodes).toBe(32)
+  expect(passes.filter(mode=>mode===29||mode===2||mode===3)).toEqual([])
+  console.log(JSON.stringify({scope:'32 in-tile node-opacity solids, coherent 514 tile, mock WebGPU',ms:+ms.toFixed(2),hist,sourceLayerNodes:32}))
 })
