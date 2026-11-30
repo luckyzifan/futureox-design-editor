@@ -80,22 +80,26 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
     finally { running.current = false }
     if (pending && hasPendingEdits(editor) && editor.state.doc === before) requestCommandSearch(reopen, scope)
   }
-  return <div className="command-search-backdrop" onPointerDown={event => { if (event.target === event.currentTarget) { event.preventDefault(); closeCommandSearch() } }}>
-    <section ref={dialog} className="command-search-dialog" role="dialog" aria-modal="true" aria-labelledby={`${listId}-title`}
+  return <div className="command-search-backdrop" data-ui-mode={uiMode} onPointerDown={event => { if (event.target === event.currentTarget) { event.preventDefault(); closeCommandSearch() } }}>
+    <section ref={dialog} className="command-search-dialog" data-ui-mode={uiMode} data-command-group={group ?? undefined}
+      role="dialog" aria-modal="true" aria-labelledby={`${listId}-title`}
       onKeyDown={event => {
         event.stopPropagation()
         if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
         const primary = shortcutPlatform() === 'mac' ? event.metaKey : event.ctrlKey
-        if (!inserting && primary && !event.shiftKey && event.key.toLowerCase() === 'f') {
+        if (primary && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'f') {
           event.preventDefault()
           if (!event.repeat) {
-            if (filterOpen) closeFilter()
+            if (inserting || (!filterOpen && document.activeElement !== input.current)) {
+              input.current?.focus()
+              input.current?.select()
+            } else if (filterOpen) closeFilter()
             else setFilterOpen(true)
           }
           return
         }
         // Sketch Command Bar: ⌘↑ enters the selected group or goes back to all
-        // commands; ⌥⌘↑ always returns to all commands.
+        // commands; ⌥⌘↑ always returns to all commands and jumps to the top row.
         if (!inserting && primary && event.altKey && event.key === 'ArrowUp') {
           event.preventDefault()
           if (event.repeat) return
@@ -145,6 +149,11 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
       }}>
       <header>
         <h2 id={`${listId}-title`}>{text.title}</h2>
+        {!inserting && group && <button type="button" className="command-search-parent"
+          aria-label={text.allCommands} title={`${text.allCommands} (⌘↑)`}
+          onClick={() => { setGroup(null); setActive(0); closeFilter() }}>
+          ← {text.allCommands}
+        </button>}
         {!inserting && <button type="button" className="command-search-filter" aria-haspopup="menu" aria-expanded={filterOpen}
           aria-label={text.filter} onClick={() => setFilterOpen(open => !open)}>
           {group ? commandSearchGroupLabel(group, locale) : text.filter}

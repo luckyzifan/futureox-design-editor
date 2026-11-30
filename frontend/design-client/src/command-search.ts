@@ -15,7 +15,8 @@ import { selectedPaintSwap } from './sketch-paint-commands'
 import { container } from './model'
 import { componentSourceId, containingSymbolId } from './component-navigation'
 import { commandRecentRank, recordCommandSearchUse } from './command-recent'
-import { canCloseSelectionPath, canJoinSelectionPaths, canReverseSelectionPath } from './sketch-path-commands'
+import { canCloseSelectionPath, canJoinSelectionPaths, canReverseSelectionOrder } from './sketch-path-commands'
+import { canFlattenSelectionToBitmap, canSketchConvertToOutlines } from './sketch-flatten-bitmap'
 import { canRotateCopies } from './sketch-rotate-copies'
 import { canConvertToHotspot, canRemovePrototypeLinks, canSetPrototypeStart } from './sketch-prototype-actions'
 import { editableFrameCrop } from './selection-properties'
@@ -120,6 +121,7 @@ const catalog: readonly Spec[] = [
   { command: 'frame-selection', zh: '创建选区画板', en: 'Frame selection', group: 'structure' },
   { command: 'ungroup', zh: '解除编组', en: 'Ungroup', group: 'structure' },
   { command: 'flatten', zh: '展平', en: 'Flatten', group: 'structure' },
+  { command: 'flatten-to-bitmap', layout: 'sketch', zh: '拼合选中图像', en: 'Flatten Selection to Bitmap', group: 'geometry', aliases: ['rasterize', 'bitmap', '栅格化', '位图'] },
   { command: 'auto-layout', zh: '添加自动布局', en: 'Add auto layout', group: 'layout' },
   { command: 'remove-auto-layout', zh: '移除自动布局', en: 'Remove auto layout', group: 'layout' },
   { command: 'create-component', zh: '创建组件', en: 'Create component', group: 'component' },
@@ -158,6 +160,7 @@ const catalog: readonly Spec[] = [
   { command: 'next-page', zh: '下一页', en: 'Next page', group: 'view' },
   { command: 'previous-page', zh: '上一页', en: 'Previous page', group: 'view' },
   { command: 'new-page', zh: '新建页面', en: 'New page', group: 'view' },
+  { command: 'toggle-pixel-grid', zh: '切换像素网格', en: 'Toggle Pixel Grid', group: 'view', aliases: ['pixel grid', '像素网格'] },
   { command: 'eraser-or-prototype', layout: 'figma', zh: '切换橡皮或原型', en: 'Toggle eraser or prototype', group: 'view', aliases: ['原型', 'prototype', '橡皮', 'eraser'] },
 ]
 
@@ -270,10 +273,12 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
   if (command === 'join-paths') return canJoinSelectionPaths(editor) ? undefined :
     phrase(locale, '请选择同一父级下两条相邻的开放路径，端点重合且描边一致',
       'Select two adjacent open paths with a shared endpoint and matching strokes')
-  if (command === 'reverse-order') return canReverseSelectionPath(editor) ? undefined :
-    phrase(locale, '请选择一条矢量路径', 'Select a vector path')
+  if (command === 'reverse-order') return canReverseSelectionOrder(editor) ? undefined :
+    phrase(locale, '请选择一条矢量路径，或同一父级下至少两个未锁定图层', 'Select a vector path or at least two unlocked sibling layers')
   if (command === 'rotate-copies') return canRotateCopies(editor) ? undefined :
     phrase(locale, '请选择可旋转的未锁定图层', 'Select mutable layers to rotate')
+  if (command === 'flatten-to-bitmap') return canFlattenSelectionToBitmap(editor) ? undefined :
+    phrase(locale, '请选择当前页面同一容器内的可见未锁定图层', 'Select unlocked visible layers in the same container')
   if (command === 'set-prototype-start') return canSetPrototypeStart(editor) ? undefined :
     phrase(locale, '请选择一个未锁定的画框', 'Select one unlocked frame')
   if (command === 'convert-to-hotspot') return canConvertToHotspot(editor) ? undefined :
@@ -287,14 +292,14 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
   if (command === 'edit-selection') {
     if (nodes.length !== 1) return phrase(locale, '请选择一个图层', 'Select one layer')
     const node = nodes[0]
-    if (componentSourceId(doc, node.id, editor.parentMap()) || editableFrameCrop(editor) ||
+    if (componentSourceId(doc, node.id, editor.parentMap()) || (!node.component && editableFrameCrop(editor)) ||
         (!container(node) && node.kind !== 'text' && node.kind !== 'slice') || node.children.length) return undefined
     return phrase(locale, '该图层没有可进入的编辑上下文', 'This layer has no editable context')
   }
   if (command.startsWith('set-tool-')) return unavailableReason(command, locale) ?? undefined
   if (command === 'undo') return editor.canUndo ? undefined : phrase(locale, '没有可撤销的操作', 'Nothing to undo')
   if (command === 'redo') return editor.canRedo ? undefined : phrase(locale, '没有可重做的操作', 'Nothing to redo')
-  if (command === 'zoom-in' || command === 'zoom-out' || command === 'zoom-100' || command === 'paste' || command === 'paste-in-place' || command === 'new-page' || command === 'eraser-or-prototype') return undefined
+  if (command === 'zoom-in' || command === 'zoom-out' || command === 'zoom-100' || command === 'paste' || command === 'paste-in-place' || command === 'new-page' || command === 'eraser-or-prototype' || command === 'toggle-pixel-grid') return undefined
   if (command === 'select-all' || command === 'zoom-fit') return page?.children.length ? undefined : phrase(locale, '当前页面没有图层', 'This page has no layers')
   if (command === 'select-all-force') return page?.children.length ? undefined : phrase(locale, '当前页面没有图层', 'This page has no layers')
   if (command === 'select-all-top-level') return selectTopLevelCanvasIds(doc, editor.state.page).length ? undefined
@@ -350,6 +355,11 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     return undefined
   }
   if (command === 'outline-stroke') {
+    if ((context.uiMode ?? interfacePreference.getSnapshot().uiMode) === 'sketch') {
+      return canSketchConvertToOutlines(editor)
+        ? undefined
+        : phrase(locale, '请选择未锁定的形状、矢量或文字图层', 'Select unlocked shape, vector, or text layers')
+    }
     const owned = mutable()
     if (owned) return owned
     if (nodes.some(node => container(node) || node.kind === 'text' || node.kind === 'slice')) return '请选择形状或矢量图层'
@@ -496,7 +506,7 @@ export function filterCommandSearch(entries: readonly CommandSearchEntry[], quer
     const shortcutHit = !!compact && (compact === shortcut || compact === combo)
     const tokenHit = tokens.every(token => label.includes(token) || aliases.some(alias => alias.includes(token)))
     if (!shortcutHit && !tokenHit) continue
-    const rank = label.startsWith(normalized) ? 0 : label.includes(normalized) ? 1 : aliases.some(alias => alias.startsWith(normalized)) ? 2 : 3
+    const rank = shortcutHit || label.startsWith(normalized) ? 0 : label.includes(normalized) ? 1 : aliases.some(alias => alias.startsWith(normalized)) ? 2 : 3
     ranked.push({ entry, rank })
   }
   ranked.sort((a, b) => a.rank - b.rank || commandRecentRank(a.entry.id) - commandRecentRank(b.entry.id) || a.entry.order - b.entry.order)

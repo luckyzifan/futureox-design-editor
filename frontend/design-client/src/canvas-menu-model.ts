@@ -15,9 +15,11 @@ import { selectedPaintSwap } from './sketch-paint-commands'
 import { selectTopLevelCanvasIds } from './canvas-workflow-shortcuts'
 import { pageMoveRoots } from './layer-drop'
 import { componentSourceId, containingSymbolId } from './component-navigation'
-import { canCloseSelectionPath, canJoinSelectionPaths, canReverseSelectionPath } from './sketch-path-commands'
+import { canCloseSelectionPath, canJoinSelectionPaths, canReverseSelectionOrder } from './sketch-path-commands'
+import { canFlattenSelectionToBitmap, canSketchConvertToOutlines } from './sketch-flatten-bitmap'
 import { canRotateCopies } from './sketch-rotate-copies'
 import { editableFrameCrop } from './selection-properties'
+import { sketchActionCommandLabel } from './tool-registry'
 
 export type CanvasMenuItem = { command: EditorCommand; label: string; group: string; disabled?: boolean; shortcut?: string; danger?: boolean }
 export type ContextMenuOrigin = 'canvas' | 'empty-canvas' | 'layers' | 'inspector'
@@ -76,7 +78,9 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
     { command: 'flip-vertical', label: '垂直翻转', group: 'transform', disabled: !mutable },
   )
   if (nodes.length && nodes.every((n) => !container(n) && n.kind !== 'text' && n.kind !== 'vector')) items.push({ command: 'convert-vector', label: '转换为矢量', group: 'geometry', disabled: !mutable })
-  if (nodes.length && nodes.every((n) => !container(n) && n.kind !== 'text') && nodes.some((n) => n.strokes.some((stroke) => stroke.visible && stroke.width > 0)))
+  if (context.uiMode === 'sketch') {
+    if (nodes.length) items.push({ command: 'outline-stroke', label: '轮廓化', group: 'geometry', disabled: !canSketchConvertToOutlines(editor) })
+  } else if (nodes.length && nodes.every((n) => !container(n) && n.kind !== 'text') && nodes.some((n) => n.strokes.some((stroke) => stroke.visible && stroke.width > 0)))
     items.push({ command: 'outline-stroke', label: '轮廓化描边', group: 'geometry', disabled: !mutable || !siblings })
   const singleFigmaMask = context.uiMode === 'figma' && nodes.length === 1 &&
     !nodes[0].instanceOrigin && (nodes[0].visible || nodes[0].mask)
@@ -110,14 +114,15 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
   )
   if (context.uiMode === 'sketch') {
     const single = nodes.length === 1 ? nodes[0] : undefined
-    const editContext = !!single && (!!componentSourceId(doc, single.id, parents) || editableFrameCrop(editor) ||
+    const editContext = !!single && (!!componentSourceId(doc, single.id, parents) || (!single.component && !!editableFrameCrop(editor)) ||
       (!container(single) && single.kind !== 'text' && single.kind !== 'slice') || single.children.length > 0)
     items.push(
       { command: 'edit-selection', label: '进入编辑', group: 'structure', disabled: !editContext },
       { command: 'close-path', label: '闭合路径', group: 'path', disabled: !canCloseSelectionPath(editor) },
       { command: 'join-paths', label: '连接路径', group: 'path', disabled: !canJoinSelectionPaths(editor) },
-      { command: 'reverse-order', label: '倒序', group: 'path', disabled: !canReverseSelectionPath(editor) },
+      { command: 'reverse-order', label: '倒序', group: 'path', disabled: !canReverseSelectionOrder(editor) },
       { command: 'rotate-copies', label: '旋转副本', group: 'path', disabled: !canRotateCopies(editor) },
+      { command: 'flatten-to-bitmap', label: '拼合选中图像', group: 'geometry', disabled: !canFlattenSelectionToBitmap(editor) },
       { command: 'select-containing-symbol', label: '选择包含的控件', group: 'selection',
         disabled: !single || !containingSymbolId(doc, single.id, parents) },
     )
@@ -186,7 +191,7 @@ const sketchContextOrder: EditorCommand[] = [
   'lock-selection', 'unlock-selection', 'hide-selection', 'show-selection',
   ...alignmentCommandIds,
   'make-grid', 'close-path', 'join-paths', 'reverse-order', 'rotate-copies',
-  'flip-horizontal', 'flip-vertical', 'fit-pixel-bounds', 'round-to-pixel', 'mask-selection', 'flatten', 'convert-vector', 'outline-stroke',
+  'flip-horizontal', 'flip-vertical', 'fit-pixel-bounds', 'round-to-pixel', 'mask-selection', 'flatten', 'flatten-to-bitmap', 'convert-vector', 'outline-stroke',
 ]
 const sketchLabels: Partial<Record<EditorCommand, readonly [string, string]>> = {
   'copy': ['拷贝', 'Copy'],
@@ -203,21 +208,14 @@ const sketchLabels: Partial<Record<EditorCommand, readonly [string, string]>> = 
   'auto-layout': ['添加层叠布局', 'Add Stack Layout'],
   'remove-auto-layout': ['移除层叠布局', 'Remove Stack Layout'],
   'create-component': ['创建控件', 'Create Symbol'],
-  'edit-selection': ['进入编辑', 'Edit Selection'],
-  'close-path': ['闭合路径', 'Close Path'],
-  'join-paths': ['连接路径', 'Join'],
-  'reverse-order': ['倒序', 'Reverse Order'],
-  'rotate-copies': ['旋转副本', 'Rotate Copies'],
-  'select-containing-symbol': ['选择包含的控件', 'Select Containing Symbol'],
-  'flatten': ['拼合选中图像', 'Flatten Selection to Bitmap'],
+  'flatten': ['合并', 'Flatten'],
   'duplicate-behind': ['在后面复制', 'Duplicate Behind'],
-  'outline-stroke': ['轮廓化', 'Convert to Outlines'],
   'set-prototype-start': ['将画框设为起点', 'Use Frame as Start Point'],
   'convert-to-hotspot': ['转换为热区', 'Convert to Hotspot Layer'],
   'remove-prototype-links': ['移除链接', 'Remove Links'],
 }
 export function sketchCommandLabel(command: EditorCommand, locale: 'zh-CN' | 'en') {
-  return sketchLabels[command]?.[locale === 'en' ? 1 : 0]
+  return sketchActionCommandLabel(command, locale) ?? sketchLabels[command]?.[locale === 'en' ? 1 : 0]
 }
 function contextPresentation(item: CanvasMenuItem, locale: 'zh-CN' | 'en'): CanvasMenuItem {
   if (item.command === 'hide-selection' || item.command === 'show-selection')

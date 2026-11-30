@@ -109,17 +109,21 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
       bindings.push({ command: 'swap-fills-and-strokes', combo: 'Shift+X' })
       bindings.push({ command: 'toggle-sketch-borders', combo: 'Shift+B' })
       bindings.push({ command: 'toggle-sketch-fills', combo: 'Shift+F' })
-      // Native Sketch uses Fn↑/Fn↓, reported as PageUp/PageDown.
-      bindings.push({ command: 'previous-page', combo: 'PageUp' }, { command: 'next-page', combo: 'PageDown' })
+      bindings.push({ command: 'select-matching', combo: 'Mod+Shift+M' })
     }
-    bindings.push({ command: 'auto-layout', combo: 'Shift+S' }, { command: 'remove-auto-layout', combo: 'Alt+Shift+S' },
-      { command: 'edit-selection', combo: 'Mod+Enter' })
+    // Native Sketch uses Fn↑/Fn↓, reported as PageUp/PageDown.
+    bindings.push(
+      { command: 'previous-page', combo: 'PageUp' },
+      { command: 'next-page', combo: 'PageDown' },
+      { command: 'auto-layout', combo: 'Shift+S' },
+      { command: 'remove-auto-layout', combo: 'Alt+Shift+S' },
+      { command: 'edit-selection', combo: 'Mod+Enter' },
+      { command: 'outline-stroke', combo: 'Mod+Alt+O' },
+    )
+    if (platform === 'mac') bindings.push({ command: 'toggle-pixel-grid', combo: 'Ctrl+X' })
     if (sketchMacSelection) bindings.push(
       { command: 'select-all-force', combo: 'Ctrl+Mod+A' },
       { command: 'select-all-top-level', combo: 'Mod+Shift+A' },
-      { command: 'select-matching', combo: 'Mod+Shift+M' },
-      { command: 'outline-stroke', combo: 'Mod+Alt+O' },
-      { command: 'toggle-pixel-grid', combo: 'Ctrl+X' },
     )
     if (desktop) bindings.unshift({ command: 'fit-frame-content', combo: 'Mod+Shift+F' }, { command: 'new-page', combo: 'Mod+Shift+N' }, { command: 'zoom-100', combo: 'Mod+0' }, { command: 'zoom-fit', combo: 'Mod+1' }, { command: 'zoom-selection', combo: 'Mod+2' }, { command: 'center-selection', combo: 'Mod+3' }, { command: 'frame-selection', combo: 'Mod+F' })
   } else {
@@ -268,6 +272,7 @@ function matches(event: ShortcutKey, { combo, physicalCode }: ShortcutBinding, p
     const optionOutputs: Record<string, readonly [string, string, boolean]> = {
       '©': ['G', 'KeyG', false], 'Å': ['A', 'KeyA', true],
       'å': ['A', 'KeyA', false], 'π': ['P', 'KeyP', false],
+      'ø': ['O', 'KeyO', false],
       'ç': ['C', 'KeyC', false], '√': ['V', 'KeyV', false],
       '“': ['[', 'BracketLeft', false], '‘': [']', 'BracketRight', false],
       '÷': ['/', 'Slash', false],

@@ -105,7 +105,9 @@ test('command search, native command route, and Sketch context menu expose Rotat
   const item = canvasMenuItems(editor, sketch).find(command => command.command === 'rotate-copies')!
   expect(item).toMatchObject({ label: '旋转副本', disabled: false })
   const flatten = canvasContextItems(editor, sketch, 'sketch').find(command => command.command === 'flatten')!
-  expect(flatten).toMatchObject({ label: '拼合选中图像', disabled: false })
+  expect(flatten).toMatchObject({ label: '合并', disabled: false })
+  const bitmap = canvasContextItems(editor, sketch, 'sketch').find(command => command.command === 'flatten-to-bitmap')!
+  expect(bitmap).toMatchObject({ label: '拼合选中图像', disabled: false })
   editor.update([nodes[0].id], { locked: true })
   expect(canvasMenuItems(editor, sketch).find(command => command.command === 'rotate-copies')?.disabled).toBe(true)
 })

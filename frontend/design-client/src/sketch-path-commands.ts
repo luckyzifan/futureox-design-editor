@@ -42,6 +42,33 @@ export function canReverseSelectionPath(editor: Editor): boolean {
   return reversiblePath(editor.state.doc, editor.topSelection())
 }
 
+function reversibleSiblingRoots(editor: Editor): string[] | undefined {
+  if (editor.state.busy || editor.interactionActive) return
+  const { doc, page, selection } = editor.state
+  const parents = editor.parentMap(doc)
+  for (const selected of selection) {
+    let at: string | undefined = selected
+    while (at && doc.nodes[at]) {
+      if (doc.nodes[at].locked) return
+      at = parents.get(at)
+    }
+  }
+  const ids = editor.topSelection()
+  if (ids.length < 2) return
+  const parentId = parents.get(ids[0])
+  if (!parentId || ids.some(id => parents.get(id) !== parentId)) return
+  const parent = doc.nodes[parentId]
+  if (parent && (parent.locked || parent.booleanOperation || parent.instance || parent.instanceOrigin)) return
+  if (ids.some(id => doc.nodes[id]?.instanceOrigin)) return
+  const siblings = parent?.children ?? doc.pages.find(item => item.id === page)?.children
+  if (!siblings || ids.some(id => !siblings.includes(id))) return
+  return ids
+}
+
+export function canReverseSelectionOrder(editor: Editor): boolean {
+  return canReverseSelectionPath(editor) || !!reversibleSiblingRoots(editor)
+}
+
 /** Sketch Path > Close Path: join the two open ends with one straight edge. */
 export function closeSelectionPath(editor: Editor): boolean {
   if (editor.state.busy || editor.interactionActive) return false
@@ -60,18 +87,39 @@ export function closeSelectionPath(editor: Editor): boolean {
   return editor.state.doc !== before
 }
 
-/** Sketch Path > Reverse Order: swap each edge direction and walk the path
- * from the other end. Handles and filled faces keep their authored identity. */
+/** Sketch Path/Arrange > Reverse Order: swap each edge direction on a single
+ * vector path, or reverse the sibling layer order of 2+ selected siblings. */
 export function reverseSelectionPath(editor: Editor): boolean {
   if (editor.state.busy || editor.interactionActive) return false
   const ids = editor.topSelection()
-  if (!reversiblePath(editor.state.doc, ids)) return false
-  const before = editor.state.doc
-  editor.update(ids, n => {
-    if (!n.network?.edges.length) return
-    n.network.edges = reverseEdges(n.network.edges)
-  }, '反转路径方向')
-  return editor.state.doc !== before
+  if (reversiblePath(editor.state.doc, ids)) {
+    const before = editor.state.doc
+    editor.update(ids, n => {
+      if (!n.network?.edges.length) return
+      n.network.edges = reverseEdges(n.network.edges)
+    }, '反转路径方向')
+    return editor.state.doc !== before
+  }
+  const roots = reversibleSiblingRoots(editor)
+  if (!roots) return false
+  const { doc, page } = editor.state
+  const parentId = editor.parentMap(doc).get(roots[0])!
+  const result = editor.change('倒序排列图层', draft => {
+    const siblings = draft.nodes[parentId]?.children ?? draft.pages.find(item => item.id === page)?.children
+    if (!siblings) return
+    const chosen = new Set(roots)
+    const slots: number[] = []
+    const ordered: string[] = []
+    siblings.forEach((id, index) => {
+      if (chosen.has(id)) {
+        slots.push(index)
+        ordered.push(id)
+      }
+    })
+    ordered.reverse()
+    slots.forEach((slot, index) => { siblings[slot] = ordered[index] })
+  })
+  return result.status === 'committed'
 }
 
 function reverseEdges(edges: readonly Edge[]) {
