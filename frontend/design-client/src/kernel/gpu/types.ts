@@ -321,6 +321,8 @@ export interface Driver {
   readonly solidBinDispatches?: number
   readonly solidBinNodes?: number
   readonly sourceLayersReady?:boolean
+  readonly sourceLayerPairsReady?:boolean
+  drawSourceLayerPair?(targets: readonly [Texture, Texture], inputs: readonly [Texture, Texture], uniforms: Float32Array): boolean
   readonly sourceImageLayersReady?:boolean
   prepareSourceDisplay?():Promise<void>
   readonly densePairsReady?: boolean

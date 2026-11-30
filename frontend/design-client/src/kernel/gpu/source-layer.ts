@@ -32,7 +32,7 @@ export function radialCorners(node: GpuNode, paint: GpuPaint, phase: number) {
   if (values.every(v => Number.isFinite(v) && Math.abs(v) <= 8)) return values
 }
 
-export type SourceLayerProgram = { data: Float32Array[]; fields: SourceFilterField[]; transparentOnZeroFields:boolean }
+export type SourceLayerProgram = { data: Float32Array[]; fields: SourceFilterField[]; transparentOnZeroFields:boolean; phaseIndependent:boolean }
 
 /** Pack normal, independent leaves for the display driver. A brush carries
  * its native interval program, inside/outside alignment and a material.
@@ -83,6 +83,7 @@ export function sourceLayer(node: GpuNode, programOffset: (path: PathMesh) => nu
   for (const stroke of node.strokes)
     brushes.push({ path: stroke.path, paint: stroke.paint, align: stroke.align === 'inside' ? 1 : stroke.align === 'outside' ? -1 : 0 })
   const phases = Array.from({ length: 4 }, () => [] as number[])
+  let phaseIndependent = true
   for (const { path, paint, align } of brushes) {
     if (!paint.visible || !paint.opacity || !path.count) continue
     if (paint.blend !== 'normal' || !['solid', 'linear', 'radial'].includes(paint.kind)) return
@@ -99,6 +100,7 @@ export function sourceLayer(node: GpuNode, programOffset: (path: PathMesh) => nu
       for (const words of phases) words.push(...header, ...rgba)
       continue
     }
+    phaseIndependent = false
     if (stopCount < 2 || stopCount > 12 || paint.stops.some((s, i) => i > 0 && s.offset - paint.stops[i - 1].offset < 1 / 64)) return
     const stops: number[] = []
     for (const stop of paint.stops) {
@@ -125,7 +127,7 @@ export function sourceLayer(node: GpuNode, programOffset: (path: PathMesh) => nu
     ...rectWords(node.rect), ...rectWords(node.fill.rect), fill, 0, 0, 0, ...words, ...shadows]))
   // Without brushes, phases differ only in their index. Nonfinite shadow
   // operands cannot justify omitting the original floating-point operations.
-  return { data, fields, transparentOnZeroFields:brushesEnd===9 && data[0].every(Number.isFinite) }
+  return { data, fields, transparentOnZeroFields:brushesEnd===9 && data[0].every(Number.isFinite), phaseIndependent }
 }
 
 /** Mode 77's raw flag is u[18]. A straight RGBA8 upload lives in an rgba8uint

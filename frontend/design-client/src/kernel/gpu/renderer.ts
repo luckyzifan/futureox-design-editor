@@ -3734,6 +3734,10 @@ export class GpuRenderer {
     if(!layers.length)return
     this.fastWork.add('sourceLayerNodes',layers.length);this.fastWork.add('sourceLayerBatches')
     for(let i=0;i<targets.length;i++){
+      if(!clip&&this.driver.sourceLayerPairsReady&&i+1<targets.length&&(samples[i]===0||samples[i]===2)&&samples[i+1]===samples[i]+1){
+        const pair=await this.sourceLayerBatchPair(targets[i],targets[i+1],bounds,layers,samples[i])
+        if(pair){[targets[i],targets[i+1]]=pair;i++;continue}
+      }
       const mask=clip?.[i]
       targets[i]=await this.composeSourceProgram(SOURCE_LAYER_MODE,targets[i],mask?[mask]:[],bounds,u=>{
           u[17]=layers.length;u[18]=Number(!!mask)
@@ -4953,8 +4957,14 @@ export class GpuRenderer {
             // original texel, including on a non-transparent destination.
             const empty=import.meta.env.VITE_DESIGN_SPARSE_SOURCE_WORK!=='0' && fields.length>0 &&
               fields.every(f=>f.texture.transparentZero) && layers.every(l=>l.transparentOnZeroFields)
+            const pairable=!empty&&!fields.length&&this.driver.sourceLayerPairsReady&&layers.every(l=>l.phaseIndependent)
+            const singleBounds=layers.length===1?n.rect:undefined
             for(let phase=0;!empty && phase<4;phase++){
-              targets[phase]=await this.composeSourceProgram(SOURCE_LAYER_MODE,targets[phase],fields,layers.length===1?n.rect:undefined,
+              if(pairable&&!(phase&1)){
+                const pair=await this.sourceLayerBatchPair(targets[phase],targets[phase+1],singleBounds,layers,phase)
+                if(pair){[targets[phase],targets[phase+1]]=pair;phase++;continue}
+              }
+              targets[phase]=await this.composeSourceProgram(SOURCE_LAYER_MODE,targets[phase],fields,singleBounds,
                 u=>{u[17]=layers.length;let start=20;for(const l of layers){u.set(l.data[phase],start);start+=l.data[phase].length}})
             }
           }finally{this.release(...fields)}
@@ -6692,6 +6702,33 @@ export class GpuRenderer {
       const u=parameters(output,a.rect,atlas.rect,b.rect)
       u.set([DENSE_PAINT_MODE,starts.length,phase,0],16);u.set(starts,20)
       if(!this.driver.drawDensePair([left.texture,right.texture],[a.texture,b.texture],atlas.texture,u))return
+      this.passPixels+=2*output.w*output.h
+      const lp=left;left=undefined
+      const l=this.finishSourceProgram(a,lp,first)
+      const rp=right;right=undefined
+      return [l,this.finishSourceProgram(b,rp,second)]
+    }finally{this.release(left,right)}
+  }
+  private async sourceLayerBatchPair(a:Surface,b:Surface,bounds:Rect|undefined,layers:SourceLayerProgram[],phase:number):Promise<[Surface,Surface]|undefined> {
+    if(!this.driver.drawSourceLayerPair)return
+    const same=(x:Rect,y:Rect)=>x.x===y.x&&x.y===y.y&&x.w===y.w&&x.h===y.h
+    if(!same(a.rect,b.rect))return
+    const first=this.sourceProgramOutput(SOURCE_LAYER_MODE,a,[],bounds)
+    const second=this.sourceProgramOutput(SOURCE_LAYER_MODE,b,[],bounds)
+    if(first.kind!==second.kind||!same(first.output,second.output))return
+    if(first.kind==='empty')return [a,b]
+    const output=first.output
+    if(this.drawRegion(output)||this.surfaceNeedsAdmission(output,2))return
+    await this.reclaimForSurface(output,2);this.checkFrameCurrent()
+    let left:Surface|undefined,right:Surface|undefined
+    try {
+      left=this.acquire(output,false,false,SurfaceAllocationSite.passOutput,SOURCE_LAYER_MODE)
+      right=this.acquire(output,false,false,SurfaceAllocationSite.passOutput,SOURCE_LAYER_MODE)
+      const u=parameters(output,a.rect,a.rect,b.rect)
+      u[16]=SOURCE_LAYER_MODE;u[17]=layers.length;u[18]=0
+      let at=20
+      for(const layer of layers){u.set(layer.data[phase],at);at+=layer.data[phase].length}
+      if(!this.driver.drawSourceLayerPair([left.texture,right.texture],[a.texture,b.texture],u))return
       this.passPixels+=2*output.w*output.h
       const lp=left;left=undefined
       const l=this.finishSourceProgram(a,lp,first)
