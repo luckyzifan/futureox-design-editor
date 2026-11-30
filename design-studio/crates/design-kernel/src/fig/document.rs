@@ -1648,4 +1648,7 @@ pub(super) fn raise_schema(doc: &Document, version: &mut u32) {
     if doc.requires_schema20() {
         *version = (*version).max(20);
     }
+    if doc.requires_schema33() {
+        *version = (*version).max(33);
+    }
 }
