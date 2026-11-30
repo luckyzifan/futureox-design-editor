@@ -2767,6 +2767,50 @@ impl Compositor<'_, '_, '_> {
         Ok(current)
     }
 
+    fn progressive_gaussian(
+        &mut self,
+        input: Surface,
+        matrix: futureox_design_kernel::math::Transform,
+        gradient: &futureox_design_kernel::scene::GradientBlurParameters,
+        radii: [f64; 2],
+        origin: [f64; 2],
+    ) -> Result<Surface, String> {
+        let start_sigma = radii[0] * 0.5;
+        let end_sigma = radii[1] * 0.5;
+        if !(0. ..=512.).contains(&start_sigma) || !(0. ..=512.).contains(&end_sigma) {
+            return Err("Progressive background blur sigma must be in [0, 512]".into());
+        }
+        let inverse = matrix.inverse_composed(input.rect)?;
+        let field = futureox_design_kernel::gradient_blur::CompositeField::new(&inverse, gradient);
+        if start_sigma == end_sigma || (field.a == 0. && field.b == 0.) {
+            return self.blur(input, radii[0], false);
+        }
+        let split = |value: f64| -> (f32, f32) {
+            let hi = value as f32;
+            (hi, (value - f64::from(hi)) as f32)
+        };
+        let m = matrix.0;
+        let (p0_hi_x, p0_lo_x) = split(m[0] * gradient.start[0] + m[2] * gradient.start[1] + m[4] - origin[0]);
+        let (p0_hi_y, p0_lo_y) = split(m[1] * gradient.start[0] + m[3] * gradient.start[1] + m[5] - origin[1]);
+        let (p1_hi_x, p1_lo_x) = split(m[0] * gradient.end[0] + m[2] * gradient.end[1] + m[4] - origin[0]);
+        let (p1_hi_y, p1_lo_y) = split(m[1] * gradient.end[0] + m[3] * gradient.end[1] + m[5] - origin[1]);
+        let axes = if field.b.abs() > field.a.abs() { [1., 0.] } else { [0., 1.] };
+        let mut current = input;
+        for axis in axes {
+            let next = self.frame.run(66., current.rect, &[current], |u| {
+                u[36..40].copy_from_slice(&[field.a, field.b, start_sigma as f32, end_sigma as f32]);
+                u[40..44].copy_from_slice(&[p0_hi_x, p0_hi_y, p0_lo_x, p0_lo_y]);
+                u[44..48].copy_from_slice(&[axis, p1_hi_x, p1_hi_y, 0.]);
+                u[48..50].copy_from_slice(&[p1_lo_x, p1_lo_y]);
+            })?;
+            if current.id != input.id {
+                self.frame.release(&[current]);
+            }
+            current = next;
+        }
+        Ok(current)
+    }
+
     fn backdrop_blur(
         &mut self,
         input: Surface,
@@ -2790,7 +2834,9 @@ impl Compositor<'_, '_, '_> {
             let factor = n.matrix.max_scale();
             let r0 = fx.radius * gradient.start_count * factor;
             let r1 = fx.radius * gradient.end_count * factor;
-            if self.scene.float_compositing {
+            if self.scene.float_compositing && !self.scene.integrated_blur && self.scene.color_management.is_none() && !cropped {
+                self.progressive_gaussian(sharp, n.matrix, gradient, [r0, r1], origin)?
+            } else if self.scene.float_compositing {
                 self.float_backdrop_endpoints(sharp, n.matrix, gradient, [r0, r1], origin, cropped)?
             } else {
                 self.progressive_tent(sharp, n, gradient, [r0, r1], cropped, b)?

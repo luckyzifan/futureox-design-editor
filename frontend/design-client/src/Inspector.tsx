@@ -1341,9 +1341,14 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               openOnCreate={fx.id === blurToOpen} onOpened={() => setBlurToOpen(null)}
               readout={blurReadout?.effectId === fx.id ? blurReadout : undefined}
               onEdit={onEditBlur && (enable => onEditBlur(enable ? i : null))}
-              onChange={(label, apply) => update(node => {
+              onChange={(label, apply) => update((node, document) => {
                 const current = node.effects.find(effect => effect.id === fx.id)
-                if (current) apply(current)
+                if (!current) return
+                apply(current)
+                if ((current.gradientBlur || current.inactiveGradientBlur) && document.schemaVersion < 9) document.schemaVersion = 9
+                if (current.colorControls && document.schemaVersion < 17) document.schemaVersion = 17
+                if ((current.kind === 'gaussian-blur' || current.kind === 'motion-blur') && document.schemaVersion < 18) document.schemaVersion = 18
+                if (current.kind === 'zoom-blur' && document.schemaVersion < 19) document.schemaVersion = 19
               }, label)}
               actions={listControls('effects', i)} fillNotice={backdropFillNotice(fx)} /> :
             <StylePropertyRow key={fx.id} sketch={sketchStyles} label={tr(effects[fx.kind])} effect

@@ -10,12 +10,12 @@ import { Canvas } from './Canvas'
 import { Inspector } from './Inspector'
 import { Editor } from './engine'
 import { apply, inverse, worldMatrix } from './geometry'
-import { blank, effect, node, type DesignNode } from './model'
+import { blank, effect, node, paint, type DesignNode } from './model'
 import { PendingEditContext } from './pending-edit-context'
 import { interfacePreference } from './interface-preference'
 import { shortcutPreference } from './shortcut-preference'
 import { readFile } from 'node:fs/promises'
-import init, { forma_decode_json, forma_encode_json } from './generated/design-kernel/design_kernel'
+import init, { forma_decode_json, forma_encode_json, VectorEngine } from './generated/design-kernel/design_kernel'
 
 const bootstrap = await vi.hoisted(async () => {
   // React's input listener is chosen once, when this module first loads.
@@ -394,4 +394,137 @@ test('Sketch adds one motion and zoom effect and preserves angle and canvas orig
   await act(async () => zoom().click())
   expect(fx().zoomBlur?.center).toEqual([0.7, 0.5])
   expect(mount.querySelector('[data-testid="zoom-blur-origin-handle"]')).toBeTruthy()
+})
+
+test('Figma backdrop blur exposes saturation in uniform and progressive modes, promotes legacy schemas cleanly, and renders WASM pixels accurately', async () => {
+  await init({ module_or_path: await readFile(new URL('../public/kernel/design_kernel_bg.wasm', import.meta.url)) })
+  const font = await readFile(new URL('../public/fonts/NotoSansSC.ttf', import.meta.url))
+
+  const legacy = blank('Legacy uniform backdrop')
+  legacy.schemaVersion = 4
+  legacy.rasterProfile = 'figma'
+  const stripes: DesignNode[] = []
+  for (let index = 0; index < 8; index++) {
+    const bar = node('rectangle', index * 12, 0, 12, 64)
+    bar.fills = [paint(index % 2 === 0 ? '#ef4444' : '#3b82f6')]
+    stripes.push(bar)
+    legacy.nodes[bar.id] = bar
+  }
+  const lens = node('rectangle', 12, 12, 72, 40)
+  lens.radii = [10, 10, 10, 10]
+  lens.fills = [{ ...paint('#ffffff'), opacity: 0.12 }]
+  const backdrop = effect('background-blur')
+  backdrop.radius = 6
+  lens.effects = [backdrop]
+  legacy.nodes[lens.id] = lens
+  legacy.pages[0].children = [...stripes.map(s => s.id), lens.id]
+
+  const legacyBytes = forma_encode_json(JSON.stringify(legacy))
+  const legacyDecoded = JSON.parse(forma_decode_json(legacyBytes))
+  expect(legacyDecoded).toEqual(legacy)
+
+  await show([], [])
+  await act(async () => {
+    editor.load(legacy)
+    editor.select([lens.id])
+  })
+  await enterEdit()
+
+  // Untouched legacy uniform backdrop shows saturation=1 without mutating colorControls.
+  expect(field('模糊')!.value).toBe('6')
+  expect(field('饱和度')!.value).toBe('1')
+  expect(editor.authoredDocument.nodes[lens.id].effects[0].colorControls).toBeUndefined()
+  expect(forma_encode_json(JSON.stringify(editor.authoredDocument))).toEqual(legacyBytes)
+
+  // Switch to progressive mode on legacy schema 4 -> promotes to schema 9, keeps saturation visible.
+  await act(async () => button('渐进')!.click())
+  expect(editor.state.doc.schemaVersion).toBe(9)
+  expect(field('饱和度')!.value).toBe('1')
+  await changeField('起点强度', 0)
+  await changeField('终点强度', 10)
+  await changeField('起点 X', 0)
+  await changeField('起点 Y', 20)
+  await changeField('终点 X', 72)
+  await changeField('终点 Y', 20)
+
+  // Adjust saturation -> promotes to schema 17 and persists through FD round-trip.
+  await changeField('饱和度', 0.2)
+  expect(editor.state.doc.schemaVersion).toBe(17)
+  expect(editor.state.doc.nodes[lens.id].effects[0].colorControls?.saturation).toBeCloseTo(0.2, 6)
+  expect(editor.state.doc.nodes[lens.id].effects[0].gradientBlur).toMatchObject({
+    start: [0, 20], end: [72, 20], startCount: 0, endCount: 10,
+  })
+
+  const progressiveFd = forma_encode_json(JSON.stringify(editor.authoredDocument))
+  const reopenedProgressive = JSON.parse(forma_decode_json(progressiveFd))
+  expect(reopenedProgressive.nodes[lens.id].effects[0]).toEqual(editor.authoredDocument.nodes[lens.id].effects[0])
+
+  // Undo all steps restores the exact legacy schema-4 uniform document.
+  while (editor.canUndo) await act(async () => editor.undo())
+  expect(editor.authoredDocument.schemaVersion).toBe(4)
+  expect(editor.authoredDocument.nodes[lens.id].effects[0].gradientBlur).toBeUndefined()
+  expect(editor.authoredDocument.nodes[lens.id].effects[0].colorControls).toBeUndefined()
+  expect(forma_encode_json(JSON.stringify(editor.authoredDocument))).toEqual(legacyBytes)
+
+  while (editor.canRedo) await act(async () => editor.redo())
+  expect(editor.authoredDocument.nodes[lens.id].effects[0].colorControls?.saturation).toBeCloseTo(0.2, 6)
+
+  // Verify production WASM pixel rendering across rounded stripes, rotation, clipping, text, saturation, and glass ordering.
+  const renderDoc = (doc: typeof legacy) => {
+    const engine = new VectorEngine()
+    try {
+      engine.load_font(font)
+      engine.load_document(JSON.stringify(doc))
+      return engine.render_rgba(JSON.stringify({
+        pageId: doc.pages[0].id, width: 96, height: 64,
+        view: { x: 0, y: 0, zoom: 1 }, transparent: true, grid: false, rasterProfile: 'figma',
+      }))
+    } finally {
+      engine.free()
+    }
+  }
+  const px = (buf: Uint8Array, x: number, y: number) => [...buf.subarray((y * 96 + x) * 4, (y * 96 + x + 1) * 4)]
+
+  const progressivePixels = renderDoc(reopenedProgressive)
+  const fullSatDoc = structuredClone(reopenedProgressive)
+  fullSatDoc.nodes[lens.id].effects[0].colorControls.saturation = 1
+  const fullSatPixels = renderDoc(fullSatDoc)
+  expect(progressivePixels).not.toEqual(fullSatPixels)
+  // Sharp start end (x=14) differs from strong blurred end (x=80) across the stripe boundary.
+  expect(px(fullSatPixels, 23, 32)).not.toEqual(px(fullSatPixels, 71, 32))
+
+  // Glass ahead of progressive backdrop-blur takes precedence; reversing order restores progressive backdrop-blur.
+  const glassFx = effect('glass')
+  glassFx.radius = 3
+  const glassFirst = structuredClone(fullSatDoc)
+  glassFirst.nodes[lens.id].effects = [glassFx, glassFirst.nodes[lens.id].effects[0]]
+  const glassOnly = structuredClone(fullSatDoc)
+  glassOnly.nodes[lens.id].effects = [glassFx]
+  expect(renderDoc(glassFirst)).toEqual(renderDoc(glassOnly))
+  const progressiveFirst = structuredClone(fullSatDoc)
+  progressiveFirst.nodes[lens.id].effects = [progressiveFirst.nodes[lens.id].effects[0], glassFx]
+  expect(renderDoc(progressiveFirst)).toEqual(fullSatPixels)
+
+  // Rotated rounded lens inside clipped frame + foreground text above it.
+  const clippedDoc = structuredClone(fullSatDoc)
+  const angle = (16 * Math.PI) / 180
+  const clipFrame = node('frame', 24, 14, 48, 36)
+  clipFrame.clip = true
+  clipFrame.fills = []
+  clipFrame.children = [lens.id]
+  clippedDoc.nodes[lens.id].transform = [Math.cos(angle), Math.sin(angle), -Math.sin(angle), Math.cos(angle), -8, -2]
+  const caption = node('text', 30, 22, 36, 20)
+  caption.text = 'Hi'
+  caption.fontSize = 14
+  caption.fills = [paint('#ffffff')]
+  clippedDoc.nodes[clipFrame.id] = clipFrame
+  clippedDoc.nodes[caption.id] = caption
+  clippedDoc.pages[0].children = [...stripes.map(s => s.id), clipFrame.id, caption.id]
+  const clippedWithText = renderDoc(clippedDoc)
+  const stripesOnlyDoc = structuredClone(clippedDoc)
+  stripesOnlyDoc.nodes[clipFrame.id].visible = false
+  stripesOnlyDoc.nodes[caption.id].visible = false
+  const stripesOnly = renderDoc(stripesOnlyDoc)
+  expect(px(clippedWithText, 20, 32)).toEqual(px(stripesOnly, 20, 32))
+  expect(px(clippedWithText, 75, 32)).toEqual(px(stripesOnly, 75, 32))
 })
