@@ -13,6 +13,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+use tokio::sync::Mutex as AsyncMutex;
 
 #[path = "workspace_reserve.rs"]
 mod reserve;
@@ -301,7 +302,9 @@ enum StartupMode {
 }
 
 pub struct WorkspaceStore {
-    pool: SqlitePool,
+    /// Replaced when a failed full-disk transaction leaves sqlx's depth stuck.
+    /// Callers clone the current pool; they do not keep this lock across I/O.
+    pool: AsyncMutex<SqlitePool>,
     database: PathBuf,
     heads_cache: Mutex<HeadsCache>,
     /// A checkpointed database opened without a reopen reserve. Reads return
@@ -504,7 +507,7 @@ impl WorkspaceStore {
             return Err(error);
         }
         Ok(Self {
-            pool,
+            pool: AsyncMutex::new(pool),
             database: path.to_path_buf(),
             heads_cache: Mutex::new(HeadsCache::default()),
             read_only: false,
@@ -554,7 +557,7 @@ impl WorkspaceStore {
             ));
         }
         Ok(Self {
-            pool,
+            pool: AsyncMutex::new(pool),
             database: path.to_path_buf(),
             heads_cache: Mutex::new(HeadsCache::default()),
             read_only: true,
@@ -701,18 +704,81 @@ impl WorkspaceStore {
         }
         tx.commit().await.map_err(migration_step)
     }
-    pub(crate) fn automation_pool(&self) -> &SqlitePool {
-        &self.pool
+    pub(crate) async fn automation_pool(&self) -> SqlitePool {
+        self.sqlite().await
+    }
+    async fn sqlite(&self) -> SqlitePool {
+        self.pool.lock().await.clone()
+    }
+    /// A full disk can leave sqlx's worker depth above zero after ROLLBACK
+    /// itself fails. The next `BEGIN IMMEDIATE` then reports a nested
+    /// transaction instead of storage full, and the live window cannot save
+    /// again. Replace that connection and retry the begin once.
+    pub(crate) async fn begin_immediate(&self) -> Result<Transaction<'static, Sqlite>> {
+        let started = self.sqlite().await.begin_with("BEGIN IMMEDIATE").await;
+        match started {
+            Ok(tx) => Ok(tx),
+            Err(error) if matches!(error, sqlx::Error::InvalidSavePointStatement) => {
+                self.reconnect_writable().await?;
+                self.sqlite().await.begin_with("BEGIN IMMEDIATE").await.map_err(db)
+            }
+            Err(error) => Err(db(error)),
+        }
+    }
+    async fn reconnect_writable(&self) -> Result<()> {
+        if self.read_only {
+            return Err(no_reopen_reserve());
+        }
+        let options = SqliteConnectOptions::new()
+            .filename(&self.database)
+            .create_if_missing(false)
+            .foreign_keys(true)
+            .busy_timeout(Duration::from_secs(2));
+        let fresh = SqlitePoolOptions::new()
+            .max_connections(1)
+            .min_connections(1)
+            .acquire_timeout(Duration::from_secs(5))
+            .after_connect(|connection, _| {
+                Box::pin(async move {
+                    sqlx::query("PRAGMA synchronous=FULL")
+                        .execute(&mut *connection)
+                        .await?;
+                    sqlx::query("PRAGMA wal_autocheckpoint=1000")
+                        .execute(&mut *connection)
+                        .await?;
+                    Ok(())
+                })
+            })
+            .connect_with(options)
+            .await
+            .map_err(db)?;
+        let journal: String = sqlx::query_scalar("PRAGMA journal_mode=WAL")
+            .fetch_one(&fresh)
+            .await
+            .map_err(db)?;
+        if !journal.eq_ignore_ascii_case("wal") {
+            fresh.close().await;
+            return Err(BackendError::new(
+                "WORKSPACE_ERROR",
+                "WAL journal mode is unavailable; workspace retained",
+            ));
+        }
+        let old = {
+            let mut slot = self.pool.lock().await;
+            std::mem::replace(&mut *slot, fresh)
+        };
+        old.close().await;
+        Ok(())
     }
     pub async fn close(&self) {
         if !self.read_only {
             let _ = self.fold_wal().await;
         }
-        self.pool.close().await;
+        self.sqlite().await.close().await;
     }
     async fn fold_wal(&self) -> Result<()> {
         sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
-            .execute(&self.pool)
+            .execute(&self.sqlite().await)
             .await
             .map_err(db)?;
         Ok(())
@@ -756,7 +822,7 @@ impl WorkspaceStore {
     }
     async fn list_entries(&self, include_deleted: bool) -> Result<Vec<Entry>> {
         let rows = sqlx::query("SELECT r.document_id,r.revision,r.name,r.hash,r.updated_at,r.deleted FROM documents d JOIN revisions r ON r.document_id=d.id AND r.revision=d.head_revision WHERE (? OR r.deleted=0) ORDER BY r.updated_at DESC,d.id LIMIT 10000")
-            .bind(include_deleted).fetch_all(&self.pool).await.map_err(db)?;
+            .bind(include_deleted).fetch_all(&self.sqlite().await).await.map_err(db)?;
         rows.iter().map(entry).collect()
     }
     fn observe_heads(
@@ -827,7 +893,7 @@ impl WorkspaceStore {
         if let Some(revision) = revision {
             validate_revision(revision)?;
         }
-        let mut connection = self.pool.acquire().await.map_err(db)?;
+        let mut connection = self.sqlite().await.acquire().await.map_err(db)?;
         let row = sqlx::query("SELECT r.document_id,r.revision,r.name,r.hash,r.updated_at,r.deleted,r.encoding,CASE WHEN length(r.snapshot)<=? THEN r.snapshot ELSE NULL END AS snapshot FROM revisions r JOIN documents d ON d.id=r.document_id WHERE r.document_id=? AND r.revision=COALESCE(?,d.head_revision)")
             .bind(crate::workspace_snapshot::snapshot_byte_limit() as i64).bind(id).bind(revision).fetch_optional(&mut *connection).await.map_err(db)?.ok_or_else(not_found)?;
         opened(&mut connection, &row).await
@@ -839,7 +905,7 @@ impl WorkspaceStore {
         }
         if sqlx::query_scalar::<_, i64>("SELECT head_revision FROM documents WHERE id=?")
             .bind(id)
-            .fetch_optional(&self.pool)
+            .fetch_optional(&self.sqlite().await)
             .await
             .map_err(db)?
             .is_none()
@@ -847,7 +913,7 @@ impl WorkspaceStore {
             return Err(not_found());
         }
         let rows = sqlx::query("SELECT document_id,revision,name,hash,updated_at,deleted FROM revisions WHERE document_id=? AND (? IS NULL OR revision<?) ORDER BY revision DESC LIMIT ?")
-            .bind(id).bind(before_revision).bind(before_revision).bind(HISTORY_PAGE + 1).fetch_all(&self.pool).await.map_err(db)?;
+            .bind(id).bind(before_revision).bind(before_revision).bind(HISTORY_PAGE + 1).fetch_all(&self.sqlite().await).await.map_err(db)?;
         let has_more = rows.len() > HISTORY_PAGE as usize;
         let entries = rows
             .iter()
@@ -994,7 +1060,7 @@ impl WorkspaceStore {
         sqlx::query_scalar("SELECT revision FROM mutations WHERE mutation_id=? AND document_id=?")
             .bind(mutation)
             .bind(id)
-            .fetch_optional(&self.pool)
+            .fetch_optional(&self.sqlite().await)
             .await
             .map_err(db)
     }
@@ -1019,7 +1085,7 @@ impl WorkspaceStore {
                 .as_bytes(),
         );
         self.require_reopen_reserve().await?;
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_immediate().await?;
         if let Some(replayed) = Self::replay(&mut tx, mutation, &request_hash).await? {
             tx.commit().await.map_err(db)?;
             return Ok(replayed.entry);
@@ -1066,7 +1132,7 @@ impl WorkspaceStore {
                 .unwrap()
                 .as_bytes(),
         );
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_immediate().await?;
         if let Some(replayed) = Self::replay(&mut tx, mutation, &request_hash).await? {
             tx.commit().await.map_err(db)?;
             return Ok(replayed.entry);
@@ -1106,7 +1172,7 @@ impl WorkspaceStore {
                 .unwrap()
                 .as_bytes(),
         );
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let mut tx = self.begin_immediate().await?;
         if let Some(replayed) = Self::replay(&mut tx, mutation, &request_hash).await? {
             tx.commit().await.map_err(db)?;
             return Ok(replayed);
@@ -1199,7 +1265,7 @@ impl WorkspaceStore {
         let peers = if self.require_reopen_reserve().await.is_ok() {
             let time = now()?;
             let bytes = crate::bounded_json(&presence, 256 * 1024, "INVALID_REQUEST")?;
-            let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+            let mut tx = self.begin_immediate().await?;
         sqlx::query("DELETE FROM local_sessions WHERE updated_at < ?")
             .bind(time - 15000)
             .execute(&mut *tx)
@@ -1253,7 +1319,7 @@ impl WorkspaceStore {
         self.require_reopen_reserve().await?;
         sqlx::query("DELETE FROM local_sessions WHERE id=?")
             .bind(id)
-            .execute(&self.pool)
+            .execute(&self.sqlite().await)
             .await
             .map_err(db)?;
         Ok(())
@@ -1297,31 +1363,31 @@ mod autosave_recovery_tests {
         let store = WorkspaceStore::open(&db).await.unwrap();
         let saved = store.commit(&document("consistent"), None, "create-full").await.unwrap();
         sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
-            .execute(&store.pool)
+            .execute(&store.sqlite().await)
             .await
             .unwrap();
         sqlx::query("CREATE TABLE page_fill(payload BLOB NOT NULL)")
-            .execute(&store.pool)
+            .execute(&store.sqlite().await)
             .await
             .unwrap();
         let mode: String = sqlx::query_scalar("PRAGMA journal_mode=DELETE")
-            .fetch_one(&store.pool)
+            .fetch_one(&store.sqlite().await)
             .await
             .unwrap();
         let pages_before: i64 = sqlx::query_scalar("PRAGMA page_count")
-            .fetch_one(&store.pool)
+            .fetch_one(&store.sqlite().await)
             .await
             .unwrap();
         // Clamp to the current file. Further page allocation is SQLITE_FULL.
         let applied: i64 = sqlx::query_scalar("PRAGMA max_page_count=1")
-            .fetch_one(&store.pool)
+            .fetch_one(&store.sqlite().await)
             .await
             .unwrap();
         let mut fills = 0u32;
         let mut fill_error = String::new();
         loop {
             match sqlx::query("INSERT INTO page_fill(payload) VALUES (zeroblob(32))")
-                .execute(&store.pool)
+                .execute(&store.sqlite().await)
                 .await
             {
                 Ok(_) => {
