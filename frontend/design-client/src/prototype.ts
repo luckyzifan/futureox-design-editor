@@ -1,6 +1,6 @@
 import { animation_plan_json } from './generated/design-kernel/design_kernel'
 import { resolvePrototypeMotion } from './prototype-motion'
-import type { DesignDocument, DesignNode } from './model'
+import type { ComponentInstance, DesignDocument, DesignNode } from './model'
 import { variableValue } from './design-system'
 import { evaluate, tick, validateLogicActions, type Expr } from './prototype-logic'
 import { defaultPrototypeStart, invalidatedFlowStarts, type PrototypeFlow } from './prototype-flows'
@@ -50,7 +50,17 @@ export type PrototypeMediaAction =
 export type PrototypeTransitionStyle = 'none'|'dissolve'|'slide-left'|'slide-right'|'slide-top'|'slide-bottom'
 export type PrototypeAction = {
   transitionStyle?: PrototypeTransitionStyle
-  kind: 'navigate' | 'overlay' | 'back' | 'close-overlay' | 'scroll-to' | 'set-variable' | 'if'
+  kind:
+    | 'navigate'
+    | 'overlay'
+    | 'swap-overlay'
+    | 'change-to'
+    | 'open-link'
+    | 'back'
+    | 'close-overlay'
+    | 'scroll-to'
+    | 'set-variable'
+    | 'if'
   expression?: Expr
   thenActions?: PrototypeAction[]
   elseActions?: PrototypeAction[]
@@ -59,16 +69,20 @@ export type PrototypeAction = {
   durationMs?: number
   /** Transition easing, shared with the animation module's curve set. */
   easingCurve?: PrototypeEasing
-  /** Overlay placement for overlay actions (kiwi OverlayPositionType). */
+  /** Overlay placement for overlay and swap-overlay actions (kiwi OverlayPositionType). */
   overlayPosition?: OverlayPosition
+  /** Safe external link URL (`https:`, `http:`, `mailto:`) for `open-link`. */
+  url?: string
+  /** Open confirmed external link in a new tab/window (defaults to true). */
+  openInNewTab?: boolean
   /* Names match the kernel's serde camelCase. The player executes variable
    * transitions, smart-animation gating, scroll and overlay placement;
-   * unsupported media/component actions report an explicit playback error. */
+   * unsupported media actions report an explicit playback error. */
   /** `targetVariable`: id of the variable an action binds. */
   targetVariable?: string
-  /** `targetVariableModeId`: mode the bound variable resolves in. */
+  /** `targetVariableModeId`: mode the bound variable or collection resolves in. */
   targetVariableModeId?: string
-  /** `targetVariableSetId`: variable-set membership (shape-validated only). */
+  /** `targetVariableSetId`: variable-set membership. */
   targetVariableSetId?: string
   /** `targetVariableSetKey`: stable key of a variable set. */
   targetVariableSetKey?: string
@@ -95,6 +109,46 @@ export type PrototypeAction = {
   /** `transitionEasingVar`: variable supplying the easing curve. */
   transitionEasingVar?: string
 }
+/** Normalize and validate an external prototype URL. Only `https://`, `http://`,
+ * and `mailto:` are allowed; `javascript:`, `data:`, `file:`, `blob:`, `vbscript:`,
+ * and custom OS protocol handlers are rejected. */
+export function normalizeSafePrototypeUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.length > 2048 || /[\u0000-\u001f\u007f-\u009f]/.test(trimmed)) return undefined
+  const encoded = trimmed.includes(' ') ? trimmed.replaceAll(' ', '%20') : trimmed
+  if (encoded.length > 2048 || /[\u0000-\u0020\u007f-\u009f]/.test(encoded)) return undefined
+  const colon = encoded.indexOf(':')
+  if (colon <= 0) return undefined
+  const scheme = encoded.slice(0, colon).toLowerCase()
+  const rest = encoded.slice(colon + 1)
+  if (scheme === 'https' || scheme === 'http') {
+    if (!rest.startsWith('//')) return undefined
+    const afterSlashes = rest.slice(2)
+    const end = afterSlashes.search(/[/?#]/)
+    const authority = end === -1 ? afterSlashes : afterSlashes.slice(0, end)
+    if (!authority || authority.startsWith(':') || authority.includes('\\') || /^\.+$/.test(authority)) return undefined
+    const candidate = `${scheme}://${afterSlashes}`
+    try {
+      const parsed = new URL(candidate)
+      if (parsed.protocol !== `${scheme}:` || !parsed.hostname) return undefined
+      return candidate
+    } catch {
+      return undefined
+    }
+  }
+  if (scheme === 'mailto') {
+    if (!rest || rest.startsWith('//')) return undefined
+    const end = rest.search(/[?#]/)
+    const recipient = end === -1 ? rest : rest.slice(0, end)
+    if (!recipient) return undefined
+    return `mailto:${rest}`
+  }
+  return undefined
+}
+export function isSafePrototypeUrl(raw: unknown): raw is string {
+  return typeof raw === 'string' && !/[\u0000-\u0020\u007f-\u009f]/.test(raw) && normalizeSafePrototypeUrl(raw) !== undefined
+}
 export function hasSchemaExtras(a: PrototypeAction): boolean {
   return !!(
     a.targetVariable ||
@@ -119,7 +173,8 @@ export function prototypeNeedsSchema12(doc: DesignDocument): boolean {
   const walk = (actions: PrototypeAction[]): boolean => actions.some(action =>
     action.easingCurve !== undefined || action.overlayPosition !== undefined || hasSchemaExtras(action) ||
     walk(action.thenActions || []) || walk(action.elseActions || []))
-  return Object.values(doc.prototype?.interactions || {}).some(events => events.some(event => walk(event.actions)))
+  return Object.values(doc.prototype?.interactions || {}).some(events =>
+    events.some(event => walk(event.actions) || walk(event.endActions || [])))
 }
 export type Interaction = {
   trigger: PrototypeTrigger
@@ -154,7 +209,7 @@ export function prunePrototypeReferences(before: DesignDocument, after: DesignDo
       const prune = (items: PrototypeAction[]): PrototypeAction[] => items.map(a => a.kind === 'if' ? {...a, thenActions: prune(a.thenActions || []), elseActions: prune(a.elseActions || [])} : a).filter(
         (action) =>
           !(
-            ['navigate', 'overlay', 'scroll-to'].includes(action.kind) &&
+            ['navigate', 'overlay', 'swap-overlay', 'change-to', 'scroll-to'].includes(action.kind) &&
             removed.has(action.target!)
           ),
       )
@@ -170,6 +225,11 @@ export function prunePrototypeReferences(before: DesignDocument, after: DesignDo
     else delete p.interactions[id]
   }
 }
+export type PrototypePendingLink = {
+  url: string
+  openInNewTab: boolean
+  serial: number
+}
 export type PrototypeState = {
   /** Preview-session circuit breaker for timer/navigation cycles. Restart preview to reset. */
   eventCount?: number
@@ -179,6 +239,22 @@ export type PrototypeState = {
   overlays: string[]
   values: Record<string, string | number | boolean>
   modeValues?: Record<string, Record<string, string | number | boolean>>
+  /** Runtime collection mode overrides set by `SET_VARIABLE_MODE` (`set-variable`). */
+  activeModes?: Record<string, string>
+  /** Runtime interactive component variant table: `ownerId` -> `variantComponentId`
+   * for outer instances, or `${ownerId}::${originKey}` -> `variantComponentId`
+   * for nested instances. */
+  instanceStates?: Record<string, string>
+  /** In-place `change-to` transition snapshot (for Smart Animate / Dissolve). */
+  changeToTransition?: {
+    root: string
+    fromStates?: Record<string, string>
+    serial: number
+  }
+  /** Active `while-hovering` / `while-pressing` end actions keyed by hotspot node id. */
+  maintainedInteractions?: Record<string, { trigger: PrototypeTrigger; endActions: PrototypeAction[] }[]>
+  /** Controlled external URL awaiting explicit user confirmation in PrototypePlayer. */
+  pendingLink?: PrototypePendingLink
   overlayPositions?: (OverlayPosition | undefined)[]
   navigation?: { serial: number; preserveScroll: boolean }
   scrollTarget?: string
@@ -346,6 +422,240 @@ export function prototypeFixedViews(doc: DesignDocument, root: string, allowOver
     pageId: base.pageId, ids: fixed, topIds: top,
   }
 }
+function parentMapOf(doc: DesignDocument): Map<string, string> {
+  const parents = new Map<string, string>()
+  for (const page of doc.pages) for (const id of page.children) parents.set(id, page.id)
+  for (const node of Object.values(doc.nodes)) for (const id of node.children) parents.set(id, node.id)
+  return parents
+}
+
+function componentSetOf(doc: DesignDocument, componentId: string, parents = parentMapOf(doc)): DesignNode | undefined {
+  const parentId = parents.get(componentId)
+  const parent = parentId ? doc.nodes[parentId] : undefined
+  return parent?.componentSet ? parent : undefined
+}
+
+function sameComponentFamily(doc: DesignDocument, aId: string, bId: string, parents: Map<string, string>): boolean {
+  if (!doc.nodes[aId]?.component || !doc.nodes[bId]?.component) return false
+  if (aId === bId) return true
+  const setA = componentSetOf(doc, aId, parents)
+  const setB = componentSetOf(doc, bId, parents)
+  return !!setA && setA.id === setB?.id
+}
+
+/** Effective prototype reactions for a rendered layer: direct reactions on the
+ * node itself, reactions on its template placement (`instanceOrigin.source`),
+ * and reactions on its active variant main component (`instance.componentId`). */
+export function effectivePrototypeInteractions(doc: DesignDocument, id: string): Interaction[] {
+  const node = doc.nodes[id]
+  if (!node || !doc.prototype) return doc.prototype?.interactions[id] || []
+  const sources = [id]
+  if (node.instanceOrigin?.source && !sources.includes(node.instanceOrigin.source))
+    sources.push(node.instanceOrigin.source)
+  if (node.instance?.componentId && !sources.includes(node.instance.componentId))
+    sources.push(node.instance.componentId)
+  const out: Interaction[] = []
+  for (const sourceId of sources) {
+    const list = doc.prototype.interactions[sourceId]
+    if (list?.length) out.push(...list)
+  }
+  return out
+}
+
+function semanticTemplatePaths(doc: DesignDocument, rootId: string): Map<string, string> {
+  const result = new Map<string, string>()
+  const walk = (id: string, path: string) => {
+    const n = doc.nodes[id]
+    if (!n) return
+    result.set(path, id)
+    if (id !== rootId && n.instance) return
+    const counts = new Map<string, number>()
+    for (const childId of n.children) {
+      const child = doc.nodes[childId]
+      if (!child) continue
+      const label = `${child.kind}:${child.name}`
+      const idx = counts.get(label) || 0
+      counts.set(label, idx + 1)
+      walk(childId, `${path}/${label}#${idx}`)
+    }
+  }
+  walk(rootId, '')
+  return result
+}
+
+function templateLayerKey(doc: DesignDocument, rootId: string, nodeId: string): string {
+  if (nodeId === rootId) return '$root'
+  const n = doc.nodes[nodeId]
+  if (n.instanceOrigin) {
+    const owner = doc.nodes[n.instanceOrigin.owner]
+    return `${owner.componentKey || owner.id}/${n.instanceOrigin.key}`
+  }
+  return n.componentKey || nodeId
+}
+
+function semanticKeyRemap(doc: DesignDocument, fromComponentId: string, toComponentId: string): Map<string, string> {
+  const map = new Map<string, string>()
+  if (!doc.nodes[fromComponentId]?.component || !doc.nodes[toComponentId]?.component) return map
+  const fromPaths = semanticTemplatePaths(doc, fromComponentId)
+  const toPaths = semanticTemplatePaths(doc, toComponentId)
+  for (const [path, fromNodeId] of fromPaths) {
+    const toNodeId = toPaths.get(path)
+    if (!toNodeId) continue
+    map.set(templateLayerKey(doc, fromComponentId, fromNodeId), templateLayerKey(doc, toComponentId, toNodeId))
+  }
+  return map
+}
+
+function remapVariantInstance(doc: DesignDocument, spec: ComponentInstance, targetId: string): ComponentInstance {
+  const next = structuredClone(spec)
+  const oldComp = doc.nodes[spec.componentId]
+  const freshComp = doc.nodes[targetId]
+  if (!freshComp?.component) return next
+  next.componentId = targetId
+  if (spec.slotContents) {
+    next.slotContents = {}
+    for (const [slotId, roots] of Object.entries(spec.slotContents)) {
+      const slots = freshComp.component.slots || {}
+      const matching = slots[slotId]
+        ? [slotId]
+        : Object.keys(slots).filter(k => slots[k].name === oldComp?.component?.slots?.[slotId]?.name)
+      if (matching.length === 1 && !next.slotContents[matching[0]]) next.slotContents[matching[0]] = [...roots]
+    }
+  }
+  if (oldComp?.component) {
+    const keyMap = semanticKeyRemap(doc, oldComp.id, targetId)
+    const moves: Array<{ from: string; to: string; value: Record<string, unknown> }> = []
+    for (const [fromKey, toKey] of keyMap) {
+      for (const [existingKey, fields] of Object.entries(spec.overrides)) {
+        if (existingKey === fromKey) {
+          moves.push({ from: existingKey, to: toKey, value: fields })
+        } else if (fromKey !== '$root' && existingKey.startsWith(`${fromKey}/`)) {
+          moves.push({ from: existingKey, to: `${toKey}${existingKey.slice(fromKey.length)}`, value: fields })
+        }
+      }
+    }
+    for (const m of moves) if (m.from !== m.to) delete next.overrides[m.from]
+    for (const m of moves) next.overrides[m.to] = structuredClone(m.value)
+    const propMoves: Array<{ from: string; to: string; value: string | boolean }> = []
+    for (const [oldPropId, prop] of Object.entries(oldComp.component.properties)) {
+      const targetPropId = Object.entries(freshComp.component.properties).find(
+        ([, q]) => q.name === prop.name && q.kind === prop.kind,
+      )?.[0]
+      if (targetPropId && Object.hasOwn(spec.propertyValues, oldPropId))
+        propMoves.push({ from: oldPropId, to: targetPropId, value: spec.propertyValues[oldPropId] })
+    }
+    for (const m of propMoves) if (m.from !== m.to) delete next.propertyValues[m.from]
+    for (const m of propMoves) next.propertyValues[m.to] = m.value
+  }
+  return next
+}
+
+function templateSubtreeNode(doc: DesignDocument, componentId: string, keyPath: string): DesignNode | undefined {
+  let currentComponent = componentId
+  const segments = keyPath.split('/')
+  let found: DesignNode | undefined
+  for (let idx = 0; idx < segments.length; idx++) {
+    const segment = segments[idx]
+    const root = doc.nodes[currentComponent]
+    if (!root) return undefined
+    let matched: DesignNode | undefined
+    const search = (nodeId: string) => {
+      for (const childId of doc.nodes[nodeId]?.children || []) {
+        const child = doc.nodes[childId]
+        if (!child) continue
+        if ((child.componentKey || child.id) === segment) {
+          matched = child
+          return
+        }
+        if (!child.instance) search(childId)
+        if (matched) return
+      }
+    }
+    search(currentComponent)
+    if (!matched) return undefined
+    found = matched
+    if (idx + 1 < segments.length) {
+      if (!matched.instance) return undefined
+      currentComponent = matched.instance.componentId
+    }
+  }
+  return found
+}
+
+function resetFrameInteractiveStates(doc: DesignDocument, state: PrototypeState, roots: string[]) {
+  if (!state.instanceStates || !Object.keys(state.instanceStates).length) return
+  const descendants = new Set<string>()
+  const visit = (id: string) => {
+    if (!id || descendants.has(id) || !doc.nodes[id]) return
+    descendants.add(id)
+    for (const childId of doc.nodes[id].children) visit(childId)
+  }
+  for (const root of roots) visit(root)
+  for (const key of Object.keys(state.instanceStates)) {
+    const sep = key.indexOf('::')
+    const ownerId = sep === -1 ? key : key.slice(0, sep)
+    if (descendants.has(ownerId)) delete state.instanceStates[key]
+  }
+  if (!Object.keys(state.instanceStates).length) delete state.instanceStates
+}
+
+function resolveChangeToTargetInstance(
+  doc: DesignDocument,
+  triggeredId: string,
+  targetVariantId: string,
+): { stateKey: string; ownerId: string; originKey?: string; previousVariantId: string } {
+  if (!doc.nodes[targetVariantId]?.component) throw new Error('交互组件目标变体不存在')
+  const parents = parentMapOf(doc)
+  let at: string | undefined = triggeredId
+  while (at && doc.nodes[at]) {
+    const candidate = doc.nodes[at]
+    if (candidate.instance && sameComponentFamily(doc, candidate.instance.componentId, targetVariantId, parents)) {
+      if (candidate.instanceOrigin) {
+        return {
+          stateKey: `${candidate.instanceOrigin.owner}::${candidate.instanceOrigin.key}`,
+          ownerId: candidate.instanceOrigin.owner,
+          originKey: candidate.instanceOrigin.key,
+          previousVariantId: candidate.instance.componentId,
+        }
+      }
+      return {
+        stateKey: candidate.id,
+        ownerId: candidate.id,
+        previousVariantId: candidate.instance.componentId,
+      }
+    }
+    at = parents.get(at)
+  }
+  throw new Error('当前图层不属于目标变体所在的组件集实例')
+}
+
+export function endPrototypeMaintainedTrigger(
+  doc: DesignDocument,
+  state: PrototypeState,
+  id: string,
+  trigger: 'while-hovering' | 'while-pressing',
+): PrototypeState {
+  const recorded = state.maintainedInteractions?.[id]?.filter(entry => entry.trigger === trigger)
+  const fallback = !recorded?.length
+    ? effectivePrototypeInteractions(prototypeDocument(doc, state), id)
+        .filter(interaction => interaction.trigger === trigger && interaction.endActions?.length)
+        .map(interaction => ({ trigger, endActions: interaction.endActions! }))
+    : undefined
+  const entries = recorded?.length ? recorded : fallback
+  if (!entries?.length) return state
+  let current = structuredClone(state)
+  if (current.maintainedInteractions?.[id]) {
+    const remaining = current.maintainedInteractions[id].filter(entry => entry.trigger !== trigger)
+    if (remaining.length) current.maintainedInteractions[id] = remaining
+    else delete current.maintainedInteractions[id]
+    if (!Object.keys(current.maintainedInteractions).length) delete current.maintainedInteractions
+  }
+  for (const entry of entries) {
+    current = prototypeEvent(doc, current, id, trigger, { trigger, actions: entry.endActions })
+  }
+  return current
+}
+
 export function initialPrototype(doc: DesignDocument, preferred?: string, pageId?: string): PrototypeState {
   const current = defaultPrototypeStart(doc, preferred, pageId)
   if (!current || !doc.nodes[current]) throw new Error('请先创建画板并设置原型起点')
@@ -363,7 +673,9 @@ export function prototypeEvent(
   const next = structuredClone(state)
   let applied = false
   const budget = { steps: 0 }
-  for (const e of only ? [only] : doc.prototype?.interactions[id] || []) {
+  const initialLiveDoc = prototypeDocument(doc, next)
+  const candidates = only ? [only] : effectivePrototypeInteractions(initialLiveDoc, id)
+  for (const e of candidates) {
     if (!interactionMatches(e, trigger, input?.key, !!only)) continue
     if (e.condition) {
       const s = doc.designSystem
@@ -379,25 +691,24 @@ export function prototypeEvent(
       next.transitionEasing = undefined
       next.transitionStyle = undefined
       next.transitionFrom = undefined
+      next.changeToTransition = undefined
       applied = true
     }
+    const synthesizedEndActions: PrototypeAction[] = []
     const execute = (actions: PrototypeAction[]) => { for (const authored of actions) {
       tick(budget)
       const read = (id: string) => variableValue(prototypeDocument(doc, next).designSystem!, id)
       if (authored.mediaAction || authored.mediaSkipByAmount !== undefined || authored.mediaSkipToTime !== undefined) throw new Error('当前原型画布不支持媒体播放动作，请移除媒体命令后重试')
-      if (authored.transitionResetInteractiveComponents) throw new Error('当前原型画布不支持重置交互组件状态')
       if (authored.kind === 'if') { execute(evaluate(authored.expression!, read, budget) === true ? authored.thenActions! : authored.elseActions!); continue }
       const a = authored.expression ? { ...authored, value: evaluate(authored.expression, read, budget) } : authored
       if (a.mediaAction || a.mediaSkipByAmount !== undefined || a.mediaSkipToTime !== undefined)
         throw new Error('当前原型画布不支持媒体播放动作，请移除媒体命令后重试')
-      if (a.transitionResetInteractiveComponents)
-        throw new Error('当前原型画布不支持重置交互组件状态')
       const variable = (id: string) => {
         const system = prototypeDocument(doc, next).designSystem
         if (!system) throw new Error('过渡变量不存在')
         return variableValue(system, id)
       }
-      if (['navigate', 'back', 'overlay', 'scroll-to'].includes(a.kind)) {
+      if (['navigate', 'back', 'overlay', 'swap-overlay', 'change-to', 'scroll-to'].includes(a.kind)) {
         const authoredDuration = a.transitionDurationVar ? variable(a.transitionDurationVar) : a.durationMs
         if (authoredDuration !== undefined && (typeof authoredDuration !== 'number' || !Number.isFinite(authoredDuration) || authoredDuration < 0 || authoredDuration > 10000))
           throw new Error('过渡时长变量必须为 0–10000 毫秒')
@@ -408,13 +719,18 @@ export function prototypeEvent(
         next.transitionEasing = motion.easing
       }
       const navigate = (target: string, style = a.transitionStyle) => {
-        next.transitionFrom = next.current
+        const departing = next.current
+        if (a.transitionResetInteractiveComponents === true) {
+          resetFrameInteractiveStates(doc, next, [departing, target])
+        }
+        next.transitionFrom = departing
+        next.changeToTransition = undefined
         next.transitionStyle = style
         next.transitionSerial = (next.transitionSerial ?? 0) + 1
         if (style === 'none') next.transitionMs = 0
         next.transitionFallback = undefined
         const planned = style || a.transitionShouldSmartAnimate === false
-          ? undefined : planTransition(doc, next.current, target)
+          ? undefined : planTransition(prototypeDocument(doc, next), departing, target)
         next.transition = planned
         if (!planned && !style && a.transitionShouldSmartAnimate !== false && next.transitionMs > 0)
           next.transitionFallback = 'opacity'
@@ -424,7 +740,7 @@ export function prototypeEvent(
         next.navigation = { serial: (next.navigation?.serial ?? 0) + 1,
           preserveScroll: a.transitionPreserveScroll === true && a.transitionResetScrollPosition !== true }
       }
-      if (['navigate', 'overlay', 'scroll-to'].includes(a.kind) && !doc.nodes[a.target || ''])
+      if (['navigate', 'overlay', 'swap-overlay', 'change-to', 'scroll-to'].includes(a.kind) && !doc.nodes[a.target || ''])
         throw new Error('原型目标已删除')
       switch (a.kind) {
         case 'navigate':
@@ -448,19 +764,116 @@ export function prototypeEvent(
           break
         case 'overlay':
           if (next.overlays.length >= 16) throw new Error('弹层超过 16 层')
+          if (a.transitionResetInteractiveComponents === true) resetFrameInteractiveStates(doc, next, [a.target!])
           next.overlays.push(a.target!)
           ;(next.overlayPositions ??= []).push(a.overlayPosition)
           break
+        case 'swap-overlay': {
+          const previousTop = next.overlays[next.overlays.length - 1]
+          if (a.transitionResetInteractiveComponents === true) {
+            resetFrameInteractiveStates(doc, next, previousTop ? [previousTop, a.target!] : [a.target!])
+          }
+          if (next.overlays.length > 0) {
+            const topIndex = next.overlays.length - 1
+            const inheritedPosition = next.overlayPositions?.[topIndex]
+            next.overlays[topIndex] = a.target!
+            const positions = (next.overlayPositions ??= Array.from({ length: next.overlays.length }, () => undefined))
+            while (positions.length < next.overlays.length) positions.push(undefined)
+            positions[topIndex] = a.overlayPosition ?? inheritedPosition
+          } else {
+            next.overlays.push(a.target!)
+            ;(next.overlayPositions ??= []).push(a.overlayPosition)
+          }
+          next.transitionStyle = a.transitionStyle
+          if (a.transitionStyle === 'none') next.transitionMs = 0
+          next.transitionSerial = (next.transitionSerial ?? 0) + 1
+          break
+        }
         case 'close-overlay':
           next.overlays.pop()
           next.overlayPositions?.pop()
           break
+        case 'change-to': {
+          const beforeStates = next.instanceStates ? structuredClone(next.instanceStates) : undefined
+          const beforeDoc = prototypeDocument(doc, next)
+          const resolved = resolveChangeToTargetInstance(beforeDoc, id, a.target!)
+          const states = (next.instanceStates ??= {})
+          // Migrate nested interactive states owned by this outer instance across variant key maps.
+          if (!resolved.originKey && resolved.previousVariantId !== a.target!) {
+            const keyMap = semanticKeyRemap(doc, resolved.previousVariantId, a.target!)
+            const prefix = `${resolved.ownerId}::`
+            const moves: Array<[string, string, string]> = []
+            for (const [k, val] of Object.entries(states)) {
+              if (!k.startsWith(prefix)) continue
+              const subKey = k.slice(prefix.length)
+              const [head, ...rest] = subKey.split('/')
+              const mappedHead = keyMap.get(head)
+              if (mappedHead && mappedHead !== head) {
+                moves.push([k, `${prefix}${[mappedHead, ...rest].join('/')}`, val])
+              }
+            }
+            for (const [oldK] of moves) delete states[oldK]
+            for (const [, newK, val] of moves) states[newK] = val
+          }
+          states[resolved.stateKey] = a.target!
+          if (!only && (trigger === 'while-hovering' || trigger === 'while-pressing') && !e.endActions?.length && resolved.previousVariantId !== a.target!) {
+            synthesizedEndActions.push({
+              kind: 'change-to',
+              target: resolved.previousVariantId,
+              ...(a.transitionStyle ? { transitionStyle: a.transitionStyle } : {}),
+              ...(a.durationMs !== undefined ? { durationMs: a.durationMs } : {}),
+              ...(a.easingCurve ? { easingCurve: a.easingCurve } : {}),
+              ...(a.transitionShouldSmartAnimate !== undefined ? { transitionShouldSmartAnimate: a.transitionShouldSmartAnimate } : {}),
+            })
+          }
+          const style = a.transitionStyle
+          next.transitionStyle = style
+          next.transitionFrom = undefined
+          if (style === 'none') next.transitionMs = 0
+          next.transitionSerial = (next.transitionSerial ?? 0) + 1
+          next.transitionFallback = undefined
+          const activeRoot = next.overlays[next.overlays.length - 1] ?? next.current
+          if (resolved.previousVariantId !== a.target! && next.transitionMs > 0) {
+            next.changeToTransition = { root: activeRoot, fromStates: beforeStates, serial: next.transitionSerial }
+            if (!style && a.transitionShouldSmartAnimate !== false) {
+              const afterDoc = prototypeDocument(doc, next)
+              const planned = planTransitionPair(beforeDoc, afterDoc, resolved.previousVariantId, a.target!)
+              next.transition = planned
+              if (!planned) next.transitionFallback = 'opacity'
+            } else {
+              next.transition = undefined
+            }
+          } else {
+            next.changeToTransition = undefined
+            next.transition = undefined
+          }
+          break
+        }
+        case 'open-link': {
+          const safeUrl = normalizeSafePrototypeUrl(a.url)
+          if (!safeUrl) throw new Error('外部链接仅支持 http、https 或 mailto 协议')
+          next.pendingLink = {
+            url: safeUrl,
+            openInNewTab: a.openInNewTab !== false,
+            serial: (next.pendingLink?.serial ?? 0) + 1,
+          }
+          break
+        }
         case 'scroll-to':
           next.scrollTarget = a.target
           next.scrollRequest = (next.scrollRequest ?? 0) + 1
           break
         case 'set-variable': {
-          const target = a.targetVariable || a.targetVariableData?.id || a.target!
+          const varTarget = a.targetVariable || a.targetVariableData?.id || a.target
+          const mode = a.targetVariableModeId || a.targetVariableData?.modeId
+          const collectionId = a.targetVariableSetId || a.targetVariableSetKey
+          if (!varTarget && a.value === undefined && mode && collectionId) {
+            const collection = doc.designSystem?.collections[collectionId]
+            if (!collection || !collection.modes.includes(mode)) throw new Error('原型变量模式不存在')
+            ;(next.activeModes ??= {})[collectionId] = mode
+            break
+          }
+          const target = varTarget!
           const v = doc.designSystem?.variables[target]
           if (!v || a.value === undefined)
             throw new Error('原型变量无效')
@@ -469,7 +882,6 @@ export function prototypeEvent(
             (v.kind === 'easing' && !isPrototypeEasing(a.value)) ||
             (v.kind === 'boolean' && typeof a.value !== 'boolean') ||
             (['string', 'color'].includes(v.kind) && typeof a.value !== 'string')) throw new Error('原型变量值类型不匹配')
-          const mode = a.targetVariableModeId || a.targetVariableData?.modeId
           if (mode) {
             if (!doc.designSystem!.collections[v.collection].modes.includes(mode)) throw new Error('原型变量模式不存在')
             const modes = (next.modeValues ??= {})
@@ -480,6 +892,15 @@ export function prototypeEvent(
       }
     } }
     execute(e.actions)
+    if (!only && (trigger === 'while-hovering' || trigger === 'while-pressing')) {
+      const endActions = e.endActions?.length ? e.endActions : synthesizedEndActions
+      if (endActions.length) {
+        const list = ((next.maintainedInteractions ??= {})[id] ??= [])
+        const filtered = list.filter(entry => entry.trigger !== trigger)
+        filtered.push({ trigger, endActions: structuredClone(endActions) })
+        next.maintainedInteractions[id] = filtered
+      }
+    }
   }
   if (applied) next.eventCount = (state.eventCount ?? 0) + 1
   return applied ? next : state
@@ -488,9 +909,12 @@ export function prototypeEvent(
  * without the wasm module the transition simply carries no plan and the
  * player falls back to its CSS enter animation). */
 function planTransition(doc: DesignDocument, from: string, to: string) {
-  if (from === to || !doc.nodes[from] || !doc.nodes[to]) return undefined
+  return planTransitionPair(doc, doc, from, to)
+}
+function planTransitionPair(beforeDoc: DesignDocument, afterDoc: DesignDocument, from: string, to: string) {
+  if (from === to || !beforeDoc.nodes[from] || !afterDoc.nodes[to]) return undefined
   try {
-    const plan = JSON.parse(animation_plan_json(JSON.stringify(doc), JSON.stringify(doc), from, to))
+    const plan = JSON.parse(animation_plan_json(JSON.stringify(beforeDoc), JSON.stringify(afterDoc), from, to))
     if (!plan || !Array.isArray(plan.magicMove) || !Array.isArray(plan.dissolveStart) || !Array.isArray(plan.dissolveEnd)) return undefined
     return {
       from, to,
@@ -506,18 +930,129 @@ function planTransition(doc: DesignDocument, from: string, to: string) {
 }
 
 export function prototypeDocument(doc: DesignDocument, state: PrototypeState): DesignDocument {
-  if (!doc.designSystem || (!Object.keys(state.values).length && !Object.keys(state.modeValues || {}).length)) return doc
-  const result = { ...doc, designSystem: structuredClone(doc.designSystem) }
-  for (const [id, value] of Object.entries(state.values)) {
-    const v = result.designSystem.variables[id]
-    if (!v) throw new Error('原型变量不存在')
-    const c = result.designSystem.collections[v.collection]
-    v.values[result.designSystem.activeModes[v.collection] || c.defaultMode] = value
+  const hasVarOverrides = !!doc.designSystem && (
+    Object.keys(state.values).length > 0 ||
+    Object.keys(state.modeValues || {}).length > 0 ||
+    Object.keys(state.activeModes || {}).length > 0
+  )
+  const instanceEntries = Object.entries(state.instanceStates || {})
+  if (!hasVarOverrides && !instanceEntries.length) return doc
+  let nodes = doc.nodes
+  let designSystem = doc.designSystem
+  if (hasVarOverrides && designSystem) {
+    designSystem = structuredClone(designSystem)
+    if (state.activeModes) Object.assign(designSystem.activeModes, state.activeModes)
+    for (const [id, value] of Object.entries(state.values)) {
+      const v = designSystem.variables[id]
+      if (!v) throw new Error('原型变量不存在')
+      const c = designSystem.collections[v.collection]
+      v.values[designSystem.activeModes[v.collection] || c.defaultMode] = value
+    }
+    for (const [id, modes] of Object.entries(state.modeValues || {})) {
+      const variable = designSystem.variables[id]
+      if (!variable) throw new Error('原型变量不存在')
+      Object.assign(variable.values, modes)
+    }
   }
-  for (const [id, modes] of Object.entries(state.modeValues || {})) {
-    const variable = result.designSystem.variables[id]
-    if (!variable) throw new Error('原型变量不存在')
-    Object.assign(variable.values, modes)
+  if (instanceEntries.length) {
+    nodes = { ...doc.nodes }
+    // 1. Apply outer instance variant switches first so nested keys resolve against the active outer variant.
+    for (const [key, targetVariantId] of instanceEntries) {
+      if (key.includes('::')) continue
+      const owner = nodes[key]
+      const targetComp = nodes[targetVariantId]
+      if (!owner?.instance || owner.instanceOrigin || !targetComp?.component) continue
+      if (owner.instance.componentId === targetVariantId) continue
+      for (const oldSlot of Object.keys(owner.instance.slotContents || {})) {
+        const oldSlotKey = nodes[owner.instance.componentId]?.component?.slots?.[oldSlot]?.targetKey
+        const newSlots = targetComp.component.slots || {}
+        const newSlot = newSlots[oldSlot]
+          ? oldSlot
+          : Object.keys(newSlots).find(s => newSlots[s].name === nodes[owner.instance!.componentId]?.component?.slots?.[oldSlot]?.name)
+        const newSlotKey = newSlot && targetComp.component.slots?.[newSlot]?.targetKey
+        if (oldSlotKey && newSlotKey && oldSlotKey !== newSlotKey) {
+          for (const [nodeId, candidate] of Object.entries(nodes)) {
+            if (candidate.instanceOrigin?.owner === key && candidate.instanceOrigin.key === oldSlotKey) {
+              nodes[nodeId] = { ...candidate, instanceOrigin: { ...candidate.instanceOrigin, key: newSlotKey } }
+            }
+          }
+        }
+      }
+      const remapped = remapVariantInstance({ ...doc, nodes }, owner.instance, targetVariantId)
+      nodes[key] = {
+        ...owner,
+        width: remapped.overrides.$root?.width !== undefined ? Number(remapped.overrides.$root.width) : targetComp.width,
+        height: remapped.overrides.$root?.height !== undefined ? Number(remapped.overrides.$root.height) : targetComp.height,
+        instance: remapped,
+      }
+    }
+    // 2. Apply nested instance variant switches (`ownerId::originKey` -> `targetVariantId`).
+    for (const [key, targetVariantId] of instanceEntries) {
+      const sep = key.indexOf('::')
+      if (sep === -1) continue
+      const ownerId = key.slice(0, sep)
+      const originKey = key.slice(sep + 2)
+      const owner = nodes[ownerId]
+      const targetComp = nodes[targetVariantId]
+      if (!owner?.instance || owner.instanceOrigin || !targetComp?.component || !originKey) continue
+      const templateSlot = templateSubtreeNode({ ...doc, nodes }, owner.instance.componentId, originKey)
+      if (!templateSlot?.instance) continue
+      const currentNestedId =
+        typeof owner.instance.overrides[originKey]?.swapComponent === 'string'
+          ? (owner.instance.overrides[originKey].swapComponent as string)
+          : templateSlot.instance.componentId
+      const instanceCopy = structuredClone(owner.instance)
+      if (currentNestedId !== targetVariantId) {
+        const subSpec: ComponentInstance = {
+          componentId: currentNestedId,
+          overrides: {},
+          propertyValues: structuredClone(
+            (instanceCopy.overrides[originKey]?.propertyValues as Record<string, string | boolean> | undefined) || {},
+          ),
+        }
+        for (const [ovKey, ovFields] of Object.entries(instanceCopy.overrides)) {
+          if (ovKey === originKey || ovKey.startsWith(`${originKey}/`)) {
+            const rel = ovKey === originKey ? '$root' : ovKey.slice(originKey.length + 1)
+            const copy = structuredClone(ovFields)
+            if (rel === '$root') {
+              delete copy.swapComponent
+              delete copy.propertyValues
+            }
+            if (Object.keys(copy).length) subSpec.overrides[rel] = copy
+          }
+        }
+        const remappedSub = remapVariantInstance({ ...doc, nodes }, subSpec, targetVariantId)
+        for (const ovKey of Object.keys(instanceCopy.overrides)) {
+          if (ovKey === originKey || ovKey.startsWith(`${originKey}/`)) delete instanceCopy.overrides[ovKey]
+        }
+        for (const [relKey, ovFields] of Object.entries(remappedSub.overrides)) {
+          const fullKey = relKey === '$root' ? originKey : `${originKey}/${relKey}`
+          instanceCopy.overrides[fullKey] = ovFields
+        }
+        instanceCopy.overrides[originKey] = {
+          ...instanceCopy.overrides[originKey],
+          swapComponent: targetVariantId,
+          ...(Object.keys(remappedSub.propertyValues).length ? { propertyValues: remappedSub.propertyValues } : {}),
+        }
+      } else {
+        instanceCopy.overrides[originKey] = {
+          ...instanceCopy.overrides[originKey],
+          swapComponent: targetVariantId,
+        }
+      }
+      nodes[ownerId] = { ...owner, instance: instanceCopy }
+      // Also update any currently materialized nested instance root in `nodes` so pre-layout callers observe the active variant immediately.
+      for (const [nodeId, candidate] of Object.entries(nodes)) {
+        if (candidate.instanceOrigin?.owner === ownerId && candidate.instanceOrigin.key === originKey && candidate.instance) {
+          nodes[nodeId] = {
+            ...candidate,
+            width: targetComp.width,
+            height: targetComp.height,
+            instance: { ...candidate.instance, componentId: targetVariantId },
+          }
+        }
+      }
+    }
   }
-  return result
+  return { ...doc, ...(designSystem ? { designSystem } : {}), nodes }
 }
