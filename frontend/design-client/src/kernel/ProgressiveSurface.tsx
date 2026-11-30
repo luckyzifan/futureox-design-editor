@@ -45,7 +45,7 @@ import { ResidentCompositeSurface, type ProjectedPageOverview } from './Resident
 import { isolatedSrgbBoard } from './page-translation'
 import { clippedBoardPrefetch, clippedBoardSource, clippedCommitTiles, tileOnBoardLattice } from './clipped-board-drag'
 import { PresentationOwnership } from './presentation-ownership'
-import { PageResidencyCache, pageResidencyScope, selectBoundedPageResidents } from './page-residency-cache'
+import { PageResidencyCache, pageResidencyScope, prioritizePageResidents } from './page-residency-cache'
 import { BitmapRetirement } from './bitmap-retirement'
 import { estimatedTileResidencyBytes, TileResidencyLedger, PAGE_MEMORY_POLICIES, pageResidencyBudget } from './page-memory-policy'
 import { useRenderMemoryTier } from '../page-memory-preference'
@@ -63,6 +63,7 @@ import { prioritizeUncoveredTiles } from './coverage-priority'
 import { selectCoverageUnderlay, selectSharperCoverage } from './coverage-stack'
 import {
   prioritizeTileFill,
+  rafTileFrameDriver,
   TileFillScheduler,
   tileFrameBudgetOptionsFromHost,
   type TileFillCounters,
@@ -443,6 +444,8 @@ export function ProgressiveSurfaceImpl(
       ...(heldDisplay.current?.residents.values() || [])])
   }, estimatedTileResidencyBytes))
   const pageOwner = useRef({ document: doc, pageId, scope: '' })
+  const outgoingCamera = useRef({ document: doc, pageId, view, width, height, renderScale: view.zoom })
+  const presentationWaiters = useRef<Array<() => void>>([])
   const desired = useRef<string[]>([])
   const activePlanKey = useRef('')
   const overviewKeys = useRef(new Set<string>())
@@ -1025,17 +1028,30 @@ export function ProgressiveSurfaceImpl(
             const tile = tileRef.current.get(key)
             return tile ? [tile] : []
           }) : []
+      const priorCamera = outgoingCamera.current.document === doc && outgoingCamera.current.pageId === old.pageId
+        ? outgoingCamera.current
+        : heldDisplay.current?.document === doc && heldDisplay.current.pageId === old.pageId
+          ? { view: heldDisplay.current.view, width: heldDisplay.current.width, height: heldDisplay.current.height, renderScale: heldDisplay.current.rasterScale }
+          : activePlan.current?.document === doc && activePlan.current.pageId === old.pageId
+            ? { view: activePlan.current.view, width: activePlan.current.width, height: activePlan.current.height, renderScale: activePlan.current.rasterScale }
+            : undefined
+      const priorViewport = priorCamera && priorCamera.width > 0 && priorCamera.height > 0 && priorCamera.view.zoom > 0
+        ? {
+            x: -priorCamera.view.x / priorCamera.view.zoom,
+            y: -priorCamera.view.y / priorCamera.view.zoom,
+            width: priorCamera.width / priorCamera.view.zoom,
+            height: priorCamera.height / priorCamera.view.zoom,
+          }
+        : undefined
       const retain = candidates.length
-        ? selectBoundedPageResidents(
+        ? prioritizePageResidents({
             candidates,
-            [
-              outgoingDisplayed,
-              outgoingPlan,
-              candidates.filter(tile => tile.overview && !tile.viewportPreview),
-              [...candidates].reverse().filter(tile => !tile.viewportPreview && !tile.lod),
-            ],
-            pageResidency.limit,
-          )
+            displayed: outgoingDisplayed,
+            activePlan: outgoingPlan,
+            viewport: priorViewport,
+            scale: priorCamera?.renderScale,
+            byteLimit: pageResidency.limit,
+          })
         : []
       if (retain.length) pageResidency.store(old.pageId, retain,
         estimatedTileResidencyBytes(retain))
@@ -1059,6 +1075,9 @@ export function ProgressiveSurfaceImpl(
     }
     pageOwner.current = { document: doc, pageId, scope: pageScope }
   }, [identity, doc, pageScope, contract.revision, dropTiles, pageResidency])
+  useLayoutEffect(() => {
+    outgoingCamera.current = { document: doc, pageId, view, width, height, renderScale }
+  }, [doc, pageId, view.x, view.y, view.zoom, width, height, renderScale])
   useEffect(() => {
     const c = client.current
     if (!c || width <= 0 || height <= 0) return
@@ -1410,7 +1429,7 @@ export function ProgressiveSurfaceImpl(
     const request = async (plan: RasterTile[], preparePlan: RasterTile[],
       prefetch: { rim: RasterTile[]; cacheLimitSkipped: number; protect?: boolean }, bootstrapCoverage?: () => Promise<void>,
 focus?: SurfaceProps['overview'],
-      clippedCommit = false) => {
+      clippedCommit = false, deferPrefetch = false) => {
       const orderVisibleWork = (tiles: RasterTile[], priorities?: Map<RasterTile, import('./tile-cache').TileFillPriority>) => {
         const residents = [...tileRef.current.values()].filter(tile => tile.document === doc &&
           tile.revision === contract.revision && ready.current.has(tile.key))
@@ -1565,7 +1584,7 @@ focus?: SurfaceProps['overview'],
       // geometrically outside the viewport, so the scheduler's two phases
       // deliver every on-screen tile first and pace the rim with the budget.
       activeFill.current?.cancel()
-      const scheduler = new TileFillScheduler({
+      const createScheduler = (base?: TileFillCounters) => new TileFillScheduler({
         submit: async tiles => {
           // Batch protocol/serialization overhead. The worker yields at every
           // completed tile for latest poses and cancellation of stale cameras.
@@ -1581,25 +1600,38 @@ focus?: SurfaceProps['overview'],
         viewport,
         budget: tileFrameBudgetOptionsFromHost(),
         onCutoff: (reason, counters) => {
-          scheduleCounters.current = { ...counters, cutoffs: { ...counters.cutoffs } }
-          // TODO(telemetry): no centralized telemetry sink exists on this
-          // surface yet; counters surface through the .kernel-tiles data
-          // attributes below until one is wired.
+          scheduleCounters.current = base ? {
+            frames: base.frames + counters.frames,
+            onScreenSubmitted: base.onScreenSubmitted + counters.onScreenSubmitted,
+            offScreenSubmitted: base.offScreenSubmitted + counters.offScreenSubmitted,
+            deferredTiles: base.deferredTiles + counters.deferredTiles,
+            cacheSkippedTiles: base.cacheSkippedTiles + counters.cacheSkippedTiles,
+            cutoffs: {
+              offscreenHitBudget: base.cutoffs.offscreenHitBudget + counters.cutoffs.offscreenHitBudget,
+              offscreenHitCacheLimit: base.cutoffs.offscreenHitCacheLimit + counters.cutoffs.offscreenHitCacheLimit,
+              completedScreenTiles: counters.cutoffs.completedScreenTiles || base.cutoffs.completedScreenTiles,
+            },
+          } : { ...counters, cutoffs: { ...counters.cutoffs } }
           console.debug('[tile-scheduler]', reason, {
-            frames: counters.frames,
-            deferred: counters.deferredTiles,
-            cacheSkipped: counters.cacheSkippedTiles,
+            frames: scheduleCounters.current.frames,
+            deferred: scheduleCounters.current.deferredTiles,
+            cacheSkipped: scheduleCounters.current.cacheSkippedTiles,
           })
         },
       })
+      const deferBackgroundRim = deferPrefetch && !prefetch.protect && (rimMissing.length > 0 || !!bootstrapCoverage)
+      const scheduler = createScheduler()
       activeFill.current = scheduler
       try {
         // Rim tiles the planner dropped for the cache allowance are accounted
         // once per plan (Figma offscreenHitCacheLimit_ parity); the event is
         // recorded even when no tile is left to fill.
         if (prefetch.cacheLimitSkipped) scheduler.recordOffscreenCacheLimitSkips(prefetch.cacheLimitSkipped)
-        if (missing.length || rimMissing.length)
+        if (deferBackgroundRim) {
+          if (missing.length) await scheduler.fill(missing)
+        } else if (missing.length || rimMissing.length) {
           await scheduler.fill(bootstrapCoverage ? missing : [...missing, ...rimMissing])
+        }
       } finally {
         scheduleCounters.current = {
           ...scheduler.counters,
@@ -1607,12 +1639,91 @@ focus?: SurfaceProps['overview'],
         }
         if (activeFill.current === scheduler) activeFill.current = null
       }
-      // Cover the viewport once at its native lattice before spending the
-      // serialized queue on a page backing. The former native-band detour
-      // rasterized these same pixels twice and delayed visible tile completion.
-      // Ready tiles are already published as they arrive; the backing remains
-      // interruptible coverage maintenance for later uncached navigation.
-      if (current() && bootstrapCoverage) await bootstrapCoverage()
+      if (!deferBackgroundRim) {
+        if (current() && bootstrapCoverage) await bootstrapCoverage()
+        return
+      }
+      if (!current()) return
+      commitRef.current()
+      setStats((s) => ({
+        ...s,
+        completeKey: activePlanKey.current,
+        complete: desired.current.every((key) => ready.current.has(key)),
+      }))
+      const baseCounters: TileFillCounters = {
+        ...scheduler.counters,
+        cutoffs: { ...scheduler.counters.cutoffs },
+      }
+      const planPresented = () => {
+        if (!residentDisplay || latestContext.current.visible === false || latestContext.current.paused) return true
+        const livePlan = activePlan.current, actual = acknowledged.current
+        return !!livePlan && livePlan.key === frameKey && !!actual && !actual.preview && !actual.interaction &&
+          actual.width === livePlan.width && actual.height === livePlan.height && actual.dpr === livePlan.dpr &&
+          actual.view.x === livePlan.view.x && actual.view.y === livePlan.view.y && actual.view.zoom === livePlan.view.zoom &&
+          [...livePlan.ids].every(key => actual.ids.has(tileRef.current.get(key)?.gpuTile || -1))
+      }
+      const waitForVisiblePresentation = () => new Promise<void>(resolve => {
+        if (!current()) { resolve(); return }
+        let settled = false
+        let cancelFirstFrame: (() => void) | undefined
+        let cancelSecondFrame: (() => void) | undefined
+        const finish = () => {
+          if (settled) return
+          settled = true
+          cancelFirstFrame?.()
+          cancelSecondFrame?.()
+          const at = presentationWaiters.current.indexOf(onWake)
+          if (at >= 0) presentationWaiters.current.splice(at, 1)
+          resolve()
+        }
+        const onWake = () => {
+          if (!current() || planPresented()) finish()
+        }
+        if (residentDisplay && !planPresented()) {
+          presentationWaiters.current.push(onWake)
+          cancelFirstFrame = rafTileFrameDriver.scheduleFrame(() => {
+            cancelFirstFrame = undefined
+            if (!current() || planPresented()) { finish(); return }
+            cancelSecondFrame = rafTileFrameDriver.scheduleFrame(() => {
+              cancelSecondFrame = undefined
+              finish()
+            })
+          })
+        } else {
+          cancelFirstFrame = rafTileFrameDriver.scheduleFrame(() => {
+            cancelFirstFrame = undefined
+            finish()
+          })
+        }
+      })
+      void (async () => {
+        await waitForVisiblePresentation()
+        if (!current()) return
+        if (rimMissing.length) {
+          const rimScheduler = createScheduler(baseCounters)
+          activeFill.current = rimScheduler
+          try {
+            await rimScheduler.fill(rimMissing)
+          } catch (error) {
+            console.debug('[tile-scheduler] background prefetch dropped', error)
+          } finally {
+            scheduleCounters.current = {
+              frames: baseCounters.frames + rimScheduler.counters.frames,
+              onScreenSubmitted: baseCounters.onScreenSubmitted + rimScheduler.counters.onScreenSubmitted,
+              offScreenSubmitted: baseCounters.offScreenSubmitted + rimScheduler.counters.offScreenSubmitted,
+              deferredTiles: baseCounters.deferredTiles + rimScheduler.counters.deferredTiles,
+              cacheSkippedTiles: baseCounters.cacheSkippedTiles + rimScheduler.counters.cacheSkippedTiles,
+              cutoffs: {
+                offscreenHitBudget: baseCounters.cutoffs.offscreenHitBudget + rimScheduler.counters.cutoffs.offscreenHitBudget,
+                offscreenHitCacheLimit: baseCounters.cutoffs.offscreenHitCacheLimit + rimScheduler.counters.cutoffs.offscreenHitCacheLimit,
+                completedScreenTiles: rimScheduler.counters.cutoffs.completedScreenTiles || baseCounters.cutoffs.completedScreenTiles,
+              },
+            }
+            if (activeFill.current === rimScheduler) activeFill.current = null
+          }
+        }
+        if (current() && bootstrapCoverage) await bootstrapCoverage()
+      })()
     }
     const failed = (error: unknown) => {
       if (!current()) return
@@ -1958,22 +2069,33 @@ focus?: SurfaceProps['overview'],
             }
           }
         }
-        const restoredCoversViewport = !displayed && syncedDoc.current === doc &&
-          tilesCoverBounds(
-            [...tileRef.current.values()].filter(tile =>
+        const pageFitsView = !!extent && viewport.x <= extent.x && viewport.y <= extent.y &&
+          viewport.x + viewport.width >= extent.x + extent.width &&
+          viewport.y + viewport.height >= extent.y + extent.height
+        const restoredExactTiles = !displayed && syncedDoc.current === doc
+          ? [...tileRef.current.values()].filter(tile =>
               tile.document === doc && tile.revision === contract.revision &&
               ready.current.has(tile.key) && !tile.viewportPreview && !tile.lod &&
-              tile.zoom >= renderScale &&
+              tile.zoom >= renderScale * 0.999 &&
               (!residentDisplay || (tile.gpuTile !== undefined &&
-                (!tile.residentDevice || (tile.residentDevice.client === c && tile.residentDevice.key === previewDevice.current.key))))),
-            viewport,
-            renderScale,
-          )
+                (!tile.residentDevice || (tile.residentDevice.client === c && tile.residentDevice.key === previewDevice.current.key)))))
+          : []
+        const restoredEdgeBounds = view.zoom < 1 && phaseExact && renderScale === detailLevel && !cameraDependent
+          ? {
+              x: -Math.floor(view.x * dpr) / renderScale,
+              y: -Math.floor(view.y * dpr) / renderScale,
+              width: Math.ceil(width * dpr) / renderScale,
+              height: Math.ceil(height * dpr) / renderScale,
+            }
+          : undefined
+        const restoredCoversViewport = restoredExactTiles.length > 0 &&
+          (tilesCoverBounds(restoredExactTiles, viewport, renderScale * 0.999) ||
+            (!!restoredEdgeBounds && tilesCoverBounds(restoredExactTiles, restoredEdgeBounds, renderScale * 0.999)))
         // The first ready frame can immediately be followed by a wheel burst.
         // Seed bounded local coverage before capture/viewport-cache early returns,
         // including the latest zoom-out target. Edits retain the settle lane and
         // do not pay for a page overview on pointer release.
-        if (residentDisplay && !restoredCoversViewport && !reusePageOverview && !nativeReturnReady && !coveredHighZoomOut && !sharpNavigation && !nativeVisibleTiles && !props.grid && !props.checkerboard &&
+        if (residentDisplay && !restoredCoversViewport && (!pageFitsView || !!displayed) && !reusePageOverview && !nativeReturnReady && !coveredHighZoomOut && !sharpNavigation && !nativeVisibleTiles && !props.grid && !props.checkerboard &&
             !props.pixelPreview && !props.interaction?.active && !retainedEditViewport && (!navigationZoom.active || zoomOutCoverage) &&
             (!settledMaximum || !hasRepairBacking()) &&
             (!displayed || (displayed.document === doc && displayed.revision === contract.revision && previousView &&
@@ -1987,7 +2109,7 @@ focus?: SurfaceProps['overview'],
             allowsReducedSampling(baseOverview.view.zoom / dpr)
           try {
             primedFit = !!primePage && await primeFitViewport()
-            if (!primedFit && current()) await fillOverview(!primePage)
+            if (!primedFit && current()) await fillOverview(true)
           }
           catch (error) { if (String(error).includes('PREVIEW_CANCELLED')) return }
           if (!current()) return
@@ -2385,15 +2507,36 @@ focus?: SurfaceProps['overview'],
           }, renderScale, renderPhase)
           : undefined
         const fullPlan = (bands ?? planned.viewport).map(rekey)
+        const restoredEdgeViewport = !edgeViewport && !displayed && syncedDoc.current === doc &&
+          view.zoom < 1 && progressiveNativeRepair && residentDisplay && phaseExact &&
+          renderScale === detailLevel && rejectedEdgeCrop.current !== frameKey &&
+          !cameraDependent && !navigationZoom.active && !props.interaction?.active && !retainedEditViewport
+          ? { x: -Math.floor(view.x * dpr), y: -Math.floor(view.y * dpr), w: Math.ceil(width * dpr), h: Math.ceil(height * dpr) }
+          : undefined
         const plan = bands ? fullPlan : fullPlan.map((full, index) => {
-          if (!edgeViewport) return full
           const existing = tileRef.current.get(full.key)
-          if (existing?.document === doc && existing.revision === contract.revision) return full
-          const tile = planned.viewport[index]
-          const cropped = clipAlignedTile(tile, edgeViewport)
-          if (cropped === tile) return full
-          croppedVisibleTiles = true
-          return rekey(cropped)
+          if (existing?.document === doc && existing.revision === contract.revision && ready.current.has(full.key)) return full
+          if (edgeViewport) {
+            if (existing?.document === doc && existing.revision === contract.revision) return full
+            const tile = planned.viewport[index]
+            const cropped = clipAlignedTile(tile, edgeViewport)
+            if (cropped === tile) return full
+            croppedVisibleTiles = true
+            return rekey(cropped)
+          }
+          if (restoredEdgeViewport) {
+            const tile = planned.viewport[index]
+            const cropped = clipAlignedTile(tile, restoredEdgeViewport)
+            if (cropped !== tile) {
+              const candidate = rekey(cropped)
+              const cached = tileRef.current.get(candidate.key)
+              if (cached?.document === doc && cached.revision === contract.revision && ready.current.has(candidate.key)) {
+                croppedVisibleTiles = true
+                return candidate
+              }
+            }
+          }
+          return full
         })
         if (bands) croppedVisibleTiles = true
         const rim = planned.rim.map(rekey)
@@ -2564,9 +2707,6 @@ focus?: SurfaceProps['overview'],
           displayed.document.id===doc.id && displayed.pageId===pageId && displayed.epoch===(props.presentationEpoch||0) &&
           tilesCoverBounds([...displayed.residents.values()],viewport)
         const hasCoverage = currentCoverage() || gestureCoverage
-        const pageFitsView = !!extent && viewport.x <= extent.x && viewport.y <= extent.y &&
-          viewport.x + viewport.width >= extent.x + extent.width &&
-          viewport.y + viewport.height >= extent.y + extent.height
         const warmOverview = () => {
           if (baseOverview && baseOverview.tiles.some(tile=>!ready.current.has(tile.key))) {
             cancelOverview = scheduleRasterMaintenance([baseOverview],()=>fillOverview(),
@@ -2648,7 +2788,7 @@ focus?: SurfaceProps['overview'],
 // With page continuity already displayed, refine the content before
         // the empty pasteboard. This changes order only; every tile remains.
         await request(plan, fullPlan, prefetch, bootstrap,
-          reusePageOverview && pageFitsView ? extent : undefined, !!bands)
+          reusePageOverview && pageFitsView ? extent : undefined, !!bands, !prefetch.protect && !boardRim.length)
         // A selected object is about to move (or is warming its live scene).
         // A monolithic overview tile cannot be preempted inside WASM, so do
         // not put it behind selection warm-up and ahead of the first pose.
@@ -2735,6 +2875,7 @@ focus?: SurfaceProps['overview'],
       translationRefinement.update()
       translationCoverage.current=undefined
       navigation.current++
+      for (const wake of presentationWaiters.current.splice(0)) wake()
       cancelOverview?.()
       activeFill.current?.cancel()
       // Already submitted same-content tiles remain useful across navigation.
@@ -3045,17 +3186,31 @@ focus?: SurfaceProps['overview'],
     (reusableFrame || lodVisibleCount > 0 || fineVisibleCount > 0 || cachedPreviewCount > 0 || baseVisibleCount > 0)
   const commitTile = residentDisplay && fullPlanReady && plan.ids.size === 1
     ? tileRef.current.get(plan.ids.values().next().value!) : undefined
+  const exactPlanTilesReady = residentDisplay && fullPlanReady && !!plan &&
+    !navigationZoom.active && props.visible !== false && !props.paused && !props.interaction?.active && !keepEditBase &&
+    phaseExact && stableDensity === detailLevel && plan.width === width && plan.height === height && plan.dpr === dpr &&
+    plan.view.x === requestedView.x && plan.view.y === requestedView.y && plan.view.zoom === requestedView.zoom &&
+    view.x === requestedView.x && view.y === requestedView.y && view.zoom === requestedView.zoom &&
+    previewDevice.current.client === rasterClient &&
+    [...plan.ids].every(key => {
+      const tile = tileRef.current.get(key)
+      return !!tile && Number.isSafeInteger(tile.gpuTile) && tile.gpuTile! > 0 &&
+        tile.document === doc && tile.revision === contract.revision &&
+        !tile.viewportPreview && !tile.lod && tile.zoom >= detailLevel * 0.999 &&
+        (!tile.residentDevice || (!!previewDevice.current.key && tile.residentDevice.client === rasterClient && tile.residentDevice.key === previewDevice.current.key))
+    })
   // The worker can deliver a native viewport for the committed document in
-  // one tile. Stage that source as exact so the first compositor ACK can
-  // finish the plan. commitReady still requires the ACK and the tile handle.
-  const exactCommitPlan = plan && commitTile?.committedViewport && commitTile.gpuTile &&
+  // one tile, or a complete native tile cohort on cold/revisited pages. Stage
+  // that source as exact so the first compositor ACK finishes the plan without
+  // queuing a duplicate full-screen composite. commitReady still requires ACK.
+  const exactCommitPlan = ((plan && commitTile?.committedViewport && commitTile.gpuTile &&
     commitTile.document === doc && commitTile.revision === contract.revision &&
     commitTile.zoom === requestedView.zoom * dpr && commitTile.gutter === 0 &&
     commitTile.x === -requestedView.x * dpr && commitTile.y === -requestedView.y * dpr &&
     commitTile.width === Math.ceil(width * dpr) && commitTile.height === Math.ceil(height * dpr) &&
     !navigationZoom.active && props.visible !== false && !props.paused && !props.interaction?.active &&
     phaseExact && stableDensity === detailLevel && plan.width === width && plan.height === height && plan.dpr === dpr &&
-    plan.view.x === requestedView.x && plan.view.y === requestedView.y && plan.view.zoom === requestedView.zoom
+    plan.view.x === requestedView.x && plan.view.y === requestedView.y && plan.view.zoom === requestedView.zoom) || exactPlanTilesReady)
     ? plan : undefined
   const previewPresentation = !!cameraPreview && !exactCommitPlan
   const visual = exactCommitPlan || (previewRole === 'exclusive' ? replacementFrame : undefined) ||
@@ -3326,7 +3481,14 @@ navigationInputOwner={props.navigationInputOwner}
                 !previous.preview ? previous : replacementFrame)
             }
             acknowledged.current={...frame,ids:new Set(frame.ids)};commitRef.current()
-            if(source)props.onPresentation?.(source)
+            for (const wake of [...presentationWaiters.current]) wake()
+            if(source){
+              const unverifiedExact = exactCommitPlan === plan && !source.preview &&
+                !(plan && !frame.preview && !frame.interaction && frame.width === plan.width && frame.height === plan.height &&
+                  frame.dpr === plan.dpr && frame.view.x === plan.view.x && frame.view.y === plan.view.y &&
+                  frame.view.zoom === plan.view.zoom && [...plan.ids].every(key => acknowledged.current?.ids.has(tileRef.current.get(key)?.gpuTile || -1)))
+              props.onPresentation?.(unverifiedExact ? { ...source, preview: true } : source)
+            }
           }}
           onReady={readyHandler} onGone={goneHandler} onError={errorHandler}
           onFailure={message => {

@@ -1,4 +1,6 @@
 import { estimatedTileResidencyBytes, TileResidencyLedger, type ResidentTile } from './page-memory-policy'
+import type { RasterTile } from './tile-cache'
+import { prioritizeTileFill, type ViewportRect } from './tile-scheduler'
 
 /** Authored revision/resource/font/color identity is the immutable document
  * object passed to synchronize. Camera, viewport, density and phase remain in
@@ -43,14 +45,65 @@ export class PageResidencyCache<T> {
     return true
   }
   store(page: string, values: T[], bytes: number) {
-    const unique = [...new Set(values)], preserve = new Set(unique)
+    const unique = [...new Set(values)]
+    if (!unique.length || !Number.isSafeInteger(bytes) || bytes < 0 || !this.maxPages || this.limit <= 0) {
+      if (this.entries.has(page)) this.remove(page, new Set(unique))
+      return false
+    }
+    let kept = unique
+    let keptBytes = bytes
+    if (!this.measure) {
+      if (bytes > this.limit) {
+        if (this.entries.has(page)) this.remove(page, new Set(unique))
+        return false
+      }
+    } else {
+      const measured = this.measure(unique)
+      if (measured <= this.limit) {
+        keptBytes = measured
+      } else if (this.measure === (estimatedTileResidencyBytes as unknown)) {
+        const ledger = new TileResidencyLedger([])
+        kept = []
+        for (const value of unique) {
+          const tile = value as unknown as ResidentTile
+          ledger.add(tile)
+          if (ledger.bytes <= this.limit) kept.push(value)
+          else ledger.remove(tile)
+        }
+        keptBytes = ledger.bytes
+      } else {
+        kept = []
+        keptBytes = 0
+        for (const value of unique) {
+          const next = [...kept, value]
+          const cost = this.measure(next)
+          if (cost <= this.limit) {
+            kept = next
+            keptBytes = cost
+          }
+        }
+      }
+      if (!kept.length) {
+        if (this.entries.has(page)) this.remove(page, new Set(unique))
+        return false
+      }
+    }
+    const preserve = new Set(kept), pendingRetire = new Set<T>()
     // Moving an object between pages moves its ownership, rather than leaving
     // two inactive owners able to dispose each other's live resource.
     for (const [key, entry] of this.entries)
-      if (key === page || entry.values.some(value => preserve.has(value))) this.remove(key, preserve)
-    if (!unique.length || !Number.isSafeInteger(bytes) || bytes < 0 ||
-        (this.measure ? this.measure(unique) : bytes) > this.limit || !this.maxPages) return false
-    this.entries.set(page, { values: unique, bytes }); this.trim(this.limit)
+      if (key === page || entry.values.some(value => preserve.has(value))) {
+        this.entries.delete(key)
+        for (const value of entry.values) if (!preserve.has(value)) pendingRetire.add(value)
+      }
+    for (const value of unique) if (!preserve.has(value)) pendingRetire.add(value)
+    // Publish kept residents before retiring trimmed/replaced entries so
+    // this.values() protects any shared bitmap or handle still owned by kept.
+    this.entries.set(page, { values: kept, bytes: keptBytes })
+    const liveAcrossCache = new Set(this.values())
+    for (const value of pendingRetire)
+      if (!liveAcrossCache.has(value)) this.retire(value)
+    this.trim(this.limit)
     return this.entries.has(page)
   }
   take(page: string, countHit = true): T[] | undefined {
@@ -110,6 +163,77 @@ export function selectBoundedPageResidents<T extends ResidentTile>(
   for (const value of ordered) {
     ledger.add(value)
     if (ledger.bytes <= byteLimit) selected.push(value)
+    else ledger.remove(value)
+  }
+  return selected
+}
+
+export type PageResidentCandidate = ResidentTile & RasterTile & {
+  overview?: boolean
+  lod?: boolean
+  viewportPreview?: boolean
+}
+
+export type PageResidentPriorityOptions<T extends PageResidentCandidate> = {
+  candidates: Iterable<T>
+  displayed?: Iterable<T>
+  activePlan?: Iterable<T>
+  viewport?: ViewportRect
+  scale?: number
+  byteLimit: number
+}
+
+/** Order and trim outgoing page residents within `byteLimit` using strict visual
+ * priority:
+ * 1) Currently displayed visible frame residents (`displayed`)
+ * 2) Same-zoom onscreen and near-viewport tiles (`activePlan`, onscreen center-out,
+ *    then prefetch/offscreen nearest-to-viewport first)
+ * 3) Overview and coarse fallback tiles
+ * 4) Remaining non-preview world tiles in MRU order */
+export function prioritizePageResidents<T extends PageResidentCandidate>(
+  options: PageResidentPriorityOptions<T>,
+): T[] {
+  if (!Number.isSafeInteger(options.byteLimit) || options.byteLimit <= 0) return []
+  const allowed = new Set(options.candidates)
+  if (!allowed.size) return []
+  const all = [...allowed]
+  const scale = options.scale
+  const sameZoom = scale !== undefined && Number.isFinite(scale) && scale > 0
+    ? all.filter(tile => !tile.viewportPreview && !tile.lod && Math.abs(tile.zoom - scale) <= 1e-6)
+    : []
+  const viewport = options.viewport
+  const rankedSameZoom = sameZoom.length && viewport && viewport.width > 0 && viewport.height > 0
+    ? prioritizeTileFill(sameZoom, viewport)
+    : undefined
+  const sameZoomGroups: Iterable<T>[] = []
+  if (options.activePlan) sameZoomGroups.push(options.activePlan)
+  if (rankedSameZoom) {
+    sameZoomGroups.push(rankedSameZoom.onScreen as T[], rankedSameZoom.offScreen as T[])
+  } else if (sameZoom.length) {
+    sameZoomGroups.push([...sameZoom].reverse())
+  }
+  const overviewTiles = all.filter(tile => tile.overview && !tile.viewportPreview)
+  const coarseFallbackTiles = [...all].reverse().filter(tile =>
+    !tile.viewportPreview && !tile.overview &&
+    (tile.lod === true || (scale !== undefined && Number.isFinite(scale) && tile.zoom < scale - 1e-6)))
+  const mruWorldTiles = [...all].reverse().filter(tile => !tile.viewportPreview)
+  const ordered: T[] = []
+  const seen = new Set<T>()
+  const push = (value: T) => {
+    if (allowed.has(value) && !seen.has(value)) {
+      seen.add(value)
+      ordered.push(value)
+    }
+  }
+  for (const group of [options.displayed ?? [], ...sameZoomGroups, overviewTiles, coarseFallbackTiles, mruWorldTiles])
+    for (const value of group) push(value)
+  for (let i = all.length - 1; i >= 0; i--) push(all[i])
+  if (estimatedTileResidencyBytes(ordered) <= options.byteLimit) return ordered
+  const ledger = new TileResidencyLedger([])
+  const selected: T[] = []
+  for (const value of ordered) {
+    ledger.add(value)
+    if (ledger.bytes <= options.byteLimit) selected.push(value)
     else ledger.remove(value)
   }
   return selected
