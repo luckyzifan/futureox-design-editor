@@ -2,12 +2,20 @@
 //! faces. Nothing here enters the document font table: the host machine's
 //! installed font files stay runtime-only inputs to text shaping.
 //!
-//! Indices store file names and paths only. A file is opened only when its
-//! name is a candidate for a requested source face.
+//! The directory index stores file names and paths. A requested face is first
+//! matched against the file stem. Names that miss — versioned filenames such
+//! as `AlibabaPuHuiTi-2-65-Medium`, or `wqy-microhei.ttc` for WenQuanYi —
+//! then read only the `name` table. That read is cached on the index, so a
+//! later document does not open the same file again. Stem hits never read it.
 use std::{
-    collections::HashSet,
+    collections::{BTreeSet, HashSet},
+    fs::File,
+    io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    sync::OnceLock,
+    sync::{
+        OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 const MAX_ENTRIES: usize = 4096;
@@ -17,6 +25,9 @@ const MAX_DEPTH: usize = 4;
 /// found through its name table once its file name is a candidate; an
 /// exhaustive scan of every installed font is not performed on document load.
 const MAX_CANDIDATES_PER_NAME: usize = 8;
+const MAX_NAME_TABLE_BYTES: usize = 256 * 1024;
+const MAX_SFNT_TABLES: usize = 64;
+const MAX_COLLECTION_FACES: usize = 64;
 
 pub(super) fn compact_name(value: &str) -> String {
     value
@@ -29,10 +40,12 @@ pub(super) fn compact_name(value: &str) -> String {
 pub(super) struct IndexedFont {
     pub path: PathBuf,
     pub stem: String,
+    names: OnceLock<BTreeSet<String>>,
 }
 
 pub(super) struct Index {
     fonts: Vec<IndexedFont>,
+    name_bytes: AtomicUsize,
 }
 
 impl Index {
@@ -65,6 +78,67 @@ impl Index {
         output.sort();
         output
     }
+
+    /// Faces whose file stem missed `names`. Reads cached `name` tables only.
+    pub(super) fn name_table_candidates(
+        &self,
+        names: &std::collections::BTreeSet<String>,
+    ) -> Vec<(String, PathBuf)> {
+        let wanted: Vec<(String, String)> = names
+            .iter()
+            .filter_map(|name| {
+                let key = compact_name(name);
+                (key.chars().count() >= 4).then(|| (name.clone(), key))
+            })
+            .collect();
+        if wanted.is_empty() {
+            return Vec::new();
+        }
+        let mut per_name: std::collections::BTreeMap<String, Vec<PathBuf>> =
+            std::collections::BTreeMap::new();
+        for font in &self.fonts {
+            let keys = font.cached_names(&self.name_bytes);
+            if keys.is_empty() {
+                continue;
+            }
+            for (name, key) in &wanted {
+                if keys.contains(key) {
+                    per_name
+                        .entry(name.clone())
+                        .or_default()
+                        .push(font.path.clone());
+                }
+            }
+        }
+        let mut output = Vec::new();
+        for (name, mut paths) in per_name {
+            paths.sort_by(|left, right| {
+                name_candidate_rank(left)
+                    .cmp(&name_candidate_rank(right))
+                    .then(left.cmp(right))
+            });
+            paths.dedup();
+            paths.truncate(MAX_CANDIDATES_PER_NAME);
+            output.extend(paths.into_iter().map(|path| (name.clone(), path)));
+        }
+        output.sort();
+        output
+    }
+
+    pub(super) fn name_bytes_read(&self) -> usize {
+        self.name_bytes.load(Ordering::Relaxed)
+    }
+}
+
+/// Regular-looking stems stay inside the candidate cap when many files share
+/// a family key. Rank still rejects a file whose name table does not match.
+fn name_candidate_rank(path: &Path) -> u8 {
+    let stem = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .map(compact_name)
+        .unwrap_or_default();
+    u8::from(!(stem.contains("regular") || stem.contains("book") || stem.contains("normal")))
 }
 
 /// Fixed per-platform font roots. The kernel never accepts a caller-supplied
@@ -198,11 +272,99 @@ pub(super) fn index(roots: &[PathBuf]) -> Index {
             fonts.push(IndexedFont {
                 path: canonical,
                 stem,
+                names: OnceLock::new(),
             });
         }
     }
     fonts.sort_by(|a, b| a.path.cmp(&b.path));
-    Index { fonts }
+    Index {
+        fonts,
+        name_bytes: AtomicUsize::new(0),
+    }
+}
+
+impl IndexedFont {
+    fn cached_names(&self, counter: &AtomicUsize) -> &BTreeSet<String> {
+        self.names
+            .get_or_init(|| name_keys_of_file(&self.path, counter))
+    }
+}
+
+fn read_counted(file: &mut File, buf: &mut [u8], counter: &AtomicUsize) -> bool {
+    if file.read_exact(buf).is_err() {
+        return false;
+    }
+    counter.fetch_add(buf.len(), Ordering::Relaxed);
+    true
+}
+
+fn collection_bases(file: &mut File, counter: &AtomicUsize) -> Vec<u64> {
+    let mut header = [0u8; 12];
+    if file.seek(SeekFrom::Start(0)).is_err() || !read_counted(file, &mut header, counter) {
+        return Vec::new();
+    }
+    if &header[..4] != b"ttcf" {
+        return vec![0];
+    }
+    let count = u32::from_be_bytes([header[8], header[9], header[10], header[11]]) as usize;
+    if count == 0 || count > MAX_COLLECTION_FACES {
+        return Vec::new();
+    }
+    let mut offsets = vec![0u8; count * 4];
+    if !read_counted(file, &mut offsets, counter) {
+        return Vec::new();
+    }
+    offsets
+        .chunks_exact(4)
+        .map(|bytes| u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as u64)
+        .collect()
+}
+
+fn name_table_at(file: &mut File, base: u64, counter: &AtomicUsize) -> Option<Vec<u8>> {
+    let mut head = [0u8; 12];
+    file.seek(SeekFrom::Start(base)).ok()?;
+    if !read_counted(file, &mut head, counter) {
+        return None;
+    }
+    let tables = u16::from_be_bytes([head[4], head[5]]) as usize;
+    if tables == 0 || tables > MAX_SFNT_TABLES {
+        return None;
+    }
+    let mut directory = vec![0u8; tables * 16];
+    if !read_counted(file, &mut directory, counter) {
+        return None;
+    }
+    let (offset, length) = directory.chunks_exact(16).find_map(|record| {
+        (&record[..4] == b"name").then(|| {
+            (
+                u32::from_be_bytes([record[8], record[9], record[10], record[11]]),
+                u32::from_be_bytes([record[12], record[13], record[14], record[15]]) as usize,
+            )
+        })
+    })?;
+    if length == 0 || length > MAX_NAME_TABLE_BYTES {
+        return None;
+    }
+    let mut table = vec![0u8; length];
+    // Table offsets in a collection are from the start of the file.
+    file.seek(SeekFrom::Start(u64::from(offset))).ok()?;
+    if !read_counted(file, &mut table, counter) {
+        return None;
+    }
+    Some(table)
+}
+
+pub(super) fn name_keys_of_file(path: &Path, counter: &AtomicUsize) -> BTreeSet<String> {
+    let Ok(mut file) = File::open(path) else {
+        return BTreeSet::new();
+    };
+    let mut keys = BTreeSet::new();
+    for base in collection_bases(&mut file, counter) {
+        if let Some(table) = name_table_at(&mut file, base, counter) {
+            keys.extend(super::name_keys_from_name_table(&table));
+        }
+    }
+    keys
 }
 
 /// Process-wide host font index. Building it only reads directory entries, so

@@ -13,6 +13,7 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 - [2026-11-30 已发布 deb 的 MCP 会话头验收](MCP_PACKAGED_SESSION_20261130.zh-CN.md)
 - [2026-11-30 分数相位手形平移复用上一帧](EXACT_PAN_FRAME_20261130.zh-CN.md)
+- [2026-11-30 Sketch 宿主字体按名称表解析](SKETCH_HOST_FACE_NAMES_20261130.zh-CN.md)
 - [2026-11-30 裁切位姿曲线包与手形平移测量](POSE_PACKET_U16_20261130.zh-CN.md)
 - [2026-11-30 Linux 签名 sidecar 的自动保存故障](SIGNED_PACKAGE_AUTOSAVE_20261130.zh-CN.md)
 - [2026-11-29 桌面 serve_frame 重复帧复用](DESKTOP_SERVE_FRAME_REUSE_20261129.zh-CN.md)
