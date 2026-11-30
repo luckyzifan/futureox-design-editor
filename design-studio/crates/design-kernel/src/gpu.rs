@@ -18,7 +18,7 @@ mod dense_coverage;
 mod source_occlusion;
 #[cfg(test)] mod page_dependency_tests;
 pub mod scene_plan;
-/// One shader source for native wgpu and the browser WebGPU driver.
+/// Native wgpu composition of the shared vector shader and native area bindings.
 pub const VECTOR_SHADER: &str = concat!(
     "const BYTE_SURFACE:bool=false;\n",
     include_str!("../shaders/sampling.wgsl"),
@@ -27,11 +27,11 @@ pub const VECTOR_SHADER: &str = concat!(
     "\n",
     include_str!("../shaders/vector.wgsl"),
     "\n",
-    // Exact sampled interval sampling for instanced solid batches. The area
-    // entry points in vector.wgsl resolve cvFetch/cvSampleIndex here.
     include_str!("../shaders/coverage64.wgsl"),
     "\n",
-    include_str!("../shaders/area.wgsl")
+    include_str!("../shaders/area.wgsl"),
+    "\n",
+    include_str!("../shaders/native-sampled-solid.wgsl")
 );
 pub const BYTE_VECTOR_SHADER: &str = concat!(
     "const BYTE_SURFACE:bool=true;\n",
@@ -42,7 +42,9 @@ pub const BYTE_VECTOR_SHADER: &str = concat!(
     "\n",
     include_str!("../shaders/coverage64.wgsl"),
     "\n",
-    include_str!("../shaders/area.wgsl")
+    include_str!("../shaders/area.wgsl"),
+    "\n",
+    include_str!("../shaders/native-sampled-solid.wgsl")
 );
 pub fn area_shader() -> String {
     let source = include_str!("../shaders/vector.wgsl");

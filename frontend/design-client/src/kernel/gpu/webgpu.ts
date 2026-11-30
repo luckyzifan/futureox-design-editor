@@ -991,6 +991,10 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
 var<private> analyticProgramBase:u32;
 fn cvFetch(index:u32)->vec4<f32>{return curves[analyticProgramBase+index];}
 fn cvSampleIndex()->i32{return 0;}
+fn solidAreaCovered(pixel:vec2<i32>,sample:u32,base:u32)->bool{
+ analyticProgramBase=base;
+ return sampleCoverage(pixel,sample)>=0.5;
+}
 ` + areaCoverageShader + `
 fn analyticRectCoverage(local:vec2<f32>,edges:vec4<f32>)->f32{
  let extent=clamp(min(local+vec2<f32>(0.5),edges.zw)-max(local-vec2<f32>(0.5),edges.xy),vec2<f32>(0.),vec2<f32>(1.));

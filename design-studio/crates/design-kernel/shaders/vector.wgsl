@@ -1582,16 +1582,6 @@ struct SolidPlanes { @location(0) plane0:vec4<f32>, @location(1) plane1:vec4<f32
  let item=u32(u(9).x)+instance*5u;let r=solidData[item+4u];let p=(r.xy+corners[vertex]*r.zw-u(0).xy)/u(0).zw;
  var out:SolidVertex;out.position=vec4<f32>(p.x*2.-1.,1.-p.y*2.,0.,1.);out.item=item;return out;
 }
-// Exact sampled interval programs (coverage64/area) reused by the solid batch.
-// cvFetch reads the instance's immutable program words from the shared curves
-// buffer; the base is set immediately before each sample query.
-var<private> solidAreaProgram:u32;
-fn cvFetch(index:u32)->vec4<f32>{return curves[solidAreaProgram+index];}
-fn cvSampleIndex()->i32{return 0;}
-fn solidAreaCovered(pixel:vec2<i32>,sample:u32,base:u32)->bool{
- solidAreaProgram=base;
- return sampleCoverage(pixel,sample)>=0.5;
-}
 @fragment fn solidFragment(input:SolidVertex)->@location(0) vec4<f32>{
  let p=input.position.xy+u(0).xy;
  let offsets=array<vec2<f32>,4>(vec2<f32>(0.375,0.125),vec2<f32>(0.875,0.375),vec2<f32>(0.125,0.625),vec2<f32>(0.625,0.875));
