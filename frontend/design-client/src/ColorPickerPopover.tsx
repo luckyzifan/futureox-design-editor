@@ -4,22 +4,23 @@ import { createPortal } from 'react-dom'
 import { ColorEditSession, type ColorDraft } from './color-edit-session'
 import { PendingEditContext } from './pending-edit-context'
 import { hasCanvasColorPicker, requestCanvasColor } from './canvas-color-picker'
-import type { SolidFillTarget } from './property-preview'
+import type { PaintColorTarget } from './property-preview'
 import { paint, type Paint } from './model'
 import { validColor } from './color'
 import { applyNotationChannel, collectFileColors, formatHex, hsbToRgb, normalizePaintHex, notationChannels, parseHex, rgbToHsb, type ColorNotation } from './color-field'
 import { eyedropperChord, rememberPaintChannel, type PaintChannel } from './eyedropper-target'
 import { useInterfacePreferences } from './interface-preference'
 import { executeDesignSystemOperation } from './automation/design-system'
+import { variableVisibleForBinding } from './variable-editing'
 import { VariablePicker } from './VariablePicker'
 
 type KindChoice = Paint['kind'] | 'none'
 type KindPatch = { color: string; opacity: number }
 
-/** Transactional solid-fill entry point; ordinary controls must opt in with a
+/** Transactional solid-paint entry point; ordinary controls must opt in with a
  * semantic target. A callback alone is never enough to claim document ownership. */
 export function SolidFillColorInput({ target, value, label, opacity = false, kind, onKind, onVideo, channel = 'fill', buttonText }: {
-  target: SolidFillTarget; value: string; label: string; opacity?: boolean
+  target: PaintColorTarget; value: string; label: string; opacity?: boolean
   kind?: Paint['kind']; onKind?: (kind: KindChoice, patch?: KindPatch) => void; channel?: PaintChannel
   buttonText?: string
   onVideo?: () => void
@@ -102,7 +103,7 @@ export function LoosePaintColor({ label, color, opacity, hex, kind, onChange, on
 export function ColorPickerPopover({ session, trigger, focusOpacity = false, onClose, kind, onKind, onVideo, fillTarget }: {
   session: ColorEditSession; trigger: RefObject<HTMLButtonElement | null>; focusOpacity?: boolean; onClose: () => void
   kind?: Paint['kind']; onKind?: (kind: KindChoice, patch?: KindPatch) => void
-  fillTarget?: SolidFillTarget
+  fillTarget?: PaintColorTarget
   onVideo?: () => void
 }) {
   const [, render] = useState(0)
@@ -113,37 +114,61 @@ export function ColorPickerPopover({ session, trigger, focusOpacity = false, onC
     else if (!closed.current) { closed.current = true; close.current() }
   }), [session])
   const draft = session.draft
+  const bindingPath = fillTarget
+    ? (fillTarget.kind === 'solid-fill' ? `fills.${fillTarget.fillIndex}.color` : `strokes.${fillTarget.strokeIndex}.paint.color`)
+    : undefined
   const bindVariable = (variableId: string) => {
     if (!fillTarget || !session.active || !session.canCommit) return
     const editor = session.editor
-    const { nodeId, fillIndex, fillId } = fillTarget
+    const { nodeId } = fillTarget
     const authored = editor.authoredDocument, selection = editor.state.selection
     const generation = editor.sessionGeneration, { page, version } = editor.state
-    const opacity = editor.state.doc.nodes[nodeId].fills[fillIndex].opacity
+    const opacity = fillTarget.kind === 'solid-fill'
+      ? editor.state.doc.nodes[nodeId].fills[fillTarget.fillIndex].opacity
+      : editor.state.doc.nodes[nodeId].strokes[fillTarget.strokeIndex].paint.opacity
     session.cancel()
     if (editor.authoredDocument !== authored || editor.sessionGeneration !== generation ||
         editor.state.page !== page || editor.state.version !== version ||
         editor.state.selection.join('\n') !== selection.join('\n')) return
     editor.change('绑定颜色变量', document => {
-      const fill = document.nodes[nodeId]?.fills[fillIndex]
-      if (!fill || fill.id !== fillId || fill.kind !== 'solid') throw new Error('填充已变化，请重新选择颜色变量')
-      fill.opacity = opacity
-      executeDesignSystemOperation(document, 'variable.bind', { nodeId, path: `fills.${fillIndex}.color`, variableId }, { pageId: page, selection })
+      if (fillTarget.kind === 'solid-fill') {
+        const fill = document.nodes[nodeId]?.fills[fillTarget.fillIndex]
+        if (!fill || fill.id !== fillTarget.fillId || fill.kind !== 'solid') throw new Error('填充已变化，请重新选择颜色变量')
+        fill.opacity = opacity
+        executeDesignSystemOperation(document, 'variable.bind', { nodeId, path: `fills.${fillTarget.fillIndex}.color`, variableId }, { pageId: page, selection })
+      } else {
+        const st = document.nodes[nodeId]?.strokes[fillTarget.strokeIndex]
+        if (!st || st.id !== fillTarget.strokeId || st.paint.kind !== 'solid') throw new Error('描边已变化，请重新选择颜色变量')
+        st.paint.opacity = opacity
+        executeDesignSystemOperation(document, 'variable.bind', { nodeId, path: `strokes.${fillTarget.strokeIndex}.paint.color`, variableId }, { pageId: page, selection })
+      }
     })
   }
   const createStyle = (name: string) => {
     if (!fillTarget || !session.active || !session.canCommit) return
     const editor = session.editor
     const generation = editor.sessionGeneration, { page, selection, doc } = editor.state
-    const fill = doc.nodes[fillTarget.nodeId].fills[fillTarget.fillIndex]
-    const value = [{ ...paint(fill.color), opacity: fill.opacity }]
+    const targetNode = doc.nodes[fillTarget.nodeId]
+    const sourcePaint = fillTarget.kind === 'solid-fill'
+      ? targetNode.fills[fillTarget.fillIndex]
+      : targetNode.strokes[fillTarget.strokeIndex].paint
+    const value = [{ ...paint(sourcePaint.color), opacity: sourcePaint.opacity }]
+    const strokes = fillTarget.kind === 'solid-stroke'
+      ? [JSON.parse(JSON.stringify(targetNode.strokes[fillTarget.strokeIndex])) as typeof targetNode.strokes[number]]
+      : undefined
     if (!session.commit() || editor.sessionGeneration !== generation || editor.state.page !== page) return
     editor.change('新建本地颜色样式', document => {
-      executeDesignSystemOperation(document, 'style.create', { name, kind: 'paint', value }, { pageId: page, selection })
+      executeDesignSystemOperation(document, 'style.create', {
+        name,
+        kind: 'paint',
+        value,
+        ...(strokes ? { strokes } : {}),
+      }, { pageId: page, selection })
     })
   }
   return <MacColorDialog trigger={trigger} focusOpacity={focusOpacity} preview
     color={draft.color} opacity={draft.opacity} valid={session.canCommit} error={session.error} kind={kind}
+    bindingPath={bindingPath}
     onUpdate={patch => { session.update(patch); render(value => value + 1) }}
     onComposition={composing => session.setComposing(composing)}
     onCommit={() => session.commit()}
@@ -156,9 +181,10 @@ export function ColorPickerPopover({ session, trigger, focusOpacity = false, onC
   />
 }
 
-function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opacity: opacityValue, valid, error, kind, onUpdate, onComposition, onCommit, onCancel, onSample, onKind, onVideo, isVideo, onBindVariable, onCreateStyle }: {
+function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opacity: opacityValue, valid, error, kind, bindingPath, onUpdate, onComposition, onCommit, onCancel, onSample, onKind, onVideo, isVideo, onBindVariable, onCreateStyle }: {
   trigger: RefObject<HTMLButtonElement | null>; focusOpacity: boolean; preview: boolean
   color: string; opacity: string; valid: boolean; error: string; kind?: Paint['kind']
+  bindingPath?: string
   onUpdate: (patch: Partial<ColorDraft>) => void
   onComposition: (composing: boolean) => void
   onCommit: () => boolean
@@ -250,7 +276,8 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
   }
   const fileColors = tab === 'libraries' && editor ? collectFileColors(editor.state.doc, editor.state.page) : { styles: [], colors: [] }
   const system = editor?.state.doc.designSystem
-  const colorVariables = variablesOpen ? Object.entries(system?.variables ?? {}).filter(([, variable]) => variable.kind === 'color') : []
+  const colorVariables = variablesOpen ? Object.entries(system?.variables ?? {}).filter(([, variable]) =>
+    bindingPath ? variableVisibleForBinding(variable, bindingPath) : variable.kind === 'color') : []
   const canBindVariable = liveSolidFill && !!onBindVariable
   const canCreateStyle = liveSolidFill && !!onCreateStyle && valid
   const savedName = styleName?.trim() ?? ''

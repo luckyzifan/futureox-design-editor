@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { LibraryBig, Search } from 'lucide-react'
+import { useMemo, useState } from 'react'
+import { ChevronDown, ChevronRight, LibraryBig, Search } from 'lucide-react'
 import { ActionContextMenu } from './ActionContextMenu'
 import type { Editor } from './engine'
 import { componentSources, family } from './components'
@@ -9,11 +9,64 @@ import { interfacePreference, useInterfacePreferences } from './interface-prefer
 import { armComponentPlacement, cancelComponentPlacement } from './component-placement'
 import { activateTool } from './tool-activation'
 import { hasPendingEdits } from './pending-edits'
+import type { DesignDocument, DesignNode } from './model'
+
+type AssetGroup = {
+  key: string
+  name: string
+  items: DesignNode[]
+}
+
+function ComponentMiniPreview({ doc, item }: { doc: DesignDocument; item: DesignNode }) {
+  const w = Math.max(1, item.width)
+  const h = Math.max(1, item.height)
+  const scale = Math.min(30 / w, 22 / h)
+  const rw = Math.max(8, Math.round(w * scale))
+  const rh = Math.max(6, Math.round(h * scale))
+  const x = Math.round((36 - rw) / 2)
+  const y = Math.round((28 - rh) / 2)
+  const fill = item.fills.find(p => p.visible && p.opacity > 0)
+  const stroke = item.strokes.find(s => s.visible && s.width > 0 && s.paint.visible)
+  const fillColor = fill?.kind === 'solid' ? fill.color : fill ? '#d8e6ff' : '#ffffff'
+  const strokeColor = stroke?.paint.kind === 'solid' ? stroke.paint.color : '#9747ff'
+  const radius = Math.min(rw / 2, rh / 2, Math.round((item.radii?.[0] ?? 0) * scale))
+  const children = item.children.slice(0, 4).map(id => doc.nodes[id]).filter((child): child is DesignNode => !!child && child.visible)
+  return (
+    <span className="component-asset-preview" data-testid="component-asset-preview" aria-hidden="true">
+      <svg viewBox="0 0 36 28" focusable="false">
+        <rect
+          x={x}
+          y={y}
+          width={rw}
+          height={rh}
+          rx={item.kind === 'ellipse' ? rw / 2 : radius}
+          ry={item.kind === 'ellipse' ? rh / 2 : radius}
+          fill={fillColor}
+          fillOpacity={fill?.opacity ?? 0.9}
+          stroke={strokeColor}
+          strokeWidth="1.2"
+        />
+        {children.map(child => {
+          const cw = Math.max(2, Math.min(rw - 2, child.width * scale))
+          const ch = Math.max(2, Math.min(rh - 2, child.height * scale))
+          const cx = x + Math.max(1, Math.min(rw - cw - 1, child.transform[4] * scale))
+          const cy = y + Math.max(1, Math.min(rh - ch - 1, child.transform[5] * scale))
+          const cf = child.fills.find(p => p.visible && p.opacity > 0)
+          const color = child.kind === 'text' ? (cf?.color || '#333333') : (cf?.kind === 'solid' ? cf.color : '#9747ff88')
+          return child.kind === 'ellipse'
+            ? <ellipse key={child.id} cx={cx + cw / 2} cy={cy + ch / 2} rx={cw / 2} ry={ch / 2} fill={color} />
+            : <rect key={child.id} x={cx} y={cy} width={cw} height={child.kind === 'text' ? Math.min(3, ch) : ch} rx="1" fill={color} />
+        })}
+      </svg>
+    </span>
+  )
+}
 
 export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpenLibraries?: () => void }) {
   const { tr } = usePropertyText()
   const { uiMode, locale } = useInterfacePreferences()
   const [search, setSearch] = useState('')
+  const [collapsedSets, setCollapsedSets] = useState<Record<string, boolean>>({})
   const [menu, setMenu] = useState<{
     id: string; point: { x: number; y: number }; trigger: HTMLButtonElement
     document: string; page: string; session: number
@@ -23,6 +76,35 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
     (n) =>
       `${n.name} ${family(doc, n.id)?.name || ''}`.toLowerCase().includes(search.toLowerCase()),
   )
+  const { groups, singles } = useMemo(() => {
+    const bySet = new Map<string, AssetGroup>()
+    const prefixBuckets = new Map<string, DesignNode[]>()
+    const ungrouped: DesignNode[] = []
+    for (const item of items) {
+      const setNode = family(doc, item.id)
+      if (setNode) {
+        const key = `set:${setNode.id}`
+        const existing = bySet.get(key)
+        if (existing) existing.items.push(item)
+        else bySet.set(key, { key, name: setNode.name, items: [item] })
+        continue
+      }
+      const slash = item.name.indexOf('/')
+      const prefix = slash > 0 ? item.name.slice(0, slash).trim() : ''
+      if (prefix) {
+        const bucket = prefixBuckets.get(prefix)
+        if (bucket) bucket.push(item)
+        else prefixBuckets.set(prefix, [item])
+      } else {
+        ungrouped.push(item)
+      }
+    }
+    for (const [prefix, bucket] of prefixBuckets) {
+      if (bucket.length >= 2) bySet.set(`prefix:${prefix}`, { key: `prefix:${prefix}`, name: prefix, items: bucket })
+      else ungrouped.push(...bucket)
+    }
+    return { groups: [...bySet.values()], singles: ungrouped }
+  }, [doc, items])
   const currentMenu = uiMode === 'figma' && menu && editor.sessionGeneration === menu.session &&
     doc.id === menu.document && editor.state.page === menu.page && doc.nodes[menu.id]?.component ? menu : null
   const openMenu = (id: string, trigger: HTMLButtonElement, x: number, y: number) => {
@@ -48,6 +130,43 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
     currentMenu.trigger.focus({ preventScroll: true })
     void dispatchEditorCommand(editor, 'jump-to-node', { nodeId: currentMenu.id })
   }
+  const renderCard = (n: DesignNode) => (
+    <button
+      className="component-asset has-preview"
+      draggable
+      key={n.id}
+      aria-haspopup={uiMode === 'figma' ? 'menu' : undefined}
+      onContextMenu={event => {
+        if (uiMode !== 'figma') return
+        event.preventDefault(); event.stopPropagation()
+        const box = event.currentTarget.getBoundingClientRect()
+        if (event.clientX || event.clientY) openMenu(n.id, event.currentTarget, event.clientX, event.clientY)
+        else openMenu(n.id, event.currentTarget, box.left, box.bottom)
+      }}
+      onKeyDown={event => {
+        if (uiMode !== 'figma' || !(event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10')) return
+        event.preventDefault(); event.stopPropagation()
+        const box = event.currentTarget.getBoundingClientRect()
+        openMenu(n.id, event.currentTarget, box.left, box.bottom)
+      }}
+      onDragStart={(e) => {
+        e.dataTransfer.setData('application/x-forma-component', n.id)
+        e.dataTransfer.effectAllowed = 'copy'
+      }}
+      onClick={() => editor.insertComponent(n.id)}
+    >
+      <ComponentMiniPreview doc={doc} item={n} />
+      <span className="component-asset-meta">
+        <strong title={n.name}>◇ {n.name}</strong>
+        <small>
+          {family(doc, n.id)?.name || tr('本地组件')}
+          {Object.keys(n.component!.variants).length
+            ? ` · ${Object.values(n.component!.variants).join(' / ')}`
+            : ''}
+        </small>
+      </span>
+    </button>
+  )
   return (
     <div className="assets-panel">
       <div className="assets-search">
@@ -66,40 +185,33 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
         {tr('◇ 从选择创建组件')}
       </button>
       {!onOpenLibraries && <p className="muted">{tr('点击插入，或拖入画布')}</p>}
-      {items.map((n) => (
-        <button
-          className="component-asset"
-          draggable
-          key={n.id}
-          aria-haspopup={uiMode === 'figma' ? 'menu' : undefined}
-          onContextMenu={event => {
-            if (uiMode !== 'figma') return
-            event.preventDefault(); event.stopPropagation()
-            const box = event.currentTarget.getBoundingClientRect()
-            if (event.clientX || event.clientY) openMenu(n.id, event.currentTarget, event.clientX, event.clientY)
-            else openMenu(n.id, event.currentTarget, box.left, box.bottom)
-          }}
-          onKeyDown={event => {
-            if (uiMode !== 'figma' || !(event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10')) return
-            event.preventDefault(); event.stopPropagation()
-            const box = event.currentTarget.getBoundingClientRect()
-            openMenu(n.id, event.currentTarget, box.left, box.bottom)
-          }}
-          onDragStart={(e) => {
-            e.dataTransfer.setData('application/x-forma-component', n.id)
-            e.dataTransfer.effectAllowed = 'copy'
-          }}
-          onClick={() => editor.insertComponent(n.id)}
-        >
-          <strong title={n.name}>◇ {n.name}</strong>
-          <small>
-            {family(doc, n.id)?.name || tr('本地组件')}
-            {Object.keys(n.component!.variants).length
-              ? ` · ${Object.values(n.component!.variants).join(' / ')}`
-              : ''}
-          </small>
-        </button>
-      ))}
+      {groups.map(group => {
+        const expanded = !collapsedSets[group.key]
+        return (
+          <div key={group.key} className="component-set-group" data-testid="component-set-group">
+            <button
+              type="button"
+              className="component-set-header"
+              aria-expanded={expanded}
+              onClick={() => setCollapsedSets(prev => ({ ...prev, [group.key]: !prev[group.key] }))}
+            >
+              {expanded ? <ChevronDown size={13} aria-hidden="true" /> : <ChevronRight size={13} aria-hidden="true" />}
+              <span className="component-set-title" title={group.name}>❖ {group.name}</span>
+              <span className="component-variant-badge" data-testid="component-variant-badge">
+                {locale === 'en'
+                  ? `${group.items.length} ${group.items.length === 1 ? 'variant' : 'variants'}`
+                  : `${group.items.length} 个变体`}
+              </span>
+            </button>
+            {expanded && (
+              <div className="component-set-variants">
+                {group.items.map(renderCard)}
+              </div>
+            )}
+          </div>
+        )
+      })}
+      {singles.map(renderCard)}
       {currentMenu && <ActionContextMenu point={currentMenu.point} returnFocus={currentMenu.trigger}
         label={tr('组件操作')} onClose={() => setMenu(null)}>
         <button type="button" role="menuitem" onClick={() => void place()}>{tr('插入实例')}</button>

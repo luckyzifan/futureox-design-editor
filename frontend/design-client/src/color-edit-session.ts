@@ -1,7 +1,7 @@
 import type { Editor } from './engine'
 import { validColor } from './color'
 import { pendingEditsChanged, registerPendingEdit } from './pending-edits'
-import type { PropertyPreviewLease, PropertyPreviewResult, SolidFillTarget } from './property-preview'
+import type { PaintColorTarget, PropertyPreviewLease, PropertyPreviewResult } from './property-preview'
 
 export type ColorDraft = Readonly<{ color: string; opacity: string }>
 /** Local UI draft. The Editor retains all target/transaction authority. */
@@ -28,10 +28,11 @@ export class ColorEditSession {
       if (!this.closed && !editor.isPropertyPreviewCurrent(lease)) { editor.cancelProperty(lease); this.finish() }
     })
   }
-  static open(editor: Editor, target: SolidFillTarget): ColorEditSession | null {
+  static open(editor: Editor, target: PaintColorTarget): ColorEditSession | null {
     const lease = editor.acquirePropertyPreview([target])
     if (!lease) return null
-    const p = editor.authoredDocument.nodes[target.nodeId].fills[target.fillIndex]
+    const sourceNode = editor.authoredDocument.nodes[target.nodeId] ?? editor.state.doc.nodes[target.nodeId]
+    const p = target.kind === 'solid-fill' ? sourceNode.fills[target.fillIndex] : sourceNode.strokes[target.strokeIndex].paint
     return new ColorEditSession(editor, lease, { color: p.color, opacity: String(p.opacity * 100) }, p.opacity)
   }
   get draft(): ColorDraft { return this.value }

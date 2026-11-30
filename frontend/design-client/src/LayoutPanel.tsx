@@ -357,23 +357,15 @@ export function LayoutPanel({
                 <option value="last-on-top">{tr('末项在上')}</option>
               </select>
             </label>}
-          <h4>{tr("内边距")}</h4>
-          <div className="field-grid">
-            {layout.padding.map((v, i) => (
-              <UnitNumberField historyLabel={['上内边距', '右内边距', '下内边距', '左内边距'][i]} unit="length" diagnosticFamily={2} unitScale={i % 2 ? units.x : units.y}
-                key={i}
-                label={tr(['上内边距', '右内边距', '下内边距', '左内边距'][i])}
-                value={v}
-                min={0}
-                max={1e5}
-                onChange={(value) => {
-                  const padding = [...layout.padding] as AutoLayout['padding']
-                  padding[i] = value
-                  updateLayout({ padding })
-                }}
-              />
-            ))}
-          </div>
+          <AutoLayoutPaddingFields
+            key={n.id}
+            layout={layout}
+            units={units}
+            uiMode={uiMode}
+            locale={locale}
+            tr={tr}
+            updateLayout={updateLayout}
+          />
           {layout.mode !== 'grid' && (
             <label className="labeled-select">{tr("主轴分布")}<select
                 aria-label={tr("主轴分布")}
@@ -491,5 +483,104 @@ export function LayoutPanel({
       {n.kind === 'frame' && !(uiMode === 'figma' && embedded) &&
         <LayoutGuidePanel editor={editor} frame={n} ids={ids} />}
     </Tag>
+  )
+}
+
+function AutoLayoutPaddingFields({ layout, units, uiMode, locale, tr, updateLayout }: {
+  layout: AutoLayout
+  units: ReturnType<typeof propertyUnits>
+  uiMode: UiMode
+  locale: 'zh-CN' | 'en'
+  tr: (label: string) => string
+  updateLayout: (patch: Partial<AutoLayout>) => void
+}) {
+  const symmetric = Math.abs(layout.padding[0] - layout.padding[2]) < 1e-6 &&
+    Math.abs(layout.padding[1] - layout.padding[3]) < 1e-6
+  const [individual, setIndividual] = useState(false)
+  const showIndividual = uiMode !== 'figma' || individual || !symmetric
+  const toggleLabel = locale === 'en' ? 'Individual padding' : '独立内边距'
+  const horizLabel = locale === 'en' ? 'Horizontal padding' : '水平内边距'
+  const vertLabel = locale === 'en' ? 'Vertical padding' : '垂直内边距'
+  return (
+    <>
+      <div className="layout-padding-heading">
+        <h4>{tr('内边距')}</h4>
+        {uiMode === 'figma' && (
+          <button
+            type="button"
+            className="layout-padding-toggle"
+            data-testid="toggle-individual-padding"
+            aria-label={toggleLabel}
+            title={toggleLabel}
+            aria-pressed={showIndividual}
+            onClick={() => {
+              if (showIndividual) {
+                setIndividual(false)
+                if (!symmetric) {
+                  updateLayout({ padding: [layout.padding[0], layout.padding[3], layout.padding[0], layout.padding[3]] })
+                }
+              } else {
+                setIndividual(true)
+              }
+            }}
+          >
+            <span aria-hidden="true">⊞</span>
+          </button>
+        )}
+      </div>
+      {showIndividual ? (
+        <div className="field-grid">
+          {layout.padding.map((v, i) => (
+            <UnitNumberField
+              historyLabel={['上内边距', '右内边距', '下内边距', '左内边距'][i]}
+              unit="length"
+              diagnosticFamily={2}
+              unitScale={i % 2 ? units.x : units.y}
+              key={i}
+              label={tr(['上内边距', '右内边距', '下内边距', '左内边距'][i])}
+              value={v}
+              min={0}
+              max={1e5}
+              onChange={(value) => {
+                const padding = [...layout.padding] as AutoLayout['padding']
+                padding[i] = value
+                updateLayout({ padding })
+              }}
+            />
+          ))}
+        </div>
+      ) : (
+        <div className="field-grid">
+          <UnitNumberField
+            historyLabel="水平内边距"
+            unit="length"
+            diagnosticFamily={2}
+            unitScale={units.x}
+            label={horizLabel}
+            caption="⇄"
+            value={layout.padding[1]}
+            min={0}
+            max={1e5}
+            onChange={(value) => {
+              updateLayout({ padding: [layout.padding[0], value, layout.padding[2], value] })
+            }}
+          />
+          <UnitNumberField
+            historyLabel="垂直内边距"
+            unit="length"
+            diagnosticFamily={2}
+            unitScale={units.y}
+            label={vertLabel}
+            caption="⇅"
+            value={layout.padding[0]}
+            min={0}
+            max={1e5}
+            onChange={(value) => {
+              updateLayout({ padding: [value, layout.padding[1], value, layout.padding[3]] })
+            }}
+          />
+        </div>
+      )}
+    </>
   )
 }

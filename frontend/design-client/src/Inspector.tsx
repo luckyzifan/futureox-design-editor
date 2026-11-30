@@ -26,7 +26,8 @@ import { nearestStopIndex, normalizePaintHex } from './color-field'
 import { validColor } from './color'
 import { InputFamily } from './input-diagnostics'
 import { rememberPaintChannel } from './eyedropper-target'
-import type { SolidFillTarget } from './property-preview'
+import type { PaintColorTarget } from './property-preview'
+import { FigmaLinkedStyleBadge, FigmaSharedStylePicker } from './FigmaSharedStylePicker'
 import { StrokeProfilePanel } from './StrokeProfilePanel'
 import { TextInput } from './TextEditor'
 import { TextStylePanel } from './TextStylePanel'
@@ -151,7 +152,7 @@ function PaintEditor({
   target,
   channel = 'fill',
 }: {
-  target?: SolidFillTarget
+  target?: PaintColorTarget
   value: Paint
   onChange: (p: Paint) => void
   maxImagePixels: number
@@ -265,13 +266,17 @@ function PaintEditor({
         {target ? <>
           <SolidFillColorInput target={target} label={tr('颜色')} value={p.color} kind={p.kind} onKind={changeKind} onVideo={chooseVideo} channel={channel} />
           {inline ? <>
-            <DraftInput className="paint-inline-color" aria-label={tr('填充颜色')} diagnosticFamily={InputFamily.color}
+            <DraftInput className="paint-inline-color"
+              aria-label={channel === 'stroke' ? (locale === 'en' ? 'Stroke color' : '描边颜色') : tr('填充颜色')}
+              diagnosticFamily={InputFamily.color}
               value={displayInlineColor(p.color)} normalize={displayInlineColor}
               validate={value => validColor(normalizePaintHex(value), !!editor?.authoredDocument.colorManagement)}
               onFocus={event => event.currentTarget.select()} spellCheck={false}
               onCommit={value => updateInline({ color: normalizePaintHex(value) })} />
             <span className="paint-inline-alpha">
-              <DraftInput aria-label={tr('填充不透明度')} diagnosticFamily={11}
+              <DraftInput
+                aria-label={channel === 'stroke' ? (locale === 'en' ? 'Stroke opacity' : '描边不透明度') : tr('填充不透明度')}
+                diagnosticFamily={11}
                 value={formatPercent(p.opacity * 100)} inputMode="decimal"
                 onFocus={event => event.currentTarget.select()}
                 normalize={value => {
@@ -943,11 +948,34 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           <h2 title={n.name}>{n.name}</h2><span>{layerKind}</span>
         </div> : <span>{layerKind}</span>}
         <div className="property-context-actions">
-          {uiMode === 'figma' && <button type="button" disabled={s.busy || editor.interactionActive}
-            aria-label={tr(n.visible ? '隐藏所选图层' : '显示所选图层')} title={tr(n.visible ? '隐藏所选图层' : '显示所选图层')}
-            onClick={() => void dispatchEditorCommand(editor, n.visible ? 'hide-selection' : 'show-selection')}>
-            {n.visible ? <Eye size={15} /> : <EyeOff size={15} />}
-          </button>}
+          {uiMode === 'figma' && <>
+            <button
+              type="button"
+              data-testid="figma-quick-create-component"
+              disabled={s.busy || editor.interactionActive || !!n.component || !!n.componentSet || !!n.instanceOrigin || n.locked}
+              aria-label={tr('创建组件')}
+              title={tr('创建组件')}
+              onClick={() => void dispatchEditorCommand(editor, 'create-component')}
+            >
+              <span aria-hidden="true">◇</span>
+            </button>
+            <button
+              type="button"
+              data-testid="figma-quick-mask"
+              aria-pressed={!!n.mask}
+              disabled={s.busy || editor.interactionActive || !!n.instanceOrigin || n.locked || (!n.visible && !n.mask)}
+              aria-label={tr(n.mask ? '移除蒙版' : '用作蒙版')}
+              title={tr(n.mask ? '移除蒙版' : '用作蒙版')}
+              onClick={() => void dispatchEditorCommand(editor, 'mask-selection')}
+            >
+              <span aria-hidden="true">◐</span>
+            </button>
+            <button type="button" disabled={s.busy || editor.interactionActive}
+              aria-label={tr(n.visible ? '隐藏所选图层' : '显示所选图层')} title={tr(n.visible ? '隐藏所选图层' : '显示所选图层')}
+              onClick={() => void dispatchEditorCommand(editor, n.visible ? 'hide-selection' : 'show-selection')}>
+              {n.visible ? <Eye size={15} /> : <EyeOff size={15} />}
+            </button>
+          </>}
           <button type="button" aria-label={tr("更多图层操作")} onClick={event => {
             const box = event.currentTarget.getBoundingClientRect()
             setContext(event.detail ? { x: event.clientX, y: event.clientY } : { x: box.right, y: box.bottom })
@@ -1101,7 +1129,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         </section>}
         {n.kind === 'text' && (
             <section data-property-section="typography">
-              <h3>{tr(uiMode === 'sketch' ? '字符' : '排版')}</h3>
+              <h3>{tr(uiMode === 'sketch' ? '字符' : '排版')}{uiMode === 'figma' && <FigmaSharedStylePicker editor={editor} node={n} field="textStyle" />}</h3>
+              {uiMode === 'figma' && <FigmaLinkedStyleBadge editor={editor} node={n} field="textStyle" />}
               {uiMode === 'figma' ? <PropertyVariableSlot editor={editor} nodeId={n.id} path="text" kinds={['string', 'number']} preserveField
                 applyLabel="应用文字变量" boundPrefix={{ zh: '文字变量', en: 'Text variable' }} unbindLabel="解除文字变量"
                 searchLabel="搜索文字变量" filterLabel="文字变量集合" listLabel="文字变量" emptyLabel="没有匹配的文字变量">
@@ -1163,12 +1192,13 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         {n.kind!=='slice' && <>
         {uiMode === 'sketch' && extraLayerControls}
         {!n.spatial?.preserve3d && <section data-property-section="fill">
-          <h3>{tr("填充")}{stackButton('fills', () => update(node => {
+          <h3>{tr("填充")}<span className="inspector-heading-actions">{uiMode === 'figma' && <FigmaSharedStylePicker editor={editor} node={n} field="fills" />}{stackButton('fills', () => update(node => {
             if (node.fills.length < 16) {
               node.fills.push(paint())
               clearWholeTextRunColor(node)
             }
-          }, '添加填充'))}</h3>
+          }, '添加填充'))}</span></h3>
+          {uiMode === 'figma' && <FigmaLinkedStyleBadge editor={editor} node={n} field="fills" />}
           {n.fills.map((p, i) => (
             <StylePropertyRow key={p.id} sketch={sketchStyles} label={`${tr('填充')}${i + 1}`}
               check={sketchStyles && visibilityCheckbox('fills', i)} actions={listControls('fills', i, true)}>
@@ -1191,9 +1221,10 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           {!n.fills.length && <p className="muted">{tr("无填充")}</p>}
         </section>}
         <section data-property-section="stroke">
-          <h3>{tr("描边")}{stackButton('strokes', () => update(node => {
+          <h3>{tr("描边")}<span className="inspector-heading-actions">{uiMode === 'figma' && <FigmaSharedStylePicker editor={editor} node={n} field="strokes" />}{stackButton('strokes', () => update(node => {
             if (node.strokes.length < 16) node.strokes.push(stroke())
-          }, '添加描边'))}</h3>
+          }, '添加描边'))}</span></h3>
+          {uiMode === 'figma' && <FigmaLinkedStyleBadge editor={editor} node={n} field="strokes" />}
           {n.strokes.map((st, i) => (
             <StylePropertyRow key={st.id} sketch={sketchStyles} label={`${tr('描边')}${i + 1}`}
               check={sketchStyles && visibilityCheckbox('strokes', i)} actions={listControls('strokes', i, true)}>
@@ -1201,6 +1232,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 channel="stroke"
                 maxImagePixels={s.doc.colorManagement ? 8_388_608 : 16_777_216}
                 value={st.paint}
+                target={st.paint.kind === 'solid' ? { kind: 'solid-stroke', nodeId: n.id, strokeId: st.id, strokeIndex: i } : undefined}
                 onChange={(p) =>
                   update((n) => {
                     if (n.strokes[i]) n.strokes[i].paint = p
@@ -1258,6 +1290,26 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                   <option value="miter">{tr("尖角")}</option>
                   <option value="bevel">{tr("斜角")}</option>
                 </select>
+                {st.join === 'miter' && (
+                  <DraftInput
+                    aria-label={locale === 'en' ? 'Miter limit' : '尖角限制'}
+                    placeholder={locale === 'en' ? 'Miter limit' : '尖角限制'}
+                    inputMode="decimal"
+                    value={String(st.miterLimit ?? 4)}
+                    validate={raw => {
+                      const trimmed = raw.trim()
+                      const num = Number(trimmed)
+                      return trimmed !== '' && Number.isFinite(num) && num >= 1 && num <= 1000
+                    }}
+                    onCommit={raw => update(node => {
+                      const num = Number(raw.trim())
+                      if (node.strokes[i] && Number.isFinite(num) && num >= 1 && num <= 1000) {
+                        if (num === 4) delete node.strokes[i].miterLimit
+                        else node.strokes[i].miterLimit = num
+                      }
+                    }, '修改尖角限制')}
+                  />
+                )}
               </div>
               {['line', 'vector'].includes(n.kind) && <div className="field-grid">
                 {(['startMarker', 'endMarker'] as const).map(field => <label key={field}>
@@ -1510,6 +1562,12 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 />
               )}
             </StylePropertyRow>
+          )}
+          {uiMode === 'figma' && (
+            <div className="effects-shared-style-slot">
+              <span className="muted">{locale === 'en' ? 'Effect style' : '效果共享样式'}</span>
+              <FigmaSharedStylePicker editor={editor} node={n} field="effects" inlineBadge />
+            </div>
           )}
           {uiMode === 'sketch' && !n.effects.length && !n.spatial && <p className="muted">{tr("用光影和质感表达层次")}</p>}
         </section>

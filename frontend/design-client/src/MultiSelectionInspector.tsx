@@ -1,4 +1,4 @@
-import { usePropertyText, propertyLayerCount } from './property-interface-messages'
+import { usePropertyText, propertyLayerCount, blendModeLabel, booleanOperationLabel } from './property-interface-messages'
 import { FontManagementPanel } from './FontManagementPanel'
 import { MultiStylePanel } from './MultiStylePanel'
 import {smartSelection,smartSpacing} from './smart-selection'
@@ -11,7 +11,7 @@ import type { Editor } from './engine'
 import { type DesignNode, type NodeBlend, type TextStyle, blendModes } from './model'
 import { applyWholeTextStyle, setWholeTextFontSize } from './text'
 import { commonValue, resizeNodeDimension, selectionMetric, setNodePosition, type SelectionMetric } from './selection-properties'
-import { useSyncExternalStore } from 'react'
+import { useState, useSyncExternalStore } from 'react'
 import { selectionLocalBounds, rotateNode } from './canvas-view'
 import { formatAngleDegrees } from './selection-handles'
 import { figmaRotationDegrees, nodeDegreesForFigmaAngle } from './rotation-field'
@@ -27,6 +27,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
   const { locale, tr } = usePropertyText()
   const { uiMode } = useInterfacePreferences()
   const sketch = uiMode === 'sketch'
+  const [booleanOpen, setBooleanOpen] = useState(false)
   const live = useSyncExternalStore(editor.subscribeLiveRotation, () => editor.liveRotation)
   const ids = nodes.map((node) => node.id)
   const readUnits = propertyUnitReader(editor.state.doc)
@@ -104,9 +105,66 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
     {sketch && <div className="sketch-inspector-alignment"><AlignmentControls editor={editor} compact />
       {spacingBesideTidy && spacingFields}</div>}
     <div className={sketch ? 'panel-tabs' : 'panel-tabs property-selection-context'}>
-      {sketch ? <span>{propertyLayerCount(nodes.length, locale)}</span> : <div className="property-selection-title">
-        <h2>{locale === 'en' ? `${nodes.length} selected` : `已选中 ${nodes.length} 个图层`}</h2>
-      </div>}
+      {sketch ? <span>{propertyLayerCount(nodes.length, locale)}</span> : <>
+        <div className="property-selection-title">
+          <h2>{locale === 'en' ? `${nodes.length} selected` : `已选中 ${nodes.length} 个图层`}</h2>
+        </div>
+        <div className="property-context-actions">
+          <button
+            type="button"
+            data-testid="figma-quick-create-component"
+            disabled={editor.state.busy || editor.interactionActive || locked === true}
+            aria-label={tr('创建组件')}
+            title={tr('创建组件')}
+            onClick={() => void dispatchEditorCommand(editor, 'create-component')}
+          >
+            <span aria-hidden="true">◇</span>
+          </button>
+          <button
+            type="button"
+            data-testid="figma-quick-mask"
+            disabled={editor.state.busy || editor.interactionActive || locked === true}
+            aria-label={tr('用作蒙版')}
+            title={tr('用作蒙版')}
+            onClick={() => void dispatchEditorCommand(editor, 'mask-selection')}
+          >
+            <span aria-hidden="true">◐</span>
+          </button>
+          {nodes.length >= 2 && (
+            <span className="multi-boolean-popover">
+              <button
+                type="button"
+                data-testid="figma-quick-boolean"
+                disabled={editor.state.busy || editor.interactionActive || locked === true}
+                aria-label={locale === 'en' ? 'Boolean groups' : '布尔组合'}
+                title={locale === 'en' ? 'Boolean groups' : '布尔组合'}
+                aria-haspopup="menu"
+                aria-expanded={booleanOpen}
+                onClick={() => setBooleanOpen(open => !open)}
+              >
+                <span aria-hidden="true">◫</span>
+              </button>
+              {booleanOpen && (
+                <div className="multi-boolean-menu" role="menu" aria-label={locale === 'en' ? 'Boolean groups' : '布尔组合'}>
+                  {(['union', 'subtract', 'intersect', 'exclude'] as const).map(op => (
+                    <button
+                      key={op}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setBooleanOpen(false)
+                        void editor.geometry(op)
+                      }}
+                    >
+                      {booleanOperationLabel(op, locale)}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </span>
+          )}
+        </div>
+      </>}
     </div>
     <div className="inspector-scroll">
       {styleDescription && <p role="note" className="property-unit-notice">{tr('＊ 最大缩放系数换算。')}{tr(styleDescription)}</p>}
@@ -135,7 +193,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
             })} />}
         </div>
         <label className="labeled-select">{tr("混合模式")}<select aria-label={tr("混合模式")} value={blend ?? 'mixed'} onChange={(event) => update('批量修改混合模式', (node) => { node.blend = event.target.value as NodeBlend })}>
-          {blend === undefined && <option value="mixed" disabled>{tr("混合")}</option>}<option value="pass-through">{tr("穿透")}</option>{blendModes.map((value) => <option key={value}>{value}</option>)}
+          {blend === undefined && <option value="mixed" disabled>{tr("混合")}</option>}<option value="pass-through">{blendModeLabel('pass-through', locale)}</option>{blendModes.map((value) => <option key={value} value={value}>{blendModeLabel(value, locale)}</option>)}
         </select></label>
         <div className="selection-actions">
           <button type="button" onClick={() => update('切换可见性', (node) => { node.visible = visible !== true })}>{tr(visible === true ? '隐藏所选图层' : '显示所选图层')}</button>
