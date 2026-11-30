@@ -2963,6 +2963,9 @@ focus?: SurfaceProps['overview'],
   const keepShownPreview = previewRole === 'under' || previewRole === 'above'
   // One frame description owns both actual composition and cache-use proof.
   // Intersecting history that contributes no physical fragment stays evictable.
+  const panMarginActive = !!props.panGestureActive && singleCanvas && residentDisplay && fullPlanReady &&
+    !hdrCompositing && !cameraDependent && !props.interaction?.active && syncedDoc.current === doc &&
+    previewDevice.current.client === rasterClient && !!previewDevice.current.key
   const compositeItems = visible.map(tile => {
     // A different revision still starts from a cleared target. Same-revision
     // detail stays above a hole-filling preview, or under a strictly finer one.
@@ -2972,17 +2975,23 @@ focus?: SurfaceProps['overview'],
     const fine = !inactiveSet.has(tile) && fineTile(tile), base = !inactiveSet.has(tile) && baseTile(tile),
       coarse = !inactiveSet.has(tile) && coarseTile(tile), cached = !inactiveSet.has(tile) && cachedPreviewTile(tile),
       continuity = continuityKeys.has(tile.key)
+    const panMargin = !fine && panMarginActive && tileRef.current.get(tile.key) === tile &&
+      tile.document === doc && tile.revision === contract.revision && ready.current.has(tile.key) &&
+      !!tile.gpuTile && !tile.viewportPreview && !tile.lod && tile.zoom === detailLevel &&
+      tileHasNativePhase(tile, requestedView, dpr) &&
+      (!tile.residentDevice || tile.residentDevice.client === rasterClient && tile.residentDevice.key === previewDevice.current.key) &&
+      tileIntersectsView(tile, { ...requestedView, x: requestedView.x + 112, y: requestedView.y + 48 }, { width: width + 224, height: height + 96 })
     const held = keepShownPreview ? heldPreviews.find(item => item === tile) : undefined
     const previewAbove = !!held && shownZoom > 0 && held.zoom > shownZoom && !previewCameraScaleWithinLimit(shownZoom, held.zoom)
     const previewUnder = !!held && !previewAbove
     const residentKept = keepShownPreview && displayedResident(tile)
-    let layer = previewUnder ? 0 : progressiveTileLayer({ fine, cached: cached || residentKept, coarse, refining: !complete && canRefine, cameraDependent,
+    let layer = previewUnder ? 0 : progressiveTileLayer({ fine: fine || panMargin, cached: cached || residentKept, coarse, refining: !complete && canRefine, cameraDependent,
       nativeDensity: tile.zoom >= requestedView.zoom * dpr,
       nativePhase:tileHasNativePhase(tile,requestedView,dpr),
       sameContent: tile.document === doc && tile.revision === contract.revision,
       sharperThanPreview: sharperKeys.has(tile.key) || previewAbove })
     if (keepShownPreview && !previewAbove && !previewUnder && layer < 1) layer = 1
-    return { tile, gutter: tile.gutter ?? 1, active: fine || base || coarse || cached || continuity || previewAbove || previewUnder || residentKept, layer }
+    return { tile, gutter: tile.gutter ?? 1, active: fine || panMargin || base || coarse || cached || continuity || previewAbove || previewUnder || residentKept, layer }
   })
   useLayoutEffect(() => {
     // Publish owner, camera, items and budget atomically after child layout

@@ -477,12 +477,12 @@ function takeClippedPhases(session: PoseSession, driver: Driver, id: string) {
   recent.phase.bindSession(session.controller.signal)
   return recent.phase
 }
-/** Motion-time affine content preview (default off). During a rotate/scale
- * gesture the cached native pose texture is reprojection-transformed on the GPU
- * instead of re-rasterized per pointer sample; a quiet window then renders the
- * exact frame. The terminal/release pose always renders exact immediately. */
-const MOTION_AFFINE_PREVIEW = import.meta.env.VITE_DESIGN_MOTION_AFFINE_PREVIEW === '1'
-const MOTION_AFFINE_QUIET_MS = 80
+/** Motion-time affine content preview (default on; set VITE_DESIGN_MOTION_AFFINE_PREVIEW=0
+ * to disable). During a rotate/scale gesture the cached native pose texture is
+ * reprojection-transformed on the GPU instead of re-rasterized per pointer sample;
+ * a quiet window then renders the exact frame, and terminal/release always renders exact. */
+const MOTION_AFFINE_PREVIEW = import.meta.env.VITE_DESIGN_MOTION_AFFINE_PREVIEW !== '0'
+const MOTION_AFFINE_QUIET_MS = 64
 const affinePreviewQuiet = new MotionAffineQuietWindow<PoseSession, ResidentPose>(MOTION_AFFINE_QUIET_MS,
   (session, pose) => {
     if (poseSession !== session || session.stopped || session.controller.signal.aborted) return

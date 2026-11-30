@@ -3071,8 +3071,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       d.followPlan = isolatedRoot && page && /^#[a-f0-9]{6}(?:ff)?$/i.test(page.background) &&
         !state.grid && !state.checkerboard && !state.pixelPreview && frame && !frame.preview &&
         frame.document === state.doc && frame.pageId === state.page && frame.epoch === d.session &&
-        frame.view.x === d.view.x && frame.view.y === d.view.y && frame.view.zoom === d.view.zoom &&
-        entries.length <= 3000 && entries.every(entry=>!state.doc.nodes[entry.id].effects.some(effect=>effect.visible))
+        frame.view.x === d.view.x && frame.view.y === d.view.y && frame.view.zoom === d.view.zoom
           ? retainedBoardPlan(state.doc,state.page,d.ids,{scene:interactionScene,epoch:d.session}) : null
     }
     if (!d.followPlan) return

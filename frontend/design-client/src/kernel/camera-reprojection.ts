@@ -153,11 +153,13 @@ export class CameraReprojection {
     const transform = active && backing && (scaleOk || holdPrevious) ? frameTransform(view, backing.view) : undefined
     const placed = !!transform
     const shown = active ? view : backing?.view || view
+    const wantWidth = `${active && backing ? backing.width : width}px`
+    const wantHeight = `${active && backing ? backing.height : height}px`
+    if (this.canvas.style.width !== wantWidth) this.canvas.style.width = wantWidth
+    if (this.canvas.style.height !== wantHeight) this.canvas.style.height = wantHeight
     const key = JSON.stringify([active, transform, width, height, backing?.width, backing?.height, shown.x, shown.y, shown.zoom, hasUnderlay])
     const changed = key !== this.key
     if (changed) {
-      this.canvas.style.width = `${active && backing ? backing.width : width}px`
-      this.canvas.style.height = `${active && backing ? backing.height : height}px`
       this.canvas.style.transformOrigin = '0 0'
       this.canvas.style.transform = placed && transform ? `translate(${transform.x}px, ${transform.y}px) scale(${transform.scale})` : ''
       this.canvas.style.visibility = active && !placed ? 'hidden' : ''

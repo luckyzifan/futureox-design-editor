@@ -379,3 +379,19 @@ test('the padded pan bitmap can cover only its own native lattice and viewport',
   expect(nativePanBackingCovers({ ...backing, panBacking: false }, view, 320, 240, 2)).toBe(false)
   expect(nativePanBackingCovers({ ...backing, gpuOverlay: true }, { ...view, x: 80.75 }, 320, 240, 2)).toBe(false)
 })
+
+test('a wider panBacking restores its CSS dimensions even when a layout effect resets canvas width on an unchanged camera', () => {
+  const f = fixture()
+  const wide = { ...f.backing, panBacking: true, view: { x: 122, y: 68, zoom: 1 }, width: 324, height: 176 }
+  const view = { x: 10, y: 20, zoom: 1 }
+  expect(f.projection.update(wide, view, 100, 80, true)).toMatchObject({ active: true, changed: true })
+  expect(f.canvas.style.width).toBe('324px')
+  expect(f.canvas.style.height).toBe('176px')
+  // Simulate ResidentCompositeSurface layout effect writing viewport CSS dimensions before repaint.
+  f.canvas.style.width = '100px'
+  f.canvas.style.height = '80px'
+  expect(f.projection.update(wide, view, 100, 80, true)).toMatchObject({ active: true, changed: false })
+  expect(f.canvas.style.width).toBe('324px')
+  expect(f.canvas.style.height).toBe('176px')
+  f.projection.dispose()
+})

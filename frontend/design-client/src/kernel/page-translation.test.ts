@@ -679,3 +679,44 @@ test('a covered fractional clipped pose tracks the nearest device pixel and keep
   expect(uncovered?.clip?.left ?? -360).toBeCloseTo(-360, 6)
   expect(uncovered?.clip?.left ?? -360).not.toBeCloseTo(500, 6)
 })
+
+test('updateHandoffPose keeps clipped board blit and overlay tracking imperative patches while native warms', () => {
+  const doc = blank()
+  const board = node('frame', -400, 0, 800, 90)
+  const neighbor = node('frame', 900, 0, 100, 90)
+  for (const root of [board, neighbor]) {
+    root.blend = 'normal'
+    root.clip = true
+    doc.nodes[root.id] = root
+  }
+  const paint = board.fills[0]
+  if (paint.kind !== 'solid') throw Error('Missing opaque paint')
+  paint.color = 'color(srgb 0.8 0.9 1 / 1)'
+  const page = doc.pages[0]
+  page.children = [board.id, neighbor.id]
+  const feedback = vi.fn()
+  const props: InteractionProps = { document: doc, selection: [board.id], active: true, epoch: 1,
+    figmaBoardPreview: true, control: { current: null }, onReady() {}, onPosePresented: feedback }
+  const camera = { view: { x: 0, y: 0, zoom: 1 }, width: 100, height: 90, dpr: 1 }
+  const tile = { key: 'expanded', serial: 1, gpuTile: 7, bytes: new Uint8Array(),
+    x: -257, y: -1, width: 614, height: 92, zoom: 1 }
+  const native = vi.fn(() => ({ x: 40.4, y: 0.4 }))
+  const movement = new PageTranslation(vi.fn(), native)
+  expect(movement.prepare(props, page.id, doc, [], doc, true, false, camera,
+    [{ tile, active: true, layer: 0 }])).toBe(true)
+  expect(movement.control.apply(doc, { [board.id]: { transform: [1, 0, 0, 1, -359.6, 0.4] } })).toEqual({ x: 40.4, y: 0.4 })
+  expect(movement.handingOff).toBe(true)
+  expect(movement.updateHandoffPose(doc, { [board.id]: { transform: [1, 0, 0, 1, -342.2, 5.8] } })).toBe(true)
+  const moved = movement.items(camera.view)!.find(item => item.layer === 4)
+  expect(moved?.clip?.left).toBeCloseTo(-342, 6)
+  expect(moved?.clip?.top).toBeCloseTo(6, 6)
+  const overlay = movement.overlay({
+    pixelGrid: false,
+    transforms: { [board.id]: board.transform },
+    selection: { corners: [{ x: -400, y: 0 }, { x: 400, y: 0 }, { x: 400, y: 90 }, { x: -400, y: 90 }], handles: false, owners: [board.id] },
+  })
+  expect(overlay?.selection?.corners[0]).toEqual({ x: -342, y: 6 })
+  movement.acceptPresentedInput(movement.presentedInput.sequence, performance.now(), true, [7])
+  expect(feedback).toHaveBeenCalledOnce()
+  expect(feedback.mock.calls[0][0]).toMatchObject({ offset: { x: 58, y: 6 }, document: doc, epoch: 1 })
+})

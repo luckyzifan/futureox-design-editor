@@ -106,6 +106,7 @@ export function ResidentCompositeSurface(props: {
   const inputScope=useRef(crypto.randomUUID()),inputOwner=useRef('')
   const lastFrameSignature = useRef('')
   const deferredZoomSubmission = useRef(false)
+  const deferredPanBacking = useRef(false)
   const panDelivery = useRef<{handle:number; client:KernelClient; frame:ResidentAcknowledgement; source?:PresentedFrame; device?:ViewportPreviewDevice}|undefined>(undefined)
   const presentation = useRef(new ResidentPresentation())
   const actualPresentation=useRef<ResidentAcknowledgement|undefined>(undefined)
@@ -326,9 +327,11 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
         camera.actual.ids[i] === item.tile.gpuTile && !item.placement && !item.clip && !item.blend) &&
       (!camera.actual.gpuOverlay || camera.source.gpuOverlayIdentity === p.overlay?.uiIdentity)
     if (deferNarrowFrame) deferredZoomSubmission.current = true
-    else if (!holdRepairBacking && !nativePan) {
-      if (deferredZoomSubmission.current) {
+    else if (nativePan) deferredPanBacking.current = true
+    else if (!holdRepairBacking) {
+      if (deferredZoomSubmission.current || deferredPanBacking.current) {
         deferredZoomSubmission.current = false
+        deferredPanBacking.current = false
         lastFrameSignature.current = ''
       }
       let presentationId: string | undefined
@@ -540,7 +543,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
           if(bitmap&&bitmapContext){
             consumePresentationBitmap(bitmapContext,el,bitmap)
             bitmapApplied=true
-            if (import.meta.env.VITE_DESIGN_PAN_BITMAP_PIPELINE === '1' && latest.current.panGestureActive) {
+            if (import.meta.env.VITE_DESIGN_PAN_BITMAP_PIPELINE !== '0') {
               p.client.acceptPresentation?.(actual.presentationToken,true)
               bitmapAcknowledged=true
             }
@@ -567,9 +570,9 @@ const captureHistory = bitmapApplied && projected?.allowed && source ? cameraPro
           if (!(import.meta.env.VITE_DESIGN_PAN_COALESCE_ACK === '1' && current.panGestureActive))
             captureHistory?.capture(el, actual, current.overview)
           flushSync(() => {
-            if(input?.sequence&&!usePageTranslation.current)
+            if(input?.sequence&&!(usePageTranslation.current||pageTranslation.current?.handingOff&&!interaction.current?.ready))
               interaction.current?.acceptPresentedInput(input.sequence,input.at,input.owner===inputOwner.current,true,actual.ids)
-            if(input?.sequence&&usePageTranslation.current)
+            if(input?.sequence&&(usePageTranslation.current||pageTranslation.current?.handingOff&&!interaction.current?.ready))
               pageTranslation.current?.acceptPresentedInput(input.sequence,input.at,input.owner===inputOwner.current,actual.ids)
             publishCameraFrame(projected?.active?{...actual,view:projected.view,width:current.width,height:current.height,dpr:current.dpr,preview:true}:actual,
               projected?.active&&source?{...source,view:projected.view,width:current.width,height:current.height,pixelRatio:current.dpr,preview:true}:source,deviceOwner)
@@ -586,6 +589,10 @@ const captureHistory = bitmapApplied && projected?.allowed && source ? cameraPro
         }
       }
       interaction.current = new InteractionRenderer(() => repaint.current(), p.client, renderExecutionPolicy.desktopDisplay, undefined, trace.current!)
+      interaction.current.onUnreadyTranslation = (doc, patches, guides) => {
+        if (pageTranslation.current?.handingOff && !interaction.current?.ready)
+          pageTranslation.current.updateHandoffPose(doc, patches, guides, false)
+      }
       pageTranslation.current = new PageTranslation(() => repaint.current(), (document, patches, displayed, guides) => {
         const p = latest.current, renderer = interaction.current
         if (!p.interaction || !renderer) return null
@@ -643,9 +650,10 @@ if (p.overviewPresentation) p.overviewPresentation.current = undefined
   }, [props.client, props.livePanCamera])
   useLayoutEffect(() => {
     const p = latest.current
-    if (canvas.current) {
-      canvas.current.style.width = `${p.width}px`
-      canvas.current.style.height = `${p.height}px`
+    if (canvas.current && (!atomicCanvas.current || !acceptedCamera.current)) {
+      const w = `${p.width}px`, h = `${p.height}px`
+      if (canvas.current.style.width !== w) canvas.current.style.width = w
+      if (canvas.current.style.height !== h) canvas.current.style.height = h
     }
     // Initial document pixels have priority over warming a saved selection.
     // Exact page readiness is not permission to steal an active affine edit.

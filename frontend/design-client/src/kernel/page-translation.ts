@@ -438,16 +438,57 @@ const coveredBoard = !!board && (this.active && !!this.board || boardTilesCover(
   bind() {
     if (this.props) this.props.control.current = this.control
   }
+  /** Keep the interim whole-device-pixel blit following imperative pointer
+   * patches while the native renderer is still compiling its first pose. */
+  updateHandoffPose(
+    document: DesignDocument,
+    patches: Parameters<GpuMoveControl['apply']>[1],
+    guides?: InteractionInput['guides'],
+    notify = true,
+  ) {
+    if (!this.phaseRevoked || this.clippedInputClosed || !this.srgbBoard?.clipped || !this.plan) return false
+    if (Object.keys(patches).some(id => !this.plan!.ids.includes(id)) || !this.delta(document)) return false
+    let offset: { x: number; y: number } | undefined
+    for (const id of this.plan.ids) {
+      const patch = patches[id], before = this.plan.document.nodes[id].transform
+      if (patch && Object.keys(patch).some(key => key !== 'transform')) return false
+      const after = patch?.transform || document.nodes[id].transform
+      if (after.length !== 6 || !after.every(Number.isFinite) || after.slice(0, 4).some((v, i) => v !== before[i])) return false
+      const next = { x: after[4] - before[4], y: after[5] - before[5] }
+      if (offset && (Math.abs(next.x - offset.x) > 1e-7 || Math.abs(next.y - offset.y) > 1e-7)) return false
+      offset = next
+    }
+    if (!offset) return false
+    let snapped: { x: number; y: number } | undefined
+    if (this.clippedPoseCovered(offset) && this.poseIntersectsViewport(offset) && !this.overlapsStationary(offset)) {
+      const candidate = this.deviceSnap(offset)
+      if (candidate && this.clippedPoseCovered(candidate) && this.poseIntersectsViewport(candidate) && !this.overlapsStationary(candidate))
+        snapped = candidate
+    }
+    this.handoffSnap = snapped
+    this.moves++
+    this.input = { sequence: this.moves, at: performance.now(), guides: guides?.slice(0, 2).map(g => ({ ...g })) }
+    if (snapped) {
+      const base = this.delta(document)!
+      this.pendingPose = { document, patches: Object.fromEntries(this.plan.ids.map(id =>
+        [id, { transform: [...(patches[id]?.transform || document.nodes[id].transform)] }])) }
+      this.feedback.submit(this.input.sequence, { x: snapped.x - base.x, y: snapped.y - base.y }, document)
+    }
+    if (notify) this.changed()
+    return !!snapped
+  }
   acceptPresentedInput(sequence:number,at:number,ownerMatches:boolean,slots:readonly number[]){
     const document=this.pendingPose?.document
-    if(!this.active||this.phaseRevoked||!ownerMatches||!document||!this.props||
+    if((!this.active && !(this.phaseRevoked && this.handoffSnap))||!ownerMatches||!document||!this.props||
       this.residents.some(tile=>!tile.gpuTile||!slots.includes(tile.gpuTile)))return
     const offset=this.feedback.present(sequence,document)
-    if (offset && this.srgbBoard) {
+    if (offset && this.srgbBoard && !this.phaseRevoked) {
       const base = this.delta(document)
       if (base) this.srgbBoard.shown = { x: base.x + offset.x, y: base.y + offset.y }
     }
-    if(offset)this.props.onPosePresented?.({sequence,offset,document,epoch:this.props.epoch,control:this.control,latencyMs:Math.max(0,performance.now()-at)})
+    if(offset)this.props.onPosePresented?.({sequence,offset,document,epoch:this.props.epoch,
+      control:this.phaseRevoked?(this.props.control.current??this.control):this.control,
+      latencyMs:Math.max(0,performance.now()-at)})
   }
   items(view: CanvasCamera, live?: DesignDocument): CompositeItem[] | null {
     const snap = this.shownOffset(live)
@@ -494,10 +535,11 @@ const coveredBoard = !!board && (this.active && !!this.board || boardTilesCover(
     })
   }
   overlay(overlay:CanvasOverlay):CanvasOverlay|undefined {
-    if(!this.active||!this.plan||!overlay.transforms)return overlay
+    const shift = this.shownOffset() ?? (this.active ? this.offset : undefined)
+    if(!shift||!this.plan||!overlay.transforms)return overlay
     const base=interactionPatchedOffsets(this.plan,this.plan.document,Object.fromEntries(Object.entries(overlay.transforms).map(([id,transform])=>[id,{transform}])))
     if(!base)return undefined
-    return translateOverlay(overlay,new Map([...base].map(([id,p])=>[id,{x:this.offset.x-p.x,y:this.offset.y-p.y}])))
+    return translateOverlay(overlay,new Map([...base].map(([id,p])=>[id,{x:shift.x-p.x,y:shift.y-p.y}])))
   }
   get tiles() {
     return this.residents

@@ -15,13 +15,28 @@ export function retainedBoardPlan(document: DesignDocument, pageId: string, sele
   // scene for every root makes warm-up quadratic on large flat documents.
   const rootBounds = new Map<string, Bounds>()
   for (const e of entries) {
-    const n = document.nodes[e.id], scale = Math.max(Math.hypot(e.matrix[0], e.matrix[1]), Math.hypot(e.matrix[2], e.matrix[3]))
-    const pad = Math.max(0, ...n.strokes.filter(s => s.visible).map(s => s.width * 4),
-      ...n.effects.filter(f => f.visible).map(f => f.radius * 3 + Math.abs(f.spread || 0) + Math.abs(f.x || 0) + Math.abs(f.y || 0))) * scale
+    const n = document.nodes[e.id]
+    const rootId = e.ancestors[0] || e.id
+    const scale = Math.max(Math.hypot(e.matrix[0], e.matrix[1]), Math.hypot(e.matrix[2], e.matrix[3]))
+    let maxPad = 0
+    for (const s of n.strokes) if (s.visible && s.width * 4 > maxPad) maxPad = s.width * 4
+    for (const f of n.effects) {
+      if (!f.visible) continue
+      if (rootId === id && (f.kind === 'background-blur' || f.kind === 'glass' || f.zoomBlur || f.gradientBlur)) return null
+      const extent = f.radius * 3 + Math.abs(f.spread || 0) + Math.abs(f.x || 0) + Math.abs(f.y || 0)
+      if (extent > maxPad) maxPad = extent
+    }
+    const pad = maxPad * scale
     const b = e.bounds
-    const padded = { x: b.x - pad, y: b.y - pad, width: b.width + pad * 2, height: b.height + pad * 2 }
-    const rootId = e.ancestors[0] || e.id, previous = rootBounds.get(rootId)
-    rootBounds.set(rootId, previous ? unionBounds([previous, padded]) : padded)
+    const x = b.x - pad, y = b.y - pad, right = b.x + b.width + pad, bottom = b.y + b.height + pad
+    const previous = rootBounds.get(rootId)
+    if (!previous) {
+      rootBounds.set(rootId, { x, y, width: right - x, height: bottom - y })
+    } else {
+      const nx = Math.min(previous.x, x), ny = Math.min(previous.y, y)
+      const nr = Math.max(previous.x + previous.width, right), nb = Math.max(previous.y + previous.height, bottom)
+      previous.x = nx; previous.y = ny; previous.width = nr - nx; previous.height = nb - ny
+    }
   }
   const box = rootBounds.get(id)
   if (!box) return null
