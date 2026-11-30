@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest'
-import { PageResidencyCache } from './page-residency-cache'
+import { PageResidencyCache, selectBoundedPageResidents } from './page-residency-cache'
+import { estimatedTileResidencyBytes } from './page-memory-policy'
 
 test('A → B → A takes exact resident objects, without cloning pixels or history', () => {
   const cache = new PageResidencyCache<object>(100), document = {}
@@ -88,4 +89,39 @@ test('resource identity transfers instead of double-retiring or double-counting 
 test('invalid configuration cannot disable the bound', () => {
   for (const [limit, pages] of [[NaN, 3], [Infinity, 3], [10, -1], [10, 1.5]])
     expect(() => new PageResidencyCache(limit, pages)).toThrow()
+})
+
+test('selectBoundedPageResidents preserves displayed viewport and overview when historical zoom tiles exceed inactive budget', () => {
+  const MiB = 1024 * 1024
+  const makeTile = (gpuTile: number, overview = false) => ({
+    gpuTile, width: 512, height: 512, bytes: new Uint8Array(0), overview,
+  }) // 1 MiB per distinct gpuTile
+  const displayed = Array.from({ length: 20 }, (_, i) => makeTile(i + 1))
+  const overview = Array.from({ length: 6 }, (_, i) => makeTile(i + 101, true))
+  const staleZoomHistory = Array.from({ length: 90 }, (_, i) => makeTile(i + 201))
+  const candidates = [...displayed, ...overview, ...staleZoomHistory] // 116 MiB > 96 MiB balanced budget
+  const limit = 96 * MiB
+  const cache = new PageResidencyCache<(typeof candidates)[number]>(limit, 8, () => {}, estimatedTileResidencyBytes)
+  const doc = {}
+  cache.synchronize(doc, 'scope:1')
+  // Unbounded admission rejects the entire outgoing page when history pushes total above 96 MiB.
+  expect(cache.store('V20000', candidates, estimatedTileResidencyBytes(candidates))).toBe(false)
+  expect(cache.size).toBe(0)
+
+  const selected = selectBoundedPageResidents(
+    candidates,
+    [displayed, overview],
+    cache.limit,
+    estimatedTileResidencyBytes,
+  )
+  expect(estimatedTileResidencyBytes(selected)).toBe(96 * MiB)
+  expect(displayed.every(tile => selected.includes(tile))).toBe(true)
+  expect(overview.every(tile => selected.includes(tile))).toBe(true)
+  // MRU tail of history is retained ahead of oldest stale entries; unvalidated objects outside candidates are ignored.
+  expect(selected).toContain(staleZoomHistory.at(-1)!)
+  expect(selected).not.toContain(staleZoomHistory[0])
+  const foreign = makeTile(9999)
+  expect(selectBoundedPageResidents(candidates, [[foreign]], cache.limit, estimatedTileResidencyBytes)).not.toContain(foreign)
+  expect(cache.store('V20000', selected, estimatedTileResidencyBytes(selected))).toBe(true)
+  expect(cache.take('V20000')).toEqual(selected)
 })

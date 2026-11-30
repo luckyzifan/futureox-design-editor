@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, test, vi } from 'vitest'
-import { keepCompleteCameraBacking, NavigationBacking, NAVIGATION_BACKING_BYTES } from './navigation-backing'
+import { canProjectCoalescedZoom, keepCompleteCameraBacking, NavigationBacking, NAVIGATION_BACKING_BYTES, redundantActiveZoomComposite } from './navigation-backing'
 import { navigationOverview, nearOverviewTiles, overviewWarmBatch } from './navigation-overview'
 import { tilePlacementAtView } from './tile-preview'
 
@@ -105,4 +105,49 @@ test('a sparse page admits newly painted strips at the requested zoom, but a cro
   expect(cache.canAdvance(previous,next,target,bounds)).toBe(true)
   expect(cache.canAdvance(previous,{...next,previewGaps:[{x:0,y:0,width:200,height:100}]},target,bounds)).toBe(false)
   cache.dispose()
+})
+
+test('redundantActiveZoomComposite skips identical coarse GPU composites within 2x coverage and yields on new or denser tiles', () => {
+  const backing = {
+    presentationId: 'ack:1',
+    view: { x: 0, y: 0, zoom: 1 },
+    width: 1280,
+    height: 820,
+    dpr: 2,
+    interaction: false,
+    preview: false,
+    ids: [10, 11, 12],
+  }
+  const zoomedInCovered = { view: { x: -160, y: -100, zoom: 1.5 }, width: 1280, height: 820, dpr: 2 }
+  const coarseTiles = [{ gpuTile: 10, zoom: 2 }, { gpuTile: 11, zoom: 2 }]
+  expect(redundantActiveZoomComposite(backing, zoomedInCovered, coarseTiles)).toBe(true)
+  // Gap-free preview backing also skips redundant re-composites of itself inside 2x.
+  expect(redundantActiveZoomComposite({ ...backing, preview: true, previewGaps: [] }, zoomedInCovered, coarseTiles)).toBe(true)
+  // Unknown or non-empty preview gaps, >2x upscale, uncovered zoom-out, new gpuTile, or denser texture must submit.
+  expect(redundantActiveZoomComposite({ ...backing, preview: true }, zoomedInCovered, coarseTiles)).toBe(false)
+  expect(redundantActiveZoomComposite({ ...backing, preview: true, previewGaps: [{ x: 200, y: 200, width: 16, height: 16 }] }, zoomedInCovered, coarseTiles)).toBe(false)
+  expect(redundantActiveZoomComposite(backing, { ...zoomedInCovered, view: { x: -320, y: -200, zoom: 2.1 } }, coarseTiles)).toBe(false)
+  expect(redundantActiveZoomComposite(backing, { ...zoomedInCovered, view: { x: 0, y: 0, zoom: 0.8 } }, coarseTiles)).toBe(false)
+  expect(redundantActiveZoomComposite(backing, zoomedInCovered, [...coarseTiles, { gpuTile: 99, zoom: 2 }])).toBe(false)
+  expect(redundantActiveZoomComposite(backing, zoomedInCovered, [{ gpuTile: 10, zoom: 3 }])).toBe(false)
+})
+
+test('canProjectCoalescedZoom projects covered zoom-in and warm outward reversal without bypassing cold zoom-out pin', () => {
+  const backing = {
+    presentationId: 'ack:1',
+    view: { x: 0, y: 0, zoom: 1 },
+    width: 1000,
+    height: 800,
+    dpr: 2,
+    interaction: false,
+    ids: [1],
+  }
+  const committed = { x: 0, y: 0, zoom: 1 }
+  expect(canProjectCoalescedZoom(backing, { x: -100, y: -80, zoom: 1.4 }, committed, 1000, 800)).toBe(true)
+  // Uncovered pan during zoom-in or >2x jump does not project as gap-free zoom.
+  expect(canProjectCoalescedZoom(backing, { x: 200, y: 0, zoom: 1.2 }, committed, 1000, 800)).toBe(false)
+  expect(canProjectCoalescedZoom(backing, { x: -100, y: -80, zoom: 2.2 }, committed, 1000, 800)).toBe(false)
+  // Cold zoom-out stays on committed scheduleCanvasView pin unless warm history proves outward coverage.
+  expect(canProjectCoalescedZoom(backing, { x: 50, y: 40, zoom: 0.75 }, committed, 1000, 800, false)).toBe(false)
+  expect(canProjectCoalescedZoom(backing, { x: 50, y: 40, zoom: 0.75 }, committed, 1000, 800, true)).toBe(true)
 })
