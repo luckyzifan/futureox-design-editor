@@ -10,8 +10,9 @@ fn dependency_free(n:&Node)->bool {
         n.text_path.is_none() && n.connector.is_none() && n.board.is_none() &&
         n.vector_brush.is_none() && n.path_offset==0.
 }
-fn ordinary(n:&Node)->bool {
+fn ordinary(doc:&Document,n:&Node)->bool {
     dependency_free(n) &&
+        !crate::sketch_smart_layout::has_model(doc, n) &&
         n.layout.as_ref().is_none_or(|l|l.mode==Flow::None) &&
         n.sizing.as_ref().is_none_or(|s|s.width==SizeMode::Fixed&&s.height==SizeMode::Fixed)
 }
@@ -73,7 +74,7 @@ pub(super) fn eligible(doc:&Document,patch:&DocumentPatch)->Result<bool,String> 
             let fixed=layout::pose_constraint_fixed(node,parent,parent.is_none());
             // Ancestors with flow would recompute this node's local transform.
             // The moved node's own flow only places its children from its size.
-            let allowed=if index==0 {pose_subject(node)} else {ordinary(node)};
+            let allowed=if index==0 {pose_subject(node)} else {ordinary(doc,node)};
             if !allowed || !fixed {return Ok(false)}
         }
     }
@@ -315,5 +316,39 @@ mod tests {
         let mut moved=wired.nodes["instance"].clone();
         moved.transform.0[4]+=6.;
         assert!(!eligible(&wired,&patch(moved)).unwrap(),"descendant wire");
+    }
+    #[test]
+    fn sketch_smart_layout_child_declines_pose_while_group_root_pose_remains_eligible() {
+        let smart_model = serde_json::json!({
+            "axis": 0, "anchor": 0, "minSize": 0.0, "maxSize": 0.0,
+            "gap": 20.0, "leading": 10.0, "trailing": 10.0,
+            "groupSize": 100.0, "crossExtent": 30.0,
+            "baseline": [
+                {"visible": true, "main": 10.0, "size": 30.0, "cross": 5.0, "crossSize": 20.0},
+                {"visible": true, "main": 60.0, "size": 30.0, "cross": 5.0, "crossSize": 20.0}
+            ]
+        }).to_string();
+        let doc: Document = serde_json::from_value(json!({
+            "schemaVersion": 4, "id": "smart-pose", "name": "smart pose",
+            "pages": [{"id": "p", "name": "page", "children": ["smart"], "background": "#ffffff"}],
+            "designSystem": {
+                "sketchContainers": {
+                    "nodeMetadata": {
+                        "smart": {"bindings": {"sketchSmartLayout": smart_model}, "styleRefs": {}}
+                    }
+                }
+            },
+            "nodes": {
+                "smart": {"id": "smart", "kind": "group", "width": 100, "height": 30, "children": ["a", "b"]},
+                "a": {"id": "a", "kind": "rectangle", "width": 30, "height": 20, "transform": [1, 0, 0, 1, 10, 5]},
+                "b": {"id": "b", "kind": "rectangle", "width": 30, "height": 20, "transform": [1, 0, 0, 1, 60, 5]}
+            }
+        })).unwrap();
+        let mut moved_group = doc.nodes["smart"].clone();
+        moved_group.transform.0[4] += 12.;
+        assert!(eligible(&doc, &patch(moved_group)).unwrap(), "moving Smart Layout group itself is a valid pose");
+        let mut moved_child = doc.nodes["a"].clone();
+        moved_child.transform.0[4] += 12.;
+        assert!(!eligible(&doc, &patch(moved_child)).unwrap(), "moving child inside Smart Layout group must run reflow");
     }
 }

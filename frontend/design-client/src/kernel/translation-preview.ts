@@ -1,5 +1,5 @@
 import type { ConstraintAnchor, DesignDocument, DesignNode } from '../model'
-import { connectorIntoSubtree, snapshotParents, snapshotTargets } from '../page-edit-scope'
+import { connectorIntoSubtree, hasSketchSmartLayout, snapshotParents, snapshotTargets } from '../page-edit-scope'
 import { poseDocumentSource } from '../pose-document'
 
 const hasReferences = (node: DesignNode, booleanGeometry = true) =>
@@ -114,7 +114,7 @@ export class TranslationPreviewPlan {
       let booleanRoot:string|undefined
       const documentLeaf=purpose==='document-pose'&&base.nodes[id]?.children.length===0
       while(at){const n=base.nodes[at]
-        if(seen.has(at)||!n||hasReferences(n,!documentLeaf||at===id)||n.layout&&n.layout.mode!=='none'||n.sizing&&(n.sizing.width!=='fixed'||n.sizing.height!=='fixed')){this.valid=false;break}
+        if(seen.has(at)||!n||hasReferences(n,!documentLeaf||at===id)||(at!==id&&hasSketchSmartLayout(base,n))||n.layout&&n.layout.mode!=='none'||n.sizing&&(n.sizing.width!=='fixed'||n.sizing.height!=='fixed')){this.valid=false;break}
         if(n.booleanOperation)booleanRoot=at
         seen.add(at);at=topology.nodeParent(at)
       }
@@ -184,7 +184,8 @@ export function translationOnlyChanges(previous: DesignDocument, next: DesignDoc
       const parentId = parents.get(at)
       const parent = parentId ? next.nodes[parentId] : undefined
       if (!node || node.connector || (node.board?.kind === 'code-block' && node.board.language) ||
-        hasReferences(node) || !fixedConstraints(node, parent, !parent && !!parentId && pages.has(parentId)) ||
+        hasReferences(node) || (at !== id && hasSketchSmartLayout(next, node)) ||
+        !fixedConstraints(node, parent, !parent && !!parentId && pages.has(parentId)) ||
         (node.layout && node.layout.mode !== 'none') ||
         (node.sizing && (node.sizing.width !== 'fixed' || node.sizing.height !== 'fixed'))) return null
       at = parent ? parentId : undefined

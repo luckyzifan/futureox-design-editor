@@ -57,14 +57,17 @@ fn legacy_fixed_and_flexible_axes_match_native_and_retain_the_mask() {
     let fonts = Fonts::new();
     let old = Size { width: 100., height: 80. };
     let new = Size { width: 200., height: 140. };
-    for (mask, expected) in [
-        (45, [60., 56.25, 40., 10.]),
-        (47, [40., 56.25, 80., 10.]),
+    for (mask, anchors, expected) in [
+        (45, [layout::Anchor::Scale, layout::Anchor::Scale], [60., 56.25, 40., 10.]),
+        (47, [layout::Anchor::Scale, layout::Anchor::Scale], [40., 56.25, 80., 10.]),
         // Masks 3/6 pin one margin and let the size follow the parent's
-        // proportion. The pinned edge stays, the opposite edge moves.
-        (27, [20., 30., 80., 17.5]),
-        (11, [20., 30., 80., 10.]),
-        (54, [80., 82.5, 80., 17.5]),
+        // proportion. The pinned edge stays, the opposite edge moves, and the
+        // imported constraints expose the pinned edge rather than whole-axis Scale.
+        (27, [layout::Anchor::Start, layout::Anchor::Start], [20., 30., 80., 17.5]),
+        (11, [layout::Anchor::Start, layout::Anchor::Start], [20., 30., 80., 10.]),
+        (54, [layout::Anchor::End, layout::Anchor::End], [80., 82.5, 80., 17.5]),
+        (30, [layout::Anchor::End, layout::Anchor::Start], [80., 30., 80., 17.5]),
+        (51, [layout::Anchor::Start, layout::Anchor::End], [20., 82.5, 80., 17.5]),
     ] {
         let archive = legacy_frame(mask);
         let native = SketchDocument::from_sketch(&archive).unwrap();
@@ -74,6 +77,12 @@ fn legacy_fixed_and_flexible_axes_match_native_and_retain_the_mask() {
             assert!((actual - expected).abs() < 1e-9);
         }
         let mut document = import_sketch_report(&archive).unwrap().document;
+        let imported_constraints = document.nodes["child"].constraints.as_ref().unwrap();
+        assert_eq!(
+            [imported_constraints.horizontal, imported_constraints.vertical],
+            anchors,
+            "mask {mask} imported anchors"
+        );
         layout::resolve(&mut document, &fonts).unwrap();
         assert_box(&document, "child", [20., 30., 40., 10.]);
         resize_parent(&mut document, "frame", new, &fonts);
@@ -600,6 +609,9 @@ fn assert_pinned_frame(doc: &Document, frame: [f64; 4], rotation: f64, flip: [bo
         assert!((actual - expected).abs() < 1e-5, "{key}: {actual} != {expected}");
     }
     assert_eq!(fields["resizingConstraint"], mask);
+    assert!((fields["rotation"].as_f64().unwrap() - rotation).abs() < 1e-5, "rotation: {} != {rotation}", fields["rotation"]);
+    assert_eq!(fields["isFlippedHorizontal"], flip[0]);
+    assert_eq!(fields["isFlippedVertical"], flip[1]);
     let expected_transform = layer_transform(frame, rotation, flip).0;
     let actual = doc.nodes["child"].transform.0;
     for (actual, expected) in actual.into_iter().zip(expected_transform) {
@@ -633,6 +645,7 @@ fn rotated_and_flipped_one_edge_pins_keep_the_frame_edge() {
         (27, 30., [false, false], json!({}), [20., 30., 80., 17.5]),
         (27, 0., [true, false], json!({}), [20., 30., 80., 17.5]),
         (27, 0., [false, true], json!({}), [20., 30., 80., 17.5]),
+        (54, 30., [true, true], json!({}), [80., 82.5, 80., 17.5]),
         (54, 15., [false, false], json!({}), [80., 82.5, 80., 17.5]),
         (11, 30., [false, false], json!({}), [20., 30., 80., 10.]),
         (27, 30., [false, false], json!({
@@ -812,4 +825,46 @@ fn real_wireframe_kit_button_and_modal_symbol_instances_reflow_to_placed_boxes()
     assert_box(&resolved, &modal_kids[0], [0., 0., 389., 230.]);
     assert_box(&resolved, &modal_kids[1], [0., 0., 389., 40.]);
     assert_box(&resolved, &modal_kids[3], [351., 8., 24., 24.]);
+}
+
+#[test]
+fn page_island_without_design_system_solves_injected_sketch_pin_receipts() {
+    let fonts = Fonts::new();
+    for (mask, expected) in [
+        (27, [20., 30., 80., 17.5]),
+        (11, [20., 30., 80., 10.]),
+        (54, [80., 82.5, 80., 17.5]),
+    ] {
+        let mut doc = import_sketch_report(&legacy_frame(mask)).unwrap().document;
+        layout::resolve(&mut doc, &fonts).unwrap();
+        let receipt = doc
+            .design_system
+            .as_ref()
+            .and_then(|s| s.sketch_containers.get("nodeMetadata"))
+            .and_then(|m| m.pointer("/child/bindings/sketchLegacyConstraints"))
+            .and_then(Value::as_str)
+            .unwrap()
+            .to_owned();
+        // Simulate picking.ts::layoutPageIsland where designSystem is omitted
+        // and node-local Sketch layout receipts are copied onto the subset node.
+        doc.design_system = None;
+        doc.nodes
+            .get_mut("child")
+            .unwrap()
+            .bindings
+            .insert("sketchLegacyConstraints".into(), receipt);
+        doc.nodes.get_mut("frame").unwrap().width = 200.;
+        doc.nodes.get_mut("frame").unwrap().height = 140.;
+        let patches: Value = serde_json::from_str(&layout::changes(&serde_json::to_string(&doc).unwrap(), &fonts).unwrap()).unwrap();
+        let child_patch = &patches["child"];
+        let actual = [
+            child_patch["transform"][4].as_f64().unwrap(),
+            child_patch["transform"][5].as_f64().unwrap(),
+            child_patch["width"].as_f64().unwrap(),
+            child_patch["height"].as_f64().unwrap(),
+        ];
+        for (a, e) in actual.into_iter().zip(expected) {
+            assert!((a - e).abs() < 1e-9, "mask {mask}: {actual:?} != {expected:?}");
+        }
+    }
 }

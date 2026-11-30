@@ -547,9 +547,20 @@ fn valid_font_digest(value: &str) -> bool {
     value.len() == 40 && value.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+fn is_sketch_layout_receipt_key(key: &str) -> bool {
+    matches!(
+        key,
+        crate::sketch_smart_layout::MODEL_BINDING
+            | "sketchLegacyConstraints"
+            | "sketchFixedUnpinnedAxes"
+            | "sketchModernLayout"
+            | "sketchSourceTransform"
+    )
+}
+
 fn sketch_layout_receipt_only(node: &crate::scene::Node) -> bool {
-    node.bindings.len() == 1
-        && node.bindings.contains_key(crate::sketch_smart_layout::MODEL_BINDING)
+    !node.bindings.is_empty()
+        && node.bindings.keys().all(|key| is_sketch_layout_receipt_key(key))
         && node.style_refs.is_empty()
         && node.variable_modes.is_empty()
 }

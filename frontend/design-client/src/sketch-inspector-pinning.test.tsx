@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { strFromU8, unzipSync, zipSync } from 'fflate'
 import { afterEach, beforeEach, expect, test } from 'vitest'
+import { export_sketch_json, import_sketch_json } from './generated/design-kernel/design_kernel'
 import { Inspector } from './Inspector'
 import { Editor } from './engine'
 import { PendingEditContext } from './pending-edit-context'
 import { interfacePreference } from './interface-preference'
-import { blank, defaultLayout, node, type Constraints, type Matrix } from './model'
+import { blank, defaultLayout, node, type Constraints, type DesignDocument, type Matrix } from './model'
 import { selectionParentBounds } from './canvas-view'
 
 let root: Root | undefined
@@ -177,4 +179,68 @@ test('Sketch leaves flow placement under stack control', async () => {
   const before = model.bounds()
   await setDimension('W', '80')
   expect(model.bounds()).toEqual({ ...before, width: 80 })
+})
+
+test.each([
+  { mask: 27, expectedPins: ['left', 'top'], resized: [20, 30, 80, 17.5] },
+  { mask: 11, expectedPins: ['left', 'top'], resized: [20, 30, 80, 10] },
+  { mask: 54, expectedPins: ['right', 'bottom'], resized: [80, 82.5, 80, 17.5] },
+] as const)('Sketch imported mask $mask shows its single pinned edges, resizes proportionally on multi-root pages, undoes, and round-trips', async ({ mask, expectedPins, resized }) => {
+  interfacePreference.set({ uiMode: 'sketch' })
+  const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value))
+  const docId = '11111111-1111-4111-8111-111111111111'
+  const pageId = '22222222-2222-4222-8222-222222222222'
+  const frameId = '33333333-3333-4333-8333-333333333333'
+  const siblingBoardId = '44444444-4444-4444-8444-444444444444'
+  const childId = '55555555-5555-4555-8555-555555555555'
+  const bytes = zipSync({
+    'meta.json': encode({ app: 'com.bohemiancoding.sketch3', appVersion: '69.2', version: 134 }),
+    'document.json': encode({ _class: 'document', do_objectID: docId, pages: [{ _ref: `pages/${pageId}` }] }),
+    [`pages/${pageId}.json`]: encode({
+      _class: 'page', do_objectID: pageId, name: 'Page',
+      layers: [
+        {
+          _class: 'artboard', do_objectID: frameId, name: 'Frame',
+          frame: { _class: 'rect', x: 0, y: 0, width: 100, height: 80 },
+          layers: [{
+            _class: 'rectangle', do_objectID: childId, name: 'Child',
+            frame: { _class: 'rect', x: 20, y: 30, width: 40, height: 10 },
+            resizingConstraint: mask,
+          }],
+        },
+        {
+          _class: 'artboard', do_objectID: siblingBoardId, name: 'Sibling',
+          frame: { _class: 'rect', x: 240, y: 0, width: 100, height: 80 },
+          layers: [],
+        },
+      ],
+    }),
+  })
+  const report = JSON.parse(import_sketch_json(bytes)) as { document: DesignDocument }
+  const instance = editor = new Editor(report.document)
+  instance.select([childId])
+  const host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+  await act(async () => root!.render(<PendingEditContext.Provider value={instance}><Inspector editor={instance} /></PendingEditContext.Provider>))
+  expect(pressed()).toEqual([...expectedPins])
+
+  const box = () => {
+    const n = instance.state.doc.nodes[childId]
+    return [n.transform[4], n.transform[5], n.width, n.height]
+  }
+  expect(box()).toEqual([20, 30, 40, 10])
+
+  await act(async () => instance.update([frameId], frame => { frame.width = 200; frame.height = 140 }, '缩放画板'))
+  expect(box()).toEqual([...resized])
+
+  const exportedZip = unzipSync(new Uint8Array(export_sketch_json(JSON.stringify(instance.authoredDocument))))
+  const pageEntry = Object.entries(exportedZip).find(([name]) => name.startsWith('pages/'))!
+  const exportedPage = JSON.parse(strFromU8(pageEntry[1])) as { layers: Array<{ do_objectID: string; layers: Array<{ resizingConstraint: number }> }> }
+  const exportedFrame = exportedPage.layers.find(layer => layer.do_objectID === frameId.toUpperCase() || layer.layers?.length === 1)!
+  expect(exportedFrame.layers[0].resizingConstraint).toBe(mask)
+
+  await act(async () => instance.undo())
+  expect(box()).toEqual([20, 30, 40, 10])
+  expect(instance.canUndo).toBe(false)
 })

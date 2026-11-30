@@ -1001,31 +1001,26 @@ fn resize_graphic_member(doc: &mut Document, id: &str, sx: f64, sy: f64, parent_
 }
 
 /// Authored Sketch rotation and flips, when they still describe this node.
-fn authored_sketch_frame(node: &Node) -> Option<([f64; 4], f64, [bool; 2])> {
+fn authored_sketch_frame(doc: &Document, node: &Node) -> Option<([f64; 4], f64, [bool; 2])> {
     let value: serde_json::Value =
-        serde_json::from_str(node.bindings.get("sketchSourceTransform")?).ok()?;
+        serde_json::from_str(crate::interop::sketch_binding(doc, node, "sketchSourceTransform")?).ok()?;
     let frame = value.get("frame")?.as_array()?;
     if frame.len() != 4 {
         return None;
     }
-    let frame = [
+    let source_frame = [
         frame[0].as_f64()?,
         frame[1].as_f64()?,
         frame[2].as_f64()?,
         frame[3].as_f64()?,
     ];
-    if (frame[2] - node.width).abs() > 1e-6 || (frame[3] - node.height).abs() > 1e-6 {
-        return None;
-    }
     let matrix = value.get("matrix")?.as_array()?;
     if matrix.len() != 6 {
         return None;
     }
-    let current = node.transform.0;
+    let mut source_matrix = [0.; 6];
     for (index, item) in matrix.iter().enumerate() {
-        if (item.as_f64()? - current[index]).abs() > 1e-6 {
-            return None;
-        }
+        source_matrix[index] = item.as_f64()?;
     }
     let rotation = value.get("rotation")?.as_f64()?;
     let flip = value.get("flip")?.as_array()?;
@@ -1033,20 +1028,40 @@ fn authored_sketch_frame(node: &Node) -> Option<([f64; 4], f64, [bool; 2])> {
         return None;
     }
     let flip = [flip[0].as_bool()?, flip[1].as_bool()?];
-    let composed = crate::sketch::geometry::layer_transform(frame, rotation, flip);
+    let source_composed = crate::sketch::geometry::layer_transform(source_frame, rotation, flip);
+    if source_composed.0.iter().zip(source_matrix).any(|(left, right)| (left - right).abs() > 1e-4) {
+        return None;
+    }
+    let current = node.transform.0;
+    if (source_frame[2] - node.width).abs() <= 1e-6
+        && (source_frame[3] - node.height).abs() <= 1e-6
+        && source_matrix.iter().zip(current).all(|(left, right)| (left - right).abs() <= 1e-6)
+    {
+        return Some((source_frame, rotation, flip));
+    }
+    if source_matrix[..4].iter().zip(&current[..4]).any(|(left, right)| (left - right).abs() > 1e-6) {
+        return None;
+    }
+    let placed = [
+        current[4] - node.width / 2. + current[0] * node.width / 2. + current[2] * node.height / 2.,
+        current[5] - node.height / 2. + current[1] * node.width / 2. + current[3] * node.height / 2.,
+        node.width,
+        node.height,
+    ];
+    let composed = crate::sketch::geometry::layer_transform(placed, rotation, flip);
     if composed.0.iter().zip(current).any(|(left, right)| (left - right).abs() > 1e-4) {
         return None;
     }
-    Some((frame, rotation, flip))
+    Some((placed, rotation, flip))
 }
 
 /// Frame solved for a rotated or flipped layer. Identity stays on the
 /// translation path so the common pin does not pay for a trig round trip.
-fn rigid_pin_frame(node: &Node) -> Option<([f64; 4], f64, [bool; 2])> {
+fn rigid_pin_frame(doc: &Document, node: &Node) -> Option<([f64; 4], f64, [bool; 2])> {
     if node.constrain_proportions || node.transform.0[..4] == [1., 0., 0., 1.] {
         return None;
     }
-    authored_sketch_frame(node)
+    authored_sketch_frame(doc, node)
         .or_else(|| crate::sketch::geometry::frame_placement(node.transform, node.width, node.height))
 }
 
@@ -1083,6 +1098,11 @@ fn constrain(doc: &mut Document, parent: &str) {
         } else {
             crate::interop::sketch_resize_axes(doc, &doc.nodes[&id], use_master_source)
         };
+        let rigid_frame = if flow {
+            None
+        } else {
+            rigid_pin_frame(doc, &doc.nodes[&id])
+        };
         let n = doc.nodes.get_mut(&id).unwrap();
         let [relative_width, relative_height] = if relative_in_frame {
             [relative_size(n, 0, w, 0.).map(|(size, _)| size), relative_size(n, 1, h, 0.).map(|(size, _)| size)]
@@ -1095,7 +1115,7 @@ fn constrain(doc: &mut Document, parent: &str) {
                 let vertical = ConstraintOpcode::from_anchor(1, c.vertical);
                 // Rotation and flips are around the frame center. Scaling the
                 // baked translation moves the pinned edge with the whole axis.
-                if let Some((frame, rotation, flip)) = rigid_pin_frame(n) {
+                if let Some((frame, rotation, flip)) = rigid_frame {
                     let (x, nw) = constrained_axis(
                         frame[0], frame[2], c.reference_width.unwrap_or(w), w, horizontal, legacy_x, relative_width,
                     );
@@ -1286,7 +1306,7 @@ pub(crate) fn resolve_roots(doc:&mut Document,fonts:&Fonts,roots:Option<&std::co
             }
             if let Some(l) = doc.nodes[id].layout.clone() {
                 match l.mode {
-                    Flow::None => {}
+                    Flow::None => crate::sketch_smart_layout::reflow(doc, id),
                     Flow::Horizontal | Flow::Vertical => flex(doc, id, &l)?,
                     Flow::Grid => grid(doc, id, &l)?,
                 }

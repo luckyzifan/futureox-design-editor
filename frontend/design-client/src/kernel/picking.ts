@@ -395,28 +395,49 @@ function islandBlocked(n: DesignNode): boolean {
     Object.keys(n.bindings || {}).length || Object.keys(n.styleRefs || {}).length ||
     Object.keys(n.variableModes || {}).length)
 }
-function sketchSmartLayoutReceipt(document: DesignDocument, id: string): string | undefined {
+const SKETCH_ISLAND_RECEIPT_KEYS = [
+  'sketchSmartLayout',
+  'sketchLegacyConstraints',
+  'sketchFixedUnpinnedAxes',
+  'sketchModernLayout',
+  'sketchSourceTransform',
+] as const
+function sketchNodeMetadataBindings(document: DesignDocument, id: string): Record<string, unknown> | undefined {
   const metadata = document.designSystem?.sketchContainers?.nodeMetadata as
     Record<string, { bindings?: Record<string, unknown> }> | undefined
-  const receipt = metadata?.[id]?.bindings?.sketchSmartLayout
-  return typeof receipt === 'string' ? receipt : undefined
+  return metadata?.[id]?.bindings
 }
 /** The page island omits designSystem so it cannot replace the resident component
- * snapshot. The Smart Layout receipt lives in that metadata, so copy it onto a
- * clone for this solve only. */
-function withSmartLayoutReceipt(document: DesignDocument, node: DesignNode): DesignNode {
-  const receipt = sketchSmartLayoutReceipt(document, node.id)
-  if (!receipt || node.bindings?.sketchSmartLayout === receipt) return node
-  return { ...node, bindings: { ...node.bindings, sketchSmartLayout: receipt } }
+ * snapshot. Sketch layout and pin receipts live in that metadata, so copy them
+ * onto a clone for this solve only. */
+function withSketchLayoutReceipts(document: DesignDocument, node: DesignNode): DesignNode {
+  const source = sketchNodeMetadataBindings(document, node.id)
+  if (!source) return node
+  let bindings: Record<string, string> | undefined
+  for (const key of SKETCH_ISLAND_RECEIPT_KEYS) {
+    const receipt = source[key]
+    if (typeof receipt !== 'string' || node.bindings?.[key] === receipt) continue
+    bindings ??= { ...node.bindings }
+    bindings[key] = receipt
+  }
+  return bindings ? { ...node, bindings } : node
 }
-function withoutInjectedSmartLayout(original: DesignNode, resolved: DesignNode): DesignNode {
+function withoutInjectedSketchLayoutReceipts(original: DesignNode, resolved: DesignNode): DesignNode {
   if (resolved === original) return original
-  const injected = resolved.bindings?.sketchSmartLayout
-  const authored = original.bindings?.sketchSmartLayout
-  if (injected === undefined || injected === authored) return resolved
+  let changed = false
+  for (const key of SKETCH_ISLAND_RECEIPT_KEYS) {
+    if (resolved.bindings?.[key] !== original.bindings?.[key]) {
+      changed = true
+      break
+    }
+  }
+  if (!changed) return resolved
   const bindings = { ...resolved.bindings }
-  delete bindings.sketchSmartLayout
-  if (authored !== undefined) bindings.sketchSmartLayout = authored
+  for (const key of SKETCH_ISLAND_RECEIPT_KEYS) {
+    delete bindings[key]
+    const authored = original.bindings?.[key]
+    if (authored !== undefined) bindings[key] = authored
+  }
   const next = { ...resolved }
   if (Object.keys(bindings).length) next.bindings = bindings
   else delete next.bindings
@@ -426,8 +447,10 @@ function withoutInjectedSmartLayout(original: DesignNode, resolved: DesignNode):
     if ((original as unknown as Record<string, unknown>)[key] !== (next as unknown as Record<string, unknown>)[key]) return next
   }
   const left = { ...original.bindings }, right = { ...next.bindings }
-  delete left.sketchSmartLayout
-  delete right.sketchSmartLayout
+  for (const key of SKETCH_ISLAND_RECEIPT_KEYS) {
+    delete left[key]
+    delete right[key]
+  }
   const leftKeys = Object.keys(left)
   return leftKeys.length === Object.keys(right).length && leftKeys.every(key => left[key] === right[key]) ? original : next
 }
@@ -449,10 +472,13 @@ function layoutPageIsland(previous: DesignDocument, document: DesignDocument, sc
     roots.add(at)
   }
   const nodes: DesignDocument['nodes'] = {}
+  let injectedReceipts = false
   const collect = (id: string): boolean => {
     const n = document.nodes[id]
     if (!n || islandBlocked(n)) return false
-    nodes[id] = withSmartLayoutReceipt(document, n)
+    const withReceipts = withSketchLayoutReceipts(document, n)
+    if (withReceipts !== n) injectedReceipts = true
+    nodes[id] = withReceipts
     return n.children.every(collect)
   }
   if (!roots.size || ![...roots].every(collect)) return
@@ -461,6 +487,7 @@ function layoutPageIsland(previous: DesignDocument, document: DesignDocument, sc
   if (!smaller) return
   const subset: DesignDocument = {
     ...document,
+    schemaVersion: (injectedReceipts ? Math.max(4, document.schemaVersion) : document.schemaVersion) as DesignDocument['schemaVersion'],
     nodes,
     pages: document.pages.map(item => item.id === scope.pageId
       ? { ...item, children: item.children.filter(id => roots.has(id)) }
@@ -475,7 +502,7 @@ function layoutPageIsland(previous: DesignDocument, document: DesignDocument, sc
     let merged = document.nodes
     for (const [id, n] of Object.entries(resolved.nodes)) {
       const original = document.nodes[id]
-      const next = original ? withoutInjectedSmartLayout(original, n) : n
+      const next = original ? withoutInjectedSketchLayoutReceipts(original, n) : n
       if (merged[id] !== next) {
         if (merged === document.nodes) merged = { ...document.nodes }
         merged[id] = next

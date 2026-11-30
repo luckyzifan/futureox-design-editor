@@ -452,6 +452,7 @@ pub(crate) fn reflow(doc: &mut Document, id: &str) {
         }).collect();
         (placements, target)
     };
+    let unclamped_target = target;
     if axis == declared {
         if model.min_size > 0. {
             target = target.max(model.min_size);
@@ -460,6 +461,15 @@ pub(crate) fn reflow(doc: &mut Document, id: &str) {
             target = target.min(model.max_size);
         }
     }
+    let anchor_shift = if axis == declared {
+        match model.anchor {
+            1 => (target - unclamped_target) / 2.,
+            2 => target - unclamped_target,
+            _ => 0.,
+        }
+    } else {
+        0.
+    };
     let target_origin = if axis == declared {
         match model.anchor {
             1 => origin + (extent - target) / 2.,
@@ -479,10 +489,11 @@ pub(crate) fn reflow(doc: &mut Document, id: &str) {
     }
     group.transform.0[4 + axis] = target_origin;
     // Children are stored in the group's local space; only the group frame
-    // moves by the anchor.
+    // moves by the anchor unless min/max clamping holds open extra main-axis
+    // space around a middle or trailing anchor.
     for (child, at) in placements {
         if let Some(child) = doc.nodes.get_mut(&child) {
-            child.transform.0[4 + axis] = at;
+            child.transform.0[4 + axis] = at + anchor_shift;
         }
     }
     for index in backgrounds {
