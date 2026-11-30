@@ -293,6 +293,11 @@ export class InteractionRenderer {
   get tracing() { return import.meta.env.DEV || this.poseLog.enabled }
   readonly sampleTrace: { phaseReplay?:boolean; documentForks?:number; total: number; prepare: number; load: number; compile: number; graph: number; finish: number; reused: boolean; active: boolean; backend?:string; reason?:string; scale?:number; pixels?:number;sceneUpdateBytes?:number;geometryUploadBytes?:number;residentProgramHits?:number;residentProgramHitBytes?:number;posePrepareMs?:number;documentMs?:number;translationMs?:number;patchSession?:boolean;affectedNodes?:number;passTimings?:unknown[];compileStats?:Record<string,unknown>;fieldUploadBytes?:number;groupBytes?:number;prefixHits?:number;fieldHits?:number;checkpointMs?:number;fieldMs?:number;drawCalls?:number;passPixels?:number;textureBytes?:number }[] = []
   readonly control: GpuMoveControl
+  onUnreadyTranslation?: (
+    document: DesignDocument,
+    patches: Parameters<GpuMoveControl['apply']>[1],
+    guides?: InteractionInput['guides'],
+  ) => void
 
   constructor(private readonly changed: () => void, private readonly sharedClient?: KernelClient,
     private readonly allowIdleWarm = false, poseDiagnostics?:PoseDiagnostics, private readonly handoffTrace:HandoffTrace=createHandoffTrace()) {
@@ -399,6 +404,7 @@ export class InteractionRenderer {
         if(this.poseLog.enabled){this.poseActions.bind(this.moves,trace);this.poseEndSequence=this.moves}
         if(this.latestCandidate)this.inputs.set(this.latestCandidate,this.lastInput)
         if (!r.live && !retainedRebase) this.lastPresentedInput = this.lastInput
+        if (!affine && !this.ready) this.onUnreadyTranslation?.(document, patches, guides)
         this.changed()
         if (newGesture) this.props?.onReady()
         if (retainedRebase) {

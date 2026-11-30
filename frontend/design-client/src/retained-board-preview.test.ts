@@ -36,3 +36,28 @@ test('translation-reused bounds agree with direct Rust extrema under rotation, s
     for (const field of ['x','y','width','height'] as const) expect(cached[field]).toBeCloseTo(direct[field], 8)
   }
 })
+
+test('large boards with drop shadows admit retained preview while backdrop-reading effects reject', () => {
+  const d = blank(), board = node('frame', 100, 100, 400, 300), other = node('frame', 700, 100, 200, 200)
+  board.clip = true
+  const children: string[] = []
+  d.nodes = { [board.id]: board, [other.id]: other }
+  for (let i = 0; i < 3500; i++) {
+    const child = node('rectangle', (i % 50) * 6, Math.floor(i / 50) * 4, 4, 3)
+    if (i === 0) {
+      const sh = effect('shadow')
+      sh.radius = 4; sh.x = 0; sh.y = 2
+      child.effects = [sh]
+    }
+    d.nodes[child.id] = child
+    children.push(child.id)
+  }
+  board.children = children
+  d.pages[0].children = [board.id, other.id]
+  const plan = retainedBoardPlan(d, d.pages[0].id, [board.id])
+  expect(plan).not.toBeNull()
+  expect(plan!.box.x).toBeLessThanOrEqual(100)
+  const blurChild = d.nodes[children[1]]
+  blurChild.effects = [effect('background-blur')]
+  expect(retainedBoardPlan(d, d.pages[0].id, [board.id])).toBeNull()
+})
