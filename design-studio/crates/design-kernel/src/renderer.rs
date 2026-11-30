@@ -1661,6 +1661,9 @@ if retain_translated_roots {
         self.source_doc = Some(doc.clone());
         self.doc = Some(doc);
         self.fonts = fonts;
+        if self.doc.as_ref().is_some_and(|document| self.fonts.adopt_sketch_source_fonts(document)) {
+            self.paths.clear();
+        }
         self.animation_base = None;
         self.animation_sample = None;
         self.layout_dirty = true;

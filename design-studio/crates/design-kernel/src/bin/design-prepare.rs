@@ -90,6 +90,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let detailed_diagnostics = std::env::var("CORE_RENDER_DIAGNOSTICS").as_deref() == Ok("detail");
     let mut session = Preparation::new(&font)?;
     session.enable_local_sketch_ui();
+    session.enable_local_source_fonts();
     // The bounded reader remains available while Rust computes. A stateless
     // packet and an in-flight CPU frame can be cancelled; ordered edits and
     // exact exports cannot. A cancelled frame keeps tiles it already committed.

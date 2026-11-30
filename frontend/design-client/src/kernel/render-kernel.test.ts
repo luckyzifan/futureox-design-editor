@@ -391,3 +391,35 @@ test('a terminal pose reuses only curve programs confirmed by its current receiv
     expect(requests[3].curvePrograms).toBeUndefined()
   } finally { channel.close(); ports.port2.close(); assets.free(); remote.free() }
 })
+
+test('each document load requests host fonts again instead of reusing a completed install', async () => {
+  const ports = new MessageChannel()
+  const installed: string[] = []
+  const assets = {
+    color_settings: () => 'null',
+    load_local_fonts(value: string) { installed.push(value); return 1 },
+    free() {},
+  }
+  const channel = new PreparationChannel(ports.port1, undefined, true)
+  const kernel = new RenderKernel(assets as unknown as VectorEngine, 'canvas', channel)
+  const requests: string[] = []
+  let hostCalls = 0
+  ports.port2.onmessage = event => {
+    const { id, method } = event.data as { id: number; method: string }
+    requests.push(method)
+    if (method === 'host_fonts_v1') {
+      hostCalls += 1
+      const json = hostCalls === 1 ? '[{"family":"ABeeZee"}]' : '[{"family":"Helvetica"}]'
+      const value = new TextEncoder().encode(json)
+      ports.port2.postMessage({ id, value, settings: 'null' })
+      return
+    }
+    ports.port2.postMessage({ id, value: null, settings: 'null', stateReceipt: { protocol: 1, nonce: `doc-${hostCalls}` } })
+  }
+  try {
+    await kernel.load_document('{"id":"abeezee"}')
+    await kernel.load_document('{"id":"helvetica"}')
+    expect(requests).toEqual(['load_document', 'host_fonts_v1', 'load_document', 'host_fonts_v1'])
+    expect(installed).toEqual(['[{"family":"ABeeZee"}]', '[{"family":"Helvetica"}]'])
+  } finally { channel.close(); ports.port2.close() }
+})

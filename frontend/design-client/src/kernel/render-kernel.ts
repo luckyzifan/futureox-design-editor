@@ -162,8 +162,27 @@ export class RenderKernel {
   async load_document(value: string) {
     this.documentLoadForked = false
     this.contentOwner={}; this.revision++; this.pendingMutations++; this.pendingPackets.clear(); this.resources.clear()
-    try { await this.call<void>('load_document', [value]) }
+    try {
+      await this.call<void>('load_document', [value])
+      await this.installDocumentHostFonts()
+    }
     finally { this.pendingMutations-- }
+  }
+  /** Each document asks the native lane for its own host faces. A completed
+   * install is not reused: the next document must issue `host_fonts_v1` again
+   * and replace the WASM face table. */
+  private async installDocumentHostFonts(): Promise<void> {
+    if (!this.preparation?.hostFonts) return
+    try {
+      const reply = await this.preparation.request(this.lane, 'host_fonts_v1')
+      const payload = reply.value
+      if (!(payload instanceof Uint8Array) || payload.byteLength > 48 * 1024 * 1024) return
+      const json = new TextDecoder().decode(payload)
+      const install = (this.assets as { load_local_fonts?(value: string): number }).load_local_fonts
+      if (typeof install === 'function') install.call(this.assets, json)
+    } catch {
+      // Host font discovery is optional fidelity, never a document gate.
+    }
   }
   async load_source_snapshot(token:string):Promise<NativeSourceIdentity> {
     if(this.lane!=='canvas'||!this.preparation||!await this.preparation.supportsNativeSource())throw Error('NATIVE_SOURCE_UNSUPPORTED')
@@ -172,6 +191,7 @@ export class RenderKernel {
       const identity=await this.call<NativeSourceIdentity>('load_source_snapshot',[token])
       if(!identity||['documentId','pageId','stageId'].some(key=>typeof identity[key as keyof NativeSourceIdentity]!=='string')||
         !Number.isSafeInteger(identity.nodes)||identity.nodes<1||!this.preparationStateReceipt)throw Error('Invalid native source identity')
+      await this.installDocumentHostFonts()
       return identity
     }finally{this.pendingMutations--}
   }

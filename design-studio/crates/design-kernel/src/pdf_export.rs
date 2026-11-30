@@ -253,6 +253,11 @@ fn write_text_operators(
     fonts: &Fonts,
     layer_opacity: f64,
 ) -> Result<bool, String> {
+    // Text operators embed whole font files. Host faces are runtime substitutes
+    // and must not become embedded commercial fonts. Outline fallback still
+    // uses the caller's resolved faces.
+    let portable = fonts.portable_text();
+    let fonts = &portable;
     let layout = fonts.node_layout(node, Some(node.width))?;
     if layout.glyphs.iter().any(|g| g.path_transform.is_some()) {
         return Ok(false);
