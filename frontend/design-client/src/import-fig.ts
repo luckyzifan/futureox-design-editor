@@ -22,6 +22,7 @@ import {
   hasLayerExports,
   hasLocalTools,
   hasSchema20Features,
+  hasSchema33Features,
   hasSchema37Features,
   hasExtendedPrototypeTriggers,
   PROTOTYPE_FLOW_SCHEMA,
@@ -37,7 +38,7 @@ import {
 } from './model'
 import type { ImportedDesign } from './import-svg'
 import { emptySystem } from './design-system'
-import { applyFigTextLayout, figTextCase, hasFigAutomaticLineHeight, importFigTextExtras, importFigTextRuns, type FigInstanceTextLayout } from './import-fig-text'
+import { applyFigTextLayout, figTextCase, hasFigAutomaticLineHeight, importFigTextExtras, importFigTextLists, importFigTextRuns, type FigInstanceTextLayout } from './import-fig-text'
 import { applyFigFacet, assertFigStructure, figNodeKind, figNote, importFigPrototype, parkFigReceipts, type FigReceipts } from './import-fig-nodes'
 import { defaultColorSettings } from './color'
 import { figImageAdjust, figImageTile } from './import-fig-image'
@@ -1052,6 +1053,9 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       if (r.letterSpacing?.units === 'PERCENT') n.textStyle.letterSpacing = r.letterSpacing.value * n.fontSize / 100
       keepFonts(n, r)
       importFigTextExtras(n, r, warnings)
+      const listNotes: string[] = []
+      importFigTextLists(n, r, { add(message) { listNotes.push(String(message)); warnings.add(message) } })
+      for (const message of listNotes) figNote(receipts, n.id, message)
     }
     if (r.variableConsumptionMap) {
       const kept = receipts.get(n.id) ?? {}
@@ -1321,6 +1325,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
   if (Object.values(doc.designSystem?.variables || {}).some(variable => variable.kind === 'timing' || variable.kind === 'easing'))
     doc.schemaVersion = Math.max(36, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasSchema20Features(doc)) doc.schemaVersion = Math.max(20, doc.schemaVersion) as typeof doc.schemaVersion
+  if (hasSchema33Features(doc)) doc.schemaVersion = Math.max(33, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasSchema37Features(doc)) doc.schemaVersion = Math.max(37, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasGradientBlur(doc)) doc.schemaVersion = Math.max(9, doc.schemaVersion) as typeof doc.schemaVersion
   if (reverseZ.size && doc.schemaVersion < 31) doc.schemaVersion = 31

@@ -3,7 +3,7 @@ import { defaultLayout, defaultSizing, defaultTextStyle, validNodeTransform } fr
 import type { FigReceipts } from './import-fig-nodes'
 import { figExportSettings } from './import-fig-properties'
 import { figBindingAccepts, figCollectionModes, figReferenceGuid, figVariableKind } from './import-fig-document'
-import { applyFigTextLayout, figInstanceTextFace, figTextCase, type FigInstanceTextLayout } from './import-fig-text'
+import { applyFigTextLayout, figInstanceTextFace, figTextCase, importFigTextLists, type FigInstanceTextLayout } from './import-fig-text'
 const guid = (g: any): string => typeof g === 'string' ? g : g ? `${g.sessionID}:${g.localID}` : ''
 function literal(kind: ComponentProperty['kind'], value: any, ids: Map<string,string>): string | boolean {
   if (kind === 'boolean' && typeof value?.boolValue === 'boolean') return value.boolValue
@@ -212,7 +212,7 @@ export function importFigComponents(doc: DesignDocument, records: Map<string,any
       const sourceKey = [...ids].find(([, id]) => id === targetId)?.[0]
       const source = sourceKey ? records.get(sourceKey) : undefined
       const fields:Record<string,unknown>={}
-      const skip = new Set(['guidPath','overrideKey','styleID','guid','phase','parentIndex','type','cornerRadius','cornerSmoothing','size','textData','effects','textTracking','exportSettings','pluginData','derivedTextData','variableConsumptionMap','parameterConsumptionMap','variableModeBySetMap','stackReverseZIndex','styleIdForGrid','componentPropAssignments',...STROKE_INPUTS,...LAYOUT_KEYS,...Object.keys(STYLE_FIELDS),...FONT_KEYS,'textAlignHorizontal','textAlignVertical','textAutoResize','textWrapStyle','textTruncation','lineHeight','letterSpacing','paragraphSpacing','paragraphIndent','textCase','fontName','textDecoration','rectangleTopLeftCornerRadius','rectangleTopRightCornerRadius','rectangleBottomRightCornerRadius','rectangleBottomLeftCornerRadius'])
+      const skip = new Set(['guidPath','overrideKey','styleID','guid','phase','parentIndex','type','cornerRadius','cornerSmoothing','size','textData','effects','textTracking','exportSettings','pluginData','derivedTextData','variableConsumptionMap','parameterConsumptionMap','variableModeBySetMap','stackReverseZIndex','styleIdForGrid','componentPropAssignments','textListData','hyperlink','maxLines','hangingList',...STROKE_INPUTS,...LAYOUT_KEYS,...Object.keys(STYLE_FIELDS),...FONT_KEYS,'textAlignHorizontal','textAlignVertical','textAutoResize','textWrapStyle','textTruncation','lineHeight','letterSpacing','paragraphSpacing','paragraphIndent','textCase','fontName','textDecoration','rectangleTopLeftCornerRadius','rectangleTopRightCornerRadius','rectangleBottomRightCornerRadius','rectangleBottomLeftCornerRadius'])
       for(const [key,value] of Object.entries(override)) {
         if(Array.isArray(override.strokePaints) && STROKE_INPUTS.includes(key)) continue
         if(skip.has(key)) continue
@@ -388,7 +388,7 @@ function styleWeight(style: string) {
   return table[name]
 }
 
-function applyText(fields: Record<string, unknown>, override: any, target: { text?: string; textStyle?: ReturnType<typeof defaultTextStyle>; fontSize?: number } | undefined, warnings?: { add(message: string): unknown }) {
+function applyText(fields: Record<string, unknown>, override: any, target: { text?: string; textStyle?: ReturnType<typeof defaultTextStyle>; fontSize?: number; textRuns?: import('./model').TextRun[] } | undefined, warnings?: { add(message: string): unknown }) {
   if(override.textData) {
     if(typeof override.textData.characters === 'string') fields.text = override.textData.characters
     if(override.textData.layoutVersion !== undefined) warnings?.add('FIG 实例覆盖 textData.layoutVersion 暂不能执行，其余覆盖已保留')
@@ -465,6 +465,16 @@ function applyText(fields: Record<string, unknown>, override: any, target: { tex
     if (`${style.wrapStyle ?? ''}\0${style.truncation ?? ''}` !== before) changed = true
   }
   if(applyOpenType(style, override, warnings)) changed = true
+  const text = typeof fields.text === 'string' ? fields.text : (target?.text ?? '')
+  const runs = Array.isArray(fields.textRuns)
+    ? fields.textRuns as import('./model').TextRun[]
+    : typeof fields.text === 'string' ? undefined : target?.textRuns?.map((run: import('./model').TextRun) => ({ ...run }))
+  const probe = { text, textStyle: style, textRuns: runs }
+  const beforeList = `${style.list ?? ''}:${style.listLevel ?? ''}`
+  const beforeRuns = JSON.stringify(runs ?? null)
+  importFigTextLists(probe, override, warnings)
+  if (`${style.list ?? ''}:${style.listLevel ?? ''}` !== beforeList) changed = true
+  if (JSON.stringify(probe.textRuns ?? null) !== beforeRuns && probe.textRuns) fields.textRuns = probe.textRuns
   if(changed) fields.textStyle = style
 }
 

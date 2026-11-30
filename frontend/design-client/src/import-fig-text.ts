@@ -1,5 +1,5 @@
 import type { ImportWarningSink } from './import-warnings'
-import type { DesignNode, Matrix, TextRun, TextStyle } from './model'
+import type { DesignNode, Matrix, TextParagraph, TextRun, TextStyle } from './model'
 
 export type FigInstanceTextLayout = {
   owner: string
@@ -234,4 +234,177 @@ export function importFigTextExtras(node: DesignNode, record: any, warnings: Imp
     end: node.text.length,
     ...(decoration === 'UNDERLINE' ? { underline: true } : { strikethrough: true }),
   }]
+}
+
+function noteOnce(warnings: ImportWarningSink | undefined, seen: string[], message: string) {
+  if (seen.includes(message)) return
+  seen.push(message)
+  warnings?.add(message)
+}
+
+function paragraphRanges(text: string): Array<[number, number]> {
+  const ranges: Array<[number, number]> = []
+  let start = 0
+  for (let index = 0; index < text.length; index++) {
+    const character = text[index]
+    if (character !== '\n' && character !== '\r' && character !== '\u2028' && character !== '\u2029') continue
+    if (character === '\n' && index > 0 && text[index - 1] === '\r') {
+      start = index + 1
+      continue
+    }
+    ranges.push([start, index])
+    start = index + 1
+  }
+  ranges.push([start, text.length])
+  return ranges
+}
+
+function indentationLevel(value: any, warnings: ImportWarningSink | undefined, seen: string[]): number {
+  if (value?.indentationLevel === undefined) return 0
+  const level = value.indentationLevel
+  if (typeof level !== 'number' || !Number.isInteger(level)) {
+    noteOnce(warnings, seen, 'indentationLevel is not an integer and was ignored')
+    return 0
+  }
+  if (level >= 0 && level <= 4) return level
+  noteOnce(warnings, seen, `indentationLevel=${level} is outside 0..=4; the list uses the nearest supported level`)
+  return Math.max(0, Math.min(4, level))
+}
+
+function listedParagraph(style: TextStyle, list: 'bullet' | 'ordered', level: number): TextParagraph {
+  return {
+    align: style.align,
+    minimumLineHeight: 0,
+    maximumLineHeight: 0,
+    spacing: style.paragraphSpacing ?? 0,
+    indent: style.paragraphIndent ?? 0,
+    list,
+    ...(level > 0 ? { listLevel: level } : {}),
+  }
+}
+
+function attachParagraph(runs: TextRun[], start: number, end: number, paragraph: TextParagraph) {
+  if (start >= end) return
+  runs.sort((a, b) => a.start - b.start)
+  const index = runs.findIndex(run => run.start <= start && start < run.end)
+  if (index >= 0) {
+    const run = runs[index]
+    if (run.start === start) {
+      if (!run.paragraph) run.paragraph = paragraph
+      return
+    }
+    const right = { ...run, start, paragraph }
+    run.end = start
+    runs.splice(index + 1, 0, right)
+    return
+  }
+  const next = runs.find(run => run.start > start)?.start ?? end
+  const runEnd = Math.min(next, end)
+  if (runEnd > start) runs.push({ start, end: runEnd, paragraph })
+  runs.sort((a, b) => a.start - b.start)
+}
+
+/** Ordered and unordered FIG lines use the existing list layout. Checklist,
+ * maxLines and hangingList stay explicit compatibility notes. A layer URL is
+ * kept on the text runs. */
+export function importFigTextLists(node: { text: string; textStyle?: TextStyle; textRuns?: TextRun[] }, record: any, warnings?: ImportWarningSink) {
+  const style = node.textStyle
+  if (!style) return
+  const seen: string[] = []
+  const text = node.text || ''
+  const lines = record?.textData?.lines
+  if (lines !== undefined && !Array.isArray(lines)) {
+    noteOnce(warnings, seen, 'textData.lines is not an array and was not applied')
+  }
+  if (Array.isArray(lines) && lines.length) {
+    const paragraphs = paragraphRanges(text)
+    if (lines.length !== paragraphs.length) {
+      noteOnce(warnings, seen, `textData.lines (${lines.length}) does not match paragraphs (${paragraphs.length}); list styles were not applied`)
+    } else {
+      const items = lines.map((line: any, index: number) => {
+        const lineType = line?.lineType ?? 'PLAIN'
+        let kind: 'plain' | 'bullet' | 'ordered' = 'plain'
+        if (lineType === 'ORDERED_LIST') kind = 'ordered'
+        else if (lineType === 'UNORDERED_LIST') kind = 'bullet'
+        else if (lineType === 'CHECKLIST') noteOnce(warnings, seen, 'lineType=CHECKLIST is not drawn; checked state was not imported')
+        else if (lineType !== 'PLAIN') noteOnce(warnings, seen, `lineType=${lineType} is not applied`)
+        if (kind === 'ordered' && typeof line?.listStartOffset === 'number' && line.listStartOffset !== 0) {
+          noteOnce(warnings, seen, `listStartOffset=${line.listStartOffset} is not applied; ordered items start at 1`)
+        }
+        if (kind === 'ordered' && line?.isFirstLineOfList === true && index > 0 && lines[index - 1]?.lineType === 'ORDERED_LIST') {
+          noteOnce(warnings, seen, 'isFirstLineOfList is not applied; ordered numbering continues')
+        }
+        return { kind, level: indentationLevel(line, warnings, seen) }
+      })
+      const listed = items.filter(item => item.kind !== 'plain')
+      const uniform = listed.length === items.length && listed.every(item => item.kind === listed[0].kind && item.level === listed[0].level)
+      if (uniform && listed.length) {
+        style.list = listed[0].kind === 'ordered' ? 'ordered' : 'bullet'
+        style.listLevel = listed[0].level > 0 ? listed[0].level : undefined
+      } else {
+        delete style.list
+        delete style.listLevel
+        if (listed.length) {
+          node.textRuns ??= []
+          for (let index = 0; index < items.length; index++) {
+            const item = items[index]
+            if (item.kind === 'plain') continue
+            const [start, end] = paragraphs[index]
+            const coverEnd = end > start ? end : (text[start] ? start + text[start].length : start)
+            if (coverEnd <= start) noteOnce(warnings, seen, 'an empty trailing list item was not styled')
+            else attachParagraph(node.textRuns, start, coverEnd, listedParagraph(style, item.kind, item.level))
+          }
+        }
+      }
+    }
+  } else if (record?.textListData) {
+    const data = record.textListData
+    const level = indentationLevel(data, warnings, seen)
+    if (data.bulletType === 'ORDERED' || data.bulletType === 'UNORDERED') {
+      style.list = data.bulletType === 'ORDERED' ? 'ordered' : 'bullet'
+      style.listLevel = level > 0 ? level : undefined
+    } else if (data.bulletType === 'INDENT') {
+      noteOnce(warnings, seen, 'textListData.bulletType=INDENT is not drawn as a list marker')
+    } else if (data.bulletType && data.bulletType !== 'NO_LIST') {
+      noteOnce(warnings, seen, `textListData.bulletType=${data.bulletType} is not applied`)
+    }
+    if (typeof data.lineNumber === 'number' && data.lineNumber !== 0 && data.lineNumber !== 1) {
+      noteOnce(warnings, seen, `textListData.lineNumber=${data.lineNumber} is not applied; ordered items start at 1`)
+    }
+  }
+  const link = record?.hyperlink
+  if (link) {
+    if (link.openInNewTab === true) noteOnce(warnings, seen, 'hyperlink.openInNewTab is not applied')
+    if (link.guid || link.cmsTarget) noteOnce(warnings, seen, 'hyperlink target other than a URL was not applied')
+    const url = link.url
+    if (typeof url === 'string' && url) {
+      const valid = url.length <= 4096 && (url.startsWith('https://') || url.startsWith('http://') || url.startsWith('mailto:'))
+      if (!valid) noteOnce(warnings, seen, `hyperlink.url=${url} was not applied`)
+      else if (!text) noteOnce(warnings, seen, `hyperlink.url=${url} was not applied to empty text`)
+      else {
+        node.textRuns ??= []
+        const runs = node.textRuns
+        if (!runs.length) runs.push({ start: 0, end: text.length, link: url })
+        else {
+          for (const run of runs) if (!run.link) run.link = url
+          if (runs[0].start > 0) runs.unshift({ start: 0, end: runs[0].start, link: url })
+          const last = runs[runs.length - 1]
+          if (last.end < text.length) runs.push({ start: last.end, end: text.length, link: url })
+        }
+      }
+    } else if (url !== undefined) noteOnce(warnings, seen, 'hyperlink.url is empty and was not applied')
+  }
+  if (record?.maxLines !== undefined) {
+    if (typeof record.maxLines === 'number' && Number.isInteger(record.maxLines) && record.maxLines > 0) {
+      noteOnce(warnings, seen, `maxLines=${record.maxLines} is not applied; the full string stays editable`)
+    } else if (typeof record.maxLines === 'number' && record.maxLines < 0) {
+      noteOnce(warnings, seen, `maxLines=${record.maxLines} is not applied`)
+    } else if (typeof record.maxLines !== 'number' || !Number.isInteger(record.maxLines)) {
+      noteOnce(warnings, seen, `maxLines=${record.maxLines} is not applied`)
+    }
+  }
+  if (record?.hangingList === true) noteOnce(warnings, seen, 'hangingList is not applied; list markers indent the text')
+  else if (record?.hangingList !== undefined && record.hangingList !== false) {
+    noteOnce(warnings, seen, 'hangingList is not a boolean and was not applied')
+  }
 }

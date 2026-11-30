@@ -1318,6 +1318,10 @@ fn apply_text(
         }
         if let Some(object) = text_data.as_object() {
             for key in DERIVED_TEXT_KEYS {
+                // textData.lines is the authored list, not a derived outline.
+                if *key == "lines" {
+                    continue;
+                }
                 if object.contains_key(*key) {
                     unsupported.insert(format!("textData.{key}"));
                 }
@@ -1581,6 +1585,36 @@ fn apply_text(
                 unsupported.insert((*key).into());
             }
         }
+    }
+    let characters = fields
+        .get("text")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .or_else(|| template.map(|node| node.text.clone()))
+        .unwrap_or_default();
+    let override_characters = ov.get("textData").and_then(|data| data.get("characters")).is_some();
+    let mut runs: Vec<crate::font::TextRun> = if let Some(value) = fields.get("textRuns") {
+        serde_json::from_value(value.clone()).unwrap_or_default()
+    } else if override_characters {
+        Vec::new()
+    } else {
+        template.map(|node| node.text_runs.to_vec()).unwrap_or_default()
+    };
+    let before_runs = runs.clone();
+    let before_list = (style.list.clone(), style.list_level);
+    let mut list_notes = Vec::new();
+    let text_data = ov.get("textData").cloned().unwrap_or(Value::Null);
+    super::apply_fig_text_lists(&mut style, &mut runs, &characters, &text_data, ov, &mut list_notes);
+    for note in list_notes {
+        unsupported.insert(note);
+    }
+    if runs != before_runs
+        && let Ok(value) = serde_json::to_value(&runs)
+    {
+        fields.insert("textRuns".into(), value);
+    }
+    if style.list != before_list.0 || style.list_level != before_list.1 {
+        changed = true;
     }
     if changed && style != initial && style.validate().is_ok() {
         if let Ok(value) = serde_json::to_value(style) {

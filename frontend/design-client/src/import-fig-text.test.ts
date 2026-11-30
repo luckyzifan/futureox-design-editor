@@ -1,6 +1,6 @@
 import { expect,test } from 'vitest'
 import { node,defaultTextStyle } from './model'
-import { applyFigTextLayout, importFigTextExtras, importFigTextRuns } from './import-fig-text'
+import { applyFigTextLayout, importFigTextExtras, importFigTextLists, importFigTextRuns } from './import-fig-text'
 test('mixed native FIG styles preserve UTF-16 ranges, casing, alpha and font identities',()=>{
   const n=node('text');n.text='a😀CDz';n.textStyle=defaultTextStyle()
   const warnings=new Set<string>()
@@ -78,6 +78,45 @@ test('FIG Balance and ending truncation stay on the style and keep the source st
 
   applyFigTextLayout(truncated.textStyle, { textWrapStyle: 'PRETTY', textTruncation: 'MIDDLE' }, warnings)
   expect([...warnings]).toEqual(expect.arrayContaining([expect.stringContaining('PRETTY'), expect.stringContaining('MIDDLE')]))
+})
+
+test('FIG list lines become ordered or bullet text and checklist stays a named gap', () => {
+  const ordered = node('text')
+  ordered.text = 'Alpha\nBeta'
+  ordered.fontSize = 16
+  ordered.textStyle = defaultTextStyle()
+  const warnings = new Set<string>()
+  importFigTextLists(ordered, {
+    textListData: { bulletType: 'ORDERED', indentationLevel: 0 },
+    textData: { characters: 'Alpha\nBeta', lines: [
+      { lineType: 'ORDERED_LIST', indentationLevel: 0 },
+      { lineType: 'ORDERED_LIST', indentationLevel: 0 },
+    ] },
+  }, warnings)
+  expect(ordered.textStyle?.list).toBe('ordered')
+  expect(warnings.size).toBe(0)
+
+  const check = node('text')
+  check.text = 'Alpha\nBeta'
+  check.textStyle = defaultTextStyle()
+  importFigTextLists(check, {
+    textData: { lines: [{ lineType: 'CHECKLIST' }, { lineType: 'CHECKLIST', isLineChecked: true }] },
+  }, warnings)
+  expect(check.textStyle?.list).toBeUndefined()
+  expect([...warnings].some(message => message.includes('CHECKLIST') && message.includes('not drawn'))).toBe(true)
+
+  const linked = node('text')
+  linked.text = 'Spec'
+  linked.textStyle = defaultTextStyle()
+  const linkWarnings = new Set<string>()
+  importFigTextLists(linked, {
+    hyperlink: { url: 'https://example.com/spec' },
+    maxLines: 1,
+    hangingList: true,
+  }, linkWarnings)
+  expect(linked.textRuns?.[0].link).toBe('https://example.com/spec')
+  expect([...linkWarnings].some(message => message.includes('maxLines=1'))).toBe(true)
+  expect([...linkWarnings].some(message => message.includes('hangingList'))).toBe(true)
 })
 
 test('node decoration is not stacked on top of styled runs', () => {
