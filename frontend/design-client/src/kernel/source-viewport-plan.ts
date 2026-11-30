@@ -33,7 +33,8 @@ export function backingCoversSettledSource(backing:ResidentAcknowledgement|undef
  * underlay keeps the previous picture in the bitmap and paints only the
  * ready finer tiles, so those old tiles do not have to be listed again. */
 export function improvesSourceZoom(previous:ResidentAcknowledgement|undefined, next:ResidentAcknowledgement,
-  target:{view:CanvasCamera;width:number;height:number}, tiles:Iterable<RasterTile & {gpuTile?:number}>, previousTiles?:Iterable<RasterTile & {gpuTile?:number}>){
+  target:{view:CanvasCamera;width:number;height:number}, tiles:Iterable<RasterTile & {gpuTile?:number}>, previousTiles?:Iterable<RasterTile & {gpuTile?:number}>,
+  pictureDensity?:number){
   if(!previous||(next.preview && !next.zoomUnderlay)||next.dpr!==previous.dpr||previous.width!==target.width||previous.height!==target.height||
       next.width!==target.width||next.height!==target.height||
       next.view.zoom<previous.view.zoom||next.view.zoom>target.view.zoom||
@@ -46,7 +47,7 @@ export function improvesSourceZoom(previous:ResidentAcknowledgement|undefined, n
   const entries=[...tiles],prior=new Set(previous.ids),shown=new Set(next.ids)
   const former=(previousTiles?[...previousTiles]:entries).filter(t=>t.gpuTile!==undefined&&prior.has(t.gpuTile))
   const current=entries.filter(t=>t.gpuTile!==undefined&&shown.has(t.gpuTile))
-  if(next.zoomUnderlay)return zoomUnderlayImproves(previous,current,target.view,target,former)
+  if(next.zoomUnderlay)return zoomUnderlayImproves(previous,current,target.view,target,former,pictureDensity)
   if(previous.ids.some(id=>!former.some(t=>t.gpuTile===id)))return false
   const same=(a:typeof entries[number],b:typeof entries[number])=>a.gpuTile===b.gpuTile&&a.key===b.key
   if(former.some(t=>!current.some(c=>same(c,t))&&sourceTileBringsDetail(t,target.view,target,current)))return false

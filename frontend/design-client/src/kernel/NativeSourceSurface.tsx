@@ -153,6 +153,9 @@ export function NativeSourceSurface(props:Props){
     const returnReuse=import.meta.env.VITE_DESIGN_SOURCE_RETURN_REUSE!=='0'
     let deferredOutward='',wheelInterval=SOURCE_WHEEL_QUIET_MS
     let backingTiles:Placement[]=[]
+    // Device pixels per world unit of the picture currently being stretched.
+    // An accepted underlay frame records the closer camera, not that picture.
+    let zoomBasisDensity=0
     let alive=true,initialized=false,running=false,failed=false,frameHandle=0,idleTimer:ReturnType<typeof setTimeout>|undefined
     let rejectedCamera:CanvasCamera|undefined
     let prefetchReady=''
@@ -492,7 +495,7 @@ export function NativeSourceSurface(props:Props){
         // the original picture once underneath it. This does not start a
         // smaller raster, and a partial stack is still not screen-ready.
         const inwardHold=!!backing && moving && continuousZoom && zoomingIn && zoomInCanShowReadyTile(backing.view.zoom,p.view.zoom)
-        const partialZoom=!promoted && inwardHold ? zoomInPartialTiles([...cache.values()].filter(tile=>tile.gpuTile!=null),backingTiles,p.view,{width:p.width,height:p.height,dpr:ratio}) : undefined
+        const partialZoom=!promoted && inwardHold ? zoomInPartialTiles([...cache.values()].filter(tile=>tile.gpuTile!=null),backingTiles,p.view,{width:p.width,height:p.height,dpr:ratio},zoomBasisDensity) : undefined
         let visible:Tile[],partialTiles:Tile[]|undefined,regions:OverviewMaterial[]|undefined
         if(!promoted&&!stored&&(refining||focal)&&done&&exact&&p.overviewBoxes?.length&&bitmapContext&&(!backing||partialMaterials||focal)){
           const ready=tiles.flatMap(tile=>{const entry=cache.get(tile.key);return entry?[entry]:[]})
@@ -501,7 +504,10 @@ export function NativeSourceSurface(props:Props){
             regions=certified.map(r=>r.material);partialTiles=ready
           }
         }
-        if(focal&&!partialTiles&&!promoted){emit({phase:'refining',done,total:tiles.length});return}
+        // A focal material cohort is not screen-ready until its own regions
+        // certify. A tile that is already finer than the stretched picture can
+        // still paint its rectangle; the rest of the picture stays the hold.
+        if(focal&&!partialTiles&&!promoted&&!partialZoom?.length){emit({phase:'refining',done,total:tiles.length});return}
         // Planner completeness is not the sample on screen. A return pan can
         // still be holding 3200% residents while the cached lattice is the
         // current density. Publishing those residents as ready leaves sharp
@@ -551,7 +557,8 @@ export function NativeSourceSurface(props:Props){
         }
         const sequence=++submission,id=`${prefix}:${sequence}`
         for(const tile of visible){tile.lastSubmission=sequence;tile.used=++tick}
-        const zoomUnderlay=inwardHold && visible.some(tile=>tile.zoom>backing!.view.zoom*ratio*(1+1e-9))
+        const pictureDensity=zoomBasisDensity>0?zoomBasisDensity:(backing?backing.view.zoom*ratio:0)
+        const zoomUnderlay=!!backing && inwardHold && visible.some(tile=>tile.zoom>pictureDensity*(1+1e-9))
         submittedPlacements.set(sequence,{tiles:visible.map(t=>t.placement!),wheel:wheel||!!promoted,outward:continuity,
           progressive:!!promoted&&settledDetail,zoomUnderlay,mixed,regions,view:{...p.view},width:p.width,height:p.height,dpr:ratio})
         if(submittedPlacements.size>32)submittedPlacements.delete(submittedPlacements.keys().next().value!)
@@ -830,7 +837,7 @@ export function NativeSourceSurface(props:Props){
         bitmap && bitmapContext && sent.tiles.length===shownTiles.length &&
         actual.view.x===sent.view.x && actual.view.y===sent.view.y && actual.view.zoom===sent.view.zoom &&
         actual.width===sent.width && actual.height===sent.height && actual.dpr===sent.dpr &&
-        improvesSourceZoom(backing,actual,p,shownTiles,backingTiles) &&
+        improvesSourceZoom(backing,actual,p,shownTiles,backingTiles,zoomBasisDensity) &&
         (underlayAdvance || moving&&continuousZoom&&zoomingIn || overviewMode&&current || finerThanBacking)
       const outwardAdvance=sent?.outward && current && allIds && bitmap && bitmapContext && sent.tiles.length===shownTiles.length
       const progressiveAdvance=sent?.progressive && allIds && submittedMatch && bitmap && bitmapContext
@@ -899,6 +906,9 @@ export function NativeSourceSurface(props:Props){
         if(moving&&zoomingIn&&continuousZoom&&actual.view.zoom<=p.view.zoom&&quality.scale===undefined&&
             scale>0&&planner.presentedDetail(Math.min(scale,p.view.zoom*density.current))){schedulePaint();void run()}
       }
+      if(underlayAdvance){
+        if(!(zoomBasisDensity>0)&&backing)zoomBasisDensity=backing.view.zoom*backing.dpr
+      }else zoomBasisDensity=0
       backing=actual;backingTiles=shownTiles
       retainedWorldScale=bitmapApplied&&shownTiles.length
         ?shownTiles.reduce((scale,tile)=>Math.min(scale,tile.zoom),actual.view.zoom*actual.dpr):0

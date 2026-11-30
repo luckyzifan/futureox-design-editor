@@ -100,17 +100,22 @@ function tileCore(tile: RasterTile) {
 
 /** A ready tile improves a zoom underlay when it is finer than the retained
  * picture and the retained tiles do not already paint its rectangle at that
- * density. The retained bitmap still fills everything else. */
+ * density. The retained bitmap still fills everything else.
+ * `pictureDensity` is the original picture, in device pixels per world unit.
+ * An accepted underlay frame's camera is closer than that picture; comparing
+ * with the camera would hide a tile that is already finer than the stretch. */
 export function zoomUnderlayImproves(
   previous: { view: CanvasCamera; dpr: number },
   tiles: readonly RasterTile[],
   view: CanvasCamera,
   size: { width: number; height: number },
   former: readonly RasterTile[],
+  pictureDensity?: number,
 ) {
-  if (!(previous.dpr > 0) || !(previous.view.zoom > 0)) return false
+  const density = pictureDensity !== undefined && pictureDensity > 0 ? pictureDensity : previous.view.zoom * previous.dpr
+  if (!(density > 0) || !Number.isFinite(density)) return false
   return tiles.some(tile => {
-    if (!(tile.zoom > previous.view.zoom * previous.dpr + 1e-6)) return false
+    if (!(tile.zoom > density + 1e-6)) return false
     const core = tileCore(tile)
     const x = Math.max(core.x, -view.x / view.zoom)
     const y = Math.max(core.y, -view.y / view.zoom)
@@ -132,14 +137,35 @@ export function zoomInCanShowReadyTile(backingZoom: number, viewZoom: number) {
 
 /** Finer residents that can paint over a stretched picture before they cover
  * the viewport. The retained picture supplies every pixel they do not.
- * Undefined when nothing finer is ready. */
+ * Undefined when nothing finer is ready.
+ * The presenter clears and resamples the original picture on every underlay,
+ * so a later ready tile has to be published together with the earlier ones.
+ * `basisDensity` is that picture. Omit it to return only the new tiles. */
 export function zoomInPartialTiles<T extends RasterTile>(
   cached: Iterable<T>,
   backing: readonly RasterTile[],
   view: CanvasCamera,
   size: { width: number; height: number; dpr?: number },
+  basisDensity = 0,
 ) {
   if (!backing.length) return
-  const extra = selectSharperCoverage([...cached], view, size, backing)
-  return extra.length ? extra : undefined
+  const available = [...cached]
+  const extra = selectSharperCoverage(available, view, size, backing)
+  if (!extra.length) return
+  if (!(basisDensity > 0) || !Number.isFinite(basisDensity)) return extra
+  const live = new Map(available.map(tile => [tile.key, tile]))
+  const seen = new Set<string>()
+  const kept: T[] = []
+  for (const tile of backing) {
+    const current = live.get(tile.key)
+    if (!current || seen.has(current.key) || !(current.zoom > basisDensity * (1 + 1e-9))) continue
+    if (!tileVisibleWorld(current, view, size)) continue
+    seen.add(current.key)
+    kept.push(current)
+  }
+  // A coarse resident can fill a hole beside the earlier tile. The underlay
+  // already is that picture. Drawing it again, after the sharp tiles, covers them.
+  const fresh = extra.filter(tile => !seen.has(tile.key) && tile.zoom > basisDensity * (1 + 1e-9))
+  if (!fresh.length) return
+  return [...kept.slice(0, 24), ...fresh]
 }
