@@ -82,17 +82,31 @@ mod surface_storage_tests {
         assert!(template.reserve_surface::<[u8; 4]>(10_000_000).is_err());
         assert_eq!(budget.usage().live_bytes, size_of::<Pixel>());
     }
+
+    #[test]
+    fn straight_rgba8_zeroes_rgb_when_quantized_alpha_is_zero() {
+        // Sub-1/510 premultiplied alpha quantizes to 0u8 and must not emit
+        // non-zero straight RGB fringes such as [255, 255, 255, 0].
+        let sub_byte = Pixel([0.0005, 0.0005, 0.0005, 0.0005]);
+        assert_eq!(sub_byte.straight_rgba8(), [0, 0, 0, 0]);
+        let opaque_min = Pixel([1.0 / 255.0, 0.5 / 255.0, 0.0, 1.0 / 255.0]);
+        assert_eq!(opaque_min.straight_rgba8(), [255, 128, 0, 1]);
+    }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Pixel(pub [f32; 4]);
 impl Pixel {
     pub fn straight_rgba8(self) -> [u8; 4] {
+        let alpha = quantize_unit(self.0[3]);
+        if alpha == 0 {
+            return [0, 0, 0, 0];
+        }
         let rgb = self.rgb();
         [
             quantize_unit(rgb[0]),
             quantize_unit(rgb[1]),
             quantize_unit(rgb[2]),
-            quantize_unit(self.0[3]),
+            alpha,
         ]
     }
     pub fn mask_alpha(self, luminance: bool) -> f32 {

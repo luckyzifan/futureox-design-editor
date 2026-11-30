@@ -333,7 +333,8 @@ fn bilinear_premul_at(
         acc[3] += a * w;
     }
     let alpha = acc[3];
-    if alpha <= 0. {
+    let alpha_u8 = (alpha + 0.5).floor().min(255.) as u8;
+    if alpha <= 0. || alpha_u8 == 0 {
         return [0, 0, 0, 0];
     }
     let unpremultiply = |c: f32| ((c * 255. / alpha) + 0.5).floor().min(255.) as u8;
@@ -341,7 +342,7 @@ fn bilinear_premul_at(
         unpremultiply(acc[0]),
         unpremultiply(acc[1]),
         unpremultiply(acc[2]),
-        (alpha + 0.5).floor().min(255.) as u8,
+        alpha_u8,
     ]
 }
 
