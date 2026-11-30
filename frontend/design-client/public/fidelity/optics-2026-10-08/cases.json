@@ -1866,7 +1866,7 @@
   {
     "id": "OpticsQA-frost-1.5-1x",
     "strictComparable": true,
-    "mappingNote": "Common schema-5 parameters; original Chrome PNG export.",
+    "mappingNote": "Common schema-5 parameters; original Chrome PNG export. absoluteTransform [5704, 96] stays separate from the export camera. Cancelling it before the f32 capture crosses a Q8 midpoint and is not this export.",
     "figmaNodeId": "99:75",
     "figmaEffects": [
       {
@@ -1927,6 +1927,14 @@
             "stripe-14",
             "stripe-15",
             "a"
+          ],
+          "transform": [
+            1,
+            0,
+            0,
+            1,
+            5704,
+            96
           ]
         },
         "stripe-0": {
@@ -2315,8 +2323,8 @@
       "width": 128,
       "height": 128,
       "view": {
-        "x": 0,
-        "y": 0,
+        "x": -5704,
+        "y": -96,
         "zoom": 1
       },
       "transparent": false

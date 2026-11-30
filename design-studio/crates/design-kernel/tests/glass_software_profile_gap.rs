@@ -37,8 +37,6 @@ fn compare(actual: &[u8], expected: &[u8]) -> (usize, i32) {
 
 #[test]
 fn glass_frost_refraction_and_backdrop_rows_match_both_profiles() {
-    // (directory, case ids). `optics-2026-10-08` / `OpticsQA-frost-1.5-1x`
-    // stays on #179 and is intentionally absent.
     let rows: &[(&str, &[&str])] = &[
         ("browser-2026-10-07", &["glass-frost-only", "glass-full"]),
         ("material-parameters-2026-10-08", &[
@@ -56,6 +54,7 @@ fn glass_frost_refraction_and_backdrop_rows_match_both_profiles() {
             "OpticsQA-frost-4-4x",
             "OpticsQA-light-45-0-depth-8-2x",
             "OpticsQA-light-45-0.5-depth-8-1x",
+            "OpticsQA-frost-1.5-1x",
         ]),
         ("optics-world-2026-10-08", &["OpticsQA-frost-1.5-1x"]),
     ];

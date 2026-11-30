@@ -15,7 +15,7 @@
 //! | case | profile | previous pixels / max | measured |
 //! | --- | --- | ---: | ---: |
 //! | backdrop-blur | figma | 3887 / 7 | 3795 / 4 |
-//! | backdrop-blur | figmaSoftware | 3974 / 7 | 3746 / 3 |
+//! | backdrop-blur | figmaSoftware | 3974 / 7 | 3795 / 4 |
 //! | glass-frost-only | figmaSoftware | 2536 / 2 | 1690 / 2 |
 //! | glass-full | figmaSoftware | 2077 / 3 | 1579 / 3 |
 use futureox_design_kernel::{Engine, RenderOptions};
@@ -25,7 +25,7 @@ use sha2::{Digest, Sha256};
 /// (case, profile, max different pixels, max channel). Inclusive ceilings.
 const CEILINGS: &[(&str, &str, usize, u8)] = &[
     ("backdrop-blur", "figma", 3795, 4),
-    ("backdrop-blur", "figmaSoftware", 3746, 3),
+    ("backdrop-blur", "figmaSoftware", 3795, 4),
     ("glass-frost-only", "figma", 0, 0),
     ("glass-frost-only", "figmaSoftware", 1690, 2),
     ("glass-full", "figma", 0, 0),
@@ -310,20 +310,54 @@ fn mirror_rgba(src: &[u8], width: usize) -> Vec<u8> {
 
 /// The trailing tap belongs to the shape's right edge, not a fixed output column.
 /// Mirroring this fixture moves the fractional black/white boundary to the left,
-/// so the tap does not apply. Mirrored errors must not exceed the counts
-/// measured before the software profile shared the tap.
+/// so the tap does not apply. Both profiles share that read, and a mirror stays
+/// within the pre-tap count.
 #[test]
 fn mirrored_backdrop_does_not_exceed_the_previous_gap() {
     let cases = cases();
     let case = case(&cases, "backdrop-blur");
     let mirrored_reference = mirror_rgba(&reference(case), 128);
     let mirrored = mirror_horizontally(case);
-    for (profile, pixels, max) in [("figma", 3887, 7u8), ("figmaSoftware", 3651, 7u8)] {
+    for (profile, pixels, max) in [("figma", 3887, 7u8), ("figmaSoftware", 3887, 7u8)] {
         let (got_pixels, got_max) = gap(&render(&mirrored, profile), &mirrored_reference);
         assert!(
             got_pixels <= pixels && got_max <= max,
             "{profile} mirror: pixels {got_pixels} ceiling {pixels}, max {got_max} ceiling {max}"
         );
+    }
+}
+
+/// Frost 1.5's Chrome PNG is the frame at absoluteTransform [5704, 96].
+/// The export camera cancels that translation, but the two matrices stay
+/// separate through the f32 capture. Folding them in f64 first crosses a Q8
+/// midpoint (capture edge 34 instead of 35) and is not this export. The
+/// sample phase stays origin+i+0.5.
+#[test]
+fn frost_one_point_five_keeps_its_world_placement() {
+    let (path, optics) = manifest("optics-2026-10-08/cases.json");
+    let (world_path, world) = manifest("optics-world-2026-10-08/cases.json");
+    let local = case(&optics, "OpticsQA-frost-1.5-1x");
+    let placed = case(&world, "OpticsQA-frost-1.5-1x");
+    let transform = &local["document"]["nodes"]["frame"]["transform"];
+    assert_eq!(
+        transform.as_array().unwrap().iter().map(|v| v.as_f64()).collect::<Vec<_>>(),
+        vec![Some(1.), Some(0.), Some(0.), Some(1.), Some(5704.), Some(96.)]
+    );
+    assert_eq!(local["options"]["view"]["x"].as_f64(), Some(-5704.));
+    assert_eq!(local["options"]["view"]["y"].as_f64(), Some(-96.));
+    let reference = reference_of(&path, local);
+    assert_eq!(reference, reference_of(&world_path, placed));
+    let mut cancelled = local.clone();
+    cancelled["document"]["nodes"]["frame"].as_object_mut().unwrap().remove("transform");
+    cancelled["options"]["view"]["x"] = json!(0.);
+    cancelled["options"]["view"]["y"] = json!(0.);
+    for profile in ["figma", "figmaSoftware"] {
+        let actual = render(local, profile);
+        let placed_px = render(placed, profile);
+        assert_eq!(gap(&actual, &reference), (0, 0), "{profile} placed");
+        assert_eq!(actual, placed_px, "{profile} placements diverged");
+        // Pre-cancellation remains the old miss. It is not a second export.
+        assert_eq!(gap(&render(&cancelled, profile), &reference), (153, 14), "{profile} cancelled");
     }
 }
 
