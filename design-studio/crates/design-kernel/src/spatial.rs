@@ -997,7 +997,7 @@ mod tests {
                         pixel(image, x, y).into_iter().zip(native).map(|(a, b)| a.abs_diff(b)).max().unwrap()
                     };
                     assert!(error(&unsnapped) >= 20);
-                    assert!(error(&snapped) <= 8, "edge at {x},{y}: {:?}", pixel(&snapped, x, y));
+                    assert_eq!(pixel(&snapped, x, y), native, "edge at {x},{y}");
                 }
                 assert_eq!(pixel(&snapped, 108, 99), [0, 0, 0, 255]);
                 assert_eq!(pixel(&snapped, 150, 99), [231, 82, 82, 255]);

@@ -348,6 +348,59 @@ pub fn resolve_sample_planes_2x(samples: [&[u8]; 4], width: u32, height: u32) ->
     out
 }
 
+fn resolve_ordered_passes(passes: &[[[u32; 4]; 4]; 4]) -> [u8; 4] {
+    let mut accumulated = [0_u8; 4];
+    for (pass, pixels) in passes.iter().enumerate() {
+        accumulated = accumulate_export(accumulated, pair_source(*pixels), pass + 1);
+    }
+    straight_bytes(accumulated)
+}
+
+/// Running mean of the four byte-filtered jitter passes. An even half, such as
+/// 74.5, rounds up. Ties-even of that same half stays on 74, which is the
+/// one-code gap at the perspective inset sample (151, 125). An odd half, such
+/// as 7.5 at (148, 73), already rounds to the same code either way.
+fn half_up_ordered_passes(passes: &[[[u32; 4]; 4]; 4]) -> [u8; 4] {
+    let mut acc = [0_u32; 4];
+    for (index, pixels) in passes.iter().enumerate() {
+        let bytes = pair_source(*pixels).map(crate::figma_sampling::encode_unorm8);
+        let count = (index + 1) as u32;
+        for channel in 0..4 {
+            let sum = acc[channel] * index as u32 + u32::from(bytes[channel]);
+            let quotient = sum / count;
+            let remainder = sum % count;
+            acc[channel] = quotient + u32::from(remainder * 2 >= count);
+        }
+    }
+    straight_bytes(acc.map(|value| value as u8))
+}
+
+/// Opaque mixed coverage from one projected inset. Returns the half-up export
+/// color when it is not the color the shared resolver already produces.
+/// Uniform and translucent neighborhoods stay on that resolver.
+pub(crate) fn lift_opaque_inset_sample(planes: [[[u8; 4]; 4]; 4]) -> Option<[u8; 4]> {
+    if planes.iter().flatten().any(|pixel| pixel[3] != 255) {
+        return None;
+    }
+    let first = planes[0][0];
+    if planes.iter().flatten().all(|pixel| *pixel == first) {
+        return None;
+    }
+    let passes = EXPORT_ORDER.map(|index| {
+        planes[index].map(|pixel| {
+            let alpha = u32::from(pixel[3]);
+            [
+                (u32::from(pixel[0]) * alpha + 127) / 255,
+                (u32::from(pixel[1]) * alpha + 127) / 255,
+                (u32::from(pixel[2]) * alpha + 127) / 255,
+                alpha,
+            ]
+        })
+    });
+    let lifted = half_up_ordered_passes(&passes);
+    (lifted != resolve_ordered_passes(&passes)).then_some(lifted)
+}
+
 /// A 0/255 neighborhood is four equal coverage taps. Rounding each axis first
 /// sends the two-and-two split to 127; one rounding of the four-tap mean is
 /// 128, which is the code the measured export keeps after byte accumulation.
@@ -710,5 +763,44 @@ mod export_half_tests {
                 "{left}+{right}"
             );
         }
+    }
+
+    fn resolve_planes(planes: [[[u8; 4]; 4]; 4]) -> [u8; 4] {
+        let buffers = planes.map(|plane| {
+            let mut bytes = vec![0_u8; 16];
+            for (corner, pixel) in plane.iter().enumerate() {
+                let i = ((corner / 2) * 2 + corner % 2) * 4;
+                bytes[i..i + 4].copy_from_slice(pixel);
+            }
+            bytes
+        });
+        resolve_sample_planes_2x([&buffers[0], &buffers[1], &buffers[2], &buffers[3]], 1, 1)
+            .try_into()
+            .unwrap()
+    }
+
+    #[test]
+    fn projected_inset_even_half_rounds_up_and_the_odd_half_stays() {
+        // Device taps behind the 1× Figma export of the stroked perspective
+        // plane. Sample order matches the four jitter planes.
+        let bright = [
+            [[231, 82, 82, 255], [231, 82, 82, 255], [231, 82, 82, 255], [231, 82, 82, 255]],
+            [[231, 82, 82, 255], [231, 82, 82, 255], [231, 82, 82, 255], [229, 81, 81, 255]],
+            [[231, 82, 82, 255], [231, 82, 82, 255], [186, 66, 66, 255], [178, 63, 63, 255]],
+            [[231, 82, 82, 255], [231, 82, 82, 255], [124, 44, 44, 255], [116, 41, 41, 255]],
+        ];
+        let dark = [
+            [[0, 0, 0, 255], [0, 0, 0, 255], [0, 0, 0, 255], [0, 0, 0, 255]],
+            [[0, 0, 0, 255], [0, 0, 0, 255], [0, 0, 0, 255], [0, 0, 0, 255]],
+            [[0, 0, 0, 255], [0, 0, 0, 255], [59, 21, 21, 255], [51, 18, 18, 255]],
+            [[0, 0, 0, 255], [0, 0, 0, 255], [113, 40, 40, 255], [105, 37, 37, 255]],
+        ];
+        assert_eq!(resolve_planes(bright), [211, 74, 74, 255]);
+        assert_eq!(resolve_planes(dark), [21, 8, 8, 255]);
+        assert_eq!(super::lift_opaque_inset_sample(bright), Some([211, 75, 75, 255]));
+        assert_eq!(super::lift_opaque_inset_sample(dark), None);
+        let lifted = [211, 75, 75, 255];
+        let flat = plane(lifted, lifted, lifted, lifted);
+        assert_eq!(resolve(&flat), lifted);
     }
 }
