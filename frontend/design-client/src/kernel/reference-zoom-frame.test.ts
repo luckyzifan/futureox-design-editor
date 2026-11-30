@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { acceptFinishedReferenceFrame, referenceFrameCoveragePx, referenceOverlayCamera, retainMovedReferenceFrame } from './reference-zoom-frame'
+import { acceptFinishedReferenceFrame, coveringReferenceIndex, referenceFrameCoveragePx, referenceOverlayCamera, retainMovedReferenceFrame } from './reference-zoom-frame'
 
 const view = { width: 800, height: 600 }
 
@@ -62,6 +62,20 @@ test('cpu overlay chrome follows the live zoom instead of the pre-rotation frame
     viewport: { width: 800, height: 600 },
   })).toEqual(held)
   expect(referenceOverlayCamera({ cpu: false, live, presented: null, scopeMatches: false, editPreview: false })).toEqual(live)
+})
+
+test('zooming from 3200% back to 100% shows the wider retained frame instead of the tight crop', () => {
+  const viewport = { width: 900, height: 700 }
+  const fit = { view: { x: 181.65, y: 82.18, zoom: 0.3454815946930281 }, width: viewport.width, height: viewport.height }
+  const tight = { view: { x: -17260, y: -28344, zoom: 32 }, width: viewport.width, height: viewport.height }
+  const liveIn = { x: -17260, y: -28344, zoom: 32 }
+  const liveOut = { x: -179, y: -506, zoom: 1 }
+  const panned = { x: 381, y: -218, zoom: 1 }
+  expect(coveringReferenceIndex(liveIn, [fit, tight], viewport.width, viewport.height, 1)).toBe(1)
+  expect(coveringReferenceIndex(liveOut, [fit, tight], viewport.width, viewport.height, 1)).toBe(0)
+  expect(coveringReferenceIndex(panned, [fit, tight], viewport.width, viewport.height, 1)).toBe(0)
+  expect(referenceFrameCoveragePx(liveOut, fit.view, viewport.width, viewport.height, viewport.width, viewport.height))
+    .toBeGreaterThan(referenceFrameCoveragePx(liveOut, tight.view, viewport.width, viewport.height, viewport.width, viewport.height) * 20)
 })
 
 test('the first finished frame is shown when nothing is on screen', () => {
