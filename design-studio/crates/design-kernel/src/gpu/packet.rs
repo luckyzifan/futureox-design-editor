@@ -4,7 +4,7 @@
 //! scene stays the FGSC payload; compression never changes geometry.
 use super::{frame_wire, GpuPath, GpuScene, Paint};
 use serde::Serialize;
-use std::{collections::{BTreeMap, HashMap, HashSet,hash_map::RandomState},hash::{BuildHasher,Hash,Hasher},sync::Arc};
+use std::{borrow::Borrow,collections::{BTreeMap, HashMap, HashSet,hash_map::RandomState},hash::{BuildHasher,Hash,Hasher},sync::Arc};
 /// Hash once at the immutable producer boundary. Map growth, LRU removal and
 /// insertion then hash only this small descriptor. Equality still compares
 /// every byte, including in the event of a digest collision.
@@ -13,7 +13,44 @@ struct Key { kind:u8, digest:u64, data:Arc<[u8]> }
 impl Hash for Key {
     fn hash<H:Hasher>(&self,state:&mut H){self.kind.hash(state);self.digest.hash(state);}
 }
-struct Entry { id:u32, age:u64, bytes:usize }
+trait KeyLookup {
+    fn kind(&self)->u8;
+    fn digest(&self)->u64;
+    fn data(&self)->&[u8];
+}
+impl KeyLookup for Key {
+    fn kind(&self)->u8{self.kind}
+    fn digest(&self)->u64{self.digest}
+    fn data(&self)->&[u8]{&self.data}
+}
+struct BorrowedKey<'a> { kind:u8, digest:u64, data:&'a [u8] }
+impl KeyLookup for BorrowedKey<'_> {
+    fn kind(&self)->u8{self.kind}
+    fn digest(&self)->u64{self.digest}
+    fn data(&self)->&[u8]{self.data}
+}
+impl Hash for dyn KeyLookup + '_ {
+    fn hash<H:Hasher>(&self,state:&mut H){self.kind().hash(state);self.digest().hash(state);}
+}
+impl PartialEq for dyn KeyLookup + '_ {
+    fn eq(&self,other:&Self)->bool{self.kind()==other.kind()&&self.digest()==other.digest()&&self.data()==other.data()}
+}
+impl Eq for dyn KeyLookup + '_ {}
+impl<'a> Borrow<dyn KeyLookup + 'a> for Key {
+    fn borrow(&self)->&(dyn KeyLookup + 'a){self}
+}
+struct ChildrenSource<'a>(&'a [String], &'a HashMap<&'a str, u32>);
+impl Serialize for ChildrenSource<'_> {
+    fn serialize<S: serde::ser::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
+        for id in self.0 {
+            seq.serialize_element(&(id, self.1.get(id.as_str()).copied()))?;
+        }
+        seq.end()
+    }
+}
+struct Entry { id:u32, age:u64, bytes:usize, key:Key }
 struct SemanticEntry { id:u32, key:Vec<u8>, charge:usize }
 type StaticRequest=((u64,bool,bool),String);
 fn source_request_key(revision:(u64,bool,bool),fields:&serde_json::Value)->Result<StaticRequest,String>{
@@ -726,32 +763,46 @@ impl FrameSceneContext {
                 let Some(entry) = self.reuse_transfer(&key)? {
                 return Ok(entry);
             }
+            return self.intern_slice(4, bytes);
         }
         #[cfg(target_endian = "big")]
-        let _ = previous_id;
-        let mut data = Vec::with_capacity(words.len() * 4);
-        append_geometry(&mut data, words);
-        self.intern(4, data)
+        {
+            let _ = previous_id;
+            let mut data = Vec::with_capacity(words.len() * 4);
+            append_geometry(&mut data, words);
+            self.intern(4, data)
+        }
     }
-    fn intern(&mut self,kind:u8,data:Vec<u8>)->Result<(u32,Arc<[u8]>),String>{
+    fn intern_slice(&mut self,kind:u8,data:&[u8])->Result<(u32,Arc<[u8]>),String>{
         // Unbound or oversized values cannot be cache hits or insertions.
         // They retain the original uncached path without scanning their bytes
         // solely to construct an index which will not be used.
         let digest=if !self.scope.is_empty()&&data.len()<=self.limit().saturating_sub(256){
-            self.resource_hasher.hash_one((kind,data.as_slice()))
+            self.resource_hasher.hash_one((kind,data))
         }else{0};
-        let data:Arc<[u8]>=data.into();let key=Key{kind,digest,data:data.clone()};
-        if let Some(original)=self.entries.get_key_value(&key).map(|(key,_)|key.clone()){
-            if let Some(found)=self.reuse_transfer(&original)? { return Ok(found); }
+        if let Some(entry)=self.entries.get_mut(&BorrowedKey{kind,digest,data} as &dyn KeyLookup){
+            self.clock=self.clock.checked_add(1).ok_or("Frame resource clock exhausted")?;
+            self.ages.remove(&entry.age);
+            entry.age=self.clock;
+            self.ages.insert(self.clock,entry.key.clone());
+            return Ok((entry.id,entry.key.data.clone()));
         }
+        self.intern_owned(kind,digest,Arc::from(data))
+    }
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn intern(&mut self,kind:u8,data:Vec<u8>)->Result<(u32,Arc<[u8]>),String>{
+        self.intern_slice(kind,&data)
+    }
+    fn intern_owned(&mut self,kind:u8,digest:u64,data:Arc<[u8]>)->Result<(u32,Arc<[u8]>),String>{
+        let key=Key{kind,digest,data:data.clone()};
         self.clock=self.clock.checked_add(1).ok_or("Frame resource clock exhausted")?;
         self.next=self.next.checked_add(1).ok_or("Frame resource ID exhausted")?;let id=self.next;
         let bytes=data.len().checked_add(256).ok_or("Frame resource size overflow")?;
         let limit=self.limit().saturating_sub(self.source_history_bytes).saturating_sub(self.semantic_bytes).saturating_sub(self.cached.as_ref().map_or(0,|frame|frame.charge));
         if !self.scope.is_empty()&&bytes<=limit{
             while self.bytes+bytes>limit {let Some((_,old))=self.ages.pop_first()else{break};self.evict_transfer(&old);}
-if kind == CURVE_RESOURCE { self.curve_transfer_keys.insert(id, key.clone()); }
-            self.entries.insert(key.clone(),Entry{id,age:self.clock,bytes});self.ages.insert(self.clock,key);self.bytes+=bytes;
+            if kind == CURVE_RESOURCE { self.curve_transfer_keys.insert(id, key.clone()); }
+            self.entries.insert(key.clone(),Entry{id,age:self.clock,bytes,key:key.clone()});self.ages.insert(self.clock,key);self.bytes+=bytes;
         }
         Ok((id,data))
     }
@@ -790,7 +841,7 @@ if key.kind == CURVE_RESOURCE { self.curve_transfer_keys.remove(&entry.id); }
             self.image_transfer_keys.remove(&source);
             self.image_transfer_sources.retain(|_,owner|*owner!=source);
         }
-        let result=self.intern(1,uri.as_bytes().to_vec())?;
+        let result=self.intern_slice(1,uri.as_bytes())?;
         if retained {if let Some(key)=self.ages.get(&self.clock).cloned(){
             if self.entries.get(&key).is_some_and(|entry|entry.id==result.0){
                 self.image_transfer_keys.insert(source,key);self.image_transfer_sources.insert(result.0,source);
@@ -802,10 +853,20 @@ if key.kind == CURVE_RESOURCE { self.curve_transfer_keys.remove(&entry.id); }
     /// transfer-cache LRU and relocatable program addresses. Exact bytes are
     /// retained under the SAME allowance, and a removed/oversized node never
     /// resurrects an identity from a digest alone.
+    fn source_identity_slice(&mut self,name:&str,key:&[u8])->Result<u32,String>{
+        if let Some(old)=self.semantics.get(name) {
+            if old.key.as_slice()==key {self.semantic_hits+=1;return Ok(old.id)}
+        }
+        self.insert_source_identity(name,key.to_vec())
+    }
+    #[cfg_attr(not(test), allow(dead_code))]
     fn source_identity(&mut self,name:&str,key:Vec<u8>)->Result<u32,String>{
         if let Some(old)=self.semantics.get(name) {
             if old.key==key {self.semantic_hits+=1;return Ok(old.id)}
         }
+        self.insert_source_identity(name,key)
+    }
+    fn insert_source_identity(&mut self,name:&str,key:Vec<u8>)->Result<u32,String>{
         if let Some(old)=self.semantics.remove(name){self.semantic_bytes-=old.charge;}
         self.next_semantic=self.next_semantic.checked_add(1).ok_or("Frame semantic ID exhausted")?;
         let id=self.next_semantic;
@@ -893,15 +954,19 @@ let curve_spans = if !self.scope.is_empty() && curve_resources_requested(request
         let mut unretained_images=HashMap::<Arc<str>,(u32,u32)>::new();
         let mut image_addresses=HashMap::<usize,(u32,u32)>::new();
         let mut image_transports=HashMap::<u32,u32>::new();
-        let mut node_resources=Vec::new();
         // A container's identity includes every compiled child, including
         // empty/cull transitions. Its own paint/program equality alone cannot
         // certify a retained subtree after a descendant edit.
         let order=plan.source_order.as_ref().map_err(Clone::clone)?;
-        let mut source_ids=BTreeMap::<String,u32>::new();
+        let mut node_resources=Vec::with_capacity(order.len());
+        let mut source_ids=HashMap::<&str,u32>::with_capacity(order.len());
         let mut wire = frame_wire::Batch::new();
+        let mut source_key = Vec::with_capacity(1024);
+        let mut transport_images = Vec::<u32>::new();
         for name in order { let node=nodes.get_mut(name).unwrap();
             crate::render_cancellation::checkpoint()?;
+            transport_images.clear();
+            let mut mismatched_image = false;
             // Exact image identity retains each original URI once. Repeated
             // paints never embed another large URI in their semantic proof.
             {
@@ -909,7 +974,7 @@ let curve_spans = if !self.scope.is_empty() && curve_resources_requested(request
                     if let Some(uri)=paint.image.take(){
                         let address=Arc::as_ptr(&uri) as *const u8 as usize;
                         let local=|| if unretained_images.is_empty(){None}else{unretained_images.get(&uri)};
-                        let (source,_)=if let Some(ids)=image_addresses.get(&address).or_else(local){*ids}else{
+                        let (source,id)=if let Some(ids)=image_addresses.get(&address).or_else(local){*ids}else{
                             let (source,retained)=self.image_identity(&uri)?;
                             let id=if let Some(id)=image_transports.get(&source){*id}else{
                                 let (id,data)=self.intern_image(source,&uri,retained)?;record(id,1,&data)?;
@@ -924,22 +989,38 @@ let curve_spans = if !self.scope.is_empty() && curve_resources_requested(request
                                 image_addresses.insert(address,(source,id));
                             }
                             (source,id)
-                        };paint.image=Some(source.to_string().into());
+                        };
+                        if source != id { mismatched_image = true; }
+                        transport_images.push(id);
+                        paint.image=Some(source.to_string().into());
                     }Ok(())
                 };
                 for p in &mut node.fills{image(&mut p.paint)?}for s in &mut node.strokes{image(&mut s.paint.paint)?}
                 if let Some(replay)=&mut node.texture_replay{image(&mut replay.paint)?}
             }
-            let canonical=wire.encode_source(node)?;
-            let transport=|paint:&mut Paint|{if let Some(source)=paint.image.as_ref(){
-                let source=source.parse::<u32>().expect("private semantic image reference");
-                paint.image=Some(image_transports[&source].to_string().into());
-            }};
-            for p in &mut node.fills{transport(&mut p.paint)}for s in &mut node.strokes{transport(&mut s.paint.paint)}
-            if let Some(replay)=&mut node.texture_replay{transport(&mut replay.paint)}
-            let mut source_key=Vec::with_capacity(canonical.len()+64);
-            source_key.extend(u32::try_from(canonical.len()).map_err(|_|"Source identity too large")?.to_le_bytes());
-            source_key.extend(canonical);
+            source_key.clear();
+            if mismatched_image {
+                wire.append_node_source(node, &mut source_key)?;
+                let mut idx = 0usize;
+                let mut transport=|paint:&mut Paint|{if paint.image.is_some(){
+                    paint.image=Some(transport_images[idx].to_string().into());
+                    idx += 1;
+                }};
+                for p in &mut node.fills{transport(&mut p.paint)}for s in &mut node.strokes{transport(&mut s.paint.paint)}
+                if let Some(replay)=&mut node.texture_replay{transport(&mut replay.paint)}
+                wire.begin_node_resource(node, false)?;
+            } else if let Some((encoded_node, first_offsets)) = wire.begin_node_resource(node, true)? {
+                let len = u32::try_from(encoded_node.len()).map_err(|_| "Source identity too large")?;
+                source_key.reserve(4 + encoded_node.len() + 64);
+                source_key.extend_from_slice(&len.to_le_bytes());
+                source_key.extend_from_slice(encoded_node);
+                for &offset in first_offsets {
+                    source_key[4 + offset..4 + offset + 8].fill(0);
+                }
+            } else {
+                wire.append_node_source(node, &mut source_key)?;
+                wire.begin_node_resource(node, false)?;
+            }
             for path in path_meshes(node) {
                 let (data,first,count)=if let Some(area)=&path.area{(&curves,area.first as usize*4,area.count as usize*4)}
                     else if let Some(analytic)=&path.analytic{(&curves,analytic.first as usize*4,analytic.count as usize*16)}
@@ -957,13 +1038,14 @@ let curve_spans = if !self.scope.is_empty() && curve_resources_requested(request
                     append_geometry(&mut source_key,values);
                 }
             }
-            let children=node.children.iter().map(|id|(id,source_ids.get(id).copied())).collect::<Vec<_>>();
-            source_key.extend(wire.encode(&children)?);
-            let source_id=self.source_identity(name,source_key)?;
-            source_ids.insert(name.clone(),source_id);
-            #[derive(Serialize)]#[serde(rename_all="camelCase")]
-            struct NodeResource<'a>{node:&'a super::GpuNode,source_identity:u32}
-            let (id,data)=self.intern(2,wire.encode(&NodeResource{node:&node,source_identity:source_id})?)?;
+            if node.children.is_empty() {
+                source_key.extend_from_slice(&[7, 0]);
+            } else {
+                wire.append_aux(&ChildrenSource(&node.children, &source_ids), &mut source_key)?;
+            }
+            let source_id=self.source_identity_slice(name,&source_key)?;
+            source_ids.insert(name.as_str(),source_id);
+            let (id,data)=self.intern_slice(2,wire.finish_node_resource(source_id)?)?;
             record(id,2,&data)?;node_resources.push((name.clone(),id));
         }
         self.image_semantics.retain(|uri,source|{if image_transports.contains_key(source){true}else{
@@ -973,11 +1055,11 @@ let curve_spans = if !self.scope.is_empty() && curve_resources_requested(request
         }});
         node_resources.sort_by(|a,b|a.0.cmp(&b.0));
         let compiled_nodes=node_resources.len();
-        let (plan_id,data)=self.intern(3,frame_wire::encode(&plan)?)?;record(plan_id,3,&data)?;
+        let (plan_id,data)=self.intern_slice(3,wire.encode_slice(&plan)?)?;record(plan_id,3,&data)?;
         #[derive(Serialize)]#[serde(rename_all="camelCase")]
 struct Metadata<'a>{#[serde(flatten)]scene:&'a GpuScene,resource_scope:&'a str,frame_sequence:frame_wire::FrameSequence,node_resources:Vec<(String,u32)>,scene_plan:u32,
             #[serde(skip_serializing_if="Option::is_none")] curve_resources:Option<&'a CurveResources>}
-        let (metadata,sequence_offset)=frame_wire::encode_frame(&Metadata{scene:&scene,resource_scope:&self.scope,frame_sequence:frame_wire::FrameSequence(self.frame),node_resources,scene_plan:plan_id,curve_resources:curve_resources.as_ref()})?;
+        let (metadata,sequence_offset)=frame_wire::encode_frame(&Metadata{scene:&scene,resource_scope:&self.scope,frame_sequence:frame_wire::FrameSequence(self.frame),node_resources,scene_plan:plan_id,curve_resources:curve_resources.as_ref()},compiled_nodes+32)?;
         let start=24usize.checked_add(metadata.len()).and_then(|n|n.checked_add(3)).map(|n|n&!3).ok_or("GPU frame too large")?;
         let inline_curves = if curve_resources.is_some() { &[][..] } else { curves.as_slice() };
         let total=vertices.len().checked_add(inline_curves.len()).and_then(|n|n.checked_mul(4)).and_then(|n|n.checked_add(start))
@@ -1767,5 +1849,369 @@ let encoded=self.frame_scene.encode_with_curves(scene,Some(&fields),self.geo_rev
         assert_ne!(frame.intern(6,vec![0;1024*1024]).unwrap().0,original);
         for i in 1..8{frame.intern(5,vec![i;1024*1024]).unwrap();assert!(frame.bytes()<=limit);}
         assert_ne!(frame.intern(5,vec![0;1024*1024]).unwrap().0,original);
+    }
+}
+
+#[cfg(test)]
+mod single_pass_packet_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ReferenceNodeResource<'a> {
+        node: &'a super::super::GpuNode,
+        source_identity: u32,
+    }
+
+    fn extract_node_resources(packet: &[u8]) -> BTreeMap<u32, Vec<u8>> {
+        let word = |at: usize| u32::from_le_bytes(packet[at..at + 4].try_into().unwrap()) as usize;
+        let start = (24 + word(8) + 3) & !3;
+        let mut cursor = start + (word(12) + word(16)) * 4;
+        let mut out = BTreeMap::new();
+        while cursor < packet.len() {
+            let id = u32::from_le_bytes(packet[cursor..cursor + 4].try_into().unwrap());
+            let kind = packet[cursor + 4];
+            let len = word(cursor + 5);
+            cursor += 9;
+            if kind == 2 {
+                out.insert(id, packet[cursor..cursor + len].to_vec());
+            }
+            cursor += len;
+        }
+        out
+    }
+
+    #[test]
+    fn single_pass_node_encoding_matches_reference_wire_bytes_and_source_identities() {
+        let img_a = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jhxsAAAAASUVORK5CYII=";
+        let img_b = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+        let doc = json!({
+            "schemaVersion": 20,
+            "id": "parity",
+            "name": "parity",
+            "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": ["node", "group-1"]}],
+            "nodes": {
+                "node": {
+                    "id": "node",
+                    "kind": "rectangle",
+                    "width": 120,
+                    "height": 80,
+                    "radius": 8.5,
+                    "transform": [1, 0, 0, 1, 10.25, 20.0],
+                    "fills": [
+                        {"kind": "image", "color": "#ffffff", "image": img_a},
+                        {"kind": "solid", "color": "#224466", "opacity": 0.75}
+                    ],
+                    "strokes": [{"width": 1.25, "paint": {"kind": "image", "color": "#ffffff", "image": img_b}}]
+                },
+                "sourceIdentity": {
+                    "id": "sourceIdentity",
+                    "kind": "ellipse",
+                    "width": 44,
+                    "height": 32,
+                    "transform": [1, 0, 0, 1, 4.0, -0.0],
+                    "fills": [{"kind": "solid", "color": "#aa3355"}],
+                    "strokes": [{"width": 2.0, "paint": {"kind": "solid", "color": "#112233"}}]
+                },
+                "group-1": {
+                    "id": "group-1",
+                    "kind": "frame",
+                    "width": 240,
+                    "height": 180,
+                    "clip": true,
+                    "blend": "pass-through",
+                    "transform": [1, 0, 0, 1, 0, 0],
+                    "children": ["sourceIdentity"]
+                }
+            }
+        });
+        let options = json!({
+            "pageId": "p",
+            "width": 256,
+            "height": 256,
+            "view": {"x": 0.125, "y": -0.375, "zoom": 1.1},
+            "rasterProfile": "figmaSubpixel"
+        })
+        .to_string();
+        let mut engine = crate::Engine::new();
+        engine.load_document(&doc.to_string()).unwrap();
+
+        let mut ctx = FrameSceneContext::default();
+        ctx.bind("single-pass-check");
+
+        // Compile reference scene to inspect exact expected standalone `frame_wire::encode` bytes per node.
+        let mut ref_scene = engine.compile_gpu_request(&options).unwrap();
+        let packet_initial = ctx.encode(engine.compile_gpu_request(&options).unwrap(), None, 1).unwrap();
+        let emitted_initial = extract_node_resources(&packet_initial);
+        assert_eq!(emitted_initial.len(), 3);
+
+        // Verify every emitted NodeResource matches standalone `frame_wire::encode(&ReferenceNodeResource { .. })` byte-for-byte.
+        let mut transport_by_uri = HashMap::<String, u32>::new();
+        for (key, entry) in &ctx.entries {
+            if key.kind == 1 {
+                transport_by_uri.insert(std::str::from_utf8(&key.data).unwrap().to_owned(), entry.id);
+            }
+        }
+        for (name, node) in &mut ref_scene.nodes {
+            for fill in &mut node.fills {
+                if let Some(uri) = fill.paint.image.as_ref() {
+                    fill.paint.image = Some(transport_by_uri[uri.as_ref()].to_string().into());
+                }
+            }
+            for stroke in &mut node.strokes {
+                if let Some(uri) = stroke.paint.paint.image.as_ref() {
+                    stroke.paint.paint.image = Some(transport_by_uri[uri.as_ref()].to_string().into());
+                }
+            }
+            let source_id = ctx.semantics[name].id;
+            let expected = frame_wire::encode(&ReferenceNodeResource {
+                node,
+                source_identity: source_id,
+            })
+            .unwrap();
+            let found = emitted_initial.values().any(|actual| actual == &expected);
+            assert!(found, "NodeResource wire bytes mismatch for {name}");
+        }
+
+        // Evict all transfer entries so subsequent image transport IDs diverge from semantic IDs (`source != id`),
+        // and verify `source_identity` values stay 100% unchanged while new NodeResource bytes still match standalone encode.
+        let saved_semantic_ids: BTreeMap<String, u32> =
+            ctx.semantics.iter().map(|(k, v)| (k.clone(), v.id)).collect();
+        ctx.entries.clear();
+        ctx.ages.clear();
+        ctx.image_transfer_keys.clear();
+        ctx.image_transfer_sources.clear();
+        ctx.bytes = 0;
+
+        let packet_evicted = ctx.encode(engine.compile_gpu_request(&options).unwrap(), None, 2).unwrap();
+        let after_semantic_ids: BTreeMap<String, u32> =
+            ctx.semantics.iter().map(|(k, v)| (k.clone(), v.id)).collect();
+        assert_eq!(after_semantic_ids, saved_semantic_ids, "semantic IDs must survive transport eviction");
+
+        let emitted_evicted = extract_node_resources(&packet_evicted);
+        let mut new_transport_by_uri = HashMap::<String, u32>::new();
+        for (key, entry) in &ctx.entries {
+            if key.kind == 1 {
+                new_transport_by_uri.insert(std::str::from_utf8(&key.data).unwrap().to_owned(), entry.id);
+            }
+        }
+        let mut ref_scene_evicted = engine.compile_gpu_request(&options).unwrap();
+        for (name, node) in &mut ref_scene_evicted.nodes {
+            for fill in &mut node.fills {
+                if let Some(uri) = fill.paint.image.as_ref() {
+                    fill.paint.image = Some(new_transport_by_uri[uri.as_ref()].to_string().into());
+                }
+            }
+            for stroke in &mut node.strokes {
+                if let Some(uri) = stroke.paint.paint.image.as_ref() {
+                    stroke.paint.paint.image = Some(new_transport_by_uri[uri.as_ref()].to_string().into());
+                }
+            }
+            let expected = frame_wire::encode(&ReferenceNodeResource {
+                node,
+                source_identity: ctx.semantics[name].id,
+            })
+            .unwrap();
+            assert!(
+                emitted_evicted.values().any(|actual| actual == &expected),
+                "NodeResource wire bytes mismatch after eviction for {name}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "isolated native CPU benchmark; run with --ignored --nocapture"]
+    fn benchmark_5000_node_fgsc_packet_encode() {
+        let mut nodes = serde_json::Map::new();
+        let mut boards = Vec::new();
+        for board_idx in 0..25 {
+            let board_id = format!("board-{board_idx}");
+            boards.push(board_id.clone());
+            let mut children = Vec::with_capacity(200);
+            for item_idx in 0..200 {
+                let id = format!("n-{board_idx}-{item_idx}");
+                children.push(id.clone());
+                nodes.insert(
+                    id.clone(),
+                    json!({
+                        "id": id,
+                        "kind": if item_idx % 3 == 0 { "ellipse" } else { "rectangle" },
+                        "width": 24,
+                        "height": 18,
+                        "radius": (item_idx % 6) as f64,
+                        "transform": [1, 0, 0, 1, (item_idx % 20) * 28, (item_idx / 20) * 22],
+                        "fills": [{"kind": "solid", "color": "#2b59c3"}],
+                        "strokes": [{"width": 1.0, "paint": {"kind": "solid", "color": "#102030"}}]
+                    }),
+                );
+            }
+            nodes.insert(
+                board_id.clone(),
+                json!({
+                    "id": board_id,
+                    "kind": "frame",
+                    "width": 580,
+                    "height": 240,
+                    "clip": true,
+                    "blend": "pass-through",
+                    "transform": [1, 0, 0, 1, (board_idx % 5) * 600, (board_idx / 5) * 260],
+                    "children": children
+                }),
+            );
+        }
+        let doc = json!({
+            "schemaVersion": 20,
+            "id": "bench-5000",
+            "name": "bench-5000",
+            "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": boards}],
+            "nodes": nodes
+        });
+        let options = json!({
+            "pageId": "p",
+            "width": 1280,
+            "height": 800,
+            "view": {"x": 0.0, "y": 0.0, "zoom": 0.4},
+            "rasterProfile": "figmaSubpixel"
+        })
+        .to_string();
+        let mut engine = crate::Engine::new();
+        engine.load_document(&doc.to_string()).unwrap();
+        let probe_scene = engine.compile_gpu_request(&options).unwrap();
+        assert_eq!(probe_scene.nodes.len(), 5025);
+        drop(probe_scene);
+
+        // Warmup
+        for _ in 0..3 {
+            let scene = engine.compile_gpu_request(&options).unwrap();
+            let mut ctx = FrameSceneContext::default();
+            ctx.bind("bench-cold");
+            let _ = ctx.encode(scene, None, 1).unwrap();
+        }
+
+        let mut cold_ms = Vec::with_capacity(15);
+        let mut cold_len = 0usize;
+        for iter in 0..15 {
+            let scene_copy = engine.compile_gpu_request(&options).unwrap();
+            let mut ctx = FrameSceneContext::default();
+            ctx.bind("bench-cold");
+            let start = std::time::Instant::now();
+            let out = ctx.encode(scene_copy, None, iter as u64 + 1).unwrap();
+            cold_ms.push(start.elapsed().as_secs_f64() * 1000.0);
+            cold_len = out.len();
+        }
+        cold_ms.sort_by(|a, b| a.total_cmp(b));
+
+        let mut warm_ctx = FrameSceneContext::default();
+        warm_ctx.bind("bench-warm");
+        let first = warm_ctx.encode(engine.compile_gpu_request(&options).unwrap(), None, 1).unwrap();
+        let max_id = warm_ctx.next;
+        let ack_req = json!({
+            "frameResources": {
+                "scope": "bench-warm",
+                "ranges": [[1, max_id]]
+            }
+        });
+        for _ in 0..3 {
+            let scene = engine.compile_gpu_request(&options).unwrap();
+            let _ = warm_ctx.encode(scene, Some(&ack_req), 2).unwrap();
+        }
+        let mut warm_ms = Vec::with_capacity(15);
+        let mut warm_len = 0usize;
+        for iter in 0..15 {
+            let scene_copy = engine.compile_gpu_request(&options).unwrap();
+            let start = std::time::Instant::now();
+            let out = warm_ctx.encode(scene_copy, Some(&ack_req), iter as u64 + 10).unwrap();
+            warm_ms.push(start.elapsed().as_secs_f64() * 1000.0);
+            warm_len = out.len();
+        }
+        warm_ms.sort_by(|a, b| a.total_cmp(b));
+        // Paired A/B: legacy two-pass per-node encode + Arc<u8> intern vs optimized single-pass FrameSceneContext::encode
+        let legacy_encode_scene = |mut scene: GpuScene, ctx: &mut FrameSceneContext| -> usize {
+            let plan = scene.scene_plan();
+            let vertices = std::mem::take(&mut scene.vertices);
+            let curves = std::mem::take(&mut scene.curves);
+            let mut nodes = std::mem::take(&mut scene.nodes);
+            let order = plan.source_order.as_ref().unwrap();
+            let mut source_ids = BTreeMap::<String, u32>::new();
+            let mut w1 = frame_wire::Batch::new();
+            let mut total_bytes = 0usize;
+            for name in order {
+                let node = nodes.get_mut(name).unwrap();
+                let canonical = w1.encode_source(node).unwrap();
+                let mut source_key = Vec::with_capacity(canonical.len() + 64);
+                source_key.extend((canonical.len() as u32).to_le_bytes());
+                source_key.extend(canonical);
+                for path in path_meshes(node) {
+                    let (data, first, count) = if let Some(area) = &path.area {
+                        (&curves, area.first as usize * 4, area.count as usize * 4)
+                    } else if let Some(analytic) = &path.analytic {
+                        (&curves, analytic.first as usize * 4, analytic.count as usize * 16)
+                    } else {
+                        (&vertices, path.first as usize * 2, path.count as usize * 2)
+                    };
+                    let values = &data[first..first + count];
+                    source_key.extend((count as u32).to_le_bytes());
+                    source_key.push(0);
+                    append_geometry(&mut source_key, values);
+                }
+                let children = node.children.iter().map(|id| (id, source_ids.get(id).copied())).collect::<Vec<_>>();
+                source_key.extend(w1.encode(&children).unwrap());
+                let source_id = ctx.source_identity(name, source_key).unwrap();
+                source_ids.insert(name.clone(), source_id);
+                let encoded = w1.encode(&ReferenceNodeResource { node, source_identity: source_id }).unwrap();
+                let digest = ctx.resource_hasher.hash_one((2u8, encoded.as_slice()));
+                let arc_data: Arc<[u8]> = encoded.into();
+                let key = Key { kind: 2, digest, data: arc_data };
+                if let Some(existing) = ctx.entries.get_key_value(&key).map(|(k, _)| k.clone()) {
+                    let (_, reused) = ctx.reuse_transfer(&existing).unwrap().unwrap();
+                    total_bytes += reused.len();
+                } else {
+                    let (_, inserted) = ctx.intern_owned(2, digest, key.data).unwrap();
+                    total_bytes += inserted.len();
+                }
+            }
+            total_bytes
+        };
+
+        let mut legacy_cold_ms = Vec::with_capacity(15);
+        for _ in 0..15 {
+            let scene_copy = engine.compile_gpu_request(&options).unwrap();
+            let mut ctx = FrameSceneContext::default();
+            ctx.bind("bench-legacy-cold");
+            let start = std::time::Instant::now();
+            let bytes = legacy_encode_scene(scene_copy, &mut ctx);
+            legacy_cold_ms.push(start.elapsed().as_secs_f64() * 1000.0);
+            assert!(bytes > 0);
+        }
+        legacy_cold_ms.sort_by(|a, b| a.total_cmp(b));
+
+        let mut legacy_warm_ctx = FrameSceneContext::default();
+        legacy_warm_ctx.bind("bench-legacy-warm");
+        let _ = legacy_encode_scene(engine.compile_gpu_request(&options).unwrap(), &mut legacy_warm_ctx);
+        let mut legacy_warm_ms = Vec::with_capacity(15);
+        for _ in 0..15 {
+            let scene_copy = engine.compile_gpu_request(&options).unwrap();
+            let start = std::time::Instant::now();
+            let bytes = legacy_encode_scene(scene_copy, &mut legacy_warm_ctx);
+            legacy_warm_ms.push(start.elapsed().as_secs_f64() * 1000.0);
+            assert!(bytes > 0);
+        }
+        legacy_warm_ms.sort_by(|a, b| a.total_cmp(b));
+
+        assert!(warm_len < first.len());
+        eprintln!(
+            "FGSC 5025-node Rust encode A/B:\n  legacy two-pass nodes: cold median={:.2}ms p95={:.2}ms, warm median={:.2}ms p95={:.2}ms\n  optimized full packet: cold median={:.2}ms p95={:.2}ms ({} bytes), warm-ack median={:.2}ms p95={:.2}ms ({} bytes)",
+            legacy_cold_ms[legacy_cold_ms.len() / 2],
+            legacy_cold_ms[(legacy_cold_ms.len() * 95) / 100],
+            legacy_warm_ms[legacy_warm_ms.len() / 2],
+            legacy_warm_ms[(legacy_warm_ms.len() * 95) / 100],
+            cold_ms[cold_ms.len() / 2],
+            cold_ms[(cold_ms.len() * 95) / 100],
+            cold_len,
+            warm_ms[warm_ms.len() / 2],
+            warm_ms[(warm_ms.len() * 95) / 100],
+            warm_len,
+        );
     }
 }

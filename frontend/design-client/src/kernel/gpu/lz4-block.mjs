@@ -6,10 +6,9 @@ export const FGSZ = 0x5a534746
 const SCENE_PACKET_LIMIT = 128 * 1024 * 1024
 
 export function inflateScenePacket(input) {
-  if (input.byteLength < 8) return input
-  const header = new DataView(input.buffer, input.byteOffset, input.byteLength)
-  if (header.getUint32(0, true) !== FGSZ) return input
-  if (header.getUint32(4, true) !== 1) throw Error('Unsupported GPU scene packet')
+  if (input.byteLength < 8 || input[0] !== 0x46 || input[1] !== 0x47 || input[2] !== 0x53 || input[3] !== 0x5a) return input
+  const version = input[4] | (input[5] << 8) | (input[6] << 16) | (input[7] << 24)
+  if (version !== 1) throw Error('Unsupported GPU scene packet')
   return decompressLz4Prepended(input.subarray(8))
 }
 
