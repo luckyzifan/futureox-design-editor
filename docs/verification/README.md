@@ -17,6 +17,7 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 - [2026-11-29 Sketch 渐进模糊核与阴影矩阵](SKETCH_BLUR_SHADOW_OPTICS_20261129.zh-CN.md)
 - [2026-11-29 Figma PNG 残留：50% 蒙版、圆角与 Products](FIGMA_PNG_RESIDUAL_20261129.zh-CN.md)
 - [2026-11-29 策略 1 均匀盒默认整数前缀](POLICY1_BOX_PREFIX_20261129.zh-CN.md)
+- [2026-11-30 已发布 0.0.0.1 的外部客户端与 Linux 复跑](RELEASE_ACCEPTANCE_20261130.zh-CN.md)
 - [2026-11-29 已发布 0.0.0.1 安装包验收](RELEASE_ACCEPTANCE_20261129.zh-CN.md)
 - [2026-11-28 0.0.0.1 release 包验收复核](RELEASE_ACCEPTANCE_20261128.zh-CN.md)
 - [2026-11-26 117.sketch 原生 Sketch 对照](SKETCH_117_NATIVE_20261126.zh-CN.md)

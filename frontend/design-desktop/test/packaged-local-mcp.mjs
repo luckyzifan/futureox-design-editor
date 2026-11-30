@@ -136,10 +136,13 @@ try {
   await dialog.getByRole('button', { name: /^(停用|Turn off)$/ }).click()
   await expect.poll(async () => (await client.rpc('resources/read', { uri })).error?.code).toBe(-32000)
   let revokedConfig = null
+  let revokedCodex = null
   if (liveClients) {
-    const { verifyOldConfigAfterRevoke } = await import('./runtime/external-mcp-live.mjs')
+    const { verifyCodexAfterRevoke, verifyOldConfigAfterRevoke } = await import('./runtime/external-mcp-live.mjs')
     revokedConfig = verifyOldConfigAfterRevoke(config, { tempDir: temp })
-    if (revokedConfig.status === 'accepted') throw new Error('A revoked external client config still listed packaged tools')
+    revokedCodex = verifyCodexAfterRevoke(config, { tempDir: temp })
+    if (revokedConfig.status === 'accepted' || revokedCodex.status === 'accepted') throw new Error('A revoked external client config still reached the packaged editor')
+    if (revokedCodex.status === 'failed') throw new Error('Codex revoke check did not return a result')
   }
   console.log(JSON.stringify({
     packagedGui: true,
@@ -151,6 +154,7 @@ try {
       steps: client.steps.map(item => ({ id: item.id, status: item.status })),
     })) ?? 'not_requested',
     revokedExternalConfig: revokedConfig,
+    revokedCodex,
     readTools: rtools.length,
     fullGrantTools: tools.length,
     nativeMenu: true,

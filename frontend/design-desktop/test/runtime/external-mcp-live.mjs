@@ -18,7 +18,8 @@ function step(id, status, evidence = null) {
 }
 
 export function parseClaudeConnection(output) {
-  return /Status:\s*(?:✓\s*)?Connected\b/.test(String(output ?? ''))
+  // Claude Code 2.1 prints "Status: ✔ Connected" (U+2714). Older output used U+2713 or no mark.
+  return /Status:\s*(?:[✓✔]\s*)?Connected\b/.test(String(output ?? ''))
 }
 
 export function parseKimiToolCount(output) {
@@ -134,21 +135,116 @@ function kimiReport({ spawnSync, lookup, config, tempDir, env, token }) {
   let summary = null
   try { summary = JSON.parse(String(actions.stdout ?? '').trim().split('\n').at(-1)) } catch { summary = null }
   const actionOutput = cleanOutput(String(actions.stderr || actions.stdout || '').trim().split('\n').slice(-12).join('\n'), token)
-  const actionSteps = ['read', 'edit', 'screenshot', 'undo'].map(id => step(
-    id,
-    summary?.[id] === true ? 'passed' : 'failed',
-    summary?.[id] === true ? 'called through the Kimi CLI bundled fastmcp client' : actionOutput,
-  ))
+  const actionSteps = ['read', 'edit', 'screenshot', 'undo'].map(id => {
+    const value = summary?.[id]
+    const status = value === true ? 'passed' : value === false ? 'failed' : (summary ? 'not_run' : 'failed')
+    return step(
+      id,
+      status,
+      status === 'passed' ? 'called through the Kimi CLI bundled fastmcp client' : status === 'failed' ? actionOutput : 'not reached',
+    )
+  })
   return {
     id: 'kimi-cli-1',
     title: 'Kimi CLI 1.x',
     status: actionSteps.every(item => item.status === 'passed') ? 'tools_passed' : 'transport_passed',
-    evidence: `kimi mcp test listed ${tools} tools; ${summary ? 'bundled fastmcp client called document, edit, PNG and undo' : 'bundled fastmcp client actions did not complete'}`,
+    evidence: summary
+      ? `kimi mcp test listed ${tools} tools`
+      : 'kimi mcp test listed tools, but the bundled fastmcp client actions did not report a summary',
     tools,
     steps: [
       step('handshake', 'passed', `kimi mcp test listed ${tools} tools`),
       ...actionSteps,
       step('revoke_rejects_old_resource', 'not_run', 'requires a client session held across revocation; the packaged GUI session records the resource check'),
+    ],
+  }
+}
+
+function tomlBasic(value) {
+  const text = String(value)
+  if (/[\u0000-\u001f]/.test(text)) throw new Error('MCP config value cannot contain a control character')
+  return `"${text.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
+}
+
+export function codexConfigToml(config) {
+  if (!config?.command) throw new Error('A packaged stdio command is required')
+  const lines = [
+    '[analytics]',
+    'enabled = false',
+    '',
+    '[mcp_servers.futureox_design]',
+    `command = ${tomlBasic(config.command)}`,
+    `args = [${(config.args ?? []).map(tomlBasic).join(', ')}]`,
+    '',
+    '[mcp_servers.futureox_design.env]',
+  ]
+  for (const [key, value] of Object.entries(config.env ?? {})) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new Error('Unexpected MCP environment key')
+    lines.push(`${key} = ${tomlBasic(value)}`)
+  }
+  return `${lines.join('\n')}\n`
+}
+
+const codexHelper = fileURLToPath(new URL('codex-mcp-session.mjs', import.meta.url))
+
+function codexChildEnv(env, home) {
+  return {
+    PATH: env.PATH ?? '',
+    HOME: home,
+    CODEX_HOME: home,
+    LANG: env.LANG || 'C.UTF-8',
+    TERM: 'dumb',
+  }
+}
+
+function parseCodexHelper(stdout) {
+  const line = String(stdout ?? '').trim().split('\n').filter(Boolean).at(-1)
+  if (!line) return null
+  try { return JSON.parse(line) } catch { return null }
+}
+
+function codexReport({ spawnSync, lookup, config, tempDir, env, token }) {
+  const command = lookup('codex', env)
+  if (!command) {
+    return { id: 'codex', title: 'Codex', status: 'missing_environment', evidence: 'command not on PATH', steps: LIVE_STEPS.map(id => step(id, 'not_run', 'client is not installed')) }
+  }
+  const home = path.join(tempDir, 'live-codex')
+  mkdirSync(home, { recursive: true, mode: 0o700 })
+  writeFileSync(path.join(home, 'config.toml'), codexConfigToml(config), { mode: 0o600 })
+  const result = run(spawnSync, process.execPath, [codexHelper, '--home', home, '--codex', command], {
+    env: codexChildEnv(env, home),
+    timeout: 180000,
+  })
+  const summary = result.status === 0 ? parseCodexHelper(result.stdout) : null
+  const output = cleanOutput(`${result.stdout ?? ''}${result.stderr ?? ''}`, token)
+  if (!summary?.connected) {
+    return {
+      id: 'codex',
+      title: 'Codex',
+      status: 'failed',
+      evidence: summary?.evidence || output.trim().split('\n').slice(0, 4).join('\n') || `exit ${result.status}`,
+      steps: LIVE_STEPS.map((id, index) => step(id, index === 0 ? 'failed' : 'not_run', 'codex app-server did not list the packaged tools')),
+    }
+  }
+  const actionSteps = ['read', 'edit', 'screenshot', 'undo'].map(id => {
+    const value = summary[id]
+    const status = value === true ? 'passed' : value === false ? 'failed' : 'not_run'
+    return step(
+      id,
+      status,
+      status === 'passed' ? 'called through codex app-server mcpServer/tool/call' : status === 'failed' ? (summary.evidence || 'codex app-server tool call did not complete') : 'not reached',
+    )
+  })
+  return {
+    id: 'codex',
+    title: 'Codex',
+    status: actionSteps.every(item => item.status === 'passed') ? 'tools_passed' : 'transport_passed',
+    evidence: summary.evidence || `codex app-server listed ${summary.toolCount ?? 0} tools`,
+    tools: summary.toolCount ?? null,
+    steps: [
+      step('handshake', 'passed', `codex app-server listed ${summary.toolCount ?? 0} tools`),
+      ...actionSteps,
+      step('revoke_rejects_old_resource', 'not_run', 'requires the same config after the packaged editor revokes automation'),
     ],
   }
 }
@@ -160,6 +256,7 @@ export function runLiveExternalClients(config, { tempDir, env = process.env, spa
   const clients = [
     claudeReport({ spawnSync, lookup, config, tempDir, env, token: secret }),
     kimiReport({ spawnSync, lookup, config, tempDir, env, token: secret }),
+    codexReport({ spawnSync, lookup, config, tempDir, env, token: secret }),
   ]
   if (JSON.stringify(clients).includes('FUTUREOX_DESIGN_BRIDGE_TOKEN') || (secret && JSON.stringify(clients).includes(secret))) {
     throw new Error('Live client report included a credential')
@@ -179,5 +276,27 @@ export function verifyOldConfigAfterRevoke(config, { tempDir, env = process.env,
   return {
     status: accepted ? 'accepted' : 'rejected',
     evidence: accepted ? 'the revoked config still listed tools' : output.trim().split('\n').slice(0, 4).join('\n') || `exit ${result.status}`,
+  }
+}
+
+export function verifyCodexAfterRevoke(config, { tempDir, env = process.env, spawnSync = defaultSpawnSync, lookup = commandPath, token } = {}) {
+  const secret = token ?? config.env?.FUTUREOX_DESIGN_BRIDGE_TOKEN
+  const command = lookup('codex', env)
+  if (!command) return { status: 'missing_environment', evidence: 'Codex is not installed' }
+  const home = path.join(tempDir, 'revoked-codex')
+  mkdirSync(home, { recursive: true, mode: 0o700 })
+  writeFileSync(path.join(home, 'config.toml'), codexConfigToml(config), { mode: 0o600 })
+  const result = run(spawnSync, process.execPath, [codexHelper, '--home', home, '--codex', command, '--revoke-check'], {
+    env: codexChildEnv(env, home),
+    timeout: 180000,
+  })
+  const summary = parseCodexHelper(result.stdout)
+  const output = cleanOutput(`${result.stdout ?? ''}${result.stderr ?? ''}`, secret)
+  if (!summary || typeof summary.accepted !== 'boolean') {
+    return { status: 'failed', evidence: output.trim().split('\n').slice(0, 4).join('\n') || `exit ${result.status}` }
+  }
+  return {
+    status: summary.accepted ? 'accepted' : 'rejected',
+    evidence: summary.evidence || (summary.accepted ? 'the revoked config still read the document' : 'the revoked config was rejected'),
   }
 }

@@ -97,3 +97,7 @@ node frontend/design-desktop/test/packaged-local-mcp.mjs \
 ```
 
 退出码 0。stdio 配置的 `command` 就是这个已安装可执行文件。包内适配器完成了读取、编辑、PNG 截图、撤销，以及停用后旧资源被拒绝。`externalClientAcceptance` 仍是 false。Claude Code、Codex、Kimi Code CLI、Kimi CLI 1.x 和 DeepSeek Harness 都是 `missing_environment`，六步是 `NOT_RUN`。macOS DMG 和 Windows ZIP 没有启动，它们的客户端会话是 `NOT_RUN`。身份和哈希见 [2026-11-29 安装包验收](verification/RELEASE_ACCEPTANCE_20261129.zh-CN.md)。
+
+## 2026-11-30 已安装的 Linux 0.0.0.1 包
+
+同一份 deb 再次用 `dpkg --root` 安装。`packaged-local-mcp.mjs --live-clients --clients` 退出码 0，`externalClientAcceptance` 仍是 false。Claude Code 2.1.332 只通过 `mcp get` 握手。Codex CLI 0.172.0 与 Kimi CLI 1.47.0 通过握手、读取和编辑；两者的截图都失败，撤销是 `NOT_RUN`，停用后旧配置被拒绝。Kimi Code CLI 与 DeepSeek Harness 的六步是 `NOT_RUN`。DMG 和 ZIP 没有启动。命令和观测见 [2026-11-30 安装包验收](verification/RELEASE_ACCEPTANCE_20261130.zh-CN.md)。
