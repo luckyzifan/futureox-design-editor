@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest'
 import { blank, node, uid, validateDocument } from './model'
 import { primitivePoints } from './geometry'
-import { createShapeSeed, creationGhostNode, creationPointCount, creationPreviewPoints, creationToolStaysArmed, creationVisiblePaint, resolveShapeCreation, translateCreationAnchor, type ShapeCreationKind } from './shape-creation'
+import { breakOpenPageMaskChain, createShapeSeed, creationGhostNode, creationPointCount, creationPreviewPoints, creationToolStaysArmed, creationVisiblePaint, hasOpenSiblingMaskChain, resolveShapeCreation, translateCreationAnchor, type ShapeCreationKind } from './shape-creation'
 
 const anchor = { x: 10.25, y: -9.75 }
 const options = { anchor, pointer: { x: 31.875, y: 5.125 }, screenDistance: 30, snap: false }
@@ -173,5 +173,34 @@ test('the creation ghost keeps the seed fill until the committed node is present
 test('a resolved line remains a valid portable design node', () => {
   const created = resolveShapeCreation(createShapeSeed('line'), { ...options, shift: true, alt: true, snap: true })
   const doc = blank(); doc.nodes[created.node.id] = created.node; doc.pages[0].children = [created.node.id]
+  expect(() => validateDocument(doc)).not.toThrow()
+})
+
+test('top-level shape creation breaks an open page mask chain once without marking subsequent siblings', () => {
+  const doc = blank()
+  const mask = node('rectangle', 0, 0, 40, 40)
+  mask.mask = true
+  mask.maskType = 'alpha'
+  mask.maskChain = 'start'
+  const masked = node('ellipse', 10, 10, 40, 40)
+  doc.schemaVersion = 4
+  doc.nodes[mask.id] = mask
+  doc.nodes[masked.id] = masked
+  doc.pages[0].children = [mask.id, masked.id]
+
+  expect(hasOpenSiblingMaskChain(doc, doc.pages[0].children)).toBe(true)
+
+  const polygon = resolveShapeCreation(createShapeSeed('polygon'), options).node
+  doc.nodes[polygon.id] = polygon
+  doc.pages[0].children.push(polygon.id)
+  breakOpenPageMaskChain(doc, doc.pages[0].children, polygon)
+  expect(polygon.maskChain).toBe('break')
+  expect(hasOpenSiblingMaskChain(doc, doc.pages[0].children)).toBe(false)
+
+  const star = resolveShapeCreation(createShapeSeed('star'), options).node
+  doc.nodes[star.id] = star
+  doc.pages[0].children.push(star.id)
+  breakOpenPageMaskChain(doc, doc.pages[0].children, star)
+  expect(star.maskChain).toBeUndefined()
   expect(() => validateDocument(doc)).not.toThrow()
 })

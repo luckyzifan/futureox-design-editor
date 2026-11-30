@@ -1,4 +1,4 @@
-import { MAX_SHAPE_POINTS, node, uid, type Bounds, type DesignNode, type Point } from './model'
+import { MAX_SHAPE_POINTS, node, uid, type Bounds, type DesignDocument, type DesignNode, type Point } from './model'
 import { regularShapePoints } from './geometry'
 import { kernelSnapPoint } from './kernel/picking'
 
@@ -55,7 +55,7 @@ export function createShapeSeed(kind: ShapeCreationKind | 'graphic', id: string 
   seed.id = id
   // Fresh geometric tools use the neutral fill observed in the reference UI.
   // Existing documents and explicitly styled board/pencil tools retain their paints.
-  if (kind === 'rectangle' || kind === 'ellipse') seed.fills[0].color = '#d9d9d9'
+  if (kind === 'rectangle' || kind === 'ellipse' || kind === 'polygon' || kind === 'star') seed.fills[0].color = '#d9d9d9'
   if (kind === 'arrow') { seed.name = '箭头'; seed.strokes[0].endMarker = 'arrow' }
   if (kind === 'graphic') {
     seed.name = '图形'
@@ -155,4 +155,35 @@ export function creationGhostNode<T extends { id: string }>(
   if (preview) return preview
   if (!held || committedAndPresented(held.id)) return null
   return held
+}
+
+/** True when `siblingIds` (before `stopAtId`, if present) leaves a sibling
+ * mask chain open (`sketch_masks::starts`), which would clip newly appended
+ * top-level layers on the free page canvas. */
+export function hasOpenSiblingMaskChain(
+  document: Pick<DesignDocument, 'nodes'>,
+  siblingIds: readonly string[],
+  stopAtId?: string,
+): boolean {
+  let open = false
+  for (const id of siblingIds) {
+    if (id === stopAtId) break
+    const sibling = document.nodes[id]
+    if (!sibling) continue
+    if (sibling.mask && (sibling.maskType === 'shape' || sibling.maskChain != null)) open = true
+    else if (sibling.mask || sibling.maskChain === 'break') open = false
+  }
+  return open
+}
+
+/** Newly drawn top-level layers on the unbounded page root must not be
+ * swallowed by an earlier unclosed sibling mask chain elsewhere on the page. */
+export function breakOpenPageMaskChain(
+  document: DesignDocument,
+  pageChildren: readonly string[],
+  created: DesignNode,
+) {
+  if (!hasOpenSiblingMaskChain(document, pageChildren, created.id)) return
+  created.maskChain = 'break'
+  if (document.schemaVersion < 4) document.schemaVersion = 4
 }

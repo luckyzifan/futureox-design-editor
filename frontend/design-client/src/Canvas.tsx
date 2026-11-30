@@ -140,7 +140,7 @@ import { cropImageNode, imageNaturalSize } from './image-crop'
 import { PencilInput, freehandNode, type PencilSettings, type FreehandTool } from './freehand'
 import { brushPreviewSettings } from './draw-brush-style'
 import { NumberField } from './fields'
-import { createShapeSeed, resolveShapeCreation, creationPointCount, creationToolStaysArmed, creationGhostNode, creationPreviewPoints, creationVisiblePaint, translateCreationAnchor, type ShapeCreationKind, type ShapeCreationSeed } from './shape-creation'
+import { createShapeSeed, resolveShapeCreation, creationPointCount, creationToolStaysArmed, creationGhostNode, creationPreviewPoints, creationVisiblePaint, translateCreationAnchor, breakOpenPageMaskChain, type ShapeCreationKind, type ShapeCreationSeed } from './shape-creation'
 import { lastFigmaFrameSize, rememberFigmaFrameSize } from './figma-frame-size'
 import { addAdjacentFigmaFrame, hoveredAdjacentFrame } from './figma-adjacent-frame'
 import { insertKeyboardPlacedNode, keyboardPlacementPoint, keyboardPlacedNode, keyboardPlacesTool } from './keyboard-placement'
@@ -1620,7 +1620,9 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         if (p.closed) createdNode.fills = [paint()]
         editor.change(`创建${createdNode.name}`, (document) => {
           document.nodes[createdNode.id] = createdNode
-          document.pages.find(page => page.id === editor.state.page)!.children.push(createdNode.id)
+          const page = document.pages.find(page => page.id === editor.state.page)!
+          page.children.push(createdNode.id)
+          breakOpenPageMaskChain(document, page.children, createdNode)
         }, [createdNode.id])
         created = createdNode.id
       }
@@ -3715,6 +3717,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
             if (child.constraints) child.constraints = { ...child.constraints, referenceWidth: null, referenceHeight: null }
           }
         }
+        if (!containerId) breakOpenPageMaskChain(document, page.children, document.nodes[n.id])
       }, [n.id])
       if (created.status === 'committed') {
         rememberCreatedPrimitive(n)
