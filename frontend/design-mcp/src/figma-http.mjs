@@ -2,15 +2,15 @@ import http from 'node:http'
 import { randomUUID, timingSafeEqual } from 'node:crypto'
 import { PassThrough } from 'node:stream'
 import { StringDecoder } from 'node:string_decoder'
-import { pathToFileURL } from 'node:url'
 import { DesignMcpServer, PROTOCOL_VERSION } from './server.mjs'
 import { FIGMA_ASSET_LIMIT, FIGMA_MCP_INSTRUCTIONS, FigmaFacade } from './figma-facade.mjs'
 import { TemporaryAssetStore, assetIdFromPath } from './figma-assets.mjs'
 import { MODERN_PROTOCOL_VERSION } from './modern-protocol.mjs'
 import { SocketDesignBackend } from './socket-backend.mjs'
-import { parseOptions } from './cli.mjs'
+import { isDirectInvocation, parseOptions } from './cli.mjs'
 import { isRequestId } from './framing.mjs'
 
+export const DEFAULT_FIGMA_MCP_PORT = 3845
 const MAX_BODY = 1024 * 1024
 const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 const MAX_SESSIONS = 8
@@ -153,13 +153,28 @@ function rpcError(code, message, id = null) {
   return { jsonrpc: '2.0', id, error: { code, message } }
 }
 
-function respond(response, status, body, headers = {}) {
+function prefersSseOnly(accept) {
+  if (typeof accept !== 'string' || !accept) return false
+  const parts = accept.split(',').map(item => item.split(';')[0].trim().toLowerCase()).filter(Boolean)
+  return parts.includes('text/event-stream') && !parts.includes('application/json') && !parts.includes('*/*')
+}
+
+function respond(response, status, body, headers = {}, { sse = false } = {}) {
   if (response.writableEnded || response.destroyed) return
+  if (sse && status === 200 && body !== undefined) {
+    response.writeHead(200, {
+      ...headers,
+      'content-type': 'text/event-stream',
+      'cache-control': 'no-cache, no-transform',
+    })
+    response.end(`event: message\ndata: ${JSON.stringify(body)}\n\n`)
+    return
+  }
   response.writeHead(status, body === undefined ? headers : { ...headers, 'content-type': 'application/json' })
   response.end(body === undefined ? undefined : JSON.stringify(body))
 }
 
-async function facadeFromSocket({ endpoint, sessionId, token, connectTimeoutMs, pluginBridge }) {
+async function facadeFromSocket({ endpoint, sessionId, token, connectTimeoutMs, pluginBridge, localWeave, weaveRuntime }) {
   const socket = new SocketDesignBackend({ endpoint, sessionId, token, connectTimeoutMs })
   const operation = await socket.connect()
   const facade = new FigmaFacade({
@@ -170,28 +185,73 @@ async function facadeFromSocket({ endpoint, sessionId, token, connectTimeoutMs, 
     terminalSignal: socket.terminalSignal,
     pluginBridge,
     pluginRun: pluginBridge ? false : true,
+    localWeave,
+    weaveRuntime,
   })
   return { facade, close: () => socket.close() }
 }
 
-/** Loopback Streamable HTTP using JSON responses and per-client MCP sessions.
- * Bind address must be a loopback host. The bearer token is the desktop bridge token.
- * GET /mcp opens one text/event-stream per session for server notifications.
- * Host code may inject a pluginBridge ({ run }). That bridge is used instead of
- * plugin.run. Without one, the facade dispatches plugin.run and the editor
- * QuickJS host evaluates code. This process does not eval. plugin_host_unavailable
- * remains only when plugin.run is disabled and no bridge is registered. */
-export async function startLoopbackFigmaMcp({ endpoint, sessionId, token, backend, host = '127.0.0.1', port = 0, connectTimeoutMs = 10000, pluginBridge } = {}) {
+function listenOnce(server, listenPort, host) {
+  return new Promise((resolve, reject) => {
+    const onError = error => {
+      server.off('listening', onListening)
+      reject(error)
+    }
+    const onListening = () => {
+      server.off('error', onError)
+      resolve()
+    }
+    server.once('error', onError)
+    server.once('listening', onListening)
+    server.listen(listenPort, host)
+  })
+}
+
+/** Loopback Streamable HTTP using JSON/SSE responses and per-client MCP sessions.
+ * Bind address must be a loopback host. Defaults to port 3845 (falling back to an
+ * ephemeral port when 3845 is busy unless an explicit non-zero port was pinned).
+ * When a bearer token is configured, Authorization: Bearer <token> is enforced
+ * unless allowUnauthenticatedLoopback is explicitly enabled; when backend is
+ * supplied without a token, loopback-only unauthenticated mode is used unless
+ * allowUnauthenticatedLoopback is false.
+ * GET /mcp opens one text/event-stream per session for server notifications. */
+export async function startLoopbackFigmaMcp({
+  endpoint, sessionId, token, backend, host = '127.0.0.1', port,
+  allowPortFallback, allowUnauthenticatedLoopback,
+  connectTimeoutMs = 10000, pluginBridge, localWeave, weaveRuntime,
+} = {}) {
   if (host !== '127.0.0.1' && host !== '::1') throw new TypeError('Figma MCP HTTP listens on loopback only')
-  if (typeof token !== 'string' || token.length < 16) throw new TypeError('An ephemeral bridge token is required')
+  const hasToken = typeof token === 'string' && token.length > 0
+  if (token !== undefined && token !== null && token !== '' && (!hasToken || token.length < 16)) {
+    throw new TypeError('An ephemeral bridge token is required')
+  }
+  if (!backend && !hasToken) {
+    throw new TypeError('An ephemeral bridge token is required')
+  }
+  const unauthenticatedLoopback = allowUnauthenticatedLoopback === undefined
+    ? !hasToken
+    : allowUnauthenticatedLoopback === true
+  if (!hasToken && !unauthenticatedLoopback) {
+    throw new TypeError('An ephemeral bridge token is required')
+  }
+  const requestedPort = port === undefined ? DEFAULT_FIGMA_MCP_PORT : port
+  if (!Number.isInteger(requestedPort) || requestedPort < 0 || requestedPort > 65535) {
+    throw new TypeError('port must be an integer between 0 and 65535')
+  }
+  const canFallbackPort = allowPortFallback === undefined ? port === undefined : allowPortFallback === true
+  const requiresBearer = !unauthenticatedLoopback
+
   const urlHost = host === '::1' ? '[::1]' : host
-  const owned = backend ? null : await facadeFromSocket({ endpoint, sessionId, token, connectTimeoutMs, pluginBridge })
+  const owned = backend ? null : await facadeFromSocket({ endpoint, sessionId, token, connectTimeoutMs, pluginBridge, localWeave, weaveRuntime })
   const source = backend ?? owned.facade
   const assets = new TemporaryAssetStore()
   let assetBaseUrl = null
   if (source && typeof source === 'object') {
     source.assets = assets
     source.assetBaseUrl = () => assetBaseUrl
+    source.assetRequiresBearer = () => requiresBearer
+    if (localWeave !== undefined) source.localWeave = localWeave === true
+    if (weaveRuntime !== undefined) source.weaveRuntime = weaveRuntime
   }
   const sharedBackend = {
     listTools: (...args) => source.listTools(...args),
@@ -227,7 +287,11 @@ export async function startLoopbackFigmaMcp({ endpoint, sessionId, token, backen
       response.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Origin is not allowed' } }))
       return
     }
-    if (!authorized(request.headers.authorization, token)) {
+    const authHeader = request.headers.authorization
+    const authOk = unauthenticatedLoopback
+      ? (authHeader === undefined || (hasToken && authorized(authHeader, token)))
+      : (hasToken && authorized(authHeader, token))
+    if (!authOk) {
       response.writeHead(401, { 'content-type': 'application/json', 'www-authenticate': 'Bearer' })
       response.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Unauthorized' } }))
       return
@@ -240,7 +304,7 @@ export async function startLoopbackFigmaMcp({ endpoint, sessionId, token, backen
         response.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32002, message: 'Asset expired or unknown' } }))
         return
       }
-      response.writeHead(request.method === 'HEAD' ? 200 : 200, {
+      response.writeHead(200, {
         'content-type': entry.mimeType,
         'content-length': entry.bytes.length,
         'cache-control': 'private, no-store',
@@ -249,7 +313,8 @@ export async function startLoopbackFigmaMcp({ endpoint, sessionId, token, backen
       response.end(request.method === 'HEAD' ? undefined : entry.bytes)
       return
     }
-    if (request.url !== '/mcp') {
+    const requestPath = typeof request.url === 'string' ? request.url.split('?')[0] : ''
+    if (requestPath !== '/mcp') {
       response.writeHead(404, { 'content-type': 'application/json' })
       response.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32601, message: 'Not found' } }))
       return
@@ -299,6 +364,7 @@ export async function startLoopbackFigmaMcp({ endpoint, sessionId, token, backen
       else void retire(id, existing).then(() => respond(response, 204))
       return
     }
+    const ssePost = prefersSseOnly(request.headers.accept)
     const chunks = []
     let bytes = 0
     let failed = false
@@ -333,7 +399,7 @@ export async function startLoopbackFigmaMcp({ endpoint, sessionId, token, backen
           return
         }
         const result = await existing.dispatch(message)
-        respond(response, result.status, result.body)
+        respond(response, result.status, result.body, {}, { sse: ssePost })
         return
       }
       if (message.method !== 'initialize' || !Object.hasOwn(message, 'id')) {
@@ -356,7 +422,7 @@ export async function startLoopbackFigmaMcp({ endpoint, sessionId, token, backen
       const negotiated = result.body?.result?.protocolVersion
       if (typeof negotiated === 'string' && sessions.has(clientId) && !response.destroyed) {
         session.protocolVersion = negotiated
-        respond(response, result.status, result.body, { 'mcp-session-id': clientId })
+        respond(response, result.status, result.body, { 'mcp-session-id': clientId }, { sse: ssePost })
       } else {
         await retire(clientId, session)
         respond(response, result.status, result.body)
@@ -364,42 +430,79 @@ export async function startLoopbackFigmaMcp({ endpoint, sessionId, token, backen
     })
   })
   try {
-    await new Promise((resolve, reject) => {
-      server.once('error', reject)
-      server.listen(port, host, () => { server.off('error', reject); resolve() })
-    })
+    try {
+      await listenOnce(server, requestedPort, host)
+    } catch (error) {
+      if (requestedPort !== 0 && canFallbackPort && (error?.code === 'EADDRINUSE' || error?.code === 'EACCES')) {
+        await listenOnce(server, 0, host)
+      } else {
+        throw error
+      }
+    }
   } catch (error) {
     sharedBackend.terminalSignal?.removeEventListener('abort', revoke)
     await owned?.close()
     throw error
   }
   const address = server.address()
-  const boundPort = typeof address === 'object' && address ? address.port : port
+  const boundPort = typeof address === 'object' && address ? address.port : requestedPort
   assetBaseUrl = `http://${urlHost}:${boundPort}`
   return {
     url: `http://${urlHost}:${boundPort}/mcp`,
     port: boundPort,
+    requiresBearer,
     close: async () => {
       closing = true
       sharedBackend.terminalSignal?.removeEventListener('abort', revoke)
       await Promise.all([...sessions].map(([id, session]) => retire(id, session)))
-      await new Promise(resolve => {
-        server.close(resolve)
-        server.closeAllConnections()
-      })
+      server.closeIdleConnections?.()
+      const forceTimer = setTimeout(() => server.closeAllConnections(), 50)
+      forceTimer.unref?.()
+      await new Promise(resolve => server.close(resolve))
+      clearTimeout(forceTimer)
+      await new Promise(resolve => setTimeout(resolve, 5))
       await owned?.close()
     },
   }
 }
 
+function extractHttpFlags(argv, env = process.env) {
+  const forward = []
+  let port = env.FUTUREOX_FIGMA_MCP_PORT !== undefined ? Number(env.FUTUREOX_FIGMA_MCP_PORT) : undefined
+  let allowUnauthenticatedLoopback = env.FUTUREOX_FIGMA_UNAUTHENTICATED_LOOPBACK === '1' || env.FUTUREOX_FIGMA_UNAUTHENTICATED_LOOPBACK === 'true'
+    ? true
+    : undefined
+  for (let i = 0; i < argv.length; i++) {
+    const flag = argv[i]
+    if (flag === '--allow-unauthenticated-loopback') {
+      allowUnauthenticatedLoopback = true
+      continue
+    }
+    if (flag === '--port') {
+      if (!argv[i + 1]) throw new Error('--port requires an integer between 0 and 65535')
+      port = Number(argv[++i])
+      continue
+    }
+    forward.push(flag)
+  }
+  return { forward, port, allowUnauthenticatedLoopback }
+}
+
 async function main(argv = process.argv.slice(2)) {
-  const options = parseOptions(argv)
+  const { forward, port, allowUnauthenticatedLoopback } = extractHttpFlags(argv)
+  const options = parseOptions(forward)
   if (options.help) {
-    process.stderr.write('Futureox Design Figma-shaped MCP (loopback Streamable HTTP)\nUsage: node src/figma-http.mjs --socket ABSOLUTE_SOCKET_PATH --session SESSION_ID\nToken: FUTUREOX_DESIGN_BRIDGE_TOKEN. The URL is printed to stderr. Clients send Authorization: Bearer <token>.\nPOST sends JSON-RPC; GET with Accept: text/event-stream opens one notification stream per session; DELETE ends it.\nThe desktop app starts this listener when local automation is enabled. Use this command when that listener is unavailable.\n')
+    process.stderr.write('Futureox Design Figma-shaped MCP (loopback Streamable HTTP)\nUsage: node src/figma-http.mjs --socket ABSOLUTE_SOCKET_PATH --session SESSION_ID [--port 3845] [--allow-unauthenticated-loopback]\nToken: FUTUREOX_DESIGN_BRIDGE_TOKEN. The URL is printed to stderr. Clients send Authorization: Bearer <token> unless --allow-unauthenticated-loopback is set.\nPOST sends JSON-RPC; GET with Accept: text/event-stream opens one notification stream per session; DELETE ends it.\nThe desktop app starts this listener when local automation is enabled. Use this command when that listener is unavailable.\n')
     return
   }
-  const server = await startLoopbackFigmaMcp({ endpoint: options.endpoint, sessionId: options.sessionId, token: options.token })
-  process.stderr.write(`Futureox Figma MCP listening on ${server.url}\nSend Authorization: Bearer with FUTUREOX_DESIGN_BRIDGE_TOKEN. The token is not printed.\n`)
+  const server = await startLoopbackFigmaMcp({
+    endpoint: options.endpoint, sessionId: options.sessionId, token: options.token,
+    port, allowUnauthenticatedLoopback,
+  })
+  const authNote = server.requiresBearer
+    ? 'Send Authorization: Bearer with FUTUREOX_DESIGN_BRIDGE_TOKEN. The token is not printed.'
+    : 'Loopback-only unauthenticated mode enabled for local Figma-compatible clients.'
+  process.stderr.write(`Futureox Figma MCP listening on ${server.url}\n${authNote}\n`)
   await new Promise(resolve => {
     const stop = () => { void server.close().then(resolve) }
     process.once('SIGINT', stop)
@@ -407,6 +510,6 @@ async function main(argv = process.argv.slice(2)) {
   })
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isDirectInvocation(import.meta.url)) {
   main().catch(error => { process.stderr.write(`[futureox-figma-mcp] ${error.message}\n`); process.exitCode = 1 })
 }

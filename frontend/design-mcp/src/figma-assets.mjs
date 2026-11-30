@@ -66,21 +66,25 @@ export class TemporaryAssetStore {
 
 export function assetIdFromPath(url) {
   const path = typeof url === 'string' ? url.split('?')[0] : ''
-  const match = /^\/assets\/([A-Za-z0-9_-]{43})$/.exec(path)
+  const match = /^(?:\/mcp)?\/assets\/([A-Za-z0-9_-]{43})$/.exec(path)
   return match ? match[1] : null
 }
 
-export function curlForAsset(url) {
-  return `curl -fsSL -H "Authorization: Bearer $FUTUREOX_DESIGN_BRIDGE_TOKEN" -o asset.bin ${JSON.stringify(url)}`
+export function curlForAsset(url, { requiresBearer = true } = {}) {
+  return requiresBearer
+    ? `curl -fsSL -H "Authorization: Bearer $FUTUREOX_DESIGN_BRIDGE_TOKEN" -o asset.bin ${JSON.stringify(url)}`
+    : `curl -fsSL -o asset.bin ${JSON.stringify(url)}`
 }
 
 /**
  * Stdio clients have no MCP HTTP port of their own. This listener is loopback-only
- * and rejects every request that does not present the same desktop bearer.
+ * and requires the desktop bearer unless unauthenticated loopback is explicitly enabled.
  */
-export function startTemporaryAssetServer({ token, store, host = '127.0.0.1' } = {}) {
+export function startTemporaryAssetServer({ token, store, host = '127.0.0.1', allowUnauthenticatedLoopback = false, unref = false } = {}) {
   if (host !== '127.0.0.1' && host !== '::1') throw new TypeError('Temporary asset URLs listen on loopback only')
-  if (typeof token !== 'string' || token.length < 16) throw new TypeError('An ephemeral bridge token is required')
+  const hasToken = typeof token === 'string' && token.length > 0
+  if (hasToken && token.length < 16) throw new TypeError('An ephemeral bridge token is required')
+  if (!hasToken && !allowUnauthenticatedLoopback) throw new TypeError('An ephemeral bridge token is required')
   if (!(store instanceof TemporaryAssetStore)) throw new TypeError('Temporary asset server requires a store')
   const server = http.createServer((request, response) => {
     const remote = request.socket.remoteAddress
@@ -88,7 +92,11 @@ export function startTemporaryAssetServer({ token, store, host = '127.0.0.1' } =
       response.writeHead(403).end()
       return
     }
-    if (!authorized(request.headers.authorization, token)) {
+    const authHeader = request.headers.authorization
+    const okAuth = allowUnauthenticatedLoopback
+      ? (authHeader === undefined || (hasToken && authorized(authHeader, token)))
+      : (hasToken && authorized(authHeader, token))
+    if (!okAuth) {
       response.writeHead(401, { 'www-authenticate': 'Bearer' }).end()
       return
     }
@@ -114,11 +122,13 @@ export function startTemporaryAssetServer({ token, store, host = '127.0.0.1' } =
     server.once('error', reject)
     server.listen(0, host, () => {
       server.off('error', reject)
+      if (unref) server.unref()
       const address = server.address()
       const port = typeof address === 'object' && address ? address.port : 0
       const urlHost = host === '::1' ? '[::1]' : host
       resolve({
         url: `http://${urlHost}:${port}`,
+        requiresBearer: !allowUnauthenticatedLoopback,
         close: () => new Promise(done => {
           server.close(() => done())
           server.closeAllConnections?.()

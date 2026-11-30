@@ -1,0 +1,365 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { deflateSync } from 'node:zlib'
+import { setTimeout as delay } from 'node:timers/promises'
+import { FigmaFacade, LocalWeaveRuntime, fileKeyForDocument } from '../src/figma-facade.mjs'
+import { decodeRgbaPng, encodeRgbaPng } from '../src/figma-weave.mjs'
+import { startLoopbackFigmaMcp } from '../src/figma-http.mjs'
+
+const DOC_ID = 'doc-weave-local'
+const FILE_KEY = fileKeyForDocument(DOC_ID)
+
+function makeFilteredPng(width, height, rgba, filterType) {
+  const crc32 = buf => {
+    let c = 0xffffffff
+    for (const b of buf) {
+      c ^= b
+      for (let i = 0; i < 8; i += 1) c = (c >>> 1) ^ (0xedb88320 & -(c & 1))
+    }
+    return (c ^ 0xffffffff) >>> 0
+  }
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4)
+    len.writeUInt32BE(data.length, 0)
+    const tag = Buffer.from(type, 'ascii')
+    const crc = Buffer.alloc(4)
+    crc.writeUInt32BE(crc32(Buffer.concat([tag, data])), 0)
+    return Buffer.concat([len, tag, data, crc])
+  }
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(width, 0)
+  ihdr.writeUInt32BE(height, 4)
+  ihdr[8] = 8
+  ihdr[9] = 6
+  const rowBytes = width * 4
+  const stride = rowBytes + 1
+  const raw = Buffer.alloc(stride * height)
+  const paeth = (a, b, c) => {
+    const p = a + b - c
+    const pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c)
+    if (pa <= pb && pa <= pc) return a
+    return pb <= pc ? b : c
+  }
+  for (let y = 0; y < height; y += 1) {
+    raw[y * stride] = filterType
+    for (let i = 0; i < rowBytes; i += 1) {
+      const x = rgba[y * rowBytes + i]
+      const left = i >= 4 ? rgba[y * rowBytes + i - 4] : 0
+      const up = y > 0 ? rgba[(y - 1) * rowBytes + i] : 0
+      const upLeft = y > 0 && i >= 4 ? rgba[(y - 1) * rowBytes + i - 4] : 0
+      let enc = x
+      if (filterType === 1) enc = (x - left) & 0xff
+      else if (filterType === 2) enc = (x - up) & 0xff
+      else if (filterType === 3) enc = (x - ((left + up) >> 1)) & 0xff
+      else if (filterType === 4) enc = (x - paeth(left, up, upLeft)) & 0xff
+      raw[y * stride + 1 + i] = enc
+    }
+  }
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk('IHDR', ihdr),
+    chunk('IDAT', deflateSync(raw)),
+    chunk('IEND', Buffer.alloc(0)),
+  ])
+}
+
+function createTestFacade({ localWeave = true, scope = 'write', withWorkspaceCopy = false } = {}) {
+  const samplePng = encodeRgbaPng(4, 4, Buffer.alloc(4 * 4 * 4, 200))
+  const calls = []
+  const methods = [
+    'document.get', 'page.list', 'node.find', 'node.get', 'selection.get',
+    'preview.capture', 'vector.export', 'batch.apply',
+    ...(withWorkspaceCopy ? ['document.export', 'workspace.importCopy'] : []),
+  ]
+  const execute = async request => {
+    calls.push(request)
+    if (request.method === 'document.get') {
+      return { ok: true, method: request.method, documentId: DOC_ID, session: 2, revision: 7, result: { name: 'Local Design', designSystem: {} } }
+    }
+    if (request.method === 'page.list') {
+      return { ok: true, method: request.method, documentId: DOC_ID, session: 2, revision: 7, result: { pages: [{ id: 'page-main', name: 'Main Page' }] } }
+    }
+    if (request.method === 'node.find') {
+      return { ok: true, method: request.method, documentId: DOC_ID, session: 2, revision: 7, result: { nodes: [{ id: '1:2', name: 'Icon', kind: 'vector', parentId: 'page-main' }], nextCursor: null } }
+    }
+    if (request.method === 'selection.get') {
+      return { ok: true, method: request.method, documentId: DOC_ID, session: 2, revision: 7, result: { pageId: 'page-main', ids: [] } }
+    }
+    if (request.method === 'preview.capture') {
+      return {
+        ok: true, method: request.method, documentId: DOC_ID, session: 2, revision: 7,
+        result: {
+          format: 'futureox.design-preview.v1',
+          mimeType: 'image/png',
+          width: 4, height: 4, naturalWidth: 16, naturalHeight: 16,
+          dataUrl: `data:image/png;base64,${samplePng.toString('base64')}`,
+        },
+      }
+    }
+    if (request.method === 'vector.export') {
+      return {
+        ok: true, method: request.method, documentId: DOC_ID, session: 2, revision: 7,
+        result: { content: '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><circle cx="12" cy="12" r="10"/></svg>' },
+      }
+    }
+    if (request.method === 'document.export') {
+      return { ok: true, method: request.method, documentId: DOC_ID, session: 2, revision: 7, result: { content: JSON.stringify({ id: DOC_ID, name: 'Local Design' }) } }
+    }
+    if (request.method === 'workspace.importCopy') {
+      return { ok: true, method: request.method, documentId: DOC_ID, session: 2, revision: 7, result: { documentId: 'doc-branched-copy', documentHandle: 'handle-branch-1' } }
+    }
+    return { ok: false, method: request.method, documentId: DOC_ID, session: 2, revision: 7, error: { code: 'missing', message: request.method } }
+  }
+  const facade = new FigmaFacade({
+    execute,
+    methods: methods.map(name => ({ name, mutates: name === 'batch.apply' || name === 'workspace.importCopy' })),
+    scope,
+    localWeave,
+    workspaceRootHandle: withWorkspaceCopy ? 'root-handle-1' : undefined,
+  })
+  return { facade, calls }
+}
+
+test('PNG codec roundtrips all five PNG scanline filter types (None, Sub, Up, Average, Paeth)', () => {
+  const rgba = Buffer.from([
+    255, 10, 20, 255, 40, 200, 30, 128,
+    12, 80, 240, 64, 190, 90, 50, 255,
+  ])
+  for (const filterType of [0, 1, 2, 3, 4]) {
+    const encoded = makeFilteredPng(2, 2, rgba, filterType)
+    const decoded = decodeRgbaPng(encoded)
+    assert.equal(decoded.width, 2)
+    assert.equal(decoded.height, 2)
+    assert.deepEqual([...decoded.rgba], [...rgba], `filter ${filterType}`)
+  }
+})
+
+test('LocalWeaveRuntime executes all 10 weave_* tools end-to-end with zero cloud credits', async t => {
+  const { facade, calls } = createTestFacade({ localWeave: true })
+  t.after(() => facade.close())
+
+  // 1. weave_list_tools (#1101)
+  const listed = await facade.callTool('weave_list_tools', { search: 'png' })
+  assert.equal(listed.ok, true)
+  assert.equal(listed.result.isLocalFirst, true)
+  assert.equal(listed.result.cloudAccountConnected, false)
+  assert.ok(listed.result.tools.some(item => item.id === 'local:png-resize'))
+  assert.ok(listed.result.tools.some(item => item.id === 'local:png-crop'))
+
+  // 2. weave_get_tool_inputs (#1102)
+  const inputs = await facade.callTool('weave_get_tool_inputs', { toolId: 'local:png-crop' })
+  assert.equal(inputs.ok, true)
+  assert.equal(inputs.result.resolved, true)
+  assert.equal(inputs.result.creditsCost, 0)
+  assert.ok(inputs.result.inputs.some(field => field.nodeId === 'width'))
+
+  // 3. weave_upload_asset (#1103)
+  const quad = Buffer.from([
+    255, 0, 0, 255, 0, 255, 0, 255,
+    0, 0, 255, 255, 255, 255, 0, 255,
+  ])
+  const pngBytes = encodeRgbaPng(2, 2, quad)
+  const uploaded = await facade.callTool('weave_upload_asset', {
+    toolId: 'local:png-crop',
+    assetData: pngBytes.toString('base64'),
+    mimeType: 'image/png',
+    fileName: 'quad.png',
+  })
+  assert.equal(uploaded.ok, true)
+  assert.equal(uploaded.result.isLocalFirst, true)
+  assert.equal(uploaded.result.width, 2)
+  assert.equal(uploaded.result.height, 2)
+  assert.match(uploaded.result.url, /^http:\/\/127\.0\.0\.1:\d+\/assets\//)
+
+  // 4. weave_run_tool (#1104) & 5. weave_get_tool_run_output (#1105)
+  const cropRun = await facade.callTool('weave_run_tool', {
+    recipeId: 'local:png-crop',
+    inputs: [
+      { nodeId: 'assetId', value: uploaded.result.assetId },
+      { nodeId: 'x', value: 1 },
+      { nodeId: 'y', value: 1 },
+      { nodeId: 'width', value: 1 },
+      { nodeId: 'height', value: 1 },
+    ],
+  })
+  assert.equal(cropRun.ok, true)
+  assert.equal(cropRun.result.creditsCharged, 0)
+  const cropRunId = cropRun.result.runIds[0]
+  const cropOut = await facade.callTool('weave_get_tool_run_output', { recipeId: 'local:png-crop', runIds: [cropRunId] })
+  assert.equal(cropOut.ok, true)
+  assert.equal(cropOut.result.runs[0].status, 'completed')
+  const croppedPixels = decodeRgbaPng(Buffer.from(cropOut.result.runs[0].output.dataUrl.slice('data:image/png;base64,'.length), 'base64'))
+  assert.deepEqual([croppedPixels.width, croppedPixels.height], [1, 1])
+  assert.deepEqual([...croppedPixels.rgba], [255, 255, 0, 255])
+
+  // Node SVG export processor through Design API
+  const svgRun = await facade.callTool('weave_run_tool', {
+    toolId: 'local:svg-export',
+    inputs: { nodeId: '1:2', scale: 2 },
+  })
+  assert.equal(svgRun.ok, true)
+  assert.equal(svgRun.result.runs[0].status, 'completed')
+  assert.match(svgRun.result.runs[0].output.content, /<svg /)
+
+  // 6. weave_cancel_tool_run (#1106) on deferred async run
+  const asyncRun = await facade.callTool('weave_run_tool', {
+    toolId: 'local:png-resize',
+    inputs: { assetId: uploaded.result.assetId, width: 8, height: 8 },
+    async: true,
+    deferMs: 800,
+  })
+  assert.equal(asyncRun.ok, true)
+  assert.equal(asyncRun.result.runs[0].status, 'running')
+  const cancelled = await facade.callTool('weave_cancel_tool_run', {
+    recipeId: 'local:png-resize',
+    runIds: asyncRun.result.runIds,
+  })
+  assert.equal(cancelled.ok, true)
+  assert.deepEqual(cancelled.result.cancelledRunIds, asyncRun.result.runIds)
+  await delay(30)
+  const afterCancel = await facade.callTool('weave_get_tool_run_output', { runId: asyncRun.result.runIds[0] })
+  assert.equal(afterCancel.result.runs[0].status, 'cancelled')
+
+  // 7. weave_find_model (#1107), 8. weave_run_model (#1108), 9. weave_get_model_run_output (#1109)
+  const foundModels = await facade.callTool('weave_find_model', { query: 'png' })
+  assert.equal(foundModels.ok, true)
+  assert.equal(foundModels.result.isLocalFirst, true)
+  assert.equal(foundModels.result.cloudCatalogAvailable, false)
+  assert.equal(foundModels.result.remoteStatus, 'unavailable_offline')
+  assert.ok(foundModels.result.localProcessors.some(item => item.id === 'local:png-resize'))
+
+  const localModelRun = await facade.callTool('weave_run_model', {
+    id: 'local:png-resize',
+    input: { assetId: uploaded.result.assetId, width: 4, height: 4 },
+  })
+  assert.equal(localModelRun.ok, true)
+  assert.equal(localModelRun.result.status, 'completed')
+  assert.equal(localModelRun.result.output.width, 4)
+
+  const remoteModelRun = await facade.callTool('weave_run_model', {
+    modelId: 'flux-cloud-pro',
+    input: { prompt: 'futuristic icon' },
+  })
+  assert.equal(remoteModelRun.ok, true)
+  assert.equal(remoteModelRun.result.status, 'unavailable_offline')
+  assert.equal(remoteModelRun.result.isLocalFirst, true)
+  assert.equal(remoteModelRun.result.requiresRemoteCloudCredits, true)
+  assert.equal(remoteModelRun.result.output, null)
+
+  const predOut = await facade.callTool('weave_get_model_run_output', {
+    predictionIds: [localModelRun.result.predictionId, remoteModelRun.result.predictionId],
+  })
+  assert.equal(predOut.ok, true)
+  assert.equal(predOut.result.predictions[0].status, 'completed')
+  assert.equal(predOut.result.predictions[1].status, 'unavailable_offline')
+
+  // 10. weave_request_report (#1110)
+  const report = await facade.callTool('weave_request_report', {
+    action: 'request',
+    reportType: 'credit_usage',
+    reason: 'verify local zero-credit ledger',
+  })
+  assert.equal(report.ok, true)
+  assert.equal(report.result.isLocalFirst, true)
+  assert.equal(report.result.cloudCreditsUsed, 0)
+  assert.equal(report.result.emailSent, false)
+  assert.equal(report.result.summary.uploadedAssets, 1)
+  assert.equal(report.result.summary.cancelledRuns, 1)
+  const polledReport = await facade.callTool('weave_request_report', {
+    action: 'status',
+    reportType: 'credit_usage',
+    reportId: report.result.reportId,
+  })
+  assert.equal(polledReport.ok, true)
+  assert.equal(polledReport.result.reportId, report.result.reportId)
+  assert.ok(calls.some(call => call.method === 'vector.export'))
+})
+
+test('create_session mints/binds session UUID and create_branch creates an isolated local branch without mutating source', async t => {
+  const { facade, calls } = createTestFacade({ localWeave: true, withWorkspaceCopy: true })
+  t.after(() => facade.close())
+
+  const session = await facade.callTool('create_session', {
+    fileKey: FILE_KEY,
+    description: 'Connected Figma client session',
+  })
+  assert.equal(session.ok, true)
+  assert.match(session.result.sessionId, /^[0-9a-f-]{36}$/i)
+  assert.equal(session.result.fileKey, FILE_KEY)
+
+  // File tools accept the minted sessionId
+  const meta = await facade.callTool('get_metadata', {
+    fileKey: FILE_KEY,
+    sessionId: session.result.sessionId,
+  })
+  assert.equal(meta.ok, true)
+
+  // create_branch creates an isolated branch with its own branchId, fileKey, and sessionId
+  const branch = await facade.callTool('create_branch', {
+    fileKey: FILE_KEY,
+    branchName: 'feature/icon-refresh',
+    sessionId: session.result.sessionId,
+  })
+  assert.equal(branch.ok, true)
+  assert.equal(branch.result.isLocalBranch, true)
+  assert.equal(branch.result.branchId, 'doc-branched-copy')
+  assert.equal(branch.result.documentHandle, 'handle-branch-1')
+  assert.notEqual(branch.result.fileKey, FILE_KEY)
+  assert.notEqual(branch.result.sessionId, session.result.sessionId)
+  assert.equal(calls.some(call => call.method === 'batch.apply'), false)
+
+  // Branch metadata and sessionId are usable without mutating the source document
+  const branchMeta = await facade.callTool('get_metadata', {
+    fileKey: branch.result.fileKey,
+    sessionId: branch.result.sessionId,
+  })
+  assert.equal(branchMeta.ok, true)
+  assert.equal(branchMeta.result.isLocalBranch, true)
+  assert.equal(branchMeta.result.branchName, 'feature/icon-refresh')
+  assert.match(branchMeta.result.xml, /Main Page/)
+})
+
+test('Loopback Streamable HTTP works end-to-end with unauthenticated local client, create_session, create_branch, and local:* Weave tools', async t => {
+  const { facade } = createTestFacade({ localWeave: false })
+  const server = await startLoopbackFigmaMcp({ backend: facade, port: 0, localWeave: true })
+  t.after(async () => {
+    await server.close()
+    await facade.close()
+  })
+  const post = (body, headers = {}) => fetch(server.url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...headers },
+    body: JSON.stringify(body),
+  })
+  const initRes = await post({
+    jsonrpc: '2.0', id: 1, method: 'initialize',
+    params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'figma-desktop-compat', version: '1.0' } },
+  })
+  assert.equal(initRes.status, 200)
+  const mcpSessionId = initRes.headers.get('mcp-session-id')
+  assert.ok(mcpSessionId)
+  const headers = { 'mcp-session-id': mcpSessionId, 'mcp-protocol-version': '2025-11-25' }
+  assert.equal((await post({ jsonrpc: '2.0', method: 'notifications/initialized' }, headers)).status, 202)
+
+  const sessionCall = await (await post({
+    jsonrpc: '2.0', id: 2, method: 'tools/call',
+    params: { name: 'create_session', arguments: { fileKey: FILE_KEY, description: 'HTTP session' } },
+  }, headers)).json()
+  assert.equal(sessionCall.result.isError, false)
+  assert.equal(sessionCall.result.structuredContent.result.sessionId, mcpSessionId)
+
+  const branchCall = await (await post({
+    jsonrpc: '2.0', id: 3, method: 'tools/call',
+    params: { name: 'create_branch', arguments: { fileKey: FILE_KEY, branchName: 'http-branch', sessionId: mcpSessionId } },
+  }, headers)).json()
+  assert.equal(branchCall.result.isError, false)
+  assert.equal(branchCall.result.structuredContent.result.isLocalBranch, true)
+
+  const weaveCall = await (await post({
+    jsonrpc: '2.0', id: 4, method: 'tools/call',
+    params: { name: 'weave_list_tools', arguments: { sessionId: mcpSessionId } },
+  }, headers)).json()
+  assert.equal(weaveCall.result.isError, false)
+  assert.equal(weaveCall.result.structuredContent.result.tools.length >= 5, true)
+  assert.ok(new LocalWeaveRuntime() instanceof LocalWeaveRuntime)
+})
