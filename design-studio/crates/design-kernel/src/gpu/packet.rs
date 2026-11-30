@@ -186,22 +186,195 @@ fn try_u16_payload(bytes: &[u8]) -> Result<Option<Vec<u8>>, String> {
     Ok(Some(out))
 }
 
+const LANE_BODY_MIN_WORDS: usize = 2048;
+const LANE_RANGE_LIMIT: usize = 8192;
+
+fn program_word_len(words: &[u16]) -> Option<usize> {
+    if words.len() < 4 { return None }
+    match words[0] {
+        2 if words[1] == 0 && words[2] == 0 && words[3] == 0 => Some(4),
+        1 | 4 if words.len() >= 28 => Some(28),
+        0 | 3 => {
+            if words[1] != 1 { return None }
+            let samples: usize = if words[0] == 3 { 4 } else { 8 };
+            let width = words[2] as usize;
+            let height = words[3] as usize;
+            if width == 0 || width > 8192 || height == 0 || height > 16384 { return None }
+            let header = 4usize.checked_add(height.checked_mul(samples)?.checked_mul(4)?)?;
+            if words.len() < header { return None }
+            let mut end = header;
+            for row in 0..height.checked_mul(samples)? {
+                let at = 4 + row * 4;
+                if at + 4 > header { return None }
+                let count = words[at + 1] as usize;
+                if count == 0 { continue }
+                if count > 4096 { return None }
+                let start = (words[at] as usize).checked_mul(4)?;
+                if start < header { return None }
+                let span_end = start.checked_add(count.checked_mul(12)?)?;
+                if span_end > words.len() { return None }
+                end = end.max(span_end);
+            }
+            Some(end)
+        }
+        _ => None,
+    }
+}
+
+fn lane_plane(bytes: &mut [u8]) {
+    if bytes.len() < 2 || bytes.len() % 2 != 0 { return }
+    let words = bytes.len() / 2;
+    let groups = words / 12;
+    let mut laned = vec![0u16; words];
+    for index in 0..groups * 12 {
+        let lane = index % 12;
+        let group = index / 12;
+        laned[lane * groups + group] = u16::from_le_bytes([bytes[index * 2], bytes[index * 2 + 1]]);
+    }
+    for tail in 0..(words % 12) {
+        let index = groups * 12 + tail;
+        laned[index] = u16::from_le_bytes([bytes[index * 2], bytes[index * 2 + 1]]);
+    }
+    for (index, word) in laned.iter().enumerate() {
+        bytes[index] = *word as u8;
+        bytes[words + index] = (*word >> 8) as u8;
+    }
+}
+
+#[cfg(test)]
+fn unlane_unplane(src: &[u8], dst: &mut [u8]) {
+    let words = src.len() / 2;
+    let mut laned = vec![0u16; words];
+    for index in 0..words {
+        laned[index] = u16::from_le_bytes([src[index], src[words + index]]);
+    }
+    let groups = words / 12;
+    for index in 0..groups * 12 {
+        let lane = index % 12;
+        let group = index / 12;
+        let word = laned[lane * groups + group];
+        dst[index * 2..index * 2 + 2].copy_from_slice(&word.to_le_bytes());
+    }
+    for tail in 0..(words % 12) {
+        let index = groups * 12 + tail;
+        dst[index * 2..index * 2 + 2].copy_from_slice(&laned[index].to_le_bytes());
+    }
+}
+
+#[cfg(test)]
+fn restore_lane_ranges(bytes: &mut [u8], ranges: &[(u32, u32)]) -> Result<(), String> {
+    if bytes.len() % 2 != 0 { return Err("Invalid packed curve lane".into()) }
+    let words = bytes.len() / 2;
+    let mut next = 0u32;
+    let saved = bytes.to_vec();
+    for &(start, len) in ranges {
+        let end = start.checked_add(len).ok_or("Invalid packed curve lane")?;
+        if start < next || len == 0 || end as usize > words { return Err("Invalid packed curve lane".into()) }
+        let at = start as usize * 2;
+        let n = len as usize * 2;
+        unlane_unplane(&saved[at..at + n], &mut bytes[at..at + n]);
+        next = end;
+    }
+    Ok(())
+}
+
+fn sample_lane_shrinks(body: &[u8]) -> bool {
+    let groups = (body.len() / 2).min(LANE_BODY_MIN_WORDS) / 12;
+    let sample_n = groups * 12 * 2;
+    if sample_n < 64 || sample_n > body.len() { return false }
+    let plain = 8 + lz4_flex::compress_prepend_size(&body[..sample_n]).len();
+    let mut sample = body[..sample_n].to_vec();
+    lane_plane(&mut sample);
+    let packed = 8 + lz4_flex::compress_prepend_size(&sample).len();
+    packed * 20 < plain * 19
+}
+
+/// Permute large high-entropy span bodies so LZ4 sees whole lanes. The
+/// returned ranges are the only words that changed. `Ok(None)` keeps every
+/// byte: the buffer is not a complete program sequence.
+fn plan_span_lanes(bytes: &mut [u8]) -> Result<Option<Vec<(u32, u32)>>, String> {
+    if bytes.len() % 2 != 0 { return Ok(None) }
+    let mut words = Vec::with_capacity(bytes.len() / 2);
+    for (index, chunk) in bytes.chunks_exact(2).enumerate() {
+        if index % 8192 == 0 { crate::render_cancellation::checkpoint()?; }
+        words.push(u16::from_le_bytes([chunk[0], chunk[1]]));
+    }
+    let mut cursor = 0usize;
+    let mut bodies = Vec::new();
+    while cursor < words.len() {
+        if bodies.len() > LANE_RANGE_LIMIT { return Ok(None) }
+        let Some(len) = program_word_len(&words[cursor..]) else { return Ok(None) };
+        if len == 0 || cursor.checked_add(len) != Some(cursor + len) || cursor + len > words.len() { return Ok(None) }
+        let kind = words[cursor];
+        if kind == 0 || kind == 3 {
+            let samples: usize = if kind == 3 { 4 } else { 8 };
+            let header = 4 + words[cursor + 3] as usize * samples * 4;
+            if header < len { bodies.push((cursor + header, len - header)); }
+        }
+        cursor += len;
+    }
+    if cursor != words.len() { return Ok(None) }
+    let mut ranges = Vec::new();
+    for (start, len) in bodies {
+        crate::render_cancellation::checkpoint()?;
+        if len < LANE_BODY_MIN_WORDS || ranges.len() == LANE_RANGE_LIMIT { continue }
+        let wide = words[start..start + len].iter().filter(|word| **word >= 256).count();
+        if wide * 2 < len { continue }
+        let at = start * 2;
+        let end = at + len * 2;
+        if end > bytes.len() || !sample_lane_shrinks(&bytes[at..end]) { continue }
+        lane_plane(&mut bytes[at..end]);
+        ranges.push((u32::try_from(start).map_err(|_| "GPU frame too large")?, u32::try_from(len).map_err(|_| "GPU frame too large")?));
+    }
+    Ok(Some(ranges))
+}
+
+fn append_lane_directory(out: &mut Vec<u8>, ranges: &[(u32, u32)]) {
+    out.extend_from_slice(&(ranges.len() as u32).to_le_bytes());
+    for &(start, len) in ranges {
+        out.extend_from_slice(&start.to_le_bytes());
+        out.extend_from_slice(&len.to_le_bytes());
+    }
+}
+
+fn read_lane_directory(bytes: &[u8]) -> Option<(usize, Vec<(u32, u32)>)> {
+    if bytes.len() < 4 { return None }
+    let count = u32::from_le_bytes(bytes[..4].try_into().ok()?) as usize;
+    if count == 0 || count > LANE_RANGE_LIMIT { return None }
+    let size = 4usize.checked_add(count.checked_mul(8)?)?;
+    if bytes.len() < size { return None }
+    let mut ranges = Vec::with_capacity(count);
+    for index in 0..count {
+        let at = 4 + index * 8;
+        ranges.push((
+            u32::from_le_bytes(bytes[at..at + 4].try_into().ok()?),
+            u32::from_le_bytes(bytes[at + 4..at + 8].try_into().ok()?),
+        ));
+    }
+    Some((size, ranges))
+}
+
 fn pack_fgcu(data: &[u8]) -> Result<Option<Vec<u8>>, String> {
     if data.starts_with(b"FGCU") { return Ok(None) }
-    let Some(payload) = try_u16_payload(data)? else { return Ok(None) };
-    let mut out = Vec::with_capacity(12 + payload.len() + 3);
+    let Some(mut payload) = try_u16_payload(data)? else { return Ok(None) };
+    let ranges = plan_span_lanes(&mut payload)?.unwrap_or_default();
+    let version = if ranges.is_empty() { 1u32 } else { 2 };
+    let mut out = Vec::with_capacity(16 + ranges.len() * 8 + payload.len() + 3);
     out.extend_from_slice(b"FGCU");
-    out.extend_from_slice(&1u32.to_le_bytes());
+    out.extend_from_slice(&version.to_le_bytes());
     let count = u32::try_from(data.len() / 4).map_err(|_| "GPU frame too large")?;
     out.extend_from_slice(&count.to_le_bytes());
+    if version == 2 { append_lane_directory(&mut out, &ranges); }
     out.extend_from_slice(&payload);
     while out.len() % 4 != 0 { out.push(0); }
     Ok((out.len() < data.len()).then_some(out))
 }
 
 /// Rewrite curve words after the canonical FGSC is built. Version 1 stays the
-/// cached scene. Version 2 stores inline curve words as `u16`. Kind-4 curve
-/// resources use an `FGCU` block. Both expand to the same `f32` bits.
+/// cached scene. Version 2 stores inline curve words as interleaved `u16`.
+/// Version 3 keeps that `u16` stream and records span bodies stored as lanes.
+/// Kind-4 curve resources use an `FGCU` block. Every form expands to the same
+/// `f32` bits.
 fn repack_scene_curves(packet: Vec<u8>) -> Result<Vec<u8>, String> {
     if packet.len() < 24 || &packet[..4] != b"FGSC" { return Ok(packet) }
     let version = u32::from_le_bytes(packet[4..8].try_into().unwrap());
@@ -215,13 +388,16 @@ fn repack_scene_curves(packet: Vec<u8>) -> Result<Vec<u8>, String> {
     let Some(geom_end) = start.checked_add(nv.saturating_mul(4)).and_then(|n| n.checked_add(inline_bytes)) else { return Ok(packet) };
     if geom_end.checked_add(payload) != Some(packet.len()) || geom_end > packet.len() { return Ok(packet) }
     let inline = &packet[geom_end - inline_bytes..geom_end];
-    let packed_inline = match try_u16_payload(inline)? {
+    let (packed_inline, lane_ranges) = match try_u16_payload(inline)? {
         Some(mut packed) => {
+            let ranges = plan_span_lanes(&mut packed)?.unwrap_or_default();
             while packed.len() % 4 != 0 { packed.push(0); }
-            (packed.len() < inline.len()).then_some(packed)
+            let shrunk = packed.len() < inline.len();
+            (shrunk.then_some(packed), ranges)
         }
-        None => None,
+        None => (None, Vec::new()),
     };
+    let inline_version = if packed_inline.is_some() && !lane_ranges.is_empty() { 3u32 } else { u32::from(packed_inline.is_some() as u8 + 1) };
     let mut resources = Vec::new();
     let mut cursor = geom_end;
     let mut resource_shrunk = false;
@@ -249,13 +425,15 @@ fn repack_scene_curves(packet: Vec<u8>) -> Result<Vec<u8>, String> {
     if packed_inline.is_none() && !resource_shrunk { return Ok(packet) }
     let inline_out = packed_inline.as_deref().unwrap_or(inline);
     let payload_len = u32::try_from(resources.len()).map_err(|_| "GPU frame too large")?;
-    let mut out = Vec::with_capacity(geom_end - inline_bytes + inline_out.len() + resources.len());
+    let directory = if inline_version == 3 { 4 + lane_ranges.len() * 8 } else { 0 };
+    let mut out = Vec::with_capacity(geom_end - inline_bytes + inline_out.len() + directory + resources.len());
     out.extend_from_slice(b"FGSC");
-    out.extend_from_slice(&u32::from(packed_inline.is_some() as u8 + 1).to_le_bytes());
+    out.extend_from_slice(&inline_version.to_le_bytes());
     out.extend_from_slice(&packet[8..20]);
     out.extend_from_slice(&payload_len.to_le_bytes());
     out.extend_from_slice(&packet[24..geom_end - inline_bytes]);
     out.extend_from_slice(inline_out);
+    if inline_version == 3 { append_lane_directory(&mut out, &lane_ranges); }
     out.extend_from_slice(&resources);
     crate::render_cancellation::checkpoint()?;
     Ok(out)
@@ -282,9 +460,11 @@ struct FgscInfo {
 
 fn fgcu_logical_bytes(data: &[u8]) -> Option<usize> {
     if data.len() < 12 || &data[..4] != b"FGCU" { return None }
-    if u32::from_le_bytes(data[4..8].try_into().ok()?) != 1 { return None }
+    let version = u32::from_le_bytes(data[4..8].try_into().ok()?);
+    if version != 1 && version != 2 { return None }
     let count = u32::from_le_bytes(data[8..12].try_into().ok()?) as usize;
-    let need = 12usize.checked_add(count.checked_mul(2)?)?;
+    let directory = if version == 2 { read_lane_directory(&data[12..])?.0 } else { 0 };
+    let need = 12usize.checked_add(directory)?.checked_add(count.checked_mul(2)?)?;
     let padded = need.checked_add(3)? & !3;
     (data.len() == padded && data[need..].iter().all(|byte| *byte == 0)).then_some(count.checked_mul(4)?)
 }
@@ -292,16 +472,19 @@ fn fgcu_logical_bytes(data: &[u8]) -> Option<usize> {
 fn inspect_fgsc(packet: &[u8]) -> Option<FgscInfo> {
     if packet.len() < 24 || &packet[..4] != b"FGSC" { return None }
     let version = u32::from_le_bytes(packet[4..8].try_into().ok()?);
-    if version != 1 && version != 2 { return None }
+    if version != 1 && version != 2 && version != 3 { return None }
     let meta = u32::from_le_bytes(packet[8..12].try_into().ok()?) as usize;
     let nv = u32::from_le_bytes(packet[12..16].try_into().ok()?) as usize;
     let nc = u32::from_le_bytes(packet[16..20].try_into().ok()?) as usize;
     let payload = u32::from_le_bytes(packet[20..24].try_into().ok()?) as usize;
     let start = 24usize.checked_add(meta)?.checked_add(3)? & !3;
     let inline = nc.checked_mul(4)?;
-    let inline_wire = if version == 2 { nc.checked_mul(2)?.checked_add(3)? & !3 } else { inline };
+    let inline_wire = if version == 2 || version == 3 { nc.checked_mul(2)?.checked_add(3)? & !3 } else { inline };
     let vertices = nv.checked_mul(4)?;
     let mut at = start.checked_add(vertices)?.checked_add(inline_wire)?;
+    if version == 3 {
+        at = at.checked_add(read_lane_directory(packet.get(at..)?)?.0)?;
+    }
     if at.checked_add(payload)? != packet.len() { return None }
     let (mut curve_sent, mut curve_logical, mut node_sent, mut image_sent, mut plan_sent) = (0usize, 0usize, 0usize, 0usize, 0usize);
     while at < packet.len() {
@@ -1339,28 +1522,53 @@ let encoded=self.frame_scene.encode_with_curves(scene,Some(&fields),self.geo_rev
             raw.len(), compressed.len(), curves.len(), release.len(), dragged.len(),
             packet["curveOmittedBytes"], packet["geometryBytes"]);
     }
+    fn expand_u16_bytes(bytes: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(bytes.len().saturating_mul(2));
+        for chunk in bytes.chunks_exact(2) {
+            let narrow = u16::from_le_bytes([chunk[0], chunk[1]]);
+            out.extend_from_slice(&(narrow as f32).to_le_bytes());
+        }
+        out
+    }
+    fn fgcu_words(data: &[u8]) -> Vec<u8> {
+        let version = word_at(data, 4) as u32;
+        let count = word_at(data, 8);
+        let (payload_at, ranges) = if version == 2 {
+            let (directory, ranges) = read_lane_directory(&data[12..]).expect("curve lane directory");
+            (12 + directory, ranges)
+        } else {
+            assert_eq!(version, 1);
+            (12, Vec::new())
+        };
+        let mut payload = data[payload_at..payload_at + count * 2].to_vec();
+        restore_lane_ranges(&mut payload, &ranges).unwrap();
+        expand_u16_bytes(&payload)
+    }
     fn expand_curve_words(packet: &[u8]) -> Vec<u8> {
         let packet = open_packet(packet);
         assert_eq!(&packet[..4], b"FGSC");
         let version = word_at(&packet, 4) as u32;
-        assert!(version == 1 || version == 2, "version {version}");
+        assert!(version == 1 || version == 2 || version == 3, "version {version}");
         let start = (24 + word_at(&packet, 8) + 3) & !3;
         let nv = word_at(&packet, 12);
         let nc = word_at(&packet, 16);
         let mut words = Vec::with_capacity((nv + nc) * 4);
         words.extend_from_slice(&packet[start..start + nv * 4]);
         let inline_at = start + nv * 4;
-        if version == 2 {
+        if version == 2 || version == 3 {
             assert!(packet.len() >= inline_at + nc * 2);
-            for index in 0..nc {
-                let at = inline_at + index * 2;
-                let narrow = u16::from_le_bytes(packet[at..at + 2].try_into().unwrap());
-                words.extend_from_slice(&(narrow as f32).to_le_bytes());
+            let mut inline = packet[inline_at..inline_at + nc * 2].to_vec();
+            if version == 3 {
+                let directory_at = inline_at + ((nc * 2 + 3) & !3);
+                let (_, ranges) = read_lane_directory(&packet[directory_at..]).expect("inline curve lanes");
+                restore_lane_ranges(&mut inline, &ranges).unwrap();
             }
+            words.extend(expand_u16_bytes(&inline));
         } else {
             words.extend_from_slice(&packet[inline_at..inline_at + nc * 4]);
         }
-        let mut at = if version == 2 { inline_at + ((nc * 2 + 3) & !3) } else { inline_at + nc * 4 };
+        let mut at = if version == 2 || version == 3 { inline_at + ((nc * 2 + 3) & !3) } else { inline_at + nc * 4 };
+        if version == 3 { at += read_lane_directory(&packet[at..]).expect("inline curve lanes").0; }
         let mut curves = Vec::new();
         while at < packet.len() {
             let kind = packet[at + 4];
@@ -1368,15 +1576,8 @@ let encoded=self.frame_scene.encode_with_curves(scene,Some(&fields),self.geo_rev
             at += 9;
             if kind == 4 {
                 let data = &packet[at..at + len];
-                if data.starts_with(b"FGCU") {
-                    let count = word_at(data, 8);
-                    for index in 0..count {
-                        let narrow = u16::from_le_bytes(data[12 + index * 2..14 + index * 2].try_into().unwrap());
-                        curves.extend_from_slice(&(narrow as f32).to_le_bytes());
-                    }
-                } else {
-                    curves.extend_from_slice(data);
-                }
+                if data.starts_with(b"FGCU") { curves.extend(fgcu_words(data)); }
+                else { curves.extend_from_slice(data); }
             }
             at += len;
         }
@@ -1431,6 +1632,91 @@ let encoded=self.frame_scene.encode_with_curves(scene,Some(&fields),self.geo_rev
         let parsed = engine.parse_options(json!({"pageId":"p","width":96,"height":64,"view":{"x":0.25,"y":0.125,"zoom":0.8},"rasterProfile":"figmaSubpixel"})).unwrap();
         let png = engine.render_png(&parsed).unwrap();
         assert_eq!(fresh.render_png(&fresh.parse_options(json!({"pageId":"p","width":96,"height":64,"view":{"x":0.25,"y":0.125,"zoom":0.8},"rasterProfile":"figmaSubpixel"})).unwrap()).unwrap(), png);
+    }
+    #[test]
+    fn lane_permutation_restores_every_curve_byte() {
+        let mut bytes = Vec::new();
+        for word in 0..5_000u16 {
+            bytes.extend((word.wrapping_mul(17) ^ 0x15a).to_le_bytes());
+        }
+        let original = bytes.clone();
+        lane_plane(&mut bytes);
+        assert_ne!(bytes, original);
+        let mut restored = vec![0u8; bytes.len()];
+        unlane_unplane(&bytes, &mut restored);
+        assert_eq!(restored, original);
+    }
+    fn packet_records_lanes(packet: &[u8]) -> bool {
+        let packet = open_packet(packet);
+        if word_at(&packet, 4) == 3 { return true }
+        let version = word_at(&packet, 4);
+        let start = (24 + word_at(&packet, 8) + 3) & !3;
+        let inline_wire = if version == 2 || version == 3 { (word_at(&packet, 16) * 2 + 3) & !3 } else { word_at(&packet, 16) * 4 };
+        let mut at = start + word_at(&packet, 12) * 4 + inline_wire;
+        if version == 3 { at += read_lane_directory(&packet[at..]).map(|(n, _)| n).unwrap_or(0); }
+        while at + 9 <= packet.len() {
+            let kind = packet[at + 4];
+            let len = word_at(&packet, at + 5);
+            if kind == 4 && packet[at + 9..].starts_with(b"FGCU") && word_at(&packet, at + 13) == 2 { return true }
+            at += 9 + len;
+        }
+        false
+    }
+    #[test]
+    fn rectangles_keep_interleaved_curves_and_large_polygons_record_lanes() {
+        let mut rect_nodes = serde_json::Map::new();
+        let mut children = Vec::new();
+        for index in 0..12 {
+            let id = format!("r{index}");
+            children.push(id.clone());
+            rect_nodes.insert(id.clone(), json!({"id":id,"kind":"rectangle","width":40,"height":24,
+                "transform":[1,0,0,1,(index%4)*48,(index/4)*30],
+                "fills":[{"kind":"solid","color":"#2244bb"}],
+                "strokes":[{"width":1.25,"paint":{"kind":"solid","color":"#102030"}}]}));
+        }
+        rect_nodes.insert("board".into(), json!({"id":"board","kind":"frame","width":220,"height":120,"clip":true,
+            "blend":"pass-through","transform":[1,0,0,1,8,8],"children":children}));
+        let rect_doc = json!({"schemaVersion":20,"id":"rects","name":"rects",
+            "pages":[{"id":"p","name":"p","background":"#ffffff","children":["board"]}],"nodes":rect_nodes});
+        let rect_options = json!({"pageId":"p","width":180,"height":120,"view":{"x":0.25,"y":0.125,"zoom":0.8},"rasterProfile":"analytic",
+            "captureViewport":{"x":0,"y":0,"w":180,"h":120}});
+        let mut rects = crate::Engine::new();
+        rects.load_document(&rect_doc.to_string()).unwrap();
+        rects.bind_frame_scene_scope("pose-packet").unwrap();
+        let rect_plain = rects.compile_gpu_packet_request(&pose_request(&rect_options, true, false, None)).unwrap();
+        let rect_packed = rects.compile_gpu_packet_request(&pose_request_with(&rect_options, true, true, None, true)).unwrap();
+        assert!(!packet_records_lanes(&rect_packed), "small rectangle curves stay interleaved");
+        assert_eq!(expand_curve_words(&rect_packed), expand_curve_words(&rect_plain));
+
+        let mut nodes = serde_json::Map::new();
+        let mut boards = Vec::new();
+        for board_index in 0..2 {
+            let board = format!("board-{board_index}");
+            boards.push(board.clone());
+            let mut children = Vec::new();
+            for index in 0..3 {
+                let id = format!("shape-{board_index}-{index}");
+                children.push(id.clone());
+                nodes.insert(id.clone(), json!({"id":id,"kind":"polygon","points":9,"width":200,"height":280,
+                    "transform":[1,0,0,1,index as f64 * 36. + 3.37, 12.19],
+                    "fills":[{"kind":"solid","color":"#2244bb"}],
+                    "strokes":[{"width":1.25,"paint":{"kind":"solid","color":"#102030"}}]}));
+            }
+            nodes.insert(board.clone(), json!({"id":board,"kind":"frame","width":900,"height":700,"clip":true,
+                "blend":"pass-through","transform":[1,0,0,1,board_index*760,40],"children":children}));
+        }
+        let doc = json!({"schemaVersion":20,"id":"lanes","name":"lanes",
+            "pages":[{"id":"p","name":"p","background":"#ffffff","children":boards}],"nodes":nodes});
+        let options = json!({"pageId":"p","width":640,"height":480,"view":{"x":0.25,"y":0.125,"zoom":0.8},"rasterProfile":"analytic",
+            "captureViewport":{"x":0,"y":0,"w":640,"h":480}});
+        let mut engine = crate::Engine::new();
+        engine.load_document(&doc.to_string()).unwrap();
+        engine.bind_frame_scene_scope("pose-packet").unwrap();
+        let plain = engine.compile_gpu_packet_request(&pose_request(&options, true, false, None)).unwrap();
+        let packed = engine.compile_gpu_packet_request(&pose_request_with(&options, true, false, None, true)).unwrap();
+        assert!(packet_records_lanes(&packed), "large polygon curves record lanes");
+        assert_eq!(expand_curve_words(&packed), expand_curve_words(&plain));
+        assert!(packed.len() < plain.len(), "packed {} plain {}", packed.len(), plain.len());
     }
     #[test] fn host_memory_policy_replaces_the_fixed_32_mib_resource_ceiling(){
         let mut context=FrameSceneContext::default();context.bind("host-capacity");
