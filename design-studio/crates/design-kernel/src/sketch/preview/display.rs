@@ -561,6 +561,11 @@ impl Projection<'_> {
                 for stroke in &mut n.strokes { stroke.align = "center".into(); }
             }
         }
+        if matches!(class, "artboard" | "symbolMaster")
+            && self.source.uses_legacy_transparent_artboards()
+        {
+            n.fills.clear();
+        }
         if class == "artboard" {
             n.clip = true;
             if yes(&v, "hasBackgroundColor", false) {
@@ -573,6 +578,14 @@ impl Projection<'_> {
             ) {
                 n.fills.insert(0, solid(format!("{id}:background"), "#ffffff".into()));
             }
+        } else if class == "symbolMaster"
+            && yes(&v, "hasBackgroundColor", false)
+            && v.get("backgroundColor").is_some_and(Value::is_object)
+        {
+            n.fills.insert(
+                0,
+                solid(format!("{id}:background"), color(&v["backgroundColor"])?),
+            );
         }
         if class == "slice" {
             n.fills.clear();
