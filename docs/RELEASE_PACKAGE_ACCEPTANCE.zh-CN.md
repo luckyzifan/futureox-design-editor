@@ -355,3 +355,9 @@ node frontend/design-desktop/scripts/release-desktop-session.mjs \
 Linux deb 用 `release-desktop-session.mjs` 做了 `dpkg --root` 安装并跑完打开、导航、编辑、撤销、自动保存、关闭重开和原生导出。退出码 0，`packageFlow` 是 `executed_unsigned_release`，`releaseAcceptance` 仍是 `not_closed`。macOS DMG 和 Windows ZIP 的安装与启动是 `NOT_RUN`。签名、公证和 Authenticode 是 `NOT_RUN`。硬件 GPU 是 `NOT_RUN`。
 
 同一批字节重新生成了组件清单。Linux 与 macOS 清单和已提交文件一致。Windows x64 清单是 [release-component-inventory-0.0.0.1-win32-x64.json](publication/release-component-inventory-0.0.0.1-win32-x64.json)。三份包的 `--require-package` 都因许可缺口退出 1。命令、哈希和缺口表见 [2026-11-29 安装包验收](verification/RELEASE_ACCEPTANCE_20261129.zh-CN.md)。
+
+## 2026-11-30 同一份 deb 的复跑
+
+在 Ubuntu 24.04 x64 上再次核对三个安装包的 `SHA256SUMS.txt`，并用 `release-desktop-session.mjs` 对 Linux deb 复跑桌面流程。退出码 0，`packageFlow` 是 `executed_unsigned_release`，`releaseAcceptance` 仍是 `not_closed`。macOS DMG 和 Windows ZIP 的安装与启动是 `NOT_RUN`。签名、公证和 Authenticode 是 `NOT_RUN`。
+
+已安装可执行文件上的外部客户端结果见 [2026-11-30 安装包验收](verification/RELEASE_ACCEPTANCE_20261130.zh-CN.md)。Claude Code 只完成握手。Codex 和 Kimi CLI 完成握手、读取和编辑，截图失败。Kimi Code CLI 和 DeepSeek Harness 的六步是 `NOT_RUN`。没有重新生成组件清单。安装树里仍然没有 `project-license`、`profiling` 或 `spirv` 许可路径。

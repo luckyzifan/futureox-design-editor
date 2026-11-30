@@ -73,3 +73,5 @@ HTTP 客户端可从「复制连接详情」取 **原样的 `figmaMcp.url`**，�
 | DSH | 本机未找到可启动的客户端。 |
 
 2026-11-29 在 Linux 云端机器上安装了同一份 `v0.0.0.1` deb，并让包内 stdio 适配器完成读取、编辑、截图、撤销和停用后拒绝。这台机器没有 Claude Code、Codex、Kimi 或 DSH，这些客户端的六步是 `NOT_RUN`。DMG 与 ZIP 没有在这台机器上启动。记录见 [2026-11-29 安装包验收](verification/RELEASE_ACCEPTANCE_20261129.zh-CN.md)。
+
+2026-11-30 在另一台 Ubuntu 24.04 x64 上对同一份 deb 复跑了桌面流程，并对已安装可执行文件跑了本机装上的客户端。Claude Code 2.1.332 的 `mcp get` 握手通过，其余五步是 `NOT_RUN`。Codex CLI 0.172.0 和 Kimi CLI 1.47.0 完成了握手、读取和编辑；截图失败，撤销是 `NOT_RUN`，停用后旧配置被拒绝。Kimi Code CLI 2.8.1 和 DeepSeek Harness 0.2.2-rc.5 没有在安装包上完成六步。DMG 与 ZIP 没有启动。记录见 [2026-11-30 安装包验收](verification/RELEASE_ACCEPTANCE_20261130.zh-CN.md)。
