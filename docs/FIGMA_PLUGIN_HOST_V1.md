@@ -1,6 +1,6 @@
 # Futureox Design Figma plugin host (v1)
 
-This host runs a documented subset of the Figma Plugin API against the open Futureox document. It is a local editor feature. It is not Figma, not a Figma account, and not an MCP `use_figma` eval tool.
+This host runs a documented subset of the Figma Plugin API against the open Futureox document. It is a local editor feature. It is not Figma and not a Figma account. The Plugins panel and MCP `use_figma` both run this host. `use_figma` is the Futureox tool of that name; it does not call the official Figma remote MCP service, and the MCP process does not eval the source.
 
 ## Run the sample
 

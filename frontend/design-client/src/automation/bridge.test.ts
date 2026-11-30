@@ -108,6 +108,60 @@ describe('live renderer automation bridge', () => {
     }
     expect(capture).not.toHaveBeenCalled()
   })
+  it('runs use_figma Plugin API code through plugin.run without advertising that method', async () => {
+    const f = fixture()
+    const registration = f.register.mock.calls[0][0] as { methods: Array<{ name: string }> }
+    expect(registration.methods.some(method => method.name === 'plugin.run')).toBe(false)
+    const caps = await f.send({ ...f.envelope('write'), kind: 'capabilities' }) as { capabilities: { methods: Array<{ name: string }> } }
+    expect(caps.capabilities.methods.some(method => method.name === 'plugin.run')).toBe(false)
+    const fileKey = 'a'.repeat(32)
+    const secret = 'PLUGIN_SOURCE_SENTINEL_9f3c'
+    const code = `
+      const rect = figma.createRectangle()
+      const sourceMarker = '${secret}'
+      void sourceMarker
+      rect.name = 'MCP card'
+      rect.resize(120, 40)
+      rect.x = 100
+      rect.y = 200
+      figma.currentPage.selection = [rect]
+      figma.closePlugin('placed')
+    `
+    const denied = await f.call('plugin.run', { code, description: 'Place a card', fileKey })
+    expect(denied).toMatchObject({ ok: false, error: { code: 'PERMISSION_DENIED' } })
+    expect(Object.values(f.editor.state.doc.nodes).some(node => node.name === 'MCP card')).toBe(false)
+    const revision = f.editor.state.version
+    const placed = await f.call('plugin.run', { code, description: 'Place a card', fileKey }, 'write')
+    expect(placed.ok).toBe(true)
+    if (!placed.ok) return
+    expect(placed.method).toBe('use_figma')
+    expect(placed.result).toMatchObject({ closeMessage: 'placed', fileKey })
+    expect(JSON.stringify(placed.result)).not.toContain('createRectangle')
+    expect(JSON.stringify(placed.result)).not.toContain(secret)
+    const card = Object.values(f.editor.state.doc.nodes).find(node => node.name === 'MCP card')
+    expect(card?.transform.slice(4)).toEqual([100, 200])
+    expect(f.editor.state.version).toBeGreaterThan(revision)
+    expect(JSON.stringify(f.recordEdit.mock.calls)).not.toContain('createRectangle')
+    expect(JSON.stringify(f.recordEdit.mock.calls)).not.toContain(secret)
+    const blockedRevision = f.editor.state.version
+    const blocked = await f.call('plugin.run', { code: 'figma.loadAllPagesAsync()', description: 'Blocked call', fileKey }, 'write')
+    expect(blocked).toMatchObject({ ok: false, method: 'use_figma', error: { code: 'unsupported_api' } })
+    expect(f.editor.state.version).toBe(blockedRevision)
+    expect((await f.call('history.undo', {}, 'write')).ok).toBe(true)
+    expect(Object.values(f.editor.state.doc.nodes).some(node => node.name === 'MCP card')).toBe(false)
+    const base = f.envelope('write')
+    const stale = await f.send({ ...base, request: { method: 'plugin.run', params: { code, description: 'Place a card', fileKey }, documentId: base.documentId, session: base.session, expectedRevision: 999 } })
+    expect(stale).toMatchObject({ ok: false, error: { code: 'STALE_REVISION' } })
+    expect(Object.values(f.editor.state.doc.nodes).some(node => node.name === 'MCP card')).toBe(false)
+    const invalid = await f.call('plugin.run', { code: '   ', description: 'Place a card', fileKey }, 'write')
+    expect(invalid).toMatchObject({ ok: false, error: { code: 'INVALID_PARAMS' } })
+    const extra = await f.call('plugin.run', { code, description: 'Place a card', fileKey, operations: [] }, 'write')
+    expect(extra).toMatchObject({ ok: false, error: { code: 'INVALID_PARAMS' } })
+    const missingRevision = f.envelope('write')
+    const missing = await f.send({ ...missingRevision, request: { method: 'plugin.run', params: { code, description: 'Place a card', fileKey }, documentId: missingRevision.documentId, session: missingRevision.session } })
+    expect(missing).toMatchObject({ ok: false, error: { code: 'REVISION_REQUIRED' } })
+    expect(Object.values(f.editor.state.doc.nodes).some(node => node.name === 'MCP card')).toBe(false)
+  })
 })
 
 describe('preview lifecycle and truthful capabilities', () => {

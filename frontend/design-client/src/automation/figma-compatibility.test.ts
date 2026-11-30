@@ -2,6 +2,7 @@ import { expect, it } from 'vitest'
 import { Editor } from '../engine'
 import { blank } from '../model'
 import { runUseFigmaCode } from '../plugins/use-figma'
+import { attachDesktopAutomation, type DesktopAutomationRequest, type DesktopAutomationTransport } from './bridge'
 import { createEditorDesignAutomation } from './index'
 // @ts-expect-error The dependency-free stdio adapter is native JavaScript.
 import { FigmaFacade, fileKeyForDocument, spokenNodeId } from '../../../design-mcp/src/figma-facade.mjs'
@@ -46,4 +47,54 @@ it('runs use_figma plugin code through the real editor and returns React context
     expect(undone.ok).toBe(true)
     expect(Object.values(editor.state.doc.nodes).some(node => node.name === 'MCP card')).toBe(false)
   } finally { api.dispose(); editor.dispose() }
+})
+
+it('sends use_figma through the renderer bridge, which runs the code on the open document', async () => {
+  const editor = new Editor(blank('Local MCP'))
+  const api = createEditorDesignAutomation(editor)
+  let receive: ((value: DesktopAutomationRequest) => void) | undefined
+  const waiters = new Map<string, (value: unknown) => void>()
+  let serial = 0
+  const transport = {
+    register: async () => undefined,
+    respond: async (value: { requestId: string; result?: unknown; error?: { code: string; message: string } }) => {
+      waiters.get(value.requestId)?.(value.error ? { ok: false, error: value.error } : value.result)
+    },
+    recordEdit: async () => ({ accepted: true }),
+    onRequest: (callback: typeof receive) => { receive = callback; return () => { receive = undefined } },
+    onCancel: () => () => {},
+  } as unknown as DesktopAutomationTransport
+  const detach = attachDesktopAutomation(editor, transport, { api })
+  const execute = (request: AutomationRequest): Promise<AutomationResponse> => {
+    const requestId = `facade-${++serial}`
+    const payload: DesktopAutomationRequest = {
+      requestId, kind: 'execute', sessionId: 'local-session', scope: 'write',
+      documentId: editor.state.doc.id, session: editor.sessionGeneration, deadline: Date.now() + 15_000, request,
+    }
+    const promise = new Promise<AutomationResponse>(resolve => waiters.set(requestId, resolve as (value: unknown) => void))
+    receive!(payload)
+    return promise
+  }
+  const facade = new FigmaFacade({
+    methods: api.methods(), pluginRun: true, assetBaseUrl: 'http://127.0.0.1:9', execute,
+    target: { documentId: editor.state.doc.id, session: editor.sessionGeneration },
+  })
+  try {
+    const fileKey = fileKeyForDocument(editor.state.doc.id)
+    const placed = await facade.callTool('use_figma', {
+      fileKey, description: 'Place a card',
+      code: "const rect = figma.createRectangle()\nrect.name = 'Facade card'\nrect.resize(80, 24)\nfigma.closePlugin('placed')",
+    })
+    expect(placed).toMatchObject({ ok: true })
+    if (!placed.ok) return
+    expect(placed.method).toBe('use_figma')
+    expect(placed.result).toMatchObject({ closeMessage: 'placed' })
+    expect(Object.values(editor.state.doc.nodes).some(node => node.name === 'Facade card')).toBe(true)
+    const revision = editor.state.version
+    const blocked = await facade.callTool('use_figma', { fileKey, description: 'Blocked', code: 'figma.createImageAsync("https://example.com/a.png")' })
+    expect(blocked.ok).toBe(false)
+    if (blocked.ok) return
+    expect(blocked.error.code).toBe('unsupported_api')
+    expect(editor.state.version).toBe(revision)
+  } finally { detach(); api.dispose(); editor.dispose() }
 })
