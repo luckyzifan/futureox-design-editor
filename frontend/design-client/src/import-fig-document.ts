@@ -494,22 +494,33 @@ export function importFigVariableNodes(doc: DesignDocument, records: Map<string,
       const node = doc.nodes[ids.get(source) || '']
       if (!node) continue
       const seen = new Set<string>()
-      for (const entry of record.variableConsumptionMap?.entries || []) {
-        const path = VARIABLE_FIELDS[String(entry?.variableField || '')]
-        if (!path) {
-          if (entry?.variableField) unsupportedField = true
-          continue
+      const bindEntries = (entries: FigRecord[] | undefined, strict: boolean) => {
+        for (const entry of entries || []) {
+          const data = entry?.variableData
+          const value = data?.value
+          // parameterConsumptionMap also stores component-property refs.
+          if (data?.dataType === 'PROP_REF' || value?.propRefValue || (!strict && !value)) continue
+          const path = VARIABLE_FIELDS[String(entry?.variableField || '')]
+          if (!path) {
+            if (entry?.variableField) unsupportedField = true
+            continue
+          }
+          if (seen.has(path)) continue
+          const target = aliasTarget(value, keyToId, known)
+          const variable = target ? systemDoc.variables[target] : undefined
+          if (!target || !variable || !figBindingAccepts(path, variable.kind)) {
+            if (!strict && !(value?.alias || value?.variableAlias)) continue
+            unsupportedField = true
+            continue
+          }
+          seen.add(path)
+          node.bindings = { ...node.bindings, [path]: target }
         }
-        if (seen.has(path)) continue
-        seen.add(path)
-        const target = aliasTarget(entry?.variableData?.value, keyToId, known)
-        const variable = target ? systemDoc.variables[target] : undefined
-        if (!target || !variable || !figBindingAccepts(path, variable.kind)) {
-          unsupportedField = true
-          continue
-        }
-        node.bindings = { ...node.bindings, [path]: target }
       }
+      // Current files put the same variable alias on either map. The older
+      // map wins when both name one property.
+      bindEntries(record.variableConsumptionMap?.entries, true)
+      bindEntries(record.parameterConsumptionMap?.entries, false)
       for (const [key, stroke] of [['fillPaints', false], ['strokePaints', true]] as const) {
         const paints = record[key]
         if (!Array.isArray(paints)) continue

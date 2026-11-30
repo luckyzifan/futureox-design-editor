@@ -1143,11 +1143,29 @@ fn alias_id(
         .get("assetRef")
         .and_then(|reference| str_of(reference, "key"))
         .filter(|key| !key.is_empty())
+        && let Some(id) = key_to_id.get(key)
     {
-        return key_to_id.get(key).cloned();
+        return Some(id.clone());
     }
-    let id = guid_string(alias);
+    // VariableID stores the target guid one level down. A publish key that
+    // does not match still falls through to that guid.
+    let id = super::reference_guid(alias);
     (id != "fig-0-0" && ids.contains(&id)).then_some(id)
+}
+
+fn variable_alias_value(entry: &Value) -> Option<&Value> {
+    entry.get("variableData").and_then(|data| data.get("value"))
+}
+
+fn component_property_reference(entry: &Value) -> bool {
+    let Some(data) = entry.get("variableData") else {
+        return false;
+    };
+    str_of(data, "dataType") == Some("PROP_REF")
+        || data
+            .get("value")
+            .and_then(|value| value.get("propRefValue"))
+            .is_some()
 }
 
 fn executable_variable_field(field: &str) -> Option<&'static str> {
@@ -1167,6 +1185,59 @@ fn executable_variable_field(field: &str) -> Option<&'static str> {
     })
 }
 
+fn bind_map_entries(
+    doc: &Document,
+    id: &str,
+    entries: &[Value],
+    strict: bool,
+    key_to_id: &BTreeMap<String, String>,
+    ids: &BTreeSet<String>,
+    seen: &mut BTreeSet<&'static str>,
+    unsupported: &mut bool,
+    updates: &mut Vec<(String, String, String)>,
+) {
+    for entry in entries {
+        // parameterConsumptionMap also carries component-property refs.
+        // Those are not variable aliases and must not count as a dropped binding.
+        if component_property_reference(entry) || (!strict && variable_alias_value(entry).is_none())
+        {
+            continue;
+        }
+        let field = str_of(entry, "variableField").unwrap_or("");
+        let Some(path) = executable_variable_field(field) else {
+            if !field.is_empty() {
+                *unsupported = true;
+            }
+            continue;
+        };
+        if seen.contains(path) {
+            continue;
+        }
+        let Some(target) =
+            variable_alias_value(entry).and_then(|value| alias_id(value, key_to_id, ids))
+        else {
+            *unsupported = true;
+            continue;
+        };
+        let kind_matches = doc
+            .design_system
+            .as_ref()
+            .and_then(|system| system.variables.get(&target))
+            .is_some_and(|variable| {
+                crate::design_system::binding_accepts(path, variable.kind.as_str())
+            });
+        if !kind_matches {
+            *unsupported = true;
+            continue;
+        }
+        seen.insert(path);
+        updates.push((id.to_string(), path.to_string(), target));
+    }
+}
+
+/// `variableConsumptionMap` is the older scalar map. Current files also put
+/// the same variable aliases on `parameterConsumptionMap`, next to component
+/// property refs. A text binding lives in whichever map the file wrote.
 fn bind_consumed_variables(
     doc: &mut Document,
     records: &BTreeMap<String, Value>,
@@ -1180,45 +1251,29 @@ fn bind_consumed_variables(
         if !doc.nodes.contains_key(id) {
             continue;
         }
-        let Some(entries) = record
-            .get("variableConsumptionMap")
-            .and_then(|map| map.get("entries"))
-            .and_then(Value::as_array)
-        else {
-            continue;
-        };
         let mut seen = BTreeSet::new();
-        for entry in entries {
-            let field = str_of(entry, "variableField").unwrap_or("");
-            let Some(path) = executable_variable_field(field) else {
-                if !field.is_empty() {
-                    unsupported = true;
-                }
-                continue;
-            };
-            if !seen.insert(path) {
-                continue;
-            }
-            let Some(target) = entry
-                .get("variableData")
-                .and_then(|data| data.get("value"))
-                .and_then(|value| alias_id(value, key_to_id, ids))
+        for (key, strict) in [
+            ("variableConsumptionMap", true),
+            ("parameterConsumptionMap", false),
+        ] {
+            let Some(entries) = record
+                .get(key)
+                .and_then(|map| map.get("entries"))
+                .and_then(Value::as_array)
             else {
-                unsupported = true;
                 continue;
             };
-            let kind_matches = doc
-                .design_system
-                .as_ref()
-                .and_then(|system| system.variables.get(&target))
-                .is_some_and(|variable| {
-                    crate::design_system::binding_accepts(path, variable.kind.as_str())
-                });
-            if !kind_matches {
-                unsupported = true;
-                continue;
-            }
-            updates.push((id.clone(), path.to_string(), target));
+            bind_map_entries(
+                doc,
+                id,
+                entries,
+                strict,
+                key_to_id,
+                ids,
+                &mut seen,
+                &mut unsupported,
+                &mut updates,
+            );
         }
     }
     for (id, path, target) in updates {
