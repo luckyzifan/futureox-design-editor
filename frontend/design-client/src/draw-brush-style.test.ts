@@ -2,7 +2,13 @@ import { expect, test, afterEach } from 'vitest'
 import { Editor } from './engine'
 import { blank, uid, validateDocument } from './model'
 import { freehandNode, defaultBrush, defaultPencil, type PencilSettings } from './freehand'
-import { brushPreviewSettings } from './draw-brush-style'
+import {
+  brushPreviewSettings,
+  DRAW_BRUSH_SCATTER_PRESETS,
+  DRAW_BRUSH_STRETCH_PRESETS,
+  type DrawBrushStyle,
+  type BrushDirection,
+} from './draw-brush-style'
 import { kernelSvgPaths } from './kernel/picking'
 import { encodeDocumentBinary, decodeDocumentBinary } from './kernel/binfmt'
 import { validate_document_json } from './generated/design-kernel/design_kernel'
@@ -23,14 +29,14 @@ const curved = [
   { x: 140, y: 96, pressure: 0.7 },
 ]
 
-function settings(style?: 'heist' | 'bubblegum', width = 16): PencilSettings {
-  return { ...defaultBrush(), width, color: '#7451ca', ...(style ? { style } : {}) }
+function settings(style?: DrawBrushStyle, width = 16, direction?: BrushDirection): PencilSettings {
+  return { ...defaultBrush(), width, color: '#7451ca', ...(style ? { style } : {}), ...(direction ? { direction } : {}) }
 }
 
-function commit(samples: typeof straight, style: 'heist' | 'bubblegum', width = 16) {
+function commit(samples: typeof straight, style: DrawBrushStyle, width = 16, direction?: BrushDirection) {
   const editor = new Editor(blank())
   editors.push(editor)
-  const draft = freehandNode(uid(), samples, settings(style, width), 1, 'brush')
+  const draft = freehandNode(uid(), samples, settings(style, width, direction), 1, 'brush')
   editor.addFreehand(draft)
   const node = editor.state.doc.nodes[draft.id]
   expect(node, style).toBeDefined()
@@ -76,29 +82,33 @@ test('an ordinary tight freehand curve with Stretch Heist commits a layer', () =
   expect(editor.state.doc.nodes[plain.id].strokes[0].width).toBe(12)
 })
 
-test('gesture preview keeps the centerline and the commit applies the selected family', () => {
-  const live = settings('bubblegum')
+test('gesture preview renders the live Draw brush style, direction, and pressure widthProfile', () => {
+  const live = settings('bubblegum', 16, 'backward')
   const preview = brushPreviewSettings(live)
-  expect(preview.style).toBeUndefined()
-  expect(live.style).toBe('bubblegum')
+  expect(preview.style).toBe('bubblegum')
+  expect(preview.direction).toBe('backward')
   const previewNode = freehandNode(uid(), curved, preview, 1, 'brush')
-  expect(previewNode.vectorBrush).toBeUndefined()
-  expect(previewNode.strokes[0].visible).toBe(true)
+  expect(previewNode.vectorBrush?.mode).toBe('scatter')
+  expect(previewNode.vectorBrush?.direction).toBe('backward')
+  expect(previewNode.strokes[0].visible).toBe(false)
   expect(previewNode.strokes[0].widthProfile?.length).toBeGreaterThan(0)
   const committed = freehandNode(uid(), curved, live, 1, 'brush')
-  expect(committed.vectorBrush!.mode).toBe('scatter')
-  expect(committed.strokes[0].widthProfile).toBeUndefined()
+  expect(committed.vectorBrush).toEqual(previewNode.vectorBrush)
+  expect(committed.strokes[0].widthProfile).toEqual(previewNode.strokes[0].widthProfile)
   expect(committed.network).toEqual(previewNode.network)
 })
 
-test('the same straight and curved strokes switch between Stretch Heist and Scatter Bubblegum', () => {
+test('measured Stretch and Scatter presets commit cleanly with direction and pressure modulation', () => {
   const heistStraight = commit(straight, 'heist')
+  const heistBackward = commit(straight, 'heist', 16, 'backward')
   const gumStraight = commit(straight, 'bubblegum')
   const heistCurved = commit(curved, 'heist')
   const gumCurved = commit(curved, 'bubblegum')
   expect(heistStraight.node.network).toEqual(gumStraight.node.network)
   expect(heistCurved.node.network).toEqual(gumCurved.node.network)
   expect(heistStraight.node.vectorBrush).toMatchObject({ mode: 'stretch', width: 16 })
+  expect(heistBackward.node.vectorBrush).toMatchObject({ mode: 'stretch', direction: 'backward', width: 16 })
+  expect(heistStraight.fill).not.toBe(heistBackward.fill)
   expect(gumStraight.node.vectorBrush).toMatchObject({ mode: 'scatter', width: 16 })
   expect(heistCurved.node.vectorBrush!.mode).toBe('stretch')
   expect(gumCurved.node.vectorBrush!.mode).toBe('scatter')
@@ -106,16 +116,19 @@ test('the same straight and curved strokes switch between Stretch Heist and Scat
   expect(gumStraight.node.vectorBrush!.source.vertices[0].id.startsWith('draw-bubblegum-')).toBe(true)
   expect(heistStraight.fill).not.toBe(gumStraight.fill)
   expect(heistCurved.fill).not.toBe(gumCurved.fill)
-  expect(heistStraight.fill.match(/M/g)?.length).toBe(1)
-  expect(heistCurved.fill.match(/M/g)?.length).toBe(1)
-  expect((gumStraight.fill.match(/M/g) ?? []).length).toBeGreaterThan(1)
-  expect((gumCurved.fill.match(/M/g) ?? []).length).toBeGreaterThan(1)
+  expect((heistStraight.fill.match(/M/g) ?? []).length).toBeGreaterThanOrEqual(8)
+  expect((gumStraight.fill.match(/M/g) ?? []).length).toBeGreaterThan(20)
   expect(heistStraight.node.fills[0].color).toBe('#7451ca')
   expect(heistStraight.node.strokes[0].width).toBe(16)
   expect(heistStraight.node.strokes[0].visible).toBe(false)
-  expect(heistStraight.node.strokes[0].widthProfile).toBeUndefined()
+  expect(heistCurved.node.strokes[0].widthProfile?.length).toBeGreaterThan(0)
   expect(heistStraight.node.name).toBe('Heist')
   expect(gumStraight.node.name).toBe('Bubblegum')
+  for (const preset of [...DRAW_BRUSH_STRETCH_PRESETS, ...DRAW_BRUSH_SCATTER_PRESETS]) {
+    const res = commit(curved, preset.id, 14)
+    expect(res.node.name).toBe(preset.label)
+    expect(res.fill.length).toBeGreaterThan(0)
+  }
   const plain = kernelSvgPaths(freehandNode(uid(), straight, defaultBrush(), 1, 'brush'))!
   expect(heistStraight.fill).not.toBe(plain.fill)
   expect(heistStraight.fill).not.toBe(plain.stroke)

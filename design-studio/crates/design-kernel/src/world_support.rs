@@ -72,7 +72,7 @@ fn local_bounds(n:&Node,fonts:&Fonts,output_only:bool)->Bounds {
     // geometry and descendants. This mode proves output only; a separate
     // demand planner MUST supply painter/backdrop inputs. Ordinary geometry
     // culling keeps its existing, stricter semantics.
-    if (n.mask&&!output_only)||n.effects.iter().any(|e|e.visible&&(!(matches!(e.kind.as_str(),"blur"|"shadow"|"inner-shadow"|"gaussian-blur"|"motion-blur")||output_only&&matches!(e.kind.as_str(),"background-blur"|"color-controls"))||e.gradient_blur.is_some()||e.glass.is_some()||e.texture.is_some()))||n.vector_brush.is_some()||n.path_offset!=0. {return Bounds::Unknown}
+    if (n.mask&&!output_only)||n.effects.iter().any(|e|e.visible&&(!(matches!(e.kind.as_str(),"blur"|"shadow"|"inner-shadow"|"gaussian-blur"|"motion-blur")||output_only&&matches!(e.kind.as_str(),"background-blur"|"color-controls"))||e.gradient_blur.is_some()||e.glass.is_some()||e.texture.is_some()))||n.vector_brush.is_some()||n.dynamic_stroke.is_some()||n.path_offset!=0. {return Bounds::Unknown}
     if n.kind=="text" {return fonts.node_path_shared(n).map_or(Bounds::Unknown,|p|path_bounds(&p))}
     if let Some(p)=&n.derived_path{return path_bounds(p)}
     if let Some(r)=crate::geometry_support::leaf_control_bounds(n,Transform::default()) {

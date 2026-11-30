@@ -77,11 +77,14 @@ const host = () => document.querySelector<HTMLElement>('[data-testid="canvas"]')
 function styleSelect() {
   return document.querySelector<HTMLSelectElement>('select[aria-label="笔触样式"], select[aria-label="Brush style"]')
 }
+function directionSelect() {
+  return document.querySelector<HTMLSelectElement>('select[aria-label="笔刷方向"], select[aria-label="Brush direction"]')
+}
 async function show() {
   await act(async () => { root.render(<Canvas editor={editor} />); for (let i = 0; i < 8; i++) await Promise.resolve() })
   host().focus()
 }
-async function choose(value: '' | 'heist' | 'bubblegum') {
+async function choose(value: '' | import('./draw-brush-style').DrawBrushStyle) {
   const select = styleSelect()
   expect(select).not.toBeNull()
   const doc = editor.state.doc
@@ -113,27 +116,46 @@ async function draw(points: Array<[number, number]>, shift = false) {
   await act(async () => pointer('pointerup', end[0], end[1], { shiftKey: shift }))
 }
 
-test('Figma brush toolbar lists Stretch Heist and Scatter Bubblegum before drawing; Sketch and the pencil do not', async () => {
+test('Figma brush toolbar lists measured Stretch and Scatter presets plus direction; Sketch and pencil do not', async () => {
   await show()
   await act(async () => { await dispatchEditorCommand(editor, 'set-tool-brush') })
   const select = styleSelect()
   expect(select).not.toBeNull()
+  expect(directionSelect()).toBeNull()
   expect([...select!.options].map(option => [option.value, option.text])).toEqual([
     ['', '基本'],
     ['heist', 'Heist'],
+    ['noir', 'Noir'],
+    ['slasher', 'Slasher'],
+    ['blockbuster', 'Blockbuster'],
     ['bubblegum', 'Bubblegum'],
+    ['shoegaze', 'Shoegaze'],
+    ['honky-tonk', 'Honky Tonk'],
+    ['screamo', 'Screamo'],
   ])
   expect([...select!.querySelectorAll('optgroup')].map(group => [group.label, [...group.querySelectorAll('option')].map(option => option.value)])).toEqual([
-    ['Stretch 笔触', ['heist']],
-    ['Scatter 笔触', ['bubblegum']],
+    ['Stretch 笔触', ['heist', 'noir', 'slasher', 'blockbuster']],
+    ['Scatter 笔触', ['bubblegum', 'shoegaze', 'honky-tonk', 'screamo']],
   ])
   expect(select!.value).toBe('')
   await act(async () => { interfacePreference.set({ locale: 'en' }) })
   expect(styleSelect()!.getAttribute('aria-label')).toBe('Brush style')
   expect([...styleSelect()!.querySelectorAll('optgroup')].map(group => group.label)).toEqual(['Stretch brushes', 'Scatter brushes'])
   await choose('heist')
+  expect(directionSelect()!.getAttribute('aria-label')).toBe('Brush direction')
+  await act(async () => {
+    directionSelect()!.value = 'backward'
+    directionSelect()!.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+  })
+  expect(editor.state.brush.direction).toBe('backward')
+  await act(async () => {
+    directionSelect()!.value = 'forward'
+    directionSelect()!.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+  })
+  expect(editor.state.brush.direction).toBeUndefined()
   await act(async () => { interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' }) })
   expect(styleSelect()).toBeNull()
+  expect(directionSelect()).toBeNull()
   expect(document.querySelector('input[aria-label="笔宽"]')).not.toBeNull()
   expect(editor.state.brush.style).toBe('heist')
   await act(async () => { interfacePreference.set({ uiMode: 'figma' }) })

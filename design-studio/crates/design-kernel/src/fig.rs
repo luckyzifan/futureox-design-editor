@@ -2185,11 +2185,16 @@ impl FigImporter {
             node.network = None;
         }
         if fig_type == "BRUSH" {
-            untranslated.push(format!("brushType={}", str_of(change, "brushType").unwrap_or("unknown")));
+            let btype = str_of(change, "brushType").unwrap_or("unknown");
+            if !matches!(btype, "STRETCH" | "SCATTER") {
+                untranslated.push(format!("brushType={btype}"));
+            }
             if node.vector_geometry.is_none() && node.network.is_none() {
                 untranslated.push(format!("Brush preset {:?} has no usable outline", node.name));
             }
         }
+        Self::import_dynamic_stroke(&mut node, change, untranslated);
+        Self::import_variable_width_points(&mut node, change, untranslated);
         Ok(node)
     }
 
@@ -2300,27 +2305,702 @@ impl FigImporter {
         Ok(Some((layer, children)))
     }
 
-    fn bake_brush_stroke(&self, node: &mut Node, change: &Value, notes: &mut Vec<String>) -> Option<(Option<Node>, Node)> {
+    fn import_dynamic_stroke(node: &mut Node, change: &Value, untranslated: &mut Vec<String>) {
+        let settings = if let Some(dyn_val) = change.get("dynamicStrokeSettings") {
+            Some(dyn_val)
+        } else if let Some(complex) = change.get("complexStrokeProperties") {
+            let entry = complex
+                .as_array()
+                .and_then(|arr| {
+                    arr.iter()
+                        .find(|item| matches!(str_of(item, "type"), None | Some("DYNAMIC")))
+                        .or_else(|| arr.first())
+                })
+                .unwrap_or(complex);
+            let inner = entry.get("dynamicStrokeSettings").unwrap_or(entry);
+            match str_of(entry, "type") {
+                None | Some("DYNAMIC") => Some(inner),
+                Some(other) => {
+                    untranslated.push(format!("complexStrokeProperties.type={other}"));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let Some(settings) = settings else { return; };
+        let frequency = f64_of(Some(settings), "frequency").clamp(0., 100.);
+        let wiggle = f64_of(Some(settings), "wiggle").clamp(0., 100.);
+        let smoothen = f64_of(Some(settings), "smoothen").clamp(0., 1.);
+        let seed = change
+            .get("strokeSeed")
+            .and_then(Value::as_u64)
+            .map(|v| (v ^ (v >> 32)) as u32);
+        let dyn_stroke = crate::vector_brush::DynamicStroke {
+            frequency,
+            wiggle,
+            smoothen,
+            seed,
+        };
+        if matches!(node.kind.as_str(), "text" | "slice")
+            || node.boolean_operation.is_some()
+            || dyn_stroke.validate().is_err()
+        {
+            untranslated.push("dynamicStrokeSettings requires a non-boolean vector or shape".into());
+            return;
+        }
+        node.dynamic_stroke = Some(dyn_stroke);
+    }
+
+    fn import_variable_width_points(node: &mut Node, change: &Value, untranslated: &mut Vec<String>) {
+        let Some(entries) = change
+            .get("variableWidthPoints")
+            .and_then(Value::as_array)
+            .filter(|v| !v.is_empty() && v.len() <= 512)
+        else {
+            return;
+        };
+        if node.strokes.is_empty() || node.kind == "text" {
+            return;
+        }
+        let seg_count = node
+            .network
+            .as_ref()
+            .map(|g| g.edges.len().max(1))
+            .unwrap_or_else(|| if node.kind == "ellipse" { 4 } else { 1 });
+        let multi_seg = seg_count > 1
+            && entries
+                .iter()
+                .any(|e| e.get("segmentId").and_then(Value::as_i64).unwrap_or(0) > 0);
+        let mut points: Vec<crate::stroke::WidthPoint> = entries
+            .iter()
+            .filter_map(|entry| {
+                let raw_pos = entry.get("position").and_then(Value::as_f64)?;
+                if !raw_pos.is_finite() {
+                    return None;
+                }
+                let seg = entry
+                    .get("segmentId")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0)
+                    .max(0) as usize;
+                let position = if multi_seg {
+                    ((seg.min(seg_count - 1) as f64 + raw_pos.clamp(0., 1.)) / seg_count as f64)
+                        .clamp(0., 1.)
+                } else {
+                    raw_pos.clamp(0., 1.)
+                };
+                let ascent = entry.get("ascent").and_then(Value::as_f64).unwrap_or(0.5);
+                let descent = entry.get("descent").and_then(Value::as_f64).unwrap_or(0.5);
+                Some(crate::stroke::WidthPoint {
+                    position,
+                    left: (ascent * 2.).clamp(0., 4.),
+                    right: (descent * 2.).clamp(0., 4.),
+                })
+            })
+            .collect();
+        if points.is_empty() {
+            return;
+        }
+        points.sort_by(|a, b| a.position.total_cmp(&b.position));
+        points.dedup_by(|b, a| (b.position - a.position).abs() < 1e-5);
+        if points.len() == 1 && points[0].position > 1e-4 && points[0].position < 1. - 1e-4 {
+            points.insert(
+                0,
+                crate::stroke::WidthPoint {
+                    position: 0.,
+                    left: 1.,
+                    right: 1.,
+                },
+            );
+            points.push(crate::stroke::WidthPoint {
+                position: 1.,
+                left: 1.,
+                right: 1.,
+            });
+        } else if let (Some(first), Some(last)) = (points.first().copied(), points.last().copied())
+            && first.position == 0.
+            && last.position == 1.
+            && ((first.left - last.left).abs() > 1e-9 || (first.right - last.right).abs() > 1e-9)
+        {
+            if let Ok((_, path)) = node.paths()
+                && path
+                    .commands
+                    .iter()
+                    .any(|c| matches!(c, crate::path::Command::Close))
+            {
+                let last_mut = points.last_mut().unwrap();
+                last_mut.left = first.left;
+                last_mut.right = first.right;
+            }
+        }
+        for stroke in &mut node.strokes {
+            stroke.width_profile = points.clone();
+        }
+        if node.validate_strokes().is_err() {
+            for stroke in &mut node.strokes {
+                stroke.width_profile.clear();
+            }
+            untranslated.push("variableWidthPoints requires an unbranched stroke path".into());
+        }
+    }
+
+    fn path_to_guide_network(path: &crate::path::Path, fill_rule: &str) -> Option<crate::scene::Network> {
+        use crate::path::Command;
+        let mut vertices = Vec::new();
+        let mut edges = Vec::new();
+        let add_vertex = |vertices: &mut Vec<crate::scene::Vertex>, p: crate::math::Point| -> usize {
+            let idx = vertices.len();
+            vertices.push(crate::scene::Vertex {
+                id: format!("v{idx}"),
+                x: p.x,
+                y: p.y,
+            });
+            idx
+        };
+        let mut start: Option<usize> = None;
+        let mut cur: Option<usize> = None;
+        for cmd in &path.commands {
+            if vertices.len() > 4096 || edges.len() > 4096 {
+                return None;
+            }
+            match *cmd {
+                Command::Move(p) => {
+                    let idx = add_vertex(&mut vertices, p);
+                    start = Some(idx);
+                    cur = Some(idx);
+                }
+                Command::Line(p) => {
+                    let from = cur?;
+                    let first = start?;
+                    let fp = vertices[first].point();
+                    let to = if (p - fp).length() <= 1e-9 && from != first {
+                        first
+                    } else {
+                        add_vertex(&mut vertices, p)
+                    };
+                    if from != to {
+                        edges.push(crate::scene::Edge {
+                            id: format!("e{}", edges.len()),
+                            from: format!("v{from}"),
+                            to: format!("v{to}"),
+                            c1: None,
+                            c2: None,
+                        });
+                    }
+                    cur = Some(to);
+                }
+                Command::Quad(ctrl, p) => {
+                    let from = cur?;
+                    let a_pt = vertices[from].point();
+                    let first = start?;
+                    let fp = vertices[first].point();
+                    let to = if (p - fp).length() <= 1e-9 && from != first {
+                        first
+                    } else {
+                        add_vertex(&mut vertices, p)
+                    };
+                    edges.push(crate::scene::Edge {
+                        id: format!("e{}", edges.len()),
+                        from: format!("v{from}"),
+                        to: format!("v{to}"),
+                        c1: Some(a_pt.lerp(ctrl, 2. / 3.)),
+                        c2: Some(p.lerp(ctrl, 2. / 3.)),
+                    });
+                    cur = Some(to);
+                }
+                Command::Cubic(c1, c2, p) => {
+                    let from = cur?;
+                    let first = start?;
+                    let fp = vertices[first].point();
+                    let to = if (p - fp).length() <= 1e-9 && from != first {
+                        first
+                    } else {
+                        add_vertex(&mut vertices, p)
+                    };
+                    edges.push(crate::scene::Edge {
+                        id: format!("e{}", edges.len()),
+                        from: format!("v{from}"),
+                        to: format!("v{to}"),
+                        c1: Some(c1),
+                        c2: Some(c2),
+                    });
+                    cur = Some(to);
+                }
+                Command::Arc {
+                    center,
+                    radius,
+                    start: a_start,
+                    sweep,
+                } => {
+                    let mut from = cur?;
+                    let first = start?;
+                    let fp = vertices[first].point();
+                    let steps = ((sweep.abs() / std::f64::consts::FRAC_PI_4).ceil().max(1.) as usize).min(64);
+                    let da = sweep / steps as f64;
+                    let alpha = 4. / 3. * (da * 0.25).tan();
+                    for step in 0..steps {
+                        let a0 = a_start + step as f64 * da;
+                        let a1 = a0 + da;
+                        let (s0, c0) = a0.sin_cos();
+                        let (s1, c1_ang) = a1.sin_cos();
+                        let p0 = crate::math::Point::new(center.x + radius.x * c0, center.y + radius.y * s0);
+                        let p3 = crate::math::Point::new(center.x + radius.x * c1_ang, center.y + radius.y * s1);
+                        let ctrl1 = crate::math::Point::new(p0.x - alpha * radius.x * s0, p0.y + alpha * radius.y * c0);
+                        let ctrl2 = crate::math::Point::new(p3.x + alpha * radius.x * s1, p3.y - alpha * radius.y * c1_ang);
+                        let to = if step + 1 == steps && (p3 - fp).length() <= 1e-6 && from != first {
+                            first
+                        } else {
+                            add_vertex(&mut vertices, p3)
+                        };
+                        edges.push(crate::scene::Edge {
+                            id: format!("e{}", edges.len()),
+                            from: format!("v{from}"),
+                            to: format!("v{to}"),
+                            c1: Some(ctrl1),
+                            c2: Some(ctrl2),
+                        });
+                        from = to;
+                    }
+                    cur = Some(from);
+                }
+                Command::Close => {
+                    let (from, to) = (cur?, start?);
+                    if from != to {
+                        edges.push(crate::scene::Edge {
+                            id: format!("e{}", edges.len()),
+                            from: format!("v{from}"),
+                            to: format!("v{to}"),
+                            c1: None,
+                            c2: None,
+                        });
+                    }
+                    cur = Some(to);
+                }
+                _ => return None,
+            }
+        }
+        if vertices.is_empty() || edges.is_empty() || vertices.len() > 4096 || edges.len() > 4096 {
+            return None;
+        }
+        Some(crate::scene::Network {
+            vertices,
+            edges,
+            fill_rule: if fill_rule == "evenodd" { "evenodd" } else { "nonzero" }.into(),
+            filled_faces: None,
+            curve_modes: None,
+        })
+    }
+
+    fn brush_source_network(&self, brush_node: &Node, brush_record: &Value) -> Option<crate::scene::Network> {
+        if brush_record
+            .get("fillPaints")
+            .and_then(Value::as_array)
+            .is_some_and(|paints| paints.iter().filter(|p| bool_of(p, "visible").unwrap_or(true)).count() > 1)
+        {
+            return None;
+        }
+        if let Some(entries) = brush_record.get("fillGeometry").and_then(Value::as_array)
+            && entries.len() > 1
+            && entries
+                .iter()
+                .any(|e| e.get("styleID").and_then(Value::as_u64).unwrap_or(0) != 0)
+        {
+            return None;
+        }
+        if let Some(geom) = &brush_node.vector_geometry {
+            if let Ok(net) = geom.network(4096)
+                && net.edges.len() <= 4096
+            {
+                return Some(net);
+            }
+            if let Ok((fill, _)) = geom.paths()
+                && let Some(net) = Self::path_to_guide_network(&fill, &geom.fill_rule)
+            {
+                return Some(net);
+            }
+        }
+        if let Some(net) = &brush_node.network
+            && net.vertices.len() <= 4096
+            && net.edges.len() <= 4096
+        {
+            return Some((**net).clone());
+        }
+        None
+    }
+
+    fn sanitize_brush_guide(mut net: crate::scene::Network) -> Option<crate::scene::Network> {
+        net.filled_faces = None;
+        let by_id: std::collections::HashMap<&str, crate::math::Point> = net
+            .vertices
+            .iter()
+            .map(|v| (v.id.as_str(), v.point()))
+            .collect();
+        let mut remap: std::collections::HashMap<String, String> = net
+            .vertices
+            .iter()
+            .map(|v| (v.id.clone(), v.id.clone()))
+            .collect();
+        let resolve = |id: &str, map: &std::collections::HashMap<String, String>| {
+            let mut cur = id;
+            for _ in 0..net.vertices.len() {
+                match map.get(cur) {
+                    Some(next) if next != cur => cur = next.as_str(),
+                    _ => break,
+                }
+            }
+            cur.to_string()
+        };
+        let mut clean_edges = Vec::with_capacity(net.edges.len());
+        for mut edge in net.edges {
+            let a = resolve(&edge.from, &remap);
+            let b = resolve(&edge.to, &remap);
+            let (Some(&pa), Some(&pb)) = (by_id.get(a.as_str()), by_id.get(b.as_str())) else {
+                return None;
+            };
+            let chord = (pb - pa).length();
+            let span = chord
+                .max(edge.c1.map_or(0., |c| (c - pa).length()))
+                .max(edge.c2.map_or(0., |c| (c - pb).length()));
+            if chord <= 1e-4 && span <= 4.0 {
+                if a != b {
+                    remap.insert(b, a);
+                }
+                continue;
+            }
+            edge.from = a;
+            edge.to = b;
+            clean_edges.push(edge);
+        }
+        if clean_edges.is_empty() {
+            return None;
+        }
+        let used: std::collections::HashSet<&str> = clean_edges
+            .iter()
+            .flat_map(|e| [e.from.as_str(), e.to.as_str()])
+            .collect();
+        net.vertices.retain(|v| used.contains(v.id.as_str()));
+        net.edges = clean_edges;
+        Some(net)
+    }
+
+    fn guide_network_for_brush(&self, node: &Node, change: &Value) -> Option<crate::scene::Network> {
+        let fig_type = str_of(change, "type").unwrap_or("");
+        if fig_type == "VECTOR" {
+            let vd = change.get("vectorData")?;
+            let blob_id = vd.get("vectorNetworkBlob").and_then(Value::as_u64)?;
+            if let Some(net) = &node.network
+                && net.vertices.len() <= 4096
+                && net.edges.len() <= 4096
+            {
+                return Self::sanitize_brush_guide((**net).clone());
+            }
+            let scale = vd
+                .get("normalizedSize")
+                .map(|size| {
+                    (
+                        positive_axis_scale(node.width, f64_of(Some(size), "x")),
+                        positive_axis_scale(node.height, f64_of(Some(size), "y")),
+                    )
+                })
+                .unwrap_or((1., 1.));
+            let blob = self.kiwi_blobs.get(blob_id as usize)?;
+            let decoded = crate::fig_geometry::decode_network_stroke(blob, scale.0, scale.1).ok()?;
+            if let Some(net) = decoded.network
+                && net.vertices.len() <= 4096
+                && net.edges.len() <= 4096
+            {
+                return Self::sanitize_brush_guide(net);
+            }
+            if let Some(geom) = decoded.vector_geometry
+                && let Ok((_, stroke_path)) = geom.paths()
+            {
+                return Self::path_to_guide_network(&stroke_path, "nonzero")
+                    .and_then(Self::sanitize_brush_guide);
+            }
+            return None;
+        }
+        if let Some(net) = &node.network
+            && net.vertices.len() <= 4096
+            && net.edges.len() <= 4096
+            && node.children.is_empty()
+        {
+            return Self::sanitize_brush_guide((**net).clone());
+        }
+        if matches!(node.kind.as_str(), "line" | "ellipse" | "rectangle" | "polygon" | "star")
+            && node.children.is_empty()
+        {
+            let mut plain = node.clone();
+            plain.dynamic_stroke = None;
+            plain.vector_brush = None;
+            let (_, stroke_path) = plain.paths().ok()?;
+            return Self::path_to_guide_network(&stroke_path, "nonzero")
+                .and_then(Self::sanitize_brush_guide);
+        }
+        None
+    }
+
+    fn try_parametric_brush_stroke(
+        &self,
+        node: &mut Node,
+        change: &Value,
+        brush_node: &Node,
+        brush_record: &Value,
+    ) -> Option<Vec<Node>> {
+        if node.strokes.len() != 1
+            || !node.children.is_empty()
+            || node.mask
+            || node.boolean_operation.is_some()
+            || change.get("inheritFillStyleID").is_some()
+        {
+            return None;
+        }
+        let btype = str_of(brush_record, "brushType")?;
+        if !matches!(btype, "STRETCH" | "SCATTER") {
+            return None;
+        }
+        let source = self.brush_source_network(brush_node, brush_record)?;
+        let guide = self.guide_network_for_brush(node, change)?;
+        let stroke = &node.strokes[0];
+        if !stroke.visible || stroke.width <= 0. {
+            return None;
+        }
+        let width = stroke.width.clamp(0.001, 10000.);
+        let seed = change
+            .get("strokeSeed")
+            .and_then(Value::as_u64)
+            .map(|v| (v ^ (v >> 32)) as u32)
+            .unwrap_or(1);
+        let direction = match change
+            .get("stretchStrokeSettings")
+            .and_then(|s| str_of(s, "orientation"))
+            .or_else(|| {
+                brush_record
+                    .get("stretchStrokeSettings")
+                    .and_then(|s| str_of(s, "orientation"))
+            }) {
+            Some("REVERSE") => Some("backward".into()),
+            Some("FORWARD") => Some("forward".into()),
+            _ => None,
+        };
+        let brush = if btype == "STRETCH" {
+            crate::vector_brush::VectorBrush {
+                source,
+                mode: "stretch".into(),
+                direction,
+                width,
+                spacing: 24.,
+                seed,
+                rotation: 0.,
+                rotation_variance: 0.,
+                scale_variance: 0.,
+                scatter: 0.,
+                follow_tangent: true,
+            }
+        } else {
+            let settings = change
+                .get("scatterStrokeSettings")
+                .or_else(|| brush_record.get("scatterStrokeSettings"));
+            let raw_gap = f64_of(settings, "gap");
+            let gap = if raw_gap > 0. { raw_gap } else { 0.5 };
+            let spacing = (width * gap).clamp(0.001, 1e7);
+            let scatter = (width * f64_of(settings, "wiggle").max(0.)).clamp(0., 10000.);
+            let rotation = f64_of(settings, "rotation")
+                .to_radians()
+                .clamp(-std::f64::consts::TAU, std::f64::consts::TAU);
+            let rotation_variance = f64_of(settings, "angularJitter")
+                .abs()
+                .to_radians()
+                .clamp(0., std::f64::consts::TAU);
+            let scale_variance = f64_of(settings, "sizeJitter").clamp(0., 0.99);
+            crate::vector_brush::VectorBrush {
+                source,
+                mode: "scatter".into(),
+                direction,
+                width,
+                spacing,
+                seed,
+                rotation,
+                rotation_variance,
+                scale_variance,
+                scatter,
+                follow_tangent: true,
+            }
+        };
+        if brush.validate().is_err()
+            || crate::vector_brush::node_paths(
+                &guide,
+                &brush,
+                &stroke.width_profile,
+                node.dynamic_stroke.as_ref(),
+                stroke.width,
+            )
+            .is_err()
+        {
+            return None;
+        }
+        let mut hidden_stroke = node.strokes.remove(0);
+        hidden_stroke.visible = false;
+        let brush_paint = hidden_stroke.paint.clone();
+        if node.fills.is_empty()
+            && matches!(
+                node.kind.as_str(),
+                "vector" | "line" | "ellipse" | "rectangle" | "polygon" | "star"
+            )
+        {
+            node.kind = "vector".into();
+            node.radii = [0.; 4];
+            node.smoothing = 0.;
+            node.arc = None;
+            node.corner_radius = 0.;
+            node.fills = vec![brush_paint];
+            node.strokes = vec![hidden_stroke];
+            node.network = Some(guide.into());
+            node.vector_geometry = None;
+            node.vector_brush = Some(Box::new(brush));
+            return Some(Vec::new());
+        }
+        let dyn_stroke = node.dynamic_stroke.take();
+        let mut fill = crate::facet::sample_node(&format!("{}:brush-fill", node.id), &node.kind);
+        fill.name = "Original fill".into();
+        fill.width = node.width;
+        fill.height = node.height;
+        fill.radii = node.radii;
+        fill.smoothing = node.smoothing;
+        fill.arc = node.arc;
+        fill.points = node.points;
+        fill.inner_radius = node.inner_radius;
+        fill.corner_radius = node.corner_radius;
+        fill.fills = std::mem::take(&mut node.fills);
+        fill.network = node.network.take();
+        fill.vector_geometry = node.vector_geometry.take();
+
+        let mut stroke_child = crate::facet::sample_node(&format!("{}:brush-stroke", node.id), "vector");
+        stroke_child.name = brush_node.name.clone();
+        if stroke_child.name.is_empty() {
+            stroke_child.name = "Brush stroke".into();
+        }
+        stroke_child.width = node.width;
+        stroke_child.height = node.height;
+        stroke_child.fills = vec![brush_paint];
+        stroke_child.strokes = vec![hidden_stroke];
+        stroke_child.network = Some(guide.into());
+        stroke_child.vector_brush = Some(Box::new(brush));
+        stroke_child.dynamic_stroke = dyn_stroke;
+
+        node.kind = "group".into();
+        node.radii = [0.; 4];
+        node.smoothing = 0.;
+        node.arc = None;
+        node.corner_radius = 0.;
+        node.children.push(fill.id.clone());
+        node.children.push(stroke_child.id.clone());
+        Some(vec![fill, stroke_child])
+    }
+
+    fn stroke_override_paints(&self, style_id: u64, defaults: &[Paint], change: &Value, notes: &mut Vec<String>) -> Vec<Paint> {
+        if style_id == 0 {
+            return defaults.to_vec();
+        }
+        let Some(table) = change
+            .get("vectorData")
+            .and_then(|vd| vd.get("styleOverrideTable"))
+            .and_then(Value::as_array)
+        else {
+            return defaults.to_vec();
+        };
+        let Some(def) = table
+            .iter()
+            .find(|entry| entry.get("styleID").and_then(Value::as_u64) == Some(style_id))
+        else {
+            return defaults.to_vec();
+        };
+        for field in ["strokePaints", "fillPaints"] {
+            if let Some(arr) = def.get(field).and_then(Value::as_array).filter(|a| !a.is_empty()) {
+                let resolved: Vec<Paint> = arr.iter().filter_map(|p| self.paint(p, notes)).collect();
+                if !resolved.is_empty() {
+                    return resolved;
+                }
+            }
+        }
+        defaults.to_vec()
+    }
+
+    fn bake_brush_stroke(
+        &self,
+        node: &mut Node,
+        change: &Value,
+        notes: &mut Vec<String>,
+    ) -> Option<(Option<Node>, Vec<(Node, bool)>)> {
         let reference = guid_string(change.get("strokeBrushGuid")?);
         if node.strokes.is_empty() {
             return None;
         }
-        let paints: Vec<_> = std::mem::take(&mut node.strokes).into_iter().map(|s| s.paint).collect();
-        let outline = change.get("strokeGeometry").and_then(Value::as_array)
-            .filter(|entries| entries.iter().all(|entry| entry.get("styleID").and_then(Value::as_u64).unwrap_or(0) == 0))
-            .and_then(|entries| self.baked_geometry(entries).ok())
-            .filter(|(fill, _)| !fill.commands.is_empty())
-            .and_then(|(fill, rule)| crate::vector_geometry::VectorGeometry::from_paths(&fill, &fill, rule).ok());
-        let vector_leaf = node.kind == "vector" && node.children.is_empty() && change.get("inheritFillStyleID").is_none();
-        let container = matches!(node.kind.as_str(), "frame" | "group" | "section")
-            && node.layout.as_ref().is_none_or(|layout| layout.mode == crate::layout::Flow::None);
-        let Some(outline) = outline.filter(|_| (vector_leaf || container) && !node.clip && !(node.mask && node.mask_type.as_deref() == Some("outline"))) else {
-            notes.push(format!("Brush on {:?} ({reference}) has no usable outline; ordinary fills were kept", node.name));
+        let paints: Vec<_> = std::mem::take(&mut node.strokes)
+            .into_iter()
+            .map(|s| s.paint)
+            .collect();
+        let vector_leaf =
+            node.kind == "vector" && node.children.is_empty() && change.get("inheritFillStyleID").is_none();
+        let container = matches!(node.kind.as_str(), "frame" | "group" | "section");
+        if !(vector_leaf || container)
+            || (node.mask && node.mask_type.as_deref() == Some("outline"))
+        {
+            notes.push(format!(
+                "Brush on {:?} ({reference}) has no usable outline; ordinary fills were kept",
+                node.name
+            ));
+            return None;
+        }
+        let Some(entries) = change
+            .get("strokeGeometry")
+            .and_then(Value::as_array)
+            .filter(|e| !e.is_empty())
+        else {
+            notes.push(format!(
+                "Brush on {:?} ({reference}) has no usable outline; ordinary fills were kept",
+                node.name
+            ));
             return None;
         };
-        notes.push(format!("Brush on {:?} ({reference}) was imported as its editable outline", node.name));
-        if vector_leaf && node.fills.is_empty() {
-            node.fills = paints;
+        let all_zero_style = entries
+            .iter()
+            .all(|e| e.get("styleID").and_then(Value::as_u64).unwrap_or(0) == 0);
+        let mut pieces: Vec<(crate::vector_geometry::VectorGeometry, Vec<Paint>)> = Vec::new();
+        if all_zero_style
+            && let Ok((fill, rule)) = self.baked_geometry(entries)
+            && !fill.commands.is_empty()
+            && let Ok(geom) = crate::vector_geometry::VectorGeometry::from_paths(&fill, &fill, rule)
+        {
+            pieces.push((geom, paints.clone()));
+        } else {
+            for entry in entries {
+                let style_id = entry.get("styleID").and_then(Value::as_u64).unwrap_or(0);
+                if let Ok((fill, rule)) = self.baked_geometry(std::slice::from_ref(entry))
+                    && !fill.commands.is_empty()
+                    && let Ok(geom) =
+                        crate::vector_geometry::VectorGeometry::from_paths(&fill, &fill, rule)
+                {
+                    let entry_paints = self.stroke_override_paints(style_id, &paints, change, notes);
+                    pieces.push((geom, entry_paints));
+                }
+            }
+        }
+        if pieces.is_empty() {
+            notes.push(format!(
+                "Brush on {:?} ({reference}) has no usable outline; ordinary fills were kept",
+                node.name
+            ));
+            return None;
+        }
+        notes.push(format!(
+            "Brush on {:?} ({reference}) was imported as its editable outline",
+            node.name
+        ));
+        if pieces.len() == 1 && vector_leaf && node.fills.is_empty() && !node.clip {
+            let (outline, entry_paints) = pieces.pop().unwrap();
+            node.dynamic_stroke = None;
+            node.fills = entry_paints;
             node.vector_geometry = Some(outline.into());
             node.network = None;
             return None;
@@ -2333,18 +3013,38 @@ impl FigImporter {
             fill.fills = std::mem::take(&mut node.fills);
             fill.network = node.network.take();
             fill.vector_geometry = node.vector_geometry.take();
+            node.dynamic_stroke = None;
             node.kind = "group".into();
             node.children.push(fill.id.clone());
             fill
         });
-        let mut child = crate::facet::sample_node(&format!("{}:brush-outline", node.id), "vector");
-        child.name = "Brush outline".into();
-        child.width = node.width;
-        child.height = node.height;
-        child.fills = paints;
-        child.vector_geometry = Some(outline.into());
-        node.children.push(child.id.clone());
-        Some((fill, child))
+        let place_outside_clipped_container = container
+            && (node.clip || node.layout.as_ref().is_some_and(|l| l.mode != crate::layout::Flow::None))
+            && !(node.clip
+                && str_of(change, "strokeAlign") == Some("INSIDE")
+                && node.layout.as_ref().is_none_or(|l| l.mode == crate::layout::Flow::None));
+        let mut outlines = Vec::with_capacity(pieces.len());
+        for (idx, (outline, entry_paints)) in pieces.into_iter().enumerate() {
+            let suffix = if idx == 0 {
+                format!("{}:brush-outline", node.id)
+            } else {
+                format!("{}:brush-outline:{idx}", node.id)
+            };
+            let mut child = crate::facet::sample_node(&suffix, "vector");
+            child.name = "Brush outline".into();
+            child.width = node.width;
+            child.height = node.height;
+            child.fills = entry_paints;
+            child.vector_geometry = Some(outline.into());
+            if place_outside_clipped_container {
+                child.transform = node.transform;
+                outlines.push((child, true));
+            } else {
+                node.children.push(child.id.clone());
+                outlines.push((child, false));
+            }
+        }
+        Some((fill, outlines))
     }
 
     /// Text: node-level style plus per-segment runs recovered from
@@ -3639,14 +4339,74 @@ pub fn document_from_canvas(
             node.children.reverse();
         }
     }
-    for (id, record) in records.iter().filter(|(_, record)| record.get("strokeBrushGuid").is_some()) {
-        if let Some(node) = nodes.get_mut(id)
-            && let Some((fill, outline)) = importer.bake_brush_stroke(node, record, untranslated_by_id.entry(id.clone()).or_default())
+    let brush_targets: Vec<(String, Value)> = records
+        .iter()
+        .filter(|(_, record)| record.get("strokeBrushGuid").is_some())
+        .map(|(id, record)| (id.clone(), record.clone()))
+        .collect();
+    for (id, record) in &brush_targets {
+        let brush_id = record.get("strokeBrushGuid").map(guid_string);
+        let brush_pair = brush_id
+            .as_ref()
+            .and_then(|bid| Some((nodes.get(bid)?.clone(), records.get(bid)?)));
+        let mut handled_parametric = false;
+        if let Some((brush_node, brush_record)) = brush_pair
+            && let Some(node) = nodes.get_mut(id)
+            && let Some(extra_children) =
+                importer.try_parametric_brush_stroke(node, record, &brush_node, brush_record)
         {
-            if let Some(fill) = fill {
-                nodes.insert(fill.id.clone(), fill);
+            for child in extra_children {
+                nodes.insert(child.id.clone(), child);
             }
-            nodes.insert(outline.id.clone(), outline);
+            handled_parametric = true;
+        }
+        if !handled_parametric {
+            let baked = nodes.get_mut(id).and_then(|node| {
+                importer.bake_brush_stroke(
+                    node,
+                    record,
+                    untranslated_by_id.entry(id.clone()).or_default(),
+                )
+            });
+            if let Some((fill, outlines)) = baked {
+                if let Some(fill) = fill {
+                    nodes.insert(fill.id.clone(), fill);
+                }
+                for (mut outline, as_sibling) in outlines {
+                    if as_sibling {
+                        let mut attached = false;
+                        for page in &mut doc.pages {
+                            if let Some(pos) = page.children.iter().position(|cid| cid == id) {
+                                page.children.insert(pos + 1, outline.id.clone());
+                                attached = true;
+                                break;
+                            }
+                        }
+                        if !attached {
+                            for parent in nodes.values_mut() {
+                                if let Some(pos) = parent.children.iter().position(|cid| cid == id) {
+                                    if parent
+                                        .layout
+                                        .as_ref()
+                                        .is_some_and(|l| l.mode != crate::layout::Flow::None)
+                                    {
+                                        outline.sizing = Some(
+                                            crate::layout::Sizing {
+                                                absolute: true,
+                                                ..Default::default()
+                                            }
+                                            .into(),
+                                        );
+                                    }
+                                    parent.children.insert(pos + 1, outline.id.clone());
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    nodes.insert(outline.id.clone(), outline);
+                }
+            }
         }
     }
     for (id, record) in &records {
@@ -3725,9 +4485,11 @@ pub fn document_from_canvas(
         version = version.max(10);
     }
     if doc.nodes.values().any(|n| {
-        n.text_style
-            .as_ref()
-            .is_some_and(|s| s.text_case != crate::font::TextCase::Original)
+        n.vector_brush.is_some()
+            || n.dynamic_stroke.is_some()
+            || n.text_style
+                .as_ref()
+                .is_some_and(|s| s.text_case != crate::font::TextCase::Original)
             || n.text_runs.iter().any(|r| r.text_case.is_some())
     }) {
         version = version.max(15);

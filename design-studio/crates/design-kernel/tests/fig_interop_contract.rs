@@ -777,3 +777,138 @@ fn ordinary_fig_rectangle_is_not_treated_as_an_object_bounding_box_mask() {
     assert_eq!(doc.nodes["fig-1-3"].transform.0, [1., 0., 0., 1., 0., 0.]);
     assert!(!untranslated(&doc, "fig-1-3").contains("userSpaceOnUse"));
 }
+
+#[test]
+fn parametric_fig_stretch_and_scatter_brushes_import_direction_profile_and_dynamic_stroke() {
+    let commands = |pts: &[(f32, f32)]| {
+        let mut bytes = Vec::new();
+        for (i, (x, y)) in pts.iter().enumerate() {
+            bytes.push(if i == 0 { 1 } else { 2 });
+            bytes.extend(x.to_le_bytes());
+            bytes.extend(y.to_le_bytes());
+        }
+        bytes.push(0);
+        bytes
+    };
+    let mut input = json!({
+        "nodeChanges": [
+            {"guid":{"sessionID":1,"localID":1},"type":"DOCUMENT","documentColorProfile":"SRGB"},
+            {"guid":{"sessionID":1,"localID":2},"type":"CANVAS","name":"Page","parentIndex":{"guid":{"sessionID":1,"localID":1},"position":"a"}},
+            {"guid":{"sessionID":1,"localID":9},"type":"CANVAS","name":"Internal","internalOnly":true,"parentIndex":{"guid":{"sessionID":1,"localID":1},"position":"b"}},
+            {"guid":{"sessionID":1,"localID":10},"type":"BRUSH","name":"Heist","brushType":"STRETCH",
+                "parentIndex":{"guid":{"sessionID":1,"localID":9},"position":"a"},
+                "size":{"x":40,"y":8},"fillGeometry":[{"commandsBlob":0,"windingRule":"NONZERO","styleID":0}]},
+            {"guid":{"sessionID":1,"localID":11},"type":"BRUSH","name":"Bubblegum","brushType":"SCATTER",
+                "parentIndex":{"guid":{"sessionID":1,"localID":9},"position":"b"},
+                "size":{"x":8,"y":8},"scatterStrokeSettings":{"gap":0.5,"wiggle":0.1,"rotation":45.0,"angularJitter":90.0,"sizeJitter":0.2},
+                "fillGeometry":[{"commandsBlob":1,"windingRule":"NONZERO","styleID":0}]},
+            {"guid":{"sessionID":1,"localID":3},"type":"LINE","name":"StretchLine",
+                "parentIndex":{"guid":{"sessionID":1,"localID":2},"position":"a"},
+                "size":{"x":120,"y":0},"fillPaints":[],
+                "strokeWeight":12,"strokePaints":[{"type":"SOLID","color":{"r":0.2,"g":0.4,"b":0.8,"a":1}}],
+                "strokeBrushGuid":{"sessionID":1,"localID":10},
+                "stretchStrokeSettings":{"orientation":"REVERSE"},
+                "variableWidthPoints":[
+                    {"position":0.0,"ascent":0.25,"descent":0.25},
+                    {"position":0.5,"ascent":1.0,"descent":1.0},
+                    {"position":1.0,"ascent":0.5,"descent":0.5}
+                ],
+                "dynamicStrokeSettings":{"frequency":1.5,"wiggle":0.8,"smoothen":0.5}},
+            {"guid":{"sessionID":1,"localID":4},"type":"ELLIPSE","name":"ScatterRing",
+                "parentIndex":{"guid":{"sessionID":1,"localID":2},"position":"b"},
+                "size":{"x":60,"y":60},"fillPaints":[],
+                "strokeWeight":10,"strokeSeed":9876543210u64,
+                "strokePaints":[{"type":"SOLID","color":{"r":0.8,"g":0.2,"b":0.4,"a":1}}],
+                "strokeBrushGuid":{"sessionID":1,"localID":11}}
+        ]
+    });
+    let blobs = vec![
+        commands(&[(0., 2.), (40., 0.), (40., 8.), (0., 6.)]),
+        commands(&[(0., 0.), (8., 0.), (8., 8.), (0., 8.)]),
+    ];
+    let doc = fig::document_from_canvas(&input, BTreeMap::new(), blobs).unwrap();
+    doc.validate().unwrap();
+    assert!(doc.schema_version >= 15);
+    assert!(!untranslated(&doc, "fig-1-10").contains("brushType"));
+    assert!(!untranslated(&doc, "fig-1-11").contains("brushType"));
+
+    let stretch = &doc.nodes["fig-1-3"];
+    let vb = stretch.vector_brush.as_ref().expect("parametric stretch vectorBrush");
+    assert_eq!(vb.mode, "stretch");
+    assert_eq!(vb.direction.as_deref(), Some("backward"));
+    assert!((vb.width - 12.).abs() < 1e-9);
+    assert!(!stretch.strokes[0].visible);
+    assert_eq!(stretch.strokes[0].width_profile.len(), 3);
+    assert!((stretch.strokes[0].width_profile[1].left - 2.0).abs() < 1e-9);
+    let ds = stretch.dynamic_stroke.expect("dynamicStroke imported");
+    assert!((ds.frequency - 1.5).abs() < 1e-9);
+    assert!((ds.wiggle - 0.8).abs() < 1e-9);
+    assert!((ds.smoothen - 0.5).abs() < 1e-9);
+
+    let scatter = &doc.nodes["fig-1-4"];
+    let svb = scatter.vector_brush.as_ref().expect("parametric scatter vectorBrush");
+    assert_eq!(svb.mode, "scatter");
+    assert!((svb.spacing - 5.0).abs() < 1e-6);
+    assert!((svb.scatter - 1.0).abs() < 1e-6);
+    assert!((svb.scale_variance - 0.2).abs() < 1e-6);
+
+    // Also verify complexStrokeProperties fallback array maps DynamicStroke cleanly.
+    input["nodeChanges"][5].as_object_mut().unwrap().remove("dynamicStrokeSettings");
+    input["nodeChanges"][5]["complexStrokeProperties"] = json!([{"type":"DYNAMIC","frequency":2.2,"wiggle":1.1,"smoothen":0.75}]);
+    let doc2 = fig::document_from_canvas(
+        &input,
+        BTreeMap::new(),
+        vec![
+            commands(&[(0., 2.), (40., 0.), (40., 8.), (0., 6.)]),
+            commands(&[(0., 0.), (8., 0.), (8., 8.), (0., 8.)]),
+        ],
+    )
+    .unwrap();
+    doc2.validate().unwrap();
+    let ds2 = doc2.nodes["fig-1-3"].dynamic_stroke.expect("complexStrokeProperties DYNAMIC");
+    assert!((ds2.frequency - 2.2).abs() < 1e-6);
+    assert!((ds2.wiggle - 1.1).abs() < 1e-6);
+    assert!((ds2.smoothen - 0.75).abs() < 1e-6);
+}
+
+#[test]
+fn bake_brush_stroke_preserves_clipped_frames_and_nonzero_style_ids() {
+    let commands = |left: f32, top: f32, right: f32, bottom: f32| {
+        let mut bytes = Vec::new();
+        for (i, (x, y)) in [(left, top), (right, top), (right, bottom), (left, bottom)].into_iter().enumerate() {
+            bytes.push(if i == 0 { 1 } else { 2 });
+            bytes.extend(x.to_le_bytes());
+            bytes.extend(y.to_le_bytes());
+        }
+        bytes.push(0);
+        bytes
+    };
+    let input = json!({
+        "nodeChanges": [
+            {"guid":{"sessionID":1,"localID":1},"type":"DOCUMENT","documentColorProfile":"SRGB"},
+            {"guid":{"sessionID":1,"localID":2},"type":"CANVAS","name":"Page","parentIndex":{"guid":{"sessionID":1,"localID":1},"position":"a"}},
+            {"guid":{"sessionID":1,"localID":3},"type":"FRAME","name":"ClippedFrame","frameMaskDisabled":false,
+                "parentIndex":{"guid":{"sessionID":1,"localID":2},"position":"a"},
+                "size":{"x":80,"y":60},"transform":{"m00":1,"m01":0,"m02":20,"m10":0,"m11":1,"m12":10},
+                "fillPaints":[{"type":"SOLID","color":{"r":1,"g":1,"b":1,"a":1}}],
+                "strokeWeight":8,"strokeAlign":"OUTSIDE",
+                "strokePaints":[{"type":"SOLID","color":{"r":0,"g":0.5,"b":1,"a":1}}],
+                "strokeBrushGuid":{"sessionID":9,"localID":99},
+                "strokeGeometry":[{"commandsBlob":0,"windingRule":"NONZERO","styleID":7}],
+                "vectorData":{"styleOverrideTable":[{"styleID":7,"strokePaints":[{"type":"SOLID","color":{"r":1,"g":0,"b":0.5,"a":1}}]}]}}
+        ]
+    });
+    let doc = fig::document_from_canvas(&input, BTreeMap::new(), vec![commands(-8., -8., 88., 68.)]).unwrap();
+    doc.validate().unwrap();
+    let frame = &doc.nodes["fig-1-3"];
+    assert!(frame.clip, "frame keeps clip=true");
+    assert!(
+        doc.pages[0].children.iter().any(|id| id.starts_with("fig-1-3:brush")),
+        "outer brush outline on clip=true frame attaches as unclipped sibling in parent page: {:?}",
+        doc.pages[0].children
+    );
+    let outline_id = doc.pages[0].children.iter().find(|id| id.starts_with("fig-1-3:brush")).unwrap();
+    let outline = &doc.nodes[outline_id];
+    assert_eq!(outline.fills[0].color, "color(srgb 1 0 0.5 / 1)", "styleID != 0 resolved from styleOverrideTable");
+    assert_eq!(outline.transform.0, [1., 0., 0., 1., 20., 10.]);
+}

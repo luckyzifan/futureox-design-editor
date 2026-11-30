@@ -138,7 +138,7 @@ import { GIF_FIRST_FRAME_RULE } from './image-import'
 import { currentPreparedDocumentJson } from './prepared-document'
 import { cropImageNode, imageNaturalSize } from './image-crop'
 import { PencilInput, freehandNode, type PencilSettings, type FreehandTool } from './freehand'
-import { brushPreviewSettings } from './draw-brush-style'
+import { brushPreviewSettings, DRAW_BRUSH_SCATTER_PRESETS, DRAW_BRUSH_STRETCH_PRESETS, isDrawBrushStyle } from './draw-brush-style'
 import { NumberField } from './fields'
 import { createShapeSeed, resolveShapeCreation, creationPointCount, creationToolStaysArmed, creationGhostNode, creationPreviewPoints, creationVisiblePaint, translateCreationAnchor, breakOpenPageMaskChain, type ShapeCreationKind, type ShapeCreationSeed } from './shape-creation'
 import { lastFigmaFrameSize, rememberFigmaFrameSize } from './figma-frame-size'
@@ -4287,25 +4287,47 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
           onDoubleClick={(e) => e.stopPropagation()}
         >
           {state.tool === 'brush' && uiMode === 'figma' && (
-            <select
-              aria-label={chromeCopy.brushStyle}
-              value={state.brush.style ?? ''}
-              onChange={(event) => {
-                const brush = { ...state.brush }
-                const value = event.target.value
-                if (value === 'heist' || value === 'bubblegum') brush.style = value
-                else delete brush.style
-                editor.set({ brush })
-              }}
-            >
-              <option value="">{chromeCopy.brushStyleBasic}</option>
-              <optgroup label={chromeCopy.brushStyleStretch}>
-                <option value="heist">Heist</option>
-              </optgroup>
-              <optgroup label={chromeCopy.brushStyleScatter}>
-                <option value="bubblegum">Bubblegum</option>
-              </optgroup>
-            </select>
+            <>
+              <select
+                aria-label={chromeCopy.brushStyle}
+                value={state.brush.style ?? ''}
+                onChange={(event) => {
+                  const brush = { ...state.brush }
+                  const value = event.target.value
+                  if (isDrawBrushStyle(value)) brush.style = value
+                  else delete brush.style
+                  editor.set({ brush })
+                }}
+              >
+                <option value="">{chromeCopy.brushStyleBasic}</option>
+                <optgroup label={chromeCopy.brushStyleStretch}>
+                  {DRAW_BRUSH_STRETCH_PRESETS.map(preset => (
+                    <option key={preset.id} value={preset.id}>{preset.label}</option>
+                  ))}
+                </optgroup>
+                <optgroup label={chromeCopy.brushStyleScatter}>
+                  {DRAW_BRUSH_SCATTER_PRESETS.map(preset => (
+                    <option key={preset.id} value={preset.id}>{preset.label}</option>
+                  ))}
+                </optgroup>
+              </select>
+              {state.brush.style && (
+                <select
+                  aria-label={chromeCopy.brushDirection}
+                  value={state.brush.direction ?? 'forward'}
+                  onChange={(event) => {
+                    const brush = { ...state.brush }
+                    const value = event.target.value
+                    if (value === 'backward') brush.direction = 'backward'
+                    else delete brush.direction
+                    editor.set({ brush })
+                  }}
+                >
+                  <option value="forward">{chromeCopy.brushDirectionForward}</option>
+                  <option value="backward">{chromeCopy.brushDirectionBackward}</option>
+                </select>
+              )}
+            </>
           )}
           <NumberField
             label={chromeCopy.brushWidth}

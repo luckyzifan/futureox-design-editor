@@ -166,6 +166,8 @@ async function manifestCases(pack: Pack, manifest: string) {
   if (pack.name === 'root' && (cases.length !== 20 ||
       cases.some(entry => entry.reference !== entry.id + '.png')))
     throw Error('Expected 20 uniquely pinned root PNGs with matching case IDs')
+  if (pack.name === 'figma-draw-brushes-2026-11-30' && cases.length < 6)
+    throw Error('Expected at least 6 pinned Figma Draw brush/variable-width/dynamic-stroke reference cases')
   return cases as ManifestCase[]
 }
 
@@ -178,6 +180,8 @@ const local = (await readdir(directory, { withFileTypes: true })).filter(file =>
   .map(file => file.name).sort()
 const packs: Pack[] = [{ name: 'root', directory, scope: directory, fixtures: true }]
 if (!rootOnly) {
+  if (!local.includes('figma-draw-brushes-2026-11-30'))
+    throw Error('Missing figma-draw-brushes-2026-11-30 fidelity reference pack')
   for (const name of local) packs.push({ name, directory: join(directory, name), scope: directory, fixtures: name === 'mcp-2026-10-06' })
   if (process.env.DESIGN_FIGMA_REFERENCES) {
     const requested = resolve(process.env.DESIGN_FIGMA_REFERENCES)

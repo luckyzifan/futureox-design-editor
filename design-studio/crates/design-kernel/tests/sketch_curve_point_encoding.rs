@@ -450,6 +450,7 @@ fn brush(source: Network, spacing: f64) -> VectorBrush {
     VectorBrush {
         source,
         mode: "scatter".into(),
+        direction: None,
         width: 8.,
         spacing,
         seed: 1,

@@ -240,7 +240,7 @@ const Surface = React.memo(function Surface({ n, fonts, textMode }: { n: DesignN
             {
               fill: color(p, `paint-${n.id}-${i}`),
               fillOpacity: p.opacity,
-              fillRule: n.kind === 'text' ? 'nonzero' : n.vectorGeometry?.fillRule || n.network?.fillRule || 'evenodd',
+              fillRule: n.kind === 'text' || n.vectorBrush ? 'nonzero' : n.vectorGeometry?.fillRule || n.network?.fillRule || 'evenodd',
               style: { mixBlendMode: cssBlend(p.blend) },
             },
             p.id,

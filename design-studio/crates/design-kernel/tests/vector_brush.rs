@@ -3,7 +3,7 @@ use serde_json::json;
 fn network(points:&[(f64,f64)],closed:bool)->Network{
     serde_json::from_value(json!({"vertices":points.iter().enumerate().map(|(i,(x,y))|json!({"id":i.to_string(),"x":x,"y":y})).collect::<Vec<_>>(),"edges":(0..points.len()-usize::from(!closed)).map(|i|json!({"id":format!("e{i}"),"from":i.to_string(),"to":((i+1)%points.len()).to_string()})).collect::<Vec<_>>(),"fillRule":"nonzero"})).unwrap()
 }
-fn brush()->VectorBrush{VectorBrush{source:network(&[(-2.,-1.),(2.,-1.),(2.,1.),(-2.,1.)],true),mode:"scatter".into(),width:4.,spacing:10.,seed:0,rotation:0.,rotation_variance:0.,scale_variance:0.,scatter:0.,follow_tangent:true}}
+fn brush()->VectorBrush{VectorBrush{source:network(&[(-2.,-1.),(2.,-1.),(2.,1.),(-2.,1.)],true),mode:"scatter".into(),direction:None,width:4.,spacing:10.,seed:0,rotation:0.,rotation_variance:0.,scale_variance:0.,scatter:0.,follow_tangent:true}}
 fn fixture(b:VectorBrush,g:Network)->Document{serde_json::from_value(json!({"schemaVersion":15,"id":"d","name":"Brush","pages":[{"id":"p","name":"P","background":"#ffffff","children":["n"]}],"nodes":{"n":{"id":"n","kind":"vector","width":40,"height":20,"transform":[1,0,0,1,16,24],"fills":[{"kind":"solid","color":"#426bdf"}],"network":g,"vectorBrush":b}}})).unwrap()}
 #[test]
 fn straight_stretch_is_affine_and_preserves_source_cubics(){
@@ -182,4 +182,195 @@ fn scatter_midpoint_matches_analytic_cubic_position_at_3200_percent(){
     assert!(starts.len()>=2);let midpoint=starts[1];
     // The artwork's first corner is (-4,-2) relative to the station center.
     assert!((midpoint.x-46.).hypot(midpoint.y-73.)*32.<0.001);
+}
+
+#[test]
+fn direction_backward_reverses_asymmetric_stretch_and_scatter_brushes() {
+    // Asymmetric wedge: narrow on left (x=0, y in [-1, 1]), wide on right (x=20, y in [-8, 8]).
+    let wedge = network(&[(0., -1.), (20., -8.), (20., 8.), (0., 1.)], true);
+    let guide = network(&[(0., 20.), (100., 20.)], false);
+    let mut fwd = brush();
+    fwd.mode = "stretch".into();
+    fwd.width = 16.;
+    fwd.source = wedge.clone();
+    fwd.direction = Some("forward".into());
+    let mut bwd = fwd.clone();
+    bwd.direction = Some("backward".into());
+
+    let doc_fwd = fixture(fwd.clone(), guide.clone());
+    let doc_bwd = fixture(bwd.clone(), guide.clone());
+    doc_fwd.validate().unwrap();
+    doc_bwd.validate().unwrap();
+    let n_fwd = &doc_fwd.nodes["n"];
+    let n_bwd = &doc_bwd.nodes["n"];
+    // At x=90, y=26 (offset +6 from guide y=20): forward is inside wide tail, backward is outside narrow tip.
+    assert!(futureox_design_kernel::hit_test_fill_device(n_fwd, Point::new(90., 26.), Transform::default()).unwrap());
+    assert!(!futureox_design_kernel::hit_test_fill_device(n_bwd, Point::new(90., 26.), Transform::default()).unwrap());
+    // At x=10, y=26: backward is inside wide head, forward is outside narrow tail.
+    assert!(futureox_design_kernel::hit_test_fill_device(n_bwd, Point::new(10., 26.), Transform::default()).unwrap());
+    assert!(!futureox_design_kernel::hit_test_fill_device(n_fwd, Point::new(10., 26.), Transform::default()).unwrap());
+
+    // Scatter backward flips stamp orientation as well.
+    let mut sfwd = brush();
+    sfwd.source = wedge;
+    sfwd.width = 16.;
+    sfwd.spacing = 40.;
+    sfwd.direction = Some("forward".into());
+    let mut sbwd = sfwd.clone();
+    sbwd.direction = Some("backward".into());
+    assert_ne!(paths(&guide, &sfwd).unwrap(), paths(&guide, &sbwd).unwrap());
+}
+
+#[test]
+fn width_profile_modulates_stretch_and_scatter_brush_width_along_guide() {
+    let guide = network(&[(0., 30.), (100., 30.)], false);
+    let mut stretch_brush = brush();
+    stretch_brush.mode = "stretch".into();
+    stretch_brush.width = 10.;
+    let doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 15,
+        "id": "d",
+        "name": "PressuredBrush",
+        "pages": [{"id": "p", "name": "P", "background": "#ffffff", "children": ["s", "c"]}],
+        "nodes": {
+            "s": {
+                "id": "s", "kind": "vector", "width": 100, "height": 60,
+                "transform": [1, 0, 0, 1, 0, 0],
+                "fills": [{"kind": "solid", "color": "#2244aa"}],
+                "strokes": [{
+                    "paint": {"kind": "solid", "color": "#2244aa"},
+                    "width": 10, "align": "center", "cap": "butt", "join": "miter", "miterLimit": 4,
+                    "visible": false,
+                    "widthProfile": [
+                        {"position": 0.0, "left": 0.3, "right": 0.3},
+                        {"position": 0.5, "left": 2.0, "right": 2.0},
+                        {"position": 1.0, "left": 0.4, "right": 0.4}
+                    ]
+                }],
+                "network": guide,
+                "vectorBrush": stretch_brush
+            },
+            "c": {
+                "id": "c", "kind": "vector", "width": 100, "height": 60,
+                "transform": [1, 0, 0, 1, 0, 80],
+                "fills": [{"kind": "solid", "color": "#aa2244"}],
+                "strokes": [{
+                    "paint": {"kind": "solid", "color": "#aa2244"},
+                    "width": 10, "align": "center", "cap": "butt", "join": "miter", "miterLimit": 4,
+                    "visible": false,
+                    "widthProfile": [
+                        {"position": 0.0, "left": 0.25, "right": 0.25},
+                        {"position": 0.5, "left": 2.0, "right": 2.0},
+                        {"position": 1.0, "left": 0.25, "right": 0.25}
+                    ]
+                }],
+                "network": network(&[(0., 30.), (100., 30.)], false),
+                "vectorBrush": {
+                    "source": network(&[(-2., -2.), (2., -2.), (2., 2.), (-2., 2.)], true),
+                    "mode": "scatter",
+                    "width": 10.0,
+                    "spacing": 50.0,
+                    "seed": 3,
+                    "rotation": 0.0,
+                    "rotationVariance": 0.0,
+                    "scaleVariance": 0.0,
+                    "scatter": 0.0,
+                    "followTangent": true
+                }
+            }
+        }
+    }))
+    .unwrap();
+    doc.validate().unwrap();
+    let s_node = &doc.nodes["s"];
+    // Half-width at x=50 is 0.5 * 10 * 2.0 = 10 -> y=38 hits; at x=5 half-width is ~1.8 -> y=34 misses.
+    assert!(futureox_design_kernel::hit_test_fill_device(s_node, Point::new(50., 38.), Transform::default()).unwrap());
+    assert!(!futureox_design_kernel::hit_test_fill_device(s_node, Point::new(5., 34.), Transform::default()).unwrap());
+
+    let c_node = &doc.nodes["c"];
+    // Middle scatter stamp at x=50 has scale 2.0 (half-width 10), start stamp at x=0 has scale 0.25 (half-width 1.25).
+    assert!(futureox_design_kernel::hit_test_fill_device(c_node, Point::new(50., 38.), Transform::default()).unwrap());
+    assert!(!futureox_design_kernel::hit_test_fill_device(c_node, Point::new(0., 34.), Transform::default()).unwrap());
+}
+
+#[test]
+fn multi_contour_evenodd_hole_brush_and_multi_subpath_guides_preserve_holes() {
+    // Same clockwise winding on outer [-10,-8..10,8] and inner [-4,-3..4,3] with fillRule="evenodd"
+    // must punch a transparent hole even after normalization to nonzero fill output.
+    let source: Network = serde_json::from_value(json!({
+        "fillRule": "evenodd",
+        "vertices": [
+            {"id": "o0", "x": -10.0, "y": -8.0}, {"id": "o1", "x": 10.0, "y": -8.0},
+            {"id": "o2", "x": 10.0, "y": 8.0}, {"id": "o3", "x": -10.0, "y": 8.0},
+            {"id": "i0", "x": -4.0, "y": -3.0}, {"id": "i1", "x": 4.0, "y": -3.0},
+            {"id": "i2", "x": 4.0, "y": 3.0}, {"id": "i3", "x": -4.0, "y": 3.0}
+        ],
+        "edges": [
+            {"id": "oe0", "from": "o0", "to": "o1"}, {"id": "oe1", "from": "o1", "to": "o2"},
+            {"id": "oe2", "from": "o2", "to": "o3"}, {"id": "oe3", "from": "o3", "to": "o0"},
+            {"id": "ie0", "from": "i0", "to": "i1"}, {"id": "ie1", "from": "i1", "to": "i2"},
+            {"id": "ie2", "from": "i2", "to": "i3"}, {"id": "ie3", "from": "i3", "to": "i0"}
+        ]
+    }))
+    .unwrap();
+    // Multi-subpath guide: two parallel horizontal segments at y=20 and y=60.
+    let guide: Network = serde_json::from_value(json!({
+        "fillRule": "nonzero",
+        "vertices": [
+            {"id": "g0", "x": 10.0, "y": 20.0}, {"id": "g1", "x": 90.0, "y": 20.0},
+            {"id": "g2", "x": 10.0, "y": 60.0}, {"id": "g3", "x": 90.0, "y": 60.0}
+        ],
+        "edges": [
+            {"id": "ge0", "from": "g0", "to": "g1"},
+            {"id": "ge1", "from": "g2", "to": "g3"}
+        ]
+    }))
+    .unwrap();
+    let mut b = brush();
+    b.mode = "stretch".into();
+    b.width = 16.;
+    b.source = source;
+    let doc = fixture(b, guide);
+    doc.validate().unwrap();
+    let node = &doc.nodes["n"];
+    // Center of hole at (50, 20) and (50, 60) must be empty; outer ring at (50, 14) and (50, 54) must hit!
+    assert!(!futureox_design_kernel::hit_test_fill_device(node, Point::new(50., 20.), Transform::default()).unwrap());
+    assert!(!futureox_design_kernel::hit_test_fill_device(node, Point::new(50., 60.), Transform::default()).unwrap());
+    assert!(futureox_design_kernel::hit_test_fill_device(node, Point::new(50., 14.), Transform::default()).unwrap());
+    assert!(futureox_design_kernel::hit_test_fill_device(node, Point::new(50., 54.), Transform::default()).unwrap());
+}
+
+#[test]
+fn dynamic_stroke_perturbs_and_smooths_guides_deterministically() {
+    let doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 15,
+        "id": "d",
+        "name": "Dynamic",
+        "pages": [{"id": "p", "name": "P", "background": "#ffffff", "children": ["plain", "wiggled"]}],
+        "nodes": {
+            "plain": {
+                "id": "plain", "kind": "vector", "width": 120, "height": 40,
+                "transform": [1, 0, 0, 1, 0, 0],
+                "fills": [],
+                "strokes": [{"paint": {"kind": "solid", "color": "#111111"}, "width": 4, "align": "center", "cap": "round", "join": "round", "miterLimit": 4, "visible": true}],
+                "network": network(&[(10., 20.), (110., 20.)], false)
+            },
+            "wiggled": {
+                "id": "wiggled", "kind": "vector", "width": 120, "height": 40,
+                "transform": [1, 0, 0, 1, 0, 0],
+                "fills": [],
+                "strokes": [{"paint": {"kind": "solid", "color": "#111111"}, "width": 4, "align": "center", "cap": "round", "join": "round", "miterLimit": 4, "visible": true}],
+                "network": network(&[(10., 20.), (110., 20.)], false),
+                "dynamicStroke": {"frequency": 2.0, "wiggle": 1.5, "smoothen": 0.6, "seed": 42}
+            }
+        }
+    }))
+    .unwrap();
+    doc.validate().unwrap();
+    let plain_stroke = doc.nodes["plain"].paths().unwrap().1;
+    let wiggled_stroke = doc.nodes["wiggled"].paths().unwrap().1;
+    assert_ne!(plain_stroke, wiggled_stroke);
+    assert_eq!(wiggled_stroke, doc.nodes["wiggled"].paths().unwrap().1, "dynamicStroke must be deterministic");
+    let reopened: Document = serde_json::from_str(&serde_json::to_string(&doc).unwrap()).unwrap();
+    assert_eq!(reopened.nodes["wiggled"].dynamic_stroke, doc.nodes["wiggled"].dynamic_stroke);
 }

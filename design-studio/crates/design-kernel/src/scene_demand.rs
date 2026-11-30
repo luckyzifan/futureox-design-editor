@@ -46,6 +46,7 @@ fn neutral_stage(n: &Node) -> bool {
         && n.boolean_operation.is_none()
         && n.connector.is_none()
         && n.vector_brush.is_none()
+        && n.dynamic_stroke.is_none()
         && n.text_path.is_none()
         && n.path_offset == 0.
         && n.derived_path.is_none()
