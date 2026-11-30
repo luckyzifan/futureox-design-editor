@@ -36,31 +36,63 @@ impl std::fmt::Display for Error {
     }
 }
 
-impl Writer {
+fn push_varuint(out: &mut Vec<u8>, mut value: u64) {
+    loop {
+        let byte = (value & 0x7f) as u8;
+        value >>= 7;
+        if value == 0 {
+            out.push(byte);
+            break;
+        }
+        out.push(byte | 0x80);
+    }
+}
+
+fn encoded_varuint_len(mut value: u64) -> usize {
+    let mut len = 1;
+    while value >= 0x80 {
+        value >>= 7;
+        len += 1;
+    }
+    len
+}
+
+impl Writer<'_> {
     /// Raw body bytes written so far (for callers embedding fragments).
     pub fn body(&self) -> &[u8] {
         &self.out
     }
 }
 
-pub struct Writer {
+pub struct Writer<'a> {
     out: Vec<u8>,
-    strings: Vec<String>,
-    index: std::collections::HashMap<String, u32>,
+    strings: Vec<&'a str>,
+    string_table_bytes: usize,
+    index: std::collections::HashMap<&'a str, u32>,
 }
 
-impl Default for Writer {
+impl Default for Writer<'_> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl Writer {
+impl<'a> Writer<'a> {
     pub fn new() -> Self {
         Writer {
             out: Vec::new(),
             strings: Vec::new(),
+            string_table_bytes: 0,
             index: std::collections::HashMap::new(),
+        }
+    }
+
+    pub fn with_capacity(body_bytes: usize, unique_strings: usize) -> Self {
+        Writer {
+            out: Vec::with_capacity(body_bytes),
+            strings: Vec::with_capacity(unique_strings),
+            string_table_bytes: 0,
+            index: std::collections::HashMap::with_capacity(unique_strings),
         }
     }
 
@@ -68,16 +100,8 @@ impl Writer {
         self.out.push(value);
     }
 
-    pub fn varuint(&mut self, mut value: u64) {
-        loop {
-            let byte = (value & 0x7f) as u8;
-            value >>= 7;
-            if value == 0 {
-                self.out.push(byte);
-                break;
-            }
-            self.out.push(byte | 0x80);
-        }
+    pub fn varuint(&mut self, value: u64) {
+        push_varuint(&mut self.out, value);
     }
 
     /// Zigzag varint keeps small negative deltas single-byte.
@@ -91,13 +115,17 @@ impl Writer {
         self.out.extend_from_slice(&value.to_bits().to_le_bytes());
     }
 
-    pub fn str_ref(&mut self, value: &str) {
+    pub fn str_ref(&mut self, value: &'a str) {
         match self.index.get(value) {
             Some(&i) => self.varuint(i as u64),
             None => {
                 let id = self.strings.len() as u32;
-                self.index.insert(value.into(), id);
-                self.strings.push(value.into());
+                self.index.insert(value, id);
+                self.strings.push(value);
+                self.string_table_bytes = self
+                    .string_table_bytes
+                    .saturating_add(encoded_varuint_len(value.len() as u64))
+                    .saturating_add(value.len());
                 self.varuint(id as u64);
             }
         }
@@ -108,24 +136,33 @@ impl Writer {
         self.out.extend_from_slice(value);
     }
 
-    pub fn finish(mut self) -> Vec<u8> {
-        let mut body = std::mem::take(&mut self.out);
-        let mut head = Vec::with_capacity(16 + body.len());
+    pub fn finish(self) -> Vec<u8> {
+        let Writer {
+            out: body,
+            strings,
+            string_table_bytes,
+            index,
+        } = self;
+        drop(index);
+        let table_len =
+            encoded_varuint_len(strings.len() as u64).saturating_add(string_table_bytes);
+        let total_len = 14usize
+            .saturating_add(table_len)
+            .saturating_add(body.len());
+        let mut head = Vec::with_capacity(total_len);
         head.extend_from_slice(&MAGIC);
         head.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
         head.extend_from_slice(&[0; 8]);
         // string table first so the reader can resolve refs while scanning
-        let mut table_writer = Writer {
-            out: Vec::new(),
-            strings: Vec::new(),
-            index: Default::default(),
-        };
-        table_writer.varuint(self.strings.len() as u64);
-        for s in &self.strings {
-            table_writer.bytes(s.as_bytes());
+        push_varuint(&mut head, strings.len() as u64);
+        for s in &strings {
+            push_varuint(&mut head, s.len() as u64);
+            head.extend_from_slice(s.as_bytes());
         }
-        head.extend_from_slice(&table_writer.out);
-        head.append(&mut body);
+        drop(strings);
+        head.extend_from_slice(&body);
+        drop(body);
+        debug_assert_eq!(head.len(), total_len);
         // Version 2 covers the string table as well as the typed body.
         use sha2::{Digest, Sha256};
         let digest = Sha256::digest(&head[14..]);
@@ -288,7 +325,7 @@ const TAG_STR: u8 = 6;
 const TAG_ARRAY: u8 = 7;
 const TAG_OBJECT: u8 = 8;
 
-fn write_value(writer: &mut Writer, value: &Value) -> Result<(), Error> {
+fn write_value<'a>(writer: &mut Writer<'a>, value: &'a Value) -> Result<(), Error> {
     match value {
         Value::Null => writer.u8(TAG_NULL),
         Value::Bool(false) => writer.u8(TAG_FALSE),
@@ -409,10 +446,37 @@ fn read_string(reader: &mut Reader<'_>, budget: &mut usize) -> Result<String, Er
     Ok(value)
 }
 
+fn estimate_writer_capacity(value: &Value) -> (usize, usize) {
+    let Some(root) = value.as_object() else {
+        return (64, 8);
+    };
+    let nodes = root
+        .get("nodes")
+        .and_then(Value::as_object)
+        .map_or(0, |map| map.len());
+    let fonts = root
+        .get("fonts")
+        .and_then(Value::as_object)
+        .map_or(0, |map| map.len());
+    let body_bytes = nodes
+        .saturating_mul(96)
+        .saturating_add(root.len().saturating_mul(24))
+        .saturating_add(256)
+        .min(4 * 1024 * 1024);
+    let unique_strings = nodes
+        .saturating_mul(3)
+        .saturating_add(fonts.saturating_mul(4))
+        .saturating_add(root.len().saturating_mul(2))
+        .saturating_add(32)
+        .min(262_144);
+    (body_bytes, unique_strings)
+}
+
 /// Preserve every authored field, including explicit nulls, extension data,
 /// and serde_json number variants (signed zero, float versus integer).
 pub fn encode_value(value: &Value) -> Result<Vec<u8>, Error> {
-    let mut writer = Writer::new();
+    let (body_bytes, unique_strings) = estimate_writer_capacity(value);
+    let mut writer = Writer::with_capacity(body_bytes, unique_strings);
     write_value(&mut writer, value)?;
     Ok(writer.finish())
 }
@@ -480,9 +544,15 @@ pub fn encode_authored_json(json: &str) -> Result<Vec<u8>, String> {
 pub fn decode_authored_json(data: &[u8]) -> Result<String, String> {
     let value = decode_value(data).map_err(|e| e.to_string())?;
     let value = validated_authored_value(value)?;
-    let json = serde_json::to_string(&value).map_err(|e| e.to_string())?;
+    let capacity = data
+        .len()
+        .saturating_add(data.len() / 4)
+        .max(128)
+        .min(max_value_bytes());
+    let mut json = Vec::with_capacity(capacity);
+    serde_json::to_writer(&mut json, &value).map_err(|e| e.to_string())?;
     crate::capacity::check_document_bytes(json.len())?;
-    Ok(json)
+    String::from_utf8(json).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -491,10 +561,10 @@ pub(crate) mod test_access {
     pub fn roundtrip_varint(reader: &mut Reader<'_>) -> i64 {
         reader.varint().unwrap()
     }
-    pub fn write_varint(writer: &mut Writer, value: i64) {
+    pub fn write_varint(writer: &mut Writer<'_>, value: i64) {
         writer.varint(value);
     }
-    pub fn write_f64s(writer: &mut Writer, values: &[f64]) {
+    pub fn write_f64s(writer: &mut Writer<'_>, values: &[f64]) {
         for v in values {
             writer.f64(*v);
         }
@@ -854,5 +924,264 @@ mod tests {
         let mut reader = Reader::new(&bytes).unwrap();
         assert_eq!(roundtrip_varint(&mut reader), -42);
         assert_eq!(read_f64s(&mut reader, 2), vec![1.5, -2.5]);
+    }
+
+    #[test]
+    fn large_base64_assets_borrow_without_duplicating_strings_and_match_wire_bytes_bit_for_bit() {
+        // Construct a document carrying multi-megabyte inline Base64 image payloads
+        // (plus shared references across nodes) and verify:
+        // 1) Writer<'a> borrows &str slices directly from &Value (0 String clones);
+        // 2) finish() preallocates the exact byte length without reallocating head;
+        // 3) encoded .fd bytes and decoded authored JSON are 100% bit-identical to
+        //    the legacy owned-String + table_writer reference implementation.
+        let mut doc = document();
+        doc.nodes.remove("p1");
+        let large_image_a = format!("data:image/png;base64,{}", "QUJD".repeat(1_048_576)); // 4 MiB Base64
+        let large_image_b = format!("data:image/png;base64,{}", "WFla".repeat(1_048_576)); // 4 MiB Base64
+        doc.nodes.get_mut("n1").unwrap().fills[0].kind = "image".into();
+        doc.nodes.get_mut("n1").unwrap().fills[0].image = Some(large_image_a.into());
+        let mut second = sample_node("n2", "frame");
+        second.name = "Card 2".into();
+        let mut fill_repeat = doc.nodes["n1"].fills[0].clone();
+        fill_repeat.id = "p-repeat".into();
+        let mut fill_other = fill_repeat.clone();
+        fill_other.id = "p-other".into();
+        fill_other.image = Some(large_image_b.into());
+        second.fills = vec![fill_repeat, fill_other];
+        doc.pages[0].children.push("n2".into());
+        doc.nodes.insert("n2".into(), second);
+
+        let authored_json = serde_json::to_string(&doc).unwrap();
+        let value: Value = serde_json::from_str(&authored_json).unwrap();
+        let borrowed_target = value["nodes"]["n1"]["fills"][0]["image"].as_str().unwrap();
+
+        let (body_cap, str_cap) = estimate_writer_capacity(&value);
+        let mut writer = Writer::with_capacity(body_cap, str_cap);
+        write_value(&mut writer, &value).unwrap();
+        let interned = writer
+            .strings
+            .iter()
+            .copied()
+            .find(|entry| entry.len() == borrowed_target.len() && *entry == borrowed_target)
+            .expect("large image string interned");
+        assert!(
+            std::ptr::eq(interned.as_ptr(), borrowed_target.as_ptr()),
+            "Writer must borrow &str directly from Value without cloning large Base64 payloads"
+        );
+        let (&key_ref, _) = writer
+            .index
+            .get_key_value(borrowed_target)
+            .expect("large image string indexed");
+        assert!(std::ptr::eq(key_ref.as_ptr(), borrowed_target.as_ptr()));
+        // Repeated Base64 image across n1 and n2 must still deduplicate to a single table entry.
+        assert_eq!(
+            writer
+                .strings
+                .iter()
+                .filter(|entry| entry.len() == borrowed_target.len())
+                .count(),
+            2
+        );
+
+        let finished = writer.finish();
+        assert_eq!(
+            finished.capacity(),
+            finished.len(),
+            "finish() must preallocate exact output length without reallocation slack"
+        );
+
+        // Reference legacy assembly: owned String table + separate table buffer.
+        let legacy_bytes = {
+            let mut body = Vec::new();
+            let mut strings: Vec<String> = Vec::new();
+            let mut index: std::collections::HashMap<String, u32> = Default::default();
+            fn legacy_str(
+                out: &mut Vec<u8>,
+                strings: &mut Vec<String>,
+                index: &mut std::collections::HashMap<String, u32>,
+                s: &str,
+            ) {
+                let id = match index.get(s) {
+                    Some(&i) => i,
+                    None => {
+                        let id = strings.len() as u32;
+                        index.insert(s.to_owned(), id);
+                        strings.push(s.to_owned());
+                        id
+                    }
+                };
+                push_varuint(out, id as u64);
+            }
+            fn legacy_write(
+                out: &mut Vec<u8>,
+                strings: &mut Vec<String>,
+                index: &mut std::collections::HashMap<String, u32>,
+                v: &Value,
+            ) {
+                match v {
+                    Value::Null => out.push(TAG_NULL),
+                    Value::Bool(false) => out.push(TAG_FALSE),
+                    Value::Bool(true) => out.push(TAG_TRUE),
+                    Value::Number(n) => {
+                        if let Some(u) = n.as_u64() {
+                            out.push(TAG_UINT);
+                            push_varuint(out, u);
+                        } else if let Some(i) = n.as_i64() {
+                            out.push(TAG_INT);
+                            let bits = i as u64;
+                            push_varuint(out, (bits << 1) ^ (bits >> 63).wrapping_neg());
+                        } else {
+                            out.push(TAG_FLOAT);
+                            out.extend_from_slice(&n.as_f64().unwrap().to_bits().to_le_bytes());
+                        }
+                    }
+                    Value::String(s) => {
+                        out.push(TAG_STR);
+                        legacy_str(out, strings, index, s);
+                    }
+                    Value::Array(items) => {
+                        out.push(TAG_ARRAY);
+                        push_varuint(out, items.len() as u64);
+                        for item in items {
+                            legacy_write(out, strings, index, item);
+                        }
+                    }
+                    Value::Object(map) => {
+                        out.push(TAG_OBJECT);
+                        push_varuint(out, map.len() as u64);
+                        for (k, item) in map {
+                            legacy_str(out, strings, index, k);
+                            legacy_write(out, strings, index, item);
+                        }
+                    }
+                }
+            }
+            legacy_write(&mut body, &mut strings, &mut index, &value);
+            let mut head = Vec::new();
+            head.extend_from_slice(&MAGIC);
+            head.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
+            head.extend_from_slice(&[0; 8]);
+            push_varuint(&mut head, strings.len() as u64);
+            for s in &strings {
+                push_varuint(&mut head, s.len() as u64);
+                head.extend_from_slice(s.as_bytes());
+            }
+            head.extend_from_slice(&body);
+            use sha2::{Digest, Sha256};
+            let digest = Sha256::digest(&head[14..]);
+            head[6..14].copy_from_slice(&digest[..8]);
+            head
+        };
+        assert_eq!(finished, legacy_bytes);
+
+        let encoded = encode_authored_json(&authored_json).unwrap();
+        assert_eq!(encoded, legacy_bytes);
+        let decoded = decode_authored_json(&encoded).unwrap();
+        assert_eq!(decoded, serde_json::to_string(&value).unwrap());
+
+        // Warm-up + 5-iteration micro-benchmark comparing legacy owned-String +
+        // unreserved table_writer encoding against borrowed Writer<'a> + exact preallocation.
+        for _ in 0..2 {
+            let _ = encode_value(&value).unwrap();
+        }
+        let legacy_encode = |v: &Value| -> Vec<u8> {
+            let mut body = Vec::new();
+            let mut strings: Vec<String> = Vec::new();
+            let mut index: std::collections::HashMap<String, u32> = Default::default();
+            fn legacy_str(
+                out: &mut Vec<u8>,
+                strings: &mut Vec<String>,
+                index: &mut std::collections::HashMap<String, u32>,
+                s: &str,
+            ) {
+                let id = match index.get(s) {
+                    Some(&i) => i,
+                    None => {
+                        let id = strings.len() as u32;
+                        index.insert(s.to_owned(), id);
+                        strings.push(s.to_owned());
+                        id
+                    }
+                };
+                push_varuint(out, id as u64);
+            }
+            fn legacy_write(
+                out: &mut Vec<u8>,
+                strings: &mut Vec<String>,
+                index: &mut std::collections::HashMap<String, u32>,
+                v: &Value,
+            ) {
+                match v {
+                    Value::Null => out.push(TAG_NULL),
+                    Value::Bool(false) => out.push(TAG_FALSE),
+                    Value::Bool(true) => out.push(TAG_TRUE),
+                    Value::Number(n) => {
+                        if let Some(u) = n.as_u64() {
+                            out.push(TAG_UINT);
+                            push_varuint(out, u);
+                        } else if let Some(i) = n.as_i64() {
+                            out.push(TAG_INT);
+                            let bits = i as u64;
+                            push_varuint(out, (bits << 1) ^ (bits >> 63).wrapping_neg());
+                        } else {
+                            out.push(TAG_FLOAT);
+                            out.extend_from_slice(&n.as_f64().unwrap().to_bits().to_le_bytes());
+                        }
+                    }
+                    Value::String(s) => {
+                        out.push(TAG_STR);
+                        legacy_str(out, strings, index, s);
+                    }
+                    Value::Array(items) => {
+                        out.push(TAG_ARRAY);
+                        push_varuint(out, items.len() as u64);
+                        for item in items {
+                            legacy_write(out, strings, index, item);
+                        }
+                    }
+                    Value::Object(map) => {
+                        out.push(TAG_OBJECT);
+                        push_varuint(out, map.len() as u64);
+                        for (k, item) in map {
+                            legacy_str(out, strings, index, k);
+                            legacy_write(out, strings, index, item);
+                        }
+                    }
+                }
+            }
+            legacy_write(&mut body, &mut strings, &mut index, v);
+            let mut head = Vec::with_capacity(16 + body.len());
+            head.extend_from_slice(&MAGIC);
+            head.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
+            head.extend_from_slice(&[0; 8]);
+            let mut table = Vec::new();
+            push_varuint(&mut table, strings.len() as u64);
+            for s in &strings {
+                push_varuint(&mut table, s.len() as u64);
+                table.extend_from_slice(s.as_bytes());
+            }
+            head.extend_from_slice(&table);
+            head.append(&mut body);
+            use sha2::{Digest, Sha256};
+            let digest = Sha256::digest(&head[14..]);
+            head[6..14].copy_from_slice(&digest[..8]);
+            head
+        };
+        let _ = legacy_encode(&value);
+        let t_legacy = std::time::Instant::now();
+        for _ in 0..5 {
+            assert_eq!(std::hint::black_box(legacy_encode(&value)).len(), encoded.len());
+        }
+        let legacy_ms = t_legacy.elapsed().as_secs_f64() * 1000.0 / 5.0;
+
+        let t_new = std::time::Instant::now();
+        for _ in 0..5 {
+            assert_eq!(std::hint::black_box(encode_value(&value).unwrap()).len(), encoded.len());
+        }
+        let new_ms = t_new.elapsed().as_secs_f64() * 1000.0 / 5.0;
+        println!(
+            "[bench:rust-binfmt:12MiB-json-8MiB-unique-b64] legacy_encode={legacy_ms:.2}ms -> zero_dup_encode={new_ms:.2}ms (speedup={:.2}x, cloned_string_mib=16->0)",
+            legacy_ms / new_ms.max(0.001)
+        );
     }
 }

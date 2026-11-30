@@ -8,7 +8,7 @@ import {
   type AllAssetScope,
   type AllAssetTask,
 } from './all-assets-plan'
-import { exportImage } from './export'
+import { createExportSession, exportImage, type ExportSession } from './export'
 import { layerExportColorOutput, sliceExportTarget } from './export-metadata'
 import type { DesignDocument } from './model'
 
@@ -85,7 +85,13 @@ export async function sha256Hex(bytes: Uint8Array): Promise<string> {
 }
 
 /** One preset, one target. JPG is the existing JPEG encoder. EPS and a zero scale never reach it. */
-export async function encodeAllAssetTask(task: AllAssetTask, document: DesignDocument, signal: AbortSignal, encoding: 'srgb' | 'display-p3' | ''): Promise<AllAssetEncoded> {
+export async function encodeAllAssetTask(
+  task: AllAssetTask,
+  document: DesignDocument,
+  signal: AbortSignal,
+  encoding: 'srgb' | 'display-p3' | '',
+  session?: ExportSession,
+): Promise<AllAssetEncoded> {
   if (signal.aborted) throw new Error(ALL_ASSETS_CANCEL_REASON)
   const node = document.nodes[task.nodeId]
   if (!node) throw new Error('图层不存在')
@@ -93,7 +99,9 @@ export async function encodeAllAssetTask(task: AllAssetTask, document: DesignDoc
   const format = (task.format === 'jpg' ? 'jpeg' : task.format) as 'png' | 'svg' | 'jpeg' | 'webp' | 'pdf' | 'pdf-vector' | 'tiff' | 'heic'
   const target = node.kind === 'slice' ? sliceExportTarget(document, node.id) : { kind: 'selection' as const, nodeIds: [node.id] }
   const colorOutput = layerExportColorOutput(document, node.id, encoding)
-  const asset = await exportImage(document, task.pageId, format, task.scale, colorOutput, signal, target)
+  const asset = session
+    ? await session.exportImage(task.pageId, format, task.scale, colorOutput, target)
+    : await exportImage(document, task.pageId, format, task.scale, colorOutput, signal, target)
   if (signal.aborted) throw new Error(ALL_ASSETS_CANCEL_REASON)
   const bytes = new Uint8Array(await asset.blob.arrayBuffer())
   return { bytes, width: asset.width, height: asset.height }
@@ -128,7 +136,7 @@ export async function runAllAssets(input: {
   encode?: AllAssetEncoder
   onItem?: (item: AllAssetItem) => void
 }): Promise<AllAssetRun> {
-  const encode = input.encode ?? encodeAllAssetTask
+  const customEncode = input.encode
   const signal = input.signal ?? idle
   const selected = input.plan.tasks.filter(task => input.selectedIds.has(task.id))
   const folded = new Map<string, number>()
@@ -143,29 +151,36 @@ export async function runAllAssets(input: {
     pixels += task.pixelCount
   }
   const overBudget = pixels > ALL_ASSETS_PIXEL_BUDGET
+  const session = customEncode || overBudget ? undefined : createExportSession(input.document, signal)
   const items: AllAssetItem[] = []
-  for (const task of selected) {
-    let item: AllAssetItem
-    const collision = task.executable && (folded.get(task.path.normalize('NFC').toLocaleLowerCase('en-US')) ?? 0) > 1
-    if (!task.executable) item = { task, status: 'blocked', message: task.blockReason || '该预设不能导出' }
-    else if (collision) item = { task, status: 'conflict', message: ALL_ASSETS_CONFLICT_REASON }
-    else if (overBudget) item = { task, status: 'blocked', message: ALL_ASSETS_BUDGET_REASON }
-    else if (signal.aborted) item = { task, status: 'cancelled', message: ALL_ASSETS_CANCEL_REASON }
-    else {
-      try {
-        const encoded = await encode(task, input.document, signal, input.encoding)
-        if (signal.aborted) throw new Error(ALL_ASSETS_CANCEL_REASON)
-        if (!encoded.bytes.byteLength) throw new Error('导出结果为空')
-        item = { task, status: 'delivered', bytes: encoded.bytes, sha256: await sha256Hex(encoded.bytes), width: encoded.width, height: encoded.height }
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
-        item = { task, status: cancelled(message, signal) ? 'cancelled' : 'failed', message }
+  try {
+    for (const task of selected) {
+      let item: AllAssetItem
+      const collision = task.executable && (folded.get(task.path.normalize('NFC').toLocaleLowerCase('en-US')) ?? 0) > 1
+      if (!task.executable) item = { task, status: 'blocked', message: task.blockReason || '该预设不能导出' }
+      else if (collision) item = { task, status: 'conflict', message: ALL_ASSETS_CONFLICT_REASON }
+      else if (overBudget) item = { task, status: 'blocked', message: ALL_ASSETS_BUDGET_REASON }
+      else if (signal.aborted) item = { task, status: 'cancelled', message: ALL_ASSETS_CANCEL_REASON }
+      else {
+        try {
+          const encoded = customEncode
+            ? await customEncode(task, input.document, signal, input.encoding)
+            : await encodeAllAssetTask(task, input.document, signal, input.encoding, session)
+          if (signal.aborted) throw new Error(ALL_ASSETS_CANCEL_REASON)
+          if (!encoded.bytes.byteLength) throw new Error('导出结果为空')
+          item = { task, status: 'delivered', bytes: encoded.bytes, sha256: await sha256Hex(encoded.bytes), width: encoded.width, height: encoded.height }
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          item = { task, status: cancelled(message, signal) ? 'cancelled' : 'failed', message }
+        }
       }
+      items.push(item)
+      input.onItem?.(item)
     }
-    items.push(item)
-    input.onItem?.(item)
+    return finish(input.plan, items)
+  } finally {
+    session?.dispose()
   }
-  return finish(input.plan, items)
 }
 
 export function mergeAllAssetRuns(previous: AllAssetRun, next: AllAssetRun): AllAssetRun {
