@@ -265,6 +265,32 @@ impl Field {
         };
         strength + (end - strength) * ((position - low) / (high - low))
     }
+
+    /// Intrinsic maximum per-device-pixel sigma slope across this ramp's stops,
+    /// independent of any crop rectangle or capture origin.
+    fn intrinsic_sigma_slope(&self, sigma: f32) -> f32 {
+        if !self.radial || self.stops.len() < 2 || !(sigma > 0.) {
+            return 0.;
+        }
+        let max_stop_slope = self
+            .stops
+            .windows(2)
+            .filter_map(|pair| {
+                let span = pair[1][0] - pair[0][0];
+                (span > 1e-6).then(|| ((pair[1][1] - pair[0][1]) / span).abs())
+            })
+            .fold(0f32, f32::max);
+        if max_stop_slope == 0. {
+            return 0.;
+        }
+        let [a0, a1, _] = self.along.map(f64::from);
+        let [b0, b1, _] = self.across.map(f64::from);
+        let s1 = a0 * a0 + a1 * a1 + b0 * b0 + b1 * b1;
+        let det = a0 * b1 - a1 * b0;
+        let disc = (s1 * s1 - 4. * det * det).max(0.).sqrt();
+        let max_singular = (0.5 * (s1 + disc)).sqrt() as f32;
+        sigma * max_stop_slope * max_singular
+    }
 }
 
 /// Values for the matching GPU box pass. Keep the coordinates in physical
@@ -365,42 +391,10 @@ pub fn read_reach(params: &GradientBlurParameters, sigma: f64) -> i32 {
 const SHARP_BACKDROP_SIGMA: f32 = 0.7 * std::f32::consts::SQRT_2 * 0.75;
 const FULL_BACKDROP_SIGMA: f32 = 1.5 * std::f32::consts::SQRT_2 * 0.75;
 
-/// Largest per-pixel change in local sigma. Radial separability fails when
-/// this is large compared with a one-pixel step.
-fn sigma_slope(field: &Field, rect: Rect, origin: Point, sigma: f32) -> f32 {
-    let w = rect.w as i32;
-    let h = rect.h as i32;
-    if w < 2 || h < 2 {
-        return 0.;
-    }
-    let stride = 4;
-    let sample = |x: i32, y: i32| {
-        let wx = rect.x as f32 + x as f32 + 0.5 + origin.x as f32;
-        let wy = rect.y as f32 + y as f32 + 0.5 + origin.y as f32;
-        sigma * field.strength(wx, wy)
-    };
-    let mut max_delta = 0f32;
-    let mut y = 0;
-    while y < h {
-        let mut x = 0;
-        while x < w {
-            let here = sample(x, y);
-            if x + stride < w {
-                max_delta = max_delta.max((here - sample(x + stride, y)).abs() / stride as f32);
-            }
-            if y + stride < h {
-                max_delta = max_delta.max((here - sample(x, y + stride)).abs() / stride as f32);
-            }
-            x += stride;
-        }
-        y += stride;
-    }
-    max_delta
-}
-
 /// Constant-radius plates from 0 through `sigma_max`. Spacing doubles from 2
 /// because a one-code Gaussian residual does not need a plate at every pixel
-/// of radius, and the wide plates run on a reduced grid.
+/// of radius, and each constant-radius plate runs in O(1) per pixel via
+/// prefix sums on the exact device grid so crops and tiles remain seam-free.
 fn plate_sigmas(sigma_max: f32) -> Vec<f32> {
     if !(sigma_max > 0.) {
         return vec![0.];
@@ -426,106 +420,125 @@ fn plate_sigmas(sigma_max: f32) -> Vec<f32> {
     levels
 }
 
-fn plate_reduction(sigma: f32, width: u32, height: u32) -> u32 {
-    let mut factor = 1u32;
-    while factor < 8 {
-        let next = factor * 2;
-        if width / next >= 8 && height / next >= 8 && sigma / next as f32 >= 2. {
-            factor = next;
-        } else {
-            break;
-        }
-    }
-    factor
+struct PlateScratch {
+    prefix: Vec<[f64; 4]>,
+    original: Vec<[f32; 4]>,
 }
 
-fn downsample_average(source: &Surface, sw: u32, sh: u32) -> Result<Surface, String> {
-    let mut small = source.new_like(Rect::new(0, 0, sw, sh))?;
-    let (w, h) = (source.rect.w, source.rect.h);
-    for y in 0..sh {
-        let y0 = y * h / sh;
-        let y1 = ((y + 1) * h / sh).max(y0 + 1);
-        for x in 0..sw {
-            let x0 = x * w / sw;
-            let x1 = ((x + 1) * w / sw).max(x0 + 1);
-            let mut acc = [0f64; 4];
-            let mut count = 0f64;
-            for py in y0..y1 {
-                for px in x0..x1 {
-                    let pixel = source.pixels[(py * w + px) as usize].0;
-                    for channel in 0..4 {
-                        acc[channel] += f64::from(pixel[channel]);
-                    }
-                    count += 1.;
-                }
-            }
-            small.pixels[(y * sw + x) as usize] = Pixel(acc.map(|value| (value / count) as f32));
-        }
-    }
-    Ok(small)
-}
-
-fn upsample_bilinear(small: &Surface, target: &mut Surface) {
-    let (sw, sh) = (f64::from(small.rect.w), f64::from(small.rect.h));
-    let (w, h) = (target.rect.w, target.rect.h);
-    for y in 0..h {
-        let sy = (f64::from(y) + 0.5) * sh / f64::from(h) - 0.5;
-        for x in 0..w {
-            let sx = (f64::from(x) + 0.5) * sw / f64::from(w) - 0.5;
-            target.pixels[(y * w + x) as usize] = small.sample_linear(sx + 0.5, sy + 0.5);
-        }
-    }
-}
-
-fn blur_plate(
+fn blur_uniform_plate(
     source: &Surface,
-    params: &GradientBlurParameters,
-    matrix: Transform,
-    origin: Point,
+    out: &mut Surface,
+    scratch: &mut PlateScratch,
     sigma: f32,
     clamp_edges: bool,
     byte: bool,
-) -> Result<Surface, String> {
+) -> Result<(), String> {
+    out.pixels.copy_from_slice(&source.pixels);
+    if !(sigma > 0.) || out.rect.empty() {
+        return Ok(());
+    }
     let boxes = if sigma >= 4. { 4 } else { 3 };
-    let factor = plate_reduction(sigma, source.rect.w, source.rect.h);
-    if factor == 1 {
-        return apply_with_boxes(
-            source.try_clone()?,
-            params,
-            matrix,
-            origin,
-            f64::from(sigma),
-            clamp_edges,
-            byte,
-            false,
-            Some(boxes),
-            Some(sigma),
-            true,
-        );
+    let (r, edge) = box_radius(sigma, boxes);
+    let f = f64::from(edge);
+    let divisor = (2 * r + 1) as f64 + 2. * f;
+    let [w, h] = [out.rect.w as usize, out.rect.h as usize];
+    let prefix = &mut scratch.prefix;
+    let original = &mut scratch.original;
+    for pass in 0..2 * boxes {
+        let horizontal = pass % 2 == 0;
+        let (lines, length) = if horizontal { (h, w) } else { (w, h) };
+        for line in 0..lines {
+            crate::render_cancellation::checkpoint()?;
+            if horizontal {
+                let row = &out.pixels[line * w..(line + 1) * w];
+                for i in 0..w {
+                    let pixel = row[i].0;
+                    original[i] = pixel;
+                    prefix[i + 1] = std::array::from_fn(|c| prefix[i][c] + f64::from(pixel[c]));
+                }
+            } else {
+                for i in 0..h {
+                    let pixel = out.pixels[i * w + line].0;
+                    original[i] = pixel;
+                    prefix[i + 1] = std::array::from_fn(|c| prefix[i][c] + f64::from(pixel[c]));
+                }
+            }
+            let sample = |i: i64| -> [f32; 4] {
+                if clamp_edges || (0..length as i64).contains(&i) {
+                    original[i.clamp(0, length as i64 - 1) as usize]
+                } else {
+                    [0.; 4]
+                }
+            };
+            let interior_start = (r + 1).min(length);
+            let interior_end = length.saturating_sub(r + 1).max(interior_start);
+            let edge_pixel = |i: usize| -> Pixel {
+                let left = i as i64 - r as i64;
+                let right = (i + r) as i64;
+                let a = prefix[left.max(0) as usize];
+                let b = prefix[(right + 1).min(length as i64) as usize];
+                let l = sample(left - 1);
+                let hi = sample(right + 1);
+                let left_pad = if clamp_edges {
+                    (-left).max(0) as f64
+                } else {
+                    0.
+                };
+                let right_pad = if clamp_edges {
+                    (right + 1 - length as i64).max(0) as f64
+                } else {
+                    0.
+                };
+                Pixel(std::array::from_fn(|c| {
+                    ((b[c] - a[c]
+                        + (left_pad + f) * f64::from(l[c])
+                        + (right_pad + f) * f64::from(hi[c]))
+                        / divisor) as f32
+                }))
+            };
+            for i in 0..interior_start {
+                let offset = if horizontal { line * w + i } else { i * w + line };
+                out.pixels[offset] = edge_pixel(i);
+            }
+            if horizontal {
+                let row = &mut out.pixels[line * w..(line + 1) * w];
+                for (i, dst) in row
+                    .iter_mut()
+                    .enumerate()
+                    .take(interior_end)
+                    .skip(interior_start)
+                {
+                    let a = prefix[i - r];
+                    let b = prefix[i + r + 1];
+                    let l = original[i - r - 1];
+                    let hi = original[i + r + 1];
+                    *dst = Pixel(std::array::from_fn(|c| {
+                        ((b[c] - a[c] + f * f64::from(l[c]) + f * f64::from(hi[c])) / divisor)
+                            as f32
+                    }));
+                }
+            } else {
+                for i in interior_start..interior_end {
+                    let a = prefix[i - r];
+                    let b = prefix[i + r + 1];
+                    let l = original[i - r - 1];
+                    let hi = original[i + r + 1];
+                    out.pixels[i * w + line] = Pixel(std::array::from_fn(|c| {
+                        ((b[c] - a[c] + f * f64::from(l[c]) + f * f64::from(hi[c])) / divisor)
+                            as f32
+                    }));
+                }
+            }
+            for i in interior_end..length {
+                let offset = if horizontal { line * w + i } else { i * w + line };
+                out.pixels[offset] = edge_pixel(i);
+            }
+        }
+        if byte {
+            out.quantize_rgba8();
+        }
     }
-    let sw = (source.rect.w / factor).max(1);
-    let sh = (source.rect.h / factor).max(1);
-    let small = downsample_average(source, sw, sh)?;
-    let reduced = sigma * sw as f32 / source.rect.w as f32;
-    let blurred = apply_with_boxes(
-        small,
-        params,
-        matrix,
-        Point::default(),
-        f64::from(reduced),
-        clamp_edges,
-        byte,
-        false,
-        Some(boxes),
-        Some(reduced),
-        true,
-    )?;
-    let mut full = source.new_like(source.rect)?;
-    upsample_bilinear(&blurred, &mut full);
-    if byte {
-        full.quantize_rgba8();
-    }
-    Ok(full)
+    Ok(())
 }
 
 fn lerp4(left: [f32; 4], right: [f32; 4], t: f32) -> [f32; 4] {
@@ -536,8 +549,6 @@ fn lerp4(left: [f32; 4], right: [f32; 4], t: f32) -> [f32; 4] {
 fn apply_radial_plates(
     mut output: Surface,
     original: &Surface,
-    params: &GradientBlurParameters,
-    matrix: Transform,
     origin: Point,
     sigma: f32,
     clamp_edges: bool,
@@ -549,10 +560,25 @@ fn apply_radial_plates(
     let strongest = field.stops.iter().map(|stop| stop[1]).fold(0f32, f32::max);
     let levels = plate_sigmas(sigma * strongest);
     let (w, h) = (output.rect.w as usize, output.rect.h as usize);
+    let max_line = w.max(h);
+    let _prefix = output.reserve_scratch::<[f64; 4]>(max_line + 1)?;
+    let _line = output.reserve_scratch::<[f32; 4]>(max_line)?;
+    let mut scratch = PlateScratch {
+        prefix: vec![[0.; 4]; max_line + 1],
+        original: vec![[0.; 4]; max_line],
+    };
     let mut prev = original.try_clone()?;
+    let mut current = original.new_like(original.rect)?;
     let mut prev_sigma = 0f32;
     for &level in levels.iter().skip(1) {
-        let current = blur_plate(original, params, matrix, origin, level, clamp_edges, byte)?;
+        blur_uniform_plate(
+            original,
+            &mut current,
+            &mut scratch,
+            level,
+            clamp_edges,
+            byte,
+        )?;
         for y in 0..h {
             for x in 0..w {
                 let wx = output.rect.x as f32 + x as f32 + 0.5 + origin.x as f32;
@@ -570,7 +596,7 @@ fn apply_radial_plates(
                 }
             }
         }
-        prev = current;
+        std::mem::swap(&mut prev, &mut current);
         prev_sigma = level;
     }
     if sharp_end > sharp_start {
@@ -681,21 +707,18 @@ fn apply_with_boxes(
     // Steep radial fields gather each pixel from the sharp source at that
     // pixel's radius. A separable stack mixes neighboring radii and leaves
     // an interior residual against the per-pixel Gaussian. Gentle radials
-    // already match that Gaussian, so they keep the stack.
+    // already match that Gaussian, so they keep the stack. Eligibility uses
+    // only the ramp's intrinsic world slope so crops and tiles match full renders.
     if uniform_sigma.is_none()
         && !forced
         && field.radial
         && sigma * strongest >= 4.
-        && source.rect.pixels() <= 1_048_576
-        && source.admits_clones(4)
-        && sigma_slope(&field, source.rect, origin, sigma) > 0.35
+        && field.intrinsic_sigma_slope(sigma) > 0.35
     {
         let original = source.try_clone()?;
         return apply_radial_plates(
             source,
             &original,
-            params,
-            matrix,
             origin,
             sigma,
             clamp_edges,
@@ -1300,5 +1323,99 @@ mod tests {
             scheduled_boxes(uniform.gradient_blur.as_ref().unwrap(), uniform_sigma),
             3
         );
+    }
+
+    #[test]
+    fn steep_radial_plates_are_invariant_across_arbitrary_crops() {
+        let [w, h] = [192usize, 160usize];
+        let mut full_source = Surface::new(Rect::new(0, 0, w as u32, h as u32)).unwrap();
+        for y in 0..h {
+            for x in 0..w {
+                full_source.pixels[y * w + x] = Pixel([
+                    ((x * 17 + y * 5) % 251) as f32 / 250.,
+                    ((x * 3 + y * 29) % 241) as f32 / 240.,
+                    (((x ^ y) * 11) % 239) as f32 / 238.,
+                    if (x + y * 2) % 7 == 0 { 0.45 } else { 1. },
+                ]);
+            }
+        }
+        let mut params = ramp(
+            "radial",
+            0.55,
+            &[[0., 0.], [0.32, 1.], [0.68, 0.12], [1., 0.85]],
+        );
+        params.start = [91., 77.];
+        params.end = [143., 77.];
+        let sigma = 8.5;
+        let reach = read_reach(&params, sigma) + 3;
+        let (sin, cos) = 19_f64.to_radians().sin_cos();
+        let matrix = Transform([cos, sin, -sin, cos, 12., -6.]);
+        let full = apply(
+            full_source.try_clone().unwrap(),
+            &params,
+            matrix,
+            Point::default(),
+            sigma,
+            false,
+            true,
+            true,
+        )
+        .unwrap();
+        for crop in [
+            Rect::new(43, 41, 41, 31),
+            Rect::new(67, 53, 19, 23),
+            Rect::new(83, 47, 53, 47),
+        ] {
+            let capture_rect = crop.expand(reach).intersect(full_source.rect);
+            assert_eq!(
+                capture_rect,
+                crop.expand(reach),
+                "test crop {crop:?} must have full halo {reach} inside {w}x{h}"
+            );
+            let mut sub_source = Surface::new(capture_rect).unwrap();
+            for y in capture_rect.y..capture_rect.bottom() {
+                for x in capture_rect.x..capture_rect.right() {
+                    let idx = sub_source.rect.index(x, y).unwrap();
+                    sub_source.pixels[idx] = full_source.at(x, y);
+                }
+            }
+            let filtered = apply(
+                sub_source,
+                &params,
+                matrix,
+                Point::default(),
+                sigma,
+                false,
+                true,
+                true,
+            )
+            .unwrap();
+            assert_eq!(
+                filtered.rgba8(crop),
+                full.rgba8(crop),
+                "crop {crop:?} diverged from full progressive radial render"
+            );
+        }
+        let shift = [143i32, -89i32];
+        let mut shifted_source = Surface::new(Rect::new(
+            full_source.rect.x - shift[0],
+            full_source.rect.y - shift[1],
+            full_source.rect.w,
+            full_source.rect.h,
+        ))
+        .unwrap();
+        shifted_source.pixels.copy_from_slice(&full_source.pixels);
+        let shifted = apply(
+            shifted_source,
+            &params,
+            matrix,
+            Point::new(f64::from(shift[0]), f64::from(shift[1])),
+            sigma,
+            false,
+            true,
+            true,
+        )
+        .unwrap();
+        assert_eq!(shifted.pixels, full.pixels);
     }
 }

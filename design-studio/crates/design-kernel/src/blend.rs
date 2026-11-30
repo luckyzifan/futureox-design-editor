@@ -186,6 +186,39 @@ impl Pixel {
             self.0[2] / self.0[3],
         ]
     }
+    pub(crate) fn tint_atop(self, tint: Self, mode: BlendMode) -> Self {
+        let sa = tint.0[3];
+        let da = self.0[3];
+        if sa <= 0. || da <= 0. {
+            return self;
+        }
+        if mode == BlendMode::PlusLighter {
+            return Self([
+                (self.0[0] + tint.0[0] * da).min(da),
+                (self.0[1] + tint.0[1] * da).min(da),
+                (self.0[2] + tint.0[2] * da).min(da),
+                da,
+            ]);
+        }
+        if mode == BlendMode::Normal {
+            let inv = 1. - sa;
+            return Self([
+                tint.0[0] * da + self.0[0] * inv,
+                tint.0[1] * da + self.0[1] * inv,
+                tint.0[2] * da + self.0[2] * inv,
+                da,
+            ]);
+        }
+        let mixed = blend_rgb(self.rgb(), tint.rgb(), mode);
+        let inv = 1. - sa;
+        let weight = sa * da;
+        Self([
+            weight * mixed[0] + self.0[0] * inv,
+            weight * mixed[1] + self.0[1] * inv,
+            weight * mixed[2] + self.0[2] * inv,
+            da,
+        ])
+    }
 }
 
 /// `(v.clamp(0., 1.) * 255.).round() as u8`.
@@ -292,28 +325,8 @@ fn channel(b: f32, s: f32, mode: BlendMode) -> f32 {
         _ => s,
     }
 }
-// W3C Compositing and Blending Level 1, source-over with premultiplied storage.
-// https://www.w3.org/TR/compositing-1/#blending
-pub fn over(dst: Pixel, src: Pixel, mode: &str) -> Pixel {
-    over_mode(dst,src,BlendMode::from_name(mode))
-}
-pub(crate) fn over_mode(dst: Pixel, src: Pixel, mode: BlendMode) -> Pixel {
-    if src.0[3] <= 0. {
-        return dst;
-    }
-    if dst.0[3] <= 0. {
-        return src;
-    }
-    if mode == BlendMode::PlusLighter {
-        return Pixel(std::array::from_fn(|i| (src.0[i] + dst.0[i]).min(1.)));
-    }
-    if mode == BlendMode::Normal {
-        let inverse = 1. - src.0[3];
-        return Pixel(std::array::from_fn(|i| src.0[i] + dst.0[i] * inverse));
-    }
-    let b = dst.rgb();
-    let s = src.rgb();
-    let mixed = match mode {
+fn blend_rgb(b: [f32; 3], s: [f32; 3], mode: BlendMode) -> [f32; 3] {
+    match mode {
         BlendMode::Hue => set_lum(set_sat(s, sat(b)), lum(b)),
         BlendMode::Saturation => set_lum(set_sat(b, sat(s)), lum(b)),
         BlendMode::Color => set_lum(s, lum(b)),
@@ -336,7 +349,28 @@ pub(crate) fn over_mode(dst: Pixel, src: Pixel, mode: BlendMode) -> Pixel {
             channel(b[1], s[1], mode),
             channel(b[2], s[2], mode),
         ],
-    };
+    }
+}
+// W3C Compositing and Blending Level 1, source-over with premultiplied storage.
+// https://www.w3.org/TR/compositing-1/#blending
+pub fn over(dst: Pixel, src: Pixel, mode: &str) -> Pixel {
+    over_mode(dst,src,BlendMode::from_name(mode))
+}
+pub(crate) fn over_mode(dst: Pixel, src: Pixel, mode: BlendMode) -> Pixel {
+    if src.0[3] <= 0. {
+        return dst;
+    }
+    if dst.0[3] <= 0. {
+        return src;
+    }
+    if mode == BlendMode::PlusLighter {
+        return Pixel(std::array::from_fn(|i| (src.0[i] + dst.0[i]).min(1.)));
+    }
+    if mode == BlendMode::Normal {
+        let inverse = 1. - src.0[3];
+        return Pixel(std::array::from_fn(|i| src.0[i] + dst.0[i] * inverse));
+    }
+    let mixed = blend_rgb(dst.rgb(), src.rgb(), mode);
     let sa = src.0[3];
     let da = dst.0[3];
     Pixel([
@@ -408,6 +442,22 @@ impl Surface {
             *p = p.rgba8_quantized();
         }
     }
+    pub(crate) fn apply_tint(&mut self, tint: Pixel, mode: &str, quantize_rgba8: bool) {
+        if tint.0[3] <= 0. {
+            return;
+        }
+        let mode = BlendMode::from_name(mode);
+        for p in &mut self.pixels {
+            if p.0[3] > 0. {
+                let tinted = p.tint_atop(tint, mode);
+                *p = if quantize_rgba8 {
+                    tinted.rgba8_quantized()
+                } else {
+                    tinted
+                };
+            }
+        }
+    }
     pub fn new(rect: Rect) -> Result<Self, String> {
         Self::new_accounted(rect, None)
     }
@@ -442,6 +492,7 @@ impl Surface {
     }
     /// `copies` extra surfaces of this rect fit in the owning ledger.
     /// A surface allocated without a ledger always admits the copy.
+    #[allow(dead_code)]
     pub(crate) fn admits_clones(&self, copies: usize) -> bool {
         let Some(allocation) = &self.allocation else {
             return true;

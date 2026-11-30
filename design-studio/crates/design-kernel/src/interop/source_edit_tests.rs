@@ -49,7 +49,7 @@ fn modeled_sketch() -> Document {
 fn unsupported_authored_fields_are_rejected_even_beside_a_supported_change() {
     let baseline = modeled_sketch();
     for (id, field, value) in [
-        (RECT, "smoothing", json!(0.6)),
+        (RECT, "smoothing", json!(0.4)),
         (FRAME, "clip", json!(!baseline.nodes[FRAME].clip)),
         (FRAME, "radii", json!([1., 2., 3., 4.])),
         (
@@ -93,6 +93,7 @@ fn admitted_native_properties_save_and_reopen_without_unrelated_field_comparison
     node.locked = true;
     node.opacity = 0.5;
     node.radii = [1., 2., 3., 4.];
+    node.smoothing = 0.6;
     node.width = 125.;
     node.height = 75.;
     node.transform.0[4] = 13.5;
@@ -110,6 +111,7 @@ fn admitted_native_properties_save_and_reopen_without_unrelated_field_comparison
         "locked",
         "opacity",
         "radii",
+        "smoothing",
         "width",
         "height",
         "transform",
@@ -175,8 +177,8 @@ fn actual_ui_fill_stroke_and_shadow_defaults_keep_the_existing_codec_path() {
 #[test]
 fn new_source_layer_rejects_each_proven_omission_with_a_fixed_error() {
     for (kind, field, value) in [
-        ("rectangle", "smoothing", json!(0.6)),
-        ("rect", "smoothing", json!(0.6)),
+        ("rectangle", "smoothing", json!(0.4)),
+        ("rect", "smoothing", json!(0.4)),
         ("frame", "smoothing", json!(0.6)),
         ("section", "smoothing", json!(0.6)),
         ("slice", "smoothing", json!(0.6)),
@@ -262,6 +264,9 @@ fn new_source_layer_allows_zero_defaults_and_supported_rectangle_radii() {
         if matches!(kind, "rectangle" | "rect") {
             node.radii = [1., 2., 3., 4.];
             validate_sketch_new_layer_for_source_save(&node).unwrap();
+            node.smoothing = 0.6;
+            validate_sketch_new_layer_for_source_save(&node).unwrap();
+            node.smoothing = 0.;
         }
     }
     // Helper admission is deliberately not a claim that section kind or star

@@ -1128,13 +1128,19 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               value={n.maskType || 'alpha'}
               onChange={(e) =>
                 update((n) => {
-                  n.maskType = e.target.value as 'alpha' | 'luminance' | 'outline'
+                  const next = e.target.value as 'alpha' | 'luminance' | 'outline' | 'shape'
+                  n.maskType = next
+                  if (uiMode === 'sketch' && next === 'alpha' && !n.maskChain) {
+                    n.maskChain = 'start'
+                  }
                 })
               }
             >
               <option value="alpha">Alpha</option>
-              <option value="outline">{tr("轮廓")}</option>
-              <option value="luminance">{tr("亮度")}</option>
+              <option value={uiMode === 'sketch' ? (n.maskType === 'outline' ? 'outline' : 'shape') : (n.maskType === 'shape' ? 'shape' : 'outline')}>{tr("轮廓")}</option>
+              {(uiMode !== 'sketch' || n.maskType === 'luminance') && (
+                <option value="luminance">{tr("亮度")}</option>
+              )}
             </select>
           </label>
         )}

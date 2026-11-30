@@ -11,6 +11,7 @@ export function compositorModes(scene: GpuScene) {
   if (scene.presentation) { modes.add(18); modes.add(33) }
   for (const n of Object.values(scene.nodes)) {
     if (n.sketchLayerGaussian) modes.add(SKETCH_LAYER_GAUSSIAN_MODE)
+    if (n.tint) modes.add(67)
     if (n.blend !== 'normal' || n.fills.some((p) => p.blend !== 'normal') || n.strokes.some((s) => s.paint.blend !== 'normal')) modes.add(3)
     for (const effect of n.effects) {
     if (!effect.visible) continue

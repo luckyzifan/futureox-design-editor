@@ -130,10 +130,10 @@ pub(super) fn solid_shadow(
     let sigma = effect.radius * p.matrix.max_scale() / 2.;
     if !(32. ..=512.).contains(&sigma) { return None; }
     let support = |n: &Node| -> Option<Rect> {
-        if n.mask || n.clip || n.passes_backdrop() || n.composite_blend() != "normal" ||
+        if n.mask || n.clip || n.passes_backdrop() || n.tint_paint().is_some() || n.composite_blend() != "normal" ||
             n.strokes.iter().any(|stroke| stroke.visible && stroke.width > 0.) ||
-            n.fills.iter().any(|paint| paint.visible && (paint.kind != "solid" || !bounded_paint(paint))) { return None; }
-        if n.fills.iter().any(|paint| paint.visible) {
+            n.background_fills().any(|paint| paint.visible && (paint.kind != "solid" || !bounded_paint(paint))) { return None; }
+        if n.background_fills().any(|paint| paint.visible) {
             Some(prepared.get(&n.id)?.fill_program_bounds)
         } else { Some(Rect::default()) }
     };
@@ -181,8 +181,8 @@ impl Walk<'_> {
     }
 
     fn node(&mut self, n: &Node, p: &Prepared, demand: Rect) -> Option<Option<NodeRegion>> {
-        if n.mask || n.passes_backdrop() || self.doc.mask_child(n).is_some()
-            || !n.fills.iter().all(bounded_paint)
+        if n.mask || n.passes_backdrop() || n.tint_paint().is_some() || self.doc.mask_child(n).is_some()
+            || !n.background_fills().all(bounded_paint)
             || !n.strokes.iter().all(|s| !s.visible || bounded_paint(&s.paint)) { return None; }
         let domain = self.legacy.intersect(p.bounds);
         let output = demand.intersect(domain);

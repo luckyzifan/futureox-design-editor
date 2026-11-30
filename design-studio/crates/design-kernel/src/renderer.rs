@@ -250,7 +250,7 @@ fn outer_shadow_hidden_in_fill_interior(
     if !sharp_axis_aligned_rectangle(node, prepared.matrix) {
         return false;
     }
-    if !node.fills.iter().any(paint_is_uniformly_opaque) {
+    if node.tint_paint().is_some() || !node.background_fills().any(paint_is_uniformly_opaque) {
         return false;
     }
     node.effects
@@ -371,10 +371,11 @@ fn paints_opaque_clip_in_place(doc: &Document, node: &Node) -> bool {
     node.opacity == 1.
         && node.blend == "normal"
         && node.clip
+        && node.tint_paint().is_none()
         && doc.mask_child(node).is_none()
         && !node.effects.iter().any(|effect| effect.visible)
         && !node.strokes.iter().any(|stroke| stroke.visible && stroke.width > 0.)
-        && node.fills.iter().find(|paint| paint.visible).is_some_and(|paint| {
+        && node.background_fills().find(|paint| paint.visible).is_some_and(|paint| {
             paint.opacity == 1.
                 && paint.blend == "normal"
                 && paint.kind != "image"
@@ -4411,7 +4412,7 @@ impl Painter<'_> {
         if in_place {
             for sample in 0..4 {
                 self.sample = Some(sample);
-                for paint in &n.fills {
+                for paint in n.background_fills() {
                     self.paint(n, paint, m, &fill.plane(sample), &mut targets[sample], true, |_, _| 1.)?;
                 }
             }
@@ -4422,7 +4423,8 @@ impl Painter<'_> {
         if n.passes_backdrop()
             && n.opacity == 1.
             && mask_id.is_none()
-            && n.fills.iter().all(|p| !p.visible)
+            && n.tint_paint().is_none()
+            && n.background_fills().all(|p| !p.visible)
             && n.strokes.iter().all(|s| !s.visible || s.width <= 0.)
             && n.effects.iter().all(|e| !e.visible)
         {
@@ -4511,7 +4513,7 @@ impl Painter<'_> {
         if self.paint_group_directly(n, full) {
             for sample in 0..4 {
                 self.sample = Some(sample);
-                for paint in &n.fills {
+                for paint in n.background_fills() {
                     self.paint(n, paint, m, &fill.plane(sample), &mut targets[sample], true, |_, _| 1.)?;
                 }
             }
@@ -4792,7 +4794,7 @@ impl Painter<'_> {
         }
         for sample in 0..4 {
             self.sample = Some(sample);
-            for paint in &n.fills {
+            for paint in n.background_fills() {
                 self.paint(n, paint, m, &fill.plane(sample), &mut layers[sample], true, |_, _| 1.)?;
             }
         }
@@ -4801,7 +4803,7 @@ impl Painter<'_> {
             // to save. Let the mask occupy its four planes until the children
             // are ready; each mask texel is consumed before being overwritten.
             let use_clear_layers = self.doc.color_management.is_some() && !passthrough
-                && n.backdrop_effect().is_none() && n.fills.iter().all(|p| !p.visible);
+                && n.backdrop_effect().is_none() && n.background_fills().all(|p| !p.visible);
             let mut masks = if use_clear_layers { None } else { Some(self.allocate_bundle(r)?) };
             self.node_bundle_with_outline(mask_id, masks.as_mut().unwrap_or(&mut layers), None, geometric, None, false)?;
             let mut content = self.allocate_bundle(r)?;
@@ -4860,6 +4862,17 @@ impl Painter<'_> {
             }
         }
         self.sample = None;
+        if let Some(tint) = n.tint_paint() {
+            let pixel = crate::color::pixel(
+                self.doc.color_management,
+                &tint.color,
+                tint.opacity as f32,
+            )?;
+            let quantize = self.compatible && self.doc.color_management.is_none();
+            for layer in &mut layers {
+                layer.apply_tint(pixel, &tint.blend, quantize);
+            }
+        }
         let raw_coverage = (backdrop.is_some() && coverage.is_none()).then_some(fill);
         let mut planes = layers.map(Arc::new);
         if !texture_passthrough && n.effects.iter().any(|e| e.visible) {
@@ -5994,6 +6007,7 @@ impl Painter<'_> {
             && n.boolean_operation.is_none()
             && self.doc.mask_child(n).is_none()
             && !n.effects.iter().any(|e| e.visible)
+            && n.tint_paint().is_none()
             && !n.passes_backdrop()
             && !self.group_samples_backdrop(n)
             && n.render_children().iter().all(|id| self.doc.nodes[id].blend != "plus-lighter")
@@ -6310,7 +6324,8 @@ impl Painter<'_> {
         } else { basis };
         if self.compact_export_groups && !n.render_children().is_empty() && !n.passes_backdrop()
             && !n.mask && self.doc.mask_child(n).is_none()
-            && n.fills.iter().all(|paint| !paint.visible)
+            && n.tint_paint().is_none()
+            && n.background_fills().all(|paint| !paint.visible)
             && n.strokes.iter().all(|stroke| !stroke.visible || stroke.width <= 0.)
             && n.effects.iter().all(|effect| !effect.visible)
         {
@@ -6453,7 +6468,7 @@ impl Painter<'_> {
             }
             }
         }
-        for paint in &n.fills {
+        for paint in n.background_fills() {
             if bounded {
                 self.paint_region(n, paint, m, &fill, &mut layer, basis.intersect(prepared.fill_program_bounds), true, |_, _| 1.)?;
             } else {
@@ -6538,6 +6553,18 @@ impl Painter<'_> {
                     _ => 1.,
                 }
             })?;
+        }
+        if let Some(tint) = n.tint_paint() {
+            let pixel = crate::color::pixel(
+                self.doc.color_management,
+                &tint.color,
+                tint.opacity as f32,
+            )?;
+            layer.apply_tint(
+                pixel,
+                &tint.blend,
+                self.compatible && self.doc.color_management.is_none(),
+            );
         }
         let mut shadow_basis: Option<Surface> = None;
         let shares_shadow_basis = n.effects.iter().filter(|effect| effect.visible &&

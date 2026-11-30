@@ -571,8 +571,8 @@ fn rejected_scene_edits_keep_source_revision_history_and_initial_dto_exact() {
     f.call(&status, "large.scene", json!({"key":key})).unwrap();
     let original_archive = fs::read(&f.source).unwrap();
     for (case, updates) in [
-        json!({RECT:{"patch":{"smoothing":0.6}}}),
-        json!({RECT:{"patch":{"name":"must not save","smoothing":0.6}}}),
+        json!({RECT:{"patch":{"smoothing":0.4}}}),
+        json!({RECT:{"patch":{"name":"must not save","smoothing":0.4}}}),
         json!({RECT:{"patch":{"name":"first staged edit"}},OTHER:{"patch":{"smoothing":0.4}}}),
     ].into_iter().enumerate() {
         let before = f.snapshot();
@@ -911,7 +911,7 @@ fn new_source_nodes_reject_all_six_omissions_atomically_without_schema_edits() {
     let (f, status) = Fixture::new(NEW_NODE_SOURCE);
     let (key, baseline) = project_new_node_fixture(&f, &status);
     for (case, (kind, field, value)) in [
-        ("rectangle", "smoothing", json!(0.6)),
+        ("rectangle", "smoothing", json!(0.4)),
         ("frame", "smoothing", json!(0.6)),
         ("section", "smoothing", json!(0.6)),
         ("slice", "smoothing", json!(0.6)),
@@ -950,7 +950,8 @@ fn new_source_rejection_is_atomic_for_mixed_batches_and_new_grandchildren() {
     let (key, baseline) = project_new_node_fixture(&f, &status);
     for mode in 0..3 {
         let mut document = baseline.clone();
-        let bad = serde_json::from_str(NEW_ROUNDED_RECTANGLE).unwrap();
+        let mut bad: futureox_design_kernel::scene::Node = serde_json::from_str(NEW_ROUNDED_RECTANGLE).unwrap();
+        bad.smoothing = 0.4;
         if mode == 0 {
             document.nodes.get_mut(OTHER).unwrap().name = "must not save this supported rename".into();
             add_new_source_node(&mut document, OTHER, bad);
@@ -992,12 +993,16 @@ fn new_source_clipped_ui_frames_reject_even_when_empty_or_invisible() {
 
 #[test]
 fn new_source_supported_ui_insertions_export_and_reopen() {
-    for (case, kind) in ["rectangle", "ellipse", "slice", "frame", "rectangle", "rectangle"].into_iter().enumerate() {
+    for (case, kind) in ["rectangle", "ellipse", "slice", "frame", "rectangle", "rectangle", "rectangle"].into_iter().enumerate() {
         let (f, status) = Fixture::new(NEW_NODE_SOURCE);
         let (key, mut document) = project_new_node_fixture(&f, &status);
         let mut node = ui_new_source_node(NEW_NODE, kind);
         if kind == "frame" { node.clip = false; } // explicitly unclipped, not the UI default
         if case == 4 { node.radii = [1.,2.,3.,4.]; }
+        if case == 6 {
+            node.radii = [8., 8., 8., 8.];
+            node.smoothing = 0.6;
+        }
         if case == 5 {
             let paint = |id: &str, color: &str| json!({"id":id,"kind":"solid","color":color,
                 "opacity":1,"visible":true,"angle":90,"stops":[
@@ -1033,7 +1038,7 @@ fn new_source_supported_ui_insertions_export_and_reopen() {
         assert_eq!(added.name, expected.name);
         assert_eq!((added.width, added.height), (expected.width, expected.height));
         assert_eq!(added.radii, expected.radii);
-        assert_eq!(added.smoothing, 0.);
+        assert_eq!(added.smoothing, expected.smoothing);
         assert!(!added.clip);
         assert!(added.arc.is_none());
         assert_eq!(added.corner_radius, 0.);
@@ -1075,7 +1080,9 @@ fn new_source_refusal_preserves_populated_undo_and_redo_history() {
     let (key, mut document) = project_new_node_fixture(&f, &undone);
     assert_eq!(document.nodes[OTHER].name, "first rename");
     document.nodes.get_mut(OTHER).unwrap().name = "must not overwrite history".into();
-    add_new_source_node(&mut document, OTHER, serde_json::from_str(NEW_ROUNDED_RECTANGLE).unwrap());
+    let mut bad_rect: futureox_design_kernel::scene::Node = serde_json::from_str(NEW_ROUNDED_RECTANGLE).unwrap();
+    bad_rect.smoothing = 0.4;
+    add_new_source_node(&mut document, OTHER, bad_rect);
     assert_new_source_rejection(&f, &undone, &key, &document, "smoothing", "new-history-rejected.sketch");
     // An actual redo remains available after rejection and restores the prior
     // supported second rename, never the rejected draft.

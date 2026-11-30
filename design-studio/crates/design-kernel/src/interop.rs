@@ -565,6 +565,42 @@ fn sketch_layout_value<'a>(layer: &'a Value, field: &str) -> Option<&'a Value> {
 /// Sketch draws it from `backgroundColor`, and instances include it only when
 /// `includeBackgroundColorInInstance` is set.
 pub(crate) const SKETCH_SYMBOL_BACKGROUND: &str = "sketch-symbol-background";
+pub(crate) const SKETCH_INSTANCE_TINT: &str = "sketch-instance-tint";
+pub(crate) const SKETCH_MASTER_STYLE_FILL: &str = "sketch-master-style-fill";
+
+/// Sketch continuous corners (`MSCornerStyle::Smooth` / `pointRadiusBehaviour == 2`).
+/// Real Sketch archives `pointRadiusBehaviour = 1` on ordinary circular rectangles
+/// and `2` on V1Smooth (`smoothing = 0.6`), or `style.corners.style = 1` in Marina.
+/// Plural `pointsRadiusBehaviour` (`1` or `2`) is also accepted for compatibility.
+fn sketch_smooth_corner_value(layer: &Value, style: &Value) -> f64 {
+    if let Some(corners) = style.get("corners")
+        && corners.get("style").and_then(Value::as_i64) == Some(1)
+    {
+        return corners
+            .get("smoothing")
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite() && *v > 0. && *v <= 1.)
+            .unwrap_or(0.6);
+    }
+    if layer.get("pointRadiusBehaviour").and_then(Value::as_i64) == Some(2)
+        || layer
+            .get("pointsRadiusBehaviour")
+            .and_then(Value::as_i64)
+            .is_some_and(|v| matches!(v, 1 | 2))
+    {
+        return 0.6;
+    }
+    0.
+}
+
+fn sketch_smoothing_rejected(kind: &str, smoothing: f64) -> bool {
+    smoothing != 0.
+        && match kind {
+            "rectangle" | "rect" => (smoothing - 0.6).abs() >= 1e-6,
+            "frame" | "section" | "slice" => true,
+            _ => false,
+        }
+}
 
 fn sketch_flag(value: &Value) -> bool {
     match value {
@@ -2055,7 +2091,7 @@ impl<'a> Importer<'a> {
             }
             node.strokes=borders.into_iter().map(|(_,stroke)|stroke).collect();
             let inactive_group_blur = legacy_sketch_group_blur(layer, style);
-            node.effects = self.effects(style, class == "bitmap", Some([node.width, node.height]), inactive_group_blur);
+            node.effects = self.effects(style, true, Some([node.width, node.height]), inactive_group_blur);
             // Our historical blur radius remains a different authored model.
             // Restore only while the native effect fields still match exactly;
             // a subsequent native Sketch edit must supersede this receipt.
@@ -2372,6 +2408,7 @@ impl<'a> Importer<'a> {
                         }
                     }
                 }
+                node.smoothing = sketch_smooth_corner_value(layer, style);
             }
             "oval" | "star" | "polygon" | "triangle" => {
                 node.points = layer
@@ -2381,6 +2418,7 @@ impl<'a> Importer<'a> {
                 node.inner_radius = layer.get("radius").or_else(||layer.get("innerRadius")).and_then(Value::as_f64).unwrap_or(0.5);
             }
             "shapePath" | "shape" => {
+                node.smoothing = sketch_smooth_corner_value(layer, style);
                 let path_field = |key| layer.as_object().and_then(|fields| crate::sketch::path_field(fields, key));
                 if path_field("isClosed").and_then(Value::as_bool) == Some(false) {
                     node.bindings.insert("sketchOpenPath".into(), "true".into());
@@ -2908,6 +2946,9 @@ impl<'a> Importer<'a> {
                 import_layout_grid(&mut node, layer, &mut import_lossy);
             }
             "symbolInstance" => {
+                for paint in &mut node.fills {
+                    paint.id = SKETCH_INSTANCE_TINT.into();
+                }
                 if let Some(symbol_id) = layer.get("symbolID").and_then(Value::as_str) {
                     node.bindings.insert("instanceOf".into(), symbol_id.into());
                     if layer.get("scale").and_then(Value::as_f64) == Some(1.)
@@ -3125,7 +3166,30 @@ impl<'a> Importer<'a> {
             // Sketch's outline clips to the layer path even when it has no
             // fill. The alpha mode instead reads the rendered mask pixels.
             let alpha = layer.get("clippingMaskMode").and_then(Value::as_f64).unwrap_or(0.) != 0.;
-            node.mask_type = Some(if alpha { "alpha" } else { "shape" }.into());
+            if !alpha
+                && self.futureox_archive
+                && let Some(saved) = user_ns.get("outlineMask")
+                && node.fills.iter().all(|p| !p.visible)
+                && node.strokes.iter().all(|s| !s.visible)
+            {
+                node.mask_type = Some("outline".into());
+                if let Some(vis) = saved.get("fills").and_then(Value::as_array) {
+                    for (paint, flag) in node.fills.iter_mut().zip(vis) {
+                        if let Some(v) = flag.as_bool() {
+                            paint.visible = v;
+                        }
+                    }
+                }
+                if let Some(vis) = saved.get("strokes").and_then(Value::as_array) {
+                    for (stroke, flag) in node.strokes.iter_mut().zip(vis) {
+                        if let Some(v) = flag.as_bool() {
+                            stroke.visible = v;
+                        }
+                    }
+                }
+            } else {
+                node.mask_type = Some(if alpha { "alpha" } else { "shape" }.into());
+            }
             if alpha && node.mask_chain.is_none() {
                 node.mask_chain = Some(crate::scene::MaskChain::Start);
             }
@@ -4855,7 +4919,7 @@ fn layer_style_parts(document: &Document, style: &Value) -> Result<(Value, Value
     }
     let fills = importer.paints(style, "fills", [1., 1.]);
     let strokes = importer.strokes(style, [1., 1.], &mut lossy);
-    let effects = importer.effects(style, false, None, false);
+    let effects = importer.effects(style, true, None, false);
     Ok((
         serde_json::to_value(&fills).map_err(|e| Error::MalformedJson(e.to_string()))?,
         serde_json::to_value(&strokes).map_err(|e| Error::MalformedJson(e.to_string()))?,
@@ -4868,6 +4932,7 @@ fn is_layer_style_dict(value: &Value) -> bool {
         || value.get("fills").and_then(Value::as_array).is_some()
         || value.get("borders").and_then(Value::as_array).is_some()
         || value.get("shadows").and_then(Value::as_array).is_some()
+        || value.get("colorControls").and_then(Value::as_object).is_some()
 }
 
 fn push_override(overrides: &mut crate::components::Overrides, key: String, field: String, value: Value) -> Result<()> {
@@ -7668,7 +7733,14 @@ fn export_layer_impl(
             .iter()
             .enumerate()
             .map(|(index, p)| -> Result<Option<Value>> {
-                if Some(index) == bitmap_paint || p.id == SKETCH_SYMBOL_BACKGROUND { return Ok(None); }
+                if Some(index) == bitmap_paint
+                    || matches!(
+                        p.id.as_str(),
+                        SKETCH_SYMBOL_BACKGROUND | SKETCH_MASTER_STYLE_FILL
+                    )
+                {
+                    return Ok(None);
+                }
                 if p.kind == "diamond" {
                     // Sketch gradients: 1 linear, 2 radial, 3 angular — no
                     // diamond; radial is the nearest visual approximation.
@@ -7904,7 +7976,6 @@ fn export_layer_impl(
                                        "contrast": 1., "hue": 0., "saturation": 1.})
             });
         if let Some(effect) = n.effects.iter().find(|e|e.kind=="color-controls") {
-            if class != "bitmap" { note_lossy(&mut lossy,"color-controls-native-bitmap-required"); }
             if n.effects.iter().filter(|e|e.kind=="color-controls").count()>1 { note_lossy(&mut lossy,"multiple-color-controls-collapsed"); }
             if let Some(controls)=effect.color_controls {
                 color_controls["isEnabled"]=json!(effect.visible);
@@ -7924,6 +7995,34 @@ fn export_layer_impl(
             }}
         }
         style.insert("colorControls".into(), color_controls);
+        if matches!(class, "rectangle" | "shapePath") && n.smoothing > 0. {
+            if (n.smoothing - 0.6).abs() >= 1e-6 {
+                note_lossy(&mut lossy, "corner-smoothing-quantized-to-sketch-smooth");
+            }
+            let corner_radii: Vec<f64> = if class == "rectangle" {
+                if n.radii.iter().all(|r| *r == n.radii[0]) {
+                    vec![n.radii[0]]
+                } else {
+                    n.radii.to_vec()
+                }
+            } else {
+                n.bindings
+                    .get("sketchPointCornerRadii")
+                    .and_then(|s| serde_json::from_str::<Vec<f64>>(s).ok())
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or_else(|| vec![0.])
+            };
+            style.insert(
+                "corners".into(),
+                json!({
+                    "_class": "MSImmutableStyleCorners",
+                    "radii": corner_radii,
+                    "style": 1,
+                    "prefersConcentric": false,
+                    "smoothing": n.smoothing,
+                }),
+            );
+        }
         style.insert(
             "contextSettings".into(),
             json!({"_class": "graphicsContextSettings",
@@ -7948,6 +8047,11 @@ fn export_layer_impl(
                 let points = ["{0, 0}", "{1, 0}", "{1, 1}", "{0, 1}"].into_iter().zip(n.radii).map(|(point, radius)| json!({"_class":"curvePoint","point":point,"cornerRadius":radius,"curveMode":1,"hasCurveFrom":false,"hasCurveTo":false})).collect::<Vec<_>>();
                 layer.insert("points".into(), json!(points));
                 layer.insert("needsConversion".into(), json!(false));
+                if n.smoothing > 0. {
+                    layer.insert("pointRadiusBehaviour".into(), json!(2));
+                    layer.insert("pointsRadiusBehaviour".into(), json!(1));
+                    layer.insert("hasConvertedToNewRoundCorners".into(), json!(true));
+                }
             }
             "artboard" | "symbolMaster" => {
                 layer.insert("clippingBehavior".into(), json!(if n.clip { 1 } else { 2 }));
@@ -8192,6 +8296,9 @@ fn export_layer_impl(
                         }
                         let SketchStyleParts { borders, shadows, inner_shadows, blur, border_options, .. } = export_style_parts(&strokes, &effects, &mut lossy, images, [1., 1.], false)?;
                         let override_miter = border_options.get("miterLimit").cloned().unwrap_or(json!(10));
+                        let override_controls = effects.iter().find(|e| e.kind == "color-controls").and_then(|e| e.color_controls.map(|c| {
+                            json!({"_class":"colorControls","isEnabled":e.visible,"brightness":c.brightness,"contrast":c.contrast,"saturation":c.saturation,"hue":c.hue})
+                        })).unwrap_or_else(|| json!({"_class":"colorControls","isEnabled":false,"brightness":0.,"contrast":1.,"saturation":1.,"hue":0.}));
                         let mut paints = Vec::new();
                         for paint in &fills {
                             if let Some(part) = export_paint(paint, images, [1., 1.])? { paints.push(part); }
@@ -8199,7 +8306,7 @@ fn export_layer_impl(
                         values.push(json!({
                             "_class":"overrideValue",
                             "overrideName":format!("{native_path}_layerStyle"),
-                            "value":{"_class":"style","fills":paints,"borders":borders,"shadows":shadows,"innerShadows":inner_shadows,"blur":blur,"borderOptions":border_options,"miterLimit":override_miter}
+                            "value":{"_class":"style","fills":paints,"borders":borders,"shadows":shadows,"innerShadows":inner_shadows,"blur":blur,"borderOptions":border_options,"miterLimit":override_miter,"colorControls":override_controls}
                         }));
                     }
                     layer.insert("overrideValues".into(), Value::Array(values));
@@ -8280,6 +8387,11 @@ fn export_layer_impl(
                     None => Vec::new(),
                 };
                 layer.insert("points".into(), Value::Array(points));
+                if n.smoothing > 0. {
+                    layer.insert("pointRadiusBehaviour".into(), json!(2));
+                    layer.insert("pointsRadiusBehaviour".into(), json!(1));
+                    layer.insert("hasConvertedToNewRoundCorners".into(), json!(true));
+                }
             }
             "text" => {
                 // P0-2: full multi-run attributed string (22 号字典 §4 key
@@ -8817,13 +8929,31 @@ fn export_layer_impl(
         } else if class == "shapeGroup" {
             layer.insert("layers".into(), json!([]));
         }
-        if n.mask && n.mask_type.as_deref()==Some("outline") {
-            return Err(Error::Unsupported("Sketch cannot yet preserve authored vector-mask paint/stroke semantics; save FD".into()));
+        let mut outline_mask_info = None;
+        if n.mask && n.mask_type.as_deref() == Some("outline") {
+            let fill_vis: Vec<bool> = n.fills.iter().map(|p| p.visible).collect();
+            let stroke_vis: Vec<bool> = n.strokes.iter().map(|s| s.visible).collect();
+            let had_visible = fill_vis.iter().any(|v| *v) || stroke_vis.iter().any(|v| *v);
+            if had_visible {
+                note_lossy(&mut lossy, "outline-mask-paint-disabled-for-native-sketch");
+            }
+            if let Some(style_obj) = layer.get_mut("style").and_then(Value::as_object_mut) {
+                for key in ["fills", "borders"] {
+                    if let Some(parts) = style_obj.get_mut(key).and_then(Value::as_array_mut) {
+                        for part in parts {
+                            if let Some(map) = part.as_object_mut() {
+                                map.insert("isEnabled".into(), json!(false));
+                            }
+                        }
+                    }
+                }
+            }
+            outline_mask_info = Some(json!({"fills": fill_vis, "strokes": stroke_vis}));
         }
         if n.mask {
             layer.insert("hasClippingMask".into(), json!(true));
             match n.mask_type.as_deref() {
-                Some("shape") => { layer.insert("clippingMaskMode".into(),json!(0)); }
+                Some("shape" | "outline") => { layer.insert("clippingMaskMode".into(),json!(0)); }
                 Some("alpha") => { layer.insert("clippingMaskMode".into(),json!(1)); }
                 _ => {}
             }
@@ -8833,6 +8963,9 @@ fn export_layer_impl(
         // properties) survives symbol round-trips this way.
         let mut user_info = Map::new();
         user_info.insert("originalId".into(), json!(id));
+        if let Some(saved) = outline_mask_info {
+            user_info.insert("outlineMask".into(), saved);
+        }
         if responsive_sketch_instance {
             user_info.insert("responsiveSymbolInstance".into(), json!(true));
         }
@@ -9121,11 +9254,8 @@ pub fn export_sketch_layer_edit(
     else if old.text_path != next.text_path { Some("textPath") }
     else if old.path_offset != next.path_offset { Some("pathOffset") }
     else if old.smoothing != next.smoothing
-        && matches!(
-            next.kind.as_str(),
-            "rectangle" | "rect" | "frame" | "section" | "slice"
-        ) {
-        // Neither Importer::layer nor export_layer_impl has a smoothing codec.
+        && sketch_smoothing_rejected(&next.kind, next.smoothing)
+    {
         Some("smoothing")
     } else if old.clip != next.clip {
         // hasClippingMask maps Node.mask, not the distinct Node.clip property.
@@ -9166,12 +9296,8 @@ pub fn export_sketch_layer_edit(
 /// unrelated dormant UI defaults remain on the existing compatibility path.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn validate_sketch_new_layer_for_source_save(node: &Node) -> Result<()> {
-    let unsupported = if node.smoothing != 0.
-        && matches!(
-            node.kind.as_str(),
-            "rectangle" | "rect" | "frame" | "section" | "slice"
-        ) {
-        // Preserve authored smoothing even with zero radii or no visible pixels.
+    let unsupported = if sketch_smoothing_rejected(&node.kind, node.smoothing) {
+        // Preserve unrepresentable smoothing even with zero radii or no visible pixels.
         Some("smoothing")
     } else if node.clip {
         // New source-layer admission is intentionally stricter than full
@@ -13092,7 +13218,8 @@ mod tests {
         assert_eq!(controls["brightness"], json!(0.2));
         let lossy = import_lossy_of(node);
         assert!(lossy.iter().any(|n| n.contains("noise-fill-not-modeled")));
-        assert!(lossy.iter().any(|n| n.contains("color-controls-not-modeled")));
+        assert!(!lossy.iter().any(|n| n.contains("color-controls-not-modeled")));
+        assert!(node.effects.iter().any(|e| e.kind == "color-controls" && e.visible));
 
         let re = export_sketch(&back).unwrap();
         let re_files = read_zip(&re).unwrap();
