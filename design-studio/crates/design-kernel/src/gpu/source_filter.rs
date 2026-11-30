@@ -136,11 +136,11 @@ fn effect_list(n: &Node) -> Option<Vec<&Effect>> {
     (effects.len() >= 2
         && effects.len() <= 4
         && n.tint_paint().is_none()
-        && effects.iter().all(|e| e.kind == "inner-shadow")
+        && effects.iter().all(|e| e.kind == "inner-shadow" && e.effective_blend() == "normal")
         && n.background_fills().all(binary)
         && n.strokes
             .iter()
-            .all(|s| !s.visible || s.width <= 0. || binary(&s.paint)))
+            .all(|s| !crate::individual_stroke::stroke_has_ink(n, s) || binary(&s.paint)))
     .then_some(effects)
 }
 fn layout(n: &Node, m: Transform, region: Rect, e: &Effect, bake_prefix: bool) -> Option<Layout> {
@@ -160,13 +160,14 @@ fn layout(n: &Node, m: Transform, region: Rect, e: &Effect, bake_prefix: bool) -
     if !matches!(
         e.kind.as_str(),
         "shadow" | "inner-shadow" | "gaussian-blur" | "blur"
-    ) || e.spread != 0. && !matches!(e.kind.as_str(), "shadow" | "inner-shadow")
+    ) || e.effective_blend() != "normal"
+        || e.spread != 0. && !matches!(e.kind.as_str(), "shadow" | "inner-shadow")
         || e.gradient_blur.is_some()
         || !n.fills.iter().all(supported_paint)
         || !n
             .strokes
             .iter()
-            .all(|s| !s.visible || s.width <= 0. || supported_paint(&s.paint))
+            .all(|s| !crate::individual_stroke::stroke_has_ink(n, s) || supported_paint(&s.paint))
     {
         return None;
     }

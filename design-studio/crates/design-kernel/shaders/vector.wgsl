@@ -1523,6 +1523,19 @@ fn tintAtopPixel(b:vec4<f32>)->vec4<f32>{
  let mixed=over(vec4<f32>(b.rgb/b.a,1.),s,mode);
  return vec4<f32>(mixed.rgb*b.a,b.a);
 }
+fn proceduralNoise(a:vec4<f32>,p:vec2<f32>)->vec4<f32>{
+ if(u(11).x<0.5){let v=noise(vec2<i32>(floor(local(p)*max(0.01,u(10).x))),7u);let alpha=u(10).y*a.a;var source=vec4<f32>(vec3<f32>(v*alpha),alpha);if(u(60).x<0.5){source=round(source*255.)/255.;}return over(a,source,9);}
+ let density=clamp(u(9).w,0.,1.);if(a.a<=0.||density<=0.){return a;}
+ let cell=vec2<i32>(floor(local(p)/max(vec2<f32>(0.001),u(9).yz)));
+ let seed=u32(u(11).y)|(u32(u(11).w)<<16u);
+ if(density<1.&&noise(cell,seed^0x9e3779b9u)>=density){return a;}
+ let kind=i32(u(11).x);var source:vec4<f32>;
+ if(kind==1){let v=noise(cell,seed^0x517cc1b7u);let alpha=u(8).x*v*a.a;source=vec4<f32>(u(7).yzw*alpha,alpha);}
+ else if(kind==2){let pick2=noise(cell,seed^0x2c1b3c6du)>=0.5;let v=0.5+0.5*noise(cell,seed^0x517cc1b7u);let rgb=select(u(7).yzw,u(8).yzw,pick2);let baseAlpha=select(u(8).x,u(9).x,pick2);let alpha=baseAlpha*v*a.a;source=vec4<f32>(rgb*alpha,alpha);}
+ else{let r=noise(cell,seed^0x11111111u);let g=noise(cell,seed^0x22222222u);let b=noise(cell,seed^0x33333333u);let alpha=u(8).x*a.a;source=vec4<f32>(vec3<f32>(r,g,b)*alpha,alpha);}
+ if(u(60).x<0.5){source=round(source*255.)/255.;}
+ return over(a,source,i32(u(11).z));
+}
 fn shade(p:vec2<f32>)->vec4<f32>{let mode=select(i32(u(4).x),COMPOSITOR_MODE,COMPOSITOR_MODE>=0);if(mode==98){return sketchLayerGaussian(p);}if(BYTE_SURFACE&&mode==43){return textureReplayEffect(p);}if(BYTE_SURFACE&&mode==44){return textureReplayCopyback(p);}if(BYTE_SURFACE&&mode==45){return textureReplaySource(p);}if(BYTE_SURFACE&&mode==42){return measuredGradientOver(p);}if(BYTE_SURFACE&&mode==40){return captureDownscale(p);}if(BYTE_SURFACE&&mode==41){return captureTriangle(p);}if(BYTE_SURFACE&&mode==36){return figmaFourPass(at(sourceA,p,u(1)),at(sourceB,p,u(2)),at(sourceC,p,u(3)),at(sourceD,p,u(1)),softwareRasterByte());}if(BYTE_SURFACE&&mode==35){return solidPaintOver(p);}if(mode==34){return analyticGlass(p);}if(mode==33){return bytePreview(p);}if(mode==46){return gradientBlurComposite(p);}if(mode==65){return progressiveTent(p);}if(mode==66){return progressiveGaussian(p);}if(mode==64){return sketchBlurBox(p);}if(mode==61){return motionBlurPixel(p);}if(mode==62){return zoomBlurPixel(p);}if(mode==63){return vec4<f32>(min(1.,smp(sourceA,p,u(1)).a*u(10).y));}if(mode==8&&u(10).z>0.5){return materialTexture(p);}if(mode==11&&u(10).w>0.5){return materialGlass(p);}let a=smp(sourceA,p,u(1));if(mode==67){return tintAtopPixel(a);}
  // Managed surfaces preserve extended-range linear light in RGBA32F.
  if(u(60).x>0.5){
@@ -1593,7 +1606,7 @@ fn shade(p:vec2<f32>)->vec4<f32>{let mode=select(i32(u(4).x),COMPOSITOR_MODE,COM
  if(mode==6){if(u(9).x>0.5){let b=smpBytes(sourceB,p-u(9).yz,u(2)).a;let outside=select(b,b*select(0.,(255.-min(255.,round(a.a*255.)*u(10).y))/max(255.-round(a.a*255.),1.),round(a.a*255.)<255.),u(10).y>0.5);let coverage=select(outside,round(a.a*255.)*(1.-b/255.),u(9).w>0.5);let alpha=u32(round(clamp(u(8).x*coverage,0.,255.)*65536.));let colors=vec4<u32>(round(vec4<f32>(u(7).yzw,1.)*255.));let numerator=colors*alpha;let denominator=16711680u;let q=numerator/vec4<u32>(denominator);let r=numerator-q*denominator;let up=(r*2u>vec4<u32>(denominator))|((r*2u==vec4<u32>(denominator))&((q&vec4<u32>(1))!=vec4<u32>(0)));return vec4<f32>(q+select(vec4<u32>(0),vec4<u32>(1),up))/255.;}let b=smp(sourceB,p-u(9).yz,u(2)).a;let outside=select(b,b*select(0.,(1.-min(1.,a.a*u(10).y))/max(1.-a.a,1e-6),a.a<1.),u(10).y>0.5);let coverage=select(outside,a.a*(1.-b),u(9).w>0.5);let alpha=u(8).x*coverage;let result=vec4<f32>(u(7).yzw*alpha,alpha);if(u(9).x>0.5){return round(result*255.)/255.;}return result;}
  if(mode==60){return colorControlsPixel(a);}
  if(mode==30){return vec4<f32>(maskLumRN(a.rgb));}
- if(mode==7){let v=noise(vec2<i32>(floor(local(p)*max(0.01,u(10).x))),7u);let alpha=u(10).y*a.a;var source=vec4<f32>(vec3<f32>(v*alpha),alpha);if(u(60).x<0.5){source=round(source*255.)/255.;}return over(a,source,9);}
+ if(mode==7){return proceduralNoise(a,p);}
  if(mode==8){return legacyTexture(p,false);}
  if(mode==9){if(at(sourceA,p,u(1)).a>0.5){return vec4<f32>(1);}return encodePoint(floor(p-u(0).xy));}
  if(mode==10){let here=floor(p-u(0).xy);var best=vec2<f32>(-1);var score=1e30;for(var y=-1;y<=1;y=y+1){for(var x=-1;x<=1;x=x+1){let pos=p+vec2<f32>(f32(x),f32(y))*u(9).x;if(any(pos<u(1).xy)||any(pos>=u(1).xy+u(1).zw)){continue;}let candidate=decodePoint(at(sourceA,pos,u(1)));if(candidate.x<0.){continue;}let d=dot(here-candidate,here-candidate);if(d<score){score=d;best=candidate;}}}return encodePoint(best);}

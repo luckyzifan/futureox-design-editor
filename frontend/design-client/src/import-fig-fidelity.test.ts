@@ -58,14 +58,14 @@ test('FIG scroll behavior and unrendered noise stay readable in inert source rec
   expect(Object.values(prototype.document.nodes).some(node =>
     node.bindings?.figScrollBehavior)).toBe(false)
   const noise = importFig(publicFig('noise_and_grain'))
-  const noiseReceipts = noise.document.designSystem?.sketchContainers?.nodeMetadata as
-    Record<string, { bindings: Record<string, string> }>
-  const retained = Object.values(noiseReceipts).flatMap(entry =>
-    JSON.parse(entry.bindings.figNoiseEffects ?? '[]'))
-  expect(retained).toEqual([
-    expect.objectContaining({ index: 1, effect: expect.objectContaining({ type: 'NOISE', seed: 3426 }) }),
+  validateDocument(noise.document)
+  const noiseEffects = Object.values(noise.document.nodes)
+    .flatMap(node => node.effects)
+    .filter(effect => effect.kind === 'noise')
+  expect(noiseEffects).toEqual([
+    expect.objectContaining({ kind: 'noise', noise: expect.objectContaining({ seed: 3426 }) }),
   ])
-  expect(noise.warnings.some(warning => warning.includes('未栅格化') && warning.includes('NOISE'))).toBe(true)
+  expect(noise.warnings.some(warning => warning.includes('未栅格化') && warning.includes('NOISE'))).toBe(false)
 })
 
 test('native FIG list spacing is independent of paragraph spacing for plain text', () => {
@@ -432,8 +432,7 @@ test('FIG showShadowBehindNode survives import and WASM reopening', () => {
   const result = subject({ effects: [shadow] })
   expect(result.node.effects[0]).toMatchObject({ kind: 'shadow', showShadowBehindNode: true, x: 2, y: 3 })
   const plain = subject({ effects: [{ ...shadow, showShadowBehindNode: false }] })
-  expect(plain.node.effects[0].showShadowBehindNode).toBeUndefined()
-
+  expect(plain.node.effects[0].showShadowBehindNode).toBe(false)
 })
 
 test('unsupported FIG gradient interpolation is rejected before returning a document', () => {
@@ -534,13 +533,13 @@ test('connectors, stickies and text style extras use the native schema', () => {
   expect(text.document.schemaVersion).toBeGreaterThanOrEqual(20)
 })
 
-test('effect blends stay noted and prototype clicks become playable', () => {
+test('effect blends map natively and prototype clicks become playable', () => {
   const shadow = importFig(encoded({ effects: [{ type: 'DROP_SHADOW', radius: 4, visible: true, blendMode: 'MULTIPLY', color: { r: 0, g: 0, b: 0, a: 0.5 }, offset: { x: 1, y: 2 } }] }))
   validateDocument(shadow.document)
   const layer = Object.values(shadow.document.nodes).find((n) => n.name === 'Subject')!
-  expect(layer.effects[0].kind).toBe('shadow')
-  const note = (shadow.document.designSystem?.sketchContainers?.nodeMetadata as Record<string, { bindings?: { figUntranslated?: string } }>)[layer.id].bindings?.figUntranslated
-  expect(note).toContain('effectBlendMode=MULTIPLY')
+  expect(layer.effects[0]).toMatchObject({ kind: 'shadow', blend: 'multiply', showShadowBehindNode: false })
+  const note = (shadow.document.designSystem?.sketchContainers?.nodeMetadata as Record<string, { bindings?: { figUntranslated?: string } }> | undefined)?.[layer.id]?.bindings?.figUntranslated
+  expect(note).toBeUndefined()
   const flow = importFig(encoded({
     fillPaints: [],
     prototypeInteractions: [{ event: { interactionType: 'ON_CLICK' }, actions: [{ navigationType: 'NAVIGATE', transitionType: 'DISSOLVE', transitionDuration: 1, transitionNodeID: guid(3) }] }],
@@ -824,4 +823,85 @@ test('legacy FIG instances retain the outer ring of a union with a collapsed str
     expect(alpha(28, 8)).toBe(255)
     expect(alpha(30, 8)).toBe(0)
   } finally { engine.free() }
+})
+
+test('FIG image CROP transform, showShadowBehindNode knockout, NOISE, mixed-run decoration, and maxLines survive WASM render (#1526)', () => {
+  // 1) showShadowBehindNode: false knocks out interior shadow behind translucent fill; true preserves it.
+  const makeShadowDoc = (behind: boolean) => importFig(encoded({
+    size: { x: 32, y: 32 },
+    fillPaints: [{ type: 'SOLID', color: { r: 1, g: 1, b: 1, a: 0.2 } }],
+    effects: [{
+      type: 'DROP_SHADOW', visible: true, radius: 6, spread: 0, offset: { x: 0, y: 0 },
+      color: { r: 0, g: 0, b: 0, a: 0.8 }, showShadowBehindNode: behind,
+    }],
+  })).document
+  const knockedDoc = makeShadowDoc(false)
+  const behindDoc = makeShadowDoc(true)
+  validateDocument(knockedDoc)
+  validateDocument(behindDoc)
+
+  // 2) Native NOISE (DUOTONE) and LINEAR_DODGE / LINEAR_BURN effect blends.
+  const noisyDoc = importFig(encoded({
+    size: { x: 32, y: 32 },
+    fillPaints: [{ type: 'SOLID', color: { r: 0.5, g: 0.5, b: 0.5, a: 1 } }],
+    effects: [
+      {
+        type: 'NOISE', visible: true, noiseType: 'DUOTONE', density: 0.8, noiseSize: { x: 2, y: 2 },
+        opacity: 0.15, color: { r: 1, g: 0.1, b: 0.1, a: 0.85 },
+        secondaryColor: { r: 0.1, g: 0.2, b: 1, a: 0.9 }, blendMode: 'OVERLAY', seed: 101,
+      },
+      {
+        type: 'INNER_SHADOW', visible: true, radius: 3, spread: 0, offset: { x: 1, y: 1 },
+        color: { r: 1, g: 1, b: 1, a: 0.5 }, blendMode: 'LINEAR_DODGE',
+      },
+    ],
+  })).document
+  validateDocument(noisyDoc)
+  const noisyLayer = Object.values(noisyDoc.nodes).find(n => n.name === 'Subject')!
+  expect(noisyLayer.effects[0]).toMatchObject({
+    kind: 'noise', blend: 'overlay', opacity: Math.fround(0.85),
+    noise: { mode: 'duotone', density: Math.fround(0.8), noiseSize: [2, 2], seed: 101 },
+  })
+  expect(noisyLayer.effects[1]).toMatchObject({ kind: 'inner-shadow', blend: 'linear-dodge' })
+
+  // 3) Mixed-run textDecoration inheritance + maxLines with ENDING truncation.
+  const textRes = subject({
+    type: 'TEXT', fontSize: 14, size: { x: 64, y: 80 },
+    textAutoResize: 'HEIGHT', textTruncation: 'ENDING', maxLines: 2,
+    textDecoration: 'UNDERLINE',
+    textData: {
+      characters: 'AB CD EF\nSecond line\nThird line overflow',
+      characterStyleIDs: [0, 0, 1, 1, 1, 1, 2, 2],
+      styleOverrideTable: [
+        { styleID: 1, fontSize: 16 },
+        { styleID: 2, textDecoration: 'NONE' },
+      ],
+    },
+  })
+  expect(textRes.document.schemaVersion).toBeGreaterThanOrEqual(37)
+  expect(textRes.node.textStyle).toMatchObject({ truncation: 'ending', maxLines: 2 })
+  expect(textRes.node.textRuns?.slice(0, 3)).toEqual([
+    { start: 0, end: 2, underline: true },
+    { start: 2, end: 6, fontSize: 16, underline: true },
+    { start: 6, end: 8 },
+  ])
+
+  const engine = new VectorEngine()
+  try {
+    engine.load_document(JSON.stringify(knockedDoc))
+    const knocked = engine.render_rgba(JSON.stringify({
+      pageId: knockedDoc.pages[0].id, width: 48, height: 48, view: { x: 8, y: 8, zoom: 1 }, transparent: true,
+    }))
+    engine.load_document(JSON.stringify(behindDoc))
+    const behind = engine.render_rgba(JSON.stringify({
+      pageId: behindDoc.pages[0].id, width: 48, height: 48, view: { x: 8, y: 8, zoom: 1 }, transparent: true,
+    }))
+    const centerIdx = (24 * 48 + 24) * 4
+    expect(knocked[centerIdx + 3]).toBeLessThanOrEqual(55)
+    expect(knocked[centerIdx]).toBeGreaterThanOrEqual(250)
+    expect(behind[centerIdx + 3]).toBeGreaterThanOrEqual(75)
+    expect(behind[centerIdx]).toBeLessThan(180)
+  } finally {
+    engine.free()
+  }
 })

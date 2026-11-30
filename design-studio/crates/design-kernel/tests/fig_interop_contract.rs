@@ -215,15 +215,14 @@ fn fig_unrendered_noise_remains_readable_and_does_not_reject_the_archive() {
     );
     let report = futureox_design_kernel::interop::import_fig_report(input).unwrap();
     assert_eq!(report.backend, "rust-native-fig");
-    let metadata = report.document.design_system.as_ref().unwrap().sketch_containers["nodeMetadata"]
-        .as_object().unwrap();
-    let preserved: Vec<Value> = metadata.values()
-        .filter_map(|entry| entry["bindings"]["figNoiseEffects"].as_str())
-        .map(|entry| serde_json::from_str(entry).unwrap())
-        .collect();
-    assert!(preserved.iter().flat_map(|entry| entry.as_array().unwrap())
-        .any(|entry| entry["effect"]["type"] == "NOISE" && entry["index"].is_u64()));
-    assert!(report.warnings.iter().any(|warning|
+    report.document.validate().unwrap();
+    let noisy_effect = report.document.nodes.values()
+        .flat_map(|node| node.effects.iter())
+        .find(|effect| effect.kind == "noise")
+        .expect("native NOISE effect imported onto node.effects");
+    let noise = noisy_effect.noise.as_ref().expect("noise parameters populated");
+    assert_eq!(noise.seed, Some(3426));
+    assert!(!report.warnings.iter().any(|warning|
         warning.contains("NOISE") && warning.contains("not rendered")));
     assert!(report.document.nodes.values().any(|node|
         node.effects.iter().any(|effect| effect.kind == "texture")));

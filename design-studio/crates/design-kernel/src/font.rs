@@ -117,6 +117,9 @@ pub struct TextStyle {
     /// string and draws a trailing ellipsis once a fixed box cannot show it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub truncation: String,
+    /// Optional line-count cap when `truncation == "ending"` (`1..=10000`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_lines: Option<u32>,
     pub align: String,
     pub direction: String,
     /// OpenType feature toggles in harfbuzz syntax ("liga", "-liga", "kern",
@@ -204,6 +207,7 @@ impl Default for TextStyle {
             wrap: false,
             wrap_style: String::new(),
             truncation: String::new(),
+            max_lines: None,
             align: "start".into(),
             direction: "auto".into(),
             features: vec![],
@@ -1025,6 +1029,7 @@ impl TextStyle {
             || !["start", "center", "end", "justify"].contains(&self.align.as_str())
             || !["", "auto", "balance"].contains(&self.wrap_style.as_str())
             || !["", "none", "ending"].contains(&self.truncation.as_str())
+            || self.max_lines.is_some_and(|lines| !(1..=10_000).contains(&lines))
             || !["auto", "ltr", "rtl"].contains(&self.direction.as_str())
             || !["horizontal", "vertical"].contains(&self.writing_mode.as_str())
             || self.features.len() > 16
@@ -3709,9 +3714,17 @@ impl Fonts {
                 }
             }
         }
-        if let Some(max_height) =
-            max_height.filter(|_| style.truncation == "ending" && style.writing_mode != "vertical")
-        {
+        let effective_max_height =
+            max_height.filter(|_| style.truncation == "ending" && style.writing_mode != "vertical");
+        let effective_max_lines = style
+            .max_lines
+            .filter(|_| {
+                style.truncation == "ending"
+                    && style.writing_mode != "vertical"
+                    && baseline.is_none()
+            })
+            .map(|lines| lines as usize);
+        if effective_max_height.is_some() || effective_max_lines.is_some() {
             self.apply_ending_truncation(
                 text,
                 &utf16,
@@ -3719,7 +3732,8 @@ impl Fonts {
                 style,
                 runs,
                 width,
-                max_height,
+                effective_max_height,
+                effective_max_lines,
                 &mut lines,
                 &mut glyphs,
                 &mut list_marker_glyphs,
@@ -3914,7 +3928,8 @@ impl Fonts {
         style: &TextStyle,
         runs: &[TextRun],
         box_width: Option<f64>,
-        max_height: f64,
+        max_height: Option<f64>,
+        max_lines: Option<usize>,
         lines: &mut Vec<TextLine>,
         glyphs: &mut Vec<Glyph>,
         list_marker_glyphs: &mut Vec<Glyph>,
@@ -3927,28 +3942,27 @@ impl Fonts {
             return Ok(());
         }
         const EPS: f64 = 1e-3;
+        let line_cap = max_lines.unwrap_or(usize::MAX).max(1);
         // The first line stays even when its box is taller than the frame.
-        // Later lines stay only when the whole line box is inside the frame,
-        // so a second line cannot leave a sliver on the clip edge.
+        // Later lines stay only when the whole line box is inside the frame
+        // and within `max_lines`, so overflow lines never leave a sliver.
         let mut keep = 0usize;
         for (index, line) in lines.iter().enumerate().skip(1) {
-            if line.y + line.height <= max_height + EPS {
+            let fits_height = max_height.is_none_or(|limit| line.y + line.height <= limit + EPS);
+            if index < line_cap && fits_height {
                 keep = index;
             } else {
                 break;
             }
         }
-        let overflows = lines
-            .iter()
-            .enumerate()
-            .any(|(index, line)| index > 0 && line.y + line.height > max_height + EPS);
-        if !overflows {
+        if lines.len() <= keep + 1 {
             return Ok(());
         }
         let hidden = lines
             .iter()
             .skip(keep + 1)
-            .any(|line| line.end > line.start);
+            .any(|line| line.end > line.start)
+            || lines.len() > keep + 2;
         glyphs.retain(|glyph| {
             lines
                 .iter()
@@ -3970,10 +3984,17 @@ impl Fonts {
             .position(|glyph| line_start <= glyph.cluster && glyph.cluster < line_end)
             .unwrap_or(glyphs.len());
         let line_glyphs = glyphs.split_off(split);
-        let baseline_y = line_glyphs
-            .first()
-            .map(|glyph| glyph.y)
-            .unwrap_or(lines[keep].y);
+        let baseline_y = line_glyphs.first().map(|glyph| glyph.y).unwrap_or_else(|| {
+            let prev_offset = keep
+                .checked_sub(1)
+                .and_then(|prev| {
+                    glyphs
+                        .last()
+                        .map(|glyph| (glyph.y - lines[prev].y).max(0.))
+                })
+                .unwrap_or(size * 0.8);
+            lines[keep].y + prev_offset
+        });
         let origin = line_glyphs.first().map(|glyph| glyph.x).unwrap_or(0.);
         let ink_y = line_glyphs
             .first()

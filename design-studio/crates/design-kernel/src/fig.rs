@@ -1044,8 +1044,9 @@ fn kind_of(fig_type: &str) -> Option<&'static str> {
 fn blend_name(v: &Value) -> String {
     match v.as_str().unwrap_or("PASS_THROUGH") {
         "PASS_THROUGH" => "pass-through",
-        "LINEAR_BURN" => "linear-burn",
+        "LINEAR_BURN" | "PLUS_DARKER" => "linear-burn",
         "LINEAR_DODGE" => "linear-dodge",
+        "PLUS_LIGHTER" => "plus-lighter",
         "MULTIPLY" => "multiply",
         "DARKEN" => "darken",
         "COLOR_BURN" => "color-burn",
@@ -1064,6 +1065,20 @@ fn blend_name(v: &Value) -> String {
         _ => "normal",
     }
     .into()
+}
+
+fn effect_blend_name(mode: Option<&str>, untranslated: &mut Vec<String>) -> String {
+    let Some(raw) = mode else {
+        return "normal".into();
+    };
+    if matches!(raw, "NORMAL" | "PASS_THROUGH") {
+        return "normal".into();
+    }
+    let mapped = blend_name(&Value::String(raw.to_owned()));
+    if mapped == "normal" {
+        untranslated.push(format!("effectBlendMode={raw}"));
+    }
+    mapped
 }
 
 /// Missing or exactly the SVG/Figma default stays 4. Anything else in range
@@ -1368,20 +1383,22 @@ impl FigImporter {
 
     // Inspect nested paints/overrides as well as node fields before publishing.
     fn validate_record(&self, value: &Value) -> Result<(), Error> {
-        let retain_noise = value.get("styleType").is_none()
-            && str_of(value, "type").and_then(kind_of).is_some();
-        self.validate_record_value(value, retain_noise)
+        self.validate_record_value(value)
     }
 
-    fn validate_record_value(&self, value: &Value, retain_noise: bool) -> Result<(), Error> {
+    fn validate_record_value(&self, value: &Value) -> Result<(), Error> {
         match value {
-            Value::Array(xs) => for x in xs { self.validate_record_value(x, false)?; },
+            Value::Array(xs) => for x in xs { self.validate_record_value(x)?; },
             Value::Object(fields) => {
                 if let Some(space) = str_of(value, "interpolationColorSpace") {
                     if space != "DEFAULT" { return Err(Error::Unsupported(format!("interpolationColorSpace={space}"))); }
                 }
                 if let Some(mode) = str_of(value, "blendMode") {
-                    let mapped = mode.to_ascii_lowercase().replace('_', "-");
+                    let mapped = match mode {
+                        "PLUS_DARKER" => "linear-burn".to_string(),
+                        "PLUS_LIGHTER" => "plus-lighter".to_string(),
+                        _ => mode.to_ascii_lowercase().replace('_', "-"),
+                    };
                     if mode != "PASS_THROUGH" && !crate::blend::valid_mode(&mapped) {
                         return Err(Error::Unsupported(format!("blendMode={mode}")));
                     }
@@ -1415,18 +1432,17 @@ impl FigImporter {
                             }
                         }
                         if let Some(mode) = str_of(paint, "imageScaleMode") {
-                            if !matches!(mode, "STRETCH" | "FIT" | "FILL" | "TILE") { return Err(Error::Unsupported(format!("imageScaleMode={mode}"))); }
+                            if !matches!(mode, "STRETCH" | "FIT" | "FILL" | "TILE" | "CROP") { return Err(Error::Unsupported(format!("imageScaleMode={mode}"))); }
                         }
                     }
                 }
                 for effect in value.get("effects").and_then(Value::as_array).into_iter().flatten() {
                     let kind = str_of(effect, "type").unwrap_or("");
-                    if !(retain_noise && kind == "NOISE")
-                        && !matches!(kind, "DROP_SHADOW" | "INNER_SHADOW" | "FOREGROUND_BLUR" | "LAYER_BLUR" | "BACKGROUND_BLUR" | "GLASS" | "GRAIN") {
+                    if !matches!(kind, "DROP_SHADOW" | "INNER_SHADOW" | "FOREGROUND_BLUR" | "LAYER_BLUR" | "BACKGROUND_BLUR" | "GLASS" | "GRAIN" | "NOISE") {
                         return Err(Error::Unsupported(format!("effectType={kind}")));
                     }
                 }
-                for field in fields.values() { self.validate_record_value(field, false)?; }
+                for field in fields.values() { self.validate_record_value(field)?; }
             },
             _ => {},
         }
@@ -1494,9 +1510,10 @@ impl FigImporter {
                 if let Ok(bytes) = self.image_bytes(p) {
                     paint.image = Some(crate::interop::image_data_uri_public(bytes).into());
                 }
-                // Native ImageScaleMode: STRETCH=0, FIT=1, FILL=2, TILE=3.
-                paint.fit = match str_of(p, "imageScaleMode") {
-                    Some("STRETCH") => "stretch".into(),
+                // Native ImageScaleMode: STRETCH=0, FIT=1, FILL=2, TILE=3, CROP.
+                let scale_mode = str_of(p, "imageScaleMode");
+                paint.fit = match scale_mode {
+                    Some("STRETCH" | "CROP") => "stretch".into(),
                     Some("FIT") => "contain".into(),
                     Some("TILE") => {
                         // TILE renders through the pattern-fill pipeline.
@@ -1547,14 +1564,36 @@ impl FigImporter {
                         paint.tile = Some(tile);
                         "cover".into()
                     }
-                    Some("CROP") => {
-                        if let Some(mode) = str_of(p, "imageScaleMode") {
-                            untranslated.push(format!("imageScaleMode={mode}"));
-                        }
-                        "cover".into()
-                    }
                     _ => "cover".into(),
                 };
+                // FIG's IMAGE transform maps normalized node [0,1]^2 -> image UV [0,1]^2;
+                // kernel Paint.transform stores image UV [0,1]^2 -> normalized node [0,1]^2.
+                if matches!(scale_mode, Some("CROP" | "STRETCH"))
+                    && let Some(matrix) = p.get("transform")
+                {
+                    let transform = Transform([
+                        f64_of(Some(matrix), "m00"),
+                        f64_of(Some(matrix), "m10"),
+                        f64_of(Some(matrix), "m01"),
+                        f64_of(Some(matrix), "m11"),
+                        f64_of(Some(matrix), "m02"),
+                        f64_of(Some(matrix), "m12"),
+                    ]);
+                    match transform.inverse() {
+                        Ok(inv)
+                            if inv.0.iter().all(|v| v.is_finite() && v.abs() <= 1e7)
+                                && inv.inverse().is_ok() =>
+                        {
+                            if scale_mode == Some("CROP") || inv != Transform::default() {
+                                paint.transform = Some(inv);
+                            }
+                        }
+                        _ => {
+                            untranslated.push("singular image crop transform".into());
+                            return None;
+                        }
+                    }
+                }
                 // Verified by plugin -> native FIG -> exported pixel centers.
                 // Native negative contrast is already scaled; do not apply
                 // the public plugin slider's 0.3 conversion a second time.
@@ -1875,8 +1914,7 @@ impl FigImporter {
             }
         }
         if let Some(effects) = change.get("effects").and_then(Value::as_array) {
-            let mut noise = Vec::new();
-            for (index, e) in effects.iter().enumerate() {
+            for e in effects {
                 let etype = str_of(e, "type").unwrap_or("");
                 // Native FOREGROUND_BLUR is the layer blur. Older kiwi schemas
                 // and the REST/plugin name LAYER_BLUR are the same kernel blur.
@@ -1888,22 +1926,16 @@ impl FigImporter {
                     "BACKGROUND_BLUR" => "background-blur",
                     "GLASS" => "glass",
                     "GRAIN" => "texture",
-                    "NOISE" => {
-                        noise.push(serde_json::json!({ "index": index, "effect": e }));
-                        continue;
-                    }
+                    "NOISE" => "noise",
                     _ => continue,
                 };
                 let (ox, oy) = e
                     .get("offset")
                     .map(|o| (f64_of(Some(o), "x"), f64_of(Some(o), "y")))
                     .unwrap_or((0., 0.));
-                // per-effect blend has no kernel Effect slot — report instead
-                // of silently dropping it (normal stays quiet).
-                if let Some(mode) = str_of(e, "blendMode").filter(|m| *m != "NORMAL") {
-                    untranslated.push(format!("effectBlendMode={mode}"));
-                }
-                let show_shadow_behind_node = bool_of(e, "showShadowBehindNode").unwrap_or(false);
+                let blend = effect_blend_name(str_of(e, "blendMode"), untranslated);
+                let show_shadow_behind_node = (kind == "shadow")
+                    .then(|| bool_of(e, "showShadowBehindNode").unwrap_or(false));
                 let mut radius = f64_of(Some(e), "radius");
                 let mut gradient_blur = None;
                 if kind == "background-blur" || kind == "blur" {
@@ -1918,11 +1950,99 @@ impl FigImporter {
                         untranslated.push(note.to_owned());
                     }
                 }
+                let (noise_params, opacity) = if kind == "noise" {
+                    let noise_mode = match str_of(e, "noiseType").unwrap_or("MULTITONE") {
+                        "MONOTONE" => "monotone",
+                        "DUOTONE" => "duotone",
+                        "MULTITONE" => "multitone",
+                        other => {
+                            untranslated.push(format!("noiseType={other}"));
+                            "multitone"
+                        }
+                    };
+                    let density = e
+                        .get("density")
+                        .and_then(Value::as_f64)
+                        .filter(|v| v.is_finite())
+                        .unwrap_or(1.)
+                        .clamp(0., 1.);
+                    let noise_size = match e.get("noiseSize") {
+                        Some(Value::Number(num)) => {
+                            let s = num
+                                .as_f64()
+                                .filter(|v| v.is_finite() && *v > 0.)
+                                .unwrap_or(1.)
+                                .clamp(0.001, 10_000.);
+                            [s, s]
+                        }
+                        Some(ns) if ns.is_object() => {
+                            let sx = ns
+                                .get("x")
+                                .and_then(Value::as_f64)
+                                .filter(|v| v.is_finite() && *v > 0.)
+                                .unwrap_or(1.)
+                                .clamp(0.001, 10_000.);
+                            let sy = ns
+                                .get("y")
+                                .and_then(Value::as_f64)
+                                .filter(|v| v.is_finite() && *v > 0.)
+                                .unwrap_or(sx)
+                                .clamp(0.001, 10_000.);
+                            [sx, sy]
+                        }
+                        _ => [1., 1.],
+                    };
+                    let secondary_color = (noise_mode == "duotone").then(|| {
+                        e.get("secondaryColor")
+                            .map(|c| fig_color(c, self.display_p3, alpha_of(Some(c))))
+                            .unwrap_or_else(|| "#ffffff".into())
+                    });
+                    let seed = e.get("seed").and_then(|v| {
+                        v.as_u64()
+                            .map(|n| n as u32)
+                            .or_else(|| v.as_i64().map(|n| n as u32))
+                    });
+                    // Kiwi NoiseEffectMultitone stores `opacity` directly, whereas
+                    // Monotone/Duotone keep a dormant default `opacity: 0.15` while
+                    // carrying their authored opacity in `color.a`.
+                    let op = if noise_mode == "multitone" {
+                        e.get("opacity")
+                            .and_then(Value::as_f64)
+                            .filter(|v| v.is_finite())
+                            .unwrap_or_else(|| alpha_of(e.get("color")))
+                            .clamp(0., 1.)
+                    } else if e
+                        .get("color")
+                        .and_then(|c| c.get("a"))
+                        .and_then(Value::as_f64)
+                        .is_some()
+                    {
+                        alpha_of(e.get("color"))
+                    } else {
+                        e.get("opacity")
+                            .and_then(Value::as_f64)
+                            .filter(|v| v.is_finite())
+                            .unwrap_or(1.)
+                            .clamp(0., 1.)
+                    };
+                    (
+                        Some(crate::scene::NoiseParameters {
+                            mode: noise_mode.into(),
+                            density,
+                            noise_size,
+                            secondary_color,
+                            seed,
+                        }),
+                        op,
+                    )
+                } else {
+                    (None, alpha_of(e.get("color")))
+                };
                 node.effects.push(Effect {
                     id: String::new(),
                     kind: kind.into(),
                     visible: bool_of(e, "visible").unwrap_or(true),
-                    radius,
+                    radius: if kind == "noise" { 0. } else { radius },
                     x: ox,
                     y: oy,
                     spread: f64_of(Some(e), "spread"),
@@ -1930,8 +2050,13 @@ impl FigImporter {
                         .get("color")
                         .map(|c| fig_color(c, self.display_p3, 1.))
                         .unwrap_or_else(|| "#000000".into()),
-                    opacity: alpha_of(e.get("color")),
-                    amount: 0.,
+                    opacity,
+                    blend,
+                    amount: if kind == "noise" {
+                        noise_params.as_ref().map_or(0., |np| np.density)
+                    } else {
+                        0.
+                    },
                     glass: if kind == "glass" { Some(crate::scene::GlassParameters {
                         bevel_size: e.get("bevelSize").and_then(Value::as_f64),
                         splay: e.get("reflectionDistance").and_then(Value::as_f64).filter(|value| *value != 0.),
@@ -1951,6 +2076,7 @@ impl FigImporter {
                         clip_to_shape: bool_of(e, "clipToShape").unwrap_or(false),
                         noise: None,
                     }) } else { None },
+                    noise: noise_params,
                     gradient_blur,
                     inactive_gradient_blur: None,
                     show_shadow_behind_node,
@@ -1959,11 +2085,6 @@ impl FigImporter {
                     color_controls: None,
                     zoom_blur: None, motion_angle: 0., motion_zoom_origin: None,
                 });
-            }
-            if !noise.is_empty() {
-                node.bindings.insert("figNoiseEffects".into(), serde_json::to_string(&noise)
-                    .map_err(|error| Error::Malformed(error.to_string()))?);
-                untranslated.push("NOISE retained as source metadata; not rendered".into());
             }
         }
 
@@ -2057,7 +2178,15 @@ impl FigImporter {
                 // (整段回退). Rendering v1 still draws the whole string —
                 // storage stays faithful for the per-run renderer.
                 if !node.text.is_empty() {
-                    node.text_runs = styled_text_runs(&td, &node.text, self.display_p3, node.font_size, untranslated).into();
+                    node.text_runs = styled_text_runs(
+                        &td,
+                        &node.text,
+                        self.display_p3,
+                        node.font_size,
+                        str_of(change, "textDecoration"),
+                        untranslated,
+                    )
+                    .into();
                 }
             }
             "CODE_BLOCK" => {
@@ -3290,33 +3419,33 @@ impl FigImporter {
             }
         }
         let characters = node.text.clone();
+        let base_decoration = str_of(change, "textDecoration");
         let mut runs = if characters.is_empty() {
             Vec::new()
         } else {
-            styled_text_runs(&td, &characters, self.display_p3, node.font_size, untranslated)
+            styled_text_runs(
+                &td,
+                &characters,
+                self.display_p3,
+                node.font_size,
+                base_decoration,
+                untranslated,
+            )
         };
-        // node-level decoration applies to the whole string when no
-        // per-character styles carve it up
-        if !characters.is_empty() {
-            match str_of(change, "textDecoration") {
-                Some("UNDERLINE") | Some("STRIKETHROUGH") => {
-                    let underline = str_of(change, "textDecoration") == Some("UNDERLINE");
-                    if runs.is_empty() {
-                        runs.push(crate::font::TextRun {
-                            underline,
-                            strikethrough: !underline,
-                            start: 0,
-                            end: characters.encode_utf16().count(),
-                            ..crate::font::TextRun::default()
-                        });
-                    } else {
-                        untranslated.push(format!(
-                            "textDecoration={}",
-                            str_of(change, "textDecoration").unwrap_or_default()
-                        ));
-                    }
-                }
-                _ => {}
+        // Node-level decoration applies across the whole string when there are
+        // no per-character overrides; when overrides exist, `styled_text_runs`
+        // already inherited `base_decoration` onto un-overridden segments and
+        // filled `styleID == 0` character gaps.
+        if !characters.is_empty() && runs.is_empty() {
+            if matches!(base_decoration, Some("UNDERLINE" | "STRIKETHROUGH")) {
+                let underline = base_decoration == Some("UNDERLINE");
+                runs.push(crate::font::TextRun {
+                    underline,
+                    strikethrough: !underline,
+                    start: 0,
+                    end: characters.encode_utf16().count(),
+                    ..crate::font::TextRun::default()
+                });
             }
         }
         apply_fig_text_lists(&mut style, &mut runs, &characters, &td, change, untranslated);
@@ -3331,11 +3460,12 @@ impl FigImporter {
 /// style fields on their textData. Runs merge adjacent characters that share
 /// one style id; entries are NodeChange partials keyed by `styleID`. Keys
 /// with no kernel home are reported instead of vanishing.
-fn styled_text_runs(
+pub(crate) fn styled_text_runs(
     td: &Value,
     characters: &str,
     display_p3: bool,
     font_size: f64,
+    base_decoration: Option<&str>,
     untranslated: &mut Vec<String>,
 ) -> Vec<crate::font::TextRun> {
     let empty = Vec::new();
@@ -3420,7 +3550,7 @@ fn styled_text_runs(
             color["a"]=Value::from(alpha_of(Some(&color))*paint.get("opacity").and_then(Value::as_f64).unwrap_or(1.));
             run.color = Some(fig_color(&color, display_p3, alpha_of(Some(&color))));
         }
-        match str_of(entry, "textDecoration") {
+        match str_of(entry, "textDecoration").or(base_decoration) {
             Some("UNDERLINE") => run.underline = true,
             Some("STRIKETHROUGH") => run.strikethrough = true,
             _ => {}
@@ -3450,6 +3580,35 @@ fn styled_text_runs(
             dropped.push(format!("textCase={case}"));
         }
         runs.push(run);
+    }
+    if !runs.is_empty() && matches!(base_decoration, Some("UNDERLINE" | "STRIKETHROUGH")) {
+        let underline = base_decoration == Some("UNDERLINE");
+        let total_utf16 = utf16;
+        let mut with_gaps = Vec::with_capacity(runs.len() * 2 + 1);
+        let mut cursor = 0usize;
+        for run in runs {
+            if cursor < run.start {
+                with_gaps.push(crate::font::TextRun {
+                    underline,
+                    strikethrough: !underline,
+                    start: cursor,
+                    end: run.start,
+                    ..crate::font::TextRun::default()
+                });
+            }
+            cursor = run.end;
+            with_gaps.push(run);
+        }
+        if cursor < total_utf16 {
+            with_gaps.push(crate::font::TextRun {
+                underline,
+                strikethrough: !underline,
+                start: cursor,
+                end: total_utf16,
+                ..crate::font::TextRun::default()
+            });
+        }
+        runs = with_gaps;
     }
     if !dropped.is_empty() {
         let mut seen: Vec<&String> = Vec::new();
@@ -3756,12 +3915,17 @@ pub(crate) fn apply_fig_text_lists(
     apply_hyperlink(runs, characters, change, notes);
     if let Some(value) = change.get("maxLines") {
         match value.as_i64() {
+            Some(lines) if (1..=10_000).contains(&lines) && style.truncation == "ending" => {
+                style.max_lines = Some(lines as u32);
+            }
             Some(lines) if lines > 0 => push_note(
                 notes,
                 &format!("maxLines={lines} is not applied; the full string stays editable"),
             ),
             Some(lines) if lines < 0 => push_note(notes, &format!("maxLines={lines} is not applied")),
-            Some(_) => {}
+            Some(_) => {
+                style.max_lines = None;
+            }
             None => push_note(notes, &format!("maxLines={value} is not applied")),
         }
     }
@@ -3771,6 +3935,100 @@ pub(crate) fn apply_fig_text_lists(
         Some(false) => {}
         None => push_note(notes, "hangingList is not a boolean and was not applied"),
     }
+}
+
+fn classify_fig_grid_tracks(record: &Value) -> Result<Option<(usize, bool)>, Error> {
+    let col_entries = record
+        .get("gridColumns")
+        .and_then(|v| v.get("entries"))
+        .and_then(Value::as_array);
+    let row_entries = record
+        .get("gridRows")
+        .and_then(|v| v.get("entries"))
+        .and_then(Value::as_array);
+    let col_sizing = record
+        .get("gridColumnsSizing")
+        .and_then(|v| v.get("entries"))
+        .and_then(Value::as_array);
+    let row_sizing = record
+        .get("gridRowsSizing")
+        .and_then(|v| v.get("entries"))
+        .and_then(Value::as_array);
+    let (Some(cols), Some(rows), Some(col_sz), Some(row_sz)) =
+        (col_entries, row_entries, col_sizing, row_sizing)
+    else {
+        return Err(layout_unsupported("stackMode", "GRID"));
+    };
+    if !(1..=64).contains(&cols.len())
+        || !(1..=64).contains(&rows.len())
+        || col_sz.len() != cols.len()
+        || row_sz.len() != rows.len()
+    {
+        return Err(layout_unsupported("stackMode", "GRID"));
+    }
+    let valid_bound = |bound: Option<&Value>| -> bool {
+        let Some(bound) = bound else {
+            return false;
+        };
+        match str_of(bound, "type") {
+            Some("HUG") => true,
+            Some("FLEX") => bound
+                .get("value")
+                .and_then(Value::as_f64)
+                .is_some_and(|v| v.is_finite() && v > 0.),
+            Some("FIXED") => bound
+                .get("value")
+                .and_then(Value::as_f64)
+                .is_some_and(|v| v.is_finite() && v >= 0.),
+            _ => false,
+        }
+    };
+    let valid_tracks = |entries: &[Value]| -> bool {
+        entries.iter().all(|entry| {
+            let min_s = entry.get("trackSize").and_then(|t| t.get("minSizing"));
+            let max_s = entry.get("trackSize").and_then(|t| t.get("maxSizing"));
+            valid_bound(min_s) && valid_bound(max_s)
+        })
+    };
+    if !valid_tracks(col_sz) || !valid_tracks(row_sz) {
+        return Err(layout_unsupported("stackMode", "GRID"));
+    }
+    let uniform_flex = |entries: &[Value]| -> bool {
+        let Some(first) = entries
+            .first()
+            .and_then(|e| e.get("trackSize"))
+            .and_then(|t| t.get("minSizing"))
+            .and_then(|s| s.get("value"))
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite() && *v > 0.)
+        else {
+            return false;
+        };
+        entries.iter().all(|entry| {
+            let min_s = entry.get("trackSize").and_then(|t| t.get("minSizing"));
+            let max_s = entry.get("trackSize").and_then(|t| t.get("maxSizing"));
+            min_s.and_then(|s| str_of(s, "type")) == Some("FLEX")
+                && max_s.and_then(|s| str_of(s, "type")) == Some("FLEX")
+                && min_s.and_then(|s| s.get("value")).and_then(Value::as_f64) == Some(first)
+                && max_s.and_then(|s| s.get("value")).and_then(Value::as_f64) == Some(first)
+        })
+    };
+    let uniform_hug = |entries: &[Value]| -> bool {
+        entries.iter().all(|entry| {
+            let min_s = entry.get("trackSize").and_then(|t| t.get("minSizing"));
+            let max_s = entry.get("trackSize").and_then(|t| t.get("maxSizing"));
+            min_s.and_then(|s| str_of(s, "type")) == Some("HUG")
+                && max_s.and_then(|s| str_of(s, "type")) == Some("HUG")
+        })
+    };
+    if !uniform_flex(col_sz) {
+        return Ok(None);
+    }
+    let fill_rows = uniform_flex(row_sz);
+    if !fill_rows && !uniform_hug(row_sz) {
+        return Ok(None);
+    }
+    Ok(Some((cols.len(), fill_rows)))
 }
 
 impl FigImporter {
@@ -3790,7 +4048,7 @@ impl FigImporter {
             Some("GRID") => Flow::Grid,
             Some(other) => return Err(layout_unsupported("stackMode", other)),
         };
-        let has_layout = mode != Flow::None;
+        let mut has_layout = mode != Flow::None;
         let mut grid_fill_rows = false;
         if has_layout {
             if !matches!(node.kind.as_str(), "frame" | "group" | "section") {
@@ -3869,79 +4127,27 @@ impl FigImporter {
             }
             let first_on_top = bool_of(record, "stackReverseZIndex").unwrap_or(false);
             if mode == Flow::Grid {
-                let col_entries = record
-                    .get("gridColumns")
-                    .and_then(|v| v.get("entries"))
-                    .and_then(Value::as_array);
-                let row_entries = record
-                    .get("gridRows")
-                    .and_then(|v| v.get("entries"))
-                    .and_then(Value::as_array);
-                let col_sizing = record
-                    .get("gridColumnsSizing")
-                    .and_then(|v| v.get("entries"))
-                    .and_then(Value::as_array);
-                let row_sizing = record
-                    .get("gridRowsSizing")
-                    .and_then(|v| v.get("entries"))
-                    .and_then(Value::as_array);
-                let (Some(cols), Some(rows), Some(col_sz), Some(row_sz)) =
-                    (col_entries, row_entries, col_sizing, row_sizing)
-                else {
-                    return Err(layout_unsupported("stackMode", "GRID"));
-                };
-                if !(1..=64).contains(&cols.len())
-                    || !(1..=64).contains(&rows.len())
-                    || col_sz.len() != cols.len()
-                    || row_sz.len() != rows.len()
-                {
-                    return Err(layout_unsupported("stackMode", "GRID"));
+                let gap = spacing(record, "gridColumnGap")?;
+                let line_gap = spacing(record, "gridRowGap")?;
+                if let Some((columns, fill_rows)) = classify_fig_grid_tracks(record)? {
+                    grid_fill_rows = fill_rows;
+                    node.layout = Some(Layout {
+                        mode: Flow::Grid,
+                        gap,
+                        line_gap,
+                        padding,
+                        columns,
+                        fill_rows: grid_fill_rows,
+                        stacking_order: first_on_top.then_some(StackingOrder::FirstOnTop),
+                        ..Layout::default()
+                    });
+                } else {
+                    has_layout = false;
+                    push_note(
+                        untranslated,
+                        "stackMode=GRID(non-uniform tracks retained with authored child geometry)",
+                    );
                 }
-                let uniform_flex = |entries: &[Value]| -> bool {
-                    let Some(first) = entries
-                        .first()
-                        .and_then(|e| e.get("trackSize"))
-                        .and_then(|t| t.get("minSizing"))
-                        .and_then(|s| s.get("value"))
-                        .and_then(Value::as_f64)
-                        .filter(|v| v.is_finite() && *v > 0.)
-                    else {
-                        return false;
-                    };
-                    entries.iter().all(|entry| {
-                        let min_s = entry.get("trackSize").and_then(|t| t.get("minSizing"));
-                        let max_s = entry.get("trackSize").and_then(|t| t.get("maxSizing"));
-                        min_s.and_then(|s| str_of(s, "type")) == Some("FLEX")
-                            && max_s.and_then(|s| str_of(s, "type")) == Some("FLEX")
-                            && min_s.and_then(|s| s.get("value")).and_then(Value::as_f64) == Some(first)
-                            && max_s.and_then(|s| s.get("value")).and_then(Value::as_f64) == Some(first)
-                    })
-                };
-                let uniform_hug = |entries: &[Value]| -> bool {
-                    entries.iter().all(|entry| {
-                        let min_s = entry.get("trackSize").and_then(|t| t.get("minSizing"));
-                        let max_s = entry.get("trackSize").and_then(|t| t.get("maxSizing"));
-                        min_s.and_then(|s| str_of(s, "type")) == Some("HUG")
-                            && max_s.and_then(|s| str_of(s, "type")) == Some("HUG")
-                    })
-                };
-                if !uniform_flex(col_sz) {
-                    return Err(layout_unsupported("stackMode", "GRID"));
-                }
-                grid_fill_rows = uniform_flex(row_sz);
-                if !grid_fill_rows && !uniform_hug(row_sz) {
-                    return Err(layout_unsupported("stackMode", "GRID"));
-                }
-                node.layout = Some(Layout {
-                    mode: Flow::Grid,
-                    gap: spacing(record, "gridColumnGap")?,
-                    line_gap: spacing(record, "gridRowGap")?,
-                    padding,
-                    columns: cols.len(),
-                    fill_rows: grid_fill_rows,
-                    stacking_order: first_on_top.then_some(StackingOrder::FirstOnTop),
-                    ..Layout::default()
-                });
             } else {
                 let wrap = match enum_str(record, "stackWrap") {
                     None | Some("NO_WRAP") => false,
@@ -3973,7 +4179,7 @@ impl FigImporter {
                     ..Layout::default()
                 });
             }
-            if first_on_top {
+            if has_layout && first_on_top {
                 // Tree assembly mirrors painter slots. The modeled stack
                 // order restores the original flow when the kernel resolves it.
                 node.bindings
@@ -4030,7 +4236,8 @@ impl FigImporter {
         }
         let parent_mode = parent.and_then(|p| enum_str(p, "stackMode"));
         let parent_has_layout = matches!(parent_mode, Some("HORIZONTAL") | Some("VERTICAL"));
-        let parent_is_grid = parent_mode == Some("GRID");
+        let parent_is_grid = parent_mode == Some("GRID")
+            && parent.is_some_and(|p| matches!(classify_fig_grid_tracks(p), Ok(Some(_))));
         if (parent_has_layout || parent_is_grid) && record.get("stackPositioning").is_some() {
             sizing.absolute = match enum_str(record, "stackPositioning") {
                 Some("AUTO") => false,
@@ -4793,7 +5000,11 @@ pub fn document_from_canvas(
     {
         version = version.max(10);
     }
-    if doc.nodes.values().any(|n| n.effects.iter().any(|e| e.glass.is_some() || e.texture.is_some())) {
+    if doc.nodes.values().any(|n| {
+        n.effects
+            .iter()
+            .any(|e| e.glass.is_some() || e.texture.is_some() || e.noise.is_some())
+    }) {
         version = version.max(13);
     }
     // Source receipts are inert metadata, never executable variable bindings.
@@ -7547,13 +7758,11 @@ mod tests {
             let doc = doc_with(changes).unwrap();
             let n = node_of(&doc, 1, 2);
             assert_eq!(n.effects.len(), 1);
-            // kiwi Effect ordinal 8 is a real model slot now: carried, not
-            // reported. The per-effect blend mode still has no slot.
-            assert!(n.effects[0].show_shadow_behind_node);
-            let note = source_note(&doc, n, "figUntranslated").unwrap();
-            assert!(note.contains("effectBlendMode=MULTIPLY"), "{note}");
-            assert!(!note.contains("showShadowBehindNode"), "{note}");
-            assert!(!node_of(&doc, 1, 3).effects[0].show_shadow_behind_node);
+            assert_eq!(n.effects[0].show_shadow_behind_node, Some(true));
+            assert_eq!(n.effects[0].blend, "multiply");
+            assert!(source_note(&doc, n, "figUntranslated").is_none());
+            assert_eq!(node_of(&doc, 1, 3).effects[0].show_shadow_behind_node, Some(false));
+            assert_eq!(node_of(&doc, 1, 3).effects[0].blend, "normal");
         }
 
         // ---------------- text variants ----------------
@@ -7674,6 +7883,313 @@ mod tests {
             assert!(
                 notes.contains("property assignment fig-1-8"),
                 "unknown assignments are reported, not a whole-file reject: {notes}"
+            );
+        }
+
+        // ---------------- issue #1526 fidelity regressions ----------------
+
+        #[test]
+        fn image_crop_transform_inverts_node_to_uv_and_renders_cropped_quadrant() {
+            // Build a 2x2 PNG with distinct RGB quadrants:
+            // (0,0)=red, (1,0)=green, (0,1)=blue, (1,1)=yellow.
+            let mut png_bytes = Vec::new();
+            {
+                let mut encoder = png::Encoder::new(&mut png_bytes, 2, 2);
+                encoder.set_color(png::ColorType::Rgba);
+                encoder.set_depth(png::BitDepth::Eight);
+                let mut writer = encoder.write_header().unwrap();
+                writer
+                    .write_image_data(&[
+                        255, 0, 0, 255, 0, 255, 0, 255, // top row
+                        0, 0, 255, 255, 255, 255, 0, 255, // bottom row
+                    ])
+                    .unwrap();
+            }
+            let mut changes = canvas_only();
+            let mut rect = base_change("RECTANGLE", 1, 2);
+            rect["size"] = json!({"x": 20., "y": 20.});
+            // Figma's CROP transform maps normalized node [0,1]^2 -> image UV [0.5..1.0, 0.5..1.0] (yellow quadrant).
+            rect["fillPaints"] = json!([{
+                "type": "IMAGE",
+                "image": {"dataRef": "quad-ref"},
+                "imageScaleMode": "CROP",
+                "transform": {"m00": 0.5, "m01": 0.0, "m02": 0.5,
+                              "m10": 0.0, "m11": 0.5, "m12": 0.5}
+            }]);
+            changes.push(rect);
+            let doc = document_from_canvas(
+                &json!({"nodeChanges": changes}),
+                BTreeMap::from([("quad-ref".into(), png_bytes)]),
+                Vec::new(),
+            )
+            .unwrap();
+            doc.validate().unwrap();
+            let paint = &node_of(&doc, 1, 2).fills[0];
+            assert_eq!(paint.fit, "stretch");
+            let inv = paint.transform.expect("inverted UV->node transform");
+            assert!((inv.0[0] - 2.0).abs() < 1e-6);
+            assert!((inv.0[3] - 2.0).abs() < 1e-6);
+            assert!((inv.0[4] + 1.0).abs() < 1e-6);
+            assert!((inv.0[5] + 1.0).abs() < 1e-6);
+
+            let mut engine = crate::Engine::new();
+            engine
+                .load_document(&serde_json::to_string(&doc).unwrap())
+                .unwrap();
+            let opts: crate::renderer::RenderOptions = serde_json::from_value(json!({
+                "pageId": doc.pages[0].id,
+                "width": 20,
+                "height": 20,
+                "transparent": true,
+                "view": {"x": 0, "y": 0, "zoom": 1}
+            }))
+            .unwrap();
+            let rgba = engine.render(&opts).unwrap();
+            let center = &rgba[(10 * 20 + 10) * 4..(10 * 20 + 10) * 4 + 4];
+            assert_eq!(center, &[255, 255, 0, 255], "cropped bottom-right quadrant must be yellow");
+        }
+
+        #[test]
+        fn show_shadow_behind_node_knocks_out_translucent_interior_only_when_false() {
+            let make_doc = |behind: Option<bool>| {
+                let mut changes = canvas_only();
+                let mut rect = base_change("RECTANGLE", 1, 2);
+                rect["size"] = json!({"x": 40., "y": 40.});
+                rect["fillPaints"] = json!([{
+                    "type": "SOLID",
+                    "color": {"r": 1.0, "g": 1.0, "b": 1.0, "a": 0.2}
+                }]);
+                let mut fx = json!({
+                    "type": "DROP_SHADOW",
+                    "color": {"r": 0.0, "g": 0.0, "b": 0.0, "a": 0.8},
+                    "offset": {"x": 0.0, "y": 0.0},
+                    "radius": 8.0,
+                    "spread": 0.0,
+                    "visible": true
+                });
+                if let Some(flag) = behind {
+                    fx["showShadowBehindNode"] = json!(flag);
+                }
+                rect["effects"] = json!([fx]);
+                changes.push(rect);
+                doc_with(changes).unwrap()
+            };
+
+            let render_center = |doc: &Document| -> [u8; 4] {
+                doc.validate().unwrap();
+                let mut engine = crate::Engine::new();
+                engine
+                    .load_document(&serde_json::to_string(doc).unwrap())
+                    .unwrap();
+                let opts: crate::renderer::RenderOptions = serde_json::from_value(json!({
+                    "pageId": doc.pages[0].id,
+                    "width": 60,
+                    "height": 60,
+                    "transparent": true,
+                    "view": {"x": 10, "y": 10, "zoom": 1}
+                }))
+                .unwrap();
+                let rgba = engine.render(&opts).unwrap();
+                let idx = (30 * 60 + 30) * 4;
+                [rgba[idx], rgba[idx + 1], rgba[idx + 2], rgba[idx + 3]]
+            };
+
+            let knocked_doc = make_doc(Some(false));
+            let behind_doc = make_doc(Some(true));
+            let default_fig_doc = make_doc(None);
+            assert_eq!(node_of(&default_fig_doc, 1, 2).effects[0].show_shadow_behind_node, Some(false));
+
+            let knocked_px = render_center(&knocked_doc);
+            let behind_px = render_center(&behind_doc);
+            let default_px = render_center(&default_fig_doc);
+            assert_eq!(knocked_px, default_px, "FIG default omits showShadowBehindNode => false");
+            // Knocked-out center should only have the 20% white fill (~alpha 51, bright RGB ~255),
+            // whereas showShadowBehindNode=true composites 20% white over the dark black shadow (~[155,155,155,84])!
+            assert!(
+                knocked_px[3] <= 55 && knocked_px[0] >= 250,
+                "expected pure 20% white fill when shadow is knocked out, got {knocked_px:?}"
+            );
+            assert!(
+                behind_px[3] >= 75 && behind_px[0] < 180,
+                "expected dark shadow visible behind translucent fill when showShadowBehindNode=true, got {behind_px:?}"
+            );
+        }
+
+        #[test]
+        fn noise_effects_and_per_effect_blend_modes_import_and_render() {
+            let importer = FigImporter {
+                display_p3: false,
+                images: BTreeMap::new(),
+                kiwi_blobs: vec![],
+            };
+            let raw = json!({
+                "type": "RECTANGLE",
+                "size": {"x": 32., "y": 32.},
+                "fillPaints": [{"type": "SOLID", "color": {"r": 0.5, "g": 0.5, "b": 0.5, "a": 1.0}}],
+                "effects": [
+                    {
+                        "type": "NOISE",
+                        "noiseType": "DUOTONE",
+                        "density": 0.75,
+                        "noiseSize": {"x": 2.0, "y": 2.0},
+                        "opacity": 0.15,
+                        "color": {"r": 1.0, "g": 0.0, "b": 0.0, "a": 0.8},
+                        "secondaryColor": {"r": 0.0, "g": 0.0, "b": 1.0, "a": 0.9},
+                        "blendMode": "OVERLAY",
+                        "seed": 42,
+                        "visible": true
+                    },
+                    {
+                        "type": "DROP_SHADOW",
+                        "color": {"r": 0.8, "g": 0.2, "b": 0.1, "a": 0.9},
+                        "offset": {"x": 4.0, "y": 4.0},
+                        "radius": 2.0,
+                        "blendMode": "PLUS_DARKER",
+                        "showShadowBehindNode": false,
+                        "visible": true
+                    }
+                ]
+            });
+            importer.validate_record(&raw).unwrap();
+            let canvas = json!({
+                "nodeChanges": [
+                    {"guid": guid(0, 0), "type": "DOCUMENT"},
+                    {"guid": guid(0, 1), "type": "CANVAS", "name": "Page 1",
+                     "parentIndex": {"guid": guid(0, 0), "position": "!"}},
+                    {
+                        "guid": guid(1, 2),
+                        "type": "RECTANGLE",
+                        "name": "Noisy",
+                        "parentIndex": {"guid": guid(0, 1), "position": "!"},
+                        "size": {"x": 32., "y": 32.},
+                        "fillPaints": raw["fillPaints"],
+                        "effects": raw["effects"]
+                    }
+                ]
+            });
+            let doc = document_from_canvas(&canvas, BTreeMap::new(), Vec::new()).unwrap();
+            doc.validate().unwrap();
+            assert!(doc.schema_version >= 13);
+            let n = node_of(&doc, 1, 2);
+            assert_eq!(n.effects.len(), 2);
+            assert_eq!(n.effects[0].kind, "noise");
+            assert_eq!(n.effects[0].blend, "overlay");
+            assert!((n.effects[0].opacity - 0.8).abs() < 1e-6);
+            let np = n.effects[0].noise.as_ref().expect("noise params");
+            assert_eq!(np.mode, "duotone");
+            assert!((np.density - 0.75).abs() < 1e-6);
+            assert_eq!(np.noise_size, [2.0, 2.0]);
+            assert!(np.secondary_color.is_some());
+            assert_eq!(np.seed, Some(42));
+            assert_eq!(n.effects[1].kind, "shadow");
+            assert_eq!(n.effects[1].blend, "linear-burn");
+
+            let mut engine = crate::Engine::new();
+            engine
+                .load_document(&serde_json::to_string(&doc).unwrap())
+                .unwrap();
+            let opts: crate::renderer::RenderOptions = serde_json::from_value(json!({
+                "pageId": doc.pages[0].id,
+                "width": 44,
+                "height": 44,
+                "transparent": false,
+                "view": {"x": 2, "y": 2, "zoom": 1}
+            }))
+            .unwrap();
+            let rgba = engine.render(&opts).unwrap();
+            // Interior pixels across the 32x32 shape should vary due to 75% duotone overlay noise.
+            let mut unique = std::collections::BTreeSet::new();
+            for y in 6..26 {
+                for x in 6..26 {
+                    let i = (y * 44 + x) * 4;
+                    unique.insert([rgba[i], rgba[i + 1], rgba[i + 2]]);
+                }
+            }
+            assert!(unique.len() > 3, "duotone noise must modulate interior pixels: {unique:?}");
+        }
+
+        #[test]
+        fn mixed_runs_inherit_base_text_decoration_and_preserve_explicit_none() {
+            let mut changes = canvas_only();
+            let mut text = base_change("TEXT", 1, 2);
+            // "AB CD EF":
+            // "AB" -> styleID 0 (gap, inherits UNDERLINE)
+            // " CD " -> styleID 1 (bold override without textDecoration, inherits UNDERLINE)
+            // "EF" -> styleID 2 (explicit textDecoration: "NONE", clears underline)
+            text["textDecoration"] = json!("UNDERLINE");
+            text["textData"] = json!({
+                "characters": "AB CD EF",
+                "characterStyleIDs": [0, 0, 1, 1, 1, 1, 2, 2],
+                "styleOverrideTable": [
+                    {"styleID": 1, "fontName": {"family": "Inter", "style": "Bold", "postscript": "Inter-Bold"}},
+                    {"styleID": 2, "textDecoration": "NONE", "fontSize": 18.0}
+                ]
+            });
+            changes.push(text);
+            let doc = document_from_canvas(
+                &json!({"nodeChanges": changes}),
+                BTreeMap::new(),
+                Vec::new(),
+            )
+            .unwrap();
+            doc.validate().unwrap();
+            let runs = &node_of(&doc, 1, 2).text_runs;
+            assert_eq!(runs.len(), 3, "{runs:?}");
+            assert_eq!((runs[0].start, runs[0].end, runs[0].underline), (0, 2, true));
+            assert_eq!((runs[1].start, runs[1].end, runs[1].underline, runs[1].weight), (2, 6, true, Some(700.0)));
+            assert_eq!((runs[2].start, runs[2].end, runs[2].underline, runs[2].font_size), (6, 8, false, Some(18.0)));
+        }
+
+        #[test]
+        fn max_lines_ending_truncation_clamps_lines_and_keeps_text_editable() {
+            let mut changes = canvas_only();
+            let mut text = base_change("TEXT", 1, 2);
+            text["size"] = json!({"x": 60., "y": 200.});
+            text["fontSize"] = json!(16.0);
+            text["textAutoResize"] = json!("HEIGHT");
+            text["textTruncation"] = json!("ENDING");
+            text["maxLines"] = json!(2);
+            text["textData"] = json!({
+                "characters": "Alpha line one\nBravo line two\nCharlie line three\nDelta line four"
+            });
+            changes.push(text);
+            let doc = document_from_canvas(
+                &json!({"nodeChanges": changes}),
+                BTreeMap::new(),
+                Vec::new(),
+            )
+            .unwrap();
+            doc.validate().unwrap();
+            assert!(doc.schema_version >= 37);
+            let n = node_of(&doc, 1, 2);
+            assert_eq!(
+                n.text,
+                "Alpha line one\nBravo line two\nCharlie line three\nDelta line four"
+            );
+            let style = n.text_style.as_ref().unwrap();
+            assert_eq!(style.truncation, "ending");
+            assert_eq!(style.max_lines, Some(2));
+            assert!(source_note(&doc, n, "figUntranslated").is_none());
+
+            let mut fonts = crate::font::Fonts::new();
+            fonts
+                .load(
+                    &std::fs::read(concat!(
+                        env!("CARGO_MANIFEST_DIR"),
+                        "/../../../frontend/design-client/public/fonts/NotoSansSC.ttf"
+                    ))
+                    .unwrap(),
+                )
+                .unwrap();
+            let laid_out = fonts.node_layout(n, Some(n.width)).unwrap();
+            assert_eq!(laid_out.lines.len(), 2, "maxLines=2 must clamp to 2 lines");
+            let mut unclamped = n.clone();
+            unclamped.text_style.as_mut().unwrap().max_lines = None;
+            let full_layout = fonts.node_layout(&unclamped, Some(unclamped.width)).unwrap();
+            assert!(full_layout.lines.len() >= 4, "without maxLines it wraps into 4+ lines");
+            assert!(
+                laid_out.glyphs.len() < full_layout.glyphs.len(),
+                "maxLines=2 truncation replaces overflow with ellipsis"
             );
         }
     }

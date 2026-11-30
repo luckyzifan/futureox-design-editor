@@ -572,12 +572,16 @@ pub struct Effect {
     pub color: String,
     #[serde(default = "one")]
     pub opacity: f64,
+    #[serde(default = "normal", skip_serializing_if = "is_normal_blend")]
+    pub blend: String,
     #[serde(default)]
     pub amount: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub glass: Option<GlassParameters>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub texture: Option<TextureParameters>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub noise: Option<NoiseParameters>,
     /// Gradient-modulated blur: strength ramps between two node-space
     /// anchors; the blurred and sharp layers blend per pixel by the
     /// decoded two-tier weight curves.
@@ -590,17 +594,19 @@ pub struct Effect {
     /// Previous endpoints and strength scale while a uniform blur is active.
     #[serde(default, rename = "inactiveGradientBlur", skip_serializing_if = "Option::is_none")]
     pub inactive_gradient_blur: Option<InactiveGradientBlur>,
-    /// kiwi `Effect.showShadowBehindNode` (ordinal 8): the drop shadow also
-    /// draws behind the node's own pixels instead of being clipped to the
-    /// silhouette. Carried verbatim from FIG; the renderer's shadow clip
-    /// behavior follows the existing effect kinds and does not branch on
-    /// this flag yet.
+    /// kiwi `Effect.showShadowBehindNode` (ordinal 8): when `Some(false)`, an
+    /// outer drop shadow is knocked out inside the node's visible fill coverage
+    /// instead of showing behind translucent areas; `None` preserves legacy
+    /// unflagged shadow behavior and `Some(true)` keeps shadow behind fills.
     #[serde(
         default,
         rename = "showShadowBehindNode",
-        skip_serializing_if = "crate::components::is_false"
+        skip_serializing_if = "Option::is_none"
     )]
-    pub show_shadow_behind_node: bool,
+    pub show_shadow_behind_node: Option<bool>,
+}
+fn is_normal_blend(mode: &str) -> bool {
+    mode.is_empty() || mode == "normal"
 }
 pub const MAX_BLUR_STOPS: usize = 64;
 
@@ -695,7 +701,25 @@ pub struct TextureParameters {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub noise: Option<String>,
 }
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NoiseParameters {
+    pub mode: String,
+    pub density: f64,
+    pub noise_size: [f64; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secondary_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u32>,
+}
 impl Effect {
+    pub fn effective_blend(&self) -> &str {
+        if self.blend.is_empty() {
+            "normal"
+        } else {
+            &self.blend
+        }
+    }
     pub(crate) fn sketch_ramp(&self) -> Option<&GradientBlurParameters> {
         self.gradient_blur.as_ref().filter(|gradient| gradient.sketch.is_some())
     }
@@ -709,6 +733,9 @@ impl Effect {
                 .unwrap_or(1.)
     }
     pub fn validate_material(&self) -> Result<(), String> {
+        if !crate::blend::valid_mode(self.effective_blend()) {
+            return Err("Invalid effect blend mode".into());
+        }
         if (self.shadow_knockout && self.kind != "shadow")
             || (self.sketch_backdrop && (self.kind != "background-blur"
                 || self.gradient_blur.as_ref().is_some_and(|gradient| gradient.sketch.is_none())))
@@ -716,7 +743,7 @@ impl Effect {
             return Err("Invalid Sketch effect model".into());
         }
         if (self.kind=="zoom-blur") != self.zoom_blur.is_some() || self.zoom_blur.is_some_and(|p|!p.validate()
-            || self.radius!=0. || self.color_controls.is_some() || self.glass.is_some() || self.texture.is_some() || self.gradient_blur.is_some()) {
+            || self.radius!=0. || self.color_controls.is_some() || self.glass.is_some() || self.texture.is_some() || self.noise.is_some() || self.gradient_blur.is_some()) {
             return Err("Invalid zoom blur parameters".into());
         }
         if !self.motion_angle.is_finite() || self.motion_angle.abs() > 1e7
@@ -772,6 +799,7 @@ impl Effect {
         if let Some(t) = &self.texture
             && (self.kind != "texture"
                 || self.glass.is_some()
+                || self.noise.is_some()
                 || t.noise_size
                     .iter()
                     .any(|v| !v.is_finite() || !(0.001..=10000.).contains(v))
@@ -780,6 +808,23 @@ impl Effect {
                     .is_some_and(|n| !matches!(n, "figma" | "gabor" | "perlin")))
         {
             return Err("Invalid texture parameters".into());
+        }
+        if let Some(np) = &self.noise
+            && (self.kind != "noise"
+                || self.glass.is_some()
+                || self.texture.is_some()
+                || self.gradient_blur.is_some()
+                || self.color_controls.is_some()
+                || !matches!(np.mode.as_str(), "monotone" | "duotone" | "multitone")
+                || !np.density.is_finite()
+                || !(0. ..=1.).contains(&np.density)
+                || np
+                    .noise_size
+                    .iter()
+                    .any(|v| !v.is_finite() || !(0.001..=10000.).contains(v))
+                || (np.mode != "duotone" && np.secondary_color.is_some()))
+        {
+            return Err("Invalid noise parameters".into());
         }
         Ok(())
     }
@@ -1012,11 +1057,48 @@ impl Node {
         selected_backdrop(&self.effects)
     }
 
+    pub(crate) fn has_visible_fill(&self) -> bool {
+        self.background_fills().any(|paint| paint.visible && paint.opacity > 0.)
+    }
+
     pub(crate) fn knock_out_outer_shadow(&self, effect: &Effect) -> bool {
         // Sketch draws text's blurred coverage behind a second draw of the
         // glyphs. The glyph's source-over already covers the shadow at its
         // edge. Applying shape knockout there a second time thins the glow.
-        effect.shadow_knockout && !self.paints_text()
+        if self.paints_text() || effect.kind != "shadow" {
+            return false;
+        }
+        effect.shadow_knockout
+            || (!self.clip
+                && effect.show_shadow_behind_node == Some(false)
+                && self.has_visible_fill())
+    }
+
+    pub(crate) fn has_blended_outer_shadow(&self) -> bool {
+        if self.mask {
+            return false;
+        }
+        let mut saw_blended_shadow = false;
+        let mut saw_any_shadow = false;
+        for effect in &self.effects {
+            if !effect.visible {
+                continue;
+            }
+            if effect.kind == "shadow" {
+                saw_any_shadow = true;
+                if effect.effective_blend() != "normal" {
+                    saw_blended_shadow = true;
+                }
+            } else if saw_any_shadow
+                && matches!(
+                    effect.kind.as_str(),
+                    "blur" | "gaussian-blur" | "motion-blur" | "zoom-blur"
+                )
+            {
+                return false;
+            }
+        }
+        saw_blended_shadow
     }
 
     fn paints_text(&self) -> bool {
@@ -1079,6 +1161,70 @@ impl Node {
                     && paint.opacity > 0.
             })
         }
+    }
+    /// Uniform fill alpha for outer-shadow silhouette recovery and interior
+    /// knockout. Preserves `shadow_paint_alpha()` verbatim for Sketch shadows
+    /// while handling Figma `showShadowBehindNode: false` on shapes and frames.
+    pub(crate) fn effective_shadow_paint_alpha(
+        &self,
+        color_management: Option<crate::color::ColorSettings>,
+    ) -> f32 {
+        let figma_knockout = self.effects.iter().any(|effect| {
+            effect.visible
+                && effect.kind == "shadow"
+                && effect.show_shadow_behind_node == Some(false)
+        });
+        if !figma_knockout {
+            return self.shadow_paint_alpha();
+        }
+        if !self.render_children().is_empty()
+            || self.mask
+            || self.clip
+            || self.strokes.iter().any(|stroke| {
+                crate::individual_stroke::stroke_has_ink(self, stroke) && stroke.align != "inside"
+            })
+        {
+            return 1.;
+        }
+        for effect in &self.effects {
+            if !effect.visible {
+                continue;
+            }
+            if effect.kind == "shadow" {
+                break;
+            }
+            if matches!(
+                effect.kind.as_str(),
+                "blur" | "gaussian-blur" | "motion-blur" | "zoom-blur"
+            ) {
+                return 1.;
+            }
+        }
+        let mut saw_fill = false;
+        let mut transparent_remainder = 1.0_f64;
+        for paint in self.background_fills().filter(|paint| paint.visible && paint.opacity > 0.) {
+            if paint.kind != "solid" || paint.blend != "normal" {
+                return 1.;
+            }
+            let straight = match color_management {
+                Some(settings) => settings.parse_straight(&paint.color),
+                None => crate::color::unmanaged_straight(&paint.color),
+            };
+            let Ok(rgba) = straight else {
+                return 1.;
+            };
+            let alpha = (f64::from(rgba[3]) * paint.opacity).clamp(0., 1.);
+            if alpha <= 0. {
+                continue;
+            }
+            saw_fill = true;
+            transparent_remainder *= 1. - alpha;
+        }
+        if !saw_fill {
+            return 1.;
+        }
+        let combined = (1. - transparent_remainder) as f32;
+        if combined >= 1. / 255. { combined } else { 1. }
     }
     pub(crate) fn passes_backdrop(&self) -> bool {
         // Figma keeps group opacity non-isolating, but a visible effect or
@@ -1969,6 +2115,9 @@ impl Document {
                 }
                 e.validate_material()?;
                 crate::color::pixel(self.color_management, &e.color, 1.)?;
+                if let Some(sc) = e.noise.as_ref().and_then(|np| np.secondary_color.as_deref()) {
+                    crate::color::pixel(self.color_management, sc, 1.)?;
+                }
                 if [e.radius, e.spread, e.x, e.y, e.amount, e.opacity]
                     .iter()
                     .any(|v| !v.is_finite())
@@ -1987,11 +2136,14 @@ impl Document {
     }
     pub fn requires_schema37(&self) -> bool {
         let marked = |style: &crate::font::TextStyle| {
-            style.wrap_style == "balance" || style.truncation == "ending"
+            style.wrap_style == "balance"
+                || style.truncation == "ending"
+                || style.max_lines.is_some()
         };
         let raw = |value: &serde_json::Value| {
             value.get("wrapStyle").and_then(|item| item.as_str()) == Some("balance")
                 || value.get("truncation").and_then(|item| item.as_str()) == Some("ending")
+                || value.get("maxLines").is_some_and(|item| !item.is_null())
         };
         self.nodes.values().any(|node| {
             node.text_style.as_ref().is_some_and(|style| marked(style))

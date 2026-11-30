@@ -50,6 +50,65 @@ fn rgb(scene: &GpuScene, color: &str) -> Result<[f32; 3], String> {
     let p = Pixel::hex(color, 1.)?;
     Ok([p.0[0], p.0[1], p.0[2]])
 }
+fn has_blended_outer_shadow(n: &GpuNode) -> bool {
+    if n.mask {
+        return false;
+    }
+    let mut saw_blended = false;
+    let mut saw_any = false;
+    for fx in &n.effects {
+        if !fx.visible {
+            continue;
+        }
+        if fx.kind == "shadow" {
+            saw_any = true;
+            if fx.effective_blend() != "normal" {
+                saw_blended = true;
+            }
+        } else if saw_any
+            && matches!(
+                fx.kind.as_str(),
+                "blur" | "gaussian-blur" | "motion-blur" | "zoom-blur"
+            )
+        {
+            return false;
+        }
+    }
+    saw_blended
+}
+fn configure_noise_uniforms(scene: &GpuScene, fx: &Effect, u: &mut [f32; 256]) -> Result<(), String> {
+    let Some(np) = &fx.noise else {
+        return Ok(());
+    };
+    let primary_rgb = rgb(scene, &fx.color)?;
+    let primary_alpha = fx.opacity as f32 * scene.colors.get(&fx.color).map_or(1., |c| c[3]);
+    let (secondary_rgb, secondary_alpha) = match np.secondary_color.as_deref() {
+        Some(sc) => (rgb(scene, sc)?, scene.colors.get(sc).map_or(1., |c| c[3])),
+        None => ([1., 1., 1.], 1.),
+    };
+    let kind = match np.mode.as_str() {
+        "monotone" => 1.,
+        "duotone" => 2.,
+        _ => 3.,
+    };
+    let seed = np.seed.unwrap_or(7);
+    let blend_code = blend(fx.effective_blend())?;
+    u[28..32].copy_from_slice(&[0., primary_rgb[0], primary_rgb[1], primary_rgb[2]]);
+    u[32..36].copy_from_slice(&[primary_alpha, secondary_rgb[0], secondary_rgb[1], secondary_rgb[2]]);
+    u[36..40].copy_from_slice(&[
+        secondary_alpha,
+        np.noise_size[0] as f32,
+        np.noise_size[1] as f32,
+        np.density as f32,
+    ]);
+    u[44..48].copy_from_slice(&[
+        kind,
+        (seed & 0xffff) as f32,
+        blend_code,
+        (seed >> 16) as f32,
+    ]);
+    Ok(())
+}
 /// Background/checker uniforms shared by the coherent sample-plane seeds and
 /// the SDR fallback. Every plane starts with these exact bytes.
 fn seed_parameters(scene: &GpuScene, color: [f32; 3], checker: [f32; 3], u: &mut [f32; 256]) {
@@ -709,7 +768,15 @@ impl Compositor<'_, '_, '_> {
                 self.frame.draw(target, u, &inputs, true, None)?;
                 continue;
             }
-            let source = self.scalar_node(n, target, depth)?;
+            let (source, under_shadows) = self.scalar_node(n, target, depth)?;
+            for (shadow, shadow_blend) in under_shadows.into_iter().rev() {
+                let next_target = self.merge(shadow, target, &shadow_blend, n.opacity, clip)?;
+                if next_target.id != target.id {
+                    self.frame.release(&[target]);
+                }
+                self.frame.release(&[shadow]);
+                target = next_target;
+            }
             let next = if n.passthrough {
                 self.interpolate(source, target, n.opacity, clip)?
             } else if n.rotated_backdrop_bounds.is_some() {
@@ -731,7 +798,7 @@ impl Compositor<'_, '_, '_> {
         n: &GpuNode,
         backdrop: Surface,
         depth: usize,
-    ) -> Result<Surface, String> {
+    ) -> Result<(Surface, Vec<(Surface, String)>), String> {
         if depth > 64 {
             return Err("Native GPU scene nesting exceeds 64".into());
         }
@@ -797,7 +864,10 @@ impl Compositor<'_, '_, '_> {
         if let Some(id) = mask_id {
             let empty = self.frame.empty(n.rect)?;
             let masked = if let Some(mask_node) = scene.nodes.get(id) {
-                let raw = self.scalar_node(mask_node, empty, depth + 1)?;
+                let (raw, extra) = self.scalar_node(mask_node, empty, depth + 1)?;
+                for (shadow, _) in extra {
+                    self.frame.release(&[shadow]);
+                }
                 let masked = self.compose(raw, empty, "normal", mask_node.opacity, None)?;
                 self.frame.release(&[raw, empty]);
                 masked
@@ -870,9 +940,15 @@ impl Compositor<'_, '_, '_> {
             layer = self.apply_tint(layer, tint)?;
         }
         let sc = n.matrix.max_scale();
-        let shares_shadow_basis = n.effects.iter()
-            .filter(|fx| fx.visible && matches!(fx.kind.as_str(), "shadow" | "inner-shadow"))
-            .take(2).count() == 2;
+        let separate_outer_shadows = has_blended_outer_shadow(n);
+        let mut under_shadows: Vec<(Surface, String)> = Vec::new();
+        let shares_shadow_basis = separate_outer_shadows
+            || n.effects
+                .iter()
+                .filter(|fx| fx.visible && matches!(fx.kind.as_str(), "shadow" | "inner-shadow"))
+                .take(2)
+                .count()
+                == 2;
         let mut shadow_basis = None;
         for fx in &n.effects {
             if !fx.visible || matches!(fx.kind.as_str(), "background-blur" | "glass") {
@@ -940,17 +1016,25 @@ impl Compositor<'_, '_, '_> {
                     ]);
                 })?;
                 self.release_except([silhouette, alpha, blurred], &[layer, basis]);
-                let next = if inner {
-                    self.compose(shadow, layer, "normal", 1., None)?
+                if inner {
+                    let next = self.compose(shadow, layer, fx.effective_blend(), 1., None)?;
+                    self.release_except([layer, shadow], shadow_basis.as_slice());
+                    layer = next;
+                } else if separate_outer_shadows {
+                    under_shadows.push((shadow, fx.effective_blend().to_owned()));
                 } else {
-                    self.compose(layer, shadow, "normal", 1., None)?
-                };
-                self.release_except([layer, shadow], shadow_basis.as_slice());
-                layer = next;
+                    let next = self.compose(layer, shadow, "normal", 1., None)?;
+                    self.release_except([layer, shadow], shadow_basis.as_slice());
+                    layer = next;
+                }
             } else if fx.kind == "noise" || fx.kind == "texture" {
                 let mut inputs = vec![layer];
                 if let Some(field) = self.texture_parameters(n, fx)? {
                     inputs.push(field);
+                }
+                let mut noise_u = [0_f32; 256];
+                if fx.kind == "noise" {
+                    configure_noise_uniforms(self.scene, fx, &mut noise_u)?;
                 }
                 let next = self.frame.run(
                     if fx.kind == "noise" { 7. } else { 8. },
@@ -967,6 +1051,10 @@ impl Compositor<'_, '_, '_> {
                             n.size[0] as f32,
                             n.size[1] as f32,
                         ]);
+                        if fx.kind == "noise" && fx.noise.is_some() {
+                            u[28..40].copy_from_slice(&noise_u[28..40]);
+                            u[44..48].copy_from_slice(&noise_u[44..48]);
+                        }
                         u[42] = f32::from(fx.texture.is_some());
                         u[43] = f32::from(fx.texture.as_ref().is_some_and(|t| t.clip_to_shape));
                         u[40..42].copy_from_slice(&[
@@ -986,7 +1074,7 @@ impl Compositor<'_, '_, '_> {
         if let Some(basis) = shadow_basis {
             self.release_except([basis], &[layer]);
         }
-        Ok(layer)
+        Ok((layer, under_shadows))
     }
     fn gradient_blur(
         &mut self,
@@ -2397,7 +2485,22 @@ impl Compositor<'_, '_, '_> {
                     *layer = next;
                 }
             }
-            layers = self.effects(n, layers, &mut coverage)?;
+            let (layers, under_shadows) = self.effects(n, layers, &mut coverage)?;
+            for (shadow_planes, shadow_blend) in under_shadows.into_iter().rev() {
+                for i in 0..4 {
+                    let old = targets[i];
+                    let mask = clip.map(|c| c[i]);
+                    targets[i] = if shadow_blend == "normal" && n.opacity < 1. {
+                        self.replace_region(29., shadow_planes[i], old, n.opacity, mask)?
+                    } else {
+                        self.merge(shadow_planes[i], old, &shadow_blend, n.opacity, mask)?
+                    };
+                    if targets[i].id != old.id {
+                        self.frame.release(&[old]);
+                    }
+                }
+                self.frame.release(&shadow_planes);
+            }
             for i in 0..4 {
                 let old = targets[i];
                 let mask = clip.map(|c| c[i]);
@@ -3008,11 +3111,17 @@ impl Compositor<'_, '_, '_> {
         n: &GpuNode,
         mut planes: Vec<Surface>,
         coverage: &mut Option<Vec<Surface>>,
-    ) -> Result<Vec<Surface>, String> {
+    ) -> Result<(Vec<Surface>, Vec<(Vec<Surface>, String)>), String> {
         let sc = n.matrix.max_scale();
-        let shares_shadow_basis = n.effects.iter()
-            .filter(|fx| fx.visible && matches!(fx.kind.as_str(), "shadow" | "inner-shadow"))
-            .take(2).count() == 2;
+        let separate_outer_shadows = has_blended_outer_shadow(n);
+        let mut under_shadows: Vec<(Vec<Surface>, String)> = Vec::new();
+        let shares_shadow_basis = separate_outer_shadows
+            || n.effects
+                .iter()
+                .filter(|fx| fx.visible && matches!(fx.kind.as_str(), "shadow" | "inner-shadow"))
+                .take(2)
+                .count()
+                == 2;
         let mut shadow_basis = None;
         for fx in &n.effects {
             if !fx.visible
@@ -3137,23 +3246,36 @@ impl Compositor<'_, '_, '_> {
                             },
                         )?;
                         let next = if inner {
-                            self.compose(shadow, *plane, "normal", 1., None)?
+                            let composed = self.compose(shadow, *plane, fx.effective_blend(), 1., None)?;
+                            self.frame.release(&[shadow]);
+                            composed
+                        } else if separate_outer_shadows {
+                            shadow
                         } else {
-                            self.compose(*plane, shadow, "normal", 1., None)?
+                            let composed = self.compose(*plane, shadow, "normal", 1., None)?;
+                            self.frame.release(&[shadow]);
+                            composed
                         };
-                        self.frame.release(&[shadow]);
                         shared.insert(key, next);
                         next
                     };
                     outputs.push(next);
                 }
-                self.release_except(planes, shadow_basis.as_deref().unwrap_or_default());
                 self.frame.release(&[blurred]);
-                planes = outputs;
+                if !inner && separate_outer_shadows {
+                    under_shadows.push((outputs, fx.effective_blend().to_owned()));
+                } else {
+                    self.release_except(planes, shadow_basis.as_deref().unwrap_or_default());
+                    planes = outputs;
+                }
             } else if matches!(fx.kind.as_str(), "noise" | "texture") {
                 let mut outputs = Vec::new();
                 let mut shared = HashMap::new();
                 let addresses = self.texture_parameters(n, fx)?;
+                let mut noise_u = [0_f32; 256];
+                if fx.kind == "noise" {
+                    configure_noise_uniforms(self.scene, fx, &mut noise_u)?;
+                }
                 for plane in &planes {
                     let next = if let Some(next) = shared.get(&plane.id) {
                         *next
@@ -3175,6 +3297,10 @@ impl Compositor<'_, '_, '_> {
                                     n.size[0] as f32,
                                     n.size[1] as f32,
                                 ]);
+                                if fx.kind == "noise" && fx.noise.is_some() {
+                                    u[28..40].copy_from_slice(&noise_u[28..40]);
+                                    u[44..48].copy_from_slice(&noise_u[44..48]);
+                                }
                                 u[42] = f32::from(fx.texture.is_some());
                                 u[43] =
                                     f32::from(fx.texture.as_ref().is_some_and(|t| t.clip_to_shape));
@@ -3203,7 +3329,7 @@ impl Compositor<'_, '_, '_> {
         if let Some(basis) = shadow_basis {
             self.release_except(basis, &planes);
         }
-        Ok(planes)
+        Ok((planes, under_shadows))
     }
 }
 

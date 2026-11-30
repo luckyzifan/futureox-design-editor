@@ -119,13 +119,35 @@ test('FIG list lines become ordered or bullet text and checklist stays a named g
   expect([...linkWarnings].some(message => message.includes('hangingList'))).toBe(true)
 })
 
-test('node decoration is not stacked on top of styled runs', () => {
+test('base textDecoration is inherited by un-overridden runs and gaps while explicit NONE clears it', () => {
   const n = node('text')
-  n.text = 'ab'
+  n.text = 'ab cd ef'
   n.textStyle = defaultTextStyle()
-  n.textRuns = [{ start: 0, end: 2, underline: true }]
   const warnings = new Set<string>()
-  importFigTextExtras(n, { textDecoration: 'STRIKETHROUGH' }, warnings)
-  expect(n.textRuns).toEqual([{ start: 0, end: 2, underline: true }])
-  expect([...warnings].some((w) => w.includes('STRIKETHROUGH'))).toBe(true)
+  const record = {
+    textDecoration: 'STRIKETHROUGH',
+    textData: {
+      characterStyleIDs: [0, 0, 1, 1, 1, 1, 2, 2],
+      styleOverrideTable: [
+        { styleID: 1, fontSize: 18 },
+        { styleID: 2, textDecoration: 'NONE' },
+      ],
+    },
+  }
+  importFigTextRuns(n, record, warnings)
+  importFigTextExtras(n, record, warnings)
+  expect(n.textRuns).toEqual([
+    { start: 0, end: 2, strikethrough: true },
+    { start: 2, end: 6, fontSize: 18, strikethrough: true },
+    { start: 6, end: 8 },
+  ])
+  expect(warnings.size).toBe(0)
+
+  const clamped = node('text')
+  clamped.text = 'Line 1\nLine 2\nLine 3'
+  clamped.textStyle = defaultTextStyle()
+  applyFigTextLayout(clamped.textStyle, { textAutoResize: 'HEIGHT', textTruncation: 'ENDING' }, warnings)
+  importFigTextLists(clamped, { maxLines: 2 }, warnings)
+  expect(clamped.textStyle).toMatchObject({ truncation: 'ending', maxLines: 2 })
+  expect(warnings.size).toBe(0)
 })

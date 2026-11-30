@@ -358,7 +358,7 @@ impl PageProperties {
                 let phase_safe=noise_extra.is_none()||n.fills.iter().all(|p|!p.visible||p.kind=="solid")
                     &&n.strokes.iter().all(|s|!crate::individual_stroke::stroke_has_ink(n,s)||s.paint.kind=="solid")
                     &&n.effects.iter().all(|e|!e.visible||e.gradient_blur.is_none()&&(!matches!(e.kind.as_str(),"shadow"|"inner-shadow")||e.x==0.&&e.y==0.));
-                phase_safe&&n.effects.iter().all(|e|!e.visible||matches!(e.kind.as_str(),"blur"|"shadow"|"inner-shadow"|"noise"))
+                phase_safe&&n.effects.iter().all(|e|!e.visible||(e.kind!="shadow"||e.effective_blend()=="normal")&&matches!(e.kind.as_str(),"blur"|"shadow"|"inner-shadow"|"noise"))
             }),noise_extra,has_zoom:crate::zoom_support::has_zoom(doc,roots)}
     }
 }
@@ -1998,7 +1998,7 @@ fn painter_support_extent(
                     // as well as every nonzero contributing source pixel;
                     // avoid a symmetric halo that also allocates known-zero
                     // rows beyond a large source's edge.
-                    if shadow.shadow_knockout || !n.render_children().is_empty() || n.clip || shadow.spread != 0.
+                    if n.knock_out_outer_shadow(shadow) || shadow.effective_blend() != "normal" || !n.render_children().is_empty() || n.clip || shadow.spread != 0.
                         || n.effects.iter().filter(|e| e.visible).count() != 1 { return None; }
                     let m = p.matrix.0;
                     let dx = m[0]*shadow.x + m[2]*shadow.y;
@@ -2497,8 +2497,12 @@ impl Compiler<'_> {
                 source_filter_field,
                 gaussian_region:reduced.map(|(plan,_)|plan).or(full_gaussian),
                 opaque_coverage,
-                shadow_paint_alpha: n.effects.iter().any(|effect| effect.visible && n.knock_out_outer_shadow(effect))
-                    .then(|| n.shadow_paint_alpha()).filter(|alpha| *alpha < 1.),
+                shadow_paint_alpha: n
+                    .effects
+                    .iter()
+                    .any(|effect| effect.visible && n.knock_out_outer_shadow(effect))
+                    .then(|| n.effective_shadow_paint_alpha(self.doc.color_management))
+                    .filter(|alpha| *alpha < 1.),
                 passthrough: n.passes_backdrop(),
                 backdrop_box: crate::coverage::backdrop_box(
                     crate::bounds::path_bounds(fill_path, matrix),
@@ -2615,9 +2619,9 @@ impl Compiler<'_> {
                     .effects
                     .iter()
                     .filter(|e| e.visible && if let Some(region) = &analytic_region {
-                        !(region.omit_shadow && e.kind == "shadow")
+                        !(region.omit_shadow && e.kind == "shadow" && e.effective_blend() == "normal")
                     } else {
-                        !(opaque_coverage && e.kind == "shadow") &&
+                        !(opaque_coverage && e.kind == "shadow" && e.effective_blend() == "normal") &&
                             !(omit_backdrop && e.kind == "background-blur") && !omit_filter
                             && !crate::fidelity::sketch_gaussian_identity(self.doc, n, e)
                     })
@@ -3586,8 +3590,13 @@ impl Engine {
         }
         let mut colors = BTreeMap::new();
         {
-            let mut add = |s: &str| -> Result<(), String> {
-                if !colors.contains_key(s) && (doc.color_management.is_some() || s.starts_with("color(")) {
+            let mut add_entry = |s: &str, force: bool| -> Result<(), String> {
+                if !colors.contains_key(s)
+                    && (force
+                        || doc.color_management.is_some()
+                        || s.starts_with("color(")
+                        || s.starts_with("rgb"))
+                {
                     let value = match doc.color_management {
                         Some(settings) => settings.parse_straight(s)?,
                         None => crate::color::unmanaged_straight(s)?,
@@ -3596,19 +3605,22 @@ impl Engine {
                 }
                 Ok(())
             };
-            add(&page.background)?;
-            if options.checkerboard { add("#eeeeee")?; }
+            add_entry(&page.background, false)?;
+            if options.checkerboard { add_entry("#eeeeee", false)?; }
             for n in nodes.values() {
                 let field_paints=n.source_filter_field.iter().flat_map(|field|
                     field.channels().filter_map(|mask|mask.paint.as_ref()));
                 for p in n.fills.iter().chain(n.tint.iter()).chain(n.strokes.iter().map(|s| &s.paint)).chain(field_paints) {
-                    add(&p.color)?;
+                    add_entry(&p.color, false)?;
                     for s in &p.stops {
-                        add(&s.color)?;
+                        add_entry(&s.color, false)?;
                     }
                 }
                 for e in &n.effects {
-                    add(&e.color)?;
+                    add_entry(&e.color, e.noise.is_some())?;
+                    if let Some(sc) = e.noise.as_ref().and_then(|np| np.secondary_color.as_deref()) {
+                        add_entry(sc, true)?;
+                    }
                 }
             }
         }
