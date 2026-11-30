@@ -673,7 +673,9 @@ test('Sketch Tidy exposes the uneven row spacing beside its button with one-step
   expect(tidy.disabled).toBe(false)
   const alignment = document.querySelector('.sketch-inspector-alignment')!
   const spacing = alignment.querySelector<HTMLInputElement>('input[aria-label="水平间距"]')!
+  const tidyButton = alignment.querySelector('[aria-label="整理"]')!
   expect(spacing).not.toBeNull()
+  expect(tidyButton.compareDocumentPosition(spacing) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   expect(document.querySelector('.inspector-scroll .selection-spacing-fields')).toBeNull()
   const before = editor!.authoredDocument
   const revision = editor!.state.version

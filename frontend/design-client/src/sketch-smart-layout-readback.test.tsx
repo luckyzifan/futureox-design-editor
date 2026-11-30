@@ -52,7 +52,8 @@ test('Sketch Inspector displays the saved Smart Layout direction and anchor with
   expect(readout()?.textContent).toContain('横向')
   expect(readout()?.textContent).toContain('左侧')
   expect(document.querySelector('[role="radio"][aria-label="自由布局"]')).toBeNull()
-  expect(document.querySelector('[role="radio"][aria-label="纵向布局"]')).not.toBeNull()
+  expect(document.querySelector('[role="radio"][aria-label="横向布局"]')?.getAttribute('aria-checked')).toBe('true')
+  expect(document.querySelector('[role="radio"][aria-label="纵向布局"]')?.getAttribute('aria-checked')).toBe('false')
 
   await act(async () => interfacePreference.set({ uiMode: 'figma' }))
   expect(readout()).toBeNull()

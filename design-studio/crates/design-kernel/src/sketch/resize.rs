@@ -159,3 +159,34 @@ pub(crate) fn axis(start: f64, size: f64, old: f64, new: f64, bits: u8) -> Resul
     }
     Ok((position, extent))
 }
+
+/// Bits 3 and 6 pin one edge and scale the size with the parent. Bit 5 keeps
+/// the size and scales the center. The result may leave the parent; callers
+/// must not replace that with whole-axis scaling.
+pub(crate) fn pin_axis(start: f64, size: f64, old: f64, new: f64, bits: u8) -> Result<(f64, f64)> {
+    if ![start, size, old, new]
+        .iter()
+        .all(|value| value.is_finite())
+        || old == 0.
+    {
+        return Err(Error::Invalid("nonfinite or zero resize geometry".into()));
+    }
+    let ratio = new / old;
+    let (position, extent) = match bits {
+        3 => (start, (size * ratio).max(0.01)),
+        5 => {
+            let extent = size.max(0.01);
+            ((start + size / 2.0) * ratio - extent / 2.0, extent)
+        }
+        6 => {
+            let trailing = old - (start + size);
+            let extent = (size * ratio).max(0.01);
+            (new - trailing - extent, extent)
+        }
+        _ => return Err(Error::Invalid("invalid pinned resize bits".into())),
+    };
+    if !position.is_finite() || !extent.is_finite() {
+        return Err(Error::Invalid("nonfinite pinned resize".into()));
+    }
+    Ok((position, extent))
+}
