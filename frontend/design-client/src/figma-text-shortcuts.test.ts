@@ -183,5 +183,5 @@ test('sketch and German layouts do not take the US Figma text chords', () => {
   expect(resolveShortcut(chord, { ...mac, keyboardLayout: 'de-qwertz' })).toBeNull()
   expect(resolveShortcut(key(',', 'Comma', { metaKey: true }), { ...mac, keyboardLayout: 'de-qwertz' })?.command).toBe('open-command-search')
   expect(resolveShortcut(key('u', 'KeyU', { altKey: true }), mac)?.command).toBe('toggle-text-underline')
-  expect(resolveShortcut(key('u', 'KeyU', { metaKey: true }), mac)).toBeNull()
+  expect(resolveShortcut(key('u', 'KeyU', { metaKey: true }), mac)?.command).toBe('toggle-text-underline')
 })

@@ -324,13 +324,13 @@ test('Paste here preserves nested animation world frames with independent x/y of
   editor.dispose()
 })
 
-test('ordinary Figma Duplicate stays in place; Sketch steps 10px; top-level frames move right at unchanged y', () => {
+test('ordinary Figma and Sketch Duplicate steps 10px; top-level frames move right at unchanged y', () => {
   interfacePreference.set({ uiMode: 'figma' })
   const { editor, a, parent } = rotatedFixture()
   editor.select([a.id]); const before = worldMatrix(editor.state.doc, a.id)
   editor.duplicate(); const copied = worldMatrix(editor.state.doc, editor.state.selection[0])
-  expect(copied[4] - before[4]).toBeCloseTo(0, 8)
-  expect(copied[5] - before[5]).toBeCloseTo(0, 8)
+  expect(copied[4] - before[4]).toBeCloseTo(10, 8)
+  expect(copied[5] - before[5]).toBeCloseTo(10, 8)
   editor.undo()
   interfacePreference.set({ uiMode: 'sketch' })
   editor.select([a.id]); editor.duplicate()
@@ -347,7 +347,7 @@ test('ordinary Figma Duplicate stays in place; Sketch steps 10px; top-level fram
   interfacePreference.set({ uiMode: 'figma' })
 })
 
-test('Figma Duplicate places a top-level frame or section to the right while groups and nested frames stay in place; paste steps +10,+10', () => {
+test('Figma Duplicate places a top-level frame or section to the right while groups and nested frames step +10,+10; paste steps +10,+10', () => {
   interfacePreference.set({ uiMode: 'figma' })
   const document = blank('container duplicate'), frame = node('frame', 140, 486, 500, 300), nested = node('frame', 16, 18, 40, 30)
   const section = node('section', 20, 30, 80, 40), group = node('group', 8, 12, 40, 20), child = node('rectangle', 4, 6, 10, 10)
@@ -373,7 +373,7 @@ test('Figma Duplicate places a top-level frame or section to the right while gro
   }
   step(frame.id, frame.width + 40, 0)
   step(section.id, section.width + 40, 0)
-  for (const id of [group.id, nested.id]) step(id, 0, 0)
+  for (const id of [group.id, nested.id]) step(id, 10, 10)
   editor.select([frame.id]); const origin = worldMatrix(editor.state.doc, frame.id)
   editor.copy(); editor.paste()
   const pasted = worldMatrix(editor.state.doc, editor.state.selection[0])
@@ -420,7 +420,7 @@ test('the canvas right-click list follows the Mac desktop order for a selected s
     'group', 'frame-selection', 'flatten', 'outline-stroke', 'mask-selection',
     'auto-layout', 'create-component',
     'hide-selection', 'lock-selection',
-    'flip-horizontal', 'flip-vertical',
+    'flip-horizontal', 'flip-vertical', 'rotate-180', 'rotate-90-left', 'rotate-90-right',
   ])
   expect(items.find(item => item.command === 'outline-stroke')?.disabled).toBe(true)
   expect(items.find(item => item.command === 'hide-selection')?.label).toBe('显示/隐藏')
@@ -550,8 +550,11 @@ test('the menu lists applicable operations for empty, multiple, text, vector and
   editor.select([a.id, b.id])
   expect(canvasMenuItems(editor).find((item) => item.command === 'group')?.disabled).toBe(false)
   expect(canvasMenuItems(editor).some((item) => item.command === 'convert-vector')).toBe(true)
-  editor.update([a.id], { kind: 'text' }, 'text'); editor.select([a.id])
-  expect(canvasMenuItems(editor).some((item) => item.command === 'convert-vector' || item.command === 'outline-stroke')).toBe(false)
+  editor.update([a.id], { kind: 'text', text: 'Abc' }, 'text'); editor.select([a.id])
+  expect(canvasMenuItems(editor).some((item) => item.command === 'convert-vector')).toBe(false)
+  expect(canvasMenuItems(editor).find((item) => item.command === 'outline-stroke')?.disabled).toBe(false)
+  editor.update([a.id], { text: '' }, 'empty text')
+  expect(canvasMenuItems(editor).some((item) => item.command === 'outline-stroke')).toBe(false)
   expect(canvasMenuItems(editor).find((item) => item.command === 'flatten')?.disabled).toBe(true)
   editor.update([b.id], { strokes: [stroke()] }, 'stroke'); editor.select([b.id])
   expect(canvasMenuItems(editor).some((item) => item.command === 'outline-stroke')).toBe(true)

@@ -1,8 +1,8 @@
 import { allParents, type ParentMap } from './geometry'
 import type { DesignDocument, DesignNode } from './model'
 
-const boundary = (node: DesignNode) => node.kind === 'frame' || node.kind === 'group' ||
-  !!node.component || !!node.instance || !!node.componentSet
+const boundary = (node: DesignNode) => node.kind === 'frame' || node.kind === 'section' || node.kind === 'group' ||
+  !!node.booleanOperation || !!node.component || !!node.instance || !!node.componentSet
 
 /** Marquee stays in the entered hierarchy shared by the current selection. */
 export function marqueeScope(document: DesignDocument, page: string, selection: readonly string[], parents: ParentMap = allParents(document)): string {

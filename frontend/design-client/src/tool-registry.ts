@@ -20,6 +20,7 @@ export const TOOL_COMMANDS: ToolCommand[] = [
   { id: 'set-tool-graphic', label: '图形', category: 'core', tool: 'graphic' },
   { id: 'set-tool-section', label: '分区', category: 'core', tool: 'section', shortcut: 'Shift+S' },
   { id: 'set-tool-rectangle', label: '矩形', category: 'shape', tool: 'rectangle', shortcut: 'R' },
+  { id: 'set-tool-rounded-rectangle', label: '圆角矩形', category: 'shape', tool: 'rectangle' },
   { id: 'set-tool-ellipse', label: '椭圆', category: 'shape', tool: 'ellipse', shortcut: 'O' },
   { id: 'set-tool-regular-polygon', label: '多边形', category: 'shape', tool: 'polygon' },
   { id: 'set-tool-star', label: '星形', category: 'shape', tool: 'star' },
@@ -95,7 +96,7 @@ export function unavailableReason(commandId: string, locale: InterfaceLocale = '
 const englishToolLabels: Readonly<Record<string, string>> = {
   'set-tool-shape-builder': 'Shape builder',
   'set-tool-default': 'Move', 'set-tool-hand': 'Hand', 'set-tool-zoom': 'Zoom area', 'set-tool-frame': 'Frame', 'set-tool-graphic': 'Graphic',
-  'set-tool-section': 'Section', 'set-tool-rectangle': 'Rectangle', 'set-tool-ellipse': 'Ellipse',
+  'set-tool-section': 'Section', 'set-tool-rectangle': 'Rectangle', 'set-tool-rounded-rectangle': 'Rounded rectangle', 'set-tool-ellipse': 'Ellipse',
   'set-tool-regular-polygon': 'Polygon', 'set-tool-star': 'Star', 'set-tool-line': 'Line', 'set-tool-arrow': 'Arrow',
   'set-tool-text': 'Text', 'set-tool-pen': 'Pen', 'set-tool-pencil': 'Pencil', 'set-tool-brush': 'Brush',
   'set-tool-marker': 'Marker', 'set-tool-eraser': 'Eraser', 'set-tool-scale': 'Scale', 'set-tool-slice': 'Slice', 'set-tool-hotspot': 'Interaction',
@@ -129,6 +130,7 @@ export type SketchActionCommandSpec = {
   id:
     | 'rotate-copies'
     | 'close-path'
+    | 'open-path'
     | 'join-paths'
     | 'reverse-order'
     | 'flatten-to-bitmap'
@@ -136,6 +138,8 @@ export type SketchActionCommandSpec = {
     | 'edit-selection'
     | 'outline-stroke'
     | 'toggle-pixel-grid'
+    | 'toggle-grid'
+    | 'ignore-underlying-mask'
   zh: string
   en: string
   group: 'path' | 'geometry' | 'selection' | 'structure' | 'view'
@@ -145,13 +149,16 @@ export type SketchActionCommandSpec = {
 export const SKETCH_ACTION_COMMANDS: readonly SketchActionCommandSpec[] = [
   { id: 'rotate-copies', zh: '旋转副本', en: 'Rotate Copies', group: 'path' },
   { id: 'close-path', zh: '闭合路径', en: 'Close Path', group: 'path' },
+  { id: 'open-path', zh: '开放路径', en: 'Open Path', group: 'path' },
   { id: 'join-paths', zh: '连接路径', en: 'Join', group: 'path' },
   { id: 'reverse-order', zh: '倒序', en: 'Reverse Order', group: 'path' },
   { id: 'flatten-to-bitmap', zh: '拼合选中图像', en: 'Flatten Selection to Bitmap', group: 'geometry' },
-  { id: 'select-containing-symbol', zh: '选择包含的控件', en: 'Select Containing Symbol', group: 'selection' },
+  { id: 'select-containing-symbol', zh: '选择包含的控件', en: 'Select Containing Symbol', group: 'selection', shortcut: 'Shift+Escape' },
   { id: 'edit-selection', zh: '进入编辑', en: 'Edit Selection', group: 'structure', shortcut: 'Mod+Enter' },
   { id: 'outline-stroke', zh: '轮廓化', en: 'Convert to Outlines', group: 'geometry', shortcut: 'Mod+Alt+O' },
   { id: 'toggle-pixel-grid', zh: '切换像素网格', en: 'Toggle Pixel Grid', group: 'view', shortcut: 'Ctrl+X' },
+  { id: 'toggle-grid', zh: '显示网格', en: 'Show Grid', group: 'view', shortcut: 'Ctrl+G' },
+  { id: 'ignore-underlying-mask', zh: '忽略底层蒙版', en: 'Ignore Underlying Mask', group: 'geometry' },
 ]
 
 export function sketchActionCommandLabel(id: string, locale: InterfaceLocale): string | undefined {

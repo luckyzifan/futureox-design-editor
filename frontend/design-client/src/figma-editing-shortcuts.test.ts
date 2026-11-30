@@ -44,8 +44,12 @@ test('Figma digits use the latest selection and preserve both undo points', asyn
     await press('7')
     expect(opacity(second.id)).toBe(.7)
     expect(opacity(first.id)).toBe(.3)
-    expect(await press('5', { ...figma, uiMode: 'sketch' })).toBe(false)
-    expect(opacity(second.id)).toBe(.7)
+    expect(await press('5', { ...figma, uiMode: 'sketch' })).toBe(true)
+    expect(opacity(second.id)).toBe(.75)
+    expect(await press('2', { ...figma, uiMode: 'sketch' })).toBe(true)
+    expect(opacity(second.id)).toBe(.2)
+    expect(await press('5', { ...figma, uiMode: 'sketch' })).toBe(true)
+    expect(opacity(second.id)).toBe(.25)
   } finally { editor.dispose() }
 })
 

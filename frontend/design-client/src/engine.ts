@@ -2241,7 +2241,13 @@ export class Editor {
         return this.change(mask ? '创建蒙版' : kind === 'frame' ? '创建选区画板' : '编组', draft => {
           if (this.state.doc !== base || this.sessionGeneration !== session || this.state.version !== revision)
             throw new SelectionCommandError('superseded', 'Selection owner changed before boolean grouping')
-          if (mask) draft.nodes[plan.wrap.ids[0]].mask = true
+          if (mask) {
+            draft.nodes[plan.wrap.ids[0]].mask = true
+            if (interfacePreference.getSnapshot().uiMode === 'sketch') {
+              draft.nodes[plan.wrap.ids[0]].maskType ??= 'shape'
+              if (draft.schemaVersion < 4) draft.schemaVersion = 4
+            }
+          }
           applyBooleanCreate(draft, plan)
         }, [plan.wrapper.id])
       }
@@ -2258,7 +2264,13 @@ export class Editor {
       return this.change(mask ? '创建蒙版' : kind === 'graphic' ? '编组图形' : kind === 'frame' ? '创建选区画板' : '编组', draft => {
         if (this.state.doc !== base || this.sessionGeneration !== session || this.state.version !== revision)
           throw new SelectionCommandError('superseded', 'Selection owner changed before grouping')
-        if (mask) draft.nodes[plan.ids[0]].mask = true
+        if (mask) {
+          draft.nodes[plan.ids[0]].mask = true
+          if (interfacePreference.getSnapshot().uiMode === 'sketch') {
+            draft.nodes[plan.ids[0]].maskType ??= 'shape'
+            if (draft.schemaVersion < 4) draft.schemaVersion = 4
+          }
+        }
         if (group.graphic && draft.schemaVersion < 23) draft.schemaVersion = 23
         applySelectionWrap(draft, plan, group)
       }, [group.id])

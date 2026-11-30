@@ -8,10 +8,66 @@ import { recordShortcutUse, requestShortcutReference } from './shortcut-referenc
 import { editableFrameCrop } from './selection-properties'
 import { resolveShortcut, shortcutContextForLayout, type ShortcutContext, type ShortcutKey } from './shortcut-profiles'
 import { applyFigmaTextShortcut, figmaTextCommandRepeats, isFigmaTextCommand } from './figma-text-shortcuts'
+import { applyWholeTextStyle, styleTextRange } from './text'
 import { commitPendingEdits } from './pending-edits'
 export function shortcutTargetOwnsKeyboard(target: EventTarget | null): boolean {
   return editableOwnsKeyboard(target) || modalOwnsKeyboard(target)
 }
+
+export type CanvasRichTextToggle = 'toggle-text-bold' | 'toggle-text-italic' | 'toggle-text-strikethrough'
+export function isCanvasRichTextToggle(action: string): action is CanvasRichTextToggle {
+  return action === 'toggle-text-bold' || action === 'toggle-text-italic' || action === 'toggle-text-strikethrough'
+}
+function selectedEditableTextIds(editor: Editor): string[] {
+  return editor.state.selection.filter(id => {
+    const node = editor.state.doc.nodes[id]
+    return !!node && node.kind === 'text' && !node.locked
+  })
+}
+function fullRangeHasFlag(textLength: number, runs: readonly { start: number; end: number; italic?: boolean; strikethrough?: boolean }[] | undefined, flag: 'italic' | 'strikethrough'): boolean {
+  if (textLength <= 0) return false
+  let cursor = 0
+  for (const run of [...(runs ?? [])].sort((a, b) => a.start - b.start)) {
+    if (run.end <= cursor) continue
+    if (run.start > cursor || !run[flag]) return false
+    cursor = Math.min(textLength, run.end)
+    if (cursor >= textLength) return true
+  }
+  return false
+}
+export function applyCanvasTextFormatShortcut(editor: Editor, command: CanvasRichTextToggle): boolean {
+  if (editor.state.busy || editor.interactionActive) return false
+  const ids = selectedEditableTextIds(editor)
+  if (!ids.length) return false
+  const { doc, version } = editor.state
+  if (command === 'toggle-text-bold') {
+    const allBold = ids.every(id => {
+      const node = doc.nodes[id]
+      const baseWeight = node.textStyle?.weight ?? 400
+      if (!node.textRuns?.length) return baseWeight >= 600
+      let cursor = 0
+      for (const run of [...node.textRuns].sort((a, b) => a.start - b.start)) {
+        if (run.end <= cursor) continue
+        if (run.start > cursor && baseWeight < 600) return false
+        if ((run.weight ?? baseWeight) < 600) return false
+        cursor = Math.min(node.text.length, run.end)
+      }
+      return cursor >= node.text.length || baseWeight >= 600
+    })
+    const weight = allBold ? 400 : 700
+    editor.update(ids, node => { applyWholeTextStyle(node, { weight }) }, '切换加粗')
+    return editor.state.version !== version
+  }
+  const nonEmptyIds = ids.filter(id => doc.nodes[id].text.length > 0)
+  if (!nonEmptyIds.length) return false
+  const flag = command === 'toggle-text-italic' ? 'italic' : 'strikethrough'
+  const allActive = nonEmptyIds.every(id => fullRangeHasFlag(doc.nodes[id].text.length, doc.nodes[id].textRuns, flag))
+  editor.update(nonEmptyIds, node => {
+    if (node.text.length > 0) styleTextRange(node, 0, node.text.length, { [flag]: !allActive })
+  }, flag === 'italic' ? '切换斜体' : '切换删除线')
+  return editor.state.version !== version
+}
+
 // Consecutive digits are a percentage only while the same edit owner is current.
 const opacityDigits = new WeakMap<Editor, {
   digit: number
@@ -23,7 +79,7 @@ const opacityDigits = new WeakMap<Editor, {
 }>()
 const OPACITY_DIGIT_INTERVAL_MS = 500
 
-function applyOpacityDigit(editor: Editor, digit: number) {
+export function applyOpacityDigit(editor: Editor, digit: number) {
   if (editor.state.tool !== 'select' || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return false
   const ids = editor.topSelection()
   if (!ids.length) return false
@@ -62,22 +118,34 @@ export async function dispatchEditorShortcut(editor: Editor, event: ShortcutKey 
     if (!event.repeat && layout.profile === 'figma-like') recordShortcutUse(binding)
     return true
   }
-  if (action === 'set-tool-cut' && (layout.profile !== 'figma-like' || editor.state.tool !== 'vector')) return false
+  if (isCanvasRichTextToggle(action)) {
+    if (!selectedEditableTextIds(editor).length) return false
+    if (event.repeat || editor.state.busy || editor.interactionActive) {
+      event.preventDefault()
+      return true
+    }
+    if (!applyCanvasTextFormatShortcut(editor, action)) return false
+    event.preventDefault()
+    if (layout.profile === 'figma-like') recordShortcutUse(binding)
+    return true
+  }
+  if (action === 'set-tool-cut' && editor.state.tool !== 'vector') return false
   if (action === 'keyboard-box-select' || binding.preserveFrameContents && !editableFrameCrop(editor)) return false
   event.preventDefault()
   if (!event.repeat && !editor.interactionActive && !editor.state.busy && layout.profile === 'figma-like') recordShortcutUse(binding)
-  if (action === 'open-command-search' || action === 'open-quick-insert' || action === 'open-layer-find' || action === 'open-shortcut-reference') {
+  if (action === 'open-command-search' || action === 'open-quick-insert' || action === 'open-sketch-components' || action === 'open-layer-find' || action === 'open-shortcut-reference') {
     if (!event.repeat && !editor.interactionActive) {
       if (action === 'open-command-search') requestCommandSearch(event.target)
-      else if (action === 'open-quick-insert') requestCommandSearch(event.target, 'components')
+      else if (action === 'open-quick-insert' || action === 'open-sketch-components') requestCommandSearch(event.target, 'components')
       else if (action === 'open-layer-find') requestLayerFind(event.target)
       else requestShortcutReference(event.target)
     }
     return true
   }
-  if (action === 'toggle-layout-guides' || action === 'toggle-pixel-grid' || action === 'toggle-pixel-snapping') {
+  if (action === 'toggle-layout-guides' || action === 'toggle-pixel-grid' || action === 'toggle-pixel-snapping' || action === 'toggle-grid') {
     if (!event.repeat && !editor.interactionActive) {
       if (action === 'toggle-pixel-grid') editor.set({ pixelGrid: !editor.state.pixelGrid })
+      else if (action === 'toggle-grid') editor.set({ grid: !editor.state.grid })
       else if (action === 'toggle-pixel-snapping') editor.set({ snapPixels: !editor.state.snapPixels })
       else editor.set({ showAuthoredLayout: editor.state.showAuthoredLayout === false })
     }

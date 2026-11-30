@@ -1835,7 +1835,9 @@ test('Sketch rich-text shortcuts format the selected range and later input at a 
   await act(async () => { editor!.load(doc); editor!.select([text.id]); canvas().focus() })
   const before = editor!.authoredDocument
   await key('i', { code: 'KeyI', metaKey: true })
-  expect(editor!.authoredDocument).toBe(before)
+  expect(editor!.authoredDocument.nodes[text.id].textRuns).toEqual([{ start: 0, end: 10, italic: true }])
+  await act(async () => editor!.undo())
+  expect(editor!.authoredDocument).toEqual(before)
   const enter = async () => {
     await act(async () => canvas().focus())
     await key('Enter')
@@ -2724,7 +2726,7 @@ test('Figma A and F arm the frame tool and display both keys without interceptin
   expect(current.state.tool).toBe('select')
   await act(async () => applyInterfaceLayout('sketch'))
   await key('a', { code: 'KeyA' })
-  expect(current.state.tool).toBe('select')
+  expect(current.state.tool).toBe('frame')
   expect(current.authoredDocument).toBe(before)
   expect(current.canUndo).toBe(false)
 })

@@ -28,12 +28,12 @@ export function enterKeyEditsOutline(
 
 export function doubleClickFollowUp(
   result: { id: string; changed: boolean } | null,
-  node: { id: string; kind: string; locked?: boolean; instance?: unknown; instanceOrigin?: unknown; network?: unknown } | null,
+  node: { id: string; kind: string; locked?: boolean; instance?: unknown; instanceOrigin?: unknown; network?: unknown; children?: readonly string[] } | null,
   topLevel: boolean,
 ): DoubleClickFollowUp {
   if (!result || !node || node.id !== result.id || !topLevel) return 'select'
   if (node.kind === 'text') return 'edit-text'
-  if (!result.changed && node.instance) return 'instance'
+  if (!result.changed && node.instance && !node.children?.length) return 'instance'
   if (!result.changed && canEnterOutlineEdit(node)) return 'edit-vector'
   return 'select'
 }
