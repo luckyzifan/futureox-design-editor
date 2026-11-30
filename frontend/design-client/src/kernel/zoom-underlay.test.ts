@@ -67,6 +67,23 @@ test('a ready finer tile is shown even when the retained texture is no longer in
   expect(zoomInPartialTiles([ready], [], view, size)).toBeUndefined()
 })
 
+test('a later ready tile is published with the earlier one over the original picture', () => {
+  const camera = { x: 0, y: 0, zoom: 4 }
+  const display = { width: 800, height: 600, dpr: 2 }
+  const picture = tile('picture', 2, -1, -1, 4000)
+  const first = tile('first', 8, -1, -1, 514)
+  const second = tile('second', 8, 511, -1, 514)
+  // Without the original picture's density, the first ready tile is treated as
+  // the picture and the next publish drops it.
+  const dropped = zoomInPartialTiles([picture, first, second], [first], camera, display)?.map(item => item.key) ?? []
+  expect(dropped).toContain('second')
+  expect(dropped).not.toContain('first')
+  const kept = zoomInPartialTiles([picture, first, second], [first], camera, display, 2)?.map(item => item.key) ?? []
+  expect(kept).toEqual(expect.arrayContaining(['first', 'second']))
+  expect(zoomUnderlayImproves({ view: { x: 0, y: 0, zoom: 4 }, dpr: 2 }, [second], camera, display, [first])).toBe(false)
+  expect(zoomUnderlayImproves({ view: { x: 0, y: 0, zoom: 4 }, dpr: 2 }, [second], camera, display, [first], 2)).toBe(true)
+})
+
 test('a partial finer tile improves the underlay and a same-density tile does not', () => {
   const previous = { view: { x: 0, y: 0, zoom: 1 }, dpr: 1 }
   const target = { x: 0, y: 0, zoom: 2 }

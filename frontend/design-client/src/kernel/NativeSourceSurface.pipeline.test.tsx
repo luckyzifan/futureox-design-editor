@@ -11,7 +11,7 @@ import type {ResidentFrame} from './gpu/resident-presenter'
 import type {RasterTile} from './tile-cache'
 
 type Job={options:KernelOptions;signal?:AbortSignal;receive:(tile:TileResult)=>void;finish:()=>void;active:boolean}
-const state=vi.hoisted(()=>({jobs:[] as Job[],frames:[] as ResidentFrame[],released:[] as number[],active:0,maxActive:0,disposed:0,phaseExact:true,positionedTiles:false,motionMultiplier:1,viewportTiles:4,prefetchEnabled:false,preview:false,bitmap:false,deferAck:false,acks:[] as (()=>void)[],notify:undefined as undefined|((stats:Record<string,unknown>)=>void)}))
+const state=vi.hoisted(()=>({jobs:[] as Job[],frames:[] as ResidentFrame[],released:[] as number[],active:0,maxActive:0,disposed:0,phaseExact:true,positionedTiles:false,motionMultiplier:1,viewportTiles:4,prefetchEnabled:false,preview:false,bitmap:false,echoZoomUnderlay:false,deferAck:false,acks:[] as (()=>void)[],notify:undefined as undefined|((stats:Record<string,unknown>)=>void)}))
 vi.mock('./client',()=>({backendPreference:()=> 'webgpu',renderExecutionPolicy:{desktopFullMath:true,desktopDisplay:true,cpuOnly:false,hdrCompositing:false},KernelClient:class{
  onPresentation?: (value:Record<string,unknown>)=>void
  renderSource(_source:unknown,options:KernelOptions,receive:(tile:TileResult)=>void,signal?:AbortSignal){
@@ -27,8 +27,9 @@ vi.mock('./client',()=>({backendPreference:()=> 'webgpu',renderExecutionPolicy:{
  attachPresentation(){state.notify=stats=>this.onPresentation?.(stats)}
  present(frame:ResidentFrame){
   state.frames.push(frame)
+  const underlay=!!(state.echoZoomUnderlay && frame.zoomUnderlay)
   const ack=()=>this.onPresentation?.({
-   presented:{presentationId:frame.presentationId,view:frame.view,width:frame.width,height:frame.height,dpr:frame.dpr,preview:state.preview,ids:frame.items.map(item=>item.tile.gpuTile)},
+   presented:{presentationId:frame.presentationId,view:frame.view,width:frame.width,height:frame.height,dpr:frame.dpr,preview:underlay?true:state.preview,...(underlay?{zoomUnderlay:true}:{}),ids:frame.items.map(item=>item.tile.gpuTile)},
    ...(state.bitmap?{bitmap:{width:frame.width*frame.dpr,height:frame.height*frame.dpr,close(){}}}:{}),
   })
   if(state.deferAck)state.acks.push(ack);else ack()
@@ -69,7 +70,7 @@ beforeEach(()=>{
  vi.stubGlobal('requestAnimationFrame',(fn:FrameRequestCallback)=>{frames.set(++sequence,fn);return sequence})
  vi.stubGlobal('cancelAnimationFrame',(id:number)=>frames.delete(id))
  Object.defineProperty(dom.window.HTMLCanvasElement.prototype,'transferControlToOffscreen',{value:()=>({})})
- Object.assign(state,{jobs:[],frames:[],released:[],active:0,maxActive:0,disposed:0,phaseExact:true,positionedTiles:false,motionMultiplier:1,viewportTiles:4,prefetchEnabled:false,preview:false,bitmap:false,deferAck:false,acks:[] as (()=>void)[],notify:undefined as undefined|((stats:Record<string,unknown>)=>void)})
+ Object.assign(state,{jobs:[],frames:[],released:[],active:0,maxActive:0,disposed:0,phaseExact:true,positionedTiles:false,motionMultiplier:1,viewportTiles:4,prefetchEnabled:false,preview:false,bitmap:false,echoZoomUnderlay:false,deferAck:false,acks:[] as (()=>void)[],notify:undefined as undefined|((stats:Record<string,unknown>)=>void)})
  root=createRoot(document.getElementById('root')!)
 })
 afterEach(async()=>{await act(async()=>{root.unmount();await pause()});dom.window.close();vi.unstubAllGlobals();expect(state.active).toBe(0)})
@@ -650,6 +651,51 @@ test('one ready tile during a stretched zoom-in is submitted over the retained p
   const frame = state.frames.slice(before).find(item => item.items.some(row => row.tile.gpuTile === 4242))
   expect(frame?.zoomUnderlay).toBe(true)
   expect(frame?.items.some(row => row.tile.gpuTile === 4242)).toBe(true)
+  expect(statuses.at(-1)?.sharp).not.toBe(true)
+})
+
+test('a later ready zoom-in tile stays on screen with the earlier ready tile', async () => {
+  vi.stubGlobal('OffscreenCanvas', class {})
+  vi.stubGlobal('ImageBitmapRenderingContext', class {})
+  Object.defineProperty(dom.window.HTMLCanvasElement.prototype, 'getContext', { configurable: true, value: () => ({ transferFromImageBitmap() {} }) })
+  state.bitmap = true
+  state.echoZoomUnderlay = true
+  state.positionedTiles = true
+  state.viewportTiles = 2
+  const drawWheel = (zoom: number, wheel = false) => act(async () => {
+    root.render(<NativeSourceSurface source={source} view={{ x: 0, y: 0, zoom }} wheelView={wheel ? { x: 0, y: 0, zoom } : undefined} width={2000} height={700} onStatus={value => statuses.push(value)} />)
+    await pause()
+  })
+  const finish = async () => {
+    for (let guard = 0; guard < 8; guard++) {
+      const job = [...state.jobs].reverse().find(item => item.active)
+      if (!job) break
+      const base = 9000 + guard * 20
+      await act(async () => {
+        job.options.tileViewport!.forEach((_, index) => deliver(job, index, base + index))
+        job.finish(); await pause(); paint()
+      })
+      if (statuses.at(-1)?.phase === 'ready') return
+    }
+  }
+  await drawWheel(1); await finish()
+  expect(statuses.at(-1)).toMatchObject({ phase: 'ready', sharp: true, view: { zoom: 1 } })
+  await drawWheel(4, true)
+  const firstJob = [...state.jobs].reverse().find(job => job.active)
+  expect(firstJob?.options.tileViewport?.length).toBeGreaterThan(1)
+  const before = state.frames.length
+  await act(async () => { deliver(firstJob!, 0, 4242); paint(); await pause() })
+  const first = state.frames.slice(before).find(item => item.items.some(row => row.tile.gpuTile === 4242))
+  expect(first?.zoomUnderlay).toBe(true)
+  await drawWheel(8, true)
+  const secondJob = [...state.jobs].reverse().find(job => job.active && job !== firstJob)
+  expect(secondJob?.options.tileViewport?.length).toBeGreaterThan(0)
+  const marked = state.frames.length
+  await act(async () => { deliver(secondJob!, 0, 5151); paint(); await pause() })
+  const second = state.frames.slice(marked).find(item => item.items.some(row => row.tile.gpuTile === 5151))
+  expect(second?.zoomUnderlay).toBe(true)
+  expect(second?.items.some(row => row.tile.gpuTile === 4242)).toBe(true)
+  expect(second?.items.some(row => row.tile.gpuTile === 5151)).toBe(true)
   expect(statuses.at(-1)?.sharp).not.toBe(true)
 })
 
