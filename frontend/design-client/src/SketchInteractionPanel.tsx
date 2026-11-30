@@ -1,6 +1,6 @@
 import type { Editor } from './engine'
 import type { DesignDocument } from './model'
-import type { Interaction, PrototypeAction, PrototypeEasing, PrototypeOverflow, PrototypeTransitionStyle } from './prototype'
+import { assignFixedToViewport, type Interaction, type PrototypeAction, type PrototypeEasing, type PrototypeOverflow, type PrototypeTransitionStyle } from './prototype'
 import { isSketchHotspot } from './sketch-hotspot'
 import { usePropertyText } from './property-interface-messages'
 import { DraftInput } from './DraftInput'
@@ -79,6 +79,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed }: {
   const easingLabel = english ? 'Easing' : '缓动'
   const delayLabel = english ? 'Delay (ms)' : '延迟（毫秒）'
   const maintainScrollLabel = english ? 'Maintain scroll position after click' : '点击后保持滚动位置'
+  const fixedLabel = english ? 'Fix position when scrolling' : '滚动时保持固定'
   const event = primaryInteraction(doc.prototype?.interactions[layer.id])
   const action = navigationAction(event)
   const target = action?.kind === 'back' ? previous : action?.target ?? ''
@@ -253,6 +254,15 @@ export function SketchInteractionPanel({ editor, doc, selection, armed }: {
           if (!action || action.kind !== 'navigate') return
           if (enabled) action.transitionPreserveScroll = true
           else delete action.transitionPreserveScroll
+        })
+      }} /></label>
+    <label>{fixedLabel}<input type="checkbox" aria-label={fixedLabel} disabled={layer.locked}
+      checked={layer.fixedToViewport === true} onChange={change => {
+        const pinned = change.currentTarget.checked
+        update('设置滚动固定', draft => {
+          const node = draft.nodes[layer.id]
+          if (!node || node.locked) return
+          assignFixedToViewport(node, pinned)
         })
       }} /></label>
     </section>

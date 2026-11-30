@@ -270,6 +270,10 @@ pub struct Node {
     pub layout_grids: ColdNodeVec<LayoutGrid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prototype_overflow: Option<crate::prototype::Overflow>,
+    /// Sketch "Fix position when scrolling". Presence requires schema 37.
+    /// `Some(true)` stays in the prototype viewport while its frame scrolls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixed_to_viewport: Option<bool>,
     #[serde(default, skip_serializing_if = "cold_node_vec_is_empty")]
     pub export_settings: ColdNodeVec<ExportSetting>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1779,6 +1783,9 @@ impl Document {
             }
             if n.sketch_template && (self.schema_version < 32 || n.kind != "frame") {
                 return Err("Sketch templates require a frame or graphic and schema 32".into());
+            }
+            if n.fixed_to_viewport.is_some() && self.schema_version < 37 {
+                return Err("Fixed scrolling position requires document schema 37".into());
             }
             n.validate_layout()?;
             n.validate_strokes()?;

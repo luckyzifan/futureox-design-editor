@@ -89,7 +89,7 @@ describe('Typed native node inputs over real MCP JSON-RPC', () => {
   const patch = update.properties.params.properties.patch
   expect(patch).toEqual(create.properties.params.properties.patch)
   expect(patch.additionalProperties).toBe(false)
-  expect(Object.keys(patch.properties).sort()).toEqual('repeat vectorBrush vectorGeometry name transform width height visible locked opacity blend fills strokes effects radii smoothing clip mask maskType points innerRadius network text fontSize textStyle textRuns layout sizing constraints layoutGrid layoutGrids prototypeOverflow guides arc cornerRadius constrainProportions booleanOperation exportSettings textPath pathOffset connector board'.split(' ').sort())
+  expect(Object.keys(patch.properties).sort()).toEqual('repeat vectorBrush vectorGeometry name transform width height visible locked opacity blend fills strokes effects radii smoothing clip mask maskType points innerRadius network text fontSize textStyle textRuns layout sizing constraints layoutGrid layoutGrids prototypeOverflow fixedToViewport guides arc cornerRadius constrainProportions booleanOperation exportSettings textPath pathOffset connector board'.split(' ').sort())
   for (const descriptor of Object.values(patch.properties) as Json[]) expect(descriptor.type || descriptor.anyOf).toBeTruthy()
   expect(patch.properties.width).toMatchObject({type:'number',minimum:0.000001,maximum:10000000})
   expect(patch.properties.transform).toMatchObject({type:'array',minItems:6,maxItems:6,items:{minimum:-10000000,maximum:10000000}})

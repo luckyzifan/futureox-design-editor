@@ -407,6 +407,8 @@ export type DesignNode = {
   layoutGrid?: LayoutGrid
   layoutGrids?: LayoutGrid[]
   prototypeOverflow?: import('./prototype').PrototypeOverflow
+  /** Sketch "Fix position when scrolling". Presence requires schema 37. */
+  fixedToViewport?: boolean
 
   exportSettings?: ExportSetting[]
   arc?: EllipseArc
@@ -768,6 +770,8 @@ const wellFormed = (value: string) => {
   return true
 }
 export const PROTOTYPE_FLOW_SCHEMA = 35
+/** Sketch "fix position when scrolling" layer flag. */
+export const PROTOTYPE_FIXED_SCHEMA = 37
 export const validFlowName = (name: string) => !!name.trim() && [...name].length <= 200 && wellFormed(name)
 export function validatePrototypeFlows(doc: DesignDocument, value: unknown) {
   if (value === undefined) return
@@ -1219,6 +1223,8 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
     if (n?.prototypeOverflow !== undefined && (d.schemaVersion < 12 || n.kind !== 'frame' ||
       !['none','horizontal','vertical','both'].includes(n.prototypeOverflow)))
       throw new Error('原型溢出设置需要版本12，且只能属于画板')
+    if (n?.fixedToViewport !== undefined && (typeof n.fixedToViewport !== 'boolean' || d.schemaVersion < PROTOTYPE_FIXED_SCHEMA))
+      throw new Error('滚动固定图层需要设计文件版本 37')
     if (n?.exportSettings !== undefined) {
       const settings = n.exportSettings
       if (!Array.isArray(settings) || settings.length > 16 || new Set(settings.map(s => s?.id)).size !== settings.length || settings.some(s =>
