@@ -921,6 +921,13 @@ fn constrained_axis(
 ) -> (f64, f64) {
     let Some(mode) = opcode.anchor_mode() else { return (position, size); };
     if let Some(extent) = relative {
+        // Relative size used to follow the imported Scale anchor and move the
+        // pinned edge. Bits 3 and 6 keep that edge and only adopt the new extent.
+        if let Some(bits) = legacy_bits.filter(|bits| matches!(bits, 3 | 6))
+            && let Ok(geometry) = crate::sketch::pin_flexible_edge(position, size, old, new, extent, bits)
+        {
+            return geometry;
+        }
         let start = match mode {
             Anchor::Start => position,
             Anchor::Center => position + (new - old + size - extent) / 2.,

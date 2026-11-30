@@ -436,6 +436,36 @@ fn sketch_overflow_center_and_end_stay_on_the_leading_edge() {
 }
 
 #[test]
+fn wrapped_sketch_center_and_end_keep_overflow_on_the_leading_edge() {
+    let fonts = Fonts::new();
+    let oversized = |justify: &str| serde_json::from_value(json!({
+        "schemaVersion": 29, "id": "d", "name": "Wrapped overflow",
+        "pages": [{"id":"p","name":"Page","background":"#ffffff","children":["stack"]}],
+        "nodes": {
+            "stack": {"id":"stack","kind":"frame","width":100,"height":40,"children":["a"],
+                "layout":{"mode":"horizontal","gap":0,"lineGap":0,"padding":[0,0,0,0],"wrap":true,
+                    "justify":justify,"align":"center"}},
+            "a": {"id":"a","kind":"rectangle","width":160,"height":80}
+        }
+    })).unwrap();
+    for justify in ["center", "end"] {
+        let doc: Document = oversized(justify);
+        let archive = export_sketch(&doc).unwrap();
+        let native = with_first_sketch_layer(&archive, |layer| {
+            layer["userInfo"]["com.futureox.design-kernel"].as_object_mut().unwrap().remove("stackAlignment");
+        });
+        let mut reopened = import_sketch_report(&native).unwrap().document;
+        let layout = reopened.nodes["stack"].layout.as_ref().unwrap();
+        assert!(layout.wrap, "{justify}");
+        assert_eq!(layout.justify, if justify == "center" { layout::Align::Center } else { layout::Align::End });
+        assert_eq!(layout.align, layout::Align::Center);
+        layout::resolve(&mut reopened, &fonts).unwrap();
+        // 160×80 inside 100×40 used to center on both axes and leave the frame.
+        assert_eq!(box_at(&reopened, "a"), [0., 0., 160., 80.], "{justify}");
+    }
+}
+
+#[test]
 fn sketch_center_keeps_overflow_at_the_leading_edge_after_reopen() {
     let fonts = Fonts::new();
     let mut doc: Document = serde_json::from_value(json!({

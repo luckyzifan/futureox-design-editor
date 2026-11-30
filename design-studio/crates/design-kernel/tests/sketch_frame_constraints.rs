@@ -120,6 +120,37 @@ fn one_edge_flexible_size_keeps_the_pinned_edge_outside_the_parent() {
 }
 
 #[test]
+fn relative_sizing_keeps_a_single_pinned_edge() {
+    let fonts = Fonts::new();
+    let archive = |mask: u64| sketch_archive(
+        json!({"app": "com.bohemiancoding.sketch3", "appVersion": "2026.3.1", "version": 188}),
+        json!({
+            "_class": "group", "groupBehavior": 1, "do_objectID": "frame", "name": "Frame",
+            "frame": {"x": 0, "y": 0, "width": 100, "height": 80},
+            "layers": [{
+                "_class": "rectangle", "do_objectID": "child", "name": "Child",
+                "frame": {"x": 20, "y": 30, "width": 40, "height": 10},
+                "resizingConstraint": mask, "hasExplicitConstraints": true,
+                "horizontalSizing": 3, "verticalSizing": 3
+            }]
+        }),
+    );
+    let mut leading = import_sketch_report(&archive(27)).unwrap().document;
+    assert_eq!(leading.nodes["child"].sizing_value().width, layout::SizeMode::Relative);
+    layout::resolve(&mut leading, &fonts).unwrap();
+    resize_parent(&mut leading, "frame", Size { width: 200., height: 140. }, &fonts);
+    // Flexible size follows the parent. The pinned start edges stay at 20 and 30.
+    assert_box(&leading, "child", [20., 30., 80., 17.5]);
+    assert_eq!(export_sketch_layer_fields(&leading, "child").unwrap()["resizingConstraint"], 27);
+
+    let mut trailing = import_sketch_report(&archive(54)).unwrap().document;
+    layout::resolve(&mut trailing, &fonts).unwrap();
+    resize_parent(&mut trailing, "frame", Size { width: 200., height: 140. }, &fonts);
+    assert_box(&trailing, "child", [80., 82.5, 80., 17.5]);
+    assert_eq!(export_sketch_layer_fields(&trailing, "child").unwrap()["resizingConstraint"], 54);
+}
+
+#[test]
 fn editing_one_pin_keeps_the_other_imported_legacy_axis() {
     let fonts = Fonts::new();
     let mut doc = import_sketch_report(&legacy_frame(27)).unwrap().document;

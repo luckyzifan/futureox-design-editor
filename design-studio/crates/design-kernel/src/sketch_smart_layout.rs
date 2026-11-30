@@ -6,9 +6,12 @@
 //! moved or resized. A content change then keeps the leading/trailing gaps,
 //! preserves the spacing between visible children and hugs the group along
 //! the axis. The anchor decides which group edge stays put: start, center or
-//! end. The cross axis is never touched, matching Sketch's one-axis Smart
-//! Layout. Rotation, symbol instances and explicit stacks keep their own
-//! solver and are skipped.
+//! end. The cross axis stays put while the archived axis has real spacing.
+//! A full-bleed background is resized with the group instead of being packed
+//! into that spacing. When every archived-axis gap is overlap and the other
+//! axis is an actual stack, the reflow follows that stack; the exported axis
+//! does not change. Rotation, symbol instances and explicit stacks keep their
+//! own solver and are skipped.
 
 use crate::scene::{Document, Node};
 use serde::{Deserialize, Serialize};
@@ -34,6 +37,9 @@ pub(crate) struct SmartLayoutModel {
     pub trailing: f64,
     /// Authored main-axis extent of the group.
     pub group_size: f64,
+    /// Authored cross-axis extent. Older receipts leave this at 0.
+    #[serde(default)]
+    pub cross_extent: f64,
     /// Authored direct children in layer order.
     pub baseline: Vec<ArchivedChild>,
 }
@@ -44,6 +50,11 @@ pub(crate) struct ArchivedChild {
     pub visible: bool,
     pub main: f64,
     pub size: f64,
+    /// Position and size on the other axis. Older receipts leave both at 0.
+    #[serde(default)]
+    pub cross: f64,
+    #[serde(default)]
+    pub cross_size: f64,
     /// Authored text for a text layer. Font shaping may legitimately change
     /// the measured box without a user edit, so only the string is compared.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -115,12 +126,18 @@ pub(crate) fn model_from_layer(layer: &Value) -> Option<String> {
         _ => return None,
     };
     let frame = layer.get("frame")?;
-    let main_extent = number(frame.get(if axis == 0 { "width" } else { "height" }))?;
+    let main_key = if axis == 0 { "width" } else { "height" };
+    let cross_pos = if axis == 0 { "y" } else { "x" };
+    let cross_size_key = if axis == 0 { "height" } else { "width" };
+    let main_extent = number(frame.get(main_key))?;
+    let cross_extent = number(frame.get(cross_size_key)).unwrap_or(0.);
     let mut baseline = Vec::new();
     for child in layer.get("layers").and_then(Value::as_array).into_iter().flatten() {
         let Some(child_frame) = child.get("frame") else { continue };
         let main = number(child_frame.get(if axis == 0 { "x" } else { "y" })).unwrap_or(0.);
-        let size = number(child_frame.get(if axis == 0 { "width" } else { "height" })).unwrap_or(0.);
+        let size = number(child_frame.get(main_key)).unwrap_or(0.);
+        let cross = number(child_frame.get(cross_pos)).unwrap_or(0.);
+        let cross_size = number(child_frame.get(cross_size_key)).unwrap_or(0.);
         let text = (child.get("_class").and_then(Value::as_str) == Some("text")).then(|| {
             child
                 .pointer("/attributedString/string")
@@ -133,6 +150,8 @@ pub(crate) fn model_from_layer(layer: &Value) -> Option<String> {
             visible: child.get("isVisible").and_then(Value::as_bool).unwrap_or(true),
             main,
             size,
+            cross,
+            cross_size,
             text,
         });
     }
@@ -156,6 +175,7 @@ pub(crate) fn model_from_layer(layer: &Value) -> Option<String> {
         leading,
         trailing,
         group_size: main_extent,
+        cross_extent,
         baseline,
     })
     .ok()
@@ -172,6 +192,107 @@ fn main_position(node: &Node, axis: usize) -> f64 {
 
 fn main_size(node: &Node, axis: usize) -> f64 {
     if axis == 0 { node.width } else { node.height }
+}
+
+const FLOW_EPS: f64 = 0.5;
+
+struct FlowPlan {
+    axis: usize,
+    gap: f64,
+    leading: f64,
+    trailing: f64,
+    authored: f64,
+    flow: Vec<usize>,
+    backgrounds: Vec<usize>,
+    gaps: Vec<f64>,
+}
+
+fn archived_span(child: &ArchivedChild, axis: usize, declared: usize) -> (f64, f64) {
+    if axis == declared {
+        (child.main, child.size)
+    } else {
+        (child.cross, child.cross_size)
+    }
+}
+
+fn has_cross_measurements(model: &SmartLayoutModel) -> bool {
+    model.cross_extent > FLOW_EPS
+        || model.baseline.iter().any(|child| child.cross.abs() > FLOW_EPS || child.cross_size > FLOW_EPS)
+}
+
+/// A full-bleed layer covers every other visible sibling and is strictly longer
+/// than each of them. It stretches with the group instead of taking a slot.
+fn is_background(baseline: &[ArchivedChild], index: usize, axis: usize, declared: usize) -> bool {
+    let (start, size) = archived_span(&baseline[index], axis, declared);
+    let end = start + size;
+    let mut saw_other = false;
+    for (other, child) in baseline.iter().enumerate() {
+        if other == index || !child.visible {
+            continue;
+        }
+        saw_other = true;
+        let (other_start, other_size) = archived_span(child, axis, declared);
+        if start > other_start + FLOW_EPS || end + FLOW_EPS < other_start + other_size || size <= other_size + FLOW_EPS {
+            return false;
+        }
+    }
+    saw_other
+}
+
+fn flow_plan(model: &SmartLayoutModel, axis: usize) -> FlowPlan {
+    let declared = model.axis as usize;
+    let authored = if axis == declared { model.group_size } else { model.cross_extent };
+    let visible: Vec<usize> = model.baseline.iter().enumerate().filter(|(_, child)| child.visible).map(|(index, _)| index).collect();
+    let backgrounds: Vec<usize> = visible.iter().copied().filter(|&index| is_background(&model.baseline, index, axis, declared)).collect();
+    let mut flow: Vec<usize> = visible.into_iter().filter(|index| !backgrounds.contains(index)).collect();
+    flow.sort_by(|&left, &right| {
+        let (left_at, _) = archived_span(&model.baseline[left], axis, declared);
+        let (right_at, _) = archived_span(&model.baseline[right], axis, declared);
+        left_at.total_cmp(&right_at).then(left.cmp(&right))
+    });
+    let gaps: Vec<f64> = flow.windows(2).map(|pair| {
+        let (previous, previous_size) = archived_span(&model.baseline[pair[0]], axis, declared);
+        let (next, _) = archived_span(&model.baseline[pair[1]], axis, declared);
+        next - (previous + previous_size)
+    }).collect();
+    let leading = flow.first().map(|&index| archived_span(&model.baseline[index], axis, declared).0).unwrap_or(0.);
+    let trailing = flow.last().map(|&index| {
+        let (at, size) = archived_span(&model.baseline[index], axis, declared);
+        authored - (at + size)
+    }).unwrap_or(0.);
+    let gap = gaps.first().copied().unwrap_or(0.);
+    FlowPlan { axis, gap, leading, trailing, authored, flow, backgrounds, gaps }
+}
+
+fn spread_along(model: &SmartLayoutModel, plan: &FlowPlan) -> bool {
+    let declared = model.axis as usize;
+    let mut start = f64::MAX;
+    let mut end = f64::MIN;
+    let mut largest = 0.0_f64;
+    for &index in &plan.flow {
+        let (at, size) = archived_span(&model.baseline[index], plan.axis, declared);
+        start = start.min(at);
+        end = end.max(at + size);
+        largest = largest.max(size);
+    }
+    end - start > largest + FLOW_EPS
+}
+
+fn active_plan(model: &SmartLayoutModel) -> FlowPlan {
+    let declared = model.axis as usize;
+    let main = flow_plan(model, declared);
+    let cross_axis = 1 - declared;
+    let overlapped = main.flow.len() >= 2 && main.gaps.iter().all(|gap| *gap < -FLOW_EPS);
+    if overlapped && has_cross_measurements(model) {
+        let cross = flow_plan(model, cross_axis);
+        let stacked = cross.flow.len() >= 2
+            && cross.gaps.iter().all(|gap| *gap >= -FLOW_EPS)
+            && spread_along(model, &cross);
+        if stacked {
+            return cross;
+        }
+    }
+    main
 }
 
 /// Reflow a group when its direct content no longer matches the archived
@@ -191,12 +312,15 @@ pub(crate) fn reflow(doc: &mut Document, id: &str) {
     if model.axis > 1 || model.anchor > 2 || !model.gap.is_finite() {
         return;
     }
-    let axis = model.axis as usize;
-    if !identity_rows(node) {
+    let plan = active_plan(&model);
+    let axis = plan.axis;
+    let declared = model.axis as usize;
+    if !identity_rows(node) || plan.flow.is_empty() {
         return;
     }
     let extent = main_size(node, axis);
     let origin = main_position(node, axis);
+    let archived_at = |child: &ArchivedChild| archived_span(child, axis, declared);
     let changed = node.children.len() != model.baseline.len()
         || node
             .children
@@ -207,6 +331,7 @@ pub(crate) fn reflow(doc: &mut Document, id: &str) {
                     if child.visible != archived.visible {
                         return true;
                     }
+                    let (at, size) = archived_at(archived);
                     if let Some(text) = &archived.text {
                         // Hug text is re-measured during every solve; a box
                         // change without a string change is not an edit.
@@ -215,22 +340,28 @@ pub(crate) fn reflow(doc: &mut Document, id: &str) {
                             || sizing.height == crate::layout::SizeMode::Hug;
                         return child.text != *text
                             || (!auto
-                                && ((main_position(child, axis) - archived.main).abs() > 1e-6
-                                    || (main_size(child, axis) - archived.size).abs() > 1e-6));
+                                && ((main_position(child, axis) - at).abs() > 1e-6
+                                    || (main_size(child, axis) - size).abs() > 1e-6));
                     }
-                    (main_position(child, axis) - archived.main).abs() > 1e-6
-                        || (main_size(child, axis) - archived.size).abs() > 1e-6
+                    (main_position(child, axis) - at).abs() > 1e-6
+                        || (main_size(child, axis) - size).abs() > 1e-6
                 })
             })
-        || (extent - model.group_size).abs() > 1e-6;
+        || (extent - plan.authored).abs() > 1e-6;
     if !changed {
         return;
     }
+    let flow: std::collections::BTreeSet<usize> = plan.flow.iter().copied().collect();
     let mut items: Vec<(usize, String, f64)> = node
         .children
         .iter()
         .enumerate()
         .filter_map(|(index, id)| {
+            // Archived backgrounds stretch with the group. A child added after
+            // import joins the flow; it has no background classification.
+            if index < model.baseline.len() && !flow.contains(&index) {
+                return None;
+            }
             let child = doc.nodes.get(id)?;
             (child.visible && identity_rows(child))
                 .then(|| (index, id.clone(), main_size(child, axis)))
@@ -238,19 +369,30 @@ pub(crate) fn reflow(doc: &mut Document, id: &str) {
         .collect();
     items.sort_by(|a, b| main_position(&doc.nodes[&a.1], axis).total_cmp(&main_position(&doc.nodes[&b.1], axis)).then(a.0.cmp(&b.0)));
     let content = items.iter().map(|(_, _, size)| *size).sum::<f64>()
-        + model.gap * items.len().saturating_sub(1) as f64;
-    let mut target = (model.leading + content + model.trailing).max(0.01);
-    if model.min_size > 0. {
-        target = target.max(model.min_size);
+        + plan.gap * items.len().saturating_sub(1) as f64;
+    let mut target = (plan.leading + content + plan.trailing).max(0.01);
+    if axis == declared {
+        if model.min_size > 0. {
+            target = target.max(model.min_size);
+        }
+        if model.max_size > 0. {
+            target = target.min(model.max_size);
+        }
     }
-    if model.max_size > 0. {
-        target = target.min(model.max_size);
-    }
-    let target_origin = match model.anchor {
-        1 => origin + (extent - target) / 2.,
-        2 => origin + extent - target,
-        _ => origin,
+    let target_origin = if axis == declared {
+        match model.anchor {
+            1 => origin + (extent - target) / 2.,
+            2 => origin + extent - target,
+            _ => origin,
+        }
+    } else {
+        origin
     };
+    let backgrounds = plan.backgrounds.clone();
+    let leading = plan.leading;
+    let gap = plan.gap;
+    let authored = plan.authored;
+    let child_ids = doc.nodes[id].children.clone();
     let group = doc.nodes.get_mut(id).expect("group node");
     if axis == 0 {
         crate::mutation::resize(group, target, group.height);
@@ -259,12 +401,30 @@ pub(crate) fn reflow(doc: &mut Document, id: &str) {
     }
     group.transform.0[4 + axis] = target_origin;
     // Children are stored in the group's local space; only the group frame
-    // moves by the anchor. The main-axis gaps are the authored local gaps.
-    let mut cursor = model.leading;
+    // moves by the anchor. The gap is the authored gap between flow items.
+    let mut cursor = leading;
     for (_, child, size) in items {
         if let Some(child) = doc.nodes.get_mut(&child) {
             child.transform.0[4 + axis] = cursor;
         }
-        cursor += size + model.gap;
+        cursor += size + gap;
+    }
+    for index in backgrounds {
+        let Some(child_id) = child_ids.get(index) else { continue };
+        let Some(archived) = model.baseline.get(index) else { continue };
+        let Some(child) = doc.nodes.get(child_id) else { continue };
+        if !child.visible || !identity_rows(child) {
+            continue;
+        }
+        let (inset, archived_size) = archived_span(archived, axis, declared);
+        let inset_end = authored - (inset + archived_size);
+        let size = (target - inset - inset_end).max(0.01);
+        let Some(child) = doc.nodes.get_mut(child_id) else { continue };
+        child.transform.0[4 + axis] = inset;
+        if axis == 0 {
+            crate::mutation::resize(child, size, child.height);
+        } else {
+            crate::mutation::resize(child, child.width, size);
+        }
     }
 }

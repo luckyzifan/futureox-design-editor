@@ -518,16 +518,15 @@ pub(crate) fn sketch_resize_axes(doc: &Document, node: &Node, use_master_source:
     [
         (fixed_x, horizontal, "horizontalPins", "horizontalSizing"),
         (fixed_y, vertical, "verticalPins", "verticalSizing"),
-    ].map(|(fixed_unpinned, bits, pins, sizing)| {
+    ].map(|(fixed_unpinned, bits, pins, _sizing)| {
         if fixed_unpinned {
             // The legacy compatibility mask for a fixed proportional center.
             return Some(5);
         }
+        // An explicit modern pin owns the axis. Relative sizing alone does
+        // not: the legacy mask still says which single edge stays put.
         if modern.as_ref().is_some_and(|fields| {
-            fields.keys().any(|key| {
-                let key = key.trim_start_matches('_');
-                key == pins || key == sizing
-            })
+            fields.keys().any(|key| key.trim_start_matches('_') == pins)
         }) {
             return None;
         }
@@ -2257,21 +2256,9 @@ impl<'a> Importer<'a> {
                 Some(1) => Some(crate::layout::StackingOrder::LastOnTop),
                 _ => None,
             };
-            let saved = layer.pointer("/userInfo/com.futureox.design-kernel/stackAlignment");
-            let axis = |value: crate::layout::Align, key: &str| {
-                use crate::layout::Align::*;
-                let hint = saved.and_then(|v| v.get(key)).and_then(Value::as_str);
-                // Sketch's own stacks keep overflowing content at the leading
-                // edge even under a middle anchor (the official smart-layout
-                // fixtures show x=0 for an oversized child). The allow-overflow
-                // variants are Figma-only; honoring the saved hint on an
-                // unwrapped Sketch stack puts children outside the frame.
-                match value {
-                    Center if wrap && hint != Some("center") => UnsafeCenter,
-                    End if wrap && hint != Some("end") => UnsafeEnd,
-                    value => value,
-                }
-            };
+            // Sketch stacks keep overflowing lines on the leading edge for
+            // both wrapped and unwrapped center/end. Allow-overflow is a
+            // Figma alignment; a saved hint must not place children outside.
             node.layout = Some(crate::layout::Layout {
                 mode,
                 gap: f64_at(group_layout, "allGuttersGap"),
@@ -2288,8 +2275,8 @@ impl<'a> Importer<'a> {
                 reverse_flow: stacking_order.is_none() && layer.get("groupBehavior").and_then(Value::as_i64).is_some(),
                 borders_affect_layout: bool_at(group_layout, "bordersAffectLayout"),
                 stacking_order,
-                justify: axis(justify(f64_at(group_layout, "justifyContent") as i64), "justify"),
-                align: axis(align, "align"),
+                justify: justify(f64_at(group_layout, "justifyContent") as i64),
+                align,
                 ..crate::layout::Layout::default()
             });
         } else if let Some(group_layout) = layer.get("groupLayout")
