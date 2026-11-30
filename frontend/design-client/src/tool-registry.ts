@@ -121,3 +121,38 @@ export function localizedToolLabel(tool: string, locale: InterfaceLocale, fallba
   if (locale === 'zh-CN') return fallback ?? entry?.label ?? tool
   return entry ? englishToolLabels[entry.id] ?? tool : tool
 }
+
+/** Sketch 2025.1.3 menu/Command Bar/context action commands shared across UI surfaces. */
+export type SketchActionCommandSpec = {
+  id:
+    | 'rotate-copies'
+    | 'close-path'
+    | 'join-paths'
+    | 'reverse-order'
+    | 'flatten-to-bitmap'
+    | 'select-containing-symbol'
+    | 'edit-selection'
+    | 'outline-stroke'
+    | 'toggle-pixel-grid'
+  zh: string
+  en: string
+  group: 'path' | 'geometry' | 'selection' | 'structure' | 'view'
+  shortcut?: string
+}
+
+export const SKETCH_ACTION_COMMANDS: readonly SketchActionCommandSpec[] = [
+  { id: 'rotate-copies', zh: '旋转副本', en: 'Rotate Copies', group: 'path' },
+  { id: 'close-path', zh: '闭合路径', en: 'Close Path', group: 'path' },
+  { id: 'join-paths', zh: '连接路径', en: 'Join', group: 'path' },
+  { id: 'reverse-order', zh: '倒序', en: 'Reverse Order', group: 'path' },
+  { id: 'flatten-to-bitmap', zh: '拼合选中图像', en: 'Flatten Selection to Bitmap', group: 'geometry' },
+  { id: 'select-containing-symbol', zh: '选择包含的控件', en: 'Select Containing Symbol', group: 'selection' },
+  { id: 'edit-selection', zh: '进入编辑', en: 'Edit Selection', group: 'structure', shortcut: 'Mod+Enter' },
+  { id: 'outline-stroke', zh: '轮廓化', en: 'Convert to Outlines', group: 'geometry', shortcut: 'Mod+Alt+O' },
+  { id: 'toggle-pixel-grid', zh: '切换像素网格', en: 'Toggle Pixel Grid', group: 'view', shortcut: 'Ctrl+X' },
+]
+
+export function sketchActionCommandLabel(id: string, locale: InterfaceLocale): string | undefined {
+  const entry = SKETCH_ACTION_COMMANDS.find(command => command.id === id)
+  return entry ? (locale === 'en' ? entry.en : entry.zh) : undefined
+}

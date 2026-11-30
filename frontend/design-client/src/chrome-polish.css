@@ -555,6 +555,23 @@ html[data-reduced-motion="true"] .prototype-hotspot { transition: none; }
   background: var(--workspace-panel);
   padding: 10px;
 }
+.sketch-interaction-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.sketch-interaction-header h3 {
+  margin: 0;
+}
+.sketch-interaction-action {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  line-height: 1;
+  border-radius: 5px;
+}
 .editor-shell .properties-content .sketch-interaction-panel > label {
   grid-template-columns: minmax(70px, 40%) minmax(0, 1fr);
   align-items: center;

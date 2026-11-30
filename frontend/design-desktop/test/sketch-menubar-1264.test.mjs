@@ -1,0 +1,343 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { createRequire } from 'node:module'
+import { readFile, mkdtemp, rm, realpath } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { fileURLToPath } from 'node:url'
+import { DOCUMENT_BYTE_LIMIT, DOCUMENT_MEMORY_BYTES } from '../src/document-capacity.mjs'
+import { forwardNativeEditorShortcut, nativeShortcutRoute } from '../src/keyboard-shortcuts.mjs'
+import { localizeNativeMenu } from '../src/native-locale.mjs'
+
+async function startDesktopHost(platform = 'darwin') {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'forma-sketch-menu-1264-')))
+  const key = `__formaSketchMenu1264_${randomUUID()}`
+  const state = {
+    root,
+    platform,
+    handlers: new Map(),
+    listeners: new Map(),
+    sent: [],
+    windows: [],
+    quitCalls: 0,
+    displays: [{ id: 1, workArea: { x: 0, y: 25, width: 1728, height: 1092 } }],
+    messages: [{ response: 1 }],
+  }
+  let ready
+  const loaded = new Promise(resolve => { ready = resolve })
+  const app = new EventEmitter()
+  Object.assign(app, {
+    setName() {},
+    enableSandbox() {},
+    isPackaged: false,
+    requestSingleInstanceLock: () => true,
+    whenReady: () => Promise.resolve(),
+    getPath: () => root,
+    getAppPath: () => root,
+    addRecentDocument() {},
+    quit() { state.quitCalls++ },
+    relaunch() {},
+    exit() {},
+  })
+  class Window extends EventEmitter {
+    constructor(options) {
+      super()
+      this.options = options
+      this.bounds = { x: options.x, y: options.y, width: options.width, height: options.height }
+      this.webContents = new EventEmitter()
+      Object.assign(this.webContents, {
+        mainFrame: { url: '' },
+        setWindowOpenHandler() {},
+        setZoomFactor() {},
+        setIgnoreMenuShortcuts(value) { state.ignoreMenuShortcuts = value },
+        send(...args) { state.sent.push(args) },
+      })
+      state.window = this
+      state.windows.push(this)
+    }
+    isDestroyed() { return Boolean(this.destroyed) }
+    setDocumentEdited() {}
+    getNormalBounds() { return this.bounds }
+    getMinimumSize() { return [this.options.minWidth, this.options.minHeight] }
+    setMinimumSize() {}
+    setBounds(value) { this.bounds = value }
+    isMaximized() { return false }
+    maximize() {}
+    isFullScreen() { return false }
+    setFullScreen() {}
+    isMinimized() { return false }
+    restore() {}
+    focus() {}
+    async loadURL(url) {
+      this.webContents.mainFrame.url = url
+      this.emit('ready-to-show')
+      ready()
+    }
+    show() {}
+    close() { this.emit('close', { preventDefault() {} }) }
+  }
+  const isolated = new EventEmitter()
+  Object.assign(isolated, {
+    setPermissionRequestHandler() {},
+    setPermissionCheckHandler() {},
+    setDevicePermissionHandler() {},
+    webRequest: { onBeforeRequest() {} },
+    protocol: { handle() {} },
+  })
+  const screen = new EventEmitter()
+  Object.assign(screen, { getAllDisplays: () => state.displays, getPrimaryDisplay: () => state.displays[0] })
+  state.electron = {
+    app,
+    screen,
+    BrowserWindow: Window,
+    dialog: {
+      async showOpenDialog() { return { canceled: true, filePaths: [] } },
+      async showSaveDialog() { return { canceled: true } },
+      async showMessageBox() { return state.messages.shift() || { response: 1 } },
+    },
+    ipcMain: {
+      handle: (name, fn) => state.handlers.set(name, fn),
+      on: (name, fn) => state.listeners.set(name, fn),
+    },
+    Menu: { buildFromTemplate: value => value, setApplicationMenu(value) { state.menu = value } },
+    protocol: { registerSchemesAsPrivileged() {} },
+    session: { fromPartition: () => isolated },
+    nativeImage: { createFromBuffer: () => ({ isEmpty: () => false, getSize: () => ({ width: 1, height: 1 }) }) },
+    ClipboardItem: class {},
+    powerMonitor: new EventEmitter(),
+    safeStorage: { isEncryptionAvailable: () => false, getSelectedStorageBackend: () => 'unknown' },
+    clipboard: { read: async () => [], write: async () => {} },
+  }
+  state.Sidecar = class {
+    async stop() { return true }
+    async request(method) {
+      if (method === 'health') {
+        return {
+          protocolVersion: 1,
+          maxDocumentBytes: DOCUMENT_BYTE_LIMIT,
+          documentTransferVersion: 1,
+          documentCapacity: { memoryBytes: DOCUMENT_MEMORY_BYTES },
+        }
+      }
+      if (method === 'workspace.list') return { documents: [] }
+      if (method === 'catalog.list') return { projects: [], directories: [], files: [] }
+      if (method === 'recovery.list') return { entries: [], issues: [] }
+      return {}
+    }
+  }
+  state.spawn = () => {
+    const child = new EventEmitter()
+    child.unref = () => {}
+    setImmediate(() => child.emit('spawn'))
+    return child
+  }
+  globalThis[key] = state
+  const src = new URL('../src/main.mjs', import.meta.url)
+  let source = await readFile(src, 'utf8')
+  source = source.replace(
+    /import \{ app, BrowserWindow, dialog, ipcMain, Menu, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage \} from 'electron'/,
+    `const { app, BrowserWindow, dialog, ipcMain, Menu, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage } = globalThis[${JSON.stringify(key)}].electron`,
+  )
+  source = source.replace("import { spawn } from 'node:child_process'", `const { spawn } = globalThis[${JSON.stringify(key)}]`)
+  source = source.replace("import { Sidecar } from './sidecar.mjs'", `const { Sidecar } = globalThis[${JSON.stringify(key)}]`)
+  source = source.replaceAll('process.platform', `globalThis[${JSON.stringify(key)}].platform`)
+  source = source.replace(
+    'const here = path.dirname(fileURLToPath(import.meta.url))',
+    `const here = ${JSON.stringify(path.dirname(fileURLToPath(src)))}`,
+  )
+  source = source.replace(/from (['"])(\.\/[^'"]+)\1/g, (_m, _q, rel) =>
+    `from ${JSON.stringify(new URL(`../src/${rel.slice(2)}`, import.meta.url).href)}`)
+  source = source.replaceAll('fileURLToPath(import.meta.url)', JSON.stringify(fileURLToPath(src)))
+  source = `const setTimeout = () => 0; const clearTimeout = () => {};\n${source}`
+  await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`)
+  await loaded
+  state.invoke = (name, value) => state.handlers.get(`design-desktop:${name}`)(
+    { sender: state.window.webContents, senderFrame: state.window.webContents.mainFrame },
+    value,
+  )
+  await state.invoke('renderer-ready')
+  state.dispose = async () => {
+    if (!state.window.destroyed) { state.window.destroyed = true; state.window.emit('closed') }
+    app.emit('before-quit', { preventDefault() {} })
+    const deadline = Date.now() + 2000
+    while (!state.quitCalls && Date.now() < deadline) await new Promise(resolve => setImmediate(resolve))
+    delete globalThis[key]
+    await rm(root, { recursive: true, force: true })
+  }
+  return state
+}
+
+function loadPreloadCommandFilter() {
+  const events = new EventEmitter()
+  let exposed
+  const require = createRequire(import.meta.url)
+  const preloadPath = fileURLToPath(new URL('../src/preload.cjs', import.meta.url))
+  const electronStub = {
+    contextBridge: { exposeInMainWorld(_name, api) { exposed = api } },
+    ipcRenderer: {
+      invoke: async () => ({ status: 'ok' }),
+      on: (channel, listener) => events.on(channel, listener),
+      removeListener: (channel, listener) => events.removeListener(channel, listener),
+      postMessage() {},
+    },
+    webUtils: { getPathForFile: () => '' },
+  }
+  const Module = require('node:module')
+  const originalLoad = Module._load
+  Module._load = function (request, parent, isMain) {
+    if (request === 'electron') return electronStub
+    return originalLoad.call(this, request, parent, isMain)
+  }
+  try {
+    delete require.cache[preloadPath]
+    require(preloadPath)
+  } finally {
+    Module._load = originalLoad
+  }
+  const received = []
+  exposed.onCommand(value => received.push(value))
+  return command => {
+    received.length = 0
+    events.emit('design-desktop:command', {}, command)
+    return received[0]
+  }
+}
+
+test('Sketch 2025.1.3 macOS menu bar exposes full groups, keeps Figma Object intact, and routes every leaf through preload', async () => {
+  const state = await startDesktopHost('darwin')
+  const allowPreload = loadPreloadCommandFilter()
+  try {
+    await state.invoke('set-interface-locale', 'en')
+    // Default Figma layout preserves Object > Group / Ungroup only.
+    const figmaTop = state.menu.map(item => item.label).filter(Boolean)
+    assert.deepEqual(figmaTop, ['File', 'Edit', 'Object', 'Plugins', 'View', 'Automation', 'Window'])
+    assert.deepEqual(
+      state.menu.find(item => item.label === 'Object').submenu.map(item => item.label),
+      ['Group', 'Ungroup'],
+    )
+
+    // Switch to Sketch layout: full 2025.1.3 groups and submenus.
+    assert.deepEqual(await state.invoke('set-interface-mode', 'sketch'), { status: 'ok' })
+    const top = label => state.menu.find(item => item.label === label)
+    assert.deepEqual(
+      state.menu.map(item => item.label).filter(Boolean),
+      ['File', 'Edit', 'Insert', 'Layer', 'Text', 'Prototype', 'Arrange', 'Plugins', 'View', 'Automation', 'Window', 'Help'],
+    )
+    assert.equal(top('Object'), undefined)
+
+    // Edit > Select Matching carries ⇧⌘M in Sketch mode.
+    assert.equal(top('Edit').submenu.find(item => item.label === 'Select Matching').accelerator, 'CmdOrCtrl+Shift+M')
+    assert.equal(top('Edit').submenu.find(item => item.label === 'Select Inverse').accelerator, undefined)
+
+    // Insert covers Sketch 2025.1.3 shape, vector, text, hotspot, graphic, and slice tools.
+    const insertLabels = top('Insert').submenu.filter(item => item.label).map(item => item.label)
+    for (const expected of ['Artboard', 'Graphic', 'Rectangle', 'Ellipse', 'Polygon', 'Star', 'Line', 'Arrow', 'Pen', 'Pencil', 'Text', 'Hotspot', 'Slice']) {
+      assert.ok(insertLabels.includes(expected), `Insert > ${expected}`)
+    }
+
+    // Layer > Combine > Flatten (vector) and Layer > Flatten Selection to Bitmap (raster) are distinct commands.
+    const combine = top('Layer').submenu.find(item => item.label === 'Combine').submenu
+    state.sent = []
+    combine.find(item => item.label === 'Flatten').click()
+    top('Layer').submenu.find(item => item.label === 'Flatten Selection to Bitmap').click()
+    top('Text').submenu.find(item => item.label === 'Convert to Outlines').click()
+    top('Arrange').submenu.find(item => item.label === 'Reverse Order').click()
+    top('Arrange').submenu.find(item => item.label === 'Add Stack Layout').click()
+    top('Arrange').submenu.find(item => item.label === 'Remove Stack Layout').click()
+    top('Arrange').submenu.find(item => item.label === 'Make Grid…').click()
+    top('View').submenu.find(item => item.label === 'Fit Canvas').click()
+    top('View').submenu.find(item => item.label === 'Zoom to Selection').click()
+    const pixelGridItem = top('View').submenu.find(item => item.label === 'Toggle Pixel Grid')
+    assert.equal(pixelGridItem.accelerator, 'Control+X')
+    assert.equal(pixelGridItem.registerAccelerator, false)
+    pixelGridItem.click()
+
+    assert.deepEqual(state.sent.map(([, cmd]) => cmd), [
+      'flatten',
+      'flatten-to-bitmap',
+      'outline-stroke',
+      'reverse-order',
+      'auto-layout',
+      'remove-auto-layout',
+      'make-grid',
+      'zoom-fit',
+      'zoom-selection',
+      'toggle-pixel-grid',
+    ])
+
+    // Every command dispatched from every Sketch menu leaf passes the preload allowlist.
+    const leaves = menu => (menu.submenu ?? [])
+      .filter(item => item.type !== 'separator')
+      .flatMap(item => item.submenu ? leaves(item) : item.role ? [] : [item])
+    for (const group of ['Insert', 'Layer', 'Text', 'Prototype', 'Arrange', 'View', 'Help']) {
+      for (const item of leaves(top(group))) {
+        if (!item.click || item.enabled === false) continue
+        state.sent = []
+        item.click()
+        assert.equal(state.sent.length, 1, `${group} > ${item.label}`)
+        const [, command] = state.sent[0]
+        assert.equal(allowPreload(command), command, `preload admits ${group} > ${item.label} (${command})`)
+      }
+    }
+
+    // Chinese localization translates every new Sketch menu item cleanly.
+    await state.invoke('set-interface-locale', 'zh-CN')
+    assert.ok(top('图层').submenu.find(item => item.label === '结合').submenu.some(item => item.label === '合并'))
+    assert.ok(top('图层').submenu.some(item => item.label === '拼合选中图像'))
+    assert.ok(top('文本').submenu.some(item => item.label === '轮廓化'))
+    assert.ok(top('排列').submenu.some(item => item.label === '添加层叠布局'))
+    assert.ok(top('排列').submenu.some(item => item.label === '制作网格…'))
+    assert.ok(top('视图').submenu.some(item => item.label === '切换像素网格'))
+  } finally {
+    await state.dispose()
+  }
+})
+
+test('macOS Electron nativeShortcutRoute leaves Sketch ⇧⌘A, ⇧⌘M, ⌥⌘O, ⌘⏎ and ⌃X to the renderer', () => {
+  const key = (k, extra = {}) => ({
+    type: 'keyDown',
+    key: k,
+    code: k.length === 1 ? `Key${k.toUpperCase()}` : k,
+    control: false,
+    meta: false,
+    alt: false,
+    shift: false,
+    isAutoRepeat: false,
+    isComposing: false,
+    ...extra,
+  })
+  // Sketch macOS: ⇧⌘A must NOT be hijacked as select-inverse so renderer runs select-all-top-level.
+  const sketchShiftCmdA = nativeShortcutRoute(key('A', { meta: true, shift: true }), 'darwin', 'sketch')
+  assert.equal(sketchShiftCmdA.consume, false)
+  assert.equal(sketchShiftCmdA.command, undefined)
+  // Figma macOS: ⇧⌘A stays select-inverse.
+  assert.equal(nativeShortcutRoute(key('A', { meta: true, shift: true }), 'darwin', 'figma').command, 'select-inverse')
+
+  // Sketch macOS leaves ⇧⌘M, ⌥⌘O (including US Option 'ø'), ⌘Enter, and ⌃X unconsumed for renderer dispatch.
+  for (const event of [
+    key('M', { meta: true, shift: true }),
+    key('ø', { code: 'KeyO', meta: true, alt: true }),
+    key('Enter', { code: 'Enter', meta: true }),
+    key('x', { code: 'KeyX', control: true }),
+  ]) {
+    let prevented = false
+    const commands = []
+    const consumed = forwardNativeEditorShortcut(
+      { preventDefault() { prevented = true } },
+      event,
+      { platform: 'darwin', interfaceMode: 'sketch', sendCommand: cmd => commands.push(cmd), setIgnoreMenuShortcuts() {} },
+    )
+    assert.equal(consumed, false)
+    assert.equal(prevented, false)
+    assert.deepEqual(commands, [])
+  }
+
+  // Localization helper leaves no untranslated English keys for Sketch menus in zh-CN.
+  const localized = localizeNativeMenu([
+    { label: 'Graphic' }, { label: 'Polygon' }, { label: 'Flatten' },
+    { label: 'Flatten Selection to Bitmap' }, { label: 'Toggle Pixel Grid' },
+  ], 'zh-CN')
+  assert.deepEqual(localized.map(item => item.label), ['图形', '多边形', '合并', '拼合选中图像', '切换像素网格'])
+})
