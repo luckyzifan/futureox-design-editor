@@ -101,3 +101,9 @@ node frontend/design-desktop/test/packaged-local-mcp.mjs \
 ## 2026-11-30 已安装的 Linux 0.0.0.1 包
 
 同一份 deb 再次用 `dpkg --root` 安装。`packaged-local-mcp.mjs --live-clients --clients` 退出码 0，`externalClientAcceptance` 仍是 false。Claude Code 2.1.332 只通过 `mcp get` 握手。Codex CLI 0.172.0 与 Kimi CLI 1.47.0 通过握手、读取和编辑；两者的截图都失败，撤销是 `NOT_RUN`，停用后旧配置被拒绝。Kimi Code CLI 与 DeepSeek Harness 的六步是 `NOT_RUN`。DMG 和 ZIP 没有启动。命令和观测见 [2026-11-30 安装包验收](verification/RELEASE_ACCEPTANCE_20261130.zh-CN.md)。
+
+## 2026-11-30 同一只 deb 上的 Mcp-Session-Id
+
+当前 `main` `b9dbd144` 的 `packaged-local-mcp.mjs` 在 HTTP `initialize` 之后断言 `Mcp-Session-Id`。已发布的 `v0.0.0.1` deb 没有这个头，脚本在断言处退出 1，后面的门面状态没有写进结果。源码 loopback 会返回该头，不能填这只 deb 的格子。
+
+验收脚本改为把「此包的 initialize 没有 Mcp-Session-Id」记成该包的失败，并继续记录门面状态、工具名和失败码。无 bearer 仍必须是 401。`get_selection` 仍留在工具列表里。返回了会话头的包仍要走过当前门面断言。实测见 [2026-11-30 已发布 deb 的 MCP 会话头验收](verification/MCP_PACKAGED_SESSION_20261130.zh-CN.md)。外部客户端六步仍是 #84，这次没有跑 `--live-clients`。
