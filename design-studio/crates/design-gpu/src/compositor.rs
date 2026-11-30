@@ -2723,6 +2723,50 @@ impl Compositor<'_, '_, '_> {
         Ok(result)
     }
 
+    /// Byte progressive background blur on the same WebGPU tent as the browser.
+    /// A cropped capture's integer rect cannot hold a fractional origin. Both
+    /// the radius field and the texel origin use that origin, so the sample
+    /// stays at origin + i + 0.5 and texel i is unchanged.
+    fn progressive_tent(
+        &mut self,
+        input: Surface,
+        n: &GpuNode,
+        gradient: &futureox_design_kernel::scene::GradientBlurParameters,
+        radii: [f64; 2],
+        cropped: bool,
+        origin: [f64; 4],
+    ) -> Result<Surface, String> {
+        if !(0. ..=512.).contains(&radii[0]) || !(0. ..=512.).contains(&radii[1]) {
+            return Err("Progressive background blur radius must be in [0, 512]".into());
+        }
+        let inverse = n.matrix.inverse_composed(input.rect)?;
+        let field = futureox_design_kernel::gradient_blur::CompositeField::new(&inverse, gradient);
+        let axes = if field.b.abs() > field.a.abs() { [1., 0.] } else { [0., 1.] };
+        let mut current = input;
+        for axis in axes {
+            let next = self.frame.run(65., current.rect, &[current], |u| {
+                if cropped {
+                    u[0] = origin[0] as f32;
+                    u[1] = origin[1] as f32;
+                    u[4] = origin[0] as f32;
+                    u[5] = origin[1] as f32;
+                }
+                u[36] = field.a;
+                u[37] = field.b;
+                u[38] = field.c;
+                u[40] = radii[0] as f32;
+                u[41] = radii[1] as f32;
+                u[44] = axis;
+                u[45] = f32::from(cropped);
+            })?;
+            if current.id != input.id {
+                self.frame.release(&[current]);
+            }
+            current = next;
+        }
+        Ok(current)
+    }
+
     fn backdrop_blur(
         &mut self,
         input: Surface,
@@ -2749,22 +2793,7 @@ impl Compositor<'_, '_, '_> {
             if self.scene.float_compositing {
                 self.float_backdrop_endpoints(sharp, n.matrix, gradient, [r0, r1], origin, cropped)?
             } else {
-                let pixels = self.frame.read_surface(sharp)?;
-                let mut cpu = futureox_design_kernel::blend::Surface::new(sharp.rect)?;
-                for (pixel, value) in cpu.pixels.iter_mut().zip(pixels.chunks_exact(4)) {
-                    pixel.0.copy_from_slice(value);
-                }
-                let inverse = n.matrix.inverse_composed(sharp.rect)?;
-                let field = futureox_design_kernel::gradient_blur::CompositeField::new(&inverse, gradient);
-                let filtered = futureox_design_kernel::effects::variable_endpoint_tent(
-                    &cpu, &field, r0, r1,
-                    futureox_design_kernel::math::Point::new(origin[0], origin[1]),
-                    cropped,
-                )?;
-                self.frame.upload_parameters(
-                    sharp.rect,
-                    &filtered.pixels.into_iter().flat_map(|pixel| pixel.0).collect::<Vec<_>>(),
-                )?
+                self.progressive_tent(sharp, n, gradient, [r0, r1], cropped, b)?
             }
         } else if fx.sketch_backdrop {
             self.blur_mode(sharp, fx.sketch_backdrop_sigma(n.matrix.max_scale()) * 2., true, true)?

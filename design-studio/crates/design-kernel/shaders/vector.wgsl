@@ -204,8 +204,89 @@ fn progressiveSample(p:vec2<f32>)->vec4<f32>{
  if(u(11).y>0.5){q=clamp(q,u(1).xy+0.5,u(1).xy+u(1).zw-0.5);}
  return at(sourceA,q,u(1));
 }
-// Mode 65. One separable tent axis. Radius is the f32 lerp of the two
-// authored endpoint radii; integer radii use the same 6*r*r weights as the CPU.
+// 128-bit little-endian limbs for the portable Q24 tent. Blur radii stay in
+// (0, 512], so every shift below fits these four words.
+fn u128_shl(a:vec4<u32>,shift:u32)->vec4<u32>{
+ if(shift==0u||shift>=128u){return select(a,vec4<u32>(0),shift>=128u);}
+ let words=shift>>5u;let bits=shift&31u;var out=vec4<u32>(0);
+ for(var i=0u;i<4u;i=i+1u){
+  if(i>=words){
+   let src=i-words;out[i]=a[src]<<bits;
+   if(bits!=0u&&src>0u){out[i]=out[i]|(a[src-1u]>>(32u-bits));}
+  }
+ }
+ return out;
+}
+fn u128_sub(a:vec4<u32>,b:vec4<u32>)->vec4<u32>{
+ var out=vec4<u32>(0);var borrow=0u;
+ for(var i=0u;i<4u;i=i+1u){
+  let d=a[i]-b[i];let d2=d-borrow;out[i]=d2;
+  borrow=select(0u,1u,a[i]<b[i]||(a[i]==b[i]&&borrow==1u));
+ }
+ return out;
+}
+fn u128_gt(a:vec4<u32>,b:vec4<u32>)->bool{
+ if(a.w!=b.w){return a.w>b.w;}if(a.z!=b.z){return a.z>b.z;}
+ if(a.y!=b.y){return a.y>b.y;}return a.x>b.x;
+}
+fn u128_q24(n:vec4<u32>,den:vec2<u32>)->u32{
+ if(all(den==vec2<u32>(0))){return 0u;}
+ let wide=vec4<u32>(den,0,0);var rem=n;var q=0u;
+ for(var bit=23;bit>=0;bit=bit-1){
+  let trial=u128_shl(wide,u32(bit));
+  if(!u128_gt(trial,rem)){rem=u128_sub(rem,trial);q=q|(1u<<u32(bit));}
+ }
+ let twice=u128_shl(rem,1u);
+ if(u128_gt(twice,wide)||(all(twice==wide)&&(q&1u)!=0u)){q=q+1u;}
+ return q;
+}
+fn shl64(v:vec2<u32>,shift:u32)->vec2<u32>{
+ if(shift==0u){return v;}if(shift>=64u){return vec2<u32>(0);}
+ if(shift>=32u){return vec2<u32>(0,v.x<<(shift-32u));}
+ return vec2<u32>(v.x<<shift,(v.y<<shift)|(v.x>>(32u-shift)));
+}
+fn sub64(a:vec2<u32>,b:vec2<u32>)->vec2<u32>{
+ let lo=a.x-b.x;return vec2<u32>(lo,a.y-b.y-select(0u,1u,a.x<b.x));
+}
+fn cube128(v:u32)->vec4<u32>{
+ let sq=wideMultiply(v,v);let lo=wideMultiply(sq.x,v);let hi=wideMultiply(sq.y,v);
+ let y=lo.y+hi.x;let carry=select(0u,1u,y<lo.y);
+ return vec4<u32>(lo.x,y,hi.y+carry,0u);
+}
+fn mul64_6(v:vec2<u32>)->vec2<u32>{
+ let lo=wideMultiply(v.x,6u);return vec2<u32>(lo.x,v.y*6u+lo.y);
+}
+// Side coefficient of quantized_tent_kernel. The center weight is the residual
+// that makes every kernel sum to 2^24. Sample positions stay at origin+i+0.5.
+fn tentSideQ24(radius:f32,offset:u32)->u32{
+ if(!(radius>0.)||offset==0u){return 0u;}
+ let bits=bitcast<u32>(radius);let biased=i32((bits>>23u)&255u);
+ if(biased==0||biased==255){return 0u;}
+ let sig=(bits&0x7fffffu)|0x800000u;let exp=biased-150;let sq=wideMultiply(sig,sig);
+ if(radius<=1.){
+  if(offset!=1u){return 0u;}
+  let power=exp+24;
+  if(power>=0){return u128_q24(u128_shl(vec4<u32>(sig,0,0,0),u32(power)),vec2<u32>(6u,0u));}
+  let down=u32(-power);if(down>=24u){return 0u;}
+  return u128_q24(vec4<u32>(sig,0,0,0),vec2<u32>(6u<<down,0u));
+ }
+ let k=u32(-exp);if(k>=32u){return 0u;}
+ let span=shl64(vec2<u32>(offset+1u,0u),k);
+ if(span.y==0u&&span.x<=sig){
+  let gap=sub64(vec2<u32>(sig,0u),shl64(vec2<u32>(offset,0u),k));
+  return u128_q24(u128_shl(vec4<u32>(gap,0,0),k+24u),sq);
+ }
+ let lower=offset-1u;var a=vec4<u32>(0);
+ if(offset==1u){a=cube128(sig);}
+ else if((lower<<k)<sig){a=cube128(sig-(lower<<k));}
+ var b=vec4<u32>(0);let neg=offset<<k;
+ if(neg<sig){b=u128_shl(cube128(sig-neg),1u);}
+ if(!u128_gt(a,b)){return 0u;}
+ return u128_q24(u128_shl(u128_sub(a,b),24u-k),mul64_6(sq));
+}
+// Mode 65. One separable tent axis. The radius is the f32 lerp of the two
+// authored endpoints, evaluated at the capture phase origin+i+0.5. Integer
+// radii keep the 6*r*r weights. Fractional radii use the portable Q24 kernel.
 fn progressiveTent(p:vec2<f32>)->vec4<f32>{
  let t=clamp(fmaRN(u(9).x,p.x,fmaRN(u(9).y,p.y,u(9).z)),0.,1.);
  let radius=addRN(u(10).x,mulRN(addRN(u(10).y,-u(10).x),t));
@@ -224,9 +305,18 @@ fn progressiveTent(p:vec2<f32>)->vec4<f32>{
   return vec4<f32>(quotient+select(vec4<u32>(0),vec4<u32>(1),up))/255.;
  }
  let reach=i32(ceil(radius));
- var sum=vec4<f32>(0.);
- for(var i=-reach;i<=reach;i=i+1){sum+=progressiveSample(p+axis*f32(i))*tentWeight(radius,f32(abs(i)))*255.;}
- return round(clamp(sum,vec4<f32>(0.),vec4<f32>(255.)))/255.;
+ var sides=0u;var summed=vec4<u32>(0u);
+ for(var tap=1;tap<=reach;tap=tap+1){
+  let weight=tentSideQ24(radius,u32(tap));
+  sides=sides+weight+weight;
+  let pair=vec4<u32>(round(progressiveSample(p+axis*f32(tap))*255.))+vec4<u32>(round(progressiveSample(p-axis*f32(tap))*255.));
+  summed=summed+pair*weight;
+ }
+ let center=(1u<<24u)-sides;
+ summed=summed+vec4<u32>(round(progressiveSample(p)*255.))*center;
+ let quotient=summed>>vec4<u32>(24u);let kept=summed&vec4<u32>(0x00ffffffu);
+ let up=(kept>vec4<u32>(0x00800000u))|((kept==vec4<u32>(0x00800000u))&((quotient&vec4<u32>(1u))!=vec4<u32>(0u)));
+ return vec4<f32>(quotient+select(vec4<u32>(0u),vec4<u32>(1u),up))/255.;
 }
 fn gradientBlurComposite(p:vec2<f32>)->vec4<f32>{
  var sharp=at(sourceA,p,u(1));var blurred=at(sourceB,p,u(2));
