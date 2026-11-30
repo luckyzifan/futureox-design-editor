@@ -3511,7 +3511,7 @@ impl Engine {
         damage: Option<&[crate::render_instruction::WorldRect]>,
         allow_bucket_preview: bool,
     ) -> Result<crate::tiled_renderer::AssembledFrame, String> {
-        use crate::tiled_renderer::{AssembledFrame, UpdateStatus, level_index_for_scale};
+        use crate::tiled_renderer::{AssembledFrame, level_index_for_scale};
         // Core update only — no payload byte concatenation, the composition
         // reads residency surfaces directly.
         let instruction = self.render_instruction_for(options)?;
@@ -3524,14 +3524,28 @@ impl Engine {
                 || options.view.x.fract() != 0.
                 || options.view.y.fract() != 0.)
         {
+            // The displayed sample stays on the requested lattice: a 1.4×
+            // camera is not the scale-2 blit. Returning that exact frame
+            // without an update left the bucket level empty, so the next
+            // snap had no mip and a zoom-out had nothing left to hold.
+            // Publish the bucket first. The bytes below are still unretained.
+            let mut renderer = std::mem::take(
+                self.tiled
+                    .get_or_insert_with(crate::tiled_renderer::TiledRenderer::default),
+            );
+            renderer.enable_native_parallelism();
+            let status = renderer.update_with_instruction(self, options, &instruction, damage);
+            let previous_level = renderer.previous_level();
+            let telemetry = renderer.telemetry().report_statistics();
+            self.tiled = Some(renderer);
+            let status = status?;
             let rgba = self.render_unretained(options)?;
-            let renderer = self.tiled_renderer();
             return Ok(AssembledFrame {
-                status: UpdateStatus::Completed,
+                status,
                 level: level_index,
-                previous_level: renderer.and_then(|renderer| renderer.previous_level()),
+                previous_level,
                 level_scale: instruction.level_scale,
-                telemetry: renderer.map(|renderer| renderer.telemetry().report_statistics()).unwrap_or_default(),
+                telemetry,
                 visible_tiles: 0,
                 exact_viewport: true,
                 rgba,
