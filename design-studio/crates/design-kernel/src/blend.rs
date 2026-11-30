@@ -426,6 +426,16 @@ impl Surface {
         out.pixels.clone_from_slice(&self.pixels);
         Ok(out)
     }
+    /// `copies` extra surfaces of this rect fit in the owning ledger.
+    /// A surface allocated without a ledger always admits the copy.
+    pub(crate) fn admits_clones(&self, copies: usize) -> bool {
+        let Some(allocation) = &self.allocation else {
+            return true;
+        };
+        let pixels = self.rect.pixels().saturating_mul(copies);
+        let bytes = pixels.saturating_mul(size_of::<Pixel>());
+        allocation.budget.admits(bytes, pixels)
+    }
     pub(crate) fn reserve_scratch<T>(
         &self,
         count: usize,
