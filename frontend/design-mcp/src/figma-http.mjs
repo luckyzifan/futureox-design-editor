@@ -177,9 +177,10 @@ async function facadeFromSocket({ endpoint, sessionId, token, connectTimeoutMs, 
 /** Loopback Streamable HTTP using JSON responses and per-client MCP sessions.
  * Bind address must be a loopback host. The bearer token is the desktop bridge token.
  * GET /mcp opens one text/event-stream per session for server notifications.
- * Host code may inject a pluginBridge ({ run }) so use_figma code reaches the
- * registered QuickJS plugin host; without one the facade keeps its typed
- * plugin_host_unavailable boundary. */
+ * Host code may inject a pluginBridge ({ run }). That bridge is used instead of
+ * plugin.run. Without one, the facade dispatches plugin.run and the editor
+ * QuickJS host evaluates code. This process does not eval. plugin_host_unavailable
+ * remains only when plugin.run is disabled and no bridge is registered. */
 export async function startLoopbackFigmaMcp({ endpoint, sessionId, token, backend, host = '127.0.0.1', port = 0, connectTimeoutMs = 10000, pluginBridge } = {}) {
   if (host !== '127.0.0.1' && host !== '::1') throw new TypeError('Figma MCP HTTP listens on loopback only')
   if (typeof token !== 'string' || token.length < 16) throw new TypeError('An ephemeral bridge token is required')

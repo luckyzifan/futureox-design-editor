@@ -77,6 +77,18 @@ export interface BridgeDependencies {
   host?: { execute(payload: DesktopAutomationRequest, signal: AbortSignal): Promise<unknown> }
 }
 const bridgeError = (code: string, message: string) => Object.assign(new Error(message), { code })
+const PLUGIN_RUN_KEYS = new Set(['code', 'description', 'fileKey'])
+/** Same bounds as the desktop bridge. plugin.run is not a design_* catalog method. */
+function pluginRunArguments(params: unknown): { code: string; description: string; fileKey: string } | null {
+  if (!params || typeof params !== 'object' || Array.isArray(params)) return null
+  const value = params as Record<string, unknown>
+  if (Object.keys(value).some(key => !PLUGIN_RUN_KEYS.has(key))) return null
+  const { code, description, fileKey } = value
+  if (typeof code !== 'string' || !code.trim() || code.length > 50_000) return null
+  if (typeof description !== 'string' || !description.trim() || description.length > 2_000) return null
+  if (typeof fileKey !== 'string' || !/^[0-9a-zA-Z]{22,128}$/.test(fileKey)) return null
+  return { code, description, fileKey }
+}
 
 /** Bind only the actual mounted Editor. Merely registering never opens a listener;
  * the main process requires a native, per-document opt-in before forwarding. */
@@ -156,6 +168,20 @@ export function attachDesktopAutomation(editor: Editor, transport: DesktopAutoma
         return
       }
       if (payload.kind !== 'execute' || !request) throw bridgeError('INVALID_REQUEST', 'Invalid automation dispatch')
+      // use_figma is not a design_* tool. Handle it before the catalog lookup,
+      // which would otherwise answer METHOD_NOT_FOUND and never start QuickJS.
+      if (request.method === 'plugin.run') {
+        if (payload.scope !== 'write') throw bridgeError('PERMISSION_DENIED', 'This session only permits reading')
+        if (request.documentId !== documentId || request.session !== session) throw bridgeError('STALE_SESSION', 'Requests must target the selected document and session')
+        if (!Number.isSafeInteger(request.expectedRevision) || (request.expectedRevision as number) < 0) throw bridgeError('REVISION_REQUIRED', 'Writes require the observed expectedRevision')
+        if (request.expectedRevision !== revision) throw bridgeError('STALE_REVISION', 'The document changed. Read it again before use_figma.')
+        const params = pluginRunArguments(request.params)
+        if (!params) throw bridgeError('INVALID_PARAMS', 'plugin.run requires fileKey, description, and Plugin API code')
+        const outcome = await runAsync(() => runUseFigmaCode(editor, { ...request, params, signal: controller.signal }))
+        check()
+        await respond(payload.requestId, outcome)
+        return
+      }
       const method = methods.find(method => method.name === request.method)
       if (!method) throw bridgeError('METHOD_NOT_FOUND', 'Unknown design automation method')
       if (method.mutates && payload.scope !== 'write') throw bridgeError('PERMISSION_DENIED', 'This session only permits reading')
@@ -251,16 +277,6 @@ export function attachDesktopAutomation(editor: Editor, transport: DesktopAutoma
         })
         const { assets: _assets, ...metadata } = result
         await respond(payload.requestId, { ...envelope, ok: true, result: { ...metadata, format: 'futureox.design-raster.v1', documentId, session, revision, files, limits: RASTER_LIMITS } }); return
-      }
-      if (request.method === 'plugin.run') {
-        if (payload.scope !== 'write') throw bridgeError('PERMISSION_DENIED', 'This session only permits reading')
-        if (!Number.isSafeInteger(request.expectedRevision) || request.expectedRevision !== revision) throw bridgeError('STALE_REVISION', 'The document changed. Read it again before use_figma.')
-        const params = request.params ?? {}
-        if (!params || typeof params !== 'object' || Array.isArray(params)) throw bridgeError('INVALID_PARAMS', 'plugin.run requires code, description, and fileKey')
-        const outcome = await runAsync(() => runUseFigmaCode(editor, { ...request, params: params as { code?: unknown; description?: unknown; fileKey?: unknown }, signal: controller.signal }))
-        check()
-        await respond(payload.requestId, outcome)
-        return
       }
       if (request.method !== 'preview.capture') {
         // The shared API owns validation, fenced atomic writes and history.

@@ -126,7 +126,7 @@ Plugin bridge contract, registered by host code with `registerFigmaPluginBridge(
 run({ code, description, fileKey, documentId, session, revision }, context) => AutomationResponse
 ```
 
-`description` is limited to 2000 characters and `code` to 50000. The MCP process never evaluates `code`. The desktop automation bridge dispatches `plugin.run` to the editor QuickJS host for the same contract. That dispatch is not a `design_*` tool.
+`description` is limited to 2000 characters and `code` to 50000. The MCP process never evaluates `code`. The desktop automation bridge dispatches `plugin.run` to the editor. The renderer accepts that dispatch before the design-method catalog and runs the QuickJS Plugin API host. `plugin.run` stays out of the `design_*` catalog, so a missing catalog entry is not `METHOD_NOT_FOUND` and the source is not evaluated in the MCP process. This is the Futureox host, not the official Figma remote Plugin API.
 
 ## Weave, sessions, and branches
 
