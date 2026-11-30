@@ -33,6 +33,7 @@ const OLD_PREVIEW: &[u8] = include_bytes!("uswds-old-sketch-preview.png");
 const COLUMN_PREVIEW: &[u8] = include_bytes!("uswds-column-sketch-preview.png");
 const CHANGED_PREVIEW: &[u8] = include_bytes!("uswds-changed-sketch-preview.png");
 const INDIGO_PREVIEW: &[u8] = include_bytes!("uswds-indigo-30v-sketch-preview.png");
+const MULTI_PREVIEW: &[u8] = include_bytes!("uswds-multi-column-sketch-preview.png");
 
 fn resource(family: &str, bytes: &[u8]) -> FontResource {
     FontResource {
@@ -235,6 +236,28 @@ fn archive(layer: Value) -> Vec<u8> {
     archive_with_fonts(layer, Vec::new())
 }
 
+fn embedded_face(family: &str, postscript: &str, bytes: &[u8]) -> Value {
+    json!({
+        "_class": "fontReference",
+        "fontFamilyName": family,
+        "postscriptNames": [postscript],
+        "fontData": {
+            "_class": "MSJSONOriginalDataReference",
+            "_ref_class": "MSFontData",
+            "data": {"_data": base64::engine::general_purpose::STANDARD.encode(bytes)},
+            "sha1": {"_data": base64::engine::general_purpose::STANDARD.encode(sha1::Sha1::digest(bytes))}
+        }
+    })
+}
+
+fn uswds_faces() -> Vec<Value> {
+    vec![
+        embedded_face("Public Sans", "PublicSans-Regular", REGULAR),
+        embedded_face("Public Sans Light", "PublicSans-Light", LIGHT),
+        embedded_face("Public Sans", "PublicSans-Bold", BOLD),
+    ]
+}
+
 fn archive_with_fonts(layer: Value, fonts: Vec<Value>) -> Vec<u8> {
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let options = zip::write::SimpleFileOptions::default();
@@ -285,6 +308,158 @@ fn native_uniform_indigo_run_matches_its_quartz_quarter_pixel_mask() {
     let different = rgba.chunks_exact(4).zip(reference.as_raw().chunks_exact(4))
         .filter(|(actual, expected)| actual != expected).count();
     assert_eq!(different, 0, "source Indigo text has shifted mask pixels");
+}
+
+fn render_imported_crop(layer: Value, width: u32, height: u32, view_x: f64, view_y: f64) -> (image::RgbaImage, String) {
+    let document = import_sketch_report(&archive_with_fonts(layer, uswds_faces()))
+        .unwrap()
+        .document;
+    let node = document
+        .nodes
+        .values()
+        .find(|node| !node.text.is_empty())
+        .expect("imported label");
+    let style = node.text_style.as_ref().unwrap();
+    let summary = format!(
+        "kind={} baseline={} auto={} runs={} font={}",
+        node.kind,
+        style.line_box_baseline,
+        style.line_height_auto,
+        node.text_runs.len(),
+        style.font_id
+    );
+    let mut engine = Engine::new();
+    engine
+        .load_document(&serde_json::to_string(&document).unwrap())
+        .unwrap();
+    let pixels = engine
+        .render(&RenderOptions {
+            page_id: document.pages[0].id.clone(),
+            width,
+            height,
+            view: View {
+                x: view_x,
+                y: view_y,
+                zoom: 1.,
+            },
+            transparent: false,
+            grid: false,
+            pixel_preview: None,
+            animation: None,
+            raster_profile: RasterProfile::Analytic,
+            interactive_effects: false,
+            checkerboard: false,
+        })
+        .unwrap();
+    (
+        image::RgbaImage::from_raw(width, height, pixels).unwrap(),
+        summary,
+    )
+}
+
+#[test]
+fn imported_open_line_boxes_keep_the_quartz_mask() {
+    // Real USWDS colors layers. Run color makes them derived spans. Unspecified
+    // line boxes do not store sketchLineSpacingBehaviour, so the mask has to
+    // follow the plain style font receipt. The images are Poppler rasters of
+    // Sketch's text-preview PDF, not this renderer.
+    let cases = [
+        (
+            "old",
+            include_str!("uswds-old-native-layer.json"),
+            OLD_PREVIEW,
+            20u32,
+            14u32,
+            -233.,
+            -56.,
+        ),
+        (
+            "column",
+            include_str!("uswds-column-native-layer.json"),
+            COLUMN_PREVIEW,
+            16,
+            140,
+            -1556.,
+            -2598.,
+        ),
+        (
+            "changed",
+            include_str!("uswds-changed-native-layer.json"),
+            CHANGED_PREVIEW,
+            219,
+            24,
+            0.,
+            0.,
+        ),
+        (
+            "50v",
+            include_str!("uswds-50v-native-layer.json"),
+            PREVIEW,
+            22,
+            12,
+            -453.,
+            -113.,
+        ),
+        (
+            "multi",
+            include_str!("uswds-multi-column-native-layer.json"),
+            MULTI_PREVIEW,
+            16,
+            154,
+            -1597.,
+            -2584.,
+        ),
+    ];
+    for (name, layer, preview, width, height, x, y) in cases {
+        let layer = serde_json::from_str(layer).unwrap();
+        let reference = image::load_from_memory(preview).unwrap().to_rgba8();
+        let (image, summary) = render_imported_crop(layer, width, height, x, y);
+        let (over0, over16, max) = screen(&image, &reference);
+        println!("MEASURE import {name} {summary} over0={over0} over16={over16} max={max}");
+        assert_eq!((over0, over16, max), (0, 0, 0), "{name} imported crop");
+    }
+}
+
+#[test]
+fn imported_open_line_box_is_an_analytic_area_program() {
+    let layer = serde_json::from_str(include_str!("uswds-old-native-layer.json")).unwrap();
+    let document = import_sketch_report(&archive_with_fonts(layer, uswds_faces()))
+        .unwrap()
+        .document;
+    let mut engine = Engine::new();
+    engine
+        .load_document(&serde_json::to_string(&document).unwrap())
+        .unwrap();
+    let scene = engine
+        .compile_gpu(&RenderOptions {
+            page_id: document.pages[0].id.clone(),
+            width: 20,
+            height: 14,
+            view: View {
+                x: -233.,
+                y: -56.,
+                zoom: 1.,
+            },
+            transparent: false,
+            grid: false,
+            pixel_preview: None,
+            animation: None,
+            raster_profile: RasterProfile::Analytic,
+            interactive_effects: false,
+            checkerboard: false,
+        })
+        .unwrap();
+    let path = scene
+        .nodes
+        .values()
+        .map(|node| &node.fill)
+        .find(|fill| {
+            fill.area.as_ref().is_some_and(|area| {
+                scene.curves.get(area.first as usize * 4).copied() == Some(0.) && area.count > 8
+            })
+        })
+        .expect("analytic text area program");
+    assert!(path.analytic.is_none(), "outline curves replaced the mask");
 }
 
 #[test]

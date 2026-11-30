@@ -50,32 +50,65 @@ fn axis_scale(matrix: Transform) -> Option<f64> {
 }
 
 fn sketch_line_box(node: &Node) -> bool {
+    node.kind == "text" && sketch_mask_metrics(node)
+}
+
+/// Line-box metrics that Quartz previewed with a FreeType grayscale mask.
+/// Derived paint turns the text layer into a group, so this does not require
+/// `kind == "text"`.
+fn sketch_mask_metrics(node: &Node) -> bool {
     let Some(style) = node.text_style.as_ref() else {
         return false;
     };
-    node.kind == "text"
-        && node.text_path.is_none()
+    node.text_path.is_none()
         && style.writing_mode != "vertical"
-        && (matches!(style.line_box_baseline.as_str(), "nearest-point" | "sketch-font-leading" | "sketch-fixed-advance")
-            || (style.line_height_auto && (style.line_height - 1.35).abs() <= 1e-9))
+        && (matches!(
+            style.line_box_baseline.as_str(),
+            "nearest-point" | "sketch-font-leading" | "sketch-fixed-advance"
+        ) || (style.line_height_auto && (style.line_height - 1.35).abs() <= 1e-9))
+}
+
+fn sketch_authored_text(doc: &Document, source: &Node) -> bool {
+    crate::interop::sketch_binding(doc, source, "sketchLineSpacingBehaviour").is_some()
+        || crate::interop::sketch_binding(doc, source, "sketchSourceStyleFontDescriptor").is_some()
+        || source.text_style.as_ref().is_some_and(|style| {
+            matches!(
+                style.line_box_baseline.as_str(),
+                "nearest-point" | "sketch-font-leading" | "sketch-fixed-advance"
+            )
+        })
 }
 
 /// A full-range native text color becomes one derived vector span. Keep that
 /// span's existing paint and let its analytic geometry use the source glyphs.
+/// Unspecified Sketch line boxes store no spacing binding; the plain style
+/// font receipt is what still marks them as the native text that Quartz drew.
 pub(crate) fn derived_span_source<'a>(doc: &Document, source: &'a Node) -> Option<&'a Node> {
     let [span_id] = source.children.as_slice() else { return None };
-    let [run] = &source.text_runs[..] else { return None };
-    let color = run.color.as_ref()?;
+    // Same-color runs paint as one span. A bold marker plus a regular column
+    // is still one mask; a second color is a different span and stays outlined.
+    let color = source.text_runs.first().and_then(|run| run.color.as_ref())?;
+    let mut covered = 0usize;
+    for run in &source.text_runs {
+        if run.start != covered
+            || run.end <= run.start
+            || run.underline
+            || run.strikethrough
+            || run.color.as_ref() != Some(color)
+        {
+            return None;
+        }
+        covered = run.end;
+    }
+    if covered != source.text.encode_utf16().count() {
+        return None;
+    }
     let span = doc.nodes.get(span_id)?;
     let [fill] = span.fills.as_slice() else { return None };
-    let style = source.text_style.as_ref()?;
     (source.derived_text_paint && source.kind == "group" && !source.clip && !source.mask
         && source.effects.is_empty() && source.opacity == 1. && source.blend == "normal"
-        && source.text_path.is_none() && style.writing_mode == "horizontal"
-        && style.line_box_baseline == "nearest-point" && doc.color_management.is_none()
-        && crate::interop::sketch_binding(doc, source, "sketchLineSpacingBehaviour").is_some()
-        && run.start == 0 && run.end == source.text.encode_utf16().count()
-        && !run.underline && !run.strikethrough
+        && sketch_mask_metrics(source) && sketch_authored_text(doc, source)
+        && doc.color_management.is_none()
         && span.kind == "vector" && span.derived_path.is_some() && span.children.is_empty()
         && span.transform == Transform::default() && span.strokes.is_empty() && span.effects.is_empty()
         && fill.visible && fill.kind == "solid" && fill.opacity == 1. && fill.blend == "normal"

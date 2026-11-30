@@ -452,3 +452,67 @@ pub(crate) use scan::check_work;
 #[cfg(test)]
 #[path = "raster_bucket_tests.rs"]
 mod bucket_tests;
+
+#[cfg(test)]
+mod mask_bar_tests {
+    use super::*;
+
+    fn bar(width: f64) -> Contour {
+        Contour {
+            closed: true,
+            points: vec![
+                Point::new(0., 0.),
+                Point::new(width, 0.),
+                Point::new(width, 1.),
+                Point::new(0., 1.),
+            ],
+        }
+    }
+
+    #[test]
+    fn mask_byte_bars_match_the_eight_span_integral() {
+        // The CPU stamps 8 * f32(width/8). Official WebGPU adds the same
+        // rounded span eight times. These must be the same bits for every
+        // FreeType coverage byte, including two adjacent partial pixels.
+        let mut workspace = RasterWorkspace::default();
+        for coverage in 1u16..=255 {
+            let width = f64::from(coverage) / 255.;
+            let contour = bar(width);
+            let stamped = try_rasterize(std::slice::from_ref(&contour), Rect::new(0, 0, 1, 1), false)
+                .unwrap()
+                .data[0];
+            let mut scanned = 0f32;
+            workspace
+                .area_spans(std::slice::from_ref(&contour), Rect::new(0, 0, 1, 1), false, |_row, left, right| {
+                    scanned += ((right.min(1.) - left.max(0.)).max(0.) / 8.) as f32;
+                    Ok(true)
+                })
+                .unwrap();
+            assert_eq!(
+                stamped.to_bits(),
+                scanned.to_bits(),
+                "coverage {coverage} stamp {stamped} scan {scanned}"
+            );
+        }
+        let pair = [bar(40. / 255.), {
+            let mut contour = bar(200. / 255.);
+            for point in &mut contour.points {
+                point.x += 1.;
+            }
+            contour
+        }];
+        let stamped = try_rasterize(&pair, Rect::new(0, 0, 2, 1), false).unwrap();
+        let mut scanned = [0f32; 2];
+        workspace
+            .area_spans(&pair, Rect::new(0, 0, 2, 1), false, |_row, left, right| {
+                for (pixel, sample) in scanned.iter_mut().enumerate() {
+                    let x = pixel as f64;
+                    *sample += ((right.min(x + 1.) - left.max(x)).max(0.) / 8.) as f32;
+                }
+                Ok(true)
+            })
+            .unwrap();
+        assert_eq!(stamped.data[0].to_bits(), scanned[0].to_bits());
+        assert_eq!(stamped.data[1].to_bits(), scanned[1].to_bits());
+    }
+}
