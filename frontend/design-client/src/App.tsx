@@ -1669,7 +1669,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
                 {action('撤销', toolGlyph.undo, () => { void dispatchEditorCommand(editor, 'undo'); setShowCommands(false) }, !editor.canUndo || s.busy, true)}
                 {action('重做', toolGlyph.redo, () => { void dispatchEditorCommand(editor, 'redo'); setShowCommands(false) }, !editor.canRedo || s.busy, true)}
                 {figmaCommandTools.map(id=><button type="button" role="menuitem" tabIndex={-1} key={id} aria-label={localizedToolLabel(id, locale, utilityToolNames[id])} onClick={()=>{chooseTool(id);setShowCommands(false)}}>{localizedToolLabel(id, locale, utilityToolNames[id])}</button>)}
-                <strong>{toolbarText.whiteboardAndResponsive}</strong>{(Object.entries(boardToolNames) as [BoardTool,string][]).map(([id,label])=><button type="button" role="menuitem" tabIndex={-1} key={id} onClick={()=>{chooseTool(id);setShowCommands(false)}}>{localizedToolLabel(id, locale, label)}</button>)}
+                <strong>{toolbarText.whiteboardAndResponsive}</strong>{(Object.entries(boardToolNames) as [BoardTool,string][]).map(([id,label])=>{const itemLabel=localizedToolLabel(id, locale, label),itemKey=toolShortcutLabel(id, shortcutContext);return <button type="button" role="menuitem" tabIndex={-1} key={id} aria-label={itemLabel} onClick={()=>{chooseTool(id);setShowCommands(false)}}><span>{itemLabel}</span>{itemKey ? <kbd>{itemKey}</kbd> : null}</button>})}
                 <strong>{toolbarText.alignAndDistribute}</strong><div className="arrangement-grid">
                   {action('左对齐', AlignLeft, () => alignSelection(editor, 'x', 'start'), !alignment.align, true)}
                   {action('水平居中', AlignCenterHorizontal, () => alignSelection(editor, 'x', 'center'), !alignment.align, true)}
@@ -1703,6 +1703,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               <FigmaToolbeltMode draw={figmaDraw} onChange={next => {
                 if (toolbarDisabled || !commitPendingEdits(editor) || editor.interactionActive) return false
                 openToolbarMenu('drawing', false)
+                if (!next && !figmaToolbarTools.has(editor.state.tool) && editor.state.tool !== 'vector') {
+                  cancelToolActivation(editor)
+                  editor.set({ tool: 'select' })
+                }
                 setFigmaDrawMode(next)
                 return true
               }} />

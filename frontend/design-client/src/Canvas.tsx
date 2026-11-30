@@ -2146,6 +2146,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         return
       }
       if (shortcut && !(shortcut.command === 'delete' && editor.state.tool === 'vector' && editor.state.editingVertex)) {
+        if (shortcut.command.startsWith('set-tool-') && ownsTextEntry(textEntryOwner.current)) return
         nudge.finish()
         void dispatchEditorShortcut(editor, e, shortcutContext)
         return

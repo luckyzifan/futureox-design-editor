@@ -209,3 +209,38 @@ test('a diagonal is not a single Sketch row or column', () => {
   expect(smartSelection(doc, page.id, ids)).toBeNull()
   expect(smartSelection(doc, page.id, ids, undefined, true)).toBeNull()
 })
+
+test('negative spacing on an irregular row distributes overlapping layers in one undo and keeps horizontal axis for tall cards', () => {
+  const doc = blank()
+  const row = [0, 50, 90].map((x, index) => node('rectangle', x, [0, 2, 1][index], 20, 20))
+  const ids = row.map(shape => shape.id)
+  for (const shape of row) doc.nodes[shape.id] = shape
+  const page = doc.pages[0]
+  page.children = ids
+  const editor = new Editor(doc)
+  const before = editor.state.doc
+  const model = smartSelection(before, page.id, ids, undefined, true)!
+  expect(model.unevenAxis).toBe('x')
+  const patches = smartSpacing(before, model, 'x', -5)
+  editor.change('调整智能选区间距', draft => {
+    for (const [id, patch] of Object.entries(patches)) Object.assign(draft.nodes[id], patch)
+  })
+  expect(ids.map(id => editor.state.doc.nodes[id].transform.slice(4))).toEqual([[0, 0], [15, 2], [30, 1]])
+  const overlapped = smartSelection(editor.state.doc, page.id, ids, undefined, true)!
+  expect(overlapped.unevenAxis).toBeUndefined()
+  expect(overlapped.gapX).toBe(-5)
+  editor.undo()
+  expect(editor.state.doc).toEqual(before)
+  expect(editor.canUndo).toBe(false)
+  editor.dispose()
+
+  const cardDoc = blank()
+  const cards = [0, 5, 10].map(x => node('rectangle', x, 0, 20, 40))
+  const cardIds = cards.map(card => card.id)
+  for (const card of cards) cardDoc.nodes[card.id] = card
+  cardDoc.pages[0].children = cardIds
+  const cardModel = smartSelection(cardDoc, cardDoc.pages[0].id, cardIds, undefined, true)!
+  expect(cardModel.unevenAxis).toBeUndefined()
+  expect(cardModel.y).toHaveLength(1)
+  expect(cardModel.gapX).toBe(-15)
+})

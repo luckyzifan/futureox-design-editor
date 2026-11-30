@@ -54,10 +54,14 @@ function sketchLineAxis(ids: string[], boxes: Record<string, Bounds>): 'x' | 'y'
   if (oneRow && !oneColumn) return 'x'
   if (oneColumn && !oneRow) return 'y'
   if (!oneRow || !oneColumn) return null
+  const spreadX = centerSpread(ids, boxes, 'x')
+  const spreadY = centerSpread(ids, boxes, 'y')
+  if (spreadX > spreadY + clusterSlack) return 'x'
+  if (spreadY > spreadX + clusterSlack) return 'y'
   const bounds = unionBounds(ids.map(id => boxes[id]))
   if (bounds.width > bounds.height + clusterSlack) return 'x'
   if (bounds.height > bounds.width + clusterSlack) return 'y'
-  return centerSpread(ids, boxes, 'y') > centerSpread(ids, boxes, 'x') + clusterSlack ? 'y' : 'x'
+  return 'x'
 }
 function sketchLineSelection(ids: string[], boxes: Record<string, Bounds>): SmartSelection | null {
   const axis = sketchLineAxis(ids, boxes)
