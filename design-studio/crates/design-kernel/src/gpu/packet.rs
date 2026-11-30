@@ -165,6 +165,102 @@ fn scene_lz4_requested(request: Option<&serde_json::Value>) -> bool {
         .and_then(|value| value.get("sceneLz4")).and_then(serde_json::Value::as_bool) == Some(true)
 }
 
+fn curve_u16_requested(request: Option<&serde_json::Value>) -> bool {
+    request.and_then(|value| value.get("frameResources"))
+        .and_then(|value| value.get("curveU16")).and_then(serde_json::Value::as_bool) == Some(true)
+}
+
+/// Exact integers in `0..=65535` become little-endian `u16`s. Any other word,
+/// including signed zero, keeps the original `f32` bits by declining the pack.
+fn try_u16_payload(bytes: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    if bytes.len() < 32 || bytes.len() % 4 != 0 { return Ok(None) }
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    for (index, chunk) in bytes.chunks_exact(4).enumerate() {
+        if index % 4096 == 0 { crate::render_cancellation::checkpoint()?; }
+        let word = f32::from_le_bytes(chunk.try_into().unwrap());
+        if !word.is_finite() || !(0. ..=65535.).contains(&word) { return Ok(None) }
+        let narrow = word as u16;
+        if (narrow as f32).to_bits() != word.to_bits() { return Ok(None) }
+        out.extend(narrow.to_le_bytes());
+    }
+    Ok(Some(out))
+}
+
+fn pack_fgcu(data: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    if data.starts_with(b"FGCU") { return Ok(None) }
+    let Some(payload) = try_u16_payload(data)? else { return Ok(None) };
+    let mut out = Vec::with_capacity(12 + payload.len() + 3);
+    out.extend_from_slice(b"FGCU");
+    out.extend_from_slice(&1u32.to_le_bytes());
+    let count = u32::try_from(data.len() / 4).map_err(|_| "GPU frame too large")?;
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&payload);
+    while out.len() % 4 != 0 { out.push(0); }
+    Ok((out.len() < data.len()).then_some(out))
+}
+
+/// Rewrite curve words after the canonical FGSC is built. Version 1 stays the
+/// cached scene. Version 2 stores inline curve words as `u16`. Kind-4 curve
+/// resources use an `FGCU` block. Both expand to the same `f32` bits.
+fn repack_scene_curves(packet: Vec<u8>) -> Result<Vec<u8>, String> {
+    if packet.len() < 24 || &packet[..4] != b"FGSC" { return Ok(packet) }
+    let version = u32::from_le_bytes(packet[4..8].try_into().unwrap());
+    if version != 1 { return Ok(packet) }
+    let meta = u32::from_le_bytes(packet[8..12].try_into().unwrap()) as usize;
+    let nv = u32::from_le_bytes(packet[12..16].try_into().unwrap()) as usize;
+    let nc = u32::from_le_bytes(packet[16..20].try_into().unwrap()) as usize;
+    let payload = u32::from_le_bytes(packet[20..24].try_into().unwrap()) as usize;
+    let Some(start) = 24usize.checked_add(meta).and_then(|n| n.checked_add(3)).map(|n| n & !3) else { return Ok(packet) };
+    let Some(inline_bytes) = nc.checked_mul(4) else { return Ok(packet) };
+    let Some(geom_end) = start.checked_add(nv.saturating_mul(4)).and_then(|n| n.checked_add(inline_bytes)) else { return Ok(packet) };
+    if geom_end.checked_add(payload) != Some(packet.len()) || geom_end > packet.len() { return Ok(packet) }
+    let inline = &packet[geom_end - inline_bytes..geom_end];
+    let packed_inline = match try_u16_payload(inline)? {
+        Some(mut packed) => {
+            while packed.len() % 4 != 0 { packed.push(0); }
+            (packed.len() < inline.len()).then_some(packed)
+        }
+        None => None,
+    };
+    let mut resources = Vec::new();
+    let mut cursor = geom_end;
+    let mut resource_shrunk = false;
+    while cursor < packet.len() {
+        if packet.len() - cursor < 9 { return Ok(packet) }
+        let len = u32::from_le_bytes(packet[cursor + 5..cursor + 9].try_into().unwrap()) as usize;
+        let next = cursor.checked_add(9).and_then(|n| n.checked_add(len)).filter(|n| *n <= packet.len());
+        let Some(next) = next else { return Ok(packet) };
+        let kind = packet[cursor + 4];
+        let data = &packet[cursor + 9..next];
+        if kind == CURVE_RESOURCE {
+            if let Some(packed) = pack_fgcu(data)? {
+                let packed_len = u32::try_from(packed.len()).map_err(|_| "GPU frame too large")?;
+                resources.extend_from_slice(&packet[cursor..cursor + 5]);
+                resources.extend_from_slice(&packed_len.to_le_bytes());
+                resources.extend_from_slice(&packed);
+                resource_shrunk = true;
+                cursor = next;
+                continue;
+            }
+        }
+        resources.extend_from_slice(&packet[cursor..next]);
+        cursor = next;
+    }
+    if packed_inline.is_none() && !resource_shrunk { return Ok(packet) }
+    let inline_out = packed_inline.as_deref().unwrap_or(inline);
+    let payload_len = u32::try_from(resources.len()).map_err(|_| "GPU frame too large")?;
+    let mut out = Vec::with_capacity(geom_end - inline_bytes + inline_out.len() + resources.len());
+    out.extend_from_slice(b"FGSC");
+    out.extend_from_slice(&u32::from(packed_inline.is_some() as u8 + 1).to_le_bytes());
+    out.extend_from_slice(&packet[8..20]);
+    out.extend_from_slice(&payload_len.to_le_bytes());
+    out.extend_from_slice(&packet[24..geom_end - inline_bytes]);
+    out.extend_from_slice(inline_out);
+    out.extend_from_slice(&resources);
+    crate::render_cancellation::checkpoint()?;
+    Ok(out)
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn packet_clock() -> Option<std::time::Instant> { Some(std::time::Instant::now()) }
 #[cfg(target_arch = "wasm32")]
@@ -173,35 +269,69 @@ fn packet_millis(start: Option<std::time::Instant>) -> f64 {
     start.map(|start| start.elapsed().as_secs_f64() * 1000.).unwrap_or(0.)
 }
 
-struct FgscInfo { geometry_bytes: usize, inline_curve_bytes: usize, curve_sent_bytes: usize, node_sent_bytes: usize, image_sent_bytes: usize, plan_sent_bytes: usize }
+struct FgscInfo {
+    geometry_bytes: usize,
+    inline_curve_bytes: usize,
+    inline_curve_wire_bytes: usize,
+    curve_sent_bytes: usize,
+    curve_logical_bytes: usize,
+    node_sent_bytes: usize,
+    image_sent_bytes: usize,
+    plan_sent_bytes: usize,
+}
+
+fn fgcu_logical_bytes(data: &[u8]) -> Option<usize> {
+    if data.len() < 12 || &data[..4] != b"FGCU" { return None }
+    if u32::from_le_bytes(data[4..8].try_into().ok()?) != 1 { return None }
+    let count = u32::from_le_bytes(data[8..12].try_into().ok()?) as usize;
+    let need = 12usize.checked_add(count.checked_mul(2)?)?;
+    let padded = need.checked_add(3)? & !3;
+    (data.len() == padded && data[need..].iter().all(|byte| *byte == 0)).then_some(count.checked_mul(4)?)
+}
 
 fn inspect_fgsc(packet: &[u8]) -> Option<FgscInfo> {
     if packet.len() < 24 || &packet[..4] != b"FGSC" { return None }
+    let version = u32::from_le_bytes(packet[4..8].try_into().ok()?);
+    if version != 1 && version != 2 { return None }
     let meta = u32::from_le_bytes(packet[8..12].try_into().ok()?) as usize;
     let nv = u32::from_le_bytes(packet[12..16].try_into().ok()?) as usize;
     let nc = u32::from_le_bytes(packet[16..20].try_into().ok()?) as usize;
     let payload = u32::from_le_bytes(packet[20..24].try_into().ok()?) as usize;
     let start = 24usize.checked_add(meta)?.checked_add(3)? & !3;
     let inline = nc.checked_mul(4)?;
-    let geometry = nv.checked_mul(4)?.checked_add(inline)?;
-    let mut at = start.checked_add(geometry)?;
+    let inline_wire = if version == 2 { nc.checked_mul(2)?.checked_add(3)? & !3 } else { inline };
+    let vertices = nv.checked_mul(4)?;
+    let mut at = start.checked_add(vertices)?.checked_add(inline_wire)?;
     if at.checked_add(payload)? != packet.len() { return None }
-    let (mut curve_sent, mut node_sent, mut image_sent, mut plan_sent) = (0usize, 0usize, 0usize, 0usize);
+    let (mut curve_sent, mut curve_logical, mut node_sent, mut image_sent, mut plan_sent) = (0usize, 0usize, 0usize, 0usize, 0usize);
     while at < packet.len() {
         if packet.len() - at < 9 { return None }
         let kind = packet[at + 4];
         let len = u32::from_le_bytes(packet[at + 5..at + 9].try_into().ok()?) as usize;
-        at = at.checked_add(9)?.checked_add(len)?;
+        let data_at = at.checked_add(9)?;
+        at = data_at.checked_add(len)?;
         if at > packet.len() { return None }
         match kind {
             1 => image_sent = image_sent.saturating_add(len),
             2 => node_sent = node_sent.saturating_add(len),
             3 => plan_sent = plan_sent.saturating_add(len),
-            4 => curve_sent = curve_sent.saturating_add(len),
+            4 => {
+                curve_sent = curve_sent.saturating_add(len);
+                curve_logical = curve_logical.saturating_add(fgcu_logical_bytes(&packet[data_at..data_at + len]).unwrap_or(len));
+            }
             _ => {}
         }
     }
-    (at == packet.len()).then_some(FgscInfo { geometry_bytes: geometry, inline_curve_bytes: inline, curve_sent_bytes: curve_sent, node_sent_bytes: node_sent, image_sent_bytes: image_sent, plan_sent_bytes: plan_sent })
+    (at == packet.len()).then_some(FgscInfo {
+        geometry_bytes: vertices.saturating_add(inline),
+        inline_curve_bytes: inline,
+        inline_curve_wire_bytes: inline_wire,
+        curve_sent_bytes: curve_sent,
+        curve_logical_bytes: curve_logical,
+        node_sent_bytes: node_sent,
+        image_sent_bytes: image_sent,
+        plan_sent_bytes: plan_sent,
+    })
 }
 
 /// Lossless envelope around one FGSC packet. Kept only when the wire shrinks.
@@ -716,12 +846,13 @@ impl crate::Engine {
         self.compile_gpu_packet_request_checked(options, |_|Ok(()))
     }
     fn deliver_scene_packet(&mut self, fields:&serde_json::Value, raw:Vec<u8>, compile_ms:f64, encode_ms:f64)->Result<Vec<u8>,String>{
+        let pack_started = packet_clock();
+        let raw = if curve_u16_requested(Some(fields)) { repack_scene_curves(raw)? } else { raw };
         let scene_bytes = raw.len() as u64;
         let info = inspect_fgsc(&raw);
-        let compress_started = packet_clock();
         let bytes = if scene_lz4_requested(Some(fields)) { compress_scene_packet(raw)? } else { raw };
-        let encode_ms = encode_ms + packet_millis(compress_started);
-        let info = info.unwrap_or(FgscInfo { geometry_bytes: 0, inline_curve_bytes: 0, curve_sent_bytes: 0, node_sent_bytes: 0, image_sent_bytes: 0, plan_sent_bytes: 0 });
+        let encode_ms = encode_ms + packet_millis(pack_started);
+        let info = info.unwrap_or(FgscInfo { geometry_bytes: 0, inline_curve_bytes: 0, inline_curve_wire_bytes: 0, curve_sent_bytes: 0, curve_logical_bytes: 0, node_sent_bytes: 0, image_sent_bytes: 0, plan_sent_bytes: 0 });
         let logical = if self.frame_scene.curve_word_bytes == 0 { info.inline_curve_bytes } else { self.frame_scene.curve_word_bytes };
         let vertex = info.geometry_bytes.saturating_sub(info.inline_curve_bytes);
         self.frame_scene.packet_compile_ms = compile_ms;
@@ -729,10 +860,10 @@ impl crate::Engine {
         self.frame_scene.packet_scene_bytes = scene_bytes;
         self.frame_scene.packet_wire_bytes = bytes.len() as u64;
         self.frame_scene.packet_geometry_bytes = vertex.saturating_add(logical) as u64;
-        self.frame_scene.packet_wire_geometry_bytes = vertex.saturating_add(info.inline_curve_bytes).saturating_add(info.curve_sent_bytes) as u64;
+        self.frame_scene.packet_wire_geometry_bytes = vertex.saturating_add(info.inline_curve_wire_bytes).saturating_add(info.curve_sent_bytes) as u64;
         self.frame_scene.packet_inline_curve_bytes = info.inline_curve_bytes as u64;
         self.frame_scene.packet_curve_sent_bytes = info.curve_sent_bytes as u64;
-        self.frame_scene.packet_curve_omitted_bytes = logical.saturating_sub(info.inline_curve_bytes).saturating_sub(info.curve_sent_bytes) as u64;
+        self.frame_scene.packet_curve_omitted_bytes = logical.saturating_sub(info.inline_curve_bytes).saturating_sub(info.curve_logical_bytes) as u64;
         // Split what this pose actually generated from what crossed the
         // boundary: the vertex arena is always inline, curves and node wire
         // bodies move as resources the receiver may already acknowledge.
@@ -1122,10 +1253,14 @@ let encoded=self.frame_scene.encode_with_curves(scene,Some(&fields),self.geo_rev
         max
     }
     fn pose_request(options: &serde_json::Value, lz4: bool, curves: bool, ack: Option<u32>) -> String {
+        pose_request_with(options, lz4, curves, ack, false)
+    }
+    fn pose_request_with(options: &serde_json::Value, lz4: bool, curves: bool, ack: Option<u32>, curve_u16: bool) -> String {
         let mut request = options.clone();
         let mut resources = json!({"scope":"pose-packet","ranges":[]});
         if lz4 { resources["sceneLz4"] = json!(true); }
         if curves { resources["curvePrograms"] = json!(true); }
+        if curve_u16 { resources["curveU16"] = json!(true); }
         if let Some(end) = ack { resources["ranges"] = json!([[1, end]]); }
         request["frameResources"] = resources;
         request.to_string()
@@ -1203,6 +1338,99 @@ let encoded=self.frame_scene.encode_with_curves(scene,Some(&fields),self.geo_rev
         eprintln!("pose-packet raw={} lz4={} curves={} release={} acked_drag={} omitted={} generated_geometry={}",
             raw.len(), compressed.len(), curves.len(), release.len(), dragged.len(),
             packet["curveOmittedBytes"], packet["geometryBytes"]);
+    }
+    fn expand_curve_words(packet: &[u8]) -> Vec<u8> {
+        let packet = open_packet(packet);
+        assert_eq!(&packet[..4], b"FGSC");
+        let version = word_at(&packet, 4) as u32;
+        assert!(version == 1 || version == 2, "version {version}");
+        let start = (24 + word_at(&packet, 8) + 3) & !3;
+        let nv = word_at(&packet, 12);
+        let nc = word_at(&packet, 16);
+        let mut words = Vec::with_capacity((nv + nc) * 4);
+        words.extend_from_slice(&packet[start..start + nv * 4]);
+        let inline_at = start + nv * 4;
+        if version == 2 {
+            assert!(packet.len() >= inline_at + nc * 2);
+            for index in 0..nc {
+                let at = inline_at + index * 2;
+                let narrow = u16::from_le_bytes(packet[at..at + 2].try_into().unwrap());
+                words.extend_from_slice(&(narrow as f32).to_le_bytes());
+            }
+        } else {
+            words.extend_from_slice(&packet[inline_at..inline_at + nc * 4]);
+        }
+        let mut at = if version == 2 { inline_at + ((nc * 2 + 3) & !3) } else { inline_at + nc * 4 };
+        let mut curves = Vec::new();
+        while at < packet.len() {
+            let kind = packet[at + 4];
+            let len = word_at(&packet, at + 5);
+            at += 9;
+            if kind == 4 {
+                let data = &packet[at..at + len];
+                if data.starts_with(b"FGCU") {
+                    let count = word_at(data, 8);
+                    for index in 0..count {
+                        let narrow = u16::from_le_bytes(data[12 + index * 2..14 + index * 2].try_into().unwrap());
+                        curves.extend_from_slice(&(narrow as f32).to_le_bytes());
+                    }
+                } else {
+                    curves.extend_from_slice(data);
+                }
+            }
+            at += len;
+        }
+        if nc == 0 { words.extend_from_slice(&curves); }
+        words
+    }
+    #[test]
+    fn curve_u16_keeps_every_geometry_bit_and_shrinks_the_drag_packet() {
+        let mut nodes = serde_json::Map::new();
+        let mut boards = Vec::new();
+        for board_index in 0..2 {
+            let board = format!("board-{board_index}");
+            boards.push(board.clone());
+            let mut children = Vec::new();
+            for index in 0..12 {
+                let id = format!("shape-{board_index}-{index}");
+                children.push(id.clone());
+                nodes.insert(id.clone(), json!({"id":id,"kind":"polygon","points":8,"width":90,"height":70,
+                    "transform":[1,0,0,1,(index%4) as f64 * 24. + 0.37,(index/4) as f64 * 20. + 0.19],
+                    "fills":[{"kind":"solid","color":"#2244bb"}],
+                    "strokes":[{"width":1.25,"paint":{"kind":"solid","color":"#102030"}}]}));
+            }
+            nodes.insert(board.clone(), json!({"id":board,"kind":"frame","width":140,"height":90,"clip":true,
+                "blend":"pass-through","transform":[1,0,0,1,board_index*160,8],"children":children}));
+        }
+        let doc = json!({"schemaVersion":20,"id":"u16","name":"u16",
+            "pages":[{"id":"p","name":"p","background":"#ffffff","children":boards}],"nodes":nodes});
+        let mut options = json!({"pageId":"p","width":180,"height":120,"view":{"x":0.25,"y":0.125,"zoom":0.8},
+            "rasterProfile":"figmaSubpixel"});
+        let mut engine = crate::Engine::new();
+        engine.load_document(&doc.to_string()).unwrap();
+        engine.bind_frame_scene_scope("pose-packet").unwrap();
+        let plain = engine.compile_gpu_packet_request(&pose_request(&options, true, false, None)).unwrap();
+        let packed = engine.compile_gpu_packet_request(&pose_request_with(&options, true, true, None, true)).unwrap();
+        assert!(packed.len() < plain.len(), "packed {} plain {}", packed.len(), plain.len());
+        assert_eq!(expand_curve_words(&packed), expand_curve_words(&plain));
+        let ack = max_resource_id(&packed);
+        assert!(engine.apply_interaction_transforms(&[("board-0".into(), crate::math::Transform([1., 0., 0., 1., 2.4, 8.35]))].into()).unwrap());
+        let dragged = engine.compile_gpu_packet_request(&pose_request_with(&options, true, true, None, true)).unwrap();
+        let acked = engine.compile_gpu_packet_request(&pose_request_with(&options, true, true, Some(ack), true)).unwrap();
+        let mut fresh = crate::Engine::new();
+        let mut baked = doc.clone();
+        baked["nodes"]["board-0"]["transform"] = json!([1.0, 0.0, 0.0, 1.0, 2.4, 8.35]);
+        fresh.load_document(&baked.to_string()).unwrap();
+        fresh.bind_frame_scene_scope("pose-packet").unwrap();
+        let oracle = fresh.compile_gpu_packet_request(&pose_request_with(&options, true, true, None, true)).unwrap();
+        assert_eq!(expand_curve_words(&dragged), expand_curve_words(&oracle));
+        assert!(acked.len() < dragged.len(), "acked {} full {}", acked.len(), dragged.len());
+        let stats = engine.gpu_compile_cache_stats()["frameScene"]["packet"].clone();
+        assert!(stats["wireGeometryBytes"].as_u64().unwrap() < stats["geometryBytes"].as_u64().unwrap(), "{stats}");
+        assert!(stats["curveOmittedBytes"].as_u64().unwrap() > 0, "{stats}");
+        let parsed = engine.parse_options(json!({"pageId":"p","width":96,"height":64,"view":{"x":0.25,"y":0.125,"zoom":0.8},"rasterProfile":"figmaSubpixel"})).unwrap();
+        let png = engine.render_png(&parsed).unwrap();
+        assert_eq!(fresh.render_png(&fresh.parse_options(json!({"pageId":"p","width":96,"height":64,"view":{"x":0.25,"y":0.125,"zoom":0.8},"rasterProfile":"figmaSubpixel"})).unwrap()).unwrap(), png);
     }
     #[test] fn host_memory_policy_replaces_the_fixed_32_mib_resource_ceiling(){
         let mut context=FrameSceneContext::default();context.bind("host-capacity");

@@ -10,6 +10,28 @@ const witnesses=new WeakMap<Uint8Array,CompilationWitness>()
 const byteEstimates = new WeakMap<Uint8Array, number>()
 const transportStats = new WeakMap<Uint8Array, PacketTransportStats>()
 const FGSC = 0x43534746
+
+function expandU16Curves(bytes: Uint8Array, offset: number, words: number) {
+  if (offset < 0 || words < 0 || offset + words * 2 > bytes.byteLength) throw Error('Truncated packed curves')
+  const view = new DataView(bytes.buffer, bytes.byteOffset + offset, words * 2)
+  const out = new Float32Array(words)
+  for (let i = 0; i < words; i++) out[i] = view.getUint16(i * 2, true)
+  return out
+}
+
+/** `FGCU` is the u16 form of curve words that were exact integers in `0..=65535`. */
+function expandCurveResource(data: Uint8Array): Uint8Array {
+  if (data.byteLength < 12 || data[0] !== 0x46 || data[1] !== 0x47 || data[2] !== 0x43 || data[3] !== 0x55) return data
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength)
+  if (view.getUint32(4, true) !== 1) throw Error('Unsupported packed curve program')
+  const count = view.getUint32(8, true)
+  const need = 12 + count * 2
+  const padded = (need + 3) & ~3
+  if (!Number.isSafeInteger(count) || count > 8_000_000 || data.byteLength !== padded) throw Error('Invalid packed curve program')
+  for (let i = need; i < padded; i++) if (data[i] !== 0) throw Error('Invalid packed curve program')
+  const floats = expandU16Curves(data, 12, count)
+  return new Uint8Array(floats.buffer, floats.byteOffset, floats.byteLength)
+}
 const wireCurveBytes = new WeakMap<Uint8Array, number>()
 type PacketTransportStats = Readonly<{scenePacketProtocol:number;scenePacketVersion:number;
   scenePacketBytes:number;scenePacketMetadataBytes:number;scenePacketResourceBytes:number;
@@ -83,11 +105,14 @@ export function decodeScenePacket(input:ScenePacket,store?:FrameResources,lease?
   const bytes=opened.byteOffset%4||!(opened.buffer instanceof ArrayBuffer)?opened.slice():opened as Uint8Array<ArrayBuffer>
   if(bytes.length<24)throw Error('Truncated GPU scene packet')
   const header=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength)
-  if(header.getUint32(0,true)!==FGSC||header.getUint32(4,true)!==1)throw Error('Unsupported GPU scene packet')
+  const version=header.getUint32(4,true)
+  if(header.getUint32(0,true)!==FGSC||(version!==1&&version!==2))throw Error('Unsupported GPU scene packet')
   rememberTransport(input, bytes)
   const metadataLength=header.getUint32(8,true),nv=header.getUint32(12,true),nc=header.getUint32(16,true),payload=header.getUint32(20,true)
-  const start=Math.ceil((24+metadataLength)/4)*4,resourceStart=start+(nv+nc)*4
-  if(resourceStart+payload!==bytes.length)throw Error('Invalid GPU scene packet length')
+  const start=Math.ceil((24+metadataLength)/4)*4
+  const inlineWire=version===2?(nc*2+3)&~3:nc*4
+  const resourceStart=start+nv*4+inlineWire
+  if(version===2&&(nc>8_000_000||inlineWire<nc*2)||resourceStart+payload!==bytes.length)throw Error('Invalid GPU scene packet length')
   const metadata=decodeFrameValue(bytes.subarray(24,24+metadataLength))
   const {resourceScope,frameSequence,nodeResources,scenePlan,curveResources,...fields}=metadata
   if(typeof resourceScope!=='string'||!Number.isSafeInteger(frameSequence)||frameSequence<=0||!Array.isArray(nodeResources)||
@@ -98,7 +123,8 @@ export function decodeScenePacket(input:ScenePacket,store?:FrameResources,lease?
     if(bytes.length-cursor<9)throw Error('Truncated frame resource')
     const id=header.getUint32(cursor,true),kind=bytes[cursor+4],length=header.getUint32(cursor+5,true);cursor+=9
     if(length>bytes.length-cursor||incoming.has(id))throw Error('Invalid frame resource length or identity')
-    const data=bytes.subarray(cursor,cursor+length);cursor+=length
+    const wire=bytes.subarray(cursor,cursor+length);cursor+=length
+    const data=kind===4?expandCurveResource(wire):wire
     if (kind === 4 && curveResources === undefined) throw Error('Curve program without an arena')
     const prior=priorResources?.get(id)
     if(prior){
@@ -149,7 +175,12 @@ export function decodeScenePacket(input:ScenePacket,store?:FrameResources,lease?
 let geometry: Uint8Array<ArrayBuffer>, curveWords = nc, curveBytes = 0
   let curveIds: Set<number> | undefined
   if (curveResources === undefined) {
-    geometry = bytes.slice(start, resourceStart)
+    if (version === 2) {
+      geometry = new Uint8Array((nv + nc) * 4)
+      geometry.set(bytes.subarray(start, start + nv * 4))
+      const inline = expandU16Curves(bytes, start + nv * 4, nc)
+      geometry.set(new Uint8Array(inline.buffer, inline.byteOffset, inline.byteLength), nv * 4)
+    } else geometry = bytes.slice(start, resourceStart)
   } else {
     const { words, ids } = curveResources
     if (!resourceScope || nc !== 0 || !Number.isSafeInteger(words) || words <= 0 || words > 8_000_000 ||

@@ -288,9 +288,9 @@ export class RenderKernel {
         (clippedPoseEncoding === 'resources' || clippedPoseEncoding === 'inline')
       const reuseCurves = transport === 'curves' || transport === 'confirmed-curves' && this.resources.hasCurvePrograms
       const frameResources = clippedNativePose
-        ? { ...acknowledgement, curvePrograms: clippedPoseEncoding === 'resources', clippedPoseTransport: true }
+        ? { ...acknowledgement, curvePrograms: clippedPoseEncoding === 'resources', clippedPoseTransport: true, curveU16: true }
         : transport === 'exact' ? acknowledgement
-        : { ...acknowledgement, sceneLz4: true, ...(reuseCurves ? { curvePrograms: true } : {}) }
+        : { ...acknowledgement, sceneLz4: true, curveU16: true, ...(reuseCurves ? { curvePrograms: true } : {}) }
       const request=JSON.stringify({...renderOptions,frameResources})
       // Advertise support for two independent LZ4 blocks on the clipped lane.
       const args = clippedNativePose ? [request, 2] : [request]

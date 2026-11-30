@@ -485,7 +485,10 @@ test('a clipped board reuses a finite pixel window and rebases when a move expos
   const fractional: typeof board.transform = [1, 0, 0, 1, -359.75, .5]
   expect(movement.control.apply(doc, { [board.id]: { transform: fractional } })).toBeNull()
   expect(rebase).toHaveBeenCalledWith(doc, { [board.id]: { transform: fractional } }, doc, undefined)
-  expect(movement.items(camera.view)).toEqual(before)
+  const snapped = movement.items(camera.view)
+  expect(snapped).not.toEqual(before)
+  expect(snapped!.find(item => item.layer === 4)?.clip).toMatchObject({ left: -360, top: 1 })
+  expect(doc.nodes[board.id]).toBeTruthy()
   expect(movement.handingOff).toBe(true)
   movement.clear()
   rebase.mockClear()
@@ -609,4 +612,70 @@ test('a released clipped board never starts native drag repair from a late cover
     committed, [], undefined, true, false, { ...camera, width: 120 })).toBe(false)
   expect(movement.control.boardCommit?.(committed, page.id, camera)).toBe(false)
   expect(rebase).not.toHaveBeenCalled()
+})
+
+test('a covered fractional clipped pose tracks the nearest device pixel and keeps the saved node', () => {
+  const doc = blank()
+  const board = node('frame', -400, 0, 800, 90)
+  const neighbor = node('frame', 900, 0, 100, 90)
+  for (const root of [board, neighbor]) {
+    root.blend = 'normal'
+    root.clip = true
+    doc.nodes[root.id] = root
+  }
+  const paint = board.fills[0]
+  if (paint.kind !== 'solid') throw Error('Missing opaque paint')
+  paint.color = 'color(srgb 0.8 0.9 1 / 1)'
+  const page = doc.pages[0]
+  page.children = [board.id, neighbor.id]
+  const props: InteractionProps = { document: doc, selection: [board.id], active: true, epoch: 1,
+    figmaBoardPreview: true, control: { current: null }, onReady() {} }
+  const camera = { view: { x: 0, y: 0, zoom: 1 }, width: 100, height: 90, dpr: 1 }
+  const tile = { key: 'expanded', serial: 1, gpuTile: 7, bytes: new Uint8Array(),
+    x: -257, y: -1, width: 614, height: 92, zoom: 1 }
+  const native = vi.fn((
+    shown: typeof doc,
+    patches: Record<string, { transform?: typeof board.transform }>,
+    displayed: typeof doc,
+  ) => {
+    expect(shown.nodes[board.id], 'handoff document dropped the board').toBeTruthy()
+    expect(Object.keys(shown.nodes)).toEqual(Object.keys(doc.nodes))
+    expect(displayed.nodes[board.id]).toBeTruthy()
+    expect(patches[board.id]).toBeTruthy()
+    return { x: 40.4, y: 0.4 }
+  })
+  const fill = vi.fn(() => true)
+  const movement = new PageTranslation(vi.fn(), native, undefined, fill)
+  expect(movement.prepare(props, page.id, doc, [], doc, true, false, camera,
+    [{ tile, active: true, layer: 0 }])).toBe(true)
+  expect(movement.control.apply(doc, { [board.id]: { transform: [1, 0, 0, 1, -360, 0] } })).toEqual({ x: 40, y: 0 })
+  const held = movement.items(camera.view)
+  expect(held).not.toBeNull()
+  const fillsBefore = fill.mock.calls.length
+  const fractional: typeof board.transform = [1, 0, 0, 1, -359.6, 0.4]
+  expect(movement.control.apply(doc, { [board.id]: { transform: fractional } })).toEqual({ x: 40.4, y: 0.4 })
+  expect(native).toHaveBeenCalledTimes(1)
+  const compiled = native.mock.calls[0]
+  if (!compiled) throw Error('native pose was not compiled')
+  expect(compiled[1][board.id].transform).toEqual(fractional)
+  expect(compiled[2]).toBe(doc)
+  expect(fill.mock.calls.length).toBe(fillsBefore)
+  const snapped = movement.items(camera.view)
+  expect(snapped).not.toBeNull()
+  const moving = snapped!.find(item => item.layer === 4)
+  const frozen = held!.find(item => item.layer === 4)
+  // 0.4 device pixels stays on the texel already shown. The saved transform is still the true pose.
+  expect(moving?.clip?.left).toBeCloseTo(frozen?.clip?.left ?? Number.NaN, 6)
+  expect(moving?.clip?.top).toBeCloseTo(frozen?.clip?.top ?? Number.NaN, 6)
+  const preview = { ...doc, nodes: { ...doc.nodes, [board.id]: { ...board, transform: [1, 0, 0, 1, -359.2, 0.8] as typeof board.transform } } }
+  const followed = movement.items(camera.view, preview)!.find(item => item.layer === 4)
+  expect(followed?.clip?.left).toBeCloseTo(-359, 6)
+  expect(followed?.clip?.top).toBeCloseTo(1, 6)
+  expect(followed?.clip?.left).not.toBeCloseTo(frozen?.clip?.left ?? Number.NaN, 6)
+  expect(preview.nodes[board.id].id).toBe(board.id)
+  expect(JSON.parse(JSON.stringify(preview)).nodes[board.id].transform).toEqual(preview.nodes[board.id].transform)
+  const outside = { ...doc, nodes: { ...doc.nodes, [board.id]: { ...board, transform: [1, 0, 0, 1, 500, 0] as typeof board.transform } } }
+  const uncovered = movement.items(camera.view, outside)?.find(item => item.layer === 4)
+  expect(uncovered?.clip?.left ?? -360).toBeCloseTo(-360, 6)
+  expect(uncovered?.clip?.left ?? -360).not.toBeCloseTo(500, 6)
 })
