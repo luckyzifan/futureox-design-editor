@@ -10,6 +10,12 @@ import {
 } from '../src/figma-weave-tools.mjs'
 import { FIGMA_DESKTOP_TOOL_NAMES, FIGMA_DESKTOP_WRITE_TOOLS } from '../src/figma-desktop-tools.mjs'
 import { REMOTE_FIGMA_TOOLS } from '../src/figma-remote-tools.mjs'
+import { fileKeyForDocument } from '../src/figma-ids.mjs'
+
+const OPEN_FILE_KEY = fileKeyForDocument('doc-1')
+const OTHER_FILE_KEY = 'B'.repeat(22)
+const SESSION_DESCRIPTION = 'Inspect the homepage'
+const SESSION_UUID = '11111111-1111-4111-8111-111111111111'
 
 const READ_DESKTOP_TOOL_NAMES = FIGMA_DESKTOP_TOOL_NAMES.filter(name => !FIGMA_DESKTOP_WRITE_TOOLS.has(name))
 
@@ -51,7 +57,8 @@ test('the compatibility catalog keeps its documented order and stays separate fr
   // stay readable and the loopback HTTP read-only contract keeps holding.
   assert.ok(FIGMA_COMPATIBILITY_TOOLS.every(entry => entry.annotations.readOnlyHint === true))
   assert.equal(byName('create_session').annotations.openWorldHint, false)
-  for (const name of COMPATIBILITY_NAMES.filter(name => name !== 'create_session'))
+  assert.equal(byName('create_branch').annotations.openWorldHint, false)
+  for (const name of COMPATIBILITY_NAMES.filter(name => name !== 'create_session' && name !== 'create_branch'))
     assert.equal(byName(name).annotations.openWorldHint, true, name)
 })
 
@@ -72,7 +79,11 @@ test('weave schemas follow the public parameter list without inventing fileKey',
   assert.equal(byName('weave_run_tool').inputSchema.properties.inputs.items.additionalProperties, true)
   assert.deepEqual(byName('weave_run_tool').inputSchema.properties.inputs.items.required, ['nodeId', 'value'])
   assert.deepEqual(Object.keys(byName('create_session').inputSchema.properties), ['fileKey', 'description'])
+  assert.deepEqual(byName('create_session').inputSchema.required, ['fileKey', 'description'])
   assert.equal(byName('create_session').inputSchema.additionalProperties, false)
+  assert.equal(byName('create_session').inputSchema.properties.fileKey.pattern, '^[0-9a-zA-Z]{22,128}$')
+  assert.equal(byName('create_session').inputSchema.properties.fileKey.minLength, 22)
+  assert.equal(byName('create_session').inputSchema.properties.fileKey.maxLength, 128)
   assert.equal(byName('create_session').inputSchema.properties.description.maxLength, 2000)
   assert.equal(byName('create_session').inputSchema.properties.description.minLength, 1)
   assert.equal(byName('create_session').inputSchema.properties.sessionId, undefined)
@@ -80,12 +91,16 @@ test('weave schemas follow the public parameter list without inventing fileKey',
     assert.equal(byName(name).inputSchema.properties.fileKey, undefined, name)
     assert.equal(byName(name).inputSchema.additionalProperties, true, name)
   }
-  assert.deepEqual(Object.keys(byName('create_branch').inputSchema.properties).sort(), ['fileKey', 'sessionId'])
-  // The public page lists parameter names, not a connected JSON schema, and
-  // the three connected-only names are not in that index. Unknown arguments
-  // stay accepted so a discovery client is not rejected over an uncopied field.
+  assert.deepEqual(byName('create_branch').inputSchema.required, ['fileKey', 'branchName'])
+  assert.deepEqual(Object.keys(byName('create_branch').inputSchema.properties).sort(), ['branchName', 'fileKey', 'sessionId'])
+  assert.equal(byName('create_branch').inputSchema.properties.fileKey.pattern, '^[0-9a-zA-Z]{22,128}$')
+  assert.equal(byName('create_branch').inputSchema.properties.branchName.minLength, 1)
+  assert.equal(byName('create_branch').inputSchema.properties.sessionId.format, 'uuid')
+  assert.match(byName('create_branch').inputSchema.properties.sessionId.pattern, /ffffffff-ffff-ffff-ffff-ffffffffffff/)
+  // Weave names follow the public parameter list, not a connected JSON schema.
+  // create_branch now uses the connected argument list and rejects unknown fields.
   assert.equal(byName('weave_request_report').inputSchema.additionalProperties, true)
-  assert.equal(byName('create_branch').inputSchema.additionalProperties, true)
+  assert.equal(byName('create_branch').inputSchema.additionalProperties, false)
   assert.match(byName('weave_request_report').description, /not in the public tools-and-prompts index/)
   assert.match(byName('create_branch').description, /not in the public tools-and-prompts index/)
   assert.match(byName('weave_upload_asset').description, /recipeId/)
@@ -144,25 +159,36 @@ test('weave arguments are advertised but not interpreted', async () => {
 })
 
 test('create_session issues the active local session that the facade accepts as sessionId', async () => {
-  const { api, calls } = facade({ localSessionId: 'desktop-grant-1' })
-  const created = await api.callTool('create_session', { fileKey: 'figma-file-key', description: 'Inspect the homepage' })
+  const { api, calls } = facade({
+    localSessionId: 'desktop-grant-1',
+    methods: [...READ_METHODS, 'page.list'],
+  })
+  const created = await api.callTool('create_session', { fileKey: OPEN_FILE_KEY, description: SESSION_DESCRIPTION })
   assert.equal(created.ok, true)
   assert.equal(created.method, 'create_session')
   assert.equal(created.result.sessionId, 'desktop-grant-1')
+  assert.equal(created.result.fileKey, OPEN_FILE_KEY)
   assert.equal(created.result.documentId, 'doc-1')
   assert.equal(created.result.revision, 4)
-  assert.equal(created.result.fileKeyIgnored, true)
-  assert.equal(created.result.description, 'Inspect the homepage')
+  assert.equal(created.result.fileKeyIgnored, undefined)
+  assert.equal(created.result.description, SESSION_DESCRIPTION)
   assert.match(created.result.note, /not a Figma cloud file session/)
   assert.match(created.result.note, /does not change authentication/)
   assert.deepEqual(calls.map(call => call.method), ['document.get'])
+  const metadata = await api.callTool('get_metadata', { fileKey: created.result.fileKey, sessionId: created.result.sessionId })
+  assert.equal(metadata.ok, true)
+  assert.equal(metadata.result.fileKey, OPEN_FILE_KEY)
   const accepted = await api.callTool('get_selection', { sessionId: created.result.sessionId })
   assert.equal(accepted.ok, true)
   const rejected = await api.callTool('get_selection', { sessionId: 'another-session' })
   assert.equal(rejected.error.code, 'invalid_local_session')
-  const unlabeled = await api.callTool('create_session', { fileKey: 'figma-file-key' })
-  assert.equal(unlabeled.ok, true)
-  assert.equal(unlabeled.result.description, undefined)
+  const mismatch = await api.callTool('create_session', { fileKey: OTHER_FILE_KEY, description: SESSION_DESCRIPTION })
+  assert.equal(mismatch.ok, false)
+  assert.equal(mismatch.error.code, 'file_key_mismatch')
+  assert.equal(mismatch.error.details.fileKey, OPEN_FILE_KEY)
+  const blocked = await api.callTool('get_metadata', { fileKey: OTHER_FILE_KEY, sessionId: created.result.sessionId })
+  assert.equal(blocked.error.code, 'file_key_mismatch')
+  assert.equal(blocked.error.details.fileKey, OPEN_FILE_KEY)
 })
 
 test('create_session validates its arguments and reports a transport without a session', async () => {
@@ -172,27 +198,61 @@ test('create_session validates its arguments and reports a transport without a s
   assert.match(asserted.error.message, /does not accept a sessionId assertion/)
   const unknown = await api.callTool('create_session', { fileName: 'Board' })
   assert.equal(unknown.error.code, 'invalid_params')
-  const empty = await api.callTool('create_session', { fileKey: 'figma-file-key', description: '' })
+  const short = await api.callTool('create_session', { fileKey: 'figma-file-key', description: SESSION_DESCRIPTION })
+  assert.equal(short.error.code, 'invalid_params')
+  assert.match(short.error.message, /at least 22/)
+  const shaped = await api.callTool('create_session', { fileKey: `${'A'.repeat(21)}-`, description: SESSION_DESCRIPTION })
+  assert.equal(shaped.error.code, 'invalid_params')
+  assert.match(shaped.error.message, /fileKey must match/)
+  const empty = await api.callTool('create_session', { fileKey: OPEN_FILE_KEY, description: '' })
   assert.equal(empty.error.code, 'invalid_params')
   assert.match(empty.error.message, /1 to 2000/)
+  const missingDescription = await api.callTool('create_session', { fileKey: OPEN_FILE_KEY })
+  assert.equal(missingDescription.error.code, 'invalid_params')
+  assert.match(missingDescription.error.message, /description is required/)
   const huge = await api.callTool('create_session', { description: 'x'.repeat(2001) })
   assert.equal(huge.error.code, 'invalid_params')
   const typed = await api.callTool('create_session', { description: 12 })
   assert.equal(typed.error.code, 'invalid_params')
   assert.deepEqual(calls, [])
-  const unbound = await facade().api.callTool('create_session', {})
+  const unbound = await facade().api.callTool('create_session', { fileKey: OPEN_FILE_KEY, description: SESSION_DESCRIPTION })
   assert.equal(unbound.ok, false)
   assert.equal(unbound.error.code, 'session_unavailable')
   assert.match(unbound.error.message, /Omit sessionId/)
+  const omitted = await facade({ localSessionId: 'desktop-grant-1' }).api.callTool('create_session', {})
+  assert.equal(omitted.error.code, 'invalid_params')
+  assert.match(omitted.error.message, /fileKey is required/)
 })
 
-test('create_branch reports the branch boundary and points at open_document', async () => {
+test('create_branch validates the connected arguments and creates nothing', async () => {
   const { api, calls } = facade({ methods: WRITE_METHODS, scope: 'write' })
-  const response = await api.callTool('create_branch', { fileKey: 'figma-file-key', name: 'experiment' })
+  const response = await api.callTool('create_branch', { fileKey: OTHER_FILE_KEY, branchName: 'experiment' })
   assert.equal(response.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
-  assert.match(response.error.message, /No branch was created/)
+  assert.match(response.error.message, /no branch file or URL was created/)
   assert.match(response.error.message, /open_document/)
+  assert.match(response.error.message, /not create_new_file/)
+  assert.doesNotMatch(response.error.message, /Weave/)
+  assert.equal(response.error.details.capability, 'figma.branch')
+  const wrongField = await api.callTool('create_branch', { fileKey: OTHER_FILE_KEY, name: 'experiment' })
+  assert.equal(wrongField.error.code, 'invalid_params')
+  const blank = await api.callTool('create_branch', { fileKey: OTHER_FILE_KEY, branchName: ' \t' })
+  assert.equal(blank.error.code, 'invalid_params')
+  assert.match(blank.error.message, /non-whitespace/)
+  const missing = await api.callTool('create_branch', { fileKey: OTHER_FILE_KEY })
+  assert.equal(missing.error.code, 'invalid_params')
+  assert.match(missing.error.message, /branchName is required/)
+  const badKey = await api.callTool('create_branch', { fileKey: 'figma-file-key', branchName: 'experiment' })
+  assert.equal(badKey.error.code, 'invalid_params')
+  const badSession = await api.callTool('create_branch', { fileKey: OTHER_FILE_KEY, branchName: 'experiment', sessionId: 'desktop-grant-1' })
+  assert.equal(badSession.error.code, 'invalid_params')
+  assert.match(badSession.error.message, /UUID returned by create_session/)
   assert.deepEqual(calls, [])
+  const { api: uuidApi, calls: uuidCalls } = facade({ localSessionId: SESSION_UUID, methods: WRITE_METHODS, scope: 'write' })
+  const withSession = await uuidApi.callTool('create_branch', { fileKey: OTHER_FILE_KEY, branchName: 'experiment', sessionId: SESSION_UUID })
+  assert.equal(withSession.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
+  const otherSession = await uuidApi.callTool('create_branch', { fileKey: OTHER_FILE_KEY, branchName: 'experiment', sessionId: '22222222-2222-4222-8222-222222222222' })
+  assert.equal(otherSession.error.code, 'invalid_local_session')
+  assert.deepEqual(uuidCalls, [])
 })
 
 test('the gaps table records each compatibility boundary', () => {
@@ -225,10 +285,11 @@ test('tools/list over MCP advertises the names and tools/call returns isError wi
   const weave = await wait(3)
   assert.equal(weave.result.isError, true)
   assert.equal(weave.result.structuredContent.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
-  send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'create_session', arguments: {} } })
+  send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'create_session', arguments: { fileKey: OPEN_FILE_KEY, description: SESSION_DESCRIPTION } } })
   const session = await wait(4)
   assert.equal(session.result.isError, false)
   assert.equal(session.result.structuredContent.result.sessionId, 'stdio-grant-1')
+  assert.equal(session.result.structuredContent.result.fileKey, OPEN_FILE_KEY)
   assert.deepEqual(calls.map(call => call.method), ['document.get'])
 })
 
@@ -254,9 +315,10 @@ test('the loopback HTTP entry lists the names and create_session returns its MCP
   const weave = (await (await post({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'weave_list_tools', arguments: {} } }, headers)).json()).result
   assert.equal(weave.isError, true)
   assert.equal(weave.structuredContent.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
-  const session = (await (await post({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'create_session', arguments: {} } }, headers)).json()).result
+  const session = (await (await post({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'create_session', arguments: { fileKey: OPEN_FILE_KEY, description: SESSION_DESCRIPTION } } }, headers)).json()).result
   assert.equal(session.isError, false)
   assert.equal(session.structuredContent.result.sessionId, mcpSessionId)
+  assert.equal(session.structuredContent.result.fileKey, OPEN_FILE_KEY)
   const selection = (await (await post({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'get_selection', arguments: { sessionId: mcpSessionId } } }, headers)).json()).result
   assert.equal(selection.isError, false)
   assert.deepEqual(calls.filter(call => call.method === 'document.get').length, 1)
