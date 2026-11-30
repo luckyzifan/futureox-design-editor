@@ -189,3 +189,51 @@ fn current_sketch_blur_array_is_read_and_roundtripped() {
         assert_eq!(blurs[0]["isEnabled"], true);
     }
 }
+
+#[test]
+fn spatial_blur_png_exports_have_zero_rgb_on_transparent_pixels() {
+    let bytes =
+        include_bytes!("../../../../testing/fixtures/design/sketch-spatial-blur-modern.sketch");
+    let doc = interop::import_sketch_report(bytes).unwrap().document;
+    let mut engine = futureox_design_kernel::Engine::new();
+    engine
+        .load_document(&serde_json::to_string(&doc).unwrap())
+        .unwrap();
+    for name in ["t1-r10-a0-box", "t1-r10-a0-stripe", "t2-r20-a0-box"] {
+        let (page_id, board) = doc
+            .pages
+            .iter()
+            .find_map(|p| {
+                p.children
+                    .iter()
+                    .find_map(|id| doc.nodes.get(id).filter(|n| n.name == name))
+                    .map(|n| (p.id.clone(), n))
+            })
+            .expect("artboard present");
+        let png = engine
+            .render_region_png(&futureox_design_kernel::export::RegionRequest {
+                page_id,
+                bounds: futureox_design_kernel::export::ExportBounds {
+                    x: board.transform.0[4],
+                    y: board.transform.0[5],
+                    width: board.width,
+                    height: board.height,
+                },
+                scale: 1.,
+                node_ids: Some(vec![board.id.clone()]),
+                raster_profile: doc.raster_profile,
+                color_output: None,
+            })
+            .unwrap();
+        let img = image::load_from_memory(&png).unwrap().into_rgba8();
+        for pixel in img.pixels() {
+            if pixel.0[3] == 0 {
+                assert_eq!(
+                    pixel.0,
+                    [0, 0, 0, 0],
+                    "{name}: transparent pixel retained non-zero RGB"
+                );
+            }
+        }
+    }
+}
