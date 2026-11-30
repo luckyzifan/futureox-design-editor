@@ -9,7 +9,7 @@ use crate::{math::{Point, Rect, Transform}, scene::Node, vector_geometry::Curve}
 /// Unknown/generated geometry retains the ordinary path builder.
 pub(crate) fn leaf_control_bounds(node: &Node, matrix: Transform) -> Option<Rect> {
     if !node.children.is_empty() || node.kind == "text" || node.vector_brush.is_some()
-        || node.path_offset != 0. || node.derived_path.is_some() {
+        || node.dynamic_stroke.is_some() || node.path_offset != 0. || node.derived_path.is_some() {
         return None;
     }
     // Store only a local axis-aligned hull, never materialize the path. IEEE
@@ -58,6 +58,7 @@ pub(crate) fn leaf_control_bounds(node: &Node, matrix: Transform) -> Option<Rect
 /// networks, and offset paths do not use this proof.
 pub(crate) fn primitive_device_box(node: &Node, matrix: Transform) -> Option<Rect> {
     if node.vector_brush.is_some()
+        || node.dynamic_stroke.is_some()
         || node.path_offset != 0.
         || node.derived_path.is_some()
         || node.network.is_some()

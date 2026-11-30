@@ -14,7 +14,7 @@
 //! inverse-length budget, for a total of `2 * ARC_ERROR` local units. A budget
 //! miss rejects the brush instead of coarsening it.
 use super::{Curve, Point, Segment, Track, ARC_ERROR, LIMIT, WORK_LIMIT};
-use crate::path::Command;
+use crate::{path::Command, stroke::WidthPoint};
 
 const FIT_ERROR: f64 = ARC_ERROR;
 const T_ORDER: usize = 7;
@@ -522,6 +522,11 @@ struct Corner {
 struct Mapper {
     segs: Vec<SpineSeg>,
     corners: Vec<Corner>,
+    profile: Vec<WidthPoint>,
+    profile_knots: Vec<f64>,
+    closed: bool,
+    width: f64,
+    x_span: f64,
     xmin: f64,
     sx: f64,
     yc: f64,
@@ -707,6 +712,7 @@ fn turn_angle(incoming: Point, outgoing: Point) -> f64 {
 }
 
 impl Mapper {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         track: &Track,
         xmin: f64,
@@ -714,12 +720,22 @@ impl Mapper {
         ymin: f64,
         ymax: f64,
         width: f64,
+        profile: &[WidthPoint],
         work: &mut usize,
     ) -> Result<Self, String> {
         let segs = expand_track(track, work)?;
-        let sx = track.length / (xmax - xmin);
+        let x_span = xmax - xmin;
+        let sx = track.length / x_span;
         let sy = width / (ymax - ymin);
-        let max_h = width * 0.5;
+        let max_scale = if profile.is_empty() {
+            1.
+        } else {
+            profile
+                .iter()
+                .map(|p| p.left.max(p.right))
+                .fold(1., f64::max)
+        };
+        let max_h = width * 0.5 * max_scale;
         let mut corners = Vec::new();
         for index in 0..segs.len().saturating_sub(1) {
             tick(work)?;
@@ -739,9 +755,18 @@ impl Mapper {
                 theta,
             });
         }
+        let profile_knots = profile
+            .iter()
+            .map(|knot| xmin + knot.position * x_span)
+            .collect();
         Ok(Self {
             segs,
             corners,
+            profile: profile.to_vec(),
+            profile_knots,
+            closed: track.closed,
+            width,
+            x_span,
             xmin,
             sx,
             yc: (ymin + ymax) * 0.5,
@@ -753,8 +778,83 @@ impl Mapper {
     fn s_of(&self, x: f64) -> f64 {
         ((x - self.xmin) * self.sx).clamp(0., self.length)
     }
-    fn h_of(&self, y: f64) -> f64 {
-        (y - self.yc) * self.sy
+    fn t_of(&self, x: f64) -> f64 {
+        ((x - self.xmin) / self.x_span).clamp(0., 1.)
+    }
+    /// Linear segment `(l_base, r_base, l_slope, r_slope)` such that on the
+    /// active profile interval `left(t) = l_base + l_slope * t`.
+    fn profile_segment(&self, t: f64, low_side: bool) -> (f64, f64, f64, f64) {
+        let ps = &self.profile;
+        if ps.is_empty() {
+            return (1., 1., 0., 0.);
+        }
+        let mut i = ps.partition_point(|p| p.position <= t);
+        if low_side && i > 0 && (ps[i - 1].position - t).abs() <= 1e-9 {
+            i -= 1;
+        }
+        let first = ps[0];
+        let last = ps[ps.len() - 1];
+        let (a, b) = if i == 0 {
+            if !self.closed {
+                return (first.left, first.right, 0., 0.);
+            }
+            (
+                WidthPoint {
+                    position: last.position - 1.,
+                    ..last
+                },
+                first,
+            )
+        } else if i >= ps.len() {
+            if !self.closed {
+                return (last.left, last.right, 0., 0.);
+            }
+            (
+                last,
+                WidthPoint {
+                    position: first.position + 1.,
+                    ..first
+                },
+            )
+        } else {
+            (ps[i - 1], ps[i])
+        };
+        let span = b.position - a.position;
+        if span <= 1e-12 {
+            return (a.left, a.right, 0., 0.);
+        }
+        let l_slope = (b.left - a.left) / span;
+        let r_slope = (b.right - a.right) / span;
+        (
+            a.left - l_slope * a.position,
+            a.right - r_slope * a.position,
+            l_slope,
+            r_slope,
+        )
+    }
+    fn h_at(&self, x: f64, y: f64, low_side: bool) -> f64 {
+        let base = (y - self.yc) * self.sy;
+        if self.profile.is_empty() {
+            return base;
+        }
+        let t = self.t_of(x);
+        let (l0, r0, ls, rs) = self.profile_segment(t, low_side);
+        let left = l0 + ls * t;
+        let right = r0 + rs * t;
+        (left - right) * 0.25 * self.width + (left + right) * 0.5 * base
+    }
+    fn dh_at(&self, x: f64, y: f64, dx: f64, dy: f64, low_side: bool) -> f64 {
+        if self.profile.is_empty() {
+            return self.sy * dy;
+        }
+        let t = self.t_of(x);
+        let (l0, r0, ls, rs) = self.profile_segment(t, low_side);
+        let left = l0 + ls * t;
+        let right = r0 + rs * t;
+        let base = (y - self.yc) * self.sy;
+        let dt = dx / self.x_span;
+        ((ls - rs) * 0.25 * self.width + (ls + rs) * 0.5 * base) * dt
+            + (left + right) * 0.5 * self.sy * dy
     }
 
     fn segment_index(&self, s: f64) -> usize {
@@ -875,8 +975,9 @@ impl Mapper {
 
     fn map_point(&self, x: f64, y: f64, incoming: bool, work: &mut usize) -> Result<Point, String> {
         let frame = self.frame(self.s_of(x), incoming, work)?;
-        Ok(frame.point + frame.normal * self.h_of(y))
+        Ok(frame.point + frame.normal * self.h_at(x, y, false))
     }
+    #[allow(clippy::too_many_arguments)]
     fn map_derivative(
         &self,
         x: f64,
@@ -884,12 +985,13 @@ impl Mapper {
         dx: f64,
         dy: f64,
         incoming: bool,
+        low_side: bool,
         work: &mut usize,
     ) -> Result<Point, String> {
         let frame = self.frame(self.s_of(x), incoming, work)?;
-        let h = self.h_of(y);
+        let h = self.h_at(x, y, low_side);
         let ds = self.sx * dx;
-        let dh = self.sy * dy;
+        let dh = self.dh_at(x, y, dx, dy, low_side);
         if !frame.kappa.is_finite() || !frame.kappa_s.is_finite() {
             return Err("Vector brush stretch precision budget exceeded".into());
         }
@@ -897,6 +999,9 @@ impl Mapper {
     }
 
     fn straight_affine(&self, s0: f64, s1: f64) -> Option<(Point, Point, f64)> {
+        if !self.profile.is_empty() {
+            return None;
+        }
         if s1 < s0 {
             return self.straight_affine(s1, s0);
         }
@@ -949,17 +1054,53 @@ impl Mapper {
         y: f64,
     ) -> Point {
         let normal = Point::new(-tangent.y, tangent.x);
-        origin + tangent * (self.s_of(x) - s_origin) + normal * self.h_of(y)
+        origin + tangent * (self.s_of(x) - s_origin) + normal * self.h_at(x, y, false)
+    }
+
+    fn modulated_hx(&self, kind: Src, u0: f64, u1: f64, sx: &[Iv; 5], hx: [Iv; 5]) -> [Iv; 5] {
+        if self.profile.is_empty() {
+            return hx;
+        }
+        let (x0, x1) = kind.x_range(u0, u1);
+        let xm = (x0 + x1) * 0.5;
+        let tm = self.t_of(xm);
+        let (l0, r0, ls, rs) = self.profile_segment(tm, false);
+        let m0 = (l0 + r0) * 0.5;
+        let ms = ((ls + rs) * 0.5) / self.length.max(1e-15);
+        let c0 = (l0 - r0) * 0.25 * self.width;
+        let cs = ((ls - rs) * 0.25 * self.width) / self.length.max(1e-15);
+        let s_iv = Iv::new(self.s_of(x0), self.s_of(x1));
+        let m_jet = [
+            Iv::pt(m0).add(s_iv.scale(ms)),
+            sx[1].scale(ms),
+            sx[2].scale(ms),
+            sx[3].scale(ms),
+            sx[4].scale(ms),
+        ];
+        let c_jet = [
+            Iv::pt(c0).add(s_iv.scale(cs)),
+            sx[1].scale(cs),
+            sx[2].scale(cs),
+            sx[3].scale(cs),
+            sx[4].scale(cs),
+        ];
+        let prod = mul_derivs(&m_jet, &hx);
+        std::array::from_fn(|k| c_jet[k].add(prod[k]))
     }
 
     fn fourth_bound(&self, kind: Src, u0: f64, u1: f64) -> f64 {
         let (x0, x1) = kind.x_range(u0, u1);
-        let s0 = self.s_of(x0.min(x1));
-        let s1 = self.s_of(x0.max(x1));
+        let (x_lo, x_hi) = (x0.min(x1), x0.max(x1));
+        let s0 = self.s_of(x_lo);
+        let s1 = self.s_of(x_hi);
         if self
             .corners
             .iter()
             .any(|corner| corner.s > s0 + 1e-9 && corner.s < s1 - 1e-9)
+            || self
+                .profile_knots
+                .iter()
+                .any(|&kx| kx > x_lo + 1e-8 && kx < x_hi - 1e-8)
         {
             return f64::INFINITY;
         }
@@ -981,7 +1122,8 @@ impl Mapper {
 
     fn fourth_on_segment(&self, seg: &SpineSeg, kind: Src, u0: f64, u1: f64) -> f64 {
         let jet = seg.jet;
-        let (sx, hx) = kind.derivative_ranges(u0, u1, self.sx, self.sy, self.yc);
+        let (sx, hx_raw) = kind.derivative_ranges(u0, u1, self.sx, self.sy, self.yc);
+        let hx = self.modulated_hx(kind, u0, u1, &sx, hx_raw);
         let kappa = jet.kappa;
         let ks = jet.kappa_s;
         let kss = jet.kappa_ss;
@@ -1248,7 +1390,7 @@ impl Mapper {
         low_to_high: bool,
         out: &mut Vec<Command>,
     ) -> Result<(), String> {
-        let h = self.h_of(y);
+        let h = self.h_at(corner.x, y, false);
         let radius = h.abs();
         if radius <= 1e-12 {
             return Ok(());
@@ -1257,7 +1399,8 @@ impl Mapper {
             (corner.normal_in, corner.theta)
         } else {
             (corner.normal_out, -corner.theta)
-        };
+        }
+        ;
         let vector = from * h;
         push_command(
             out,
@@ -1308,10 +1451,12 @@ impl Mapper {
             let end_incoming = self.corner_side_is_incoming(kind, u1, u0);
             let (p0, d0_src) = kind.at(u0);
             let (p1, d1_src) = kind.at(u1);
+            let start_low = p1.x < p0.x;
+            let end_low = p0.x < p1.x;
             let g0 = self.map_point(p0.x, p0.y, start_incoming, work)?;
             let g1 = self.map_point(p1.x, p1.y, end_incoming, work)?;
-            let d0 = self.map_derivative(p0.x, p0.y, d0_src.x, d0_src.y, start_incoming, work)?;
-            let d1 = self.map_derivative(p1.x, p1.y, d1_src.x, d1_src.y, end_incoming, work)?;
+            let d0 = self.map_derivative(p0.x, p0.y, d0_src.x, d0_src.y, start_incoming, start_low, work)?;
+            let d1 = self.map_derivative(p1.x, p1.y, d1_src.x, d1_src.y, end_incoming, end_low, work)?;
             let c1 = g0 + d0 * (du / 3.);
             let c2 = g1 - d1 * (du / 3.);
             let mut samples_ok = c1.finite() && c2.finite();
@@ -1364,7 +1509,8 @@ impl Mapper {
     }
 
     fn speed_bound(&self, kind: Src, u0: f64, u1: f64) -> f64 {
-        let (sx, hx) = kind.derivative_ranges(u0, u1, self.sx, self.sy, self.yc);
+        let (sx, hx_raw) = kind.derivative_ranges(u0, u1, self.sx, self.sy, self.yc);
+        let hx = self.modulated_hx(kind, u0, u1, &sx, hx_raw);
         let (x0, x1) = kind.x_range(u0, u1);
         let s0 = self.s_of(x0.min(x1));
         let s1 = self.s_of(x0.max(x1));
@@ -1409,6 +1555,9 @@ impl Mapper {
         let mut splits = vec![0., 1.];
         for corner in &self.corners {
             splits.extend(kind.roots_at_x(corner.x));
+        }
+        for &knot in &self.profile_knots {
+            splits.extend(kind.roots_at_x(knot));
         }
         splits.retain(|t| t.is_finite());
         splits.sort_by(f64::total_cmp);
@@ -1530,6 +1679,7 @@ impl Mapper {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn apply(
     track: &Track,
     source: &super::Path,
@@ -1538,9 +1688,10 @@ pub(super) fn apply(
     ymin: f64,
     ymax: f64,
     width: f64,
+    profile: &[WidthPoint],
     work: &mut usize,
 ) -> Result<Vec<Command>, String> {
-    let mapper = Mapper::new(track, xmin, xmax, ymin, ymax, width, work)?;
+    let mapper = Mapper::new(track, xmin, xmax, ymin, ymax, width, profile, work)?;
     mapper.map_path(source, work)
 }
 

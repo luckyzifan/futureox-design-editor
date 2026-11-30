@@ -1,0 +1,70 @@
+{
+  "pack": "figma-draw-brushes-2026-11-30",
+  "sourceArchive": "Figma Draw Playground (Community).fig",
+  "sourceArchiveSha256": "cae93e80a516c494dc866a1f092c29bdbef3427ec92044651cdeb0be8e48da90",
+  "groundTruthMethod": "Exact fillGeometry / strokeGeometry command blobs decoded directly from canvas.fig inside official Figma Draw Playground (Community).fig and rasterized at rasterProfile=\"figma\" without synthetic hand-authored paths.",
+  "cases": [
+    {
+      "id": "heist-stretch-forward-271-3535",
+      "reference": "heist-stretch-forward-271-3535.png",
+      "pngSha256": "121d7bff88b0ec55b645605c92e1e0295b6a9fa5c4bf0dc8314f235c63abe1b0",
+      "sourceGuid": "271:3535",
+      "commandsBlobIndex": 4993,
+      "strictComparable": true,
+      "measuredDifferentPixels": 0,
+      "measuredInkIoU": 1
+    },
+    {
+      "id": "heist-stretch-backward-271-3535",
+      "reference": "heist-stretch-backward-271-3535.png",
+      "pngSha256": "f184aa705f7c5e53571c7eef06d4550630786d1156852031671435f5777e8f2c",
+      "sourceGuid": "271:3535",
+      "commandsBlobIndex": 4993,
+      "strictComparable": true,
+      "measuredDifferentPixels": 0,
+      "measuredInkIoU": 1
+    },
+    {
+      "id": "heist-curved-411-3598",
+      "reference": "heist-curved-411-3598.png",
+      "pngSha256": "cb31a035087425117bc723871ea543d3b466dc3cd014235e493f43a0380c39d3",
+      "sourceGuid": "411:3598",
+      "brushGuid": "271:3535",
+      "commandsBlobIndex": 5110,
+      "strictComparable": false,
+      "measuredDifferentPixels": 1491,
+      "measuredInkIoU": 0.907534
+    },
+    {
+      "id": "center-dots-scatter-524-3573",
+      "reference": "center-dots-scatter-524-3573.png",
+      "pngSha256": "dd1fdb36328cdbdf7a4fec36ea7dcb8a76315b66a520be5ecf396c0562341fbc",
+      "sourceGuid": "524:3573",
+      "brushGuid": "20:5573",
+      "commandsBlobIndex": 5184,
+      "strictComparable": false,
+      "measuredDifferentPixels": 5369,
+      "measuredInkIoU": 0.892483
+    },
+    {
+      "id": "variable-width-ellipse-479-3588",
+      "reference": "variable-width-ellipse-479-3588.png",
+      "pngSha256": "130840f3d18db8ed999e2a63243e1748fd05c26eae4345dfa0c5adafe29d3cb8",
+      "sourceGuid": "479:3588",
+      "commandsBlobIndex": 5171,
+      "strictComparable": false,
+      "measuredDifferentPixels": 2858,
+      "measuredInkIoU": 0.845762
+    },
+    {
+      "id": "dynamic-stroke-20-9569",
+      "reference": "dynamic-stroke-20-9569.png",
+      "pngSha256": "dcfefcaba26e2ccf263244afb07020727248b751461e431725e7598ebd3f3196",
+      "sourceGuid": "20:9569",
+      "commandsBlobIndex": 1675,
+      "strictComparable": false,
+      "measuredDifferentPixels": 539,
+      "measuredInkIoU": 0.689178
+    }
+  ]
+}

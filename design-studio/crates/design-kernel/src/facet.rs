@@ -598,6 +598,7 @@ pub fn sample_node(id: &str, kind: &str) -> Node {
         path_offset: 0.,
         text_path: None,
         vector_brush: None,
+        dynamic_stroke: None,
         export_settings: Default::default(),
         arc: None,
         corner_radius: 0.,

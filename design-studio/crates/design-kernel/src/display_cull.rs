@@ -26,6 +26,7 @@ fn plain_box(node: &Node) -> Option<PlainBox> {
     // or change the early-reject padding. Leave those on the ordinary walk.
     if !node.children.is_empty()
         || node.vector_brush.is_some()
+        || node.dynamic_stroke.is_some()
         || node.path_offset != 0.
         || node.derived_path.is_some()
         || node.network.is_some()

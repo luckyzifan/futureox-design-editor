@@ -260,6 +260,8 @@ pub struct Node {
     pub(crate) paint_projection: Option<Box<crate::spatial::PaintProjection>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vector_brush: Option<Box<crate::vector_brush::VectorBrush>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dynamic_stroke: Option<crate::vector_brush::DynamicStroke>,
     #[serde(default, skip_serializing_if = "cold_node_vec_is_empty")]
     pub guides: ColdNodeVec<RulerGuide>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -965,6 +967,9 @@ impl Node {
                 .map(|e| e.backdrop_outset(scale)).sum::<f64>()
     }
     pub fn fill_even_odd(&self) -> bool {
+        if self.vector_brush.is_some() {
+            return false;
+        }
         self.vector_geometry
             .as_ref()
             .map(|g| g.fill_rule.as_str())
@@ -1058,6 +1063,20 @@ impl Node {
             &self.blend
         }
     }
+    pub(crate) fn brush_width_profile(&self) -> &[crate::stroke::WidthPoint] {
+        self.strokes
+            .first()
+            .map(|s| s.width_profile.as_slice())
+            .unwrap_or(&[])
+    }
+    pub(crate) fn dynamic_base_width(&self) -> f64 {
+        self.strokes
+            .first()
+            .map(|s| s.width)
+            .filter(|w| w.is_finite() && *w > 0.)
+            .or_else(|| self.vector_brush.as_ref().map(|b| b.width))
+            .unwrap_or(4.)
+    }
     /// Path topology depends on these fields only. Paint, placement and effects
     /// are consumed later and must not invalidate the device-independent path.
     pub(crate) fn same_geometry(&self, other: &Self) -> bool {
@@ -1071,6 +1090,9 @@ impl Node {
             && self.points == other.points
             && self.inner_radius == other.inner_radius
             && self.vector_brush == other.vector_brush
+            && self.dynamic_stroke == other.dynamic_stroke
+            && (self.vector_brush.is_none()
+                || self.brush_width_profile() == other.brush_width_profile())
             && self.network == other.network
             && self.vector_geometry == other.vector_geometry
             && self.derived_path == other.derived_path
@@ -1342,16 +1364,35 @@ impl Node {
                 .network
                 .as_ref()
                 .ok_or("Vector brush requires a guide network")?;
-            let path = crate::vector_brush::paths(guide, brush)?;
+            let path = crate::vector_brush::node_paths(
+                guide,
+                brush,
+                self.brush_width_profile(),
+                self.dynamic_stroke.as_ref(),
+                self.dynamic_base_width(),
+            )?;
             return Ok((path.clone(), path));
         }
+        let (fill, mut stroke) = self.base_paths()?;
+        if let Some(dyn_stroke) = &self.dynamic_stroke {
+            stroke = crate::vector_brush::apply_dynamic_stroke(
+                &stroke,
+                dyn_stroke,
+                self.dynamic_base_width(),
+            )?;
+        }
+        Ok((fill, stroke))
+    }
+
+    fn base_paths(&self) -> Result<(Path, Path), String> {
         if self.path_offset != 0. {
             if !self.path_offset.is_finite() || self.path_offset.abs() > 10000. {
                 return Err("Invalid path offset".into());
             }
             let mut source = self.clone();
             source.path_offset = 0.;
-            let (fill, line) = source.paths()?;
+            source.dynamic_stroke = None;
+            let (fill, line) = source.base_paths()?;
             let contours = fill.flatten(Transform::default(), 0.005)?;
             let lines = line.flatten(Transform::default(), 0.005)?;
             let outline = crate::stroke::outline(
@@ -1534,6 +1575,7 @@ impl Document {
             }
             if self.schema_version < 15
                 && (n.vector_brush.is_some()
+                    || n.dynamic_stroke.is_some()
                     || n.component.as_ref().is_some_and(|c| !c.slots.is_empty())
                     || n.instance
                         .as_ref()
@@ -1560,6 +1602,12 @@ impl Document {
             if !n.guides.is_empty() && !matches!(n.kind.as_str(), "frame" | "section") {
                 return Err("Only frames and sections own ruler guides".into());
             }
+            if let Some(dyn_stroke) = &n.dynamic_stroke {
+                if matches!(n.kind.as_str(), "text" | "slice") || n.boolean_operation.is_some() {
+                    return Err("Dynamic stroke requires a drawable vector or shape without boolean operations".into());
+                }
+                dyn_stroke.validate()?;
+            }
             if let Some(brush) = &n.vector_brush {
                 if n.kind != "vector"
                     || n.network.is_none()
@@ -1570,7 +1618,15 @@ impl Document {
                     return Err("Vector brush requires a vector guide without offsets, booleans or children".into());
                 }
                 brush.validate()?;
-                crate::vector_brush::paths(n.network.as_ref().unwrap(), brush)?;
+                crate::vector_brush::node_paths(
+                    n.network.as_ref().unwrap(),
+                    brush,
+                    n.brush_width_profile(),
+                    n.dynamic_stroke.as_ref(),
+                    n.dynamic_base_width(),
+                )?;
+            } else if n.dynamic_stroke.is_some() {
+                n.paths()?;
             }
             if let Some(path) = &n.text_path {
                 if self.schema_version < 10 || n.kind != "text" {

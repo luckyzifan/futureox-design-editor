@@ -883,7 +883,7 @@ fn sparse_paint_container(n: &Node) -> bool {
         && n.layout.is_none() && n.sizing.is_none() && n.constraints.is_none()
         && n.instance.is_none() && n.component.is_none() && n.repeat.is_none()
         && n.boolean_operation.is_none() && n.connector.is_none()
-        && n.vector_brush.is_none() && n.text_path.is_none() && n.path_offset == 0.
+        && n.vector_brush.is_none() && n.dynamic_stroke.is_none() && n.text_path.is_none() && n.path_offset == 0.
         && n.derived_path.is_none() && n.network.is_none() && n.vector_geometry.is_none()
         && n.board.is_none()
 }

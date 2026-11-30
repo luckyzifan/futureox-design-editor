@@ -124,6 +124,7 @@ export type Paint = {
   tile?: PatternTile
 }
 export type WidthPoint = { position: number; left: number; right: number }
+export type DynamicStroke = { frequency: number; wiggle: number; smoothen: number; seed?: number }
 export type StrokeMarker = 'none' | 'arrow' | 'triangle' | 'circle' | 'diamond' | 'square' | 'bar'
 export type Stroke = {
   startMarker?: StrokeMarker
@@ -405,6 +406,7 @@ export type DesignNode = {
   spatial?: SpatialEffects
   vectorGeometry?: VectorGeometry
   vectorBrush?: import('./vector-brush').VectorBrush
+  dynamicStroke?: DynamicStroke
   guides?: RulerGuide[]
   textPath?: {network:Network;offset:number;normal:number;reverse:boolean}
   pathOffset?:number
@@ -1206,7 +1208,19 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
     if (n.pathOffset !== undefined && (!Number.isFinite(n.pathOffset) || Math.abs(n.pathOffset) > 10000 ||
         (n.pathOffset !== 0 && (d.schemaVersion < 10 || ['text', 'frame', 'section', 'group', 'slice'].includes(n.kind)))))
       throw new Error('路径偏移数据无效')
-    if (n.vectorBrush !== undefined) validateVectorBrush(n)
+    if (n.vectorBrush !== undefined) {
+      if (d.schemaVersion < 15) throw new Error('矢量笔刷需要版本 15')
+      validateVectorBrush(n)
+    }
+    if (n.dynamicStroke !== undefined) {
+      const ds = n.dynamicStroke
+      if (d.schemaVersion < 15) throw new Error('动态描边需要版本 15')
+      if (['text', 'slice'].includes(n.kind) || n.booleanOperation || !isObject(ds) ||
+          Object.keys(ds).some(k => !['frequency', 'wiggle', 'smoothen', 'seed'].includes(k)) ||
+          !finite(ds.frequency, 0, 100) || !finite(ds.wiggle, 0, 100) || !finite(ds.smoothen, 0, 1) ||
+          (ds.seed !== undefined && (!Number.isInteger(ds.seed) || ds.seed < 0 || ds.seed > 4294967295)))
+        throw new Error('动态描边参数无效')
+    }
     if (n.repeat !== undefined) {
       hasRepeat = true
       if (d.schemaVersion < 15) throw Error('重复变换需要版本 15')
