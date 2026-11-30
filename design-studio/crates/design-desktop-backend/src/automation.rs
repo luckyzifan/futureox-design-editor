@@ -287,7 +287,7 @@ fn terminal(status: &str) -> bool {
 }
 
 pub(crate) async fn dispatch(store: &WorkspaceStore, method: &str, params: Value) -> Result<Value> {
-    let pool = store.automation_pool();
+    let pool = store.automation_pool().await;
     match method {
         "automation.config.get" | "automation.status" => {
             parse::<Empty>(params)?;
@@ -311,7 +311,7 @@ pub(crate) async fn dispatch(store: &WorkspaceStore, method: &str, params: Value
         "automation.config.set" => {
             let input: ConfigPatch = parse(params)?;
             store.require_reopen_reserve().await?;
-            let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+            let mut tx = store.begin_immediate().await?;
             let mut config = read_config(&mut tx).await?;
             if let Some(value) = input.audit_enabled {
                 config.audit_enabled = value;
@@ -358,7 +358,7 @@ pub(crate) async fn dispatch(store: &WorkspaceStore, method: &str, params: Value
                 return Err(invalid());
             }
             store.require_reopen_reserve().await?;
-            let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+            let mut tx = store.begin_immediate().await?;
             let config = read_config(&mut tx).await?;
             let timestamp = now()?;
             if !config.audit_enabled {
@@ -397,7 +397,7 @@ pub(crate) async fn dispatch(store: &WorkspaceStore, method: &str, params: Value
             .bind(&input.source)
             .bind(&input.source)
             .bind(limit + 1)
-            .fetch_all(pool)
+            .fetch_all(&pool)
             .await
             .map_err(db)?;
             let has_more = rows.len() > limit as usize;
@@ -433,7 +433,7 @@ pub(crate) async fn dispatch(store: &WorkspaceStore, method: &str, params: Value
                 return Err(invalid());
             }
             store.require_reopen_reserve().await?;
-            let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+            let mut tx = store.begin_immediate().await?;
             let config = read_config(&mut tx).await?;
             let timestamp = now()?;
             prune(&mut tx, &config, timestamp).await?;
@@ -503,7 +503,7 @@ pub(crate) async fn dispatch(store: &WorkspaceStore, method: &str, params: Value
             let rows =
                 sqlx::query("SELECT * FROM automation_tasks ORDER BY updated_at DESC,id LIMIT ?")
                     .bind(limit + 1)
-                    .fetch_all(pool)
+                    .fetch_all(&pool)
                     .await
                     .map_err(db)?;
             let tasks = rows

@@ -681,6 +681,7 @@ fn autosave_recovery_legacy_synced_temp_still_adopts_by_timestamp() {
 #[cfg(unix)]
 mod signed_package_sidecar {
     use super::{Fixture, ID, document, sha256};
+    use futureox_design_desktop_backend::workspace::WorkspaceStore;
     use serde_json::{Value, json};
     use sqlx::{Connection, Executor, sqlite::SqliteConnection};
     use std::{
@@ -1357,5 +1358,50 @@ mod signed_package_sidecar {
             futureox_design_desktop_backend::workspace::SCHEMA_VERSION
         );
         eprintln!("MEASURE signed_upgrade reopened_revision=1 schema_retried=1");
+    }
+
+    #[tokio::test]
+    #[ignore = "mounts a private 8 MiB tmpfs; signed-package acceptance opts in"]
+    async fn autosave_recovery_live_connection_retries_after_disk_full() {
+        let volume = TinyVolume::mount();
+        let database = volume.mount.join("workspace.sqlite3");
+        let store = WorkspaceStore::open(&database).await.unwrap();
+        let saved = store
+            .commit(&document("consistent"), None, "live-create")
+            .await
+            .unwrap();
+        assert_eq!(saved.revision, 1);
+        volume.fill_until_exhausted();
+        let mut bulky = document("must-not-commit");
+        bulky["pages"][0]["name"] = serde_json::json!("n".repeat(512 * 1024));
+        let first = store
+            .commit(&bulky, Some(1), "live-full-1")
+            .await
+            .expect_err("a full volume must not report the edit as saved");
+        assert_eq!(first.code, "WORKSPACE_STORAGE_FULL", "{first:?}");
+        assert!(first.message.contains("not written"), "{}", first.message);
+        bulky["pages"][0]["name"] = serde_json::json!("n".repeat(512 * 1024));
+        let second = store
+            .commit(&bulky, Some(1), "live-full-2")
+            .await
+            .expect_err("the same live connection must stay usable after the first full write");
+        assert_eq!(second.code, "WORKSPACE_STORAGE_FULL", "{second:?}");
+        assert!(
+            !second.message.contains("transaction depth"),
+            "{}",
+            second.message
+        );
+        let current = store.read(ID, None).await.unwrap();
+        assert_eq!(current.entry.revision, 1);
+        assert_eq!(current.document["name"], "consistent");
+        volume.free_space();
+        let next = store
+            .commit(&document("after-space"), Some(1), "live-after")
+            .await
+            .expect("freeing space lets the same connection commit");
+        assert_eq!(next.revision, 2);
+        assert_eq!(next.name, "after-space");
+        store.close().await;
+        eprintln!("MEASURE live_connection full_then_commit revision=2");
     }
 }

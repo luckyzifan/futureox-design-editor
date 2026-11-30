@@ -64,6 +64,14 @@ impl BackendError {
     }
 
     pub(crate) fn io(context: &str, error: std::io::Error) -> Self {
+        // A full volume is a storage failure, not an unknown I/O fault. The
+        // desktop maps this code to the explicit "not written" notice.
+        if error.kind() == std::io::ErrorKind::StorageFull || error.raw_os_error() == Some(28) {
+            return Self::new(
+                "WORKSPACE_STORAGE_FULL",
+                format!("{context}. This change was not written and the last committed revision is unchanged: {error}"),
+            );
+        }
         Self::new("IO_ERROR", format!("{context}: {error}"))
     }
 }

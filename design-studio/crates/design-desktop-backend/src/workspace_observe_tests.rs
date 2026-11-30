@@ -72,7 +72,7 @@ async fn oracle(store: &WorkspaceStore, supplied_hash: &str, p: LocalPresence) -
     actual
 }
 async fn seed(store: &WorkspaceStore, count: usize) {
-    let mut tx = store.pool.begin().await.unwrap();
+    let mut tx = store.sqlite().await.begin().await.unwrap();
     sqlx::query("WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<?) INSERT INTO documents SELECT printf('10000000-0000-0000-0000-%012x',i),1 FROM seq").bind(count as i64).execute(&mut *tx).await.unwrap();
     sqlx::query("INSERT INTO revisions(document_id,revision,name,hash,snapshot,updated_at,deleted) SELECT id,1,'Unicode 雪 / \\ \"',printf('%064d',1),x'7b7d',1000,0 FROM documents").execute(&mut *tx).await.unwrap();
     tx.commit().await.unwrap();
@@ -115,7 +115,7 @@ async fn observe_work_counts_real_sqlite_1_1000_10000_heads() {
                     sqlx::query("UPDATE revisions SET updated_at=? WHERE document_id=?")
                         .bind(2000 + tick)
                         .bind(ID)
-                        .execute(&writer.pool)
+                        .execute(&writer.sqlite().await)
                         .await
                         .unwrap();
                 }
@@ -160,12 +160,12 @@ async fn every_serialized_field_order_and_external_writes_are_authoritative() {
         "UPDATE revisions SET deleted=0 WHERE document_id LIKE '%001'",
         "UPDATE revisions SET updated_at=1000 WHERE document_id LIKE '%001'",
     ] {
-        sqlx::query(sql).execute(&writer.pool).await.unwrap();
+        sqlx::query(sql).execute(&writer.sqlite().await).await.unwrap();
         let response = oracle(&store, &previous, presence(1)).await;
         assert_eq!(response["changed"], true);
         previous = response["viewHash"].as_str().unwrap().into();
     }
-    let mut tx = writer.pool.begin().await.unwrap();
+    let mut tx = writer.sqlite().await.begin().await.unwrap();
     sqlx::query("INSERT INTO revisions(document_id,revision,name,hash,snapshot,updated_at,deleted) SELECT document_id,2,name,hash,snapshot,updated_at,deleted FROM revisions WHERE document_id LIKE '%001'").execute(&mut *tx).await.unwrap();
     sqlx::query("UPDATE documents SET head_revision=2 WHERE id LIKE '%001'")
         .execute(&mut *tx)
@@ -179,7 +179,7 @@ async fn every_serialized_field_order_and_external_writes_are_authoritative() {
     sqlx::query(
         "UPDATE revisions SET name='old history' WHERE document_id LIKE '%001' AND revision=1",
     )
-    .execute(&writer.pool)
+    .execute(&writer.sqlite().await)
     .await
     .unwrap();
     assert_eq!(
@@ -202,7 +202,7 @@ async fn every_serialized_field_order_and_external_writes_are_authoritative() {
     );
     // Changing only the stored identity still changes the canonical view. All
     // six serialized fields have now been varied through a real SQLite writer.
-    let mut tx = writer.pool.begin().await.unwrap();
+    let mut tx = writer.sqlite().await.begin().await.unwrap();
     sqlx::query("INSERT INTO documents SELECT '10000000-0000-0000-0000-000000000003',head_revision FROM documents WHERE id=?").bind(ID).execute(&mut *tx).await.unwrap();
     sqlx::query("INSERT INTO revisions(document_id,revision,name,hash,snapshot,updated_at,deleted) SELECT '10000000-0000-0000-0000-000000000003',revision,name,hash,snapshot,updated_at,deleted FROM revisions WHERE document_id=?").bind(ID).execute(&mut *tx).await.unwrap();
     sqlx::query("DELETE FROM revisions WHERE document_id=?")
@@ -244,7 +244,7 @@ async fn presence_only_churn_expiry_and_window_limit_stay_fresh() {
     assert_eq!(a.heads_cache.lock().unwrap().work.hash_calls, 1);
     sqlx::query("UPDATE local_sessions SET updated_at=0 WHERE id=?")
         .bind(presence(2).id)
-        .execute(&b.pool)
+        .execute(&b.sqlite().await)
         .await
         .unwrap();
     assert_eq!(oracle(&a, &hash, presence(1)).await["peers"], json!([]));
@@ -286,7 +286,7 @@ async fn rollback_replay_unknown_outcome_trash_restore_and_restart() {
         .as_str()
         .unwrap()
         .to_owned();
-    let mut tx = store.pool.begin().await.unwrap();
+    let mut tx = store.sqlite().await.begin().await.unwrap();
     sqlx::query("UPDATE revisions SET name='rolled back'")
         .execute(&mut *tx)
         .await
@@ -301,7 +301,7 @@ async fn rollback_replay_unknown_outcome_trash_restore_and_restart() {
         first
     );
     assert_eq!(oracle(&store, &hash, presence(1)).await["changed"], false);
-    sqlx::query("CREATE TRIGGER fail_receipt BEFORE INSERT ON mutations WHEN new.mutation_id='fail' BEGIN SELECT RAISE(ABORT,'test rollback'); END").execute(&store.pool).await.unwrap();
+    sqlx::query("CREATE TRIGGER fail_receipt BEFORE INSERT ON mutations WHEN new.mutation_id='fail' BEGIN SELECT RAISE(ABORT,'test rollback'); END").execute(&store.sqlite().await).await.unwrap();
     assert!(
         store
             .commit(&document("failed"), Some(1), "fail")
@@ -354,10 +354,10 @@ async fn root_isolation_late_publication_and_failed_select_never_reuse_stale_dat
     a.observe_heads(old, "").unwrap(); // Delayed old query publishes after the new one.
     assert_eq!(oracle(&a, &newer.0, presence(1)).await["changed"], false);
     // The pool may replace its physical connection without replacing this store.
-    a.pool.acquire().await.unwrap().close().await.unwrap();
+    a.sqlite().await.acquire().await.unwrap().close().await.unwrap();
     assert_eq!(oracle(&a, &newer.0, presence(1)).await["changed"], false);
     sqlx::query("ALTER TABLE revisions RENAME TO revisions_unavailable")
-        .execute(&a.pool)
+        .execute(&a.sqlite().await)
         .await
         .unwrap();
     assert_eq!(
@@ -376,12 +376,12 @@ async fn bounded_cache_and_original_json_limit_and_list_limit_are_preserved() {
     let out = oracle(&store, "", presence(1)).await;
     assert_eq!(out["documents"].as_array().unwrap().len(), 10000);
     let h = out["viewHash"].as_str().unwrap();
-    sqlx::query("UPDATE revisions SET name='outside limit' WHERE document_id='10000000-0000-0000-0000-000000002711'").execute(&store.pool).await.unwrap();
+    sqlx::query("UPDATE revisions SET name='outside limit' WHERE document_id='10000000-0000-0000-0000-000000002711'").execute(&store.sqlite().await).await.unwrap();
     assert_eq!(oracle(&store, h, presence(1)).await["changed"], false);
     sqlx::query("UPDATE revisions SET name=? WHERE document_id=?")
         .bind("x".repeat(MAX_HEADS_CACHE_BYTES))
         .bind(ID)
-        .execute(&store.pool)
+        .execute(&store.sqlite().await)
         .await
         .unwrap();
     let out = oracle(&store, h, presence(1)).await;
@@ -398,7 +398,7 @@ async fn bounded_cache_and_original_json_limit_and_list_limit_are_preserved() {
     sqlx::query("UPDATE revisions SET name=? WHERE document_id=?")
         .bind("x".repeat(32 * 1024 * 1024))
         .bind(ID)
-        .execute(&store.pool)
+        .execute(&store.sqlite().await)
         .await
         .unwrap();
     assert_eq!(

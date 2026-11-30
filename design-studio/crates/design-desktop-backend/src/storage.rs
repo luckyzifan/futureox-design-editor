@@ -510,7 +510,9 @@ mod tests {
             },
         );
         let error = result.unwrap_err();
-        assert_eq!(error.code, "IO_ERROR");
+        assert_eq!(error.code, "WORKSPACE_STORAGE_FULL");
+        assert!(error.message.contains("not written"));
+        assert!(error.message.contains("unchanged"));
         assert!(error.message.contains("original retained"));
         assert!(!error.message.contains("File saved"));
         assert_eq!(fs::read(&path).unwrap(), b"original");
