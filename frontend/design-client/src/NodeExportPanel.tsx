@@ -86,6 +86,11 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
             if (setting.scale <= 64 && width <= 8192 && height <= 8192 && width * height <= 8_388_608)
               document = { ...source, rasterProfile: 'figmaSoftware' }
           }
+        } else if (format === 'png' && selectedSampling === 'document' && !source.colorManagement &&
+            (!source.rasterProfile || source.rasterProfile === 'analytic') &&
+            figReceipt(source)?.source === 'figma' && source.designSystem?.sketchContainers) {
+          const { figDocument: _, ...rest } = source.designSystem.sketchContainers
+          document = { ...source, designSystem: { ...source.designSystem, sketchContainers: rest } }
         }
         const asset=await exportImage(document,request.page,format,setting.scale,colorOutput,request.signal,target)
         if(!request.isCurrent())throw new Error('导出已取消：图层或文档已变化')

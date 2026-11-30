@@ -587,3 +587,247 @@ pub(super) fn outline_geometry(
     }
     Ok(out)
 }
+
+/// True when `network` contains an explicit zero-length straight segment
+/// between two distinct coincident vertices (`from != to`, `c1 == None`,
+/// `c2 == None`, `pos(from) == pos(to)`). In Figma's VectorNetwork topology,
+/// both endpoints have degree >= 2 (so neither receives an open endcap), while
+/// the zero-length neighbor has no tangent (so neither emits a corner join).
+pub(crate) fn has_zero_seam_edge(network: &crate::scene::Network) -> bool {
+    if network.edges.is_empty() {
+        return false;
+    }
+    let vertices: std::collections::HashMap<&str, Point> = network
+        .vertices
+        .iter()
+        .map(|v| (v.id.as_str(), v.point()))
+        .collect();
+    network.edges.iter().any(|e| {
+        e.from != e.to
+            && e.c1.is_none()
+            && e.c2.is_none()
+            && vertices
+                .get(e.from.as_str())
+                .zip(vertices.get(e.to.as_str()))
+                .is_some_and(|(a, b)| *a == *b)
+    })
+}
+
+pub(crate) fn expand_network_with_zero_seams(
+    network: &crate::scene::Network,
+    stroke: &crate::scene::Stroke,
+    flat: f64,
+    expansion: f64,
+    dilation: f64,
+) -> Result<Option<Vec<Contour>>, String> {
+    use crate::{
+        math::Transform,
+        path::{Command, Path},
+    };
+    use std::collections::{HashMap, HashSet};
+    if !has_zero_seam_edge(network) {
+        return Ok(None);
+    }
+    let vertices: HashMap<&str, Point> = network
+        .vertices
+        .iter()
+        .map(|v| (v.id.as_str(), v.point()))
+        .collect();
+    if vertices.len() != network.vertices.len() {
+        return Err("Duplicate vector vertex".into());
+    }
+    let mut full_degree: HashMap<&str, usize> = HashMap::new();
+    let mut incident: HashMap<&str, Vec<(usize, bool)>> = HashMap::new();
+    let is_zero = |e: &crate::scene::Edge| {
+        e.from != e.to
+            && e.c1.is_none()
+            && e.c2.is_none()
+            && vertices
+                .get(e.from.as_str())
+                .zip(vertices.get(e.to.as_str()))
+                .is_some_and(|(a, b)| *a == *b)
+    };
+    for (i, e) in network.edges.iter().enumerate() {
+        if !vertices.contains_key(e.from.as_str()) || !vertices.contains_key(e.to.as_str()) {
+            return Err("Missing vector vertex".into());
+        }
+        *full_degree.entry(e.from.as_str()).or_default() += 1;
+        *full_degree.entry(e.to.as_str()).or_default() += 1;
+        if !is_zero(e) {
+            incident.entry(e.from.as_str()).or_default().push((i, false));
+            incident.entry(e.to.as_str()).or_default().push((i, true));
+        }
+    }
+    let direction = |index: usize, reverse: bool| {
+        let e = &network.edges[index];
+        let (a, b, c) = if reverse {
+            (vertices[e.to.as_str()], vertices[e.from.as_str()], e.c2)
+        } else {
+            (vertices[e.from.as_str()], vertices[e.to.as_str()], e.c1)
+        };
+        let tangent = c.filter(|p| (*p - a).length() > 1e-10).unwrap_or(b) - a;
+        tangent.y.atan2(tangent.x)
+    };
+    for es in incident.values_mut() {
+        es.sort_by(|a, b| direction(a.0, a.1).total_cmp(&direction(b.0, b.1)));
+    }
+    let mut starts = Vec::new();
+    for (i, e) in network.edges.iter().enumerate() {
+        if is_zero(e) {
+            continue;
+        }
+        if incident.get(e.from.as_str()).map_or(0, Vec::len) != 2 {
+            starts.push((e.from.as_str(), (i, false)));
+        }
+    }
+    for (i, e) in network.edges.iter().enumerate() {
+        if is_zero(e) {
+            continue;
+        }
+        if incident.get(e.to.as_str()).map_or(0, Vec::len) != 2 {
+            starts.push((e.to.as_str(), (i, true)));
+        }
+    }
+    for (i, e) in network.edges.iter().enumerate() {
+        if !is_zero(e) {
+            starts.push((e.from.as_str(), (i, false)));
+        }
+    }
+    let mut used = HashSet::new();
+    let mut out = Vec::new();
+    let half_width = stroke.width * if stroke.align == "center" { 0.5 } else { 1. } + dilation;
+    for (start, mut h) in starts {
+        if used.contains(&h.0) {
+            continue;
+        }
+        let mut walk = Vec::new();
+        let mut closed = false;
+        while used.insert(h.0) {
+            walk.push(h);
+            let e = &network.edges[h.0];
+            let end = if h.1 { e.from.as_str() } else { e.to.as_str() };
+            if end == start {
+                closed = true;
+                break;
+            }
+            let Some(es) = incident.get(end) else {
+                break;
+            };
+            if es.len() != 2 {
+                break;
+            }
+            if let Some(next) = es.iter().find(|cand| !used.contains(&cand.0)) {
+                h = *next;
+            } else {
+                break;
+            }
+        }
+        if walk.iter().min_by_key(|cand| cand.0).is_some_and(|cand| cand.1) {
+            walk.reverse();
+            for cand in &mut walk {
+                cand.1 = !cand.1;
+            }
+        }
+        let first_e = &network.edges[walk[0].0];
+        let walk_start = if walk[0].1 {
+            first_e.to.as_str()
+        } else {
+            first_e.from.as_str()
+        };
+        let last_h = *walk.last().expect("nonempty walk");
+        let last_e = &network.edges[last_h.0];
+        let walk_end = if last_h.1 {
+            last_e.from.as_str()
+        } else {
+            last_e.to.as_str()
+        };
+        let mut path = Path::default();
+        for (idx, &(edge_idx, rev)) in walk.iter().enumerate() {
+            let e = &network.edges[edge_idx];
+            let (a, b, c1, c2) = if rev {
+                (vertices[e.to.as_str()], vertices[e.from.as_str()], e.c2, e.c1)
+            } else {
+                (vertices[e.from.as_str()], vertices[e.to.as_str()], e.c1, e.c2)
+            };
+            if idx == 0 {
+                path.commands.push(Command::Move(a));
+            }
+            path.commands.push(if c1.is_some() || c2.is_some() {
+                Command::Cubic(c1.unwrap_or(a), c2.unwrap_or(b), b)
+            } else {
+                Command::Line(b)
+            });
+        }
+        if closed {
+            path.commands.push(Command::Close);
+            let local = path.flatten(Transform::default(), flat)?;
+            out.extend(expand(&local, stroke, expansion, dilation)?);
+            continue;
+        }
+        let start_open = full_degree.get(walk_start).copied().unwrap_or(0) <= 1;
+        let end_open = full_degree.get(walk_end).copied().unwrap_or(0) <= 1;
+        let local = path.flatten(Transform::default(), flat)?;
+        if start_open && end_open {
+            out.extend(expand(&local, stroke, expansion, dilation)?);
+            continue;
+        }
+        let mut butt_stroke = stroke.clone();
+        butt_stroke.cap = "butt".into();
+        out.extend(expand(&local, &butt_stroke, expansion, dilation)?);
+        if stroke.dash.is_empty() && stroke.width_profile.is_empty() && half_width > 0. {
+            if let Some(contour) = local.first()
+                && contour.points.len() >= 2
+            {
+                let pts = &contour.points;
+                if start_open {
+                    emit_single_open_cap(
+                        pts[0],
+                        pts[0] - pts[1],
+                        half_width,
+                        &stroke.cap,
+                        expansion,
+                        &mut out,
+                    )?;
+                }
+                if end_open {
+                    let n = pts.len();
+                    emit_single_open_cap(
+                        pts[n - 1],
+                        pts[n - 1] - pts[n - 2],
+                        half_width,
+                        &stroke.cap,
+                        expansion,
+                        &mut out,
+                    )?;
+                }
+            }
+        }
+    }
+    Ok(Some(out))
+}
+
+fn emit_single_open_cap(
+    endpoint: Point,
+    outward_dir: Point,
+    r: f64,
+    cap: &str,
+    tolerance: f64,
+    out: &mut Vec<Contour>,
+) -> Result<(), String> {
+    match cap {
+        "round" => out.push(disk(endpoint, r, tolerance)?),
+        "square" if outward_dir.length() > 1e-10 => {
+            let t = outward_dir * (1. / outward_dir.length());
+            let n = t.normal() * r;
+            let tip = endpoint + t * r;
+            out.push(polygon(vec![
+                endpoint + n,
+                tip + n,
+                tip - n,
+                endpoint - n,
+            ]));
+        }
+        _ => {}
+    }
+    Ok(())
+}

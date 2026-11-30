@@ -90,6 +90,56 @@ pub fn region_plan(bounds: ExportBounds, scale: f64) -> Result<RegionPlan, Strin
     })
 }
 
+fn is_figma_export_document(doc: &crate::scene::Document, request: &RegionRequest) -> bool {
+    let is_fig = doc
+        .design_system
+        .as_ref()
+        .and_then(|s| s.sketch_containers.get("figDocument"))
+        .and_then(|v| v.get("source"))
+        .and_then(serde_json::Value::as_str)
+        == Some("figma");
+    if !is_fig {
+        return false;
+    }
+    let metadata = doc
+        .design_system
+        .as_ref()
+        .and_then(|s| s.sketch_containers.get("nodeMetadata"))
+        .and_then(serde_json::Value::as_object);
+    let has_sketch_binding = |id: &str| {
+        doc.nodes
+            .get(id)
+            .is_some_and(|n| n.bindings.keys().any(|k| k.starts_with("sketch")))
+            || metadata
+                .and_then(|m| m.get(id))
+                .and_then(|v| v.get("bindings"))
+                .and_then(serde_json::Value::as_object)
+                .is_some_and(|b| b.keys().any(|k| k.starts_with("sketch")))
+    };
+    fn subtree_has_sketch(
+        doc: &crate::scene::Document,
+        id: &str,
+        check: &dyn Fn(&str) -> bool,
+    ) -> bool {
+        check(id)
+            || doc
+                .nodes
+                .get(id)
+                .is_some_and(|n| n.children.iter().any(|c| subtree_has_sketch(doc, c, check)))
+    }
+    if let Some(ids) = &request.node_ids {
+        !ids.iter()
+            .any(|id| subtree_has_sketch(doc, id, &has_sketch_binding))
+    } else if let Some(page) = doc.pages.iter().find(|p| p.id == request.page_id) {
+        !page
+            .children
+            .iter()
+            .any(|id| subtree_has_sketch(doc, id, &has_sketch_binding))
+    } else {
+        true
+    }
+}
+
 impl Engine {
     /// Standalone CPU PNG export, without editor, browser or platform state.
     /// Selection changes are temporary and restored even on a rendering error.
@@ -101,6 +151,17 @@ impl Engine {
         });
         if let Some(profile) = request.raster_profile {
             value["rasterProfile"] = serde_json::to_value(profile).map_err(|e| e.to_string())?;
+        } else if self.color_settings().is_none()
+            && request.scale <= 64.
+            && plan.width <= 8192
+            && plan.height <= 8192
+            && u64::from(plan.width) * u64::from(plan.height) <= 8_388_608
+            && self.doc.as_ref().is_some_and(|doc| {
+                doc.raster_profile.unwrap_or(RasterProfile::Analytic) == RasterProfile::Analytic
+                    && is_figma_export_document(doc, request)
+            })
+        {
+            value["rasterProfile"] = serde_json::json!("figma");
         }
         let options = self.parse_options(value)?;
         let managed = self.color_settings().is_some();
