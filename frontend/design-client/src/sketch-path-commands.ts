@@ -29,13 +29,47 @@ export function closeablePath(doc: DesignDocument, selection: readonly string[])
     (edge.from === a.id && edge.to === b.id) || (edge.from === b.id && edge.to === a.id))
 }
 
+export function openablePath(doc: DesignDocument, selection: readonly string[]): boolean {
+  const node = pathNode(doc, selection)
+  if (!node || node.kind !== 'vector' || !node.network) return false
+  const { vertices, edges } = node.network
+  if (edges.length < 2 || vertices.length !== edges.length) return false
+  const adjacency = new Map<string, string[]>()
+  for (const edge of edges) {
+    if (edge.from === edge.to) return false
+    const fromList = adjacency.get(edge.from) ?? []
+    fromList.push(edge.to)
+    adjacency.set(edge.from, fromList)
+    const toList = adjacency.get(edge.to) ?? []
+    toList.push(edge.from)
+    adjacency.set(edge.to, toList)
+  }
+  if (vertices.some(vertex => (adjacency.get(vertex.id)?.length ?? 0) !== 2)) return false
+  const visited = new Set<string>()
+  const stack = [vertices[0].id]
+  while (stack.length) {
+    const id = stack.pop()!
+    if (visited.has(id)) continue
+    visited.add(id)
+    for (const neighbor of adjacency.get(id) ?? []) {
+      if (!visited.has(neighbor)) stack.push(neighbor)
+    }
+  }
+  return visited.size === vertices.length
+}
+
 export function reversiblePath(doc: DesignDocument, selection: readonly string[]): boolean {
   const node = pathNode(doc, selection)
   return !!node && node.kind === 'vector' && !!node.network?.edges.length
 }
 
+export function canOpenSelectionPath(editor: Editor): boolean {
+  return openablePath(editor.state.doc, editor.topSelection())
+}
+
 export function canCloseSelectionPath(editor: Editor): boolean {
-  return closeablePath(editor.state.doc, editor.topSelection())
+  const ids = editor.topSelection()
+  return closeablePath(editor.state.doc, ids) || openablePath(editor.state.doc, ids)
 }
 
 export function canReverseSelectionPath(editor: Editor): boolean {
@@ -69,11 +103,33 @@ export function canReverseSelectionOrder(editor: Editor): boolean {
   return canReverseSelectionPath(editor) || !!reversibleSiblingRoots(editor)
 }
 
-/** Sketch Path > Close Path: join the two open ends with one straight edge. */
+/** Sketch Path > Open Path: remove the closing segment of a single closed contour. */
+export function openSelectionPath(editor: Editor): boolean {
+  if (editor.state.busy || editor.interactionActive) return false
+  const ids = editor.topSelection()
+  if (!openablePath(editor.state.doc, ids)) return false
+  const before = editor.state.doc
+  editor.update(ids, n => {
+    if (!n.network || n.network.edges.length < 2) return
+    n.network.edges = n.network.edges.slice(0, -1)
+    if (n.network.filledFaces) {
+      const remaining = new Set(n.network.edges.map(edge => edge.id))
+      const faces = n.network.filledFaces.filter(face => face.every(id => remaining.has(id)))
+      if (faces.length) n.network.filledFaces = faces
+      else delete n.network.filledFaces
+    }
+  }, '开放路径')
+  return editor.state.doc !== before
+}
+
+/** Sketch Path > Close/Open Path: join the two open ends with one straight edge,
+ * or reopen a single closed contour when already closed. */
 export function closeSelectionPath(editor: Editor): boolean {
   if (editor.state.busy || editor.interactionActive) return false
   const ids = editor.topSelection()
-  if (!closeablePath(editor.state.doc, ids)) return false
+  if (!closeablePath(editor.state.doc, ids)) {
+    return openablePath(editor.state.doc, ids) ? openSelectionPath(editor) : false
+  }
   const network = editor.state.doc.nodes[ids[0]].network!
   const [a, b] = openEndpoints(network)
   // Continue a directed contour from its last vertex back to its first.
@@ -147,11 +203,11 @@ function directedChain(network: Network) {
 
 function plainPathStroke(layer: DesignNode) {
   if (layer.kind !== 'vector' || !layer.network || !layer.visible || layer.opacity !== 1 || layer.blend !== 'normal' ||
-      layer.children.length || layer.fills.length || layer.effects.length || layer.mask || layer.maskChain || layer.clip ||
+      layer.children.length || layer.fills.some(fill => fill.visible) || layer.effects.length || layer.mask || layer.maskChain || layer.clip ||
       layer.component || layer.instance || layer.instanceOrigin || layer.connector || layer.repeat || layer.spatial ||
-      layer.vectorGeometry || layer.vectorBrush || layer.pathOffset !== undefined || layer.sizing || layer.constraints ||
+      layer.vectorGeometry || layer.vectorBrush || layer.pathOffset !== undefined || layer.sizing ||
       layer.cornerRadius !== undefined || layer.radii.some(radius => radius !== 0) || layer.smoothing !== 0 ||
-      Object.keys(layer.bindings ?? {}).length || Object.keys(layer.styleRefs ?? {}).length ||
+      Object.keys(layer.bindings ?? {}).some(key => !key.startsWith('sketch')) || Object.keys(layer.styleRefs ?? {}).length ||
       Object.keys(layer.variableModes ?? {}).length)
     return
   const [stroke] = layer.strokes
@@ -170,8 +226,7 @@ function hasPathAttachments(doc: DesignDocument, ids: readonly string[]) {
   const hasTarget = (actions: PrototypeAction[]): boolean => actions.some(action =>
     (['navigate', 'overlay', 'scroll-to'].includes(action.kind) && hasId(action.target)) ||
     hasTarget(action.thenActions ?? []) || hasTarget(action.elseActions ?? []))
-  const metadata = doc.designSystem?.sketchContainers?.nodeMetadata as Record<string, unknown> | undefined
-  return ids.some(id => metadata?.[id] != null || doc.designSystem?.fontSources?.[id] != null) ||
+  return ids.some(id => doc.designSystem?.fontSources?.[id] != null) ||
     doc.reviews?.some(review => hasId(review.nodeId)) ||
     doc.animations?.some(clip => clip.tracks.some(track => hasId(track.nodeId))) ||
     hasId(doc.prototype?.startNode) ||
@@ -180,8 +235,8 @@ function hasPathAttachments(doc: DesignDocument, ids: readonly string[]) {
     Object.values(doc.nodes).some(node => hasId(node.connector?.from.nodeId) || hasId(node.connector?.to.nodeId))
 }
 
-function samePoint(a: Point, b: Point) {
-  return a.x === b.x && a.y === b.y
+function closePoint(a: Point, b: Point, epsilon = 1e-6) {
+  return Math.hypot(a.x - b.x, a.y - b.y) <= epsilon
 }
 
 function planJoin(editor: Editor) {
@@ -206,30 +261,60 @@ function planJoin(editor: Editor) {
   const siblings = parent?.children ?? doc.pages.find(item => item.id === page)?.children
   if (!siblings) return
   const [first, second] = ids.map(id => siblings.indexOf(id))
-  // Keep the two operands in the same paint slot relative to other layers.
-  if (first < 0 || second < 0 || Math.abs(first - second) !== 1) return
+  if (first < 0 || second < 0) return
   const bottom = doc.nodes[siblings[Math.min(first, second)]], top = doc.nodes[siblings[Math.max(first, second)]]
   const lowerStroke = plainPathStroke(bottom), upperStroke = plainPathStroke(top)
   if (!lowerStroke || !upperStroke || top.exportSettings?.length || lowerStroke.width !== upperStroke.width ||
       lowerStroke.cap !== upperStroke.cap || lowerStroke.join !== upperStroke.join ||
-      (lowerStroke.miterLimit ?? 4) !== (upperStroke.miterLimit ?? 4) || lowerStroke.paint.color !== upperStroke.paint.color)
+      (lowerStroke.miterLimit ?? 4) !== (upperStroke.miterLimit ?? 4) || lowerStroke.paint.color.toLowerCase() !== upperStroke.paint.color.toLowerCase())
     return
   const [a, b, c, d, x, y] = bottom.transform
   if (!bottom.transform.slice(0, 4).every((value, index) => value === top.transform[index])) return
-  const lower = directedChain(bottom.network!), upper = directedChain(top.network!)
-  if (!lower || !upper || bottom.network!.vertices.length + top.network!.vertices.length - 1 > 10000) return
+  const lowerScaleX = bottom.bindings?.sketchNormalizedCoordinates === 'true' ? bottom.width : 1
+  const lowerScaleY = bottom.bindings?.sketchNormalizedCoordinates === 'true' ? bottom.height : 1
+  const upperScaleX = top.bindings?.sketchNormalizedCoordinates === 'true' ? top.width : 1
+  const upperScaleY = top.bindings?.sketchNormalizedCoordinates === 'true' ? top.height : 1
+  const scaleNetwork = (network: Network, sx: number, sy: number): Network => sx === 1 && sy === 1 ? network : {
+    ...network,
+    vertices: network.vertices.map(v => ({ ...v, x: v.x * sx, y: v.y * sy })),
+    edges: network.edges.map(e => ({
+      ...e,
+      ...(e.c1 ? { c1: { x: e.c1.x * sx, y: e.c1.y * sy } } : {}),
+      ...(e.c2 ? { c2: { x: e.c2.x * sx, y: e.c2.y * sy } } : {}),
+    })),
+  }
+  const lowerNetwork = scaleNetwork(bottom.network!, lowerScaleX, lowerScaleY)
+  const upperNetwork = scaleNetwork(top.network!, upperScaleX, upperScaleY)
+  const lower = directedChain(lowerNetwork), upper = directedChain(upperNetwork)
+  if (!lower || !upper || lowerNetwork.vertices.length + upperNetwork.vertices.length > 10000) return
   const offset = apply(inverse([a, b, c, d, 0, 0]), { x: top.transform[4] - x, y: top.transform[5] - y })
   const shift = (point: Point): Point => ({ x: point.x + offset.x, y: point.y + offset.y })
-  const matches = [lower.start, lower.end].flatMap(from =>
-    [upper.start, upper.end].filter(to => samePoint(from, shift(to))).map(to => ({ from, to })))
-  if (matches.length !== 1) return
+  const coincidentMatches = [lower.start, lower.end].flatMap(from =>
+    [upper.start, upper.end].filter(to => closePoint(from, shift(to))).map(to => ({ from, to, coincident: true as const })))
+  if (coincidentMatches.length > 1) return
+  let match: { from: typeof lower.start; to: typeof upper.start; coincident: boolean } | undefined = coincidentMatches[0]
+  if (!match) {
+    let bestDistance = Infinity
+    for (const from of [lower.start, lower.end]) {
+      const worldFrom = apply(bottom.transform, from)
+      for (const to of [upper.start, upper.end]) {
+        const worldTo = apply(top.transform, to)
+        const dist = Math.hypot(worldFrom.x - worldTo.x, worldFrom.y - worldTo.y)
+        if (dist < bestDistance) {
+          bestDistance = dist
+          match = { from, to, coincident: false }
+        }
+      }
+    }
+  }
+  if (!match) return
   const handles = upper.edges.flatMap(edge => [edge.c1, edge.c2].filter((point): point is Point => point !== undefined))
-  const points = [...top.network!.vertices, ...handles]
+  const points = [...upperNetwork.vertices, ...handles]
   // Compare both control handles and anchors in the common parent space.
-  if (points.some(point => !samePoint(apply(bottom.transform, shift(point)), apply(top.transform, point))) ||
+  if (points.some(point => !closePoint(apply(bottom.transform, shift(point)), apply(top.transform, point))) ||
       hasPathAttachments(doc, ids))
     return
-  return { parentId, page, bottom, top, lower, upper, shift, match: matches[0] }
+  return { parentId, page, bottom, top, lower, upper, lowerNetwork, upperNetwork, shift, match }
 }
 
 export function canJoinSelectionPaths(editor: Editor): boolean {
@@ -245,14 +330,14 @@ function unusedId(id: string, used: Set<string>) {
 export function joinSelectionPaths(editor: Editor): boolean {
   const plan = planJoin(editor)
   if (!plan) return false
-  const { bottom, top, lower, upper, match, shift, parentId, page } = plan
-  const lowerNetwork = bottom.network!, upperNetwork = top.network!
+  const { bottom, top, lower, upper, lowerNetwork, upperNetwork, match, shift, parentId, page } = plan
   const joinedVertices = [...lowerNetwork.vertices]
   const vertexIds = new Set(joinedVertices.map(vertex => vertex.id))
-  const remapped = new Map([[match.to.id, match.from.id]])
+  const remapped = new Map<string, string>()
+  if (match.coincident) remapped.set(match.to.id, match.from.id)
   const curveModes = { ...lowerNetwork.curveModes }
   for (const vertex of upperNetwork.vertices) {
-    if (vertex.id === match.to.id) continue
+    if (match.coincident && vertex.id === match.to.id) continue
     const id = unusedId(vertex.id, vertexIds)
     remapped.set(vertex.id, id)
     joinedVertices.push({ id, ...shift(vertex) })
@@ -266,13 +351,27 @@ export function joinSelectionPaths(editor: Editor): boolean {
     id: unusedId(edge.id, edgeIds), from: remapped.get(edge.from)!, to: remapped.get(edge.to)!,
     ...(edge.c1 ? { c1: shift(edge.c1) } : {}), ...(edge.c2 ? { c2: shift(edge.c2) } : {}),
   }))
+  const bridge = match.coincident ? [] : [{
+    id: unusedId(uid(), edgeIds),
+    from: append ? lower.end.id : remapped.get(match.to.id)!,
+    to: append ? remapped.get(match.to.id)! : lower.start.id,
+  }]
   const network: Network = {
-    ...lowerNetwork, vertices: joinedVertices, edges: append ? [...lower.edges, ...mapped] : [...mapped, ...lower.edges],
+    ...lowerNetwork,
+    vertices: joinedVertices,
+    edges: append ? [...lower.edges, ...bridge, ...mapped] : [...mapped, ...bridge, ...lower.edges],
     ...(Object.keys(curveModes).length ? { curveModes } : {}),
   }
   const result = editor.change('连接路径', doc => {
     const siblings = doc.nodes[parentId]?.children ?? doc.pages.find(item => item.id === page)!.children
-    doc.nodes[bottom.id].network = network
+    const retained = doc.nodes[bottom.id]
+    retained.network = network
+    if (retained.bindings?.sketchNormalizedCoordinates) {
+      delete retained.bindings.sketchNormalizedCoordinates
+      if (!Object.keys(retained.bindings).length) delete retained.bindings
+    }
+    const metadata = doc.designSystem?.sketchContainers?.nodeMetadata as Record<string, unknown> | undefined
+    if (metadata && top.id in metadata) delete metadata[top.id]
     siblings.splice(siblings.indexOf(top.id), 1)
     delete doc.nodes[top.id]
   }, [bottom.id])

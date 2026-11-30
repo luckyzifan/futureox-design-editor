@@ -440,8 +440,11 @@ export function CanvasTextEditor({
     const weight = pending.weight ?? run?.weight ?? node.textStyle?.weight ?? 400
     const italic = Object.hasOwn(pending, 'italic') ? pending.italic : run?.italic
     const underline = Object.hasOwn(pending, 'underline') ? pending.underline : run?.underline
+    const strikethrough = Object.hasOwn(pending, 'strikethrough') ? pending.strikethrough : run?.strikethrough
     const patch: Partial<TextRun> = letter === 'b' ? { weight: weight >= 600 ? 400 : 700 }
-      : letter === 'i' ? { italic: italic ? undefined : true } : { underline: underline ? undefined : true }
+      : letter === 'i' ? { italic: italic ? undefined : true }
+      : letter === 'x' ? { strikethrough: strikethrough ? undefined : true }
+      : { underline: underline ? undefined : true }
     if (start < end) style(patch, [start, end])
     else typingStyle.current = { offset: start, patch: { ...pending, ...patch } }
   }
@@ -750,7 +753,10 @@ export function CanvasTextEditor({
           }
           const letter = e.key.toLowerCase()
           const primary = shortcutPlatform() === 'mac' ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
-          if (sketch && primary && !e.altKey && !e.shiftKey && e.nativeEvent.keyCode !== 229 && ['b', 'i', 'u'].includes(letter)) {
+          if (primary && !e.altKey && e.nativeEvent.keyCode !== 229 && (
+            (!e.shiftKey && ['b', 'i', 'u'].includes(letter)) ||
+            (e.shiftKey && letter === 'x')
+          )) {
             e.preventDefault()
             if (!e.repeat && !done.current && (!isCurrent || isCurrent())) formatShortcut(letter, e.currentTarget)
             return

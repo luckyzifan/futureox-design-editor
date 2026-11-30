@@ -40,7 +40,7 @@ describe('bounded keyboard presets', () => {
   test.each(contexts)('$profile $platform desktop=$desktop has unique chords and existing commands only', context => {
     const bindings = shortcutBindings(context)
     expect(new Set(bindings.map(binding => binding.combo)).size).toBe(bindings.length)
-    for (const binding of bindings) expect([...editorCommands, 'opacity-digit', 'toggle-lock', 'toggle-visibility', 'open-command-search', 'open-quick-insert', 'open-layer-find', 'toggle-layout-guides', 'toggle-pixel-grid', 'toggle-pixel-snapping', 'select-parent', 'open-shortcut-reference', 'keyboard-box-select', 'decrease-font-size', 'increase-font-size', 'decrease-font-weight', 'increase-font-weight', 'decrease-letter-spacing', 'increase-letter-spacing', 'decrease-line-height', 'increase-line-height', 'toggle-text-underline', 'text-bullet-list', 'text-numbered-list']).toContain(binding.command)
+    for (const binding of bindings) expect([...editorCommands, 'opacity-digit', 'toggle-lock', 'toggle-visibility', 'open-command-search', 'open-quick-insert', 'open-sketch-components', 'open-layer-find', 'toggle-layout-guides', 'toggle-pixel-grid', 'toggle-pixel-snapping', 'select-parent', 'open-shortcut-reference', 'keyboard-box-select', 'decrease-font-size', 'increase-font-size', 'decrease-font-weight', 'increase-font-weight', 'decrease-letter-spacing', 'increase-letter-spacing', 'decrease-line-height', 'increase-line-height', 'toggle-text-underline', 'text-bullet-list', 'text-numbered-list']).toContain(binding.command)
     const layoutGuides = bindings.filter(binding => binding.command === 'toggle-layout-guides').map(binding => binding.combo)
     expect(layoutGuides).toEqual(context.profile === 'figma-like' ? ['Shift+G'] : [])
     const search = bindings.filter(binding => binding.command === 'open-command-search').map(binding => binding.combo).sort()
@@ -299,6 +299,7 @@ describe('bounded keyboard presets', () => {
     expect(resolveShortcut(key('O', { code: 'KeyO', ctrlKey: true, altKey: true }), { ...context, platform: 'windows' })?.command).toBe('outline-stroke')
     expect(resolveShortcut(key('G', { code: 'KeyG', shiftKey: true }), context)?.command).toBe('toggle-layout-guides')
     expect(resolveShortcut(key('g', { code: 'KeyG', ctrlKey: true }), context)).toBeNull()
+    expect(resolveShortcut(key('g', { code: 'KeyG', ctrlKey: true }), { ...context, profile: 'sketch-like' })?.command).toBe('toggle-grid')
     expect(resolveShortcut(key('G', { code: 'KeyG', shiftKey: true, metaKey: true }), context)?.command).toBe('ungroup')
     expect(resolveShortcut(key('G', { code: 'KeyG', shiftKey: true, ctrlKey: true }), { ...context, platform: 'windows' })?.command).toBe('ungroup')
     expect(resolveShortcut(key('G', { code: 'KeyG', shiftKey: true }), { ...context, profile: 'sketch-like' })).toBeNull()

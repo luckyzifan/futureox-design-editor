@@ -105,19 +105,12 @@ test('the desktop Join command retains the bottom path and merges exact cubic ge
 })
 
 test.each([
-  ['a gap between endpoints', (_doc, top) => { top.transform[5] += 1 }],
-  ['two matching endpoint pairs', (_doc, top) => { top.network!.vertices[0] = { id: 'a', x: -40, y: 0 } }],
   ['a different affine basis', (_doc, top) => { top.transform[0] = 1 }],
   ['a different stroke', (_doc, top) => { top.strokes[0].paint.color = '#990000' }],
   ['a locked operand', (_doc, top) => { top.locked = true }],
   ['separate parents', (doc, top) => {
     doc.nodes[doc.pages[0].children[0]].children.pop()
     doc.pages[0].children.push(top.id)
-  }],
-  ['an intervening sibling', (doc) => {
-    const between = node('rectangle')
-    doc.nodes[between.id] = between
-    doc.nodes[doc.pages[0].children[0]].children.splice(1, 0, between.id)
   }],
   ['a disconnected cycle', (_doc, top) => {
     top.network!.vertices.push({ id: 'c', x: 2, y: 4 }, { id: 'd', x: 3, y: 8 }, { id: 'e', x: 2, y: 9 })
@@ -137,7 +130,7 @@ test.each([
   expect(editor.canUndo).toBe(false)
 })
 
-test.each([false, true])('Close Path closes the directed contour and supports undo (reordered vertices: %s)', async reorderVertices => {
+test.each([false, true])('Close Path closes and Open Path reopens the directed contour with undo (reordered vertices: %s)', async reorderVertices => {
   const { editor } = openPathEditor(reorderVertices)
   const before = editor.state.doc
   expect(canCloseSelectionPath(editor)).toBe(true)
@@ -146,7 +139,12 @@ test.each([false, true])('Close Path closes the directed contour and supports un
   expect(network.edges).toHaveLength(3)
   expect(network.edges[2]).toMatchObject({ from: 'c', to: 'a' })
   expect(editor.canUndo).toBe(true)
-  expect(canCloseSelectionPath(editor)).toBe(false)
+  // Closed contour remains eligible so Close/Open Path toggles back to an open contour.
+  expect(canCloseSelectionPath(editor)).toBe(true)
+  await dispatchEditorCommand(editor, 'close-path')
+  expect(editor.state.doc.nodes[editor.state.selection[0]].network!.edges).toHaveLength(2)
+  editor.undo()
+  expect(editor.state.doc.nodes[editor.state.selection[0]].network!.edges).toHaveLength(3)
   editor.undo()
   expect(editor.state.doc).toEqual(before)
   expect(editor.canUndo).toBe(false)

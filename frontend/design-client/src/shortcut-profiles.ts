@@ -5,7 +5,7 @@ import { sketchBooleanCommands, sketchBooleanCommandIds } from './sketch-boolean
 
 export type ShortcutProfile = 'figma-like' | 'sketch-like'
 export type ShortcutPlatform = 'mac' | 'windows' | 'linux'
-export type ShortcutAction = EditorCommand | 'opacity-digit' | 'toggle-lock' | 'toggle-visibility' | 'open-command-search' | 'open-quick-insert' | 'open-layer-find' | 'toggle-layout-guides' | 'toggle-pixel-grid' | 'toggle-pixel-snapping' | 'select-parent' | 'open-shortcut-reference' | 'keyboard-box-select' | 'decrease-font-size' | 'increase-font-size' | 'decrease-font-weight' | 'increase-font-weight' | 'decrease-letter-spacing' | 'increase-letter-spacing' | 'decrease-line-height' | 'increase-line-height' | 'toggle-text-underline' | 'text-bullet-list' | 'text-numbered-list'
+export type ShortcutAction = EditorCommand | 'opacity-digit' | 'toggle-lock' | 'toggle-visibility' | 'open-command-search' | 'open-quick-insert' | 'open-sketch-components' | 'open-layer-find' | 'toggle-layout-guides' | 'toggle-pixel-grid' | 'toggle-pixel-snapping' | 'select-parent' | 'open-shortcut-reference' | 'keyboard-box-select' | 'decrease-font-size' | 'increase-font-size' | 'decrease-font-weight' | 'increase-font-weight' | 'decrease-letter-spacing' | 'increase-letter-spacing' | 'decrease-line-height' | 'increase-line-height' | 'toggle-text-underline' | 'text-bullet-list' | 'text-numbered-list'
 export type ShortcutContext = { profile: ShortcutProfile; platform: ShortcutPlatform; desktop?: boolean; uiMode?: UiMode; keyboardLayout?: FigmaKeyboardLayout; figmaDraw?: boolean }
 export type ShortcutBinding = { command: ShortcutAction; combo: string; repeat?: boolean; preserveFrameContents?: true; physicalCode?: string }
 export type ShortcutKey = Pick<KeyboardEvent, 'key' | 'code' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'repeat' | 'isComposing' | 'defaultPrevented'> & { keyCode?: number; getModifierState?: (key: string) => boolean }
@@ -39,11 +39,19 @@ const common: ShortcutBinding[] = [
   { command: 'zoom-out', combo: '-', repeat: true }, { command: 'zoom-out', combo: 'Shift+-', repeat: true }, { command: 'zoom-out', combo: 'Mod+-', repeat: true },
   // Browser-safe aliases remain available in both presets.
   { command: 'zoom-100', combo: 'Shift+0' }, { command: 'zoom-fit', combo: 'Shift+1' }, { command: 'zoom-selection', combo: 'Shift+2' },
+  ...Array.from({ length: 10 }, (_, digit): ShortcutBinding => ({ command: 'opacity-digit', combo: String(digit) })),
+  { command: 'swap-fills-and-strokes', combo: 'Shift+X' },
+  { command: 'toggle-text-bold', combo: 'Mod+B' },
+  { command: 'toggle-text-italic', combo: 'Mod+I' },
+  { command: 'toggle-text-underline', combo: 'Mod+U', physicalCode: 'KeyU' },
+  { command: 'toggle-text-strikethrough', combo: 'Mod+Shift+X', physicalCode: 'KeyX' },
 ]
 const figmaBindings: ShortcutBinding[] = [
-  ...Array.from({ length: 10 }, (_, digit): ShortcutBinding => ({ command: 'opacity-digit', combo: String(digit) })),
   { command: 'copy-as-png', combo: 'Mod+Shift+C' },
   { command: 'toggle-outlines', combo: 'Mod+Shift+O' },
+  { command: 'toggle-outlines', combo: 'Shift+O' },
+  { command: 'toggle-outlines', combo: 'Mod+Y' },
+  { command: 'detach-instance', combo: 'Mod+Alt+B' },
   { command: 'toggle-pixel-grid', combo: "Shift+'", physicalCode: 'Quote' },
   { command: 'toggle-pixel-snapping', combo: "Mod+Shift+'", physicalCode: 'Quote' },
   { command: 'open-shortcut-reference', combo: 'Ctrl+Shift+/', physicalCode: 'Slash' },
@@ -69,7 +77,7 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
     (!sketchMacSelection || binding.command !== 'select-inverse'))
     .map(binding => ({ ...binding }))
   if (uiMode === 'sketch' || !uiMode && profile === 'sketch-like') {
-    for (const command of ['set-tool-brush', 'set-tool-annotate', 'set-tool-cut']) tools.delete(command)
+    for (const command of ['set-tool-brush', 'set-tool-annotate']) tools.delete(command)
   } else bindings.push(...figmaBindings)
   // Figma Design: B selects Code (the code-block tool). The same account's Draw mode still uses B for the brush.
   // https://help.figma.com/hc/en-us/articles/44193259600535-Code-layers-in-Figma-Design
@@ -106,13 +114,26 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
     tools.set('set-tool-eyedropper', platform === 'mac' ? 'Ctrl+C' : 'Shift+I')
     tools.set('set-tool-section', undefined)
     tools.set('set-tool-graphic', 'G')
+    tools.set('set-tool-rounded-rectangle', 'U')
     if (uiMode === 'sketch') {
       tools.set('set-tool-hotspot', 'I')
+      bindings.push({ command: 'open-sketch-components', combo: 'C' })
       bindings.push({ command: 'auto-pin-selection', combo: 'Shift+A' }, { command: 'auto-pin-contents', combo: 'Alt+Shift+A' })
-      bindings.push({ command: 'swap-fills-and-strokes', combo: 'Shift+X' })
       bindings.push({ command: 'toggle-sketch-borders', combo: 'Shift+B' })
       bindings.push({ command: 'toggle-sketch-fills', combo: 'Shift+F' })
       bindings.push({ command: 'select-matching', combo: 'Mod+Shift+M' })
+      bindings.push(
+        { command: 'toggle-left-sidebar', combo: 'Mod+Alt+1', physicalCode: 'Digit1' },
+        { command: 'toggle-right-inspector', combo: 'Mod+Alt+2', physicalCode: 'Digit2' },
+        { command: 'sketch-design-tab', combo: 'Mod+Shift+1', physicalCode: 'Digit1' },
+        { command: 'sketch-prototype-tab', combo: 'Mod+Shift+2', physicalCode: 'Digit2' },
+      )
+    }
+    if (platform === 'mac' || desktop) {
+      bindings.push(
+        { command: 'auto-layout', combo: 'Mod+L' },
+        { command: 'remove-auto-layout', combo: 'Mod+Alt+L' },
+      )
     }
     // Native Sketch uses Fn↑/Fn↓, reported as PageUp/PageDown.
     bindings.push(
@@ -120,10 +141,13 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
       { command: 'next-page', combo: 'PageDown' },
       { command: 'auto-layout', combo: 'Shift+S' },
       { command: 'remove-auto-layout', combo: 'Alt+Shift+S' },
+      { command: 'detach-instance', combo: 'Mod+Shift+Y' },
+      { command: 'detach-instance', combo: 'Mod+Alt+Y' },
+      { command: 'select-containing-symbol', combo: 'Shift+Escape' },
       { command: 'edit-selection', combo: 'Mod+Enter' },
       { command: 'outline-stroke', combo: 'Mod+Alt+O' },
     )
-    if (platform === 'mac') bindings.push({ command: 'toggle-pixel-grid', combo: 'Ctrl+X' })
+    if (platform === 'mac') bindings.push({ command: 'toggle-pixel-grid', combo: 'Ctrl+X' }, { command: 'toggle-grid', combo: 'Ctrl+G' })
     if (sketchMacSelection) bindings.push(
       { command: 'select-all-force', combo: 'Ctrl+Mod+A' },
       { command: 'select-all-top-level', combo: 'Mod+Shift+A' },
@@ -132,6 +156,19 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
   } else {
     bindings.push(
       { command: 'auto-layout', combo: 'Shift+A' }, { command: 'remove-auto-layout', combo: 'Alt+Shift+A' },
+      { command: 'align-left', combo: 'Alt+A' },
+      { command: 'align-right', combo: 'Alt+D' },
+      { command: 'align-top', combo: 'Alt+W' },
+      { command: 'align-bottom', combo: 'Alt+S' },
+      { command: 'align-horizontal-center', combo: 'Alt+H' },
+      { command: 'align-vertical-center', combo: 'Alt+V' },
+      { command: 'distribute-horizontal', combo: 'Ctrl+Alt+H', physicalCode: 'KeyH' },
+      { command: 'distribute-vertical', combo: 'Ctrl+Alt+V', physicalCode: 'KeyV' },
+      { command: 'tidy-selection', combo: 'Ctrl+Alt+T', physicalCode: 'KeyT' },
+      { command: 'boolean-union', combo: 'Alt+Shift+U', physicalCode: 'KeyU' },
+      { command: 'boolean-subtract', combo: 'Alt+Shift+S', physicalCode: 'KeyS' },
+      { command: 'boolean-intersect', combo: 'Alt+Shift+I', physicalCode: 'KeyI' },
+      { command: 'boolean-exclude', combo: 'Alt+Shift+E', physicalCode: 'KeyE' },
       { command: 'open-quick-insert', combo: 'Shift+I' },
       { command: 'zoom-next-frame', combo: 'N' }, { command: 'zoom-previous-frame', combo: 'Shift+N' },
       { command: 'next-page', combo: 'PageDown' }, { command: 'previous-page', combo: 'PageUp' },
@@ -184,14 +221,16 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
   }
   if (desktop) bindings.push({ command: 'ungroup', combo: 'Mod+Backspace' }, { command: 'ungroup', combo: 'Mod+Delete' })
   if (desktop) bindings.unshift({ command: 'rename', combo: 'Mod+R' }, { command: 'paste-to-replace', combo: 'Mod+Shift+R' })
-  if (platform !== 'mac') bindings.push({ command: 'redo', combo: 'Mod+Y' })
+  if (platform !== 'mac' && profile === 'sketch-like') bindings.push({ command: 'redo', combo: 'Mod+Y' })
   bindings.push({ command: 'mask-selection', combo: platform === 'mac' ? 'Mod+Ctrl+M' : 'Mod+Alt+M' })
   if (profile === 'figma-like' && platform === 'mac')
     bindings.push({ command: 'flatten', combo: 'Alt+Shift+F', physicalCode: 'KeyF' })
   if (uiMode !== 'sketch') bindings.push({ command: 'flatten', combo: 'Mod+E' })
   for (const [command, combo] of tools) if (combo) bindings.push({ command: command as EditorCommand, combo })
+  bindings.push({ command: 'set-tool-frame', combo: 'A' })
+  if (profile === 'sketch-like' && uiMode !== 'figma') bindings.push({ command: 'set-tool-hotspot', combo: 'W' })
+  if (profile === 'sketch-like' && !uiMode) bindings.push({ command: 'open-sketch-components', combo: 'C' })
   if (profile === 'figma-like') bindings.push(
-    { command: 'set-tool-frame', combo: 'A' },
     { command: 'keyboard-box-select', combo: platform === 'mac' ? 'Alt+Space' : 'Ctrl+Space', physicalCode: 'Space' },
   )
   // Figma Quick Actions and the Sketch command bar share Mod+K. S is
@@ -219,9 +258,7 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
       step('decrease-font-weight', `Mod+Alt+${less}`, lessCode), step('increase-font-weight', `Mod+Alt+${more}`, moreCode),
       step('decrease-letter-spacing', `${tracking}+${less}`, lessCode), step('increase-letter-spacing', `${tracking}+${more}`, moreCode),
       step('decrease-line-height', `Shift+Alt+${less}`, lessCode), step('increase-line-height', `Shift+Alt+${more}`, moreCode),
-      platform === 'mac'
-        ? { command: 'toggle-text-underline', combo: 'Alt+U', physicalCode: 'KeyU' }
-        : { command: 'toggle-text-underline', combo: 'Mod+U', physicalCode: 'KeyU' },
+      ...(platform === 'mac' ? [{ command: 'toggle-text-underline' as const, combo: 'Alt+U', physicalCode: 'KeyU' }] : []),
       { command: 'text-bullet-list', combo: 'Mod+Shift+8', physicalCode: 'Digit8' },
       { command: 'text-numbered-list', combo: 'Mod+Shift+7', physicalCode: 'Digit7' },
     )
@@ -274,14 +311,30 @@ function matches(event: ShortcutKey, { combo, physicalCode }: ShortcutBinding, p
   if (platform === 'mac' && alt && !/^[\x00-\x7f]+$/.test(event.key)) {
     const optionOutputs: Record<string, readonly [string, string, boolean]> = {
       '©': ['G', 'KeyG', false], 'Å': ['A', 'KeyA', true],
-      'å': ['A', 'KeyA', false], 'π': ['P', 'KeyP', false],
-      'ø': ['O', 'KeyO', false],
-      'ç': ['C', 'KeyC', false], '√': ['V', 'KeyV', false],
+      'å': ['A', 'KeyA', false], '∫': ['B', 'KeyB', false], 'ı': ['B', 'KeyB', true],
+      'ç': ['C', 'KeyC', false], 'Ç': ['C', 'KeyC', true],
+      '∂': ['D', 'KeyD', false], 'Î': ['D', 'KeyD', true],
+      '´': ['E', 'KeyE', true], 'ƒ': ['F', 'KeyF', false], 'Ï': ['F', 'KeyF', true],
+      '˙': ['H', 'KeyH', false], 'Ó': ['H', 'KeyH', true],
+      'ˆ': ['I', 'KeyI', true], '˚': ['K', 'KeyK', false],
+      '¬': ['L', 'KeyL', false], 'Ò': ['L', 'KeyL', true],
+      'µ': ['M', 'KeyM', false],
+      'ø': ['O', 'KeyO', false], 'Ø': ['O', 'KeyO', true],
+      'π': ['P', 'KeyP', false],
+      'ß': ['S', 'KeyS', false], 'Í': ['S', 'KeyS', true],
+      '†': ['T', 'KeyT', false], 'ˇ': ['T', 'KeyT', true],
+      '¨': ['U', 'KeyU', true],
+      '√': ['V', 'KeyV', false], '◊': ['V', 'KeyV', true],
+      '∑': ['W', 'KeyW', false], '„': ['W', 'KeyW', true],
+      '≈': ['X', 'KeyX', false], '˛': ['X', 'KeyX', true],
+      '¥': ['Y', 'KeyY', false], 'Á': ['Y', 'KeyY', true],
+      '¡': ['1', 'Digit1', false], '⁄': ['1', 'Digit1', true],
+      '™': ['2', 'Digit2', false], '€': ['2', 'Digit2', true],
       '“': ['[', 'BracketLeft', false], '‘': [']', 'BracketRight', false],
       '÷': ['/', 'Slash', false],
     }
     const known = optionOutputs[event.key]
-    return !!known && key.toUpperCase() === known[0] && event.code === known[1] && event.shiftKey === known[2]
+    return !!known && key.toUpperCase() === known[0] && (!event.code || event.code === known[1]) && event.shiftKey === known[2]
   }
   return false
 }

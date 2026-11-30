@@ -15,13 +15,14 @@ import type { Editor } from './engine'
 import { desktopBridge } from './desktop'
 import { assertClipboardSize as assertSize, CLIPBOARD_TEXT_PREFIX as TEXT_PREFIX, readEditorClipboard as readClipboard, writeWebGraphClipboard } from './clipboard-adapter'
 import { commitPendingEdits } from './pending-edits'
-import { blank, defaultSizing, defaultTextStyle, node, paint, container, type Bounds, type DesignNode, type DesignDocument, type Point } from './model'
+import { blank, defaultSizing, defaultTextStyle, node, paint, container, uid, type Bounds, type DesignNode, type DesignDocument, type Edge, type Network, type Point } from './model'
+import { cloneValue } from './draft'
 import { clearStyleStack } from './style-stack'
 import { lockedSelectionIds, sketchSelectionCommands } from './canvas-menu-model'
 import { fitBounds, fitSelectedBounds, zoomAt, zoomStep } from './canvas-camera'
 import { jumpFrame, jumpPage, jumpToNode, selectedTopLevelFrameBounds } from './canvas-navigation'
 import { togglePrototypeTab } from './prototype-chrome'
-import { allParents, apply, bounds, unionBounds, worldMatrix } from './geometry'
+import { allParents, around, apply, bounds, inverse, multiply, unionBounds, worldMatrix } from './geometry'
 import { selectionParentBounds } from './canvas-view'
 import { sketchAutoPin } from './sketch-auto-pin'
 import { swapSelectionPaints, toggleSketchPaintVisibility } from './sketch-paint-commands'
@@ -33,19 +34,105 @@ import { dimensionNudgeCommands, isDimensionNudgeCommand, nudgeSelectionDimensio
 import { activateDocumentFonts } from './kernel/picking'
 import { applyPasteOverPlan, planPasteOverSelection } from './paste-over-selection'
 import { getShortcutProfile } from './shortcut-preference'
-import { alignSelection, alignmentCommandIds, alignmentCommands, isAlignmentCommand, type AlignmentCommand } from './alignment-availability'
+import { alignSelection, alignmentCommandIds, alignmentCommands, isAlignmentCommand, tidySelection, type AlignmentCommand } from './alignment-availability'
 import { isSketchBooleanCommand, sketchBooleanCommands, sketchBooleanCommandIds, type SketchBooleanCommand } from './sketch-boolean-commands'
-import { closeSelectionPath, joinSelectionPaths, reverseSelectionPath } from './sketch-path-commands'
+import { closeSelectionPath, joinSelectionPaths, openSelectionPath, reverseSelectionPath } from './sketch-path-commands'
 import { flattenSelectionToBitmap, sketchConvertToOutlines } from './sketch-flatten-bitmap'
 import { componentSourceId, containingSymbolId } from './component-navigation'
+import { applyCanvasTextFormatShortcut, isCanvasRichTextToggle } from './editor-shortcuts'
 import type { ShortcutProfile } from './shortcut-profiles'
 
 import { toolForCommand, unavailableReason, TOOL_COMMANDS } from './tool-registry'
 
+const sketchRoundedRectangleEditors = new WeakSet<Editor>()
+export function isSketchRoundedRectangleMode(editor: Editor): boolean {
+  return sketchRoundedRectangleEditors.has(editor)
+}
+export function clearSketchRoundedRectangleMode(editor: Editor): void {
+  sketchRoundedRectangleEditors.delete(editor)
+}
+
+function contoursToOutlineNetwork(contours: Point[][]): Network {
+  const vertices: Network['vertices'] = []
+  const edges: Edge[] = []
+  for (const contour of contours) {
+    if (contour.length < 2) continue
+    const ids = contour.map(point => {
+      const id = uid()
+      vertices.push({ id, x: point.x, y: point.y })
+      return id
+    })
+    for (let i = 0; i < ids.length; i++) {
+      edges.push({ id: uid(), from: ids[i], to: ids[(i + 1) % ids.length] })
+    }
+  }
+  return { vertices, edges, fillRule: 'nonzero' }
+}
+
+async function outlineFigmaStrokedContainers(editor: Editor, containerIds: readonly string[]): Promise<boolean> {
+  const before = editor.state.doc
+  const epoch = editor.sessionGeneration
+  const parents = allParents(before)
+  const parent = parents.get(containerIds[0])
+  if (!parent || containerIds.some(id => parents.get(id) !== parent)) return false
+  const styles: { sourceId: string; paint: DesignNode['fills'][number] }[] = []
+  const proxyNodes: DesignNode[] = []
+  for (const id of containerIds) {
+    const source = before.nodes[id]
+    if (!source) continue
+    const visibleStrokes = source.strokes.filter(s => s.visible && s.width > 0)
+    if (!visibleStrokes.length) continue
+    for (const s of visibleStrokes) styles.push({ sourceId: id, paint: s.paint })
+    const proxy = node('rectangle', 0, 0, source.width, source.height)
+    proxy.radii = cloneValue(source.radii)
+    proxy.smoothing = source.smoothing
+    proxy.strokes = cloneValue(visibleStrokes)
+    proxy.fills = []
+    proxy.transform = worldMatrix(before, id, parents)
+    proxyNodes.push(proxy)
+  }
+  if (!styles.length) return false
+  const runGeometry = (editor as unknown as { runGeometry: (payload: unknown) => Promise<Point[][][]> }).runGeometry
+  const results = await runGeometry.call(editor, { operation: 'outline', nodes: proxyNodes })
+  if (editor.state.doc !== before || editor.sessionGeneration !== epoch) return false
+  const toParent = inverse(worldMatrix(before, parent, parents))
+  const createdBySource = new Map<string, DesignNode[]>()
+  for (const [index, contours] of results.entries()) {
+    if (!contours?.length || !styles[index]) continue
+    const { sourceId, paint: strokePaint } = styles[index]
+    const source = before.nodes[sourceId]
+    const parentContours = contours.map(ring => ring.map(p => apply(toParent, p)))
+    const flat = parentContours.flat()
+    if (!flat.length) continue
+    const box = bounds(flat)
+    const outline = node('vector', box.x, box.y, Math.max(0.01, box.width), Math.max(0.01, box.height))
+    outline.name = `${source.name} / 描边轮廓`
+    outline.network = contoursToOutlineNetwork(parentContours.map(ring => ring.map(p => ({ x: p.x - box.x, y: p.y - box.y }))))
+    outline.fills = [cloneValue(strokePaint)]
+    outline.strokes = []
+    const list = createdBySource.get(sourceId) ?? []
+    list.push(outline)
+    createdBySource.set(sourceId, list)
+  }
+  if (!createdBySource.size) return false
+  const createdIds = [...createdBySource.values()].flatMap(list => list.map(n => n.id))
+  const res = editor.change('轮廓化描边', draft => {
+    const siblings = draft.nodes[parent]?.children ?? draft.pages.find(p => p.id === parent)?.children
+    if (!siblings) return
+    for (const [sourceId, outlines] of createdBySource) {
+      if (draft.nodes[sourceId]) draft.nodes[sourceId].strokes = []
+      const at = siblings.indexOf(sourceId)
+      for (const outline of outlines) draft.nodes[outline.id] = outline
+      siblings.splice(at < 0 ? siblings.length : at + 1, 0, ...outlines.map(n => n.id))
+    }
+  }, createdIds)
+  return res.status === 'committed'
+}
+
 export type SetToolCommand = `set-tool-${string}`
 type SketchPixelCommand = 'fit-pixel-bounds' | 'round-to-pixel'
-export type EditorCommand = SketchPixelCommand | SketchBooleanCommand | AlignmentCommand | 'graphic-selection' | 'edit-frame-bounds' | 'edit-selection' | 'close-path' | 'join-paths' | 'reverse-order' | 'select-containing-symbol' | 'toggle-outlines' | 'toggle-pixel-grid' | DimensionNudgeCommand | 'copy-properties'|'paste-properties'|'paste-properties-no-corners'|'copy-fills'|'copy-strokes'|'copy-effects' | SetToolCommand | `select-${SelectionQuery}` | 'rename' | 'new-page' | 'make-grid' | 'rotate-copies' | 'set-prototype-start' | 'convert-to-hotspot' | 'remove-prototype-links' | 'frame-selection' | 'auto-layout' | 'remove-auto-layout' | 'auto-pin-contents' | 'auto-pin-selection' | 'create-component' | 'detach-instance' | 'mask-selection' | 'convert-section' | 'move-to-page' | 'copy-as-png' | 'copy-as-svg' | 'undo' | 'redo' | 'copy' | 'cut' | 'paste' | 'paste-to-replace' | 'paste-in-place' | 'paste-over-selection' | 'paste-here' | 'delete' | 'duplicate' | 'duplicate-behind' | 'group' | 'ungroup' | 'select-all' | 'select-all-force' | 'select-all-top-level' | 'zoom-in' | 'zoom-out' | 'zoom-100' | 'zoom-fit' | 'zoom-selection' | 'zoom-top-level-frame' | 'zoom-next-frame' | 'zoom-previous-frame' | 'next-page' | 'previous-page' | 'eraser-or-prototype' | 'jump-to-node' | 'center-selection' | 'fit-frame-content' | 'flip-horizontal' | 'flip-vertical' | 'bring-to-front' | 'send-to-back' | 'bring-forward' | 'send-backward' | 'lock-selection' | 'unlock-selection' | 'hide-selection' | 'show-selection' | 'outline-stroke' | 'flatten' | 'flatten-to-bitmap' | 'convert-vector' | 'remove-stroke' | 'remove-fill' | 'swap-fills-and-strokes' | 'toggle-sketch-borders' | 'toggle-sketch-fills'
-export const editorCommands: readonly EditorCommand[] = [...dimensionNudgeCommands,'fit-pixel-bounds','round-to-pixel','copy-properties','paste-properties','copy-fills','copy-strokes','copy-effects',...(['fill','stroke','effect','text','font','instance','properties','matching','inverse'] as const).map(q=>`select-${q}` as const), ...TOOL_COMMANDS.map((c) => `set-tool-${c.id.slice(9)}` as const).filter((v, i, a) => a.indexOf(v) === i), 'rename','frame-selection','auto-layout','remove-auto-layout','create-component','detach-instance','mask-selection','convert-section','move-to-page','copy-as-png','copy-as-svg','undo','redo','copy','cut','paste','paste-to-replace','paste-in-place','paste-over-selection','paste-here','delete','duplicate','group','ungroup','select-all','zoom-in','zoom-out','zoom-100','zoom-fit','zoom-selection','center-selection','flip-horizontal','flip-vertical','bring-to-front','send-to-back','bring-forward','send-backward','lock-selection','unlock-selection','hide-selection','show-selection','outline-stroke','flatten','flatten-to-bitmap','convert-vector','new-page','zoom-next-frame','zoom-previous-frame','next-page','previous-page','eraser-or-prototype','jump-to-node','fit-frame-content','graphic-selection','edit-frame-bounds','edit-selection','close-path','join-paths','reverse-order','select-containing-symbol','toggle-outlines','toggle-pixel-grid','remove-stroke','remove-fill', ...alignmentCommandIds, ...sketchBooleanCommandIds, 'zoom-top-level-frame', 'auto-pin-contents', 'auto-pin-selection', 'swap-fills-and-strokes', 'toggle-sketch-borders', 'toggle-sketch-fills', 'paste-properties-no-corners', 'duplicate-behind', 'select-all-force', 'select-all-top-level', 'make-grid', 'rotate-copies', 'set-prototype-start', 'convert-to-hotspot', 'remove-prototype-links']
+export type EditorCommand = SketchPixelCommand | SketchBooleanCommand | AlignmentCommand | 'tidy-selection' | 'rotate-180' | 'rotate-90-left' | 'rotate-90-right' | 'toggle-grid' | 'ignore-underlying-mask' | 'open-path' | 'toggle-text-bold' | 'toggle-text-italic' | 'toggle-text-strikethrough' | 'toggle-left-sidebar' | 'toggle-right-inspector' | 'sketch-design-tab' | 'sketch-prototype-tab' | 'graphic-selection' | 'edit-frame-bounds' | 'edit-selection' | 'close-path' | 'join-paths' | 'reverse-order' | 'select-containing-symbol' | 'toggle-outlines' | 'toggle-pixel-grid' | DimensionNudgeCommand | 'copy-properties'|'paste-properties'|'paste-properties-no-corners'|'copy-fills'|'copy-strokes'|'copy-effects' | SetToolCommand | `select-${SelectionQuery}` | 'rename' | 'new-page' | 'make-grid' | 'rotate-copies' | 'set-prototype-start' | 'convert-to-hotspot' | 'remove-prototype-links' | 'frame-selection' | 'auto-layout' | 'remove-auto-layout' | 'auto-pin-contents' | 'auto-pin-selection' | 'create-component' | 'detach-instance' | 'mask-selection' | 'convert-section' | 'move-to-page' | 'copy-as-png' | 'copy-as-svg' | 'undo' | 'redo' | 'copy' | 'cut' | 'paste' | 'paste-to-replace' | 'paste-in-place' | 'paste-over-selection' | 'paste-here' | 'delete' | 'duplicate' | 'duplicate-behind' | 'group' | 'ungroup' | 'select-all' | 'select-all-force' | 'select-all-top-level' | 'zoom-in' | 'zoom-out' | 'zoom-100' | 'zoom-fit' | 'zoom-selection' | 'zoom-top-level-frame' | 'zoom-next-frame' | 'zoom-previous-frame' | 'next-page' | 'previous-page' | 'eraser-or-prototype' | 'jump-to-node' | 'center-selection' | 'fit-frame-content' | 'flip-horizontal' | 'flip-vertical' | 'bring-to-front' | 'send-to-back' | 'bring-forward' | 'send-backward' | 'lock-selection' | 'unlock-selection' | 'hide-selection' | 'show-selection' | 'outline-stroke' | 'flatten' | 'flatten-to-bitmap' | 'convert-vector' | 'remove-stroke' | 'remove-fill' | 'swap-fills-and-strokes' | 'toggle-sketch-borders' | 'toggle-sketch-fills'
+export const editorCommands: readonly EditorCommand[] = [...dimensionNudgeCommands,'fit-pixel-bounds','round-to-pixel','copy-properties','paste-properties','copy-fills','copy-strokes','copy-effects',...(['fill','stroke','effect','text','font','instance','properties','matching','inverse'] as const).map(q=>`select-${q}` as const), ...TOOL_COMMANDS.map((c) => `set-tool-${c.id.slice(9)}` as const).filter((v, i, a) => a.indexOf(v) === i), 'rename','frame-selection','auto-layout','remove-auto-layout','create-component','detach-instance','mask-selection','convert-section','move-to-page','copy-as-png','copy-as-svg','undo','redo','copy','cut','paste','paste-to-replace','paste-in-place','paste-over-selection','paste-here','delete','duplicate','group','ungroup','select-all','zoom-in','zoom-out','zoom-100','zoom-fit','zoom-selection','center-selection','flip-horizontal','flip-vertical','rotate-180','rotate-90-left','rotate-90-right','bring-to-front','send-to-back','bring-forward','send-backward','lock-selection','unlock-selection','hide-selection','show-selection','outline-stroke','flatten','flatten-to-bitmap','convert-vector','new-page','zoom-next-frame','zoom-previous-frame','next-page','previous-page','eraser-or-prototype','jump-to-node','fit-frame-content','graphic-selection','edit-frame-bounds','edit-selection','close-path','open-path','join-paths','reverse-order','select-containing-symbol','toggle-outlines','toggle-pixel-grid','toggle-grid','ignore-underlying-mask','tidy-selection','toggle-text-bold','toggle-text-italic','toggle-text-strikethrough','toggle-left-sidebar','toggle-right-inspector','sketch-design-tab','sketch-prototype-tab','remove-stroke','remove-fill', ...alignmentCommandIds, ...sketchBooleanCommandIds, 'zoom-top-level-frame', 'auto-pin-contents', 'auto-pin-selection', 'swap-fills-and-strokes', 'toggle-sketch-borders', 'toggle-sketch-fills', 'paste-properties-no-corners', 'duplicate-behind', 'select-all-force', 'select-all-top-level', 'make-grid', 'rotate-copies', 'set-prototype-start', 'convert-to-hotspot', 'remove-prototype-links']
 /** Normalize the native menu/accelerator bridge at one renderer boundary.
  * Focus ownership remains in dispatchEditorCommand, not in the native host. */
 export function resolveDesktopEditorCommand(name: string): EditorCommand | undefined {
@@ -145,6 +232,10 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
     if (!editor.interactionActive) editor.set({ pixelGrid: !editor.state.pixelGrid })
     return
   }
+  if (command === 'toggle-grid') {
+    if (!editor.interactionActive) editor.set({ grid: !editor.state.grid })
+    return
+  }
   if (command === 'undo' && editor.propertyPreviewActive) { editor.undo(); action.result(ActionOutcome.cancelled, ActionReason.escape); return }
   if (editor.propertyPreviewActive && !editor.settleOwnedPropertyPreview(command.startsWith('set-tool-') ? 'tool' : 'edit')) {
     action.result(ActionOutcome.blocked, ActionReason.validation); return
@@ -152,8 +243,11 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
   if (typeof command === 'string' && command.startsWith('set-tool-')) {
     const tool = toolForCommand(command)
     if (tool) {
+      if (command === 'set-tool-rounded-rectangle') sketchRoundedRectangleEditors.add(editor)
+      else sketchRoundedRectangleEditors.delete(editor)
       const session = editor.sessionGeneration, beforeTool = editor.state.tool
       await activateTool(editor,tool as import('./engine').Tool)
+      if (editor.state.tool !== 'rectangle') sketchRoundedRectangleEditors.delete(editor)
       action.result(session !== editor.sessionGeneration ? ActionOutcome.cancelled : editor.state.tool !== beforeTool ? ActionOutcome.observed : ActionOutcome.unchanged, session !== editor.sessionGeneration ? ActionReason.staleSession : ActionReason.none)
     }
     else {
@@ -185,6 +279,14 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
     if (isAlignmentCommand(command)) {
       const { axis, mode } = alignmentCommands[command]
       alignSelection(editor, axis, mode)
+      return
+    }
+    if (command === 'tidy-selection') {
+      tidySelection(editor)
+      return
+    }
+    if (isCanvasRichTextToggle(command)) {
+      applyCanvasTextFormatShortcut(editor, command)
       return
     }
     if (isDimensionNudgeCommand(command)) {
@@ -439,6 +541,9 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       case 'close-path':
         if (interfacePreference.getSnapshot().uiMode === 'sketch') closeSelectionPath(editor)
         break
+      case 'open-path':
+        if (interfacePreference.getSnapshot().uiMode === 'sketch') openSelectionPath(editor)
+        break
       case 'join-paths':
         if (interfacePreference.getSnapshot().uiMode === 'sketch') joinSelectionPaths(editor)
         break
@@ -459,12 +564,27 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       case 'detach-instance': if (editor.state.selection.length === 1 && editor.state.doc.nodes[editor.state.selection[0]]?.instance) editor.detachInstance(); break
       case 'mask-selection': {
         const { selection } = editor.state
+        if (!selection.length || lockedSelectionIds(editor).length) break
         if (interfacePreference.getSnapshot().uiMode !== 'figma') {
-          editor.group(true)
+          if (selection.length === 1) {
+            const target = before.nodes[selection[0]]
+            if (!target || target.instanceOrigin || (!target.visible && !target.mask)) break
+            editor.updateProperties([target.id], (node, doc) => {
+              node.mask = !node.mask
+              if (node.mask) {
+                node.maskType ??= 'shape'
+                if (doc.schemaVersion < 4) doc.schemaVersion = 4
+              } else if (node.maskChain === 'start') {
+                delete node.maskChain
+              }
+            }, target.mask ? '移除蒙版' : '用作蒙版')
+          } else {
+            editor.group(true)
+          }
           break
         }
         const roots = editor.topSelection()
-        if (!selection.length || (selection.length > 1 && roots.length < 2) || lockedSelectionIds(editor).length) break
+        if (selection.length > 1 && roots.length < 2) break
         const parents = editor.parentMap(), parent = parents.get(roots[0])
         if (roots.some(id => parents.get(id) !== parent)) break
         const siblings = parent ? before.nodes[parent]?.children ?? before.pages.find(page => page.id === parent)?.children : undefined
@@ -482,6 +602,23 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
             delete node.maskChain
           }
         }, target.mask ? '移除蒙版' : '用作蒙版')
+        break
+      }
+      case 'ignore-underlying-mask': {
+        const ids = editor.topSelection().filter(id => {
+          const n = before.nodes[id]
+          return !!n && !n.instanceOrigin && !n.mask
+        })
+        if (!ids.length || lockedSelectionIds(editor).length) break
+        const enable = ids.some(id => before.nodes[id]?.maskChain !== 'break')
+        editor.updateProperties(ids, (node, doc) => {
+          if (enable) {
+            node.maskChain = 'break'
+            if (doc.schemaVersion < 4) doc.schemaVersion = 4
+          } else {
+            delete node.maskChain
+          }
+        }, enable ? '忽略底层蒙版' : '恢复底层蒙版')
         break
       }
       case 'convert-section': editor.update(editor.topSelection(), n => {
@@ -518,14 +655,27 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       case 'hide-selection': editor.update(editor.state.selection, { visible: false }, '切换可见性'); break
       case 'show-selection': editor.update(editor.state.selection, { visible: true }, '切换可见性'); break
       case 'convert-vector': editor.convert(); break
-      case 'outline-stroke':
-        if (interfacePreference.getSnapshot().uiMode === 'sketch') await sketchConvertToOutlines(editor)
-        else await editor.geometry('outline')
+      case 'outline-stroke': {
+        if (interfacePreference.getSnapshot().uiMode === 'sketch') {
+          await sketchConvertToOutlines(editor)
+        } else {
+          const ids = editor.topSelection()
+          const layers = ids.map(id => before.nodes[id]).filter(Boolean)
+          if (layers.length > 0 && layers.every(n => n.kind === 'text' && n.text.trim().length > 0)) {
+            await sketchConvertToOutlines(editor)
+          } else if (layers.length > 0 && layers.every(n => container(n) && !n.component && !n.instance && !n.componentSet && !n.instanceOrigin) &&
+                     layers.some(n => n.strokes.some(s => s.visible && s.width > 0)) && !lockedSelectionIds(editor).length) {
+            await outlineFigmaStrokedContainers(editor, ids)
+          } else {
+            await editor.geometry('outline')
+          }
+        }
         action.result(ActionOutcome.observed, ActionReason.unobserved)
         break
+      }
       case 'swap-fills-and-strokes': {
-        const { uiMode, locale } = interfacePreference.getSnapshot()
-        if (uiMode === 'sketch') swapSelectionPaints(editor, locale === 'en'
+        const { locale } = interfacePreference.getSnapshot()
+        swapSelectionPaints(editor, locale === 'en'
           ? 'Some selected layers have fills or borders that cannot be swapped.'
           : '选区包含无法交换填充与描边的图层。')
         break
@@ -572,6 +722,21 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         if (!box) break
         const horizontal = command === 'flip-horizontal'
         editor.transformSelection(horizontal ? [-1, 0, 0, 1, 2 * box.x + box.width, 0] : [1, 0, 0, -1, 0, 2 * box.y + box.height], horizontal ? '水平翻转' : '垂直翻转')
+        break
+      }
+      case 'rotate-180':
+      case 'rotate-90-left':
+      case 'rotate-90-right': {
+        const box = editor.selectionBounds()
+        if (!box || lockedSelectionIds(editor).length) break
+        const center = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+        const matrix: DesignNode['transform'] = command === 'rotate-180'
+          ? [-1, 0, 0, -1, 0, 0]
+          : command === 'rotate-90-right'
+            ? [0, 1, -1, 0, 0, 0]
+            : [0, -1, 1, 0, 0, 0]
+        const label = command === 'rotate-180' ? '旋转 180°' : command === 'rotate-90-right' ? '向右旋转 90°' : '向左旋转 90°'
+        editor.transformSelection(around(center, matrix), label)
         break
       }
       case 'select-all': editor.select(selectAllCanvasIds(editor.state.doc, editor.state.page, editor.state.selection, options.shortcutProfile ?? getShortcutProfile())); break

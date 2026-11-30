@@ -65,7 +65,7 @@ import { createPortal, flushSync } from 'react-dom'
 import { scheduleCanvasView } from './canvas-view-schedule'
 import { gridOverlayRectangles, layoutGridRectangles } from './grid-overlay'
 import { canvasDropFrame, insideParentFrame } from './canvas-drop'
-import { dispatchEditorCommand, fitEditorCamera } from './editor-commands'
+import { clearSketchRoundedRectangleMode, dispatchEditorCommand, fitEditorCamera, isSketchRoundedRectangleMode } from './editor-commands'
 import { commitPendingEdits, pendingOperationEpoch, registerPendingEdit, pendingEditsChanged } from './pending-edits'
 import { lockedSelectionIds } from './canvas-menu-model'
 import { modalOwnsKeyboard } from './modal-keyboard'
@@ -182,6 +182,21 @@ type CanvasHandleTap = {
   alt: boolean
   paired: boolean
 }
+type CanvasTitleTap = {
+  id: string
+  session: number
+  page: string
+  revision: number
+  screen: Point
+  paired: boolean
+}
+type FrameTitleEditState = {
+  id: string
+  session: number
+  page: string
+  draft: string
+  initial: string
+}
 const anchorModeLabels: Record<CurveMode, readonly [string, string]> = {
   straight: ['直线', 'Straight'],
   mirrored: ['镜像角度和长度', 'Mirror angle and length'],
@@ -245,6 +260,7 @@ type Drag = {
   originSelection: string[]
   clickSelection?: string[] | null
   alignmentReferenceClick?: string
+  frameTitleHitId?: string
   moved?: boolean
   duplicating?: boolean
   originalIds?: string[]
@@ -443,6 +459,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     if (state.frameCrop && uiMode !== 'sketch') editor.set({ frameCrop: null })
   }, [editor, state.frameCrop, uiMode])
   useEffect(() => { editor.applyPencilLayout(uiMode) }, [editor, uiMode])
+  useEffect(() => { if (state.tool !== 'rectangle') clearSketchRoundedRectangleMode(editor) }, [editor, state.tool])
   const chromeCopy = canvasText[locale]
   const blurEditActive = useRef(false)
   const exitBlurEditor = useRef(onExitBlurEdit)
@@ -764,6 +781,59 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   }, [editor])
   const [gradientKeyboardTarget, setGradientKeyboardTarget] = useState<GradientStopKeyboardTarget | null>(null)
   const handleTap = useRef<CanvasHandleTap | null>(null)
+  const titleTap = useRef<CanvasTitleTap | null>(null)
+  const [frameTitleEdit, setFrameTitleEdit] = useState<FrameTitleEditState | null>(null)
+  const frameTitleEditRef = useRef<FrameTitleEditState | null>(null)
+  frameTitleEditRef.current = frameTitleEdit
+  const frameTitleInputRef = useRef<HTMLInputElement | null>(null)
+  const ownsFrameTitleEdit = (edit: FrameTitleEditState | null): edit is FrameTitleEditState =>
+    !!edit && edit.session === editor.sessionGeneration && edit.page === state.page &&
+    !!state.doc.nodes[edit.id] && !state.doc.nodes[edit.id].locked
+  const commitFrameTitleEdit = useCallback((restoreFocus = false) => {
+    const current = frameTitleEditRef.current
+    if (!current) return true
+    frameTitleEditRef.current = null
+    setFrameTitleEdit(null)
+    if (current.session === editor.sessionGeneration && current.page === editor.state.page) {
+      const live = editor.state.doc.nodes[current.id]
+      const next = current.draft.trim()
+      if (live && !live.locked && next && next !== live.name) {
+        editor.update([current.id], { name: next }, '重命名图层')
+      }
+    }
+    if (restoreFocus) host.current?.focus({ preventScroll: true })
+    return true
+  }, [editor])
+  const cancelFrameTitleEdit = useCallback((restoreFocus = true) => {
+    if (!frameTitleEditRef.current) return
+    frameTitleEditRef.current = null
+    setFrameTitleEdit(null)
+    if (restoreFocus) host.current?.focus({ preventScroll: true })
+  }, [])
+  useEffect(() => {
+    const current = frameTitleEditRef.current
+    if (current && (current.session !== editor.sessionGeneration || current.page !== state.page || !state.doc.nodes[current.id])) {
+      frameTitleEditRef.current = null
+      setFrameTitleEdit(null)
+    }
+  }, [editor.sessionGeneration, state.page, state.doc])
+  useEffect(() => {
+    if (!frameTitleEdit) return
+    return registerPendingEdit(editor, {
+      dirty: () => {
+        const current = frameTitleEditRef.current
+        return !!current && current.draft.trim() !== current.initial && current.draft.trim().length > 0
+      },
+      commit: () => commitFrameTitleEdit(false),
+    })
+  }, [editor, !!frameTitleEdit, commitFrameTitleEdit])
+  useLayoutEffect(() => {
+    if (!frameTitleEdit) return
+    const input = frameTitleInputRef.current
+    if (!input) return
+    input.focus({ preventScroll: true })
+    input.select()
+  }, [frameTitleEdit?.id, frameTitleEdit?.session])
   const guideIndex = useRef<{ drag: Drag; rulers: boolean | undefined; ids: string; spacing: boolean;
     index: ReturnType<typeof createSmartGuidesIndex> } | null>(null)
   const releaseGuideIndex = () => { guideIndex.current?.index?.free(); guideIndex.current = null }
@@ -918,6 +988,10 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   }
   const seedForTool = (kind: ShapeCreationKind | 'graphic') => {
     const seed = createShapeSeed(kind)
+    if (kind === 'rectangle' && interfacePreference.getSnapshot().uiMode === 'sketch' && isSketchRoundedRectangleMode(editor)) {
+      seed.radii = [8, 8, 8, 8]
+      seed.name = locale === 'en' ? 'Rounded Rectangle' : '圆角矩形'
+    }
     if (kind === 'text' && interfacePreference.getSnapshot().uiMode === 'figma') {
       seed.fontSize = 12
       seed.fills[0].color = '#000000'
@@ -1882,21 +1956,16 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
           }
           return
         }
-        const ids = e.key === '=' ? [] : editor.topSelection()
-        if (ids.length) {
-          e.preventDefault()
-          if (!e.repeat) editor.update(ids, { opacity: e.key === '0' ? 1 : Number(e.key) / 10 }, '修改图层不透明度')
-          return
-        }
       }
-      if (shortcut && (isSketchBooleanCommand(shortcut.command) || isAlignmentCommand(shortcut.command))) {
+      if (shortcut && (isSketchBooleanCommand(shortcut.command) || isAlignmentCommand(shortcut.command) || shortcut.command === 'tidy-selection')) {
         if (penRef.current || drag.current || pencil.current || editor.state.tool === 'vector') e.preventDefault()
         else void dispatchEditorShortcut(editor, e, shortcutContext)
         return
       }
       // X is a momentary selection override, never a persistent tool switch.
       // Keep it out of text/IME/modal handling and don't toggle on repeats.
-      if (shortcutContext.uiMode === 'sketch' && e.key.toLowerCase() === 'x' &&
+      // In vector edit mode, X activates the Scissors (cut) tool instead.
+      if (shortcutContext.uiMode === 'sketch' && editor.state.tool !== 'vector' && e.key.toLowerCase() === 'x' &&
           !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey &&
           !drag.current && !pencil.current && !penRef.current && !editor.interactionActive && !editor.state.busy) {
         e.preventDefault(); marqueeHeld.current = true; setMarqueeKeyHeld(true); return
@@ -1926,7 +1995,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       }
       // View shortcuts must not commit an in-progress pen path.
       // Sketch shows the pixel grid with Control+X. Command+' is not that chord.
-      if ((shortcut?.command === 'toggle-layout-guides' || shortcut?.command === 'toggle-pixel-grid' || shortcut?.command === 'toggle-pixel-snapping') && !drag.current && !pencil.current) {
+      if ((shortcut?.command === 'toggle-layout-guides' || shortcut?.command === 'toggle-pixel-grid' || shortcut?.command === 'toggle-pixel-snapping' || shortcut?.command === 'toggle-grid') && !drag.current && !pencil.current) {
         void dispatchEditorShortcut(editor, e, shortcutContext)
         return
       }
@@ -1986,6 +2055,10 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       if (e.key === 'Escape' && penRef.current?.network.edges.length && (!drag.current || (drag.current.kind === 'vertex' && !drag.current.node))) {
         e.preventDefault()
         finishPen('deselect')
+        return
+      }
+      if (shortcut?.command === 'select-containing-symbol' && !drag.current && !pencil.current && !penRef.current) {
+        void dispatchEditorShortcut(editor, e, shortcutContext)
         return
       }
       if (e.key === 'Escape') {
@@ -2642,6 +2715,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       s.tool === 'select' && e.altKey && e.metaKey && ids.length > 0 && selected.length > 0 && !selectionFeedback.readOnly
     let clickSelection: string[] | null = null
     let alignmentReferenceClick: string | undefined
+    let frameTitleHitId: string | undefined
     if (e.button === 1 || space.current || s.tool === 'hand') { dragKind = 'pan'; setPanning(true); editor.hoverLayer(null, 'canvas') }
     else if (kind === 'marquee') { ids = []; setRubber({ ...p, width: 0, height: 0 }) }
     else if(!kind&&s.tool==='zoom'){dragKind='zoom';setRubber({...p,width:0,height:0})}
@@ -2654,6 +2728,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         ? target.closest('[data-frame-title]')?.getAttribute('data-frame-title') : null
       const title = frameTitleHit(s.doc,s.page,titleId)
       if(titleId&&!title){host.current?.releasePointerCapture(e.pointerId);return}
+      frameTitleHitId = title ?? undefined
       const deepChord = deepSelectChord(e, shortcutPlatform()) || s.tool === 'vector'
       const hit = title || displayedHoverHit(p, deepChord)
       const selectedNode = s.selection.length === 1 && ids.length === 1 ? s.doc.nodes[ids[0]] : null
@@ -2773,6 +2848,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       originSelection: [...s.selection],
       clickSelection, moved: false,
       alignmentReferenceClick,
+      frameTitleHitId,
       lastScreen: screen,
       lastModifiers: { shift: e.shiftKey, alt: e.altKey, ctrl: e.ctrlKey, meta: e.metaKey },
       ...(dragKind === 'move' && !moveFromAnywhere && ids.length === 1 && displayedSnapshot?.document.nodes[ids[0]] ? {
@@ -3819,6 +3895,15 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         previousTap.session === d.session && previousTap.page === d.page && previousTap.revision === revision
       handleTap.current = { id, handle, session: d.session, page: d.page, revision, screen: release, alt: e.altKey, paired }
     }
+    const previousTitleTap = titleTap.current
+    titleTap.current = null
+    if (d.frameTitleHitId && e.button === 0 && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey &&
+        !d.sampledMovement && release.x === d.screen.x && release.y === d.screen.y) {
+      const id = d.frameTitleHitId, revision = editor.state.version
+      const paired = previousTitleTap?.id === id && previousTitleTap.session === d.session &&
+        previousTitleTap.page === d.page && previousTitleTap.revision === revision
+      titleTap.current = { id, session: d.session, page: d.page, revision, screen: release, paired }
+    }
     setRubber(null)
     clearMoveGuides()
   }
@@ -4076,6 +4161,35 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
           if(e.button===0)onOpenSourcePoint?.(screenToWorld(editor.flushPendingView(),{x:e.clientX-e.currentTarget.getBoundingClientRect().left,y:e.clientY-e.currentTarget.getBoundingClientRect().top}))
           return
         }
+        const tTap = titleTap.current
+        titleTap.current = null
+        if (!devInspect && e.button === 0 && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey &&
+            ['select', 'multiselect', 'scale'].includes(editor.state.tool) && !space.current && !penRef.current &&
+            !drag.current && !editor.interactionActive && !editor.state.busy && host.current?.contains(e.target as Node)) {
+          const directTitleId = e.target instanceof Element ? e.target.closest('[data-frame-title]')?.getAttribute('data-frame-title') : null
+          const pt = screenPoint(e)
+          const tapTitleId = tTap?.paired && tTap.session === editor.sessionGeneration && tTap.page === editor.state.page &&
+            tTap.revision === editor.state.version && Math.abs(tTap.screen.x - pt.x) < 4 && Math.abs(tTap.screen.y - pt.y) < 4
+            ? tTap.id : null
+          const titleTarget = frameTitleHit(editor.state.doc, editor.state.page, directTitleId ?? tapTitleId)
+          if (titleTarget && commitPendingEdits(editor)) {
+            const targetNode = editor.state.doc.nodes[titleTarget]
+            if (targetNode && !targetNode.locked) {
+              e.preventDefault()
+              editor.select([titleTarget])
+              const nextEdit: FrameTitleEditState = {
+                id: titleTarget,
+                session: editor.sessionGeneration,
+                page: editor.state.page,
+                draft: targetNode.name,
+                initial: targetNode.name,
+              }
+              frameTitleEditRef.current = nextEdit
+              setFrameTitleEdit(nextEdit)
+              return
+            }
+          }
+        }
         if (devInspect || !displayedSnapshot || ['pencil', 'brush', 'marker', 'washi-tape', 'hand'].includes(editor.state.tool) || space.current) return
         const displayedIndex = getDisplayedIndex()
         if (!displayedIndex) return
@@ -4124,18 +4238,73 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         const result = outlined ? { id: outlined, changed } :
           editor.selectDeeper(world(e), displayedIndex, displayViewRef.current.zoom, displayedSnapshot)
         const id = result?.id
-        const n = id ? state.doc.nodes[id] : null
+        const n = id ? editor.state.doc.nodes[id] : null
         const followUp = doubleClickFollowUp(result, n, !!id && editor.topSelection().includes(id))
-        // Instance interiors are derived from the master component (imported
-        // .fig material is mostly instances). The deep-select chain stops at
-        // the instance boundary, so point the user at detach instead of a
-        // silent no-op.
         if (followUp === 'instance')
           editor.notify('实例内容由主组件派生：右键“分离实例”后即可编辑子元素', { key: 'instanceDetachHint' })
+        else if (!result?.changed && n?.instance && n.children.length > 0) editor.selectChildren()
         else if (followUp === 'edit-text' && id) setTextEdit(id)
         else if (followUp === 'edit-vector') editor.set({ tool: 'vector', editingVertex: null, editingVertices: [] })
       }}
     >
+      {ownsFrameTitleEdit(frameTitleEdit) && (() => {
+        const entry = entries.find(item => item.id === frameTitleEdit.id)
+        const label = frameTitleLabels.get(frameTitleEdit.id)
+        const anchor = worldToScreen(displayView, apply(entry?.matrix ?? worldMatrix(state.doc, frameTitleEdit.id), { x: 0, y: 0 }))
+        const left = anchor.x + (label?.offset.x ?? 0)
+        const top = anchor.y + (label?.offset.y ?? -12) - 14
+        return (
+          <input
+            ref={frameTitleInputRef}
+            type="text"
+            className="canvas-frame-title-input"
+            data-testid="canvas-frame-title-input"
+            data-frame-title-input={frameTitleEdit.id}
+            aria-label={locale === 'en' ? 'Rename frame' : '重命名画板'}
+            value={frameTitleEdit.draft}
+            style={{
+              position: 'absolute',
+              left,
+              top,
+              zIndex: 30,
+              minWidth: 96,
+              width: Math.max(96, frameTitleEdit.draft.length * 8 + 24),
+              height: 20,
+              padding: '0 4px',
+              fontSize: 11,
+              lineHeight: '18px',
+              border: `1px solid ${SELECTION_BLUE}`,
+              borderRadius: 3,
+              outline: 'none',
+              background: '#ffffff',
+              color: '#1f2329',
+            }}
+            onPointerDown={event => event.stopPropagation()}
+            onDoubleClick={event => event.stopPropagation()}
+            onChange={event => {
+              const value = event.currentTarget.value
+              setFrameTitleEdit(prev => {
+                if (!prev || prev.id !== frameTitleEdit.id) return prev
+                const updated = { ...prev, draft: value }
+                frameTitleEditRef.current = updated
+                return updated
+              })
+            }}
+            onKeyDown={event => {
+              event.stopPropagation()
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return
+              if (event.key === 'Enter') {
+                event.preventDefault()
+                commitFrameTitleEdit(true)
+              } else if (event.key === 'Escape') {
+                event.preventDefault()
+                cancelFrameTitleEdit(true)
+              }
+            }}
+            onBlur={() => commitFrameTitleEdit(false)}
+          />
+        )
+      })()}
       {state.tool==='eyedropper' && colorPick && <div className="canvas-color-tooltip" role="status" data-testid="color-sample-loupe"
         style={{ left: Math.max(8, Math.min(size.width - 240, colorPick.x + 16)), top: Math.max(8, Math.min(size.height - 78, colorPick.y + 18)) }}>
         <div className="canvas-color-grid" style={{ gridTemplateColumns: `repeat(${colorPick.span}, 1fr)`, gridTemplateRows: `repeat(${colorPick.span}, 1fr)` }}>

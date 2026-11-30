@@ -15,7 +15,7 @@ import { selectedPaintSwap } from './sketch-paint-commands'
 import { selectTopLevelCanvasIds } from './canvas-workflow-shortcuts'
 import { pageMoveRoots } from './layer-drop'
 import { componentSourceId, containingSymbolId } from './component-navigation'
-import { canCloseSelectionPath, canJoinSelectionPaths, canReverseSelectionOrder } from './sketch-path-commands'
+import { canCloseSelectionPath, canJoinSelectionPaths, canOpenSelectionPath, canReverseSelectionOrder } from './sketch-path-commands'
 import { canFlattenSelectionToBitmap, canSketchConvertToOutlines } from './sketch-flatten-bitmap'
 import { canRotateCopies } from './sketch-rotate-copies'
 import { editableFrameCrop } from './selection-properties'
@@ -76,18 +76,30 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
       : { command: 'show-selection', label: '显示图层', group: 'visibility', disabled: busy },
     { command: 'flip-horizontal', label: '水平翻转', group: 'transform', disabled: !mutable },
     { command: 'flip-vertical', label: '垂直翻转', group: 'transform', disabled: !mutable },
+    { command: 'rotate-180', label: '旋转 180°', group: 'transform', disabled: !mutable },
+    { command: 'rotate-90-left', label: '向左旋转 90°', group: 'transform', disabled: !mutable },
+    { command: 'rotate-90-right', label: '向右旋转 90°', group: 'transform', disabled: !mutable },
   )
   if (nodes.length && nodes.every((n) => !container(n) && n.kind !== 'text' && n.kind !== 'vector')) items.push({ command: 'convert-vector', label: '转换为矢量', group: 'geometry', disabled: !mutable })
   if (context.uiMode === 'sketch') {
     if (nodes.length) items.push({ command: 'outline-stroke', label: '轮廓化', group: 'geometry', disabled: !canSketchConvertToOutlines(editor) })
-  } else if (nodes.length && nodes.every((n) => !container(n) && n.kind !== 'text') && nodes.some((n) => n.strokes.some((stroke) => stroke.visible && stroke.width > 0)))
+  } else if (nodes.length &&
+             nodes.every((n) => !n.instanceOrigin && n.kind !== 'slice' && (n.kind === 'text' ? n.text.trim().length > 0 : (!n.component && !n.instance && !n.componentSet))) &&
+             nodes.some((n) => (n.kind === 'text' && n.text.trim().length > 0) || n.strokes.some((stroke) => stroke.visible && stroke.width > 0)))
     items.push({ command: 'outline-stroke', label: '轮廓化描边', group: 'geometry', disabled: !mutable || !siblings })
-  const singleFigmaMask = context.uiMode === 'figma' && nodes.length === 1 &&
+  const singleMask = nodes.length === 1 &&
     !nodes[0].instanceOrigin && (nodes[0].visible || nodes[0].mask)
   if (nodes.length) items.push({
-    command: 'mask-selection', label: singleFigmaMask && nodes[0].mask ? '移除蒙版' : '用作蒙版', group: 'geometry',
-    disabled: !mutable || !siblings || (roots.length < 2 && !singleFigmaMask),
+    command: 'mask-selection', label: singleMask && nodes[0].mask ? '移除蒙版' : '用作蒙版', group: 'geometry',
+    disabled: !mutable || !siblings || (roots.length < 2 && !singleMask),
   })
+  if (context.uiMode === 'sketch' && nodes.length) {
+    const canIgnoreMask = mutable && roots.some(id => {
+      const n = doc.nodes[id]
+      return !!n && !n.instanceOrigin && !n.mask
+    })
+    items.push({ command: 'ignore-underlying-mask', label: '忽略底层蒙版', group: 'geometry', disabled: !canIgnoreMask })
+  }
   const namingGroup = context.uiMode === 'figma' ? 'structure' : 'naming'
   if (nodes.length) items.push({ command: 'rename', label: nodes.length > 1 ? '批量重命名…' : '重命名', group: namingGroup, disabled: busy || editor.interactionActive || (nodes.length > 1 && (!mutable || nodes.some(n => n.instanceOrigin))) })
   if (nodes.length && nodes.every(n => n.kind === 'frame' && !n.component && !n.instance && !n.componentSet)) items.push({ command: 'convert-section', label: '转换为分区', group: namingGroup, disabled: !mutable })
@@ -118,7 +130,7 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
       (!container(single) && single.kind !== 'text' && single.kind !== 'slice') || single.children.length > 0)
     items.push(
       { command: 'edit-selection', label: '进入编辑', group: 'structure', disabled: !editContext },
-      { command: 'close-path', label: '闭合路径', group: 'path', disabled: !canCloseSelectionPath(editor) },
+      { command: 'close-path', label: canOpenSelectionPath(editor) ? '开放路径' : '闭合路径', group: 'path', disabled: !canCloseSelectionPath(editor) },
       { command: 'join-paths', label: '连接路径', group: 'path', disabled: !canJoinSelectionPaths(editor) },
       { command: 'reverse-order', label: '倒序', group: 'path', disabled: !canReverseSelectionOrder(editor) },
       { command: 'rotate-copies', label: '旋转副本', group: 'path', disabled: !canRotateCopies(editor) },
@@ -137,7 +149,22 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
     { command: 'redo', label: '重做', group: 'history', disabled: !editor.canRedo || busy },
   )
   const locale = interfacePreference.getSnapshot().locale
-  return items.map(item => ({ ...item, label: canvasCommandLabel(item.command, item.label, locale, nodes.length > 1, locks.some(id => !selection.includes(id))), shortcut: shortcutLabel(item.command, context), disabled: !!item.disabled || busy || editor.interactionActive }))
+  const extraEnglish: Partial<Record<EditorCommand, string>> = {
+    'rotate-180': 'Rotate 180°',
+    'rotate-90-left': 'Rotate 90° left',
+    'rotate-90-right': 'Rotate 90° right',
+    'ignore-underlying-mask': 'Ignore Underlying Mask',
+    'open-path': 'Open Path',
+    'tidy-selection': 'Tidy up',
+  }
+  return items.map(item => {
+    const label = locale === 'en' && item.command === 'close-path' && item.label === '开放路径'
+      ? 'Open Path'
+      : locale === 'en' && extraEnglish[item.command]
+        ? extraEnglish[item.command]!
+        : canvasCommandLabel(item.command, item.label, locale, nodes.length > 1, locks.some(id => !selection.includes(id)))
+    return { ...item, label, shortcut: shortcutLabel(item.command, context), disabled: !!item.disabled || busy || editor.interactionActive }
+  })
 }
 
 export function sketchSelectionCommands(editor: Editor) {
@@ -178,7 +205,7 @@ const contextOrder: EditorCommand[] = [
   'auto-layout', 'remove-auto-layout',
   'create-component', 'detach-instance',
   'hide-selection', 'show-selection', 'lock-selection', 'unlock-selection',
-  'flip-horizontal', 'flip-vertical',
+  'flip-horizontal', 'flip-vertical', 'rotate-180', 'rotate-90-left', 'rotate-90-right',
 ]
 const sketchContextOrder: EditorCommand[] = [
   'cut', 'copy', 'paste', 'paste-in-place', 'paste-to-replace', 'duplicate', 'delete',
@@ -191,7 +218,8 @@ const sketchContextOrder: EditorCommand[] = [
   'lock-selection', 'unlock-selection', 'hide-selection', 'show-selection',
   ...alignmentCommandIds,
   'make-grid', 'close-path', 'join-paths', 'reverse-order', 'rotate-copies',
-  'flip-horizontal', 'flip-vertical', 'fit-pixel-bounds', 'round-to-pixel', 'mask-selection', 'flatten', 'flatten-to-bitmap', 'convert-vector', 'outline-stroke',
+  'flip-horizontal', 'flip-vertical', 'rotate-180', 'rotate-90-left', 'rotate-90-right',
+  'fit-pixel-bounds', 'round-to-pixel', 'mask-selection', 'ignore-underlying-mask', 'flatten', 'flatten-to-bitmap', 'convert-vector', 'outline-stroke',
 ]
 const sketchLabels: Partial<Record<EditorCommand, readonly [string, string]>> = {
   'copy': ['拷贝', 'Copy'],
@@ -289,7 +317,10 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
     if (selection.length && !available.has('ungroup'))
       available.set('ungroup', { command: 'ungroup', label: '', group: 'structure', shortcut: shortcutLabel('ungroup', context) })
     return sketchContextOrder.flatMap(command => {
-      const item = available.get(command), label = sketchCommandLabel(command, locale)
+      const item = available.get(command)
+      const label = command === 'close-path' && canOpenSelectionPath(editor)
+        ? (locale === 'en' ? 'Open Path' : '开放路径')
+        : sketchCommandLabel(command, locale)
       if (!item || (command === 'detach-instance' && item.disabled)) return []
       const allowed = command === 'bring-forward' ? commands.canBringForward :
         command === 'send-backward' ? commands.canSendBackward : command === 'ungroup' ? commands.canUngroup :

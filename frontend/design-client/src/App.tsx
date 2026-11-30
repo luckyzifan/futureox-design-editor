@@ -1167,15 +1167,47 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   useEffect(() => {
     if (uiMode !== 'sketch') return
     const shortcut = (event: KeyboardEvent) => {
-      if (event.shiftKey || event.defaultPrevented || event.repeat ||
+      if (event.defaultPrevented || event.repeat ||
           event.isComposing || event.keyCode === 229 || event.getModifierState('AltGraph')) return
       const editable = shortcutTargetOwnsKeyboard(event.target)
       const componentSearchFocused = sketchComponentsVisible && event.target === sketchComponentSearch.current
       const onMac = shortcutPlatform() === 'mac'
       const primary = onMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
+      if (!editable && primary && event.shiftKey && !event.altKey && (event.code === 'Digit1' || event.code === 'Digit2')) {
+        if (!canUseSketchSelectionCommand()) return
+        if (switchSketchProperties(event.code === 'Digit2' ? 'prototype' : 'design') !== false) {
+          setShowInspector(true)
+          setUiMinimized(false)
+          setUiHidden(false)
+          event.preventDefault()
+          event.stopPropagation()
+        }
+        return
+      }
+      if (event.shiftKey) return
+      if (!editable && primary && event.altKey && (event.code === 'Digit1' || event.code === 'Digit2')) {
+        if (!canUseSketchSelectionCommand() || editor.propertyPreviewActive) return
+        if (event.code === 'Digit1') {
+          if (uiMinimized) { if (!commitPendingEdits(editor)) return; setUiMinimized(false); setShowLayers(true) }
+          else togglePanel('left')
+        } else {
+          if (uiMinimized) { if (!commitPendingEdits(editor)) return; setUiMinimized(false); setShowInspector(true) }
+          else togglePanel('right')
+        }
+        event.preventDefault()
+        event.stopPropagation()
+        return
+      }
       if ((!editable || componentSearchFocused) && onMac && event.ctrlKey && !event.metaKey && !event.altKey &&
           (event.code === 'Digit1' || event.code === 'Digit2')) {
         if (switchSketchWorkspace(event.code === 'Digit2')) {
+          event.preventDefault()
+          event.stopPropagation()
+        }
+        return
+      }
+      if (!editable && !event.metaKey && !event.ctrlKey && !event.altKey && event.code === 'KeyC') {
+        if (switchSketchWorkspace(!sketchComponentsVisible)) {
           event.preventDefault()
           event.stopPropagation()
         }
@@ -1252,7 +1284,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     }
     window.addEventListener('keydown', shortcut, true)
     return () => window.removeEventListener('keydown', shortcut, true)
-  }, [uiMode, canUseSketchSelectionCommand, replaceSketchTemplate, openSketchInsertion, switchSketchWorkspace, sketchComponentsVisible, editor, setShowInspector])
+  }, [uiMode, canUseSketchSelectionCommand, replaceSketchTemplate, openSketchInsertion, switchSketchWorkspace, sketchComponentsVisible, editor, setShowInspector, setShowLayers, showLayers, showInspector, uiMinimized, workspaceSection, activeProperties, sketchHotspotArmed])
   const saveCurrentDesign = useCallback(() => {
     if (source) {
       if (source.ready && !source.busy && !source.locked) void source.save()
