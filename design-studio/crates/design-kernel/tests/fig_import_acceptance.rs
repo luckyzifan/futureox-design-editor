@@ -1465,7 +1465,8 @@ fn figma_draw_constructs_and_uniform_grid_import_without_aborting() {
     assert_eq!(doc.nodes["fig-1-14"].layout.as_ref().unwrap().columns, 1);
     assert!(doc.nodes["fig-1-14"].layout.as_ref().unwrap().fill_rows);
 
-    // Non-uniform FLEX tracks (1fr vs 2fr) must still reject rather than collapse into equal columns.
+    // Non-uniform FLEX or FIXED tracks (1fr vs 2fr) preserve authored child geometry with a note
+    // instead of collapsing into equal columns or aborting the entire .fig import.
     let mut non_uniform = input.clone();
     non_uniform["nodeChanges"][8]["gridColumns"]["entries"] = json!([
         {"id": guid(8, 1), "position": "!"},
@@ -1475,7 +1476,19 @@ fn figma_draw_constructs_and_uniform_grid_import_without_aborting() {
         flex_track(guid(8, 1)),
         {"id": guid(8, 3), "trackSize": {"minSizing": {"type": "FLEX", "value": 2.0}, "maxSizing": {"type": "FLEX", "value": 2.0}}}
     ]);
-    let err = fig::document_from_canvas(&non_uniform, BTreeMap::new(), Vec::new()).unwrap_err();
+    let mut non_uniform_doc = fig::document_from_canvas(&non_uniform, BTreeMap::new(), Vec::new()).unwrap();
+    futureox_design_kernel::design_system::resolve(&mut non_uniform_doc).unwrap();
+    non_uniform_doc.validate().unwrap();
+    assert!(non_uniform_doc.nodes["fig-1-14"].layout.is_none());
+    let grid_note = non_uniform_doc.design_system.as_ref().unwrap().sketch_containers["nodeMetadata"]["fig-1-14"]["bindings"]["figUntranslated"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(grid_note.contains("stackMode=GRID(non-uniform tracks retained with authored child geometry)"), "{grid_note}");
+
+    // Malformed GRID without track definitions still rejects cleanly.
+    let mut malformed = input.clone();
+    malformed["nodeChanges"][8]["gridColumns"]["entries"] = json!([]);
+    let err = fig::document_from_canvas(&malformed, BTreeMap::new(), Vec::new()).unwrap_err();
     assert!(err.to_string().contains("GRID"), "{err}");
 }
 

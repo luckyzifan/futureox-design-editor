@@ -256,7 +256,96 @@ fn outer_shadow_hidden_in_fill_interior(
     node.effects
         .iter()
         .filter(|effect| effect.visible)
-        .all(|effect| matches!(effect.kind.as_str(), "shadow" | "noise"))
+        .all(|effect| {
+            (effect.kind == "shadow" && effect.effective_blend() == "normal")
+                || effect.kind == "noise"
+        })
+}
+
+fn apply_noise_surface(
+    surface: &mut Surface,
+    fx: &crate::scene::Effect,
+    m: Transform,
+    color_management: Option<crate::color::ColorSettings>,
+    compatible: bool,
+) -> Result<(), String> {
+    let inv = m.inverse_composed(surface.rect)?;
+    if let Some(np) = &fx.noise {
+        let primary = crate::color::pixel(color_management, &fx.color, fx.opacity as f32)?;
+        let secondary = match np.secondary_color.as_deref() {
+            Some(sc) => crate::color::pixel(color_management, sc, 1.)?,
+            None => Pixel::rgba(1., 1., 1., 1.),
+        };
+        let seed = np.seed.unwrap_or(7);
+        let sx = np.noise_size[0].max(0.001);
+        let sy = np.noise_size[1].max(0.001);
+        let density = np.density.clamp(0., 1.) as f32;
+        let blend_mode = crate::blend::BlendMode::from_name(fx.effective_blend());
+        for y in surface.rect.y..surface.rect.bottom() {
+            for x in surface.rect.x..surface.rect.right() {
+                let i = surface.rect.index(x, y).expect("noise");
+                let p = surface.pixels[i];
+                if p.0[3] <= 0. || density <= 0. {
+                    continue;
+                }
+                let q = inv.point(Point::new(f64::from(x) + 0.5, f64::from(y) + 0.5));
+                let cx = (q.x / sx).floor() as i32;
+                let cy = (q.y / sy).floor() as i32;
+                if density < 1. && effects::noise(cx, cy, seed ^ 0x9e37_79b9) >= density {
+                    continue;
+                }
+                let source = match np.mode.as_str() {
+                    "monotone" => {
+                        let v = effects::noise(cx, cy, seed ^ 0x517c_c1b7);
+                        primary.opacity(v * p.0[3])
+                    }
+                    "duotone" => {
+                        let sel = effects::noise(cx, cy, seed ^ 0x2c1b_3c6d);
+                        let v = 0.5 + 0.5 * effects::noise(cx, cy, seed ^ 0x517c_c1b7);
+                        let chosen = if sel < 0.5 { primary } else { secondary };
+                        chosen.opacity(v * p.0[3])
+                    }
+                    _ => {
+                        let r = effects::noise(cx, cy, seed ^ 0x1111_1111);
+                        let g = effects::noise(cx, cy, seed ^ 0x2222_2222);
+                        let b = effects::noise(cx, cy, seed ^ 0x3333_3333);
+                        Pixel::rgba(r, g, b, (fx.opacity as f32).clamp(0., 1.) * p.0[3])
+                    }
+                };
+                let source = if compatible {
+                    source.rgba8_quantized()
+                } else {
+                    source
+                };
+                surface.pixels[i] = crate::blend::over_mode(p, source, blend_mode);
+            }
+        }
+        return Ok(());
+    }
+    for y in surface.rect.y..surface.rect.bottom() {
+        for x in surface.rect.x..surface.rect.right() {
+            let i = surface.rect.index(x, y).expect("noise");
+            let p = surface.pixels[i];
+            let q = inv.point(Point::new(f64::from(x) + 0.5, f64::from(y) + 0.5));
+            let density = fx.amount.max(0.01);
+            let v = effects::noise(
+                (q.x * density).floor() as i32,
+                (q.y * density).floor() as i32,
+                7,
+            );
+            let source = Pixel::rgba(v, v, v, fx.opacity as f32 * p.0[3]);
+            surface.pixels[i] = over(
+                p,
+                if compatible {
+                    source.rgba8_quantized()
+                } else {
+                    source
+                },
+                "soft-light",
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Outer effects do not change pixels deep inside an opaque fill. A zoomed
@@ -4862,8 +4951,44 @@ impl Painter<'_> {
         self.sample = None;
         let raw_coverage = (backdrop.is_some() && coverage.is_none()).then_some(fill);
         let mut planes = layers.map(Arc::new);
+        let mut under_shadows = Vec::new();
         if !texture_passthrough && n.effects.iter().any(|e| e.visible) {
-            planes = self.apply_foreground_coverage(id, planes, &mut coverage)?;
+            (planes, under_shadows) = self.apply_foreground_coverage(id, planes, &mut coverage)?;
+        }
+        for (shadow_planes, shadow_blend) in under_shadows.iter().rev() {
+            let s_mode = crate::blend::BlendMode::from_name(shadow_blend);
+            let s_byte_opacity = self.compatible
+                && matches!(
+                    s_mode,
+                    crate::blend::BlendMode::Normal
+                        | crate::blend::BlendMode::Multiply
+                        | crate::blend::BlendMode::Screen
+                )
+                && n.opacity < 1.;
+            for sample in 0..4 {
+                let source = &shadow_planes[sample];
+                let target = &mut targets[sample];
+                let region = source.rect.intersect(target.rect);
+                for y in region.y..region.bottom() {
+                    for x in region.x..region.right() {
+                        let opacity = n.opacity as f32 * clip.map_or(1., |m| m.at(sample, x, y));
+                        let dst = target.at(x, y);
+                        if s_byte_opacity {
+                            target.pixels[target.rect.index(x, y).expect("shadow opacity composite")] =
+                                dst.over_rgba8_mode(source.at(x, y), opacity, s_mode);
+                            continue;
+                        }
+                        let src = source.at(x, y).opacity(opacity);
+                        let value = crate::blend::over_mode(dst, src, s_mode);
+                        target.pixels[target.rect.index(x, y).expect("shadow composite")] =
+                            if self.compatible {
+                                value.rgba8_quantized()
+                            } else {
+                                value
+                            };
+                    }
+                }
+            }
         }
         let blend_mode=crate::blend::BlendMode::from_name(n.composite_blend());
         // Partial opacity, including an alpha mask used as coverage, takes the
@@ -5475,13 +5600,15 @@ impl Painter<'_> {
         id: &str,
         mut planes: [Arc<Surface>; 4],
         coverage: &mut Option<[Arc<Surface>; 4]>,
-    ) -> Result<[Arc<Surface>; 4], String> {
+    ) -> Result<([Arc<Surface>; 4], Vec<([Arc<Surface>; 4], String)>), String> {
         let n = &self.doc.nodes[id];
         let m = self.prepared[id].matrix;
         let scale = m.max_scale();
         // Later drop shadows sample the content from before any shadow in this
         // chain. They stack underneath; they do not blur the previous shadow.
         let mut shadow_basis = planes.clone();
+        let separate_outer_shadows = n.has_blended_outer_shadow();
+        let mut under_shadows: Vec<([Arc<Surface>; 4], String)> = Vec::new();
         for fx in n
             .effects
             .iter()
@@ -5627,7 +5754,11 @@ impl Painter<'_> {
             } else if fx.kind == "shadow" || fx.kind == "inner-shadow" {
                 let inner = fx.kind == "inner-shadow";
                 let knock_out = n.knock_out_outer_shadow(fx);
-                let paint_alpha = if knock_out { n.shadow_paint_alpha() } else { 1. };
+                let paint_alpha = if knock_out {
+                    n.effective_shadow_paint_alpha(self.doc.color_management)
+                } else {
+                    1.
+                };
                 let shadow_radius = if !self.compatible && self.doc.color_management.is_none() {
                     n.text_shadow_radius(fx, scale)
                 } else {
@@ -5662,7 +5793,7 @@ impl Painter<'_> {
                         outputs.push(outputs[previous].clone());
                         continue;
                     }
-                    let shape = if inner { silhouette } else { source };
+                    let shape = if inner || knock_out { silhouette } else { source };
                     let sample = if pointwise { silhouette.as_ref() } else { &alpha };
                     let mut shadow = if !self.compatible {
                         effects::color_shadow_linear(
@@ -5694,8 +5825,10 @@ impl Painter<'_> {
                     // support surface is what a radius-64 export could not admit.
                     let mut output = if inner {
                         let mut output = source.try_clone()?;
-                        output.composite_unmasked(&shadow, "normal", 1.);
+                        output.composite_unmasked(&shadow, fx.effective_blend(), 1.);
                         output
+                    } else if separate_outer_shadows {
+                        shadow
                     } else {
                         shadow.composite_unmasked(source, "normal", 1.);
                         shadow
@@ -5706,9 +5839,14 @@ impl Painter<'_> {
                     outputs.push(Arc::new(output));
                 }
 
-                planes = outputs
+                let out_planes: [Arc<Surface>; 4] = outputs
                     .try_into()
                     .map_err(|_| "Invalid effect output count".to_string())?;
+                if !inner && separate_outer_shadows {
+                    under_shadows.push((out_planes, fx.effective_blend().to_owned()));
+                } else {
+                    planes = out_planes;
+                }
             } else if matches!(fx.kind.as_str(), "noise" | "texture") {
                 let mut outputs: Vec<Arc<Surface>> = Vec::new();
                 for (i, source) in planes.iter().enumerate() {
@@ -5736,33 +5874,13 @@ impl Painter<'_> {
                         source.as_ref().try_clone()?
                     };
                     if fx.kind == "noise" {
-                        let inv = m.inverse_composed(out.rect)?;
-                        for y in out.rect.y..out.rect.bottom() {
-                            for x in out.rect.x..out.rect.right() {
-                                let i = out.rect.index(x, y).expect("noise");
-                                let p = out.pixels[i];
-                                let q =
-                                    inv.point(Point::new(f64::from(x) + 0.5, f64::from(y) + 0.5));
-                                let density = fx.amount.max(0.01);
-                                let v = effects::noise(
-                                    (q.x * density).floor() as i32,
-                                    (q.y * density).floor() as i32,
-                                    7,
-                                );
-                                out.pixels[i] = {
-                                    let source = Pixel::rgba(v, v, v, fx.opacity as f32 * p.0[3]);
-                                    over(
-                                        p,
-                                        if self.compatible {
-                                            source.rgba8_quantized()
-                                        } else {
-                                            source
-                                        },
-                                        "soft-light",
-                                    )
-                                };
-                            }
-                        }
+                        apply_noise_surface(
+                            &mut out,
+                            fx,
+                            m,
+                            self.doc.color_management,
+                            self.compatible,
+                        )?;
                     }
                     if self.compatible {
                         out.quantize_rgba8();
@@ -5779,7 +5897,7 @@ impl Painter<'_> {
             }
         }
         self.stats.effect_layers += 1;
-        Ok(planes)
+        Ok((planes, under_shadows))
     }
     /// Sharp shadow input is zero outside the unpadded content. The blur still
     /// has to keep one box-pass of intermediate values outside the viewport,
@@ -6212,9 +6330,21 @@ impl Painter<'_> {
             self.stats.nodes += 1;
             return gradient.composite(target, output, clip);
         }
-        let Some((layer, backdrop_coverage)) = self.node_layer(id, target, true, output, original_target, geometric)? else {
+        let Some((layer, backdrop_coverage, under_shadows)) = self.node_layer(id, target, true, output, original_target, geometric)? else {
             return Ok(());
         };
+        for (shadow, shadow_blend) in under_shadows.iter().rev() {
+            if clip.is_none() {
+                target.composite_unmasked(shadow, shadow_blend, n.opacity as f32);
+            } else {
+                target.composite(shadow, shadow_blend, n.opacity as f32, |x, y| {
+                    clip.map_or(1., |m| m.at(x, y))
+                });
+            }
+            if self.compatible {
+                target.quantize_rgba8();
+            }
+        }
         if n.passes_backdrop() {
             target.interpolate(
                 &layer,
@@ -6272,7 +6402,7 @@ impl Painter<'_> {
         output: Option<Rect>,
         original_target: Rect,
         inherited_outline: bool,
-    ) -> Result<Option<(Surface, Option<AccountedMask>)>, String> {
+    ) -> Result<Option<(Surface, Option<AccountedMask>, Vec<(Surface, String)>)>, String> {
         let original = &self.doc.nodes[id];
         let geometric=inherited_outline || original.mask && original.mask_type.as_deref()==Some("outline");
         let outline=original.outline_mask_node(inherited_outline);
@@ -6540,8 +6670,17 @@ impl Painter<'_> {
             })?;
         }
         let mut shadow_basis: Option<Surface> = None;
-        let shares_shadow_basis = n.effects.iter().filter(|effect| effect.visible &&
-            matches!(effect.kind.as_str(), "shadow" | "inner-shadow")).take(2).count() == 2;
+        let separate_outer_shadows = apply_effects && n.has_blended_outer_shadow();
+        let mut under_shadows: Vec<(Surface, String)> = Vec::new();
+        let shares_shadow_basis = separate_outer_shadows
+            || n.effects
+                .iter()
+                .filter(|effect| {
+                    effect.visible && matches!(effect.kind.as_str(), "shadow" | "inner-shadow")
+                })
+                .take(2)
+                .count()
+                == 2;
         for fx in n.effects.iter().filter(|e| apply_effects && e.visible) {
             if crate::fidelity::sketch_gaussian_identity(self.doc, n, fx) {
                 continue;
@@ -6598,11 +6737,27 @@ impl Painter<'_> {
                     }
                     let basis = shadow_basis.as_ref().unwrap_or(&layer);
                     let knock_out = n.knock_out_outer_shadow(fx);
-                    let paint_alpha = if knock_out { n.shadow_paint_alpha() } else { 1. };
+                    let paint_alpha = if knock_out {
+                        n.effective_shadow_paint_alpha(self.doc.color_management)
+                    } else {
+                        1.
+                    };
                     let mut shadow = if paint_alpha < 1. {
                         let alpha = effects::sketch_shadow_alpha(basis, fx.radius * scale / 2., fx.spread * scale, paint_alpha)?;
                         let color = crate::color::pixel(self.doc.color_management, &fx.color, fx.opacity as f32)?;
-                        effects::color_shadow_linear(basis, &alpha, color, offset.x, offset.y, false)?
+                        if self.compatible {
+                            effects::color_shadow_rgba8(
+                                basis,
+                                &alpha,
+                                color.rgb(),
+                                color.0[3],
+                                offset.x,
+                                offset.y,
+                                false,
+                            )?
+                        } else {
+                            effects::color_shadow_linear(basis, &alpha, color, offset.x, offset.y, false)?
+                        }
                     } else if self.compatible {
                         let inner = fx.kind == "inner-shadow";
                         let alpha = self.shadow_mask(
@@ -6651,11 +6806,15 @@ impl Painter<'_> {
                         shadow.quantize_rgba8();
                     }
                     if fx.kind == "shadow" {
-                        let original = layer;
-                        layer = shadow;
-                        layer.composite_unmasked(&original, "normal", 1.);
+                        if separate_outer_shadows {
+                            under_shadows.push((shadow, fx.effective_blend().to_owned()));
+                        } else {
+                            let original = layer;
+                            layer = shadow;
+                            layer.composite_unmasked(&original, "normal", 1.);
+                        }
                     } else {
-                        layer.composite_unmasked(&shadow, "normal", 1.);
+                        layer.composite_unmasked(&shadow, fx.effective_blend(), 1.);
                     }
                 }
                 "blur" => {
@@ -6697,32 +6856,13 @@ impl Painter<'_> {
                 }
                 "noise" => {
                     shadow_basis = None;
-                    let inverse = m.inverse_composed(r)?;
-                    for y in r.y..r.bottom() {
-                        for x in r.x..r.right() {
-                            let i = r.index(x, y).expect("noise");
-                            let p = layer.pixels[i];
-                            let density = fx.amount.max(0.01);
-                            let q = inverse.point(Point::new(x as f64 + 0.5, y as f64 + 0.5));
-                            let v = effects::noise(
-                                (q.x * density).floor() as i32,
-                                (q.y * density).floor() as i32,
-                                7,
-                            );
-                            layer.pixels[i] = {
-                                let source = Pixel::rgba(v, v, v, fx.opacity as f32 * p.0[3]);
-                                over(
-                                    p,
-                                    if self.compatible {
-                                        source.rgba8_quantized()
-                                    } else {
-                                        source
-                                    },
-                                    "soft-light",
-                                )
-                            };
-                        }
-                    }
+                    apply_noise_surface(
+                        &mut layer,
+                        fx,
+                        m,
+                        self.doc.color_management,
+                        self.compatible,
+                    )?;
                 }
                 "glass" | "background-blur" => {}
                 _ => return Err(format!("Unsupported effect {}", fx.kind)),
@@ -6731,7 +6871,11 @@ impl Painter<'_> {
                 layer.quantize_rgba8();
             }
         }
-        Ok(Some((layer, progressive_backdrop.then_some(fill))))
+        Ok(Some((
+            layer,
+            progressive_backdrop.then_some(fill),
+            under_shadows,
+        )))
     }
 }
 

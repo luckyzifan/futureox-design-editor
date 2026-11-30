@@ -196,11 +196,11 @@ export function hasSchema22Features(d: DesignDocument): boolean {
   return Object.values(d.nodes).some(node => node.layout?.reverseFlow === true)
 }
 export function hasSchema37Features(d: DesignDocument): boolean {
-  const marked = (style: { wrapStyle?: unknown; truncation?: unknown } | null | undefined) =>
-    !!style && (style.wrapStyle === 'balance' || style.truncation === 'ending')
+  const marked = (style: { wrapStyle?: unknown; truncation?: unknown; maxLines?: unknown } | null | undefined) =>
+    !!style && (style.wrapStyle === 'balance' || style.truncation === 'ending' || style.maxLines !== undefined)
   return Object.values(d.nodes).some(node => marked(node.textStyle) ||
-    Object.values(node.instance?.overrides || {}).some(override => marked(override.textStyle as { wrapStyle?: unknown; truncation?: unknown } | undefined)))
-    || Object.values(d.designSystem?.styles || {}).some(style => style.kind === 'text' && marked(style.value as { wrapStyle?: unknown; truncation?: unknown }))
+    Object.values(node.instance?.overrides || {}).some(override => marked(override.textStyle as { wrapStyle?: unknown; truncation?: unknown; maxLines?: unknown } | undefined)))
+    || Object.values(d.designSystem?.styles || {}).some(style => style.kind === 'text' && marked(style.value as { wrapStyle?: unknown; truncation?: unknown; maxLines?: unknown }))
 }
 export function hasSchema33Features(d: DesignDocument): boolean {
   const listed = (style: { list?: unknown; listLevel?: unknown } | null | undefined) =>
@@ -269,6 +269,7 @@ export type Effect = {
   spread: number
   color: string
   opacity: number
+  blend?: Blend
   amount: number
   glass?: {
     bevelSize?: number
@@ -280,9 +281,16 @@ export type Effect = {
     lightIntensity: number
   }
   texture?: { noiseSize: [number, number]; clipToShape: boolean; noise?: 'figma' | 'gabor' | 'perlin' }
+  noise?: {
+    mode: 'monotone' | 'duotone' | 'multitone'
+    density: number
+    noiseSize: [number, number]
+    secondaryColor?: string
+    seed?: number
+  }
   gradientBlur?: GradientBlur
   inactiveGradientBlur?: { baseRadius: number; parameters: GradientBlur }
-  /** kiwi Effect.showShadowBehindNode. Preserved on import; shadow clipping does not branch on it yet. */
+  /** kiwi Effect.showShadowBehindNode: when false, outer shadow is knocked out inside visible fill coverage. */
   showShadowBehindNode?: boolean
 }
 export type Vertex = Point & { id: string }
@@ -498,6 +506,8 @@ export type TextStyle = {
   wrapStyle?: 'auto' | 'balance'
   /** Absent and `none` paint every line. `ending` draws a trailing ellipsis. */
   truncation?: 'none' | 'ending'
+  /** Optional line-count cap when `truncation === 'ending'` (1..10000). */
+  maxLines?: number
   align: 'start' | 'center' | 'end' | 'justify'
   direction: 'auto' | 'ltr' | 'rtl'
   /** OpenType feature toggles in harfbuzz syntax ("-liga", "kern", "ss01"). */
@@ -1125,7 +1135,8 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
         typeof style.wrap !== 'boolean' ||
         (style.wrapStyle !== undefined && style.wrapStyle !== 'auto' && style.wrapStyle !== 'balance') ||
         (style.truncation !== undefined && style.truncation !== 'none' && style.truncation !== 'ending') ||
-        (d.schemaVersion < 37 && (style.wrapStyle === 'balance' || style.truncation === 'ending')) ||
+        (style.maxLines !== undefined && (!Number.isInteger(style.maxLines) || style.maxLines < 1 || style.maxLines > 10000)) ||
+        (d.schemaVersion < 37 && (style.wrapStyle === 'balance' || style.truncation === 'ending' || style.maxLines !== undefined)) ||
         !['start', 'center', 'end', 'justify'].includes(style.align) ||
         !['top','center','bottom'].includes(style.verticalAlign ?? 'top') ||
         !['auto', 'ltr', 'rtl'].includes(style.direction) ||
@@ -1363,11 +1374,29 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
           (!e.texture ||
             (e.kind === 'texture' &&
               !e.glass &&
+              !e.noise &&
               Array.isArray(e.texture.noiseSize) &&
               e.texture.noiseSize.length === 2 &&
               e.texture.noiseSize.every((v) => finite(v, 0.001, 10000)) &&
               typeof e.texture.clipToShape === 'boolean' &&
               (e.texture.noise === undefined || ['figma', 'gabor', 'perlin'].includes(e.texture.noise)))) &&
+          (!e.noise ||
+            (isObject(e.noise) &&
+              e.kind === 'noise' &&
+              !e.glass &&
+              !e.texture &&
+              !e.gradientBlur &&
+              !e.colorControls &&
+              !e.zoomBlur &&
+              Object.keys(e.noise).every((k) => ['mode', 'density', 'noiseSize', 'secondaryColor', 'seed'].includes(k)) &&
+              ['monotone', 'duotone', 'multitone'].includes(e.noise.mode) &&
+              finite(e.noise.density, 0, 1) &&
+              Array.isArray(e.noise.noiseSize) &&
+              e.noise.noiseSize.length === 2 &&
+              e.noise.noiseSize.every((v) => finite(v, 0.001, 10000)) &&
+              (e.noise.secondaryColor === undefined || (e.noise.mode === 'duotone' && color.test(e.noise.secondaryColor))) &&
+              (e.noise.seed === undefined || (Number.isInteger(e.noise.seed) && e.noise.seed >= 0 && e.noise.seed <= 4294967295)))) &&
+          (e.blend === undefined || blendModes.includes(e.blend)) &&
           color.test(e.color),
       ) ||
       !Array.isArray(n.radii) ||

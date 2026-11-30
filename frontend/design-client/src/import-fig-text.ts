@@ -66,9 +66,15 @@ export function applyFigTextLayout(style: TextStyle, record: any, warnings?: { a
     else warnings?.add(`文字换行 ${wrap} 尚需核对`)
   }
   const truncation = record?.textTruncation
-  if (truncation !== undefined && truncation !== 'DISABLED') {
-    if (truncation === 'ENDING') style.truncation = 'ending'
-    else warnings?.add(`文字截断 ${truncation} 尚需核对`)
+  if (truncation !== undefined) {
+    if (truncation === 'DISABLED') {
+      delete style.truncation
+      delete style.maxLines
+    } else if (truncation === 'ENDING') {
+      style.truncation = 'ending'
+    } else {
+      warnings?.add(`文字截断 ${truncation} 尚需核对`)
+    }
   }
 }
 
@@ -136,8 +142,9 @@ export function importFigTextRuns(node: DesignNode, record: any, warnings: Impor
       const {r=0,g=0,b=0,a=1}=fill.color
       run.color=`color(${colorSpace} ${r} ${g} ${b} / ${a*(fill.opacity ?? 1)})`
     } else if (fill) warnings.add('文字片段非纯色填充尚需核对')
-    if (style.textDecoration === 'UNDERLINE') run.underline=true
-    if (style.textDecoration === 'STRIKETHROUGH') run.strikethrough=true
+    const effectiveDecoration = style.textDecoration ?? record.textDecoration
+    if (effectiveDecoration === 'UNDERLINE') run.underline = true
+    if (effectiveDecoration === 'STRIKETHROUGH') run.strikethrough = true
     const metricSize = Number.isFinite(style.fontSize) ? style.fontSize : node.fontSize
     const lineHeight = lineHeightMultiplier(style.lineHeight, metricSize)
     if (style.lineHeight !== undefined && (lineHeight === undefined || lineHeight < 0.1 || lineHeight > 10)) warnings.add('文字片段 lineHeight 尚需核对')
@@ -155,7 +162,35 @@ export function importFigTextRuns(node: DesignNode, record: any, warnings: Impor
     if (style.textAlignHorizontal !== undefined) warnings.add('文字片段 textAlignHorizontal 尚需核对')
     runs.push(run); previous=id
   }
-  if (runs.length) node.textRuns=runs
+  if (runs.length && (record.textDecoration === 'UNDERLINE' || record.textDecoration === 'STRIKETHROUGH')) {
+    const baseFlags = record.textDecoration === 'UNDERLINE' ? { underline: true } : { strikethrough: true }
+    const withGaps: TextRun[] = []
+    const remappedFonts: Record<string, string> = {}
+    const remappedDigests: Record<string, string> = {}
+    let cursor = 0
+    for (let i = 0; i < runs.length; i++) {
+      const run = runs[i]
+      if (cursor < run.start) {
+        withGaps.push({ start: cursor, end: run.start, ...baseFlags })
+      }
+      const nextIndex = String(withGaps.length)
+      const oldIndex = String(i)
+      if (fonts[oldIndex]) remappedFonts[nextIndex] = fonts[oldIndex]
+      if (runDigests[oldIndex]) remappedDigests[nextIndex] = runDigests[oldIndex]
+      withGaps.push(run)
+      cursor = run.end
+    }
+    if (cursor < node.text.length) {
+      withGaps.push({ start: cursor, end: node.text.length, ...baseFlags })
+    }
+    node.textRuns = withGaps
+    for (const k of Object.keys(fonts)) delete fonts[k]
+    Object.assign(fonts, remappedFonts)
+    for (const k of Object.keys(runDigests)) delete runDigests[k]
+    Object.assign(runDigests, remappedDigests)
+  } else if (runs.length) {
+    node.textRuns = runs
+  }
   const style = fontName(record.fontName)
   const digest = digests.get(fontKey(record.fontName))
   return {
@@ -228,8 +263,7 @@ export function importFigTextExtras(node: DesignNode, record: any, warnings: Imp
     }
     return
   }
-  if (node.textRuns?.length) warnings.add(`文字装饰 ${decoration} 与片段样式并存，节点级装饰未叠加`)
-  else node.textRuns = [{
+  if (!node.textRuns?.length) node.textRuns = [{
     start: 0,
     end: node.text.length,
     ...(decoration === 'UNDERLINE' ? { underline: true } : { strikethrough: true }),
@@ -395,7 +429,11 @@ export function importFigTextLists(node: { text: string; textStyle?: TextStyle; 
     } else if (url !== undefined) noteOnce(warnings, seen, 'hyperlink.url is empty and was not applied')
   }
   if (record?.maxLines !== undefined) {
-    if (typeof record.maxLines === 'number' && Number.isInteger(record.maxLines) && record.maxLines > 0) {
+    if (typeof record.maxLines === 'number' && Number.isInteger(record.maxLines) && record.maxLines >= 1 && record.maxLines <= 10000 && style.truncation === 'ending') {
+      style.maxLines = record.maxLines
+    } else if (record.maxLines === 0) {
+      delete style.maxLines
+    } else if (typeof record.maxLines === 'number' && Number.isInteger(record.maxLines) && record.maxLines > 0) {
       noteOnce(warnings, seen, `maxLines=${record.maxLines} is not applied; the full string stays editable`)
     } else if (typeof record.maxLines === 'number' && record.maxLines < 0) {
       noteOnce(warnings, seen, `maxLines=${record.maxLines} is not applied`)

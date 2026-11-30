@@ -470,10 +470,10 @@ function applyText(fields: Record<string, unknown>, override: any, target: { tex
     ? fields.textRuns as import('./model').TextRun[]
     : typeof fields.text === 'string' ? undefined : target?.textRuns?.map((run: import('./model').TextRun) => ({ ...run }))
   const probe = { text, textStyle: style, textRuns: runs }
-  const beforeList = `${style.list ?? ''}:${style.listLevel ?? ''}`
+  const beforeList = `${style.list ?? ''}:${style.listLevel ?? ''}:${style.maxLines ?? ''}`
   const beforeRuns = JSON.stringify(runs ?? null)
   importFigTextLists(probe, override, warnings)
-  if (`${style.list ?? ''}:${style.listLevel ?? ''}` !== beforeList) changed = true
+  if (`${style.list ?? ''}:${style.listLevel ?? ''}:${style.maxLines ?? ''}` !== beforeList) changed = true
   if (JSON.stringify(probe.textRuns ?? null) !== beforeRuns && probe.textRuns) fields.textRuns = probe.textRuns
   if(changed) fields.textStyle = style
 }

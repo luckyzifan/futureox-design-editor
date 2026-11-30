@@ -1534,3 +1534,100 @@ async fn isolating_gradient_group_opacity_matches_cpu_on_real_gpu() {
     })).unwrap();
     assert_parity(&mut gpu, &document, &options);
 }
+
+#[tokio::test]
+#[cfg_attr(not(feature = "hardware-tests"), ignore = "requires actual GPU host")]
+async fn figma_crop_shadow_behind_noise_and_effect_blends_match_cpu_on_real_gpu() {
+    use base64::Engine as _;
+    let mut gpu = NativeGpu::new(Backends::PRIMARY).await.unwrap();
+    let mut png_bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut png_bytes, 2, 2);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        writer
+            .write_image_data(&[
+                255, 0, 0, 255, 0, 255, 0, 255,
+                0, 0, 255, 255, 255, 255, 0, 255,
+            ])
+            .unwrap();
+    }
+    let data_uri = format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(&png_bytes)
+    );
+    let document = json!({
+        "schemaVersion": 13,
+        "id": "issue-1526-gpu",
+        "name": "issue 1526 gpu parity",
+        "pages": [{"id": "p", "name": "Page", "background": "#e8edf5", "children": ["bg", "crop_card", "shadow_knockout", "shadow_behind", "noisy"]}],
+        "nodes": {
+            "bg": {
+                "id": "bg", "kind": "rectangle", "transform": [1, 0, 0, 1, 8, 8], "width": 160, "height": 96,
+                "fills": [{"kind": "linear", "color": "#000000", "angle": 35, "opacity": 1, "stops": [
+                    {"offset": 0, "color": "#4477dd"},
+                    {"offset": 1, "color": "#dd7744"}
+                ]}]
+            },
+            "crop_card": {
+                "id": "crop_card", "kind": "rectangle", "transform": [1, 0, 0, 1, 14, 14], "width": 32, "height": 32,
+                "fills": [{"kind": "image", "color": "#ffffff", "image": data_uri, "fit": "stretch", "transform": [2, 0, 0, 2, -1, -1]}]
+            },
+            "shadow_knockout": {
+                "id": "shadow_knockout", "kind": "rectangle", "transform": [1, 0, 0, 1, 56, 14], "width": 36, "height": 36,
+                "radii": [8, 8, 8, 8],
+                "fills": [{"kind": "solid", "color": "color(srgb 1 1 1 / 0.25)", "opacity": 1}],
+                "effects": [{
+                    "kind": "shadow", "x": 4, "y": 5, "radius": 6, "spread": 1,
+                    "color": "color(srgb 0.08 0.12 0.31 / 1)", "opacity": 0.75, "blend": "multiply",
+                    "showShadowBehindNode": false, "visible": true
+                }]
+            },
+            "shadow_behind": {
+                "id": "shadow_behind", "kind": "rectangle", "transform": [1, 0, 0, 1, 108, 14], "width": 36, "height": 36,
+                "radii": [8, 8, 8, 8],
+                "fills": [{"kind": "solid", "color": "color(srgb 1 1 1 / 0.25)", "opacity": 1}],
+                "effects": [{
+                    "kind": "shadow", "x": 4, "y": 5, "radius": 6, "spread": 1,
+                    "color": "color(srgb 0.08 0.12 0.31 / 1)", "opacity": 0.75, "blend": "multiply",
+                    "showShadowBehindNode": true, "visible": true
+                }]
+            },
+            "noisy": {
+                "id": "noisy", "kind": "rectangle", "transform": [1, 0, 0, 1, 24, 58], "width": 120, "height": 38,
+                "radii": [6, 6, 6, 6],
+                "fills": [{"kind": "solid", "color": "#5577aa", "opacity": 1}],
+                "effects": [
+                    {
+                        "kind": "inner-shadow", "x": 2, "y": 2, "radius": 4, "spread": 0,
+                        "color": "#ffffff", "opacity": 0.5, "blend": "screen", "visible": true
+                    },
+                    {
+                        "kind": "noise", "radius": 1, "color": "color(srgb 1 0.86 0.47 / 0.7)", "opacity": 0.7,
+                        "blend": "overlay", "visible": true,
+                        "noise": {
+                            "mode": "duotone", "density": 0.65, "noiseSize": [2.0, 2.0],
+                            "secondaryColor": "color(srgb 0.12 0.16 0.47 / 0.8)", "seed": 3426
+                        }
+                    },
+                    {
+                        "kind": "noise", "radius": 1, "color": "#ffffff", "opacity": 0.35,
+                        "blend": "soft-light", "visible": true,
+                        "noise": {"mode": "multitone", "density": 0.5, "noiseSize": [1.5, 1.5], "seed": 77}
+                    }
+                ]
+            }
+        }
+    });
+    let opts: RenderOptions = serde_json::from_value(json!({
+        "pageId": "p", "width": 176, "height": 112, "transparent": false,
+        "rasterProfile": "figma", "view": {"x": 0, "y": 0, "zoom": 1}
+    })).unwrap();
+    let mut engine = Engine::new();
+    engine.load_document(&document.to_string()).unwrap();
+    let cpu = engine.render(&opts).unwrap();
+    let gpu_out = gpu.render(&engine.compile_gpu(&opts).unwrap()).unwrap();
+    let worst = cpu.iter().zip(&gpu_out.rgba).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+    assert!(worst <= 2, "GPU vs CPU max channel diff was {worst}");
+}

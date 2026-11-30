@@ -264,12 +264,27 @@ test('Figma Draw constructs, uniform FLEX GRID, dormant layout bindings, and pix
   expect(byName('Video aside').transform.slice(4)).toEqual([28, 28])
   expect(byName('Body copy').textStyle?.lineHeightPixels).toBe(16)
 
-  // Non-uniform 1fr / 2fr GRID tracks must still reject rather than silently flatten into equal columns.
+  // Non-uniform 1fr / 2fr GRID tracks preserve authored child geometry with an explicit note rather than flattening or aborting import.
   const nonUniform = structuredClone(baseChanges)
   const gridRecord = nonUniform.find(c => c.name === 'See it in action')!
   gridRecord.gridColumns = { entries: [{ id: guid(801), position: '!' }, { id: guid(803), position: '"' }] }
   gridRecord.gridColumnsSizing = { entries: [flexTrack(guid(801), 1), flexTrack(guid(803), 2)] }
-  expect(() => importFig(buildCanvas(nonUniform))).toThrow(/stackMode=GRID/)
+  const childRecord = nonUniform.find(c => c.name === 'Video aside')! as Record<string, unknown>
+  childRecord.transform = { m00: 1, m01: 0, m02: 36, m10: 0, m11: 1, m12: 44 }
+  const nonUniformImported = importFig(buildCanvas(nonUniform))
+  const nonUniformPrepared = prepareDocumentForEditing(createImportedCopy(nonUniformImported.document))
+  const nonUniformGrid = Object.values(nonUniformPrepared.nodes).find(n => n.name === 'See it in action')!
+  const nonUniformChild = Object.values(nonUniformPrepared.nodes).find(n => n.name === 'Video aside')!
+  expect(nonUniformGrid.layout).toBeUndefined()
+  expect(nonUniformChild.transform.slice(4)).toEqual([36, 44])
+  expect([nonUniformChild.width, nonUniformChild.height]).toEqual([544, 664])
+  const gridNote = (nonUniformImported.document.designSystem?.sketchContainers?.nodeMetadata as Record<string, { bindings?: { figUntranslated?: string } }>)[nonUniformGrid.id]?.bindings?.figUntranslated
+  expect(gridNote).toContain('stackMode=GRID(non-uniform tracks retained with authored child geometry)')
+
+  // Malformed GRID without column tracks still rejects cleanly.
+  const malformed = structuredClone(baseChanges)
+  malformed.find(c => c.name === 'See it in action')!.gridColumns = { entries: [] }
+  expect(() => importFig(buildCanvas(malformed))).toThrow(/stackMode=GRID/)
 })
 
 const DRAW_PLAYGROUND_PATH = process.env.DRAW_PLAYGROUND_FIG ?? '/Users/Apple/Downloads/Figma Draw Playground (Community).fig'

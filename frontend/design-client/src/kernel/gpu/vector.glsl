@@ -1273,6 +1273,19 @@ vec4 sketchGradientPaint(vec2 q){
  return floor(addRN4(mulRN4(premult,vec4(255.)),vec4(threshold)))/255.;
 }
 int clippedBlend(float mode,float opacity){return mode==19.&&opacity!=1.?0:int(mode);}
+vec4 proceduralNoise(vec4 a,vec2 p){
+ if(u[11].x<.5){float v=noise(ivec2(floor(local(p)*max(.01,u[10].x))),7u);float alpha=u[10].y*a.a;vec4 source=vec4(vec3(v*alpha),alpha);if(u[60].x<.5)source=roundEven(source*255.)/255.;return over(a,source,9);}
+ float density=clamp(u[9].w,0.,1.);if(a.a<=0.||density<=0.)return a;
+ ivec2 cell=ivec2(floor(local(p)/max(vec2(.001),u[9].yz)));
+ uint seed=uint(u[11].y)|(uint(u[11].w)<<16u);
+ if(density<1.&&noise(cell,seed^0x9e3779b9u)>=density)return a;
+ int kind=int(u[11].x);vec4 source;
+ if(kind==1){float v=noise(cell,seed^0x517cc1b7u);float alpha=u[8].x*v*a.a;source=vec4(u[7].yzw*alpha,alpha);}
+ else if(kind==2){bool pick2=noise(cell,seed^0x2c1b3c6du)>=.5;float v=.5+.5*noise(cell,seed^0x517cc1b7u);vec3 rgb=pick2?u[8].yzw:u[7].yzw;float baseAlpha=pick2?u[9].x:u[8].x;float alpha=baseAlpha*v*a.a;source=vec4(rgb*alpha,alpha);}
+ else{float r=noise(cell,seed^0x11111111u),g=noise(cell,seed^0x22222222u),b=noise(cell,seed^0x33333333u);float alpha=u[8].x*a.a;source=vec4(vec3(r,g,b)*alpha,alpha);}
+ if(u[60].x<.5)source=roundEven(source*255.)/255.;
+ return over(a,source,int(u[11].z));
+}
 vec4 shade(vec2 p){
  int mode=COMPOSITOR_MODE;if(mode==98)return sketchLayerGaussian(p);if(BYTE_SURFACE&&mode==43)return textureReplayEffect(p);if(BYTE_SURFACE&&mode==44)return textureReplayCopyback(p);if(BYTE_SURFACE&&mode==45)return textureReplaySource(p);if(BYTE_SURFACE&&mode==42)return measuredGradientOver(p);if(BYTE_SURFACE&&mode==40)return captureDownscale(p);if(BYTE_SURFACE&&mode==41)return captureTriangle(p);if(BYTE_SURFACE&&mode==36)return figmaFourPass(at(sourceA,p,u[1]),at(sourceB,p,u[2]),at(sourceC,p,u[3]),at(sourceD,p,u[1]),softwareRasterByte());if(BYTE_SURFACE&&mode==35)return solidPaintOver(p);if(mode==34)return analyticGlass(p);if(mode==33)return bytePreview(p);if(mode==61)return motionBlurPixel(p);if(mode==62)return zoomBlurPixel(p);if(mode==63)return vec4(min(1.,smp(sourceA,p,u[1]).a*u[10].y));if(mode==46)return gradientBlurComposite(p);if(mode==65)return progressiveTent(p);if(mode==66)return progressiveGaussian(p);if(mode==64)return sketchBlurBox(p);if(mode==8&&u[10].z>.5)return materialTexture(p);if(mode==11&&u[10].w>.5)return materialGlass(p);vec4 a=smp(sourceA,p,u[1]);
  if(u[60].x>.5){
@@ -1334,7 +1347,7 @@ vec4 shade(vec2 p){
  if(mode==6){if(u[9].x>.5){float b=smpBytes(sourceB,p-u[9].yz,u[2]).a;float shapeByte=roundEven(a.a*255.);float outside=u[10].y>.5?b*(shapeByte<255.?(255.-min(255.,shapeByte*u[10].y))/max(255.-shapeByte,1.):0.):b;float coverage=u[9].w>.5?shapeByte*(1.-b/255.):outside;uint alpha=uint(roundEven(clamp(u[8].x*coverage,0.,255.)*65536.));uvec4 numerator=uvec4(roundEven(vec4(u[7].yzw,1.)*255.))*alpha;uint denominator=16711680u;uvec4 q=numerator/denominator,r=numerator-q*denominator;uvec4 up=uvec4(greaterThan(r*2u,uvec4(denominator)))+(uvec4(equal(r*2u,uvec4(denominator)))&(q&1u));return vec4(q+up)/255.;}float b=smp(sourceB,p-u[9].yz,u[2]).a;float outside=u[10].y>.5?b*(a.a<1.?(1.-min(1.,a.a*u[10].y))/max(1.-a.a,1e-6):0.):b;float coverage=u[9].w>.5?a.a*(1.-b):outside;float alpha=u[8].x*coverage;vec4 result=vec4(u[7].yzw*alpha,alpha);return u[9].x>.5?roundEven(result*255.)/255.:result;}
  if(mode==60)return colorControlsPixel(a);
  if(mode==30)return vec4(maskLumRN(a.rgb));
- if(mode==7){float v=noise(ivec2(floor(local(p)*max(.01,u[10].x))),7u);float alpha=u[10].y*a.a;vec4 source=vec4(vec3(v*alpha),alpha);if(u[60].x<.5)source=roundEven(source*255.)/255.;return over(a,source,9);}
+ if(mode==7)return proceduralNoise(a,p);
  if(mode==8){return legacyTexture(p,false);}
  if(mode==9)return at(sourceA,p,u[1]).a>.5?vec4(1):encodePoint(floor(p-u[0].xy));
  if(mode==10){vec2 here=floor(p-u[0].xy),best=vec2(-1);float score=1e30;for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){vec2 pos=p+vec2(x,y)*u[9].x;if(any(lessThan(pos,u[1].xy))||any(greaterThanEqual(pos,u[1].xy+u[1].zw)))continue;vec2 candidate=decodePoint(at(sourceA,pos,u[1]));if(candidate.x<0.)continue;float d=dot(here-candidate,here-candidate);if(d<score){score=d;best=candidate;}}return encodePoint(best);}

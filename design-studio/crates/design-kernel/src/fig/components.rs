@@ -221,6 +221,7 @@ const TEXT_KEYS: &[&str] = &[
     "fontVariations",
     "textWrapStyle",
     "textTruncation",
+    "maxLines",
 ];
 const CORNER_KEYS: &[(&str, usize)] = &[
     ("rectangleTopLeftCornerRadius", 0),
@@ -1351,6 +1352,7 @@ fn apply_text(
                 characters,
                 importer.display_p3,
                 font_size,
+                str_of(ov, "textDecoration"),
                 &mut notes,
             );
             for note in notes {
@@ -1448,6 +1450,7 @@ fn apply_text(
         match str_of(ov, "textTruncation") {
             Some("DISABLED") | None => {
                 style.truncation.clear();
+                style.max_lines = None;
                 changed = true;
             }
             Some("ENDING") => {
@@ -1456,6 +1459,17 @@ fn apply_text(
             }
             Some(other) => {
                 unsupported.insert(format!("textTruncation={other}"));
+            }
+        }
+    }
+    if ov.get("maxLines").is_some() && style.truncation == "ending" {
+        if let Some(lines) = ov.get("maxLines").and_then(Value::as_i64) {
+            if (1..=10_000).contains(&lines) {
+                style.max_lines = Some(lines as u32);
+                changed = true;
+            } else if lines == 0 {
+                style.max_lines = None;
+                changed = true;
             }
         }
     }
@@ -1550,33 +1564,35 @@ fn apply_text(
     }
     if ov.get("textDecoration").is_some() {
         let decoration = str_of(ov, "textDecoration").unwrap_or("");
-        if matches!(decoration, "UNDERLINE" | "STRIKETHROUGH") && !fields.contains_key("textRuns") {
-            let characters = fields
-                .get("text")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-                .or_else(|| template.map(|node| node.text.clone()))
-                .unwrap_or_default();
-            if !characters.is_empty() {
-                let underline = decoration == "UNDERLINE";
-                let run = crate::font::TextRun {
-                    paragraph: None,
-                    text_case: None,
-                    color: None,
-                    underline,
-                    italic: false,
-                    strikethrough: !underline,
-                    link: None,
-                    start: 0,
-                    end: characters.encode_utf16().count(),
-                    font_id: None,
-                    font_size: None,
-                    weight: None,
-                    letter_spacing: None,
-                    line_height: None,
-                };
-                if let Ok(value) = serde_json::to_value(vec![run]) {
-                    fields.insert("textRuns".into(), value);
+        if matches!(decoration, "UNDERLINE" | "STRIKETHROUGH") {
+            if !fields.contains_key("textRuns") {
+                let characters = fields
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| template.map(|node| node.text.clone()))
+                    .unwrap_or_default();
+                if !characters.is_empty() {
+                    let underline = decoration == "UNDERLINE";
+                    let run = crate::font::TextRun {
+                        paragraph: None,
+                        text_case: None,
+                        color: None,
+                        underline,
+                        italic: false,
+                        strikethrough: !underline,
+                        link: None,
+                        start: 0,
+                        end: characters.encode_utf16().count(),
+                        font_id: None,
+                        font_size: None,
+                        weight: None,
+                        letter_spacing: None,
+                        line_height: None,
+                    };
+                    if let Ok(value) = serde_json::to_value(vec![run]) {
+                        fields.insert("textRuns".into(), value);
+                    }
                 }
             }
         } else if !decoration.is_empty() && decoration != "NONE" {

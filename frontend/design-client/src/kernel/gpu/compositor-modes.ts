@@ -14,6 +14,7 @@ export function compositorModes(scene: GpuScene) {
     if (n.blend !== 'normal' || n.fills.some((p) => p.blend !== 'normal') || n.strokes.some((s) => s.paint.blend !== 'normal')) modes.add(3)
     for (const effect of n.effects) {
     if (!effect.visible) continue
+    if (effect.blend && effect.blend !== 'normal') modes.add(3)
     if (effect.kind === 'shadow' || effect.kind === 'inner-shadow') {
       modes.add(6)
       if (effect.spread) modes.add(5)

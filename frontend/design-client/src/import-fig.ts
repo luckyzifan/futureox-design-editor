@@ -9,6 +9,7 @@ import { Decompress } from 'fzstd'
 import { ByteBuffer, decodeBinarySchema, type Definition, type Schema } from 'kiwi-schema'
 import {
   blank,
+  blendModes,
   container,
   node,
   paint,
@@ -28,6 +29,7 @@ import {
   PROTOTYPE_FLOW_SCHEMA,
   PROTOTYPE_TRIGGER_SCHEMA,
   hasGradientBlur,
+  type Blend,
   type DesignDocument, type DesignNode,
   type Matrix,
   type Paint,
@@ -303,6 +305,60 @@ type FigLayoutRecord = Record<string, unknown> & {
   minSize?: { value?: { x: number; y: number } }
   maxSize?: { value?: { x: number; y: number } }
 }
+function classifyFigGridTracks(r: FigLayoutRecord): { columns: number; fillRows: boolean } | 'non-uniform' | 'invalid' {
+  const colEntries = (r.gridColumns as { entries?: unknown[] } | undefined)?.entries
+  const rowEntries = (r.gridRows as { entries?: unknown[] } | undefined)?.entries
+  const colSizing = (r.gridColumnsSizing as { entries?: any[] } | undefined)?.entries
+  const rowSizing = (r.gridRowsSizing as { entries?: any[] } | undefined)?.entries
+  if (
+    !Array.isArray(colEntries) || colEntries.length < 1 || colEntries.length > 64 ||
+    !Array.isArray(rowEntries) || rowEntries.length < 1 || rowEntries.length > 64 ||
+    !Array.isArray(colSizing) || colSizing.length !== colEntries.length ||
+    !Array.isArray(rowSizing) || rowSizing.length !== rowEntries.length
+  ) {
+    return 'invalid'
+  }
+  const validBound = (bound: any) => {
+    if (!bound || typeof bound !== 'object') return false
+    if (bound.type === 'HUG') return true
+    if (bound.type === 'FLEX') return typeof bound.value === 'number' && Number.isFinite(bound.value) && bound.value > 0
+    if (bound.type === 'FIXED') return typeof bound.value === 'number' && Number.isFinite(bound.value) && bound.value >= 0
+    return false
+  }
+  const validTracks = (entries: any[]) =>
+    entries.every(entry => validBound(entry?.trackSize?.minSizing) && validBound(entry?.trackSize?.maxSizing))
+  if (!validTracks(colSizing) || !validTracks(rowSizing)) return 'invalid'
+  const uniformFlexTracks = (entries: any[]) => {
+    const first = entries[0]?.trackSize?.minSizing?.value
+    if (typeof first !== 'number' || !Number.isFinite(first) || first <= 0) return false
+    return entries.every(entry =>
+      entry?.trackSize?.minSizing?.type === 'FLEX' &&
+      entry?.trackSize?.maxSizing?.type === 'FLEX' &&
+      entry?.trackSize?.minSizing?.value === first &&
+      entry?.trackSize?.maxSizing?.value === first,
+    )
+  }
+  const uniformHugTracks = (entries: any[]) =>
+    entries.every(entry =>
+      entry?.trackSize?.minSizing?.type === 'HUG' &&
+      entry?.trackSize?.maxSizing?.type === 'HUG',
+    )
+  if (!uniformFlexTracks(colSizing)) return 'non-uniform'
+  const fillRows = uniformFlexTracks(rowSizing)
+  if (!fillRows && !uniformHugTracks(rowSizing)) return 'non-uniform'
+  return { columns: colEntries.length, fillRows }
+}
+
+function figBlendMode(raw: unknown): Blend | 'pass-through' | undefined {
+  if (raw === undefined || raw === 'NORMAL') return 'normal'
+  if (raw === 'PASS_THROUGH') return 'pass-through'
+  if (raw === 'PLUS_DARKER') return 'linear-burn'
+  if (raw === 'PLUS_LIGHTER') return 'plus-lighter'
+  if (typeof raw !== 'string') return undefined
+  const mapped = raw.toLowerCase().replaceAll('_', '-') as Blend
+  return blendModes.includes(mapped) ? mapped : undefined
+}
+
 function importLayout(n: DesignNode, r: FigLayoutRecord, parent: FigLayoutRecord | undefined, reverseZ: Set<string>, note?: (message: string) => void) {
   const unsupported = (field: string, value: unknown): never => {
     throw new Error(
@@ -326,7 +382,7 @@ function importLayout(n: DesignNode, r: FigLayoutRecord, parent: FigLayoutRecord
     { NONE: 'none', HORIZONTAL: 'horizontal', VERTICAL: 'vertical', GRID: 'grid' } as const,
     'none',
   )
-  const hasLayout = mode !== 'none'
+  let hasLayout = mode !== 'none'
   const align = { MIN: 'start', CENTER: 'center', MAX: 'end' } as const
   const stackAlign = { MIN: 'start', CENTER: 'unsafe-center', MAX: 'unsafe-end' } as const
   // Older layout generations have different sizing/alignment contracts. Do not
@@ -342,11 +398,6 @@ function importLayout(n: DesignNode, r: FigLayoutRecord, parent: FigLayoutRecord
       stackCounterAlignContent: 'AUTO',
     })) {
       if (r[field] !== undefined && r[field] !== neutral) unsupported(field, r[field])
-    }
-    // Painter storage flips for first-on-top. The model retains the original flow.
-    if (r.stackReverseZIndex !== undefined && r.stackReverseZIndex !== false) {
-      if (r.stackReverseZIndex !== true) unsupported('stackReverseZIndex', r.stackReverseZIndex)
-      reverseZ.add(n.id)
     }
     if (!['frame', 'group', 'section'].includes(n.kind)) unsupported('stackMode', r.stackMode)
     const horizontal = distance('stackHorizontalPadding'),
@@ -364,45 +415,27 @@ function importLayout(n: DesignNode, r: FigLayoutRecord, parent: FigLayoutRecord
       distance('stackPaddingBottom', vertical),
       horizontal,
     ]
+    if (r.stackReverseZIndex !== undefined && r.stackReverseZIndex !== false && r.stackReverseZIndex !== true) {
+      unsupported('stackReverseZIndex', r.stackReverseZIndex)
+    }
     if (mode === 'grid') {
-      const colEntries = (r.gridColumns as { entries?: unknown[] } | undefined)?.entries
-      const rowEntries = (r.gridRows as { entries?: unknown[] } | undefined)?.entries
-      const colSizing = (r.gridColumnsSizing as { entries?: any[] } | undefined)?.entries
-      const rowSizing = (r.gridRowsSizing as { entries?: any[] } | undefined)?.entries
-      if (
-        !Array.isArray(colEntries) || colEntries.length < 1 || colEntries.length > 64 ||
-        !Array.isArray(rowEntries) || rowEntries.length < 1 || rowEntries.length > 64 ||
-        !Array.isArray(colSizing) || colSizing.length !== colEntries.length ||
-        !Array.isArray(rowSizing) || rowSizing.length !== rowEntries.length
-      ) {
-        return unsupported('stackMode', 'GRID')
-      }
-      const uniformFlexTracks = (entries: any[]) => {
-        const first = entries[0]?.trackSize?.minSizing?.value
-        if (typeof first !== 'number' || !Number.isFinite(first) || first <= 0) return false
-        return entries.every(entry =>
-          entry?.trackSize?.minSizing?.type === 'FLEX' &&
-          entry?.trackSize?.maxSizing?.type === 'FLEX' &&
-          entry?.trackSize?.minSizing?.value === first &&
-          entry?.trackSize?.maxSizing?.value === first,
-        )
-      }
-      const uniformHugTracks = (entries: any[]) =>
-        entries.every(entry =>
-          entry?.trackSize?.minSizing?.type === 'HUG' &&
-          entry?.trackSize?.maxSizing?.type === 'HUG',
-        )
-      if (!uniformFlexTracks(colSizing)) unsupported('stackMode', 'GRID')
-      const fillRows = uniformFlexTracks(rowSizing)
-      if (!fillRows && !uniformHugTracks(rowSizing)) unsupported('stackMode', 'GRID')
-      n.layout = {
-        ...defaultLayout(),
-        mode: 'grid',
-        gap: spacing('gridColumnGap'),
-        lineGap: spacing('gridRowGap'),
-        padding,
-        columns: colEntries.length,
-        fillRows,
+      const gap = spacing('gridColumnGap')
+      const lineGap = spacing('gridRowGap')
+      const gridTracks = classifyFigGridTracks(r)
+      if (gridTracks === 'invalid') return unsupported('stackMode', 'GRID')
+      if (gridTracks === 'non-uniform') {
+        hasLayout = false
+        note?.('stackMode=GRID(non-uniform tracks retained with authored child geometry)')
+      } else {
+        n.layout = {
+          ...defaultLayout(),
+          mode: 'grid',
+          gap,
+          lineGap,
+          padding,
+          columns: gridTracks.columns,
+          fillRows: gridTracks.fillRows,
+        }
       }
     } else {
       n.layout = {
@@ -422,7 +455,10 @@ function importLayout(n: DesignNode, r: FigLayoutRecord, parent: FigLayoutRecord
           : choice('stackCounterAlignItems', stackAlign, 'start'),
       }
     }
-    if (r.stackReverseZIndex === true) n.layout.stackingOrder = 'first-on-top'
+    if (hasLayout && r.stackReverseZIndex === true) {
+      reverseZ.add(n.id)
+      n.layout!.stackingOrder = 'first-on-top'
+    }
   }
   const sizing = defaultSizing()
   let hasSizing = hasLayout
@@ -452,7 +488,7 @@ function importLayout(n: DesignNode, r: FigLayoutRecord, parent: FigLayoutRecord
   }
   const parentMode = parent?.stackMode,
     parentHasLayout = parentMode === 'HORIZONTAL' || parentMode === 'VERTICAL',
-    parentIsGrid = parentMode === 'GRID'
+    parentIsGrid = parentMode === 'GRID' && !!parent && typeof classifyFigGridTracks(parent) === 'object'
   if ((parentHasLayout || parentIsGrid) && r.stackPositioning !== undefined) {
     sizing.absolute = choice('stackPositioning', { AUTO: false, ABSOLUTE: true }, false)
     hasSizing = true
@@ -769,23 +805,32 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       } as Record<string, Paint['kind']>
     )[p.type]
     if (!kind) throw new Error(`FIG 填充 ${p.type} 暂不支持`)
+    const mappedPaintBlend = figBlendMode(p.blendMode)
     const result = {
       ...paint(rgb(p.color, colorSpace), kind),
       opacity: (p.opacity ?? 1) * (p.type === 'SOLID' ? (p.color?.a ?? 1) : 1),
       visible: p.visible !== false,
-      blend: String(p.blendMode || 'NORMAL')
-        .toLowerCase()
-        .replaceAll('_', '-') as Paint['blend'],
+      blend: (mappedPaintBlend && mappedPaintBlend !== 'pass-through' ? mappedPaintBlend : 'normal') as Paint['blend'],
     }
     if (p.stops)
       result.stops = p.stops.map((s: any) => ({
         offset: s.position ?? s.offset,
         color: gradientStopColor(s.color, colorSpace),
       }))
-    // FIG maps normalized node coordinates into gradient space; Paint stores
-    // the opposite direction. Image placement has its own convention below.
-    if(kind==='linear'){result.angle=0;result.transform=inverse(matrix(p.transform))}
-    else if (p.transform) result.transform = matrix(p.transform)
+    // FIG maps normalized node coordinates into gradient/image UV space;
+    // Paint stores UV -> normalized node coordinates, so linear gradients and
+    // CROP/STRETCH images invert `p.transform` once.
+    if (kind === 'linear') {
+      result.angle = 0
+      const m = matrix(p.transform)
+      if (mayBeSingular(m)) {
+        note?.('singular linear gradient transform')
+        return undefined
+      }
+      result.transform = inverse(m)
+    } else if (kind !== 'image' && p.transform) {
+      result.transform = matrix(p.transform)
+    }
     if (kind === 'image') {
       const hash = Array.from(p.image?.hash || [], (v: any) =>
         Number(v).toString(16).padStart(2, '0'),
@@ -805,16 +850,32 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       if (!mime) throw new Error('FIG 图片格式暂不支持')
       result.image = `data:image/${mime};base64,${bytesData(bytes)}`
       result.adjust = figImageAdjust(p)
-      if (p.imageScaleMode !== undefined && !['STRETCH','FIT','FILL','TILE'].includes(p.imageScaleMode))
+      if (p.imageScaleMode !== undefined && !['STRETCH','FIT','FILL','TILE','CROP'].includes(p.imageScaleMode))
         throw new Error(`FIG 图片缩放 ${p.imageScaleMode} 暂不支持`)
       if (p.imageScaleMode === 'TILE') result.tile = figImageTile(p)
 
       result.fit =
         p.imageScaleMode === 'FIT'
           ? 'contain'
-          : p.imageScaleMode === 'STRETCH'
+          : p.imageScaleMode === 'STRETCH' || p.imageScaleMode === 'CROP'
             ? 'stretch'
             : 'cover'
+      if ((p.imageScaleMode === 'CROP' || p.imageScaleMode === 'STRETCH') && p.transform) {
+        const m = matrix(p.transform)
+        if (mayBeSingular(m)) {
+          note?.('singular image crop transform')
+          return undefined
+        }
+        const inv = inverse(m)
+        if (!inv.every(v => Number.isFinite(v) && Math.abs(v) <= 1e7) || mayBeSingular(inv)) {
+          note?.('singular image crop transform')
+          return undefined
+        }
+        const isIdentity = inv[0] === 1 && inv[1] === 0 && inv[2] === 0 && inv[3] === 1 && inv[4] === 0 && inv[5] === 0
+        if (p.imageScaleMode === 'CROP' || !isIdentity) {
+          result.transform = inv
+        }
+      }
     }
     return result
   }
@@ -852,13 +913,8 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       }] : []
     })
   }
-  const effectsOf = (record: any, note?: (message: string) => void, size?: [number, number],
-    retainedNoise?: { index: number; effect: unknown }[]): Effect[] => (record.effects || [])
-    .filter((source: any, index: number) => {
-      if (source.type !== 'NOISE' || !retainedNoise) return true
-      retainedNoise.push({ index, effect: source })
-      return false
-    }).map((x: any) => {
+  const effectsOf = (record: any, note?: (message: string) => void, size?: [number, number]): Effect[] => (record.effects || [])
+    .map((x: any) => {
     const kind = (
       {
         DROP_SHADOW: 'shadow',
@@ -868,6 +924,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
         BACKGROUND_BLUR: 'background-blur',
         GLASS: 'glass',
         GRAIN: 'texture',
+        NOISE: 'noise',
       } as Record<string, Parameters<typeof effect>[0]>
     )[x.type]
     if (!kind) throw new Error(`FIG 效果 ${x.type} 暂不支持`)
@@ -899,15 +956,71 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
         (x.clipToShape !== undefined && typeof x.clipToShape !== 'boolean'))
     )
       throw new Error('FIG 纹理参数不完整；原文件未修改')
+    const mappedBlend = figBlendMode(x.blendMode)
+    let effectBlend: Blend | undefined
+    if (x.blendMode && x.blendMode !== 'NORMAL' && x.blendMode !== 'PASS_THROUGH') {
+      if (mappedBlend && mappedBlend !== 'pass-through' && mappedBlend !== 'normal') effectBlend = mappedBlend
+      else note?.(`effectBlendMode=${String(x.blendMode)}`)
+    }
     const progressive = kind === 'background-blur' || kind === 'blur'
       ? mapFigBlurEffect(x, kind, size, note) : undefined
+    let noiseParams: Effect['noise'] | undefined
+    let noiseOpacity: number | undefined
+    if (kind === 'noise') {
+      const rawNoiseType = x.noiseType ?? 'MULTITONE'
+      const noiseMode: 'monotone' | 'duotone' | 'multitone' =
+        rawNoiseType === 'MONOTONE' ? 'monotone'
+          : rawNoiseType === 'DUOTONE' ? 'duotone'
+          : rawNoiseType === 'MULTITONE' ? 'multitone'
+          : (note?.(`noiseType=${String(rawNoiseType)}`), 'multitone')
+      const density = typeof x.density === 'number' && Number.isFinite(x.density)
+        ? Math.max(0, Math.min(1, x.density))
+        : 1
+      let noiseSize: [number, number] = [1, 1]
+      if (typeof x.noiseSize === 'number' && Number.isFinite(x.noiseSize) && x.noiseSize > 0) {
+        const s = Math.max(0.001, Math.min(10000, x.noiseSize))
+        noiseSize = [s, s]
+      } else if (x.noiseSize && typeof x.noiseSize === 'object') {
+        const sx = typeof x.noiseSize.x === 'number' && Number.isFinite(x.noiseSize.x) && x.noiseSize.x > 0
+          ? Math.max(0.001, Math.min(10000, x.noiseSize.x))
+          : 1
+        const sy = typeof x.noiseSize.y === 'number' && Number.isFinite(x.noiseSize.y) && x.noiseSize.y > 0
+          ? Math.max(0.001, Math.min(10000, x.noiseSize.y))
+          : sx
+        noiseSize = [sx, sy]
+      }
+      const secondaryColor = noiseMode === 'duotone'
+        ? (x.secondaryColor ? gradientStopColor(x.secondaryColor, colorSpace) : '#ffffff')
+        : undefined
+      const seed = typeof x.seed === 'number' && Number.isInteger(x.seed)
+        ? (x.seed >>> 0)
+        : undefined
+      noiseOpacity = noiseMode === 'multitone'
+        ? (typeof x.opacity === 'number' && Number.isFinite(x.opacity)
+            ? Math.max(0, Math.min(1, x.opacity))
+            : Math.max(0, Math.min(1, x.color?.a ?? 1)))
+        : typeof x.color?.a === 'number' && Number.isFinite(x.color.a)
+          ? Math.max(0, Math.min(1, x.color.a))
+          : typeof x.opacity === 'number' && Number.isFinite(x.opacity)
+            ? Math.max(0, Math.min(1, x.opacity))
+            : 1
+      noiseParams = {
+        mode: noiseMode,
+        density,
+        noiseSize,
+        ...(secondaryColor !== undefined ? { secondaryColor } : {}),
+        ...(seed !== undefined ? { seed } : {}),
+      }
+    }
     return {
       ...effect(kind),
       color: rgb(x.color, colorSpace),
-      opacity: x.color?.a ?? 1,
+      opacity: noiseOpacity ?? (x.color?.a ?? 1),
+      ...(effectBlend ? { blend: effectBlend } : {}),
+      amount: kind === 'noise' ? (noiseParams?.density ?? 1) : 0,
       x: x.offset?.x || 0,
       y: x.offset?.y || 0,
-      radius: progressive?.radius ?? (x.radius || 0),
+      radius: kind === 'noise' ? 0 : (progressive?.radius ?? (x.radius || 0)),
       spread: x.spread || 0,
       visible: x.visible !== false,
       ...(progressive?.gradientBlur ? { gradientBlur: progressive.gradientBlur } : {}),
@@ -934,7 +1047,8 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
             },
           }
         : {}),
-      ...(x.showShadowBehindNode === true ? { showShadowBehindNode: true } : {}),
+      ...(noiseParams ? { noise: noiseParams } : {}),
+      ...(kind === 'shadow' ? { showShadowBehindNode: x.showShadowBehindNode === true } : {}),
     }
   })
   doc.pages = []
@@ -991,9 +1105,9 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     n.visible = r.visible !== false
     n.locked = !!r.locked
     n.opacity = r.opacity ?? 1
-    n.blend = String(r.blendMode || 'NORMAL')
+    n.blend = (figBlendMode(r.blendMode) ?? String(r.blendMode || 'NORMAL')
       .toLowerCase()
-      .replaceAll('_', '-') as typeof n.blend
+      .replaceAll('_', '-')) as typeof n.blend
     n.mask = !!r.mask
     if (n.mask && r.maskType !== undefined && !['ALPHA', 'LUMINANCE', 'OUTLINE'].includes(r.maskType))
       throw new Error(`FIG 蒙版 ${r.maskType} 暂不支持；原文件未修改`)
@@ -1048,26 +1162,12 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       clampRadius(r.rectangleBottomLeftCornerRadius ?? r.cornerRadius ?? 0),
     ]
     n.smoothing = r.cornerSmoothing || 0
-    const noise: { index: number; effect: unknown }[] = []
-    n.effects = effectsOf(r, message => figNote(receipts, n.id, message), [n.width, n.height], noise)
-    if (noise.length) {
-      const kept = receipts.get(n.id) ?? {}
-      kept.figNoiseEffects = JSON.stringify(noise)
-      receipts.set(n.id, kept)
-      figNote(receipts, n.id, 'NOISE 已保留为源元数据，未栅格化')
-      warnings.add('FIG NOISE 已保留为源元数据，未栅格化')
-    }
+    n.effects = effectsOf(r, message => figNote(receipts, n.id, message), [n.width, n.height])
     if (typeof r.scrollBehavior === 'string' && r.scrollBehavior !== 'SCROLLS') {
       const kept = receipts.get(n.id) ?? {}
       kept.figScrollBehavior = r.scrollBehavior
       receipts.set(n.id, kept)
       figNote(receipts, n.id, `scrollBehavior=${r.scrollBehavior} 已保留为源元数据`)
-    }
-    for (const x of r.effects || []) {
-      if (x?.blendMode && x.blendMode !== 'NORMAL') {
-        figNote(receipts, n.id, `effectBlendMode=${x.blendMode}`)
-        warnings.add(`FIG 效果混合 ${x.blendMode} 已保留效果，混合方式尚未绘制`)
-      }
     }
     const mixedRegions = figMixedVectorRegions(r, n, getBlob, toPaint)
     if (mixedRegions) {
@@ -1423,7 +1523,8 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
   if (Object.values(doc.nodes).some(n => Object.keys(n.variableModes || {}).length || Object.values(n.instance?.overrides || {}).some(fields => !!fields && Object.hasOwn(fields, 'variableModes'))))
     doc.schemaVersion = Math.max(6, doc.schemaVersion) as typeof doc.schemaVersion
   if(Object.values(doc.nodes).some(n=>n.arc || n.cornerRadius))doc.schemaVersion=Math.max(7,doc.schemaVersion) as typeof doc.schemaVersion
-  if (Object.values(doc.nodes).some(n=>[...n.fills,...n.strokes.map(s=>s.paint)].some(p=>p.adjust))) doc.schemaVersion = 13
+  if (Object.values(doc.nodes).some(n => [...n.fills, ...n.strokes.map(s => s.paint)].some(p => p.adjust) || n.effects.some(e => e.noise)))
+    doc.schemaVersion = Math.max(13, doc.schemaVersion) as typeof doc.schemaVersion
   if(Object.values(doc.nodes).some(n=>[...n.fills,...n.strokes.map(s=>s.paint)].some(p=>p.tile)))doc.schemaVersion=Math.max(14,doc.schemaVersion) as typeof doc.schemaVersion
   if(Object.values(doc.nodes).some(n=>n.vectorGeometry))doc.schemaVersion=16
   else if(Object.values(doc.nodes).some(n=>n.network?.filledFaces!==undefined))doc.schemaVersion=Math.max(10,doc.schemaVersion) as typeof doc.schemaVersion
