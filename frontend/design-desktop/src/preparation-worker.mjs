@@ -47,6 +47,52 @@ child.stdout.on('data',part=>{
   active=undefined;frame=new NativePreparationFrame();next()
  }catch(error){fail(error)}
 })
+const CHUNK_UTF16_UNITS = 65536
+const LARGE_ARG0_CHARS = 4 * 1024 * 1024
+
+function writeQuotedJsonStringUtf8(target, offset, str) {
+ const limit = target.length
+ target[offset++] = 0x22
+ let pos = 0
+ while (pos < str.length) {
+  let end = Math.min(str.length, pos + CHUNK_UTF16_UNITS)
+  if (end < str.length) {
+   const lead = str.charCodeAt(end - 1)
+   if (lead >= 0xd800 && lead <= 0xdbff) {
+    const trail = str.charCodeAt(end)
+    if (trail >= 0xdc00 && trail <= 0xdfff) end -= 1
+   }
+  }
+  const inner = JSON.stringify(str.slice(pos, end)).slice(1, -1)
+  offset += target.write(inner, offset, limit - offset, 'utf8')
+  pos = end
+ }
+ target[offset++] = 0x22
+ return offset
+}
+
+function encodePreparationRequest(request, wireBytes) {
+ const arg0 = Array.isArray(request.args) ? request.args[0] : undefined
+ if (typeof arg0 !== 'string' || arg0.length < LARGE_ARG0_CHARS) {
+  return Buffer.from(JSON.stringify(request), 'utf8')
+ }
+ const SENTINEL = '__FUTUREOX_PREP_ARG0_SENTINEL__'
+ const shell = { ...request, args: [SENTINEL, ...request.args.slice(1)] }
+ const shellText = JSON.stringify(shell)
+ const token = JSON.stringify(SENTINEL)
+ const idx = shellText.indexOf(token)
+ if (idx < 0 || shellText.indexOf(token, idx + token.length) >= 0) {
+  return Buffer.from(JSON.stringify(request), 'utf8')
+ }
+ const bytes = Buffer.allocUnsafe(wireBytes)
+ let offset = 0
+ offset += bytes.write(shellText.slice(0, idx), offset, wireBytes - offset, 'utf8')
+ offset = writeQuotedJsonStringUtf8(bytes, offset, arg0)
+ offset += bytes.write(shellText.slice(idx + token.length), offset, wireBytes - offset, 'utf8')
+ if (offset !== wireBytes) throw Error('Invalid native preparation request byte count')
+ return bytes
+}
+
 parentPort.on('message',message=>{
  if(message.cancel){
   const cancellable=method=>method==='compile_gpu_packet'||method==='render_cpu_frame'
@@ -74,7 +120,7 @@ parentPort.on('message',message=>{
   const wireBytes=assertDocumentSerialization(request,DOCUMENT_TRANSFER_BYTES)
   if(stopped||queue.length>=32||wireBytes>DOCUMENT_TRANSFER_BYTES||queuedBytes+wireBytes>DOCUMENT_TRANSFER_BYTES+8*1024*1024)
    throw Error('Native preparation request budget exceeded')
-  const bytes=Buffer.from(JSON.stringify(request))
+  const bytes=encodePreparationRequest(request,wireBytes)
   if(stopped||queue.length>=32||bytes.length>DOCUMENT_TRANSFER_BYTES||queuedBytes+bytes.length>DOCUMENT_TRANSFER_BYTES+8*1024*1024)
    throw Error('Native preparation request budget exceeded')
   queue.push({id:message.id,method:message.method,bytes,diagnostics,receivedAt});queuedBytes+=bytes.length;next()

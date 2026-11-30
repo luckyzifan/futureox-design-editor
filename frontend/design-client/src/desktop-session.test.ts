@@ -730,3 +730,22 @@ test('a busy file operation queues a tab switch and a cached tab can open withou
   expect(workspaceTabSwitchPlan({ sessionBusy: false, hostBusy: false, cached: true, sameDocument: false })).toBe('read')
   expect(workspaceTabSwitchPlan({ sessionBusy: true, hostBusy: true, cached: false, sameDocument: true })).toBe('ignore')
 })
+
+test('requestClose waits for post-adoption persistence tail in replace() without blocking explicit save veto', async () => {
+  const f = fixture()
+  await f.session.start()
+  const recoveryWrite = deferred<DesktopResult>()
+  f.bridge.writeRecovery.mockReturnValueOnce(recoveryWrite.promise)
+  let adopted = false
+  const replacing = f.session.replace(blank('Imported Large FIG'), () => true, () => {
+    adopted = true
+  })
+  await turn()
+  expect(adopted).toBe(true)
+  const closing = f.session.requestClose()
+  f.confirm.mockResolvedValueOnce('discard')
+  recoveryWrite.resolve(ok)
+  expect(await replacing).toBe(true)
+  expect(await closing).toBe(true)
+  expect(f.session.closeReady).toBe(true)
+})

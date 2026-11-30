@@ -3,7 +3,7 @@ import { DOCUMENT_BYTE_LIMIT, assertDocumentSerialization } from './document-cap
 // One owner is retained per existing renderer-owned codec worker.
 export class ResidentDocumentCodec {
   constructor(limit = DOCUMENT_BYTE_LIMIT) { this.limit = limit; this.state = undefined }
-  encode(request) {
+  encode(request, options) {
     const {owner, base, sequence, install, fieldOrder, nodeOrder, fields, nodes} = request || {}
     if (typeof owner !== 'string' || owner.length < 1 || owner.length > 128 ||
         !Number.isSafeInteger(base) || base < 0 || !Number.isSafeInteger(sequence) || sequence <= base ||
@@ -59,6 +59,37 @@ export class ResidentDocumentCodec {
     for (const key of fieldOrder) bytes += Buffer.byteLength(JSON.stringify(key)) + 1 + (key === 'nodes' ? nodeBytes : nextFields.get(key).bytes)
     bytes += Math.max(0,fieldOrder.length-1)
     if (!Number.isSafeInteger(bytes) || bytes > this.limit) throw Error('Document exceeds the available working-memory allowance')
+    const threshold = options?.compressThresholdBytes
+    if (Number.isSafeInteger(threshold) && threshold > 0 && bytes >= threshold) {
+      const utf8 = Buffer.allocUnsafe(bytes)
+      let offset = 0
+      const writeAscii = code => { utf8[offset++] = code }
+      const writeStr = str => { offset += utf8.write(str, offset, bytes - offset, 'utf8') }
+      writeAscii(0x7b)
+      for (let f = 0; f < fieldOrder.length; f++) {
+        if (f > 0) writeAscii(0x2c)
+        const key = fieldOrder[f]
+        writeStr(JSON.stringify(key))
+        writeAscii(0x3a)
+        if (key === 'nodes') {
+          writeAscii(0x7b)
+          for (let n = 0; n < nodeOrder.length; n++) {
+            if (n > 0) writeAscii(0x2c)
+            const nodeKey = nodeOrder[n]
+            writeStr(JSON.stringify(nodeKey))
+            writeAscii(0x3a)
+            writeStr(nextNodes.get(nodeKey).text)
+          }
+          writeAscii(0x7d)
+        } else {
+          writeStr(nextFields.get(key).text)
+        }
+      }
+      writeAscii(0x7d)
+      if (offset !== bytes) throw Error('Invalid codec byte count')
+      this.state = {owner,sequence,nodes:nextNodes,fields:nextFields}
+      return {owner,sequence,utf8}
+    }
     const nodeText = '{' + nodeOrder.map(key => JSON.stringify(key)+':'+nextNodes.get(key).text).join(',') + '}'
     const json = '{' + fieldOrder.map(key => JSON.stringify(key)+':'+(key==='nodes' ? nodeText : nextFields.get(key).text)).join(',') + '}'
     this.state = {owner,sequence,nodes:nextNodes,fields:nextFields}
