@@ -2421,7 +2421,7 @@ test('Figma Backslash selects the same parent as Shift+Enter without authoring',
 })
 
 
-test('Figma Shift+Quote toggles pixel grid while Command+Shift+Quote only toggles snapping', async () => {
+test('Figma Shift+Quote toggles the pixel grid and Sketch uses Control+X instead of Command+Quote', async () => {
   applyInterfaceLayout('figma')
   Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' })
   await render()
@@ -2442,9 +2442,36 @@ test('Figma Shift+Quote toggles pixel grid while Command+Shift+Quote only toggle
   expect(current.state.snapPixels).toBe(true)
   await act(async () => applyInterfaceLayout('sketch'))
   expect(await press('"', { shiftKey: true })).toBe(false)
-  expect(await press("'", { metaKey: true })).toBe(true)
-  expect(current.state.pixelGrid).toBe(false)
+  expect(await press("'", { metaKey: true })).toBe(false)
+  expect(await press('"', { metaKey: true, shiftKey: true })).toBe(false)
+  expect(current.state.pixelGrid).toBe(true)
   expect(current.state.snapPixels).toBe(true)
+  const name = document.querySelector<HTMLInputElement>('input[aria-label="文档名称"]')!
+  const title = name.value
+  await act(async () => name.focus())
+  const typed = new KeyboardEvent('keydown', { key: 'x', code: 'KeyX', ctrlKey: true, bubbles: true, cancelable: true })
+  await act(async () => name.dispatchEvent(typed))
+  expect(typed.defaultPrevented).toBe(false)
+  expect(name.value).toBe(title)
+  expect(current.state.pixelGrid).toBe(true)
+  await act(async () => canvas().focus())
+  const grid = async () => {
+    const event = new KeyboardEvent('keydown', { key: 'x', code: 'KeyX', ctrlKey: true, bubbles: true, cancelable: true })
+    await act(async () => canvas().dispatchEvent(event))
+    return event.defaultPrevented
+  }
+  const row = [...document.querySelectorAll('.view-menu label')].find(label => label.textContent?.includes('像素网格'))!
+  expect(row.querySelector('kbd')?.textContent).toBe('⌃ X')
+  expect(row.querySelector('input')?.checked).toBe(true)
+  expect(await grid()).toBe(true)
+  expect(current.state.pixelGrid).toBe(false)
+  expect(row.querySelector('input')?.checked).toBe(false)
+  expect(current.state.snapPixels).toBe(true)
+  expect(await grid()).toBe(true)
+  expect(current.state.pixelGrid).toBe(true)
+  const cut = new KeyboardEvent('keydown', { key: 'x', code: 'KeyX', metaKey: true, bubbles: true, cancelable: true })
+  await act(async () => canvas().dispatchEvent(cut))
+  expect(current.state.pixelGrid).toBe(true)
   expect(current.authoredDocument).toBe(before)
   expect(current.state.view).toEqual(view)
   expect(current.canUndo).toBe(false)

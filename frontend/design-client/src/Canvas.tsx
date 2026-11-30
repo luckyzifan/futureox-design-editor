@@ -1922,6 +1922,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         return
       }
       // View shortcuts must not commit an in-progress pen path.
+      // Sketch shows the pixel grid with Control+X. Command+' is not that chord.
       if ((shortcut?.command === 'toggle-layout-guides' || shortcut?.command === 'toggle-pixel-grid' || shortcut?.command === 'toggle-pixel-snapping') && !drag.current && !pencil.current) {
         void dispatchEditorShortcut(editor, e, shortcutContext)
         return
@@ -1956,12 +1957,6 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         e.preventDefault()
         const s = editor.state
         editor.set({ pixelPreview: s.pixelPreview ? 0 : s.lastPixelPreview })
-        return
-      }
-      if (mode === 'sketch' && mod && e.code === 'Quote') {
-        e.preventDefault()
-        if (e.shiftKey) editor.set({ snapPixels: !editor.state.snapPixels })
-        else editor.set({ pixelGrid: !editor.state.pixelGrid })
         return
       }
       if (pencil.current && mod && e.key.toLowerCase() === 'z') {
