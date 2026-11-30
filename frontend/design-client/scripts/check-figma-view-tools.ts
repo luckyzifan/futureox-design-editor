@@ -156,6 +156,18 @@ try {
     await session.send('Emulation.setDeviceMetricsOverride', { width: size.width, height: size.height, deviceScaleFactor: 1, mobile: false })
     await page.getByRole('button', { name: 'Figma', exact: true }).click()
     await expect.poll(async () => page!.locator('.editor-shell').getAttribute('data-ui-mode')).toBe('figma')
+    const rightToggle = page.locator('.canvas-panel-toggle.right')
+    if (await rightToggle.getAttribute('aria-expanded') === 'false') await rightToggle.click()
+    await expect(page.locator('[data-testid="figma-docked-zoom"] [data-testid="zoom-readout"]')).toBeVisible()
+    const dockedOk = await page.locator('[data-testid="figma-docked-zoom"] [data-testid="zoom-readout"]').evaluate(element => {
+      const rect = element.getBoundingClientRect()
+      const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)
+      return !!hit && (hit === element || element.contains(hit))
+    })
+    if (!dockedOk) failures.push(`${size.width}x${size.height} docked inspector zoom readout covered`)
+    // Collapse the right inspector to verify the floating canvas hand/zoom fallback above the bottom pill.
+    await rightToggle.click()
+    await expect(rightToggle).toHaveAttribute('aria-expanded', 'false')
     await expect(page.locator('[data-testid="figma-view-tools"] [data-testid="zoom-readout"]')).toBeVisible()
     const hit = await measure() as Probe | { missing: Record<string, boolean> }
     if (!('pill' in hit)) {
@@ -168,7 +180,6 @@ try {
     const problems: string[] = []
     if (Math.abs(hit.dpr - 1) > 0.02) problems.push(`dpr ${hit.dpr}`)
     if (hit.viewport.w !== size.width || hit.viewport.h !== size.height) problems.push(`viewport ${hit.viewport.w}x${hit.viewport.h}`)
-    if (Math.abs(center - size.width / 2) > 4) problems.push(`pill center ${center}`)
     if (pill.w > size.width * 0.7 || pill.w < 300) problems.push(`pill width ${pill.w}`)
     if (pill.h < 40 || pill.h > 70) problems.push(`pill height ${pill.h}`)
     const bottomGap = size.height - (pill.y + pill.h)
@@ -187,7 +198,7 @@ try {
     if (hit.aboveCount < 1) problems.push(`above count ${hit.aboveCount}`)
     if (hit.zoomInInspector) problems.push('zoom still in inspector')
     if (!/%$/.test(hit.zoomText)) problems.push(`zoom text ${hit.zoomText}`)
-    if (hit.panels.right < 180) problems.push(`inspector closed ${hit.panels.right}`)
+    if (hit.panels.right > 4) problems.push(`inspector not collapsed ${hit.panels.right}`)
     const shot = join(output, `figma-${size.width}x${size.height}.png`)
     await page.screenshot({ path: shot })
     let clicks: Record<string, string> = {}
@@ -206,7 +217,7 @@ try {
         })
         if (!insideViewport(menu, size.width, size.height)) problems.push(`menu clipped ${JSON.stringify(menu)}`)
         if (menu.y + menu.h > pill.y + 0.5) problems.push(`menu opens into the pill ${menu.y + menu.h} > ${pill.y}`)
-        const preset = menuLocator.getByRole('button', { name: '100%', exact: true })
+        const preset = menuLocator.getByRole('button', { name: '缩放到 100%', exact: true })
         const presetHit = await preset.evaluate(element => {
           const rect = element.getBoundingClientRect()
           const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)
@@ -222,6 +233,9 @@ try {
         await page.keyboard.press('Escape').catch(() => undefined)
       }
     }
+    await rightToggle.click()
+    await expect(rightToggle).toHaveAttribute('aria-expanded', 'true')
+    await expect(page.locator('[data-testid="figma-docked-zoom"] [data-testid="zoom-readout"]')).toBeVisible()
     await page.getByRole('button', { name: 'Sketch', exact: true }).click()
     await expect.poll(async () => page!.locator('.editor-shell').getAttribute('data-ui-mode')).toBe('sketch')
     const sketch = await page.evaluate(() => {

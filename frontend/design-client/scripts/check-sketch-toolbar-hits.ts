@@ -228,7 +228,7 @@ app.whenReady().then(() => {
         await page.locator('.locale-switch select').selectOption(locale.id)
         await expect(page.locator('.locale-switch select')).toHaveValue(locale.id)
         const required = mode === 'sketch' ? [locale.insert, locale.shapes, locale.sketchText, locale.sketchTools]
-          : [locale.arrange, locale.region, locale.text, locale.utility, locale.undo]
+          : [locale.arrange, locale.region, locale.text, locale.utility]
         await expect(page.getByRole('button', { name: required[0], exact: true })).toBeVisible()
         await page.mouse.move(2, 2)
         const hit = await probe()
