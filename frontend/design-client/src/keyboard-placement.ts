@@ -3,7 +3,7 @@ import { canvasDropFrame } from './canvas-drop'
 import { kernelSnapPoint } from './kernel/picking'
 import { apply, inverse, multiply, worldMatrix } from './geometry'
 import type { DesignDocument, DesignNode, Point } from './model'
-import { createShapeSeed, resolveShapeCreation, type ShapeCreationKind } from './shape-creation'
+import { breakOpenPageMaskChain, createShapeSeed, resolveShapeCreation, type ShapeCreationKind } from './shape-creation'
 
 /** Single-click Figma objects. Lines, vector paths, connectors, and tables
  * need more than one point, so Return does not insert them. */
@@ -55,16 +55,23 @@ export function insertKeyboardPlacedNode(document: DesignDocument, pageId: strin
   const page = document.pages.find(entry => entry.id === pageId)
   if (!page) throw new Error('页面不存在')
   page.children.push(node.id)
-  if (node.kind === 'slice') return
+  if (node.kind === 'slice') {
+    breakOpenPageMaskChain(document, page.children, node)
+    return
+  }
   let parent: string | undefined
   try {
     const center = apply(node.transform, { x: node.width / 2, y: node.height / 2 })
     parent = canvasDropFrame(document, page.id, [node.id], center, false)
   } catch (error) {
     if (!(error instanceof Error) || !error.message.includes('尚未就绪')) throw error
+    breakOpenPageMaskChain(document, page.children, node)
     return
   }
-  if (!parent) return
+  if (!parent) {
+    breakOpenPageMaskChain(document, page.children, node)
+    return
+  }
   const index = page.children.indexOf(node.id)
   if (index < 0) return
   page.children.splice(index, 1)
