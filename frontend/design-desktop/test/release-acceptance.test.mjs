@@ -614,6 +614,12 @@ test('component inventory maps packaged inputs and keeps the lockfile out of the
   const moxcms08 = report.rust.crates.find(crate => crate.id === 'moxcms@0.8.1')
   const moxcms09 = report.rust.crates.find(crate => crate.id === 'moxcms@0.9.1')
   assert.deepEqual(moxcms08.notices.map(item => item.sha256).sort(), moxcms09.notices.map(item => item.sha256).sort())
+  assert.ok(moxcms08.notices.every(item => item.path.includes('/cargo/moxcms/0.8.1/')))
+  assert.ok(moxcms09.notices.every(item => item.path.includes('/cargo/moxcms/0.9.1/')))
+  const floCurves = report.rust.crates.find(crate => crate.id === 'flo_curves@0.8.1')
+  assert.ok(floCurves.notices.every(item => item.path.includes('/cargo/flo_curves/0.8.1/')))
+  const ttfParser = report.rust.crates.find(crate => crate.id === 'ttf-parser@0.25.1')
+  assert.ok(ttfParser.notices.every(item => item.path.includes('/cargo/ttf-parser/0.25.1/')))
   const cargoSrc = path.join(process.env.CARGO_HOME || path.join(homedir(), '.cargo'), 'registry/src')
   assert.equal(existsSync(cargoSrc), true, 'this acceptance run needs the cargo registry that cargo tree downloaded')
   let compared = 0
@@ -651,6 +657,83 @@ test('component inventory maps packaged inputs and keeps the lockfile out of the
     }
   }
   assert.ok(compared > 400)
+})
+
+test('a vendored crate does not borrow another version or a same-hash renderer license', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'fx-versioned-notices-'))
+  try {
+    const repoRoot = path.resolve(import.meta.dirname, '../../..')
+    const bundle = path.join(directory, 'futureox-desgin-linux-x64')
+    const resources = path.join(bundle, 'resources')
+    const digest = bytes => createHash('sha256').update(bytes).digest('hex')
+    const notice = relative => {
+      const bytes = readFileSync(path.join(repoRoot, relative))
+      return { path: relative, sha256: digest(bytes), bytes: bytes.length }
+    }
+    const place = async (relative, packaged) => {
+      const destination = path.join(bundle, packaged)
+      await mkdir(path.dirname(destination), { recursive: true })
+      await writeFile(destination, await readFile(path.join(repoRoot, relative)))
+    }
+    await place(
+      'frontend/design-desktop/third-party-notices/cargo/moxcms/0.9.1/LICENSE.md',
+      'resources/third-party-notices/cargo/moxcms/0.9.1/LICENSE.md',
+    )
+    await place(
+      'frontend/design-desktop/third-party-notices/cargo/moxcms/0.9.1/LICENSE-APACHE.md',
+      'resources/third-party-notices/cargo/moxcms/0.9.1/LICENSE-APACHE.md',
+    )
+    const rendererLicense = await readFile(path.join(repoRoot, 'frontend/design-client/public/licenses/flo_curves-Apache-2.0.txt'))
+    await writeFile(path.join(bundle, 'version'), '44.7.0\n')
+    await writeFile(path.join(resources, 'app.asar'), asarFromFiles([
+      { path: 'renderer/licenses/flo_curves-Apache-2.0.txt', bytes: rendererLicense },
+    ]))
+    const moxcms = version => ({
+      id: `moxcms@${version}`, name: 'moxcms', version, license: 'BSD-3-Clause OR Apache-2.0',
+      thirdParty: true, procMacro: false, platforms: ['x86_64-unknown-linux-gnu'], source: 'path', checksum: null,
+      notices: ['LICENSE-APACHE.md', 'LICENSE.md'].map(name => notice(`frontend/design-desktop/third-party-notices/cargo/moxcms/${version}/${name}`)),
+    })
+    const flo = {
+      id: 'flo_curves@0.8.1', name: 'flo_curves', version: '0.8.1', license: 'Apache-2.0',
+      thirdParty: true, procMacro: false, platforms: ['x86_64-unknown-linux-gnu'], source: 'path', checksum: null,
+      notices: [notice('frontend/design-desktop/third-party-notices/cargo/flo_curves/0.8.1/LICENSE')],
+    }
+    const javascript = { distributed: [], developmentOnly: ['vite'] }
+    const borrowed = inventoryFromPackageBytes({
+      root: repoRoot, layout: electronPackageLayout(bundle), openAsar,
+      rust: { crates: [moxcms('0.8.1'), moxcms('0.9.1'), flo], notDistributed: [] }, javascript,
+    })
+    const row = id => borrowed.rust.distributed.find(item => item.id === id)
+    assert.equal(row('moxcms@0.9.1').traceable, true)
+    assert.ok(row('moxcms@0.9.1').notices.every(item => item.packagePath.includes('/moxcms/0.9.1/')))
+    assert.equal(row('moxcms@0.8.1').traceable, false)
+    assert.equal(row('moxcms@0.8.1').gap, 'license_text_not_in_package')
+    assert.equal(row('flo_curves@0.8.1').traceable, false)
+    assert.equal(row('flo_curves@0.8.1').gap, 'license_text_not_in_package')
+    await place(
+      'frontend/design-desktop/third-party-notices/cargo/moxcms/0.8.1/LICENSE.md',
+      'resources/third-party-notices/cargo/moxcms/0.8.1/LICENSE.md',
+    )
+    await place(
+      'frontend/design-desktop/third-party-notices/cargo/moxcms/0.8.1/LICENSE-APACHE.md',
+      'resources/third-party-notices/cargo/moxcms/0.8.1/LICENSE-APACHE.md',
+    )
+    await place(
+      'frontend/design-desktop/third-party-notices/cargo/flo_curves/0.8.1/LICENSE',
+      'resources/third-party-notices/cargo/flo_curves/0.8.1/LICENSE',
+    )
+    const shipped = inventoryFromPackageBytes({
+      root: repoRoot, layout: electronPackageLayout(bundle), openAsar,
+      rust: { crates: [moxcms('0.8.1'), moxcms('0.9.1'), flo], notDistributed: [] }, javascript,
+    })
+    const shippedRow = id => shipped.rust.distributed.find(item => item.id === id)
+    assert.equal(shippedRow('moxcms@0.8.1').traceable, true)
+    assert.ok(shippedRow('moxcms@0.8.1').notices.every(item => item.packagePath.includes('/moxcms/0.8.1/')))
+    assert.equal(shippedRow('flo_curves@0.8.1').traceable, true)
+    assert.ok(shippedRow('flo_curves@0.8.1').notices.every(item => item.packagePath.includes('/flo_curves/0.8.1/')))
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
 })
 
 test('a color fixture stays untraceable when its bytes differ from the provenance record', () => {
