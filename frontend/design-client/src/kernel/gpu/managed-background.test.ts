@@ -61,9 +61,10 @@ test('dedicated shade retains mode select, original predispatch sampling and exa
   expect(bodyAfter(managedBackgroundWgsl, 'fn managedBackgroundShade(p:vec2<f32>)->vec4<f32>{')).toBe(expectedBody)
 })
 test('fragment wrapper is byte-identical except for its entry and shade callee names', () => {
-  expect(fn(managedBackgroundWgsl, 'managedBackgroundFragment')).toBe(fn(vector, 'fragment')
-    .replace('fn fragment(', 'fn managedBackgroundFragment(')
-    .replace('value=shade(', 'value=managedBackgroundShade('))
+  expect(fn(vector, 'fragment')).toBe('fn fragment(@builtin(position) p:vec4<f32>)->@location(0) vec4<f32>{return composedFragment(p.xy);}')
+  expect(fn(managedBackgroundWgsl, 'managedBackgroundFragment')).toBe(fn(vector, 'composedFragment')
+    .replace('fn composedFragment(point:vec2<f32>)->vec4<f32>', 'fn managedBackgroundFragment(@builtin(position) p:vec4<f32>)->@location(0) vec4<f32>')
+    .replace('value=shade(point+u(0).xy)', 'value=managedBackgroundShade(p.xy+u(0).xy)'))
   const wrapper = fn(managedBackgroundWgsl, 'managedBackgroundFragment')
   expect(wrapper).toContain('let mode=i32(u(4).x);')
   expect(wrapper).toContain('mode!=15&&mode!=16&&mode!=44')

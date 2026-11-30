@@ -1,5 +1,5 @@
 use futureox_design_kernel::{
-    gpu::{BYTE_VECTOR_SHADER, GpuScene, VECTOR_SHADER},
+    gpu::{BYTE_VECTOR_SHADER, GpuScene, SOLID_BATCH_SHADER, VECTOR_SHADER, exact_filter_shader},
     math::Rect,
     memory::{GpuMemoryCategory, GpuMemoryLedger},
 };
@@ -55,6 +55,9 @@ pub struct NativeGpu {
     layout: wgpu::BindGroupLayout,
     solid_layout: wgpu::BindGroupLayout,
     float_paint: FloatPaintPipelines,
+    float_filter_module: wgpu::ShaderModule,
+    float_filter_layout: wgpu::PipelineLayout,
+    float_filter: OnceCell<wgpu::RenderPipeline>,
     byte_motion: wgpu::RenderPipeline,
     byte_zoom: wgpu::RenderPipeline,
     area: wgpu::RenderPipeline,
@@ -314,6 +317,14 @@ impl NativeGpu {
             label: Some("Byte-surface vector program"),
             source: wgpu::ShaderSource::Wgsl(BYTE_VECTOR_SHADER.into()),
         });
+        let solid_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Instanced solid-batch vector program"),
+            source: wgpu::ShaderSource::Wgsl(SOLID_BATCH_SHADER.into()),
+        });
+        let float_filter_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Exact rational filter program"),
+            source: wgpu::ShaderSource::Wgsl(exact_filter_shader().into()),
+        });
         let area_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Analytic interval coverage"),
             source: wgpu::ShaderSource::Wgsl(futureox_design_kernel::gpu::area_shader().into()),
@@ -370,6 +381,8 @@ impl NativeGpu {
         let pipeline = |solid: bool, over: bool, format: wgpu::TextureFormat, area: bool, exact_mode: Option<f64>| {
             let module = if area {
                 &area_module
+            } else if solid {
+                &solid_module
             } else if format == wgpu::TextureFormat::Rgba32Float || exact_mode.is_some() {
                 &module
             } else {
@@ -407,13 +420,18 @@ impl NativeGpu {
             bind_group_layouts: &[Some(&layout), Some(&solid_layout)],
             ..Default::default()
         });
-        let solid_planes = create_planes_pipeline(&device, &byte_module, &planes_layout, true);
+        let solid_planes = create_planes_pipeline(&device, &solid_module, &planes_layout, true);
         let paint_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Vector sample plane seeds"),
             bind_group_layouts: &[Some(&layout)],
             ..Default::default()
         });
         let planes_paint = create_planes_pipeline(&device, &byte_module, &paint_layout, false);
+        let float_filter_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Exact rational filter"),
+            bind_group_layouts: &[Some(&layout)],
+            ..Default::default()
+        });
         let float_paint = if info.backend == wgpu::Backend::Metal {
             // Metal emits a fragment variant synchronously. Keep the module
             // and bindings ready, then compile only the passes this frame
@@ -495,6 +513,9 @@ impl NativeGpu {
             paint,
             over,
             float_paint,
+            float_filter_module,
+            float_filter_layout,
+            float_filter: OnceCell::new(),
             byte_motion,
             byte_zoom,
             area,
@@ -522,6 +543,19 @@ impl NativeGpu {
             last_passes: std::cell::Cell::new(0),
             instanced_area_batch: std::cell::Cell::new(true),
         })
+    }
+    fn float_filter_pipeline(&self) -> Result<&wgpu::RenderPipeline, String> {
+        if let Some(pipeline) = self.float_filter.get() {
+            return Ok(pipeline);
+        }
+        let pipeline = create_vector_pipeline(
+            &self.device,
+            &self.float_filter_module,
+            &self.float_filter_layout,
+            FLOAT_PAINT_OPTIONS,
+        );
+        self.check_errors()?;
+        Ok(self.float_filter.get_or_init(|| pipeline))
     }
     fn float_paint_pipeline(&self, raw_mode: f32) -> Result<&wgpu::RenderPipeline, String> {
         match &self.float_paint {
@@ -1393,6 +1427,8 @@ impl<'a> Frame<'a> {
             } else {
                 &self.gpu.byte_area
             }
+        } else if self.floating && u[16] == 22. {
+            self.gpu.float_filter_pipeline()?
         } else if self.floating {
             self.gpu.float_paint_pipeline(u[16])?
         } else if u[16] == 61. {

@@ -2,6 +2,7 @@ import vectorWgsl from '../../../../../design-studio/crates/design-kernel/shader
 import vectorGlsl from './vector.glsl?raw'
 import coverageWgsl from '../../../../../design-studio/crates/design-kernel/shaders/coverage64.wgsl?raw'
 import coverageGlsl from './coverage64.glsl?raw'
+import sampleCoverageWgsl from '../../../../../design-studio/crates/design-kernel/shaders/sample-coverage.wgsl?raw'
 import areaWgsl from '../../../../../design-studio/crates/design-kernel/shaders/area.wgsl?raw'
 import areaGlsl from './area.glsl?raw'
 
@@ -9,6 +10,7 @@ export const areaCoverageWgsl =
   vectorWgsl.slice(0, vectorWgsl.indexOf('fn fixedLinear')) +
   vectorWgsl.slice(vectorWgsl.indexOf('fn scaledPositive64'), vectorWgsl.indexOf('fn paintUV')) +
   coverageWgsl +
+  sampleCoverageWgsl +
   areaWgsl
 
 export const areaShaderWgsl = areaCoverageWgsl + `

@@ -134,10 +134,11 @@ async fn area_program_matches_cpu_for_curves_holes_and_thin_negative_coordinates
     let start = source.find("fn scaledPositive64").unwrap();
     let end = source.find("fn paintUV").unwrap();
     let shader = format!(
-        "{}\n{}\n{}\n{}\n{}",
+        "{}\n{}\n{}\n{}\n{}\n{}",
         &source[..first],
         &source[start..end],
         include_str!("../../design-kernel/shaders/coverage64.wgsl"),
+        include_str!("../../design-kernel/shaders/sample-coverage.wgsl"),
         include_str!("../../design-kernel/shaders/area.wgsl"),
         r#"
 @group(0) @binding(0) var<storage,read> inputs:array<u32>;

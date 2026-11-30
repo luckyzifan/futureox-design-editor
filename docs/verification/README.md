@@ -11,6 +11,7 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
+- [2026-11-30 WGSL 着色器模块物理隔离与未接线原型清理](SHADER_MODULE_ISOLATION_20261130.zh-CN.md)
 - [2026-11-30 已发布 deb 的 MCP 会话头验收](MCP_PACKAGED_SESSION_20261130.zh-CN.md)
 - [2026-11-30 分数相位手形平移复用上一帧](EXACT_PAN_FRAME_20261130.zh-CN.md)
 - [2026-11-30 Sketch 宿主字体按名称表解析](SKETCH_HOST_FACE_NAMES_20261130.zh-CN.md)

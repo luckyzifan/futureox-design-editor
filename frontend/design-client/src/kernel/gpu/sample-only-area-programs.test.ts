@@ -2,7 +2,8 @@ import { expect, test } from 'vitest'
 import { SampleOnlyAreaPrograms } from './sample-only-area-programs'
 import { ResidentPrograms } from './resident-programs'
 import { sampleOnlyAreaShaderWgsl } from './sample-only-area-shader'
-import original from '../../../../../design-studio/crates/design-kernel/shaders/area.wgsl?raw'
+import original from '../../../../../design-studio/crates/design-kernel/shaders/sample-coverage.wgsl?raw'
+import analyticArea from '../../../../../design-studio/crates/design-kernel/shaders/area.wgsl?raw'
 import type { PathMesh } from './types'
 
 function program(kind: 3 | 4 = 3, width = 8, height = 2, first = 5) {
@@ -28,9 +29,14 @@ function functionBody(source: string, name: string) {
 }
 
 test('sample-only shader keeps classification functions byte-identical and excludes analytic ALU/private arrays', () => {
-  for (const name of ['cvBits', 'sampleBits', 'compare64', 'sampleInside', 'sampleOffset', 'firstSpan', 'sampleCoverage'])
+  for (const name of ['cvBits', 'sampleBits', 'compare64', 'sampleInside', 'sampleOffset', 'firstSpan', 'sampleCoverage']) {
     expect(functionBody(sampleOnlyAreaShaderWgsl, name)).toBe(functionBody(original, name))
-  for (const name of ['cvWords', 'cvWidth', 'cvProduct', 'cvAxis', 'areaCoverage', 'addRN', 'mulRN']) expect(sampleOnlyAreaShaderWgsl).not.toContain(name)
+    expect(analyticArea).not.toContain(`fn ${name}(`)
+  }
+  for (const name of ['cvWords', 'cvWidth', 'cvProduct', 'cvAxis', 'areaCoverage', 'addRN', 'mulRN']) {
+    expect(sampleOnlyAreaShaderWgsl).not.toContain(name)
+    expect(original).not.toContain(name)
+  }
   expect(sampleOnlyAreaShaderWgsl).toContain('sampleCoverage(pixel,u32(params.values[9].z)-1u)')
 })
 
