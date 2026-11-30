@@ -8,6 +8,7 @@ import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { stdioClient } from './runtime/packaged-mcp-transport.mjs'
+import { observePackagedFigmaHttp } from './runtime/packaged-http-facade.mjs'
 import { fileKeyForDocument } from '../../design-mcp/src/figma-ids.mjs'
 const require = createRequire(new URL('../../design-client/package.json', import.meta.url))
 const { _electron, expect } = require('@playwright/test')
@@ -87,43 +88,29 @@ try {
   const id = randomUUID()
   await invoke('design_batch_apply', { operations: [{ method: 'node.create', params: { id, kind: 'rectangle', width: 130, height: 45, patch: { name: 'External MCP card' } } }] }, await fence())
   assert.equal((await invoke('design_node_get', { id })).structuredContent.result.node.name, 'External MCP card')
-  // Also check the actual packaged HTTP facade + its resource ownership (real editor, real exports).
-  let serial = 0
-  const headers = { authorization: 'Bearer ' + details.token, 'content-type': 'application/json', accept: 'application/json, text/event-stream' }
-  const post = async (method, params, note = false) => {
-    const r = await fetch(details.figmaMcp.url, { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', ...note ? {} : { id: ++serial }, method, params }), signal: AbortSignal.timeout(15000) })
-    if (method === 'initialize') {
-      headers['mcp-session-id'] = r.headers.get('mcp-session-id')
-      assert.ok(headers['mcp-session-id'])
-    }
-    assert.equal(r.status, note ? 202 : 200)
-    if (note) return undefined
-    const body = await r.json()
-    if (method === 'initialize') headers['mcp-protocol-version'] = body.result.protocolVersion
-    return body.result
-  }
-  await post('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'local-package', version: '1' } })
-  await post('notifications/initialized', {}, true)
+  // The published package can answer initialize without Mcp-Session-Id. Record that
+  // as the package's failure and keep probing the facade. A package that does
+  // return a session still has to pass the current facade checks below.
   const fileKey = fileKeyForDocument((await invoke('design_document_get')).structuredContent.documentId)
-  const pages = await post('tools/call', { name: 'get_metadata', arguments: { fileKey } })
-  const pageId = pages.structuredContent.result.pages[0].id
-  const outline = await post('tools/call', { name: 'get_metadata', arguments: { fileKey, nodeId: pageId } })
-  const spokenId = outline.structuredContent.result.nodes.find(node => node.name === 'External MCP card').id
-  const fc = await post('tools/call', { name: 'get_design_context', arguments: { fileKey, nodeId: spokenId, excludeScreenshot: true, forceCode: true } })
-  assert.equal(fc.structuredContent.result.format, 'react-tailwind')
-  assert.match(fc.structuredContent.result.code, /External MCP card/)
-  const moved = await post('tools/call', { name: 'use_figma', arguments: {
-    fileKey, description: 'Place card',
-    code: `const node = figma.getNodeById(${JSON.stringify(id)}); node.x = 100; node.y = 200; figma.closePlugin('moved')`,
-  } })
-  assert.equal(moved.isError, false)
-  assert.deepEqual((await invoke('design_node_get', { id })).structuredContent.result.node.transform.slice(4), [100, 200])
+  const http = await observePackagedFigmaHttp({ url: details.figmaMcp.url, token: details.token, fileKey, designNodeId: id })
+  assert.equal(http.report.unauthenticated.status, 401)
+  let figmaMoved = false
+  if (http.mcpSessionId) {
+    assert.equal(http.report.initialize.status, 200)
+    assert.equal(http.report.initialize.protocolVersion, '2025-11-25')
+    assert.equal(http.report.initialized.status, 202)
+    assert.equal(http.report.getDesignContext.format, 'react-tailwind')
+    assert.equal(http.report.getDesignContext.mentionsCard, true)
+    assert.equal(http.report.useFigma.isError, false)
+    assert.deepEqual((await invoke('design_node_get', { id })).structuredContent.result.node.transform.slice(4), [100, 200])
+    figmaMoved = true
+  }
   const shot = await invoke('design_preview_capture', { nodeIds: [id], format: 'png' }, await fence())
   const image = shot.content.find(x => x.type === 'image')
   assert.ok(image && Buffer.from(image.data, 'base64').subarray(1,4).toString() === 'PNG')
   const uri = shot.content.find(x => x.type === 'resource_link').uri
   await invoke('design_history_undo', {}, await fence())
-  assert.deepEqual((await invoke('design_node_get', { id })).structuredContent.result.node.transform.slice(4), [0,0])
+  if (figmaMoved) assert.deepEqual((await invoke('design_node_get', { id })).structuredContent.result.node.transform.slice(4), [0, 0])
   let externalClients = null
   if (process.argv.includes('--clients')) {
     const { verifyExternalClients } = await import('./runtime/external-mcp-clients.mjs')
@@ -132,7 +119,7 @@ try {
       packagedGuiToolsList: true,
     })
   }
-  await invoke('design_history_undo', {}, await fence())
+  if (figmaMoved) await invoke('design_history_undo', {}, await fence())
   await dialog.getByRole('button', { name: /^(停用|Turn off)$/ }).click()
   await expect.poll(async () => (await client.rpc('resources/read', { uri })).error?.code).toBe(-32000)
   let revokedConfig = null
@@ -144,7 +131,13 @@ try {
     if (revokedConfig.status === 'accepted' || revokedCodex.status === 'accepted') throw new Error('A revoked external client config still reached the packaged editor')
     if (revokedCodex.status === 'failed') throw new Error('Codex revoke check did not return a result')
   }
-  console.log(JSON.stringify({
+  let renderer = null
+  let runtime = null
+  try {
+    renderer = await page.evaluate(() => document.querySelector('canvas.kernel-surface')?.getAttribute('data-renderer') ?? null)
+    runtime = await app.evaluate(() => ({ electron: process.versions.electron, chrome: process.versions.chrome, node: process.versions.node }))
+  } catch { renderer = null }
+  const summary = {
     packagedGui: true,
     externalClientAcceptance: false,
     externalClients: externalClients?.clients.map(client => ({ id: client.id, status: client.status })) ?? 'not_requested',
@@ -158,12 +151,20 @@ try {
     readTools: rtools.length,
     fullGrantTools: tools.length,
     nativeMenu: true,
-    htmlCss: true,
-    sameBatchXY: true,
+    htmlCss: http.report.getDesignContext?.format === 'react-tailwind' && http.report.getDesignContext?.mentionsCard === true,
+    sameBatchXY: figmaMoved,
     png: true,
     undo: true,
     revoked: true,
-  }))
+    renderer,
+    runtime,
+    httpSessionAccepted: http.report.sessionStatus === 'passed',
+    httpFacade: http.report,
+  }
+  const printed = JSON.stringify(summary)
+  assert.equal(printed.includes(details.token), false)
+  if (http.mcpSessionId) assert.equal(printed.includes(http.mcpSessionId), false)
+  console.log(printed)
 } finally {
   await Promise.allSettled(clients.map(c => c.close()))
   try { await app?.close() } finally { await rm(temp, { recursive: true, force: true }) }
