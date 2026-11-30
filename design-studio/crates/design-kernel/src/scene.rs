@@ -820,7 +820,16 @@ impl Effect {
 
     pub(crate) fn backdrop_outset(&self, scale: f64) -> f64 {
         if (self.sketch_backdrop || self.sketch_ramp().is_some()) && self.radius > 0. {
-            3. * self.sketch_backdrop_sigma(scale) + if self.sketch_ramp().is_some() { 3. } else { 2. }
+            let sigma = self.sketch_backdrop_sigma(scale);
+            // Uniform backdrops and two-end linear ramps keep the three-sigma
+            // pad. A radial or multi-stop ramp whose strong end uses four
+            // boxes reads past that pad; grow only that capture.
+            let pad = 3. * sigma + if self.sketch_ramp().is_some() { 3. } else { 2. };
+            self.sketch_ramp().filter(|ramp| {
+                crate::sketch_progressive_blur::scheduled_boxes(ramp, sigma) == 4
+            }).map_or(pad, |ramp| {
+                pad.max(f64::from(crate::sketch_progressive_blur::read_reach(ramp, sigma)) + 3.)
+            })
         } else {
             (self.blur_radius() * 2. + self.material_halo()) * scale
         }
@@ -935,7 +944,17 @@ impl Node {
         let old=self.effects.iter().filter(|e|e.visible && !e.sketch_backdrop && !matches!(e.kind.as_str(),"gaussian-blur"|"motion-blur"|"zoom-blur"))
             .map(|e|e.blur_radius()*2.+e.spread.abs()+e.x.abs()+e.y.abs()+e.material_halo()).sum::<f64>()*scale;
         old+self.effects.iter().filter(|e|e.visible && matches!(e.kind.as_str(),"gaussian-blur"|"motion-blur"))
-            .map(|e|if e.radius>0. {3.*e.radius*scale+2.} else {0.}).sum::<f64>()
+            .map(|e| {
+                let base = if e.radius > 0. { 3. * e.radius * scale + 2. } else { 0. };
+                if e.kind == "gaussian-blur" {
+                    if let Some(ramp) = e.sketch_ramp().filter(|ramp| {
+                        crate::sketch_progressive_blur::scheduled_boxes(ramp, e.radius * scale) == 4
+                    }) {
+                        return base.max(f64::from(crate::sketch_progressive_blur::read_reach(ramp, e.radius * scale)) + 2.);
+                    }
+                }
+                base
+            }).sum::<f64>()
             +self.effects.iter().filter(|e|e.visible).filter_map(|e|e.zoom_blur).map(|z|if z.amount>0. {3.*z.amount*scale+2.} else {0.}).sum::<f64>()
             +self.effects.iter().filter(|e| e.visible && e.sketch_backdrop)
                 .map(|e| e.backdrop_outset(scale)).sum::<f64>()

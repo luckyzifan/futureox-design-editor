@@ -14,6 +14,7 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 - [2026-11-29 桌面 serve_frame 重复帧复用](DESKTOP_SERVE_FRAME_REUSE_20261129.zh-CN.md)
 - [2026-11-29 Sketch 宿主字体按文档安装](SKETCH_HOST_FONTS_20261129.zh-CN.md)
 - [2026-11-29 瓦片指纹精确见证复用](TILE_FINGERPRINT_WITNESS_20261129.zh-CN.md)
+- [2026-11-29 Sketch 渐进模糊核与阴影矩阵](SKETCH_BLUR_SHADOW_OPTICS_20261129.zh-CN.md)
 - [2026-11-28 0.0.0.1 release 包验收复核](RELEASE_ACCEPTANCE_20261128.zh-CN.md)
 - [2026-11-26 117.sketch 原生 Sketch 对照](SKETCH_117_NATIVE_20261126.zh-CN.md)
 - [2026-11-25 开放 PR 与真实文件回归](PR_BATCH_20261125.zh-CN.md)
