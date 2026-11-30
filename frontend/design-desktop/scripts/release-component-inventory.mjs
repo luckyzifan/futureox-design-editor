@@ -217,16 +217,28 @@ export function materializeCargoNotices(root = repo) {
   return { written, errors }
 }
 
+function shippedCargoNotices(root, crate) {
+  const stored = path.join(root, NOTICE_ROOT, crate.name, crate.version)
+  return collectLicenseFiles(stored).map(file => noticeRecord(
+    root,
+    path.join(NOTICE_ROOT, crate.name, crate.version, file.relative).split(path.sep).join('/'),
+  ))
+}
+
 function crateNotices(root, crate) {
   if (crate.name.startsWith('futureox-design-') || crate.name === 'splash-glyph') {
     return [noticeRecord(root, 'LICENSE')]
   }
+  // The release package copies third-party-notices, not the vendor tree.
+  // A version directory is the notice for that version. Identical text in
+  // another version, or a renderer license with the same hash, is not it.
+  const shipped = shippedCargoNotices(root, crate)
+  if (shipped.length) return shipped
   if (crate.manifestDir) {
     const relativeDir = path.relative(root, crate.manifestDir)
     return collectLicenseFiles(crate.manifestDir).map(file => noticeRecord(root, path.join(relativeDir, file.relative).split(path.sep).join('/')))
   }
-  const stored = path.join(root, NOTICE_ROOT, crate.name, crate.version)
-  return collectLicenseFiles(stored).map(file => noticeRecord(root, path.join(NOTICE_ROOT, crate.name, crate.version, file.relative).split(path.sep).join('/')))
+  return []
 }
 
 function buildRust(root, nativeTargets) {
