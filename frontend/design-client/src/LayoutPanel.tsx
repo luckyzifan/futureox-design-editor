@@ -48,15 +48,16 @@ function readSketchSmartLayout(document: DesignDocument, node: DesignNode) {
   if (typeof raw !== 'string') return
   try {
     const fields: { _class?: unknown; axis?: unknown; layoutAnchor?: unknown } | null = JSON.parse(raw)
-    if (fields?._class !== 'MSImmutableInferredGroupLayout' ||
+    const layoutAnchor = fields?.layoutAnchor === undefined ? 0 : fields.layoutAnchor
+    if ((fields?._class !== 'MSImmutableInferredGroupLayout' && fields?._class !== 'MSInferredGroupLayout') ||
         (fields.axis !== 0 && fields.axis !== 1) ||
-        (fields.layoutAnchor !== 0 && fields.layoutAnchor !== 1 && fields.layoutAnchor !== 2)) return
+        (layoutAnchor !== 0 && layoutAnchor !== 1 && layoutAnchor !== 2)) return
     const horizontal = fields.axis === 0
     const anchors = horizontal ? ['左侧', '居中', '右侧'] : ['顶部', '居中', '底部']
     return {
       direction: horizontal ? '横向' : '纵向',
       axis: horizontal ? 'horizontal' as const : 'vertical' as const,
-      anchor: anchors[fields.layoutAnchor],
+      anchor: anchors[layoutAnchor],
     }
   } catch {
     return undefined
@@ -90,7 +91,7 @@ export function LayoutPanel({
     layout = n.layout || defaultLayout(),
     active = !!n.layout && n.layout.mode !== 'none',
     sizing = { ...defaultSizing(), ...n.sizing }
-  const legacySmartLayout = uiMode === 'sketch' && ids.length === 1 && n.layout == null && !n.graphic
+  const legacySmartLayout = uiMode === 'sketch' && ids.length === 1 && !active && !n.graphic
     ? readSketchSmartLayout(editor.state.doc, n) : undefined
   const existingGridInSketch = !allowsGrid && layout.mode === 'grid'
   const frameRelativeItem = uiMode === 'sketch' && isUnstackedFrame(parent)
@@ -280,7 +281,7 @@ export function LayoutPanel({
           const align = layout.mode === 'vertical' ? col : row
           const horizontal = layout.mode === 'vertical' ? align : justify
           const vertical = layout.mode === 'vertical' ? justify : align
-          return <button key={`${row}-${col}`} type="button" aria-pressed={layout.justify === justify && layout.align === align}
+          return <button key={`${row}-${col}`} type="button" aria-pressed={justifyValue === justify && alignValue === align}
             aria-label={`${tr(horizontal === 'start' ? '左侧' : horizontal === 'end' ? '右侧' : '居中')} ${tr(vertical === 'start' ? '顶部' : vertical === 'end' ? '底部' : '居中')}`}
             onClick={() => updateLayout({ justify, align })} />
         }))}
@@ -426,11 +427,13 @@ export function LayoutPanel({
             <>
               <label className="labeled-select">{tr("自身对齐")}<select
                   aria-label={tr("自身对齐")}
-                  value={sizing.alignSelf || 'auto'}
+                  value={sizing.alignSelf ? (sketchMode ? safeAlignment(sizing.alignSelf) : sizing.alignSelf) : 'auto'}
                   onChange={(e) =>
                     updateSize({
                       alignSelf:
-                        e.target.value === 'auto' ? null : (e.target.value as Sizing['alignSelf']),
+                        e.target.value === 'auto'
+                          ? null
+                          : ((sketchMode ? safeAlignment(e.target.value) : e.target.value) as Sizing['alignSelf']),
                     })
                   }
                 >

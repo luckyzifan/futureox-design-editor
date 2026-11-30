@@ -67,6 +67,15 @@ test('Sketch displays a vertical legacy end anchor in English', async () => {
   expect(readout()?.textContent).toContain('Bottom')
 })
 
+test('Sketch still displays Smart Layout when layout.mode is none or layoutAnchor is omitted', async () => {
+  const instance = await mount(JSON.stringify({ _class: 'MSInferredGroupLayout', axis: 0 }))
+  await act(async () => instance.update([Object.keys(instance.state.doc.nodes)[0]], n => {
+    n.layout = { ...defaultLayout(), mode: 'none' }
+  }, '空布局包装'))
+  expect(readout()?.textContent).toContain('横向')
+  expect(readout()?.textContent).toContain('左侧')
+})
+
 test.each([
   ['malformed receipt', '{', false],
   ['unsupported anchor', source(0, 12), false],

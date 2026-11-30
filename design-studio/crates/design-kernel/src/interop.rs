@@ -421,13 +421,14 @@ fn point_to_point(v: &Value) -> crate::math::Point {
 }
 
 /// Native Sketch detach oracle (100→200): bit 4 flexes leading margin,
-/// bit 2 flexes size, bit 1 flexes trailing margin. Mixed-flex cases require
-/// the native resize solver and are reported rather than called exact mappings.
+/// bit 2 flexes size, bit 1 flexes trailing margin. Bits 3 and 6 pin one edge
+/// (start or end) while scaling size with the parent; `sketchLegacyConstraints`
+/// retains the 6-bit mask for proportional extent solving and lossless export.
 fn constraint_anchor(bits: u64) -> crate::layout::Anchor {
     match bits {
-        1 => crate::layout::Anchor::Start,
+        1 | 3 => crate::layout::Anchor::Start,
         2 => crate::layout::Anchor::Stretch,
-        4 => crate::layout::Anchor::End,
+        4 | 6 => crate::layout::Anchor::End,
         _ => crate::layout::Anchor::Scale,
     }
 }
@@ -3237,6 +3238,7 @@ impl<'a> Importer<'a> {
                                 let pin = if axis { "verticalPins" } else { "horizontalPins" };
                                 if sketch_layout_value(layer, pin).and_then(Value::as_u64) == Some(0)
                                     && !modern.keys().any(|key| key.trim_start_matches('_') == pin)
+                                    && !node.bindings.contains_key("sketchLegacyConstraints")
                                 {
                                     let constraints = node.constraints.get_or_insert_with(Default::default);
                                     if axis {
@@ -7496,28 +7498,49 @@ fn export_layer_impl(
             .bindings
             .get("sketchSourceTransform")
             .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
-            && source
+            && let Some(source_matrix) = source
                 .get("matrix")
                 .and_then(|v| serde_json::from_value::<[f64; 6]>(v.clone()).ok())
-                == Some(t)
-            && let Some(frame) = source
+            && let Some(source_frame) = source
                 .get("frame")
                 .and_then(|v| serde_json::from_value::<[f64; 4]>(v.clone()).ok())
-            && frame[2] == n.width
-            && frame[3] == n.height
             && let Some(rotation) = source["rotation"].as_f64()
             && let Ok(flip) = serde_json::from_value::<[bool; 2]>(source["flip"].clone())
             // FDs saved with the old flip order keep their authored matrix.
-            && layer_transform(frame, rotation, flip)
+            && layer_transform(source_frame, rotation, flip)
                 .0
                 .into_iter()
-                .zip(t)
+                .zip(source_matrix)
                 .all(|(a, b)| (a - b).abs() <= 1e-9)
         {
-            layer.insert("frame".into(), json!({"_class":"rect", "x":frame[0], "y":frame[1], "width":frame[2], "height":frame[3]}));
-            layer.insert("rotation".into(), source["rotation"].clone());
-            layer.insert("isFlippedHorizontal".into(), source["flip"][0].clone());
-            layer.insert("isFlippedVertical".into(), source["flip"][1].clone());
+            if source_matrix == t && source_frame[2] == n.width && source_frame[3] == n.height {
+                layer.insert("frame".into(), json!({"_class":"rect", "x":source_frame[0], "y":source_frame[1], "width":source_frame[2], "height":source_frame[3]}));
+                layer.insert("rotation".into(), source["rotation"].clone());
+                layer.insert("isFlippedHorizontal".into(), source["flip"][0].clone());
+                layer.insert("isFlippedVertical".into(), source["flip"][1].clone());
+            } else if source_matrix[..4]
+                .iter()
+                .zip(&t[..4])
+                .all(|(a, b)| (a - b).abs() <= 1e-6)
+            {
+                let placed = [
+                    t[4] - n.width / 2. + t[0] * n.width / 2. + t[2] * n.height / 2.,
+                    t[5] - n.height / 2. + t[1] * n.width / 2. + t[3] * n.height / 2.,
+                    n.width,
+                    n.height,
+                ];
+                if layer_transform(placed, rotation, flip)
+                    .0
+                    .into_iter()
+                    .zip(t)
+                    .all(|(a, b)| (a - b).abs() <= 1e-6)
+                {
+                    layer.insert("frame".into(), json!({"_class":"rect", "x":placed[0], "y":placed[1], "width":placed[2], "height":placed[3]}));
+                    layer.insert("rotation".into(), source["rotation"].clone());
+                    layer.insert("isFlippedHorizontal".into(), source["flip"][0].clone());
+                    layer.insert("isFlippedVertical".into(), source["flip"][1].clone());
+                }
+            }
         }
         if source_text_frame_restored
             && let Some(frame) = doc
@@ -8650,7 +8673,7 @@ fn export_layer_impl(
                     1
                 }),
             );
-        } else if n.layout.is_none()
+        } else if n.layout.as_ref().is_none_or(|l| l.mode == crate::layout::Flow::None)
             && let Some(mut payload) = sketch_binding(doc, n, "sketchInferredGroupLayout")
                 .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
         {

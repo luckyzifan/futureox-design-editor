@@ -23,7 +23,7 @@ fn legacy_native_masks_map_supported_axes_and_retain_all_source_masks(){
  for mask in 0..64u64{
   let mut input=base();input["resizingConstraint"]=json!(mask);
   let doc=interop::import_sketch_report(&archive(input)).unwrap().document;
-  if mask!=63 {let c=doc.nodes[ID].constraints.as_ref().unwrap();let expected=match mask&7{1=>Anchor::Start,2=>Anchor::Stretch,4=>Anchor::End,_=>Anchor::Scale};assert_eq!(c.horizontal,expected);}
+  if mask!=63 {let c=doc.nodes[ID].constraints.as_ref().unwrap();let expected=match mask&7{1|3=>Anchor::Start,2=>Anchor::Stretch,4|6=>Anchor::End,_=>Anchor::Scale};assert_eq!(c.horizontal,expected);}
   assert_eq!(layer(&interop::export_sketch(&doc).unwrap())["resizingConstraint"],mask);
  }
 }

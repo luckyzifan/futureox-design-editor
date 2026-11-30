@@ -428,11 +428,33 @@ fn sketch_overflow_center_and_end_stay_on_the_leading_edge() {
     let archive = export_sketch(&overflowing).unwrap();
     let layer = first_sketch_layer(&archive);
     assert_eq!(layer["groupLayout"]["justifyContent"], 1);
+    assert!(
+        layer["userInfo"]["com.futureox.design-kernel"]["stackAlignment"].is_null(),
+        "normal safe Sketch center must not write an allow-overflow stackAlignment hint"
+    );
     let mut reopened = import_sketch_report(&archive).unwrap().document;
     layout::resolve(&mut reopened, &fonts).unwrap();
     assert_eq!(reopened.nodes["stack"].layout.as_ref().unwrap().justify, layout::Align::Center);
     assert_eq!(box_at(&reopened, "a"), [0., 0., 80., 10.]);
     assert_eq!(box_at(&reopened, "b"), [80., 0., 80., 10.]);
+
+    // Cross-axis safe center and end also clamp oversized items to y=0.
+    for align in ["center", "end"] {
+        let mut cross_overflow: Document = serde_json::from_value(json!({
+            "schemaVersion": 29, "id": "d", "name": "Sketch cross overflow",
+            "pages": [{"id":"p","name":"Page","background":"#ffffff","children":["stack"]}],
+            "nodes": {
+                "stack": {"id":"stack","kind":"frame","width":200,"height":40,"children":["a","b"],
+                    "layout":{"mode":"horizontal","gap":10,"padding":[0,0,0,0],
+                        "justify":"center","align":align}},
+                "a": {"id":"a","kind":"rectangle","width":80,"height":60},
+                "b": {"id":"b","kind":"rectangle","width":80,"height":60}
+            }
+        })).unwrap();
+        layout::resolve(&mut cross_overflow, &fonts).unwrap();
+        assert_eq!(box_at(&cross_overflow, "a"), [15., 0., 80., 60.], "{align}");
+        assert_eq!(box_at(&cross_overflow, "b"), [105., 0., 80., 60.], "{align}");
+    }
 }
 
 #[test]

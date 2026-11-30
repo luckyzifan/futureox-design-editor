@@ -76,14 +76,23 @@ test('Sketch layout alignment hides allow-overflow options and normalizes stored
     expect(options(sketch, '交叉轴对齐')).not.toContain('unsafe-end')
     expect(select(sketch, '主轴分布').props.value).toBe('center')
     expect(select(sketch, '交叉轴对齐').props.value).toBe('center')
+    expect(find(sketch(), v => v.type === 'button' && v.props['aria-label'] === '居中 居中')?.props['aria-pressed']).toBe(true)
     expect(options(figma, '主轴分布')).toContain('unsafe-center')
     expect(options(figma, '交叉轴对齐')).toContain('unsafe-center')
     expect(select(figma, '主轴分布').props.value).toBe('unsafe-center')
 
     // The first Sketch layout edit collapses the Figma-only value so the
-    // overflowing children keep the leading edge.
-    select(sketch, '主轴分布').props.onChange({ target: { value: 'center' } })
+    // overflowing children keep the leading edge instead of x=-30.
+    expect(e.state.doc.nodes[a.id].transform[4]).toBe(-30)
+    find(sketch(), v => v.type === 'button' && v.props['aria-label'] === '居中 居中').props.onClick()
     expect(e.state.doc.nodes[frame.id].layout).toMatchObject({ justify: 'center', align: 'center' })
+    expect(e.state.doc.nodes[a.id].transform.slice(4)).toEqual([0, 15])
+    expect(e.state.doc.nodes[b.id].transform.slice(4)).toEqual([80, 15])
     expect(e.state.version).toBe(1)
+
+    // Non-overflowing Sketch center keeps a at x=15 and b at x=105 (width 200, gap 10).
+    e.update([frame.id], n => { n.width = 200; n.layout!.gap = 10 }, '调整堆叠宽度')
+    expect(e.state.doc.nodes[a.id].transform.slice(4)).toEqual([15, 15])
+    expect(e.state.doc.nodes[b.id].transform.slice(4)).toEqual([105, 15])
   } finally { e.dispose() }
 })

@@ -485,3 +485,64 @@ fn real_wfp_group_1_hides_its_title_along_the_vertical_stack() {
     assert_eq!(group["groupLayout"]["axis"], json!(0));
     assert_eq!(group["groupLayout"]["layoutAnchor"], json!(0));
 }
+
+#[test]
+fn middle_and_end_anchors_respect_min_size_and_keep_archived_group_layout_when_flow_is_none() {
+    let fonts = Fonts::new();
+    for (anchor, expected_group, expected_a, expected_c) in [
+        // Content shrinks from 200 to 130, clamped to minSize=160 (+30 slack):
+        // anchor 1 (middle): group centers at x=20..180, children shift +15.
+        (1, [20., 0., 160., 40.], [25., 5., 40., 20.], [85., 5., 40., 20.]),
+        // anchor 2 (end): group keeps right edge at x=40..200, children shift +30
+        // so c stays 20px from the pinned right edge (40 + 100 + 40 = 180).
+        (2, [40., 0., 160., 40.], [40., 5., 40., 20.], [100., 5., 40., 20.]),
+    ] {
+        let archive = sketch_archive(
+            meta(),
+            json!({
+                "_class": "group", "do_objectID": "g", "name": "g",
+                "frame": {"x": 0, "y": 0, "width": 200, "height": 40},
+                "groupLayout": {"_class": "MSImmutableInferredGroupLayout", "axis": 0,
+                    "layoutAnchor": anchor, "minSize": 160, "maxSize": 260},
+                "layers": [
+                    shape("a", "a", 10., 5., 40., 20.),
+                    shape("b", "b", 70., 5., 50., 20.),
+                    shape("c", "c", 140., 5., 40., 20.),
+                ]
+            }),
+        );
+        let mut doc = import_sketch_report(&archive).unwrap().document;
+        // Explicit Flow::None (e.g. normalized layout object) still reflows and re-exports.
+        doc.nodes.get_mut("g").unwrap().layout = Some(layout::Layout {
+            mode: layout::Flow::None,
+            ..layout::Layout::default()
+        });
+        layout::resolve(&mut doc, &fonts).unwrap();
+        assert_eq!(box_at(&doc, "g"), [0., 0., 200., 40.], "anchor {anchor} pristine");
+
+        doc.nodes.get_mut("b").unwrap().visible = false;
+        layout::resolve(&mut doc, &fonts).unwrap();
+        assert_eq!(box_at(&doc, "g"), expected_group, "anchor {anchor} hidden group");
+        assert_eq!(box_at(&doc, "a"), expected_a, "anchor {anchor} hidden a");
+        assert_eq!(box_at(&doc, "c"), expected_c, "anchor {anchor} hidden c");
+
+        let exported = export_sketch(&doc).unwrap();
+        let files = read_zip_public(&exported).unwrap();
+        let (_, page) = files.iter().find(|(name, _)| name.starts_with("pages/")).unwrap();
+        let page: Value = serde_json::from_slice(page).unwrap();
+        let group_layout = &page["layers"][0]["groupLayout"];
+        assert_eq!(group_layout["_class"], json!("MSImmutableInferredGroupLayout"));
+        assert_eq!(group_layout["axis"], json!(0));
+        assert_eq!(group_layout["layoutAnchor"], json!(anchor));
+        assert_eq!(group_layout["minSize"], json!(160));
+        assert_eq!(group_layout["maxSize"], json!(260));
+
+        // Unhiding restores exact authored frames.
+        doc.nodes.get_mut("b").unwrap().visible = true;
+        layout::resolve(&mut doc, &fonts).unwrap();
+        assert_eq!(box_at(&doc, "g"), [0., 0., 200., 40.], "anchor {anchor} restored group");
+        assert_eq!(box_at(&doc, "a"), [10., 5., 40., 20.], "anchor {anchor} restored a");
+        assert_eq!(box_at(&doc, "b"), [70., 5., 50., 20.], "anchor {anchor} restored b");
+        assert_eq!(box_at(&doc, "c"), [140., 5., 40., 20.], "anchor {anchor} restored c");
+    }
+}
