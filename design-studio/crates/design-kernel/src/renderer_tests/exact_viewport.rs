@@ -145,34 +145,41 @@ fn cancelling_a_cold_exact_viewport_does_not_publish_or_evict() {
     use crate::render_cancellation::with_probe;
     use std::{cell::Cell, rc::Rc};
 
-    // A third successful camera would evict the oldest live viewport. Measure
-    // checkpoints for the same unretained raster on a separate warmed engine,
-    // so the fixture reaches the late phases without a sleep or thread race.
+    // A third successful camera would evict the oldest live viewport. An
+    // integer pan reuses the previous exact frame, so its checkpoint count is
+    // the pan path, not a cold unretained raster. Cancelling any of those
+    // checkpoints must not publish the new camera or evict a live one.
     let first = analytic(0., 64, 64);
     let second = analytic(-4., 64, 64);
     let cold = analytic(-8., 64, 64);
     let mut oracle = viewport_engine();
     let first_pixels = oracle.render(&first).unwrap();
     let second_pixels = oracle.render(&second).unwrap();
-    let raster_checks = Rc::new(Cell::new(0));
-    let cold_pixels = with_probe(
-        {
-            let raster_checks = Rc::clone(&raster_checks);
-            move || {
-                raster_checks.set(raster_checks.get() + 1);
-                false
-            }
-        },
-        || oracle.render_unretained(&cold),
-    )
-    .unwrap();
+    let cold_pixels = oracle.render_unretained(&cold).unwrap();
+    let pan_checks = Rc::new(Cell::new(0));
+    {
+        let mut warmed = viewport_engine();
+        warmed.render(&first).unwrap();
+        warmed.render(&second).unwrap();
+        with_probe(
+            {
+                let pan_checks = Rc::clone(&pan_checks);
+                move || {
+                    pan_checks.set(pan_checks.get() + 1);
+                    false
+                }
+            },
+            || warmed.render(&cold),
+        )
+        .unwrap();
+    }
+    assert!(pan_checks.get() >= 2, "pan publish still has a checkpoint before the store");
     assert_ne!(first_pixels, second_pixels);
     assert_ne!(second_pixels, cold_pixels);
 
     for (phase, cancel_at) in [
         ("before raster", 1),
-        ("after raster", raster_checks.get() + 2),
-        ("before publishing staged bytes", raster_checks.get() + 3),
+        ("before publishing staged bytes", pan_checks.get()),
     ] {
         let mut engine = viewport_engine();
         assert_eq!(engine.render(&first).unwrap(), first_pixels);
@@ -255,4 +262,39 @@ fn an_over_budget_exact_viewport_falls_back_to_the_tiled_batch() {
     );
     assert!(engine.tiled_renderer().is_some(), "the exact route must try the tiled batch");
     assert!(engine.exact_viewports.is_empty(), "a fallback frame is not certified exact");
+}
+
+#[test]
+fn integer_device_pan_matches_an_unretained_frame_at_the_same_sample_phase() {
+    let document = json!({
+        "schemaVersion": 1, "id": "pan", "name": "pan",
+        "pages": [{"id": "p", "name": "p", "background": "#f4f1ea", "children": ["a", "b", "c"]}],
+        "nodes": {
+            "a": {"id": "a", "kind": "rectangle", "transform": [1, 0, 0, 1, -4., 6.],
+                "width": 28., "height": 18.,
+                "fills": [{"kind": "solid", "color": "#d4532b"}],
+                "effects": [{"kind": "shadow", "radius": 6, "x": 4, "y": 3, "color": "#172033", "opacity": 0.45}]},
+            "b": {"id": "b", "kind": "ellipse", "transform": [1, 0, 0, 1, 30., 8.],
+                "width": 22., "height": 16.,
+                "fills": [{"kind": "solid", "color": "#2f6fdd", "opacity": 0.7}],
+                "strokes": [{"width": 2, "align": "center", "paint": {"kind": "solid", "color": "#102040"}}]},
+            "c": {"id": "c", "kind": "rectangle", "transform": [1, 0, 0, 1, 48., 20.],
+                "width": 40., "height": 30., "fills": [{"kind": "solid", "color": "#f2c14e"}]}
+        }
+    }).to_string();
+    let mut live = Engine::new();
+    let mut oracle = Engine::new();
+    live.load_document(&document).unwrap();
+    oracle.load_document(&document).unwrap();
+    let camera = |x: f64, y: f64| RenderOptions {
+        view: View { x, y, zoom: 1. },
+        ..analytic(0., 96, 64)
+    };
+    for (x, y) in [(10.25, 4.75), (14.25, 4.75), (14.25, 1.75), (6.25, 8.75), (6.75, 8.75), (80.25, 40.75)] {
+        let options = camera(x, y);
+        let actual = live.render(&options).unwrap();
+        let expected = oracle.render_unretained(&options).unwrap();
+        assert_eq!(actual, expected, "camera {x},{y}");
+        assert_eq!(live.stats().nodes, oracle.stats().nodes, "camera {x},{y} layer count");
+    }
 }
