@@ -2,6 +2,7 @@ import {afterEach,expect,test,vi} from 'vitest'
 import {gaussianPrefixDemand,gaussianPrefixWorthwhile} from './gaussian-selection'
 import {WebGpuDriver} from './webgpu'
 import {BoxPrefix,BOX_PREFIX_BYTES,boxPrefixBandLines} from './box-prefix'
+import {PREFIX_SCRATCH_BYTES} from './texture-prefix'
 import {parameters} from './types'
 
 afterEach(()=>{vi.unstubAllGlobals();vi.unstubAllEnvs();vi.restoreAllMocks()})
@@ -78,6 +79,28 @@ test('unknown physical resource, fractional phase, HDR, exact and small work ret
     (f:any)=>{f.u[39]=1},(f:any)=>{f.u[36]=513},
     (f:any)=>{f.target.width=f.target.height=16;f.u[2]=f.u[3]=16},
   ]){const f=fixture();mutate(f);f.driver.prepareCanvasBoxPass(f.target,f.u,[f.source,f.kernel],15,BOX_PREFIX_BYTES);expect(f.reserve).not.toHaveBeenCalled()}
+})
+
+test('policy-1 uniform boxes reserve the integer prefix by default and policy 2 stays on the float selector',()=>{
+  const reserveScratch=vi.fn()
+  const run=(marker:number,clamp=0,radius=marker===1?80:32)=>{
+    const before=reserveScratch.mock.calls.length
+    const f=fixture()
+    f.u[36]=radius
+    f.raw.boxKernels.set(f.kernel,{radius,resource:f.kernel.resource,width:f.kernel.width,height:f.kernel.height})
+    f.raw.blank={resource:{}}
+    f.raw.prefix={scratchBytes:0,canEncode:()=>true,reserveScratch}
+    f.u[39]=marker
+    f.u[38]=clamp
+    f.driver.prepareCanvasBoxPass(f.target,f.u,[f.source,f.kernel],15,PREFIX_SCRATCH_BYTES)
+    return {integer:reserveScratch.mock.calls.length-before,float:f.reserve.mock.calls.length}
+  }
+  expect(run(1)).toEqual({integer:1,float:0})
+  expect(run(1,0,64)).toEqual({integer:0,float:0})
+  expect(run(1,1)).toEqual({integer:0,float:0})
+  expect(run(2)).toEqual({integer:0,float:1})
+  expect(run(3)).toEqual({integer:1,float:0})
+  expect(run(4)).toEqual({integer:0,float:0})
 })
 
 test('automatic box execution does not enable regional or reduced geometry policies',()=>{

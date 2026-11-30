@@ -669,16 +669,17 @@ function textureReplayDriver(failUploadAt = Infinity, reusable = false) {
 }
 
 test.each([
-  {zoom:64, kind:'shadow', retained:false, readback:false, mode:3},
-{zoom:16, kind:'shadow', retained:false, readback:false, mode:3},
-  {zoom:64, kind:'blur', retained:false, readback:false, mode:3},
-  {zoom:64, kind:'background-blur', retained:false, readback:false, mode:3},
-  {zoom:16, kind:'background-blur', retained:false, readback:false, mode:1},
-  {zoom:64, kind:'blur', retained:false, readback:true, mode:1},
-  {zoom:1, kind:'shadow', retained:false, readback:false, mode:1},
-  {zoom:64, kind:'shadow', retained:true, readback:false, mode:1},
-  {zoom:64, kind:'shadow', retained:false, readback:true, mode:1},
-] as const)('analytic $kind box selection preserves all six axes at zoom $zoom, retained $retained, readback $readback', async ({zoom,kind,retained,readback,mode}) => {
+  {zoom:64, kind:'shadow', retained:false, readback:false, mode:3, prepare:true},
+  {zoom:16, kind:'shadow', retained:false, readback:false, mode:3, prepare:true},
+  {zoom:64, kind:'blur', retained:false, readback:false, mode:3, prepare:true},
+  {zoom:64, kind:'background-blur', retained:false, readback:false, mode:3, prepare:true},
+  {zoom:16, kind:'background-blur', retained:false, readback:false, mode:1, prepare:true},
+  {zoom:8, kind:'background-blur', retained:false, readback:false, mode:1, prepare:false},
+  {zoom:64, kind:'blur', retained:false, readback:true, mode:1, prepare:false},
+  {zoom:1, kind:'shadow', retained:false, readback:false, mode:1, prepare:false},
+  {zoom:64, kind:'shadow', retained:true, readback:false, mode:1, prepare:false},
+  {zoom:64, kind:'shadow', retained:false, readback:true, mode:1, prepare:false},
+] as const)('analytic $kind box selection preserves all six axes at zoom $zoom, retained $retained, readback $readback', async ({zoom,kind,retained,readback,mode,prepare}) => {
   const mock = textureReplayDriver(), prepareFilters = vi.fn(async () => {})
   const driver = {...mock.driver, managed:true, prepareFilters,
     uploadRgba8: (_: Uint8Array, w: number, h: number) => mock.driver.create(w,h)}
@@ -690,7 +691,7 @@ test.each([
   try {
     await renderer.render(scene, readback, !readback)
     const passes = mock.passes.filter(pass => pass.mode === 22)
-    expect(prepareFilters).toHaveBeenCalledWith(mode === 3)
+    expect(prepareFilters).toHaveBeenCalledWith(prepare)
     expect(passes.map(pass => pass.uniforms[37])).toEqual([0,1,0,1,0,1])
     expect(passes.map(pass => pass.uniforms[39])).toEqual(Array(6).fill(mode))
   } finally { renderer.dispose() }
