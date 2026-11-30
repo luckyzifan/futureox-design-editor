@@ -1,0 +1,178 @@
+// @vitest-environment jsdom
+import { afterEach, expect, test } from 'vitest'
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { Inspector } from './Inspector'
+import { MultiStylePanel } from './MultiStylePanel'
+import { Editor } from './engine'
+import { dispatchEditorCommand } from './editor-commands'
+import { blank, node, paint } from './model'
+import { interfacePreference } from './interface-preference'
+import { VectorEngine } from './generated/design-kernel/design_kernel'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+let root: Root | null = null
+let host: HTMLDivElement | null = null
+
+afterEach(() => {
+  if (root) act(() => root!.unmount())
+  root = null
+  host?.remove()
+  host = null
+  interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma' })
+})
+
+function mountInspector(editor: Editor) {
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+  act(() => {
+    root!.render(<Inspector editor={editor} />)
+  })
+  return host
+}
+
+test('#1458: Chinese Figma inspector localizes blend modes (separating pass-through and normal) and boolean operations', () => {
+  interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma' })
+  const doc = blank('Blend & Boolean')
+  doc.schemaVersion = 4
+  const a = node('rectangle', 0, 0, 80, 80)
+  const b = node('ellipse', 30, 30, 80, 80)
+  a.fills = [paint('#e85d4c')]
+  b.fills = [paint('#3b82f6')]
+  doc.nodes[a.id] = a
+  doc.nodes[b.id] = b
+  doc.pages[0].children = [a.id, b.id]
+
+  const editor = new Editor(doc)
+  editor.select([a.id, b.id])
+  dispatchEditorCommand(editor, 'boolean-union')
+  const container = mountInspector(editor)
+
+  const blendSelect = container.querySelector('select[aria-label="混合模式"]') as HTMLSelectElement
+  expect(blendSelect).toBeTruthy()
+  const blendOptions = [...blendSelect.options].map((o) => [o.value, o.textContent])
+  expect(blendOptions[0]).toEqual(['pass-through', '穿透'])
+  expect(blendOptions[1]).toEqual(['normal', '正常'])
+  expect(blendOptions[2]).toEqual(['multiply', '正片叠底'])
+  expect(blendOptions[3]).toEqual(['screen', '滤色'])
+  expect(blendOptions[4]).toEqual(['overlay', '叠加'])
+  // Every blend option is localized in Chinese (no raw ASCII kebab-case values).
+  expect(blendOptions.every(([, text]) => text && !/^[a-z-]+$/.test(text))).toBe(true)
+
+  const boolSelect = container.querySelector('select[aria-label="布尔运算"]') as HTMLSelectElement
+  expect(boolSelect).toBeTruthy()
+  const boolOptions = [...boolSelect.options].map((o) => [o.value, o.textContent])
+  expect(boolOptions).toContainEqual(['union', '联集'])
+  expect(boolOptions).toContainEqual(['subtract', '减去'])
+  expect(boolOptions).toContainEqual(['intersect', '相交'])
+  expect(boolOptions).toContainEqual(['exclude', '排除'])
+
+  // Switching to multiply updates the authored model and renders multiply compositing.
+  act(() => {
+    blendSelect.value = 'multiply'
+    blendSelect.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  const selectedId = editor.state.selection[0]
+  expect(editor.state.doc.nodes[selectedId].blend).toBe('multiply')
+
+  // Verify English locale still shows English labels.
+  act(() => interfacePreference.set({ locale: 'en', uiMode: 'figma' }))
+  const enBlend = container.querySelector('select[aria-label="Blend mode"]') as HTMLSelectElement
+  expect([...enBlend.options].slice(0, 3).map((o) => [o.value, o.textContent])).toEqual([
+    ['pass-through', 'Pass through'],
+    ['normal', 'Normal'],
+    ['multiply', 'Multiply'],
+  ])
+})
+
+test('#1462: Fill options expose visible gradient/image type selector and localized fill blend modes', () => {
+  interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma' })
+  const doc = blank('Fill options')
+  const ellipse = node('ellipse', 20, 20, 120, 120)
+  ellipse.fills = [paint('#d9d9d9')]
+  doc.nodes[ellipse.id] = ellipse
+  doc.pages[0].children = [ellipse.id]
+
+  const editor = new Editor(doc)
+  editor.select([ellipse.id])
+  const container = mountInspector(editor)
+
+  const details = container.querySelector('details.paint-options') as HTMLDetailsElement
+  expect(details).toBeTruthy()
+  const kindSelect = details.querySelector('select[aria-label="填充类型"]') as HTMLSelectElement
+  expect(kindSelect).toBeTruthy()
+  // Must not be hidden via the 1px screen-reader-only class.
+  expect(kindSelect.classList.contains('paint-kind-native')).toBe(false)
+  const kindOptions = [...kindSelect.options].map((o) => [o.value, o.textContent])
+  expect(kindOptions).toContainEqual(['solid', '纯色'])
+  expect(kindOptions).toContainEqual(['linear', '线性渐变'])
+  expect(kindOptions).toContainEqual(['radial', '径向渐变'])
+  expect(kindOptions).toContainEqual(['angular', '角度渐变'])
+  expect(kindOptions).toContainEqual(['diamond', '菱形渐变'])
+  expect(kindOptions).toContainEqual(['image', '图片'])
+
+  const fillBlend = details.querySelector('select[aria-label="填充混合模式"]') as HTMLSelectElement
+  expect(fillBlend).toBeTruthy()
+  expect([...fillBlend.options][0].textContent).toBe('正常')
+  expect([...fillBlend.options][1].textContent).toBe('正片叠底')
+
+  act(() => {
+    kindSelect.value = 'linear'
+    kindSelect.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  expect(editor.state.doc.nodes[ellipse.id].fills[0].kind).toBe('linear')
+  expect(editor.state.doc.nodes[ellipse.id].fills[0].stops).toHaveLength(2)
+
+  act(() => {
+    kindSelect.value = 'image'
+    kindSelect.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  expect(editor.state.doc.nodes[ellipse.id].fills[0].kind).toBe('image')
+})
+
+test('#1458: multiply blend mode changes composited pixels and MultiStylePanel localizes blend options', () => {
+  interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma' })
+  const doc = blank('Multiply pixels')
+  const base = node('rectangle', 0, 0, 64, 64)
+  base.fills = [paint('#ff8080')]
+  const top = node('rectangle', 0, 0, 64, 64)
+  top.fills = [paint('#8080ff')]
+  doc.nodes[base.id] = base
+  doc.nodes[top.id] = top
+  doc.pages[0].children = [base.id, top.id]
+
+  const editor = new Editor(doc)
+  editor.select([top.id])
+  const container = mountInspector(editor)
+  const blendSelect = container.querySelector('select[aria-label="混合模式"]') as HTMLSelectElement
+  act(() => {
+    blendSelect.value = 'multiply'
+    blendSelect.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  expect(editor.state.doc.nodes[top.id].blend).toBe('multiply')
+
+  const engine = new VectorEngine()
+  engine.load_document(JSON.stringify(editor.state.doc))
+  const rgba = engine.render_rgba(
+    JSON.stringify({ pageId: editor.state.page, width: 64, height: 64, view: { x: 0, y: 0, zoom: 1 } }),
+  )
+  // Center pixel: #ff8080 (255,128,128) * #8080ff (128,128,255) -> ~(128, 64, 128), not normal (128, 128, 255).
+  const at = (32 * 64 + 32) * 4
+  expect(rgba[at]).toBeGreaterThan(120)
+  expect(rgba[at]).toBeLessThan(136)
+  expect(rgba[at + 1]).toBeGreaterThan(56)
+  expect(rgba[at + 1]).toBeLessThan(72)
+  expect(rgba[at + 2]).toBeGreaterThan(120)
+  expect(rgba[at + 2]).toBeLessThan(136)
+
+  act(() => {
+    root!.render(<MultiStylePanel editor={editor} nodes={[editor.state.doc.nodes[base.id], editor.state.doc.nodes[top.id]]} field="fills" />)
+  })
+  const multiBlend = container.querySelector('select[aria-label="填充 1混合模式"]') as HTMLSelectElement
+  expect(multiBlend).toBeTruthy()
+  const multiOptions = [...multiBlend.options].filter((o) => o.value).map((o) => [o.value, o.textContent])
+  expect(multiOptions[0]).toEqual(['normal', '正常'])
+  expect(multiOptions[1]).toEqual(['multiply', '正片叠底'])
+})
