@@ -190,3 +190,27 @@ pub(crate) fn pin_axis(start: f64, size: f64, old: f64, new: f64, bits: u8) -> R
     }
     Ok((position, extent))
 }
+
+/// Bits 3 and 6 with an already-resolved flexible extent. Relative sizing
+/// supplies that extent; the pinned edge still stays put instead of scaling
+/// with the whole axis.
+pub(crate) fn pin_flexible_edge(
+    start: f64, size: f64, old: f64, new: f64, extent: f64, bits: u8,
+) -> Result<(f64, f64)> {
+    if ![start, size, old, new, extent].iter().all(|value| value.is_finite()) || old == 0. {
+        return Err(Error::Invalid("nonfinite or zero resize geometry".into()));
+    }
+    let extent = extent.max(0.01);
+    let (position, extent) = match bits {
+        3 => (start, extent),
+        6 => {
+            let trailing = old - (start + size);
+            (new - trailing - extent, extent)
+        }
+        _ => return Err(Error::Invalid("invalid pinned resize bits".into())),
+    };
+    if !position.is_finite() || !extent.is_finite() {
+        return Err(Error::Invalid("nonfinite pinned resize".into()));
+    }
+    Ok((position, extent))
+}

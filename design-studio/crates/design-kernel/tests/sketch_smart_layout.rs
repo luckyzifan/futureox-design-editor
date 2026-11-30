@@ -199,6 +199,77 @@ fn widening_a_child_reflows_and_reexports_the_inferred_layout() {
 }
 
 #[test]
+fn hiding_a_content_layer_resizes_the_background_and_keeps_the_content_gap() {
+    let fonts = Fonts::new();
+    let archive = sketch_archive(meta(), inferred("button", [0., 0., 104., 32.], 0, 0, vec![
+        shape("bg", "Background", 0., 0., 104., 32.),
+        shape("icon", "Icon", 16., 8., 16., 16.),
+        shape("label", "Label", 39., 6., 49., 20.),
+    ]));
+    let mut doc = import_sketch_report(&archive).unwrap().document;
+    layout::resolve(&mut doc, &fonts).unwrap();
+    assert_eq!(box_at(&doc, "button"), [0., 0., 104., 32.]);
+    assert_eq!(box_at(&doc, "icon"), [16., 8., 16., 16.]);
+
+    doc.nodes.get_mut("icon").unwrap().visible = false;
+    layout::resolve(&mut doc, &fonts).unwrap();
+    // Leading 16, label 49, trailing 16. The background stretches to that box.
+    assert_eq!(box_at(&doc, "button"), [0., 0., 81., 32.]);
+    assert_eq!(box_at(&doc, "label"), [16., 6., 49., 20.]);
+    assert_eq!(box_at(&doc, "bg"), [0., 0., 81., 32.]);
+    assert_eq!(box_at(&doc, "icon"), [16., 8., 16., 16.]);
+}
+
+#[test]
+fn an_overlapping_horizontal_archive_reflows_the_vertical_stack() {
+    let fonts = Fonts::new();
+    // WFP Group 1 is archived as horizontal, but the text blocks only stack on Y.
+    let archive = sketch_archive(meta(), inferred("g", [0., 0., 86., 76.], 0, 0, vec![
+        shape("link-a", "Link", 1., 24., 85., 26.),
+        shape("link-b", "Link", 1., 50., 85., 26.),
+        shape("title", "Group title", 0., 0., 46., 21.),
+    ]));
+    let mut doc = import_sketch_report(&archive).unwrap().document;
+    layout::resolve(&mut doc, &fonts).unwrap();
+    assert_eq!(box_at(&doc, "g"), [0., 0., 86., 76.]);
+    assert_eq!(box_at(&doc, "title"), [0., 0., 46., 21.]);
+
+    doc.nodes.get_mut("title").unwrap().visible = false;
+    layout::resolve(&mut doc, &fonts).unwrap();
+    // The vertical gap after the title is 3. X is not a row, so it stays.
+    assert_eq!(box_at(&doc, "g"), [0., 0., 86., 55.]);
+    assert_eq!(box_at(&doc, "link-a"), [1., 0., 85., 26.]);
+    assert_eq!(box_at(&doc, "link-b"), [1., 29., 85., 26.]);
+    assert_eq!(box_at(&doc, "title"), [0., 0., 46., 21.]);
+
+    let exported = export_sketch(&doc).unwrap();
+    let files = read_zip_public(&exported).unwrap();
+    let (_, page) = files.iter().find(|(name, _)| name.starts_with("pages/")).unwrap();
+    let page: Value = serde_json::from_slice(page).unwrap();
+    assert_eq!(page["layers"][0]["groupLayout"]["axis"], json!(0));
+    assert_eq!(page["layers"][0]["groupLayout"]["layoutAnchor"], json!(0));
+}
+
+#[test]
+fn overlapping_negative_spacing_stays_on_the_archived_axis() {
+    let fonts = Fonts::new();
+    let archive = sketch_archive(meta(), inferred("row", [0., 0., 100., 40.], 0, 0, vec![
+        shape("a", "a", 0., 0., 40., 40.),
+        shape("b", "b", 30., 0., 40., 40.),
+        shape("c", "c", 60., 0., 40., 40.),
+    ]));
+    let mut doc = import_sketch_report(&archive).unwrap().document;
+    layout::resolve(&mut doc, &fonts).unwrap();
+    doc.nodes.get_mut("b").unwrap().visible = false;
+    layout::resolve(&mut doc, &fonts).unwrap();
+    // Gap is -10. The row shares a cross-axis band, so it does not become a column.
+    assert_eq!(box_at(&doc, "row"), [0., 0., 70., 40.]);
+    assert_eq!(box_at(&doc, "a"), [0., 0., 40., 40.]);
+    assert_eq!(box_at(&doc, "c"), [30., 0., 40., 40.]);
+    assert_eq!(box_at(&doc, "b"), [30., 0., 40., 40.]);
+}
+
+#[test]
 fn nonuniform_authored_spacing_stays_untouched_until_content_changes() {
     let fonts = Fonts::new();
     let archive = sketch_archive(meta(), inferred("g", [0., 0., 130., 20.], 0, 0, vec![
@@ -259,4 +330,48 @@ fn real_wfp_links_group_reflows_after_hiding_group_2() {
     assert_eq!(box_at(&doc, &links), [16., 20., 86., 79.]);
     assert_eq!(box_at(&doc, &group_1), [0., 0., 86., 76.]);
     assert_eq!(box_at(&doc, &group_2), [128., 3., 85., 76.]);
+}
+
+#[test]
+fn real_wfp_group_1_hides_its_title_along_the_vertical_stack() {
+    const LINKS: &str = "776004CF-9A44-4D34-93D9-08EFFB8105DE";
+    const GROUP_1: &str = "848C133C-6E43-4F01-A2B9-2C3A78AD8607";
+    const TITLE: &str = "7A08F7D2-1CBA-4605-8F38-0FBFC6193EBA";
+    const LOWER: &str = "5A651D93-A2CF-47F2-9969-C4095733D810";
+    let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let fixture = project.join("testing/fixtures/sketch-public-20261105/ui-design-kit/[Legacy] WFP UI Kit.sketch");
+    let files = read_zip_public(&std::fs::read(fixture).unwrap()).unwrap();
+    let meta: Value = serde_json::from_slice(&files["meta.json"]).unwrap();
+    let links = files.iter().filter(|(name, _)| name.starts_with("pages/"))
+        .find_map(|(_, bytes)| {
+            let page: Value = serde_json::from_slice(bytes).ok()?;
+            find_source_layer(&page, LINKS).cloned()
+        })
+        .expect("Links layer");
+    let archive = sketch_archive(meta, links);
+    let mut engine = Engine::new();
+    engine.load_font(&std::fs::read(project.join("frontend/design-client/public/fonts/NotoSansSC.ttf")).unwrap()).unwrap();
+    let mut doc = import_sketch_report(&archive).unwrap().document;
+    layout::resolve(&mut doc, &engine.fonts).unwrap();
+    let before_group = box_at(&doc, GROUP_1);
+    let before_lower = box_at(&doc, LOWER);
+    assert_eq!(before_group[2], 86.);
+    doc.nodes.get_mut(TITLE).unwrap().visible = false;
+    layout::resolve(&mut doc, &engine.fonts).unwrap();
+    let group = box_at(&doc, GROUP_1);
+    let lower = box_at(&doc, LOWER);
+    let title = box_at(&doc, TITLE);
+    assert_eq!(group[0], before_group[0]);
+    assert_eq!(group[2], before_group[2]);
+    assert!(group[3] < before_group[3], "group height {group:?} did not shrink from {before_group:?}");
+    assert_eq!(lower[0], before_lower[0]);
+    assert!(lower[1] < before_lower[1], "lower link {lower:?} did not move up from {before_lower:?}");
+    assert_eq!(title[0], 0.);
+    let exported = export_sketch(&doc).unwrap();
+    let files = read_zip_public(&exported).unwrap();
+    let (_, page) = files.iter().find(|(name, _)| name.starts_with("pages/")).unwrap();
+    let page: Value = serde_json::from_slice(page).unwrap();
+    let group = find_source_layer(&page, GROUP_1).unwrap();
+    assert_eq!(group["groupLayout"]["axis"], json!(0));
+    assert_eq!(group["groupLayout"]["layoutAnchor"], json!(0));
 }
