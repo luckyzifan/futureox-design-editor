@@ -2861,7 +2861,6 @@ impl<'a> Importer<'a> {
             }
             "symbolMaster" => {
                 if (self.native_archive || self.futureox_archive)
-                    && sketch_bool(layer.get("resizesContent")) == Some(true)
                     && layer.get("groupLayout").is_none_or(|layout| {
                         layout.get("_class").and_then(Value::as_str) == Some("MSImmutableFreeformGroupLayout")
                     })
@@ -5040,27 +5039,65 @@ fn admit_sketch_symbols(document: &mut Document) -> Result<()> {
         .filter(|node| node.instance.is_some())
         .map(|node| (node.id.clone(), node_location_in(document, &parents, &node.id)))
         .collect::<BTreeMap<_, _>>();
-    let responsive_masters: BTreeSet<_> = document.nodes.values()
+    let responsive_candidates: Vec<String> = document.nodes.values()
         .filter(|master| sketch_binding(document, master, SKETCH_RESPONSIVE_MASTER) == Some("true")
             && !master.graphic && has_standard_sketch_resize_geometry(master)
             && master.layout.as_ref().is_none_or(|layout| layout.mode == crate::layout::Flow::None)
-            && !master.children.is_empty()
-            && master.children.iter().all(|id| {
+            && !master.children.is_empty())
+        .map(|master| master.id.clone()).collect();
+    let mut responsive_masters: BTreeSet<String> = BTreeSet::new();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for master_id in &responsive_candidates {
+            if responsive_masters.contains(master_id) {
+                continue;
+            }
+            let master = &document.nodes[master_id];
+            let eligible = master.children.iter().all(|id| {
                 let Some(child) = document.nodes.get(id) else { return false };
-                if !matches!(child.kind.as_str(), "rect" | "ellipse" | "path" | "polygon" | "star" | "image")
-                    || !child.children.is_empty() || child.instance.is_some()
+                if !child.children.is_empty()
                     || !has_standard_sketch_resize_geometry(child)
                     || sketch_binding(document, child, "sketchModernLayout").is_some()
                 {
                     return false;
                 }
-                let Some(receipt) = LegacyConstraintReceipt::from_node(document, child) else { return false };
-                let x = (receipt.mask & 7) as u8;
-                let y = ((receipt.mask >> 3) & 7) as u8;
-                crate::sketch::resize_legacy_axis(child.transform.0[4], child.width, master.width, master.width, x).is_ok()
-                    && crate::sketch::resize_legacy_axis(child.transform.0[5], child.height, master.height, master.height, y).is_ok()
-            }))
-        .map(|master| master.id.clone()).collect();
+                let (x, y) = if let Some(receipt) = LegacyConstraintReceipt::from_node(document, child) {
+                    ((receipt.mask & 7) as u8, ((receipt.mask >> 3) & 7) as u8)
+                } else if child.constraints.is_none() {
+                    // Default Sketch resizingConstraint=63 (0b111_111): both axes scale proportionally.
+                    (7, 7)
+                } else {
+                    return false;
+                };
+                if crate::sketch::resize_legacy_axis(child.transform.0[4], child.width, master.width, master.width, x).is_err()
+                    || crate::sketch::resize_legacy_axis(child.transform.0[5], child.height, master.height, master.height, y).is_err()
+                {
+                    return false;
+                }
+                if let Some(inst) = &child.instance {
+                    let fixed_size = (x & 2) == 0 && (y & 2) == 0;
+                    if fixed_size {
+                        true
+                    } else {
+                        child.bindings.contains_key(SKETCH_RESPONSIVE_INSTANCE)
+                            && symbols
+                                .get(&inst.component_id.to_ascii_uppercase())
+                                .is_some_and(|target| responsive_masters.contains(target))
+                    }
+                } else {
+                    matches!(
+                        child.kind.as_str(),
+                        "rect" | "ellipse" | "path" | "polygon" | "star" | "image" | "text"
+                    )
+                }
+            });
+            if eligible {
+                responsive_masters.insert(master_id.clone());
+                changed = true;
+            }
+        }
+    }
     for node in document.nodes.values_mut() {
         if let Some(instance) = &mut node.instance {
             let symbol = instance.component_id.clone();
