@@ -4,7 +4,9 @@ use futureox_design_kernel::{
     interop::{export_sketch, export_sketch_layer_fields, import_sketch_report, read_zip_public},
     layout,
     scene::Document,
-    sketch::{Document as SketchDocument, Size},
+    sketch::{
+        geometry::layer_transform, Document as SketchDocument, Size,
+    },
 };
 use serde_json::{Value, json};
 use std::{io::{Cursor, Write}, path::Path};
@@ -577,4 +579,110 @@ fn an_unpinned_regular_group_follows_its_native_frame_before_its_child_pins() {
         assert_box(doc, "group", [10., 10., 70., 50.]);
         assert_box(doc, "child", [20., 8., 30., 12.]);
     }
+}
+
+fn placed_frame(child: Value) -> Vec<u8> {
+    sketch_archive(
+        json!({"app": "com.bohemiancoding.sketch3", "appVersion": "2026.3.1", "version": 188}),
+        json!({
+            "_class": "artboard", "do_objectID": "frame", "name": "Frame",
+            "frame": {"x": 0, "y": 0, "width": 100, "height": 80},
+            "layers": [child]
+        }),
+    )
+}
+
+fn assert_pinned_frame(doc: &Document, frame: [f64; 4], rotation: f64, flip: [bool; 2], mask: u64) {
+    let fields = export_sketch_layer_fields(doc, "child").unwrap();
+    let exported = &fields["frame"];
+    for (key, expected) in [("x", frame[0]), ("y", frame[1]), ("width", frame[2]), ("height", frame[3])] {
+        let actual = exported[key].as_f64().unwrap();
+        assert!((actual - expected).abs() < 1e-5, "{key}: {actual} != {expected}");
+    }
+    assert_eq!(fields["resizingConstraint"], mask);
+    let expected_transform = layer_transform(frame, rotation, flip).0;
+    let actual = doc.nodes["child"].transform.0;
+    for (actual, expected) in actual.into_iter().zip(expected_transform) {
+        assert!((actual - expected).abs() < 1e-5, "transform {actual:?} != {expected_transform:?}");
+    }
+}
+
+#[test]
+fn rotated_and_flipped_one_edge_pins_keep_the_frame_edge() {
+    let fonts = Fonts::new();
+    let child = |mask: u64, rotation: f64, flip: [bool; 2], extra: Value| {
+        let mut layer = json!({
+            "_class": "rectangle", "do_objectID": "child", "name": "Child",
+            "frame": {"x": 20, "y": 30, "width": 40, "height": 10},
+            "resizingConstraint": mask,
+            "rotation": rotation,
+            "isFlippedHorizontal": flip[0],
+            "isFlippedVertical": flip[1],
+        });
+        if let Some(object) = extra.as_object() {
+            for (key, value) in object {
+                layer[key] = value.clone();
+            }
+        }
+        layer
+    };
+    // Whole-axis scale of the baked translation moves these frame origins.
+    // The pinned edge stays in the parent frame; only the free edge follows
+    // the new size.
+    for (mask, rotation, flip, extra, expected) in [
+        (27, 30., [false, false], json!({}), [20., 30., 80., 17.5]),
+        (27, 0., [true, false], json!({}), [20., 30., 80., 17.5]),
+        (27, 0., [false, true], json!({}), [20., 30., 80., 17.5]),
+        (54, 15., [false, false], json!({}), [80., 82.5, 80., 17.5]),
+        (11, 30., [false, false], json!({}), [20., 30., 80., 10.]),
+        (27, 30., [false, false], json!({
+            "horizontalPins": 1, "verticalPins": 1,
+            "horizontalSizing": 3, "verticalSizing": 3,
+        }), [20., 30., 80., 17.5]),
+        (54, 20., [false, false], json!({
+            "horizontalPins": 4, "verticalPins": 4,
+            "horizontalSizing": 3, "verticalSizing": 3,
+        }), [80., 82.5, 80., 17.5]),
+    ] {
+        let mut document = import_sketch_report(&placed_frame(child(mask, rotation, flip, extra))).unwrap().document;
+        layout::resolve(&mut document, &fonts).unwrap();
+        assert_pinned_frame(&document, [20., 30., 40., 10.], rotation, flip, mask);
+        resize_parent(&mut document, "frame", Size { width: 200., height: 140. }, &fonts);
+        assert_pinned_frame(&document, expected, rotation, flip, mask);
+        layout::resolve(&mut document, &fonts).unwrap();
+        assert_pinned_frame(&document, expected, rotation, flip, mask);
+    }
+
+    let mut shrunk = import_sketch_report(&placed_frame(child(27, 30., [false, false], json!({})))).unwrap().document;
+    layout::resolve(&mut shrunk, &fonts).unwrap();
+    resize_parent(&mut shrunk, "frame", Size { width: 50., height: 40. }, &fonts);
+    assert_pinned_frame(&shrunk, [20., 30., 20., 5.], 30., [false, false], 27);
+
+    let mut width_only = import_sketch_report(&placed_frame(child(27, 30., [false, false], json!({})))).unwrap().document;
+    layout::resolve(&mut width_only, &fonts).unwrap();
+    resize_parent(&mut width_only, "frame", Size { width: 200., height: 80. }, &fonts);
+    assert_pinned_frame(&width_only, [20., 30., 80., 10.], 30., [false, false], 27);
+}
+
+#[test]
+fn group_parent_one_edge_pin_keeps_the_start() {
+    let fonts = Fonts::new();
+    let archive = sketch_archive(
+        json!({"app": "com.bohemiancoding.sketch3", "appVersion": "69.2", "version": 134}),
+        json!({
+            "_class": "group", "do_objectID": "group", "name": "Group", "groupBehavior": 0,
+            "groupLayout": {"_class": "MSImmutableFreeformGroupLayout"},
+            "frame": {"x": 0, "y": 0, "width": 100, "height": 80},
+            "layers": [{
+                "_class": "rectangle", "do_objectID": "child", "name": "Child",
+                "frame": {"x": 20, "y": 30, "width": 40, "height": 10},
+                "resizingConstraint": 27
+            }]
+        }),
+    );
+    let mut document = import_sketch_report(&archive).unwrap().document;
+    layout::resolve(&mut document, &fonts).unwrap();
+    resize_parent(&mut document, "group", Size { width: 200., height: 140. }, &fonts);
+    assert_box(&document, "child", [20., 30., 80., 17.5]);
+    assert_eq!(export_sketch_layer_fields(&document, "child").unwrap()["resizingConstraint"], 27);
 }
