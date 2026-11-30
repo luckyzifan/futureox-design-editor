@@ -839,6 +839,10 @@ pub struct GpuPaint {
     /// Use the measured Sketch RGBA8 gradient source pass.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub sketch_gradient: bool,
+    /// Inverse homography for a perspective paint. Flat fills omit it, so
+    /// existing GPU packets and their affine gradient planes stay unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) paint_projection: Option<crate::spatial::PaintProjection>,
 }
 impl std::ops::Deref for GpuPaint {
     type Target = Paint;
@@ -886,6 +890,7 @@ impl GpuPaint {
             sketch_bitmap_sampling: false,
             sketch_cover_fill_footprint: false,
             sketch_gradient: false,
+            paint_projection: None,
         })
     }
 }
@@ -2557,6 +2562,18 @@ impl Compiler<'_> {
                             paint.sketch_gradient = sketch_gradient;
                             if sketch_gradient {
                                 paint.fixed_gradient = None;
+                            }
+                            if matches!(p.kind.as_str(), "linear" | "image")
+                                && let Some(projection) = n.paint_projection
+                            {
+                                // The projected contour stays the coverage path.
+                                // Affine gradient planes would recolor that contour
+                                // in node-local space, so the homography replaces them.
+                                paint.paint_projection = Some(projection);
+                                paint.gradient_plane = None;
+                                paint.fixed_gradient = None;
+                                paint.figma_gradient = false;
+                                paint.sketch_gradient = false;
                             }
                             paint
                         })

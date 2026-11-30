@@ -252,6 +252,11 @@ pub struct Node {
     /// Coverage for a resolved 3D fill/stroke boundary, regenerated for rendering.
     #[serde(skip)]
     pub(crate) projected_inset_stroke: Option<Box<crate::spatial_material::InsetStroke>>,
+    /// Device-local to authored-local paint mapping, regenerated for rendering.
+    /// Absent on every flat and solid projected layer, so those sample phases
+    /// stay on the existing coordinate path.
+    #[serde(skip)]
+    pub(crate) paint_projection: Option<crate::spatial::PaintProjection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vector_brush: Option<Box<crate::vector_brush::VectorBrush>>,
     #[serde(default, skip_serializing_if = "cold_node_vec_is_empty")]
@@ -1971,6 +1976,36 @@ impl Document {
     pub fn requires_schema22(&self) -> bool {
         self.nodes.values().any(|node| node.layout.as_ref().is_some_and(|layout| layout.reverse_flow))
     }
+    /// Schema 24 exists for the projected 3D fields and schema 25 only adds
+    /// the shared 3D space. Both versions follow the spatial fields that
+    /// remain. Later schemas carry unrelated authored features and keep
+    /// their declared version.
+    pub fn spatial_schema_version(&self) -> u32 {
+        if !matches!(self.schema_version, 24 | 25) {
+            return self.schema_version;
+        }
+        let (mut any, mut shared) = (false, false);
+        for effects in self.nodes.values().filter_map(|node| node.spatial.as_ref()) {
+            any = true;
+            shared |= effects.preserve3d;
+        }
+        if !any {
+            23
+        } else if self.schema_version == 25 && !shared {
+            24
+        } else {
+            self.schema_version
+        }
+    }
+    /// Returns whether the declared version changed. Validation still runs
+    /// on the declared version first, so lowering the band never hides a
+    /// rejected spatial payload.
+    pub fn normalize_spatial_schema(&mut self) -> bool {
+        let version = self.spatial_schema_version();
+        let changed = version != self.schema_version;
+        self.schema_version = version;
+        changed
+    }
     fn validate_edit_scope(&self, changed:Option<&std::collections::BTreeSet<String>>) -> Result<(),String> {
         if self.schema_version<21 && self.requires_schema21() {return Err("Per-run letter spacing and line height require schema 21".into());}
         if self.schema_version<33 && self.requires_schema33() {return Err("Text lists require schema 33".into());}
@@ -2109,7 +2144,7 @@ impl Document {
         if seen.len() != self.nodes.len() {
             return Err("Unreachable node".into());
         }
-        if crate::spatial::has_spatial(self) { crate::spatial::projections(self)?; }
+        if crate::spatial::has_spatial(self) { crate::spatial::validate_projections(self)?; }
         crate::repeat::validate_document(self)?;
         crate::components::validate(self)?;
         crate::animation::validate(self)?;

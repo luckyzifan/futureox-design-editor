@@ -166,6 +166,7 @@ export type GpuPaint = Paint & {
   sketchBitmapSampling?: boolean
   sketchCoverFillFootprint?: boolean
   sketchGradient?: boolean
+  paintProjection?: { inverse: number[]; size: number[] }
 }
 export type GpuScene = {
   /** Worker-owned exact regional display request. */
