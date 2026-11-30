@@ -770,6 +770,9 @@ impl Builder<'_> {
         // Delivery status belongs to the authored placement, not the main component.
         // Generated copies inside an instance do not inherit or publish it.
         n.dev_status = if origin.is_none() { placement.dev_status.clone() } else { None };
+        // Sibling mask-chain boundaries belong to each instance's own parent list,
+        // never to the main component definition's page siblings.
+        n.mask_chain = placement.mask_chain;
         n.id = root_id;
         n.name = overrides
             .get(&qualify(prefix, "$root"))
@@ -1206,5 +1209,29 @@ mod resolved_document_tests {
         assert_eq!(restored["nodes"]["master"]["devStatus"], "ready");
         assert_eq!(restored["nodes"]["instance"]["devStatus"], "completed");
         assert!(restored["nodes"]["label"].get("devStatus").is_none());
+    }
+
+    #[test]
+    fn instance_preserves_placement_mask_chain_without_inheriting_master_chain() {
+        use crate::scene::MaskChain;
+        let mut doc = component_document();
+        doc.nodes.get_mut("instance").unwrap().mask_chain = Some(MaskChain::Break);
+        resolve(&mut doc).unwrap();
+        doc.validate().unwrap();
+        assert_eq!(doc.nodes["master"].mask_chain, None);
+        assert_eq!(doc.nodes["instance"].mask_chain, Some(MaskChain::Break));
+
+        let mut master_chained = component_document();
+        master_chained.nodes.get_mut("master").unwrap().mask_chain = Some(MaskChain::Break);
+        master_chained.nodes.get_mut("instance").unwrap().mask_chain = None;
+        let bytes = crate::editing::serialized_size(&master_chained).unwrap();
+        resolve_roots_budgeted(
+            &mut master_chained,
+            Some(&BTreeSet::from(["instance".into()])),
+            Some(bytes),
+        )
+        .unwrap();
+        assert_eq!(master_chained.nodes["master"].mask_chain, Some(MaskChain::Break));
+        assert_eq!(master_chained.nodes["instance"].mask_chain, None);
     }
 }
