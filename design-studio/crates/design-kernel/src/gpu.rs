@@ -3017,7 +3017,7 @@ impl Engine {
         // tile. Use the existing 32 MiB packet lane rather than repeatedly
         // splitting at the ordinary 8 MiB aggregate threshold. Individual
         // programs and the actual GPU storage-buffer limits stay independent.
-        let large_packet = cfg!(not(target_arch = "wasm32")) || crate::capacity::native_source_storage() || options.interactive_effects || viewport.w > 514 || viewport.h > 514;
+        let large_packet = crate::preparation::native_packet_scope() || crate::capacity::native_source_storage() || options.interactive_effects || viewport.w > 514 || viewport.h > 514;
         // The prepare guard defaults to this call's own viewport; a request may
         // widen it to the union of all its crops so the flattened geometry is
         // retained once per camera. Flattening is guard-dependent, so the

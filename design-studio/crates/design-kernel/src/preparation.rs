@@ -60,6 +60,31 @@ fn session_owner() -> String {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos(),
         NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
 }
+#[cfg(not(target_arch = "wasm32"))]
+std::thread_local! {
+    static NATIVE_PACKET_SCOPE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+#[cfg(not(target_arch = "wasm32"))]
+struct NativePacketScope(bool);
+#[cfg(not(target_arch = "wasm32"))]
+impl NativePacketScope {
+    fn enter() -> Self {
+        Self(NATIVE_PACKET_SCOPE.with(|flag| flag.replace(true)))
+    }
+}
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for NativePacketScope {
+    fn drop(&mut self) {
+        NATIVE_PACKET_SCOPE.with(|flag| flag.set(self.0));
+    }
+}
+pub(crate) fn native_packet_scope() -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    { NATIVE_PACKET_SCOPE.with(|flag| flag.get()) }
+    #[cfg(target_arch = "wasm32")]
+    { false }
+}
+
 pub struct Reply { pub metadata: Value, pub bytes: Vec<u8> }
 impl Preparation {
     /// Native acquisition boundary for the next renderer stage. This returns
@@ -286,6 +311,7 @@ impl Preparation {
             "compile_gpu_packet" => {
                 #[cfg(not(target_arch = "wasm32"))]
                 {
+                    let _packet_scope = NativePacketScope::enter();
                     use std::time::Instant;
                     static PROFILE_PACKETS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
                     let measured = index == 1 && *PROFILE_PACKETS.get_or_init(||
