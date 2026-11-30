@@ -1,0 +1,114 @@
+import { afterEach, expect, test, vi } from 'vitest'
+import { Editor } from './engine'
+import { importFigVariableNodes } from './import-fig-document'
+import { localOpen, localSave } from './local-store'
+import { blank, node, paint, stroke } from './model'
+import { setNodeVariableMode } from './design-system'
+
+function storageBoundary() {
+  const stores = new Map<string, Map<string, any>>(['documents', 'catalog', 'session', 'revisions'].map(name => [name, new Map()]))
+  const key = (value: unknown) => JSON.stringify(value)
+  const db = {
+    close() {},
+    transaction() {
+      let pending = 0, finished = false
+      const request = (fn: () => unknown) => {
+        const result: any = {}; pending++
+        queueMicrotask(() => {
+          result.result = fn(); result.onsuccess?.(); pending--
+          queueMicrotask(() => { if (!pending && !finished) { finished = true; tx.oncomplete?.() } })
+        })
+        return result
+      }
+      const tx: any = {
+        oncomplete: null, onerror: null, onabort: null,
+        abort() { finished = true; tx.onabort?.() },
+        objectStore(name: string) {
+          const store = stores.get(name)!
+          return {
+            get: (id: unknown) => request(() => structuredClone(store.get(key(id)))),
+            put: (value: any, id?: unknown) => { store.set(key(id ?? [value.documentId, value.revision]), structuredClone(value)) },
+            delete: (id: unknown) => store.delete(key(id)),
+            getAllKeys: (range: any) => request(() => [...store.keys()].map(id => JSON.parse(id)).filter(id => id[0] === range.lower[0]).sort((a, b) => a[1] - b[1])),
+          }
+        },
+      }
+      return tx
+    },
+  }
+  vi.stubGlobal('IDBKeyRange', { bound: (lower: unknown, upper: unknown) => ({ lower, upper }) })
+  vi.stubGlobal('indexedDB', { open() { const request: any = {}; queueMicrotask(() => { request.result = db; request.onsuccess?.() }); return request } })
+}
+const editors: Editor[] = []
+afterEach(() => { editors.splice(0).forEach(editor => editor.dispose()); vi.unstubAllGlobals() })
+
+function imported() {
+  const doc = blank('Variables')
+  doc.schemaVersion = 4
+  const frame = node('frame', 0, 0, 80, 40)
+  frame.name = 'Frame 3'
+  frame.strokes = [{ ...stroke(), width: 1, paint: paint('#ffffff') }]
+  const label = node('text', 0, 50, 40, 20)
+  label.name = 'Label'
+  label.text = '73'
+  doc.nodes = { [frame.id]: frame, [label.id]: label }
+  doc.pages[0].children = [frame.id, label.id]
+  const alias = (key: string) => ({ value: { alias: { assetRef: { key } } } })
+  const records = new Map<string, Record<string, unknown>>([
+    ['qa', { type: 'VARIABLE_SET', name: 'QA', key: 'qa', variableSetModes: [
+      { name: 'Mode 1', id: { sessionID: 9, localID: 1 } },
+      { name: 'Mode 2', id: { sessionID: 9, localID: 2 } },
+    ] }],
+    ['gap', { type: 'VARIABLE', name: 'Gap QA 2', key: 'gap', variableResolvedType: 'FLOAT', variableSetID: { assetRef: { key: 'qa' } },
+      variableDataValues: { entries: [
+        { modeID: { sessionID: 9, localID: 1 }, variableData: { value: { floatValue: 42.5 } } },
+        { modeID: { sessionID: 9, localID: 2 }, variableData: { value: { floatValue: 73 } } },
+      ] } }],
+    ['stroke', { type: 'VARIABLE', name: 'Accent QA 4', key: 'stroke', variableResolvedType: 'COLOR', variableSetID: { assetRef: { key: 'qa' } },
+      variableScopes: ['STROKE'],
+      variableDataValues: { entries: [
+        { modeID: { sessionID: 9, localID: 1 }, variableData: { value: { colorValue: { r: 1, g: 1, b: 1, a: 1 } } } },
+        { modeID: { sessionID: 9, localID: 2 }, variableData: { value: { colorValue: { r: 0.067, g: 0.133, b: 0.2, a: 1 } } } },
+      ] } }],
+    ['frame', { type: 'FRAME', strokePaints: [{ colorVar: alias('stroke') }],
+      variableModeBySetMap: { entries: [{ variableSetID: { assetRef: { key: 'qa' } }, variableModeID: { sessionID: 9, localID: 2 } }] } }],
+    ['label', { type: 'TEXT', variableConsumptionMap: { entries: [{ variableField: 'TEXT_DATA', variableData: alias('gap') }] },
+      variableModeBySetMap: { entries: [{ variableSetID: { assetRef: { key: 'qa' } }, variableModeID: { sessionID: 9, localID: 2 } }] } }],
+  ])
+  importFigVariableNodes(doc, records, new Map([['frame', frame.id], ['label', label.id]]))
+  return { doc, frame, label }
+}
+
+test('number text and stroke color follow mode changes, undo and save', async () => {
+  storageBoundary()
+  const { doc, frame, label } = imported()
+  const editor = new Editor(doc)
+  editors.push(editor)
+  expect(editor.state.doc.nodes[label.id].text).toBe('73')
+  expect(editor.state.doc.nodes[label.id].bindings?.text).toBe('gap')
+  expect(editor.state.doc.nodes[frame.id].strokes[0].paint.color).toBe('#112233')
+  expect(editor.state.doc.nodes[frame.id].bindings?.['strokes.0.paint.color']).toBe('stroke')
+  const bound = editor.state.doc
+  editor.change('切回继承模式', draft => {
+    setNodeVariableMode(draft, label.id, 'qa')
+    setNodeVariableMode(draft, frame.id, 'qa')
+  })
+  expect(editor.state.doc.nodes[label.id].text).toBe('42.5')
+  expect(editor.state.doc.nodes[frame.id].strokes[0].paint.color).toBe('#ffffff')
+  expect(editor.state.doc.nodes[label.id].bindings?.text).toBe('gap')
+  expect(editor.state.doc.nodes[frame.id].bindings?.['strokes.0.paint.color']).toBe('stroke')
+  const inherited = editor.state.doc
+  await localSave(inherited)
+  const reopened = await localOpen(doc.id)
+  expect(reopened?.document.nodes[label.id].text).toBe('42.5')
+  expect(reopened?.document.nodes[frame.id].strokes[0].paint.color).toBe('#ffffff')
+  expect(reopened?.document.nodes[label.id].bindings?.text).toBe('gap')
+  expect(reopened?.document.designSystem?.variables.stroke.scopes).toEqual(['STROKE_COLOR'])
+  const again = new Editor(reopened!.document)
+  editors.push(again)
+  expect(again.state.doc.nodes[label.id].text).toBe('42.5')
+  editor.undo()
+  expect(editor.state.doc).toEqual(bound)
+  expect(editor.state.doc.nodes[label.id].text).toBe('73')
+  expect(editor.state.doc.nodes[frame.id].strokes[0].paint.color).toBe('#112233')
+})

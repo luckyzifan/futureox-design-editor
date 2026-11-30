@@ -856,3 +856,106 @@ fn variable_modes_bindings_and_edits_match_the_fig_source() {
         "{report}"
     );
 }
+
+#[test]
+fn stroke_text_timing_and_easing_variables_stay_bound() {
+    let input = json!({"nodeChanges":[
+        {"guid":{"sessionID":1,"localID":1},"type":"DOCUMENT","name":"Variables"},
+        {"guid":{"sessionID":1,"localID":2},"type":"CANVAS","name":"Page","parentIndex":{"guid":{"sessionID":1,"localID":1},"position":"a"}},
+        {"guid":{"sessionID":1,"localID":3},"type":"VARIABLE_SET","name":"QA","key":"qa",
+            "variableSetModes":[{"name":"Mode 1","id":{"sessionID":9,"localID":1}},{"name":"Mode 2","id":{"sessionID":9,"localID":2}}]},
+        {"guid":{"sessionID":1,"localID":4},"type":"VARIABLE","name":"Gap QA 2","key":"gap",
+            "variableResolvedType":"FLOAT","variableSetID":{"assetRef":{"key":"qa"}},
+            "variableDataValues":{"entries":[
+                {"modeID":{"sessionID":9,"localID":1},"variableData":{"value":{"floatValue":42.5}}},
+                {"modeID":{"sessionID":9,"localID":2},"variableData":{"value":{"floatValue":73}}}
+            ]}},
+        {"guid":{"sessionID":1,"localID":5},"type":"VARIABLE","name":"Accent QA 2","key":"fill",
+            "variableResolvedType":"COLOR","variableSetID":{"assetRef":{"key":"qa"}},
+            "variableScopes":["ALL_FILLS"],
+            "variableDataValues":{"entries":[
+                {"modeID":{"sessionID":9,"localID":1},"variableData":{"value":{"colorValue":{"r":1,"g":0,"b":0,"a":1}}}},
+                {"modeID":{"sessionID":9,"localID":2},"variableData":{"value":{"colorValue":{"r":0,"g":1,"b":0,"a":1}}}}
+            ]}},
+        {"guid":{"sessionID":1,"localID":6},"type":"VARIABLE","name":"Accent QA 4","key":"stroke",
+            "variableResolvedType":"COLOR","variableSetID":{"assetRef":{"key":"qa"}},
+            "variableScopes":["STROKE"],
+            "variableDataValues":{"entries":[
+                {"modeID":{"sessionID":9,"localID":1},"variableData":{"value":{"colorValue":{"r":1,"g":1,"b":1,"a":1}}}},
+                {"modeID":{"sessionID":9,"localID":2},"variableData":{"value":{"colorValue":{"r":0.067,"g":0.133,"b":0.2,"a":1}}}}
+            ]}},
+        {"guid":{"sessionID":1,"localID":7},"type":"VARIABLE","name":"Duration","key":"duration",
+            "variableResolvedType":"TIMING","variableSetID":{"assetRef":{"key":"qa"}},
+            "variableDataValues":{"entries":[
+                {"modeID":{"sessionID":9,"localID":1},"variableData":{"value":{"floatValue":0.2}}},
+                {"modeID":{"sessionID":9,"localID":2},"variableData":{"value":{"floatValue":0.42}}}
+            ]}},
+        {"guid":{"sessionID":1,"localID":8},"type":"VARIABLE","name":"Curve","key":"curve",
+            "variableResolvedType":"EASING","variableSetID":{"assetRef":{"key":"qa"}},
+            "variableDataValues":{"entries":[
+                {"modeID":{"sessionID":9,"localID":1},"variableData":{"value":{"easingValue":{
+                    "easingType":"CUSTOM_CUBIC",
+                    "easingValue":{"bezierEasing":{"p1x":0.5,"p1y":0,"p2x":0.5,"p2y":1}}
+                }}}},
+                {"modeID":{"sessionID":9,"localID":2},"variableData":{"value":{
+                    "type":"CUSTOM_CUBIC_BEZIER",
+                    "easingFunctionCubicBezier":{"x1":0.5,"y1":0,"x2":0.5,"y2":1}
+                }}}
+            ]}},
+        {"guid":{"sessionID":1,"localID":9},"type":"FRAME","name":"Frame 3",
+            "parentIndex":{"guid":{"sessionID":1,"localID":2},"position":"a"},
+            "size":{"x":80,"y":40},"strokeWeight":1,
+            "fillPaints":[{"type":"SOLID","color":{"r":1,"g":0,"b":0,"a":1},
+                "colorVar":{"value":{"alias":{"assetRef":{"key":"fill"}}}}}],
+            "strokePaints":[{"type":"SOLID","color":{"r":1,"g":1,"b":1,"a":1},
+                "colorVar":{"value":{"alias":{"assetRef":{"key":"stroke"}}}}}],
+            "variableModeBySetMap":{"entries":[
+                {"variableSetID":{"assetRef":{"key":"qa"}},"variableModeID":{"sessionID":9,"localID":2}}
+            ]}},
+        {"guid":{"sessionID":1,"localID":10},"type":"TEXT","name":"Label",
+            "parentIndex":{"guid":{"sessionID":1,"localID":2},"position":"b"},
+            "size":{"x":40,"y":20},"textData":{"characters":"73"},
+            "variableConsumptionMap":{"entries":[
+                {"variableField":"TEXT_DATA","variableData":{"value":{"alias":{"assetRef":{"key":"gap"}}}}}
+            ]},
+            "variableModeBySetMap":{"entries":[
+                {"variableSetID":{"assetRef":{"key":"qa"}},"variableModeID":{"sessionID":9,"localID":2}}
+            ]}}
+    ]});
+    let mut doc = fig::document_from_canvas(&input, BTreeMap::new(), vec![]).unwrap();
+    doc.validate().unwrap();
+    assert_eq!(doc.schema_version, 36);
+    let system = doc.design_system.as_ref().unwrap();
+    let stroke = &system.variables["fig-1-6"];
+    assert_eq!(stroke.scopes.as_deref(), Some(["STROKE_COLOR".to_string()].as_slice()));
+    assert!(!futureox_design_kernel::design_system::scope_allows(stroke.scopes.as_deref(), "fills.0.color"));
+    assert!(futureox_design_kernel::design_system::scope_allows(stroke.scopes.as_deref(), "strokes.0.paint.color"));
+    assert_eq!(system.variables["fig-1-5"].scopes.as_deref(), Some(["ALL_FILLS".to_string()].as_slice()));
+    assert!(futureox_design_kernel::design_system::scope_allows(system.variables["fig-1-5"].scopes.as_deref(), "fills.0.color"));
+    assert!(!futureox_design_kernel::design_system::scope_allows(system.variables["fig-1-5"].scopes.as_deref(), "strokes.0.paint.color"));
+    assert_eq!(system.variables["fig-1-7"].kind, "timing");
+    assert_eq!(system.variables["fig-1-7"].values["Mode 1"], json!(200.));
+    assert_eq!(system.variables["fig-1-7"].values["Mode 2"], json!(420.));
+    assert_eq!(system.variables["fig-1-8"].kind, "easing");
+    assert_eq!(system.variables["fig-1-8"].values["Mode 1"], json!("cubic-bezier(0.5, 0, 0.5, 1)"));
+    assert_eq!(system.variables["fig-1-8"].values["Mode 2"], json!("cubic-bezier(0.5, 0, 0.5, 1)"));
+    assert!(!futureox_design_kernel::design_system::binding_accepts("width", "timing"));
+    assert_eq!(doc.nodes["fig-1-9"].bindings["strokes.0.paint.color"], "fig-1-6");
+    assert_eq!(doc.nodes["fig-1-9"].bindings["fills.0.color"], "fig-1-5");
+    assert_eq!(doc.nodes["fig-1-9"].strokes[0].width, 1.);
+    assert_eq!(doc.nodes["fig-1-10"].bindings["text"], "fig-1-4");
+    futureox_design_kernel::design_system::resolve(&mut doc).unwrap();
+    assert_eq!(doc.nodes["fig-1-10"].text, "73");
+    assert_eq!(doc.nodes["fig-1-9"].strokes[0].paint.color, "#112233");
+    doc.nodes.get_mut("fig-1-10").unwrap().variable_modes.clear();
+    doc.nodes.get_mut("fig-1-9").unwrap().variable_modes.clear();
+    doc.design_system.as_mut().unwrap().active_modes.insert("qa".into(), "Mode 1".into());
+    futureox_design_kernel::design_system::resolve(&mut doc).unwrap();
+    assert_eq!(doc.nodes["fig-1-10"].text, "42.5");
+    assert_eq!(doc.nodes["fig-1-9"].strokes[0].paint.color, "#ffffff");
+    assert_eq!(doc.nodes["fig-1-10"].bindings["text"], "fig-1-4");
+    let opened = futureox_design_kernel::binfmt::decode(&futureox_design_kernel::binfmt::encode(&doc)).unwrap();
+    assert_eq!(opened.design_system.as_ref().unwrap().variables["fig-1-8"].values["Mode 1"], json!("cubic-bezier(0.5, 0, 0.5, 1)"));
+    assert_eq!(opened.nodes["fig-1-9"].bindings["strokes.0.paint.color"], "fig-1-6");
+    opened.validate().unwrap();
+}

@@ -9,6 +9,48 @@ import { isPrototypeEasing, type PrototypeAction } from './prototype'
 export type Variable = DesignSystem['variables'][string]
 export type VariableKind = Variable['kind']
 export const variableKinds: VariableKind[] = ['color', 'number', 'boolean', 'string', 'timing', 'easing']
+export const colorVariableScopes = ['ALL_FILLS', 'FRAME_FILL', 'SHAPE_FILL', 'TEXT_FILL', 'STROKE_COLOR', 'EFFECT_COLOR'] as const
+export const numberVariableScopes = ['TEXT_CONTENT', 'CORNER_RADIUS', 'WIDTH_HEIGHT', 'GAP', 'STROKE_FLOAT', 'EFFECT_FLOAT', 'OPACITY', 'COLOR_OPACITY', 'FONT_WEIGHT', 'FONT_SIZE', 'LINE_HEIGHT', 'LETTER_SPACING', 'PARAGRAPH_SPACING', 'PARAGRAPH_INDENT'] as const
+export const stringVariableScopes = ['TEXT_CONTENT', 'FONT_FAMILY', 'FONT_STYLE'] as const
+export function scopesForKind(kind: VariableKind): readonly string[] {
+  if (kind === 'color') return colorVariableScopes
+  if (kind === 'number') return numberVariableScopes
+  if (kind === 'string') return stringVariableScopes
+  return []
+}
+const fillColorScopes = ['ALL_FILLS', 'FRAME_FILL', 'SHAPE_FILL', 'TEXT_FILL']
+export function bindingScopeNames(path: string): readonly string[] | undefined {
+  if (/^fills\.(?:[0-9]|1[0-5])\.color$/.test(path)) return fillColorScopes
+  if (/^strokes\.(?:[0-9]|1[0-5])\.paint\.color$/.test(path)) return ['STROKE_COLOR']
+  if (/^strokes\.(?:[0-9]|1[0-5])\.width$/.test(path)) return ['STROKE_FLOAT']
+  if (/^fills\.(?:[0-9]|1[0-5])\.opacity$/.test(path)) return ['COLOR_OPACITY']
+  if (path === 'width' || path === 'height' || path.startsWith('sizing.')) return ['WIDTH_HEIGHT']
+  if (path === 'opacity') return ['OPACITY']
+  if (path === 'text') return ['TEXT_CONTENT']
+  if (path === 'fontSize') return ['FONT_SIZE']
+  if (path === 'layout.gap' || path === 'layout.lineGap') return ['GAP']
+  if (path === 'textStyle.weight') return ['FONT_WEIGHT']
+  if (path === 'textStyle.lineHeight') return ['LINE_HEIGHT']
+  if (path === 'textStyle.letterSpacing') return ['LETTER_SPACING']
+  if (path === 'textStyle.paragraphSpacing') return ['PARAGRAPH_SPACING']
+  if (path === 'textStyle.paragraphIndent') return ['PARAGRAPH_INDENT']
+  if (path === 'cornerRadius' || /^radii\.[0-3]$/.test(path)) return ['CORNER_RADIUS']
+}
+export function bindingAccepts(path: string, kind: string) {
+  if (path === 'text') return kind === 'string' || kind === 'number'
+  if (path === 'visible') return kind === 'boolean'
+  if (path.endsWith('.color') || path.endsWith('.paint.color')) return kind === 'color'
+  if (bindingScopeNames(path) || /^(width|height|opacity|fontSize|cornerRadius|layout\.|textStyle\.|sizing\.|fills\.|strokes\.|radii\.)/.test(path)) return kind === 'number'
+  return false
+}
+/** Scopes filter picker candidates. An existing binding still resolves. */
+export function variableVisibleForBinding(variable: { kind: string; scopes?: string[] }, path: string) {
+  if (!bindingAccepts(path, variable.kind)) return false
+  if (variable.scopes === undefined || variable.scopes.includes('ALL_SCOPES')) return true
+  const needed = bindingScopeNames(path)
+  if (!needed) return false
+  return variable.scopes.some(scope => needed.includes(scope))
+}
 export const VARIABLE_PAGE_SIZE = 40
 export const MODE_PAGE_SIZE = 3
 const unsafe = new Set(['__proto__', 'constructor', 'prototype'])
@@ -104,6 +146,19 @@ export function createVariableCollection(doc: DesignDocument, value: string, fig
 }
 export function renameVariableCollection(doc: DesignDocument, id: string, value: string) { collection(doc, id).name = name(value) }
 export function renameVariable(doc: DesignDocument, id: string, value: string) { variable(doc, id).name = name(value) }
+/** `undefined` shows the variable for every field of its kind. An empty list hides it from pickers. */
+export function setVariableScopes(doc: DesignDocument, id: string, scopes: string[] | undefined) {
+  const current = variable(doc, id)
+  if (scopes === undefined || scopes.includes('ALL_SCOPES')) {
+    delete current.scopes
+    return
+  }
+  const allowed = scopesForKind(current.kind)
+  if (!allowed.length) throw new Error('此变量类型没有范围')
+  const picked = new Set(scopes)
+  if ([...picked].some(scope => !allowed.includes(scope))) throw new Error('变量范围无效')
+  current.scopes = allowed.filter(scope => picked.has(scope))
+}
 export function createVariable(doc: DesignDocument, collectionId: string, kind: VariableKind, figma = false) {
   const c = collection(doc, collectionId), s = doc.designSystem!, id = uid()
   const initial: Record<VariableKind, VariableValue> = {

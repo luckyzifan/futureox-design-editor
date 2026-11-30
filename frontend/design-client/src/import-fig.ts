@@ -1312,6 +1312,8 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     doc.schemaVersion = Math.max(12, doc.schemaVersion) as typeof doc.schemaVersion
   if (Object.values(doc.designSystem?.styles || {}).some(style => style.kind === 'text' && style.value && typeof style.value === 'object' && 'textCase' in style.value && style.value.textCase && style.value.textCase !== 'original'))
     doc.schemaVersion = Math.max(15, doc.schemaVersion) as typeof doc.schemaVersion
+  if (Object.values(doc.designSystem?.variables || {}).some(variable => variable.kind === 'timing' || variable.kind === 'easing'))
+    doc.schemaVersion = Math.max(36, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasSchema20Features(doc)) doc.schemaVersion = Math.max(20, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasSchema37Features(doc)) doc.schemaVersion = Math.max(37, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasGradientBlur(doc)) doc.schemaVersion = Math.max(9, doc.schemaVersion) as typeof doc.schemaVersion

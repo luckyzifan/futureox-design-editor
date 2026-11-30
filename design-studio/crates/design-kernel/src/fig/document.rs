@@ -546,13 +546,7 @@ pub(super) fn import_variables(
                 },
             );
         }
-        let kind = match str_of(record, "variableResolvedType").unwrap_or("") {
-            "COLOR" => "color",
-            "FLOAT" | "NUMBER" => "number",
-            "BOOLEAN" => "boolean",
-            "STRING" => "string",
-            _ => "string",
-        };
+        let kind = fig_variable_kind(str_of(record, "variableResolvedType").unwrap_or(""));
         if let Some(key) = str_of(record, "key").filter(|key| !key.is_empty()) {
             key_to_id.insert(key.to_string(), id.clone());
         }
@@ -561,6 +555,7 @@ pub(super) fn import_variables(
             name: str_of(record, "name").unwrap_or("Variable").to_string(),
             collection,
             kind: kind.into(),
+            scopes: imported_scopes(record, kind),
             record,
         });
     }
@@ -570,6 +565,7 @@ pub(super) fn import_variables(
         .map(|draft| (draft.id.clone(), draft.kind.clone()))
         .collect();
     let mut unresolved_aliases = 0usize;
+    let mut unreadable_easing = 0usize;
     let mut variables: BTreeMap<String, Variable> = BTreeMap::new();
     for draft in &drafts {
         let mut values = BTreeMap::new();
@@ -600,6 +596,15 @@ pub(super) fn import_variables(
                     }
                     continue;
                 }
+                if draft.kind == "easing" {
+                    if let Some(curve) = easing_curve(data) {
+                        values.insert(mode, Value::String(curve));
+                    } else {
+                        unreadable_easing += 1;
+                        values.insert(mode, Value::String("linear".into()));
+                    }
+                    continue;
+                }
                 if let Some(value) = variable_value(data, &draft.kind) {
                     values.insert(mode, value);
                 }
@@ -626,12 +631,18 @@ pub(super) fn import_variables(
                 collection: draft.collection.clone(),
                 kind: draft.kind.clone(),
                 values,
+                scopes: draft.scopes.clone(),
             },
         );
     }
     if unresolved_aliases > 0 {
         notes.push(format!(
             "{unresolved_aliases} variable aliases had no local target of the same type and kept the mode fallback"
+        ));
+    }
+    if unreadable_easing > 0 {
+        notes.push(format!(
+            "{unreadable_easing} easing variable values had no readable curve and kept linear"
         ));
     }
     apply_node_modes(
@@ -662,6 +673,7 @@ pub(super) fn import_variables(
             .or_insert_with(|| collection.default_mode.clone());
     }
     bind_consumed_variables(doc, records, &key_to_id, &ids, notes);
+    bind_paint_variables(doc, records, &key_to_id, &ids);
     // FIG number variables used as opacity are percentages (`50` means 50%).
     // Scale a copy at this boundary only. The source variable stays unchanged
     // so a width binding of the same number is still 50, and ordinary
@@ -800,6 +812,7 @@ fn scaled_fig_opacity_variable(
             collection: source.collection,
             kind: source.kind,
             values,
+            scopes: source.scopes,
         },
     );
     memo.insert(id.to_string(), next_id.clone());
@@ -935,16 +948,184 @@ struct VariableDraft<'a> {
     name: String,
     collection: String,
     kind: String,
+    scopes: Option<Vec<String>>,
     record: &'a Value,
+}
+
+pub(super) fn fig_variable_kind(resolved: &str) -> &'static str {
+    match resolved {
+        "COLOR" => "color",
+        "FLOAT" | "NUMBER" => "number",
+        "BOOLEAN" => "boolean",
+        "STRING" => "string",
+        "TIMING" => "timing",
+        "EASING" => "easing",
+        _ => "string",
+    }
 }
 
 fn variable_fallback(kind: &str) -> Value {
     match kind {
         "boolean" => Value::Bool(false),
-        "number" => Value::from(0.),
+        "number" | "timing" => Value::from(0.),
         "color" => Value::String("#000000".into()),
+        "easing" => Value::String("linear".into()),
         _ => Value::String(String::new()),
     }
+}
+
+/// Kiwi `STROKE` is the same picker scope the plugin reads as `STROKE_COLOR`.
+fn canonical_scope(name: &str) -> &str {
+    match name {
+        "STROKE" => "STROKE_COLOR",
+        other => other,
+    }
+}
+
+fn imported_scopes(record: &Value, kind: &str) -> Option<Vec<String>> {
+    if !matches!(kind, "color" | "number" | "string") {
+        return None;
+    }
+    let raw = record.get("variableScopes").or_else(|| record.get("scopes"))?;
+    let list = raw.as_array()?;
+    if list.iter().any(|item| item.as_str() == Some("ALL_SCOPES")) {
+        return None;
+    }
+    let mut scopes = Vec::new();
+    for item in list {
+        let Some(name) = item.as_str() else {
+            continue;
+        };
+        let name = canonical_scope(name).to_string();
+        if scopes.iter().any(|scope| scope == &name) {
+            continue;
+        }
+        if !crate::design_system::scopes_valid(kind, Some(std::slice::from_ref(&name))) {
+            continue;
+        }
+        scopes.push(name);
+    }
+    if scopes.is_empty() {
+        return list.is_empty().then(Vec::new);
+    }
+    Some(scopes)
+}
+
+/// Figma reports timing in seconds. Local timing variables are milliseconds.
+fn timing_millis(value: &Value) -> Option<Value> {
+    let seconds = value
+        .get("floatValue")
+        .or_else(|| value.get("numberValue"))
+        .or_else(|| value.get("timingValue"))
+        .and_then(Value::as_f64)
+        .filter(|seconds| seconds.is_finite() && *seconds >= 0.)?;
+    let millis = seconds * 1000.;
+    if millis > 1e7 {
+        return None;
+    }
+    let rounded = millis.round();
+    let millis = if (millis - rounded).abs() < 1e-6 { rounded } else { millis };
+    Some(serde_json::json!(millis))
+}
+
+fn finite_number(value: &Value, names: &[&str]) -> Option<f64> {
+    names
+        .iter()
+        .find_map(|name| value.get(*name).and_then(Value::as_f64))
+        .filter(|number| number.is_finite())
+}
+
+fn bezier_points(value: &Value) -> Option<(f64, f64, f64, f64)> {
+    let bezier = value
+        .get("bezierEasing")
+        .or_else(|| value.get("easingFunctionCubicBezier"))?;
+    Some((
+        finite_number(bezier, &["p1x", "x1"])?,
+        finite_number(bezier, &["p1y", "y1"])?,
+        finite_number(bezier, &["p2x", "x2"])?,
+        finite_number(bezier, &["p2y", "y2"])?,
+    ))
+}
+
+fn easing_array(value: &Value) -> Option<(f64, f64, f64, f64)> {
+    let points = value.get("easingFunction").and_then(Value::as_array)?;
+    if points.len() != 4 {
+        return None;
+    }
+    Some((
+        points[0].as_f64().filter(|n| n.is_finite())?,
+        points[1].as_f64().filter(|n| n.is_finite())?,
+        points[2].as_f64().filter(|n| n.is_finite())?,
+        points[3].as_f64().filter(|n| n.is_finite())?,
+    ))
+}
+
+fn cubic_easing(x1: f64, y1: f64, x2: f64, y2: f64) -> Option<String> {
+    if !(0. ..=1.).contains(&x1) || !(0. ..=1.).contains(&x2) {
+        return None;
+    }
+    if !(-10. ..=10.).contains(&y1) || !(-10. ..=10.).contains(&y2) {
+        return None;
+    }
+    let part = |value: f64| {
+        let text = serde_json::Number::from_f64(value)
+            .map(|number| number.to_string())
+            .unwrap_or_else(|| "0".into());
+        text.strip_suffix(".0").unwrap_or(&text).to_string()
+    };
+    let curve = format!(
+        "cubic-bezier({}, {}, {}, {})",
+        part(x1),
+        part(y1),
+        part(x2),
+        part(y2)
+    );
+    crate::prototype::valid_variable_easing(&curve).then_some(curve)
+}
+
+fn named_easing(kind: &str) -> Option<String> {
+    let name = match kind {
+        "LINEAR" => "linear",
+        "IN_CUBIC" | "EASE_IN" => "ease-in",
+        "OUT_CUBIC" | "EASE_OUT" => "ease-out",
+        "INOUT_CUBIC" | "EASE_IN_AND_OUT" | "EASE_IN_OUT" => "ease-in-out",
+        "SPRING" | "GENTLE" | "GENTLE_SPRING" | "QUICK" | "BOUNCY" | "SLOW"
+        | "CUSTOM_SPRING" | "SPRING_PRESET_ONE" | "SPRING_PRESET_TWO"
+        | "SPRING_PRESET_THREE" => "spring",
+        _ => return None,
+    };
+    Some(name.into())
+}
+
+fn easing_curve(data: &Value) -> Option<String> {
+    let value = data.get("value").unwrap_or(data);
+    if let Some(text) = value.as_str() {
+        return crate::prototype::valid_variable_easing(text).then(|| text.to_string());
+    }
+    let typed = value
+        .get("easingType")
+        .or_else(|| value.get("type"))
+        .and_then(Value::as_str)
+        .or_else(|| {
+            value
+                .get("easingValue")
+                .and_then(|easing| easing.get("easingType").or_else(|| easing.get("type")))
+                .and_then(Value::as_str)
+        });
+    let points = bezier_points(value)
+        .or_else(|| value.get("easingValue").and_then(bezier_points))
+        .or_else(|| {
+            value
+                .get("easingValue")
+                .and_then(|easing| easing.get("easingValue"))
+                .and_then(bezier_points)
+        })
+        .or_else(|| easing_array(value))
+        .or_else(|| value.get("easingValue").and_then(easing_array));
+    if let Some((x1, y1, x2, y2)) = points {
+        return cubic_easing(x1, y1, x2, y2);
+    }
+    typed.and_then(named_easing)
 }
 
 fn alias_id(
@@ -1026,7 +1207,7 @@ fn bind_consumed_variables(
                 .as_ref()
                 .and_then(|system| system.variables.get(&target))
                 .is_some_and(|variable| {
-                    crate::design_system::binding_kind(path) == Some(variable.kind.as_str())
+                    crate::design_system::binding_accepts(path, variable.kind.as_str())
                 });
             if !kind_matches {
                 unsupported = true;
@@ -1048,6 +1229,79 @@ fn bind_consumed_variables(
     }
 }
 
+fn paint_color_target(
+    paint: &Value,
+    key_to_id: &BTreeMap<String, String>,
+    ids: &BTreeSet<String>,
+) -> Option<String> {
+    let data = paint.get("colorVar").or_else(|| {
+        paint
+            .get("boundVariables")
+            .and_then(|bindings| bindings.get("color"))
+    })?;
+    let value = data.get("value").unwrap_or(data);
+    alias_id(value, key_to_id, ids).or_else(|| {
+        let id = super::reference_guid(value);
+        (id != "fig-0-0" && ids.contains(&id)).then_some(id)
+    })
+}
+
+/// Paint color variables live on `fillPaints` / `strokePaints`, not the
+/// scalar consumption map. Stroke color is `strokes.N.paint.color`.
+fn bind_paint_variables(
+    doc: &mut Document,
+    records: &BTreeMap<String, Value>,
+    key_to_id: &BTreeMap<String, String>,
+    ids: &BTreeSet<String>,
+) {
+    let mut updates = Vec::new();
+    for (id, record) in records {
+        let Some(node) = doc.nodes.get(id) else {
+            continue;
+        };
+        for (key, stroke) in [("fillPaints", false), ("strokePaints", true)] {
+            let Some(paints) = record.get(key).and_then(Value::as_array) else {
+                continue;
+            };
+            for (index, paint) in paints.iter().enumerate() {
+                if index >= 16 {
+                    break;
+                }
+                let present = if stroke {
+                    node.strokes.len() > index
+                } else {
+                    node.fills.len() > index
+                };
+                if !present {
+                    continue;
+                }
+                let Some(target) = paint_color_target(paint, key_to_id, ids) else {
+                    continue;
+                };
+                let color = doc
+                    .design_system
+                    .as_ref()
+                    .and_then(|system| system.variables.get(&target))
+                    .is_some_and(|variable| variable.kind == "color");
+                if !color {
+                    continue;
+                }
+                let path = if stroke {
+                    format!("strokes.{index}.paint.color")
+                } else {
+                    format!("fills.{index}.color")
+                };
+                updates.push((id.clone(), path, target));
+            }
+        }
+    }
+    for (id, path, target) in updates {
+        if let Some(node) = doc.nodes.get_mut(&id) {
+            node.bindings.entry(path).or_insert(target);
+        }
+    }
+}
+
 fn variable_value(data: &Value, kind: &str) -> Option<Value> {
     let value = data.get("value")?;
     match kind {
@@ -1057,6 +1311,8 @@ fn variable_value(data: &Value, kind: &str) -> Option<Value> {
             .or_else(|| value.get("numberValue"))
             .filter(|v| v.is_number())
             .cloned(),
+        "timing" => timing_millis(value),
+        "easing" => easing_curve(data).map(Value::String),
         "boolean" => value.get("boolValue").filter(|v| v.is_boolean()).cloned(),
         _ => value
             .get("textValue")
@@ -1206,6 +1462,14 @@ pub(super) fn raise_schema(doc: &Document, version: &mut u32) {
             .any(|style| !style.strokes.is_empty() || !style.effects.is_empty())
     }) {
         *version = (*version).max(12);
+    }
+    if doc.design_system.as_ref().is_some_and(|system| {
+        system
+            .variables
+            .values()
+            .any(|variable| matches!(variable.kind.as_str(), "timing" | "easing"))
+    }) {
+        *version = (*version).max(36);
     }
     if doc.nodes.values().any(|node| node.effects.iter().any(|effect| effect.gradient_blur.is_some())) {
         *version = (*version).max(9);

@@ -124,12 +124,15 @@ function bindings(n: DesignNode) {
   }>
 }
 function variableKindForPath(path: string): Variable['kind'] {
-  if (/^fills\.(?:[0-9]|1[0-5])\.color$/.test(path)) return 'color'
+  if (/^fills\.(?:[0-9]|1[0-5])\.color$/.test(path) || /^strokes\.(?:[0-9]|1[0-5])\.paint\.color$/.test(path)) return 'color'
   if (path === 'text') return 'string'
   if (path === 'visible') return 'boolean'
   const numberPaths = ['width', 'height', 'opacity', 'fontSize', 'cornerRadius', 'layout.gap', 'layout.lineGap', 'textStyle.weight', 'textStyle.lineHeight', 'textStyle.letterSpacing', 'textStyle.paragraphSpacing', 'textStyle.paragraphIndent', 'sizing.minWidth', 'sizing.maxWidth', 'sizing.minHeight', 'sizing.maxHeight']
   if (numberPaths.includes(path) || /^fills\.(?:[0-9]|1[0-5])\.opacity$/.test(path) || /^strokes\.(?:[0-9]|1[0-5])\.width$/.test(path) || /^radii\.[0-3]$/.test(path) || /^layout\.padding\.[0-3]$/.test(path)) return 'number'
   throw new Error(`Unsupported variable binding path: ${path}`)
+}
+function bindingAccepts(path: string, kind: Variable['kind']) {
+  return kind === variableKindForPath(path) || (path === 'text' && kind === 'number')
 }
 const styleFields = { fills: 'paint', strokes: 'paint', textStyle: 'text', effects: 'effect' } as const
 const styleFieldSchema = { enum: Object.keys(styleFields) }
@@ -142,7 +145,7 @@ function nodeReferences(d: DesignDocument, n: DesignNode) {
   for (const refs of bindings(n)) {
     for (const [path, id] of Object.entries(refs.bindings || {})) {
       const v = resource(d.designSystem?.variables, id, 'variable')
-      if (v.kind !== variableKindForPath(path)) throw new Error(`Variable/property type mismatch: ${path}`)
+      if (!bindingAccepts(path, v.kind)) throw new Error(`Variable/property type mismatch: ${path}`)
     }
     for (const [field, id] of Object.entries(refs.styleRefs || {})) {
       const s = resource(d.designSystem?.styles, id, 'style')
@@ -719,10 +722,11 @@ export const designSystemExtensions: AutomationExtension[] = [
   }),
   extension('variable.bind', 'Bind a supported node property to a compatible local variable.', { nodeId: str, path: str, variableId: str }, ['nodeId', 'path', 'variableId'], true, (d, p) => {
     const n = requiredNode(d, p.nodeId), path = key(p.path, 'path'), id = key(p.variableId), v = resource(d.designSystem?.variables, id, 'variable')
-    if (v.kind !== variableKindForPath(path)) throw new Error('Variable/property type mismatch')
+    if (!bindingAccepts(path, v.kind)) throw new Error('Variable/property type mismatch')
     if (path.startsWith('layout.') && !n.layout) throw new Error('Binding requires an existing layout')
     if (path.startsWith('sizing.') && !n.sizing) throw new Error('Binding requires sizing')
-    if (/^strokes\.(?:[0-9]|1[0-5])\.width$/.test(path) && !n.strokes[Number(path.split('.')[1])]) throw new Error('Binding stroke index does not exist')
+    if (/^strokes\.(?:[0-9]|1[0-5])\.(?:width|paint\.color)$/.test(path) && !n.strokes[Number(path.split('.')[1])]) throw new Error('Binding stroke index does not exist')
+    if (path === 'text' && n.kind !== 'text') throw new Error('Text binding requires a text node')
     if (path.startsWith('textStyle.') && n.kind !== 'text') throw new Error('Text-style binding requires a text node')
     if (path.startsWith('textStyle.') && !n.textStyle) n.textStyle = defaultTextStyle()
     if (path.startsWith('fills.')) {

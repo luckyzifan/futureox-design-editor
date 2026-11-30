@@ -11,8 +11,8 @@ import {
   MODE_PAGE_SIZE, VARIABLE_PAGE_SIZE, addVariableMode, collectionReferences, createVariable,
   createVariableCollection, deleteVariable, deleteVariableCollection, deleteVariableMode, duplicateVariables,
   materializeVariableCell, modeReferences, parseVariableLiteral, renameVariable, renameVariableCollection,
-  renameVariableMode, setVariableCell, setVariableDefaultMode, validVariableName, variableGroup,
-  variableIndex, variableKinds, variableReferences, type Variable, type VariableKind,
+  renameVariableMode, scopesForKind, setVariableCell, setVariableDefaultMode, setVariableScopes, validVariableName, variableGroup,
+  variableIndex, variableKinds, variableReferences, variableVisibleForBinding, type Variable, type VariableKind,
 } from './variable-editing'
 import './VariablesPanel.css'
 
@@ -24,6 +24,17 @@ const kindNames: Record<VariableKind, [string, string]> = {
   timing: ['时长','Timing'], easing: ['缓动','Easing'],
 }
 const kindName = (kind: VariableKind, locale: InterfaceLocale) => kindNames[kind][locale === 'en' ? 1 : 0]
+const scopeNames: Record<string, [string, string]> = {
+  ALL_FILLS: ['全部填充', 'All fills'], FRAME_FILL: ['画板填充', 'Frame fill'], SHAPE_FILL: ['形状填充', 'Shape fill'],
+  TEXT_FILL: ['文字填充', 'Text fill'], STROKE_COLOR: ['描边', 'Stroke'], EFFECT_COLOR: ['效果颜色', 'Effect color'],
+  TEXT_CONTENT: ['文字内容', 'Text content'], CORNER_RADIUS: ['圆角', 'Corner radius'], WIDTH_HEIGHT: ['宽高', 'Width and height'],
+  GAP: ['间距', 'Gap'], STROKE_FLOAT: ['描边粗细', 'Stroke width'], EFFECT_FLOAT: ['效果数值', 'Effect value'],
+  OPACITY: ['图层透明度', 'Layer opacity'], COLOR_OPACITY: ['颜色透明度', 'Color opacity'], FONT_WEIGHT: ['字重', 'Font weight'],
+  FONT_SIZE: ['字号', 'Font size'], LINE_HEIGHT: ['行高', 'Line height'], LETTER_SPACING: ['字距', 'Letter spacing'],
+  PARAGRAPH_SPACING: ['段间距', 'Paragraph spacing'], PARAGRAPH_INDENT: ['段缩进', 'Paragraph indent'],
+  FONT_FAMILY: ['字体', 'Font family'], FONT_STYLE: ['字样', 'Font style'],
+}
+const scopeName = (scope: string, locale: InterfaceLocale) => scopeNames[scope]?.[locale === 'en' ? 1 : 0] || scope
 const easingPresets = [
   ['linear','线性','Linear'], ['ease-in','缓入','Ease in'], ['ease-out','缓出','Ease out'],
   ['ease-in-out','缓入缓出','Ease in and out'], ['spring','弹簧','Spring'],
@@ -155,7 +166,7 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
   const n = doc.nodes[selection[0]], bindingKind: VariableKind = property.endsWith('color') ? 'color' : property === 'text' ? 'string' : property === 'visible' ? 'boolean' : 'number'
   const selectedBindings = selection.map(id => doc.nodes[id]?.bindings?.[property] || '')
   const binding = selectedBindings.every(value => value === selectedBindings[0]) ? selectedBindings[0] || '' : '__mixed__'
-  const bindingMatches = useMemo(() => (index.byKind.get(bindingKind) || []).filter(([, v]) => v.name.toLocaleLowerCase().includes(bindingQuery.toLocaleLowerCase())), [index, bindingKind, bindingQuery])
+  const bindingMatches = useMemo(() => (index.byKind.get(bindingKind) || []).filter(([, v]) => variableVisibleForBinding(v, property) && v.name.toLocaleLowerCase().includes(bindingQuery.toLocaleLowerCase())), [index, bindingKind, bindingQuery, property])
   const bindingOptions = bindingMatches.slice(0, 100)
   if (binding && binding !== '__mixed__' && !bindingOptions.some(([id]) => id === binding)) {
     const selected = system.variables[binding]
@@ -252,7 +263,23 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
                 aria-label={locale === 'en' ? `Select variable ${v.name}` : `选择变量 ${v.name}`} onClick={event => pickRow(id, event)}>
                 {selectedRows.has(id) && <Check size={12} aria-hidden="true" />}
               </button>
-              <div><DraftInput editor={editor} aria-label={tr('变量名称')} value={v.name} normalize={value => value.trim()} validate={validVariableName} onCommit={value => change('命名变量', d => renameVariable(d, id, value))} /><small>{kindName(v.kind, locale)}</small></div>
+              <div><DraftInput editor={editor} aria-label={tr('变量名称')} value={v.name} normalize={value => value.trim()} validate={validVariableName} onCommit={value => change('命名变量', d => renameVariable(d, id, value))} /><small>{kindName(v.kind, locale)}</small>
+                {scopesForKind(v.kind).length > 0 && <details className="variables-scopes">
+                  <summary>{locale === 'en' ? 'Scopes' : '范围'}</summary>
+                  <label><input type="checkbox" aria-label={`${v.name} 全部范围`} checked={v.scopes === undefined}
+                    onChange={event => { if (event.target.checked) run('设置变量范围', d => setVariableScopes(d, id, undefined)) }} />
+                    {locale === 'en' ? 'All scopes' : '全部范围'}</label>
+                  {scopesForKind(v.kind).map(scope => <label key={scope}>
+                    <input type="checkbox" aria-label={`${v.name} ${scopeName(scope, locale)}`}
+                      checked={v.scopes?.includes(scope) ?? false}
+                      onChange={event => {
+                        const next = event.target.checked
+                          ? [...(v.scopes === undefined ? [] : v.scopes), scope]
+                          : (v.scopes || []).filter(item => item !== scope)
+                        run('设置变量范围', d => setVariableScopes(d, id, next))
+                      }} />{scopeName(scope, locale)}</label>)}
+                </details>}
+              </div>
             </div></td>
             {modes.map(mode => <td key={mode}><VariableCell editor={editor} id={id} variable={v} mode={mode} candidates={index.byKind.get(v.kind) || []} managed={!!doc.colorManagement} change={change} run={run} locale={locale} /></td>)}
             <td><button type="button" aria-label={deleteVariableLabel(v.name, locale)} onClick={() => requestRemoval({ kind: 'variable', id })}>{tr('删除')}</button></td>
@@ -285,7 +312,7 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
       })}</div>
       <div className="variables-binding-controls"><select aria-label={tr('绑定属性')} value={property} onChange={e => navigate(() => setProperty(e.target.value))}>
         {[
-          ['fills.0.color', '填充颜色'], ['fills.0.opacity', '填充透明度'], ['width', '宽度'], ['height', '高度'], ['opacity', '图层透明度'],
+          ['fills.0.color', '填充颜色'], ['strokes.0.paint.color', '描边颜色'], ['fills.0.opacity', '填充透明度'], ['width', '宽度'], ['height', '高度'], ['opacity', '图层透明度'],
           ['visible', '图层可见性'], ['text', '文字内容'], ['fontSize', '字号'], ['layout.gap', '自动布局间距'], ['textStyle.weight', '字重'],
         ].map(([path, label]) => <option key={path} value={path}>{tr(label)}</option>)}
       </select><input aria-label={tr('搜索绑定变量')} placeholder={tr('搜索绑定变量')} value={bindingQuery} onChange={e => setBindingQuery(e.target.value)} /><select aria-label={tr('绑定变量')} value={binding} onChange={e => {

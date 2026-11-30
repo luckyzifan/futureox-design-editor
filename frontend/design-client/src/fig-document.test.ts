@@ -1,7 +1,8 @@
 import { expect, test } from 'vitest'
 import { canDeletePage, userPages } from './fig-document'
 import { applyFigDocumentSemantics, importFigVariableNodes } from './import-fig-document'
-import { blank, defaultLayout, node, uid, validateDocument, type Paint } from './model'
+import { blank, defaultLayout, node, paint, stroke, uid, validateDocument, type Paint } from './model'
+import { variableVisibleForBinding } from './variable-editing'
 import { Editor } from './engine'
 
 test('a hidden Figma page stays in the file and cannot be the last deleted page', () => {
@@ -268,4 +269,83 @@ test('fig opacity percentages are copied at import and ordinary numbers stay', (
   expect(override.opacity).toBe('1:4#fig-opacity')
   expect(override.width).toBe('1:4')
   validateDocument(doc)
+})
+
+test('stroke color, number text, scopes, timing and easing stay executable', () => {
+  const doc = blank('Variables')
+  doc.schemaVersion = 4
+  const frame = node('frame', 0, 0, 80, 40)
+  frame.name = 'Frame 3'
+  frame.strokes = [{ ...stroke(), width: 1, paint: paint('#ffffff') }]
+  const label = node('text', 0, 50, 40, 20)
+  label.name = 'Label'
+  label.text = '73'
+  doc.nodes = { [frame.id]: frame, [label.id]: label }
+  doc.pages[0].children = [frame.id, label.id]
+  const alias = (key: string) => ({ value: { alias: { assetRef: { key } } } })
+  const records = new Map<string, Record<string, unknown>>([
+    ['qa', { type: 'VARIABLE_SET', name: 'QA', key: 'qa', variableSetModes: [
+      { name: 'Mode 1', id: { sessionID: 9, localID: 1 } },
+      { name: 'Mode 2', id: { sessionID: 9, localID: 2 } },
+    ] }],
+    ['gap', { type: 'VARIABLE', name: 'Gap QA 2', key: 'gap', variableResolvedType: 'FLOAT', variableSetID: { assetRef: { key: 'qa' } },
+      variableDataValues: { entries: [
+        { modeID: { sessionID: 9, localID: 1 }, variableData: { value: { floatValue: 42.5 } } },
+        { modeID: { sessionID: 9, localID: 2 }, variableData: { value: { floatValue: 73 } } },
+      ] } }],
+    ['fill', { type: 'VARIABLE', name: 'Accent QA 2', key: 'fill', variableResolvedType: 'COLOR', variableSetID: { assetRef: { key: 'qa' } },
+      variableScopes: ['ALL_FILLS'],
+      variableDataValues: { entries: [
+        { modeID: { sessionID: 9, localID: 1 }, variableData: { value: { colorValue: { r: 1, g: 0, b: 0, a: 1 } } } },
+        { modeID: { sessionID: 9, localID: 2 }, variableData: { value: { colorValue: { r: 0, g: 1, b: 0, a: 1 } } } },
+      ] } }],
+    ['stroke', { type: 'VARIABLE', name: 'Accent QA 4', key: 'stroke', variableResolvedType: 'COLOR', variableSetID: { assetRef: { key: 'qa' } },
+      variableScopes: ['STROKE'],
+      variableDataValues: { entries: [
+        { modeID: { sessionID: 9, localID: 1 }, variableData: { value: { colorValue: { r: 1, g: 1, b: 1, a: 1 } } } },
+        { modeID: { sessionID: 9, localID: 2 }, variableData: { value: { colorValue: { r: 0.067, g: 0.133, b: 0.2, a: 1 } } } },
+      ] } }],
+    ['duration', { type: 'VARIABLE', name: 'Duration', key: 'duration', variableResolvedType: 'TIMING', variableSetID: { assetRef: { key: 'qa' } },
+      variableDataValues: { entries: [
+        { modeID: { sessionID: 9, localID: 1 }, variableData: { value: { floatValue: 0.2 } } },
+        { modeID: { sessionID: 9, localID: 2 }, variableData: { value: { floatValue: 0.42 } } },
+      ] } }],
+    ['curve', { type: 'VARIABLE', name: 'Curve', key: 'curve', variableResolvedType: 'EASING', variableSetID: { assetRef: { key: 'qa' } },
+      variableDataValues: { entries: [
+        { modeID: { sessionID: 9, localID: 1 }, variableData: { value: { easingValue: { easingType: 'CUSTOM_CUBIC', easingValue: { bezierEasing: { p1x: 0.5, p1y: 0, p2x: 0.5, p2y: 1 } } } } } },
+        { modeID: { sessionID: 9, localID: 2 }, variableData: { value: { type: 'CUSTOM_CUBIC_BEZIER', easingFunctionCubicBezier: { x1: 0.5, y1: 0, x2: 0.5, y2: 1 } } } },
+      ] } }],
+    ['frame', { type: 'FRAME', fillPaints: [{ colorVar: alias('fill') }], strokePaints: [{ colorVar: alias('stroke') }],
+      variableModeBySetMap: { entries: [{ variableSetID: { assetRef: { key: 'qa' } }, variableModeID: { sessionID: 9, localID: 2 } }] } }],
+    ['label', { type: 'TEXT', variableConsumptionMap: { entries: [{ variableField: 'TEXT_DATA', variableData: alias('gap') }] },
+      variableModeBySetMap: { entries: [{ variableSetID: { assetRef: { key: 'qa' } }, variableModeID: { sessionID: 9, localID: 2 } }] } }],
+  ])
+  importFigVariableNodes(doc, records, new Map([['frame', frame.id], ['label', label.id]]))
+  const variables = doc.designSystem!.variables
+  expect(variables.stroke.scopes).toEqual(['STROKE_COLOR'])
+  expect(variables.stroke.values['Mode 2']).toBe('#112233')
+  expect(variables.fill.scopes).toEqual(['ALL_FILLS'])
+  expect(variables.duration.kind).toBe('timing')
+  expect(variables.duration.values).toEqual({ 'Mode 1': 200, 'Mode 2': 420 })
+  expect(variables.curve.kind).toBe('easing')
+  expect(variables.curve.values['Mode 1']).toBe('cubic-bezier(0.5, 0, 0.5, 1)')
+  expect(variables.curve.values['Mode 2']).toBe('cubic-bezier(0.5, 0, 0.5, 1)')
+  expect(frame.bindings).toMatchObject({ 'fills.0.color': 'fill', 'strokes.0.paint.color': 'stroke' })
+  expect(label.bindings?.text).toBe('gap')
+  expect(frame.variableModes).toEqual({ qa: 'Mode 2' })
+  expect(doc.schemaVersion).toBe(36)
+  expect(variableVisibleForBinding(variables.stroke, 'fills.0.color')).toBe(false)
+  expect(variableVisibleForBinding(variables.stroke, 'strokes.0.paint.color')).toBe(true)
+  expect(variableVisibleForBinding(variables.fill, 'fills.0.color')).toBe(true)
+  expect(variableVisibleForBinding(variables.fill, 'strokes.0.paint.color')).toBe(false)
+  expect(variableVisibleForBinding(variables.duration, 'width')).toBe(false)
+  expect(variableVisibleForBinding(variables.curve, 'width')).toBe(false)
+  expect(variableVisibleForBinding(variables.gap, 'width')).toBe(true)
+  expect(variableVisibleForBinding(variables.gap, 'text')).toBe(true)
+  validateDocument(doc)
+  const reopened = validateDocument(JSON.parse(JSON.stringify(doc)))
+  expect(reopened.designSystem?.variables.stroke.scopes).toEqual(['STROKE_COLOR'])
+  expect(reopened.designSystem?.variables.curve.values['Mode 1']).toBe('cubic-bezier(0.5, 0, 0.5, 1)')
+  expect(reopened.nodes[label.id].bindings?.text).toBe('gap')
+  expect(reopened.nodes[frame.id].bindings?.['strokes.0.paint.color']).toBe('stroke')
 })

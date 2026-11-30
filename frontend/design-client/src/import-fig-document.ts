@@ -254,9 +254,14 @@ const VARIABLE_FIELDS: Record<string, string> = {
   FONT_WEIGHT: 'textStyle.weight',
 }
 
-function variableKind(record: FigRecord) {
+export function figVariableKind(record: FigRecord): 'color' | 'number' | 'boolean' | 'string' | 'timing' | 'easing' {
   const resolved = String(record.variableResolvedType || '')
-  return resolved === 'COLOR' ? 'color' : resolved === 'BOOLEAN' ? 'boolean' : resolved === 'STRING' ? 'string' : 'number'
+  if (resolved === 'COLOR') return 'color'
+  if (resolved === 'BOOLEAN') return 'boolean'
+  if (resolved === 'STRING') return 'string'
+  if (resolved === 'TIMING') return 'timing'
+  if (resolved === 'EASING') return 'easing'
+  return 'number'
 }
 
 function aliasTarget(value: any, keyToId: Map<string, string>, known: Set<string>) {
@@ -268,8 +273,90 @@ function aliasTarget(value: any, keyToId: Map<string, string>, known: Set<string
   return id && id !== '0:0' && known.has(id) ? id : undefined
 }
 
-function bindingKind(path: string) {
-  return path === 'text' ? 'string' : path === 'visible' ? 'boolean' : path.endsWith('color') ? 'color' : 'number'
+export function figBindingAccepts(path: string, kind: string) {
+  if (path === 'text') return kind === 'string' || kind === 'number'
+  if (path === 'visible') return kind === 'boolean'
+  if (path.endsWith('color')) return kind === 'color'
+  return kind === 'number'
+}
+
+const COLOR_SCOPES = ['ALL_FILLS', 'FRAME_FILL', 'SHAPE_FILL', 'TEXT_FILL', 'STROKE_COLOR', 'EFFECT_COLOR']
+const NUMBER_SCOPES = ['TEXT_CONTENT', 'CORNER_RADIUS', 'WIDTH_HEIGHT', 'GAP', 'STROKE_FLOAT', 'EFFECT_FLOAT', 'OPACITY', 'COLOR_OPACITY', 'FONT_WEIGHT', 'FONT_SIZE', 'LINE_HEIGHT', 'LETTER_SPACING', 'PARAGRAPH_SPACING', 'PARAGRAPH_INDENT']
+const STRING_SCOPES = ['TEXT_CONTENT', 'FONT_FAMILY', 'FONT_STYLE']
+
+function scopesForKind(kind: string) {
+  return kind === 'color' ? COLOR_SCOPES : kind === 'number' ? NUMBER_SCOPES : kind === 'string' ? STRING_SCOPES : []
+}
+
+/** Kiwi `STROKE` is the scope the plugin API reports as `STROKE_COLOR`. */
+export function figVariableScopes(record: FigRecord, kind: string): string[] | undefined {
+  if (!scopesForKind(kind).length) return
+  const raw = record.variableScopes ?? record.scopes
+  if (!Array.isArray(raw)) return
+  if (raw.includes('ALL_SCOPES')) return
+  const allowed = new Set(scopesForKind(kind))
+  const scopes: string[] = []
+  for (const item of raw) {
+    const name = item === 'STROKE' ? 'STROKE_COLOR' : String(item || '')
+    if (!allowed.has(name) || scopes.includes(name)) continue
+    scopes.push(name)
+  }
+  if (!scopes.length) return raw.length ? undefined : []
+  return scopesForKind(kind).filter(scope => scopes.includes(scope))
+}
+
+function formatUnit(value: number) {
+  const text = String(value)
+  return text.endsWith('.0') ? text.slice(0, -2) : text
+}
+
+function bezierPoints(value: FigRecord | undefined): [number, number, number, number] | undefined {
+  const bezier = value?.bezierEasing || value?.easingFunctionCubicBezier
+  if (!bezier) return
+  const pick = (...names: string[]) => names.map(name => bezier[name]).find(item => typeof item === 'number' && Number.isFinite(item))
+  const points = [pick('p1x', 'x1'), pick('p1y', 'y1'), pick('p2x', 'x2'), pick('p2y', 'y2')]
+  if (points.some(point => point === undefined)) return
+  return points as [number, number, number, number]
+}
+
+function cubicEasing(points: [number, number, number, number]) {
+  const [x1, y1, x2, y2] = points
+  if (![x1, y1, x2, y2].every(Number.isFinite) || x1 < 0 || x1 > 1 || x2 < 0 || x2 > 1 || Math.abs(y1) > 10 || Math.abs(y2) > 10) return
+  return `cubic-bezier(${points.map(formatUnit).join(', ')})`
+}
+
+function namedEasing(kind: string) {
+  if (kind === 'LINEAR') return 'linear'
+  if (kind === 'IN_CUBIC' || kind === 'EASE_IN') return 'ease-in'
+  if (kind === 'OUT_CUBIC' || kind === 'EASE_OUT') return 'ease-out'
+  if (kind === 'INOUT_CUBIC' || kind === 'EASE_IN_AND_OUT' || kind === 'EASE_IN_OUT') return 'ease-in-out'
+  if (['SPRING', 'GENTLE', 'GENTLE_SPRING', 'QUICK', 'BOUNCY', 'SLOW', 'CUSTOM_SPRING', 'SPRING_PRESET_ONE', 'SPRING_PRESET_TWO', 'SPRING_PRESET_THREE'].includes(kind)) return 'spring'
+}
+
+/** Figma's plugin API reports timing in seconds. Local timing values are milliseconds. */
+export function figTimingMillis(value: FigRecord | undefined) {
+  const seconds = value?.floatValue ?? value?.numberValue ?? value?.timingValue
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) return
+  const millis = seconds * 1000
+  if (millis > 1e7) return
+  const rounded = Math.round(millis)
+  return Math.abs(millis - rounded) < 1e-6 ? rounded : millis
+}
+
+export function figEasingCurve(data: FigRecord | undefined) {
+  const value = data?.value ?? data
+  if (typeof value === 'string') return value
+  if (!value || typeof value !== 'object') return
+  const nested = value.easingValue
+  const typed = value.easingType || value.type || nested?.easingType || nested?.type
+  const points = bezierPoints(value) || bezierPoints(nested) || bezierPoints(nested?.easingValue)
+    || (Array.isArray(value.easingFunction) && value.easingFunction.length === 4 ? value.easingFunction : undefined)
+    || (Array.isArray(nested?.easingFunction) && nested.easingFunction.length === 4 ? nested.easingFunction : undefined)
+  if (Array.isArray(points)) {
+    const curve = cubicEasing(points.map(Number) as [number, number, number, number])
+    if (curve) return curve
+  }
+  return typeof typed === 'string' ? namedEasing(typed) : undefined
 }
 
 /** VARIABLE_SET / VARIABLE records are design-system data, not layers. */
@@ -317,15 +404,16 @@ export function importFigVariableNodes(doc: DesignDocument, records: Map<string,
       systemDoc.collections[collection] = { name: collection, modes: ['Default'], defaultMode: 'Default' }
       systemDoc.activeModes[collection] = 'Default'
     }
-    const kind = variableKind(record)
+    const kind = figVariableKind(record)
     const values: Record<string, string | number | boolean | { alias: string }> = {}
+    let unreadableEasing = 0
     for (const entry of record.variableDataValues?.entries || []) {
       const mode = modeNames.get(figReferenceGuid(entry?.modeID)) || 'Default'
       const data = entry?.variableData
       const raw = data?.value
       if (raw && (raw.alias || raw.variableAlias)) {
         const target = aliasTarget(raw, keyToId, known)
-        const targetKind = target ? variableKind(records.get(target) || {}) : ''
+        const targetKind = target ? figVariableKind(records.get(target) || {}) : ''
         if (target && targetKind === kind) values[mode] = { alias: target }
         else unresolvedAliases += 1
         continue
@@ -335,14 +423,24 @@ export function importFigVariableNodes(doc: DesignDocument, records: Map<string,
         if (color) values[mode] = color
       } else if (kind === 'boolean' && typeof raw?.boolValue === 'boolean') values[mode] = raw.boolValue
       else if (kind === 'string' && typeof raw?.textValue?.characters === 'string') values[mode] = raw.textValue.characters
-      else if (typeof raw?.floatValue === 'number' && Number.isFinite(raw.floatValue)) values[mode] = raw.floatValue
+      else if (kind === 'timing') {
+        const millis = figTimingMillis(raw)
+        if (millis !== undefined) values[mode] = millis
+      } else if (kind === 'easing') {
+        const curve = figEasingCurve(data)
+        values[mode] = curve || 'linear'
+        if (!curve) unreadableEasing += 1
+      } else if (typeof raw?.floatValue === 'number' && Number.isFinite(raw.floatValue)) values[mode] = raw.floatValue
     }
     const modes = systemDoc.collections[collection].modes
-    const fallback = kind === 'boolean' ? false : kind === 'number' ? 0 : kind === 'color' ? '#000000' : ''
+    const fallback = kind === 'boolean' ? false : kind === 'number' || kind === 'timing' ? 0 : kind === 'easing' ? 'linear' : kind === 'color' ? '#000000' : ''
     if (!Object.keys(values).length) values[modes[0]] = fallback
     for (const mode of modes) if (values[mode] === undefined) values[mode] = values[modes[0]] ?? fallback
     for (const key of Object.keys(values)) if (!modes.includes(key)) delete values[key]
-    systemDoc.variables[id] = { name: String(record.name || 'Variable').slice(0, 512), collection, kind, values }
+    const scopes = figVariableScopes(record, kind)
+    systemDoc.variables[id] = { name: String(record.name || 'Variable').slice(0, 512), collection, kind, values, ...(scopes !== undefined ? { scopes } : {}) }
+    if (unreadableEasing) pushFigNote(doc, `${unreadableEasing} easing variable values had no readable curve and kept linear`)
+    if (kind === 'timing' || kind === 'easing') doc.schemaVersion = Math.max(doc.schemaVersion, 36) as DesignDocument['schemaVersion']
   }
   if (unresolvedAliases) {
     const receipt = (systemDoc.sketchContainers?.figDocument ?? { source: 'figma' }) as FigRecord
@@ -368,11 +466,27 @@ export function importFigVariableNodes(doc: DesignDocument, records: Map<string,
         seen.add(path)
         const target = aliasTarget(entry?.variableData?.value, keyToId, known)
         const variable = target ? systemDoc.variables[target] : undefined
-        if (!target || !variable || variable.kind !== bindingKind(path)) {
+        if (!target || !variable || !figBindingAccepts(path, variable.kind)) {
           unsupportedField = true
           continue
         }
         node.bindings = { ...node.bindings, [path]: target }
+      }
+      for (const [key, stroke] of [['fillPaints', false], ['strokePaints', true]] as const) {
+        const paints = record[key]
+        if (!Array.isArray(paints)) continue
+        paints.forEach((paint: FigRecord, index: number) => {
+          if (index >= 16) return
+          const present = stroke ? node.strokes?.[index] : node.fills?.[index]
+          if (!present) return
+          const data = paint?.colorVar || paint?.boundVariables?.color
+          const target = aliasTarget(data?.value || data, keyToId, known)
+          const variable = target ? systemDoc.variables[target] : undefined
+          if (!target || variable?.kind !== 'color') return
+          const path = stroke ? `strokes.${index}.paint.color` : `fills.${index}.color`
+          if (node.bindings?.[path]) return
+          node.bindings = { ...node.bindings, [path]: target }
+        })
       }
     }
   }
@@ -416,7 +530,10 @@ export function importFigVariableNodes(doc: DesignDocument, records: Map<string,
         if (collection && name && systemDoc.collections[collection]?.modes.includes(name)) modes[collection] = name
         else unresolvedModes = true
       }
-      if (Object.keys(modes).length) node.variableModes = modes
+      if (Object.keys(modes).length) {
+        node.variableModes = modes
+        doc.schemaVersion = Math.max(doc.schemaVersion, 6) as DesignDocument['schemaVersion']
+      }
     }
   }
   if (unresolvedModes) pushFigNote(doc, 'FIG variable modes that do not name a local collection mode are retained as figVariableModes')

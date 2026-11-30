@@ -661,6 +661,8 @@ const phrases: Record<string, string> = {
   "修改交互": "Edit interaction",
   "修改色彩管理": "Edit color management",
   "修改填充颜色和不透明度": "Edit fill color and opacity",
+  "描边颜色": "Stroke color",
+  "设置变量范围": "Set variable scopes",
   "修改组件属性": "Edit component property",
   "旋转": "Rotate",
   "旋转画板": "Rotate frame",
