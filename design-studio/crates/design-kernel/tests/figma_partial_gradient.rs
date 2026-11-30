@@ -137,11 +137,15 @@ fn partial_opacity_linear_gradient_matches_frozen_chrome_png() {
                 .all(|(_, pixels, max)| *pixels == 0 && *max == 0),
         "linear-gradient {linear:?}"
     );
-    // Saturated layer-blur dither in #1255 changes both manifest aliases of
-    // BlurThreshold-0p125-4x from 234 to 74 differing pixels at max error 1.
-    // All other strict rows retain their previous counts.
+    // #1255 left both BlurThreshold-0p125-4x aliases at 74/1. Two later rows
+    // moved, and replaying the previous counts for only those rows restores
+    // a997515ce6ca82db295f2a1f90f571dcb37446b0da21b0967c645a5414e0eaff:
+    // both strict alpha-mask aliases are 4096/1 after the WebGPU byte weight
+    // (#1364; they were 0/0 against the Chrome PNG), and
+    // optics-2026-10-08/OpticsQA-frost-1.5-1x is 0/0 after its world placement
+    // was kept (it was 153/14). The optics-combined alias stays 153/14.
     assert_eq!(
-        others_sha, "a997515ce6ca82db295f2a1f90f571dcb37446b0da21b0967c645a5414e0eaff",
+        others_sha, "fee45c603b86896a4d042f6dbaf5aecba770b2b862c6edc13bc23f4e61d1647d",
         "other frozen figma references moved"
     );
 }

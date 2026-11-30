@@ -22,7 +22,7 @@ const phrases = {
   fineQuality: ['精细（更耗内存）', 'Fine (more memory)'],
   figmaExportQuality: ['Figma 导出兼容', 'Figma export compatible'],
   wideGamutTitle: ['广色域 / HDR 使用精细覆盖采样', 'Wide gamut / HDR uses fine coverage sampling'],
-  figmaQualityTitle: ['保留精细采样。CPU 对照中，整数矩形、黑色小数矩形、未触发的小模糊和半透明 alpha 蒙版已与这组独立 Figma 参考逐字节对齐；GPU 输出仍有差异，其余字节边缘、渐变、模糊、阴影、玻璃和 Texture 也仍需核对。配置随文件保存', 'Keeps fine sampling. CPU reference checks are bit-exact for integer rectangles, the black fractional rectangle, inactive small blurs, and semi-transparent alpha masks. GPU output still differs; other byte edges, gradients, blur, shadows, glass, and texture also need further checks. Saved with the file.'],
+  figmaQualityTitle: ['保留精细采样。CPU 上，整数矩形、黑色小数矩形和未触发的小模糊已与这组 Chrome 参考逐字节对齐。50% alpha 蒙版对齐固定 MCP 字节权重图；同一 Chrome 导出仍有 4096 像素、最大 1 码。平滑圆角在此导出档已对齐。渐变、模糊、外阴影、玻璃和纹理不在这条逐字节门里。GPU 未在此说明中通过。配置随文件保存', 'Keeps fine sampling. On CPU, integer rectangles, the black fractional rectangle, and inactive small blurs match this Chrome set byte for byte. The 50% alpha mask matches the pinned MCP byte-weight PNG; the same Chrome export still differs by 4096 pixels, max channel 1. Smooth corners match on this export profile. Gradients, blur, the outer shadow, glass, and texture are outside this byte-exact gate. GPU is not claimed here. Saved with the file.'],
   saveCopy: ['保存为本机副本', 'Save a local copy'],
   duplicateDocument: ['复制文档', 'Duplicate document'],
   exportCopy: ['导出副本…', 'Export copy…'],

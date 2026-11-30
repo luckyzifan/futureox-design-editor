@@ -11,6 +11,7 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
+- [2026-11-30 #180 严格参考索引复核](FIGMA_STRICT_INDEX_20261130.zh-CN.md)
 - [2026-11-30 裁切位姿曲线包与手形平移测量](POSE_PACKET_U16_20261130.zh-CN.md)
 - [2026-11-30 Linux 签名 sidecar 的自动保存故障](SIGNED_PACKAGE_AUTOSAVE_20261130.zh-CN.md)
 - [2026-11-29 桌面 serve_frame 重复帧复用](DESKTOP_SERVE_FRAME_REUSE_20261129.zh-CN.md)
