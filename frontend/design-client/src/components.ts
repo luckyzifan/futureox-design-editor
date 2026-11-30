@@ -274,14 +274,27 @@ export function captureOverrides(before: DesignDocument, d: DesignDocument, scop
     }
   }
 }
+function hasOpenSiblingMaskChain(d: DesignDocument, siblings: readonly string[], end = siblings.length) {
+  let open = false
+  for (let i = 0; i < end && i < siblings.length; i++) {
+    const sibling = d.nodes[siblings[i]]
+    if (!sibling) continue
+    if (open && (sibling.mask || sibling.maskChain === 'break')) open = false
+    if (!open && sibling.mask && (sibling.maskType === 'shape' || sibling.maskChain != null)) open = true
+  }
+  return open
+}
+function ensureSchema4(d: DesignDocument) {
+  if (d.schemaVersion < 4) d.schemaVersion = 4
+}
 export function createMain(d: DesignDocument, ids: string[], page: string): string {
   if (!ids.length) throw new Error('请先选择图层')
   if (ids.some((id) => instanceOwner(d, id) || definitionOwner(d, id)))
     throw new Error('请先分离实例；主组件内部请插入实例')
+  const parents = allParents(d)
   let root = ids[0]
   if (ids.length !== 1 || !container(d.nodes[root])) {
-    const parents = allParents(d),
-      parent = parents.get(ids[0]) || page
+    const parent = parents.get(ids[0]) || page
     if (ids.some((id) => (parents.get(id) || page) !== parent))
       throw new Error('请选择同一容器内的图层')
     const pm = worldMatrix(d, parent),
@@ -299,6 +312,13 @@ export function createMain(d: DesignDocument, ids: string[], page: string): stri
     const wm = multiply(pm, n.transform)
     const list = d.nodes[parent]?.children || d.pages.find((p) => p.id === parent)!.children
     const at = Math.min(...ids.map((id) => list.indexOf(id)))
+    const firstWrapped = d.nodes[list[at]]
+    const brokeSiblingChain = !!firstWrapped && !firstWrapped.mask && firstWrapped.maskChain === 'break'
+    if (brokeSiblingChain) delete firstWrapped.maskChain
+    if ((!d.nodes[parent] && hasOpenSiblingMaskChain(d, list, at)) || brokeSiblingChain) {
+      n.maskChain = 'break'
+      ensureSchema4(d)
+    }
     for (const id of ids) {
       d.nodes[id].transform = multiply(inverse(wm), worldMatrix(d, id))
       list.splice(list.indexOf(id), 1)
@@ -307,6 +327,13 @@ export function createMain(d: DesignDocument, ids: string[], page: string): stri
     d.nodes[n.id] = n
     list.splice(at, 0, n.id)
     root = n.id
+  } else if (!parents.get(root)) {
+    const list = d.pages.find((p) => p.id === page)!.children
+    const at = list.indexOf(root)
+    if (at > 0 && !d.nodes[root].mask && hasOpenSiblingMaskChain(d, list, at)) {
+      d.nodes[root].maskChain = 'break'
+      ensureSchema4(d)
+    }
   }
   const n = d.nodes[root]
   n.kind = 'frame'
@@ -332,15 +359,23 @@ export function insertInstance(
   delete n.componentKey
   delete n.instanceOrigin
   delete n.constraints
+  n.mask = false
+  delete n.maskType
+  delete n.maskChain
   // Main component modes are defaults, never authored instance-placement choices.
   delete n.variableModes
   n.visible = true
   n.locked = false
   n.transform = [1, 0, 0, 1, position.x, position.y]
   if (parent) n.transform = multiply(inverse(worldMatrix(d, parent)), n.transform)
+  const siblings = parent ? d.nodes[parent].children : d.pages.find((p) => p.id === page)!.children
+  if (!parent && !source.mask && hasOpenSiblingMaskChain(d, siblings)) {
+    n.maskChain = 'break'
+    ensureSchema4(d)
+  }
   n.instance = { componentId, overrides: {}, propertyValues: {} }
   d.nodes[n.id] = n
-  ;(parent ? d.nodes[parent].children : d.pages.find((p) => p.id === page)!.children).push(n.id)
+  siblings.push(n.id)
   return n.id
 }
 export function detach(d: DesignDocument, id: string, previous = d) {
@@ -771,9 +806,16 @@ export function variantSet(d: DesignDocument, ids: string[], page: string): stri
   set.transform = multiply(inverse(pm), translate(b.x - 24, b.y - 48))
   const wm = multiply(pm, set.transform),
     at = Math.min(...ids.map((id) => list.indexOf(id)))
+  const firstVariant = d.nodes[list[at]]
+  const brokeSiblingChain = !!firstVariant && !firstVariant.mask && firstVariant.maskChain === 'break'
+  if ((!d.nodes[parent] && hasOpenSiblingMaskChain(d, list, at)) || brokeSiblingChain) {
+    set.maskChain = 'break'
+    ensureSchema4(d)
+  }
   ids.forEach((id, i) => {
     d.nodes[id].transform = multiply(inverse(wm), worldMatrix(d, id))
     d.nodes[id].component!.variants = { 状态: i === 0 ? '默认' : `变体 ${i + 1}` }
+    if (!d.nodes[id].mask) delete d.nodes[id].maskChain
     list.splice(list.indexOf(id), 1)
   })
   set.children = [...ids]
@@ -788,6 +830,7 @@ export function addVariant(d: DesignDocument, id: string, page: string) {
     n = d.nodes[copy],
     set = d.nodes[setId],
     axis = Object.keys(n.component!.variants)[0] || '状态'
+  if (!n.mask) delete n.maskChain
   let index = set.children.length + 1
   while (set.children.some((id) => d.nodes[id].component!.variants[axis] === `变体 ${index}`))
     index++
