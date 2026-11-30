@@ -2,7 +2,7 @@ import type { ComponentProperty, DesignDocument, Effect, Paint, Stroke } from '.
 import { defaultLayout, defaultSizing, defaultTextStyle, validNodeTransform } from './model'
 import type { FigReceipts } from './import-fig-nodes'
 import { figExportSettings } from './import-fig-properties'
-import { figBindingAccepts, figCollectionModes, figConsumptionFieldName, figReferenceGuid, figVariableKind } from './import-fig-document'
+import { figBindingAccepts, figCollectionModes, figConsumptionFieldName, figIsPropertyRef, figReferenceGuid, figVariableKind, unwrapFigConsumptionData } from './import-fig-document'
 import { applyFigTextLayout, figInstanceTextFace, figTextCase, importFigTextLists, type FigInstanceTextLayout } from './import-fig-text'
 const guid = (g: any): string => typeof g === 'string' ? g : g ? `${g.sessionID}:${g.localID}` : ''
 function literal(kind: ComponentProperty['kind'], value: any, ids: Map<string,string>): string | boolean {
@@ -118,7 +118,7 @@ function resolveOverridePath(addressesByComponent: Map<string, Map<string, strin
   return resolved
 }
 
-export function importFigComponents(doc: DesignDocument, records: Map<string,any>, ids: Map<string,string>, toPaint: (p:any)=>Paint, strokesOf: (record:any)=>Stroke[], warnings?: { add(message: string): unknown }, receipts?: FigReceipts, effectsOf?: (record: any, note?: (message: string) => void) => Effect[]) {
+export function importFigComponents(doc: DesignDocument, records: Map<string,any>, ids: Map<string,string>, toPaint: (p:any, note?: (message: string) => void)=>Paint | undefined, strokesOf: (record:any)=>Stroke[], warnings?: { add(message: string): unknown }, receipts?: FigReceipts, effectsOf?: (record: any, note?: (message: string) => void) => Effect[]) {
   const instanceTextLayouts: FigInstanceTextLayout[] = []
   for (const [sourceId, r] of records) {
     const n=doc.nodes[ids.get(sourceId)!]
@@ -220,7 +220,7 @@ export function importFigComponents(doc: DesignDocument, records: Map<string,any
         else if(key==='proportionsConstrained' && typeof value==='boolean') fields.constrainProportions=value
         else if(key==='proportionsConstrained') warnings?.add('FIG 实例覆盖 proportionsConstrained 暂不能执行，其余覆盖已保留')
         else if(key==='textData') fields.text=(value as any)?.characters??''
-        else if(key==='fillPaints') fields.fills=(value as any[]).map(toPaint)
+        else if(key==='fillPaints') fields.fills=(value as any[]).flatMap(p => { const mapped = toPaint(p); return mapped ? [mapped] : [] })
         else if(key==='strokePaints') fields.strokes=strokesOf(override)
         else if(key==='symbolID' || key==='overriddenSymbolID') {
           const swapped = ids.get(guid(value))
@@ -780,13 +780,15 @@ function consumptionPaths(field: string, fields: Record<string, unknown>, target
 function bindConsumption(entries: any[], prefix: string, fields: Record<string, unknown>, target: { kind?: string; strokes?: unknown[]; layout?: unknown; textStyle?: unknown; sizing?: unknown; variableModes?: Record<string, string> } | undefined, variables: ReturnType<typeof variableCatalog>, bindings: Record<string, string>, warnings?: { add(message: string): unknown }) {
   const ordered = [...entries].sort((left, right) => Number(left?.variableField !== 'CORNER_RADIUS') - Number(right?.variableField !== 'CORNER_RADIUS'))
   for(const entry of ordered) {
+    if(figIsPropertyRef(entry?.variableData)) continue
     const field = figConsumptionFieldName(entry)
     if(!field || field === 'MISSING') {
       if(entry?.nodeField !== undefined) warnings?.add(`FIG 实例覆盖 ${prefix}.nodeField.${entry.nodeField} 暂不能执行，消费表已保留`)
       continue
     }
     const paths = consumptionPaths(field, fields, target)
-    const bound = aliasId(entry?.variableData?.value, variables)
+    const allowStringify = paths?.length === 1 && paths[0] === 'text'
+    const bound = aliasId(unwrapFigConsumptionData(entry?.variableData, Boolean(allowStringify))?.value, variables)
     const replace = field.startsWith('RECTANGLE_') && field.endsWith('CORNER_RADIUS')
     if(!paths?.length || !bound || paths.some(path => !figBindingAccepts(path, variables.kindById.get(bound) || ''))) {
       warnings?.add(`FIG 实例覆盖 ${prefix}.${field} 暂不能执行，消费表已保留`)

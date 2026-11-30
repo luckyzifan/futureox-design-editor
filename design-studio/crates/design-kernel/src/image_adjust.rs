@@ -207,22 +207,30 @@ pub struct ImageAdjust {
     /// `highlightShadowThreshold`: mid-gray split (Lab L = value·100). The
     /// CPU-side default is not observable; 0.5 (L=50) is our documented
     /// assumption and the fixed UI value.
-    #[serde(default = "mid_threshold")]
+    #[serde(
+        default = "mid_threshold",
+        rename = "highlightShadowThreshold",
+        alias = "highlight_shadow_threshold"
+    )]
     pub highlight_shadow_threshold: f64,
     /// kiwi `PaintFilterMessage.detail` (ordinal 3). Present in the wire
     /// schema; the engine-side render uniform for it was not recovered, so
     /// the authored value is carried (and round-trips) without changing the
     /// seven-consumer pipeline above.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub detail: f64,
     /// kiwi `PaintFilterMessage.vignette` (ordinal 6). Carried verbatim;
     /// not consumed by the ported shader math yet.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub vignette: f64,
     /// kiwi `PaintFilterMessage.brightness` (ordinal 10). Carried verbatim;
     /// not consumed by the ported shader math yet.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub brightness: f64,
+}
+
+fn is_zero(value: &f64) -> bool {
+    *value == 0.0
 }
 
 fn mid_threshold() -> f64 {

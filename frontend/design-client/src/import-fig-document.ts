@@ -72,9 +72,17 @@ function textStyleOf(record: FigRecord, warnings: Warnings) {
   }
   const weight = weightOf(record.fontName?.style)
   if (weight) style.weight = weight
-  if (record.lineHeight?.units === 'PIXELS' && fontSize >= 1) style.lineHeight = record.lineHeight.value / fontSize
-  if (record.lineHeight?.units === 'PERCENT') style.lineHeight = record.lineHeight.value / 100
-  if (record.lineHeight?.units === 'RAW') style.lineHeight = record.lineHeight.value
+  if (record.lineHeight?.units === 'PIXELS' && fontSize >= 1 && Number.isFinite(record.lineHeight.value)) {
+    style.lineHeight = Math.max(0.1, Math.min(10, record.lineHeight.value / fontSize))
+    if (record.lineHeight.value >= 0.1 && record.lineHeight.value <= 40960) {
+      style.lineHeightPixels = record.lineHeight.value
+      style.lineBoxBaseline = 'figma-pixel-leading'
+    }
+  }
+  if (record.lineHeight?.units === 'PERCENT' && Number.isFinite(record.lineHeight.value))
+    style.lineHeight = Math.max(0.1, Math.min(10, record.lineHeight.value / 100))
+  if (record.lineHeight?.units === 'RAW' && Number.isFinite(record.lineHeight.value))
+    style.lineHeight = Math.max(0.1, Math.min(10, record.lineHeight.value))
   if (record.letterSpacing?.units === 'PIXELS') style.letterSpacing = record.letterSpacing.value
   if (record.letterSpacing?.units === 'PERCENT') style.letterSpacing = record.letterSpacing.value * fontSize / 100
   const textCase = figTextCase(record.textCase)
@@ -99,7 +107,7 @@ export function applyFigDocumentSemantics(
   ids: Map<string, string>,
   guid: (value: unknown) => string,
   tools: {
-    toPaint: (paint: FigRecord) => Paint
+    toPaint: (paint: FigRecord, note?: (message: string) => void) => Paint | undefined
     effectsOf: (record: FigRecord, note?: (message: string) => void) => Effect[]
     strokesOf: (record: FigRecord) => Stroke[]
     fallbackName: string
@@ -128,7 +136,7 @@ export function applyFigDocumentSemantics(
     }
     const name = typeof record.name === 'string' && record.name.trim() ? record.name : 'Style'
     if (name.length > 512) throw new Error(`FIG 共享样式 ${name.slice(0, 32)} 的名称过长；原文件未修改`)
-    if (record.styleType === 'FILL') styles[id] = { name, kind: 'paint', value: (record.fillPaints || []).map(tools.toPaint) }
+    if (record.styleType === 'FILL') styles[id] = { name, kind: 'paint', value: (record.fillPaints || []).flatMap((p: FigRecord) => { const mapped = tools.toPaint(p, message => remember(notes, `shared style ${name}: ${message}`)); return mapped ? [mapped] : [] }) }
     else if (record.styleType === 'STROKE') styles[id] = { name, kind: 'paint', value: [], strokes: tools.strokesOf(record) }
     else if (record.styleType === 'EFFECT') {
       const notes: string[] = []
@@ -274,6 +282,28 @@ export function figVariableKind(record: FigRecord): 'color' | 'number' | 'boolea
   if (resolved === 'TIMING') return 'timing'
   if (resolved === 'EASING') return 'easing'
   return 'number'
+}
+
+/** Figma wraps number-to-text bindings in a unary `STRINGIFY` expression on
+ * `parameterConsumptionMap` / `variableConsumptionMap`. Unwrap that wrapper to
+ * the underlying `VariableData` when targeting `text`. */
+export function unwrapFigConsumptionData(data: FigRecord | undefined, allowStringify: boolean): FigRecord | undefined {
+  let current = data
+  for (let depth = 0; current && typeof current === 'object' && depth < 4; depth++) {
+    const expr = current.value?.expressionValue
+    if (!allowStringify || expr?.expressionFunction !== 'STRINGIFY' ||
+        !Array.isArray(expr.expressionArguments) || expr.expressionArguments.length !== 1) break
+    const next = expr.expressionArguments[0]
+    if (!next || typeof next !== 'object') break
+    current = next as FigRecord
+  }
+  return current
+}
+
+export function figIsPropertyRef(data: FigRecord | undefined): boolean {
+  const unwrapped = unwrapFigConsumptionData(data, true)
+  return data?.dataType === 'PROP_REF' || Boolean(data?.value?.propRefValue) ||
+    unwrapped?.dataType === 'PROP_REF' || Boolean(unwrapped?.value?.propRefValue)
 }
 
 function aliasTarget(value: any, keyToId: Map<string, string>, known: Set<string>) {
@@ -510,18 +540,21 @@ export function importFigVariableNodes(doc: DesignDocument, records: Map<string,
           const data = entry?.variableData
           const value = data?.value
           // parameterConsumptionMap also stores component-property refs.
-          if (data?.dataType === 'PROP_REF' || value?.propRefValue || (!strict && !value)) continue
+          if (figIsPropertyRef(data) || (!strict && !value)) continue
           const fieldName = figConsumptionFieldName(entry)
           const path = VARIABLE_FIELDS[fieldName]
           if (!path) {
             if (fieldName) unsupportedField = true
             continue
           }
+          if ((path.startsWith('layout.') && !node.layout) || (path.startsWith('textStyle.') && !node.textStyle)) continue
           if (seen.has(path)) continue
-          const target = aliasTarget(value, keyToId, known)
+          const effectiveValue = unwrapFigConsumptionData(data, path === 'text')?.value
+          const target = aliasTarget(effectiveValue, keyToId, known)
           const variable = target ? systemDoc.variables[target] : undefined
           if (!target || !variable || !figBindingAccepts(path, variable.kind)) {
-            if (!strict && !(value?.alias || value?.variableAlias)) continue
+            if (!strict && !(effectiveValue?.alias || effectiveValue?.variableAlias) &&
+                data?.dataType !== 'EXPRESSION' && !value?.expressionValue) continue
             unsupportedField = true
             continue
           }
@@ -536,18 +569,21 @@ export function importFigVariableNodes(doc: DesignDocument, records: Map<string,
       for (const [key, stroke] of [['fillPaints', false], ['strokePaints', true]] as const) {
         const paints = record[key]
         if (!Array.isArray(paints)) continue
-        paints.forEach((paint: FigRecord, index: number) => {
-          if (index >= 16) return
-          const present = stroke ? node.strokes?.[index] : node.fills?.[index]
-          if (!present) return
+        let index = 0
+        for (const paint of paints as FigRecord[]) {
+          if (paint?.type === 'PATTERN' || paint?.type === 'VIDEO' || paint?.type === 'EMOJI') continue
+          if (index >= 16) break
+          const currentIndex = index++
+          const present = stroke ? node.strokes?.[currentIndex] : node.fills?.[currentIndex]
+          if (!present) continue
           const data = paint?.colorVar || paint?.boundVariables?.color
           const target = aliasTarget(data?.value || data, keyToId, known)
           const variable = target ? systemDoc.variables[target] : undefined
-          if (!target || variable?.kind !== 'color') return
-          const path = stroke ? `strokes.${index}.paint.color` : `fills.${index}.color`
-          if (node.bindings?.[path]) return
+          if (!target || variable?.kind !== 'color') continue
+          const path = stroke ? `strokes.${currentIndex}.paint.color` : `fills.${currentIndex}.color`
+          if (node.bindings?.[path]) continue
           node.bindings = { ...node.bindings, [path]: target }
-        })
+        }
       }
     }
   }

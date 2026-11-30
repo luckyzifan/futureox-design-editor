@@ -1153,19 +1153,60 @@ fn alias_id(
     (id != "fig-0-0" && ids.contains(&id)).then_some(id)
 }
 
-fn variable_alias_value(entry: &Value) -> Option<&Value> {
-    entry.get("variableData").and_then(|data| data.get("value"))
+/// Figma wraps number-to-text bindings in a unary `STRINGIFY` expression on
+/// `parameterConsumptionMap` / `variableConsumptionMap`. Unwrap that wrapper
+/// to the underlying `VariableData` when targeting `text`.
+pub(super) fn unwrap_consumption_data(mut data: &Value, allow_stringify: bool) -> &Value {
+    for _ in 0..4 {
+        let Some(expr) = data.get("value").and_then(|value| value.get("expressionValue")) else {
+            break;
+        };
+        if !allow_stringify || str_of(expr, "expressionFunction") != Some("STRINGIFY") {
+            break;
+        }
+        let Some(args) = expr.get("expressionArguments").and_then(Value::as_array) else {
+            break;
+        };
+        if args.len() != 1 || !args[0].is_object() {
+            break;
+        }
+        data = &args[0];
+    }
+    data
 }
 
-fn component_property_reference(entry: &Value) -> bool {
+fn variable_alias_value_for(entry: &Value, allow_stringify: bool) -> Option<&Value> {
+    let data = entry.get("variableData")?;
+    unwrap_consumption_data(data, allow_stringify).get("value")
+}
+
+fn is_expression_entry(entry: &Value) -> bool {
     let Some(data) = entry.get("variableData") else {
         return false;
     };
-    str_of(data, "dataType") == Some("PROP_REF")
+    str_of(data, "dataType") == Some("EXPRESSION")
         || data
             .get("value")
-            .and_then(|value| value.get("propRefValue"))
+            .and_then(|value| value.get("expressionValue"))
             .is_some()
+}
+
+pub(super) fn component_property_reference(entry: &Value) -> bool {
+    let Some(data) = entry.get("variableData") else {
+        return false;
+    };
+    let unwrapped = unwrap_consumption_data(data, true);
+    for candidate in [data, unwrapped] {
+        if str_of(candidate, "dataType") == Some("PROP_REF")
+            || candidate
+                .get("value")
+                .and_then(|value| value.get("propRefValue"))
+                .is_some()
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// `variableField` is the `VariableField` enum. The same entry also carries
@@ -1226,7 +1267,10 @@ fn bind_map_entries(
     for entry in entries {
         // parameterConsumptionMap also carries component-property refs.
         // Those are not variable aliases and must not count as a dropped binding.
-        if component_property_reference(entry) || (!strict && variable_alias_value(entry).is_none())
+        if component_property_reference(entry)
+            || (!strict
+                && variable_alias_value_for(entry, true).is_none()
+                && !is_expression_entry(entry))
         {
             continue;
         }
@@ -1237,13 +1281,26 @@ fn bind_map_entries(
             }
             continue;
         };
+        if let Some(node) = doc.nodes.get(id)
+            && ((path.starts_with("layout.") && node.layout.is_none())
+                || (path.starts_with("textStyle.") && node.text_style.is_none()))
+        {
+            continue;
+        }
         if seen.contains(path) {
             continue;
         }
-        let Some(target) =
-            variable_alias_value(entry).and_then(|value| alias_id(value, key_to_id, ids))
-        else {
-            *unsupported = true;
+        let allow_stringify = path == "text";
+        let effective_value = variable_alias_value_for(entry, allow_stringify);
+        let Some(target) = effective_value.and_then(|value| alias_id(value, key_to_id, ids)) else {
+            if strict
+                || is_expression_entry(entry)
+                || effective_value.is_some_and(|value| {
+                    value.get("alias").is_some() || value.get("variableAlias").is_some()
+                })
+            {
+                *unsupported = true;
+            }
             continue;
         };
         let kind_matches = doc
@@ -1350,14 +1407,21 @@ fn bind_paint_variables(
             let Some(paints) = record.get(key).and_then(Value::as_array) else {
                 continue;
             };
-            for (index, paint) in paints.iter().enumerate() {
+            let mut index = 0usize;
+            for paint in paints {
+                let kind = str_of(paint, "type").unwrap_or("SOLID");
+                if matches!(kind, "PATTERN" | "VIDEO" | "EMOJI") {
+                    continue;
+                }
                 if index >= 16 {
                     break;
                 }
+                let current_index = index;
+                index += 1;
                 let present = if stroke {
-                    node.strokes.len() > index
+                    node.strokes.len() > current_index
                 } else {
-                    node.fills.len() > index
+                    node.fills.len() > current_index
                 };
                 if !present {
                     continue;
@@ -1374,9 +1438,9 @@ fn bind_paint_variables(
                     continue;
                 }
                 let path = if stroke {
-                    format!("strokes.{index}.paint.color")
+                    format!("strokes.{current_index}.paint.color")
                 } else {
-                    format!("fills.{index}.color")
+                    format!("fills.{current_index}.color")
                 };
                 updates.push((id.clone(), path, target));
             }

@@ -24,6 +24,36 @@ export function pinDocumentCapacity(memoryBytes: number, source = 'trusted-host'
   if (pinned && pinned.memoryBytes !== next.memoryBytes) throw new Error('Document capacity is already pinned for this process')
   return pinned ??= next
 }
+export function macosAvailableMemoryBytes(text: string): number | undefined {
+  const size = /page size of ([0-9]+) bytes/.exec(text.split('\n')[0] || '')?.[1]
+  if (!size) return undefined
+  const page = Number(size)
+  if (!Number.isSafeInteger(page) || page < 4096 || page > 65536 || (page & (page - 1)) !== 0) return undefined
+  const pages = (label: string) => {
+    const value = text.split('\n').find(line => line.startsWith(label))?.slice(label.length).trim()
+    return value && /^[0-9]+\.$/.test(value) ? BigInt(value.slice(0, -1)) : undefined
+  }
+  const free = pages('Pages free:'), inactive = pages('Pages inactive:')
+  if (free === undefined || inactive === undefined) return undefined
+  const bytes = (free + inactive) * BigInt(page)
+  return bytes > 0n && bytes <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(bytes) : undefined
+}
+function nodeAvailableMemoryBytes(): number | undefined {
+  if (typeof process === 'undefined' || process.release?.name !== 'node') return undefined
+  if (process.platform === 'darwin') {
+    // Node's free-memory reading omits reclaimable inactive queues on macOS.
+    // Match capacity.rs and document-capacity.mjs using the fixed OS executable.
+    try {
+      const getBuiltin = (process as typeof process & { getBuiltinModule?: (id: string) => unknown }).getBuiltinModule
+      const childProcess = getBuiltin?.('node:child_process') as { execFileSync?: (file: string, args: string[], options: object) => string } | undefined
+      const out = childProcess?.execFileSync?.('/usr/bin/vm_stat', [], { encoding: 'utf8', env: { LC_ALL: 'C' }, timeout: 1000, maxBuffer: 16 * 1024 })
+      const available = out ? macosAvailableMemoryBytes(out) : undefined
+      if (available) return available
+    } catch { /* Fall back to process.availableMemory when vm_stat is unavailable. */ }
+  }
+  const available = process.availableMemory?.()
+  return Number.isSafeInteger(available) && available! > 0 ? available : undefined
+}
 export function documentCapacity(): DocumentCapacity {
   if (pinned) return pinned
   const bridge = typeof window === 'undefined' ? undefined : window.coreDesktop
@@ -33,9 +63,13 @@ export function documentCapacity(): DocumentCapacity {
   if (typeof process !== 'undefined' && process.release?.name === 'node') {
     const override = process.env.CORE_DOCUMENT_MEMORY_BYTES
     if (override !== undefined) return pinDocumentCapacity(Number(override), 'trusted-launch')
-    const available = process.availableMemory?.()
-    if (Number.isSafeInteger(available) && available > 0)
-      return pinDocumentCapacity(Math.max(16, Math.min(WASM_ADDRESS_BYTES, Math.floor(available / 2))), 'runtime-available-memory')
+    const available = nodeAvailableMemoryBytes()
+    if (available !== undefined) {
+      // Match design-desktop/src/document-capacity.mjs: keep half on constrained
+      // hosts, and as availability grows reserve at least 1 GiB and one third.
+      const reserve = Math.max(Math.ceil(available / 3), Math.min(1024 * 1024 * 1024, Math.ceil(available / 2)))
+      return pinDocumentCapacity(Math.max(DOCUMENT_REPRESENTATION_RESERVE, Math.min(WASM_ADDRESS_BYTES, available - reserve)), 'runtime-available-memory')
+    }
   }
   const hints: number[] = []
   const heap = (typeof performance === 'undefined' ? undefined : (performance as Performance & { memory?: { jsHeapSizeLimit?: number } }).memory?.jsHeapSizeLimit)

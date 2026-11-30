@@ -322,6 +322,12 @@ fn consumption_paths(
     fields: &BTreeMap<String, Value>,
 ) -> Consumption {
     if let Some(path) = binding_path(field) {
+        if path.starts_with("layout.") {
+            return ready_path(layout_ready(template, fields), path);
+        }
+        if path.starts_with("textStyle.") {
+            return ready_path(text_style_ready(template, fields), path);
+        }
         return Consumption::Paths(vec![path.to_string()]);
     }
     match field {
@@ -403,8 +409,13 @@ fn bind_consumption_entries(
             unsupported.insert(format!("{prefix}.{field}"));
             continue;
         }
+        if super::document::component_property_reference(entry) {
+            continue;
+        }
+        let allow_stringify = paths.iter().all(|path| path == "text");
         let Some(target) = entry
             .get("variableData")
+            .map(|data| super::document::unwrap_consumption_data(data, allow_stringify))
             .and_then(|data| data.get("value"))
             .and_then(|value| alias_target(value, vars))
         else {
@@ -1953,9 +1964,11 @@ pub(super) fn import(
                 // Variant axes belong to the component set, not a layer binding.
                 Some("VARIANT") => continue,
                 other => {
-                    return Err(Error::Unsupported(format!(
-                        "component property type {other:?}"
-                    )));
+                    notes.push(format!(
+                        "FIG 组件属性 {} 暂不能执行，组件已保留",
+                        other.unwrap_or("undefined")
+                    ));
+                    continue;
                 }
             };
             let key = def
@@ -1985,9 +1998,12 @@ pub(super) fn import(
                 })
                 .cloned()
                 .collect();
-            let default_value = property_value(&kind, &def["initialValue"]).ok_or_else(|| {
-                Error::Unsupported(format!("component property {key} has no literal default"))
-            })?;
+            let Some(default_value) = property_value(&kind, &def["initialValue"]) else {
+                notes.push(format!(
+                    "FIG 组件属性 {key} 缺少文字或布尔字面默认值，组件已保留"
+                ));
+                continue;
+            };
             if targets.is_empty() {
                 properties.insert(
                     key.clone(),

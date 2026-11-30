@@ -323,7 +323,7 @@ function importLayout(n: DesignNode, r: FigLayoutRecord, parent: FigLayoutRecord
   }
   const mode = choice(
     'stackMode',
-    { NONE: 'none', HORIZONTAL: 'horizontal', VERTICAL: 'vertical' } as const,
+    { NONE: 'none', HORIZONTAL: 'horizontal', VERTICAL: 'vertical', GRID: 'grid' } as const,
     'none',
   )
   const hasLayout = mode !== 'none'
@@ -358,26 +358,69 @@ function importLayout(n: DesignNode, r: FigLayoutRecord, parent: FigLayoutRecord
           unsupported(field, value)
         return value as number
       }
-    n.layout = {
-      ...defaultLayout(),
-      mode,
-      gap: spacing('stackSpacing'),
-      lineGap: Number.isNaN(r.stackCounterSpacing) ? spacing('stackSpacing') : spacing('stackCounterSpacing'),
-      padding: [
-        vertical,
-        distance('stackPaddingRight', horizontal),
-        distance('stackPaddingBottom', vertical),
-        horizontal,
-      ],
-      wrap: choice('stackWrap', { NO_WRAP: false, WRAP: true }, false),
-      justify: choice(
-        'stackPrimaryAlignItems',
-        { ...stackAlign, SPACE_BETWEEN: 'space-between', SPACE_EVENLY: 'space-evenly', SPACE_AROUND: 'space-around' } as const,
-        'start',
-      ),
-      align: r.stackCounterAlignItems === 'BASELINE'
-        ? (note?.('stackCounterAlignItems=BASELINE'), 'start')
-        : choice('stackCounterAlignItems', stackAlign, 'start'),
+    const padding: [number, number, number, number] = [
+      vertical,
+      distance('stackPaddingRight', horizontal),
+      distance('stackPaddingBottom', vertical),
+      horizontal,
+    ]
+    if (mode === 'grid') {
+      const colEntries = (r.gridColumns as { entries?: unknown[] } | undefined)?.entries
+      const rowEntries = (r.gridRows as { entries?: unknown[] } | undefined)?.entries
+      const colSizing = (r.gridColumnsSizing as { entries?: any[] } | undefined)?.entries
+      const rowSizing = (r.gridRowsSizing as { entries?: any[] } | undefined)?.entries
+      if (
+        !Array.isArray(colEntries) || colEntries.length < 1 || colEntries.length > 64 ||
+        !Array.isArray(rowEntries) || rowEntries.length < 1 || rowEntries.length > 64 ||
+        !Array.isArray(colSizing) || colSizing.length !== colEntries.length ||
+        !Array.isArray(rowSizing) || rowSizing.length !== rowEntries.length
+      ) {
+        return unsupported('stackMode', 'GRID')
+      }
+      const uniformFlexTracks = (entries: any[]) => {
+        const first = entries[0]?.trackSize?.minSizing?.value
+        if (typeof first !== 'number' || !Number.isFinite(first) || first <= 0) return false
+        return entries.every(entry =>
+          entry?.trackSize?.minSizing?.type === 'FLEX' &&
+          entry?.trackSize?.maxSizing?.type === 'FLEX' &&
+          entry?.trackSize?.minSizing?.value === first &&
+          entry?.trackSize?.maxSizing?.value === first,
+        )
+      }
+      const uniformHugTracks = (entries: any[]) =>
+        entries.every(entry =>
+          entry?.trackSize?.minSizing?.type === 'HUG' &&
+          entry?.trackSize?.maxSizing?.type === 'HUG',
+        )
+      if (!uniformFlexTracks(colSizing)) unsupported('stackMode', 'GRID')
+      const fillRows = uniformFlexTracks(rowSizing)
+      if (!fillRows && !uniformHugTracks(rowSizing)) unsupported('stackMode', 'GRID')
+      n.layout = {
+        ...defaultLayout(),
+        mode: 'grid',
+        gap: spacing('gridColumnGap'),
+        lineGap: spacing('gridRowGap'),
+        padding,
+        columns: colEntries.length,
+        fillRows,
+      }
+    } else {
+      n.layout = {
+        ...defaultLayout(),
+        mode,
+        gap: spacing('stackSpacing'),
+        lineGap: Number.isNaN(r.stackCounterSpacing) ? spacing('stackSpacing') : spacing('stackCounterSpacing'),
+        padding,
+        wrap: choice('stackWrap', { NO_WRAP: false, WRAP: true }, false),
+        justify: choice(
+          'stackPrimaryAlignItems',
+          { ...stackAlign, SPACE_BETWEEN: 'space-between', SPACE_EVENLY: 'space-evenly', SPACE_AROUND: 'space-around' } as const,
+          'start',
+        ),
+        align: r.stackCounterAlignItems === 'BASELINE'
+          ? (note?.('stackCounterAlignItems=BASELINE'), 'start')
+          : choice('stackCounterAlignItems', stackAlign, 'start'),
+      }
     }
     if (r.stackReverseZIndex === true) n.layout.stackingOrder = 'first-on-top'
   }
@@ -389,22 +432,28 @@ function importLayout(n: DesignNode, r: FigLayoutRecord, parent: FigLayoutRecord
     hasSizing = true
   }
   if (hasLayout) {
-    // Native calibration frames 44:3, 52:3, 62:2, 62:191 and 79:2 omit
-    // primary sizing and use WITH_IMPLICIT_SIZE on the counter axis. The same
-    // Figma nodes report AUTO/AUTO (HUG/HUG) through the Plugin API.
-    const sizes = {
-        FIXED: 'fixed',
-        RESIZE_TO_FIT: 'hug',
-        RESIZE_TO_FIT_WITH_IMPLICIT_SIZE: 'hug',
-      } as const,
-      primary = choice('stackPrimarySizing', sizes, 'hug'),
-      counter = choice('stackCounterSizing', sizes, 'fixed')
-    sizing.width = mode === 'horizontal' ? primary : counter
-    sizing.height = mode === 'horizontal' ? counter : primary
+    if (mode === 'grid') {
+      sizing.width = 'fixed'
+      sizing.height = n.layout!.fillRows ? 'fixed' : 'hug'
+    } else {
+      // Native calibration frames 44:3, 52:3, 62:2, 62:191 and 79:2 omit
+      // primary sizing and use WITH_IMPLICIT_SIZE on the counter axis. The same
+      // Figma nodes report AUTO/AUTO (HUG/HUG) through the Plugin API.
+      const sizes = {
+          FIXED: 'fixed',
+          RESIZE_TO_FIT: 'hug',
+          RESIZE_TO_FIT_WITH_IMPLICIT_SIZE: 'hug',
+        } as const,
+        primary = choice('stackPrimarySizing', sizes, 'hug'),
+        counter = choice('stackCounterSizing', sizes, 'fixed')
+      sizing.width = mode === 'horizontal' ? primary : counter
+      sizing.height = mode === 'horizontal' ? counter : primary
+    }
   }
   const parentMode = parent?.stackMode,
-    parentHasLayout = parentMode === 'HORIZONTAL' || parentMode === 'VERTICAL'
-  if (parentHasLayout && r.stackPositioning !== undefined) {
+    parentHasLayout = parentMode === 'HORIZONTAL' || parentMode === 'VERTICAL',
+    parentIsGrid = parentMode === 'GRID'
+  if ((parentHasLayout || parentIsGrid) && r.stackPositioning !== undefined) {
     sizing.absolute = choice('stackPositioning', { AUTO: false, ABSOLUTE: true }, false)
     hasSizing = true
   }
@@ -429,6 +478,32 @@ function importLayout(n: DesignNode, r: FigLayoutRecord, parent: FigLayoutRecord
       if (grow) sizing[parentMode === 'HORIZONTAL' ? 'width' : 'height'] = 'fill'
       if (self === 'stretch') sizing[parentMode === 'HORIZONTAL' ? 'height' : 'width'] = 'fill'
       sizing.alignSelf = self
+      hasSizing = true
+    }
+  }
+  if (parentIsGrid && !sizing.absolute) {
+    const span = (field: string): number => {
+      const value = r[field] ?? 1
+      if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 64)
+        return unsupported(field, value)
+      return value
+    }
+    const colSpan = span('gridColumnSpan')
+    const rowSpan = span('gridRowSpan')
+    if (colSpan !== 1) { sizing.columnSpan = colSpan; hasSizing = true }
+    if (rowSpan !== 1) { sizing.rowSpan = rowSpan; hasSizing = true }
+    const gridAlign = { ...align, STRETCH: 'stretch', AUTO: 'start' } as const
+    const hAlign = choice('gridChildHorizontalAlign', gridAlign, 'start')
+    const vAlign = choice('gridChildVerticalAlign', gridAlign, 'start')
+    if (hAlign === 'stretch') { sizing.width = 'fill'; hasSizing = true }
+    if (vAlign === 'stretch') { sizing.height = 'fill'; hasSizing = true }
+    const nonStretchH = hAlign === 'stretch' ? null : hAlign
+    const nonStretchV = vAlign === 'stretch' ? null : vAlign
+    if (nonStretchH && nonStretchV && nonStretchH !== nonStretchV)
+      unsupported('gridChildHorizontalAlign', `${String(r.gridChildHorizontalAlign)},${String(r.gridChildVerticalAlign)}`)
+    const cellAlign = nonStretchH ?? nonStretchV
+    if (cellAlign && cellAlign !== 'start') {
+      sizing.alignSelf = cellAlign
       hasSizing = true
     }
   }
@@ -534,7 +609,7 @@ function figBakedGeometry(entries: any[], getBlob: (index: number) => Uint8Array
 
 function figMixedVectorRegions(
   record: any, layer: DesignNode, getBlob: (index: number) => Uint8Array,
-  toPaint: (source: any) => Paint,
+  toPaint: (source: any, note?: (message: string) => void) => Paint | undefined,
 ): DesignNode[] | undefined {
   const entries = record.fillGeometry
   if (record.type !== 'VECTOR' || !Array.isArray(entries) ||
@@ -576,7 +651,13 @@ function figMixedVectorRegions(
       if (matching.length !== 1 || !Array.isArray(definition?.fillPaints) ||
           link && (link.sessionID !== 0xffffffff || link.localID !== 0xffffffff))
         throw new Error('FIG 混合填充区域缺少唯一可编辑填充样式')
-      child.fills = definition.fillPaints.map(toPaint)
+      const mapped = definition.fillPaints.flatMap((p: any) => {
+        const item = toPaint(p)
+        return item ? [item] : []
+      })
+      if (!mapped.length && definition.fillPaints.length)
+        throw new Error('FIG 混合填充区域缺少可表达的填充')
+      child.fills = mapped
     }
     return child
   })
@@ -669,9 +750,14 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     if (!(b instanceof Uint8Array)) throw new Error('FIG 缺少二进制资源')
     return b
   }
-  const toPaint = (p: any): Paint => {
+  const toPaint = (p: any, note?: (message: string) => void): Paint | undefined => {
     if (p.interpolationColorSpace !== undefined && p.interpolationColorSpace !== 'DEFAULT')
       throw new Error(`FIG 渐变插值色彩空间 ${p.interpolationColorSpace} 暂不能无损导入；原文件未修改`)
+    if (p.type === 'PATTERN' || p.type === 'VIDEO' || p.type === 'EMOJI') {
+      note?.(`paintType=${p.type}`)
+      warnings.add(`FIG 填充 ${p.type} 暂不能绘制，已保留为源元数据`)
+      return undefined
+    }
     const kind: Paint['kind'] = (
       {
         SOLID: 'solid',
@@ -751,17 +837,20 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     const miterLimit = record.miterLimit === undefined ? undefined : figMiterLimit(record.miterLimit)
     if (record.miterLimit !== undefined && miterLimit === undefined)
       note?.(`miterLimit=${JSON.stringify(record.miterLimit)}`)
-    return (record.strokePaints || []).map((p: any) => ({
-      ...stroke(),
-      paint: toPaint(p),
-      width: strokeWidth,
-      dash: dash.join(' '),
-      align: figStrokeAlign(record.strokeAlign),
-      cap: mappedCap.cap,
-      join: figStrokeJoin(record.strokeJoin),
-      ...(miterLimit !== undefined && miterLimit !== 4 ? { miterLimit } : {}),
-      ...(mappedCap.endMarker ? { endMarker: mappedCap.endMarker } : {}),
-    }))
+    return (record.strokePaints || []).flatMap((p: any) => {
+      const mapped = toPaint(p, note)
+      return mapped ? [{
+        ...stroke(),
+        paint: mapped,
+        width: strokeWidth,
+        dash: dash.join(' '),
+        align: figStrokeAlign(record.strokeAlign),
+        cap: mappedCap.cap,
+        join: figStrokeJoin(record.strokeJoin),
+        ...(miterLimit !== undefined && miterLimit !== 4 ? { miterLimit } : {}),
+        ...(mappedCap.endMarker ? { endMarker: mappedCap.endMarker } : {}),
+      }] : []
+    })
   }
   const effectsOf = (record: any, note?: (message: string) => void, size?: [number, number],
     retainedNoise?: { index: number; effect: unknown }[]): Effect[] => (record.effects || [])
@@ -800,9 +889,14 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       throw new Error('FIG 玻璃参数不完整；原文件未修改')
     if (
       kind === 'texture' &&
-      (!Number.isFinite(x.noiseSize?.x) ||
-        !Number.isFinite(x.noiseSize?.y) ||
-        typeof x.clipToShape !== 'boolean')
+      ((x.noiseSize !== undefined &&
+        (!Number.isFinite(x.noiseSize?.x) ||
+          !Number.isFinite(x.noiseSize?.y) ||
+          x.noiseSize.x < 0 ||
+          x.noiseSize.x > 10000 ||
+          x.noiseSize.y < 0 ||
+          x.noiseSize.y > 10000)) ||
+        (x.clipToShape !== undefined && typeof x.clipToShape !== 'boolean'))
     )
       throw new Error('FIG 纹理参数不完整；原文件未修改')
     const progressive = kind === 'background-blur' || kind === 'blur'
@@ -833,8 +927,10 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       ...(kind === 'texture'
         ? {
             texture: {
-              noiseSize: [x.noiseSize.x, x.noiseSize.y] as [number, number],
-              clipToShape: x.clipToShape,
+              noiseSize: (x.noiseSize
+                ? [Math.max(0.001, x.noiseSize.x), Math.max(0.001, x.noiseSize.y)]
+                : [8, 8]) as [number, number],
+              clipToShape: x.clipToShape === true,
             },
           }
         : {}),
@@ -885,7 +981,11 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     if (unresolvedSize) figNote(receipts, n.id, `size=${String(rawWidth)},${String(rawHeight)}`)
     else if (!zeroLine && (width < 0.01 || height < 0.01)) figNote(receipts, n.id, `size=${width},${height}`)
     n.name = r.name || r.type
-    const sourceTransform = figMatrix(r.transform)
+    const unresolvedTransform = r.transform != null && ['m00', 'm01', 'm10', 'm11'].every(k => Number.isNaN(r.transform[k]))
+    const sourceTransform: Matrix = unresolvedTransform
+      ? [1, 0, 0, 1, Number.isFinite(r.transform.m02) ? r.transform.m02 : 0, Number.isFinite(r.transform.m12) ? r.transform.m12 : 0]
+      : figMatrix(r.transform)
+    if (unresolvedTransform) figNote(receipts, n.id, 'transform=NaN')
     sourceGeom.set(n.id, { width, height, transform: sourceTransform })
     n.transform = sourceTransform
     n.visible = r.visible !== false
@@ -920,7 +1020,15 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       if (overflow) n.prototypeOverflow = overflow
       else figNote(receipts, n.id, `scrollDirection=${String(r.scrollDirection)}`)
     }
-    if (kind === 'polygon' || kind === 'star') { n.points = r.count ?? n.points; n.cornerRadius = r.cornerRadius ?? 0 }
+    const clampRadius = (raw: unknown) => {
+      if (typeof raw !== 'number' || !Number.isFinite(raw)) return 0
+      if (raw > 1e7) {
+        figNote(receipts, n.id, `cornerRadius=${raw}->1e7`)
+        return 1e7
+      }
+      return Math.max(0, raw)
+    }
+    if (kind === 'polygon' || kind === 'star') { n.points = r.count ?? n.points; n.cornerRadius = clampRadius(r.cornerRadius ?? 0) }
     if (kind === 'ellipse' && r.arcData) {
       const start=r.arcData.startingAngle ?? 0
       let sweep=(r.arcData.endingAngle ?? 0)-start
@@ -928,13 +1036,16 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       n.arc={startAngle:start,sweepAngle:sweep,innerRadius:r.arcData.innerRadius ?? 0}
     }
     if (kind === 'star') n.innerRadius = r.starInnerScale ?? n.innerRadius
-    n.fills = (r.fillPaints || r.backgroundPaints || []).map(toPaint)
+    n.fills = (r.fillPaints || r.backgroundPaints || []).flatMap((p: any) => {
+      const mapped = toPaint(p, message => figNote(receipts, n.id, message))
+      return mapped ? [mapped] : []
+    })
     n.strokes = strokesOf(r, (message) => figNote(receipts, n.id, message))
     n.radii = [
-      r.rectangleTopLeftCornerRadius ?? r.cornerRadius ?? 0,
-      r.rectangleTopRightCornerRadius ?? r.cornerRadius ?? 0,
-      r.rectangleBottomRightCornerRadius ?? r.cornerRadius ?? 0,
-      r.rectangleBottomLeftCornerRadius ?? r.cornerRadius ?? 0,
+      clampRadius(r.rectangleTopLeftCornerRadius ?? r.cornerRadius ?? 0),
+      clampRadius(r.rectangleTopRightCornerRadius ?? r.cornerRadius ?? 0),
+      clampRadius(r.rectangleBottomRightCornerRadius ?? r.cornerRadius ?? 0),
+      clampRadius(r.rectangleBottomLeftCornerRadius ?? r.cornerRadius ?? 0),
     ]
     n.smoothing = r.cornerSmoothing || 0
     const noise: { index: number; effect: unknown }[] = []
@@ -1031,17 +1142,17 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       if (textCase && textCase !== 'original') n.textStyle.textCase = textCase
       else if (r.textCase && !textCase) warnings.add(`文字大小写 ${r.textCase} 尚需核对`)
       // Preserve authoring metrics instead of silently using 1.35em/zero.
-      if (r.lineHeight?.units === 'PIXELS') {
+      if (r.lineHeight?.units === 'PIXELS' && Number.isFinite(r.lineHeight.value)) {
         const pixels = r.lineHeight.value
-        n.textStyle.lineHeight = pixels / n.fontSize
-        if (pixels >= .1 && pixels <= 40960) {
-          n.textStyle.lineHeightPixels = pixels
-          n.textStyle.lineHeight = Math.max(.1, Math.min(10, n.textStyle.lineHeight))
-        }
+        if (pixels < .1 || pixels > 40960) figNote(receipts, n.id, `lineHeight=${pixels}px`)
+        else n.textStyle.lineHeightPixels = pixels
+        n.textStyle.lineHeight = Math.max(.1, Math.min(10, pixels / n.fontSize))
         n.textStyle.lineBoxBaseline = 'figma-pixel-leading'
       }
-      if (r.lineHeight?.units === 'PERCENT') {
-        n.textStyle.lineHeight = r.lineHeight.value / 100
+      if (r.lineHeight?.units === 'PERCENT' && Number.isFinite(r.lineHeight.value)) {
+        const ratio = r.lineHeight.value / 100
+        if (ratio < .1 || ratio > 10) figNote(receipts, n.id, `lineHeight=${r.lineHeight.value}%`)
+        n.textStyle.lineHeight = Math.max(.1, Math.min(10, ratio))
         if (hasFigAutomaticLineHeight(r, n.fontSize)) {
           n.textStyle.lineHeightAuto = true
           n.textStyle.lineBoxBaseline = 'figma-font-metrics'
@@ -1114,6 +1225,11 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
   }
   for (const [key, record] of records) {
     const layer = doc.nodes[ids.get(key)!]
+    if (layer?.booleanOperation && !layer.children.length && (Number.isNaN(record.size?.x) || Number.isNaN(record.transform?.m00))) {
+      figNote(receipts, layer.id, `booleanOperation=${layer.booleanOperation}(empty)`)
+      delete layer.booleanOperation
+      continue
+    }
     if (!layer?.booleanOperation || layer.strokes.some(s => s.paint.visible) || !layer.children.length || layer.children.length > 64) continue
     const source = receipts.get(layer.id) ?? {}
     const entries = source.figBooleanStrokeOperands === 'true' ? record.strokeGeometry : record.fillGeometry

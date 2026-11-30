@@ -236,6 +236,11 @@ fn source_geom(node: &Node, record: Option<&Value>) -> SourceGeom {
         .unwrap_or((node.width, node.height));
     let transform = record
         .and_then(|record| record.get("transform"))
+        .filter(|matrix| {
+            !["m00", "m01", "m10", "m11"]
+                .iter()
+                .all(|key| matrix.get(*key) == Some(&Value::Null))
+        })
         .map(|matrix| {
             [
                 f64_of(Some(matrix), "m00"),

@@ -827,6 +827,24 @@ pub(crate) fn resolve_node(
                 if let Some(number) = resolved.as_f64().filter(|number| number.is_finite()) {
                     resolved = Value::String(number_variable_text(number));
                 }
+            } else if field == "textStyle.lineHeight"
+                && json
+                    .get("textStyle")
+                    .and_then(|st| st.get("lineHeightPixels"))
+                    .is_some_and(Value::is_number)
+                && let Some(pixels) = resolved
+                    .as_f64()
+                    .filter(|v| v.is_finite() && (0.1..=40960.).contains(v))
+            {
+                let font_size = json
+                    .get("fontSize")
+                    .and_then(Value::as_f64)
+                    .filter(|v| v.is_finite() && *v >= 1.)
+                    .unwrap_or(16.);
+                if let Some(style_obj) = json.get_mut("textStyle").and_then(Value::as_object_mut) {
+                    style_obj.insert("lineHeightPixels".into(), Value::from(pixels));
+                }
+                resolved = Value::from((pixels / font_size).clamp(0.1, 10.));
             }
             set_path(&mut json, field, resolved)?;
         }

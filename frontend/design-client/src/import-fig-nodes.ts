@@ -43,10 +43,13 @@ const FIG_KINDS: Record<string, Kind> = {
   CODE_SANDBOX: 'frame',
   COMPONENT_SET: 'frame',
   MINI_MAP: 'frame',
+  TRANSFORM: 'group',
+  TEXT_PATH: 'text',
 }
 const LOSSY_STAND_IN = new Set([
   'EMBED', 'MEDIA', 'GIF', 'VIDEO', 'HOTSPOT', 'HIGHLIGHT', 'WASHI_TAPE', 'LIKE', 'MARK',
   'STAMP', 'SHAPE_WITH_NODES', 'CODE_SANDBOX', 'MINI_MAP', 'COMPONENT_SET', 'ANNOTATION',
+  'TRANSFORM', 'TEXT_PATH',
 ])
 const WHITEBOARD_SHAPES: Record<string, string> = {
   SQUARE: 'shape-whiteboard-square',
@@ -139,6 +142,12 @@ export function applyFigFacet(
   warnings: ImportWarningSink,
 ) {
   if (record.type === 'STICKY') node.board = { kind: 'sticky' }
+  if (record.type === 'TRANSFORM' && Array.isArray(record.transformModifiers) && record.transformModifiers.length) {
+    figNote(receipts, node.id, `transformModifiers=${record.transformModifiers.length}`)
+  }
+  if (record.type === 'TEXT_PATH') {
+    figNote(receipts, node.id, 'TEXT_PATH imported as editable text')
+  }
   if (record.type === 'CODE_BLOCK') {
     const language = record.codeBlockLanguage
     const mapped = typeof language === 'string' ? CODE_LANGUAGES[language] : undefined
