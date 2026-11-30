@@ -21,8 +21,10 @@
  * sessionId, then returns unsupported_remote_capability. Futureox has no
  * branch or merge model; open_document opens a saved local copy instead. */
 
+import { randomUUID } from 'node:crypto'
 import { isRecord } from './framing.mjs'
 import { FILE_KEY_PATTERN, fileKeyForDocument } from './figma-ids.mjs'
+import { isLocalWeaveId } from './figma-weave.mjs'
 
 export const UNSUPPORTED_REMOTE_CAPABILITY = 'unsupported_remote_capability'
 export const FIGMA_COMPATIBILITY_DOC = 'docs/FIGMA_MCP_FACADE.md#weave-sessions-and-branches'
@@ -271,10 +273,15 @@ function compatibilityArgumentsProblem(name, args) {
   return null
 }
 
-async function createSession(args, sessionId, call) {
+async function createSession(args, sessionId, call, facade, localWeave) {
   const problem = compatibilityArgumentsProblem('create_session', args)
   if (problem) return failure('create_session', 'invalid_params', problem)
-  if (typeof sessionId !== 'string' || !sessionId.length || sessionId.length > 256) {
+  let activeSessionId = sessionId
+  if ((typeof activeSessionId !== 'string' || !activeSessionId.length || activeSessionId.length > 256) && (localWeave || facade?.allowIssuedSessions)) {
+    activeSessionId = facade?.issuedSessionId ?? randomUUID()
+    if (facade && typeof facade === 'object') facade.issuedSessionId = activeSessionId
+  }
+  if (typeof activeSessionId !== 'string' || !activeSessionId.length || activeSessionId.length > 256) {
     return failure('create_session', 'session_unavailable', 'This transport does not bind a local session assertion, so there is no sessionId to issue. Omit sessionId on facade calls, or connect through the desktop automation grant or HTTP listener, which supply one.', { docs: FIGMA_COMPATIBILITY_DOC })
   }
   const read = await call('document.get', {})
@@ -290,7 +297,8 @@ async function createSession(args, sessionId, call) {
   return {
     ok: true, method: 'create_session', documentId: read.documentId, session: read.session, revision: read.revision,
     result: {
-      sessionId, fileKey, documentId: read.documentId, revision: read.revision, description: args.description,
+      sessionId: activeSessionId, fileKey, documentId: read.documentId, revision: read.revision, description: args.description,
+      isLocalFirst: true,
       note: 'Active local automation session for this open document, not a Figma cloud file session. Pass this sessionId and fileKey to later facade tools. description is a label for this request and does not change authentication, document ownership, or session lifetime. It ends when this MCP connection or the desktop grant ends.',
     },
   }
@@ -471,43 +479,147 @@ function createBranch(args) {
   })
 }
 
-/** Resolve one compatibility name. Unsupported names answer with a typed error
- * before any Design API read, so a client never mistakes an empty or invented
- * result for a real Weave, model, report, or branch outcome. */
-export async function callCompatibilityTool({ name, args = {}, sessionId, call }) {
+/** Resolve one compatibility name. When localWeave is enabled or a local:*
+ * processor / tracked local run is addressed, executes against LocalWeaveRuntime;
+ * otherwise unsupported remote names answer with a typed error before any Design API read. */
+export async function callCompatibilityTool({
+  name, args = {}, sessionId, call, facade, context, weaveRuntime, localWeave = false,
+  publishAsset, resolveNodeId,
+}) {
   if (!isCompatibilityTool(name)) return failure(name, 'unknown_tool', `Unknown Figma-shaped tool ${name}`)
-  if (name === 'create_session') return createSession(args, sessionId, call)
+  if (!isRecord(args)) return failure(name, 'invalid_params', 'Tool arguments must be an object')
+  if (name === 'create_session') return createSession(args, sessionId, call, facade, localWeave)
+
+  const runtimeCtx = {
+    call,
+    publishAsset,
+    resolveNodeId,
+    identity: facade?.target ? { documentId: facade.target.documentId, session: facade.target.session, revision: 0 } : {},
+  }
+
+  if (name === 'create_branch') {
+    const problem = compatibilityArgumentsProblem('create_branch', args)
+    if (problem) return failure('create_branch', 'invalid_params', problem)
+    if (weaveRuntime && (localWeave || (facade?.methodNames?.has('workspace.importCopy') && facade?.methodNames?.has('document.export')))) {
+      return weaveRuntime.createBranch(args, { facade, context })
+    }
+    return createBranch(args)
+  }
+
+  if (name === 'weave_list_tools') {
+    if (localWeave && weaveRuntime) return weaveRuntime.listTools(args, runtimeCtx.identity)
+    const problem = weaveListToolsArgumentProblem(args)
+    if (problem) return failure(name, 'invalid_params', problem)
+    if (weaveRuntime && typeof args.search === 'string' && isLocalWeaveId(args.search.trim().toLowerCase())) {
+      return weaveRuntime.listTools(args, runtimeCtx.identity)
+    }
+  }
+
   if (name === 'weave_get_tool_inputs') {
+    if (localWeave && weaveRuntime && args.toolId !== undefined && args.recipeId === undefined) {
+      return weaveRuntime.getToolInputs(args, runtimeCtx.identity)
+    }
     const problem = weaveGetToolInputsProblem(args)
     if (problem) return failure(name, 'invalid_params', problem)
+    if (weaveRuntime && (localWeave || isLocalWeaveId(args.recipeId))) {
+      return weaveRuntime.getToolInputs(args, runtimeCtx.identity)
+    }
     const boundary = UNSUPPORTED[name]
     return failure(name, UNSUPPORTED_REMOTE_CAPABILITY, `${name} was not executed. ${WEAVE_BOUNDARY} ${boundary.hint}`, {
       capability: boundary.capability, docs: FIGMA_COMPATIBILITY_DOC,
       resolved: false, version: Object.hasOwn(args, 'version') ? args.version : null,
     })
   }
-  if (name === 'weave_list_tools') {
-    const problem = weaveListToolsArgumentProblem(args)
-    if (problem) return failure(name, 'invalid_params', problem)
+
+  if (name === 'weave_upload_asset') {
+    if (weaveRuntime && (localWeave || isLocalWeaveId(args.recipeId))) {
+      if (typeof publishAsset === 'function' && typeof facade?.ensureAssetBase === 'function') await facade.ensureAssetBase()
+      return weaveRuntime.uploadAsset(args, runtimeCtx)
+    }
   }
-  if (name === 'weave_request_report') {
-    const problem = reportArgumentsProblem(args)
+
+  if (name === 'weave_run_tool') {
+    if (localWeave && weaveRuntime && (args.toolId !== undefined || isRecord(args.inputs) || args.async !== undefined || args.deferMs !== undefined)) {
+      if (typeof publishAsset === 'function' && typeof facade?.ensureAssetBase === 'function') await facade.ensureAssetBase()
+      return weaveRuntime.runTool(args, runtimeCtx)
+    }
+    const problem = weaveRunToolArgumentsProblem(args)
     if (problem) return failure(name, 'invalid_params', problem)
+    if (weaveRuntime && (localWeave || isLocalWeaveId(args.recipeId))) {
+      if (typeof publishAsset === 'function' && typeof facade?.ensureAssetBase === 'function') await facade.ensureAssetBase()
+      return weaveRuntime.runTool(args, runtimeCtx)
+    }
   }
+
+  if (name === 'weave_get_tool_run_output') {
+    const hasLocalRun = weaveRuntime && (
+      isLocalWeaveId(args.recipeId)
+      || (Array.isArray(args.runIds) && args.runIds.some(id => weaveRuntime.hasRun(id)))
+      || (typeof args.runId === 'string' && weaveRuntime.hasRun(args.runId))
+    )
+    if (weaveRuntime && (localWeave || hasLocalRun)) {
+      return weaveRuntime.getToolRunOutput(args, runtimeCtx.identity)
+    }
+  }
+
+  if (name === 'weave_cancel_tool_run') {
+    if (localWeave && weaveRuntime && (args.toolId !== undefined || args.runId !== undefined)) {
+      return weaveRuntime.cancelToolRun(args, runtimeCtx.identity)
+    }
+    const problem = weaveCancelArgumentsProblem(args)
+    if (problem) return failure(name, 'invalid_params', problem)
+    const hasLocalRun = weaveRuntime && (
+      isLocalWeaveId(args.recipeId)
+      || (Array.isArray(args.runIds) && args.runIds.some(id => weaveRuntime.hasRun(id)))
+    )
+    if (weaveRuntime && (localWeave || hasLocalRun)) {
+      return weaveRuntime.cancelToolRun(args, runtimeCtx.identity)
+    }
+  }
+
   if (name === 'weave_find_model') {
     const problem = findModelArgumentsProblem(args)
     if (problem) return failure(name, 'invalid_params', problem)
+    if (weaveRuntime && (localWeave || isLocalWeaveId(args.query.trim().toLowerCase()))) {
+      return weaveRuntime.findModel(args, runtimeCtx.identity)
+    }
   }
-  if (name === 'weave_run_tool') {
-    const problem = weaveRunToolArgumentsProblem(args)
+
+  if (name === 'weave_run_model') {
+    if (weaveRuntime && (localWeave || isLocalWeaveId(args.id) || isLocalWeaveId(args.modelId))) {
+      if (typeof publishAsset === 'function' && typeof facade?.ensureAssetBase === 'function') await facade.ensureAssetBase()
+      return weaveRuntime.runModel(args, runtimeCtx)
+    }
+  }
+
+  if (name === 'weave_get_model_run_output') {
+    if (localWeave && weaveRuntime && args.runId !== undefined && args.predictionIds === undefined) {
+      return weaveRuntime.getModelRunOutput(args, runtimeCtx.identity)
+    }
+    const problem = modelRunOutputProblem(args)
+    if (problem) return failure('weave_get_model_run_output', 'invalid_params', problem)
+    const hasLocalPred = weaveRuntime && args.predictionIds.some(id => weaveRuntime.hasPrediction(id))
+    if (weaveRuntime && (localWeave || hasLocalPred)) {
+      return weaveRuntime.getModelRunOutput(args, runtimeCtx.identity)
+    }
+    return modelRunOutput(args)
+  }
+
+  if (name === 'weave_request_report') {
+    if (weaveRuntime && (localWeave || args.reportType === 'local_diagnostics' || (typeof args.reportId === 'string' && weaveRuntime.hasReport(args.reportId)))) {
+      if (args.reportType === 'credit_usage') {
+        const subset = { ...args }
+        delete subset.reason
+        delete subset.message
+        const problem = reportArgumentsProblem(subset)
+        if (problem) return failure(name, 'invalid_params', problem)
+      }
+      return weaveRuntime.requestReport(args, runtimeCtx.identity)
+    }
+    const problem = reportArgumentsProblem(args)
     if (problem) return failure(name, 'invalid_params', problem)
   }
-  if (name === 'weave_cancel_tool_run') {
-    const problem = weaveCancelArgumentsProblem(args)
-    if (problem) return failure(name, 'invalid_params', problem)
-  }
-  if (name === 'weave_get_model_run_output') return modelRunOutput(args)
-  if (name === 'create_branch') return createBranch(args)
+
   const boundary = UNSUPPORTED[name]
   const hint = name === 'weave_request_report' && args.action === 'status'
     ? 'No report was looked up and no status was invented.'

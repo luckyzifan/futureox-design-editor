@@ -703,17 +703,24 @@ test('get_variable_defs requires a node and attributes installed libraries', asy
   })
   const schema = FIGMA_MCP_TOOLS.find(tool => tool.name === 'get_variable_defs').inputSchema
   assert.deepEqual(schema.required, ['fileKey', 'nodeId'])
-  assert.equal(schema.properties.clientFrameworks, undefined)
+  assert.equal(schema.properties.clientFrameworks.type, 'string')
+  assert.equal(schema.properties.clientLanguages.type, 'string')
   assert.equal((await api.callTool('get_variable_defs', { fileKey: FILE_KEY })).error.code, 'invalid_params')
-  assert.equal((await api.callTool('get_variable_defs', { fileKey: FILE_KEY, nodeId: '2:2', clientFrameworks: ['react'] })).error.code, 'invalid_params')
+  assert.equal((await api.callTool('get_variable_defs', { fileKey: FILE_KEY, nodeId: '2:2', clientFrameworks: 42 })).error.code, 'invalid_params')
+  const withFrameworks = ok(await api.callTool('get_variable_defs', { fileKey: FILE_KEY, nodeId: '2:2', clientFrameworks: 'react,vue', clientLanguages: ['typescript'] }))
+  assert.deepEqual(withFrameworks.result.clientFrameworks, ['react', 'vue'])
+  assert.deepEqual(withFrameworks.result.clientLanguages, ['typescript'])
   const defs = ok(await api.callTool('get_variable_defs', { fileKey: FILE_KEY, nodeId: '2:2' }))
   assert.equal(defs.result.format, 'futureox.variable-defs.v1')
+  assert.equal(defs.result.provenance, 'local-document-design-system')
   assert.equal(defs.result.teamLibraries, false)
   assert.deepEqual(defs.result.variables.map(item => item.id), [`${libraryId}/brand`, 'palette', 'literal'])
   assert.deepEqual(defs.result.styles.map(item => item.id), ['body'])
   assert.equal(defs.result.variables[0].libraryKey, libraryId)
   assert.equal(defs.result.variables[0].libraryName, 'Brand kit')
+  assert.equal(defs.result.variables[0].isLibrary, true)
   assert.equal(defs.result.variables[1].libraryKey, undefined)
+  assert.equal(defs.result.variables[1].isLibrary, undefined)
   assert.deepEqual(defs.result.libraries, [{ key: libraryId, name: 'Brand kit' }])
   assert.equal(defs.result.librarySupport, undefined)
   assert.equal(defs.result.variables[0].resolvedValue, undefined)
@@ -879,4 +886,70 @@ test('stdio tool text for get_metadata is the XML outline', async t => {
   assert.equal(call.result.isError, false)
   assert.match(call.result.content[0].text, /^<canvas /)
   assert.equal(call.result.structuredContent.result.modelText, undefined)
+})
+
+test('standalone facade resolves local node ids, computes screenshot scale, and serves auto loopback asset URLs', async t => {
+  const png = makePng(4, 2, Buffer.alloc(4 * 2 * 4, 128))
+  const inlineFill = `data:image/png;base64,${png.toString('base64')}`
+  const execute = async request => {
+    if (request.method === 'document.get') return { ok: true, method: request.method, documentId: 'doc-1', session: 3, revision: 4, result: { designSystem: { libraries: { 'lib-shared': { name: 'Shared UI' } } } } }
+    if (request.method === 'page.list') return { ok: true, method: request.method, documentId: 'doc-1', session: 3, revision: 4, result: { pages: [{ id: 'page-1', name: 'Main' }] } }
+    if (request.method === 'node.find') return { ok: true, method: request.method, documentId: 'doc-1', session: 3, revision: 4, result: { nodes: [{ id: 'hero-card', kind: 'frame', parentId: 'page-1' }], nextCursor: null } }
+    if (request.method === 'node.get') return {
+      ok: true, method: request.method, documentId: 'doc-1', session: 3, revision: 4,
+      result: {
+        node: {
+          id: 'hero-card',
+          fills: [{ kind: 'image', visible: true, dataUrl: inlineFill }, { kind: 'solid', visible: true, variableId: 'v-accent' }],
+          styleRefs: { fill: 's-surface' },
+        },
+      },
+    }
+    if (request.method === 'preview.capture') return {
+      ok: true, method: request.method, documentId: 'doc-1', session: 3, revision: 4,
+      result: {
+        format: 'futureox.design-preview.v1',
+        mimeType: request.params.format === 'jpeg' ? 'image/jpeg' : 'image/png',
+        naturalWidth: 40, naturalHeight: 20,
+        dataUrl: `data:${request.params.format === 'jpeg' ? 'image/jpeg' : 'image/png'};base64,${png.toString('base64')}`,
+      },
+    }
+    if (request.method === 'variable.list') return {
+      ok: true, method: request.method, documentId: 'doc-1', session: 3, revision: 4,
+      result: [{ id: 'v-accent', name: 'color/accent', libraryId: 'lib-shared', values: { Default: '#3459d4' } }],
+    }
+    if (request.method === 'style.list') return {
+      ok: true, method: request.method, documentId: 'doc-1', session: 3, revision: 4,
+      result: [{ id: 's-surface', name: 'Surface', libraryKey: 'lib-shared' }],
+    }
+    return { ok: false, method: request.method, documentId: 'doc-1', session: 3, revision: 4, error: { code: 'missing', message: request.method } }
+  }
+  const standalone = new FigmaFacade({
+    execute,
+    methods: ['document.get', 'page.list', 'node.find', 'node.get', 'preview.capture', 'variable.list', 'style.list'].map(name => ({ name })),
+    scope: 'read',
+  })
+  t.after(() => standalone.close())
+
+  const shot = ok(await standalone.callTool('get_screenshot', { fileKey: FILE_KEY, nodeId: 'hero-card' })).result
+  assert.deepEqual(shot.renderedSize, { width: 4, height: 2 })
+  assert.deepEqual(shot.naturalSize, { width: 40, height: 20 })
+  assert.equal(shot.scale, 0.1)
+  assert.match(shot.url, /^http:\/\/127\.0\.0\.1:\d+\/assets\//)
+  const fetchedShot = await fetch(shot.url)
+  assert.equal(fetchedShot.status, 200)
+  assert.equal(Buffer.compare(Buffer.from(await fetchedShot.arrayBuffer()), png), 0)
+
+  const vars = ok(await standalone.callTool('get_variable_defs', { fileKey: FILE_KEY, nodeId: 'hero-card', clientFrameworks: 'react' })).result
+  assert.equal(vars.variables.length, 1)
+  assert.equal(vars.variables[0].libraryName, 'Shared UI')
+  assert.equal(vars.variables[0].isLibrary, true)
+  assert.equal(vars.styles[0].isLibrary, true)
+  assert.equal(vars.variableDefs['color/accent'], '#3459d4')
+
+  const exported = ok(await standalone.callTool('download_assets', { fileKey: FILE_KEY, nodeIds: ['hero-card'], defaultFormat: 'jpeg', defaultScale: 0.5 })).result
+  assert.equal(exported.exports[0].format, 'jpg')
+  assert.equal(exported.rawImages.length, 1)
+  assert.equal(exported.rawImages[0].format, 'png')
+  assert.equal(exported.rawImagesTruncated, false)
 })

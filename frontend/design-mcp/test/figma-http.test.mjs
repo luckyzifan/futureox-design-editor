@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { FigmaFacade, fileKeyForDocument } from '../src/figma-facade.mjs'
-import { loopbackAddressAllowed, startLoopbackFigmaMcp } from '../src/figma-http.mjs'
+import { DEFAULT_FIGMA_MCP_PORT, loopbackAddressAllowed, startLoopbackFigmaMcp } from '../src/figma-http.mjs'
 
 const token = 'ab'.repeat(16)
 
@@ -380,4 +380,73 @@ test('get_screenshot URL is the PNG and the default crop includes overlapping co
   assert.equal(saved.status, 200)
   assert.equal(saved.headers.get('content-type'), 'image/png')
   assert.equal(Buffer.compare(Buffer.from(await saved.arrayBuffer()), png), 0)
+  const viaMcpPrefix = await fetch(meta.url.replace('/assets/', '/mcp/assets/'), { headers: { authorization } })
+  assert.equal(viaMcpPrefix.status, 200)
+})
+
+test('Figma desktop local mode supports unauthenticated loopback, Origin defense, SSE-only POST, and port 3845 fallback', async t => {
+  assert.equal(DEFAULT_FIGMA_MCP_PORT, 3845)
+  await assert.rejects(() => startLoopbackFigmaMcp({ backend: facade(), host: '0.0.0.0' }), /loopback/)
+  await assert.rejects(() => startLoopbackFigmaMcp({ backend: facade(), allowUnauthenticatedLoopback: false }), /token/)
+  await assert.rejects(() => startLoopbackFigmaMcp({ backend: facade(), token: 'short' }), /token/)
+
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')
+  const makeShotBackend = () => new FigmaFacade({
+    methods: ['document.get', 'page.list', 'node.find', 'preview.capture'].map(name => ({ name })),
+    scope: 'read',
+    execute: async request => ({
+      ok: true, method: request.method, documentId: 'doc', session: 1, revision: 2,
+      result: request.method === 'preview.capture'
+        ? { format: 'futureox.design-preview.v1', mimeType: 'image/png', width: 1, height: 1, naturalWidth: 10, naturalHeight: 10, dataUrl: `data:image/png;base64,${png.toString('base64')}` }
+        : request.method === 'page.list' ? { pages: [{ id: '0:1', name: 'Page' }] }
+        : request.method === 'node.find' ? { nodes: [{ id: '1:2', kind: 'rectangle' }], nextCursor: null }
+        : {},
+    }),
+  })
+
+  const first = await startLoopbackFigmaMcp({ backend: makeShotBackend() })
+  t.after(() => first.close())
+  assert.equal(first.requiresBearer, false)
+
+  // A second concurrent listener without an explicit port must fall back cleanly instead of throwing EADDRINUSE.
+  const second = await startLoopbackFigmaMcp({ backend: facade(), token, allowUnauthenticatedLoopback: true })
+  t.after(() => second.close())
+  assert.notEqual(first.port, second.port)
+  await assert.rejects(() => startLoopbackFigmaMcp({ backend: facade(), port: first.port, allowPortFallback: false }), /EADDRINUSE/)
+
+  // Cross-origin browser CSRF is still blocked even without a bearer token.
+  const badOrigin = await post(first.url, initialize, undefined, { origin: 'https://attacker.invalid' })
+  assert.equal(badOrigin.status, 403)
+
+  // SSE-only Accept on POST /mcp returns text/event-stream with Mcp-Session-Id.
+  const sseInit = await fetch(first.url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
+    body: JSON.stringify(initialize),
+  })
+  assert.equal(sseInit.status, 200)
+  assert.match(sseInit.headers.get('content-type'), /^text\/event-stream/)
+  const sessionA = sseInit.headers.get('mcp-session-id')
+  assert.ok(sessionA)
+  const ssePayload = await sseInit.text()
+  assert.match(ssePayload, /^event: message\ndata: /)
+  assert.equal((await post(first.url, initializedNote, undefined, { 'mcp-session-id': sessionA })).status, 202)
+
+  // Unauthenticated asset download and curl without Bearer header.
+  const shotCall = await post(first.url, {
+    jsonrpc: '2.0', id: 2, method: 'tools/call',
+    params: { name: 'get_screenshot', arguments: { fileKey: fileKeyForDocument('doc'), nodeId: '1:2' } },
+  }, undefined, { 'mcp-session-id': sessionA })
+  const shotResult = (await shotCall.json()).result
+  assert.equal(shotResult.isError, false)
+  assert.equal(shotResult.structuredContent.result.curl.includes('Authorization'), false)
+  const anonAsset = await fetch(shotResult.structuredContent.result.url)
+  assert.equal(anonAsset.status, 200)
+
+  // When token is configured alongside allowUnauthenticatedLoopback, omitted auth passes while wrong Bearer still returns 401 + WWW-Authenticate.
+  const wrongAuth = await post(second.url, initialize, 'Bearer wrong-token')
+  assert.equal(wrongAuth.status, 401)
+  assert.equal(wrongAuth.headers.get('www-authenticate'), 'Bearer')
+  const noAuth = await post(second.url, initialize)
+  assert.equal(noAuth.status, 200)
 })
