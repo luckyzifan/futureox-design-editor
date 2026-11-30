@@ -1,7 +1,8 @@
 /** Authored interaction data only. Uses the editor's atomic commit/validation boundary. */
 import { current, isDraft, type Draft } from 'immer'
 import { createClip, promoteLayoutSpacingSchema, recordKeyframe, type AnimationClip, type Easing } from '../animation'
-import { PROTOTYPE_FLOW_SCHEMA, uid, validatePrototypeFlows, type DesignDocument, type LocalReview } from '../model'
+import { hasExtendedPrototypeTriggers, PROTOTYPE_FLOW_SCHEMA, PROTOTYPE_TRIGGER_SCHEMA, uid, validatePrototypeFlows, type DesignDocument, type LocalReview } from '../model'
+import { isPrototypeTrigger, normalizePrototypeKey } from '../prototype-triggers'
 import { type Prototype, isPrototypeEasing, hasSchemaExtras } from '../prototype'
 import { hasLogic, validateLogicActions } from '../prototype-logic'
 import type { AutomationExtension } from './types'
@@ -70,12 +71,17 @@ export function validatePrototype(d:DesignDocument, value:unknown): Prototype {
     if(!d.nodes[id]||!Array.isArray(raw)||raw.length>32)throw new Error('Invalid interaction owner/list')
     for(const value of raw){
       const event=obj(value)
-      if(Object.keys(event).some(k=>!['trigger','actions','delayMs','condition'].includes(k)))throw new Error('Unknown interaction field')
-      if(!['click','hover','leave','after-delay'].includes(String(event.trigger))||!Array.isArray(event.actions)||event.actions.length>32)throw new Error('Invalid interaction')
+      if(Object.keys(event).some(k=>!['trigger','actions','delayMs','condition','key','endActions'].includes(k)))throw new Error('Unknown interaction field')
+      if(!isPrototypeTrigger(event.trigger)||!Array.isArray(event.actions)||event.actions.length>32)throw new Error('Invalid interaction')
+      if(event.trigger==='key'&&normalizePrototypeKey(event.key)!==event.key)throw new Error('Invalid prototype key')
+      if(event.key!==undefined&&event.trigger!=='key')throw new Error('Invalid prototype key')
+      if(event.endActions!==undefined&&event.trigger!=='while-hovering'&&event.trigger!=='while-pressing')throw new Error('Prototype end actions require a maintained trigger')
+      if(event.endActions!==undefined&&(!Array.isArray(event.endActions)||event.endActions.length>32))throw new Error('Invalid interaction')
       if(event.delayMs!==undefined)num(event.delayMs,'delayMs',0,1e6)
       if(event.condition!==undefined){const c=obj(event.condition);if(Object.keys(c).some(k=>!['variable','equals'].includes(k)))throw new Error('Unknown condition field');if(!d.designSystem?.variables?.[String(c.variable)])throw new Error('Condition variable not found')}
       validateLogicActions(d,event.actions as import('../prototype').PrototypeAction[])
-      const pending=[...event.actions]
+      if(event.endActions)validateLogicActions(d,event.endActions as import('../prototype').PrototypeAction[])
+      const pending=[...event.actions,...(Array.isArray(event.endActions)?event.endActions:[])]
       while(pending.length){
         const rawAction=pending.pop()!
         const a=obj(rawAction)
@@ -99,7 +105,8 @@ export const interactionExtensions: AutomationExtension[] = [
     d.prototype=validatePrototype(d,p.prototype)
     const events=Object.values(d.prototype.interactions)
     const extended=events.some(events=>events.some(e=>e.actions.some(a=>a.easingCurve!==undefined||a.overlayPosition!==undefined||hasSchemaExtras(a))))
-    const required=d.prototype.flows!==undefined?PROTOTYPE_FLOW_SCHEMA:events.some(events=>events.some(e=>hasLogic(e.actions)))?15:extended?12:4
+    const logic=events.some(list=>list.some(e=>hasLogic(e.actions)||(e.endActions?hasLogic(e.endActions):false)))
+    const required=d.prototype.flows!==undefined?PROTOTYPE_FLOW_SCHEMA:hasExtendedPrototypeTriggers(d)?PROTOTYPE_TRIGGER_SCHEMA:logic?15:extended?12:4
     d.schemaVersion=Math.max(d.schemaVersion,required) as DesignDocument['schemaVersion']
     return copy(d.prototype)
   }),
@@ -110,7 +117,9 @@ export const interactionExtensions: AutomationExtension[] = [
     if(index>events.length)throw new Error('Interaction index must replace or append')
     events[index]=copy(p.interaction as import('../prototype').Interaction)
     d.prototype=validatePrototype(d,next)
-    d.schemaVersion=Math.max(d.schemaVersion,hasLogic(events[index].actions)?15:12) as DesignDocument['schemaVersion']
+    const saved=events[index]
+    const floor=saved.trigger==='drag'||saved.trigger==='key'||saved.trigger==='mouse-down'||saved.trigger==='mouse-up'||saved.trigger==='while-hovering'||saved.trigger==='while-pressing'||saved.key||saved.endActions?PROTOTYPE_TRIGGER_SCHEMA:hasLogic(saved.actions)||(saved.endActions?hasLogic(saved.endActions):false)?15:12
+    d.schemaVersion=Math.max(d.schemaVersion,floor) as DesignDocument['schemaVersion']
     return copy(events[index])
   }),
   tool('prototype.interaction.remove','Remove one interaction atomically; undoable and batch-compatible.',true,{nodeId:S,index:{type:'integer',minimum:0,maximum:31}},['nodeId','index'],(d,p)=>{

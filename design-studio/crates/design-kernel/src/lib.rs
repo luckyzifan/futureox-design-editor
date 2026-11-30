@@ -49,6 +49,7 @@ pub mod frame_split_profile;
 pub mod fig;
 #[cfg(test)]
 mod fig_open_capacity;
+pub mod fig_prototype;
 pub mod figma_gradient;
 pub mod figma_sampling;
 pub mod figma_rotation;

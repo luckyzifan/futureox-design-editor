@@ -1,6 +1,6 @@
 import { prototypeFrameView } from './prototype'
 import { animation_plan_sample_json } from './generated/design-kernel/design_kernel'
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
 import type { DesignDocument } from './model'
 import { KernelSurface } from './kernel/Surface'
 import { KernelClient } from './kernel/client'
@@ -15,6 +15,7 @@ import { kernelLayout } from './kernel/picking'
 import { allParents, scene } from './geometry'
 import { createAnimationBakeSession, kernelBakeRevision, type KernelAnimationBakeSession } from './kernel/bake-session'
 import { initialPrototype, prototypeEase, prototypeEvent, prototypeDocument, prototypeFixedViews, type Interaction } from './prototype'
+import { applyPrototypePointer, normalizePrototypeKey, type PrototypeGesture, type PrototypePointerEvent } from './prototype-triggers'
 import { animatePrototypeScroll } from './prototype-scroll'
 import { framesNeedLightweightMotion, lightenPrototypeMotion, reducedMotionRequested, startTransitionClock } from './prototype-motion'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
@@ -173,6 +174,81 @@ export function PrototypePlayer({
     return {...view,entry:scene(view.document,view.pageId).find(e=>e.id===state.transitionFrom)}
   }, [settled,state.transitionFrom])
   const previousScroll = useRef({ left: 0, top: 0 })
+  const pointer = useRef<{ gesture: PrototypeGesture | null; suppressClick: boolean }>({ gesture: null, suppressClick: false })
+  const publish = (reduce: (current: typeof state) => typeof state) => {
+    try {
+      const next = reduce(state)
+      if (next === state) return
+      previousScroll.current = { left: scroll.current?.scrollLeft ?? 0, top: scroll.current?.scrollTop ?? 0 }
+      setState(next)
+      setError('')
+    } catch (e) {
+      setError(String(e))
+    }
+  }
+  const runPointer = (event: PrototypePointerEvent) => {
+    const next = applyPrototypePointer(pointer.current.gesture, pointer.current.suppressClick, event)
+    pointer.current = { gesture: next.gesture, suppressClick: next.suppressClick }
+    if (!next.cues.length) return
+    publish(current => {
+      for (const cue of next.cues) {
+        if (cue.phase === 'end') {
+          for (const interaction of settled.prototype?.interactions[cue.id] || [])
+            if (interaction.trigger === cue.trigger)
+              current = prototypeEvent(settled, current, cue.id, cue.trigger, { ...interaction, actions: interaction.endActions ?? [] })
+        } else current = prototypeEvent(settled, current, cue.id, cue.trigger)
+      }
+      return current
+    })
+  }
+  const playKey = (key: string) => {
+    const canonical = normalizePrototypeKey(key)
+    if (!canonical) return false
+    const matches: Array<{ id: string; interaction: Interaction }> = []
+    for (const id of descendants)
+      for (const interaction of settled.prototype?.interactions[id] || [])
+        if (interaction.trigger === 'key' && normalizePrototypeKey(interaction.key) === canonical)
+          matches.push({ id, interaction })
+    if (!matches.length) return false
+    publish(current => {
+      for (const match of matches) current = prototypeEvent(settled, current, match.id, 'key', match.interaction)
+      return current
+    })
+    return true
+  }
+  const playKeyRef = useRef(playKey)
+  playKeyRef.current = playKey
+  const watchesGamepad = Object.values(doc.prototype?.interactions || {}).some(events =>
+    events.some(event => event.trigger === 'key' && event.key?.startsWith('Gamepad:')))
+  useEffect(() => {
+    if (!watchesGamepad || typeof navigator.getGamepads !== 'function') return
+    let previous = new Set<string>()
+    let frame = 0
+    const tick = () => {
+      const down = new Set<string>()
+      for (const pad of navigator.getGamepads()) {
+        pad?.buttons.forEach((button, index) => {
+          if (button.pressed && index <= 16) down.add(`Gamepad:${index}`)
+        })
+      }
+      for (const key of down) if (!previous.has(key)) playKeyRef.current(key)
+      previous = down
+      frame = requestAnimationFrame(tick)
+    }
+    frame = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(frame)
+  }, [watchesGamepad])
+  const hotspotEvents = (id: string) => ({
+    onPointerEnter: () => runPointer({ type: 'enter', id }),
+    onPointerLeave: () => runPointer({ type: 'leave', id }),
+    onPointerDown: (event: PointerEvent<HTMLButtonElement>) => {
+      event.currentTarget.setPointerCapture?.(event.pointerId)
+      runPointer({ type: 'down', id, x: event.clientX, y: event.clientY })
+    },
+    onPointerMove: (event: PointerEvent<HTMLButtonElement>) => runPointer({ type: 'move', id, x: event.clientX, y: event.clientY }),
+    onPointerUp: () => runPointer({ type: 'up', id }),
+    onClick: () => runPointer({ type: 'click', id }),
+  })
   const dispatch = (id: string, trigger: Interaction['trigger'], only?: Interaction) => {
     try {
       previousScroll.current = { left: scroll.current?.scrollLeft ?? 0, top: scroll.current?.scrollTop ?? 0 }
@@ -278,6 +354,11 @@ export function PrototypePlayer({
   }
   return (
     <div ref={inline ? null : backdrop} className={inline ? 'prototype-inline' : 'feature-backdrop'} onKeyDown={event => {
+      if (!event.repeat && !event.metaKey && !event.ctrlKey && !event.altKey && !event.nativeEvent.isComposing && playKey(event.key)) {
+        event.preventDefault()
+        event.stopPropagation()
+        return
+      }
       if (!inline) {
         modalKeyDown(event, () => { if (!exportingRef.current) onClose() })
       } else if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
@@ -375,9 +456,7 @@ export function PrototypePlayer({
                         zIndex: 2,
                       }}
                       disabled={state.overlays.length > 0 || progress < 1}
-                      onClick={() => dispatch(e.id, 'click')}
-                      onPointerEnter={() => dispatch(e.id, 'hover')}
-                      onPointerLeave={() => dispatch(e.id, 'leave')}
+                      {...hotspotEvents(e.id)}
                     />
                   )
                 })}
@@ -529,9 +608,7 @@ function Overlay({
                 transformOrigin: '0 0',
                 transform: `matrix(${m[0] * zoom},${m[1] * zoom},${m[2] * zoom},${m[3] * zoom},${(m[4] - box.x) * zoom},${(m[5] - box.y) * zoom})`,
               }}
-              onClick={() => dispatch(e.id, 'click')}
-              onPointerEnter={() => dispatch(e.id, 'hover')}
-              onPointerLeave={() => dispatch(e.id, 'leave')}
+              {...hotspotEvents(e.id)}
             />
           )
         })}

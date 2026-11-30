@@ -23,6 +23,9 @@ import {
   hasLocalTools,
   hasSchema20Features,
   hasSchema37Features,
+  hasExtendedPrototypeTriggers,
+  PROTOTYPE_FLOW_SCHEMA,
+  PROTOTYPE_TRIGGER_SCHEMA,
   hasGradientBlur,
   type DesignDocument, type DesignNode,
   type Matrix,
@@ -1266,7 +1269,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     parent.children = scopedChildren
   }
   assertFigStructure(doc)
-  importFigPrototype(records, ids, doc, receipts)
+  const prototypeImport = importFigPrototype(records, ids, doc, receipts)
   parkFigReceipts(doc, receipts)
   let archiveName: string | undefined
   if (files['meta.json'] && files['meta.json'].byteLength <= 64 * 1024) {
@@ -1287,8 +1290,11 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
   }
   if (unhandledProps.size)
     warnings.add(`FIG 组件属性 ${[...unhandledProps].join(', ')} 尚不能执行；变体、布尔、文本和实例交换已导入`)
-  if ([...records.values()].some((r) => r.prototypeInteractions))
+  if (prototypeImport.status === 'unplayable')
     warnings.add('原型交互已保留为来源数据，尚不能直接播放')
+  else if (prototypeImport.status === 'partial')
+    warnings.add('部分原型交互已保留为来源数据，尚不能直接播放')
+  for (const note of prototypeImport.notes) warnings.add(note)
   doc.schemaVersion = Object.values(doc.nodes).some((n) =>
     n.effects.some((e) => e.glass || e.texture),
   )
@@ -1318,6 +1324,8 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
   if (hasSchema37Features(doc)) doc.schemaVersion = Math.max(37, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasGradientBlur(doc)) doc.schemaVersion = Math.max(9, doc.schemaVersion) as typeof doc.schemaVersion
   if (reverseZ.size && doc.schemaVersion < 31) doc.schemaVersion = 31
+  if (doc.prototype?.flows?.length) doc.schemaVersion = Math.max(doc.schemaVersion, PROTOTYPE_FLOW_SCHEMA) as typeof doc.schemaVersion
+  if (hasExtendedPrototypeTriggers(doc)) doc.schemaVersion = Math.max(doc.schemaVersion, PROTOTYPE_TRIGGER_SCHEMA) as typeof doc.schemaVersion
   retainFigTextBoxes(doc)
   return { document: doc, backend: 'typescript-fig', instanceTextLayouts, ...warnings.result() }
 }

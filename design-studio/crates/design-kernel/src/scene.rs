@@ -1917,7 +1917,9 @@ impl Document {
     }
     pub fn requires_schema20(&self) -> bool {
         fn extended(a:&crate::prototype::Action)->bool {a.transition_style.is_some() || a.then_actions.iter().flatten().chain(a.else_actions.iter().flatten()).any(extended)}
-        if self.prototype.as_ref().is_some_and(|p|p.interactions.values().flatten().flat_map(|e|&e.actions).any(extended)) {return true}
+        if self.prototype.as_ref().is_some_and(|p| p.interactions.values().flatten().any(|e| {
+            e.actions.iter().chain(e.end_actions.iter().flatten()).any(extended)
+        })) { return true }
         let style = |v: &serde_json::Value| v.get("verticalAlign").and_then(|v|v.as_str()).is_some_and(|v|v!="top");
         let runs = |v: &serde_json::Value| v.as_array().is_some_and(|r|r.iter().any(|v|v.get("paragraph").is_some_and(|p|!p.is_null())));
         self.nodes.values().any(|n| n.text_style.as_ref().is_some_and(|s|s.vertical_align!="top") || n.text_runs.iter().any(|r|r.paragraph.is_some())

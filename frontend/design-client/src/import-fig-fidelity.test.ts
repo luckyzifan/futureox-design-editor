@@ -524,7 +524,7 @@ test('connectors, stickies and text style extras use the native schema', () => {
   expect(text.document.schemaVersion).toBeGreaterThanOrEqual(20)
 })
 
-test('effect blends and prototype clicks are recorded without becoming executable', () => {
+test('effect blends stay noted and prototype clicks become playable', () => {
   const shadow = importFig(encoded({ effects: [{ type: 'DROP_SHADOW', radius: 4, visible: true, blendMode: 'MULTIPLY', color: { r: 0, g: 0, b: 0, a: 0.5 }, offset: { x: 1, y: 2 } }] }))
   validateDocument(shadow.document)
   const layer = Object.values(shadow.document.nodes).find((n) => n.name === 'Subject')!
@@ -537,10 +537,14 @@ test('effect blends and prototype clicks are recorded without becoming executabl
   }))
   validateDocument(flow.document)
   const source = Object.values(flow.document.nodes).find((n) => n.name === 'Subject')!
-  const stored = (flow.document.designSystem?.sketchContainers?.nodeMetadata as Record<string, { bindings?: { prototypeFlow?: string } }>)[source.id].bindings?.prototypeFlow
-  expect(JSON.parse(stored || '[]')).toEqual([{ trigger: 'ON_CLICK', destinationId: source.id, navigation: 'NAVIGATE', transition: 'DISSOLVE', duration: 1 }])
-  expect(flow.warnings.some((w) => w.includes('原型'))).toBe(true)
-  expect(flow.document.prototype).toBeUndefined()
+  const stored = (flow.document.designSystem?.sketchContainers?.nodeMetadata as Record<string, { bindings?: { prototypeFlow?: string } }> | undefined)?.[source.id]?.bindings?.prototypeFlow
+  expect(stored).toBeUndefined()
+  expect(flow.warnings.some((w) => w.includes('尚不能直接播放'))).toBe(false)
+  expect(flow.document.prototype?.interactions[source.id]).toEqual([{
+    trigger: 'click',
+    actions: [{ kind: 'navigate', target: source.id, transitionStyle: 'dissolve', durationMs: 1000 }],
+  }])
+  expect(flow.document.schemaVersion).toBeGreaterThanOrEqual(20)
 })
 
 test('FIG frame keeps simultaneous row/column guides, export settings, and overflow through FD', () => {

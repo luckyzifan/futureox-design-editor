@@ -1,5 +1,6 @@
 import type { ImportWarningSink } from './import-warnings'
 import { emptySystem } from './design-system'
+import { assembleFigPrototype } from './fig-prototype'
 import type { ConnectorEndpoint, DesignDocument, DesignNode, Kind } from './model'
 
 /** Kiwi node types with the same kernel kind as `fig.rs` `KNOWN_KINDS`.
@@ -66,7 +67,6 @@ const CODE_LANGUAGES: Record<string, string> = {
 
 export type FigReceipts = Map<string, Record<string, string>>
 
-const sourceGuid = (g: any) => (typeof g === 'string' ? g : g ? `${g.sessionID}:${g.localID}` : '')
 const entryCount = (record: any, field: string) => {
   const entries = record?.[field]?.entries
   return Array.isArray(entries) ? entries.length : 0
@@ -191,33 +191,15 @@ export function assertFigStructure(doc: DesignDocument) {
   }
 }
 
-/** Non-executable prototype receipts. The same JSON shape as the native reader. */
+/** Playable flows and interactions, with a receipt only for reactions that cannot run. */
 export function importFigPrototype(records: Map<string, any>, ids: Map<string, string>, doc: DesignDocument, receipts: FigReceipts) {
-  for (const [source, record] of records) {
-    if (!Array.isArray(record.prototypeInteractions)) continue
-    const id = ids.get(source)
-    if (!id || !doc.nodes[id]) continue
-    const flows: Array<Record<string, unknown>> = []
-    for (const interaction of record.prototypeInteractions) {
-      if (interaction?.isDeleted) continue
-      const trigger = interaction?.event?.interactionType ?? 'ON_CLICK'
-      const actions = Array.isArray(interaction?.actions) ? interaction.actions : []
-      for (const action of actions) {
-        const destination = action?.transitionNodeID
-        flows.push({
-          trigger,
-          destinationId: destination ? (ids.get(sourceGuid(destination)) ?? sourceGuid(destination)) : null,
-          navigation: action?.navigationType ?? null,
-          transition: action?.transitionType ?? null,
-          duration: typeof action?.transitionDuration === 'number' && Number.isFinite(action.transitionDuration) ? action.transitionDuration : null,
-        })
-      }
-    }
-    if (!flows.length) continue
-    const bindings = receipts.get(id) ?? {}
-    bindings.prototypeFlow = JSON.stringify(flows)
-    receipts.set(id, bindings)
+  const imported = assembleFigPrototype(doc, records, ids)
+  for (const receipt of imported.receipts) {
+    const bindings = receipts.get(receipt.id) ?? {}
+    bindings.prototypeFlow = receipt.prototypeFlow
+    receipts.set(receipt.id, bindings)
   }
+  return imported
 }
 
 export function parkFigReceipts(doc: DesignDocument, receipts: FigReceipts) {

@@ -41,6 +41,32 @@ pub struct Interaction {
     pub delay_ms: u32,
     #[serde(default)]
     pub condition: Option<Condition>,
+    /// KeyboardEvent.key, or `Gamepad:<button>` for a gamepad button.
+    /// Present only when `trigger` is `key`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// Actions that run when a maintained hover or press ends. Independent of
+    /// the one-shot `leave` and `mouse-up` triggers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_actions: Option<Vec<Action>>,
+}
+pub fn extended_trigger(trigger: &str) -> bool {
+    matches!(
+        trigger,
+        "drag" | "key" | "mouse-down" | "mouse-up" | "while-hovering" | "while-pressing"
+    )
+}
+fn valid_trigger(trigger: &str) -> bool {
+    matches!(trigger, "click" | "hover" | "leave" | "after-delay") || extended_trigger(trigger)
+}
+pub fn valid_prototype_key(key: &str) -> bool {
+    matches!(
+        key,
+        "Enter" | "Space" | "Escape" | "Tab" | "Backspace" | "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown"
+    ) || (key.len() == 1 && key.chars().next().is_some_and(|c| c.is_ascii_uppercase() || c.is_ascii_digit()))
+        || key.strip_prefix("Gamepad:").is_some_and(|suffix| {
+            suffix.parse::<u8>().ok().is_some_and(|button| button <= 16 && suffix == button.to_string())
+        })
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -366,13 +392,27 @@ pub fn validate(doc: &Document) -> Result<(), String> {
             return Err("Invalid prototype event target".into());
         }
         for e in events {
-            if !matches!(
-                e.trigger.as_str(),
-                "click" | "hover" | "leave" | "after-delay"
-            ) || e.delay_ms > 3600000
+            if !valid_trigger(&e.trigger)
+                || e.delay_ms > 3600000
                 || e.actions.len() > 32
+                || e.end_actions.as_ref().is_some_and(|actions| actions.len() > 32)
             {
                 return Err("Invalid prototype trigger".into());
+            }
+            if (extended_trigger(&e.trigger) || e.key.is_some() || e.end_actions.is_some())
+                && doc.schema_version < 37
+            {
+                return Err("Extended prototype triggers require document schema 37".into());
+            }
+            if e.trigger == "key" {
+                if !e.key.as_deref().is_some_and(valid_prototype_key) {
+                    return Err("Invalid prototype key".into());
+                }
+            } else if e.key.is_some() {
+                return Err("Prototype key requires a key trigger".into());
+            }
+            if e.end_actions.is_some() && !matches!(e.trigger.as_str(), "while-hovering" | "while-pressing") {
+                return Err("Prototype end actions require a maintained trigger".into());
             }
             if let Some(c) = &e.condition
                 && !doc
@@ -383,7 +423,10 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                 return Err("Missing condition variable".into());
             }
             crate::prototype_logic::validate_actions(doc, &e.actions, 0, &mut 0)?;
-            let mut pending: Vec<&Action> = e.actions.iter().collect();
+            if let Some(end) = &e.end_actions {
+                crate::prototype_logic::validate_actions(doc, end, 0, &mut 0)?;
+            }
+            let mut pending: Vec<&Action> = e.actions.iter().chain(e.end_actions.iter().flatten()).collect();
             while let Some(a) = pending.pop() {
                 if let Some(branch) = &a.then_actions { pending.extend(branch); }
                 if let Some(branch) = &a.else_actions { pending.extend(branch); }
@@ -602,5 +645,45 @@ mod tests {
             validate(&d).unwrap_err(),
             "Invalid prototype overlay position"
         );
+    }
+
+    #[test]
+    fn maintained_triggers_keep_end_actions_apart_from_one_shot_pointer_events() {
+        let mut d = doc(36);
+        let events = &mut d.prototype.as_mut().unwrap().interactions.get_mut("a").unwrap()[0];
+        events.trigger = "while-hovering".into();
+        events.end_actions = Some(vec![Action { kind: "back".into(), ..Action::default() }]);
+        assert!(validate(&d).unwrap_err().contains("schema 37"));
+        d.schema_version = 37;
+        d.prototype.as_mut().unwrap().interactions.get_mut("a").unwrap().push(Interaction {
+            trigger: "leave".into(),
+            actions: vec![Action { kind: "close-overlay".into(), ..Action::default() }],
+            delay_ms: 0,
+            condition: None,
+            key: None,
+            end_actions: None,
+        });
+        d.prototype.as_mut().unwrap().interactions.get_mut("a").unwrap().push(Interaction {
+            trigger: "key".into(),
+            actions: vec![Action { kind: "navigate".into(), target: Some("o".into()), transition_style: Some("none".into()), ..Action::default() }],
+            delay_ms: 0,
+            condition: None,
+            key: Some("Enter".into()),
+            end_actions: None,
+        });
+        assert!(validate(&d).is_ok(), "{:?}", validate(&d));
+        let events = &d.prototype.as_ref().unwrap().interactions["a"];
+        assert_eq!(events[0].trigger, "while-hovering");
+        assert_eq!(events[0].end_actions.as_ref().unwrap()[0].kind, "back");
+        assert_eq!(events[1].trigger, "leave");
+        assert!(events[1].end_actions.is_none());
+        assert_eq!(events[2].key.as_deref(), Some("Enter"));
+        events_must_reject_key_on_click(&mut d);
+    }
+
+    fn events_must_reject_key_on_click(d: &mut Document) {
+        let click = &mut d.prototype.as_mut().unwrap().interactions.get_mut("a").unwrap()[1];
+        click.key = Some("Enter".into());
+        assert_eq!(validate(d).unwrap_err(), "Prototype key requires a key trigger");
     }
 }

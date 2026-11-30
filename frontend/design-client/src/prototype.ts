@@ -4,6 +4,7 @@ import type { DesignDocument, DesignNode } from './model'
 import { variableValue } from './design-system'
 import { evaluate, tick, validateLogicActions, type Expr } from './prototype-logic'
 import { defaultPrototypeStart, invalidatedFlowStarts, type PrototypeFlow } from './prototype-flows'
+import { interactionMatches, type PrototypeTrigger } from './prototype-triggers'
 export type PrototypeEasing = 'linear' | 'ease-in' | 'ease-out' | 'ease-in-out' | 'spring' |
   import('./animation').NamedEasing | `cubic-bezier(${string})`
 export function parseBezierEasing(input: string): [number, number, number, number] | undefined {
@@ -121,10 +122,14 @@ export function prototypeNeedsSchema12(doc: DesignDocument): boolean {
   return Object.values(doc.prototype?.interactions || {}).some(events => events.some(event => walk(event.actions)))
 }
 export type Interaction = {
-  trigger: 'click' | 'hover' | 'leave' | 'after-delay'
+  trigger: PrototypeTrigger
   actions: PrototypeAction[]
   delayMs?: number
   condition?: { variable: string; equals: string | number | boolean }
+  /** Canonical key from normalizePrototypeKey. Only for the `key` trigger. */
+  key?: string
+  /** Runs when while-hovering or while-pressing ends. Not the one-shot leave or mouse-up interaction. */
+  endActions?: PrototypeAction[]
 }
 export type PrototypeOverflow = 'none' | 'horizontal' | 'vertical' | 'both'
 export type Prototype = { startNode?: string; interactions: Record<string, Interaction[]>; flows?: PrototypeFlow[] }
@@ -154,7 +159,12 @@ export function prunePrototypeReferences(before: DesignDocument, after: DesignDo
           ),
       )
       const actions = prune(event.actions)
-      return actions.length ? [{ ...event, actions }] : []
+      const endActions = event.endActions ? prune(event.endActions) : undefined
+      if (!actions.length && !endActions?.length) return []
+      const next = { ...event, actions }
+      if (endActions?.length) next.endActions = endActions
+      else delete next.endActions
+      return [next]
     })
     if (retained.length) p.interactions[id] = retained
     else delete p.interactions[id]
@@ -347,13 +357,14 @@ export function prototypeEvent(
   id: string,
   trigger: Interaction['trigger'],
   only?: Interaction,
+  input?: { key?: string },
 ): PrototypeState {
   if ((state.eventCount ?? 0) >= 1024) throw new Error('Prototype preview event budget exceeded; restart preview to reset')
   const next = structuredClone(state)
   let applied = false
   const budget = { steps: 0 }
   for (const e of only ? [only] : doc.prototype?.interactions[id] || []) {
-    if (e.trigger !== trigger) continue
+    if (!interactionMatches(e, trigger, input?.key, !!only)) continue
     if (e.condition) {
       const s = doc.designSystem
       if (!s) throw new Error('条件变量不存在')
