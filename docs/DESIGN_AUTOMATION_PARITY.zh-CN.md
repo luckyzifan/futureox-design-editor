@@ -167,6 +167,8 @@ Figma 当前将图像生成、Make 提示与 Weave 的计费分别处理；其�
 
 这是可独立排期的 AI 媒体服务子产品，不是原生设计 CRUD 的先决条件。模型运行与工作流运行有不同 ID 和状态接口，不应混用。把报价、明确授权、输入默认值确认及实际执行拆开，是 Futureox 可采用的设计，不代表 MCP 协议自带账务系统。公开工具页列出 `weave_upload_asset` 的 `recipeId`，并把 `weave_run_tool` 的 `numberOfRuns` 标为 1–10。Figma 兼容 facade 按这些名字广告参数；调用仍返回 `unsupported_remote_capability`，不解释参数，也不连接 Weave。
 
+`weave_request_report` 不在上面这 9 个公开名字里。它只出现在已连接的 Figma MCP 上。兼容 facade 按那份已连接 schema 校验 `action`（`request` 或 `status`）、`reportType`（仅 `credit_usage`）、UTC 日期、`sendEmail` 和 `reportId`，然后返回 `unsupported_remote_capability`。Futureox 没有 Weave 账户、信用额度账本或报表流水线，不创建报表、不发邮件、不编造 reportId，也不把官方 Figma MCP 当作可替换的本地实现。这个名字不进入 `design_*` 目录。
+
 ## 4. use_figma 背后应对齐的对象语义
 
 以下是从公开 Plugin API 归纳出的设计引擎能力基线，**不是对当前远程执行器所有方法的实测可用承诺**。

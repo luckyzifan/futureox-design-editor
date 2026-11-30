@@ -81,12 +81,23 @@ test('weave schemas follow the public parameter list without inventing fileKey',
     assert.equal(byName(name).inputSchema.additionalProperties, true, name)
   }
   assert.deepEqual(Object.keys(byName('create_branch').inputSchema.properties).sort(), ['fileKey', 'sessionId'])
-  // The public page lists parameter names, not a connected JSON schema, and
-  // the three connected-only names are not in that index. Unknown arguments
-  // stay accepted so a discovery client is not rejected over an uncopied field.
-  assert.equal(byName('weave_request_report').inputSchema.additionalProperties, true)
+  // The public page lists parameter names, not a connected JSON schema.
+  // create_branch is not in that index, so unknown arguments stay accepted.
   assert.equal(byName('create_branch').inputSchema.additionalProperties, true)
-  assert.match(byName('weave_request_report').description, /not in the public tools-and-prompts index/)
+  const report = byName('weave_request_report')
+  assert.equal(report.inputSchema.additionalProperties, false)
+  assert.deepEqual(report.inputSchema.required, ['action', 'reportType'])
+  assert.deepEqual(Object.keys(report.inputSchema.properties).sort(), ['action', 'endDate', 'reportId', 'reportType', 'sendEmail', 'sessionId', 'startDate'])
+  assert.deepEqual(report.inputSchema.properties.action.enum, ['request', 'status'])
+  assert.equal(report.inputSchema.properties.reportType.const, 'credit_usage')
+  assert.equal(report.inputSchema.properties.startDate.format, 'date')
+  assert.equal(report.inputSchema.properties.endDate.format, 'date')
+  assert.equal(report.inputSchema.properties.reportId.format, 'uuid')
+  assert.equal(report.inputSchema.properties.fileKey, undefined)
+  assert.match(report.inputSchema.properties.startDate.pattern, /^\^/)
+  assert.match(report.inputSchema.properties.reportId.pattern, /ffffffff-ffff-ffff-ffff-ffffffffffff/)
+  assert.match(report.description, /not in the public tools-and-prompts index/)
+  assert.match(report.description, /creates no report/)
   assert.match(byName('create_branch').description, /not in the public tools-and-prompts index/)
   assert.match(byName('weave_upload_asset').description, /recipeId/)
 })
@@ -107,7 +118,8 @@ test('every read-only session lists the compatibility names after the base six',
 test('weave names return the documented typed error and never call the Design API', async () => {
   const { api, calls } = facade()
   for (const name of [...FIGMA_WEAVE_TOOL_NAMES, 'weave_request_report']) {
-    const response = await api.callTool(name, {})
+    const args = name === 'weave_request_report' ? { action: 'request', reportType: 'credit_usage' } : {}
+    const response = await api.callTool(name, args)
     assert.equal(response.ok, false, name)
     assert.equal(response.method, name)
     assert.equal(response.error.code, UNSUPPORTED_REMOTE_CAPABILITY, name)
@@ -116,7 +128,66 @@ test('weave names return the documented typed error and never call the Design AP
     assert.equal(response.error.details.docs, 'docs/FIGMA_MCP_FACADE.md#weave-sessions-and-branches')
     assert.equal(typeof response.error.details.capability, 'string')
     assert.equal('result' in response, false, name)
+    if (name === 'weave_request_report') {
+      assert.equal(response.error.details.action, 'request')
+      assert.equal(response.error.details.reportType, 'credit_usage')
+      assert.equal(response.error.details.reportCreated, false)
+      assert.equal(response.error.details.emailSent, false)
+      assert.match(response.error.message, /no email was sent/)
+    }
   }
+  assert.deepEqual(calls, [])
+})
+
+test('weave_request_report validates the connected credit_usage schema and creates nothing', async () => {
+  const { api, calls } = facade({ localSessionId: 'sess-1' })
+  const invalid = [
+    [{}, /action is required/],
+    [[], /Tool arguments must be an object/],
+    [{ extra: true }, /Unknown arguments: extra/],
+    [{ action: 'request' }, /reportType is required/],
+    [{ action: 'bill', reportType: 'credit_usage' }, /action must be one of request, status/],
+    [{ action: 'request', reportType: 'usage' }, /reportType must be credit_usage/],
+    [{ action: 'request', reportType: 'credit_usage', startDate: '2023-02-29' }, /startDate has an invalid format/],
+    [{ action: 'request', reportType: 'credit_usage', startDate: '1900-02-29' }, /startDate has an invalid format/],
+    [{ action: 'request', reportType: 'credit_usage', endDate: '2024-04-31' }, /endDate has an invalid format/],
+    [{ action: 'request', reportType: 'credit_usage', sendEmail: 'yes' }, /sendEmail must be a boolean/],
+    [{ action: 'status', reportType: 'credit_usage', reportId: 'not-a-uuid' }, /reportId has an invalid format/],
+    [{ action: 'status', reportType: 'credit_usage', reportId: '11111111-1111-0111-8111-111111111111' }, /reportId has an invalid format/],
+    [{ action: 'status', reportType: 'credit_usage', reportId: '11111111-1111-4111-c111-111111111111' }, /reportId has an invalid format/],
+  ]
+  for (const [args, pattern] of invalid) {
+    const response = await api.callTool('weave_request_report', args)
+    assert.equal(response.error.code, 'invalid_params')
+    assert.match(response.error.message, pattern)
+    assert.equal('result' in response, false)
+  }
+  const requested = await api.callTool('weave_request_report', {
+    action: 'request', reportType: 'credit_usage', startDate: '2000-02-29', endDate: '2024-11-30', sendEmail: true, sessionId: 'sess-1',
+  })
+  assert.equal(requested.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
+  assert.equal(requested.error.details.reportCreated, false)
+  assert.equal(requested.error.details.emailSent, false)
+  assert.match(requested.error.message, /no email was sent/)
+  const status = await api.callTool('weave_request_report', {
+    action: 'status', reportType: 'credit_usage', reportId: '00000000-0000-0000-0000-000000000000',
+  })
+  assert.equal(status.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
+  assert.match(status.error.message, /No report was looked up/)
+  assert.equal(status.error.details.reportCreated, false)
+  const statusWithoutId = await api.callTool('weave_request_report', { action: 'status', reportType: 'credit_usage' })
+  assert.equal(statusWithoutId.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
+  const requestWithId = await api.callTool('weave_request_report', {
+    action: 'request', reportType: 'credit_usage', reportId: '11111111-1111-4111-8111-111111111111',
+  })
+  assert.equal(requestWithId.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
+  assert.equal(requestWithId.error.details.reportCreated, false)
+  const maxId = await api.callTool('weave_request_report', {
+    action: 'status', reportType: 'credit_usage', reportId: 'ffffffff-ffff-ffff-ffff-ffffffffffff',
+  })
+  assert.equal(maxId.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
+  const wrongSession = await api.callTool('weave_request_report', { action: 'request', reportType: 'credit_usage', sessionId: 'other' })
+  assert.equal(wrongSession.error.code, 'invalid_local_session')
   assert.deepEqual(calls, [])
 })
 
@@ -202,6 +273,8 @@ test('the gaps table records each compatibility boundary', () => {
   assert.match(gap('weave_recipes').tool, /weave_list_tools/)
   assert.equal(gap('weave_models').status, 'unsupported')
   assert.equal(gap('create_session').status, 'partial')
+  assert.match(gap('weave_request_report').detail, /credit_usage/)
+  assert.match(gap('weave_request_report').detail, /No report is created/)
   assert.match(gap('create_branch').detail, /Connected Figma server only/)
 })
 
@@ -219,8 +292,14 @@ test('tools/list over MCP advertises the names and tools/call returns isError wi
   await wait(1)
   send({ jsonrpc: '2.0', method: 'notifications/initialized' })
   send({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
-  const listed = (await wait(2)).result.tools.map(tool => tool.name)
+  const listedTools = (await wait(2)).result.tools
+  const listed = listedTools.map(tool => tool.name)
   for (const name of COMPATIBILITY_NAMES) assert.ok(listed.includes(name), name)
+  const reportTool = listedTools.find(tool => tool.name === 'weave_request_report')
+  assert.equal(reportTool.inputSchema.additionalProperties, false)
+  assert.deepEqual(reportTool.inputSchema.required, ['action', 'reportType'])
+  assert.equal(reportTool.inputSchema.properties.reportType.const, 'credit_usage')
+  assert.equal(listed.some(name => name.startsWith('design_')), false)
   send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'weave_list_tools', arguments: {} } })
   const weave = await wait(3)
   assert.equal(weave.result.isError, true)
@@ -229,6 +308,17 @@ test('tools/list over MCP advertises the names and tools/call returns isError wi
   const session = await wait(4)
   assert.equal(session.result.isError, false)
   assert.equal(session.result.structuredContent.result.sessionId, 'stdio-grant-1')
+  send({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'weave_request_report', arguments: {} } })
+  const rejected = await wait(5)
+  assert.equal(rejected.result.isError, true)
+  assert.equal(rejected.result.structuredContent.error.code, 'invalid_params')
+  send({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'weave_request_report', arguments: { action: 'request', reportType: 'credit_usage', sendEmail: true } } })
+  const report = await wait(6)
+  assert.equal(report.result.isError, true)
+  assert.equal(report.result.structuredContent.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
+  assert.equal(report.result.structuredContent.error.details.reportCreated, false)
+  assert.equal(report.result.structuredContent.error.details.emailSent, false)
+  assert.equal('result' in report.result.structuredContent, false)
   assert.deepEqual(calls.map(call => call.method), ['document.get'])
 })
 
@@ -259,5 +349,13 @@ test('the loopback HTTP entry lists the names and create_session returns its MCP
   assert.equal(session.structuredContent.result.sessionId, mcpSessionId)
   const selection = (await (await post({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'get_selection', arguments: { sessionId: mcpSessionId } } }, headers)).json()).result
   assert.equal(selection.isError, false)
+  const badReport = (await (await post({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'weave_request_report', arguments: { action: 'request' } } }, headers)).json()).result
+  assert.equal(badReport.isError, true)
+  assert.equal(badReport.structuredContent.error.code, 'invalid_params')
+  const report = (await (await post({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'weave_request_report', arguments: { action: 'status', reportType: 'credit_usage', reportId: '11111111-1111-4111-8111-111111111111' } } }, headers)).json()).result
+  assert.equal(report.isError, true)
+  assert.equal(report.structuredContent.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
+  assert.equal(report.structuredContent.error.details.reportCreated, false)
+  assert.equal(report.structuredContent.error.details.emailSent, false)
   assert.deepEqual(calls.filter(call => call.method === 'document.get').length, 1)
 })

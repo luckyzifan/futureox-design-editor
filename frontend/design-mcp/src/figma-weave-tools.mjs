@@ -7,10 +7,16 @@
  * discover the boundary from tools/list instead of failing on an unknown tool,
  * and every call answers with an explicit typed result.
  *
- * Weave tool inputs follow the public tools-and-prompts parameter list.
+ * The nine public weave_* inputs follow the tools-and-prompts parameter list.
  * That page names the fields and the numberOfRuns range; it does not publish
- * the connected server's JSON schema. Arguments are advertised for client
- * planning and are not validated or interpreted here.
+ * the connected server's JSON schema. Those arguments are advertised for
+ * client planning and are not validated or interpreted here.
+ *
+ * weave_request_report is not on that page. Its input schema is the connected
+ * server's credit_usage contract, and those arguments are validated. A valid
+ * call still returns unsupported_remote_capability. Futureox has no credit
+ * ledger, report pipeline, or account, and the call does not contact Figma.
+ * sessionId is the local transport assertion, not a connected report field.
  *
  * create_session is the one supported mapping: it returns the active local
  * automation transport session, which is exactly the value the facade accepts
@@ -37,6 +43,28 @@ const FILE_KEY = {
 const SESSION_DESCRIPTION = {
   type: 'string', minLength: 1, maxLength: 2000,
   description: 'Official create_session label. Returned with the local transport session. It does not create a Figma cloud file session, select another document, or change authentication.',
+}
+
+// Connected Figma MCP schema for weave_request_report, observed from that
+// server. The public tools-and-prompts index does not list this name.
+const REPORT_DATE_PATTERN = String.raw`^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))$`
+const REPORT_ID_PATTERN = String.raw`^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$`
+const REPORT_DATE = new RegExp(REPORT_DATE_PATTERN)
+const REPORT_ID = new RegExp(REPORT_ID_PATTERN)
+const reportDate = description => ({ type: 'string', format: 'date', pattern: REPORT_DATE_PATTERN, description })
+const REPORT_PROPERTIES = {
+  action: {
+    type: 'string', enum: ['request', 'status'],
+    description: 'Use "request" to create a report. For "status", pass only action, the same reportType, and the returned reportId.',
+  },
+  reportType: { type: 'string', const: 'credit_usage', description: 'Report to request. Currently only credit_usage is supported.' },
+  startDate: reportDate('First UTC calendar day to include, YYYY-MM-DD. Omit for all history.'),
+  endDate: reportDate('Last UTC calendar day to include, YYYY-MM-DD, inclusive. Omit for today.'),
+  sendEmail: {
+    type: 'boolean',
+    description: 'Email the requester\u2019s account when ready. Defaults to false for polling; set true when the user asks for email.',
+  },
+  reportId: { type: 'string', format: 'uuid', pattern: REPORT_ID_PATTERN, description: 'The id returned when the report was requested.' },
 }
 
 const tool = (name, description, properties = {}, required = [], options = {}) => ({
@@ -101,7 +129,7 @@ export const FIGMA_COMPATIBILITY_TOOLS = Object.freeze([
   tool('weave_get_model_run_output', 'Compatibility name for Figma Weave model prediction status and outputs. Futureox has no local prediction queue, so the call returns unsupported_remote_capability instead of inventing outputs. predictionIds is advertised and not interpreted.', {
     predictionIds: { type: 'array', minItems: 1, maxItems: 100, items: { type: 'string', minLength: 1, maxLength: 256 }, description: 'Public prediction ids. Advertised and not interpreted.' },
   }, ['predictionIds'], { additionalProperties: true }),
-  tool('weave_request_report', 'Compatibility name that appears on the connected Figma MCP server but not in the public tools-and-prompts index. Futureox has no report pipeline or account, so the call returns unsupported_remote_capability. Unknown arguments are accepted because the connected schema is not published.', {}, [], { additionalProperties: true }),
+  tool('weave_request_report', 'Connected Figma MCP name for a Weave credit-usage report. It is not in the public tools-and-prompts index. Futureox has no Weave account, credit ledger, or report pipeline, so a schema-valid call returns unsupported_remote_capability, creates no report, sends no email, and contacts no remote service. sessionId is the local Futureox transport assertion and is not part of the connected report contract.', REPORT_PROPERTIES, ['action', 'reportType'], { additionalProperties: false }),
   tool('create_session', 'Issue the active Futureox local automation session for this connection. The official request may include fileKey and description; description is a 1–2000 character label and is returned with the session. The returned sessionId is the value other facade tools accept as sessionId. This is not a Figma cloud file session and does not contact Figma; fileKey is accepted and ignored.', { fileKey: FILE_KEY, description: SESSION_DESCRIPTION }, [], { sessionAssertion: false, openWorldHint: false }),
   tool('create_branch', 'Compatibility name that appears on the connected Figma MCP server but not in the public tools-and-prompts index. Futureox has no cloud branch or merge model, so the call returns unsupported_remote_capability and creates nothing. Save a copy of the design and open it with open_document. Unknown arguments are accepted because the connected schema is not published.', { fileKey: FILE_KEY }, [], { additionalProperties: true }),
 ])
@@ -121,7 +149,7 @@ export const FIGMA_COMPATIBILITY_GAPS = Object.freeze([
   },
   {
     id: 'weave_request_report', tool: 'weave_request_report', status: 'unsupported',
-    detail: 'Connected Figma server only; the public tools-and-prompts index does not list it. Registered for comparison and returns unsupported_remote_capability. No report pipeline or account exists.',
+    detail: 'Connected Figma server only; the public tools-and-prompts index does not list it. The connected credit_usage schema is validated: action is request or status, reportType is credit_usage, dates are UTC calendar days, sendEmail is a boolean, and reportId is a UUID. A valid call returns unsupported_remote_capability. No report is created, no email is sent, and no report id is issued.',
   },
   {
     id: 'create_session', tool: 'create_session', status: 'partial',
@@ -143,7 +171,7 @@ const UNSUPPORTED = {
   weave_find_model: { capability: 'figma.weave.models', hint: 'This session exposes no Weave model catalog or pricing.' },
   weave_run_model: { capability: 'figma.weave.models', hint: 'No prediction was started. Use use_figma for local edits.' },
   weave_get_model_run_output: { capability: 'figma.weave.models', hint: 'This session has no Weave prediction to read.' },
-  weave_request_report: { capability: 'figma.weave.report', hint: 'There is no local report pipeline or account.' },
+  weave_request_report: { capability: 'figma.weave.report', hint: 'No credit_usage report was requested, no report id was issued, and no email was sent.' },
   create_branch: { capability: 'figma.branch', hint: 'No branch was created. Save a copy of the design and open it with open_document.' },
 }
 
@@ -180,14 +208,37 @@ async function createSession(args, sessionId, call) {
   }
 }
 
+function reportArgumentsProblem(args) {
+  if (!isRecord(args)) return 'Tool arguments must be an object'
+  const extra = Object.keys(args).filter(key => !Object.hasOwn(REPORT_PROPERTIES, key))
+  if (extra.length) return `Unknown arguments: ${extra.join(', ')}`
+  if (args.action === undefined) return 'action is required'
+  if (args.reportType === undefined) return 'reportType is required'
+  if (typeof args.action !== 'string' || !REPORT_PROPERTIES.action.enum.includes(args.action)) return 'action must be one of request, status'
+  if (args.reportType !== REPORT_PROPERTIES.reportType.const) return 'reportType must be credit_usage'
+  if (args.startDate !== undefined && (typeof args.startDate !== 'string' || !REPORT_DATE.test(args.startDate))) return 'startDate has an invalid format'
+  if (args.endDate !== undefined && (typeof args.endDate !== 'string' || !REPORT_DATE.test(args.endDate))) return 'endDate has an invalid format'
+  if (args.sendEmail !== undefined && typeof args.sendEmail !== 'boolean') return 'sendEmail must be a boolean'
+  if (args.reportId !== undefined && (typeof args.reportId !== 'string' || !REPORT_ID.test(args.reportId))) return 'reportId has an invalid format'
+  return null
+}
+
 /** Resolve one compatibility name. Unsupported names answer with a typed error
  * before any Design API read, so a client never mistakes an empty or invented
  * result for a real Weave, model, report, or branch outcome. */
 export async function callCompatibilityTool({ name, args = {}, sessionId, call }) {
   if (!isCompatibilityTool(name)) return failure(name, 'unknown_tool', `Unknown Figma-shaped tool ${name}`)
   if (name === 'create_session') return createSession(args, sessionId, call)
+  if (name === 'weave_request_report') {
+    const problem = reportArgumentsProblem(args)
+    if (problem) return failure(name, 'invalid_params', problem)
+  }
   const boundary = UNSUPPORTED[name]
-  return failure(name, UNSUPPORTED_REMOTE_CAPABILITY, `${name} was not executed. ${WEAVE_BOUNDARY} ${boundary.hint}`, {
+  const hint = name === 'weave_request_report' && args.action === 'status'
+    ? 'No report was looked up and no status was invented.'
+    : boundary.hint
+  return failure(name, UNSUPPORTED_REMOTE_CAPABILITY, `${name} was not executed. ${WEAVE_BOUNDARY} ${hint}`, {
     capability: boundary.capability, docs: FIGMA_COMPATIBILITY_DOC,
+    ...(name === 'weave_request_report' ? { action: args.action, reportType: args.reportType, reportCreated: false, emailSent: false } : {}),
   })
 }
