@@ -1,6 +1,6 @@
 import { filename, rasterExportBounds } from './export'
 import { kernelExportPlan } from './kernel/picking'
-import { sliceExportTarget } from './export-metadata'
+import { formatLayerExportStem, readSketchExportAffixMode, sliceExportTarget, type ExportAffixMode } from './export-metadata'
 import type { DesignDocument, DesignNode, ExportSetting } from './model'
 
 /** Sketch lists every exportable preset from File → Export → All Assets.
@@ -45,10 +45,13 @@ const RASTER = new Set<ExportSetting['format']>(['png', 'jpeg', 'jpg', 'webp', '
 const RUNNABLE = new Set<ExportSetting['format']>([...RASTER, 'svg', 'pdf-vector'])
 
 /** Same stem as the single-layer preset download: authored suffix, or `@scale x` when the suffix is empty and the scale is not 1. */
-export function allAssetPath(nodeName: string, setting: Pick<ExportSetting, 'format' | 'scale' | 'suffix'>): string {
+export function allAssetPath(
+  nodeName: string,
+  setting: Pick<ExportSetting, 'format' | 'scale' | 'suffix'>,
+  mode: ExportAffixMode = 'suffix',
+): string {
   const extension = setting.format === 'jpeg' || setting.format === 'jpg' ? 'jpg' : setting.format === 'pdf-vector' ? 'pdf' : setting.format
-  const suffix = setting.suffix || (setting.scale === 1 ? '' : `@${setting.scale}x`)
-  return `${filename(`${nodeName}${suffix}`)}.${extension}`
+  return `${filename(formatLayerExportStem(nodeName, setting, mode))}.${extension}`
 }
 
 function classify(doc: DesignDocument, pageId: string, node: DesignNode, setting: ExportSetting, hidden: boolean): Pick<AllAssetTask, 'executable' | 'blockReason' | 'pixelCount'> {
@@ -89,7 +92,7 @@ function walkPage(doc: DesignDocument, pageId: string, pageName: string, revisio
         format: setting.format,
         scale: setting.scale,
         suffix: setting.suffix,
-        path: allAssetPath(node.name, setting),
+        path: allAssetPath(node.name, setting, readSketchExportAffixMode(doc, node, index)),
         hidden: nextHidden,
         ...classified,
       })

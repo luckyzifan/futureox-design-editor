@@ -5,6 +5,7 @@ import { RepeatPanel } from './RepeatPanel'
 import {BoardPanel} from './BoardPanel'
 import { AlignmentControls, FlipControls } from './AlignmentControls'
 import { SketchLayerStyle } from './SketchLayerStyle'
+import { SketchStyleSections } from './SketchStyleSections'
 import { BlurEffectPanel } from './BlurEffectPanel'
 import { canAddSketchEffect, isMotionZoomBlur, isSketchProgressiveBlur, setProgressiveMode } from './blur-settings'
 import { GlassEffectPanel, createGlassEffect, prepareGlassFill } from './GlassEffectPanel'
@@ -616,10 +617,6 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   if (!n)
     return (
       <aside className={uiMode === 'figma' ? 'inspector page-inspector' : 'inspector'} data-geometry-mode={uiMode} aria-label={tr('页面')}>
-        {uiMode === 'sketch' && <div className="panel-tabs">
-          <b>{tr("设计")}</b>
-          <span>{tr("属性")}</span>
-        </div>}
         <div className={uiMode === 'figma' ? 'inspector-scroll' : 'sketch-page-properties'}>
         <section data-property-section="page">
           <h3>{tr("页面")}</h3>
@@ -1301,7 +1298,12 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             </StylePropertyRow>
           ))}
         </section>
-        <section data-property-section="effects">
+        {(sketchStyles as boolean) ? <SketchStyleSections editor={editor} node={n} doc={s.doc} update={update}
+          removeStacks={removeStacks} units={units} styleDescription={styleDescription}
+          blurEffectIndex={blurEffectIndex} blurStopIndex={blurStopIndex} onSelectBlurStop={onSelectBlurStop}
+          onEditBlur={onEditBlur} blurReadout={blurReadout} backdropFillNotice={backdropFillNotice}
+          glassToOpen={glassToOpen} setGlassToOpen={setGlassToOpen}
+          blurToOpen={blurToOpen} setBlurToOpen={setBlurToOpen} /> : <section data-property-section="effects">
           <h3>{tr("效果")}{removeStacks ? stackButton('effects') : <select
               aria-label={tr("添加效果")}
               value=""
@@ -1521,7 +1523,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             </StylePropertyRow>
           )}
           {uiMode === 'sketch' && !n.effects.length && !n.spatial && <p className="muted">{tr("用光影和质感表达层次")}</p>}
-        </section>
+        </section>}
         {allowSpatial && uiMode === 'figma' && (n.spatial || n.kind === 'frame' && !n.graphic &&
           n.children.some(id => s.doc.nodes[id]?.spatial)) && <section>
           <h3>{locale === 'en' ? 'Transform effects' : '变换效果'}</h3>

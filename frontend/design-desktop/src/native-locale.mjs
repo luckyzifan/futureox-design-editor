@@ -14,7 +14,7 @@ const menuLabels = {
   'Convert to Hotspot Layer': '转换为热区', 'Remove Links': '移除链接',
   'Hide Layer': '隐藏图层', 'Lock Layer': '锁定图层',
   'Insert': '插入', 'Layer': '图层', 'Arrange': '排列', 'Text': '文本', 'Path': '路径', 'Help': '帮助',
-  'Artboard': '画板', 'Graphic': '图形', 'Rectangle': '矩形', 'Ellipse': '椭圆', 'Polygon': '多边形', 'Star': '星形', 'Line': '直线', 'Arrow': '箭头', 'Pen': '钢笔', 'Pencil': '铅笔',
+  'Artboard': '画板', 'Graphic': '图形', 'Rectangle': '矩形', 'Rounded Rectangle': '圆角矩形', 'Ellipse': '椭圆', 'Triangle': '三角形', 'Polygon': '多边形', 'Star': '星形', 'Line': '直线', 'Arrow': '箭头', 'Pen': '钢笔', 'Pencil': '铅笔',
   'Hotspot': '热点', 'Slice': '切片', 'Create Symbol': '创建控件', 'Detach Symbol': '分离控件',
   'Delete': '删除', 'Flip Horizontal': '水平翻转', 'Flip Vertical': '垂直翻转',
   'Mask': '用作蒙版', 'Flatten': '合并', 'Flatten Selection to Bitmap': '拼合选中图像', 'Select Containing Symbol': '选择包含的控件',

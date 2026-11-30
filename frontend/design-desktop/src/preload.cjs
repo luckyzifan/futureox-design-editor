@@ -272,7 +272,7 @@ contextBridge.exposeInMainWorld(
       subscribe('design-desktop:command', callback, (value) =>
         ['settings', 'automation-settings', 'plugins', 'new', 'new-page', 'open', 'openPending', 'save', 'saveAs', 'duplicate-document', 'recover', 'zoomIn', 'zoomOut', 'zoom100', 'undo', 'redo', 'cut', 'copy', 'paste', 'copy-properties','paste-properties','select-matching','select-inverse', 'copy-as-png', 'copy-as-svg', 'paste-to-replace', 'paste-over-selection', 'paste-in-place', 'select-all', 'duplicate', 'duplicate-behind', 'group', 'frame-selection', 'ungroup', 'delete', 'zoom-fit', 'zoom-selection', 'center-selection', 'zoom-next-frame', 'zoom-previous-frame',
           'align-left', 'align-horizontal-center', 'align-right', 'align-top', 'align-vertical-center', 'align-bottom', 'distribute-horizontal', 'distribute-vertical',
-          'set-tool-frame', 'set-tool-graphic', 'set-tool-rectangle', 'set-tool-ellipse', 'set-tool-regular-polygon', 'set-tool-star', 'set-tool-line', 'set-tool-arrow',
+          'set-tool-frame', 'set-tool-graphic', 'set-tool-rectangle', 'insert-rounded-rectangle', 'set-tool-ellipse', 'insert-triangle', 'set-tool-regular-polygon', 'set-tool-star', 'set-tool-line', 'set-tool-arrow',
           'set-tool-pen', 'set-tool-pencil', 'set-tool-text', 'set-tool-hotspot', 'set-tool-slice',
           'flip-horizontal', 'flip-vertical', 'create-component', 'detach-instance',
           'mask-selection', 'flatten', 'flatten-to-bitmap', 'select-containing-symbol', 'edit-selection', 'rename',

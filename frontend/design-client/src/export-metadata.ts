@@ -1,3 +1,4 @@
+import { emptySystem } from './design-system'
 import { scene, worldMatrix } from './geometry'
 import { kernelSpatialDocument } from './kernel/picking'
 import { maskChild, uid, type DesignDocument, type DesignNode, type Bounds, type ExportSetting, type Matrix } from './model'
@@ -7,6 +8,150 @@ export type ExportTarget =
   | { kind: 'page'; padding?: number }
   | { kind: 'selection'; nodeIds: string[] }
   | { kind: 'slice'; bounds: Bounds; transform?: Matrix }
+
+export type ExportAffixMode = 'suffix' | 'prefix'
+export type SketchExportPresetId = 'ios' | 'android' | 'web'
+
+type SketchExportFormatEntry = {
+  index: number
+  fields: Record<string, unknown>
+}
+
+export const SKETCH_EXPORT_PRESETS: Record<
+  SketchExportPresetId,
+  readonly { scale: number; format: ExportSetting['format']; suffix: string; mode: ExportAffixMode }[]
+> = {
+  ios: [
+    { scale: 1, format: 'png', suffix: '', mode: 'suffix' },
+    { scale: 2, format: 'png', suffix: '@2x', mode: 'suffix' },
+    { scale: 3, format: 'png', suffix: '@3x', mode: 'suffix' },
+  ],
+  android: [
+    { scale: 1, format: 'png', suffix: 'mdpi_', mode: 'prefix' },
+    { scale: 1.5, format: 'png', suffix: 'hdpi_', mode: 'prefix' },
+    { scale: 2, format: 'png', suffix: 'xhdpi_', mode: 'prefix' },
+    { scale: 3, format: 'png', suffix: 'xxhdpi_', mode: 'prefix' },
+    { scale: 4, format: 'png', suffix: 'xxxhdpi_', mode: 'prefix' },
+  ],
+  web: [
+    { scale: 1, format: 'png', suffix: '', mode: 'suffix' },
+    { scale: 2, format: 'png', suffix: '@2x', mode: 'suffix' },
+  ],
+}
+
+function readNodeMetadataBindings(doc: DesignDocument, nodeId: string): Record<string, unknown> | undefined {
+  const metadata = doc.designSystem?.sketchContainers?.nodeMetadata as
+    Record<string, { bindings?: Record<string, unknown> }> | undefined
+  return metadata?.[nodeId]?.bindings
+}
+
+function parseSketchExportFormatEntries(doc: DesignDocument, node: DesignNode): SketchExportFormatEntry[] {
+  const raw = node.bindings?.sketchExportFormatFields ?? readNodeMetadataBindings(doc, node.id)?.sketchExportFormatFields
+  if (typeof raw !== 'string') return []
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    if (!Array.isArray(parsed)) return []
+    return parsed.flatMap(entry => {
+      if (!entry || typeof entry !== 'object') return []
+      const record = entry as { index?: unknown; fields?: unknown }
+      if (typeof record.index !== 'number' || !Number.isInteger(record.index) || record.index < 0) return []
+      if (!record.fields || typeof record.fields !== 'object' || Array.isArray(record.fields)) return []
+      return [{ index: record.index, fields: { ...(record.fields as Record<string, unknown>) } }]
+    })
+  } catch {
+    return []
+  }
+}
+
+function writeNodeMetadataBinding(doc: DesignDocument, node: DesignNode, key: string, value: string | undefined) {
+  if (node.bindings) {
+    delete node.bindings[key]
+    if (!Object.keys(node.bindings).length) delete node.bindings
+  }
+  if (value === undefined) {
+    const metadata = doc.designSystem?.sketchContainers?.nodeMetadata as
+      Record<string, { bindings?: Record<string, unknown> }> | undefined
+    if (metadata?.[node.id]?.bindings) {
+      delete metadata[node.id].bindings![key]
+      if (!Object.keys(metadata[node.id].bindings!).length) delete metadata[node.id].bindings
+      if (!Object.keys(metadata[node.id]).length) delete metadata[node.id]
+    }
+    return
+  }
+  const system = (doc.designSystem ??= emptySystem())
+  const containers = (system.sketchContainers ??= {})
+  const nodeMetadata = (containers.nodeMetadata ??= {}) as Record<string, { bindings?: Record<string, string> }>
+  const entry = (nodeMetadata[node.id] ??= {})
+  entry.bindings = { ...entry.bindings, [key]: value }
+  if (doc.schemaVersion < 4) doc.schemaVersion = 4
+}
+
+function commitSketchExportFormatEntries(doc: DesignDocument, node: DesignNode, entries: SketchExportFormatEntry[]) {
+  const cleaned = entries
+    .filter(entry => Object.keys(entry.fields).length > 0)
+    .sort((a, b) => a.index - b.index)
+  writeNodeMetadataBinding(doc, node, 'sketchExportFormatFields', cleaned.length > 0 ? JSON.stringify(cleaned) : undefined)
+}
+
+export function readSketchExportAffixMode(doc: DesignDocument, node: DesignNode, index: number): ExportAffixMode {
+  const entry = parseSketchExportFormatEntries(doc, node).find(item => item.index === index)
+  return entry?.fields.namingScheme === 1 ? 'prefix' : 'suffix'
+}
+
+export function setSketchExportAffixMode(doc: DesignDocument, node: DesignNode, index: number, mode: ExportAffixMode) {
+  const entries = parseSketchExportFormatEntries(doc, node)
+  const existing = entries.find(item => item.index === index)
+  if (mode === 'prefix') {
+    if (existing) existing.fields.namingScheme = 1
+    else entries.push({ index, fields: { namingScheme: 1 } })
+  } else if (existing) {
+    delete existing.fields.namingScheme
+  }
+  commitSketchExportFormatEntries(doc, node, entries)
+}
+
+export function removeSketchExportFormatIndex(doc: DesignDocument, node: DesignNode, removedIndex: number) {
+  const entries = parseSketchExportFormatEntries(doc, node)
+    .filter(item => item.index !== removedIndex)
+    .map(item => item.index > removedIndex ? { ...item, index: item.index - 1 } : item)
+  commitSketchExportFormatEntries(doc, node, entries)
+}
+
+export function applySketchExportPreset(doc: DesignDocument, node: DesignNode, presetId: SketchExportPresetId) {
+  const specs = SKETCH_EXPORT_PRESETS[presetId]
+  node.exportSettings = specs.map(spec => ({
+    id: uid(),
+    format: spec.format,
+    scale: spec.scale,
+    suffix: spec.suffix,
+  }))
+  const entries: SketchExportFormatEntry[] = specs.flatMap((spec, index) =>
+    spec.mode === 'prefix' ? [{ index, fields: { namingScheme: 1 } }] : [])
+  commitSketchExportFormatEntries(doc, node, entries)
+  if (doc.schemaVersion < 8) doc.schemaVersion = 8
+}
+
+export function isSketchFrameFillIncludedInExport(doc: DesignDocument, node: DesignNode): boolean {
+  const raw = node.bindings?.sketchOmitFrameFillInExport ?? readNodeMetadataBindings(doc, node.id)?.sketchOmitFrameFillInExport
+  return raw !== 'true'
+}
+
+export function setSketchFrameFillIncludedInExport(doc: DesignDocument, node: DesignNode, included: boolean) {
+  writeNodeMetadataBinding(doc, node, 'sketchOmitFrameFillInExport', included ? undefined : 'true')
+}
+
+export function formatLayerExportStem(
+  nodeName: string,
+  setting: Pick<ExportSetting, 'scale' | 'suffix'>,
+  mode: ExportAffixMode = 'suffix',
+): string {
+  if (mode === 'prefix') {
+    const prefix = setting.suffix || (setting.scale === 1 ? '' : `${setting.scale}x_`)
+    return `${prefix}${nodeName}`
+  }
+  const suffix = setting.suffix || (setting.scale === 1 ? '' : `@${setting.scale}x`)
+  return `${nodeName}${suffix}`
+}
 
 export function defaultLayerExportSetting(): ExportSetting {
   return { id: uid(), format: 'png', scale: 1, suffix: '' }

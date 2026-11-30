@@ -3,7 +3,7 @@ import { shortcutTargetOwnsKeyboard } from './editor-shortcuts'
 import { sketchLayerFindOwnsChord } from './interface-layout'
 import { getShortcutProfile } from './shortcut-preference'
 import { layerExpanded, LayerRowsCache, visibleLayerBranch } from './layer-tree'
-import { usesFigmaLayerFlow } from './layer-order'
+import { displayedLayerChildren, usesFigmaLayerFlow } from './layer-order'
 import { CanvasContextMenu } from './CanvasContextMenu'
 import { PageList } from './PageList'
 import { AssetsPanel } from './AssetsPanel'
@@ -60,6 +60,42 @@ import { useFigmaDevMode } from './figma-dev-mode'
 import { pageOfNode, readyForDevelopment } from './dev-status'
 import { LayerFindPanel } from './LayerFindPanel'
 import { closeLayerFind, layerFindRefocus, layerFindReturnTarget, layerFindSnapshot, requestLayerFind, subscribeLayerFind } from './layer-find-session'
+import { rememberDocumentEditor } from './sketch-document-editor'
+
+export type SketchLayerFilter = 'text' | 'shape' | 'image' | 'group' | 'symbol' | 'prototyping' | 'exportable'
+const SKETCH_LAYER_FILTERS: readonly [SketchLayerFilter, string, string][] = [
+  ['text', '文字', 'Text'],
+  ['shape', '形状', 'Shape'],
+  ['image', '图像', 'Image'],
+  ['group', '编组', 'Group'],
+  ['symbol', '控件', 'Symbol'],
+  ['prototyping', '原型', 'Prototyping'],
+  ['exportable', '可导出', 'Exportable'],
+]
+
+function isImageLayer(node: DesignNode): boolean {
+  return node.fills.some(fill => fill.kind === 'image' || !!fill.image || !!fill.video)
+}
+
+function matchesSketchLayerFilter(doc: DesignDocument, node: DesignNode, filter: SketchLayerFilter): boolean {
+  switch (filter) {
+    case 'text':
+      return node.kind === 'text'
+    case 'image':
+      return isImageLayer(node)
+    case 'shape':
+      return (['rectangle', 'ellipse', 'polygon', 'star', 'line', 'vector'].includes(node.kind) || !!node.booleanOperation) &&
+        !isImageLayer(node) && !node.component && !node.instance && !node.componentSet
+    case 'group':
+      return node.kind === 'group' && !node.component && !node.instance && !node.componentSet
+    case 'symbol':
+      return !!node.component || !!node.instance || !!node.componentSet
+    case 'prototyping':
+      return !!doc.prototype?.interactions?.[node.id]?.length || node.bindings?.sketchSourceHotspot === 'true' || !!node.fixedToViewport
+    case 'exportable':
+      return node.kind === 'slice' || (node.exportSettings?.length ?? 0) > 0
+  }
+}
 const DrawLayerThumbnail = memo(function DrawLayerThumbnail({ layer, fallback }: { layer: DesignNode; fallback: ReactNode }) {
   const fill = layer.fills.find(paint => paint.visible)
   const stroke = layer.strokes.find(stroke => stroke.visible)
@@ -85,18 +121,21 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
   const { uiMode, locale } = useInterfacePreferences()
   const devMode = useFigmaDevMode() && uiMode === 'figma'
   const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
+  rememberDocumentEditor(editor)
   const figmaFlow = usesFigmaLayerFlow(s.doc, uiMode === 'figma')
   const renderSession = editor.sessionGeneration
   const [localTab, setLocalTab] = useState<WorkspaceSection>('layers')
-  const tab = section || localTab, tabId = useId()
+  const rawTab = section || localTab, tabId = useId()
+  const tab: WorkspaceSection = uiMode === 'sketch' ? 'layers' : rawTab
   const setTab = (next: WorkspaceSection) => {
-    if (next === tab) return true
+    if (next === rawTab) return true
     if (editor.interactionActive || editor.state.busy || !commitPendingEdits(editor)) return false
     setLocalTab(next); onSection?.(next)
     return true
   }
   const [disclosure, setDisclosure] = useState<Record<UiMode, ReadonlyMap<string, boolean>>>(() => ({ figma: new Map(), sketch: new Map() })),
     [search, setSearch] = useState(''),
+    [typeFilters, setTypeFilters] = useState<ReadonlySet<SketchLayerFilter>>(() => new Set()),
     [scroll, setScroll] = useState(0),
     [height, setHeight] = useState(500)
   const [relatedOnly, setRelatedOnly] = useState(false)
@@ -194,7 +233,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
     // Searches describe this page/workset. Carrying an old query into a newly
     // loaded source page can hide every layer and make a successful switch
     // look like data loss. Ordinary edits/camera changes keep the query.
-    setSearch(''); setScroll(0); setRelatedOnly(false)
+    setSearch(''); setTypeFilters(new Set()); setScroll(0); setRelatedOnly(false)
     if (list.current) list.current.scrollTop = 0
   }, [editor, renderSession, s.doc.id, s.page])
   useEffect(() => setDisclosure({ figma: new Map(), sketch: new Map() }), [editor, renderSession, s.doc.id])
@@ -319,8 +358,27 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
   // A session owns one cache; unmount/editor replacement releases it.
   const rowCache = useMemo(() => new LayerRowsCache(), [editor, renderSession])
   const layerQuery = uiMode === 'sketch' ? search : ''
+  const activeTypeFilters = uiMode === 'sketch' && typeFilters.size > 0
   const filterRelated = uiMode === 'sketch' && relatedOnly && s.selection.length > 0
-  const allRows = useMemo(() => rowCache.read(s.doc, s.page, expansion, layerQuery, figmaFlow), [rowCache, s.doc, s.page, expansion, layerQuery, figmaFlow])
+  const allRows = useMemo(() => {
+    if (!activeTypeFilters) return rowCache.read(s.doc, s.page, expansion, layerQuery, figmaFlow)
+    const needle = layerQuery.trim().toLocaleLowerCase()
+    const roots = s.doc.pages.find(page => page.id === s.page)?.children || []
+    const matched: { id: string; depth: number; context: boolean }[] = []
+    const seen = new Set<string>()
+    const visit = (id: string) => {
+      if (seen.has(id)) return
+      seen.add(id)
+      const n = s.doc.nodes[id]
+      if (!n) return
+      const matchesType = [...typeFilters].some(filter => matchesSketchLayerFilter(s.doc, n, filter))
+      const matchesText = !needle || n.name.toLocaleLowerCase().includes(needle)
+      if (matchesType && matchesText) matched.push({ id, depth: 0, context: false })
+      displayedLayerChildren(n, n.children, figmaFlow).forEach(visit)
+    }
+    displayedLayerChildren(undefined, roots).forEach(visit)
+    return matched
+  }, [activeTypeFilters, expansion, figmaFlow, layerQuery, rowCache, s.doc, s.page, typeFilters])
   const rows = useMemo(() => {
     if (!filterRelated) return allRows
     const parents = editor.parentMap(s.doc), related = new Set<string>()
@@ -409,7 +467,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
       {showPages && <PageList editor={editor} onRename={renameIntendedPage} layerDropPage={layerDropPage}
         hidden={railNavigation && tab === 'assets'} />}
       <div className="layer-heading">
-        {railNavigation ? <h2>{tab === 'layers' ? text.layerTree : (locale === 'en' ? 'Assets' : '资源')}</h2>
+        {railNavigation || uiMode === 'sketch' ? <h2>{tab === 'layers' ? text.layerTree : (locale === 'en' ? 'Assets' : '资源')}</h2>
           : <div role="tablist" aria-label={text.sidebarContent} className="layer-tabs">
           {(['layers', 'assets'] as const).map((name, index) => <button key={name} type="button"
             id={`${tabId}-${name}-tab`} role="tab" aria-selected={tab === name} aria-pressed={tab === name}
@@ -440,7 +498,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
         {tab === 'assets' && <AssetsPanel editor={editor} onOpenLibraries={onOpenLibraries} />}
       </div>
       <div id={`${tabId}-layers-panel`} role={railNavigation ? 'region' : 'tabpanel'} className="layers-tabpanel" hidden={tab !== 'layers'}
-        aria-label={railNavigation ? text.layerTree : undefined} aria-labelledby={railNavigation ? undefined : `${tabId}-layers-tab`}>
+        aria-label={railNavigation || uiMode === 'sketch' ? text.layerTree : undefined} aria-labelledby={railNavigation || uiMode === 'sketch' ? undefined : `${tabId}-layers-tab`}>
       {devMode && <ReadyForDevelopment editor={editor} document={s.doc} page={s.page} locale={locale} />}
       {findOpen ? <LayerFindPanel editor={editor} generation={findGeneration} refocus={findRefocus} /> : <div
         className="layer-list"
@@ -680,10 +738,35 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
         </div>
       </div>}
       {uiMode === 'sketch' && tab === 'layers' && <footer className="sketch-layer-search">
-        {layerSearch}
-        <button type="button" aria-label={relatedLabel} aria-pressed={filterRelated} aria-keyshortcuts="Control+F"
-          title={`${relatedLabel} (Ctrl+F)`} disabled={!s.selection.length || s.busy}
-          onClick={() => setRelatedOnly(value => !value)}><Focus size={15}/></button>
+        <div className="sketch-layer-search-row">
+          {layerSearch}
+          <button type="button" aria-label={relatedLabel} aria-pressed={filterRelated} aria-keyshortcuts="Control+F"
+            title={`${relatedLabel} (Ctrl+F)`} disabled={!s.selection.length || s.busy}
+            onClick={() => setRelatedOnly(value => !value)}><Focus size={15}/></button>
+          {(activeTypeFilters || !!search.trim()) && <button type="button" className="sketch-layer-filter-clear"
+            data-testid="clear-layer-filters"
+            aria-label={locale === 'en' ? 'Clear layer filters' : '清除图层筛选'}
+            onClick={() => {
+              setSearch('')
+              setTypeFilters(new Set())
+              setScroll(0)
+              if (list.current) list.current.scrollTop = 0
+            }}>{locale === 'en' ? 'Clear' : '清除'}</button>}
+        </div>
+        <div className="sketch-layer-filter-pills" role="group" aria-label={locale === 'en' ? 'Filter layers by type' : '按类型筛选图层'}>
+          {SKETCH_LAYER_FILTERS.map(([key, zh, en]) => <button key={key} type="button"
+            className="sketch-layer-filter-pill" data-layer-filter={key} aria-pressed={typeFilters.has(key)}
+            onClick={() => {
+              setTypeFilters(previous => {
+                const next = new Set(previous)
+                if (next.has(key)) next.delete(key)
+                else next.add(key)
+                return next
+              })
+              setScroll(0)
+              if (list.current) list.current.scrollTop = 0
+            }}>{locale === 'en' ? en : zh}</button>)}
+        </div>
       </footer>}
       </div>
       {context && s.doc.nodes[context.id] && <CanvasContextMenu editor={editor} x={context.x} y={context.y}

@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
-import { ChevronDown, ChevronRight, MoreHorizontal, Plus, Search } from 'lucide-react'
+import { ChevronDown, ChevronRight, ChevronUp, MoreHorizontal, Plus, Search } from 'lucide-react'
 import type { Editor } from './engine'
 import { type UiMode, useInterfacePreferences, useInterfaceText } from './interface-preference'
 import { commitPendingEdits } from './pending-edits'
@@ -87,6 +87,13 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false }: {
           if (open && filterOpen) { setFilterOpen(false); setSearch('') }
           else { setCollapsed(value => ({ ...value, figma: false })); setFilterOpen(true) }
         }}><Search size={15} /></button>}
+      {uiMode === 'sketch' && <button type="button" className="sketch-pages-toggle" data-testid="sketch-pages-toggle"
+        title={open ? text.collapsePages : text.expandPages}
+        aria-label={locale === 'en' ? (open ? 'Collapse page list' : 'Expand page list') : (open ? '折叠页面列表' : '展开页面列表')}
+        aria-expanded={open} aria-controls={listId}
+        onClick={() => setCollapsed(value => ({ ...value, sketch: open }))}>
+        {open ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+      </button>}
       <button title={text.addPage} aria-label={text.addPage} onClick={() => { if (canMutatePages() && commitPendingEdits(editor) && canMutatePages()) { setSearch(''); editor.addPage() } }}><Plus size={15} /></button>
     </div>
     <div id={listId} className="page-list-body" hidden={!open} style={{ height: paneHeight[uiMode] }}>
