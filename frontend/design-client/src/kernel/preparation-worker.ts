@@ -78,7 +78,7 @@ self.onmessage = event => {
           port.postMessage({ id, settings: 'null', stateReceipt: null }); return
         }
         let kernel = engines.get(lane), value: unknown, documentFork = false
-        if (method === 'load_document' && import.meta.env.VITE_DESIGN_DOCUMENT_FORK !== '0' && snapshots.canFork(lane, args[0] as string)) {
+        if (method === 'load_document' && args.length <= 1 && import.meta.env.VITE_DESIGN_DOCUMENT_FORK !== '0' && snapshots.canFork(lane, args[0] as string)) {
           const fork = engines.get('canvas')?.fork_static_render_engine()
           if (fork) { const previous = kernel; kernel = fork; engines.set(lane, fork); previous?.free(); documentFork = true }
         }
@@ -89,6 +89,14 @@ self.onmessage = event => {
         progress(2)
         if (method === 'initialize') { kernel.set_image_mips(args[0] === true); snapshots.initialize(lane, args[0] === true) }
         else if (method === 'load_document' && documentFork) value = undefined
+        else if (method === 'load_document') {
+          value = kernel.load_document(args[0] as string)
+          const install = (kernel as VectorEngine & { load_local_fonts?(resources: string): number }).load_local_fonts
+          if (typeof install === 'function') {
+            const payload = typeof args[1] === 'string' && args[1].length <= 48 * 1024 * 1024 ? args[1] : '[]'
+            try { install.call(kernel, payload) } catch { try { install.call(kernel, '[]') } catch { /* ignore */ } }
+          }
+        }
         else if (method === 'render_cpu_frame' && typeof SharedArrayBuffer !== 'undefined' && cancellation instanceof SharedArrayBuffer && cancellation.byteLength === 4) {
           const flag = new Int32Array(cancellation)
           value = (kernel as VectorEngine & { render_rgba_cancellable(options: string, probe: () => boolean): Uint8Array })

@@ -390,13 +390,18 @@ fn face_name_value(face: &ttf_parser::Face<'_>, ids: &[u16]) -> Option<String> {
         }
     }
     for id in ids {
-        if let Some(text) = face
-            .names()
-            .into_iter()
-            .filter(|name| name.name_id == *id)
-            .find_map(ascii_mac_roman_name)
-        {
-            return Some(text.into());
+        let mut fallback = None;
+        for name in face.names().into_iter().filter(|name| name.name_id == *id) {
+            let Some(text) = ascii_mac_roman_name(name) else { continue };
+            if name.language_id == 0 {
+                return Some(text.into());
+            }
+            if fallback.is_none() {
+                fallback = Some(text.into());
+            }
+        }
+        if fallback.is_some() {
+            return fallback;
         }
     }
     None
@@ -534,10 +539,7 @@ fn pick_name_table_value(records: &[NameTableRecord], ids: &[u16], mac_roman: bo
                 record.unicode.as_deref().and_then(checked_face_name)
             };
             let Some(text) = text else { continue };
-            if !mac_roman && record.language == 0x0409 {
-                return Some(text.to_owned());
-            }
-            if mac_roman {
+            if (!mac_roman && record.language == 0x0409) || (mac_roman && record.language == 0) {
                 return Some(text.to_owned());
             }
             if fallback.is_none() {
@@ -4434,14 +4436,21 @@ mod tests {
     #[test]
     fn name_table_reader_matches_parsed_faces_without_reading_the_body() {
         use std::sync::atomic::{AtomicUsize, Ordering};
-        let paths = [
+        let paths: &[&str] = &[
             concat!(env!("CARGO_MANIFEST_DIR"), "/../../../frontend/design-client/public/fonts/abeezee/ABeeZee-Regular.ttf"),
             concat!(env!("CARGO_MANIFEST_DIR"), "/../../../frontend/design-client/public/fonts/NotoSansSC.ttf"),
+            #[cfg(target_os = "linux")]
             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            #[cfg(target_os = "linux")]
             "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+            #[cfg(target_os = "linux")]
             "/usr/share/fonts/truetype/noto/NotoSerifNyiakengPuachueHmong-Regular.ttf",
+            #[cfg(target_os = "macos")]
+            "/System/Library/Fonts/Helvetica.ttc",
+            #[cfg(target_os = "macos")]
+            "/System/Library/Fonts/HelveticaNeue.ttc",
         ];
-        for path in paths {
+        for &path in paths {
             let bytes = std::fs::read(path).unwrap_or_else(|_| panic!("missing font fixture {path}"));
             let counter = AtomicUsize::new(0);
             let found = local_sources::name_keys_of_file(std::path::Path::new(path), &counter);
@@ -4596,6 +4605,90 @@ mod tests {
         );
         assert!(diff > 20, "WenQuanYi did not change the production PNG versus Noto");
         assert_ne!(host_png, noto_png);
+    }
+    #[test]
+    fn mac_roman_name_table_accepts_printable_ascii_and_keeps_unicode_priority() {
+        assert_eq!(mac_roman_name_string(1, 0, b"Helvetica"), Some("Helvetica".to_owned()));
+        assert_eq!(mac_roman_name_string(1, 1, b"Helvetica"), None);
+        assert_eq!(mac_roman_name_string(3, 1, b"Helvetica"), None);
+        assert_eq!(mac_roman_name_string(1, 0, b""), None);
+        assert_eq!(mac_roman_name_string(1, 0, b"   "), None);
+        assert_eq!(mac_roman_name_string(1, 0, b"Helv\x00etica"), None);
+        assert_eq!(mac_roman_name_string(1, 0, b"Helv\x1fetica"), None);
+        assert_eq!(mac_roman_name_string(1, 0, b"Helv\x7fetica"), None);
+        assert_eq!(mac_roman_name_string(1, 0, b"Helv\x8eetica"), None);
+        assert_eq!(mac_roman_name_string(1, 0, &[b'A'; 200]).as_ref().map(String::len), Some(200));
+        assert_eq!(mac_roman_name_string(1, 0, &[b'A'; 201]), None);
+
+        let records = vec![
+            NameTableRecord {
+                language: 1,
+                name_id: ttf_parser::name_id::FAMILY,
+                unicode: None,
+                mac_roman: Some("Helvetica-French".to_owned()),
+            },
+            NameTableRecord {
+                language: 0,
+                name_id: ttf_parser::name_id::FAMILY,
+                unicode: None,
+                mac_roman: Some("Helvetica".to_owned()),
+            },
+        ];
+        assert_eq!(
+            pick_name_table_value(&records, &[ttf_parser::name_id::FAMILY], true).as_deref(),
+            Some("Helvetica")
+        );
+    }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_helvetica_ttc_platform_one_name_resolves_and_matches_wasm_local_fonts() {
+        let path = std::path::Path::new("/System/Library/Fonts/Helvetica.ttc");
+        let bytes = std::fs::read(path).expect("macOS /System/Library/Fonts/Helvetica.ttc");
+        let face0 = ttf_parser::Face::parse(&bytes, 0).expect("parse Helvetica.ttc face 0");
+        assert!(
+            face0
+                .names()
+                .into_iter()
+                .filter(|n| matches!(n.name_id, ttf_parser::name_id::FAMILY | ttf_parser::name_id::POST_SCRIPT_NAME))
+                .all(|n| n.to_string().is_none()),
+            "Helvetica.ttc face 0 family/PostScript names are Macintosh platform 1 encoding 0"
+        );
+        let parsed_keys = face_name_keys(&face0);
+        assert!(parsed_keys.contains("helvetica"), "{parsed_keys:?}");
+        assert!(parsed_keys.contains("helveticaregular"), "{parsed_keys:?}");
+
+        let mut portable = crate::Engine::new();
+        portable.load_font(&font_bytes()).unwrap();
+        portable.load_document(&host_document("Helvetica")).unwrap();
+        let (noto_rgba, noto_png) = render_pair(&mut portable);
+
+        let mut host = crate::Engine::new();
+        host.load_font(&font_bytes()).unwrap();
+        host.fonts.enable_local_source_fonts();
+        host.load_document(&host_document("Helvetica")).unwrap();
+        let node = host.doc.as_ref().unwrap().nodes.get("t").unwrap();
+        let layout = host.fonts.node_measure(node, None).unwrap();
+        assert!(
+            layout.glyphs.iter().all(|glyph| glyph.font_id.starts_with(HOST_FONT_ID_PREFIX)),
+            "expected Helvetica host face, got {:?}",
+            layout.glyphs.iter().map(|g| &g.font_id).collect::<Vec<_>>()
+        );
+        assert_eq!(node.text_style.as_ref().unwrap().font_id, "default");
+        assert!(host.authored_document().unwrap().fonts.is_empty());
+
+        let (host_rgba, host_png) = render_pair(&mut host);
+        let diff = strong_differences(&host_rgba, &noto_rgba);
+        assert!(diff > 20, "Helvetica.ttc did not change rendered pixels vs NotoSansSC (diff={diff})");
+        assert_ne!(host_png, noto_png);
+
+        let payload = host.fonts.host_font_payload_json();
+        let mut wasm_lane = crate::Engine::new();
+        wasm_lane.load_font(&font_bytes()).unwrap();
+        wasm_lane.load_document(&host_document("Helvetica")).unwrap();
+        assert_eq!(wasm_lane.fonts.install_local_fonts_json(&payload).unwrap(), 1);
+        let (wasm_rgba, wasm_png) = render_pair(&mut wasm_lane);
+        assert_eq!(wasm_rgba, host_rgba, "WASM load_local_fonts RGBA differed from native Helvetica.ttc");
+        assert_eq!(wasm_png, host_png, "WASM load_local_fonts PNG differed from native Helvetica.ttc");
     }
     #[cfg(target_os = "macos")]
     #[test]

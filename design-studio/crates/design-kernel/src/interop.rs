@@ -7035,9 +7035,23 @@ struct SketchStyleFontReceipt {
 fn is_plain_style_font_descriptor(value: &Value) -> bool {
     let Some(descriptor) = value.as_object() else { return false };
     let Some(attributes) = value.get("attributes").and_then(Value::as_object) else { return false };
+    let valid_variation = match attributes.get("variation") {
+        None => attributes.len() == 2,
+        Some(Value::Object(axes)) => {
+            attributes.len() == 3
+                && axes.len() <= 16
+                && axes.iter().all(|(tag, axis)| {
+                    !tag.is_empty()
+                        && tag.len() <= 32
+                        && !tag.chars().any(char::is_control)
+                        && axis.as_f64().is_some_and(f64::is_finite)
+                })
+        }
+        Some(_) => false,
+    };
     descriptor.len() == 2
         && value["_class"] == "fontDescriptor"
-        && attributes.len() == 2
+        && valid_variation
         && value["attributes"]["name"].as_str().is_some_and(|name| {
             !name.is_empty() && name.len() <= 128 && !name.chars().any(char::is_control)
         })

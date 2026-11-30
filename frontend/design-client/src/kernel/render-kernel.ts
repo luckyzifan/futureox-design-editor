@@ -11,7 +11,9 @@ import { FrameResources } from './gpu/frame-resources'
 import { decodeScenePacket, copyScenePacket, CompiledScenePacket } from './gpu/scene-packet'
 import { PreparedPacket, waitForPacket } from './prepared-packet'
 import { canRebuildImageDecoder } from './image-decode-recovery'
+import { decodeHostFontPayload, resolveHostFontPayload, type HostFontSource } from './host-font-resolver'
 import type { DocumentPatch } from '../document-patch'
+export type { HostFontSource } from './host-font-resolver'
 export type NativeSourceIdentity={documentId:string;pageId:string;stageId:string;nodes:number}
 /** Motion registers curve blocks. Native translation releases can reuse
  * blocks held by this receiver, with the inline route for a cold scope. */
@@ -64,7 +66,9 @@ export class RenderKernel {
   get canPrepareConcurrently() { return !!this.preparation }
   get frameResourceHits() { return this.resources.hits }
   get frameResourceBytes() { return this.resources.bytes }
-  constructor(private assets: VectorEngine, private lane: string, private preparation?: PreparationChannel) {
+  private localFontsInstalled = false
+  private remoteLocalFontsInstalled = false
+  constructor(private assets: VectorEngine, private lane: string, private preparation?: PreparationChannel, private hostFonts?: HostFontSource) {
     if(!preparation)assets.bind_frame_scene_scope(crypto.randomUUID())
   }
   /** Native/worker preparation owns documents independently. Only its local
@@ -159,39 +163,72 @@ export class RenderKernel {
       throw markRenderFailure(error, { failureStage: stage })
     }
   }
-  async load_document(value: string) {
+  private applyLocalFontsToAssets(json: string) {
+    const install = (this.assets as { load_local_fonts?(value: string): number }).load_local_fonts
+    if (typeof install !== 'function') return
+    if (this.preparation) this.detachImageDecoder()
+    try {
+      const count = install.call(this.assets, json)
+      this.localFontsInstalled = Number(count) > 0 || (json !== '[]' && json.trim() !== '[]' && count === undefined)
+    } catch {
+      try { install.call(this.assets, '[]') } catch { /* Best-effort reset on malformed optional font payload. */ }
+      this.localFontsInstalled = false
+    }
+  }
+  async load_document(value: string, localFonts?: Uint8Array | string | null) {
     this.documentLoadForked = false
     this.contentOwner={}; this.revision++; this.pendingMutations++; this.pendingPackets.clear(); this.resources.clear()
+    const revision = this.revision, owner = this.contentOwner
     try {
-      await this.call<void>('load_document', [value])
-      await this.installDocumentHostFonts()
+      const resolvedLocalFonts = !this.preparation?.hostFonts
+        ? (localFonts !== undefined ? decodeHostFontPayload(localFonts) : await resolveHostFontPayload(value, this.hostFonts))
+        : undefined
+      if (this.preparation && !this.preparation.hostFonts && (resolvedLocalFonts !== undefined || this.remoteLocalFontsInstalled)) {
+        const remotePayload = resolvedLocalFonts ?? '[]'
+        await this.call<void>('load_document', [value, remotePayload])
+        this.remoteLocalFontsInstalled = remotePayload !== '[]' && remotePayload.trim() !== '[]'
+      } else {
+        await this.call<void>('load_document', [value])
+      }
+      await this.installDocumentHostFonts(revision, owner, resolvedLocalFonts)
     }
     finally { this.pendingMutations-- }
   }
-  /** Each document asks the native lane for its own host faces. A completed
-   * install is not reused: the next document must issue `host_fonts_v1` again
-   * and replace the WASM face table. */
-  private async installDocumentHostFonts(): Promise<void> {
-    if (!this.preparation?.hostFonts) return
+  /** Each document resolves or replaces its own host faces. A completed
+   * install is never reused across document owners: switching documents issues
+   * `host_fonts_v1` (or runs `hostFonts`) again and clears stale WASM faces. */
+  private async installDocumentHostFonts(revision: number, owner: object, resolvedLocalFonts?: string): Promise<void> {
+    if (!this.preparation) {
+      if (this.revision !== revision || this.contentOwner !== owner) return
+      if (resolvedLocalFonts !== undefined) this.applyLocalFontsToAssets(resolvedLocalFonts)
+      else this.applyLocalFontsToAssets('[]')
+      return
+    }
+    if (!this.preparation.hostFonts) return
     try {
       const reply = await this.preparation.request(this.lane, 'host_fonts_v1')
-      const payload = reply.value
-      if (!(payload instanceof Uint8Array) || payload.byteLength > 48 * 1024 * 1024) return
-      const json = new TextDecoder().decode(payload)
-      const install = (this.assets as { load_local_fonts?(value: string): number }).load_local_fonts
-      if (typeof install === 'function') install.call(this.assets, json)
+      if (this.revision !== revision || this.contentOwner !== owner) return
+      const json = reply.value instanceof Uint8Array ? decodeHostFontPayload(reply.value) : undefined
+      if (json !== undefined) {
+        this.applyLocalFontsToAssets(json)
+      } else if (this.localFontsInstalled) {
+        this.applyLocalFontsToAssets('[]')
+      }
     } catch {
-      // Host font discovery is optional fidelity, never a document gate.
+      if (this.localFontsInstalled && this.revision === revision && this.contentOwner === owner) {
+        this.applyLocalFontsToAssets('[]')
+      }
     }
   }
   async load_source_snapshot(token:string):Promise<NativeSourceIdentity> {
     if(this.lane!=='canvas'||!this.preparation||!await this.preparation.supportsNativeSource())throw Error('NATIVE_SOURCE_UNSUPPORTED')
     this.contentOwner={};this.revision++;this.pendingMutations++;this.pendingPackets.clear();this.resources.clear()
+    const revision=this.revision,owner=this.contentOwner
     try {
       const identity=await this.call<NativeSourceIdentity>('load_source_snapshot',[token])
       if(!identity||['documentId','pageId','stageId'].some(key=>typeof identity[key as keyof NativeSourceIdentity]!=='string')||
         !Number.isSafeInteger(identity.nodes)||identity.nodes<1||!this.preparationStateReceipt)throw Error('Invalid native source identity')
-      await this.installDocumentHostFonts()
+      await this.installDocumentHostFonts(revision, owner)
       return identity
     }finally{this.pendingMutations--}
   }

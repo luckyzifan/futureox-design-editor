@@ -116,8 +116,8 @@ type SynchronizedAuthoredProof = { document: DesignDocument; receipt: Preparatio
 const synchronizedAuthored = new Map<RenderLaneName, SynchronizedAuthoredProof>()
 // A fallback is a continuation of the accepted ordered synchronization, not a
 // replay. Bound its lifetime and keep it independent of preview cancellation.
-const documentFallbacks = new Map<number, { resolve: (document: string) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>()
-function capturedDocumentFallback(id: number): Promise<string> {
+const documentFallbacks = new Map<number, { resolve: (fallback: { document: string; localFonts?: string }) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>()
+function capturedDocumentFallback(id: number): Promise<{ document: string; localFonts?: string }> {
   if (documentFallbacks.size >= 8) return Promise.reject(Error('DERIVATION_FALLBACK_BUDGET'))
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => { documentFallbacks.delete(id); reject(Error('DERIVATION_FALLBACK_TIMEOUT')) }, 15000)
@@ -1420,7 +1420,8 @@ self.onmessage = (e) => {
     const pending = documentFallbacks.get(request.id)
     if (pending) {
       documentFallbacks.delete(request.id); clearTimeout(pending.timer)
-      if (typeof request.document === 'string') pending.resolve(request.document)
+      if (typeof request.document === 'string')
+        pending.resolve({ document: request.document, ...(typeof request.localFonts === 'string' ? { localFonts: request.localFonts } : {}) })
       else pending.reject(Error(request.error || 'DERIVATION_FALLBACK_INVALID'))
     }
     return
@@ -1976,7 +1977,7 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
         if (!laneState.deferredInteractionDocument) return
         if(laneState.synchronizedInteractionDocument?.id===laneState.deferredInteractionDocument.id)
           await kernel.apply_document_patch_with_damage(JSON.stringify(documentPatch(laneState.synchronizedInteractionDocument,laneState.deferredInteractionDocument)))
-        else await kernel.load_document(JSON.stringify(laneState.deferredInteractionDocument))
+        else await kernel.load_document(JSON.stringify(laneState.deferredInteractionDocument), laneState.loadedLocalFonts)
         laneState.synchronizedInteractionDocument=laneState.deferredInteractionDocument
         laneState.deferredInteractionDocument = undefined
       }
@@ -2031,7 +2032,9 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
           derivedSource=undefined;derivedImageOwner=undefined;derived=false
           failureAttempts?.observe(error,3)
           loadStage(6, deriveAt, { derivationAdmitted: false, derivationFallback: true, derivationReasonCode: /STALE_SOURCE|STALE_BASE/.test(String(error)) ? 1 : /STALE_TARGET/.test(String(error)) ? 2 : /UNSUPPORTED/.test(String(error)) ? 3 : 4 })
-          request.document = await failureAttempt(11, () => capturedDocumentFallback(request.id))
+          const fallback = await failureAttempt(11, () => capturedDocumentFallback(request.id))
+          request.document = fallback.document
+          request.localFonts = fallback.localFonts
         }
       }
       if(request.sourceSnapshot!==undefined){
@@ -2043,7 +2046,7 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
           laneState.interactionDocument=undefined;laneState.synchronizedInteractionDocument=undefined;laneState.deferredInteractionDocument=undefined
           const at=performance.now(),actual=await kernel.load_source_snapshot(source.token)
           if(actual.documentId!==source.owner.documentId||actual.pageId!==source.pageId||actual.stageId!==source.stageId||actual.nodes!==source.nodes)throw Error('Native source canvas identity mismatch')
-          laneState.sourceSnapshotToken=source.token;laneState.loadedDocument=''
+          laneState.sourceSnapshotToken=source.token;laneState.loadedDocument='';laneState.loadedLocalFonts=undefined
           laneState.loadedDocumentId=actual.documentId;laneState.loadedNodeCount=actual.nodes
           laneState.documentGeneration++;laneState.decodedImageOwner=createDecodedImageOwner()
           invalidateOwnerTileCache();laneState.compiledScene=undefined;paintDamage=undefined
@@ -2072,11 +2075,12 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
         if (derived || request.document !== laneState.loadedDocument || request.documentRevision !== laneState.loadedRevision) {
           const loadAt = performance.now(), forks = kernel.documentForks
           if (!derived) {
-            await kernel.load_document(request.document)
+            await kernel.load_document(request.document, typeof request.localFonts === 'string' ? request.localFonts : undefined)
             nativeImageDecoderFork = kernel.lastDocumentLoadWasForked
           }
           loadStage(3, loadAt, { documentFork: kernel.documentForks > forks })
           laneState.loadedDocument = derivedSource?.json ?? request.document ?? ''
+          laneState.loadedLocalFonts = derived ? lanes.get('canvas').loadedLocalFonts : (typeof request.localFonts === 'string' ? request.localFonts : undefined)
           laneState.compiledScene = undefined
           paintDamage = undefined
         }

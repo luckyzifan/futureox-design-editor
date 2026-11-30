@@ -2083,11 +2083,13 @@ mod wasm {
         /// drops the previous document's faces. The authored font table is
         /// unchanged, so save and Sketch export keep the source names.
         pub fn load_local_fonts(&mut self, resources: &str) -> Result<u32, JsValue> {
-            self.inner
-                .fonts
-                .install_local_fonts_json(resources)
+            let count = self
+                .inner
+                .install_local_fonts(resources)
                 .map(|count| count as u32)
-                .map_err(|error| JsValue::from_str(&error))
+                .map_err(|error| JsValue::from_str(&error))?;
+            self.component_updates.clear();
+            Ok(count)
         }
         pub fn load_document(&mut self, json: &str) -> Result<(), JsValue> {
             self.inner
