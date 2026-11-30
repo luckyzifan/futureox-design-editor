@@ -5090,7 +5090,63 @@ impl Painter<'_> {
                 }
             }
         }
+        // The shared export resolver keeps ties-even. An even half of the four
+        // byte-filtered passes, 74.5 at (151, 125), then stays on 74 while the
+        // desktop sample is 75. Odd halves such as 7.5 at (148, 73) already
+        // agree, so only the disagreeing opaque blocks are rewritten.
+        self.lift_projected_inset_average(layers, rect);
         Ok(())
+    }
+
+    fn lift_projected_inset_average(&self, layers: &mut [Surface; 4], silhouette: Rect) {
+        let layer = layers[0].rect;
+        if layers.iter().any(|surface| surface.rect != layer) || silhouette.empty() {
+            return;
+        }
+        let mut y = silhouette.y - silhouette.y.rem_euclid(2);
+        let y_end = silhouette.bottom();
+        let x_begin = silhouette.x - silhouette.x.rem_euclid(2);
+        let x_end = silhouette.right();
+        while y + 1 < y_end {
+            let mut x = x_begin;
+            while x + 1 < x_end {
+                if let Some(color) = Self::inset_export_lift(layers, x, y) {
+                    let pixel = Pixel::rgba(
+                        f32::from(color[0]) / 255.,
+                        f32::from(color[1]) / 255.,
+                        f32::from(color[2]) / 255.,
+                        f32::from(color[3]) / 255.,
+                    );
+                    for sample in 0..4 {
+                        for (dx, dy) in [(0_i32, 0_i32), (1, 0), (0, 1), (1, 1)] {
+                            let index = layers[sample].rect.index(x + dx, y + dy).expect("inset export block");
+                            layers[sample].pixels[index] = pixel;
+                        }
+                    }
+                }
+                x += 2;
+            }
+            y += 2;
+        }
+    }
+
+    fn inset_export_lift(layers: &[Surface; 4], x: i32, y: i32) -> Option<[u8; 4]> {
+        let mut stored = [[Pixel::default(); 4]; 4];
+        let mut first = None;
+        let mut mixed = false;
+        for sample in 0..4 {
+            for (corner, (dx, dy)) in [(0_i32, 0_i32), (1, 0), (0, 1), (1, 1)].into_iter().enumerate() {
+                let Some(index) = layers[sample].rect.index(x + dx, y + dy) else { return None };
+                let pixel = layers[sample].pixels[index];
+                if pixel.0[3] != 1. { return None; }
+                mixed |= first.is_some_and(|seen: Pixel| seen != pixel);
+                first.get_or_insert(pixel);
+                stored[sample][corner] = pixel;
+            }
+        }
+        if !mixed { return None; }
+        let planes = stored.map(|plane| plane.map(|pixel| pixel.straight_rgba8()));
+        crate::fidelity::lift_opaque_inset_sample(planes)
     }
 
     fn rasterize_bundle(&mut self, contours: &[Contour], limit: Rect, even_odd: bool) -> Result<AccountedSamples, String> {
