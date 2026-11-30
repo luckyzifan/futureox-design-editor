@@ -1,15 +1,8 @@
-import areaWgsl from '../../../../../design-studio/crates/design-kernel/shaders/area.wgsl?raw'
+import sampleCoverageWgsl from '../../../../../design-studio/crates/design-kernel/shaders/sample-coverage.wgsl?raw'
 
-/** Keep the existing sample classification verbatim. The hypothesis is only
- * that excluding unused analytic coverage routines/private storage may reduce
- * shader resource pressure; fewer registers or faster GPU work is unproven. */
-const bitsEnd = areaWgsl.indexOf('fn cvAxis(')
-const samplesStart = areaWgsl.indexOf('// Exact binary64 ordering')
-const samplesEnd = areaWgsl.indexOf('fn areaCoverage(')
-if (bitsEnd < 0 || samplesStart < bitsEnd || samplesEnd < samplesStart)
-  throw Error('Unexpected shared sample coverage shader boundaries')
-
-export const sampleCoverageKernelWgsl=areaWgsl.slice(0,bitsEnd)+areaWgsl.slice(samplesStart,samplesEnd)
+/** Sampled interval classification without analytic coverage64 routines or
+ * module-scope private scratch arrays (`cvWords[35]`). */
+export const sampleCoverageKernelWgsl = sampleCoverageWgsl
 export const sampleOnlyAreaShaderWgsl = sampleCoverageKernelWgsl + `
 struct AreaParams { values:array<vec4<f32>,64> }
 @group(0) @binding(0) var<uniform> params:AreaParams;
