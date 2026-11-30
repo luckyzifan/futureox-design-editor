@@ -177,7 +177,9 @@ struct TaskList {
 #[serde(deny_unknown_fields)]
 struct Empty {}
 
-pub(crate) async fn migrate(connection: &mut SqliteConnection) -> Result<()> {
+pub(crate) async fn migrate(
+    connection: &mut SqliteConnection,
+) -> std::result::Result<(), sqlx::Error> {
     for sql in [
         "CREATE TABLE automation_config(id INTEGER PRIMARY KEY CHECK(id=1),audit_enabled INTEGER NOT NULL CHECK(audit_enabled IN(0,1)),retention_days INTEGER NOT NULL CHECK(retention_days BETWEEN 1 AND 90),max_audit_entries INTEGER NOT NULL CHECK(max_audit_entries BETWEEN 100 AND 10000),preferred_scope TEXT NOT NULL CHECK(preferred_scope IN('read','write')),updated_at INTEGER NOT NULL)",
         "INSERT INTO automation_config VALUES(1,1,30,1000,'read',0)",
@@ -186,16 +188,15 @@ pub(crate) async fn migrate(connection: &mut SqliteConnection) -> Result<()> {
         "CREATE TABLE automation_tasks(id TEXT PRIMARY KEY CHECK(length(id) BETWEEN 1 AND 128),method TEXT NOT NULL CHECK(length(method)<=100),document_id TEXT CHECK(length(document_id)<=256),session INTEGER,revision INTEGER,status TEXT NOT NULL CHECK(status IN('queued','running','needs_input','completed','failed','cancelled','interrupted')),code TEXT CHECK(length(code)<=64),duration_ms INTEGER CHECK(duration_ms BETWEEN 0 AND 86400000),scope TEXT CHECK(scope IN('read','write')),created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL)",
         "CREATE INDEX automation_tasks_time ON automation_tasks(updated_at,id)",
     ] {
-        sqlx::query(sql)
-            .execute(&mut *connection)
-            .await
-            .map_err(db)?;
+        sqlx::query(sql).execute(&mut *connection).await?;
     }
     Ok(())
 }
 /// Runs inside the workspace migration transaction and preserves cursor IDs,
 /// including the AUTOINCREMENT high-water mark of an empty, pruned audit.
-pub(crate) async fn migrate_edits(connection: &mut SqliteConnection) -> Result<()> {
+pub(crate) async fn migrate_edits(
+    connection: &mut SqliteConnection,
+) -> std::result::Result<(), sqlx::Error> {
     for sql in [
         "CREATE TABLE automation_audit_v5(id INTEGER PRIMARY KEY AUTOINCREMENT,event TEXT NOT NULL CHECK(event IN('grant','revoke','execute','edit')),method TEXT CHECK(length(method)<=100),request_id TEXT CHECK(length(request_id)<=128),document_id TEXT CHECK(length(document_id)<=256),session INTEGER,revision INTEGER,status TEXT NOT NULL CHECK(status IN('succeeded','failed','cancelled','unknown')),code TEXT CHECK(length(code)<=64),duration_ms INTEGER CHECK(duration_ms BETWEEN 0 AND 86400000),scope TEXT CHECK(scope IN('read','write')),created_at INTEGER NOT NULL,source TEXT CHECK(source IN('user','automation')),summary TEXT CHECK(length(summary)<=200))",
         "INSERT INTO automation_audit_v5(id,event,method,request_id,document_id,session,revision,status,code,duration_ms,scope,created_at) SELECT id,event,method,request_id,document_id,session,revision,status,code,duration_ms,scope,created_at FROM automation_audit",
@@ -206,10 +207,7 @@ pub(crate) async fn migrate_edits(connection: &mut SqliteConnection) -> Result<(
         "CREATE INDEX automation_audit_time ON automation_audit(created_at)",
         "CREATE INDEX automation_audit_document_source ON automation_audit(document_id,source,id DESC)",
     ] {
-        sqlx::query(sql)
-            .execute(&mut *connection)
-            .await
-            .map_err(db)?;
+        sqlx::query(sql).execute(&mut *connection).await?;
     }
     Ok(())
 }

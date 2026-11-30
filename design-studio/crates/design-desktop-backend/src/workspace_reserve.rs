@@ -17,6 +17,23 @@ fn reserve_path(database: &Path) -> PathBuf {
     database.with_file_name(name)
 }
 
+fn reserve_staging_path(database: &Path) -> PathBuf {
+    let mut name = std::ffi::OsString::from(".");
+    name.push(database.file_name().expect("validated workspace filename"));
+    name.push(".reopen-space-v1.tmp");
+    database.with_file_name(name)
+}
+
+pub(super) fn clean_staging(database: &Path) {
+    let staging = reserve_staging_path(database);
+    if fs::symlink_metadata(&staging)
+        .ok()
+        .is_some_and(|meta| meta.is_file() && !meta.file_type().is_symlink())
+    {
+        let _ = fs::remove_file(&staging);
+    }
+}
+
 fn sibling(database: &Path, suffix: &str) -> PathBuf {
     let mut name = std::ffi::OsString::from(database.file_name().expect("validated workspace filename"));
     name.push(suffix);
@@ -89,6 +106,7 @@ fn volume_exhausted(database: &Path) -> Option<bool> {
 pub(super) fn replenish(database: &Path) -> bool {
     let path = reserve_path(database);
     if verified_reserve(database, &path) {
+        clean_staging(database);
         return true;
     }
     if !matches!(fs::symlink_metadata(&path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
@@ -96,13 +114,43 @@ pub(super) fn replenish(database: &Path) -> bool {
     {
         return false;
     }
-    // Atomic creation stages fully allocated bytes before publishing the reserve.
-    // The absent-target path never replaces an existing entry.
+    clean_staging(database);
+    let staging = reserve_staging_path(database);
+    if !matches!(
+        fs::symlink_metadata(&staging),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound
+    ) {
+        return false;
+    }
+    // Atomic creation stages fully allocated bytes in a database-specific temp
+    // before publishing via hard_link. An absent-target link never replaces an
+    // existing entry, and an interrupted staging file is cleaned on reopen.
     let mut bytes = vec![0; RESERVE_BYTES];
     let marker = marker(database);
     bytes[RESERVE_BYTES - marker.len()..].copy_from_slice(marker.as_bytes());
-    if crate::storage::atomic_write(&path, &bytes, None, RESERVE_BYTES).is_err() {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let written = options.open(&staging).and_then(|mut file| {
+        use std::io::Write;
+        file.write_all(&bytes)?;
+        file.sync_all()
+    });
+    if written.is_err() {
+        let _ = fs::remove_file(&staging);
         return false;
+    }
+    let linked = fs::hard_link(&staging, &path);
+    let _ = fs::remove_file(&staging);
+    if linked.is_err() {
+        return false;
+    }
+    if let Some(parent) = database.parent() {
+        let _ = crate::storage::sync_directory(parent);
     }
     verified_reserve(database, &path)
 }
@@ -231,6 +279,40 @@ pub(super) fn acquire(database: &Path) -> Option<fs::File> {
         replenish(database);
         hold_shared(database)
     })
+}
+
+pub(super) fn still_held(database: &Path, held: &fs::File) -> bool {
+    let path = reserve_path(database);
+    let (Ok(opened), Ok(current)) = (held.metadata(), fs::symlink_metadata(&path)) else {
+        return false;
+    };
+    if !regular_reserve(&opened) || !regular_reserve(&current) {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if opened.dev() != current.dev() || opened.ino() != current.ino() {
+            return false;
+        }
+    }
+    #[cfg(windows)]
+    {
+        let Some(opened_handle) = held
+            .try_clone()
+            .ok()
+            .and_then(|cloned| same_file::Handle::from_file(cloned).ok())
+        else {
+            return false;
+        };
+        let Some(current_handle) = same_file::Handle::from_path(&path).ok() else {
+            return false;
+        };
+        if opened_handle != current_handle {
+            return false;
+        }
+    }
+    true
 }
 
 fn hold_shared(database: &Path) -> Option<fs::File> {

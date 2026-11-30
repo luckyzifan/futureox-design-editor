@@ -70,9 +70,9 @@ fn db(error: sqlx::Error) -> BackendError {
             "WORKSPACE_STORAGE_FULL",
             format!("Local document storage is full; this change was not written and the last committed revision is unchanged: {error}"),
         )
-    } else if primary == Some(8) {
-        // A readonly write is a known rejection. Generic I/O errors keep
-        // the existing outcome-reconciliation path.
+    } else if matches!(primary, Some(8 | 14)) {
+        // A readonly or unopenable write target is a known rejection. Generic
+        // I/O errors keep the existing outcome-reconciliation path.
         (
             "WORKSPACE_WRITE_FAILED",
             format!("Local document storage could not be written; this change was not written and the last committed revision is unchanged: {error}"),
@@ -284,15 +284,93 @@ pub(crate) fn prepare_database_file(path: &Path) -> Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         create.mode(0o600);
     }
+    let write_denied = |context: &str, error: std::io::Error| {
+        if matches!(
+            error.kind(),
+            std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+        ) || error.raw_os_error() == Some(30)
+        {
+            BackendError::new(
+                "WORKSPACE_WRITE_FAILED",
+                format!(
+                    "{context}; this change was not written and the last committed revision is unchanged: {error}"
+                ),
+            )
+        } else {
+            BackendError::io(context, error)
+        }
+    };
     match create.open(path) {
         Ok(file) => {
             file.sync_all()
-                .map_err(|e| BackendError::io("Cannot sync workspace file", e))?;
+                .map_err(|e| write_denied("Cannot sync workspace file", e))?;
         }
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(BackendError::io("Cannot create private workspace", error)),
+        Err(error) => return Err(write_denied("Cannot create private workspace", error)),
     }
     Ok(())
+}
+
+/// True only when a crashed writer left a hot rollback journal or an unindexed
+/// WAL (`-wal` without `-shm`) and the main database header is not an unrelated
+/// or future-schema file. Allowing a writable preflight in that narrow case
+/// lets SQLite roll back the hot journal or rebuild `-shm` instead of failing
+/// permanently under `SQLITE_OPEN_READONLY`.
+fn needs_writable_journal_recovery(path: &Path) -> Result<bool> {
+    const SQLITE_MAGIC: &[u8; 16] = b"SQLite format 3\0";
+    const ROLLBACK_JOURNAL_MAGIC: [u8; 8] = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
+    let file_name = match path.file_name() {
+        Some(name) => name.to_string_lossy(),
+        None => return Ok(false),
+    };
+    let journal = path.with_file_name(format!("{file_name}-journal"));
+    let wal = path.with_file_name(format!("{file_name}-wal"));
+    let shm = path.with_file_name(format!("{file_name}-shm"));
+    let has_journal = fs::symlink_metadata(&journal)
+        .ok()
+        .is_some_and(|m| m.is_file() && !m.file_type().is_symlink());
+    let has_unindexed_wal = fs::symlink_metadata(&wal)
+        .ok()
+        .is_some_and(|m| m.is_file() && !m.file_type().is_symlink())
+        && !shm.exists();
+    if !has_journal && !has_unindexed_wal {
+        return Ok(false);
+    }
+    let mut db_file = crate::storage::open_read_no_follow(path)
+        .map_err(|e| BackendError::io("Cannot inspect workspace header", e))?;
+    let mut header = [0u8; 100];
+    let mut read_len = 0usize;
+    while read_len < header.len() {
+        match std::io::Read::read(&mut db_file, &mut header[read_len..]) {
+            Ok(0) => break,
+            Ok(n) => read_len += n,
+            Err(error) => return Err(BackendError::io("Cannot read workspace header", error)),
+        }
+    }
+    if read_len == 0 {
+        return Ok(true);
+    }
+    if read_len >= 100 && &header[..16] == SQLITE_MAGIC {
+        let user_version = i32::from_be_bytes(header[60..64].try_into().unwrap()) as i64;
+        if !(0..=SCHEMA_VERSION).contains(&user_version) {
+            return Err(BackendError::new(
+                "WORKSPACE_FUTURE_SCHEMA",
+                "Unsupported workspace schema; database retained",
+            ));
+        }
+        return Ok(true);
+    }
+    if has_journal
+        && let Ok(mut jf) = crate::storage::open_read_no_follow(&journal)
+    {
+        let mut jmagic = [0u8; 8];
+        if std::io::Read::read_exact(&mut jf, &mut jmagic).is_ok()
+            && jmagic == ROLLBACK_JOURNAL_MAGIC
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 enum StartupMode {
@@ -454,15 +532,67 @@ impl WorkspaceStore {
         if matches!(mode, StartupMode::Immutable) {
             return Self::open_immutable(path, options).await;
         }
+        if matches!(mode, StartupMode::Writable) {
+            let clean_db = path.to_path_buf();
+            let _ = tokio::task::spawn_blocking(move || reserve::clean_staging(&clean_db)).await;
+        }
         // Read-only preflight precedes journal-mode changes, including future DBs.
-        let preflight = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect_with(options.clone().read_only(true))
-            .await
-            .map_err(preflight_connect)?;
-        let version = Self::inspect(&preflight).await;
-        preflight.close().await;
-        let version = version?;
+        let ro_result = async {
+            let preflight = SqlitePoolOptions::new()
+                .max_connections(1)
+                .connect_with(options.clone().read_only(true))
+                .await
+                .map_err(preflight_connect)?;
+            let version = Self::inspect(&preflight).await;
+            preflight.close().await;
+            version
+        }
+        .await;
+        let version = match ro_result {
+            Ok(version) => version,
+            Err(ro_error) if matches!(mode, StartupMode::Writable) => {
+                let check_path = path.to_path_buf();
+                let recover = tokio::task::spawn_blocking(move || {
+                    needs_writable_journal_recovery(&check_path)
+                })
+                .await
+                .map_err(|error| {
+                    BackendError::new(
+                        "WORKSPACE_ERROR",
+                        format!("Workspace journal recovery check failed: {error}"),
+                    )
+                })??;
+                if !recover {
+                    return Err(ro_error);
+                }
+                let rw_result = async {
+                    let preflight = SqlitePoolOptions::new()
+                        .max_connections(1)
+                        .connect_with(options.clone())
+                        .await
+                        .map_err(preflight_connect)?;
+                    let version = Self::inspect(&preflight).await;
+                    preflight.close().await;
+                    version
+                }
+                .await;
+                match rw_result {
+                    Ok(version) => version,
+                    Err(rw_error)
+                        if matches!(
+                            rw_error.code,
+                            "WORKSPACE_STORAGE_FULL"
+                                | "WORKSPACE_FUTURE_SCHEMA"
+                                | "WORKSPACE_CORRUPT"
+                        ) =>
+                    {
+                        return Err(rw_error);
+                    }
+                    Err(_) => return Err(ro_error),
+                }
+            }
+            Err(error) => return Err(error),
+        };
         if matches!(mode, StartupMode::ReadOnly) {
             return Self::finish_readonly(path, options.read_only(true), version).await;
         }
@@ -674,14 +804,14 @@ impl WorkspaceStore {
                 .map_err(migration_step)?;
         }
         if version < 4 {
-            crate::automation::migrate(&mut tx).await.map_err(migration_failure)?;
+            crate::automation::migrate(&mut tx).await.map_err(migration_step)?;
             sqlx::query("PRAGMA user_version=4")
                 .execute(&mut *tx)
                 .await
                 .map_err(migration_step)?;
         }
         if version < 5 {
-            crate::automation::migrate_edits(&mut tx).await.map_err(migration_failure)?;
+            crate::automation::migrate_edits(&mut tx).await.map_err(migration_step)?;
             sqlx::query("PRAGMA user_version=5")
                 .execute(&mut *tx)
                 .await
@@ -702,6 +832,17 @@ impl WorkspaceStore {
                 sqlx::query(sql).execute(&mut *tx).await.map_err(migration_step)?;
             }
         }
+        if sqlx::query("PRAGMA foreign_key_check")
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(migration_step)?
+            .is_some()
+        {
+            return Err(BackendError::new(
+                "WORKSPACE_MIGRATION",
+                "Workspace upgrade did not finish; foreign-key integrity failed and the previous schema and documents are unchanged.",
+            ));
+        }
         tx.commit().await.map_err(migration_step)
     }
     pub(crate) async fn automation_pool(&self) -> SqlitePool {
@@ -718,7 +859,12 @@ impl WorkspaceStore {
         let started = self.sqlite().await.begin_with("BEGIN IMMEDIATE").await;
         match started {
             Ok(tx) => Ok(tx),
-            Err(error) if matches!(error, sqlx::Error::InvalidSavePointStatement) => {
+            Err(error)
+                if matches!(error, sqlx::Error::InvalidSavePointStatement)
+                    || error
+                        .as_database_error()
+                        .is_some_and(|e| e.message().contains("within a transaction")) =>
+            {
                 self.reconnect_writable().await?;
                 self.sqlite().await.begin_with("BEGIN IMMEDIATE").await.map_err(db)
             }
@@ -790,13 +936,23 @@ impl WorkspaceStore {
         if self.read_only {
             return Err(no_reopen_reserve());
         }
-        if self
+        let cloned = self
             .reserve
             .lock()
             .map_err(|_| reserve_poisoned())?
-            .is_some()
-        {
-            return Ok(());
+            .as_ref()
+            .and_then(|file| file.try_clone().ok());
+        if let Some(held) = cloned {
+            let database = self.database.clone();
+            let valid = tokio::task::spawn_blocking(move || reserve::still_held(&database, &held))
+                .await
+                .unwrap_or(false);
+            if valid {
+                return Ok(());
+            }
+            if let Ok(mut slot) = self.reserve.lock() {
+                *slot = None;
+            }
         }
         let database = self.database.clone();
         let held = tokio::task::spawn_blocking(move || reserve::acquire(&database))

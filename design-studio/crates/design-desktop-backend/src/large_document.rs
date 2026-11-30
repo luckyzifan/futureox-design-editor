@@ -47,15 +47,13 @@ fn issue(error: impl std::fmt::Display) -> BackendError {
     BackendError::new("LARGE_DOCUMENT_ERROR", error.to_string())
 }
 fn save_io(error: io::Error) -> BackendError {
+    let full = crate::is_storage_full_io(&error) || matches!(error.raw_os_error(), Some(112 | 122));
     // Cancellation and checkpoint-budget errors are not storage failures.
     if error.kind() == io::ErrorKind::InvalidData
-        || (error.kind() == io::ErrorKind::Other
-            && !matches!(error.raw_os_error(), Some(28 | 112 | 122)))
+        || (error.kind() == io::ErrorKind::Other && !full)
     {
         return issue(error);
     }
-    let full = error.kind() == io::ErrorKind::StorageFull
-        || matches!(error.raw_os_error(), Some(28 | 112 | 122));
     if full {
         BackendError::new(
             "SOURCE_STORAGE_FULL",
@@ -1584,6 +1582,13 @@ fn load_checkpoint(
                 result => result?,
             };
         }
+        let opening_temp = directory.join("opening-material.next");
+        if fs::symlink_metadata(&opening_temp)
+            .ok()
+            .is_some_and(|meta| meta.is_file() && !meta.file_type().is_symlink())
+        {
+            let _ = fs::remove_file(&opening_temp);
+        }
         Ok(CheckpointLoad::Ready(Session {
             version: checkpoint.version,
             owner: checkpoint.owner,
@@ -1646,7 +1651,27 @@ fn persist(s: &Session) -> Result<Option<&'static str>> {
     }
     let temporary = s.directory.join("journal.next");
     let final_path = s.directory.join("journal.json");
-    let staged = File::create(&temporary).map_err(save_io)?;
+    match fs::symlink_metadata(&temporary) {
+        Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() => {
+            fs::remove_file(&temporary).map_err(save_io)?;
+        }
+        Ok(_) => {
+            return Err(BackendError::new(
+                "SOURCE_WRITE_FAILED",
+                "Source working copy was not written because the staging path is not a regular file. The original file and the last consistent copy are unchanged",
+            ));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(save_io(error)),
+    }
+    let mut staged_options = OpenOptions::new();
+    staged_options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        staged_options.mode(0o600);
+    }
+    let staged = staged_options.open(&temporary).map_err(save_io)?;
     let result = (|| {
         let mut file = CheckpointWriter::new(BufWriter::new(staged));
         serde_json::to_writer(&mut file, &metadata).map_err(checkpoint_io)?;
@@ -2498,14 +2523,21 @@ mod tests {
         let mut archive=zip::ZipArchive::new(File::open(output).unwrap()).unwrap();assert_eq!(archive.len(),3);
         let mut bytes=Vec::new();archive.by_name("pages/p.json").unwrap().read_to_end(&mut bytes).unwrap();
         let final_page:Value=serde_json::from_slice(&bytes).unwrap();
-        // The existing compatibility exporter adds its stable identity marker
-        // on the first layout edit. Removing layout must remove only the layout
-        // semantics; neither opaque source data nor that identity is discarded.
-        let mut expected=page;expected["layers"][0]["userInfo"]=json!({"com.futureox.design-kernel":{"originalId":"n"}});
-        assert_eq!(final_page,expected);
+        // Native Sketch groupLayout represents unwrapped default-aligned stacks
+        // without injecting kernel userInfo. Removing layout restores the exact
+        // authored layer while retaining opaque source fields, and re-adding
+        // layout saves cleanly again.
+        assert_eq!(final_page,page);
         let undo=call(&f,&without,"large.undo",json!({"requestId":"undo-remove"}));
         let redo=call(&f,&undo,"large.redo",json!({"requestId":"redo-remove"}));
         let read=call(&f,&redo,"large.read",json!({"key":key}));assert_eq!(serde_json::from_str::<Value>(read["json"].as_str().unwrap()).unwrap(),node);
+        call(&f,&redo,"large.scene",json!({"key":key}));
+        let saved_again=call(&f,&redo,"large.sceneCommit",json!({"key":key,"json":json!({"n":{"patch":{"layout":{"mode":"vertical","gap":8,"padding":[4,4,4,4]}}}}).to_string(),"requestId":"layout-add-again"}));
+        let output_again=f.root.join("layout-readded.sketch");call(&f,&saved_again,"large.export",json!({"path":output_again}));
+        let mut archive_again=zip::ZipArchive::new(File::open(output_again).unwrap()).unwrap();assert_eq!(archive_again.len(),3);
+        let mut bytes_again=Vec::new();archive_again.by_name("pages/p.json").unwrap().read_to_end(&mut bytes_again).unwrap();
+        let readded_page:Value=serde_json::from_slice(&bytes_again).unwrap();
+        assert_eq!(readded_page["layers"][0]["unknown"],page["layers"][0]["unknown"]);
     }
     #[test]
     fn scene_scale_updates_only_frame_when_source_points_exceed_fragment_budget() {
