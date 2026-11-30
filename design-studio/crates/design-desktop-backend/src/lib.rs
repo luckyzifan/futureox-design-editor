@@ -43,7 +43,24 @@ pub const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_RECOVERIES: usize = 16;
 pub(crate) const MAX_PATH_BYTES: usize = 32 * 1024;
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub(crate) fn is_storage_full_io(error: &std::io::Error) -> bool {
+    if error.kind() == std::io::ErrorKind::StorageFull {
+        return true;
+    }
+    match error.raw_os_error() {
+        // POSIX ENOSPC (28); platform quota/disk-full codes below.
+        Some(28) => true,
+        #[cfg(target_os = "macos")]
+        Some(69) => true, // EDQUOT on macOS/BSD
+        #[cfg(target_os = "linux")]
+        Some(122) => true, // EDQUOT on Linux
+        #[cfg(windows)]
+        Some(39 | 112) => true, // ERROR_HANDLE_DISK_FULL | ERROR_DISK_FULL
+        _ => false,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackendError {
     pub code: &'static str,
     pub message: String,
@@ -66,13 +83,97 @@ impl BackendError {
     pub(crate) fn io(context: &str, error: std::io::Error) -> Self {
         // A full volume is a storage failure, not an unknown I/O fault. The
         // desktop maps this code to the explicit "not written" notice.
-        if error.kind() == std::io::ErrorKind::StorageFull || error.raw_os_error() == Some(28) {
+        if is_storage_full_io(&error) {
             return Self::new(
                 "WORKSPACE_STORAGE_FULL",
                 format!("{context}. This change was not written and the last committed revision is unchanged: {error}"),
             );
         }
         Self::new("IO_ERROR", format!("{context}: {error}"))
+    }
+
+    /// Machine-readable fault family so callers can distinguish storage exhaustion,
+    /// CAS conflicts, permission denials, contention, migrations, and I/O errors.
+    pub fn kind(&self) -> &'static str {
+        match self.code {
+            "WORKSPACE_STORAGE_FULL"
+            | "SOURCE_STORAGE_FULL"
+            | "WORKSPACE_FULL"
+            | "RECOVERY_LIMIT"
+            | "CATALOG_FULL"
+            | "CATALOG_TOO_LARGE"
+            | "PLUGIN_STORAGE_LIMIT" => "insufficient_storage",
+            "WORKSPACE_CONFLICT" | "WORKSPACE_MUTATION_CONFLICT" | "CONFLICT" => "cas_conflict",
+            "READ_ONLY" | "STALE_DIRECTORY" => "permission_denied",
+            "WORKSPACE_BUSY" | "PLUGIN_STORAGE_BUSY" | "BUSY" => "busy",
+            "WORKSPACE_MIGRATION" => "schema_migration",
+            "WORKSPACE_FUTURE_SCHEMA" | "CATALOG_FUTURE_SCHEMA" => "unsupported_schema",
+            "WORKSPACE_CORRUPT" | "CATALOG_CORRUPT" | "INVALID_RECOVERY" => "corrupt_storage",
+            "WORKSPACE_WRITE_FAILED"
+            | "SOURCE_WRITE_FAILED"
+            | "IO_ERROR"
+            | "WORKSPACE_ERROR"
+            | "WORKSPACE_UNAVAILABLE"
+            | "CATALOG_ERROR"
+            | "CATALOG_UNAVAILABLE"
+            | "AUTOMATION_STORAGE_ERROR"
+            | "PLUGIN_STORAGE_FAILED" => "io_error",
+            "WORKSPACE_NOT_FOUND" | "NOT_FOUND" | "FONT_NOT_FOUND" => "not_found",
+            "WORKSPACE_DELETED" => "deleted",
+            "DOCUMENT_TOO_LARGE" | "FRAME_TOO_LARGE" | "DOCUMENT_RESOURCE_LIMIT" => {
+                "payload_too_large"
+            }
+            "INVALID_REQUEST"
+            | "INVALID_JSON"
+            | "INVALID_DOCUMENT"
+            | "INVALID_PATH"
+            | "FONT_INVALID"
+            | "PLUGIN_STORAGE_INVALID"
+            | "UNKNOWN_METHOD" => "invalid_request",
+            "CANCELLED" => "cancelled",
+            _ => "operation_failed",
+        }
+    }
+
+    /// HTTP-equivalent status code aligned with `kind()` for structured diagnostics.
+    pub fn http_status(&self) -> u16 {
+        match self.kind() {
+            "insufficient_storage" => 507,
+            "cas_conflict" | "deleted" => 409,
+            "permission_denied" => 403,
+            "busy" => 503,
+            "not_found" => 404,
+            "payload_too_large" => 413,
+            "invalid_request" => 400,
+            "unsupported_schema" => 422,
+            "cancelled" => 408,
+            _ => 500,
+        }
+    }
+
+    /// True only when transient contention prevented execution and an identical
+    /// request (preserving `mutationId` / `expectedRevision`) may be retried.
+    pub fn retryable(&self) -> bool {
+        matches!(self.code, "WORKSPACE_BUSY" | "PLUGIN_STORAGE_BUSY" | "BUSY")
+    }
+
+    /// Failed backend operations never claim durable persistence.
+    pub fn persisted(&self) -> bool {
+        false
+    }
+}
+
+impl Serialize for BackendError {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut state = serializer.serialize_struct("BackendError", 6)?;
+        state.serialize_field("code", &self.code)?;
+        state.serialize_field("kind", &self.kind())?;
+        state.serialize_field("httpStatus", &self.http_status())?;
+        state.serialize_field("retryable", &self.retryable())?;
+        state.serialize_field("persisted", &self.persisted())?;
+        state.serialize_field("message", &self.message)?;
+        state.end()
     }
 }
 
@@ -148,6 +249,7 @@ impl Backend {
             "WORKSPACE_STORAGE_FULL" => "WORKSPACE_STORAGE_FULL",
             "WORKSPACE_WRITE_FAILED" => "WORKSPACE_WRITE_FAILED",
             "WORKSPACE_MIGRATION" => "WORKSPACE_MIGRATION",
+            "WORKSPACE_BUSY" => "WORKSPACE_BUSY",
             _ => "WORKSPACE_ERROR",
         });
         self
