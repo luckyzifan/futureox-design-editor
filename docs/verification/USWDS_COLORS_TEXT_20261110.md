@@ -157,3 +157,26 @@ Real layers from `uswds-colors.sketch` (`64ae57e92d8500e003334f5cdaeab37089af5d4
 The 952-page analytic sweep on this baseline, before this span change, was colors-page text 638/475258 pixels with delta > 16 (0.134% of that neighborhood, 0.0052% of the 3193×3821 artboard, max 59). That is under the historical >16/255 on >1% line. The sweep was not repeated after the span change; those oracle nodes have no run color and do not take this path. Thresholds were not raised. Figma-profile outline sampling is unchanged (`50v` Figma delta > 0 remains 127/264).
 
 Not run: wasm32 (FreeType is not linked there, so that build still keeps outlines), a hardware WebGPU readback, Electron, Metal, and the full artboard against a Sketch page export.
+
+## 2026-11-30 Quartz hyphen pairs
+
+Baseline `b9dbd144ff3518612ababbc482742d20da8bab22`. Linux x86_64, CPU analytic, Poppler 24.02.0 `pdftoppm -r 72`. No `/dev/dri`, no Metal.
+
+The 952 text matrices still had a horizontal residual: Public Sans Regular hyphen–1 was 16 design units left of the Quartz advance (GPOS kern -151, PDF TJ 68, effective kern -135), and hyphen–7 was 12 design units left (GPOS -232, PDF TJ 110.5, effective kern -220). Centered labels that contain those pairs sat up to 0.048px off the text matrix. Same command as the 2026-11-29 sweep, before this change: colors-page text 638/475258 pixels with channel delta > 16 (0.0052% of the 3193×3821 artboard, max 59).
+
+Sketch line-box layout now adds those two design-unit gaps for `PublicSans-Regular` only. Figma line metrics are unchanged. After the change, same crops and the same sweep:
+
+| Check | Before | After |
+| --- | ---: | ---: |
+| 952 text matrices, max baseline error | 0 | 0 |
+| 952 text matrices, max x error | 0.048 | 0 |
+| Analytic `50v` / `Old` / column / changed / Indigo / two-run column, delta > 0 | 0 | 0 |
+| Colors-page pixels with delta > 16 | 638 / 475258 | 467 / 475258 |
+| Artboard share | 0.0052% | 0.0038% |
+| Max channel delta | 59 | 53 |
+
+`gray-cool-70` moved from a 12-unit hyphen gap onto the Quartz gap and its remaining error is the older 1-unit advance leak; that crop's over-16 count rose from 20 to 36 while the page total fell. Thresholds were not raised.
+
+Electron on this machine, `--core-cpu-only`, opened the public `uswds-colors.sketch` on the CPU surface (`CPU · 70 ms · 195 图层`, raster profile analytic). Imported labels still store `fontId` `default` until a host face is substituted, so that window is not the Public Sans pair measurement.
+
+Not run: wasm32, hardware WebGPU, Metal, and the full artboard against a Sketch page export.
