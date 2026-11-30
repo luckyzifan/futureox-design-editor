@@ -63,6 +63,14 @@ test('weave schemas follow the public parameter list without inventing fileKey',
   }
   for (const [name, fields] of Object.entries(required)) assert.deepEqual(byName(name).inputSchema.required, fields, name)
   assert.deepEqual(Object.keys(byName('weave_list_tools').inputSchema.properties).sort(), ['search', 'sessionId'])
+  assert.equal(byName('weave_list_tools').inputSchema.additionalProperties, false)
+  assert.equal(byName('weave_list_tools').inputSchema.properties.search.type, 'string')
+  assert.equal(byName('weave_list_tools').inputSchema.properties.search.maxLength, undefined)
+  assert.equal(byName('weave_list_tools').inputSchema.properties.search.minLength, undefined)
+  assert.match(byName('weave_list_tools').inputSchema.properties.search.description, /case-insensitive substring/i)
+  assert.match(byName('weave_list_tools').description, /unsupported_remote_capability/)
+  assert.match(byName('weave_list_tools').description, /searches nothing/)
+  assert.match(byName('weave_list_tools').description, /returns no tool name/)
   assert.deepEqual(Object.keys(byName('weave_upload_asset').inputSchema.properties), ['recipeId', 'sessionId'])
   assert.deepEqual(Object.keys(byName('weave_run_tool').inputSchema.properties).sort(), ['acknowledgedCost', 'inputs', 'numberOfRuns', 'recipeId', 'sessionId', 'version'])
   assert.equal(byName('weave_run_tool').inputSchema.properties.numberOfRuns.minimum, 1)
@@ -78,12 +86,13 @@ test('weave schemas follow the public parameter list without inventing fileKey',
   assert.equal(byName('create_session').inputSchema.properties.sessionId, undefined)
   for (const name of FIGMA_WEAVE_TOOL_NAMES) {
     assert.equal(byName(name).inputSchema.properties.fileKey, undefined, name)
-    assert.equal(byName(name).inputSchema.additionalProperties, true, name)
+    assert.equal(byName(name).inputSchema.additionalProperties, name === 'weave_list_tools' ? false : true, name)
   }
   assert.deepEqual(Object.keys(byName('create_branch').inputSchema.properties).sort(), ['fileKey', 'sessionId'])
-  // The public page lists parameter names, not a connected JSON schema, and
-  // the three connected-only names are not in that index. Unknown arguments
-  // stay accepted so a discovery client is not rejected over an uncopied field.
+  // weave_list_tools uses the connected closed schema. The other public Weave
+  // names follow the tools-and-prompts parameter list, which does not publish
+  // their JSON schemas, and the three connected-only names are not in that
+  // index. Unknown arguments stay accepted on those names.
   assert.equal(byName('weave_request_report').inputSchema.additionalProperties, true)
   assert.equal(byName('create_branch').inputSchema.additionalProperties, true)
   assert.match(byName('weave_request_report').description, /not in the public tools-and-prompts index/)
@@ -117,6 +126,42 @@ test('weave names return the documented typed error and never call the Design AP
     assert.equal(typeof response.error.details.capability, 'string')
     assert.equal('result' in response, false, name)
   }
+  assert.deepEqual(calls, [])
+})
+
+test('weave_list_tools accepts the connected search string and rejects every other field', async () => {
+  const { api, calls } = facade({ localSessionId: 'local-1' })
+  const valid = [
+    {},
+    { search: 'image generator' },
+    { search: '' },
+    { search: 'A'.repeat(513) },
+    { sessionId: 'local-1', search: 'image generator' },
+  ]
+  for (const args of valid) {
+    const response = await api.callTool('weave_list_tools', args)
+    assert.equal(response.ok, false)
+    assert.equal(response.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
+    assert.equal('result' in response, false)
+    assert.doesNotMatch(response.error.message, /image generator/)
+    assert.doesNotMatch(response.error.message, /creator/)
+  }
+  const rejected = [
+    [{ search: 1 }, /search must be a string/],
+    [{ search: null }, /search must be a string/],
+    [{ extra: true }, /Unknown arguments: extra/],
+    [{ search: 'image generator', fileKey: 'abc' }, /Unknown arguments: fileKey/],
+    [[], /Tool arguments must be an object/],
+    ['image generator', /Tool arguments must be an object/],
+  ]
+  for (const [args, pattern] of rejected) {
+    const response = await api.callTool('weave_list_tools', args)
+    assert.equal(response.error.code, 'invalid_params')
+    assert.match(response.error.message, pattern)
+    assert.equal('result' in response, false)
+  }
+  const wrongSession = await api.callTool('weave_list_tools', { sessionId: 'other', search: 1 })
+  assert.equal(wrongSession.error.code, 'invalid_local_session')
   assert.deepEqual(calls, [])
 })
 

@@ -165,7 +165,7 @@ Figma 当前将图像生成、Make 提示与 Weave 的计费分别处理；其�
 | weave_get_model_run_output | R/J | predictionIds[] | 直接模型作业输出/状态 | 模型作业轮询  Weave账户/模型/费用非目标；自有媒体编排可选 | P3 计划/未验收 |
 | weave_upload_asset | W | recipeId | 上传地址与约10分钟token；multipart提交后得到资产对象 | 带时效上传票据与媒体资产  Weave账户/模型/费用非目标；自有媒体编排可选 | P3 计划/未验收 |
 
-这是可独立排期的 AI 媒体服务子产品，不是原生设计 CRUD 的先决条件。模型运行与工作流运行有不同 ID 和状态接口，不应混用。把报价、明确授权、输入默认值确认及实际执行拆开，是 Futureox 可采用的设计，不代表 MCP 协议自带账务系统。公开工具页列出 `weave_upload_asset` 的 `recipeId`，并把 `weave_run_tool` 的 `numberOfRuns` 标为 1–10。Figma 兼容 facade 按这些名字广告参数；调用仍返回 `unsupported_remote_capability`，不解释参数，也不连接 Weave。
+这是可独立排期的 AI 媒体服务子产品，不是原生设计 CRUD 的先决条件。模型运行与工作流运行有不同 ID 和状态接口，不应混用。把报价、明确授权、输入默认值确认及实际执行拆开，是 Futureox 可采用的设计，不代表 MCP 协议自带账务系统。公开工具页列出 `weave_upload_asset` 的 `recipeId`，并把 `weave_run_tool` 的 `numberOfRuns` 标为 1–10。Figma 兼容 facade 按这些名字广告参数；调用仍返回 `unsupported_remote_capability`，不连接 Weave。其中 `weave_list_tools` 按已连接输入校验可选 `search` 字符串并拒绝其他字段，校验通过后仍返回该错误，不搜索目录，也不返回工具名、作者、日期或链接。其余 Weave 名字仍不解释参数。
 
 ## 4. use_figma 背后应对齐的对象语义
 

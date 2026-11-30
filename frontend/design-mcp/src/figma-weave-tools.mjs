@@ -8,9 +8,11 @@
  * and every call answers with an explicit typed result.
  *
  * Weave tool inputs follow the public tools-and-prompts parameter list.
- * That page names the fields and the numberOfRuns range; it does not publish
- * the connected server's JSON schema. Arguments are advertised for client
- * planning and are not validated or interpreted here.
+ * That page names the fields and the numberOfRuns range. weave_list_tools is
+ * the one name whose connected JSON schema is applied here: optional search
+ * string, no other connected fields. A valid call still does not search a
+ * Weave workspace. The other Weave names are advertised and not validated,
+ * because their connected JSON schemas are not copied into this module.
  *
  * create_session is the one supported mapping: it returns the active local
  * automation transport session, which is exactly the value the facade accepts
@@ -61,9 +63,9 @@ const tool = (name, description, properties = {}, required = [], options = {}) =
 })
 
 export const FIGMA_COMPATIBILITY_TOOLS = Object.freeze([
-  tool('weave_list_tools', 'Compatibility name for the Figma Weave workflow catalog. Futureox has no Weave account or hosted recipe catalog, so the call returns unsupported_remote_capability and makes no remote request. The public search argument is advertised and not interpreted. Read the local document with get_metadata instead.', {
-    search: { type: 'string', maxLength: 512, description: 'Public catalog search text. Advertised and not interpreted.' },
-  }, [], { additionalProperties: true }),
+  tool('weave_list_tools', 'Compatibility name for the connected Figma weave_list_tools call. The connected server takes an optional search string, a case-insensitive substring against Weave workflow names. Futureox has no Weave account or hosted recipe catalog, so a valid call returns unsupported_remote_capability, searches nothing, and returns no tool name, creator, date, or link. search must be a string when present; any other field is rejected. sessionId is only the local transport assertion. Read the local document with get_metadata instead.', {
+    search: { type: 'string', description: 'Optional case-insensitive substring against Weave workflow names on the connected Figma server. Validated here and not searched.' },
+  }, [], { additionalProperties: false }),
   tool('weave_get_tool_inputs', 'Compatibility name for one Figma Weave recipe input contract. Futureox has no Weave recipe catalog, so the call returns unsupported_remote_capability. recipeId and version are advertised from the public tools page and are not interpreted. The local editing schema is advertised on use_figma.', {
     recipeId: { type: 'string', minLength: 1, maxLength: 256, description: 'Public Weave tool id. Advertised and not interpreted.' },
     version: { type: 'string', minLength: 1, maxLength: 128, description: 'Public tool version. The Figma service defaults it to latest. Not interpreted.' },
@@ -113,7 +115,7 @@ export const FIGMA_WEAVE_TOOL_NAMES = Object.freeze(FIGMA_COMPATIBILITY_TOOLS
 export const FIGMA_COMPATIBILITY_GAPS = Object.freeze([
   {
     id: 'weave_recipes', tool: 'weave_list_tools, weave_get_tool_inputs, weave_run_tool, weave_get_tool_run_output, weave_cancel_tool_run, weave_upload_asset', status: 'unsupported',
-    detail: 'Listed by name for Figma clients. Public parameters are advertised, including recipeId on weave_upload_asset and numberOfRuns 1–10 on weave_run_tool, and are not interpreted. Every call returns unsupported_remote_capability and contacts no service. This document session exposes no Weave account, credits, hosted recipes, upload tickets, or job state.',
+    detail: 'Listed by name for Figma clients. weave_list_tools validates the connected optional search string and rejects other fields, then returns unsupported_remote_capability without searching. The other names advertise public parameters, including recipeId on weave_upload_asset and numberOfRuns 1–10 on weave_run_tool, and do not interpret them. No call contacts a service. This document session exposes no Weave account, credits, hosted recipes, upload tickets, or job state.',
   },
   {
     id: 'weave_models', tool: 'weave_find_model, weave_run_model, weave_get_model_run_output', status: 'unsupported',
@@ -180,12 +182,27 @@ async function createSession(args, sessionId, call) {
   }
 }
 
+/** Connected weave_list_tools input: optional search string and nothing else.
+ * sessionId is removed by the facade before this runs. The search text is
+ * checked and then discarded; this session has no Weave workspace to query. */
+function weaveListToolsArgumentProblem(args) {
+  if (!isRecord(args)) return 'Tool arguments must be an object'
+  const extra = Object.keys(args).filter(key => key !== 'search')
+  if (extra.length) return `Unknown arguments: ${extra.join(', ')}`
+  if (Object.hasOwn(args, 'search') && typeof args.search !== 'string') return 'search must be a string'
+  return null
+}
+
 /** Resolve one compatibility name. Unsupported names answer with a typed error
  * before any Design API read, so a client never mistakes an empty or invented
  * result for a real Weave, model, report, or branch outcome. */
 export async function callCompatibilityTool({ name, args = {}, sessionId, call }) {
   if (!isCompatibilityTool(name)) return failure(name, 'unknown_tool', `Unknown Figma-shaped tool ${name}`)
   if (name === 'create_session') return createSession(args, sessionId, call)
+  if (name === 'weave_list_tools') {
+    const problem = weaveListToolsArgumentProblem(args)
+    if (problem) return failure(name, 'invalid_params', problem)
+  }
   const boundary = UNSUPPORTED[name]
   return failure(name, UNSUPPORTED_REMOTE_CAPABILITY, `${name} was not executed. ${WEAVE_BOUNDARY} ${boundary.hint}`, {
     capability: boundary.capability, docs: FIGMA_COMPATIBILITY_DOC,
