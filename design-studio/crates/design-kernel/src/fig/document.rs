@@ -5,7 +5,7 @@
 //! beside them. An internal canvas is a real page so masters parented there
 //! remain reachable; other `internalOnly` records stay out of the scene.
 use super::{Error, FigImporter, bool_of, guid_string, str_of};
-use crate::design_system::{SharedStyle, Variable};
+use crate::design_system::{CodeSyntax, SharedStyle, Variable};
 use crate::scene::{Document, Node, RulerGuide};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -624,6 +624,7 @@ pub(super) fn import_variables(
                 .or_insert_with(|| fallback.clone());
         }
         values.retain(|mode, _| collection_modes.iter().any(|name| name == mode));
+        let (description, code_syntax) = variable_metadata(draft.record, notes);
         variables.insert(
             draft.id.clone(),
             Variable {
@@ -632,6 +633,8 @@ pub(super) fn import_variables(
                 kind: draft.kind.clone(),
                 values,
                 scopes: draft.scopes.clone(),
+                description,
+                code_syntax,
             },
         );
     }
@@ -813,6 +816,8 @@ fn scaled_fig_opacity_variable(
             kind: source.kind,
             values,
             scopes: source.scopes,
+            description: String::new(),
+            code_syntax: CodeSyntax::default(),
         },
     );
     memo.insert(id.to_string(), next_id.clone());
@@ -1300,6 +1305,81 @@ fn bind_paint_variables(
             node.bindings.entry(path).or_insert(target);
         }
     }
+}
+
+fn variable_metadata(record: &Value, notes: &mut Vec<String>) -> (String, CodeSyntax) {
+    let raw = str_of(record, "description").unwrap_or("");
+    let description = if raw.is_empty() {
+        String::new()
+    } else if crate::design_system::valid_variable_description(raw) {
+        raw.to_string()
+    } else {
+        notes.push(
+            "a variable description was omitted because it contained control characters or exceeded 4096 bytes"
+                .into(),
+        );
+        String::new()
+    };
+    (description, code_syntax_of(record.get("codeSyntax"), notes))
+}
+
+fn code_piece(value: Option<&Value>) -> Option<String> {
+    let text = match value {
+        Some(Value::String(text)) => text.clone(),
+        Some(value) => str_of(value, "characters")?.to_string(),
+        None => return None,
+    };
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    if crate::design_system::valid_variable_code(text) {
+        Some(text.to_string())
+    } else {
+        None
+    }
+}
+
+fn assign_code(syntax: &mut CodeSyntax, platform: &str, code: String) {
+    match platform {
+        "WEB" | "web" => syntax.web = code,
+        "ANDROID" | "android" => syntax.android = code,
+        "iOS" | "ios" => syntax.ios = code,
+        _ => {}
+    }
+}
+
+fn code_syntax_of(value: Option<&Value>, notes: &mut Vec<String>) -> CodeSyntax {
+    let mut syntax = CodeSyntax::default();
+    let Some(value) = value else {
+        return syntax;
+    };
+    let Some(object) = value.as_object() else {
+        notes.push("a variable code syntax value was not an object and was omitted".into());
+        return syntax;
+    };
+    if let Some(entries) = object.get("entries").and_then(Value::as_array) {
+        for entry in entries {
+            let platform = str_of(entry, "platform")
+                .or_else(|| str_of(entry, "codeSyntaxPlatform"))
+                .or_else(|| str_of(entry, "syntax"))
+                .unwrap_or("");
+            if let Some(code) = code_piece(
+                entry
+                    .get("value")
+                    .or_else(|| entry.get("code"))
+                    .or_else(|| entry.get("syntaxValue")),
+            ) {
+                assign_code(&mut syntax, platform, code);
+            }
+        }
+    }
+    for platform in ["WEB", "ANDROID", "iOS"] {
+        if let Some(code) = code_piece(object.get(platform)) {
+            assign_code(&mut syntax, platform, code);
+        }
+    }
+    syntax
 }
 
 fn variable_value(data: &Value, kind: &str) -> Option<Value> {

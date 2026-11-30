@@ -73,6 +73,12 @@ export function TextInput({
         return false
       }
       const replace = (n: DesignNode, doc: DesignDocument) => {
+        if (n.bindings?.text) {
+          const next = { ...n.bindings }
+          delete next.text
+          if (Object.keys(next).length) n.bindings = next
+          else delete n.bindings
+        }
         updateTextLayerTitle(n, value.current)
         const source = replaceText(n, value.current, sourceFonts(doc, n))
         storeRemappedSourceFonts(doc, n.id, source)

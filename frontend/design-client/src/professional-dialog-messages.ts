@@ -265,6 +265,12 @@ export function renameModeLabel(mode: string, locale: InterfaceLocale) {
 export function deleteModeLabel(mode: string, locale: InterfaceLocale) {
   return locale === 'en' ? `Delete mode ${mode}` : `删除模式 ${mode}`
 }
+export function exportModeLabel(mode: string, locale: InterfaceLocale) {
+  return locale === 'en' ? `Export mode ${mode}` : `导出模式 ${mode}`
+}
+export function variableDetailsLabel(name: string, locale: InterfaceLocale) {
+  return locale === 'en' ? `Variable details ${name}` : `变量详情 ${name}`
+}
 export function deleteVariableLabel(name: string, locale: InterfaceLocale) {
   return locale === 'en' ? `Delete variable ${name}` : `删除变量 ${name}`
 }

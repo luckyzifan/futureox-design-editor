@@ -349,3 +349,41 @@ test('stroke color, number text, scopes, timing and easing stay executable', () 
   expect(reopened.nodes[label.id].bindings?.text).toBe('gap')
   expect(reopened.nodes[frame.id].bindings?.['strokes.0.paint.color']).toBe('stroke')
 })
+
+test('imported variable details and number text bindings stay executable', () => {
+  const doc = blank('Details')
+  doc.schemaVersion = 6
+  const label = node('text', 0, 0, 80, 24)
+  doc.nodes = { [label.id]: label }
+  doc.pages[0].children = [label.id]
+  const records = new Map<string, Record<string, unknown>>([
+    ['set', { type: 'VARIABLE_SET', name: 'Primitives', key: 'set-key', variableSetModes: [
+      { name: 'Mode 1', id: { sessionID: 9, localID: 1 } },
+      { name: 'Mode 2', id: { sessionID: 9, localID: 2 } },
+    ] }],
+    ['accent', { type: 'VARIABLE', name: 'Accent QA 4', key: 'accent', variableResolvedType: 'COLOR',
+      description: 'Stroke only QA', codeSyntax: { WEB: 'arity4', ANDROID: 'arity_4', iOS: 'arityFour' },
+      variableSetID: { assetRef: { key: 'set-key' } },
+      variableDataValues: { entries: [
+        { modeID: { sessionID: 9, localID: 1 }, variableData: { value: { colorValue: { r: 1, g: 0, b: 0, a: 1 } } } },
+      ] } }],
+    ['gap', { type: 'VARIABLE', name: 'Gap QA 2', key: 'gap', variableResolvedType: 'FLOAT',
+      codeSyntax: { entries: [{ platform: 'WEB', value: 'gapQa2' }] },
+      variableSetID: { assetRef: { key: 'set-key' } },
+      variableDataValues: { entries: [
+        { modeID: { sessionID: 9, localID: 1 }, variableData: { value: { floatValue: 42.5 } } },
+        { modeID: { sessionID: 9, localID: 2 }, variableData: { value: { floatValue: 73 } } },
+      ] } }],
+    ['label', { type: 'TEXT', variableConsumptionMap: { entries: [
+      { variableField: 'CHARACTERS', variableData: { value: { alias: { assetRef: { key: 'gap' } } } } },
+    ] } }],
+  ])
+  importFigVariableNodes(doc, records, new Map([['label', label.id]]))
+  expect(doc.designSystem?.variables.accent).toMatchObject({
+    description: 'Stroke only QA', codeSyntax: { WEB: 'arity4', ANDROID: 'arity_4', iOS: 'arityFour' },
+  })
+  expect(doc.designSystem?.variables.gap.codeSyntax).toEqual({ WEB: 'gapQa2' })
+  expect(label.bindings?.text).toBe('gap')
+  expect(doc.designSystem?.sketchContainers?.figDocument).toBeUndefined()
+  validateDocument(doc)
+})

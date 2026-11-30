@@ -11,6 +11,7 @@ import { applyNotationChannel, collectFileColors, formatHex, hsbToRgb, normalize
 import { eyedropperChord, rememberPaintChannel, type PaintChannel } from './eyedropper-target'
 import { useInterfacePreferences } from './interface-preference'
 import { executeDesignSystemOperation } from './automation/design-system'
+import { VariablePicker } from './VariablePicker'
 
 type KindChoice = Paint['kind'] | 'none'
 type KindPatch = { color: string; opacity: number }
@@ -174,7 +175,7 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
   const liveSolidFill = uiMode === 'figma' && preview && kind === 'solid'
   const editor = useContext(PendingEditContext)
   const panel = useRef<HTMLDivElement>(null), color = useRef<HTMLInputElement>(null), opacity = useRef<HTMLInputElement>(null)
-  const variablePicker = useRef<HTMLSelectElement>(null), variableTrigger = useRef<HTMLButtonElement>(null)
+  const variableTrigger = useRef<HTMLButtonElement>(null)
   const styleNameField = useRef<HTMLInputElement>(null), styleTrigger = useRef<HTMLButtonElement>(null)
   const [notation, setNotation] = useState<ColorNotation>('HEX')
   const [tab, setTab] = useState<'custom' | 'libraries'>('custom')
@@ -191,7 +192,6 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
   const hsb = rgb ? rgbToHsb(rgb[0], rgb[1], rgb[2]) : null
   const hue = hsb && hsb.s > 0.001 ? hsb.h : heldHue
   useEffect(() => { if (hsb && hsb.s > 0.001) setHeldHue(hsb.h) }, [draft.color])
-  useLayoutEffect(() => { if (variablesOpen) variablePicker.current?.focus({ preventScroll: true }) }, [variablesOpen])
   const namingStyle = styleName !== null
   useLayoutEffect(() => { if (namingStyle) styleNameField.current?.focus({ preventScroll: true }) }, [namingStyle])
   useLayoutEffect(() => {
@@ -315,12 +315,13 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
         <button type="button" aria-label={tr('去掉填充')} aria-pressed={false} onClick={() => onKind?.('none')}>{typeIcon('none')}</button>
       </div>
       {canBindVariable && variablesOpen && (colorVariables.length ?
-        <select ref={variablePicker} aria-label={tr('本地颜色变量')} value="" disabled={!valid}
-          onChange={event => { if (event.target.value) onBindVariable?.(event.target.value) }}>
-          <option value="" disabled>{tr('选择颜色变量')}</option>
-          {colorVariables.map(([id, variable]) =>
-            <option key={id} value={id}>{system?.collections[variable.collection]?.name} / {variable.name}</option>)}
-        </select> : <p className="muted">{tr('此文件还没有颜色变量')}</p>)}
+        <VariablePicker variables={colorVariables.map(([id, variable]) => ({
+          id, name: variable.name, collectionId: variable.collection,
+          collectionName: system?.collections[variable.collection]?.name || variable.collection,
+        }))} searchLabel={tr('搜索颜色变量')} filterLabel={tr('颜色变量集合')} allLabel={tr('全部集合')}
+          listLabel={tr('本地颜色变量')} emptyLabel={tr('没有匹配的颜色变量')}
+          onSelect={id => onBindVariable?.(id)} onCancel={() => { setVariablesOpen(false); variableTrigger.current?.focus({ preventScroll: true }) }} />
+        : <p className="muted">{tr('此文件还没有颜色变量')}</p>)}
       {simple && <div className="property-color-area" data-color-area role="application" aria-label={tr('饱和度与亮度')}
         style={{ backgroundColor: `hsl(${hue} 100% 50%)`, backgroundImage: 'linear-gradient(to top,#000,transparent),linear-gradient(to right,#fff,transparent)' }}
         onPointerDown={event => { rangeEvents.onPointerDown(event); pickArea(event) }}

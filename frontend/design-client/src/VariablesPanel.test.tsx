@@ -286,6 +286,74 @@ test.each(['1e1', '10.0', '+10', ' 10 '])('equivalent numeric draft %s finishes 
   click(button('关闭')); expect(close).toHaveBeenCalledOnce()
 })
 
+test('mode export downloads one tokens file and variable details edit, undo and reopen', async () => {
+  const doc = blank('Export'), system = doc.designSystem = emptySystem()
+  doc.schemaVersion = 6
+  system.collections.c = { name: 'Primitives', modes: ['Mode 1', 'Mode 2'], defaultMode: 'Mode 1' }
+  system.activeModes.c = 'Mode 1'
+  system.variables.gap = { name: 'Gap QA', kind: 'number', collection: 'c', values: { 'Mode 1': 16, 'Mode 2': 20 } }
+  system.variables.gap2 = { name: 'Gap QA 2', kind: 'number', collection: 'c', values: { 'Mode 1': { alias: 'gap' }, 'Mode 2': 73 } }
+  const e = editor(doc)
+  const downloads: string[] = []
+  if (!URL.createObjectURL) Object.assign(URL, { createObjectURL: () => 'blob:mode', revokeObjectURL: () => {} })
+  vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mode')
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+  vi.spyOn(dom.window.HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) { if (this.download) downloads.push(this.download) })
+  await act(async () => root.render(<VariablesPanel editor={e} />))
+  click(label('导出模式 Mode 1'))
+  expect(downloads).toEqual(['Mode 1.tokens.json'])
+  const header = label('导出模式 Mode 1').closest('th')!
+  act(() => header.dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true })))
+  expect(mount.querySelector('[aria-label="模式菜单 Mode 1"]')).toBeTruthy()
+  click(label('变量详情 Gap QA'))
+  const description = label<HTMLTextAreaElement>('变量描述')
+  act(() => {
+    description.focus()
+    Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, 'value')!.set!.call(description, 'Stroke only QA')
+    description.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
+  })
+  act(() => description.blur())
+  expect(e.state.doc.designSystem!.variables.gap.description).toBe('Stroke only QA')
+  finish('Web 代码名', 'gapQa')
+  expect(e.state.doc.designSystem!.variables.gap.codeSyntax).toEqual({ WEB: 'gapQa' })
+  const saved = decodeDocumentBinary(encodeDocumentBinary(e.state.doc)) as DesignDocument
+  expect(saved.designSystem?.variables.gap).toMatchObject({ description: 'Stroke only QA', codeSyntax: { WEB: 'gapQa' } })
+  click(button('撤销'))
+  expect(e.state.doc.designSystem!.variables.gap.codeSyntax).toBeUndefined()
+  click(button('撤销'))
+  expect(e.state.doc.designSystem!.variables.gap.description).toBeUndefined()
+})
+
+test('text content binding lists number and string variables and follows the mode', async () => {
+  const doc = blank('Text'), text = node('text', 0, 0, 80, 24), system = doc.designSystem = emptySystem()
+  doc.schemaVersion = 6
+  doc.nodes[text.id] = text
+  doc.pages[0].children = [text.id]
+  system.collections.c = { name: 'Primitives', modes: ['Mode 1', 'Mode 2'], defaultMode: 'Mode 1' }
+  system.activeModes.c = 'Mode 1'
+  system.variables.gap = { name: 'Gap QA 2', kind: 'number', collection: 'c', values: { 'Mode 1': 42.5, 'Mode 2': 73 } }
+  system.variables.title = { name: 'Title', kind: 'string', collection: 'c', values: { 'Mode 1': 'Hello', 'Mode 2': 'Night' } }
+  const e = editor(doc)
+  e.select([text.id])
+  await act(async () => root.render(<VariablesPanel editor={e} />))
+  choose('绑定属性', 'text')
+  const options = [...label<HTMLSelectElement>('绑定变量').options].map(option => option.textContent)
+  expect(options.some(option => option?.includes('Gap QA 2'))).toBe(true)
+  expect(options.some(option => option?.includes('Title'))).toBe(true)
+  choose('绑定变量', 'gap')
+  expect(e.state.doc.nodes[text.id].bindings?.text).toBe('gap')
+  expect(e.state.doc.nodes[text.id].text).toBe('42.50')
+  choose('Primitives 图层局部模式', 'mode:Mode 2')
+  expect(e.state.doc.nodes[text.id].text).toBe('73')
+  expect(e.state.doc.nodes[text.id].bindings?.text).toBe('gap')
+  click(button('撤销'))
+  expect(e.state.doc.nodes[text.id].text).toBe('42.50')
+  choose('绑定变量', '')
+  expect(e.state.doc.nodes[text.id].bindings?.text).toBeUndefined()
+  choose('绑定变量', 'title')
+  expect(e.state.doc.nodes[text.id].text).toBe('Hello')
+})
+
 test('explicit multi-layer variable binding includes locked selection and undoes atomically', async () => {
   const { doc, layer } = fixture(), other = node('rectangle', 30, 0, 10, 10)
   layer.locked = true; doc.nodes[other.id] = other; doc.pages[0].children.push(other.id)

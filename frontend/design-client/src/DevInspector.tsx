@@ -47,6 +47,10 @@ export function DevInspector({ editor, document, page, selection, locale }: {
           ] : []),
           ...layer.fills.flatMap(fill => fill.visible && fill.kind === 'solid' && fill.color
             ? [[en ? 'Fill' : '填充', fill.color]] : []),
+          ...Object.entries(layer.bindings || {}).flatMap(([path, variableId]) => {
+            const web = document.designSystem?.variables[variableId]?.codeSyntax?.WEB
+            return web ? [[en ? `${path} web code` : `${path} Web 代码名`, web]] : []
+          }),
         ].map(([label, value], index) => <div key={`${label}:${index}`}><dt>{label}</dt>
           <dd>{typeof value === 'number' ? formatNumber(value) : value}</dd></div>)}
       </dl>

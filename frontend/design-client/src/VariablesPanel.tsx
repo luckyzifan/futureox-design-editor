@@ -1,19 +1,21 @@
-import { memo, useMemo, useState, useSyncExternalStore } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { ArrowLeft, Check, Maximize2, Minimize2 } from 'lucide-react'
 import type { Editor } from './engine'
 import type { DesignDocument } from './model'
 import { DraftInput } from './DraftInput'
 import type { InterfaceLocale } from './interface-preference'
-import { bindingHeading, collectionModeLabel, copyModeOption, deleteModeLabel, deleteVariableLabel, layerModeLabel, modeCapacity, modePageStatus, removalMore, removalReferences, removalTitle, renameModeLabel, translateProfessional, useProfessionalDialogText, variableCountStatus, variablePageStatus, variableQualifiedLabel } from './professional-dialog-messages'
-import { commitPendingEdits } from './pending-edits'
+import { bindingHeading, collectionModeLabel, copyModeOption, deleteModeLabel, deleteVariableLabel, exportModeLabel, layerModeLabel, modeCapacity, modePageStatus, removalMore, removalReferences, removalTitle, renameModeLabel, translateProfessional, useProfessionalDialogText, variableCountStatus, variableDetailsLabel, variablePageStatus, variableQualifiedLabel } from './professional-dialog-messages'
+import { commitPendingEdits, registerPendingEdit } from './pending-edits'
 import { emptySystem, effectiveNodeVariableModes, setEffectiveNodeVariableMode, setVariableMode } from './design-system'
 import {
   MODE_PAGE_SIZE, VARIABLE_PAGE_SIZE, addVariableMode, collectionReferences, createVariable,
   createVariableCollection, deleteVariable, deleteVariableCollection, deleteVariableMode, duplicateVariables,
-  materializeVariableCell, modeReferences, parseVariableLiteral, renameVariable, renameVariableCollection,
-  renameVariableMode, scopesForKind, setVariableCell, setVariableDefaultMode, setVariableScopes, validVariableName, variableGroup,
+  bindingKindsForProperty, materializeVariableCell, modeReferences, parseVariableLiteral, renameVariable, renameVariableCollection,
+  renameVariableMode, scopesForKind, setVariableCell, setVariableCodeSyntax, setVariableDefaultMode, setVariableDescription, setVariableScopes,
+  validVariableCode, validVariableDescription, validVariableName, variableGroup,
   variableIndex, variableKinds, variableReferences, variableVisibleForBinding, type Variable, type VariableKind,
 } from './variable-editing'
+import { downloadVariableModeTokens, exportVariableModeTokens, importVariableModeTokens } from './variable-tokens'
 import './VariablesPanel.css'
 
 type Change = (label: string, edit: (doc: DesignDocument) => void) => boolean
@@ -94,6 +96,61 @@ const VariableCell = memo(function VariableCell({ editor, id, variable, mode, ca
   </div>
 })
 
+function VariableDescription({ editor, id, value, change }: { editor: Editor; id: string; value: string; change: Change }) {
+  const { tr } = useProfessionalDialogText()
+  const input = useRef<HTMLTextAreaElement>(null)
+  const latest = useRef(value), original = useRef(value)
+  useEffect(() => {
+    latest.current = value
+    original.current = value
+    if (input.current && document.activeElement !== input.current) input.current.value = value
+  }, [value])
+  const finish = (cancel = false) => {
+    if (cancel) {
+      latest.current = original.current
+      if (input.current) input.current.value = original.current
+      return true
+    }
+    if (latest.current === original.current) return true
+    if (!validVariableDescription(latest.current.replace(/\r\n/g, '\n'))) return false
+    const ok = change('设置变量描述', draft => setVariableDescription(draft, id, latest.current))
+    if (ok) original.current = latest.current
+    return ok
+  }
+  const commit = useRef(finish)
+  commit.current = finish
+  useEffect(() => registerPendingEdit(editor, {
+    dirty: () => latest.current !== original.current,
+    commit: () => commit.current(),
+  }), [editor, id])
+  return <textarea ref={input} aria-label={tr('变量描述')} defaultValue={value} rows={3}
+    onChange={event => { latest.current = event.target.value }}
+    onBlur={() => finish()}
+    onKeyDown={event => {
+      if (event.nativeEvent.isComposing) return
+      if (event.key === 'Escape') { event.preventDefault(); finish(true); event.currentTarget.blur() }
+      if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); if (finish()) event.currentTarget.blur() }
+    }} />
+}
+
+function VariableDetails({ editor, id, variable, change, onClose }: {
+  editor: Editor; id: string; variable: Variable; change: Change; onClose: () => void
+}) {
+  const { tr } = useProfessionalDialogText()
+  const code = (platform: 'WEB' | 'ANDROID' | 'iOS', label: string) => <label key={platform}>{tr(label)}
+    <DraftInput editor={editor} aria-label={tr(label)} value={variable.codeSyntax?.[platform] || ''} normalize={value => value.trim()}
+      validate={validVariableCode} onCommit={value => change('设置变量代码名', draft => setVariableCodeSyntax(draft, id, platform, value))} />
+  </label>
+  return <section className="variables-details" aria-label={tr('变量详情')}>
+    <strong>{variable.name}</strong>
+    <label>{tr('描述')}<VariableDescription editor={editor} id={id} value={variable.description || ''} change={change} /></label>
+    {code('WEB', 'Web 代码名')}
+    {code('ANDROID', 'Android 代码名')}
+    {code('iOS', 'iOS 代码名')}
+    <button type="button" onClick={onClose}>{tr('关闭详情')}</button>
+  </section>
+}
+
 export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloating }: {
   editor: Editor
   onReturnToCanvas?: () => void
@@ -109,6 +166,7 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
   const [copyFrom, setCopyFrom] = useState<string | null>(null), [error, setError] = useState(''), [removal, setRemoval] = useState<Removal | null>(null)
   const [property, setProperty] = useState('fills.0.color'), [bindingQuery, setBindingQuery] = useState('')
   const [rows, setRows] = useState<{ collection: string; ids: string[]; anchor: string } | null>(null)
+  const [detailsId, setDetailsId] = useState<string | null>(null), [modeMenu, setModeMenu] = useState<string | null>(null)
   const collectionId = Object.hasOwn(system.collections, selected) ? selected : Object.keys(system.collections)[0]
   const collection = system.collections[collectionId], variables = index.byCollection.get(collectionId) || []
   const filtered = useMemo(() => variables.filter(([, v]) => (kind === 'all' || v.kind === kind) && v.name.toLocaleLowerCase().includes(query.toLocaleLowerCase())), [variables, kind, query])
@@ -160,13 +218,29 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
     if (run('新建变量', draft => { id = createVariable(draft, collectionId, kind, figma) })) revealVariable(id)
   }
   const requestRemoval = (value: Removal) => navigate(() => setRemoval(value))
+  const exportMode = (mode: string) => {
+    try {
+      downloadVariableModeTokens(exportVariableModeTokens(editor.state.doc, collectionId, mode))
+      setError('')
+      setModeMenu(null)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason))
+    }
+  }
+  const details = detailsId && system.variables[detailsId]?.collection === collectionId ? system.variables[detailsId] : undefined
   const removalExists = removal && (removal.kind === 'variable' ? !!system.variables[removal.id] : !!system.collections[removal.id] && (removal.kind !== 'mode' || system.collections[removal.id].modes.includes(removal.mode!)))
   const references = useMemo(() => !removal || !removalExists ? [] : removal.kind === 'variable' ? variableReferences(doc, removal.id) : removal.kind === 'collection' ? collectionReferences(doc, removal.id) : modeReferences(doc, removal.id, removal.mode!), [doc, removal, removalExists])
   const removalName = removal && removalExists ? removal.kind === 'variable' ? system.variables[removal.id].name : removal.kind === 'mode' ? removal.mode : system.collections[removal.id].name : ''
-  const n = doc.nodes[selection[0]], bindingKind: VariableKind = property.endsWith('color') ? 'color' : property === 'text' ? 'string' : property === 'visible' ? 'boolean' : 'number'
+  const n = doc.nodes[selection[0]]
   const selectedBindings = selection.map(id => doc.nodes[id]?.bindings?.[property] || '')
   const binding = selectedBindings.every(value => value === selectedBindings[0]) ? selectedBindings[0] || '' : '__mixed__'
-  const bindingMatches = useMemo(() => (index.byKind.get(bindingKind) || []).filter(([, v]) => variableVisibleForBinding(v, property) && v.name.toLocaleLowerCase().includes(bindingQuery.toLocaleLowerCase())), [index, bindingKind, bindingQuery, property])
+  const bindingMatches = useMemo(() => {
+    let kinds: VariableKind[]
+    try { kinds = bindingKindsForProperty(property) } catch { kinds = [] }
+    return kinds.flatMap(kind => index.byKind.get(kind) || [])
+      .filter(([, variable]) => variableVisibleForBinding(variable, property) && variable.name.toLocaleLowerCase().includes(bindingQuery.toLocaleLowerCase()))
+      .sort((a, b) => a[1].name.localeCompare(b[1].name) || a[0].localeCompare(b[0]))
+  }, [index, property, bindingQuery])
   const bindingOptions = bindingMatches.slice(0, 100)
   if (binding && binding !== '__mixed__' && !bindingOptions.some(([id]) => id === binding)) {
     const selected = system.variables[binding]
@@ -224,6 +298,12 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
       <div className="variables-main">
         {!collection ? <div className="variables-empty"><strong>{tr('用变量统一颜色、尺寸与文案')}</strong><p>{tr('新建集合后，可为不同模式设置值，并绑定到图层。')}</p></div> : <>
           <div className="variables-collection-title"><DraftInput key={collectionId} editor={editor} aria-label={tr('重命名集合')} value={collection.name} normalize={value => value.trim()} validate={validVariableName} onCommit={value => change('重命名变量集合', d => renameVariableCollection(d, collectionId, value))} />
+            <label className="variables-import">{tr('导入模式')}<input type="file" accept=".json,.tokens.json,application/json" aria-label={tr('导入模式 JSON')} onChange={event => {
+              const file = event.target.files?.[0]
+              event.target.value = ''
+              if (!file) return
+              void file.text().then(text => run('导入变量模式', draft => importVariableModeTokens(draft, collectionId, text))).catch(reason => setError(reason instanceof Error ? reason.message : String(reason)))
+            }} /></label>
             <button type="button" onClick={() => requestRemoval({ kind: 'collection', id: collectionId })}>{tr('删除集合')}</button></div>
           <div className="variables-mode-settings">
             <label>{tr('当前模式')}<select aria-label={collectionModeLabel(collection.name, '当前模式', locale)} value={system.activeModes[collectionId] ?? collection.defaultMode} onChange={e => run('切换主题', d => setVariableMode(d, collectionId, e.target.value))}>{collection.modes.map(mode => <option key={mode}>{mode}</option>)}</select></label>
@@ -250,12 +330,16 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
           <div className="variables-pager"><span>{modePageStatus(columnPage * MODE_PAGE_SIZE + 1, Math.min((columnPage + 1) * MODE_PAGE_SIZE, collection.modes.length), collection.modes.length, locale)}</span>
             <button type="button" aria-label={tr('上一组模式')} disabled={columnPage === 0} onClick={() => navigate(() => setModePage(columnPage - 1))}>←</button>
             <button type="button" aria-label={tr('下一组模式')} disabled={(columnPage + 1) * MODE_PAGE_SIZE >= collection.modes.length} onClick={() => navigate(() => setModePage(columnPage + 1))}>→</button></div>
-          <div className="variables-table-scroll"><table className="variables-table"><thead><tr><th>{tr('名称 / 类型')}</th>{modes.map(mode => <th key={mode}>
+          <div className="variables-table-scroll"><table className="variables-table"><thead><tr><th>{tr('名称 / 类型')}</th>{modes.map(mode => <th key={mode} onContextMenu={event => { event.preventDefault(); setModeMenu(mode) }}>
             <DraftInput editor={editor} aria-label={renameModeLabel(mode, locale)} value={mode} normalize={value => value.trim()} validate={value => validVariableName(value) && (value === mode || !collection.modes.includes(value))} onCommit={value => change('重命名变量模式', d => renameVariableMode(d, collectionId, mode, value))} />
+            <button type="button" aria-label={exportModeLabel(mode, locale)} onClick={() => exportMode(mode)}>{tr('导出模式')}</button>
             <button type="button" aria-label={deleteModeLabel(mode, locale)} onClick={() => requestRemoval({ kind: 'mode', id: collectionId, mode })}>{tr('删除模式')}</button>
+            {modeMenu === mode && <div role="menu" aria-label={locale === 'en' ? `Mode menu ${mode}` : `模式菜单 ${mode}`}>
+              <button type="button" role="menuitem" onClick={() => exportMode(mode)}>{tr('导出模式')}</button>
+            </div>}
           </th>)}<th>{tr('管理')}</th></tr></thead>
           {[...groups].map(([group, entries]) => <tbody key={group}><tr className="variables-group"><th colSpan={modes.length + 2}>{group === '未分组' ? tr('未分组') : group}</th></tr>{entries.map(([id, v]) => <tr key={id} data-variable-id={id}
-            data-selected={selectedRows.has(id)} onClick={event => {
+            data-selected={selectedRows.has(id)} onContextMenu={event => { event.preventDefault(); setDetailsId(id) }} onClick={event => {
               if (!(event.target as Element).closest('button,input,textarea,select,option')) pickRow(id, event)
             }}>
             <td><div className="variables-name-cell">
@@ -282,9 +366,11 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
               </div>
             </div></td>
             {modes.map(mode => <td key={mode}><VariableCell editor={editor} id={id} variable={v} mode={mode} candidates={index.byKind.get(v.kind) || []} managed={!!doc.colorManagement} change={change} run={run} locale={locale} /></td>)}
-            <td><button type="button" aria-label={deleteVariableLabel(v.name, locale)} onClick={() => requestRemoval({ kind: 'variable', id })}>{tr('删除')}</button></td>
+            <td><button type="button" aria-label={variableDetailsLabel(v.name, locale)} onClick={() => setDetailsId(id)}>{tr('详情')}</button>
+              <button type="button" aria-label={deleteVariableLabel(v.name, locale)} onClick={() => requestRemoval({ kind: 'variable', id })}>{tr('删除')}</button></td>
           </tr>)}</tbody>)}</table></div>
           {!filtered.length && <p className="variables-empty">{variables.length ? tr('没有匹配的变量，请调整搜索或类型筛选。') : tr('集合还没有变量。选择上方类型开始添加。')}</p>}
+          {details && detailsId && <VariableDetails editor={editor} id={detailsId} variable={details} change={change} onClose={() => setDetailsId(null)} />}
           <div className="variables-pager"><span>{variablePageStatus(pageShown, filtered.length, locale)}</span>
             <button type="button" aria-label={tr('上一页变量')} disabled={page === 0} onClick={() => navigate(() => setRowPage(page - 1))}>{tr('上一页')}</button>
             <button type="button" aria-label={tr('下一页变量')} disabled={(page + 1) * VARIABLE_PAGE_SIZE >= filtered.length} onClick={() => navigate(() => setRowPage(page + 1))}>{tr('下一页')}</button></div>

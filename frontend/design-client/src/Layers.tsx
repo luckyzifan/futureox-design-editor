@@ -47,6 +47,8 @@ const Diamond = memo(DiamondGlyph)
 
 import type { Editor } from './engine'
 import { container, type DesignDocument, type DesignNode } from './model'
+import { effectiveNodeVariableModes } from './design-system'
+import { explicitVariableModeLabel } from './LayerVariableModes'
 import { kernelSvgPaths } from './kernel/picking'
 import { commitPendingEdits, hasPendingEdits } from './pending-edits'
 import { DraftInput } from './DraftInput'
@@ -647,6 +649,8 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                 </span> : <span className="layer-name" title={n.name} onDoubleClick={(event) => { event.stopPropagation(); if (commitPendingEdits(editor)) setRenaming(id) }}>
                   {n.mask ? '◐ ' : ''}
                   {n.name}
+                  {uiMode === 'figma' && explicitVariableModeLabel(effectiveNodeVariableModes(n)) &&
+                    <span className="layer-mode-badge">{explicitVariableModeLabel(effectiveNodeVariableModes(n))}</span>}
                 </span>}
                 <button
                   title={n.locked ? text.unlockLayer : text.lockLayer}
