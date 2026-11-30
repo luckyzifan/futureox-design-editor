@@ -185,6 +185,7 @@ fn instance_override_fields_execute_or_stay_reported() {
     assert_eq!(stroke_fields["height"], json!(30.));
     assert_eq!(stroke_fields["strokes"][0]["width"], json!(6.));
     assert_eq!(stroke_fields["strokes"][0]["align"], "inside");
+    assert_eq!(stroke_fields["strokeWeights"], json!([1., 2., 3., 4.]));
     let style_fields = spec.overrides.get("fig-1-6").unwrap();
     assert_eq!(style_fields["styleRefs"]["strokes"], "fig-8-1");
     assert_eq!(style_fields["styleRefs"]["effects"], "fig-8-2");
@@ -215,7 +216,6 @@ fn instance_override_fields_execute_or_stay_reported() {
     let notes = notes(&doc);
     for name in [
         "pluginData",
-        "borderStrokeWeightsIndependent",
         "textData.layoutVersion",
         "variableConsumptionMap.STROKE_WEIGHT",
         "parameterConsumptionMap.FONT_FAMILY",
@@ -230,6 +230,7 @@ fn instance_override_fields_execute_or_stay_reported() {
         .split(", ")
         .collect::<Vec<_>>();
     for executed in [
+        "borderStrokeWeightsIndependent",
         "strokeAlign",
         "strokeWeight",
         "cornerRadius",
@@ -272,6 +273,7 @@ fn instance_override_fields_execute_or_stay_reported() {
     let restored = generated(&undone, "fig-1-3");
     assert!((restored.opacity - 1.).abs() < 1e-9);
     assert_eq!(restored.radii, [2., 8., 8., 8.]);
+    assert_eq!(restored.stroke_weights.as_deref().copied(), Some([1., 2., 3., 4.]));
     let styled_node = generated(&undone, "fig-1-6");
     assert!((styled_node.strokes[0].width - 3.).abs() < 1e-9);
     assert_eq!(styled_node.strokes[0].paint.color, "#0000ff");
@@ -1356,7 +1358,10 @@ fn consumption_maps_bind_kernel_fields_and_keep_the_raw_table() {
             },
             {
                 "guidPath": {"guids": [g(1, 7)]},
-                "variableConsumptionMap": {"entries": [consume("STROKE_WEIGHT", 3)]}
+                "variableConsumptionMap": {"entries": [
+                    consume("STROKE_WEIGHT", 3),
+                    consume("BORDER_TOP_WEIGHT", 3)
+                ]}
             },
             {
                 "guidPath": {"guids": [g(1, 2)]},
@@ -1434,6 +1439,7 @@ fn consumption_maps_bind_kernel_fields_and_keep_the_raw_table() {
     let stroke_fields = &spec.overrides["fig-1-3"]["bindings"];
     assert_eq!(stroke_fields["strokes.0.width"], "fig-9-3");
     assert_eq!(stroke_fields["strokes.1.width"], "fig-9-3");
+    assert_eq!(stroke_fields["strokeWeights.0"], "fig-9-3");
     assert_eq!(stroke_fields["height"], "fig-9-3");
     assert!(stroke_fields.get("strokes.2.width").is_none());
     assert!(spec.overrides["fig-1-7"].get("bindings").is_none());
@@ -1511,6 +1517,7 @@ fn consumption_maps_bind_kernel_fields_and_keep_the_raw_table() {
     let stroke_node = generated_at(&resolved, "fig-1-3");
     assert!((stroke_node.strokes[0].width - 5.).abs() < 1e-9);
     assert!((stroke_node.strokes[1].width - 5.).abs() < 1e-9);
+    assert_eq!(stroke_node.stroke_weights.as_deref().copied(), Some([5., 5., 5., 5.]));
     assert!((stroke_node.height - 5.).abs() < 1e-9);
     assert!((stroke_node.width - 40.).abs() < 1e-9);
     assert_eq!(resolved.nodes["fig-1-5"].layout.as_ref().unwrap().padding, [5., 5., 5., 5.]);
@@ -1539,6 +1546,10 @@ fn consumption_maps_bind_kernel_fields_and_keep_the_raw_table() {
         .clone_from(&json!(11.));
     resolve(&mut edited).unwrap();
     assert!((generated_at(&edited, "fig-1-3").strokes[0].width - 11.).abs() < 1e-9);
+    assert_eq!(
+        generated_at(&edited, "fig-1-3").stroke_weights.as_deref().copied(),
+        Some([11., 11., 11., 11.])
+    );
     assert_eq!(edited.nodes["fig-1-5"].layout.as_ref().unwrap().padding, [11., 11., 11., 11.]);
     assert_eq!(generated_at(&edited, "fig-1-16").radii, [9., 11., 11., 11.]);
     let mut undone = authored.clone();

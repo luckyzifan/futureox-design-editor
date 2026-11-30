@@ -1249,8 +1249,29 @@ fn executable_variable_field(field: &str) -> Option<&'static str> {
         "LINE_HEIGHT" => "textStyle.lineHeight",
         "LETTER_SPACING" => "textStyle.letterSpacing",
         "FONT_WEIGHT" => "textStyle.weight",
+        "BORDER_TOP_WEIGHT" => "strokeWeights.0",
+        "BORDER_RIGHT_WEIGHT" => "strokeWeights.1",
+        "BORDER_BOTTOM_WEIGHT" => "strokeWeights.2",
+        "BORDER_LEFT_WEIGHT" => "strokeWeights.3",
         _ => return None,
     })
+}
+
+fn executable_variable_paths(field: &str, node: Option<&crate::scene::Node>) -> Option<Vec<String>> {
+    if field == "STROKE_WEIGHT" {
+        let count = node.map(|n| n.strokes.len().min(16)).unwrap_or(0);
+        return (count > 0)
+            .then(|| (0..count).map(|index| format!("strokes.{index}.width")).collect());
+    }
+    let path = executable_variable_field(field)?;
+    if path.starts_with("strokeWeights.") {
+        let ready = node.is_some_and(|n| {
+            crate::individual_stroke::supports_node(n)
+                && (!n.strokes.is_empty() || n.stroke_weights.is_some())
+        });
+        return ready.then(|| vec![path.to_string()]);
+    }
+    Some(vec![path.to_string()])
 }
 
 fn bind_map_entries(
@@ -1260,7 +1281,7 @@ fn bind_map_entries(
     strict: bool,
     key_to_id: &BTreeMap<String, String>,
     ids: &BTreeSet<String>,
-    seen: &mut BTreeSet<&'static str>,
+    seen: &mut BTreeSet<String>,
     unsupported: &mut bool,
     updates: &mut Vec<(String, String, String)>,
 ) {
@@ -1275,22 +1296,24 @@ fn bind_map_entries(
             continue;
         }
         let field = consumption_field_name(entry);
-        let Some(path) = executable_variable_field(field) else {
+        let Some(paths) = executable_variable_paths(field, doc.nodes.get(id)) else {
             if !field.is_empty() {
                 *unsupported = true;
             }
             continue;
         };
         if let Some(node) = doc.nodes.get(id)
-            && ((path.starts_with("layout.") && node.layout.is_none())
-                || (path.starts_with("textStyle.") && node.text_style.is_none()))
+            && paths.iter().any(|path| {
+                (path.starts_with("layout.") && node.layout.is_none())
+                    || (path.starts_with("textStyle.") && node.text_style.is_none())
+            })
         {
             continue;
         }
-        if seen.contains(path) {
+        if paths.iter().all(|path| seen.contains(path)) {
             continue;
         }
-        let allow_stringify = path == "text";
+        let allow_stringify = paths.iter().all(|path| path == "text");
         let effective_value = variable_alias_value_for(entry, allow_stringify);
         let Some(target) = effective_value.and_then(|value| alias_id(value, key_to_id, ids)) else {
             if strict
@@ -1308,14 +1331,19 @@ fn bind_map_entries(
             .as_ref()
             .and_then(|system| system.variables.get(&target))
             .is_some_and(|variable| {
-                crate::design_system::binding_accepts(path, variable.kind.as_str())
+                paths.iter().all(|path| {
+                    crate::design_system::binding_accepts(path, variable.kind.as_str())
+                })
             });
         if !kind_matches {
             *unsupported = true;
             continue;
         }
-        seen.insert(path);
-        updates.push((id.to_string(), path.to_string(), target));
+        for path in paths {
+            if seen.insert(path.clone()) {
+                updates.push((id.to_string(), path, target.clone()));
+            }
+        }
     }
 }
 
@@ -1714,5 +1742,8 @@ pub(super) fn raise_schema(doc: &Document, version: &mut u32) {
     }
     if doc.requires_schema33() {
         *version = (*version).max(33);
+    }
+    if doc.requires_schema38() {
+        *version = (*version).max(38);
     }
 }

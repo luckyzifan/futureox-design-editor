@@ -202,7 +202,11 @@ fn visit(
         pdf.content.push_str("Q\n");
     }
     if !stroke.commands.is_empty() {
-        for s in node.strokes.iter().filter(|s| s.visible && s.width > 0.) {
+        for s in node
+            .strokes
+            .iter()
+            .filter(|s| crate::individual_stroke::stroke_has_ink(node, s))
+        {
             write_stroke(pdf, settings, node, s, &stroke, layer_opacity)?;
         }
     }
@@ -460,6 +464,14 @@ fn write_stroke(
     path: &Path,
     layer_opacity: f64,
 ) -> Result<(), String> {
+    if let Some(outlines) = crate::individual_stroke::expand_node_stroke(node, s, 0.01, 0.)? {
+        if outlines.is_empty() {
+            return Ok(());
+        }
+        return write_fill(pdf, settings, node, &s.paint, layer_opacity, false, |ops| {
+            write_contours(ops, &outlines)
+        });
+    }
     let solid = if s.paint.kind == "solid" {
         Some(color(settings, &s.paint.color, 1.)?.0)
     } else {

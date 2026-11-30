@@ -40,6 +40,7 @@ export const overrideFields = [
   'opacity',
   'fills',
   'strokes',
+  'strokeWeights',
   'effects',
   'radii',
   'smoothing',

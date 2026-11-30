@@ -442,17 +442,27 @@ test('unsupported FIG gradient interpolation is rejected before returning a docu
     .toThrow(/插值/)
 })
 
-test('non-uniform FIG border weights keep strokeWeight and record the independent edges', () => {
+test('non-uniform FIG border weights import per-side strokeWeights on rectangles and report on ellipses', () => {
   const result = importFig(encoded({ strokePaints: [blackStroke], strokeWeight: 2,
     borderStrokeWeightsIndependent: true, borderTopWeight: 1, borderRightWeight: 2,
     borderBottomWeight: 3, borderLeftWeight: 4 }))
   validateDocument(result.document)
+  expect(result.document.schemaVersion).toBe(38)
   const layer = Object.values(result.document.nodes).find((n) => n.name === 'Subject')!
   expect(layer.strokes[0].width).toBe(2)
-  const note = (result.document.designSystem?.sketchContainers?.nodeMetadata as Record<string, { bindings?: { figUntranslated?: string } }>)[layer.id].bindings?.figUntranslated
-  expect(note).toContain('borderStrokeWeightsIndependent(non-uniform)')
-  expect(result.warnings.some((w) => w.includes('非均匀'))).toBe(true)
+  expect(layer.strokeWeights).toEqual([1, 2, 3, 4])
+  expect(result.warnings.some((w) => w.includes('非均匀'))).toBe(false)
   expect(layer.bindings).toBeUndefined()
+
+  const ellipseResult = importFig(encoded({ type: 'ELLIPSE', strokePaints: [blackStroke], strokeWeight: 2,
+    borderStrokeWeightsIndependent: true, borderTopWeight: 1, borderRightWeight: 2,
+    borderBottomWeight: 3, borderLeftWeight: 4 }))
+  validateDocument(ellipseResult.document)
+  const ellipseLayer = Object.values(ellipseResult.document.nodes).find((n) => n.name === 'Subject')!
+  expect(ellipseLayer.strokeWeights).toBeUndefined()
+  const note = (ellipseResult.document.designSystem?.sketchContainers?.nodeMetadata as Record<string, { bindings?: { figUntranslated?: string } }>)[ellipseLayer.id].bindings?.figUntranslated
+  expect(note).toContain('borderStrokeWeightsIndependent(non-uniform)')
+  expect(ellipseResult.warnings.some((w) => w.includes('非均匀'))).toBe(true)
 })
 
 test('FIG glass bevel width and independent Splay survive import and Rust reopening', () => {

@@ -24,6 +24,9 @@ import {
   hasSchema20Features,
   hasSchema33Features,
   hasSchema37Features,
+  hasSchema38Features,
+  INDIVIDUAL_STROKE_SCHEMA,
+  supportsIndividualStrokes,
   hasExtendedPrototypeTriggers,
   PROTOTYPE_FLOW_SCHEMA,
   PROTOTYPE_TRIGGER_SCHEMA,
@@ -818,16 +821,19 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     }
     return result
   }
-  const strokesOf = (record: any, note?: (message: string) => void): Stroke[] => {
-    let strokeWidth = record.strokeWeight ?? 1
+  const clampBorderWeight = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.min(10000, value)) : 0
+  const strokesOf = (record: any, note?: (message: string) => void, supportsIndividual = false): Stroke[] => {
+    let strokeWidth = clampBorderWeight(record.strokeWeight ?? 1)
     if (record.borderStrokeWeightsIndependent && record.strokePaints?.length) {
       const borders = [record.borderTopWeight, record.borderRightWeight, record.borderBottomWeight, record.borderLeftWeight]
-        .map((value) => value ?? strokeWidth)
-      if (!borders.every((value: number) => value === borders[0])) {
-        // One kernel stroke width. Record the four edges instead of dropping the node.
+        .map((value) => value === undefined ? strokeWidth : clampBorderWeight(value))
+      if (borders.every((value: number) => Math.abs(value - borders[0]) < 1e-9)) {
+        strokeWidth = borders[0]
+      } else if (!supportsIndividual) {
+        // Non-rectangular layer: record the four edges instead of dropping the node.
         note?.('borderStrokeWeightsIndependent(non-uniform)')
         warnings.add('FIG 独立非均匀边描边已保留统一线宽，四边宽度尚未分别绘制')
-      } else strokeWidth = borders[0]
+      }
     }
     const dash: unknown = record.dashPattern ?? []
     if (!Array.isArray(dash) || dash.some((value) => !Number.isFinite(value) || value < 0) ||
@@ -1040,7 +1046,18 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       const mapped = toPaint(p, message => figNote(receipts, n.id, message))
       return mapped ? [mapped] : []
     })
-    n.strokes = strokesOf(r, (message) => figNote(receipts, n.id, message))
+    const canHaveIndividualStrokes = supportsIndividualStrokes(n) && r.type !== 'BOOLEAN_OPERATION'
+    n.strokes = strokesOf(r, (message) => figNote(receipts, n.id, message), canHaveIndividualStrokes)
+    if (canHaveIndividualStrokes && r.borderStrokeWeightsIndependent && r.strokePaints?.length) {
+      const baseWeight = clampBorderWeight(r.strokeWeight ?? 1)
+      const borders: [number, number, number, number] = [
+        r.borderTopWeight === undefined ? baseWeight : clampBorderWeight(r.borderTopWeight),
+        r.borderRightWeight === undefined ? baseWeight : clampBorderWeight(r.borderRightWeight),
+        r.borderBottomWeight === undefined ? baseWeight : clampBorderWeight(r.borderBottomWeight),
+        r.borderLeftWeight === undefined ? baseWeight : clampBorderWeight(r.borderLeftWeight),
+      ]
+      if (!borders.every((value) => Math.abs(value - borders[0]) < 1e-9)) n.strokeWeights = borders
+    }
     n.radii = [
       clampRadius(r.rectangleTopLeftCornerRadius ?? r.cornerRadius ?? 0),
       clampRadius(r.rectangleTopRightCornerRadius ?? r.cornerRadius ?? 0),
@@ -1443,6 +1460,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
   if (hasSchema20Features(doc)) doc.schemaVersion = Math.max(20, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasSchema33Features(doc)) doc.schemaVersion = Math.max(33, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasSchema37Features(doc)) doc.schemaVersion = Math.max(37, doc.schemaVersion) as typeof doc.schemaVersion
+  if (hasSchema38Features(doc)) doc.schemaVersion = Math.max(INDIVIDUAL_STROKE_SCHEMA, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasGradientBlur(doc)) doc.schemaVersion = Math.max(9, doc.schemaVersion) as typeof doc.schemaVersion
   if (reverseZ.size && doc.schemaVersion < 31) doc.schemaVersion = 31
   if (doc.prototype?.flows?.length) doc.schemaVersion = Math.max(doc.schemaVersion, PROTOTYPE_FLOW_SCHEMA) as typeof doc.schemaVersion

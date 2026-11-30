@@ -356,7 +356,7 @@ impl PageProperties {
         Self {backdrop_chain:single_backdrop_support_chain(doc,roots),
             foreground_only:doc.color_management.is_some()&&page_nodes.iter().all(|n|{
                 let phase_safe=noise_extra.is_none()||n.fills.iter().all(|p|!p.visible||p.kind=="solid")
-                    &&n.strokes.iter().all(|s|!s.visible||s.width<=0.||s.paint.kind=="solid")
+                    &&n.strokes.iter().all(|s|!crate::individual_stroke::stroke_has_ink(n,s)||s.paint.kind=="solid")
                     &&n.effects.iter().all(|e|!e.visible||e.gradient_blur.is_none()&&(!matches!(e.kind.as_str(),"shadow"|"inner-shadow")||e.x==0.&&e.y==0.));
                 phase_safe&&n.effects.iter().all(|e|!e.visible||matches!(e.kind.as_str(),"blur"|"shadow"|"inner-shadow"|"noise"))
             }),noise_extra,has_zoom:crate::zoom_support::has_zoom(doc,roots)}
@@ -633,7 +633,7 @@ fn warm_pose_area_programs(
         };
         push(0, entry.fill_program_bounds, Arc::clone(&entry.fill), node.kind != "text" && node.fill_even_odd());
         for (index, stroke) in node.strokes.iter().enumerate() {
-            if !stroke.visible || stroke.width <= 0. { continue; }
+            if !crate::individual_stroke::stroke_has_ink(node, stroke) { continue; }
             let Some(bounds) = entry.stroke_program_bounds.get(index).copied() else { continue; };
             let Some(contours) = entry.strokes.get(index).cloned() else { continue; };
             push(index + 1, bounds, contours, false);
@@ -921,7 +921,7 @@ fn gaussian_region_plan(n:&Node,matrix:Transform,output:Rect)->Option<GaussianRe
 }
 fn gaussian_region_plan_above(n:&Node,matrix:Transform,output:Rect,minimum:f64)->Option<GaussianRegion>{
     if !n.render_children().is_empty()||n.clip||n.mask||n.blend!="normal"||n.passes_backdrop()||
-        n.strokes.iter().any(|s|s.visible&&s.width>0.)||
+        crate::individual_stroke::node_has_visible_stroke(n)||
         n.fills.len()!=1||!n.fills[0].visible||!matches!(n.fills[0].kind.as_str(),"solid"|"image")||n.fills[0].blend!="normal"||
         n.effects.iter().filter(|e|e.visible).count()!=1||output.empty()||output.w>1024||output.h>1024{return None}
     let effect=n.effects.iter().find(|e|e.visible)?;
@@ -1391,7 +1391,7 @@ fn source_filter_constant(n:&Node,p:&crate::geometry_snapshot::Prepared,region:R
         n.strokes.iter().all(|s|!s.visible||s.paint.blend=="normal") &&
         fill.is_some_and(|f| f.opacity==1. && (f.kind=="solid"&&solid_alpha(&f.color) ||
             f.kind=="linear"&&!f.stops.is_empty()&&f.stops.iter().all(|s|solid_alpha(&s.color)))){return Some(true);}
-    let stroke_free=n.strokes.iter().enumerate().all(|(i,s)|!s.visible||s.width<=0.||!s.paint.visible||
+    let stroke_free=n.strokes.iter().enumerate().all(|(i,s)|!crate::individual_stroke::stroke_has_ink(n,s)||!s.paint.visible||
         p.strokes.get(i).is_some_and(|c|c.is_empty()||constant_contours(c,false,support)==Some(false)));
     if stroke_free && inside==Some(false){return Some(false);}
     if stroke_free && inside==Some(true) && matches!(fx.kind.as_str(),"blur"|"gaussian-blur") &&
@@ -1971,7 +1971,7 @@ fn painter_support_extent(
                 if n.mask || self.doc.mask_child(n).is_some() || n.blend != "normal"
                     || n.fills.iter().any(|paint| paint.visible &&
                         (paint.blend != "normal" || !matches!(paint.kind.as_str(), "solid" | "image")))
-                    || n.strokes.iter().any(|stroke| stroke.visible && stroke.width > 0. &&
+                    || n.strokes.iter().any(|stroke| crate::individual_stroke::stroke_has_ink(n, stroke) &&
                         (stroke.paint.blend != "normal" || !matches!(stroke.paint.kind.as_str(), "solid" | "image")))
                     || n.effects.iter().any(|e| e.visible &&
                         (e.gradient_blur.is_some() || !matches!(e.kind.as_str(), "blur" | "background-blur" | "shadow") ||
@@ -2427,14 +2427,27 @@ impl Compiler<'_> {
         let rgba8 = self.compatible;
         let sketch_bitmap_sampling = !rgba8 && self.doc.color_management.is_none()
             && crate::interop::sketch_binding(self.doc, n, "sketchSourceBitmap") == Some("true");
+        let pre_aligned = crate::individual_stroke::active_weights(n).is_some();
         for (index, s) in n
             .strokes
             .iter()
             .enumerate()
-            .filter(|(_, s)| s.visible && s.width > 0.)
+            .filter(|(_, s)| crate::individual_stroke::stroke_has_ink(n, s))
         {
             let outline = if let Some(p) = prepared.as_ref() {
                 Arc::clone(&p.strokes[index])
+            } else if let Some(mut outline) = crate::individual_stroke::expand_node_stroke(
+                n,
+                s,
+                (0.125 / scale.max(1e-6)).clamp(1e-6, 1.),
+                0.,
+            )? {
+                for c in &mut outline {
+                    for p in &mut c.points {
+                        *p = matrix.point(*p);
+                    }
+                }
+                Arc::new(outline)
             } else {
                 let lines = stroke_path.flatten(
                     Transform::default(),
@@ -2459,7 +2472,11 @@ impl Compiler<'_> {
                     rect,
                     rgba8 && self.profile.is_export(),
                 )?.with_sketch_bitmap_sampling(sketch_bitmap_sampling),
-                align: s.align.clone(),
+                align: if pre_aligned {
+                    "center".into()
+                } else {
+                    s.align.clone()
+                },
             });
         }
         let packet_children=if source_filter_field.as_ref().is_some_and(|f|f.gaussian&&!f.group_roots.is_empty()){vec![]}else{n.render_children().to_vec()};

@@ -273,6 +273,9 @@ pub fn valid_property(path: &str) -> bool {
         || indexed_field(path, "strokes.", &["width"], 16)
         || stroke_color_path(path)
         || path
+            .strip_prefix("strokeWeights.")
+            .is_some_and(|index| index.parse::<usize>().is_ok_and(|index| index < 4))
+        || path
             .strip_prefix("radii.")
             .is_some_and(|index| index.parse::<usize>().is_ok_and(|index| index < 4))
         || path
@@ -439,7 +442,9 @@ fn property_scopes(path: &str) -> Option<&'static [&'static str]> {
     if stroke_color_path(path) {
         return Some(STROKE_COLOR_SCOPES);
     }
-    if path.strip_prefix("strokes.").is_some_and(|rest| rest.ends_with(".width")) {
+    if path.starts_with("strokeWeights.")
+        || path.strip_prefix("strokes.").is_some_and(|rest| rest.ends_with(".width"))
+    {
         return Some(STROKE_FLOAT_SCOPES);
     }
     None
@@ -746,6 +751,27 @@ fn validate_node(s: &DesignSystem, n: &Node) -> Result<(), String> {
         if !binding_accepts(path, &v.kind) {
             return Err("Variable/property type mismatch".into());
         }
+        if path.starts_with("strokeWeights.") {
+            if !crate::individual_stroke::supports_node(n) {
+                return Err(
+                    "Individual stroke weights require a rectangle, frame, or section without a vector network"
+                        .into(),
+                );
+            }
+            if let Some(c) = s.collections.get(&v.collection) {
+                for mode in &c.modes {
+                    let mut modes = s.active_modes.clone();
+                    modes.insert(v.collection.clone(), mode.clone());
+                    let x = value(s, id, &modes)?;
+                    if !x
+                        .as_f64()
+                        .is_some_and(|w| w.is_finite() && (0. ..=10000.).contains(&w))
+                    {
+                        return Err("Invalid individual stroke weight variable value".into());
+                    }
+                }
+            }
+        }
     }
     for (field, id) in &n.style_refs {
         let style = s.styles.get(id).ok_or("Missing shared style")?;
@@ -831,7 +857,11 @@ pub(crate) fn resolve_node(
             }
         }
     }
-    for (field, id) in &n.bindings {
+    for (field, id) in n
+        .bindings
+        .iter()
+        .filter(|(field, _)| !field.starts_with("strokeWeights."))
+    {
         if !overridden(field.split('.').next().unwrap()) {
             let mut resolved = value_in(s, id, modes)?;
             if field == "text" {
@@ -856,6 +886,38 @@ pub(crate) fn resolve_node(
                     style_obj.insert("lineHeightPixels".into(), Value::from(pixels));
                 }
                 resolved = Value::from((pixels / font_size).clamp(0.1, 10.));
+            }
+            set_path(&mut json, field, resolved)?;
+        }
+    }
+    for (field, id) in n
+        .bindings
+        .iter()
+        .filter(|(field, _)| field.starts_with("strokeWeights."))
+    {
+        if !overridden("strokeWeights") {
+            let resolved = value_in(s, id, modes)?;
+            if !resolved
+                .as_f64()
+                .is_some_and(|w| w.is_finite() && (0. ..=10000.).contains(&w))
+            {
+                return Err("Invalid individual stroke weight".into());
+            }
+            if json.get("strokeWeights").is_none_or(Value::is_null) {
+                let base_w = json
+                    .get("strokes")
+                    .and_then(Value::as_array)
+                    .and_then(|strokes| strokes.first())
+                    .and_then(|stroke| stroke.get("width"))
+                    .and_then(Value::as_f64)
+                    .filter(|w| w.is_finite() && (0. ..=10000.).contains(w))
+                    .unwrap_or(0.);
+                if let Some(obj) = json.as_object_mut() {
+                    obj.insert(
+                        "strokeWeights".into(),
+                        serde_json::json!([base_w, base_w, base_w, base_w]),
+                    );
+                }
             }
             set_path(&mut json, field, resolved)?;
         }

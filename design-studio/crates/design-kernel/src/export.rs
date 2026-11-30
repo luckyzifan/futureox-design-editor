@@ -387,7 +387,7 @@ fn effect_can_change_export(doc: &crate::scene::Document, id: &str, matrix: crat
     if !camera_scale.is_finite() || camera_scale <= 0. { return true; }
     let Some(bounds) = painted_bounds(doc, id, matrix) else { return true; };
     let halo = node.effect_outset(matrix.max_scale() * camera_scale);
-    let stroke = node.strokes.iter().filter(|stroke| stroke.visible).map(crate::stroke::maximum_width).fold(0., f64::max) * matrix.max_scale();
+    let stroke = node.strokes.iter().filter(|stroke| stroke.visible).map(|stroke| crate::individual_stroke::node_max_stroke_width(node, stroke)).fold(0., f64::max) * matrix.max_scale();
     if !halo.is_finite() || !stroke.is_finite() { return true; }
     let margin = halo / camera_scale + stroke;
     if !margin.is_finite() || margin < 0. || margin > i32::MAX as f64 { return true; }
@@ -408,7 +408,7 @@ fn painted_bounds(doc: &crate::scene::Document, id: &str, matrix: crate::math::T
     let own = crate::geometry_support::leaf_control_bounds(node, matrix);
     if node.children.is_empty() { return own; }
     if own.is_none() && (node.fills.iter().any(|paint| paint.visible && paint.opacity > 0.)
-        || node.strokes.iter().any(|stroke| stroke.visible && stroke.width > 0.))
+        || crate::individual_stroke::node_has_visible_stroke(node))
     {
         return None;
     }
@@ -436,7 +436,7 @@ fn region_correlated_samples(doc: &crate::scene::Document, page_index: usize, pr
             + node
                 .strokes
                 .iter()
-                .filter(|s| s.visible && s.width > 0.)
+                .filter(|s| crate::individual_stroke::stroke_has_ink(node, s))
                 .count()
             + usize::from(node.clip && !node.children.is_empty());
         let effect = node.backdrop_effect();
@@ -476,7 +476,7 @@ fn opaque_rounded_rectangle(node: &crate::scene::Node) -> bool {
         || node.opacity != 1. || node.blend != "normal" || node.smoothing != 0.
         || !node.radii.iter().any(|&radius| radius > 0.)
         || node.effects.iter().any(|effect| effect.visible)
-        || node.strokes.iter().any(|stroke| stroke.visible && stroke.width > 0.)
+        || crate::individual_stroke::node_has_visible_stroke(node)
     {
         return false;
     }

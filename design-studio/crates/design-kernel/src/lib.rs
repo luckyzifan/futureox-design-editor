@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 pub mod repeat;
+pub mod individual_stroke;
 pub mod analytic;
 pub mod animation;
 pub mod animation_bake;
@@ -289,7 +290,17 @@ pub fn hit_test(node: &scene::Node, point: math::Point, tolerance: f64) -> Resul
         return Ok(true);
     }
     let lines = stroke.flatten(math::Transform::default(), 0.02)?;
-    for s in node.strokes.iter().filter(|s| s.visible && s.width > 0.) {
+    for s in node
+        .strokes
+        .iter()
+        .filter(|s| individual_stroke::stroke_has_ink(node, s))
+    {
+        if let Some(outline) = individual_stroke::expand_node_stroke(node, s, 0.02, tolerance)? {
+            if path::winding(point, &outline) != 0 {
+                return Ok(true);
+            }
+            continue;
+        }
         let outline = stroke::expand(&lines, s, 0.02, tolerance)?;
         if path::winding(point, &outline) != 0
             && (s.align == "center" || if s.align == "inside" { inside } else { !inside })
@@ -332,12 +343,31 @@ pub fn hit_test_device(
     if inside && node.fills.iter().any(|p| p.visible) {
         return Ok(true);
     }
-    if !node.strokes.iter().any(|s| s.visible && s.width > 0.) {
+    if !individual_stroke::node_has_visible_stroke(node) {
         return Ok(false);
     }
     let local_error = (ERROR / scale).min(1.);
     let lines = stroke_path.flatten(math::Transform::default(), local_error)?;
-    for stroke in node.strokes.iter().filter(|s| s.visible && s.width > 0.) {
+    for stroke in node
+        .strokes
+        .iter()
+        .filter(|s| individual_stroke::stroke_has_ink(node, s))
+    {
+        if let Some(mut outline) =
+            individual_stroke::expand_node_stroke(node, stroke, local_error, 0.)?
+        {
+            for contour in &mut outline {
+                for p in &mut contour.points {
+                    *p = matrix.point(*p);
+                }
+            }
+            if path::winding(point, &outline) != 0
+                || (tolerance > 0. && near_contours(point, &outline, tolerance))
+            {
+                return Ok(true);
+            }
+            continue;
+        }
         if stroke.align != "center"
             && (if stroke.align == "inside" {
                 !inside
@@ -396,27 +426,34 @@ pub fn geometry(json: &str) -> Result<String, String> {
             let (fill, stroke) = n.paths()?;
             let fill = fill.flatten(Transform::default(), 0.01)?;
             let paths = stroke.flatten(Transform::default(), 0.01)?;
-            for s in n.strokes.iter().filter(|s| s.visible && s.width > 0.) {
-                let outlines = stroke::expand(&paths, s, 0.01, 0.)?;
-                // Each primitive has positive winding: normalize their union before classifying holes.
-                let mut result = boolean::boolean(
-                    &outlines.iter().map(|c| vec![c.clone()]).collect::<Vec<_>>(),
-                    boolean::Operation::Union,
-                )?;
-                if !fill.is_empty() && s.align != "center" {
-                    result = boolean::boolean_with_rules(
-                        &[result, fill.clone()],
-                        if s.align == "inside" {
-                            boolean::Operation::Intersect
-                        } else {
-                            boolean::Operation::Subtract
-                        },
-                        &[
-                            false,
-                            n.fill_even_odd(),
-                        ],
-                    )?;
-                }
+            for s in n
+                .strokes
+                .iter()
+                .filter(|s| individual_stroke::stroke_has_ink(n, s))
+            {
+                let mut result =
+                    if let Some(band) = individual_stroke::expand_node_stroke(n, s, 0.01, 0.)? {
+                        boolean::boolean_with_rules(&[band], boolean::Operation::Union, &[false])?
+                    } else {
+                        let outlines = stroke::expand(&paths, s, 0.01, 0.)?;
+                        // Each primitive has positive winding: normalize their union before classifying holes.
+                        let mut result = boolean::boolean(
+                            &outlines.iter().map(|c| vec![c.clone()]).collect::<Vec<_>>(),
+                            boolean::Operation::Union,
+                        )?;
+                        if !fill.is_empty() && s.align != "center" {
+                            result = boolean::boolean_with_rules(
+                                &[result, fill.clone()],
+                                if s.align == "inside" {
+                                    boolean::Operation::Intersect
+                                } else {
+                                    boolean::Operation::Subtract
+                                },
+                                &[false, n.fill_even_odd()],
+                            )?;
+                        }
+                        result
+                    };
                 for c in &mut result {
                     for p in &mut c.points {
                         *p = n.transform.point(*p);
@@ -478,10 +515,13 @@ pub fn stroke_geometry(json: &str) -> Result<String, String> {
         .strokes
         .iter()
         .map(|s| {
-            stroke::expand(&cs, s, 0.01, 0.)
-                .map(|cs| cs.into_iter().map(|c| c.points).collect::<Vec<_>>())
+            let expanded = match individual_stroke::expand_node_stroke(&n, s, 0.01, 0.)? {
+                Some(band) => band,
+                None => stroke::expand(&cs, s, 0.01, 0.)?,
+            };
+            Ok(expanded.into_iter().map(|c| c.points).collect::<Vec<_>>())
         })
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect::<Result<Vec<_>, String>>()?;
     serde_json::to_string(&result).map_err(|e| e.to_string())
 }
 

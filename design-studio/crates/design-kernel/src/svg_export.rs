@@ -318,42 +318,104 @@ impl Writer {
     }
 
     fn write_shape(&mut self, node: &Node, path: &Path, emit_opacity: bool) {
+        let has_individual = crate::individual_stroke::active_weights(node).is_some();
         let d = path_data(path);
         if d.is_empty() {
             return;
         }
-        let id = self.next_element_id(node);
-        let mut out = String::new();
-        let _ = write!(out, "  <path id=\"{id}\"");
-        if emit_opacity && node.opacity < 1. {
-            let _ = write!(out, " opacity=\"{}\"", g6(node.opacity));
-        }
-        if node.fill_even_odd() {
-            let _ = write!(out, " fill-rule=\"evenodd\"");
-        }
-        let _ = write!(out, " d=\"{d}\"");
-        let mut filled = false;
-        for paint in node.fills.iter().filter(|p| p.visible) {
-            if let Some((fill, opacity)) = self.paint_fill(paint) {
-                let _ = write!(out, " fill=\"{fill}\"");
-                if opacity < 1. {
-                    let _ = write!(out, " fill-opacity=\"{}\"", g6(opacity));
-                }
-                filled = true;
-                break;
+        let has_visible_fill = node.fills.iter().any(|p| p.visible);
+        if !has_individual || has_visible_fill {
+            let id = self.next_element_id(node);
+            let mut out = String::new();
+            let _ = write!(out, "  <path id=\"{id}\"");
+            if emit_opacity && node.opacity < 1. {
+                let _ = write!(out, " opacity=\"{}\"", g6(node.opacity));
             }
+            if node.fill_even_odd() {
+                let _ = write!(out, " fill-rule=\"evenodd\"");
+            }
+            let _ = write!(out, " d=\"{d}\"");
+            let mut filled = false;
+            for paint in node.fills.iter().filter(|p| p.visible) {
+                if let Some((fill, opacity)) = self.paint_fill(paint) {
+                    let _ = write!(out, " fill=\"{fill}\"");
+                    if opacity < 1. {
+                        let _ = write!(out, " fill-opacity=\"{}\"", g6(opacity));
+                    }
+                    filled = true;
+                    break;
+                }
+            }
+            if !filled {
+                let _ = write!(out, " fill=\"none\"");
+            }
+            if !has_individual
+                && let Some(stroke) = node.strokes.iter().find(|s| s.visible)
+            {
+                self.stroke_attrs(&mut out, stroke);
+            }
+            if let Some(transform) = transform_attr(&node.transform) {
+                let _ = write!(out, " transform=\"{transform}\"");
+            }
+            let _ = writeln!(out, "/>");
+            self.body.push_str(&out);
         }
-        if !filled {
-            let _ = write!(out, " fill=\"none\"");
+    }
+
+    fn write_individual_strokes(&mut self, node: &Node, emit_opacity: bool) {
+        let Some(weights) = crate::individual_stroke::active_weights(node) else {
+            return;
+        };
+        for stroke in node
+            .strokes
+            .iter()
+            .filter(|s| crate::individual_stroke::stroke_has_ink(node, s))
+        {
+            let Some((fill, opacity)) = self.paint_fill(&stroke.paint) else {
+                continue;
+            };
+            let d = if stroke.dash.trim().is_empty() {
+                let band = crate::individual_stroke::band_path(
+                    node.width,
+                    node.height,
+                    node.radii,
+                    node.smoothing,
+                    weights,
+                    &stroke.align,
+                    &stroke.join,
+                    0.,
+                );
+                path_data(&band)
+            } else if let Ok(Some(contours)) =
+                crate::individual_stroke::expand_node_stroke(node, stroke, 0.01, 0.)
+            {
+                let mut p = Path::default();
+                for c in contours {
+                    p.commands.extend(Path::polygon(&c.points, c.closed).commands);
+                }
+                path_data(&p)
+            } else {
+                String::new()
+            };
+            if d.is_empty() {
+                continue;
+            }
+            let id = self.next_element_id(node);
+            let mut out = String::new();
+            let _ = write!(out, "  <path id=\"{id}\"");
+            if emit_opacity && node.opacity < 1. {
+                let _ = write!(out, " opacity=\"{}\"", g6(node.opacity));
+            }
+            let _ = write!(out, " fill-rule=\"nonzero\" d=\"{d}\" fill=\"{fill}\"");
+            if opacity < 1. {
+                let _ = write!(out, " fill-opacity=\"{}\"", g6(opacity));
+            }
+            if let Some(transform) = transform_attr(&node.transform) {
+                let _ = write!(out, " transform=\"{transform}\"");
+            }
+            let _ = writeln!(out, "/>");
+            self.body.push_str(&out);
         }
-        if let Some(stroke) = node.strokes.iter().find(|s| s.visible) {
-            self.stroke_attrs(&mut out, stroke);
-        }
-        if let Some(transform) = transform_attr(&node.transform) {
-            let _ = write!(out, " transform=\"{transform}\"");
-        }
-        let _ = writeln!(out, "/>");
-        self.body.push_str(&out);
     }
 
     fn write_text(&mut self, node: &Node, emit_opacity: bool) {
@@ -422,6 +484,9 @@ impl Writer {
         for child in &node.children {
             self.write_node(doc, child);
         }
+        if node.kind != "text" {
+            self.write_individual_strokes(node, !group);
+        }
         if group {
             self.body.push_str("  </g>\n");
         }
@@ -453,6 +518,30 @@ pub fn export_svg(doc: &Document, page_id: &str) -> Result<String, String> {
             min.1 = min.1.min(b.y);
             max.0 = max.0.max(b.x + b.width);
             max.1 = max.1.max(b.y + b.height);
+        }
+        if let Some(weights) = crate::individual_stroke::active_weights(node) {
+            for s in node
+                .strokes
+                .iter()
+                .filter(|s| crate::individual_stroke::stroke_has_ink(node, s))
+            {
+                let band = crate::individual_stroke::band_path(
+                    node.width,
+                    node.height,
+                    node.radii,
+                    node.smoothing,
+                    weights,
+                    &s.align,
+                    &s.join,
+                    0.,
+                );
+                if let Some(b) = bounds::path_bounds(&band, node.transform) {
+                    min.0 = min.0.min(b.x);
+                    min.1 = min.1.min(b.y);
+                    max.0 = max.0.max(b.x + b.width);
+                    max.1 = max.1.max(b.y + b.height);
+                }
+            }
         }
     }
     if min.0 > max.0 || min.1 > max.1 {

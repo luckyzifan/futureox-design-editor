@@ -228,6 +228,12 @@ const CORNER_KEYS: &[(&str, usize)] = &[
     ("rectangleBottomRightCornerRadius", 2),
     ("rectangleBottomLeftCornerRadius", 3),
 ];
+const BORDER_WEIGHT_KEYS: [(&str, usize); 4] = [
+    ("borderTopWeight", 0),
+    ("borderRightWeight", 1),
+    ("borderBottomWeight", 2),
+    ("borderLeftWeight", 3),
+];
 const DERIVED_TEXT_KEYS: &[&str] = &[
     "baselines",
     "blockquotes",
@@ -354,6 +360,10 @@ fn consumption_paths(
                 )
             }
         }
+        "BORDER_TOP_WEIGHT" => border_weight_path(template, fields, 0),
+        "BORDER_RIGHT_WEIGHT" => border_weight_path(template, fields, 1),
+        "BORDER_BOTTOM_WEIGHT" => border_weight_path(template, fields, 2),
+        "BORDER_LEFT_WEIGHT" => border_weight_path(template, fields, 3),
         "STACK_PADDING_TOP" => ready_path(layout_ready(template, fields), "layout.padding.0"),
         "STACK_PADDING_RIGHT" => ready_path(layout_ready(template, fields), "layout.padding.1"),
         "STACK_PADDING_BOTTOM" => ready_path(layout_ready(template, fields), "layout.padding.2"),
@@ -375,6 +385,20 @@ fn consumption_paths(
 fn rectangle_radius(template: Option<&Node>, index: usize) -> Consumption {
     if template.is_some() && !polygon_corner(template) {
         Consumption::Paths(vec![format!("radii.{index}")])
+    } else {
+        Consumption::Unsupported
+    }
+}
+
+fn border_weight_path(
+    template: Option<&Node>,
+    fields: &BTreeMap<String, Value>,
+    index: usize,
+) -> Consumption {
+    if template.is_some_and(crate::individual_stroke::supports_node)
+        && stroke_count(template, fields) > 0
+    {
+        Consumption::Paths(vec![format!("strokeWeights.{index}")])
     } else {
         Consumption::Unsupported
     }
@@ -683,17 +707,17 @@ fn stroke_join(value: Option<&str>) -> Option<&'static str> {
     })
 }
 
-fn uniform_border(ov: &Value, base: f64, unsupported: &mut BTreeSet<String>) -> f64 {
+fn uniform_border(
+    ov: &Value,
+    base: f64,
+    supports_individual: bool,
+    unsupported: &mut BTreeSet<String>,
+) -> f64 {
     if bool_of(ov, "borderStrokeWeightsIndependent") != Some(true) {
         return base;
     }
-    let borders = [
-        "borderTopWeight",
-        "borderRightWeight",
-        "borderBottomWeight",
-        "borderLeftWeight",
-    ]
-    .map(|key| ov.get(key).and_then(|value| finite_in(value, 0., 10000.)));
+    let borders = BORDER_WEIGHT_KEYS
+        .map(|(key, _)| ov.get(key).and_then(|value| finite_in(value, 0., 10000.)));
     if let Some(first) = borders[0] {
         if borders
             .iter()
@@ -702,20 +726,29 @@ fn uniform_border(ov: &Value, base: f64, unsupported: &mut BTreeSet<String>) -> 
             return first;
         }
     }
-    unsupported.insert("borderStrokeWeightsIndependent".into());
+    if !supports_individual {
+        unsupported.insert("borderStrokeWeightsIndependent".into());
+    }
     base
 }
 
-fn apply_stroke_attrs(stroke: &mut Stroke, ov: &Value, unsupported: &mut BTreeSet<String>) {
+fn apply_stroke_attrs(
+    stroke: &mut Stroke,
+    ov: &Value,
+    supports_individual: bool,
+    unsupported: &mut BTreeSet<String>,
+) {
     if let Some(weight) = ov.get("strokeWeight") {
         match finite_in(weight, 0., 10000.) {
-            Some(weight) => stroke.width = uniform_border(ov, weight, unsupported),
+            Some(weight) => {
+                stroke.width = uniform_border(ov, weight, supports_individual, unsupported)
+            }
             None => {
                 unsupported.insert("strokeWeight".into());
             }
         }
     } else if ov.get("borderStrokeWeightsIndependent").is_some() {
-        stroke.width = uniform_border(ov, stroke.width, unsupported);
+        stroke.width = uniform_border(ov, stroke.width, supports_individual, unsupported);
     }
     if ov.get("strokeAlign").is_some() {
         match stroke_align(str_of(ov, "strokeAlign")) {
@@ -763,6 +796,7 @@ fn apply_stroke_attrs(stroke: &mut Stroke, ov: &Value, unsupported: &mut BTreeSe
 fn strokes_from_paints(
     importer: &FigImporter,
     ov: &Value,
+    supports_individual: bool,
     unsupported: &mut BTreeSet<String>,
 ) -> Vec<Stroke> {
     let weight = ov
@@ -772,7 +806,7 @@ fn strokes_from_paints(
     if ov.get("strokeWeight").is_some() && finite_in(&ov["strokeWeight"], 0., 10000.).is_none() {
         unsupported.insert("strokeWeight".into());
     }
-    let weight = uniform_border(ov, weight, unsupported);
+    let weight = uniform_border(ov, weight, supports_individual, unsupported);
     let align = match stroke_align(str_of(ov, "strokeAlign")) {
         Some(align) => align,
         None => {
@@ -852,6 +886,108 @@ fn store_strokes(
     }
     if let Ok(value) = serde_json::to_value(strokes) {
         fields.insert("strokes".into(), value);
+    }
+}
+
+fn apply_border_weights(
+    fields: &mut BTreeMap<String, Value>,
+    ov: &Value,
+    template: Option<&Node>,
+    unsupported: &mut BTreeSet<String>,
+) {
+    let has_indep = ov.get("borderStrokeWeightsIndependent").is_some();
+    let has_side = BORDER_WEIGHT_KEYS.iter().any(|(key, _)| ov.get(*key).is_some());
+    if !has_indep && !has_side {
+        return;
+    }
+    if has_indep
+        && ov
+            .get("borderStrokeWeightsIndependent")
+            .and_then(Value::as_bool)
+            .is_none()
+    {
+        unsupported.insert("borderStrokeWeightsIndependent".into());
+        return;
+    }
+    let Some(template) = template else {
+        return;
+    };
+    if !crate::individual_stroke::supports_node(template) || stroke_count(Some(template), fields) == 0 {
+        if has_side && !has_indep {
+            unsupported.insert("borderStrokeWeightsIndependent".into());
+        }
+        return;
+    }
+    if bool_of(ov, "borderStrokeWeightsIndependent") == Some(false) {
+        if template.stroke_weights.is_some() {
+            fields.insert("strokeWeights".into(), Value::Null);
+        }
+        return;
+    }
+    if bool_of(ov, "borderStrokeWeightsIndependent") != Some(true)
+        && template.stroke_weights.is_none()
+    {
+        for (key, _) in BORDER_WEIGHT_KEYS {
+            if ov.get(key).is_some() {
+                unsupported.insert(key.into());
+            }
+        }
+        return;
+    }
+    let explicit_base = ov
+        .get("strokeWeight")
+        .and_then(|value| finite_in(value, 0., 10000.));
+    let fallback_w = explicit_base
+        .or_else(|| {
+            fields
+                .get("strokes")
+                .and_then(Value::as_array)
+                .and_then(|s| s.first())
+                .and_then(|s| s.get("width"))
+                .and_then(Value::as_f64)
+        })
+        .or_else(|| template.strokes.first().map(|s| s.width))
+        .unwrap_or(1.);
+    let mut borders = if explicit_base.is_some() {
+        [fallback_w; 4]
+    } else if let Some(existing) = template.stroke_weights.as_deref() {
+        *existing
+    } else {
+        [fallback_w; 4]
+    };
+    for (key, index) in BORDER_WEIGHT_KEYS {
+        if let Some(value) = ov.get(key) {
+            match finite_in(value, 0., 10000.) {
+                Some(weight) => borders[index] = weight,
+                None => {
+                    unsupported.insert(key.into());
+                }
+            }
+        }
+    }
+    if borders.iter().all(|v| (v - borders[0]).abs() < 1e-9) {
+        if let Some(strokes) = fields.get_mut("strokes").and_then(Value::as_array_mut) {
+            for stroke in strokes {
+                if let Some(obj) = stroke.as_object_mut() {
+                    obj.insert("width".into(), json!(borders[0]));
+                }
+            }
+        }
+        if template.stroke_weights.is_some() {
+            fields.insert("strokeWeights".into(), Value::Null);
+        }
+    } else {
+        fields.insert("strokeWeights".into(), json!(borders));
+        if ov.get("strokePaints").is_none()
+            && ov.get("strokeWeight").is_none()
+            && ov.get("strokeAlign").is_none()
+            && ov.get("strokeJoin").is_none()
+            && ov.get("strokeCap").is_none()
+            && ov.get("dashPattern").is_none()
+            && ov.get("miterLimit").is_none()
+        {
+            fields.remove("strokes");
+        }
     }
 }
 
@@ -1818,6 +1954,7 @@ fn trim_override_fields(fields: &mut BTreeMap<String, Value>, unsupported: &mut 
         "radii",
         "cornerRadius",
         "strokes",
+        "strokeWeights",
         "fills",
         "effects",
         "opacity",
@@ -1928,6 +2065,9 @@ pub(super) fn schema_floor(doc: &Document) -> u32 {
                 version = version.max(13);
             }
         }
+    }
+    if doc.requires_schema38() {
+        version = version.max(38);
     }
     version
 }
@@ -2406,23 +2546,34 @@ pub(super) fn import(
                 &mut unsupported,
             );
             apply_styles(&mut fields, ov, doc, template, &mut unsupported);
+            let supports_individual = template.is_some_and(crate::individual_stroke::supports_node);
             if has_stroke_paints {
-                let strokes = strokes_from_paints(importer, ov, &mut unsupported);
+                let strokes =
+                    strokes_from_paints(importer, ov, supports_individual, &mut unsupported);
                 store_strokes(&mut fields, strokes, &mut unsupported);
+                apply_border_weights(&mut fields, ov, template, &mut unsupported);
             } else if STROKE_INPUTS.iter().any(|key| ov.get(*key).is_some()) {
-                if let Some(template) = template {
-                    if template.strokes.is_empty() {
+                if let Some(template_node) = template {
+                    if template_node.strokes.is_empty() && fields.get("styleRefs").and_then(|s| s.get("strokes")).is_none() {
                         for key in STROKE_INPUTS {
                             if ov.get(*key).is_some() {
                                 unsupported.insert((*key).into());
                             }
                         }
                     } else {
-                        let mut strokes = template.strokes.clone();
-                        for stroke in &mut strokes {
-                            apply_stroke_attrs(stroke, ov, &mut unsupported);
+                        if !template_node.strokes.is_empty() {
+                            let mut strokes = template_node.strokes.clone();
+                            for stroke in &mut strokes {
+                                apply_stroke_attrs(
+                                    stroke,
+                                    ov,
+                                    supports_individual,
+                                    &mut unsupported,
+                                );
+                            }
+                            store_strokes(&mut fields, strokes, &mut unsupported);
                         }
-                        store_strokes(&mut fields, strokes, &mut unsupported);
+                        apply_border_weights(&mut fields, ov, template, &mut unsupported);
                     }
                 } else {
                     for key in STROKE_INPUTS {

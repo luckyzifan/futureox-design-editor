@@ -1,6 +1,7 @@
+import { useState } from 'react'
 import { usePropertyText, stylePropertyLabel, blendModeLabel } from './property-interface-messages'
 import type { Editor } from './engine'
-import { blendModes, paint, stroke, effect, type DesignNode, type Effect } from './model'
+import { blendModes, paint, stroke, supportsIndividualStrokes, effect, type DesignNode, type Effect } from './model'
 import { propertyUnitReader, styleUnitDescription, type PropertyUnitReader } from './property-units'
 import { commonValue } from './selection-properties'
 import { MixedNumberField } from './MixedNumberField'
@@ -8,12 +9,21 @@ import { DraftInput } from './DraftInput'
 import { validColor } from './color'
 import { clearWholeTextRunColor } from './text'
 import { styleSlots, editStyleSlot, styleValue, setStyleValue, type StyleField } from './style-stack'
+import {
+  clearIndividualStrokeBindings,
+  INDIVIDUAL_STROKE_SIDE_LABELS,
+  individualStrokePresetWeights,
+  individualStrokeSideOf,
+  syncSingleSideStrokeWeight,
+  type IndividualStrokeSide,
+} from './StrokeProfilePanel'
 
 const effectNames: Record<Effect['kind'], string> = { shadow: '投影', 'inner-shadow': '内阴影', blur: '图层模糊', 'background-blur': '背景模糊', glass: '玻璃', noise: '噪声', texture: '纹理', 'color-controls': '颜色调整', 'gaussian-blur': '高斯模糊', 'motion-blur': '运动模糊', 'zoom-blur':'缩放模糊' }
 const paintNames: Record<string, string> = {solid:'纯色',linear:'线性渐变',radial:'径向渐变',angular:'角度渐变',diamond:'菱形渐变',image:'图片'}
 const names = { fills: '填充', strokes: '描边', effects: '效果' }
 export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnitReader(editor.state.doc) }: { editor: Editor; nodes: DesignNode[]; field: StyleField; readUnits?: PropertyUnitReader }) {
   const { locale, tr } = usePropertyText()
+  const [customSidesOpen, setCustomSidesOpen] = useState(false)
   const add = (kind: Effect['kind'] = 'shadow') => editor.updateProperties(nodes.map(n => n.id), n => {
     if (n[field].length >= 16) throw new Error(tr('每层最多支持 16 项样式'))
     if (field === 'fills') { n.fills.push(paint()); clearWholeTextRunColor(n) }
@@ -32,8 +42,11 @@ export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnit
       const units = propertyUnitReader(editor.state.doc)
       editor.updateProperties(slot.ids, n =>
       editStyleSlot(n, field, slot, item => {
-        const changed = setStyleValue(item, path, scaled && typeof value === 'number' ? value / units(n.id).style : value)
+        const nextVal = scaled && typeof value === 'number' ? value / units(n.id).style : value
+        const changed = setStyleValue(item, path, nextVal)
         if (changed && field === 'fills') clearWholeTextRunColor(n)
+        if (changed && field === 'strokes' && path === 'width' && slot.index === 0 && typeof nextVal === 'number')
+          syncSingleSideStrokeWeight(n, nextVal)
       }), `批量修改${title}`)
     }
     const number = (path: string, label: string, min = 0, max = 10000, scaled = false, percent = false) => {
@@ -85,6 +98,60 @@ export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnit
       </>}
       {field === 'strokes' && <>
         {number('width', `${title}粗细`, 0, 10000, true)}
+        {slot.index === 0 && selected.every(supportsIndividualStrokes) && (() => {
+          const sideModes = selected.map(n => individualStrokeSideOf(n.strokeWeights))
+          const sharedSide = customSidesOpen && selected.every(n => n.strokeWeights !== undefined) ? 'custom' : commonValue(sideModes)
+          const showCustomInputs = customSidesOpen || sideModes.includes('custom')
+          const applySidePreset = (nextSide: IndividualStrokeSide) => {
+            setCustomSidesOpen(nextSide === 'custom')
+            editor.updateProperties(slot.ids, n => {
+              if (!supportsIndividualStrokes(n)) return
+              const prevMax = n.strokeWeights ? Math.max(0, ...n.strokeWeights) : 0
+              const baseW = prevMax > 0 ? prevMax : (n.strokes[0]?.width ?? 1) || 1
+              if (nextSide === 'all') {
+                if (n.strokes[0] && n.strokes[0].width === 0 && prevMax > 0) n.strokes[0].width = prevMax
+                delete n.strokeWeights
+                clearIndividualStrokeBindings(n)
+              } else {
+                n.strokeWeights = individualStrokePresetWeights(nextSide, baseW, n.strokeWeights)
+                if (nextSide !== 'custom' && n.strokes[0]) n.strokes[0].width = baseW
+              }
+            }, `批量修改${title}四边`)
+          }
+          return <>
+            <label className="labeled-select">{displayLabel(`${title}四边`)}<select aria-label={displayLabel(`${title}四边`)} value={typeof sharedSide === 'string' ? sharedSide : ''} onChange={e => applySidePreset(e.target.value as IndividualStrokeSide)}>
+              <option value="" disabled>{tr("混合")}</option>
+              {([['all', '全部'], ['top', '上'], ['bottom', '下'], ['left', '左'], ['right', '右'], ['custom', '自定义']] as const).map(([v, text]) => <option key={v} value={v}>{tr(text)}</option>)}
+            </select></label>
+            {showCustomInputs && ([0, 1, 2, 3] as const).map(sideIdx => {
+              const sideSuffix = INDIVIDUAL_STROKE_SIDE_LABELS[sideIdx]
+              const sideLabel = `${title}${sideSuffix}`
+              const values = selected.map(n => {
+                const raw = n.strokeWeights ? n.strokeWeights[sideIdx] : (n.strokes[0]?.width ?? 0)
+                return raw * readUnits(n.id).style
+              })
+              return <MixedNumberField key={`strokeWeights.${sideIdx}`}
+                unitDescription={styleUnitDescription(editor.state.doc, selected.map(n => n.id), editor.parentMap())}
+                historyLabel={sideLabel}
+                diagnosticFamily={2}
+                unit="length"
+                label={displayLabel(sideLabel)}
+                value={commonValue(values)}
+                min={0}
+                max={10000}
+                onChange={v => {
+                  const units = propertyUnitReader(editor.state.doc)
+                  editor.updateProperties(slot.ids, n => {
+                    if (!supportsIndividualStrokes(n)) return
+                    const fallback = n.strokes[0]?.width ?? 1
+                    const next: [number, number, number, number] = n.strokeWeights ? [...n.strokeWeights] : [fallback, fallback, fallback, fallback]
+                    next[sideIdx] = v / units(n.id).style
+                    n.strokeWeights = next
+                  }, `批量修改${sideLabel}`)
+                }} />
+            })}
+          </>
+        })()}
         {choice('align', `${title}位置`, [['inside', '内部'], ['center', '居中'], ['outside', '外部']])}
         {choice('cap', `${title}端点`, [['butt', '平头'], ['round', '圆头'], ['square', '方头']])}
         {choice('join', `${title}连接`, [['miter', '尖角'], ['round', '圆角'], ['bevel', '斜角']])}

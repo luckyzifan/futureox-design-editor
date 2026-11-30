@@ -295,7 +295,7 @@ fn border_outset(n: &Node) -> f64 {
     n.strokes.iter()
         .filter(|s| s.visible && s.paint.visible && s.paint.opacity > 0.)
         .map(|s| {
-            let width = crate::stroke::maximum_width(s);
+            let width = crate::individual_stroke::node_max_stroke_width(n, s);
             match s.align.as_str() {
                 "outside" => width,
                 "inside" => 0.,

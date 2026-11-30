@@ -1784,33 +1784,41 @@ impl FigImporter {
             }
         }
         if let Some(paints) = change.get("strokePaints").and_then(Value::as_array) {
+            let clamp_border = |v: f64| if v.is_finite() { v.clamp(0., 10000.) } else { 0. };
             let mut weight = change
                 .get("strokeWeight")
                 .and_then(Value::as_f64)
+                .map(clamp_border)
                 .unwrap_or(1.);
             if bool_of(change, "borderStrokeWeightsIndependent").unwrap_or(false) {
                 let borders = [
                     change
                         .get("borderTopWeight")
                         .and_then(Value::as_f64)
+                        .map(clamp_border)
                         .unwrap_or(weight),
                     change
                         .get("borderRightWeight")
                         .and_then(Value::as_f64)
+                        .map(clamp_border)
                         .unwrap_or(weight),
                     change
                         .get("borderBottomWeight")
                         .and_then(Value::as_f64)
+                        .map(clamp_border)
                         .unwrap_or(weight),
                     change
                         .get("borderLeftWeight")
                         .and_then(Value::as_f64)
+                        .map(clamp_border)
                         .unwrap_or(weight),
                 ];
-                if !borders.iter().all(|v| (v - borders[0]).abs() < 1e-9) {
-                    untranslated.push("borderStrokeWeightsIndependent(non-uniform)".into());
-                } else {
+                if borders.iter().all(|v| (v - borders[0]).abs() < 1e-9) {
                     weight = borders[0];
+                } else if crate::individual_stroke::supports_node(&node) {
+                    node.stroke_weights = Some(Box::new(borders));
+                } else {
+                    untranslated.push("borderStrokeWeightsIndependent(non-uniform)".into());
                 }
             }
             let cap = Self::stroke_cap(str_of(change, "strokeCap"));
@@ -6395,9 +6403,21 @@ mod tests {
             rect["borderTopWeight"] = json!(3);
             rect["borderBottomWeight"] = json!(1);
             changes.push(rect);
+            let mut ellipse = base_change("ELLIPSE", 1, 3);
+            ellipse["strokePaints"] =
+                json!([{"type": "SOLID", "color": {"r": 0., "g": 0., "b": 0., "a": 1.}}]);
+            ellipse["borderStrokeWeightsIndependent"] = json!(true);
+            ellipse["borderTopWeight"] = json!(3);
+            ellipse["borderBottomWeight"] = json!(1);
+            changes.push(ellipse);
             let doc = doc_with(changes).unwrap();
-            let n = node_of(&doc, 1, 2);
-            let note = source_note(&doc, n, "figUntranslated").unwrap();
+            assert_eq!(doc.schema_version, 38);
+            let rect_node = node_of(&doc, 1, 2);
+            assert_eq!(rect_node.stroke_weights.as_deref().copied(), Some([3., 1., 1., 1.]));
+            assert!(source_note(&doc, rect_node, "figUntranslated").is_none());
+            let ellipse_node = node_of(&doc, 1, 3);
+            assert!(ellipse_node.stroke_weights.is_none());
+            let note = source_note(&doc, ellipse_node, "figUntranslated").unwrap();
             assert!(note.contains("borderStrokeWeightsIndependent"), "{note}");
         }
 

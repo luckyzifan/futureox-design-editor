@@ -373,7 +373,7 @@ fn paints_opaque_clip_in_place(doc: &Document, node: &Node) -> bool {
         && node.clip
         && doc.mask_child(node).is_none()
         && !node.effects.iter().any(|effect| effect.visible)
-        && !node.strokes.iter().any(|stroke| stroke.visible && stroke.width > 0.)
+        && !crate::individual_stroke::node_has_visible_stroke(node)
         && node.fills.iter().find(|paint| paint.visible).is_some_and(|paint| {
             paint.opacity == 1.
                 && paint.blend == "normal"
@@ -1623,7 +1623,7 @@ if retain_translated_roots {
         }) { return Ok(None); }
         if !patch.nodes.values().all(|node| node.as_ref().is_some_and(|node|
             node.kind == "frame" && node.clip && !node.mask && node.network.is_none() && node.derived_path.is_none()
-                && node.strokes.iter().all(|stroke| !stroke.visible || stroke.width <= 0.)
+                && !crate::individual_stroke::node_has_visible_stroke(node)
                 && node.effects.iter().all(|effect| !effect.visible || effect.kind == "background-blur"))) {
             return Ok(None);
         }
@@ -2826,7 +2826,7 @@ if retain_translated_roots {
                     && matches!(n.kind.as_str(), "frame" | "group") && !n.clip && !n.mask
                     && n.boolean_operation.is_none() && !n.render_children().is_empty()
                     && doc.mask_child(n).is_none() && n.fills.iter().all(|p| !p.visible)
-                    && n.strokes.iter().all(|s| !s.visible || s.width <= 0.)
+                    && !crate::individual_stroke::node_has_visible_stroke(n)
                     && n.effects.iter().all(|e| !e.visible) && !prepared[id].bounds.intersect(extent).empty()),
                 _ => None,
             }
@@ -4423,7 +4423,7 @@ impl Painter<'_> {
             && n.opacity == 1.
             && mask_id.is_none()
             && n.fills.iter().all(|p| !p.visible)
-            && n.strokes.iter().all(|s| !s.visible || s.width <= 0.)
+            && !crate::individual_stroke::node_has_visible_stroke(n)
             && n.effects.iter().all(|e| !e.visible)
         {
             let combined = match (n.clip, clip) {
@@ -4517,16 +4517,26 @@ impl Painter<'_> {
             }
             self.sample = None;
             self.paint_siblings(n.render_children(), targets, None, geometric, None)?;
-            for (i, stroke) in n.strokes.iter().enumerate().filter(|(_, s)| s.visible && s.width > 0.) {
+            let pre_aligned = crate::individual_stroke::active_weights(n).is_some();
+            for (i, stroke) in n
+                .strokes
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| crate::individual_stroke::stroke_has_ink(n, s))
+            {
                 let masks = self.rasterize_bundle(&prepared.strokes[i], r, false)?;
                 for sample in 0..4 {
                     self.sample = Some(sample);
                     self.paint(n, &stroke.paint, m, &masks.plane(sample), &mut targets[sample],
-                        !matches!(stroke.align.as_str(), "inside" | "outside"),
-                        |x, y| match stroke.align.as_str() {
-                            "inside" => fill.at(sample, x, y),
-                            "outside" => 1. - fill.at(sample, x, y),
-                            _ => 1.,
+                        pre_aligned || !matches!(stroke.align.as_str(), "inside" | "outside"),
+                        |x, y| if pre_aligned {
+                            1.
+                        } else {
+                            match stroke.align.as_str() {
+                                "inside" => fill.at(sample, x, y),
+                                "outside" => 1. - fill.at(sample, x, y),
+                                _ => 1.,
+                            }
                         },
                     )?;
                 }
@@ -4845,16 +4855,26 @@ impl Painter<'_> {
         } else {
             self.paint_siblings(n.render_children(), &mut layers, if n.clip { Some(&fill) } else { None }, geometric, None)?;
         }
-        for (i, stroke) in n.strokes.iter().enumerate().filter(|(_, s)| s.visible && s.width > 0.) {
+        let pre_aligned = crate::individual_stroke::active_weights(n).is_some();
+        for (i, stroke) in n
+            .strokes
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| crate::individual_stroke::stroke_has_ink(n, s))
+        {
             let masks = self.rasterize_bundle(&prepared.strokes[i], r, false)?;
             for sample in 0..4 {
                 self.sample = Some(sample);
                 self.paint(n, &stroke.paint, m, &masks.plane(sample), &mut layers[sample],
-                    !matches!(stroke.align.as_str(), "inside" | "outside"),
-                    |x, y| match stroke.align.as_str() {
-                        "inside" => fill.at(sample, x, y),
-                        "outside" => 1. - fill.at(sample, x, y),
-                        _ => 1.,
+                    pre_aligned || !matches!(stroke.align.as_str(), "inside" | "outside"),
+                    |x, y| if pre_aligned {
+                        1.
+                    } else {
+                        match stroke.align.as_str() {
+                            "inside" => fill.at(sample, x, y),
+                            "outside" => 1. - fill.at(sample, x, y),
+                            _ => 1.,
+                        }
                     },
                 )?;
             }
@@ -5213,7 +5233,7 @@ impl Painter<'_> {
         if sx != sy || !(0.2..=0.5).contains(&sx) || b != 0. || c != 0.
             || node.kind != "rectangle" || node.opacity != 1. || node.blend != "normal" || node.mask
             || !node.render_children().is_empty() || !group.render_children().contains(&node.id)
-            || node.strokes.iter().any(|stroke| stroke.visible && stroke.width > 0.)
+            || crate::individual_stroke::node_has_visible_stroke(node)
             || node.effects.iter().any(|effect| effect.visible)
         {
             return None;
@@ -5920,7 +5940,7 @@ impl Painter<'_> {
             || n.mask
             || n.boolean_operation.is_some()
             || n.effects.iter().any(|effect| effect.visible)
-            || n.strokes.iter().any(|stroke| stroke.visible && stroke.width > 0.)
+            || crate::individual_stroke::node_has_visible_stroke(n)
             || n.fills.iter().any(|paint| paint.visible && paint.opacity > 0.)
         {
             return false;
@@ -5943,7 +5963,7 @@ impl Painter<'_> {
             || child.boolean_operation.is_some()
             || !child.children.is_empty()
             || child.effects.iter().any(|effect| effect.visible)
-            || child.strokes.iter().any(|stroke| stroke.visible && stroke.width > 0.)
+            || crate::individual_stroke::node_has_visible_stroke(child)
         {
             return false;
         }
@@ -5967,7 +5987,7 @@ impl Painter<'_> {
             || n.boolean_operation.is_some()
             || !n.children.is_empty()
             || n.effects.iter().any(|effect| effect.visible)
-            || n.strokes.iter().any(|stroke| stroke.visible && stroke.width > 0.)
+            || crate::individual_stroke::node_has_visible_stroke(n)
         {
             return false;
         }
@@ -6311,7 +6331,7 @@ impl Painter<'_> {
         if self.compact_export_groups && !n.render_children().is_empty() && !n.passes_backdrop()
             && !n.mask && self.doc.mask_child(n).is_none()
             && n.fills.iter().all(|paint| !paint.visible)
-            && n.strokes.iter().all(|stroke| !stroke.visible || stroke.width <= 0.)
+            && !crate::individual_stroke::node_has_visible_stroke(n)
             && n.effects.iter().all(|effect| !effect.visible)
         {
             // An unpainted isolated group is transparent outside the union
@@ -6524,18 +6544,23 @@ impl Painter<'_> {
                 self.node_with_outline(child, &mut layer, child_mask, geometric)?;
             }
         }
+        let pre_aligned = crate::individual_stroke::active_weights(n).is_some();
         for (i, s) in n.strokes.iter().enumerate() {
-            if !s.visible || s.width <= 0. {
+            if !crate::individual_stroke::stroke_has_ink(n, s) {
                 continue;
             }
             let mask = self.rasterize(&prepared.strokes[i], r, false)?;
             let paint_basis = if bounded { basis.intersect(prepared.stroke_program_bounds[i]) }
                 else { layer.rect.intersect(mask.rect) };
-            self.paint_region(n, &s.paint, m, &mask, &mut layer, paint_basis, !matches!(s.align.as_str(), "inside" | "outside"), |x, y| {
-                match s.align.as_str() {
-                    "inside" => fill.at(x, y),
-                    "outside" => 1. - fill.at(x, y),
-                    _ => 1.,
+            self.paint_region(n, &s.paint, m, &mask, &mut layer, paint_basis, pre_aligned || !matches!(s.align.as_str(), "inside" | "outside"), |x, y| {
+                if pre_aligned {
+                    1.
+                } else {
+                    match s.align.as_str() {
+                        "inside" => fill.at(x, y),
+                        "outside" => 1. - fill.at(x, y),
+                        _ => 1.,
+                    }
                 }
             })?;
         }

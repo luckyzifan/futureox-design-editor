@@ -625,6 +625,7 @@ pub fn sample_node(id: &str, kind: &str) -> Node {
         blend: "normal".into(),
         fills: Vec::new(),
         strokes: Vec::new(),
+        stroke_weights: None,
         effects: Vec::new(),
         radii: [0.; 4],
         smoothing: 0.,

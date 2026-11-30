@@ -272,6 +272,8 @@ const VARIABLE_FIELDS: Record<string, string> = {
   STACK_SPACING: 'layout.gap', ITEM_SPACING: 'layout.gap', STACK_COUNTER_SPACING: 'layout.lineGap',
   LINE_HEIGHT: 'textStyle.lineHeight', LETTER_SPACING: 'textStyle.letterSpacing',
   FONT_WEIGHT: 'textStyle.weight',
+  BORDER_TOP_WEIGHT: 'strokeWeights.0', BORDER_RIGHT_WEIGHT: 'strokeWeights.1',
+  BORDER_BOTTOM_WEIGHT: 'strokeWeights.2', BORDER_LEFT_WEIGHT: 'strokeWeights.3',
 }
 
 export function figVariableKind(record: FigRecord): 'color' | 'number' | 'boolean' | 'string' | 'timing' | 'easing' {
@@ -542,24 +544,36 @@ export function importFigVariableNodes(doc: DesignDocument, records: Map<string,
           // parameterConsumptionMap also stores component-property refs.
           if (figIsPropertyRef(data) || (!strict && !value)) continue
           const fieldName = figConsumptionFieldName(entry)
-          const path = VARIABLE_FIELDS[fieldName]
-          if (!path) {
+          const paths = fieldName === 'STROKE_WEIGHT'
+            ? (node.strokes.length ? Array.from({ length: Math.min(node.strokes.length, 16) }, (_, index) => `strokes.${index}.width`) : undefined)
+            : VARIABLE_FIELDS[fieldName] ? [VARIABLE_FIELDS[fieldName]] : undefined
+          if (!paths?.length) {
             if (fieldName) unsupportedField = true
             continue
           }
-          if ((path.startsWith('layout.') && !node.layout) || (path.startsWith('textStyle.') && !node.textStyle)) continue
-          if (seen.has(path)) continue
-          const effectiveValue = unwrapFigConsumptionData(data, path === 'text')?.value
+          if (paths.some((p) => p.startsWith('strokeWeights.'))) {
+            const canBind = (node.kind === 'rectangle' || node.kind === 'frame' || node.kind === 'section') && !node.network && (node.strokes.length > 0 || node.strokeWeights !== undefined)
+            if (!canBind) {
+              unsupportedField = true
+              continue
+            }
+          }
+          if (paths.some((p) => (p.startsWith('layout.') && !node.layout) || (p.startsWith('textStyle.') && !node.textStyle))) continue
+          if (paths.every((p) => seen.has(p))) continue
+          const effectiveValue = unwrapFigConsumptionData(data, paths.length === 1 && paths[0] === 'text')?.value
           const target = aliasTarget(effectiveValue, keyToId, known)
           const variable = target ? systemDoc.variables[target] : undefined
-          if (!target || !variable || !figBindingAccepts(path, variable.kind)) {
+          if (!target || !variable || paths.some((p) => !figBindingAccepts(p, variable.kind))) {
             if (!strict && !(effectiveValue?.alias || effectiveValue?.variableAlias) &&
                 data?.dataType !== 'EXPRESSION' && !value?.expressionValue) continue
             unsupportedField = true
             continue
           }
-          seen.add(path)
-          node.bindings = { ...node.bindings, [path]: target }
+          for (const path of paths) {
+            if (seen.has(path)) continue
+            seen.add(path)
+            node.bindings = { ...node.bindings, [path]: target }
+          }
         }
       }
       // Current files put the same variable alias on either map. The older

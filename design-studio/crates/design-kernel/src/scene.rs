@@ -339,6 +339,9 @@ pub struct Node {
     pub fills: Vec<Paint>,
     #[serde(default)]
     pub strokes: Vec<Stroke>,
+    /// Optional per-side border weights `[top, right, bottom, left]` (schema 38).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stroke_weights: Option<Box<[f64; 4]>>,
     #[serde(default)]
     pub effects: Vec<Effect>,
     #[serde(default)]
@@ -932,7 +935,10 @@ impl Node {
             angle:0.,stops:Vec::new(),image:None,video:None,fit:"cover".into(),blend:"normal".into(),transform:None,adjust:None,tile:None};
         let mut node=self.clone();
         node.fills=if shape || self.fills.iter().any(|p|p.visible&&p.opacity>0.) {vec![white.clone()]} else {Vec::new()};
-        if shape {node.strokes.clear();}
+        if shape {
+            node.strokes.clear();
+            node.stroke_weights = None;
+        }
         for stroke in &mut node.strokes {
             stroke.visible=stroke.visible&&stroke.paint.visible&&stroke.paint.opacity>0.;
             stroke.paint=white.clone();
@@ -1036,7 +1042,7 @@ impl Node {
     /// silhouette. Complex layers use their rendered alpha as before.
     pub(crate) fn shadow_paint_alpha(&self) -> f32 {
         if !self.render_children().is_empty() || self.mask || self.clip
-            || self.strokes.iter().any(|stroke| stroke.visible && stroke.width > 0.)
+            || crate::individual_stroke::node_has_visible_stroke(self)
             || self.effects.iter().any(|effect| effect.visible && effect.kind != "shadow")
         {
             return 1.;
@@ -1086,6 +1092,7 @@ impl Node {
             && self.arc == other.arc
             && self.corner_radius == other.corner_radius
             && self.radii == other.radii
+            && self.stroke_weights == other.stroke_weights
             && self.smoothing == other.smoothing
             && self.points == other.points
             && self.inner_radius == other.inner_radius
@@ -1887,6 +1894,7 @@ impl Document {
             }
             n.validate_layout()?;
             n.validate_strokes()?;
+            crate::individual_stroke::validate_node(n, self.schema_version)?;
             if (n.blend != "pass-through" && !crate::blend::valid_mode(&n.blend))
                 || n.fills
                     .iter()
@@ -1948,6 +1956,9 @@ impl Document {
             }
         }
         Ok(())
+    }
+    pub fn requires_schema38(&self) -> bool {
+        crate::individual_stroke::requires_schema38(self)
     }
     pub fn requires_schema37(&self) -> bool {
         let marked = |style: &crate::font::TextStyle| {
@@ -2087,6 +2098,7 @@ impl Document {
         changed
     }
     fn validate_edit_scope(&self, changed:Option<&std::collections::BTreeSet<String>>) -> Result<(),String> {
+        if self.schema_version<38 && self.requires_schema38() {return Err("Individual stroke weights require document schema 38".into());}
         if self.schema_version<21 && self.requires_schema21() {return Err("Per-run letter spacing and line height require schema 21".into());}
         if self.schema_version<33 && self.requires_schema33() {return Err("Text lists require schema 33".into());}
         if self.schema_version<37 && self.requires_schema37() {return Err("Balanced wrapping and ending truncation require schema 37".into());}
@@ -2179,7 +2191,7 @@ impl Document {
         {
             return Err("Ruler guide limit exceeded".into());
         }
-        if !(1..=37).contains(&self.schema_version)
+        if !(1..=38).contains(&self.schema_version)
             || self.name.trim().is_empty()
             || self.name.encode_utf16().count() > 200
             || self.fonts.len() > 32
