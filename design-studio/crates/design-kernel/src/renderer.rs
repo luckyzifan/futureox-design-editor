@@ -5776,9 +5776,10 @@ impl Painter<'_> {
         if content.empty() {
             return None;
         }
-        let analytic_outer = !self.compatible && self.doc.color_management.is_none()
+        let analytic_single = !self.compatible && self.doc.color_management.is_none()
             && n.kind != "text" && !n.derived_text_paint
-            && shadows.len() == 1 && shadows[0].kind == "shadow";
+            && shadows.len() == 1
+            && matches!(shadows[0].kind.as_str(), "shadow" | "inner-shadow");
         let analytic_chain = !self.compatible && self.doc.color_management.is_none()
             && n.kind != "text" && !n.derived_text_paint;
         // Each shadow blurs the pre-shadow silhouette. A later, smaller
@@ -5817,12 +5818,12 @@ impl Painter<'_> {
                 }
             }
             read
-        } else if analytic_outer || self.png_frame.is_some() {
+        } else if analytic_single || self.png_frame.is_some() {
             box_support(shadows[0])?
         } else {
             0
         };
-        let widen_export = analytic_outer
+        let widen_export = analytic_single
             || (analytic_chain && shadows.len() > 1 && read > last_pad(shadows[shadows.len() - 1]).unwrap_or(0));
         let full = prepared.bounds.intersect(self.extent);
         let mut needed = content.union(self.viewport.expand(read));

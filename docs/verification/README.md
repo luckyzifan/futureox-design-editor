@@ -17,6 +17,7 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 - [2026-11-30 圆角矩形 1× / 2× PNG 边缘](ROUNDED_RECT_PNG_1331_20261130.zh-CN.md)
 - [2026-11-30 get_screenshot 默认画布裁切](GET_SCREENSHOT_CANVAS_CROP_20261130.md)
 - [2026-11-30 叠影显示条与解析帧](SKETCH_SHADOW_CHAIN_BAND_20261130.zh-CN.md)
+- [2026-11-30 Sketch 内阴影窗口与整帧](SKETCH_INNER_SHADOW_TILE_20261130.zh-CN.md)
 - [2026-11-30 裁切位姿曲线包与手形平移测量](POSE_PACKET_U16_20261130.zh-CN.md)
 - [2026-11-30 Linux 签名 sidecar 的自动保存故障](SIGNED_PACKAGE_AUTOSAVE_20261130.zh-CN.md)
 - [2026-11-29 桌面 serve_frame 重复帧复用](DESKTOP_SERVE_FRAME_REUSE_20261129.zh-CN.md)
