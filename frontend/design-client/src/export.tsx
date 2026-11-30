@@ -483,7 +483,22 @@ export async function exportImage(
   return { name: `${filename(targetName(doc,target))}.svg`, blob: new Blob([source], { type: 'image/svg+xml' }) }
 }
 
-/** A batch shares one immutable snapshot and worker, and disposes it on every exit. */
+// A replacement export worker started after terminate() does not finish its
+// module startup while the canvas render worker is alive, so the next
+// preview.capture never reaches the CPU exporter. Keep one export worker for
+// the desktop session. Tests still dispose it so suites do not share a worker.
+let sharedExportKernel: KernelClient | undefined
+function exportKernel() {
+  if (!sharedExportKernel) sharedExportKernel = new KernelClient()
+  return sharedExportKernel
+}
+function releaseExportKernel(kernel: KernelClient) {
+  if (import.meta.env.MODE !== 'test') return
+  kernel.dispose()
+  if (sharedExportKernel === kernel) sharedExportKernel = undefined
+}
+
+/** A batch shares one immutable snapshot and the session export worker. */
 export async function exportPngBatch(
   doc: DesignDocument,
   pageId: string,
@@ -525,8 +540,8 @@ export async function exportRasterBatch(
   })
   if (plans.reduce((pixels, plan) => pixels + plan.width * plan.height, 0) > 64e6)
     throw new Error('批量导出总尺寸超过 6400 万像素，请拆分批次')
-  const kernel = new KernelClient()
-  const cancel = () => kernel.dispose()
+  const kernel = exportKernel()
+  const cancel = () => releaseExportKernel(kernel)
   signal?.addEventListener('abort', cancel, { once: true })
   const assets: {
     name: string
@@ -573,6 +588,6 @@ export async function exportRasterBatch(
     return assets
   } finally {
     signal?.removeEventListener('abort', cancel)
-    kernel.dispose()
+    releaseExportKernel(kernel)
   }
 }

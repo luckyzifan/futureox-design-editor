@@ -72,6 +72,7 @@ import { resetSketchLayerStyle, updateSketchLayerStyle } from './sketch-layer-st
 import { matchesTypefaceShortcut, openTypefaceSelect } from './typeface-shortcut'
 import { canvasStatusLabel } from './canvas-status-label'
 import { attachDesktopAutomation } from './automation/bridge'
+import { captureDesignPreview } from './automation/export'
 import { createWorkspaceAutomationRenderer } from './automation/workspace-bridge'
 import { createAutomationSettingsAdapter } from './automation/settings-adapter'
 import { activateTool, cancelToolActivation } from './tool-activation'
@@ -1104,6 +1105,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       },
     })
     const detach = attachDesktopAutomation(editor, desktop.automation, { host })
+    // Start the shared CPU export worker before an external client asks for a
+    // preview. The first worker is reliable; one created later, while the
+    // canvas worker is already alive, does not finish module startup.
+    void captureDesignPreview(editor.state.doc, { pageId: editor.state.page, maxDimension: 64 }).catch(() => {})
     return () => { detach(); preferences.dispose() }
   }, [ready, desktop, editor, desktopSession, largeDocument])
   useEffect(() => {
