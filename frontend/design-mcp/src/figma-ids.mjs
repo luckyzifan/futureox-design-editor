@@ -5,10 +5,11 @@ export const FILE_KEY_PATTERN = /^[0-9a-zA-Z]{22,128}$/
 /** Connected get_screenshot / get_variable_defs / download node id. */
 export const SIMPLE_NODE_ID = /^\d+[:-]\d+$/
 /**
- * get_metadata node id: `1:2`, a URL hyphen form, an instance id (`I1:2;3:4`
- * or `1:2;3:4`), or a three-part `T` id (`T1:2:3`).
+ * Node id accepted by get_metadata and get_design_context.
+ * Connected forms: `1:2`, `I1:2`, `I1:2;3:4`, and `T1:2;3:4;5:6` (hyphens or colons).
+ * Forms this server already speaks are kept: `1:2;3:4` and `T1:2:3`.
  */
-export const METADATA_NODE_ID = /^(?:I\d+[:-]\d+(?:;\d+[:-]\d+)+|T\d+[:-]\d+[:-]\d+|\d+[:-]\d+(?:;\d+[:-]\d+)*)$/
+export const METADATA_NODE_ID = /^(?:I\d+[:-]\d+(?:;\d+[:-]\d+)*|T\d+[:-]\d+(?:;\d+[:-]\d+){2}|T\d+[:-]\d+[:-]\d+|\d+[:-]\d+(?:;\d+[:-]\d+)*)$/
 
 export function fileKeyForDocument(documentId) {
   const compact = String(documentId ?? '').replace(/-/g, '')
