@@ -1,4 +1,4 @@
-// Sketch toolbar and inspector chrome for #840 #841 #842 #843 #845 #846.
+// Sketch toolbar and inspector chrome for #840 #841 #842 #843 #845 #846 #1415.
 // Measures the production stylesheets in headless Chrome at 1440×960, DPR 1.
 // Linux Chrome is not Electron, Metal, or the macOS Sketch window.
 // Run: node --test src/sketch-toolbar-chrome.test.mjs
@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { inflateSync } from 'node:zlib'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -15,7 +16,9 @@ const root = new URL('.', import.meta.url)
 const styles = await readFile(new URL('./styles.css', root), 'utf8')
 const polish = await readFile(new URL('./chrome-polish.css', root), 'utf8')
 const TOOLBAR = '#e8ebec'
+const TOOLBAR_RGBA = [232, 235, 236, 255]
 const WHITE = '#ffffff'
+const TOOL_INK = '#1d1d1f'
 const OLD_TAB = '#6e6e73'
 const OLD_CHECK = '#9699a7'
 const INK = '#5d6673'
@@ -70,6 +73,11 @@ test('live Sketch toolbar targets and inspector ink clear the recorded bars', { 
   const sketch = measured.sketch
   assert.equal(sketch.header.h, 52)
   assert.equal(sketch.header.bg, TOOLBAR)
+  assert.equal(sketch.header.image, 'none', sketch.header.image)
+  assert.deepEqual(measured.bar.pixel, TOOLBAR_RGBA, JSON.stringify(measured.bar))
+  assert.ok(measured.bar.empty.length > 0, 'no empty document-bar pixels')
+  for (const pixel of measured.bar.empty) assert.deepEqual(pixel.rgba, TOOLBAR_RGBA, JSON.stringify(pixel))
+  assert.equal(sketch.exportFill, '#0063cc')
   assert.equal(sketch.figma.font, '11px')
   assert.equal(sketch.figma.colorHex, INK)
   assert.ok(sketch.figma.contrast >= 4.5, sketch.figma.contrast)
@@ -96,6 +104,9 @@ test('live Sketch toolbar targets and inspector ink clear the recorded bars', { 
   for (const label of ['画框', '图形', '字符', '形状', '矢量']) expectSize(label, 49, 40)
   expectSize('编辑', 48, 52)
   expectSize('预览', 48, 52)
+  for (const label of ['置入', '画框', '图形', '字符', '形状', '矢量', '编辑', '预览', '搜索']) {
+    assert.equal(sketch.buttons[label].colorHex, TOOL_INK, `${label} ink ${sketch.buttons[label].colorHex}`)
+  }
   assert.equal(sketch.buttons['预览'].prototype, false)
   assert.equal(sketch.prototypePreview, null)
   assert.equal(sketch.buttons['搜索'].w, 29)
@@ -238,6 +249,15 @@ function overlaps() {
   for (const tool of tools) for (const control of header) if (hit(rect(tool), rect(control))) count += 1
   return count
 }
+function emptyHeaderXs() {
+  const header = document.querySelector('.editor-header')
+  const width = Math.round(header.getBoundingClientRect().width)
+  const xs = []
+  for (let x = 0; x < width; x += 4) {
+    if (document.elementFromPoint(x + 0.5, 26) === header) xs.push(x)
+  }
+  return xs
+}
 function sketchShot() {
   const shell = document.getElementById('shell')
   shell.setAttribute('data-ui-mode', 'sketch')
@@ -249,7 +269,9 @@ function sketchShot() {
     if (box) buttons[box.label] = box
   }
   return {
-    header: { x: +header.x.toFixed(2), y: +header.y.toFixed(2), w: +header.width.toFixed(2), h: +header.height.toFixed(2), bg: hex(painted(document.querySelector('.editor-header'))) },
+    header: { x: +header.x.toFixed(2), y: +header.y.toFixed(2), w: +header.width.toFixed(2), h: +header.height.toFixed(2), bg: hex(painted(document.querySelector('.editor-header'))), image: getComputedStyle(document.querySelector('.editor-header')).backgroundImage },
+    emptyX: emptyHeaderXs(),
+    exportFill: hex(painted(document.querySelector('.header-right > .primary'))),
     figma: boxOf(document.getElementById('figma-tab')),
     sketchTab: boxOf(document.getElementById('sketch-tab')),
     grid: boxOf(document.getElementById('grid')),
@@ -308,13 +330,21 @@ async function measureChrome() {
     await loaded
     const env = await evaluate(client, '({ w: innerWidth, h: innerHeight, dpr: devicePixelRatio })')
     const sketch = await evaluate(client, 'window.__measure("sketch")')
+    const shot = await client.send('Page.captureScreenshot', { format: 'png', fromSurface: true })
+    const image = decodePng(Buffer.from(shot.data, 'base64'))
+    const bar = {
+      width: image.width,
+      height: image.height,
+      pixel: pixelAt(image, 4, 26),
+      empty: sketch.emptyX.map(x => ({ x, rgba: pixelAt(image, x, 26) })),
+    }
     const figma = await evaluate(client, 'window.__measure("figma")')
     await client.send('Emulation.setDeviceMetricsOverride', { width: 1180, height: 800, deviceScaleFactor: 1, mobile: false })
     const desk = await evaluate(client, 'window.__measure("sketch")')
     await client.send('Emulation.setDeviceMetricsOverride', { width: 1000, height: 640, deviceScaleFactor: 1, mobile: false })
     const narrow = await evaluate(client, 'window.__measure("sketch")')
     ws.close()
-    return { browser: version.Browser, viewport: env, sketch, figma, desk: { overlaps: desk.overlaps, header: desk.header, right: desk.right }, narrow: { overlaps: narrow.overlaps, header: narrow.header, right: narrow.right } }
+    return { browser: version.Browser, viewport: env, sketch, figma, bar, desk: { overlaps: desk.overlaps, header: desk.header, right: desk.right }, narrow: { overlaps: narrow.overlaps, header: narrow.header, right: narrow.right } }
   } finally {
     chrome.kill('SIGKILL')
     await new Promise(resolve => setTimeout(resolve, 100))
@@ -353,6 +383,78 @@ function cdp(ws) {
     },
     wait(method) { return new Promise(resolve => waiting.push({ method, resolve })) },
   }
+}
+
+function paeth(left, up, upLeft) {
+  const estimate = left + up - upLeft
+  const leftDistance = Math.abs(estimate - left)
+  const upDistance = Math.abs(estimate - up)
+  const diagonal = Math.abs(estimate - upLeft)
+  if (leftDistance <= upDistance && leftDistance <= diagonal) return left
+  return upDistance <= diagonal ? up : upLeft
+}
+
+function decodePng(bytes) {
+  const png = Buffer.from(bytes)
+  assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a')
+  let offset = 8
+  let width = 0
+  let height = 0
+  let bitDepth = 0
+  let colorType = 0
+  const idat = []
+  while (offset + 8 <= png.length) {
+    const length = png.readUInt32BE(offset)
+    const type = png.subarray(offset + 4, offset + 8).toString('ascii')
+    const data = png.subarray(offset + 8, offset + 8 + length)
+    if (type === 'IHDR') {
+      width = data.readUInt32BE(0)
+      height = data.readUInt32BE(4)
+      bitDepth = data[8]
+      colorType = data[9]
+      if (data[12] !== 0) throw new Error('interlaced screenshot')
+    } else if (type === 'IDAT') idat.push(data)
+    else if (type === 'IEND') break
+    offset += 12 + length
+  }
+  const channels = colorType === 6 ? 4 : colorType === 2 ? 3 : 0
+  if (!channels || bitDepth !== 8) throw new Error(`unsupported PNG type ${colorType} depth ${bitDepth}`)
+  const raw = inflateSync(Buffer.concat(idat))
+  const stride = width * channels
+  const pixels = Buffer.alloc(width * height * 4)
+  let previous = Buffer.alloc(stride)
+  let source = 0
+  for (let y = 0; y < height; y += 1) {
+    const filter = raw[source]
+    source += 1
+    const row = Buffer.from(raw.subarray(source, source + stride))
+    source += stride
+    for (let index = 0; index < stride; index += 1) {
+      const left = index >= channels ? row[index - channels] : 0
+      const up = previous[index]
+      const upLeft = index >= channels ? previous[index - channels] : 0
+      if (filter === 1) row[index] = (row[index] + left) & 255
+      else if (filter === 2) row[index] = (row[index] + up) & 255
+      else if (filter === 3) row[index] = (row[index] + Math.floor((left + up) / 2)) & 255
+      else if (filter === 4) row[index] = (row[index] + paeth(left, up, upLeft)) & 255
+      else if (filter !== 0) throw new Error(`PNG filter ${filter}`)
+    }
+    for (let x = 0; x < width; x += 1) {
+      const input = x * channels
+      const output = (y * width + x) * 4
+      pixels[output] = row[input]
+      pixels[output + 1] = row[input + 1]
+      pixels[output + 2] = row[input + 2]
+      pixels[output + 3] = channels === 4 ? row[input + 3] : 255
+    }
+    previous = row
+  }
+  return { width, height, pixels }
+}
+
+function pixelAt(image, x, y) {
+  const index = (y * image.width + x) * 4
+  return [image.pixels[index], image.pixels[index + 1], image.pixels[index + 2], image.pixels[index + 3]]
 }
 
 async function waitJson(url) {

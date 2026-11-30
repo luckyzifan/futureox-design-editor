@@ -398,6 +398,84 @@ html[data-reduced-motion="true"] .prototype-hotspot { transition: none; }
   color: #fff;
   box-shadow: inset 0 0 0 1px #7995e2;
 }
+/* Sketch 2025.1.3 document bar is solid rgb(232, 235, 236). The dark gradient
+   and #f3f6ff ink above belong to the other workflow and must not paint this bar. */
+.editor-shell[data-ui-mode="sketch"] > .editor-header {
+  color: var(--workspace-text);
+  background: var(--editor-chrome-fill);
+  border-bottom-color: transparent;
+}
+.editor-shell[data-ui-mode="sketch"] .editor-header .document-title input,
+.editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar :is(.tool-group > button, .tool-popover > button),
+.editor-shell[data-ui-mode="sketch"] .editor-header .sketch-workspace-switch > button {
+  color: var(--workspace-text);
+}
+.editor-shell[data-ui-mode="sketch"] .editor-header .document-title .document-location,
+.editor-shell[data-ui-mode="sketch"] .editor-header .header-right .save-status,
+.editor-shell[data-ui-mode="sketch"] .editor-header .sketch-window-zoom .view-menu > summary,
+.editor-shell[data-ui-mode="sketch"] .editor-header .ui-mode-switch > button:not([aria-pressed=true]) {
+  color: #5d6673;
+}
+.editor-shell[data-ui-mode="sketch"] .editor-header .document-title .document-location:hover {
+  color: var(--workspace-text);
+}
+.editor-shell[data-ui-mode="sketch"] .editor-header .brand-mark {
+  background: transparent;
+  border-radius: 0;
+}
+.editor-shell[data-ui-mode="sketch"] .editor-header :is(.document-title, .header-right) > button:not(.primary):hover:not(:disabled),
+.editor-shell[data-ui-mode="sketch"] .editor-header .workspace-actions > summary:hover,
+.editor-shell[data-ui-mode="sketch"] .editor-header .local-window-control > button:hover:not(:disabled),
+.editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar :is(.tool-group > button, .tool-popover > button):hover:not(:disabled),
+.editor-shell[data-ui-mode="sketch"] .editor-header .sketch-workspace-switch > button:hover:not(:disabled),
+.editor-shell[data-ui-mode="sketch"] .editor-header .ui-mode-switch > button:not([aria-pressed=true]):hover:not(:disabled) {
+  background: var(--workspace-hover);
+  color: var(--workspace-text);
+}
+.editor-shell[data-ui-mode="sketch"] .editor-header .document-title input:hover:not(:disabled) {
+  background: transparent;
+  border-color: var(--workspace-border);
+  color: var(--workspace-text);
+}
+.editor-shell[data-ui-mode="sketch"] .editor-header :is(button, input, select, summary):focus-visible {
+  outline-color: var(--workspace-accent);
+}
+.editor-shell[data-ui-mode="sketch"] .editor-header .header-right .save-status.error {
+  color: #bf3d34;
+}
+.editor-shell[data-ui-mode="sketch"] .editor-header .header-right :is(.locale-switch select, .local-window-control > button) {
+  color: var(--workspace-text);
+  background: var(--workspace-panel);
+  border-color: var(--workspace-border);
+}
+.editor-shell[data-ui-mode="sketch"] .editor-header .header-right > .primary,
+.editor-shell[data-ui-mode="sketch"] .editor-header .header-right > .primary:hover,
+.editor-shell[data-ui-mode="sketch"] .editor-header .header-right > .primary:focus-visible,
+.editor-shell[data-ui-mode="sketch"] .editor-header .header-right > .primary:active {
+  color: #ffffff;
+  background: #0063cc;
+  box-shadow: none;
+}
+.editor-shell[data-ui-mode="sketch"] .editor-header .ui-mode-switch,
+.editor-shell[data-ui-mode="sketch"] .editor-header .sketch-workspace-switch {
+  background: transparent;
+  border-color: var(--workspace-border);
+}
+.editor-shell[data-ui-mode="sketch"] .editor-header .ui-mode-switch > button[aria-pressed=true] {
+  color: var(--workspace-text);
+  background: var(--workspace-selected);
+  box-shadow: none;
+}
+.editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar :is(.tool-group > button, .tool-popover > button):is(.active, [aria-pressed=true], [aria-expanded=true], [aria-checked=true]) {
+  color: var(--workspace-selected-ink);
+  background: var(--workspace-selected);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--workspace-accent) 32%, transparent);
+}
+.editor-shell[data-ui-mode="sketch"] .editor-header .sketch-workspace-switch > button[aria-pressed=true] {
+  background: var(--workspace-hover);
+  color: var(--workspace-text);
+  box-shadow: none;
+}
 .editor-shell .canvas-workspace > .floating-toolbar button:focus-visible {
   outline-color: var(--chrome-focus);
 }
