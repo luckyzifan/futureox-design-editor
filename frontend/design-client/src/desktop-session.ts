@@ -1,5 +1,12 @@
 import { assertDocumentJson } from './document-capacity'
-import { ResidentDocumentEncoder, sameDocumentText, type DocumentText } from './resident-document-encoder'
+import {
+  ResidentDocumentEncoder,
+  documentEncodedByteHint,
+  hasMaterializedDocumentJson,
+  materializeDocumentJson,
+  sameDocumentText,
+  type DocumentText,
+} from './resident-document-encoder'
 import { beginEditorAction } from './editor-action-route'
 import { CanvasAction, ActionSource, ActionOutcome, ActionReason } from './canvas-action-diagnostics'
 import { desktopPet } from './desktop-pet'
@@ -43,7 +50,7 @@ const rejectedWorkspaceWrite = (result: DesktopResult<unknown>) => result.status
 
 /** Disk acknowledgements are scoped to immutable snapshots, never to the latest edit. */
 export type WorkspaceTab = { id: string; name: string; persisted: boolean }
-type WorkspaceCacheEntry = { revision: number; name: string; hash: string; updatedAt: number; documentJson: string }
+type WorkspaceCacheEntry = { revision: number; name: string; hash: string; updatedAt: number; encoding: DocumentText; readonly documentJson: string }
 type WorkspaceCopy = { document: DesignDocument; documentJson: string; mutationId: string }
 
 /** Tab switches during an open/import must not surface the host file lock as
@@ -226,13 +233,23 @@ export class DesktopSession {
   openWorkspace(id: string) {
     return this.run('open', async () => {
       if (!this.bridge.workspace) return false
+      const canSkipFreshRead = () =>
+        (!this.dirty || (this.started && this.pristineBlankGeneration === this.generation)) &&
+        !this.workspacePending && !this.editor.propertyPreviewActive &&
+        !this.editor.interactionActive && !hasPendingEdits(this.editor)
+      const generationBeforeRead = this.generation
+      const cleanBeforeRead = canSkipFreshRead()
       const result = { ...await documentStageAsync(DocumentStage.read, () => this.bridge.workspace!.open({ id })) }
       if (result.status !== 'ok') return result.status === 'cancelled' ? false : this.workspaceReadBusy(result) ? this.openCachedWorkspace(id) : this.failed(result)
       this.rememberWorkspace(result)
       const prepared = await this.parse(result.documentJson)
       this.assertWorkspace(prepared, result, id)
+      const cleanBeforeLeave = cleanBeforeRead && this.generation === generationBeforeRead && canSkipFreshRead()
       const approved = await documentStageAsync(DocumentStage.leave, () => this.leave('open'))
       if (!this.authorized(approved)) return false
+      if (cleanBeforeLeave && approved === generationBeforeRead && canSkipFreshRead()) {
+        return this.adoptWorkspace(prepared, result)
+      }
       // A Save decision can advance this very document while the first read
       // waits for the leave dialog. Adopt a fresh immutable head, never that stale read.
       const latest = { ...await documentStageAsync(DocumentStage.freshRead, () => this.bridge.workspace!.open({ id })) }
@@ -327,6 +344,24 @@ export class DesktopSession {
     if (!this.tabWaitNotified) { this.tabWaitNotified = true; this.editor.notify(this.tabMessage('waiting')) }
     return false
   }
+  private rememberWorkspaceEncoding(opened: WorkspaceDocument, encoding: DocumentText) {
+    if (opened.deleted) { this.workspaceCache.delete(opened.id); return }
+    if (hasMaterializedDocumentJson(encoding) && !encoding.json) { this.workspaceCache.delete(opened.id); return }
+    this.workspaceCache.delete(opened.id)
+    this.workspaceCache.set(opened.id, {
+      revision: opened.revision,
+      name: opened.name,
+      hash: opened.hash,
+      updatedAt: opened.updatedAt,
+      encoding,
+      get documentJson() { return encoding.json },
+    })
+    while (this.workspaceCache.size > 8) {
+      const victim = [...this.workspaceCache.keys()].find(key => key !== opened.id && key !== this.currentDocument.id)
+      if (!victim) break
+      this.workspaceCache.delete(victim)
+    }
+  }
   private rememberWorkspace(opened: WorkspaceOpened) {
     let documentJson = opened.documentJson
     if (typeof documentJson !== 'string') {
@@ -334,13 +369,7 @@ export class DesktopSession {
       catch { this.workspaceCache.delete(opened.id); return }
     }
     if (opened.deleted || !documentJson) { this.workspaceCache.delete(opened.id); return }
-    this.workspaceCache.delete(opened.id)
-    this.workspaceCache.set(opened.id, { revision: opened.revision, name: opened.name, hash: opened.hash, updatedAt: opened.updatedAt, documentJson })
-    while (this.workspaceCache.size > 8) {
-      const victim = [...this.workspaceCache.keys()].find(key => key !== opened.id && key !== this.currentDocument.id)
-      if (!victim) break
-      this.workspaceCache.delete(victim)
-    }
+    this.rememberWorkspaceEncoding(opened, { json: documentJson })
   }
   private compatibleCache(id: string) {
     const cached = this.workspaceCache.get(id)
@@ -349,19 +378,20 @@ export class DesktopSession {
     if (head !== undefined && head !== cached.revision) return undefined
     return cached
   }
-  private openedFromCache(id: string, cached: WorkspaceCacheEntry): WorkspaceOpened {
-    return { id, name: cached.name, revision: cached.revision, hash: cached.hash, updatedAt: cached.updatedAt, deleted: false, documentJson: cached.documentJson }
+  private openedFromCache(id: string, cached: WorkspaceCacheEntry, documentJson = cached.documentJson): WorkspaceOpened {
+    return { id, name: cached.name, revision: cached.revision, hash: cached.hash, updatedAt: cached.updatedAt, deleted: false, documentJson }
   }
   private async openCachedWorkspace(id: string) {
     const cached = this.compatibleCache(id)
     if (!cached) return this.armTabWait(id)
-    const prepared = await this.parse(cached.documentJson)
+    const cachedJson = await materializeDocumentJson(cached.encoding)
+    const prepared = await this.parse(cachedJson)
     const approved = await this.leave('open')
     if (!this.authorized(approved)) return false
     const latest = { ...await this.bridge.workspace!.open({ id }) }
     if (latest.status === 'ok') {
       this.rememberWorkspace(latest)
-      const document = latest.documentJson === cached.documentJson ? prepared : await this.parse(latest.documentJson)
+      const document = latest.documentJson === cachedJson ? prepared : await this.parse(latest.documentJson)
       this.assertWorkspace(document, latest, id)
       const adopted = this.authorized(approved) && this.adoptWorkspace(document, latest)
       if (adopted) this.clearTabWait()
@@ -369,23 +399,24 @@ export class DesktopSession {
     }
     if (latest.status === 'cancelled') return false
     if (!this.workspaceReadBusy(latest)) return this.failed(latest)
-    return this.adoptCacheSnapshot(id, approved, prepared, cached)
+    return this.adoptCacheSnapshot(id, approved, prepared, cached, cachedJson)
   }
   private async adoptBusyWorkspace(id: string, approved: number, prepared: DesignDocument | PreparedDocument, firstJson: string) {
     const cached = this.compatibleCache(id)
-    if (cached && cached.documentJson !== firstJson) {
-      const document = await this.parse(cached.documentJson)
-      const opened = this.openedFromCache(id, cached)
+    if (!cached) return this.armTabWait(id)
+    const cachedJson = await materializeDocumentJson(cached.encoding)
+    if (cachedJson !== firstJson) {
+      const document = await this.parse(cachedJson)
+      const opened = this.openedFromCache(id, cached, cachedJson)
       this.assertWorkspace(document, opened, id)
       const adopted = this.authorized(approved) && this.adoptWorkspace(document, opened)
       if (adopted) { this.clearTabWait(); this.editor.notify(this.tabMessage('cached')); this.scheduleCacheRefresh(id, cached.revision) }
       return adopted
     }
-    if (!cached) return this.armTabWait(id)
-    return this.adoptCacheSnapshot(id, approved, prepared, cached)
+    return this.adoptCacheSnapshot(id, approved, prepared, cached, cachedJson)
   }
-  private adoptCacheSnapshot(id: string, approved: number, prepared: DesignDocument | PreparedDocument, cached: WorkspaceCacheEntry) {
-    const opened = this.openedFromCache(id, cached)
+  private adoptCacheSnapshot(id: string, approved: number, prepared: DesignDocument | PreparedDocument, cached: WorkspaceCacheEntry, cachedJson = cached.documentJson) {
+    const opened = this.openedFromCache(id, cached, cachedJson)
     this.assertWorkspace(prepared, opened, id)
     const adopted = this.authorized(approved) && this.adoptWorkspace(prepared, opened)
     if (!adopted) return false
@@ -403,7 +434,8 @@ export class DesktopSession {
       if (this.currentDocument.id !== id || this.dirty || (this.editor.interactionActive || this.editor.state.busy) || hasPendingEdits(this.editor)) return
       const result = await this.bridge.workspace.open({ id })
       if (this.disposed || this.currentDocument.id !== id || this.dirty || this.operation !== 'idle') return
-      if (result.status !== 'ok' || (result.revision === revision && result.documentJson === this.workspaceCache.get(id)?.documentJson)) return
+      const cachedEntry = this.workspaceCache.get(id)
+      if (result.status !== 'ok' || (result.revision === revision && cachedEntry && await sameDocumentText({ json: result.documentJson }, cachedEntry.encoding))) return
       const document = await this.parse(result.documentJson)
       if (this.disposed || this.currentDocument.id !== id || this.dirty || this.operation !== 'idle' || (this.editor.interactionActive || this.editor.state.busy) || hasPendingEdits(this.editor)) return
       this.rememberWorkspace(result)
@@ -421,8 +453,8 @@ export class DesktopSession {
     return true
   }
   private baselineGeneration: number | null = null
-  private baselineJson: string | null = null
-  private baselineChunks?: readonly string[]
+  private baselineTextValue: DocumentText | null = null
+  private get baselineJson(): string | null { return this.baselineTextValue ? this.baselineTextValue.json : null }
   private baselineDocument?: DesignDocument
   private generation = 0
   private currentVersion: number
@@ -430,8 +462,8 @@ export class DesktopSession {
   private displayName?: string
   private currentDocument: DesignDocument
   private serializedGeneration = -1
-  private serializedJson = ''
   private serializedText?: DocumentText
+  private get serializedJson(): string { return this.serializedText ? this.serializedText.json : '' }
   private serializing?: { generation: number; document: DesignDocument; promise: Promise<DocumentText> }
   private active: Promise<unknown> | null = null
   private operation: DesktopStatus['operation'] = 'idle'
@@ -503,7 +535,7 @@ export class DesktopSession {
   }
   private residentEncoder?: ResidentDocumentEncoder
   private async encode(document: DesignDocument) {
-    return (await this.encodeText(document)).json
+    return materializeDocumentJson(await this.encodeText(document))
   }
 
   private encodeText(document: DesignDocument): Promise<DocumentText> {
@@ -518,8 +550,7 @@ export class DesktopSession {
   }
 
   private setBaselineText(text: DocumentText | null) {
-    this.baselineJson = text?.json ?? null
-    this.baselineChunks = text?.chunks
+    this.baselineTextValue = text
   }
 
   private advanceGeneration() {
@@ -528,15 +559,14 @@ export class DesktopSession {
     for (const controller of this.documentPreparations) controller.abort()
     // Baselines and unresolved writes retain their own immutable encodings.
     this.serializedGeneration = -1
-    this.serializedJson = ''
     this.serializedText = undefined
   }
 
   private async captureSnapshot() {
     const generation = this.generation, document = this.currentDocument
-    if (this.serializedGeneration === generation) {
-      const encoding = this.serializedText ?? { json: this.serializedJson }
-      return { json: encoding.json, encoding, generation, document }
+    if (this.serializedGeneration === generation && this.serializedText) {
+      const encoding = this.serializedText
+      return { get json() { return encoding.json }, encoding, generation, document }
     }
     let pending = this.serializing
     if (pending?.generation !== generation || pending.document !== document) {
@@ -546,21 +576,20 @@ export class DesktopSession {
     let encoding: DocumentText
     try { encoding = await pending.promise } finally { if (this.serializing === pending) this.serializing = undefined }
     if (this.generation === generation && this.currentDocument === document) {
-      this.serializedJson = encoding.json
       this.serializedText = encoding
       this.serializedGeneration = generation
     }
-    return { json: encoding.json, encoding, generation, document }
+    return { get json() { return encoding.json }, encoding, generation, document }
   }
 
   private async reconcileBaseline() {
-    if (hasPendingEdits(this.editor) || !this.dirty || this.baselineJson === null && !this.baselineDocument) return
+    if (hasPendingEdits(this.editor) || !this.dirty || !this.baselineTextValue && !this.baselineDocument) return
     const generation = this.baselineGeneration, document = this.baselineDocument
-    const json = this.baselineJson, chunks = this.baselineChunks
-    const baseline = json === null ? await this.encodeText(document!) : { json, chunks }
+    const baselineText = this.baselineTextValue
+    const baseline = baselineText ?? await this.encodeText(document!)
     const snapshot = await this.captureSnapshot()
     const current = () => !this.disposed && !hasPendingEdits(this.editor) && this.generation === snapshot.generation &&
-      this.baselineGeneration === generation && this.baselineDocument === document && this.baselineChunks === chunks
+      this.baselineGeneration === generation && this.baselineDocument === document && this.baselineTextValue === baselineText
     if (current() && await sameDocumentText(snapshot.encoding, baseline) && current()) {
       this.setBaselineText(baseline)
       this.baselineDocument = undefined
@@ -667,8 +696,9 @@ export class DesktopSession {
       if (method === 'workspace.save') {
         if ((this.workspaceHeads.get(guard.documentId) ?? null) !== expected) fail('STORAGE_REVISION_CONFLICT', 'The saved revision changed')
         const snapshot = await this.captureSnapshot()
+        const documentJson = await materializeDocumentJson(snapshot.encoding)
         check()
-        const submitted = { documentJson: snapshot.json, encoding: snapshot.encoding, expectedRevision: expected as number | null, mutationId: params.mutationId as string, generation: snapshot.generation, id: snapshot.document.id }
+        const submitted = { documentJson, encoding: snapshot.encoding, expectedRevision: expected as number | null, mutationId: params.mutationId as string, generation: snapshot.generation, id: snapshot.document.id }
         this.workspacePending = submitted
         const response = await store.commit({ documentJson: submitted.documentJson, expectedRevision: submitted.expectedRevision, mutationId: submitted.mutationId })
         if (rejectedWorkspaceWrite(response)) this.workspacePending = undefined
@@ -1095,14 +1125,15 @@ export class DesktopSession {
     // The same adoption fences protect this current-snapshot cache; future
     // versioned edits advance generation and must obtain their own encoding.
     if (unchangedAdoption && encoding) {
-      this.serializedJson = documentStage(DocumentStage.snapshotReuse, () => encoding.json, encoding.json.length)
+      const reusedJson = documentStage(DocumentStage.snapshotReuse, () => encoding.json, encoding.json.length)
+      this.serializedText = { json: reusedJson }
       this.serializedGeneration = this.generation
       const codec = this.bridge.documentCodec
       if (codec?.encoding === 'json-stringify-v1' && codec.encodeIncremental) {
         // Keep the certified base for the first edit's incremental save. A new
         // owner also isolates outstanding encodes from the preceding document.
         this.residentEncoder = new ResidentDocumentEncoder(request => codec.encodeIncremental!(request),
-          { document: this.currentDocument, json: encoding.json })
+          { document: this.currentDocument, json: reusedJson })
       }
     }
     this.pristineBlankGeneration = !persisted && unchangedAdoption && this.isDefaultBlank(this.currentDocument)
@@ -1127,7 +1158,7 @@ export class DesktopSession {
     if (this.editor.settleOwnedPropertyPreview?.('save') === false) return false
     if (this.editor.interactionActive) { this.editor.notify('请先完成拖动，或按 Esc 取消后保存'); return false }
     if (!commitPendingEdits(this.editor)) return false
-    const { json: snapshot, encoding, generation: snapshotGeneration, document } = await this.captureSnapshot()
+    const { encoding, generation: snapshotGeneration, document } = await this.captureSnapshot()
     if(this.disposed)return false
     if (this.bridge.workspace && !saveAs) {
       const persisted = await this.persistWorkspace(encoding, snapshotGeneration, document.id)
@@ -1137,6 +1168,8 @@ export class DesktopSession {
       }
       return persisted
     }
+    const snapshot = await materializeDocumentJson(encoding)
+    if (this.disposed) return false
     const result = await this.bridge.saveDocument({
       handle: this.handle,
       documentJson: snapshot,
@@ -1167,17 +1200,22 @@ export class DesktopSession {
   private async persistWorkspace(encoding: DocumentText, generation: number, id: string, mutationId = crypto.randomUUID()): Promise<boolean> {
     const store = this.bridge.workspace
     if (!store || this.disposed) return false
-    const commit = ({ documentJson, encoding, expectedRevision, mutationId }: NonNullable<DesktopSession['workspacePending']>) => {
-      const { documentDeflate } = encoding
-      return documentDeflate && store.commitDeflate
-        ? store.commitDeflate({ documentDeflate, expectedRevision, mutationId })
-        : store.commit({ documentJson, expectedRevision, mutationId })
+    const commit = async (pending: NonNullable<DesktopSession['workspacePending']>) => {
+      const documentDeflate = pending.encoding?.documentDeflate
+      if (documentDeflate && store.commitDeflate) {
+        return store.commitDeflate({ documentDeflate, expectedRevision: pending.expectedRevision, mutationId: pending.mutationId })
+      }
+      const documentJson = pending.encoding ? await materializeDocumentJson(pending.encoding) : pending.documentJson
+      return store.commit({ documentJson, expectedRevision: pending.expectedRevision, mutationId: pending.mutationId })
     }
+    const pendingUnits = (pending: NonNullable<DesktopSession['workspacePending']>) =>
+      pending.encoding ? documentEncodedByteHint(pending.encoding) : pending.documentJson.length
     // Retain the same request identity until an uncertain write is acknowledged.
     // A newer edit first settles the older idempotent request, then submits its own revision.
     if (this.workspacePending) {
       const older = this.workspacePending
-      const result = await documentStageAsync(DocumentStage.save, () => commit(older), older.documentJson.length)
+      const olderEncoding = older.encoding ?? { json: older.documentJson }
+      const result = await documentStageAsync(DocumentStage.save, () => commit(older), pendingUnits(older))
       if (result.status !== 'ok') {
         if (rejectedWorkspaceWrite(result)) this.workspacePending = undefined
         this.retryWorkspaceBusy(result)
@@ -1188,17 +1226,17 @@ export class DesktopSession {
       this.workspaceBusyRetries = 0
       desktopPet.event('save')
       this.workspaceHeads.set(result.id, result.revision)
-      this.rememberWorkspace({ id: result.id, name: result.name, revision: result.revision, hash: result.hash, updatedAt: result.updatedAt, deleted: result.deleted, documentJson: older.documentJson })
+      this.rememberWorkspaceEncoding(result, olderEncoding)
       this.workspacePending = undefined
       if (this.currentDocument.id === older.id) {
         this.baselineGeneration = older.generation
-        this.setBaselineText(older.encoding)
+        this.setBaselineText(olderEncoding)
         this.baselineDocument = undefined
         this.displayName = result.name
         this.error = undefined
         this.conflict = false
       }
-      if (this.currentDocument.id === older.id && await sameDocumentText(encoding, older.encoding) &&
+      if (this.currentDocument.id === older.id && await sameDocumentText(encoding, olderEncoding) &&
           !this.disposed && this.currentDocument.id === older.id) {
         // A draft may have ended without changing authored bytes. The same
         // acknowledged payload also covers the exact newer captured generation,
@@ -1207,9 +1245,16 @@ export class DesktopSession {
         this.publish(); return true
       }
     }
-    const submitted = { documentJson: encoding.json, encoding, expectedRevision: this.workspaceHeads.get(id) ?? null, mutationId, generation, id }
+    const submitted = {
+      get documentJson() { return encoding.json },
+      encoding,
+      expectedRevision: this.workspaceHeads.get(id) ?? null,
+      mutationId,
+      generation,
+      id,
+    }
     this.workspacePending = submitted
-    const result = await documentStageAsync(DocumentStage.save, () => commit(submitted), submitted.documentJson.length)
+    const result = await documentStageAsync(DocumentStage.save, () => commit(submitted), documentEncodedByteHint(encoding))
     if (result.status !== 'ok') {
       if (rejectedWorkspaceWrite(result)) this.workspacePending = undefined
       this.retryWorkspaceBusy(result)
@@ -1221,7 +1266,7 @@ export class DesktopSession {
     this.workspaceBusyRetries = 0
     desktopPet.event('save')
     this.workspaceHeads.set(result.id, result.revision)
-    this.rememberWorkspace({ id: result.id, name: result.name, revision: result.revision, hash: result.hash, updatedAt: result.updatedAt, deleted: result.deleted, documentJson: encoding.json })
+    this.rememberWorkspaceEncoding(result, encoding)
     if (!this.disposed && this.currentDocument.id === id) {
       this.baselineGeneration = generation
       this.setBaselineText(encoding)
@@ -1366,9 +1411,13 @@ export class DesktopSession {
         if(this.disposed||this.recoveryPaused||this.generation!==snapshot.generation)return
         const metadata = { displayName: this.displayName || this.currentDocument.name, handle: this.handle }
         const documentDeflate = snapshot.encoding.documentDeflate
-        result = documentDeflate && this.bridge.writeRecoveryDeflate
-          ? await this.bridge.writeRecoveryDeflate({ ...metadata, documentDeflate })
-          : await this.bridge.writeRecovery({ ...metadata, documentJson: snapshot.json })
+        if (documentDeflate && this.bridge.writeRecoveryDeflate) {
+          result = await this.bridge.writeRecoveryDeflate({ ...metadata, documentDeflate })
+        } else {
+          const documentJson = await materializeDocumentJson(snapshot.encoding)
+          if (this.disposed || this.recoveryPaused || this.generation !== snapshot.generation) return
+          result = await this.bridge.writeRecovery({ ...metadata, documentJson })
+        }
       } else {
         result = await this.bridge.clearRecovery()
         if (result.status === 'ok') {

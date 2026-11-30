@@ -58,6 +58,14 @@ class WorkspaceSqliteWorker {
   }
 
   encodeRequest(requestId, method, params) {
+    const bytes = params && !Object.hasOwn(params, 'documentJson') ? params.documentDeflate : undefined
+    if (bytes instanceof Uint8Array && bytes.byteLength > 0 && bytes.buffer instanceof ArrayBuffer) {
+      if (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength) {
+        return this.call('encode-request', { requestId, method, params }, [bytes.buffer])
+      }
+      const copy = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength).slice()
+      return this.call('encode-request', { requestId, method, params: { ...params, documentDeflate: copy } }, [copy.buffer])
+    }
     return this.call('encode-request', { requestId, method, params })
   }
 

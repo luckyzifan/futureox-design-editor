@@ -68,29 +68,86 @@ export const documentChildEnvironment = env => ({ ...env, CORE_DOCUMENT_MEMORY_B
 
 // Count the plain JSON carrier before allocating its serialized string. This is
 // deliberately a codec check, not document validation or a second scene model.
+const STRING_SCAN_BLOCK = 32768
+const UTF16_JSON_TABLE = new Uint32Array(65536)
+for (let u = 0; u < 65536; u++) {
+  let bytes
+  if (u === 8 || u === 9 || u === 10 || u === 12 || u === 13 || u === 34 || u === 92) bytes = 2
+  else if (u < 0x20) bytes = 6
+  else if (u < 0x80) bytes = 1
+  else if (u < 0x800) bytes = 2
+  else if (u >= 0xd800 && u <= 0xdfff) bytes = 6
+  else bytes = 3
+  const highSurrogateFlag = u >= 0xd800 && u <= 0xdbff ? (1 << 20) : 0
+  UTF16_JSON_TABLE[u] = bytes | highSurrogateFlag
+}
+const ucs2Scratch = Buffer.allocUnsafeSlow(STRING_SCAN_BLOCK * 2)
+const ucs2Units = new Uint16Array(ucs2Scratch.buffer, 0, STRING_SCAN_BLOCK)
+
+export function jsonStringBytes(value, limit = DOCUMENT_BYTE_LIMIT) {
+  const len = value.length
+  if (len + 2 > limit) throw Error('Document exceeds the available working-memory allowance')
+  let count = 2
+  if (len < 256) {
+    for (let i = 0; i < len; i++) {
+      const unit = value.charCodeAt(i)
+      count += UTF16_JSON_TABLE[unit] & 0xff
+      if (unit >= 0xd800 && unit <= 0xdbff && i + 1 < len) {
+        const next = value.charCodeAt(i + 1)
+        if (next >= 0xdc00 && next <= 0xdfff) { count -= 2; i++ }
+      }
+    }
+    if (count > limit) throw Error('Document exceeds the available working-memory allowance')
+    return count
+  }
+  let pendingHigh = false
+  for (let offset = 0; offset < len; offset += STRING_SCAN_BLOCK) {
+    const n = Math.min(STRING_SCAN_BLOCK, len - offset)
+    ucs2Scratch.ucs2Write(offset === 0 && n === len ? value : value.slice(offset, offset + n), 0, n * 2)
+    let startK = 0
+    if (pendingHigh) {
+      pendingHigh = false
+      if (ucs2Units[0] >= 0xdc00 && ucs2Units[0] <= 0xdfff) {
+        count -= 8
+        startK = 1
+      }
+    }
+    let acc = 0
+    let j = 0
+    const n8 = n - (n & 7)
+    for (; j < n8; j += 8) {
+      acc += UTF16_JSON_TABLE[ucs2Units[j]] + UTF16_JSON_TABLE[ucs2Units[j + 1]] +
+        UTF16_JSON_TABLE[ucs2Units[j + 2]] + UTF16_JSON_TABLE[ucs2Units[j + 3]] +
+        UTF16_JSON_TABLE[ucs2Units[j + 4]] + UTF16_JSON_TABLE[ucs2Units[j + 5]] +
+        UTF16_JSON_TABLE[ucs2Units[j + 6]] + UTF16_JSON_TABLE[ucs2Units[j + 7]]
+    }
+    for (; j < n; j++) acc += UTF16_JSON_TABLE[ucs2Units[j]]
+    count += acc & 0xfffff
+    if ((acc >>> 20) !== 0) {
+      for (let k = startK; k < n; k++) {
+        const unit = ucs2Units[k]
+        if (unit >= 0xd800 && unit <= 0xdbff) {
+          if (k + 1 < n) {
+            if (ucs2Units[k + 1] >= 0xdc00 && ucs2Units[k + 1] <= 0xdfff) {
+              count -= 8
+              k++
+            }
+          } else {
+            pendingHigh = true
+          }
+        }
+      }
+    }
+    if (count > limit) throw Error('Document exceeds the available working-memory allowance')
+  }
+  return count
+}
+
 export function assertDocumentSerialization(value, limit = DOCUMENT_BYTE_LIMIT) {
   let bytes = 0
   const ancestors = new Set(), stack = [{ value, inArray: false }]
   const add = count => { bytes += count; if (!Number.isSafeInteger(bytes) || bytes > limit) throw Error('Document exceeds the available working-memory allowance') }
-  const stringBytes = value => {
-    let count=Buffer.byteLength(value)+2
-    if(count>limit) throw Error('Document exceeds the available working-memory allowance')
-    // Native UTF-8 length plus only the JSON escape deltas. Avoid a JavaScript
-    // per-character scan over large ordinary font/image base64 strings.
-    const escapes=/["\\\u0000-\u001f\uD800-\uDFFF]/g
-    let match
-    while((match=escapes.exec(value))!==null){
-      const unit=value.charCodeAt(match.index)
-      if(unit>=0xd800 && unit<=0xdbff){
-        const next=value.charCodeAt(match.index+1)
-        if(next>=0xdc00 && next<=0xdfff){escapes.lastIndex++;continue}
-        count+=3
-      }else if(unit>=0xdc00 && unit<=0xdfff)count+=3
-      else count+=unit===34 || unit===92 || [8,9,10,12,13].includes(unit)?1:5
-      if(count>limit)throw Error('Document exceeds the available working-memory allowance')
-    }
-    return count
-  }
+  const stringBytes = value => jsonStringBytes(value, limit)
   while (stack.length) {
     const item=stack.pop(), current=item.value
     if (item.exit) {ancestors.delete(current);continue}

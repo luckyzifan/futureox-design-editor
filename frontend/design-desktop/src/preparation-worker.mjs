@@ -62,16 +62,18 @@ parentPort.on('message',message=>{
  try{
   if(message.method==='serialize'){
    if(stopped||message.args.length!==1)throw Error('Invalid serialization request')
-   assertDocumentSerialization(message.args[0])
+   const serializedBytes=assertDocumentSerialization(message.args[0])
    const value=JSON.stringify(message.args[0])
-   if(typeof value!=='string'||Buffer.byteLength(value)>DOCUMENT_BYTE_LIMIT)throw Error('Serialized document exceeds the available working-memory allowance')
+   if(typeof value!=='string'||serializedBytes>DOCUMENT_BYTE_LIMIT||Buffer.byteLength(value)>DOCUMENT_BYTE_LIMIT)throw Error('Serialized document exceeds the available working-memory allowance')
    parentPort.postMessage({id:message.id,reply:{id:message.id,value}});return
   }
   // Trace control never enters the strict Rust request or document payload.
   const {diagnostics,...request}=message
   const receivedAt=performance.now()
   progress({id:message.id,diagnostics,receivedAt},9)
-  assertDocumentSerialization(request,DOCUMENT_TRANSFER_BYTES)
+  const wireBytes=assertDocumentSerialization(request,DOCUMENT_TRANSFER_BYTES)
+  if(stopped||queue.length>=32||wireBytes>DOCUMENT_TRANSFER_BYTES||queuedBytes+wireBytes>DOCUMENT_TRANSFER_BYTES+8*1024*1024)
+   throw Error('Native preparation request budget exceeded')
   const bytes=Buffer.from(JSON.stringify(request))
   if(stopped||queue.length>=32||bytes.length>DOCUMENT_TRANSFER_BYTES||queuedBytes+bytes.length>DOCUMENT_TRANSFER_BYTES+8*1024*1024)
    throw Error('Native preparation request budget exceeded')
