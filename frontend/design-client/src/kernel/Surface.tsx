@@ -1,6 +1,6 @@
 import { ProgressiveSurface } from './ProgressiveSurface'
 import { retainedPressureError } from './navigation-coverage'
-import { acceptFinishedReferenceFrame } from './reference-zoom-frame'
+import { acceptFinishedReferenceFrame, coveringReferenceIndex } from './reference-zoom-frame'
 import type { ColorPresenter } from './color-presenter'
 import { allowsColorPresentation, effectiveBackend, canvasSamplingProfile } from './render-policy'
 import { useEffect, useLayoutEffect, useRef, useState, useCallback, useMemo } from 'react'
@@ -148,6 +148,7 @@ export function ReferenceSurface(
   latestBackend.current = backend
   const [detail, setDetail] = useState('')
   const displayedRef = useRef<DisplayedFrame | null>(null)
+  const retainedFrames = useRef<(DisplayedFrame | null)[]>([null, null])
   const [status, setStatus] = useState('正在初始化自研渲染内核…'),
     [error, setError] = useState(false),
     [displayed, setDisplayed] = useState<DisplayedFrame | null>(null)
@@ -366,6 +367,7 @@ export function ReferenceSurface(
         // Both asynchronous HDR presentation and canvas resize happen offscreen.
         // Commit pixels, dimensions, camera transform and visibility together;
         // the next iteration may only reuse the previous front buffer afterwards.
+        retainedFrames.current[slot] = frame
         flushSync(() => {
           displayedRef.current = frame
           setDisplayed(frame)
@@ -415,6 +417,7 @@ export function ReferenceSurface(
     return () => {
       alive.current = false
       pending.current = null
+      retainedFrames.current = [null, null]
       client.current?.dispose()
       client.current = null
       presenters.current.forEach((presenter) => presenter?.dispose())
@@ -500,12 +503,17 @@ export function ReferenceSurface(
     props.paused,
   ])
   const liveCamera = props.requestedView || view
-  const placed = displayed ? frameTransform(liveCamera, displayed.view) : { x: 0, y: 0, scale: 1 }
-  const scaleOk = !displayed || previewCameraScaleWithinLimit(displayed.view.zoom, liveCamera.zoom)
-  const showPlaced = !displayed || showRetainedPreview({
-    sourceZoom: displayed.view.zoom,
+  const retainedCandidates = retainedFrames.current.map(frame =>
+    frame && frame.request.document.id === document.id && frame.request.options.pageId === pageId
+      ? { view: frame.view, width: frame.width, height: frame.height } : null)
+  const shownIndex = coveringReferenceIndex(liveCamera, retainedCandidates, width, height, displayed?.slot ?? 0)
+  const shown = retainedCandidates[shownIndex] ? retainedFrames.current[shownIndex] : displayed
+  const placed = shown ? frameTransform(liveCamera, shown.view) : { x: 0, y: 0, scale: 1 }
+  const scaleOk = !shown || previewCameraScaleWithinLimit(shown.view.zoom, liveCamera.zoom)
+  const showPlaced = !shown || showRetainedPreview({
+    sourceZoom: shown.view.zoom,
     viewZoom: liveCamera.zoom,
-    intersects: previewPlacementIntersects(placed, displayed.width, displayed.height, width, height),
+    intersects: previewPlacementIntersects(placed, shown.width, shown.height, width, height),
     replacementCovers: false,
   })
   const { x, y, scale } = showPlaced ? placed : { x: 0, y: 0, scale: 1 }
@@ -529,9 +537,10 @@ export function ReferenceSurface(
   return (
     <div className="kernel-reference"
       data-detail-ready={String(detailReady && !error && props.visible !== false)}
-      data-camera-x={displayed?.request.viewportView.x}
-      data-camera-y={displayed?.request.viewportView.y}
-      data-camera-zoom={displayed?.request.viewportView.zoom}
+      data-camera-x={shown?.request.viewportView.x}
+      data-camera-y={shown?.request.viewportView.y}
+      data-camera-zoom={shown?.request.viewportView.zoom}
+      data-reference-held={shown && displayed && shown.slot !== displayed.slot ? 'wider' : 'latest'}
       data-pixel-ratio={displayed?.request.quality}
       style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
       <div
@@ -546,8 +555,8 @@ export function ReferenceSurface(
       />
       {[0, 1].flatMap((slot) =>
         [false, true].map((managed) => {
-          const activeSlot = !!frameValid && displayed?.slot === slot
-          const visible = props.visible !== false && activeSlot && displayed?.managed === managed
+          const activeSlot = !!frameValid && shown?.slot === slot
+          const visible = props.visible !== false && activeSlot && shown?.managed === managed
           return (
             <canvas
               key={`${slot}:${managed}`}
@@ -564,8 +573,8 @@ export function ReferenceSurface(
                 left: 0,
                 top: 0,
                 pointerEvents: 'none',
-                width: displayed?.width || width,
-                height: displayed?.height || height,
+                width: shown?.width || width,
+                height: shown?.height || height,
                 transformOrigin: '0 0',
                 transform: showPlaced ? `translate(${x}px,${y}px) scale(${scale})` : '',
                 visibility: visible && showPlaced ? 'visible' : 'hidden',

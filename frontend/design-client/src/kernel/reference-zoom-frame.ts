@@ -48,6 +48,36 @@ export function retainMovedReferenceFrame(input: {
   return next > current + 1
 }
 
+/** Pick the retained CPU bitmap that covers the most of the live viewport.
+ * The latest commit wins ties, so a finished 3200% crop stays while it still
+ * fills the screen. After that crop is zoomed back out, an older wider
+ * bitmap covers the board and the tight crop is only a speck. Showing the
+ * wider bitmap lets the picture follow a pan until the live camera's own
+ * frame arrives. */
+export function coveringReferenceIndex(
+  live: CanvasCamera,
+  frames: readonly (ShownReferenceFrame | null)[],
+  viewportWidth: number,
+  viewportHeight: number,
+  latestIndex: number,
+) {
+  const coverage = (frame: ShownReferenceFrame | null) => frame
+    ? referenceFrameCoveragePx(live, frame.view, frame.width, frame.height, viewportWidth, viewportHeight)
+    : 0
+  const latest = frames[latestIndex] ?? null
+  let best = latestIndex
+  let bestCoverage = coverage(latest)
+  for (let index = 0; index < frames.length; index++) {
+    if (index === latestIndex) continue
+    const next = coverage(frames[index] ?? null)
+    if (next > bestCoverage + 1) {
+      best = index
+      bestCoverage = next
+    }
+  }
+  return best
+}
+
 /** A render that still matches the lagging render view must not replace a
  * wider picture once the live camera has zoomed out. Rotation makes that
  * render slow enough to finish after the zoom, which flashed a tight crop
