@@ -9,8 +9,16 @@
  *
  * Weave tool inputs follow the public tools-and-prompts parameter list.
  * That page names the fields and the numberOfRuns range; it does not publish
- * the connected server's JSON schema. Arguments are advertised for client
- * planning and are not validated or interpreted here.
+ * the connected server's JSON schema. Those arguments are advertised for
+ * client planning and are not validated or interpreted here.
+ *
+ * weave_get_model_run_output is the exception. Its predictionIds field follows
+ * the connected server: a required array of strings, with no count cap and no
+ * per-id length cap. Unknown arguments are rejected. A well-formed call still
+ * returns unsupported_remote_capability. Each id is status unknown with
+ * output null, and no media or download URL is produced. This is not a Weave
+ * prediction service. The optional sessionId is only the local transport
+ * assertion already checked by the facade.
  *
  * create_session is the one supported mapping: it returns the active local
  * automation transport session, which is exactly the value the facade accepts
@@ -98,9 +106,12 @@ export const FIGMA_COMPATIBILITY_TOOLS = Object.freeze([
     input: { description: 'Public model input. Type is not published; not interpreted.' },
     acknowledgedCost: { description: 'Cost acknowledgement from a Weave quote. Type is not published; not interpreted.' },
   }, ['id', 'input'], { additionalProperties: true }),
-  tool('weave_get_model_run_output', 'Compatibility name for Figma Weave model prediction status and outputs. Futureox has no local prediction queue, so the call returns unsupported_remote_capability instead of inventing outputs. predictionIds is advertised and not interpreted.', {
-    predictionIds: { type: 'array', minItems: 1, maxItems: 100, items: { type: 'string', minLength: 1, maxLength: 256 }, description: 'Public prediction ids. Advertised and not interpreted.' },
-  }, ['predictionIds'], { additionalProperties: true }),
+  tool('weave_get_model_run_output', 'Read status for direct model prediction ids. The connected Weave server requires predictionIds and can return run output with download links. This Futureox session has no Weave account and no prediction queue, so it checks that array and then returns unsupported_remote_capability. Each id is status unknown with output null. No media, download URL, credit charge, or remote request is produced. Recipe runs use weave_get_tool_run_output; this name does not read them. sessionId is the local transport assertion, not a Weave field.', {
+    predictionIds: {
+      type: 'array', minItems: 1, items: { type: 'string' },
+      description: 'Prediction ids to read. Required array of strings, as on the connected server: no maxItems and no per-id length cap. Checked, then each id is reported unknown.',
+    },
+  }, ['predictionIds']),
   tool('weave_request_report', 'Compatibility name that appears on the connected Figma MCP server but not in the public tools-and-prompts index. Futureox has no report pipeline or account, so the call returns unsupported_remote_capability. Unknown arguments are accepted because the connected schema is not published.', {}, [], { additionalProperties: true }),
   tool('create_session', 'Issue the active Futureox local automation session for this connection. The official request may include fileKey and description; description is a 1–2000 character label and is returned with the session. The returned sessionId is the value other facade tools accept as sessionId. This is not a Figma cloud file session and does not contact Figma; fileKey is accepted and ignored.', { fileKey: FILE_KEY, description: SESSION_DESCRIPTION }, [], { sessionAssertion: false, openWorldHint: false }),
   tool('create_branch', 'Compatibility name that appears on the connected Figma MCP server but not in the public tools-and-prompts index. Futureox has no cloud branch or merge model, so the call returns unsupported_remote_capability and creates nothing. Save a copy of the design and open it with open_document. Unknown arguments are accepted because the connected schema is not published.', { fileKey: FILE_KEY }, [], { additionalProperties: true }),
@@ -117,7 +128,7 @@ export const FIGMA_COMPATIBILITY_GAPS = Object.freeze([
   },
   {
     id: 'weave_models', tool: 'weave_find_model, weave_run_model, weave_get_model_run_output', status: 'unsupported',
-    detail: 'Listed by name for Figma clients. Public parameters are advertised and not interpreted. Every call returns unsupported_remote_capability. This document session exposes no Weave-compatible model catalog, pricing, or prediction service.',
+    detail: 'Listed by name for Figma clients. weave_find_model and weave_run_model advertise public parameters and do not interpret them. weave_get_model_run_output requires predictionIds (one or more strings, no invented length or count cap) and rejects unknown arguments. A well-formed call still returns unsupported_remote_capability, with each id status unknown and output null, and no download URL. This document session exposes no Weave-compatible model catalog, pricing, or prediction service.',
   },
   {
     id: 'weave_request_report', tool: 'weave_request_report', status: 'unsupported',
@@ -147,6 +158,7 @@ const UNSUPPORTED = {
   create_branch: { capability: 'figma.branch', hint: 'No branch was created. Save a copy of the design and open it with open_document.' },
 }
 
+const MODEL_OUTPUT_DETAIL_BUDGET = 32768
 const COMPATIBILITY = new Map(FIGMA_COMPATIBILITY_TOOLS.map(entry => [entry.name, entry]))
 
 export function isCompatibilityTool(name) {
@@ -180,12 +192,56 @@ async function createSession(args, sessionId, call) {
   }
 }
 
+function modelRunOutputProblem(args) {
+  if (!isRecord(args)) return 'Tool arguments must be an object'
+  const extra = Object.keys(args).filter(key => key !== 'predictionIds' && key !== 'sessionId')
+  if (extra.length) return `Unknown arguments: ${extra.join(', ')}`
+  if (args.sessionId !== undefined && (typeof args.sessionId !== 'string' || args.sessionId.length < 1 || args.sessionId.length > 256))
+    return 'sessionId must be a string of 1 to 256 characters'
+  if (args.predictionIds === undefined) return 'predictionIds is required'
+  if (!Array.isArray(args.predictionIds)) return 'predictionIds must be an array'
+  if (args.predictionIds.length < 1) return 'predictionIds must contain at least 1 item'
+  for (let index = 0; index < args.predictionIds.length; index++) {
+    if (typeof args.predictionIds[index] !== 'string') return `predictionIds[${index}] must be a string`
+  }
+  return null
+}
+
+/** Report every requested id as unknown. Stop listing ids once another id
+ * would push the detail past the small tool-result budget; the count still
+ * covers every id. */
+function predictionReport(ids) {
+  const predictions = []
+  let bytes = 128
+  for (const predictionId of ids) {
+    const entryBytes = Buffer.byteLength(predictionId) + 96
+    if (bytes + entryBytes > MODEL_OUTPUT_DETAIL_BUDGET) {
+      return { predictionCount: ids.length, predictionsOmitted: true, status: 'unknown', output: null }
+    }
+    predictions.push({ predictionId, status: 'unknown', output: null })
+    bytes += entryBytes
+  }
+  return { predictionCount: ids.length, predictions }
+}
+
+function modelRunOutput(args) {
+  const problem = modelRunOutputProblem(args)
+  if (problem) return failure('weave_get_model_run_output', 'invalid_params', problem)
+  const boundary = UNSUPPORTED.weave_get_model_run_output
+  const count = args.predictionIds.length
+  const noun = count === 1 ? 'prediction id is' : 'prediction ids are'
+  return failure('weave_get_model_run_output', UNSUPPORTED_REMOTE_CAPABILITY, `weave_get_model_run_output was not executed. ${WEAVE_BOUNDARY} ${boundary.hint} ${count} ${noun} unknown in this session. No output and no download URL were produced.`, {
+    capability: boundary.capability, docs: FIGMA_COMPATIBILITY_DOC, ...predictionReport(args.predictionIds),
+  })
+}
+
 /** Resolve one compatibility name. Unsupported names answer with a typed error
  * before any Design API read, so a client never mistakes an empty or invented
  * result for a real Weave, model, report, or branch outcome. */
 export async function callCompatibilityTool({ name, args = {}, sessionId, call }) {
   if (!isCompatibilityTool(name)) return failure(name, 'unknown_tool', `Unknown Figma-shaped tool ${name}`)
   if (name === 'create_session') return createSession(args, sessionId, call)
+  if (name === 'weave_get_model_run_output') return modelRunOutput(args)
   const boundary = UNSUPPORTED[name]
   return failure(name, UNSUPPORTED_REMOTE_CAPABILITY, `${name} was not executed. ${WEAVE_BOUNDARY} ${boundary.hint}`, {
     capability: boundary.capability, docs: FIGMA_COMPATIBILITY_DOC,

@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { PassThrough } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
+import { OperationBackend } from '../src/operation-backend.mjs'
 import { DesignMcpServer, PROTOCOL_VERSION } from '../src/server.mjs'
 import { startLoopbackFigmaMcp } from '../src/figma-http.mjs'
 import { FIGMA_MCP_GAPS, FIGMA_MCP_TOOLS, FigmaFacade } from '../src/figma-facade.mjs'
@@ -78,8 +79,18 @@ test('weave schemas follow the public parameter list without inventing fileKey',
   assert.equal(byName('create_session').inputSchema.properties.sessionId, undefined)
   for (const name of FIGMA_WEAVE_TOOL_NAMES) {
     assert.equal(byName(name).inputSchema.properties.fileKey, undefined, name)
+    if (name === 'weave_get_model_run_output') continue
     assert.equal(byName(name).inputSchema.additionalProperties, true, name)
   }
+  const modelOutput = byName('weave_get_model_run_output')
+  assert.equal(modelOutput.inputSchema.additionalProperties, false)
+  assert.equal(modelOutput.inputSchema.properties.predictionIds.minItems, 1)
+  assert.equal(modelOutput.inputSchema.properties.predictionIds.maxItems, undefined)
+  assert.deepEqual(modelOutput.inputSchema.properties.predictionIds.items, { type: 'string' })
+  assert.equal(modelOutput.inputSchema.properties.sessionId.type, 'string')
+  assert.match(modelOutput.description, /status unknown/)
+  assert.match(modelOutput.description, /no prediction queue/)
+  assert.doesNotMatch(modelOutput.description, /curl/)
   assert.deepEqual(Object.keys(byName('create_branch').inputSchema.properties).sort(), ['fileKey', 'sessionId'])
   // The public page lists parameter names, not a connected JSON schema, and
   // the three connected-only names are not in that index. Unknown arguments
@@ -107,6 +118,7 @@ test('every read-only session lists the compatibility names after the base six',
 test('weave names return the documented typed error and never call the Design API', async () => {
   const { api, calls } = facade()
   for (const name of [...FIGMA_WEAVE_TOOL_NAMES, 'weave_request_report']) {
+    if (name === 'weave_get_model_run_output') continue
     const response = await api.callTool(name, {})
     assert.equal(response.ok, false, name)
     assert.equal(response.method, name)
@@ -140,6 +152,68 @@ test('weave arguments are advertised but not interpreted', async () => {
   assert.equal(abovePublishedRuns.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
   const runModel = await api.callTool('weave_run_model', { id: 'model-1', input: { prompt: 'hello' } })
   assert.match(runModel.error.message, /use_figma/)
+  assert.deepEqual(calls, [])
+})
+
+test('weave_get_model_run_output checks predictionIds and reports each id unknown', async () => {
+  const { api, calls } = facade({ localSessionId: 'grant-1' })
+  const design = new OperationBackend({
+    capabilities: { version: 1, methods: [{ name: 'document.get', description: 'read', inputSchema: { type: 'object', additionalProperties: false }, mutates: false }] },
+    execute: async () => { throw new Error('design catalog must not run this call') },
+  })
+  assert.equal(design.listTools().some(tool => tool.name === 'weave_get_model_run_output'), false)
+  assert.ok(design.listTools().every(tool => tool.name.startsWith('design_')))
+
+  const missing = await api.callTool('weave_get_model_run_output', {})
+  assert.equal(missing.error.code, 'invalid_params')
+  assert.match(missing.error.message, /predictionIds is required/)
+  const empty = await api.callTool('weave_get_model_run_output', { predictionIds: [] })
+  assert.equal(empty.error.code, 'invalid_params')
+  assert.match(empty.error.message, /at least 1/)
+  const typed = await api.callTool('weave_get_model_run_output', { predictionIds: [1] })
+  assert.equal(typed.error.code, 'invalid_params')
+  assert.match(typed.error.message, /predictionIds\[0\] must be a string/)
+  const extra = await api.callTool('weave_get_model_run_output', { predictionIds: ['pred-1'], fileKey: 'not-a-weave-field' })
+  assert.equal(extra.error.code, 'invalid_params')
+  assert.match(extra.error.message, /Unknown arguments: fileKey/)
+  const notObject = await api.callTool('weave_get_model_run_output', [])
+  assert.equal(notObject.error.code, 'invalid_params')
+  const wrongSession = await api.callTool('weave_get_model_run_output', { predictionIds: ['pred-1'], sessionId: 'other' })
+  assert.equal(wrongSession.error.code, 'invalid_local_session')
+
+  const official = await api.callTool('weave_get_model_run_output', { predictionIds: ['pred-1', ''] })
+  assert.equal(official.ok, false)
+  assert.equal(official.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
+  assert.equal('result' in official, false)
+  assert.match(official.error.message, /No output and no download URL were produced/)
+  assert.equal(official.error.details.predictionCount, 2)
+  assert.deepEqual(official.error.details.predictions, [
+    { predictionId: 'pred-1', status: 'unknown', output: null },
+    { predictionId: '', status: 'unknown', output: null },
+  ])
+  assert.equal(JSON.stringify(official).includes('http'), false)
+  const longId = 'p'.repeat(300)
+  const long = await api.callTool('weave_get_model_run_output', { predictionIds: [longId] })
+  assert.equal(long.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
+  assert.equal(long.error.details.predictions[0].predictionId, longId)
+  assert.equal(long.error.details.predictions[0].status, 'unknown')
+  const many = Array.from({ length: 101 }, (_, index) => `id-${index}`)
+  const listed = await api.callTool('weave_get_model_run_output', { predictionIds: many })
+  assert.equal(listed.error.details.predictions.length, 101)
+  assert.equal(listed.error.details.predictions[100].status, 'unknown')
+  assert.equal(listed.error.details.predictionsOmitted, undefined)
+  const bulky = Array.from({ length: 400 }, () => 'x'.repeat(100))
+  const omitted = await api.callTool('weave_get_model_run_output', { predictionIds: bulky })
+  assert.equal(omitted.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
+  assert.equal(omitted.error.details.predictionCount, 400)
+  assert.equal(omitted.error.details.predictionsOmitted, true)
+  assert.equal(omitted.error.details.predictions, undefined)
+  assert.equal(omitted.error.details.status, 'unknown')
+  assert.equal(omitted.error.details.output, null)
+  assert.ok(Buffer.byteLength(JSON.stringify(omitted)) < 4096)
+  const withSession = await api.callTool('weave_get_model_run_output', { predictionIds: ['pred-1'], sessionId: 'grant-1' })
+  assert.equal(withSession.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
+  assert.equal(withSession.error.details.predictions[0].predictionId, 'pred-1')
   assert.deepEqual(calls, [])
 })
 
@@ -201,6 +275,8 @@ test('the gaps table records each compatibility boundary', () => {
     ['weave_recipes', 'weave_models', 'weave_request_report', 'create_session', 'create_branch'])
   assert.match(gap('weave_recipes').tool, /weave_list_tools/)
   assert.equal(gap('weave_models').status, 'unsupported')
+  assert.match(gap('weave_models').detail, /predictionIds/)
+  assert.match(gap('weave_models').detail, /unknown/)
   assert.equal(gap('create_session').status, 'partial')
   assert.match(gap('create_branch').detail, /Connected Figma server only/)
 })
@@ -229,6 +305,15 @@ test('tools/list over MCP advertises the names and tools/call returns isError wi
   const session = await wait(4)
   assert.equal(session.result.isError, false)
   assert.equal(session.result.structuredContent.result.sessionId, 'stdio-grant-1')
+  send({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'weave_get_model_run_output', arguments: { predictionIds: ['pred-1'] } } })
+  const model = await wait(5)
+  assert.equal(model.result.isError, true)
+  assert.equal(model.result.structuredContent.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
+  assert.deepEqual(model.result.structuredContent.error.details.predictions, [{ predictionId: 'pred-1', status: 'unknown', output: null }])
+  send({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'weave_get_model_run_output', arguments: {} } })
+  const missingIds = await wait(6)
+  assert.equal(missingIds.result.isError, true)
+  assert.equal(missingIds.result.structuredContent.error.code, 'invalid_params')
   assert.deepEqual(calls.map(call => call.method), ['document.get'])
 })
 
