@@ -79,7 +79,7 @@ test('a later ready tile is published with the earlier one over the original pic
   expect(dropped).toContain('second')
   expect(dropped).not.toContain('first')
   const kept = zoomInPartialTiles([picture, first, second], [first], camera, display, 2)?.map(item => item.key) ?? []
-  expect(kept).toEqual(expect.arrayContaining(['first', 'second']))
+  expect(kept).toEqual(['first', 'second'])
   expect(zoomUnderlayImproves({ view: { x: 0, y: 0, zoom: 4 }, dpr: 2 }, [second], camera, display, [first])).toBe(false)
   expect(zoomUnderlayImproves({ view: { x: 0, y: 0, zoom: 4 }, dpr: 2 }, [second], camera, display, [first], 2)).toBe(true)
 })

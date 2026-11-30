@@ -163,8 +163,9 @@ export function zoomInPartialTiles<T extends RasterTile>(
     seen.add(current.key)
     kept.push(current)
   }
-  const fresh = extra.filter(tile => !seen.has(tile.key))
-  // The ordinary sharper set is already capped. Keep that many earlier tiles
-  // and do not grow the present without a bound.
+  // A coarse resident can fill a hole beside the earlier tile. The underlay
+  // already is that picture. Drawing it again, after the sharp tiles, covers them.
+  const fresh = extra.filter(tile => !seen.has(tile.key) && tile.zoom > basisDensity * (1 + 1e-9))
+  if (!fresh.length) return
   return [...kept.slice(0, 24), ...fresh]
 }
