@@ -2873,6 +2873,12 @@ impl<'a> Importer<'a> {
                 }
                 // Symbol-master backgrounds live beside style fills. Instances
                 // inherit that color only when the source asks them to.
+                // Pre-Athens legacy Sketch (appVersion <= 101) ignores
+                // style.fills on symbolMasters and paints only backgroundColor.
+                if self.legacy_transparent_artboards {
+                    node.fills.clear();
+                    node.bindings.remove("sketchSourceGradients");
+                }
                 if bool_at(layer, "hasBackgroundColor")
                     && let Some(background) = layer.get("backgroundColor")
                 {
@@ -2956,6 +2962,13 @@ impl<'a> Importer<'a> {
                 }
             }
             "artboard" | "frame" | "canvasFrame" => {
+                // Pre-Athens legacy Sketch artboards (appVersion <= 101)
+                // serialize a default unused white entry in style.fills while
+                // rendering only hasBackgroundColor + backgroundColor.
+                if class == "artboard" && self.legacy_transparent_artboards {
+                    node.fills.clear();
+                    node.bindings.remove("sketchSourceGradients");
+                }
                 if bool_at(layer, "hasBackgroundColor")
                     && let Some(bg) = layer.get("backgroundColor")
                 {
@@ -12629,6 +12642,143 @@ mod tests {
                 assert_eq!(sketch_binding(&roundtrip, &roundtrip.nodes["inner"], "sketchOmitFrameFillInExport"), Some("true"));
             }
         }
+    }
+
+    #[test]
+    fn legacy_sketch_artboards_and_symbol_masters_ignore_style_fills() {
+        let white_fill = json!([{
+            "_class": "fill",
+            "isEnabled": true,
+            "fillType": 0,
+            "color": {"_class": "color", "red": 1, "green": 1, "blue": 1, "alpha": 1}
+        }]);
+        let red_fill = json!([{
+            "_class": "fill",
+            "isEnabled": true,
+            "fillType": 0,
+            "color": {"_class": "color", "red": 1, "green": 0, "blue": 0, "alpha": 1}
+        }]);
+        let wfp_blue = json!({"_class": "color", "red": 10.0 / 255.0, "green": 110.0 / 255.0, "blue": 180.0 / 255.0, "alpha": 1});
+        let page = json!([{
+            "_class": "artboard", "do_objectID": "ab-bg", "name": "ArtboardWithBg",
+            "frame": {"x": 0, "y": 0, "width": 64, "height": 64},
+            "hasBackgroundColor": true,
+            "includeBackgroundColorInExport": true,
+            "backgroundColor": wfp_blue,
+            "style": {"_class": "style", "fills": white_fill},
+            "layers": []
+        }, {
+            "_class": "artboard", "do_objectID": "ab-nobg", "name": "ArtboardNoBg",
+            "frame": {"x": 80, "y": 0, "width": 64, "height": 64},
+            "hasBackgroundColor": false,
+            "includeBackgroundColorInExport": false,
+            "backgroundColor": wfp_blue,
+            "style": {"_class": "style", "fills": red_fill},
+            "layers": []
+        }, {
+            "_class": "symbolMaster", "do_objectID": "sm-bg", "symbolID": "sym-bg", "name": "SymbolWithBg",
+            "frame": {"x": 160, "y": 0, "width": 64, "height": 64},
+            "hasBackgroundColor": true,
+            "includeBackgroundColorInExport": true,
+            "backgroundColor": wfp_blue,
+            "style": {"_class": "style", "fills": red_fill},
+            "layers": []
+        }, {
+            "_class": "symbolMaster", "do_objectID": "sm-nobg", "symbolID": "sym-nobg", "name": "SymbolNoBg",
+            "frame": {"x": 240, "y": 0, "width": 64, "height": 64},
+            "hasBackgroundColor": false,
+            "includeBackgroundColorInExport": false,
+            "backgroundColor": wfp_blue,
+            "style": {"_class": "style", "fills": red_fill},
+            "layers": []
+        }]);
+        let base = crate::sketch::archive::read(&gap_test_files(page, json!({"_class": "document"}))).unwrap();
+        for (app, version, format, legacy) in [
+            ("com.bohemiancoding.sketch3", Some("48.2"), 97, true),
+            ("com.bohemiancoding.sketch3", Some("93"), 144, true),
+            ("com.bohemiancoding.sketch3", Some("2025.1"), 168, false),
+            ("com.futureox.design-kernel", Some("1.0"), 144, false),
+        ] {
+            let mut files = base.clone();
+            files.insert("meta.json".into(), serde_json::to_vec(&json!({
+                "app": app, "version": format, "appVersion": version,
+            })).unwrap());
+            let bytes = write_zip(&files.clone().into_iter().collect::<Vec<_>>()).unwrap();
+            let imported = import_sketch_report(&bytes).unwrap().document;
+            let native = crate::sketch::Document::from_sketch(&bytes).unwrap();
+            let session = crate::sketch::Session::new(native, "legacy-fills".into(), 1).unwrap();
+            let preview = crate::sketch::preview::display_snapshot(&session, "page-p").unwrap();
+            let is_wfp_blue = |color: &str| {
+                let lower = color.to_ascii_lowercase();
+                lower == "#0a6eb4"
+                    || (lower.starts_with("color(srgb 0.0392") && lower.contains("0.4313") && lower.contains("0.7058"))
+            };
+            let check = |doc: &Document, label: &str| {
+                let ab_bg = &doc.nodes["ab-bg"];
+                let ab_nobg = &doc.nodes["ab-nobg"];
+                let sm_bg = &doc.nodes["sm-bg"];
+                let sm_nobg = &doc.nodes["sm-nobg"];
+                if legacy {
+                    assert_eq!(ab_bg.fills.len(), 1, "{label} {app} {version:?} ab-bg");
+                    assert!(is_wfp_blue(&ab_bg.fills[0].color), "{label} {app} {version:?} ab-bg color: {}", ab_bg.fills[0].color);
+                    assert!(ab_nobg.fills.is_empty(), "{label} {app} {version:?} ab-nobg");
+                    assert_eq!(sm_bg.fills.len(), 1, "{label} {app} {version:?} sm-bg");
+                    assert!(is_wfp_blue(&sm_bg.fills[0].color), "{label} {app} {version:?} sm-bg color: {}", sm_bg.fills[0].color);
+                    assert!(sm_nobg.fills.is_empty(), "{label} {app} {version:?} sm-nobg");
+                } else {
+                    assert_eq!(ab_bg.fills.len(), 2, "{label} {app} {version:?} modern ab-bg keeps style.fills");
+                    assert_eq!(ab_nobg.fills.len(), 1, "{label} {app} {version:?} modern ab-nobg keeps style.fills");
+                    assert_eq!(sm_bg.fills.len(), 2, "{label} {app} {version:?} modern sm-bg keeps style.fills");
+                    assert_eq!(sm_nobg.fills.len(), 1, "{label} {app} {version:?} modern sm-nobg keeps style.fills");
+                }
+            };
+            check(&imported, "import");
+            check(&preview.document, "preview");
+            #[cfg(not(target_arch = "wasm32"))]
+            check(&import_sketch_source_window(&files).unwrap().document, "source_window");
+        }
+    }
+
+    #[test]
+    fn wfp_favicons_legacy_artboards_preserve_blue_background_over_unused_style_fills() {
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../testing/fixtures/sketch-public-20261105/ui-design-kit/WFP Favicons.sketch");
+        let bytes = std::fs::read(&fixture).expect("read WFP Favicons.sketch");
+        let imported = import_sketch_report(&bytes).unwrap().document;
+        let board = imported
+            .nodes
+            .values()
+            .find(|node| node.kind == "frame" && node.name == "192x192")
+            .expect("192x192 artboard");
+        assert_eq!(board.fills.len(), 1, "unused legacy white style.fills must not sit on top of backgroundColor");
+        assert_eq!(board.fills[0].color.to_ascii_lowercase(), "#0a6eb4");
+
+        let mut engine = crate::Engine::default();
+        engine
+            .load_font(include_bytes!(
+                "../../../../frontend/design-client/public/fonts/poppins/v2.000/Poppins-Bold.ttf"
+            ))
+            .expect("load bundled font");
+        engine
+            .load_document(&serde_json::to_string(&imported).unwrap())
+            .expect("load WFP Favicons document");
+        let png = engine
+            .render_region_png(&crate::export::RegionRequest {
+                page_id: imported.pages[0].id.clone(),
+                bounds: crate::export::ExportBounds {
+                    x: board.transform.0[4],
+                    y: board.transform.0[5],
+                    width: board.width,
+                    height: board.height,
+                },
+                scale: 1.0,
+                node_ids: Some(vec![board.id.clone()]),
+                raster_profile: None,
+                color_output: None,
+            })
+            .expect("render 192x192 artboard");
+        let img = image::load_from_memory(&png).expect("decode png").to_rgba8();
+        assert_eq!(img.get_pixel(0, 0).0, [10, 110, 180, 255], "artboard corner must render WFP blue, not white");
     }
 
     #[test]
