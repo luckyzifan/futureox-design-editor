@@ -11,6 +11,7 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
+- [2026-11-30 生产 WASM 解析已安装的 Sketch 字面](SKETCH_PRODUCTION_WASM_HOST_FONTS_20261130.zh-CN.md)
 - [2026-11-29 桌面 serve_frame 重复帧复用](DESKTOP_SERVE_FRAME_REUSE_20261129.zh-CN.md)
 - [2026-11-29 Sketch 宿主字体按文档安装](SKETCH_HOST_FONTS_20261129.zh-CN.md)
 - [2026-11-29 瓦片指纹精确见证复用](TILE_FINGERPRINT_WITNESS_20261129.zh-CN.md)

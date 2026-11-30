@@ -8220,8 +8220,7 @@ fn export_layer_impl(
                 let style = n.text_style.as_ref();
                 let absent_default = crate::abeezee_font::exported_absent_face(doc, n);
                 let default_font = style.map(|s| s.font_id.as_str()).unwrap_or("default");
-                let retained_faces = n.bindings.get("sketchSourceFonts")
-                    .and_then(|raw| serde_json::from_str::<crate::design_system::FontSource>(raw).ok());
+                let retained_faces = retained_font_source(doc, n);
                 let source_faces = doc.design_system.as_ref()
                     .and_then(|system| system.font_sources.get(&n.id))
                     .or(retained_faces.as_ref());
@@ -8920,6 +8919,19 @@ fn adaptable_apply_shared_style(object: &mut Value, fidelity: &Value) {
 /// the raw entry kept at import.
 pub(crate) fn sketch_binding<'a>(doc: &'a Document, node: &'a Node, key: &str) -> Option<&'a str> {
     node.bindings.get(key).map(String::as_str).or_else(||doc.design_system.as_ref()?.sketch_containers.get("nodeMetadata")?.get(&node.id)?.get("bindings")?.get(key)?.as_str())
+}
+
+/// Source font names live on the node until admission moves every `sketch*`
+/// binding into `nodeMetadata`. Export has to see both places. `fallbacks`
+/// is binding-only and is not a `FontSource` field.
+fn retained_font_source(doc: &Document, node: &Node) -> Option<crate::design_system::FontSource> {
+    let raw = sketch_binding(doc, node, "sketchSourceFonts")?;
+    if let Ok(source) = serde_json::from_str::<crate::design_system::FontSource>(raw) {
+        return Some(source);
+    }
+    let mut value: Value = serde_json::from_str(raw).ok()?;
+    value.as_object_mut()?.remove("fallbacks");
+    serde_json::from_value(value).ok()
 }
 
 /// Older FD files stored the Sketch spacing code in format metadata but

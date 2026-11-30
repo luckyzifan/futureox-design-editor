@@ -530,7 +530,6 @@ struct LocalFontInput {
 // locally installed typeface never joins the document's transferable fonts.
 #[cfg(target_os = "macos")]
 mod macos_outlines;
-#[cfg(not(target_arch = "wasm32"))]
 mod local_sources;
 
 const SKETCH_UI_TEXT_ID: &str = "\0sketch-ui-han-text";
@@ -690,9 +689,11 @@ pub struct Fonts {
     named: BTreeMap<String, FontData>,
     /// Runtime-only host faces for missing Sketch source fonts.
     local: LocalFonts,
-    /// Resolve `sketchSourceFonts` against `local`. Native preparation enables
-    /// this for every desktop host. A WASM host enables it by supplying bytes
-    /// through `load_local_fonts`. The document font table is never modified.
+    /// Resolve `sketchSourceFonts` against `local`. Native preparation, native
+    /// export and the production WASM engine enable this. WASM reads the fixed
+    /// host font directories only when Node exposes its builtin filesystem; a
+    /// browser keeps the bundled face. `load_local_fonts` can still replace
+    /// the runtime set. The document font table is never modified.
     local_source_fonts: bool,
     /// Retained source names by text node id, copied at load. Derived state;
     /// never written back into the authored node.
@@ -1621,9 +1622,9 @@ impl Fonts {
         Ok(id)
     }
     /// Copy this document's retained Sketch source names. When the set changes,
-    /// native hosts drop the previous document's faces and resolve the new
-    /// names. WASM keeps faces already supplied by the host; the next
-    /// `load_local_fonts` payload replaces them.
+    /// drop the previous document's runtime faces and resolve the new names
+    /// from the fixed host directories. A browser WASM host finds no
+    /// filesystem and leaves the set empty until `load_local_fonts`.
     pub(crate) fn adopt_sketch_source_fonts(&mut self, document: &crate::scene::Document) -> bool {
         let names = sketch_source_names_by_node(document);
         if names == self.source_names {
@@ -1631,7 +1632,6 @@ impl Fonts {
         }
         self.source_names = names;
         self.text_paths = Default::default();
-        #[cfg(not(target_arch = "wasm32"))]
         if self.local_source_fonts {
             self.local = LocalFonts::default();
             let _ = self.resolve_sketch_source_fonts();
@@ -1654,7 +1654,6 @@ impl Fonts {
         names.retain(|name| self.local_face_id(name).is_none());
         names
     }
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn resolve_sketch_source_fonts(&mut self) -> usize {
         if !self.local_source_fonts {
             return 0;
@@ -1735,7 +1734,6 @@ impl Fonts {
     ) -> usize {
         self.install_source_candidates(local_sources::index(dirs).candidates(names))
     }
-    #[cfg(not(target_arch = "wasm32"))]
     fn install_source_candidates(&mut self, candidates: Vec<(String, std::path::PathBuf)>) -> usize {
         const READ_BUDGET: usize = 64 * 1024 * 1024;
         let mut read_bytes = 0usize;
@@ -1760,11 +1758,11 @@ impl Fonts {
                 if read_bytes >= READ_BUDGET {
                     continue;
                 }
-                let Ok(metadata) = std::fs::metadata(&path) else { continue };
-                if !metadata.is_file() || metadata.len() > MAX_HOST_FONT_BYTES as u64 {
+                let Some(len) = local_sources::font_file_len(&path) else { continue };
+                if len > MAX_HOST_FONT_BYTES as u64 {
                     continue;
                 }
-                let Ok(bytes) = std::fs::read(&path) else { continue };
+                let Some(bytes) = local_sources::read_font_file(&path) else { continue };
                 if bytes.len() > MAX_HOST_FONT_BYTES || read_bytes + bytes.len() > READ_BUDGET {
                     continue;
                 }
@@ -4210,6 +4208,157 @@ mod tests {
         assert!(dejavu_vs_noto > 20, "system DejaVu did not change production pixels");
         assert!(arimo_vs_dejavu > 20, "second system face was not installed for the second document");
         assert_ne!(dejavu_png, arimo_png);
+    }
+    #[cfg(target_os = "linux")]
+    fn sketch_text_archive(font_name: &str) -> Vec<u8> {
+        use std::io::Write;
+        let document = serde_json::json!({"_class":"document","pages":[{"_ref":"pages/p"}]});
+        let page = serde_json::json!({
+            "_class":"page","do_objectID":"p","name":"p",
+            "layers":[{
+                "_class":"text","do_objectID":"t","name":"Text","textBehaviour":2,
+                "frame":{"_class":"rect","x":8.0,"y":4.0,"width":140.0,"height":64.0},
+                "attributedString":{"_class":"attributedString","string":"Ag","attributes":[{
+                    "_class":"stringAttribute","location":0,"length":2,
+                    "attributes":{
+                        "MSAttributedStringFontAttribute":{"_class":"fontDescriptor","attributes":{"name":font_name,"size":36.0}},
+                        "MSAttributedStringColorAttribute":{"_class":"color","red":0.067,"green":0.067,"blue":0.067,"alpha":1.0}
+                    }
+                }]}
+            }]
+        });
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        for (name, value) in [
+            ("meta.json", serde_json::json!({"app":"com.bohemiancoding.sketch3","version":136})),
+            ("document.json", document),
+            ("pages/p.json", page),
+        ] {
+            zip.start_file(name, options).unwrap();
+            zip.write_all(&serde_json::to_vec(&value).unwrap()).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    }
+    #[cfg(target_os = "linux")]
+    fn load_sketch(bytes: &[u8], host_faces: bool) -> (crate::Engine, crate::scene::Document) {
+        let imported = crate::interop::import_sketch_report(bytes).unwrap().document;
+        let mut engine = crate::Engine::new();
+        engine.load_font(&font_bytes()).unwrap();
+        if host_faces {
+            engine.fonts.enable_local_source_fonts();
+        }
+        engine.load_document(&serde_json::to_string(&imported).unwrap()).unwrap();
+        (engine, imported)
+    }
+    #[cfg(target_os = "linux")]
+    fn render_imported(engine: &mut crate::Engine) -> (Vec<u8>, Vec<u8>) {
+        let page = engine.doc.as_ref().unwrap().pages[0].id.clone();
+        let options = engine.parse_options(serde_json::json!({
+            "pageId": page, "width": 160, "height": 72,
+            "view": {"x": 0.0, "y": 0.0, "zoom": 1.0}, "rasterProfile": "analytic"
+        })).unwrap();
+        (engine.render(&options).unwrap(), engine.render_png(&options).unwrap())
+    }
+    #[cfg(target_os = "linux")]
+    fn source_font_name(document: &crate::scene::Document) -> String {
+        document.design_system.as_ref().unwrap().sketch_containers["nodeMetadata"]["t"]["bindings"]["sketchSourceFonts"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn native_export_uses_an_installed_sketch_face_and_keeps_the_source_name() {
+        assert!(
+            std::path::Path::new("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf").is_file()
+                && std::path::Path::new("/usr/share/fonts/truetype/croscore/Arimo-Regular.ttf").is_file(),
+            "this Linux export check needs DejaVu Sans and Arimo"
+        );
+        let dejavu_bytes = sketch_text_archive("DejaVu Sans");
+        let (mut portable, imported) = load_sketch(&dejavu_bytes, false);
+        assert_eq!(imported.nodes["t"].text_style.as_ref().unwrap().font_id, "default");
+        assert!(imported.fonts.is_empty());
+        assert!(source_font_name(&imported).contains("DejaVu Sans"));
+        let (noto_rgba, noto_png) = render_imported(&mut portable);
+        let (mut engine, _) = load_sketch(&dejavu_bytes, true);
+        let node = engine.doc.as_ref().unwrap().nodes.get("t").unwrap();
+        assert_eq!(node.text_style.as_ref().unwrap().font_id, "default");
+        let layout = engine.fonts.node_measure(node, None).unwrap();
+        assert!(layout.glyphs.iter().all(|glyph| glyph.font_id.starts_with(HOST_FONT_ID_PREFIX)));
+        let payload: serde_json::Value = serde_json::from_str(&engine.fonts.host_font_payload_json()).unwrap();
+        assert_eq!(payload[0]["postscript"], "DejaVuSans");
+        let (dejavu_rgba, dejavu_png) = render_imported(&mut engine);
+        let exported = crate::interop::export_sketch(engine.authored_document().unwrap()).unwrap();
+        let reopened = crate::interop::import_sketch_report(&exported).unwrap().document;
+        assert!(reopened.fonts.is_empty());
+        assert!(source_font_name(&reopened).contains("DejaVu Sans"));
+        assert!(exported.len() < 100_000, "host font file was embedded in the sketch archive");
+        let (mut again, _) = load_sketch(&exported, true);
+        let again_node = again.doc.as_ref().unwrap().nodes.get("t").unwrap();
+        let again_layout = again.fonts.node_measure(again_node, None).unwrap();
+        assert!(again_layout.glyphs.iter().all(|glyph| glyph.font_id.starts_with(HOST_FONT_ID_PREFIX)));
+        let (again_rgba, _) = render_imported(&mut again);
+        let youshe = sketch_text_archive("YouSheBiaoTiHei");
+        let (mut missing_portable, _) = load_sketch(&youshe, false);
+        let (missing_noto_rgba, missing_noto_png) = render_imported(&mut missing_portable);
+        engine.load_document(&serde_json::to_string(&crate::interop::import_sketch_report(&youshe).unwrap().document).unwrap()).unwrap();
+        assert!(engine.fonts.local_face_id("DejaVu Sans").is_none());
+        assert!(engine.fonts.local_face_id("YouSheBiaoTiHei").is_none());
+        let (missing_rgba, missing_png) = render_imported(&mut engine);
+        let mut arimo = load_sketch(&sketch_text_archive("Arimo"), true).0;
+        let (arimo_rgba, arimo_png) = render_imported(&mut arimo);
+        let dejavu_vs_noto = strong_differences(&dejavu_rgba, &noto_rgba);
+        let arimo_vs_dejavu = strong_differences(&arimo_rgba, &dejavu_rgba);
+        eprintln!(
+            "IMPORT_HOST_FONT_PIXELS dejavu_vs_noto={} arimo_vs_dejavu={} ink_noto={} ink_dejavu={} dejavu_png_bytes={} arimo_png_bytes={} noto_png_bytes={} dejavu_png_sha256={} arimo_png_sha256={} noto_png_sha256={} dejavu_rgba_sha256={} arimo_rgba_sha256={} noto_rgba_sha256={}",
+            dejavu_vs_noto, arimo_vs_dejavu, ink_pixels(&noto_rgba), ink_pixels(&dejavu_rgba),
+            dejavu_png.len(), arimo_png.len(), noto_png.len(),
+            sha256_hex(&dejavu_png), sha256_hex(&arimo_png), sha256_hex(&noto_png),
+            sha256_hex(&dejavu_rgba), sha256_hex(&arimo_rgba), sha256_hex(&noto_rgba)
+        );
+        assert!(ink_pixels(&dejavu_rgba) > 20, "imported text produced no ink");
+        assert!(dejavu_vs_noto > 20, "installed DejaVu did not change the native export");
+        assert!(arimo_vs_dejavu > 20, "Arimo export reused the DejaVu face");
+        assert!(strong_differences(&again_rgba, &noto_rgba) > 20, "reimported source name did not resolve DejaVu again");
+        assert_eq!(missing_rgba, missing_noto_rgba);
+        assert_eq!(missing_png, missing_noto_png);
+        assert!(engine.authored_document().unwrap().fonts.is_empty());
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn missing_sketch_faces_stay_on_noto_and_round_trip_their_names() {
+        let names = [
+            "YouSheBiaoTiHei",
+            "DINPro-Medium",
+            "DINPro-Regular",
+            "Alibaba PuHuiTi",
+            "Alibaba PuHuiTi Regular",
+            "Alibaba PuHuiTi Medium",
+            "Alibaba PuHuiTi Bold",
+            "Barlow-Medium",
+            "Helvetica",
+        ];
+        for name in names {
+            let bytes = sketch_text_archive(name);
+            let (mut portable, imported) = load_sketch(&bytes, false);
+            let (mut host, _) = load_sketch(&bytes, true);
+            assert!(host.fonts.local_face_id(name).is_none(), "{name} resolved without an installed file");
+            assert_eq!(host.fonts.host_font_payload_json(), "[]");
+            let node = host.doc.as_ref().unwrap().nodes.get("t").unwrap();
+            assert_eq!(node.text_style.as_ref().unwrap().font_id, "default");
+            let layout = host.fonts.node_measure(node, None).unwrap();
+            assert!(layout.glyphs.iter().all(|glyph| glyph.font_id == "default"));
+            let (host_rgba, host_png) = render_imported(&mut host);
+            let (noto_rgba, noto_png) = render_imported(&mut portable);
+            assert!(ink_pixels(&host_rgba) > 20, "{name} produced no ink");
+            assert_eq!(host_rgba, noto_rgba, "{name} did not stay on the bundled face");
+            assert_eq!(host_png, noto_png, "{name} PNG changed without an installed face");
+            let exported = crate::interop::export_sketch(host.authored_document().unwrap()).unwrap();
+            let reopened = crate::interop::import_sketch_report(&exported).unwrap().document;
+            assert!(source_font_name(&imported).contains(name));
+            assert!(source_font_name(&reopened).contains(name), "{name} was dropped on Sketch export");
+            assert!(reopened.fonts.is_empty());
+        }
     }
     #[cfg(target_os = "macos")]
     #[test]

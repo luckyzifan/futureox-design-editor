@@ -1971,8 +1971,13 @@ mod wasm {
         }
         #[wasm_bindgen(constructor)]
         pub fn new() -> Self {
+            let mut inner = Engine::new();
+            // Canvas text and `render_png` share this engine. Installed Sketch
+            // faces are resolved on load when the host can read its font
+            // directories; the authored font table stays unchanged.
+            inner.fonts.enable_local_source_fonts();
             Self {
-                inner: Engine::new(),
+                inner,
                 staged_tiled_bytes: Vec::new(),
                 component_updates:Default::default(),
             }
