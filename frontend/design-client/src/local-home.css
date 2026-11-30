@@ -117,3 +117,26 @@
 .local-home-sort { display: flex; }
 .local-home-sort button { min-height: 36px; padding: 7px 10px; border: 1px solid var(--workspace-border); border-radius: 6px; background: var(--workspace-panel); color: var(--workspace-muted); }
 .local-home-sort button[aria-pressed="true"] { color: var(--workspace-text); border-color: color-mix(in srgb, var(--workspace-accent) 45%, var(--workspace-border)); background: var(--workspace-hover); }
+
+/* macOS hiddenInset window controls (trafficLightPosition { x: 12, y: 12 }) sit
+   in the top-left 0..38px band when LocalHome occupies the full viewport without
+   the document-chooser strip. Clear the traffic lights on wide and narrow widths
+   and expose a top drag strip above the padded content. */
+.editor-shell[data-window-controls="inset"]:not([data-document-chooser]) > .local-home .local-home-sidebar {
+  padding-top: 44px;
+}
+@media (min-width: 701px) {
+  .editor-shell[data-window-controls="inset"]:not([data-document-chooser]) > .local-home .local-home-content {
+    padding-top: 44px;
+  }
+}
+.editor-shell[data-window-controls="inset"]:not([data-document-chooser]) > .local-home::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 38px;
+  -webkit-app-region: drag;
+  z-index: 1;
+}
