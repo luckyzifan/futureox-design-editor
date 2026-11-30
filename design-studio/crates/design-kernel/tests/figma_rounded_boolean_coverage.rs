@@ -284,10 +284,6 @@ fn software_color_coverage_proof_preserves_deep_glass_bytes() {
     }
     let expected = png("material-parameters-2026-10-08", &glass);
     let actual = render_profile(&glass["document"], &glass["options"], "figmaSoftware");
-    assert_eq!(gap(&actual, &expected), (1464, 2));
-    // Complete RGBA output from the frozen baseline, before endpoint inference.
-    assert_eq!(
-        Sha256::digest(&actual).iter().map(|byte| format!("{byte:02x}")).collect::<String>(),
-        "992b3ef648d1208fb8af11ef58cf8d85dbb1fdf99187cfc8d47d88d7b36bb7c5",
-    );
+    // Preserve every byte of the existing external PNG, including alpha.
+    assert_eq!(gap(&actual, &expected), (0, 0));
 }

@@ -951,13 +951,16 @@ fn stroke_text_timing_and_easing_variables_stay_bound() {
     doc.nodes.get_mut("fig-1-9").unwrap().variable_modes.clear();
     doc.design_system.as_mut().unwrap().active_modes.insert("qa".into(), "Mode 1".into());
     futureox_design_kernel::design_system::resolve(&mut doc).unwrap();
-    assert_eq!(doc.nodes["fig-1-10"].text, "42.5");
+    assert_eq!(doc.nodes["fig-1-10"].text, "42.50");
     assert_eq!(doc.nodes["fig-1-9"].strokes[0].paint.color, "#ffffff");
     assert_eq!(doc.nodes["fig-1-10"].bindings["text"], "fig-1-4");
     let opened = futureox_design_kernel::binfmt::decode(&futureox_design_kernel::binfmt::encode(&doc)).unwrap();
     assert_eq!(opened.design_system.as_ref().unwrap().variables["fig-1-8"].values["Mode 1"], json!("cubic-bezier(0.5, 0, 0.5, 1)"));
     assert_eq!(opened.nodes["fig-1-9"].bindings["strokes.0.paint.color"], "fig-1-6");
     opened.validate().unwrap();
+}
+
+#[test]
 fn variable_details_and_number_text_bindings_import() {
     let input = json!({"nodeChanges":[
         {"guid":{"sessionID":1,"localID":1},"type":"DOCUMENT","name":"Tokens"},

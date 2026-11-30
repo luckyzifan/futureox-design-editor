@@ -1,6 +1,6 @@
 import { prototypeFrameView } from './prototype'
 import { animation_plan_sample_json } from './generated/design-kernel/design_kernel'
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type DOMAttributes, type PointerEvent } from 'react'
 import type { DesignDocument } from './model'
 import { KernelSurface } from './kernel/Surface'
 import { KernelClient } from './kernel/client'
@@ -485,9 +485,7 @@ export function PrototypePlayer({
                     zIndex: 2,
                   }}
                   disabled={state.overlays.length > 0 || progress < 1}
-                  onClick={() => dispatch(e.id, 'click')}
-                  onPointerEnter={() => dispatch(e.id, 'hover')}
-                  onPointerLeave={() => dispatch(e.id, 'leave')}
+                  {...hotspotEvents(e.id)}
                 />
               ))}
           </div>}
@@ -509,7 +507,7 @@ export function PrototypePlayer({
                 zIndex: index + 1,
               }}
             >
-              <div style={{ position: 'absolute', left, top }}><Overlay doc={doc} id={id} zoom={zoom} dispatch={dispatch} /></div>
+              <div style={{ position: 'absolute', left, top }}><Overlay doc={doc} id={id} zoom={zoom} dispatch={dispatch} hotspotEvents={hotspotEvents} /></div>
             </div>
           )})}
         </div>
@@ -535,11 +533,13 @@ function Overlay({
   id,
   zoom,
   dispatch,
+  hotspotEvents,
 }: {
   doc: DesignDocument
   id: string
   zoom: number
   dispatch: (id: string, trigger: Interaction['trigger'], only?: Interaction) => void
+  hotspotEvents: (id: string) => DOMAttributes<HTMLButtonElement>
 }) {
   const { tr } = useProfessionalDialogText()
   const parents = allParents(doc)

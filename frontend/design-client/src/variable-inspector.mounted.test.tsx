@@ -103,7 +103,7 @@ test('width can bind, switch, cancel and undo a number variable from the inspect
   editor.change('切换模式', draft => setVariableMode(draft, 'c', 'Mode 2'))
   expect(editor.state.doc.nodes[frame.id].width).toBe(140)
   expect(editor.state.doc.nodes[frame.id].bindings?.width).toBe('gap')
-  await act(async () => root.render(<DevInspector document={editor.state.doc} page={editor.state.page} selection={[frame.id]} locale="zh-CN" />))
+  await act(async () => root.render(<DevInspector editor={editor} document={editor.state.doc} page={editor.state.page} selection={[frame.id]} locale="zh-CN" />))
   expect(document.body.textContent).toContain('gapQa2')
 })
 
