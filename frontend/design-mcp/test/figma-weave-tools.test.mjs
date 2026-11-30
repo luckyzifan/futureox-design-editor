@@ -64,13 +64,31 @@ test('weave schemas follow the public parameter list without inventing fileKey',
   for (const [name, fields] of Object.entries(required)) assert.deepEqual(byName(name).inputSchema.required, fields, name)
   assert.deepEqual(Object.keys(byName('weave_list_tools').inputSchema.properties).sort(), ['search', 'sessionId'])
   assert.deepEqual(Object.keys(byName('weave_upload_asset').inputSchema.properties), ['recipeId', 'sessionId'])
-  assert.deepEqual(Object.keys(byName('weave_run_tool').inputSchema.properties).sort(), ['acknowledgedCost', 'inputs', 'numberOfRuns', 'recipeId', 'sessionId', 'version'])
-  assert.equal(byName('weave_run_tool').inputSchema.properties.numberOfRuns.minimum, 1)
-  assert.equal(byName('weave_run_tool').inputSchema.properties.numberOfRuns.maximum, 10)
+  const run = byName('weave_run_tool').inputSchema
+  assert.deepEqual(Object.keys(run.properties).sort(), ['acknowledgedCost', 'inputs', 'numberOfRuns', 'recipeId', 'sessionId', 'version'])
+  assert.equal(run.additionalProperties, false)
+  assert.equal(run.properties.recipeId.type, 'string')
+  assert.equal(run.properties.recipeId.minLength, undefined)
+  assert.equal(run.properties.recipeId.maxLength, undefined)
+  assert.equal(run.properties.version.type, 'integer')
+  assert.equal(run.properties.version.minimum, Number.MIN_SAFE_INTEGER)
+  assert.equal(run.properties.version.maximum, Number.MAX_SAFE_INTEGER)
+  assert.equal(run.properties.version.minLength, undefined)
+  assert.equal(run.properties.numberOfRuns.type, 'integer')
+  assert.equal(run.properties.numberOfRuns.minimum, 1)
+  assert.equal(run.properties.numberOfRuns.maximum, 10)
+  assert.equal(run.properties.numberOfRuns.default, 1)
+  assert.equal(run.properties.acknowledgedCost.type, 'number')
+  assert.equal(run.properties.inputs.type, 'array')
+  assert.deepEqual(run.properties.inputs.default, [])
+  assert.equal(run.properties.inputs.maxItems, undefined)
+  assert.equal(run.properties.inputs.items.additionalProperties, false)
+  assert.deepEqual(run.properties.inputs.items.required, ['nodeId'])
+  assert.equal(run.properties.inputs.items.properties.nodeId.type, 'string')
+  assert.equal(run.properties.inputs.items.properties.nodeId.minLength, undefined)
+  assert.equal(run.properties.inputs.items.properties.value.type, undefined)
   assert.equal(byName('weave_get_tool_inputs').inputSchema.properties.version.pattern, undefined)
   assert.doesNotMatch(byName('weave_get_tool_inputs').inputSchema.properties.version.description, /40-character/)
-  assert.equal(byName('weave_run_tool').inputSchema.properties.inputs.items.additionalProperties, true)
-  assert.deepEqual(byName('weave_run_tool').inputSchema.properties.inputs.items.required, ['nodeId', 'value'])
   assert.deepEqual(Object.keys(byName('create_session').inputSchema.properties), ['fileKey', 'description'])
   assert.equal(byName('create_session').inputSchema.additionalProperties, false)
   assert.equal(byName('create_session').inputSchema.properties.description.maxLength, 2000)
@@ -78,12 +96,13 @@ test('weave schemas follow the public parameter list without inventing fileKey',
   assert.equal(byName('create_session').inputSchema.properties.sessionId, undefined)
   for (const name of FIGMA_WEAVE_TOOL_NAMES) {
     assert.equal(byName(name).inputSchema.properties.fileKey, undefined, name)
-    assert.equal(byName(name).inputSchema.additionalProperties, true, name)
+    assert.equal(byName(name).inputSchema.additionalProperties, name === 'weave_run_tool' ? false : true, name)
   }
   assert.deepEqual(Object.keys(byName('create_branch').inputSchema.properties).sort(), ['fileKey', 'sessionId'])
-  // The public page lists parameter names, not a connected JSON schema, and
-  // the three connected-only names are not in that index. Unknown arguments
-  // stay accepted so a discovery client is not rejected over an uncopied field.
+  // The public page lists parameter names, not a connected JSON schema.
+  // weave_run_tool is the exception: its connected argument types are checked.
+  // The other names, including the connected-only ones absent from that index,
+  // still accept unknown arguments.
   assert.equal(byName('weave_request_report').inputSchema.additionalProperties, true)
   assert.equal(byName('create_branch').inputSchema.additionalProperties, true)
   assert.match(byName('weave_request_report').description, /not in the public tools-and-prompts index/)
@@ -107,7 +126,8 @@ test('every read-only session lists the compatibility names after the base six',
 test('weave names return the documented typed error and never call the Design API', async () => {
   const { api, calls } = facade()
   for (const name of [...FIGMA_WEAVE_TOOL_NAMES, 'weave_request_report']) {
-    const response = await api.callTool(name, {})
+    const args = name === 'weave_run_tool' ? { recipeId: 'recipe-1' } : {}
+    const response = await api.callTool(name, args)
     assert.equal(response.ok, false, name)
     assert.equal(response.method, name)
     assert.equal(response.error.code, UNSUPPORTED_REMOTE_CAPABILITY, name)
@@ -117,29 +137,83 @@ test('weave names return the documented typed error and never call the Design AP
     assert.equal(typeof response.error.details.capability, 'string')
     assert.equal('result' in response, false, name)
   }
+  const missingRecipe = await api.callTool('weave_run_tool', {})
+  assert.equal(missingRecipe.error.code, 'invalid_params')
+  assert.match(missingRecipe.error.message, /recipeId is required/)
+  assert.equal('result' in missingRecipe, false)
   assert.deepEqual(calls, [])
 })
 
-test('weave arguments are advertised but not interpreted', async () => {
+test('weave arguments other than weave_run_tool are advertised but not interpreted', async () => {
   const { api, calls } = facade()
-  const wellFormed = await api.callTool('weave_run_tool', {
-    recipeId: 'recipe-1', version: 'a'.repeat(40), inputs: [{ nodeId: 'node-1', value: 'prompt' }], numberOfRuns: 2, acknowledgedCost: 12,
-  })
-  const guessed = await api.callTool('weave_run_tool', { unknownField: true, acknowledgedCost: { credits: 12 } })
-  assert.equal(wellFormed.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
-  assert.equal(guessed.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
-  assert.deepEqual(calls, [])
   const upload = await api.callTool('weave_upload_asset', {})
   assert.match(upload.error.message, /svg\.import/)
   const uploadWithRecipe = await api.callTool('weave_upload_asset', { recipeId: 'recipe-1', fileName: 'ref.png' })
   assert.equal(uploadWithRecipe.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
   assert.equal('result' in uploadWithRecipe, false)
-  const publishedRuns = await api.callTool('weave_run_tool', { recipeId: 'recipe-1', numberOfRuns: 10 })
-  const abovePublishedRuns = await api.callTool('weave_run_tool', { recipeId: 'recipe-1', numberOfRuns: 100 })
-  assert.equal(publishedRuns.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
-  assert.equal(abovePublishedRuns.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
   const runModel = await api.callTool('weave_run_model', { id: 'model-1', input: { prompt: 'hello' } })
   assert.match(runModel.error.message, /use_figma/)
+  assert.deepEqual(calls, [])
+})
+
+test('weave_run_tool accepts the connected argument shape and does not run it', async () => {
+  const { api, calls } = facade({ localSessionId: 'desktop-grant-1' })
+  const official = {
+    recipeId: 'recipe-1',
+    version: 4,
+    inputs: [
+      { nodeId: 'node-1', value: { id: 'asset-1', url: 'https://example.com/a.png' } },
+      { nodeId: 'node-2' },
+    ],
+    numberOfRuns: 3,
+    acknowledgedCost: -1,
+  }
+  const accepted = await api.callTool('weave_run_tool', official)
+  assert.equal(accepted.ok, false)
+  assert.equal(accepted.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
+  assert.equal(accepted.error.details.capability, 'figma.weave.recipes')
+  assert.match(accepted.error.message, /^weave_run_tool was not executed\./)
+  assert.match(accepted.error.message, /Nothing was queued/)
+  assert.equal('result' in accepted, false)
+  assert.equal(JSON.stringify(accepted).includes('runIds'), false)
+  assert.equal(JSON.stringify(accepted).includes('cost_confirmation_required'), false)
+  const shapes = [
+    { recipeId: 'recipe-1' },
+    { recipeId: '' },
+    { recipeId: 'r'.repeat(300) },
+    { recipeId: 'recipe-1', inputs: Array.from({ length: 101 }, (_, index) => ({ nodeId: `n${index}` })) },
+    { recipeId: 'recipe-1', inputs: [{ nodeId: 'node-1', value: null }, { nodeId: 'node-2', value: ['a', 1] }, { nodeId: 'node-3', value: false }] },
+    { recipeId: 'recipe-1', acknowledgedCost: 1.5, numberOfRuns: 10, version: Number.MAX_SAFE_INTEGER },
+    { recipeId: 'recipe-1', version: Number.MIN_SAFE_INTEGER, sessionId: 'desktop-grant-1' },
+  ]
+  for (const args of shapes) {
+    const response = await api.callTool('weave_run_tool', args)
+    assert.equal(response.error.code, UNSUPPORTED_REMOTE_CAPABILITY, JSON.stringify(args))
+    assert.equal('result' in response, false)
+  }
+  const rejected = [
+    [{ recipeId: 'recipe-1', version: 'a'.repeat(40) }, /version must be an integer/],
+    [{ recipeId: 'recipe-1', numberOfRuns: 100 }, /numberOfRuns must be at most 10/],
+    [{ recipeId: 'recipe-1', numberOfRuns: 0 }, /numberOfRuns must be at least 1/],
+    [{ recipeId: 'recipe-1', numberOfRuns: 1.5 }, /numberOfRuns must be an integer/],
+    [{ recipeId: 'recipe-1', acknowledgedCost: { credits: 12 } }, /acknowledgedCost must be a finite number/],
+    [{ recipeId: 'recipe-1', unknownField: true }, /Unknown arguments: unknownField/],
+    [{ recipeId: 'recipe-1', inputs: [{ nodeId: 'node-1', value: 'x', extra: true }] }, /inputs\[0\] does not accept extra/],
+    [{}, /recipeId is required/],
+    [{ recipeId: 12 }, /recipeId must be a string/],
+    [{ recipeId: 'recipe-1', inputs: { nodeId: 'node-1' } }, /inputs must be an array/],
+    [{ recipeId: 'recipe-1', inputs: [null] }, /inputs\[0\] must be an object/],
+    [{ recipeId: 'recipe-1', inputs: [{}] }, /inputs\[0\]\.nodeId is required/],
+    ['nope', /Tool arguments must be an object/],
+  ]
+  for (const [args, pattern] of rejected) {
+    const response = await api.callTool('weave_run_tool', args)
+    assert.equal(response.error.code, 'invalid_params', JSON.stringify(args))
+    assert.match(response.error.message, pattern)
+    assert.equal('result' in response, false)
+  }
+  const wrongSession = await api.callTool('weave_run_tool', { recipeId: 'recipe-1', sessionId: 'other-session' })
+  assert.equal(wrongSession.error.code, 'invalid_local_session')
   assert.deepEqual(calls, [])
 })
 
@@ -219,14 +293,28 @@ test('tools/list over MCP advertises the names and tools/call returns isError wi
   await wait(1)
   send({ jsonrpc: '2.0', method: 'notifications/initialized' })
   send({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
-  const listed = (await wait(2)).result.tools.map(tool => tool.name)
+  const listedMessage = await wait(2)
+  const listed = listedMessage.result.tools.map(tool => tool.name)
   for (const name of COMPATIBILITY_NAMES) assert.ok(listed.includes(name), name)
+  const runSchema = listedMessage.result.tools.find(tool => tool.name === 'weave_run_tool').inputSchema
+  assert.equal(runSchema.properties.version.type, 'integer')
+  assert.deepEqual(runSchema.properties.inputs.items.required, ['nodeId'])
+  assert.equal(runSchema.properties.inputs.items.properties.value.type, undefined)
   send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'weave_list_tools', arguments: {} } })
   const weave = await wait(3)
   assert.equal(weave.result.isError, true)
   assert.equal(weave.result.structuredContent.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
+  send({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'weave_run_tool', arguments: { recipeId: 'recipe-1', version: 4, inputs: [{ nodeId: 'node-1' }], numberOfRuns: 1, acknowledgedCost: -1 } } })
+  const run = await wait(4)
+  assert.equal(run.result.isError, true)
+  assert.equal(run.result.structuredContent.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
+  assert.equal('result' in run.result.structuredContent, false)
+  send({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'weave_run_tool', arguments: { recipeId: 'recipe-1', version: 'latest' } } })
+  const badRun = await wait(5)
+  assert.equal(badRun.result.isError, true)
+  assert.equal(badRun.result.structuredContent.error.code, 'invalid_params')
   send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'create_session', arguments: {} } })
-  const session = await wait(4)
+  const session = await wait(6)
   assert.equal(session.result.isError, false)
   assert.equal(session.result.structuredContent.result.sessionId, 'stdio-grant-1')
   assert.deepEqual(calls.map(call => call.method), ['document.get'])
@@ -249,11 +337,19 @@ test('the loopback HTTP entry lists the names and create_session returns its MCP
   assert.ok(mcpSessionId)
   const headers = { 'mcp-session-id': mcpSessionId, 'mcp-protocol-version': (await init.json()).result.protocolVersion }
   assert.equal((await post({ jsonrpc: '2.0', method: 'notifications/initialized' }, headers)).status, 202)
-  const listed = (await (await post({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }, headers)).json()).result.tools.map(tool => tool.name)
+  const tools = (await (await post({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }, headers)).json()).result.tools
+  const listed = tools.map(tool => tool.name)
   for (const name of COMPATIBILITY_NAMES) assert.ok(listed.includes(name), name)
+  const httpRun = tools.find(tool => tool.name === 'weave_run_tool')
+  assert.equal(httpRun.inputSchema.properties.version.type, 'integer')
+  assert.deepEqual(httpRun.inputSchema.properties.inputs.items.required, ['nodeId'])
   const weave = (await (await post({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'weave_list_tools', arguments: {} } }, headers)).json()).result
   assert.equal(weave.isError, true)
   assert.equal(weave.structuredContent.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
+  const run = (await (await post({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'weave_run_tool', arguments: { recipeId: 'recipe-1', version: 4, inputs: [{ nodeId: 'node-1' }] } } }, headers)).json()).result
+  assert.equal(run.isError, true)
+  assert.equal(run.structuredContent.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
+  assert.equal('result' in run.structuredContent, false)
   const session = (await (await post({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'create_session', arguments: {} } }, headers)).json()).result
   assert.equal(session.isError, false)
   assert.equal(session.structuredContent.result.sessionId, mcpSessionId)

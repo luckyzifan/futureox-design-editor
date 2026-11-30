@@ -8,9 +8,12 @@
  * and every call answers with an explicit typed result.
  *
  * Weave tool inputs follow the public tools-and-prompts parameter list.
- * That page names the fields and the numberOfRuns range; it does not publish
- * the connected server's JSON schema. Arguments are advertised for client
- * planning and are not validated or interpreted here.
+ * weave_run_tool also checks the argument types measured on the connected
+ * Figma server: integer version, inputs that require only nodeId, numberOfRuns
+ * 1 to 10, and a numeric acknowledgedCost. A call that passes that check still
+ * returns unsupported_remote_capability. It does not quote a cost, start a
+ * run, or return run ids. The other weave names advertise public parameter
+ * names and do not interpret them.
  *
  * create_session is the one supported mapping: it returns the active local
  * automation transport session, which is exactly the value the facade accepts
@@ -44,9 +47,10 @@ const tool = (name, description, properties = {}, required = [], options = {}) =
   description,
   inputSchema: {
     type: 'object',
-    // The public page lists parameter names, not the connected JSON schema.
-    // Unsupported names accept unknown arguments so a client is not rejected
-    // for a field this summary did not copy. create_session stays closed.
+    // The public page lists parameter names, not every connected JSON schema.
+    // Names that pass additionalProperties: true accept unknown arguments.
+    // weave_run_tool passes false and checks the connected argument shape.
+    // create_session stays closed.
     additionalProperties: options.additionalProperties ?? false,
     properties: { ...properties, ...(options.sessionAssertion === false ? {} : { sessionId: SESSION_ASSERTION }) },
     required,
@@ -71,17 +75,31 @@ export const FIGMA_COMPATIBILITY_TOOLS = Object.freeze([
   tool('weave_upload_asset', 'Compatibility name for a Figma Weave asset upload ticket. The public tools page lists recipeId. Futureox has no remote asset store, so the call returns unsupported_remote_capability and issues no upload URL or token. recipeId is advertised and not interpreted. Import local images or SVG in the app; the design_* catalog also exposes svg.import.', {
     recipeId: { type: 'string', minLength: 1, maxLength: 256, description: 'Public Weave tool id the file would be for. Advertised and not interpreted.' },
   }, ['recipeId'], { additionalProperties: true }),
-  tool('weave_run_tool', 'Compatibility name for a paid Figma Weave recipe run. Futureox has no run queue or credit ledger, so the call returns unsupported_remote_capability and queues nothing. Public arguments, including numberOfRuns 1 to 10, are advertised and not interpreted. Use use_figma for local edits.', {
-    recipeId: { type: 'string', minLength: 1, maxLength: 256, description: 'Public Weave tool id. Advertised and not interpreted.' },
-    version: { type: 'string', minLength: 1, maxLength: 128, description: 'Public tool version. Not interpreted.' },
-    inputs: {
-      type: 'array', maxItems: 100,
-      description: 'Public list of { nodeId, value }. Not interpreted.',
-      items: { type: 'object', additionalProperties: true, properties: { nodeId: { type: 'string', minLength: 1, maxLength: 256 }, value: {} }, required: ['nodeId', 'value'] },
+  // Types below match the connected weave_run_tool schema, plus the Futureox
+  // sessionId assertion added by tool(). That match does not run a recipe.
+  tool('weave_run_tool', 'Compatibility name for a Figma Weave recipe run. Argument types match the connected tool: string recipeId, integer version, inputs of { nodeId, optional value }, numberOfRuns from 1 to 10, and numeric acknowledgedCost. Futureox has no Weave account, quote, or run queue, so a schema-valid call returns unsupported_remote_capability and does not start a run, spend credits, or return runIds. Use use_figma for local edits.', {
+    recipeId: { type: 'string', description: 'Connected Weave tool id. Checked as a string, then not resolved. The connected schema sets no length bound.' },
+    version: {
+      type: 'integer', minimum: Number.MIN_SAFE_INTEGER, maximum: Number.MAX_SAFE_INTEGER,
+      description: 'Connected tool version integer. Omit it for latest. Checked, then not resolved.',
     },
-    numberOfRuns: { type: 'integer', minimum: 1, maximum: 10, description: 'Public range is 1 to 10. Advertised only; not validated and not executed.' },
-    acknowledgedCost: { description: 'Cost acknowledgement from a Weave quote. Type is not published; not interpreted.' },
-  }, ['recipeId'], { additionalProperties: true }),
+    inputs: {
+      type: 'array', default: [],
+      description: 'Connected list of { nodeId, value }. value may be any JSON value and may be omitted. Checked, then not applied.',
+      items: {
+        type: 'object', additionalProperties: false, required: ['nodeId'],
+        properties: {
+          nodeId: { type: 'string', description: 'Connected input nodeId. Checked as a string, then not resolved.' },
+          value: { description: 'Any JSON value. The connected schema does not constrain this type, and omitting it is valid. Futureox does not apply it.' },
+        },
+      },
+    },
+    numberOfRuns: {
+      type: 'integer', minimum: 1, maximum: 10, default: 1,
+      description: 'Connected range is 1 to 10, default 1. Checked, then not executed.',
+    },
+    acknowledgedCost: { type: 'number', description: 'Connected cost acknowledgement, a finite number including -1. Checked, then not charged.' },
+  }, ['recipeId'], { additionalProperties: false }),
   tool('weave_get_tool_run_output', 'Compatibility name for Figma Weave recipe run status and outputs. Futureox has no local Weave run queue, so the call returns unsupported_remote_capability instead of inventing run states. Public arguments are not interpreted.', {
     recipeId: { type: 'string', minLength: 1, maxLength: 256, description: 'Public Weave tool id. Advertised and not interpreted.' },
     runIds: { type: 'array', maxItems: 100, items: { type: 'string', minLength: 1, maxLength: 256 }, description: 'Public run ids. Omit to ask for the most recent runs. Not interpreted.' },
@@ -113,7 +131,7 @@ export const FIGMA_WEAVE_TOOL_NAMES = Object.freeze(FIGMA_COMPATIBILITY_TOOLS
 export const FIGMA_COMPATIBILITY_GAPS = Object.freeze([
   {
     id: 'weave_recipes', tool: 'weave_list_tools, weave_get_tool_inputs, weave_run_tool, weave_get_tool_run_output, weave_cancel_tool_run, weave_upload_asset', status: 'unsupported',
-    detail: 'Listed by name for Figma clients. Public parameters are advertised, including recipeId on weave_upload_asset and numberOfRuns 1–10 on weave_run_tool, and are not interpreted. Every call returns unsupported_remote_capability and contacts no service. This document session exposes no Weave account, credits, hosted recipes, upload tickets, or job state.',
+    detail: 'Listed by name for Figma clients. weave_run_tool checks the connected argument shape (string recipeId, integer version, inputs that require only nodeId, numberOfRuns 1–10, numeric acknowledgedCost) and then returns unsupported_remote_capability. It does not quote, charge, or create a run. The other names advertise public parameters and do not interpret them. No call contacts a service. This document session exposes no Weave account, credits, hosted recipes, upload tickets, or job state.',
   },
   {
     id: 'weave_models', tool: 'weave_find_model, weave_run_model, weave_get_model_run_output', status: 'unsupported',
@@ -148,6 +166,65 @@ const UNSUPPORTED = {
 }
 
 const COMPATIBILITY = new Map(FIGMA_COMPATIBILITY_TOOLS.map(entry => [entry.name, entry]))
+
+function valueProblem(value, schema, label) {
+  if (!isRecord(schema) || schema.type === undefined) return null
+  if (schema.type === 'string') {
+    if (typeof value !== 'string') return `${label} must be a string`
+    if (schema.minLength !== undefined && value.length < schema.minLength) return `${label} must be at least ${schema.minLength} characters`
+    if (schema.maxLength !== undefined && value.length > schema.maxLength) return `${label} must be at most ${schema.maxLength} characters`
+    return null
+  }
+  if (schema.type === 'integer') {
+    if (!Number.isSafeInteger(value)) return `${label} must be an integer`
+    if (schema.minimum !== undefined && value < schema.minimum) return `${label} must be at least ${schema.minimum}`
+    if (schema.maximum !== undefined && value > schema.maximum) return `${label} must be at most ${schema.maximum}`
+    return null
+  }
+  if (schema.type === 'number') {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return `${label} must be a finite number`
+    return null
+  }
+  if (schema.type === 'array') {
+    if (!Array.isArray(value)) return `${label} must be an array`
+    if (schema.minItems !== undefined && value.length < schema.minItems) return `${label} must contain at least ${schema.minItems} items`
+    if (schema.maxItems !== undefined && value.length > schema.maxItems) return `${label} must contain at most ${schema.maxItems} items`
+    for (let index = 0; index < value.length; index += 1) {
+      const problem = valueProblem(value[index], schema.items, `${label}[${index}]`)
+      if (problem) return problem
+    }
+    return null
+  }
+  if (schema.type === 'object') return objectProblem(value, schema, label)
+  return null
+}
+
+function objectProblem(value, schema, label) {
+  if (!isRecord(value)) return `${label} must be an object`
+  const properties = isRecord(schema.properties) ? schema.properties : {}
+  if (schema.additionalProperties === false) {
+    const extra = Object.keys(value).filter(key => !Object.hasOwn(properties, key))
+    if (extra.length) return label === 'arguments' ? `Unknown arguments: ${extra.join(', ')}` : `${label} does not accept ${extra.join(', ')}`
+  }
+  for (const key of schema.required ?? []) {
+    if (value[key] === undefined) return label === 'arguments' ? `${key} is required` : `${label}.${key} is required`
+  }
+  for (const [key, child] of Object.entries(properties)) {
+    if (value[key] === undefined) continue
+    const problem = valueProblem(value[key], child, label === 'arguments' ? key : `${label}.${key}`)
+    if (problem) return problem
+  }
+  return null
+}
+
+/** Check weave_run_tool against the schema advertised in tools/list.
+ * The MCP server does not enforce input schemas, so this is the check that
+ * makes the connected argument shape and the handler agree. It does not
+ * interpret a valid call. */
+export function weaveRunToolArgumentsProblem(args) {
+  if (!isRecord(args)) return 'Tool arguments must be an object'
+  return objectProblem(args, COMPATIBILITY.get('weave_run_tool').inputSchema, 'arguments')
+}
 
 export function isCompatibilityTool(name) {
   return COMPATIBILITY.has(name)
@@ -186,6 +263,10 @@ async function createSession(args, sessionId, call) {
 export async function callCompatibilityTool({ name, args = {}, sessionId, call }) {
   if (!isCompatibilityTool(name)) return failure(name, 'unknown_tool', `Unknown Figma-shaped tool ${name}`)
   if (name === 'create_session') return createSession(args, sessionId, call)
+  if (name === 'weave_run_tool') {
+    const problem = weaveRunToolArgumentsProblem(args)
+    if (problem) return failure(name, 'invalid_params', problem)
+  }
   const boundary = UNSUPPORTED[name]
   return failure(name, UNSUPPORTED_REMOTE_CAPABILITY, `${name} was not executed. ${WEAVE_BOUNDARY} ${boundary.hint}`, {
     capability: boundary.capability, docs: FIGMA_COMPATIBILITY_DOC,
