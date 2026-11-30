@@ -237,6 +237,7 @@ function summary(doc: DesignDocument, id: string) {
   while (parents.has(pageId)) pageId = parents.get(pageId)!
   return { id, name: n.name, kind: n.kind, parentId: parents.get(id), pageId, visible: n.visible, locked: n.locked,
     childCount: n.children.length, width: n.width, height: n.height, transform: n.transform,
+    ...(n.devStatus ? { devStatus: n.devStatus } : {}),
     worldBounds: bounds(boxPoints({ x: 0, y: 0, width: n.width, height: n.height }).map(p => apply(matrix, p))) }
 }
 function operation(name: string, description: string, inputSchema: Record<string, unknown>, mutates: boolean,
@@ -244,6 +245,8 @@ function operation(name: string, description: string, inputSchema: Record<string
 const querySchema = schema({ pageId: stringSchema, rootId: stringSchema, name: { type: 'string', maxLength: 200 },
   exactName: { type: 'boolean' }, kind: { type: 'string', enum: KINDS }, text: { type: 'string', maxLength: 10000 },
   visible: { type: 'boolean' }, locked: { type: 'boolean' }, allPages: { type: 'boolean' },
+  devStatus: { type: 'string', enum: ['ready', 'completed'], description: 'Match an authored frame or section delivery status.' },
+  hasDevStatus: { type: 'boolean', description: 'When true, return only frames and sections marked ready for development or completed. When false, return only layers without a delivery status.' },
   limit: { type: 'integer', minimum: 1, maximum: MAX_RESULTS }, cursor: { type: 'string', maxLength: 128 } })
 const coreExtensions: AutomationExtension[] = [
   operation('document.get', 'Read document metadata; opt in to full authored nodes and embedded fonts.', schema({ includeNodes: { type: 'boolean' }, includeFonts: { type: 'boolean' } }), false, (doc, p) => {
@@ -264,7 +267,9 @@ const coreExtensions: AutomationExtension[] = [
     const matches = Object.values(doc.nodes).filter(n => (!eligible || eligible.has(n.id)) &&
       (p.name === undefined || (p.exactName ? n.name === p.name : n.name.toLocaleLowerCase().includes((p.name as string).toLocaleLowerCase()))) &&
       (p.kind === undefined || n.kind === p.kind) && (p.text === undefined || n.text.includes(p.text as string)) &&
-      (p.visible === undefined || n.visible === p.visible) && (p.locked === undefined || n.locked === p.locked)).sort((a, b) => a.id.localeCompare(b.id))
+      (p.visible === undefined || n.visible === p.visible) && (p.locked === undefined || n.locked === p.locked) &&
+      (p.devStatus === undefined || n.devStatus === p.devStatus) &&
+      (p.hasDevStatus === undefined || (((n.kind === 'frame' || n.kind === 'section') && !n.instanceOrigin && !!n.devStatus) === p.hasDevStatus))).sort((a, b) => a.id.localeCompare(b.id))
     let offset = 0
     if (p.cursor !== undefined) {
       const cursor = text(p.cursor, 'cursor'), parts = cursor.split(':')

@@ -1,0 +1,58 @@
+import type { Editor } from './engine'
+import { allParents } from './geometry'
+import type { DesignDocument, DesignNode } from './model'
+
+export type DevStatus = 'ready' | 'completed'
+
+/** Frames and sections can be handed off. Generated instance children cannot. */
+export function devStatusApplies(node: DesignNode | undefined): node is DesignNode {
+  return !!node && (node.kind === 'frame' || node.kind === 'section') && !node.instanceOrigin
+}
+
+export function devStatusLocked(document: DesignDocument, id: string): boolean {
+  const parents = allParents(document)
+  let current: string | undefined = id
+  while (current && document.nodes[current]) {
+    if (document.nodes[current].locked) return true
+    current = parents.get(current)
+  }
+  return false
+}
+
+/** Document order: pages, then a depth-first walk of each page. */
+export function readyForDevelopment(document: DesignDocument): DesignNode[] {
+  const order = new Map<string, number>()
+  let index = 0
+  const visit = (id: string) => {
+    const node = document.nodes[id]
+    if (!node || order.has(id)) return
+    order.set(id, index++)
+    for (const child of node.children) visit(child)
+  }
+  for (const page of document.pages) for (const id of page.children) visit(id)
+  return Object.values(document.nodes)
+    .filter(node => devStatusApplies(node) && (node.devStatus === 'ready' || node.devStatus === 'completed'))
+    .sort((a, b) => (order.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (order.get(b.id) ?? Number.MAX_SAFE_INTEGER) || a.id.localeCompare(b.id))
+}
+
+export function pageOfNode(document: DesignDocument, id: string): string | undefined {
+  const parents = allParents(document)
+  let current = id
+  while (parents.has(current)) current = parents.get(current)!
+  return document.pages.some(page => page.id === current) ? current : undefined
+}
+
+/** One undo step. Schema 37 is admitted by the editor when a status is set. */
+export function setDevStatus(editor: Editor, ids: readonly string[], status: DevStatus | null) {
+  const unique = [...new Set(ids)]
+  return editor.change(status ? '标记待开发' : '清除交付状态', document => {
+    if (!unique.length) throw new Error('交付状态需要画板或分区')
+    for (const id of unique) {
+      const node = document.nodes[id]
+      if (!devStatusApplies(node)) throw new Error('交付状态只能设置在画板或分区上')
+      if (devStatusLocked(document, id)) throw new Error('图层已锁定')
+      if (status) node.devStatus = status
+      else delete node.devStatus
+    }
+  })
+}

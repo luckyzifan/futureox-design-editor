@@ -459,6 +459,8 @@ export type DesignNode = {
   componentKey?: string
   instance?: ComponentInstance
   instanceOrigin?: { owner: string; key: string; source: string }
+  /** Handoff status for an authored frame or section. Absent means unmarked. */
+  devStatus?: 'ready' | 'completed'
 }
 export const TEXT_CASES = ['original', 'upper', 'lower', 'title', 'smallCaps', 'smallCapsForced'] as const
 export type TextCase = typeof TEXT_CASES[number]
@@ -1203,6 +1205,9 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
     if (n.sketchTemplate !== undefined && (typeof n.sketchTemplate !== 'boolean' ||
         n.sketchTemplate && (d.schemaVersion < 32 || n.kind !== 'frame')))
       throw new Error('Sketch 模板需要设计文件版本 32 及画框或图形')
+    if (n.devStatus !== undefined && (d.schemaVersion < 37 || !!n.instanceOrigin ||
+        (n.kind !== 'frame' && n.kind !== 'section') || (n.devStatus !== 'ready' && n.devStatus !== 'completed')))
+      throw new Error('交付状态需要设计文件版本 37，且只能属于画板或分区')
     if (n?.layoutGrid !== undefined || n?.layoutGrids !== undefined) {
       if (d.schemaVersion < 12 || n.kind !== 'frame' ||
           (n.layoutGrids !== undefined && (!Array.isArray(n.layoutGrids) ||

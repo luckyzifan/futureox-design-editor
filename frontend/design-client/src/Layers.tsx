@@ -46,7 +46,7 @@ const Folder = memo(FolderGlyph)
 const Diamond = memo(DiamondGlyph)
 
 import type { Editor } from './engine'
-import { container, type DesignNode } from './model'
+import { container, type DesignDocument, type DesignNode } from './model'
 import { kernelSvgPaths } from './kernel/picking'
 import { commitPendingEdits, hasPendingEdits } from './pending-edits'
 import { DraftInput } from './DraftInput'
@@ -54,6 +54,8 @@ import { layerSelection } from './layer-selection'
 import { layerDropPlan, layerDropPosition, orderedLayerRoots, pageMoveRoots, type LayerDropPosition } from './layer-drop'
 import type { WorkspaceSection } from './EditorChrome'
 import { interfacePreference, type UiMode, useInterfacePreferences, useInterfaceText } from './interface-preference'
+import { useFigmaDevMode } from './figma-dev-mode'
+import { pageOfNode, readyForDevelopment } from './dev-status'
 import { LayerFindPanel } from './LayerFindPanel'
 import { closeLayerFind, layerFindRefocus, layerFindReturnTarget, layerFindSnapshot, requestLayerFind, subscribeLayerFind } from './layer-find-session'
 const DrawLayerThumbnail = memo(function DrawLayerThumbnail({ layer, fallback }: { layer: DesignNode; fallback: ReactNode }) {
@@ -79,6 +81,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
 }) {
   const text = useInterfaceText()
   const { uiMode, locale } = useInterfacePreferences()
+  const devMode = useFigmaDevMode() && uiMode === 'figma'
   const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
   const figmaFlow = usesFigmaLayerFlow(s.doc, uiMode === 'figma')
   const renderSession = editor.sessionGeneration
@@ -436,6 +439,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
       </div>
       <div id={`${tabId}-layers-panel`} role={railNavigation ? 'region' : 'tabpanel'} className="layers-tabpanel" hidden={tab !== 'layers'}
         aria-label={railNavigation ? text.layerTree : undefined} aria-labelledby={railNavigation ? undefined : `${tabId}-layers-tab`}>
+      {devMode && <ReadyForDevelopment editor={editor} document={s.doc} page={s.page} locale={locale} />}
       {findOpen ? <LayerFindPanel editor={editor} generation={findGeneration} refocus={findRefocus} /> : <div
         className="layer-list"
         role="tree" aria-label={text.layerTree} aria-multiselectable="true"
@@ -682,4 +686,38 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
         origin="layers" worldPoint={editor.selectionBounds()} onClose={() => setContext(null)} />}
     </aside>
   )
+}
+
+function ReadyForDevelopment({ editor, document, page, locale }: {
+  editor: Editor; document: DesignDocument; page: string; locale: string
+}) {
+  const en = locale === 'en'
+  const items = readyForDevelopment(document)
+  const open = (id: string) => {
+    if (editor.interactionActive || editor.state.busy || !commitPendingEdits(editor)) return
+    const owner = pageOfNode(editor.state.doc, id)
+    if (!owner || !editor.state.doc.nodes[id]) return
+    if (owner !== editor.state.page && !editor.switchPage(owner)) return
+    if (editor.state.doc.nodes[id]) {
+      editor.select([id])
+      editor.requestReveal([id])
+    }
+  }
+  return <section className="ready-for-development" aria-label={en ? 'Ready for development' : '待开发'} data-testid="ready-for-development">
+    <h2>{en ? 'Ready for development' : '待开发'}</h2>
+    {items.length ? <ul>
+      {items.map(item => {
+        const owner = pageOfNode(document, item.id)
+        const elsewhere = owner && owner !== page ? document.pages.find(entry => entry.id === owner)?.name : undefined
+        const status = item.devStatus === 'completed' ? (en ? 'Completed' : '已完成') : (en ? 'Ready for dev' : '待开发')
+        return <li key={item.id}>
+          <button type="button" aria-current={editor.state.selection.length === 1 && editor.state.selection[0] === item.id ? 'true' : undefined}
+            onClick={() => open(item.id)}>
+            <span>{elsewhere ? `${item.name} · ${elsewhere}` : item.name}</span>
+            <span>{status}</span>
+          </button>
+        </li>
+      })}
+    </ul> : <p>{en ? 'No layers are marked ready for development.' : '没有标为待开发的图层。'}</p>}
+  </section>
 }

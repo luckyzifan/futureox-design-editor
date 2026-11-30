@@ -373,6 +373,11 @@ pub struct Node {
     pub instance: Option<Box<crate::components::Instance>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance_origin: Option<Box<crate::components::Origin>>,
+    /// Handoff status for an authored frame or section. Absent means unmarked.
+    /// `ready` is ready for development; `completed` means development is done.
+    /// Generated instance children do not keep a copy of a template status.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dev_status: Option<String>,
 }
 impl Node {
     /// Freeze owned large-element vectors before publishing an immutable
@@ -1786,6 +1791,14 @@ impl Document {
             }
             if n.fixed_to_viewport.is_some() && self.schema_version < 37 {
                 return Err("Fixed scrolling position requires document schema 37".into());
+            }
+            if n.dev_status.is_some()
+                && (self.schema_version < 37
+                    || n.instance_origin.is_some()
+                    || !matches!(n.kind.as_str(), "frame" | "section")
+                    || !matches!(n.dev_status.as_deref(), Some("ready" | "completed")))
+            {
+                return Err("Dev status requires schema 37 on an authored frame or section".into());
             }
             n.validate_layout()?;
             n.validate_strokes()?;

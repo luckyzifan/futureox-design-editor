@@ -767,6 +767,9 @@ impl Builder<'_> {
         if origin.is_none() {
             n.variable_modes = placement.variable_modes.clone();
         }
+        // Delivery status belongs to the authored placement, not the main component.
+        // Generated copies inside an instance do not inherit or publish it.
+        n.dev_status = if origin.is_none() { placement.dev_status.clone() } else { None };
         n.id = root_id;
         n.name = overrides
             .get(&qualify(prefix, "$root"))
@@ -883,6 +886,7 @@ impl Builder<'_> {
         n.component_set = false;
         n.component_key = None;
         n.instance_origin = Some((origin).into());
+        n.dev_status = None;
         n.children.clear();
         if let Some(roots) = self.slots.get(&path).cloned() {
             for child in roots { n.children.push(self.authored(&child, depth + 1, &modes)?); }
@@ -1169,5 +1173,32 @@ mod resolved_document_tests {
             assert!(encoded_len(&view, expected.len() - 1).is_err());
         }
         assert_eq!(source, before, "serializing staged replacements never modifies the read source");
+    }
+
+    #[test]
+    fn dev_status_stays_on_the_authored_frame_and_round_trips() {
+        let mut doc = component_document();
+        doc.nodes.get_mut("label").unwrap().dev_status = Some("ready".into());
+        assert!(doc.validate().is_err(), "text cannot carry a delivery status");
+        doc.nodes.get_mut("label").unwrap().dev_status = None;
+        doc.nodes.get_mut("master").unwrap().dev_status = Some("ready".into());
+        assert!(doc.validate().is_err(), "schema 15 cannot store a delivery status");
+        doc.schema_version = 37;
+        doc.nodes.get_mut("master").unwrap().dev_status = Some("later".into());
+        assert!(doc.validate().is_err(), "unknown delivery status is rejected");
+        doc.nodes.get_mut("master").unwrap().dev_status = Some("ready".into());
+        doc.nodes.get_mut("instance").unwrap().dev_status = Some("completed".into());
+        doc.validate().unwrap();
+        resolve(&mut doc).unwrap();
+        doc.validate().unwrap();
+        assert_eq!(doc.nodes["master"].dev_status.as_deref(), Some("ready"));
+        assert_eq!(doc.nodes["instance"].dev_status.as_deref(), Some("completed"));
+        assert!(doc.nodes.values().filter(|node| node.instance_origin.is_some()).all(|node| node.dev_status.is_none()));
+        let bytes = crate::binfmt::encode_authored_json(&serde_json::to_string(&doc).unwrap()).unwrap();
+        let restored: serde_json::Value = serde_json::from_str(&crate::binfmt::decode_authored_json(&bytes).unwrap()).unwrap();
+        assert_eq!(restored["schemaVersion"], 37);
+        assert_eq!(restored["nodes"]["master"]["devStatus"], "ready");
+        assert_eq!(restored["nodes"]["instance"]["devStatus"], "completed");
+        assert!(restored["nodes"]["label"].get("devStatus").is_none());
     }
 }
