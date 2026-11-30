@@ -1033,6 +1033,8 @@ pub struct GpuNode {
     pub capture_replay: Option<crate::glass_capture::Replay>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub texture_replay: Option<crate::texture_replay::Replay>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tint: Option<GpuPaint>,
     pub fill: GpuPath,
     pub fills: Vec<GpuPaint>,
     pub strokes: Vec<GpuStroke>,
@@ -1221,15 +1223,15 @@ fn opaque_interior(n: &Node, matrix: Transform, extent: Rect) -> bool {
         || n.opacity != 1.
         || n.blend != "normal"
         || n.mask
+        || n.tint_paint().is_some()
         || n.effects.iter().any(|e| e.visible && e.kind != "shadow")
-        || n.fills
-            .iter()
+        || n.background_fills()
             .filter(|p| p.visible)
             .any(|p| p.blend != "normal")
     {
         return false;
     }
-    let Some(paint) = n.fills.iter().find(|p| p.visible) else {
+    let Some(paint) = n.background_fills().find(|p| p.visible) else {
         return false;
     };
     if paint.kind != "solid"
@@ -2483,7 +2485,7 @@ impl Compiler<'_> {
         let opaque_coverage = opaque_interior(n, matrix, extent);
         self.compiled_order.push(id.to_owned());
         let sketch_gradient = self.profile == crate::fidelity::RasterProfile::Analytic && !geometric
-            && n.fills.first().is_some_and(|paint| paint.kind == "linear")
+            && n.background_fills().next().is_some_and(|paint| paint.kind == "linear")
             && prepared.and_then(|p| crate::coverage::rectangle(&p.fill)).is_some_and(|edges|
                 crate::sketch_gradient::SketchGradient::for_node(self.doc, n, matrix, edges).is_some());
         self.nodes.insert(
@@ -2554,10 +2556,21 @@ impl Compiler<'_> {
                 } else {
                     None
                 },
+                tint: n
+                    .tint_paint()
+                    .map(|p| {
+                        GpuPaint::new(
+                            p,
+                            inverse,
+                            [n.width, n.height],
+                            rect,
+                            rgba8 && self.profile.is_export(),
+                        )
+                    })
+                    .transpose()?,
                 fill,
                 fills: n
-                    .fills
-                    .iter()
+                    .background_fills()
                     .filter(|p| p.visible)
                     .map(|p| {
                         GpuPaint::new(
@@ -3588,7 +3601,7 @@ impl Engine {
             for n in nodes.values() {
                 let field_paints=n.source_filter_field.iter().flat_map(|field|
                     field.channels().filter_map(|mask|mask.paint.as_ref()));
-                for p in n.fills.iter().chain(n.strokes.iter().map(|s| &s.paint)).chain(field_paints) {
+                for p in n.fills.iter().chain(n.tint.iter()).chain(n.strokes.iter().map(|s| &s.paint)).chain(field_paints) {
                     add(&p.color)?;
                     for s in &p.stops {
                         add(&s.color)?;

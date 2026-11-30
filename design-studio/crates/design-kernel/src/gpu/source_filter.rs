@@ -135,8 +135,9 @@ fn effect_list(n: &Node) -> Option<Vec<&Effect>> {
     let binary = |p: &Paint| matches!(paint_alpha(p), Some(0.) | Some(1.));
     (effects.len() >= 2
         && effects.len() <= 4
+        && n.tint_paint().is_none()
         && effects.iter().all(|e| e.kind == "inner-shadow")
-        && n.fills.iter().all(binary)
+        && n.background_fills().all(binary)
         && n.strokes
             .iter()
             .all(|s| !s.visible || s.width <= 0. || binary(&s.paint)))
@@ -147,6 +148,7 @@ fn layout(n: &Node, m: Transform, region: Rect, e: &Effect, bake_prefix: bool) -
         || n.mask
         || n.blend != "normal"
         || n.passes_backdrop()
+        || n.tint_paint().is_some()
         || region.empty()
         || region.w > 1024
         || region.h > 1024

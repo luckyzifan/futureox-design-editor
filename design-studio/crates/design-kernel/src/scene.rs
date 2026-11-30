@@ -1057,10 +1057,35 @@ impl Node {
             .filter(|alpha| *alpha >= 1. / 255.)
             .unwrap_or(1.)
     }
+    pub(crate) fn is_plain_group_tint_host(&self) -> bool {
+        self.kind == "group" && self.boolean_operation.is_none() && self.instance.is_none()
+    }
+    pub(crate) fn background_fills(&self) -> impl Iterator<Item = &Paint> {
+        let omit_all = self.is_plain_group_tint_host();
+        self.fills
+            .iter()
+            .filter(move |paint| !omit_all && paint.id != crate::interop::SKETCH_INSTANCE_TINT)
+    }
+    pub(crate) fn tint_paint(&self) -> Option<&Paint> {
+        if self.is_plain_group_tint_host() {
+            self.fills
+                .iter()
+                .find(|paint| paint.visible && paint.kind == "solid" && paint.opacity > 0.)
+        } else {
+            self.fills.iter().find(|paint| {
+                paint.id == crate::interop::SKETCH_INSTANCE_TINT
+                    && paint.visible
+                    && paint.kind == "solid"
+                    && paint.opacity > 0.
+            })
+        }
+    }
     pub(crate) fn passes_backdrop(&self) -> bool {
-        // Figma keeps group opacity non-isolating, but a visible effect creates
-        // an offscreen source. Verified against pass-through opacity/blur PNGs.
-        self.blend == "pass-through" && !self.effects.iter().any(|e| e.visible)
+        // Figma keeps group opacity non-isolating, but a visible effect or
+        // Sketch group/instance tint creates an offscreen source.
+        self.blend == "pass-through"
+            && !self.effects.iter().any(|e| e.visible)
+            && self.tint_paint().is_none()
     }
     pub(crate) fn composite_blend(&self) -> &str {
         if self.blend == "pass-through" {

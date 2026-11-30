@@ -536,6 +536,7 @@ fn visit(
             glass_shape: None,
             capture_replay: None,
             texture_replay: None,
+            tint: None,
             fill: GpuPath {
                 opaque_rect: None,
                 area: Some(area),

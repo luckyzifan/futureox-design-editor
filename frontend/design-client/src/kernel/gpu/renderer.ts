@@ -4078,7 +4078,7 @@ export class GpuRenderer {
     // extra surface for each nested empty group; existing useful caches win.
     const key=n.previewSource||n,needed=n.rect.w*n.rect.h*16
     if(this.optimized&&this.driver.displayMath&&!this.scene.coherentSamples&&!clip&&n.opacity===1&&n.blend==='normal'&&
-        !n.passthrough&&!n.mask&&!n.maskId&&!n.clip&&!n.fills.length&&!n.strokes.length&&!n.effects.length&&n.children.length&&
+        !n.passthrough&&!n.mask&&!n.maskId&&!n.clip&&!n.tint&&!n.fills.length&&!n.strokes.length&&!n.effects.length&&n.children.length&&
         n.children.every(id=>{const child=this.scene.nodes[id];return !child||!child.mask&&!child.passthrough&&child.blend==='normal'&&!backdropEffect(child.effects)})&&
         (!this.scene.interactionRetained||this.interactionCapturing||!this.interactionRoots.has(key)&&this.interactionBytes+needed>this.interactionBudget))
       return this.drawList(n.children,target)
@@ -5131,7 +5131,7 @@ export class GpuRenderer {
       // Quantize a measured gradient before applying its isolating frame's
       // opacity, then blend it over the destination once.
       const gradientNode = this.scene.resolve && !this.scene.softwareRaster && !this.driver.managed &&
-        n.clip && !maskId && !n.mask && !n.passthrough && n.blend === 'normal' &&
+        n.clip && !maskId && !n.mask && !n.passthrough && !n.tint && n.blend === 'normal' &&
         Math.fround(n.opacity) >= 2 ** -126 && n.opacity < 1 &&
         !n.effects.length && !n.strokes.length && !n.fills.length && n.children.length === 1
         ? this.scene.nodes[n.children[0]] : undefined
@@ -5423,7 +5423,7 @@ export class GpuRenderer {
         // its normal merge; neither copy/filter nor writable-target contracts
         // receive this opt-in return representation.
         const compactChildrenSource = this.painterStagesEnabled() && !admitted && !n.passthrough && !n.clip &&
-          !maskId && n.blend === 'normal' && Number.isFinite(n.opacity) && n.opacity >= 0 && n.opacity <= 1 &&
+          !maskId && !n.tint && n.blend === 'normal' && Number.isFinite(n.opacity) && n.opacity >= 0 && n.opacity <= 1 &&
           !n.fills.some(paint => paint.visible) && !n.effects.length && !n.strokes.length &&
           !!this.painterBox(n.childrenInputBox) && !!this.painterBox(n.postCompositeBox)
         layers = await this.drawBundle(n.children, layers, n.clip ? masks : undefined,
@@ -5445,6 +5445,22 @@ export class GpuRenderer {
           const painted = this.paintOver(n, stroke.paint, mask, layers[i], undefined, true)
           layers[i] = painted instanceof Promise ? await painted : painted
           this.release(aligned)
+        }
+      }
+      if (n.tint) {
+        const tint = n.tint
+        const shared = new Map<Texture, Surface>()
+        for (let i = 0; i < 4; i++) {
+          const plane = layers[i]
+          const cached = shared.get(plane.texture)
+          if (cached) {
+            layers[i] = this.retain(cached)
+            this.release(plane)
+          } else {
+            const next = this.applyTint(plane, tint)
+            shared.set(plane.texture, next)
+            layers[i] = next
+          }
         }
       }
       // Fills and strokes have consumed leaf coverage. Foreground effects
@@ -6437,6 +6453,19 @@ export class GpuRenderer {
       this.release(frame); throw error
     }
     finally { this.sequentialImagePins.clear() }
+  }
+  private applyTint(input: Surface, paint: GpuPaint): Surface {
+    if (!paint.visible || paint.opacity <= 0) return input
+    const c = this.color(paint.color)
+    const a = this.alpha(paint.color) * paint.opacity
+    if (a <= 0) return input
+    const b = Math.max(0, blends.indexOf(paint.blend))
+    const out = this.run(67, input.rect, [input], u => {
+      u[17] = b
+      u.set([c[0] * a, c[1] * a, c[2] * a, a], 28)
+    })
+    if (out !== input) this.release(input)
+    return out
   }
   private colorControls(input: Surface, controls: Effect['colorControls']): Surface {
     if (!controls || (controls.brightness === 0 && controls.contrast === 1 && controls.saturation === 1 && controls.hue === 0)) return input
@@ -8825,6 +8854,7 @@ export class GpuRenderer {
       this.release(painted, clipped)
       layer = next
     }
+    if (n.tint) layer = this.applyTint(layer, n.tint)
     if (n.analyticRegion && !skipEffects) return this.applyAnalyticEffects(n, layer)
     const sc = scale(n.matrix)
     let shadowBasis: Surface | undefined

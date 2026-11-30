@@ -1534,3 +1534,49 @@ async fn isolating_gradient_group_opacity_matches_cpu_on_real_gpu() {
     })).unwrap();
     assert_parity(&mut gpu, &document, &options);
 }
+
+#[tokio::test]
+#[cfg_attr(not(feature = "hardware-tests"), ignore = "requires actual GPU host")]
+async fn sketch_group_tint_matches_cpu_on_real_gpu() {
+    let mut gpu = NativeGpu::new(Backends::PRIMARY).await.unwrap();
+    let document = json!({
+        "schemaVersion": 4,
+        "id": "d-tint",
+        "name": "sketch group tint",
+        "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["g1", "g2"]}],
+        "nodes": {
+            "g1": {
+                "id": "g1", "kind": "group", "transform": [1, 0, 0, 1, 8, 8], "width": 64, "height": 48,
+                "blend": "pass-through",
+                "fills": [{"kind": "solid", "color": "#e11d48", "opacity": 0.75, "blend": "normal", "visible": true}],
+                "children": ["a", "b"]
+            },
+            "a": {
+                "id": "a", "kind": "ellipse", "width": 36, "height": 36,
+                "fills": [{"kind": "solid", "color": "#2563eb", "opacity": 1}]
+            },
+            "b": {
+                "id": "b", "kind": "rectangle", "transform": [1, 0, 0, 1, 20, 12], "width": 32, "height": 28,
+                "radii": [8, 8, 8, 8], "smoothing": 0.6,
+                "fills": [{"kind": "solid", "color": "#10b981", "opacity": 0.6}]
+            },
+            "g2": {
+                "id": "g2", "kind": "group", "transform": [1, 0, 0, 1, 84, 8], "width": 48, "height": 48,
+                "blend": "normal",
+                "fills": [{"kind": "solid", "color": "#ff0000", "opacity": 1, "blend": "screen", "visible": true}],
+                "children": ["c"]
+            },
+            "c": {
+                "id": "c", "kind": "rectangle", "width": 36, "height": 36,
+                "fills": [{"kind": "solid", "color": "#0000ff", "opacity": 1}]
+            }
+        }
+    }).to_string();
+    for profile in ["analytic", "figma"] {
+        let options: RenderOptions = serde_json::from_value(json!({
+            "pageId": "p", "width": 144, "height": 64, "transparent": true,
+            "rasterProfile": profile, "view": {"x": 0, "y": 0, "zoom": 1}
+        })).unwrap();
+        assert_parity(&mut gpu, &document, &options);
+    }
+}

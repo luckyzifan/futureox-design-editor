@@ -764,15 +764,45 @@ impl Builder<'_> {
         }
         let mut n = template.clone();
         n.variable_modes.extend(placement.variable_modes.clone());
+        let root_overrides = overrides.get(&qualify(prefix, "$root"));
         let modes = self.apply_overrides(
             &mut n,
-            overrides.get(&qualify(prefix, "$root")),
+            root_overrides,
             inherited_modes,
         )?;
         // The master background is a Sketch artboard color, not symbol content.
         // Format metadata keeps the include flag off the executable bindings.
         if crate::interop::sketch_binding(self.source, template, "sketchIncludeBackgroundInInstance") == Some("false") {
             n.fills.retain(|paint| paint.id != crate::interop::SKETCH_SYMBOL_BACKGROUND);
+        }
+        if crate::interop::sketch_binding(self.source, placement, "instanceOf").is_some() {
+            if !root_overrides.is_some_and(|f| f.contains_key("fills")) {
+                for paint in &mut n.fills {
+                    if paint.id != crate::interop::SKETCH_SYMBOL_BACKGROUND {
+                        paint.id = crate::interop::SKETCH_MASTER_STYLE_FILL.into();
+                    }
+                }
+                for paint in &placement.fills {
+                    if !matches!(
+                        paint.id.as_str(),
+                        crate::interop::SKETCH_SYMBOL_BACKGROUND
+                            | crate::interop::SKETCH_MASTER_STYLE_FILL
+                    ) {
+                        let mut tint = paint.clone();
+                        tint.id = crate::interop::SKETCH_INSTANCE_TINT.into();
+                        n.fills.push(tint);
+                    }
+                }
+            }
+            if !root_overrides.is_some_and(|f| f.contains_key("effects")) {
+                n.effects = placement.effects.clone();
+            }
+            if !root_overrides.is_some_and(|f| f.contains_key("opacity")) {
+                n.opacity = placement.opacity;
+            }
+            if !root_overrides.is_some_and(|f| f.contains_key("blend")) {
+                n.blend = placement.blend.clone();
+            }
         }
         // A materialized outer root doubles as the authored placement on the
         // next edit/reload. Never bake template defaults or root overrides into

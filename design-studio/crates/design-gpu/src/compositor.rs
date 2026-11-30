@@ -866,6 +866,9 @@ impl Compositor<'_, '_, '_> {
                 self.frame.release(&[mask]);
             }
         }
+        if let Some(tint) = &n.tint {
+            layer = self.apply_tint(layer, tint)?;
+        }
         let sc = n.matrix.max_scale();
         let shares_shadow_basis = n.effects.iter()
             .filter(|fx| fx.visible && matches!(fx.kind.as_str(), "shadow" | "inner-shadow"))
@@ -2109,6 +2112,7 @@ impl Compositor<'_, '_, '_> {
                 && n.blend == "normal"
                 && n.mask_id.is_none()
                 && !n.mask
+                && n.tint.is_none()
                 && n.fills.is_empty()
                 && n.strokes.is_empty()
                 && n.effects.is_empty()
@@ -2377,6 +2381,20 @@ impl Compositor<'_, '_, '_> {
                     if mask.id != raw.id {
                         self.frame.release(&[mask]);
                     }
+                }
+            }
+            if let Some(tint) = &n.tint {
+                let mut shared = HashMap::new();
+                for layer in &mut layers {
+                    let old = *layer;
+                    let next = if let Some(cached) = shared.get(&old.id) {
+                        *cached
+                    } else {
+                        let out = self.apply_tint(old, tint)?;
+                        shared.insert(old.id, out);
+                        out
+                    };
+                    *layer = next;
                 }
             }
             layers = self.effects(n, layers, &mut coverage)?;
@@ -2958,6 +2976,26 @@ impl Compositor<'_, '_, '_> {
                 self.frame.release(&[surface]);
             }
         }
+    }
+    fn apply_tint(&mut self, input: Surface, paint: &GpuPaint) -> Result<Surface, String> {
+        if !paint.visible || paint.opacity <= 0. {
+            return Ok(input);
+        }
+        let rgb = rgb(self.scene, &paint.color)?;
+        let alpha = self.scene.colors.get(&paint.color).map_or(1., |c| c[3]);
+        let source = Pixel::rgba(rgb[0], rgb[1], rgb[2], alpha).opacity(paint.opacity as f32);
+        if source.0[3] <= 0. {
+            return Ok(input);
+        }
+        let b = blend(&paint.blend)?;
+        let out = self.frame.run(67., input.rect, &[input], |u| {
+            u[17] = b;
+            u[28..32].copy_from_slice(&source.0);
+        })?;
+        if out.id != input.id {
+            self.frame.release(&[input]);
+        }
+        Ok(out)
     }
     fn color_controls(&mut self, input: Surface, controls: Option<&futureox_design_kernel::color_controls::ColorControls>) -> Result<Surface, String> {
         let Some(controls) = controls.filter(|c| !c.is_identity()) else { return Ok(input); };

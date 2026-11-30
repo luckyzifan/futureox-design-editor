@@ -146,6 +146,7 @@ export type GpuNode = {
   glassShape?: { size: [number, number]; radius: number; radii?: [number, number, number, number] }
   captureReplay?: GlassCaptureReplay
   textureReplay?: TextureReplay
+  tint?: GpuPaint
   fill: PathMesh
   fills: GpuPaint[]
   strokes: { path: PathMesh; paint: GpuPaint; align: 'center' | 'inside' | 'outside' }[]

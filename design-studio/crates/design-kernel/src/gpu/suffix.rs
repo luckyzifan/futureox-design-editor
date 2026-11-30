@@ -28,7 +28,7 @@ pub(super) fn annotate(nodes: &mut BTreeMap<String, GpuNode>, roots: &[String], 
             // Recurse only through the unconditional isolated-child lane.
             // In-place opaque fills, clips, masks, effects and pass-through
             // containers keep their original complete child targets.
-            if !n.passthrough && !n.clip && !n.mask && n.mask_id.is_none()
+            if !n.passthrough && !n.clip && !n.mask && n.mask_id.is_none() && n.tint.is_none()
                 && n.fills.is_empty() && n.strokes.is_empty() && n.effects.is_empty() {
                 let needed = demand.expand(2).intersect(n.rect);
                 walk(nodes, &n.children, n.rect, needed, boxes);

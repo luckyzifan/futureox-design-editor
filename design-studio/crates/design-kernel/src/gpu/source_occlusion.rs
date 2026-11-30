@@ -138,10 +138,14 @@ impl Check<'_> {
                 return false;
             }
         }
-        if n.fills.iter().any(opaque_paint)
+        if n.tint_paint().is_none()
+            && n.background_fills().any(opaque_paint)
             && constant_fill_coverage(n, p, self.region) == Some(true)
         {
             return true;
+        }
+        if n.tint_paint().is_some_and(|tint| tint.blend != "normal") {
+            return false;
         }
         n.render_children()
             .iter()
