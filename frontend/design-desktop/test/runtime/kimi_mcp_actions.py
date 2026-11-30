@@ -29,12 +29,21 @@ async def main(config_path):
     with open(config_path, encoding="utf-8") as handle:
         config = json.load(handle)
     server = config["mcpServers"]["futureox_design"]
-    summary = {"read": False, "edit": False, "screenshot": False, "undo": False}
+    summary = {"read": None, "edit": None, "screenshot": None, "undo": None}
+    try:
+        await exercise(server, summary)
+    except Exception as error:
+        print(error, file=sys.stderr)
+    print(json.dumps(summary))
+
+
+async def exercise(server, summary):
     async with fastmcp.Client({"mcpServers": {"futureox_design": server}}) as client:
         tools = {tool.name for tool in await client.list_tools()}
         for required in ("design_document_get", "design_batch_apply", "design_node_get", "design_preview_capture", "design_history_undo"):
             if required not in tools:
                 raise RuntimeError(f"packaged tool is missing: {required}")
+        summary["read"] = False
         document = structured(await client.call_tool("design_document_get", {"params": {}}))
         if not document.get("documentId"):
             raise RuntimeError("design_document_get returned no document")
@@ -48,6 +57,7 @@ async def main(config_path):
             }
 
         node_id = str(uuid.uuid4())
+        summary["edit"] = False
         created = await client.call_tool("design_batch_apply", {
             "params": {"operations": [{
                 "method": "node.create",
@@ -68,6 +78,7 @@ async def main(config_path):
         if name != "External Kimi card":
             raise RuntimeError(f"created node is not readable: {name}")
         summary["edit"] = True
+        summary["screenshot"] = False
         capture = await client.call_tool("design_preview_capture", {
             "params": {"nodeIds": [node_id], "format": "png"},
             **(await current_fence()),
@@ -76,6 +87,7 @@ async def main(config_path):
         if image is None or not getattr(image, "data", "").startswith("iVBOR"):
             raise RuntimeError("design_preview_capture did not return PNG bytes")
         summary["screenshot"] = True
+        summary["undo"] = False
         moved = await client.call_tool("design_batch_apply", {
             "params": {"operations": [{
                 "method": "node.update",
@@ -97,7 +109,6 @@ async def main(config_path):
         if len(restored) < 6 or restored[4] != 0 or restored[5] != 0:
             raise RuntimeError("undo did not restore the node transform")
         summary["undo"] = True
-    print(json.dumps(summary))
 
 
 if __name__ == "__main__":

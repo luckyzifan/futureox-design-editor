@@ -61,6 +61,10 @@ export type PluginHooks = {
   fetch?: PluginFetch
   /** Host font catalog. Production reads the desktop `fonts` bridge; the web build has none. */
   systemFonts?: PluginSystemFonts
+  /** use_figma file key. The Plugins panel does not set it, so figma.fileKey stays null there. */
+  fileKey?: string | null
+  /** Host operations this launch rejects before they touch the document. */
+  rejectOps?: ReadonlySet<string>
 }
 
 export class PluginController {
@@ -122,12 +126,14 @@ export class PluginController {
       parameters: hooks?.parameters ?? null,
       fetch: hooks?.fetch,
       systemFonts: hooks?.systemFonts,
+      fileKey: hooks?.fileKey ?? null,
       hooks,
     })
     const controller = new PluginController(session, runtime, context, hooks?.fetch, bundle.manifest.networkDomains, hooks?.systemFonts, hooks?.signal, hooks?.onError)
     const host = context.newFunction('__host', (opHandle, payloadHandle) => {
       try {
         const op = context.getString(opHandle)
+        if (hooks?.rejectOps?.has(op)) throw new PluginApiError('unsupported_api', `${op} is not supported by use_figma`)
         const payloadText = context.getString(payloadHandle)
         if (payloadText.length > PLUGIN_LIMITS.payloadBytes) throw new PluginApiError('plugin_limit', 'Plugin payload is too large')
         const payload = JSON.parse(payloadText) as unknown

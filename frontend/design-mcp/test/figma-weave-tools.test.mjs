@@ -55,30 +55,40 @@ test('the compatibility catalog keeps its documented order and stays separate fr
     assert.equal(byName(name).annotations.openWorldHint, true, name)
 })
 
-test('weave schemas follow the documented capability summary without inventing fileKey', () => {
+test('weave schemas follow the public parameter list without inventing fileKey', () => {
   const required = {
     weave_get_tool_inputs: ['recipeId'], weave_run_tool: ['recipeId'], weave_get_tool_run_output: ['recipeId'],
     weave_cancel_tool_run: ['recipeId'], weave_find_model: ['query'], weave_run_model: ['id', 'input'],
-    weave_get_model_run_output: ['predictionIds'], weave_list_tools: [], weave_upload_asset: [],
+    weave_get_model_run_output: ['predictionIds'], weave_list_tools: [], weave_upload_asset: ['recipeId'],
   }
   for (const [name, fields] of Object.entries(required)) assert.deepEqual(byName(name).inputSchema.required, fields, name)
   assert.deepEqual(Object.keys(byName('weave_list_tools').inputSchema.properties).sort(), ['search', 'sessionId'])
-  assert.deepEqual(Object.keys(byName('weave_upload_asset').inputSchema.properties), ['sessionId'])
+  assert.deepEqual(Object.keys(byName('weave_upload_asset').inputSchema.properties), ['recipeId', 'sessionId'])
   assert.deepEqual(Object.keys(byName('weave_run_tool').inputSchema.properties).sort(), ['acknowledgedCost', 'inputs', 'numberOfRuns', 'recipeId', 'sessionId', 'version'])
+  assert.equal(byName('weave_run_tool').inputSchema.properties.numberOfRuns.minimum, 1)
+  assert.equal(byName('weave_run_tool').inputSchema.properties.numberOfRuns.maximum, 10)
+  assert.equal(byName('weave_get_tool_inputs').inputSchema.properties.version.pattern, undefined)
+  assert.doesNotMatch(byName('weave_get_tool_inputs').inputSchema.properties.version.description, /40-character/)
+  assert.equal(byName('weave_run_tool').inputSchema.properties.inputs.items.additionalProperties, true)
   assert.deepEqual(byName('weave_run_tool').inputSchema.properties.inputs.items.required, ['nodeId', 'value'])
   assert.deepEqual(Object.keys(byName('create_session').inputSchema.properties), ['fileKey', 'description'])
+  assert.equal(byName('create_session').inputSchema.additionalProperties, false)
   assert.equal(byName('create_session').inputSchema.properties.description.maxLength, 2000)
   assert.equal(byName('create_session').inputSchema.properties.description.minLength, 1)
   assert.equal(byName('create_session').inputSchema.properties.sessionId, undefined)
-  for (const name of FIGMA_WEAVE_TOOL_NAMES)
+  for (const name of FIGMA_WEAVE_TOOL_NAMES) {
     assert.equal(byName(name).inputSchema.properties.fileKey, undefined, name)
+    assert.equal(byName(name).inputSchema.additionalProperties, true, name)
+  }
   assert.deepEqual(Object.keys(byName('create_branch').inputSchema.properties).sort(), ['fileKey', 'sessionId'])
-  // Connected-server-only names have no published schema, so they tolerate
-  // discovery arguments instead of rejecting a guessed field.
+  // The public page lists parameter names, not a connected JSON schema, and
+  // the three connected-only names are not in that index. Unknown arguments
+  // stay accepted so a discovery client is not rejected over an uncopied field.
   assert.equal(byName('weave_request_report').inputSchema.additionalProperties, true)
   assert.equal(byName('create_branch').inputSchema.additionalProperties, true)
   assert.match(byName('weave_request_report').description, /not in the public tools-and-prompts index/)
   assert.match(byName('create_branch').description, /not in the public tools-and-prompts index/)
+  assert.match(byName('weave_upload_asset').description, /recipeId/)
 })
 
 test('every read-only session lists the compatibility names after the base six', () => {
@@ -121,8 +131,16 @@ test('weave arguments are advertised but not interpreted', async () => {
   assert.deepEqual(calls, [])
   const upload = await api.callTool('weave_upload_asset', {})
   assert.match(upload.error.message, /svg\.import/)
+  const uploadWithRecipe = await api.callTool('weave_upload_asset', { recipeId: 'recipe-1', fileName: 'ref.png' })
+  assert.equal(uploadWithRecipe.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
+  assert.equal('result' in uploadWithRecipe, false)
+  const publishedRuns = await api.callTool('weave_run_tool', { recipeId: 'recipe-1', numberOfRuns: 10 })
+  const abovePublishedRuns = await api.callTool('weave_run_tool', { recipeId: 'recipe-1', numberOfRuns: 100 })
+  assert.equal(publishedRuns.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
+  assert.equal(abovePublishedRuns.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
   const runModel = await api.callTool('weave_run_model', { id: 'model-1', input: { prompt: 'hello' } })
   assert.match(runModel.error.message, /use_figma/)
+  assert.deepEqual(calls, [])
 })
 
 test('create_session issues the active local session that the facade accepts as sessionId', async () => {

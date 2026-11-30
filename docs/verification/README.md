@@ -12,12 +12,14 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 ## 记录
 
 - [2026-11-30 裁切位姿曲线包与手形平移测量](POSE_PACKET_U16_20261130.zh-CN.md)
+- [2026-11-30 Linux 签名 sidecar 的自动保存故障](SIGNED_PACKAGE_AUTOSAVE_20261130.zh-CN.md)
 - [2026-11-29 桌面 serve_frame 重复帧复用](DESKTOP_SERVE_FRAME_REUSE_20261129.zh-CN.md)
 - [2026-11-29 Sketch 宿主字体按文档安装](SKETCH_HOST_FONTS_20261129.zh-CN.md)
 - [2026-11-29 瓦片指纹精确见证复用](TILE_FINGERPRINT_WITNESS_20261129.zh-CN.md)
 - [2026-11-29 Sketch 渐进模糊核与阴影矩阵](SKETCH_BLUR_SHADOW_OPTICS_20261129.zh-CN.md)
 - [2026-11-29 Figma PNG 残留：50% 蒙版、圆角与 Products](FIGMA_PNG_RESIDUAL_20261129.zh-CN.md)
 - [2026-11-29 策略 1 均匀盒默认整数前缀](POLICY1_BOX_PREFIX_20261129.zh-CN.md)
+- [2026-11-30 已发布 0.0.0.1 的外部客户端与 Linux 复跑](RELEASE_ACCEPTANCE_20261130.zh-CN.md)
 - [2026-11-29 已发布 0.0.0.1 安装包验收](RELEASE_ACCEPTANCE_20261129.zh-CN.md)
 - [2026-11-28 0.0.0.1 release 包验收复核](RELEASE_ACCEPTANCE_20261128.zh-CN.md)
 - [2026-11-26 117.sketch 原生 Sketch 对照](SKETCH_117_NATIVE_20261126.zh-CN.md)

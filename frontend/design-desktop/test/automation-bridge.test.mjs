@@ -68,6 +68,20 @@ test('in-memory rejects unauthenticated calls, read-only mutations and foreign s
   assert.equal(f.calls.length, 1)
 })
 
+test('plugin.run reaches the editor only for a write grant and does not log the source', async t => {
+  const read = fixture(t)
+  await read.auth()
+  const params = { code: 'figma.notify("SECRET_CODE")', description: 'Add', fileKey: 'a'.repeat(32) }
+  assert.equal((await read.send('execute', { method: 'plugin.run', documentId: editor.documentId, session: editor.session, expectedRevision: 7, params })).error.code, 'PERMISSION_DENIED')
+  const write = fixture(t, { scope: 'write' })
+  await write.auth()
+  const result = await write.send('execute', { method: 'plugin.run', documentId: editor.documentId, session: editor.session, expectedRevision: 7, params })
+  assert.equal(result.result.ok, true)
+  assert.equal(write.calls.at(-1).request.method, 'plugin.run')
+  assert.equal(JSON.stringify(write.journal).includes('SECRET_CODE'), false)
+  assert.equal((await write.send('execute', { method: 'shell.execute', documentId: editor.documentId, session: editor.session })).error.code, 'METHOD_NOT_FOUND')
+})
+
 test('in-memory write grant requires explicit revision and preserves caller fences', async t => {
   const f = fixture(t, { scope: 'write' }); await f.auth()
   const { expectedRevision, ...missing } = request('node.create')

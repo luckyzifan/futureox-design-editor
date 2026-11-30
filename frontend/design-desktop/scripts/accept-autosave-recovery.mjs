@@ -1,11 +1,14 @@
 // Cloud acceptance for autosave crash / storage-failure recovery.
-// A passing report is unit and simulated-fault evidence. It is not a signed
-// release-installer result and does not mark issue 86 as a confirmed runtime fault.
+// A passing simulated report is not a signed macOS or Windows installer result.
+// The optional Linux sidecar signature covers release-binary fault recovery on
+// this host only. It does not close formal release acceptance or issue 86.
 import { spawnSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describePackage, hashReadonlyFile, verifyPublishedInstallerFile } from './release-package-resources.mjs'
+import { SIGNED_PACKAGE_CASES, SIGNED_PACKAGE_GAPS, verifySignedSidecarPackage } from './signed-package-autosave.mjs'
 
 const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const repo = path.resolve(desktop, '../..')
@@ -58,7 +61,7 @@ function passedCargoTests(cargo) {
   }))
 }
 
-export function buildReport({ cargo, releasePackagePresent = false, packagedCrash, candidateCrash, platform = process.platform, arch = process.arch }) {
+export function buildReport({ cargo, releasePackagePresent = false, packagedCrash, candidateCrash, signedPackage, platform = process.platform, arch = process.arch }) {
   const passedTests = passedCargoTests(cargo)
   const missingTests = EXPECTED_RECOVERY_TESTS.filter(name => !passedTests.has(name))
   const unitPassed = cargo?.status === 0 && missingTests.length === 0
@@ -142,23 +145,69 @@ export function buildReport({ cargo, releasePackagePresent = false, packagedCras
     faults,
     ...(packagedCrash ? { packagedCrash: { identity: packagedCrash.identity, status: packagedStatus } } : {}),
     ...(candidateCrash ? { candidateCrash: { identity: candidateCrash.identity, status: candidateStatus } } : {}),
+    ...signedPackageFields(signedPackage, faults),
     releaseAcceptance: 'not_closed',
   }
 }
 
-function runCargo(packagedSidecar = null) {
+function signedPackageFields(signedPackage, faults) {
+  if (!signedPackage) return {}
+  const passedSigned = passedCargoTests(signedPackage.cargo)
+  const verificationPassed = signedPackage.verification === 'passed'
+  faults.push({
+    id: 'signed_package_signature',
+    evidence: signedPackage.reason || 'RSA-SHA256 statement matches the package tar and the release sidecar bytes.',
+    status: verificationPassed ? 'passed' : 'failed',
+    scope: 'signed_linux_package',
+  })
+  for (const item of SIGNED_PACKAGE_CASES) {
+    const ran = verificationPassed && signedPackage.cargo
+    const passed = Boolean(ran && passedSigned.has(item.test))
+    const failed = Boolean(ran && signedPackage.cargo.status !== 0 && !passed)
+    faults.push({
+      id: item.id,
+      evidence: item.evidence,
+      status: passed ? 'passed' : failed ? 'failed' : 'not_run',
+      scope: 'signed_linux_package_sidecar',
+    })
+  }
+  for (const gap of SIGNED_PACKAGE_GAPS) faults.push({ ...gap, status: 'not_run' })
+  const checked = faults.filter(item => item.scope === 'signed_linux_package' || item.scope === 'signed_linux_package_sidecar')
+  const signedLinuxPackageFaults = checked.every(item => item.status === 'passed')
+    ? 'passed'
+    : checked.some(item => item.status === 'failed')
+      ? 'failed'
+      : 'not_run'
+  return {
+    signedLinuxPackageFaults,
+    signedPackage: {
+      verification: signedPackage.verification,
+      identity: signedPackage.identity || null,
+      reason: signedPackage.reason || null,
+    },
+  }
+}
+
+function runCargo(packagedSidecar = null, { signedFaults = false } = {}) {
   const env = { ...process.env }
   delete env[sidecarOverride]
   if (packagedSidecar) env[sidecarOverride] = packagedSidecar
-  const scope = packagedSidecar ? ['--test', 'autosave_failure_recovery', packagedCrashTest] : ['autosave_recovery']
+  const scope = signedFaults
+    ? ['--test', 'autosave_failure_recovery']
+    : packagedSidecar
+      ? ['--test', 'autosave_failure_recovery', packagedCrashTest]
+      : ['autosave_recovery']
+  const harness = signedFaults
+    ? ['--test-threads=1', '--include-ignored', '--color', 'never', ...SIGNED_PACKAGE_CASES.map(item => item.test)]
+    : ['--test-threads=2', '--color', 'never']
   return spawnSync(
     'cargo',
-    ['test', '--locked', '--color', 'never', '-p', 'futureox-design-desktop-backend', ...scope, '--', '--test-threads=2', '--color', 'never'],
-    { cwd: studio, encoding: 'utf8', timeout: 600_000, maxBuffer: 16 * 1024 * 1024, env },
+    ['test', '--locked', '--color', 'never', '-p', 'futureox-design-desktop-backend', ...scope, '--', ...harness],
+    { cwd: studio, encoding: 'utf8', timeout: signedFaults ? 1_800_000 : 600_000, maxBuffer: 16 * 1024 * 1024, env },
   )
 }
 
-const usage = 'Usage: accept-autosave-recovery.mjs [--packaged-sidecar=/abs/bin --installer=/abs/package --verification=/abs/release-verification.json | --candidate-package=/abs/release-package]'
+const usage = 'Usage: accept-autosave-recovery.mjs [--packaged-sidecar=/abs/bin --installer=/abs/package --verification=/abs/release-verification.json | --candidate-package=/abs/release-package | --signed-package=/abs/tar --signed-statement=/abs/statement.json --signed-signature=/abs/statement.sig --signed-public-key=/abs/public.pem]'
 
 function flagValue(args, key) {
   return args.find(arg => arg.startsWith(`--${key}=`))?.slice(key.length + 3)
@@ -196,13 +245,24 @@ function candidateSidecar(args) {
   }
 }
 
+function signedRequest(args) {
+  const keys = ['signed-package', 'signed-statement', 'signed-signature', 'signed-public-key']
+  const values = Object.fromEntries(keys.map(key => [key, flagValue(args, key)]))
+  if (keys.every(key => !values[key])) return null
+  if (keys.some(key => !values[key] || !path.isAbsolute(values[key]))) throw new Error(usage)
+  return {
+    packageFile: values['signed-package'],
+    statementFile: values['signed-statement'],
+    signatureFile: values['signed-signature'],
+    publicKeyFile: values['signed-public-key'],
+  }
+}
+
 function publishedSidecar(args) {
-  if (!args.length) return null
   const value = key => flagValue(args, key)
   const sidecar = value('packaged-sidecar'), installer = value('installer'), recordPath = value('verification')
-  if (args.length !== 3 || [sidecar, installer, recordPath].some(file => !file || !path.isAbsolute(file))) {
-    throw new Error(usage)
-  }
+  if (!sidecar && !installer && !recordPath) return null
+  if ([sidecar, installer, recordPath].some(file => !file || !path.isAbsolute(file))) throw new Error(usage)
   const record = JSON.parse(readFileSync(recordPath, 'utf8'))
   const triple = `${process.platform}-${process.arch}`
   const installerIdentity = verifyPublishedInstallerFile(installer, record, triple)
@@ -221,30 +281,48 @@ function publishedSidecar(args) {
 const invoked = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 if (invoked) {
   const args = process.argv.slice(2)
-  const candidate = candidateSidecar(args)
-  if (candidate && args.some(arg => /^--(packaged-sidecar|installer|verification)=/.test(arg))) {
-    throw new Error('Select either a published sidecar or a candidate package, not both')
+  const signedArgs = signedRequest(args)
+  const candidate = signedArgs ? null : candidateSidecar(args)
+  const publishedFlags = ['packaged-sidecar', 'installer', 'verification'].some(key => flagValue(args, key))
+  if ([Boolean(signedArgs), Boolean(candidate), publishedFlags].filter(Boolean).length > 1) throw new Error(usage)
+  const packaged = candidate || signedArgs ? null : publishedSidecar(args)
+  let extractDirectory = null
+  let signedPackage = null
+  if (signedArgs) {
+    extractDirectory = mkdtempSync(path.join(tmpdir(), 'futureox-signed-sidecar-'))
+    try {
+      const verified = verifySignedSidecarPackage({ ...signedArgs, extractDirectory })
+      signedPackage = { verification: 'passed', identity: verified.identity, sidecar: verified.sidecarPath }
+    } catch (error) {
+      signedPackage = { verification: 'failed', reason: error.message }
+    }
   }
-  const packaged = candidate ? null : publishedSidecar(args)
   const cargo = runCargo()
   const packagedCrash = packaged && { identity: packaged.identity, cargo: runCargo(packaged.sidecar) }
   const candidateCrash = candidate && { identity: candidate.identity, cargo: runCargo(candidate.sidecar) }
+  if (signedPackage?.verification === 'passed') {
+    signedPackage.cargo = runCargo(signedPackage.sidecar, { signedFaults: true })
+  }
   const report = buildReport({
     cargo,
-    releasePackagePresent: Boolean(packaged || candidate || process.env.FUTUREOX_RELEASE_PACKAGE),
+    releasePackagePresent: Boolean(packaged || candidate || signedPackage || process.env.FUTUREOX_RELEASE_PACKAGE),
     packagedCrash,
     candidateCrash,
+    signedPackage,
   })
-  for (const result of [cargo, packagedCrash?.cargo, candidateCrash?.cargo].filter(Boolean)) {
+  for (const result of [cargo, packagedCrash?.cargo, candidateCrash?.cargo, signedPackage?.cargo].filter(Boolean)) {
     if (result.stdout) process.stderr.write(result.stdout)
     if (result.stderr) process.stderr.write(result.stderr)
   }
+  if (extractDirectory) rmSync(extractDirectory, { recursive: true, force: true })
   console.log(JSON.stringify(report, null, 2))
-  if (cargo.error) {
-    console.error(cargo.error.message)
+  if (cargo.error || signedPackage?.cargo?.error) {
+    console.error(cargo.error?.message || signedPackage.cargo.error.message)
     process.exit(2)
   }
   const unitFailed = report.faults.some(item => item.scope === 'simulated_backend' && item.status !== 'passed')
-  process.exit(unitFailed || (packagedCrash && report.packagedCrash.status !== 'passed')
+  const signedFailed = signedPackage && report.faults.some(item =>
+    (item.scope === 'signed_linux_package' || item.scope === 'signed_linux_package_sidecar') && item.status !== 'passed')
+  process.exit(unitFailed || signedFailed || (packagedCrash && report.packagedCrash.status !== 'passed')
     || (candidateCrash && report.candidateCrash.status !== 'passed') ? 1 : 0)
 }

@@ -5,6 +5,7 @@ import type { Editor, EditorEditEvent } from '../engine'
 import type { AutomationCapabilities, AutomationMethod, AutomationRequest, AutomationResponse } from './types'
 import { createEditorDesignAutomation } from './index'
 import { captureDesignPreview, PREVIEW_FORMATS, PREVIEW_LIMITS } from './export'
+import { runUseFigmaCode } from '../plugins/use-figma'
 import { captureRaster, rasterMethods, rasterParams, RASTER_LIMITS } from './raster'
 
 const MAX_MESSAGE_BYTES = 32 * 1024 * 1024
@@ -250,6 +251,16 @@ export function attachDesktopAutomation(editor: Editor, transport: DesktopAutoma
         })
         const { assets: _assets, ...metadata } = result
         await respond(payload.requestId, { ...envelope, ok: true, result: { ...metadata, format: 'futureox.design-raster.v1', documentId, session, revision, files, limits: RASTER_LIMITS } }); return
+      }
+      if (request.method === 'plugin.run') {
+        if (payload.scope !== 'write') throw bridgeError('PERMISSION_DENIED', 'This session only permits reading')
+        if (!Number.isSafeInteger(request.expectedRevision) || request.expectedRevision !== revision) throw bridgeError('STALE_REVISION', 'The document changed. Read it again before use_figma.')
+        const params = request.params ?? {}
+        if (!params || typeof params !== 'object' || Array.isArray(params)) throw bridgeError('INVALID_PARAMS', 'plugin.run requires code, description, and fileKey')
+        const outcome = await runAsync(() => runUseFigmaCode(editor, { ...request, params: params as { code?: unknown; description?: unknown; fileKey?: unknown }, signal: controller.signal }))
+        check()
+        await respond(payload.requestId, outcome)
+        return
       }
       if (request.method !== 'preview.capture') {
         // The shared API owns validation, fenced atomic writes and history.

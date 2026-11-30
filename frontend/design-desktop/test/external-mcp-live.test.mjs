@@ -1,15 +1,17 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import {
   claudeConfig,
+  codexConfigToml,
   interpreterFromLauncher,
   kimiConfig,
   parseClaudeConnection,
   parseKimiToolCount,
   runLiveExternalClients,
+  verifyCodexAfterRevoke,
   verifyOldConfigAfterRevoke,
 } from './runtime/external-mcp-live.mjs'
 
@@ -30,6 +32,7 @@ test('client config wrappers keep the packaged stdio command and env', () => {
 
 test('client output parsers require a real connection or tool count', () => {
   assert.equal(parseClaudeConnection('Status: ✓ Connected'), true)
+  assert.equal(parseClaudeConnection('  Status: ✔ Connected'), true)
   assert.equal(parseClaudeConnection('Status: ✗ Failed to connect'), false)
   assert.equal(parseKimiToolCount('✓ Connected to \'futureox_design\'\nAvailable tools: 136'), 136)
   assert.equal(parseKimiToolCount('Testing connection...\nfailed'), null)
@@ -50,7 +53,7 @@ test('a live report records Kimi tool actions without exposing the bridge token'
     const report = runLiveExternalClients(config, {
       tempDir: directory,
       env: { PATH: directory },
-      lookup: command => command === 'claude' ? '/usr/bin/claude' : launcher,
+      lookup: command => command === 'claude' ? '/usr/bin/claude' : command === 'kimi-cli' ? launcher : null,
       spawnSync,
     })
     const claude = report.clients.find(client => client.id === 'claude-code')
@@ -138,6 +141,98 @@ test('a revoked Kimi config that still lists tools is reported as accepted', () 
     })
     assert.equal(rejected.status, 'rejected')
     assert.equal(rejected.evidence.includes(token), false)
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
+
+test('Codex config keeps the packaged command in a private file and the report omits the token', () => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'fx-live-codex-'))
+  try {
+    const calls = []
+    const report = runLiveExternalClients(config, {
+      tempDir: directory,
+      env: { PATH: directory },
+      lookup: command => command === 'codex' ? '/usr/bin/codex' : null,
+      spawnSync: (command, args) => {
+        calls.push([command, ...args])
+        return {
+          status: 0,
+          stdout: '{"connected":true,"toolCount":4,"read":true,"edit":true,"screenshot":true,"undo":true,"evidence":"codex app-server called the packaged tools"}\n',
+          stderr: '',
+        }
+      },
+    })
+    const codex = report.clients.find(client => client.id === 'codex')
+    assert.equal(codex.status, 'tools_passed')
+    for (const id of ['handshake', 'read', 'edit', 'screenshot', 'undo']) {
+      assert.equal(codex.steps.find(item => item.id === id).status, 'passed', id)
+    }
+    assert.equal(codex.steps.find(item => item.id === 'revoke_rejects_old_resource').status, 'not_run')
+    assert.equal(calls.some(call => call.some(value => String(value).includes(token))), false)
+    assert.equal(JSON.stringify(report).includes(token), false)
+    const toml = readFileSync(path.join(directory, 'live-codex', 'config.toml'), 'utf8')
+    assert.match(toml, /command = "\/pkg\/futureox-desgin"/)
+    assert.match(toml, /ELECTRON_RUN_AS_NODE = "1"/)
+    assert.equal(toml.includes('\n'), true)
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
+
+test('a failed Codex screenshot cannot report a tools pass', () => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'fx-live-codex-fail-'))
+  try {
+    const report = runLiveExternalClients(config, {
+      tempDir: directory,
+      env: { PATH: directory },
+      lookup: command => command === 'codex' ? '/usr/bin/codex' : null,
+      spawnSync: () => ({
+        status: 0,
+        stdout: '{"connected":true,"toolCount":4,"read":true,"edit":true,"screenshot":false,"undo":false,"evidence":"design_preview_capture did not return PNG bytes"}\n',
+        stderr: '',
+      }),
+    })
+    const codex = report.clients.find(client => client.id === 'codex')
+    assert.equal(codex.status, 'transport_passed')
+    assert.equal(codex.steps.find(item => item.id === 'screenshot').status, 'failed')
+    assert.equal(JSON.stringify(report).includes(token), false)
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
+
+test('Codex toml quoting keeps a spaced path and rejects control characters', () => {
+  const toml = codexConfigToml({ command: '/tmp/My App/futureox-desgin', args: ['/tmp/cli.mjs'], env: { ELECTRON_RUN_AS_NODE: '1' } })
+  assert.match(toml, /command = "\/tmp\/My App\/futureox-desgin"/)
+  assert.throws(() => codexConfigToml({ command: '/bin/app', args: [], env: { BAD: 'a\nb' } }))
+})
+
+test('a revoked Codex config that still reads the document is reported as accepted', () => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'fx-live-codex-revoked-'))
+  try {
+    const accepted = verifyCodexAfterRevoke(config, {
+      tempDir: directory,
+      env: { PATH: directory },
+      lookup: () => '/usr/bin/codex',
+      spawnSync: () => ({ status: 0, stdout: '{"accepted":true,"evidence":"the revoked config still read the document"}\n', stderr: '' }),
+    })
+    assert.equal(accepted.status, 'accepted')
+    const rejected = verifyCodexAfterRevoke(config, {
+      tempDir: directory,
+      env: { PATH: directory },
+      lookup: () => '/usr/bin/codex',
+      spawnSync: () => ({ status: 0, stdout: '{"accepted":false,"evidence":"Authorization is no longer active"}\n', stderr: '' }),
+    })
+    assert.equal(rejected.status, 'rejected')
+    assert.equal(rejected.evidence.includes(token), false)
+    const failed = verifyCodexAfterRevoke(config, {
+      tempDir: directory,
+      env: { PATH: directory },
+      lookup: () => '/usr/bin/codex',
+      spawnSync: () => ({ status: 1, stdout: '', stderr: 'boom' }),
+    })
+    assert.equal(failed.status, 'failed')
   } finally {
     rmSync(directory, { recursive: true, force: true })
   }
