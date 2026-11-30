@@ -3,9 +3,10 @@
 //! Sketch stores only the axis, the layout anchor and optional min/max sizes;
 //! the spacing and main-axis padding are inferred from the authored frames.
 //! The saved frames stay untouched until a direct child is hidden, shown,
-//! moved or resized. A content change then keeps the leading/trailing gaps,
-//! preserves the spacing between visible children and hugs the group along
-//! the axis. The anchor decides which group edge stays put: start, center or
+//! moved or resized. A content change keeps every archived gap. Hiding a
+//! child collapses the two spaces beside it to the larger one and drops the
+//! smaller one. A size change shifts later siblings and leaves the other gaps
+//! in place. The anchor decides which group edge stays put: start, center or
 //! end. The cross axis stays put while the archived axis has real spacing.
 //! A full-bleed background is resized with the group instead of being packed
 //! into that spacing. When every archived-axis gap is overlap and the other
@@ -295,6 +296,69 @@ fn active_plan(model: &SmartLayoutModel) -> FlowPlan {
     main
 }
 
+fn gap_after(plan: &FlowPlan, index: usize) -> f64 {
+    if index + 1 >= plan.flow.len() {
+        plan.trailing
+    } else {
+        plan.gaps.get(index).copied().unwrap_or(plan.gap)
+    }
+}
+
+/// Place archived flow items. A hidden item removes itself and keeps only the
+/// larger of the spaces on either side, which is Sketch's rule for excess
+/// spacing. `None` leaves that child's authored frame alone.
+fn try_collapsed(
+    doc: &Document,
+    child_ids: &[String],
+    plan: &FlowPlan,
+    axis: usize,
+) -> Option<(Vec<(String, f64)>, f64)> {
+    let mut ids = Vec::with_capacity(plan.flow.len());
+    let mut visible = Vec::with_capacity(plan.flow.len());
+    let mut sizes = Vec::with_capacity(plan.flow.len());
+    for &index in &plan.flow {
+        let child_id = child_ids.get(index)?;
+        let child = doc.nodes.get(child_id)?;
+        if child.visible && !identity_rows(child) {
+            return None;
+        }
+        ids.push(child_id.clone());
+        visible.push(child.visible);
+        sizes.push(main_size(child, axis));
+    }
+    let (positions, target) = collapsed_positions(plan, &visible, &sizes);
+    let placements = ids.into_iter().zip(positions).filter_map(|(id, at)| at.map(|at| (id, at))).collect();
+    Some((placements, target))
+}
+
+fn collapsed_positions(plan: &FlowPlan, visible: &[bool], sizes: &[f64]) -> (Vec<Option<f64>>, f64) {
+    let count = plan.flow.len();
+    let shown: Vec<usize> = (0..count).filter(|&index| visible.get(index).copied().unwrap_or(false)).collect();
+    if shown.is_empty() {
+        let mut space = plan.leading;
+        for index in 0..count {
+            space = space.max(gap_after(plan, index));
+        }
+        return (vec![None; count], space.max(0.01));
+    }
+    let mut leading = plan.leading;
+    for index in 0..shown[0] {
+        leading = leading.max(gap_after(plan, index));
+    }
+    let mut positions = vec![None; count];
+    let mut cursor = leading;
+    for (ordinal, &index) in shown.iter().enumerate() {
+        positions[index] = Some(cursor);
+        let end = shown.get(ordinal + 1).copied().unwrap_or(count);
+        let mut space = gap_after(plan, index);
+        for hidden in index + 1..end {
+            space = space.max(gap_after(plan, hidden));
+        }
+        cursor += sizes.get(index).copied().unwrap_or(0.) + space;
+    }
+    (positions, cursor.max(0.01))
+}
+
 /// Reflow a group when its direct content no longer matches the archived
 /// frames. A pristine import is a fixed point and is left byte-for-byte
 /// untouched, including groups whose authored spacing is not uniform.
@@ -352,25 +416,42 @@ pub(crate) fn reflow(doc: &mut Document, id: &str) {
         return;
     }
     let flow: std::collections::BTreeSet<usize> = plan.flow.iter().copied().collect();
-    let mut items: Vec<(usize, String, f64)> = node
-        .children
-        .iter()
-        .enumerate()
-        .filter_map(|(index, id)| {
-            // Archived backgrounds stretch with the group. A child added after
-            // import joins the flow; it has no background classification.
-            if index < model.baseline.len() && !flow.contains(&index) {
-                return None;
-            }
-            let child = doc.nodes.get(id)?;
-            (child.visible && identity_rows(child))
-                .then(|| (index, id.clone(), main_size(child, axis)))
-        })
-        .collect();
-    items.sort_by(|a, b| main_position(&doc.nodes[&a.1], axis).total_cmp(&main_position(&doc.nodes[&b.1], axis)).then(a.0.cmp(&b.0)));
-    let content = items.iter().map(|(_, _, size)| *size).sum::<f64>()
-        + plan.gap * items.len().saturating_sub(1) as f64;
-    let mut target = (plan.leading + content + plan.trailing).max(0.01);
+    let child_ids = node.children.clone();
+    // Same roster and no rotated flow child: keep each archived gap and
+    // collapse a hidden child's two neighboring spaces to the larger one.
+    // Added, deleted, or rotated children keep the single inferred gap.
+    let collapsed = (child_ids.len() == model.baseline.len())
+        .then(|| try_collapsed(doc, &child_ids, &plan, axis))
+        .flatten();
+    let (placements, mut target) = if let Some(collapsed) = collapsed {
+        collapsed
+    } else {
+        let mut items: Vec<(usize, String, f64)> = child_ids
+            .iter()
+            .enumerate()
+            .filter_map(|(index, id)| {
+                // Archived backgrounds stretch with the group. A child added after
+                // import joins the flow; it has no background classification.
+                if index < model.baseline.len() && !flow.contains(&index) {
+                    return None;
+                }
+                let child = doc.nodes.get(id)?;
+                (child.visible && identity_rows(child))
+                    .then(|| (index, id.clone(), main_size(child, axis)))
+            })
+            .collect();
+        items.sort_by(|a, b| main_position(&doc.nodes[&a.1], axis).total_cmp(&main_position(&doc.nodes[&b.1], axis)).then(a.0.cmp(&b.0)));
+        let content = items.iter().map(|(_, _, size)| *size).sum::<f64>()
+            + plan.gap * items.len().saturating_sub(1) as f64;
+        let target = (plan.leading + content + plan.trailing).max(0.01);
+        let mut cursor = plan.leading;
+        let placements = items.into_iter().map(|(_, id, size)| {
+            let at = cursor;
+            cursor += size + plan.gap;
+            (id, at)
+        }).collect();
+        (placements, target)
+    };
     if axis == declared {
         if model.min_size > 0. {
             target = target.max(model.min_size);
@@ -389,10 +470,7 @@ pub(crate) fn reflow(doc: &mut Document, id: &str) {
         origin
     };
     let backgrounds = plan.backgrounds.clone();
-    let leading = plan.leading;
-    let gap = plan.gap;
     let authored = plan.authored;
-    let child_ids = doc.nodes[id].children.clone();
     let group = doc.nodes.get_mut(id).expect("group node");
     if axis == 0 {
         crate::mutation::resize(group, target, group.height);
@@ -401,13 +479,11 @@ pub(crate) fn reflow(doc: &mut Document, id: &str) {
     }
     group.transform.0[4 + axis] = target_origin;
     // Children are stored in the group's local space; only the group frame
-    // moves by the anchor. The gap is the authored gap between flow items.
-    let mut cursor = leading;
-    for (_, child, size) in items {
+    // moves by the anchor.
+    for (child, at) in placements {
         if let Some(child) = doc.nodes.get_mut(&child) {
-            child.transform.0[4 + axis] = cursor;
+            child.transform.0[4 + axis] = at;
         }
-        cursor += size + gap;
     }
     for index in backgrounds {
         let Some(child_id) = child_ids.get(index) else { continue };

@@ -61,8 +61,9 @@ fn hiding_a_direct_child_hugs_the_group_and_keeps_the_start_edge() {
 
     doc.nodes.get_mut("g2").unwrap().visible = false;
     layout::resolve(&mut doc, &fonts).unwrap();
-    // Remaining content 86 plus the authored leading/trailing gaps (0/0).
-    assert_eq!(box_at(&doc, "g"), [16., 20., 86., 79.]);
+    // The 42px gap is larger than the 0 trailing padding, so it stays.
+    // Width is 86 + 42. Group 1 does not move.
+    assert_eq!(box_at(&doc, "g"), [16., 20., 128., 79.]);
     assert_eq!(box_at(&doc, "g1"), [0., 0., 86., 76.]);
     // Hidden layers keep their authored frame.
     assert_eq!(box_at(&doc, "g2"), [128., 3., 85., 76.]);
@@ -90,9 +91,9 @@ fn hiding_the_leading_block_reflows_a_vertical_smart_layout() {
 
     doc.nodes.get_mut("title").unwrap().visible = false;
     layout::resolve(&mut doc, &fonts).unwrap();
-    // The archived gap of 3 stays between the remaining blocks. X is the cross axis.
+    // The title's 0 leading and 3px following space collapse to 3.
     assert_eq!(box_at(&doc, "g"), [0., 0., 86., 55.]);
-    assert_eq!(box_at(&doc, "link-a"), [1., 0., 85., 26.]);
+    assert_eq!(box_at(&doc, "link-a"), [1., 3., 85., 26.]);
     assert_eq!(box_at(&doc, "link-b"), [1., 29., 85., 26.]);
     assert_eq!(box_at(&doc, "title"), [0., 0., 46., 21.]);
 }
@@ -236,9 +237,10 @@ fn an_overlapping_horizontal_archive_reflows_the_vertical_stack() {
 
     doc.nodes.get_mut("title").unwrap().visible = false;
     layout::resolve(&mut doc, &fonts).unwrap();
-    // The vertical gap after the title is 3. X is not a row, so it stays.
+    // Archived axis is horizontal overlap, so the vertical stack is used.
+    // The title's 0 leading and 3px gap collapse to 3. X stays put.
     assert_eq!(box_at(&doc, "g"), [0., 0., 86., 55.]);
-    assert_eq!(box_at(&doc, "link-a"), [1., 0., 85., 26.]);
+    assert_eq!(box_at(&doc, "link-a"), [1., 3., 85., 26.]);
     assert_eq!(box_at(&doc, "link-b"), [1., 29., 85., 26.]);
     assert_eq!(box_at(&doc, "title"), [0., 0., 46., 21.]);
 
@@ -327,9 +329,117 @@ fn real_wfp_links_group_reflows_after_hiding_group_2() {
 
     doc.nodes.get_mut(&group_2).unwrap().visible = false;
     layout::resolve(&mut doc, &engine.fonts).unwrap();
-    assert_eq!(box_at(&doc, &links), [16., 20., 86., 79.]);
+    assert_eq!(box_at(&doc, &links), [16., 20., 128., 79.]);
     assert_eq!(box_at(&doc, &group_1), [0., 0., 86., 76.]);
     assert_eq!(box_at(&doc, &group_2), [128., 3., 85., 76.]);
+}
+
+#[test]
+fn batch_hide_reflow_on_uneven_rows() {
+    let fonts = Fonts::new();
+    let mut layers = Vec::new();
+    for index in 0..400 {
+        let y = index as f64 * 30.;
+        layers.push(inferred(
+            &format!("g{index}"),
+            [0., y, 120., 20.],
+            0,
+            0,
+            vec![
+                shape(&format!("a{index}"), "a", 0., 0., 20., 20.),
+                shape(&format!("b{index}"), "b", 30., 0., 20., 20.),
+                shape(&format!("c{index}"), "c", 90., 0., 20., 20.),
+            ],
+        ));
+    }
+    let parent = json!({
+        "_class": "group", "do_objectID": "page-group", "name": "page-group",
+        "frame": {"x": 0, "y": 0, "width": 120, "height": 12000},
+        "layers": layers
+    });
+    let archive = sketch_archive(meta(), parent);
+    let mut doc = import_sketch_report(&archive).unwrap().document;
+    layout::resolve(&mut doc, &fonts).unwrap();
+    for index in 0..400 {
+        doc.nodes.get_mut(&format!("b{index}")).unwrap().visible = false;
+    }
+    layout::resolve(&mut doc, &fonts).unwrap();
+    // Gap 10 then 40. Hiding b keeps 40, so c lands at 60 and the row is 90 wide.
+    for index in 0..400 {
+        let y = index as f64 * 30.;
+        assert_eq!(box_at(&doc, &format!("g{index}")), [0., y, 90., 20.], "group {index}");
+        assert_eq!(box_at(&doc, &format!("a{index}")), [0., 0., 20., 20.], "a {index}");
+        assert_eq!(box_at(&doc, &format!("c{index}")), [60., 0., 20., 20.], "c {index}");
+    }
+}
+
+/// WFP `Components/Checkbox/03 Group/01 Group of 1` frames, drawn as rectangles
+/// so the import does not need the missing symbol masters. Gaps are 8 then 16.
+/// Sketch keeps the larger space beside a removed layer.
+#[test]
+fn uneven_checkbox_stack_keeps_the_larger_gap_when_the_middle_hides() {
+    let fonts = Fonts::new();
+    let archive = sketch_archive(meta(), inferred("checkbox", [0., 0., 127., 79.], 1, 0, vec![
+        shape("title", "Group title", 0., 0., 123., 14.),
+        shape("helper", "Group helper text", 0., 22., 73., 19.),
+        shape("box", "Checkbox", 0., 57., 127., 22.),
+    ]));
+    let mut doc = import_sketch_report(&archive).unwrap().document;
+    layout::resolve(&mut doc, &fonts).unwrap();
+    assert_eq!(box_at(&doc, "checkbox"), [0., 0., 127., 79.]);
+    assert_eq!(box_at(&doc, "helper"), [0., 22., 73., 19.]);
+
+    doc.nodes.get_mut("helper").unwrap().visible = false;
+    layout::resolve(&mut doc, &fonts).unwrap();
+    // Spaces beside the helper are 8 and 16. The larger 16 stays, so the
+    // checkbox moves from y=57 to y=30 and the group height becomes 52.
+    assert_eq!(box_at(&doc, "checkbox"), [0., 0., 127., 52.]);
+    assert_eq!(box_at(&doc, "title"), [0., 0., 123., 14.]);
+    assert_eq!(box_at(&doc, "box"), [0., 30., 127., 22.]);
+    assert_eq!(box_at(&doc, "helper"), [0., 22., 73., 19.]);
+}
+
+/// Later gaps are not rewritten to the first gap when a child grows.
+#[test]
+fn widening_keeps_each_archived_gap() {
+    let fonts = Fonts::new();
+    let archive = sketch_archive(meta(), inferred("row", [0., 0., 120., 20.], 0, 0, vec![
+        shape("a", "a", 0., 0., 20., 20.),
+        shape("b", "b", 30., 0., 20., 20.),
+        shape("c", "c", 90., 0., 20., 20.),
+    ]));
+    let mut doc = import_sketch_report(&archive).unwrap().document;
+    layout::resolve(&mut doc, &fonts).unwrap();
+    doc.nodes.get_mut("b").unwrap().width = 30.;
+    layout::resolve(&mut doc, &fonts).unwrap();
+    // Gaps stay 10 and 40. Trailing stays 10. The group grows by 10, to 130.
+    assert_eq!(box_at(&doc, "row"), [0., 0., 130., 20.]);
+    assert_eq!(box_at(&doc, "a"), [0., 0., 20., 20.]);
+    assert_eq!(box_at(&doc, "b"), [30., 0., 30., 20.]);
+    assert_eq!(box_at(&doc, "c"), [100., 0., 20., 20.]);
+}
+
+/// WFP navigation items end with a 22.5 gap and 0.5 trailing padding, anchor 2.
+#[test]
+fn hiding_the_last_item_keeps_the_larger_end_space_and_the_anchor() {
+    let fonts = Fonts::new();
+    let archive = sketch_archive(meta(), inferred("nav", [0., 0., 399., 22.], 0, 2, vec![
+        shape("n0", "Navigation item", 0., 0., 82., 22.),
+        shape("n1", "Navigation item", 106., 0., 82., 22.),
+        shape("n2", "Navigation item", 212., 0., 82., 22.),
+        shape("n3", "Navigation item", 316.5, 0., 82., 22.),
+    ]));
+    let mut doc = import_sketch_report(&archive).unwrap().document;
+    layout::resolve(&mut doc, &fonts).unwrap();
+    assert_eq!(box_at(&doc, "nav"), [0., 0., 399., 22.]);
+    doc.nodes.get_mut("n3").unwrap().visible = false;
+    layout::resolve(&mut doc, &fonts).unwrap();
+    // max(22.5, 0.5) stays as the end padding. Width 316.5. The right edge stays.
+    assert_eq!(box_at(&doc, "nav"), [82.5, 0., 316.5, 22.]);
+    assert_eq!(box_at(&doc, "n0"), [0., 0., 82., 22.]);
+    assert_eq!(box_at(&doc, "n1"), [106., 0., 82., 22.]);
+    assert_eq!(box_at(&doc, "n2"), [212., 0., 82., 22.]);
+    assert_eq!(box_at(&doc, "n3"), [316.5, 0., 82., 22.]);
 }
 
 #[test]
