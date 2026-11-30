@@ -122,7 +122,7 @@ test('zoom quiet timer requests a final cohort and disposal cancels late work',(
 })
 test('camera motion does not wait for worker completion and marks only newly exposed strips',()=>{
  const f=fixture(),view={x:30,y:25,zoom:1}
- expect(f.projection.update(f.backing,view,100,80,true)).toEqual({active:true,changed:true})
+ expect(f.projection.update(f.backing,view,100,80,true)).toEqual({active:true,changed:true,view})
  expect(f.canvas.style.transform).toBe('translate(20px, 5px) scale(1)')
  expect(f.canvas.style.width).toBe('100px')
  const gaps=[...f.host.querySelectorAll('div')].filter(e=>e.style.display!=='none')
@@ -336,4 +336,30 @@ test('an installed thumbnail underlay follows zoom-out immediately and stays vis
  expect(JSON.parse(f.canvas.dataset.projectedCamera!)).toEqual(target)
  expect([...f.host.querySelectorAll('div')].filter(e=>e.style.display==='block')).toHaveLength(0)
  f.projection.dispose()
+})
+
+test('stage chrome projects from its own SVG camera CSS variables without double-scaling', () => {
+  const f = fixture()
+  f.host.dataset.testid = 'canvas'
+  const stage = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  stage.setAttribute('class', 'stage')
+  f.host.append(stage)
+  const view = { x: -40, y: -20, zoom: 2 }
+  f.projection.update(f.backing, f.backing.view, 100, 80, true)
+  stage.style.setProperty('--canvas-chrome-x', '-40px')
+  stage.style.setProperty('--canvas-chrome-y', '-20px')
+  stage.style.setProperty('--canvas-chrome-zoom', '2')
+  const first = f.projection.update(f.backing, view, 100, 80, true)
+  expect(first.changed).toBe(true)
+  expect(first.view).toEqual(view)
+  expect(f.canvas.style.transform).toBe('translate(-60px, -60px) scale(2)')
+  expect(stage.style.transform).toBe(
+    'translate(calc(-40px - var(--canvas-chrome-x) * 2 / var(--canvas-chrome-zoom)), calc(-20px - var(--canvas-chrome-y) * 2 / var(--canvas-chrome-zoom))) scale(calc(2 / var(--canvas-chrome-zoom)))',
+  )
+  // Repeating the identical camera/backing skips redundant DOM attribute mutations.
+  const second = f.projection.update(f.backing, view, 100, 80, true)
+  expect(second.changed).toBe(false)
+  f.projection.update({ ...f.backing, view }, view, 100, 80, true)
+  expect(stage.style.transform).toBe('')
+  f.projection.dispose()
 })

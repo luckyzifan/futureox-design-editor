@@ -103,7 +103,8 @@ export class CameraReprojection {
           (requested.x !== base.x || requested.y !== base.y)
         if (!follow || !held || !base) {
           this.heldRequest = { ...requested }
-          return {active:false,changed:false}
+          this.syncStageTransform(held)
+          return { active: false, changed: false, view: held ?? backing.view }
         }
         view = { x: held.x + (requested.x - base.x), y: held.y + (requested.y - base.y), zoom: held.zoom }
         this.heldRequest = { ...requested }
@@ -134,51 +135,65 @@ export class CameraReprojection {
     })
     const transform = active && backing && (scaleOk || holdPrevious) ? frameTransform(view, backing.view) : undefined
     const placed = !!transform
-    const key = JSON.stringify([active, transform, width, height, backing?.width, backing?.height])
-    const changed = key !== this.key; this.key = key
-    this.canvas.style.width = `${active && backing ? backing.width : width}px`
-    this.canvas.style.height = `${active && backing ? backing.height : height}px`
-    this.canvas.style.transformOrigin = '0 0'
-    this.canvas.style.transform = placed && transform ? `translate(${transform.x}px, ${transform.y}px) scale(${transform.scale})` : ''
-    this.canvas.style.visibility = active && !placed ? 'hidden' : ''
-    this.canvas.style.imageRendering = placed ? 'auto' : ''
-    this.canvas.dataset.cameraReprojected = String(!!placed)
-    this.canvas.dataset.previewUpscaleRejected = String(active && !scaleOk)
-    this.canvas.dataset.projectedCamera = JSON.stringify(active ? view : backing?.view || view)
-    this.syncStageTransform()
-    this.displayedView = allowed && backing ? {...view} : undefined
-    this.gaps.forEach(gap => { gap.style.display = 'none' })
-    // A same-zoom pan still marks the new strip. A 3200% return is outside
-    // the preview ratio: the gray plate covers the wide page and the opening
-    // picture. The crop stays; history and whatever is behind fill the margin.
-    if (placed && backing && !hasUnderlay && !zoomOutBeyondPreview(backing.view.zoom, view.zoom)) {
-      const scale = view.zoom / backing.view.zoom
-      const left = Math.max(0, Math.min(width, view.x - backing.view.x * scale))
-      const top = Math.max(0, Math.min(height, view.y - backing.view.y * scale))
-      const right = Math.max(left, Math.min(width, view.x - backing.view.x * scale + backing.width * scale))
-      const bottom = Math.max(top, Math.min(height, view.y - backing.view.y * scale + backing.height * scale))
-      const boxes = [[0,0,left,height],[right,0,width-right,height],[left,0,right-left,top],[left,bottom,right-left,height-bottom]]
-      boxes.forEach(([x,y,w,h],i) => {
-        if (!w || !h) return
-        const gap = this.gaps[i] ??= this.host.insertBefore(document.createElement('div'), this.canvas)
-        gap.setAttribute('aria-hidden', 'true')
-        Object.assign(gap.style, { display: 'block', position: 'absolute', pointerEvents: 'none',
-          left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px`,
-          background: '#f5f5f5' })
-      })
+    const shown = active ? view : backing?.view || view
+    const key = JSON.stringify([active, transform, width, height, backing?.width, backing?.height, shown.x, shown.y, shown.zoom, hasUnderlay])
+    const changed = key !== this.key
+    if (changed) {
+      this.canvas.style.width = `${active && backing ? backing.width : width}px`
+      this.canvas.style.height = `${active && backing ? backing.height : height}px`
+      this.canvas.style.transformOrigin = '0 0'
+      this.canvas.style.transform = placed && transform ? `translate(${transform.x}px, ${transform.y}px) scale(${transform.scale})` : ''
+      this.canvas.style.visibility = active && !placed ? 'hidden' : ''
+      this.canvas.style.imageRendering = placed ? 'auto' : ''
+      this.canvas.dataset.cameraReprojected = String(placed)
+      this.canvas.dataset.previewUpscaleRejected = String(active && !scaleOk)
+      this.canvas.dataset.projectedCamera = JSON.stringify(shown)
+      // Same-zoom pans expose strips around the accepted canvas. Keep them
+      // out of the picture and let the acknowledged history fill them.
+      const boxes: [number, number, number, number][] = []
+      if (placed && backing && !hasUnderlay && !zoomOutBeyondPreview(backing.view.zoom, view.zoom)) {
+        const left = Math.max(0, Math.min(width, transform.x))
+        const top = Math.max(0, Math.min(height, transform.y))
+        const right = Math.max(left, Math.min(width, transform.x + backing.width * transform.scale))
+        const bottom = Math.max(top, Math.min(height, transform.y + backing.height * transform.scale))
+        boxes.push([0,0,left,height],[right,0,width-right,height],[left,0,right-left,top],[left,bottom,right-left,height-bottom])
+      }
+      for (let i = 0; i < 4; i++) {
+        const box = boxes[i]
+        if (!box || !box[2] || !box[3]) {
+          if (this.gaps[i]?.style.display === 'block') this.gaps[i].style.display = 'none'
+          continue
+        }
+        const [x,y,w,h] = box
+        let gap = this.gaps[i]
+        if (!gap) {
+          gap = this.gaps[i] = this.host.insertBefore(document.createElement('div'), this.canvas)
+          gap.setAttribute('aria-hidden', 'true')
+          Object.assign(gap.style, { position: 'absolute', pointerEvents: 'none', background: '#f5f5f5' })
+        }
+        Object.assign(gap.style, { display: 'block', left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px` })
+      }
+      this.key = key
     }
+    this.syncStageTransform(placed ? shown : undefined)
+    this.displayedView = allowed && backing ? {...view} : undefined
+    // A warm tile can add coverage with the same camera and CSS placement.
     if (placed && backing) this.history.show(backing, {view, width, height})
     else this.history.hide()
-    return { active: !!placed, changed }
+    return { active: placed, changed, view: shown }
   }
-  /** The selection stage is drawn in the committed camera. The same CSS delta
-   * that slides the bitmap keeps that chrome on the picture between commits. */
-  private syncStageTransform() {
+  /** The selection stage may already use the projected camera while the bitmap
+   * still uses its capture camera. Compute the delta from the SVG's own geometry. */
+  private syncStageTransform(shown?: CanvasCamera) {
     const stage = this.canvas.closest('[data-testid="canvas"]')?.querySelector('svg.stage')
     if (!stage || !('style' in stage)) return
     const style = (stage as SVGSVGElement).style
-    style.transformOrigin = '0 0'
-    style.transform = this.canvas.style.transform
+    if (style.transformOrigin !== '0px 0px') style.transformOrigin = '0px 0px'
+    const scale = shown && `${shown.zoom} / var(--canvas-chrome-zoom)`
+    const delta = shown && style.getPropertyValue('--canvas-chrome-zoom')
+      ? `translate(calc(${shown.x}px - var(--canvas-chrome-x) * ${scale}), calc(${shown.y}px - var(--canvas-chrome-y) * ${scale})) scale(calc(${scale}))`
+      : this.canvas.style.transform
+    if (style.transform !== delta) style.transform = delta
   }
   dispose() { this.history.dispose(); clearTimeout(this.zoomTimer);clearTimeout(this.zoomHold);this.zoomTimer=this.zoomHold=undefined;this.zooming=false;this.displayedView=undefined;this.heldRequest=undefined;this.displayedBacking=undefined;this.gaps.forEach(gap => gap.remove()); this.gaps = []; this.canvas.style.transform = ''; this.canvas.style.visibility = ''; this.canvas.style.imageRendering = ''; this.syncStageTransform() }
 }

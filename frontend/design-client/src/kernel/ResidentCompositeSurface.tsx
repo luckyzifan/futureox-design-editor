@@ -161,38 +161,43 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     cancelPanDelivery()
     p.onPresented?.(frame,source,device)
   }
+  const canProject = (p: typeof props, backing: typeof acceptedCamera.current) =>
+    atomicCanvas.current && p.allowPanPreview === true && !!backing &&
+    backing.client === p.client && backing.source.document === p.sourceDocument && backing.source.pageId === p.pageId &&
+    backing.source.epoch === p.presentation?.epoch && backing.source.rasterProfile === p.rasterProfile &&
+    (backing.actual.dpr === p.dpr || backing.actual.preview === true) && backing.source.displayCapability === p.presentation?.displayCapability &&
+    !p.presentation?.managed && !p.presentation?.grid && !p.presentation?.checkerboard && !p.presentation?.pixelPreview &&
+    backing.source.animation === p.presentation?.animation &&
+    !backing.actual.interaction && !p.interaction?.active && !backing.source.managed && !backing.source.grid && !backing.source.checkerboard && !backing.source.pixelPreview
   const projectCamera=(newBacking=false)=>{
     const p=latest.current,backing=acceptedCamera.current
     const live = p.panGestureActive && p.livePanCamera?.effectiveView()
     const view = live && live.zoom === p.view.zoom ? live : p.view
-    const allowed=atomicCanvas.current&&p.allowPanPreview===true&&!!backing&&
-      backing.client===p.client&&backing.source.document===p.sourceDocument&&backing.source.pageId===p.pageId&&
-      backing.source.epoch===p.presentation?.epoch&&backing.source.rasterProfile===p.rasterProfile&&
-      (backing.actual.dpr===p.dpr||backing.actual.preview===true)&&backing.source.displayCapability===p.presentation?.displayCapability&&
-      !p.presentation?.managed&&!p.presentation?.grid&&!p.presentation?.checkerboard&&!p.presentation?.pixelPreview&&
-      backing.source.animation===p.presentation?.animation&&
-      !backing.actual.interaction&&!p.interaction?.active&&!backing.source.managed&&!backing.source.grid&&!backing.source.checkerboard&&!backing.source.pixelPreview
+    const allowed=canProject(p,backing)
     // Starting an edit must not suddenly undo a projection of the still-visible
     // backing. Freeze that projection until a worker receipt replaces its basis;
     // never publish new camera/content authority across this boundary.
-const projection = cameraProjection.current
+    const projection = cameraProjection.current
     projection?.history.bind(currentHistoryScope.current)
-    if (canvas.current && p.livePanCamera)
-      canvas.current.style.willChange = p.panGestureActive && allowed ? 'transform' : ''
+    if (canvas.current && p.livePanCamera) {
+      const willChange = p.panGestureActive && allowed ? 'transform' : ''
+      if (canvas.current.style.willChange !== willChange) canvas.current.style.willChange = willChange
+    }
     if (p.overviewPresentation) p.overviewPresentation.current = undefined
     if(!allowed&&!newBacking)return
     const projected = projection?.update(backing?.actual,view,p.width,p.height,allowed,p.overview)
-    if (p.overviewPresentation && allowed && projected?.active && p.overview && allowsReducedSampling(view.zoom) &&
-        projection?.history.canProject(backing.actual, p, p.overview)) {
+    const shown = projected?.view ?? view
+    if (p.overviewPresentation && allowed && projected?.active && p.overview && allowsReducedSampling(shown.zoom) &&
+        projection?.history.canProject(backing!.actual, p, p.overview)) {
       p.overviewPresentation.current = { client: p.client, document: p.sourceDocument, pageId: p.pageId, revision: p.contentRevision,
-        view, width: p.width, height: p.height, dpr: p.dpr }
+        view: shown, width: p.width, height: p.height, dpr: p.dpr }
     }
     // A render of the committed camera must not pull the picture back over a
     // newer same-zoom sample that has not reached this snapshot yet.
     const followed = !p.livePanCamera ? panOwner?.effectiveView?.() : undefined
     if (followed && projection && backing && allowed && coalescedSameZoomPan(followed, p.view))
       projection.update(backing.actual, followed, p.width, p.height, true, p.overview)
-    return { ...projected, allowed, view }
+    return { ...projected, allowed, view: shown }
   }
   repaint.current = () => {
     if (!attached.current) return
@@ -519,10 +524,10 @@ const projection = cameraProjection.current
           // Publishing a partial white-filled tile cohort punches visible
           // rectangles into pixels that are already available in this image.
           const nav = cameraProjection.current, previous = acceptedCamera.current?.actual, target = latest.current
-          const canProject = projectCamera()?.allowed === true
-          if (bitmap && canProject && nav && previous && actual.preview && target.overview &&
+          const projectionAllowed = canProject(target, acceptedCamera.current)
+          if (bitmap && projectionAllowed && nav && previous && actual.preview && target.overview &&
               target.view.zoom < previous.view.zoom && !nav.history.canAdvance(previous,actual,target,target.overview)) return
-          if (bitmap && keepCompleteCameraBacking(previous,actual,canProject,
+          if (bitmap && keepCompleteCameraBacking(previous,actual,projectionAllowed,
               nav?.zooming || target.preserveZoomBasis && target.zoomInputActive,
               target,nav?.history.completeFrame,target.preserveZoomBasis)) return
           if(bitmap&&bitmapContext){
