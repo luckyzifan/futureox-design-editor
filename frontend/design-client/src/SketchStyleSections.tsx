@@ -171,7 +171,8 @@ export function SketchStyleSections({
   const toggleSection = (key: keyof typeof openSections) =>
     setOpenSections(current => ({ ...current, [key]: !current[key] }))
 
-  const supportsTints = (n.kind === 'group' || !!n.instance) && !n.spatial?.preserve3d
+  const supportsTints = ((n.kind === 'group' && !n.booleanOperation) || !!n.instance) && !n.spatial?.preserve3d
+  const tintEntries = n.instance ? n.fills.filter(entry => entry.id === 'sketch-instance-tint') : n.fills
   const indexedEffects = n.effects.map((fx, index) => ({ fx, index }))
   const shadows = indexedEffects.filter(({ fx }) => fx.kind === 'shadow')
   const innerShadows = indexedEffects.filter(({ fx }) => fx.kind === 'inner-shadow')
@@ -353,10 +354,19 @@ export function SketchStyleSections({
                 type="button"
                 aria-label={removeStacks ? (en ? 'Remove all tints' : '移除全部色调') : (en ? 'Add tint' : '添加色调')}
                 title={removeStacks ? (en ? 'Remove all tints' : '移除全部色调') : (en ? 'Add tint' : '添加色调')}
-                disabled={removeStacks ? !n.fills.length : n.fills.length >= 16}
+                disabled={removeStacks ? !tintEntries.length : (n.instance ? tintEntries.length >= 1 : n.fills.length >= 16)}
                 onClick={() => update(target => {
-                  if (removeStacks) target.fills = []
-                  else if (target.fills.length < 16) target.fills.push(paint('#007aff'))
+                  if (removeStacks) {
+                    target.fills = target.instance
+                      ? target.fills.filter(entry => entry.id !== 'sketch-instance-tint')
+                      : []
+                  } else if (target.instance) {
+                    if (!target.fills.some(entry => entry.id === 'sketch-instance-tint')) {
+                      target.fills.push({ ...paint('#007aff'), id: 'sketch-instance-tint' })
+                    }
+                  } else if (target.fills.length < 16) {
+                    target.fills.push(paint('#007aff'))
+                  }
                   clearWholeTextRunColor(target)
                 }, removeStacks ? '移除全部色调' : '添加色调')}
               >
@@ -365,7 +375,7 @@ export function SketchStyleSections({
             }
           />
           {openSections.tints && (
-            n.fills.length ? n.fills.map((tint, i) => (
+            tintEntries.length ? tintEntries.map((tint, i) => (
               <StylePropertyRow
                 key={tint.id}
                 sketch

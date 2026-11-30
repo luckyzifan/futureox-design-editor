@@ -14,7 +14,7 @@ import { applyTransformPlan } from './commands/apply-plan'
 import { canvasActions } from './canvas-action-diagnostics'
 import { validColor } from './color'
 import { clearWholeTextRunColor } from './text'
-import type { SolidFillTarget, SolidFillDraft, PropertyPreviewLease, PropertyPreviewResult, PropertyPreviewBoundary } from './property-preview'
+import type { PaintColorTarget, SolidFillTarget, SolidFillDraft, PropertyPreviewLease, PropertyPreviewResult, PropertyPreviewBoundary } from './property-preview'
 import { beginEditorAction } from './editor-action-route'
 import { CanvasAction, ActionSource, ActionOutcome, ActionReason, closeCanvasActions } from './canvas-action-diagnostics'
 import { gestureCategory, patchCategory, type OperationCategory } from './canvas-operation-diagnostics'
@@ -321,7 +321,7 @@ export class Editor {
   private transaction: (History & { placement?: CanvasMoveIntent & { document: DesignDocument }; movePreview?: {source:DesignDocument;document:DesignDocument;published:DesignDocument;key:string;parents:ParentMap;epoch:object;translation:TranslationPreviewPlan}; dropIndex?: CanvasDropIndex; placementSizing?: Map<string, DesignNode['sizing']>; flow?: { base: DesignDocument; sizing: Map<string, DesignNode['sizing']> }; previewBase?: DesignDocument; copy?: { document: DesignDocument; roots: string[]; originals: string[]; flowSizing: Map<string, DesignNode['sizing']> } }) | null = null
   private propertyPreview: {
     lease: PropertyPreviewLease; history: History; session: number; revision: number
-    targets: readonly SolidFillTarget[]; document: DesignDocument; draft: SolidFillDraft
+    targets: readonly PaintColorTarget[]; document: DesignDocument; draft: SolidFillDraft
     valid: boolean; trace: number
     settlement?: Readonly<{ document: DesignDocument; revision: number }>
   } | null = null
@@ -1012,22 +1012,23 @@ export class Editor {
     }
   }
   /** Acquire only after earlier input drafts settle; never borrow a pointer tx. */
-  acquirePropertyPreview(targets: readonly SolidFillTarget[]): PropertyPreviewLease | null {
+  acquirePropertyPreview(targets: readonly PaintColorTarget[]): PropertyPreviewLease | null {
     if (this.disposed || this.state.busy || this.transaction || !commitPendingEdits(this)) return null
     if (this.transaction || !targets.length || targets.length > 1000) return null
     const seen = new Set<string>(), parents = allParents(this.state.doc)
     for (const target of targets) {
-      if (target.kind !== 'solid-fill' || !Number.isSafeInteger(target.fillIndex) || target.fillIndex < 0 ||
-        !this.state.selection.includes(target.nodeId)) return null
-      const key = JSON.stringify([target.nodeId, target.fillIndex])
+      const index = target.kind === 'solid-fill' ? target.fillIndex : target.kind === 'solid-stroke' ? target.strokeIndex : -1
+      if (!Number.isSafeInteger(index) || index < 0 || !this.state.selection.includes(target.nodeId)) return null
+      const key = JSON.stringify([target.kind, target.nodeId, index])
       if (seen.has(key)) return null
       seen.add(key)
       let at = target.nodeId
       while (parents.has(at) && this.state.doc.nodes[at]) at = parents.get(at)!
       if (at !== this.state.page || !this.propertyTargetCurrent(this.state.doc, target)) return null
     }
+    const strokeOnly = targets.every(target => target.kind === 'solid-stroke')
     const lease = Object.freeze({}) as PropertyPreviewLease
-    const history = this.history('修改填充颜色和不透明度')
+    const history = this.history(strokeOnly ? '修改描边颜色和不透明度' : '修改填充颜色和不透明度')
     const trace = canvasActions(this).begin(CanvasAction.propertyInput, ActionSource.properties,
       { fieldFamily: 9, inputPhase: 2, targetCount: targets.length, selectionBefore: this.state.selection.length })
     this.diagnosticOperation = this.operationDiagnostics.begin(this.sessionGeneration, this.state.version, 'other', targets.length)
@@ -1036,12 +1037,25 @@ export class Editor {
       targets: targets.map(target => Object.freeze({ ...target })), document: this.state.doc, draft: {}, valid: true }
     return lease
   }
-  canEditSolidFill(target: SolidFillTarget) {
+  canEditSolidFill(target: PaintColorTarget) {
     return this.propertyTargetCurrent(this.state.doc, target)
   }
-  private propertyTargetCurrent(document: DesignDocument, target: SolidFillTarget) {
-    const n = document.nodes[target.nodeId], p = n?.fills[target.fillIndex]
-    return !!n && n.kind !== 'slice' && p?.kind === 'solid' && p.id === target.fillId &&
+  private propertyTargetPaint(document: DesignDocument, target: PaintColorTarget) {
+    const n = document.nodes[target.nodeId]
+    if (!n) return undefined
+    return target.kind === 'solid-fill' ? n.fills[target.fillIndex] : n.strokes[target.strokeIndex]?.paint
+  }
+  private propertyTargetCurrent(document: DesignDocument, target: PaintColorTarget) {
+    const n = document.nodes[target.nodeId]
+    if (!n || n.kind === 'slice') return false
+    if (target.kind === 'solid-stroke') {
+      const st = n.strokes[target.strokeIndex]
+      return st?.id === target.strokeId && st.paint.kind === 'solid' &&
+        !n.styleRefs?.strokes && !Object.keys(n.bindings ?? {}).some(path =>
+          path === 'strokes' || path === `strokes.${target.strokeIndex}` || path.startsWith(`strokes.${target.strokeIndex}.paint`))
+    }
+    const p = n.fills[target.fillIndex]
+    return p?.kind === 'solid' && p.id === target.fillId &&
       !n.styleRefs?.fills && !Object.keys(n.bindings ?? {}).some(path =>
         path === 'fills' || path === `fills.${target.fillIndex}` || path.startsWith(`fills.${target.fillIndex}.`))
   }
@@ -1074,17 +1088,21 @@ export class Editor {
     this.propertyPreviewWrite++
     try {
       const changed = owner.targets.some(target => {
-        const p = owner.history.doc.nodes[target.nodeId].fills[target.fillIndex]
+        const p = this.propertyTargetPaint(owner.history.doc, target)!
         return (draft.color !== undefined && draft.color !== p.color) || (draft.opacity !== undefined && draft.opacity !== p.opacity)
       })
       let result: ReturnType<Editor['change']> | undefined
       if (!changed) {
         this.transaction!.previewBase = undefined
         if (this.state.doc !== owner.history.doc) this.set({ doc: owner.history.doc })
-      } else result = this.change('修改填充颜色和不透明度', document => {
+      } else result = this.change(owner.history.label, document => {
         for (const target of owner.targets) {
-          const n = document.nodes[target.nodeId], p = n.fills[target.fillIndex]
-          if (draft.color !== undefined && p.color !== draft.color) { p.color = draft.color; clearWholeTextRunColor(n) }
+          const n = document.nodes[target.nodeId]
+          const p = this.propertyTargetPaint(document, target)!
+          if (draft.color !== undefined && p.color !== draft.color) {
+            p.color = draft.color
+            if (target.kind === 'solid-fill') clearWholeTextRunColor(n)
+          }
           if (draft.opacity !== undefined) p.opacity = draft.opacity
         }
       })
@@ -1113,8 +1131,8 @@ export class Editor {
     if (!owner.valid) return 'blocked'
     const matches = (document: DesignDocument) => owner.targets.every(target => {
       const n = document.nodes[target.nodeId], base = owner.history.doc.nodes[target.nodeId]
-      const p = n?.fills[target.fillIndex], original = base.fills[target.fillIndex]
-      return this.propertyTargetCurrent(document, target) &&
+      const p = this.propertyTargetPaint(document, target), original = this.propertyTargetPaint(owner.history.doc, target)
+      return !!p && !!original && this.propertyTargetCurrent(document, target) &&
         p.color === (owner.draft.color ?? original.color) && p.opacity === (owner.draft.opacity ?? original.opacity) &&
         n.opacity === base.opacity && JSON.stringify(n.bindings) === JSON.stringify(base.bindings) &&
         JSON.stringify(n.styleRefs) === JSON.stringify(base.styleRefs)

@@ -87,6 +87,7 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
       if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.getModifierState('AltGraph')) return
       if (event.code !== 'KeyU' && event.key.toLowerCase() !== 'u') return
       if (shortcutTargetOwnsKeyboard(event.target)) return
+      if (document.querySelector('.canvas[data-testid="canvas"]')) return
       event.preventDefault()
       event.stopPropagation()
       insertSketchShape('rounded-rectangle')

@@ -210,13 +210,11 @@ test('Sketch 2025.1.3 macOS menu bar exposes full groups, keeps Figma Object int
   const allowPreload = loadPreloadCommandFilter()
   try {
     await state.invoke('set-interface-locale', 'en')
-    // Default Figma layout preserves Object > Group / Ungroup only.
+    // Default Figma layout exposes Figma Desktop Object, Text, Arrange, Vector, and View menus.
     const figmaTop = state.menu.map(item => item.label).filter(Boolean)
-    assert.deepEqual(figmaTop, ['File', 'Edit', 'Object', 'Plugins', 'View', 'Automation', 'Window'])
-    assert.deepEqual(
-      state.menu.find(item => item.label === 'Object').submenu.map(item => item.label),
-      ['Group', 'Ungroup'],
-    )
+    assert.deepEqual(figmaTop, ['File', 'Edit', 'Object', 'Text', 'Arrange', 'Vector', 'Plugins', 'View', 'Automation', 'Window'])
+    const figmaObjectLabels = state.menu.find(item => item.label === 'Object').submenu.filter(item => item.label).map(item => item.label)
+    assert.ok(figmaObjectLabels.includes('Group') && figmaObjectLabels.includes('Ungroup'))
 
     // Switch to Sketch layout: full 2025.1.3 groups and submenus.
     assert.deepEqual(await state.invoke('set-interface-mode', 'sketch'), { status: 'ok' })

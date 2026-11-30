@@ -99,7 +99,7 @@ import { BufferedAutosave } from './buffered-autosave'
 import { DocumentHistoryDialog } from './DocumentHistoryDialog'
 import { ImportNotice } from './ImportNotice'
 import { dispatchEditorCommand, resolveDesktopEditorCommand, type EditorCommand } from './editor-commands'
-import { localizedToolCommands, localizedToolLabel, unavailableReason } from './tool-registry'
+import { localizedToolLabel } from './tool-registry'
 import { canvasText } from './canvas-interface-messages'
 import { fileMenuText } from './file-menu-messages'
 import { canvasMenuItems } from './canvas-menu-model'
@@ -1337,6 +1337,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       else if (name === 'duplicate-document' && uiMode === 'sketch') void desktopSession.duplicateDocument()
       else if (name === 'new') void desktopSession.replace(blank())
       else if (name === 'recover') void desktopSession.recover()
+      else if (name === 'toggle-ui') {
+        if (!modalOwnsKeyboard(document.activeElement) && !shortcutTargetOwnsKeyboard(document.activeElement)) {
+          if (uiMode === 'figma') setUiHidden(value => !value)
+          else setUiMinimized(value => !value)
+        }
+      }
       else {
         const command = resolveDesktopEditorCommand(name)
         if (command) void dispatchEditorCommand(editor, command)
@@ -1484,7 +1490,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const drawingTool = drawingTools.find(({ id }) => id === s.tool) ||
     drawingTools.find(({ id }) => id === lastDrawingTool) || drawingTools[0]
   const utilityTool = utilityTools.find(({ id }) => id === s.tool) || utilityTools.find(({ id }) => id === lastUtilityTool)!
-  const unavailableTools = localizedToolCommands(locale).filter((c) => !c.tool).filter((c, i, all) => all.findIndex((x) => x.id === c.id) === i)
   const MoveIcon = moveTool.icon, RegionIcon = regionTool.icon, ShapeIcon = shapeTool.icon, DrawingIcon = drawingTool.icon
   const UtilityIcon = utilityTool.icon
   const alignment = alignmentAvailability(editor)
@@ -1699,12 +1704,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
                 primary={{ label: utilityTool.label, title: `${utilityTool.label}${utilityTool.key ? ` (${utilityTool.key})` : ''}`, active: s.tool === utilityTool.id, onClick: () => chooseTool(utilityTool.id) }}>
                 {utilityTools.map(({ id, label, key, icon: Icon }) => (
                   <button type="button" role="menuitemradio" tabIndex={-1} key={id} aria-label={label} aria-checked={utilityTool.id === id} onClick={() => { chooseTool(id); setShowUtility(false) }}><Icon size={16} /><span>{label}</span>{key ? <kbd>{key}</kbd> : null}</button>
-                ))}
-                <strong>{toolbarText.decodedUnavailable}</strong>
-                {unavailableTools.map((c) => (
-                  <button type="button" role="menuitem" tabIndex={-1} key={c.id} disabled title={unavailableReason(c.id, locale) || undefined}>
-                    <span>{c.label} · {toolbarText.unavailable}</span>
-                  </button>
                 ))}
               </ToolPopover>
             </div>
@@ -2383,12 +2382,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         </div>
       )}
       {showAutomation && desktop?.automation && !source && !largeDocument && <NativeAutomationDialog editor={editor} desktop={desktop} onDismiss={()=>setShowAutomation(false)} onHistory={()=>setShowHistory(true)} />}
-      <footer>
+      <footer hidden={uiMode === 'figma' && !s.busy && (!s.message || s.message === '就绪' || s.message === '设计已打开')}>
         <span>
           {s.busy ? <span className="spinner" /> : <span className="footer-dot" />}
           {translateProfessional(canvasStatusLabel(operationStatusText(s.message, s.messagePresentation, locale)), locale)}
         </span>
-        <div>
+        {uiMode !== 'figma' && <div>
           {s.selection.length ? translateProfessional(`${s.selection.length} 个图层已选择`, locale) : translateProfessional('空格拖动画布 · H 平移 · V 选择', locale)}
           <span>·</span>
           <button onClick={() => editor.reorder('front')} disabled={!s.selection.length}>
@@ -2401,7 +2400,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             {translateProfessional('解除编组', locale)}
           </button>
           <HelpCircle size={13} />
-        </div>
+        </div>}
       </footer>
       {exportAsset && (
         <div className="modal-backdrop">

@@ -1,6 +1,6 @@
 import { usePropertyText } from './property-interface-messages'
 import { SolidFillColorInput } from './ColorPickerPopover'
-import type { SolidFillTarget } from './property-preview'
+import type { PaintColorTarget } from './property-preview'
 import { createInputDiagnostics, InputFamily, InputPhase } from './input-diagnostics'
 import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { Pipette } from 'lucide-react'
@@ -9,7 +9,7 @@ import { displayColorHex, validColor } from './color'
 import { PendingEditContext } from './pending-edit-context'
 import { commitPendingEdits } from './pending-edits'
 import { requestCanvasColor } from './canvas-color-picker'
-type ColorInputProps = { value: string; onChange: (value: string) => void; label: string; target?: SolidFillTarget; editableHex?: boolean }
+type ColorInputProps = { value: string; onChange: (value: string) => void; label: string; target?: PaintColorTarget; editableHex?: boolean }
 export function ColorInput(props: ColorInputProps) {
   return props.target ? <SolidFillColorInput target={props.target} value={props.value} label={props.label} /> : <LegacyColorInput {...props} />
 }

@@ -11,7 +11,16 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
+- [2026-12-01 Figma UI3 界面布局、检查器共享样式与原生菜单对照](FIGMA_UI3_LAYOUT_INSPECTOR_MENUS_20261201.zh-CN.md)
+- [2026-12-01 Sketch 2025.1.3 界面布局、组件视图与检查器对照](SKETCH_2025_UI_INSPECTOR_COMPONENTS_20261201.zh-CN.md)
+- [2026-12-01 Figma 与 Sketch 操作流、快捷键与路径工具对照](OPS_AND_SHORTCUTS_PARITY_20261201.zh-CN.md)
+- [2026-12-01 Figma 图像裁切、阴影扩散、噪点纹理、混合效果与文本装饰渲染](FIGMA_CROP_SHADOW_NOISE_TEXT_FIDELITY_20261201.zh-CN.md)
+- [2026-12-01 Sketch 径向渐进模糊、色调合成、逐角圆角与轮廓蒙版渲染](SKETCH_RADIAL_BLUR_TINTS_CORNERS_MASK_20261201.zh-CN.md)
+- [2026-12-01 Figma 四边独立描边模型、导入与渲染（Schema 38）](FIGMA_INDIVIDUAL_STROKES_20261201.zh-CN.md)
+- [2026-12-01 Electron 大型 FIG 编解码与 design-prepare FGSC 曲线包预算](ELECTRON_LARGE_FIG_RUNTIME_20261201.zh-CN.md)
+- [2026-12-01 页面驻留回收与逐页独立相机记忆](PAGE_RESIDENCY_AND_CAMERA_1506.zh-CN.md)
 - [2026-12-01 页面优先级受限驻留与连续滚轮缩放去重投射](PAGE_RESIDENCY_AND_ZOOM_COMPOSITING_20261201.zh-CN.md)
+- [2026-11-30 Figma-817 Products 组件集渲染与检查器 PNG 导出对齐](FIGMA_817_PRODUCTS_EXPORT_FIDELITY_20261130.zh-CN.md)
 - [2026-11-30 Figma 原型交互组件、覆盖层切换与 .fig 动作导入](FIGMA_PROTOTYPE_INTERACTIVE_COMPONENTS_20261130.zh-CN.md)
 - [2026-11-30 Shape Builder 主画布直接交互与描边/填色输入映射](SHAPE_BUILDER_MAIN_CANVAS_20261130.zh-CN.md)
 - [2026-11-30 Figma Draw 画笔、参数化 .fig 导入与动态描边](FIGMA_DRAW_BRUSHES_DYNAMIC_STROKE_20261130.zh-CN.md)

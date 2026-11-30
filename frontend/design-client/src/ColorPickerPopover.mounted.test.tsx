@@ -47,14 +47,14 @@ function Fixture() {
 const field = (label: string) => document.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!
 const button = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === label || b.getAttribute('aria-label') === label)!
 const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')
-test('Figma uses inline solid fill fields and retains the stroke opacity control', async () => {
+test('Figma uses inline solid fill and stroke fields', async () => {
   const border = stroke('#345678', 1)
   border.paint.opacity = .4
   editor.set({ doc: { ...editor.state.doc, nodes: { [id]: { ...editor.state.doc.nodes[id], strokes: [border] } } } })
   await act(async () => root.render(<PendingEditContext.Provider value={editor}><Inspector editor={editor} /></PendingEditContext.Provider>))
-  expect(mount.querySelector<HTMLInputElement>('.paint-inline-color')?.value).toBe('123456')
-  expect(mount.querySelector<HTMLInputElement>('.paint-inline-alpha input')?.value).toBe('60')
-  expect([...mount.querySelectorAll('.paint-opacity-trigger')].map(button => button.textContent)).toEqual(['40%'])
+  expect([...mount.querySelectorAll<HTMLInputElement>('.paint-inline-color')].map(input => input.value)).toEqual(['123456', '345678'])
+  expect([...mount.querySelectorAll<HTMLInputElement>('.paint-inline-alpha input')].map(input => input.value)).toEqual(['60', '40'])
+  expect([...mount.querySelectorAll('.paint-opacity-trigger')].map(button => button.textContent)).toEqual([])
 })
 async function type(input: HTMLInputElement, value: string) { await act(async () => { input.focus(); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value); input.dispatchEvent(new Event('input', { bubbles: true })) }) }
 test('inline fill fields commit native values with separate undo steps', async () => {

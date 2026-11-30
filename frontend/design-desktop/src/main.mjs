@@ -1481,6 +1481,7 @@ async function buildWindow() {
   })
   rebuildApplicationMenu = () => {
   const sketchMenu = interfaceMode === 'sketch' && process.platform === 'darwin'
+  const figmaMenu = interfaceMode === 'figma'
   const alignAccelerator = (value) => process.platform === 'darwin' && sketchMenu ? value : undefined
   return Menu.setApplicationMenu(
     Menu.buildFromTemplate(localizeNativeMenu([
@@ -1662,6 +1663,73 @@ async function buildWindow() {
           { label: 'Hide Layer', click: () => sendCommand('hide-selection') },
           { label: 'Lock Layer', click: () => sendCommand('lock-selection') },
         ],
+      }] : figmaMenu ? [{
+        label: 'Object',
+        submenu: [
+          { label: 'Frame Selection', accelerator: 'CmdOrCtrl+Alt+G', registerAccelerator: false, click: () => sendCommand('frame-selection') },
+          { label: 'Group', accelerator: 'CmdOrCtrl+G', click: () => sendCommand('group') },
+          { label: 'Ungroup', accelerator: 'CmdOrCtrl+Shift+G', click: () => sendCommand('ungroup') },
+          { type: 'separator' },
+          { label: 'Create Component', accelerator: 'CmdOrCtrl+Alt+K', registerAccelerator: false, click: () => sendCommand('create-component') },
+          { label: 'Detach Instance', accelerator: 'CmdOrCtrl+Alt+B', registerAccelerator: false, click: () => sendCommand('detach-instance') },
+          { label: 'Use as Mask', accelerator: 'Control+Command+M', registerAccelerator: false, click: () => sendCommand('mask-selection') },
+          { type: 'separator' },
+          { label: 'Show/Hide Selection', accelerator: 'CmdOrCtrl+Shift+H', registerAccelerator: false, click: () => sendCommand('toggle-visibility') },
+          { label: 'Lock/Unlock Selection', accelerator: 'CmdOrCtrl+Shift+L', registerAccelerator: false, click: () => sendCommand('toggle-lock') },
+          { type: 'separator' },
+          { label: 'Flip Horizontal', accelerator: 'Shift+H', registerAccelerator: false, click: () => sendCommand('flip-horizontal') },
+          { label: 'Flip Vertical', accelerator: 'Shift+V', registerAccelerator: false, click: () => sendCommand('flip-vertical') },
+          { label: 'Outline Stroke', accelerator: 'CmdOrCtrl+Shift+O', registerAccelerator: false, click: () => sendCommand('outline-stroke') },
+          {
+            label: 'Boolean Groups',
+            submenu: [
+              { label: 'Union Selection', click: () => sendCommand('boolean-union') },
+              { label: 'Subtract Selection', click: () => sendCommand('boolean-subtract') },
+              { label: 'Intersect Selection', click: () => sendCommand('boolean-intersect') },
+              { label: 'Exclude Selection', click: () => sendCommand('boolean-exclude') },
+            ],
+          },
+        ],
+      }, {
+        label: 'Text',
+        submenu: [
+          { label: 'Bold', accelerator: 'CmdOrCtrl+B', registerAccelerator: false, click: () => sendCommand('text-bold') },
+          { label: 'Italic', accelerator: 'CmdOrCtrl+I', registerAccelerator: false, click: () => sendCommand('text-italic') },
+          { label: 'Underline', accelerator: 'CmdOrCtrl+U', registerAccelerator: false, click: () => sendCommand('text-underline') },
+          { label: 'Strikethrough', accelerator: 'CmdOrCtrl+Shift+X', registerAccelerator: false, click: () => sendCommand('text-strikethrough') },
+          { type: 'separator' },
+          { label: 'Text Align Left', click: () => sendCommand('text-align-left') },
+          { label: 'Text Align Center', click: () => sendCommand('text-align-center') },
+          { label: 'Text Align Right', click: () => sendCommand('text-align-right') },
+        ],
+      }, {
+        label: 'Arrange',
+        submenu: [
+          { label: 'Bring to Front', accelerator: ']', registerAccelerator: false, click: () => sendCommand('bring-to-front') },
+          { label: 'Bring Forward', accelerator: 'CmdOrCtrl+]', registerAccelerator: false, click: () => sendCommand('bring-forward') },
+          { label: 'Send Backward', accelerator: 'CmdOrCtrl+[', registerAccelerator: false, click: () => sendCommand('send-backward') },
+          { label: 'Send to Back', accelerator: '[', registerAccelerator: false, click: () => sendCommand('send-to-back') },
+          { type: 'separator' },
+          { label: 'Align Left', accelerator: 'Alt+A', registerAccelerator: false, click: () => sendCommand('align-left') },
+          { label: 'Align Horizontal Centers', accelerator: 'Alt+H', registerAccelerator: false, click: () => sendCommand('align-horizontal-center') },
+          { label: 'Align Right', accelerator: 'Alt+D', registerAccelerator: false, click: () => sendCommand('align-right') },
+          { label: 'Align Top', accelerator: 'Alt+W', registerAccelerator: false, click: () => sendCommand('align-top') },
+          { label: 'Align Vertical Centers', accelerator: 'Alt+V', registerAccelerator: false, click: () => sendCommand('align-vertical-center') },
+          { label: 'Align Bottom', accelerator: 'Alt+S', registerAccelerator: false, click: () => sendCommand('align-bottom') },
+          { type: 'separator' },
+          { label: 'Distribute Horizontal Spacing', click: () => sendCommand('distribute-horizontal') },
+          { label: 'Distribute Vertical Spacing', click: () => sendCommand('distribute-vertical') },
+          { label: 'Tidy Up', click: () => sendCommand('tidy-up') },
+        ],
+      }, {
+        label: 'Vector',
+        submenu: [
+          { label: 'Flatten', accelerator: 'CmdOrCtrl+E', registerAccelerator: false, click: () => sendCommand('flatten') },
+          { label: 'Join Selection', click: () => sendCommand('join-paths') },
+          { label: 'Close Path', click: () => sendCommand('close-path') },
+          { type: 'separator' },
+          { label: 'Outline Stroke', click: () => sendCommand('outline-stroke') },
+        ],
       }] : [{
         label: 'Object',
         submenu: [
@@ -1696,6 +1764,14 @@ async function buildWindow() {
               }
             },
           }, { type: 'separator' }] : []),
+          ...(figmaMenu ? [
+            { label: 'Pixel Grid', accelerator: "Shift+'", registerAccelerator: false, click: () => sendCommand('toggle-pixel-grid') },
+            { label: 'Layout Grids', accelerator: 'Control+G', registerAccelerator: false, click: () => sendCommand('toggle-layout-grids') },
+            { label: 'Rulers', accelerator: 'Shift+R', registerAccelerator: false, click: () => sendCommand('toggle-rulers') },
+            { label: 'Outlines', accelerator: 'Shift+O', registerAccelerator: false, click: () => sendCommand('toggle-outlines') },
+            { label: 'Show/Hide UI', accelerator: 'CmdOrCtrl+\\', registerAccelerator: false, click: () => sendCommand('toggle-ui') },
+            { type: 'separator' },
+          ] : []),
           { label: 'Center Selection', click: () => sendCommand('center-selection') },
           ...(sketchMenu ? [
             { label: 'Previous Frame', click: () => sendCommand('zoom-previous-frame') },
@@ -1708,6 +1784,13 @@ async function buildWindow() {
             { label: 'Fit Canvas', accelerator: 'CmdOrCtrl+1', click: () => sendCommand('zoom-fit') },
             { label: 'Zoom to Selection', accelerator: 'CmdOrCtrl+2', click: () => sendCommand('zoom-selection') },
             { label: 'Toggle Pixel Grid', accelerator: 'Control+X', registerAccelerator: false, click: () => sendCommand('toggle-pixel-grid') },
+            { type: 'separator' },
+          ] : figmaMenu ? [
+            { label: 'Zoom to Fit', accelerator: 'Shift+1', registerAccelerator: false, click: () => sendCommand('zoom-fit') },
+            { label: 'Zoom to Selection', accelerator: 'Shift+2', registerAccelerator: false, click: () => sendCommand('zoom-selection') },
+            { type: 'separator' },
+            { label: 'Previous Page', click: () => sendCommand('previous-page') },
+            { label: 'Next Page', click: () => sendCommand('next-page') },
             { type: 'separator' },
           ] : []),
           { label: 'Actual Size', accelerator: 'CmdOrCtrl+0', click: () => sendCommand('zoom100') },

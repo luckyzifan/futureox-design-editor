@@ -7,6 +7,13 @@ export type SolidFillTarget = Readonly<{
   fillId: string
   fillIndex: number
 }>
+export type SolidStrokeTarget = Readonly<{
+  kind: 'solid-stroke'
+  nodeId: string
+  strokeId: string
+  strokeIndex: number
+}>
+export type PaintColorTarget = SolidFillTarget | SolidStrokeTarget
 declare const propertyPreviewCapability: unique symbol
 /** Opaque, editor-local capability. A structurally similar object grants nothing. */
 export type PropertyPreviewLease = Readonly<{ [propertyPreviewCapability]: true }>

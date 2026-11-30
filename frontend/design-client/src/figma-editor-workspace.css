@@ -1,26 +1,28 @@
-/* The design workspace shares the editor's inputs and actions, with its own chrome. */
+/* The design workspace shares the editor's inputs and actions, with Figma UI3 neutral chrome. */
 .editor-shell[data-ui-mode="figma"],
-.property-color-popover[data-ui-mode="figma"] {
-  --workspace-panel: #fcfbf7;
-  --workspace-text: #222e2b;
-  --workspace-muted: #586761;
-  --workspace-border: #dddcd2;
-  --workspace-hover: #edf1eb;
-  --workspace-field: #eeefe8;
-  --workspace-accent: #216a5e;
-  --workspace-selected: #dcebe4;
-  --workspace-selected-ink: #184c44;
-  --workspace-shadow: 0 8px 26px #24372e1c, 0 1px 4px #24372e18;
-  --rail-heading: #f4f3ec;
+.property-color-popover[data-ui-mode="figma"],
+.figma-shared-style-popover[data-ui-mode="figma"] {
+  --workspace-panel: #ffffff;
+  --workspace-text: #1e1e1e;
+  --workspace-muted: #666666;
+  --workspace-border: #e6e6e6;
+  --workspace-hover: #f5f5f5;
+  --workspace-field: #f5f5f5;
+  --workspace-accent: #0d99ff;
+  --workspace-accent-hover: #007be5;
+  --workspace-selected: #e5f4ff;
+  --workspace-selected-ink: #1e1e1e;
+  --workspace-shadow: 0 10px 30px rgba(0, 0, 0, 0.12), 0 1px 3px rgba(0, 0, 0, 0.08);
+  --rail-heading: #ffffff;
   --rail-line: var(--workspace-border);
   --inspector-field: var(--workspace-field);
-  --chrome-surface: #f4f3ec;
-  --chrome-raised: #e9ece4;
+  --chrome-surface: #ffffff;
+  --chrome-raised: #f5f5f5;
   --chrome-text: var(--workspace-text);
   --chrome-muted: var(--workspace-muted);
-  --chrome-focus: #216a5e;
-  --chrome-action: #216a5e;
-  --chrome-action-hover: #18564c;
+  --chrome-focus: #0d99ff;
+  --chrome-action: #0d99ff;
+  --chrome-action-hover: #007be5;
   --chrome-line: var(--workspace-border);
 }
 .editor-shell[data-ui-mode="figma"] > .editor-header {
@@ -30,7 +32,7 @@
   background: var(--workspace-panel);
 }
 .editor-shell[data-ui-mode="figma"] .workspace-rail {
-  background: #eeeee5;
+  background: #f5f5f5;
   border-color: var(--workspace-border);
 }
 .editor-shell[data-ui-mode="figma"] .workspace-rail button {
@@ -212,7 +214,7 @@
 .editor-shell[data-ui-mode="figma"] .properties-tab-buttons > [aria-selected="true"] {
   background: var(--workspace-panel);
   color: var(--workspace-selected-ink);
-  box-shadow: 0 1px 3px #24372e24;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
 }
 .editor-shell[data-ui-mode="figma"] .properties-zoom details > summary {
   color: var(--workspace-text);
@@ -306,17 +308,17 @@
   background: var(--rail-heading);
 }
 .editor-shell[data-ui-mode="figma"] .figma-workspace-tools.floating-toolbar {
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   justify-content: center;
   height: auto;
   gap: 5px;
-  border-radius: 10px;
-  background: #f5f4eb;
+  border-radius: 12px;
+  background: #ffffff;
   border-color: var(--workspace-border);
   box-shadow: var(--workspace-shadow);
 }
 .editor-shell[data-ui-mode="figma"] .figma-workspace-tools > .tool-group {
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   justify-content: center;
   min-width: 0;
   max-width: 100%;
@@ -329,7 +331,7 @@
   :is(.tool-group > button, .tool-popover > button, .figma-toolbelt-mode > button):is(.active, [aria-pressed="true"], [aria-expanded="true"], [aria-checked="true"]) {
   background: var(--workspace-selected);
   color: var(--workspace-selected-ink);
-  box-shadow: inset 0 0 0 1px #9bbfb0;
+  box-shadow: inset 0 0 0 1px rgba(13, 153, 255, 0.35);
 }
 
 .property-color-popover[data-ui-mode="figma"] {
@@ -347,17 +349,17 @@
 }
 
 .canvas-context-menu[data-ui-mode="figma"] {
-  --context-menu-surface: #233632;
-  --context-menu-text: #f6f5ec;
-  --context-menu-highlight: #3d6157;
-  border-color: #47615a;
+  --context-menu-surface: #1e1e1e;
+  --context-menu-text: #ffffff;
+  --context-menu-highlight: #0d99ff;
+  border-color: #383838;
   border-radius: 8px;
 }
 .canvas-context-menu[data-ui-mode="figma"] button[aria-expanded="true"] {
   background: var(--context-menu-highlight);
-  color: #fffdf3;
+  color: #ffffff;
 }
-.canvas-context-menu[data-ui-mode="figma"] kbd { color: #bfcfc6; }
+.canvas-context-menu[data-ui-mode="figma"] kbd { color: #b3b3b3; }
 .canvas-context-submenu { z-index: 901; }
 
 .editor-shell[data-ui-mode="figma"] .paint-color-row[data-inline-solid] {
@@ -399,4 +401,276 @@
   width: 72px;
   min-width: 72px;
   font-variant-numeric: tabular-nums;
+}
+.editor-shell[data-ui-mode="figma"] > footer[hidden] {
+  display: none !important;
+}
+
+/* AssetsPanel Component Set grouping & miniature preview cards */
+.component-set-group {
+  border: 1px dashed #9747ff66;
+  border-radius: 8px;
+  background: var(--workspace-panel);
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.component-set-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  min-height: 28px;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--workspace-text);
+  font-size: 11px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.component-set-header:hover {
+  background: var(--workspace-hover);
+}
+.component-set-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.component-variant-badge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #f5edff;
+  color: #7c2ae8;
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.component-set-variants {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+.editor-shell[data-ui-mode="figma"] .component-asset.has-preview {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+}
+.component-set-variants .component-asset.has-preview {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+  padding: 6px;
+}
+.component-asset-preview {
+  flex: 0 0 40px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border-radius: 5px;
+  background: var(--workspace-field);
+  border: 1px solid var(--workspace-border);
+  overflow: hidden;
+}
+.component-set-variants .component-asset-preview {
+  flex: none;
+  width: 100%;
+  height: 38px;
+}
+.component-asset-preview svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.component-asset-meta {
+  min-width: 0;
+  flex: 1;
+}
+
+/* Inspector quick actions, 4-dot shared style picker & 2-axis padding toggle */
+.inspector-heading-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.editor-shell[data-ui-mode="figma"] .inspector [data-property-section="effects"] {
+  position: relative;
+}
+.editor-shell[data-ui-mode="figma"] .effects-shared-style-slot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  margin-top: 4px;
+}
+.figma-shared-style-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+}
+.figma-shared-style-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 112px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--workspace-selected);
+  color: var(--workspace-selected-ink);
+  font-size: 10px;
+  font-weight: 500;
+}
+.figma-shared-style-pill > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.figma-shared-style-popover {
+  position: fixed;
+  z-index: 920;
+  width: 236px;
+  padding: 8px;
+  border: 1px solid var(--workspace-border);
+  border-radius: 8px;
+  background: var(--workspace-panel);
+  color: var(--workspace-text);
+  box-shadow: var(--workspace-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 11px;
+}
+.figma-shared-style-popover input {
+  width: 100%;
+  box-sizing: border-box;
+  height: 26px;
+  padding: 0 7px;
+  border: 1px solid var(--workspace-border);
+  border-radius: 5px;
+  background: var(--workspace-field);
+  color: var(--workspace-text);
+  font-size: 11px;
+}
+.figma-shared-style-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 168px;
+  overflow-y: auto;
+}
+.figma-shared-style-option {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-height: 26px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--workspace-text);
+  text-align: left;
+  cursor: pointer;
+}
+.figma-shared-style-option:hover,
+.figma-shared-style-option[aria-selected="true"] {
+  background: var(--workspace-selected);
+}
+.figma-shared-style-swatch {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 1px solid rgba(0, 0, 0, 0.14);
+  flex: none;
+}
+.figma-shared-style-create {
+  display: flex;
+  gap: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--workspace-border);
+}
+.figma-shared-style-create button {
+  flex: none;
+  height: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 5px;
+  background: var(--workspace-accent);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.figma-shared-style-create button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.layout-padding-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin: 6px 0 4px;
+}
+.layout-padding-heading h4 {
+  margin: 0;
+}
+.layout-padding-toggle {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 5px;
+}
+.layout-padding-toggle[aria-pressed="true"] {
+  background: var(--workspace-selected);
+  color: var(--workspace-selected-ink);
+}
+.multi-boolean-popover {
+  position: relative;
+  display: inline-flex;
+}
+.multi-boolean-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 910;
+  min-width: 136px;
+  padding: 4px;
+  border: 1px solid var(--workspace-border);
+  border-radius: 8px;
+  background: #1e1e1e;
+  color: #ffffff;
+  box-shadow: var(--workspace-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.multi-boolean-menu button {
+  display: flex !important;
+  align-items: center;
+  justify-content: flex-start;
+  width: 100% !important;
+  height: 26px !important;
+  padding: 0 8px !important;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #ffffff;
+  font-size: 11px;
+  text-align: left;
+}
+.multi-boolean-menu button:hover {
+  background: #0d99ff;
+  color: #ffffff;
 }
