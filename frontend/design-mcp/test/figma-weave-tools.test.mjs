@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { PassThrough } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
 import { DesignMcpServer, PROTOCOL_VERSION } from '../src/server.mjs'
+import { OperationBackend } from '../src/operation-backend.mjs'
 import { startLoopbackFigmaMcp } from '../src/figma-http.mjs'
 import { FIGMA_MCP_GAPS, FIGMA_MCP_TOOLS, FigmaFacade } from '../src/figma-facade.mjs'
 import {
@@ -67,8 +68,17 @@ test('weave schemas follow the public parameter list without inventing fileKey',
   assert.deepEqual(Object.keys(byName('weave_run_tool').inputSchema.properties).sort(), ['acknowledgedCost', 'inputs', 'numberOfRuns', 'recipeId', 'sessionId', 'version'])
   assert.equal(byName('weave_run_tool').inputSchema.properties.numberOfRuns.minimum, 1)
   assert.equal(byName('weave_run_tool').inputSchema.properties.numberOfRuns.maximum, 10)
-  assert.equal(byName('weave_get_tool_inputs').inputSchema.properties.version.pattern, undefined)
-  assert.doesNotMatch(byName('weave_get_tool_inputs').inputSchema.properties.version.description, /40-character/)
+  const version = byName('weave_get_tool_inputs').inputSchema.properties.version
+  assert.equal(version.type, 'integer')
+  assert.equal(version.minimum, Number.MIN_SAFE_INTEGER)
+  assert.equal(version.maximum, Number.MAX_SAFE_INTEGER)
+  assert.equal(version.pattern, undefined)
+  assert.doesNotMatch(version.description, /40-character/)
+  assert.match(version.description, /Omit for the latest/)
+  assert.equal(byName('weave_get_tool_inputs').inputSchema.additionalProperties, false)
+  assert.equal(byName('weave_get_tool_inputs').inputSchema.properties.recipeId.minLength, 1)
+  assert.equal(byName('weave_get_tool_inputs').inputSchema.properties.recipeId.maxLength, 256)
+  assert.match(byName('weave_get_tool_inputs').description, /does not contact Figma or Weave/)
   assert.equal(byName('weave_run_tool').inputSchema.properties.inputs.items.additionalProperties, true)
   assert.deepEqual(byName('weave_run_tool').inputSchema.properties.inputs.items.required, ['nodeId', 'value'])
   assert.deepEqual(Object.keys(byName('create_session').inputSchema.properties), ['fileKey', 'description'])
@@ -78,7 +88,7 @@ test('weave schemas follow the public parameter list without inventing fileKey',
   assert.equal(byName('create_session').inputSchema.properties.sessionId, undefined)
   for (const name of FIGMA_WEAVE_TOOL_NAMES) {
     assert.equal(byName(name).inputSchema.properties.fileKey, undefined, name)
-    assert.equal(byName(name).inputSchema.additionalProperties, true, name)
+    assert.equal(byName(name).inputSchema.additionalProperties, name !== 'weave_get_tool_inputs', name)
   }
   assert.deepEqual(Object.keys(byName('create_branch').inputSchema.properties).sort(), ['fileKey', 'sessionId'])
   // The public page lists parameter names, not a connected JSON schema, and
@@ -106,7 +116,7 @@ test('every read-only session lists the compatibility names after the base six',
 
 test('weave names return the documented typed error and never call the Design API', async () => {
   const { api, calls } = facade()
-  for (const name of [...FIGMA_WEAVE_TOOL_NAMES, 'weave_request_report']) {
+  for (const name of [...FIGMA_WEAVE_TOOL_NAMES, 'weave_request_report'].filter(name => name !== 'weave_get_tool_inputs')) {
     const response = await api.callTool(name, {})
     assert.equal(response.ok, false, name)
     assert.equal(response.method, name)
@@ -117,6 +127,55 @@ test('weave names return the documented typed error and never call the Design AP
     assert.equal(typeof response.error.details.capability, 'string')
     assert.equal('result' in response, false, name)
   }
+  assert.deepEqual(calls, [])
+})
+
+test('weave_get_tool_inputs validates the connected call shape and does not resolve a recipe', async () => {
+  const { api, calls } = facade({ localSessionId: 'desktop-grant-1' })
+  const listed = api.listTools().find(entry => entry.name === 'weave_get_tool_inputs')
+  assert.equal(listed.inputSchema.properties.version.type, 'integer')
+  assert.equal(listed.inputSchema.additionalProperties, false)
+  const accepted = [
+    { recipeId: 'recipe-1', version: 3 },
+    { recipeId: 'recipe-1' },
+    { recipeId: 'recipe-1', version: 0 },
+    { recipeId: 'recipe-1', version: -1 },
+    { recipeId: 'recipe-1', version: Number.MAX_SAFE_INTEGER },
+    { recipeId: 'a'.repeat(256), version: Number.MIN_SAFE_INTEGER },
+    { recipeId: 'recipe-1', sessionId: 'desktop-grant-1' },
+  ]
+  for (const args of accepted) {
+    const response = await api.callTool('weave_get_tool_inputs', args)
+    assert.equal(response.ok, false)
+    assert.equal(response.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
+    assert.equal(response.error.details.resolved, false)
+    assert.equal(response.error.details.version, args.version === undefined ? null : args.version)
+    assert.match(response.error.message, /not resolved/)
+    assert.equal('result' in response, false)
+  }
+  const rejected = [
+    [{}, /recipeId is required/],
+    [{ version: 3 }, /recipeId is required/],
+    [{ recipeId: '' }, /1 to 256/],
+    [{ recipeId: 'a'.repeat(257) }, /at most 256/],
+    [{ recipeId: 12 }, /recipeId must be a string/],
+    [{ recipeId: 'recipe-1', version: '3' }, /version must be an integer/],
+    [{ recipeId: 'recipe-1', version: 'latest' }, /version must be an integer/],
+    [{ recipeId: 'recipe-1', version: 1.5 }, /version must be an integer/],
+    [{ recipeId: 'recipe-1', version: null }, /version must be an integer/],
+    [{ recipeId: 'recipe-1', fileKey: 'ignored' }, /Unknown arguments: fileKey/],
+  ]
+  for (const [args, pattern] of rejected) {
+    const response = await api.callTool('weave_get_tool_inputs', args)
+    assert.equal(response.error.code, 'invalid_params')
+    assert.match(response.error.message, pattern)
+    assert.equal(response.error.details, undefined)
+  }
+  const wrongSession = await api.callTool('weave_get_tool_inputs', { recipeId: 'recipe-1', sessionId: 'other-session' })
+  assert.equal(wrongSession.error.code, 'invalid_local_session')
+  const neighbor = await api.callTool('weave_list_tools', {})
+  assert.equal(neighbor.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
+  assert.equal(neighbor.error.details.resolved, undefined)
   assert.deepEqual(calls, [])
 })
 
@@ -199,7 +258,9 @@ test('the gaps table records each compatibility boundary', () => {
   const gap = (id) => FIGMA_MCP_GAPS.find(entry => entry.id === id)
   assert.deepEqual(FIGMA_MCP_GAPS.filter(entry => ['weave_recipes', 'weave_models', 'weave_request_report', 'create_session', 'create_branch'].includes(entry.id)).map(entry => entry.id),
     ['weave_recipes', 'weave_models', 'weave_request_report', 'create_session', 'create_branch'])
-  assert.match(gap('weave_recipes').tool, /weave_list_tools/)
+  assert.match(gap('weave_recipes').tool, /weave_get_tool_inputs/)
+  assert.match(gap('weave_recipes').detail, /safe-integer version/)
+  assert.match(gap('weave_recipes').detail, /resolved false/)
   assert.equal(gap('weave_models').status, 'unsupported')
   assert.equal(gap('create_session').status, 'partial')
   assert.match(gap('create_branch').detail, /Connected Figma server only/)
@@ -219,14 +280,28 @@ test('tools/list over MCP advertises the names and tools/call returns isError wi
   await wait(1)
   send({ jsonrpc: '2.0', method: 'notifications/initialized' })
   send({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
-  const listed = (await wait(2)).result.tools.map(tool => tool.name)
+  const listMessage = await wait(2)
+  const listed = listMessage.result.tools.map(tool => tool.name)
   for (const name of COMPATIBILITY_NAMES) assert.ok(listed.includes(name), name)
   send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'weave_list_tools', arguments: {} } })
   const weave = await wait(3)
   assert.equal(weave.result.isError, true)
   assert.equal(weave.result.structuredContent.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
-  send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'create_session', arguments: {} } })
-  const session = await wait(4)
+  const advertised = listMessage.result.tools.find(tool => tool.name === 'weave_get_tool_inputs')
+  assert.equal(advertised.inputSchema.properties.version.type, 'integer')
+  assert.equal(advertised.inputSchema.additionalProperties, false)
+  send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'weave_get_tool_inputs', arguments: { recipeId: 'recipe-1', version: 3 } } })
+  const inputs = await wait(4)
+  assert.equal(inputs.result.isError, true)
+  assert.equal(inputs.result.structuredContent.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
+  assert.equal(inputs.result.structuredContent.error.details.resolved, false)
+  assert.equal(inputs.result.structuredContent.error.details.version, 3)
+  send({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'weave_get_tool_inputs', arguments: {} } })
+  const missing = await wait(5)
+  assert.equal(missing.result.isError, true)
+  assert.equal(missing.result.structuredContent.error.code, 'invalid_params')
+  send({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'create_session', arguments: {} } })
+  const session = await wait(6)
   assert.equal(session.result.isError, false)
   assert.equal(session.result.structuredContent.result.sessionId, 'stdio-grant-1')
   assert.deepEqual(calls.map(call => call.method), ['document.get'])
@@ -249,8 +324,12 @@ test('the loopback HTTP entry lists the names and create_session returns its MCP
   assert.ok(mcpSessionId)
   const headers = { 'mcp-session-id': mcpSessionId, 'mcp-protocol-version': (await init.json()).result.protocolVersion }
   assert.equal((await post({ jsonrpc: '2.0', method: 'notifications/initialized' }, headers)).status, 202)
-  const listed = (await (await post({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }, headers)).json()).result.tools.map(tool => tool.name)
+  const listBody = await (await post({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }, headers)).json()
+  const listed = listBody.result.tools.map(tool => tool.name)
   for (const name of COMPATIBILITY_NAMES) assert.ok(listed.includes(name), name)
+  const advertised = listBody.result.tools.find(tool => tool.name === 'weave_get_tool_inputs')
+  assert.equal(advertised.inputSchema.properties.version.type, 'integer')
+  assert.equal(advertised.inputSchema.additionalProperties, false)
   const weave = (await (await post({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'weave_list_tools', arguments: {} } }, headers)).json()).result
   assert.equal(weave.isError, true)
   assert.equal(weave.structuredContent.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
@@ -259,5 +338,30 @@ test('the loopback HTTP entry lists the names and create_session returns its MCP
   assert.equal(session.structuredContent.result.sessionId, mcpSessionId)
   const selection = (await (await post({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'get_selection', arguments: { sessionId: mcpSessionId } } }, headers)).json()).result
   assert.equal(selection.isError, false)
+  const inputs = (await (await post({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'weave_get_tool_inputs', arguments: { recipeId: 'recipe-1', version: 3, sessionId: mcpSessionId } } }, headers)).json()).result
+  assert.equal(inputs.isError, true)
+  assert.equal(inputs.structuredContent.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
+  assert.equal(inputs.structuredContent.error.details.resolved, false)
+  assert.equal(inputs.structuredContent.error.details.version, 3)
+  const missing = (await (await post({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'weave_get_tool_inputs', arguments: { sessionId: mcpSessionId } } }, headers)).json()).result
+  assert.equal(missing.isError, true)
+  assert.equal(missing.structuredContent.error.code, 'invalid_params')
   assert.deepEqual(calls.filter(call => call.method === 'document.get').length, 1)
+})
+
+test('the native design catalog does not gain a weave_get_tool_inputs alias', () => {
+  const backend = new OperationBackend({
+    capabilities: {
+      version: 1,
+      methods: [
+        { name: 'document.get', description: 'Read the document', mutates: false, inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
+        { name: 'node.update', description: 'Update a node', mutates: true, inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false } },
+      ],
+    },
+    execute: async () => ({ ok: true }),
+    scope: 'write',
+  })
+  const names = backend.listTools().map(tool => tool.name)
+  assert.deepEqual(names, ['design_document_get', 'design_node_update'])
+  assert.equal(names.includes('weave_get_tool_inputs'), false)
 })

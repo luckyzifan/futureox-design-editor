@@ -8,9 +8,16 @@
  * and every call answers with an explicit typed result.
  *
  * Weave tool inputs follow the public tools-and-prompts parameter list.
- * That page names the fields and the numberOfRuns range; it does not publish
- * the connected server's JSON schema. Arguments are advertised for client
- * planning and are not validated or interpreted here.
+ * That page names the fields and the numberOfRuns range. It does not publish
+ * the connected server's JSON schema. The other Weave names advertise those
+ * fields and do not validate or interpret them.
+ *
+ * weave_get_tool_inputs is the exception. A client that already calls it sends
+ * recipeId and an optional integer version. This module checks that shape,
+ * rejects unknown fields, and then returns unsupported_remote_capability.
+ * It does not resolve a recipe, invent inputs, or contact Weave. sessionId
+ * remains a Futureox transport assertion, so the schema is not a drop-in copy
+ * of the connected server.
  *
  * create_session is the one supported mapping: it returns the active local
  * automation transport session, which is exactly the value the facade accepts
@@ -64,10 +71,13 @@ export const FIGMA_COMPATIBILITY_TOOLS = Object.freeze([
   tool('weave_list_tools', 'Compatibility name for the Figma Weave workflow catalog. Futureox has no Weave account or hosted recipe catalog, so the call returns unsupported_remote_capability and makes no remote request. The public search argument is advertised and not interpreted. Read the local document with get_metadata instead.', {
     search: { type: 'string', maxLength: 512, description: 'Public catalog search text. Advertised and not interpreted.' },
   }, [], { additionalProperties: true }),
-  tool('weave_get_tool_inputs', 'Compatibility name for one Figma Weave recipe input contract. Futureox has no Weave recipe catalog, so the call returns unsupported_remote_capability. recipeId and version are advertised from the public tools page and are not interpreted. The local editing schema is advertised on use_figma.', {
-    recipeId: { type: 'string', minLength: 1, maxLength: 256, description: 'Public Weave tool id. Advertised and not interpreted.' },
-    version: { type: 'string', minLength: 1, maxLength: 128, description: 'Public tool version. The Figma service defaults it to latest. Not interpreted.' },
-  }, ['recipeId'], { additionalProperties: true }),
+  tool('weave_get_tool_inputs', 'Compatibility name for one Figma Weave recipe input contract. Accepts the call shape a client already sends: required recipeId and an optional integer version. Futureox has no Weave recipe catalog, so a well-formed call returns unsupported_remote_capability and does not invent inputs, defaults, enums, ranges, outputs, or a version lock. recipeId is 1 to 256 characters. version, when present, is a safe integer; omit it to ask for the latest. Unknown fields are rejected. sessionId is a Futureox transport assertion, not a Weave field, and this call does not contact Figma or Weave.', {
+    recipeId: { type: 'string', minLength: 1, maxLength: 256, description: 'Weave tool id the client already has. Required here. Accepted and not resolved; this session has no recipe catalog.' },
+    version: {
+      type: 'integer', minimum: Number.MIN_SAFE_INTEGER, maximum: Number.MAX_SAFE_INTEGER,
+      description: 'Integer tool version. Omit for the latest. Not a commit SHA and not the string "latest". Accepted and not resolved.',
+    },
+  }, ['recipeId'], { additionalProperties: false }),
   tool('weave_upload_asset', 'Compatibility name for a Figma Weave asset upload ticket. The public tools page lists recipeId. Futureox has no remote asset store, so the call returns unsupported_remote_capability and issues no upload URL or token. recipeId is advertised and not interpreted. Import local images or SVG in the app; the design_* catalog also exposes svg.import.', {
     recipeId: { type: 'string', minLength: 1, maxLength: 256, description: 'Public Weave tool id the file would be for. Advertised and not interpreted.' },
   }, ['recipeId'], { additionalProperties: true }),
@@ -113,7 +123,7 @@ export const FIGMA_WEAVE_TOOL_NAMES = Object.freeze(FIGMA_COMPATIBILITY_TOOLS
 export const FIGMA_COMPATIBILITY_GAPS = Object.freeze([
   {
     id: 'weave_recipes', tool: 'weave_list_tools, weave_get_tool_inputs, weave_run_tool, weave_get_tool_run_output, weave_cancel_tool_run, weave_upload_asset', status: 'unsupported',
-    detail: 'Listed by name for Figma clients. Public parameters are advertised, including recipeId on weave_upload_asset and numberOfRuns 1–10 on weave_run_tool, and are not interpreted. Every call returns unsupported_remote_capability and contacts no service. This document session exposes no Weave account, credits, hosted recipes, upload tickets, or job state.',
+    detail: 'Listed by name for Figma clients. Public parameters are advertised, including recipeId on weave_upload_asset and numberOfRuns 1–10 on weave_run_tool, and are not interpreted, except weave_get_tool_inputs. That name validates a required recipeId, an optional safe-integer version, and rejects unknown fields. A well-formed call still returns unsupported_remote_capability with resolved false and contacts no service. This document session exposes no Weave account, credits, hosted recipes, upload tickets, or job state.',
   },
   {
     id: 'weave_models', tool: 'weave_find_model, weave_run_model, weave_get_model_run_output', status: 'unsupported',
@@ -135,7 +145,7 @@ export const FIGMA_COMPATIBILITY_GAPS = Object.freeze([
 
 const UNSUPPORTED = {
   weave_list_tools: { capability: 'figma.weave.catalog', hint: 'Read the local document with get_metadata and get_variable_defs.' },
-  weave_get_tool_inputs: { capability: 'figma.weave.catalog', hint: 'The local editing schema is advertised on use_figma.' },
+  weave_get_tool_inputs: { capability: 'figma.weave.catalog', hint: 'No input contract was returned. recipeId and version were not resolved. use_figma is the local editing surface and is not a Weave tool.' },
   weave_upload_asset: { capability: 'figma.weave.assets', hint: 'Import images or SVG in the app, or use svg.import on the design_* catalog; use_figma creates local nodes.' },
   weave_run_tool: { capability: 'figma.weave.recipes', hint: 'Nothing was queued. Use use_figma for local edits.' },
   weave_get_tool_run_output: { capability: 'figma.weave.recipes', hint: 'This session has no Weave run to report on.' },
@@ -180,12 +190,49 @@ async function createSession(args, sessionId, call) {
   }
 }
 
+/** Check weave_get_tool_inputs against the schema advertised in tools/list.
+ * The MCP server does not enforce inputSchema, so this is the check a client
+ * hits. It accepts the connected call shape and rejects anything else before
+ * the catalog boundary, without reading a recipe. */
+function weaveGetToolInputsProblem(args) {
+  const definition = COMPATIBILITY.get('weave_get_tool_inputs')
+  if (!isRecord(args)) return 'Tool arguments must be an object'
+  const properties = definition.inputSchema.properties
+  const extra = Object.keys(args).filter(key => !Object.hasOwn(properties, key))
+  if (extra.length) return `Unknown arguments: ${extra.join(', ')}`
+  for (const key of definition.inputSchema.required) if (args[key] === undefined) return `${key} is required`
+  for (const [key, schema] of Object.entries(properties)) {
+    if (args[key] === undefined) continue
+    if (schema.type === 'string') {
+      if (typeof args[key] !== 'string') return `${key} must be a string`
+      if (schema.minLength !== undefined && args[key].length < schema.minLength) return `${key} must be a string of ${schema.minLength} to ${schema.maxLength} characters`
+      if (schema.maxLength !== undefined && args[key].length > schema.maxLength) return `${key} must be a string of at most ${schema.maxLength} characters`
+      continue
+    }
+    if (schema.type === 'integer') {
+      if (!Number.isSafeInteger(args[key]) || args[key] < schema.minimum || args[key] > schema.maximum) {
+        return `${key} must be an integer from ${schema.minimum} to ${schema.maximum}; omit it to ask for the latest`
+      }
+    }
+  }
+  return null
+}
+
 /** Resolve one compatibility name. Unsupported names answer with a typed error
  * before any Design API read, so a client never mistakes an empty or invented
  * result for a real Weave, model, report, or branch outcome. */
 export async function callCompatibilityTool({ name, args = {}, sessionId, call }) {
   if (!isCompatibilityTool(name)) return failure(name, 'unknown_tool', `Unknown Figma-shaped tool ${name}`)
   if (name === 'create_session') return createSession(args, sessionId, call)
+  if (name === 'weave_get_tool_inputs') {
+    const problem = weaveGetToolInputsProblem(args)
+    if (problem) return failure(name, 'invalid_params', problem)
+    const boundary = UNSUPPORTED[name]
+    return failure(name, UNSUPPORTED_REMOTE_CAPABILITY, `${name} was not executed. ${WEAVE_BOUNDARY} ${boundary.hint}`, {
+      capability: boundary.capability, docs: FIGMA_COMPATIBILITY_DOC,
+      resolved: false, version: Object.hasOwn(args, 'version') ? args.version : null,
+    })
+  }
   const boundary = UNSUPPORTED[name]
   return failure(name, UNSUPPORTED_REMOTE_CAPABILITY, `${name} was not executed. ${WEAVE_BOUNDARY} ${boundary.hint}`, {
     capability: boundary.capability, docs: FIGMA_COMPATIBILITY_DOC,
