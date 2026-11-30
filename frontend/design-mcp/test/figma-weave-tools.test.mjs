@@ -78,12 +78,13 @@ test('weave schemas follow the public parameter list without inventing fileKey',
   assert.equal(byName('create_session').inputSchema.properties.sessionId, undefined)
   for (const name of FIGMA_WEAVE_TOOL_NAMES) {
     assert.equal(byName(name).inputSchema.properties.fileKey, undefined, name)
-    assert.equal(byName(name).inputSchema.additionalProperties, true, name)
+    assert.equal(byName(name).inputSchema.additionalProperties, name === 'weave_cancel_tool_run' ? false : true, name)
   }
   assert.deepEqual(Object.keys(byName('create_branch').inputSchema.properties).sort(), ['fileKey', 'sessionId'])
   // The public page lists parameter names, not a connected JSON schema, and
   // the three connected-only names are not in that index. Unknown arguments
   // stay accepted so a discovery client is not rejected over an uncopied field.
+  // weave_cancel_tool_run is closed: its connected schema was measured.
   assert.equal(byName('weave_request_report').inputSchema.additionalProperties, true)
   assert.equal(byName('create_branch').inputSchema.additionalProperties, true)
   assert.match(byName('weave_request_report').description, /not in the public tools-and-prompts index/)
@@ -106,7 +107,7 @@ test('every read-only session lists the compatibility names after the base six',
 
 test('weave names return the documented typed error and never call the Design API', async () => {
   const { api, calls } = facade()
-  for (const name of [...FIGMA_WEAVE_TOOL_NAMES, 'weave_request_report']) {
+  for (const name of [...FIGMA_WEAVE_TOOL_NAMES, 'weave_request_report'].filter(name => name !== 'weave_cancel_tool_run')) {
     const response = await api.callTool(name, {})
     assert.equal(response.ok, false, name)
     assert.equal(response.method, name)
@@ -117,6 +118,61 @@ test('weave names return the documented typed error and never call the Design AP
     assert.equal(typeof response.error.details.capability, 'string')
     assert.equal('result' in response, false, name)
   }
+  assert.deepEqual(calls, [])
+})
+
+test('weave_cancel_tool_run accepts the connected argument shape and cancels nothing', async () => {
+  const cancel = byName('weave_cancel_tool_run')
+  assert.equal(cancel.inputSchema.additionalProperties, false)
+  assert.deepEqual(cancel.inputSchema.required, ['recipeId'])
+  assert.deepEqual(Object.keys(cancel.inputSchema.properties), ['recipeId', 'runIds', 'sessionId'])
+  assert.deepEqual(cancel.inputSchema.properties.recipeId, {
+    type: 'string',
+    description: 'The id of the Weave tool whose runs to cancel (from weave_list_tools). Futureox does not look up a catalog.',
+  })
+  assert.equal(cancel.inputSchema.properties.recipeId.minLength, undefined)
+  assert.equal(cancel.inputSchema.properties.recipeId.maxLength, undefined)
+  assert.deepEqual(cancel.inputSchema.properties.runIds, {
+    type: 'array', minItems: 1, items: { type: 'string' },
+    description: 'The run ids to cancel (from weave_run_tool). Omit to address every current run of that tool. Futureox cancels nothing.',
+  })
+  assert.equal(cancel.annotations.readOnlyHint, true)
+  assert.match(cancel.description, /cancels nothing/)
+  const longId = 'r'.repeat(257)
+  const { api, calls } = facade({ localSessionId: 'local-session' })
+  const accepted = [
+    ['one run', { recipeId: 'recipe-1', runIds: ['run-1'] }],
+    ['omit runs', { recipeId: 'recipe-1' }],
+    ['empty recipe id', { recipeId: '' }],
+    ['long recipe id', { recipeId: longId }],
+    ['many runs', { recipeId: 'recipe-1', runIds: Array.from({ length: 101 }, (_, index) => `run-${index}`) }],
+    ['long run id', { recipeId: 'recipe-1', runIds: [longId] }],
+    ['local session', { recipeId: 'recipe-1', sessionId: 'local-session' }],
+  ]
+  for (const [label, args] of accepted) {
+    const response = await api.callTool('weave_cancel_tool_run', args)
+    assert.equal(response.error.code, UNSUPPORTED_REMOTE_CAPABILITY, label)
+    assert.match(response.error.message, /cancels nothing|no Weave run to cancel/)
+    assert.equal(response.error.details.capability, 'figma.weave.recipes', label)
+    assert.equal('result' in response, false, label)
+  }
+  const rejected = [
+    [{}, /recipeId is required/],
+    [{ runIds: ['run-1'] }, /recipeId is required/],
+    [{ recipeId: 1 }, /recipeId must be a string/],
+    [{ recipeId: 'recipe-1', runIds: [] }, /at least 1 item/],
+    [{ recipeId: 'recipe-1', runIds: 'run-1' }, /runIds must be an array/],
+    [{ recipeId: 'recipe-1', runIds: [1] }, /runIds\[0\] must be a string/],
+    [{ recipeId: 'recipe-1', note: 'later' }, /Unknown arguments: note/],
+  ]
+  for (const [args, pattern] of rejected) {
+    const response = await api.callTool('weave_cancel_tool_run', args)
+    assert.equal(response.error.code, 'invalid_params')
+    assert.match(response.error.message, pattern)
+    assert.equal(response.error.details, undefined)
+  }
+  const wrongSession = await api.callTool('weave_cancel_tool_run', { recipeId: 'recipe-1', sessionId: 'other' })
+  assert.equal(wrongSession.error.code, 'invalid_local_session')
   assert.deepEqual(calls, [])
 })
 
@@ -219,8 +275,14 @@ test('tools/list over MCP advertises the names and tools/call returns isError wi
   await wait(1)
   send({ jsonrpc: '2.0', method: 'notifications/initialized' })
   send({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
-  const listed = (await wait(2)).result.tools.map(tool => tool.name)
+  const tools = (await wait(2)).result.tools
+  const listed = tools.map(tool => tool.name)
   for (const name of COMPATIBILITY_NAMES) assert.ok(listed.includes(name), name)
+  const cancel = tools.find(tool => tool.name === 'weave_cancel_tool_run')
+  assert.equal(cancel.inputSchema.additionalProperties, false)
+  assert.equal(cancel.inputSchema.properties.runIds.minItems, 1)
+  assert.equal(cancel.inputSchema.properties.runIds.maxItems, undefined)
+  assert.equal(cancel.inputSchema.properties.recipeId.maxLength, undefined)
   send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'weave_list_tools', arguments: {} } })
   const weave = await wait(3)
   assert.equal(weave.result.isError, true)
@@ -229,6 +291,14 @@ test('tools/list over MCP advertises the names and tools/call returns isError wi
   const session = await wait(4)
   assert.equal(session.result.isError, false)
   assert.equal(session.result.structuredContent.result.sessionId, 'stdio-grant-1')
+  send({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'weave_cancel_tool_run', arguments: { recipeId: 'r'.repeat(257), runIds: ['run-1'] } } })
+  const cancelled = await wait(5)
+  assert.equal(cancelled.result.isError, true)
+  assert.equal(cancelled.result.structuredContent.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
+  send({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'weave_cancel_tool_run', arguments: { recipeId: 'recipe-1', runIds: [] } } })
+  const emptyRuns = await wait(6)
+  assert.equal(emptyRuns.result.isError, true)
+  assert.equal(emptyRuns.result.structuredContent.error.code, 'invalid_params')
   assert.deepEqual(calls.map(call => call.method), ['document.get'])
 })
 

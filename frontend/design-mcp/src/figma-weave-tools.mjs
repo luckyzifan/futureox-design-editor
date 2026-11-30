@@ -9,8 +9,14 @@
  *
  * Weave tool inputs follow the public tools-and-prompts parameter list.
  * That page names the fields and the numberOfRuns range; it does not publish
- * the connected server's JSON schema. Arguments are advertised for client
- * planning and are not validated or interpreted here.
+ * the connected server's JSON schema. Those arguments are advertised for
+ * client planning and are not validated or interpreted here.
+ *
+ * weave_cancel_tool_run is the exception. Its connected input schema is
+ * closed: required string recipeId, optional string runIds with minItems 1,
+ * and no length cap. A call is checked against that shape, plus the local
+ * sessionId assertion this facade already strips, and a matching call still
+ * returns unsupported_remote_capability. Nothing is cancelled.
  *
  * create_session is the one supported mapping: it returns the active local
  * automation transport session, which is exactly the value the facade accepts
@@ -46,7 +52,8 @@ const tool = (name, description, properties = {}, required = [], options = {}) =
     type: 'object',
     // The public page lists parameter names, not the connected JSON schema.
     // Unsupported names accept unknown arguments so a client is not rejected
-    // for a field this summary did not copy. create_session stays closed.
+    // for a field this summary did not copy. create_session and
+    // weave_cancel_tool_run stay closed.
     additionalProperties: options.additionalProperties ?? false,
     properties: { ...properties, ...(options.sessionAssertion === false ? {} : { sessionId: SESSION_ASSERTION }) },
     required,
@@ -86,10 +93,13 @@ export const FIGMA_COMPATIBILITY_TOOLS = Object.freeze([
     recipeId: { type: 'string', minLength: 1, maxLength: 256, description: 'Public Weave tool id. Advertised and not interpreted.' },
     runIds: { type: 'array', maxItems: 100, items: { type: 'string', minLength: 1, maxLength: 256 }, description: 'Public run ids. Omit to ask for the most recent runs. Not interpreted.' },
   }, ['recipeId'], { additionalProperties: true }),
-  tool('weave_cancel_tool_run', 'Compatibility name for cancelling Figma Weave recipe runs. Futureox has no local Weave run queue, so the call returns unsupported_remote_capability and cancels nothing. Public arguments are not interpreted.', {
-    recipeId: { type: 'string', minLength: 1, maxLength: 256, description: 'Public Weave tool id. Advertised and not interpreted.' },
-    runIds: { type: 'array', maxItems: 100, items: { type: 'string', minLength: 1, maxLength: 256 }, description: 'Public run ids. Omit to ask for every current run of that tool. Not interpreted.' },
-  }, ['recipeId'], { additionalProperties: true }),
+  tool('weave_cancel_tool_run', 'Compatibility name for the connected weave_cancel_tool_run contract. Pass recipeId and optional runIds; omit runIds to address every current run of that tool. An empty runIds array is invalid. Figma cancellation cannot be undone. Futureox has no Weave run queue, so a schema-valid call returns unsupported_remote_capability and cancels nothing.', {
+    recipeId: { type: 'string', description: 'The id of the Weave tool whose runs to cancel (from weave_list_tools). Futureox does not look up a catalog.' },
+    runIds: {
+      type: 'array', minItems: 1, items: { type: 'string' },
+      description: 'The run ids to cancel (from weave_run_tool). Omit to address every current run of that tool. Futureox cancels nothing.',
+    },
+  }, ['recipeId'], { additionalProperties: false }),
   tool('weave_find_model', 'Compatibility name for the Figma Weave model catalog. This document session exposes no Weave-compatible model catalog, pricing, or credits, so the call returns unsupported_remote_capability with no candidates. query is advertised and not interpreted.', {
     query: { type: 'string', minLength: 1, maxLength: 512, description: 'Public model name. Advertised and not interpreted.' },
   }, ['query'], { additionalProperties: true }),
@@ -113,7 +123,7 @@ export const FIGMA_WEAVE_TOOL_NAMES = Object.freeze(FIGMA_COMPATIBILITY_TOOLS
 export const FIGMA_COMPATIBILITY_GAPS = Object.freeze([
   {
     id: 'weave_recipes', tool: 'weave_list_tools, weave_get_tool_inputs, weave_run_tool, weave_get_tool_run_output, weave_cancel_tool_run, weave_upload_asset', status: 'unsupported',
-    detail: 'Listed by name for Figma clients. Public parameters are advertised, including recipeId on weave_upload_asset and numberOfRuns 1–10 on weave_run_tool, and are not interpreted. Every call returns unsupported_remote_capability and contacts no service. This document session exposes no Weave account, credits, hosted recipes, upload tickets, or job state.',
+    detail: 'Listed by name for Figma clients. Public parameters are advertised, including recipeId on weave_upload_asset and numberOfRuns 1–10 on weave_run_tool, and are not interpreted. weave_cancel_tool_run checks the connected shape first: required string recipeId, optional string runIds with at least one item, no length cap, and no extra Figma fields. A matching call returns unsupported_remote_capability; an invalid shape returns invalid_params. No call contacts a service or cancels a run. This document session exposes no Weave account, credits, hosted recipes, upload tickets, or job state.',
   },
   {
     id: 'weave_models', tool: 'weave_find_model, weave_run_model, weave_get_model_run_output', status: 'unsupported',
@@ -180,12 +190,32 @@ async function createSession(args, sessionId, call) {
   }
 }
 
+function weaveCancelArgumentsProblem(args) {
+  if (!isRecord(args)) return 'Tool arguments must be an object'
+  const extra = Object.keys(args).filter(key => key !== 'recipeId' && key !== 'runIds')
+  if (extra.length) return `Unknown arguments: ${extra.join(', ')}`
+  if (!Object.hasOwn(args, 'recipeId')) return 'recipeId is required'
+  if (typeof args.recipeId !== 'string') return 'recipeId must be a string'
+  if (args.runIds === undefined) return null
+  if (!Array.isArray(args.runIds)) return 'runIds must be an array'
+  if (args.runIds.length < 1) return 'runIds must contain at least 1 item'
+  for (let index = 0; index < args.runIds.length; index += 1) {
+    if (typeof args.runIds[index] !== 'string') return `runIds[${index}] must be a string`
+  }
+  return null
+}
+
 /** Resolve one compatibility name. Unsupported names answer with a typed error
  * before any Design API read, so a client never mistakes an empty or invented
- * result for a real Weave, model, report, or branch outcome. */
+ * result for a real Weave, model, report, or branch outcome.
+ * weave_cancel_tool_run checks the connected argument shape first. */
 export async function callCompatibilityTool({ name, args = {}, sessionId, call }) {
   if (!isCompatibilityTool(name)) return failure(name, 'unknown_tool', `Unknown Figma-shaped tool ${name}`)
   if (name === 'create_session') return createSession(args, sessionId, call)
+  if (name === 'weave_cancel_tool_run') {
+    const problem = weaveCancelArgumentsProblem(args)
+    if (problem) return failure(name, 'invalid_params', problem)
+  }
   const boundary = UNSUPPORTED[name]
   return failure(name, UNSUPPORTED_REMOTE_CAPABILITY, `${name} was not executed. ${WEAVE_BOUNDARY} ${boundary.hint}`, {
     capability: boundary.capability, docs: FIGMA_COMPATIBILITY_DOC,
