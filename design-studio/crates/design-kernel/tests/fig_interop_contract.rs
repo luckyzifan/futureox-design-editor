@@ -1,5 +1,5 @@
 //! Format semantics checked independently of the importer's private Kiwi writer.
-use futureox_design_kernel::{fig, scene::Document};
+use futureox_design_kernel::{fidelity::RasterProfile, fig, scene::Document, Engine, RenderOptions, View};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 fn tree(layer: Value) -> Value {
@@ -400,4 +400,221 @@ fn svg_outline_text_and_bicubic_export_presets_stay_incomplete() {
     // 53 sRGB PNG presets were already partial. The fixture also has one
     // DOCUMENT PNG with bicubic sampling and one SVG preset that outlines text.
     assert_eq!(partial, 55);
+}
+
+fn solid(r: f64, g: f64, b: f64) -> Value {
+    json!([{"type":"SOLID","color":{"r":r,"g":g,"b":b,"a":1}}])
+}
+
+fn zero_matrix() -> Value {
+    json!({"m00":0,"m01":0,"m02":0,"m10":0,"m11":0,"m12":0})
+}
+
+/// The measured #1343 shape: 2 pages, 6 scene nodes, `left-half` at 0.5×1
+/// with one child. The zero matrix sits on that mask, not on the 0×0 group.
+fn measured_clip(
+    mask_transform: Value,
+    mask_size: Value,
+    child_transform: Option<Value>,
+    mask: bool,
+) -> Value {
+    let mut mask_fill = json!({
+        "guid":{"sessionID":1,"localID":6},"type":"RECTANGLE","name":"Mask fill",
+        "parentIndex":{"guid":{"sessionID":1,"localID":5},"position":"a"},
+        "size":{"x":0.5,"y":1},"fillPaints":solid(1.,1.,1.)
+    });
+    if let Some(transform) = child_transform {
+        mask_fill["transform"] = transform;
+    }
+    let mut left = json!({
+        "guid":{"sessionID":1,"localID":5},"type":"FRAME","resizeToFit":true,"name":"left-half",
+        "parentIndex":{"guid":{"sessionID":1,"localID":4},"position":"a"},
+        "size":mask_size,"mask":mask,"maskType":"ALPHA","fillPaints":[],"transform":mask_transform
+    });
+    if !mask {
+        left.as_object_mut().unwrap().remove("mask");
+        left.as_object_mut().unwrap().remove("maskType");
+    }
+    json!({"nodeChanges":[
+        {"guid":{"sessionID":1,"localID":1},"type":"DOCUMENT","documentColorProfile":"SRGB"},
+        {"guid":{"sessionID":1,"localID":9},"type":"CANVAS","name":"Internal","internalOnly":true,
+            "parentIndex":{"guid":{"sessionID":1,"localID":1},"position":"!"}},
+        {"guid":{"sessionID":1,"localID":2},"type":"CANVAS","name":"Page",
+            "parentIndex":{"guid":{"sessionID":1,"localID":1},"position":"a"}},
+        {"guid":{"sessionID":1,"localID":3},"type":"FRAME","name":"Parent artboard",
+            "parentIndex":{"guid":{"sessionID":1,"localID":2},"position":"a"},
+            "size":{"x":120,"y":80},"fillPaints":[]},
+        {"guid":{"sessionID":1,"localID":4},"type":"FRAME","resizeToFit":true,"name":"Clip path group",
+            "parentIndex":{"guid":{"sessionID":1,"localID":3},"position":"a"},
+            "size":{"x":0,"y":0},"fillPaints":[]},
+        left,
+        mask_fill,
+        {"guid":{"sessionID":1,"localID":7},"type":"FRAME","resizeToFit":true,"name":"Content group",
+            "parentIndex":{"guid":{"sessionID":1,"localID":4},"position":"b"},
+            "size":{"x":120,"y":80},"fillPaints":[]},
+        {"guid":{"sessionID":1,"localID":8},"type":"RECTANGLE","name":"Content fill",
+            "parentIndex":{"guid":{"sessionID":1,"localID":7},"position":"a"},
+            "size":{"x":120,"y":80},"fillPaints":solid(1.,0.,0.)}
+    ]})
+}
+
+fn import_clip(tree: &Value) -> Document {
+    fig::document_from_canvas(tree, BTreeMap::new(), vec![]).unwrap()
+}
+
+#[test]
+fn object_bounding_box_mask_with_zero_matrix_opens_and_covers_the_left_half() {
+    let doc = import_clip(&measured_clip(
+        zero_matrix(),
+        json!({"x":0.5,"y":1}),
+        None,
+        true,
+    ));
+    assert_eq!(
+        doc.pages.len(),
+        2,
+        "{:?}",
+        doc.pages.iter().map(|page| &page.name).collect::<Vec<_>>()
+    );
+    assert_eq!(doc.nodes.len(), 6);
+    let mask = &doc.nodes["fig-1-5"];
+    assert_eq!(mask.name, "left-half");
+    assert_eq!([mask.width, mask.height], [0.5, 1.]);
+    assert_eq!(mask.children, vec!["fig-1-6".to_string()]);
+    assert!(mask.mask);
+    assert_eq!(mask.transform.0, [120., 0., 0., 80., 0., 0.]);
+    let note = untranslated(&doc, "fig-1-5");
+    assert!(
+        note.contains("left-half")
+            && note.contains("userSpaceOnUse")
+            && note.contains("[0,0,0,0,0,0]"),
+        "{note}"
+    );
+    assert_eq!(doc.nodes["fig-1-8"].name, "Content fill");
+    let reopened =
+        futureox_design_kernel::binfmt::decode(&futureox_design_kernel::binfmt::encode(&doc))
+            .unwrap();
+    reopened.validate().unwrap();
+    assert_eq!(reopened, doc);
+
+    let page = doc.pages.iter().find(|page| page.name == "Page").unwrap();
+    let mut engine = Engine::new();
+    engine
+        .load_document(&serde_json::to_string(&doc).unwrap())
+        .unwrap();
+    let pixels = engine
+        .render(&RenderOptions {
+            page_id: page.id.clone(),
+            width: 120,
+            height: 80,
+            view: View {
+                x: 0.,
+                y: 0.,
+                zoom: 1.,
+            },
+            transparent: true,
+            grid: false,
+            pixel_preview: None,
+            animation: None,
+            raster_profile: RasterProfile::Analytic,
+            interactive_effects: false,
+            checkerboard: false,
+        })
+        .unwrap();
+    let pixel = |x: usize, y: usize| {
+        let i = (y * 120 + x) * 4;
+        [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
+    };
+    assert_eq!(
+        pixel(20, 40),
+        [255, 0, 0, 255],
+        "left half of the object bounds"
+    );
+    assert_eq!(pixel(90, 40), [0, 0, 0, 0], "right half stays clipped");
+}
+
+#[test]
+fn singular_unit_mask_child_keeps_identity_inside_the_mapped_parent() {
+    let doc = import_clip(&measured_clip(
+        zero_matrix(),
+        json!({"x":0.5,"y":1}),
+        Some(zero_matrix()),
+        true,
+    ));
+    assert_eq!(
+        doc.nodes["fig-1-5"].transform.0,
+        [120., 0., 0., 80., 0., 0.]
+    );
+    assert_eq!(doc.nodes["fig-1-6"].transform.0, [1., 0., 0., 1., 0., 0.]);
+    assert!(untranslated(&doc, "fig-1-6").contains("Mask fill"));
+    doc.validate().unwrap();
+}
+
+#[test]
+fn zero_size_clip_group_singular_transform_does_not_block_the_normalized_mask() {
+    let mut tree = measured_clip(zero_matrix(), json!({"x":0.5,"y":1}), None, true);
+    tree["nodeChanges"][4]["transform"] = zero_matrix();
+    let doc = import_clip(&tree);
+    assert_eq!(doc.nodes["fig-1-4"].transform.0, [1., 0., 0., 1., 0., 0.]);
+    assert!(untranslated(&doc, "fig-1-4").contains("Clip path group"));
+    assert_eq!(
+        doc.nodes["fig-1-5"].transform.0,
+        [120., 0., 0., 80., 0., 0.]
+    );
+}
+
+#[test]
+fn rotated_following_object_falls_back_to_identity_without_rejecting_the_file() {
+    let mut tree = measured_clip(zero_matrix(), json!({"x":0.5,"y":1}), None, true);
+    tree["nodeChanges"][7]["transform"] = json!({"m00":0,"m01":-1,"m02":0,"m10":1,"m11":0,"m12":0});
+    let doc = import_clip(&tree);
+    assert_eq!(doc.nodes["fig-1-5"].transform.0, [1., 0., 0., 1., 0., 0.]);
+    assert!(untranslated(&doc, "fig-1-5").contains("no following object bounds"));
+}
+
+#[test]
+fn ordinary_positive_singular_layers_stay_rejected() {
+    let cases = [
+        measured_clip(zero_matrix(), json!({"x":10,"y":10}), None, true),
+        measured_clip(zero_matrix(), json!({"x":0.5,"y":1}), None, false),
+        measured_clip(
+            json!({"m00":1,"m01":0,"m02":0,"m10":0,"m11":1,"m12":0}),
+            json!({"x":0.5,"y":1}),
+            None,
+            true,
+        ),
+    ];
+    let singular_positive =
+        fig::document_from_canvas(&cases[0], BTreeMap::new(), vec![]).unwrap_err();
+    assert!(
+        singular_positive.to_string().contains("Invalid scene node"),
+        "{singular_positive}"
+    );
+    let non_mask = fig::document_from_canvas(&cases[1], BTreeMap::new(), vec![]).unwrap_err();
+    assert!(
+        non_mask.to_string().contains("Invalid scene node"),
+        "{non_mask}"
+    );
+    let invertible = import_clip(&cases[2]);
+    assert!(!untranslated(&invertible, "fig-1-5").contains("userSpaceOnUse"));
+    assert_eq!(
+        invertible.nodes["fig-1-5"].transform.0,
+        [1., 0., 0., 1., 0., 0.]
+    );
+}
+
+#[test]
+fn unit_mask_without_a_child_stays_rejected() {
+    let mut tree = measured_clip(zero_matrix(), json!({"x":0.5,"y":1}), None, true);
+    let changes = tree["nodeChanges"].as_array_mut().unwrap();
+    changes.retain(|node| node["guid"]["localID"] != 6);
+    let error = fig::document_from_canvas(&tree, BTreeMap::new(), vec![]).unwrap_err();
+    assert!(error.to_string().contains("Invalid scene node"), "{error}");
+}
+
+#[test]
+fn ordinary_fig_rectangle_is_not_treated_as_an_object_bounding_box_mask() {
+    let doc = import(json!({}));
+    assert_eq!(doc.nodes["fig-1-3"].transform.0, [1., 0., 0., 1., 0., 0.]);
+    assert!(!untranslated(&doc, "fig-1-3").contains("userSpaceOnUse"));
 }

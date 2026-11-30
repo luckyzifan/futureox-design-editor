@@ -1,4 +1,4 @@
-import { decode_fig_network_json, decode_fig_network_stroke_json, decode_fig_rounded_network_json, decode_fig_fill_commands_json, fig_boolean_outline_key_json, network_geometry_json, fig_mask_suffixes, fig_stroke_caps_json, fig_progressive_background_json } from './generated/design-kernel/design_kernel'
+import { decode_fig_network_json, decode_fig_network_stroke_json, decode_fig_rounded_network_json, decode_fig_fill_commands_json, fig_boolean_outline_key_json, network_geometry_json, fig_mask_suffixes, fig_stroke_caps_json, fig_progressive_background_json, fig_singular_container_json } from './generated/design-kernel/design_kernel'
 import { assertImportInputBytes } from './import-input-policy'
 import { figArchive, figArchiveBudget, inflateFigDeflate } from './import-fig-archive'
 import { assertFigSourceLayerCount } from './import-fig-limits'
@@ -258,6 +258,16 @@ const gradientStopColor = (c: any, space: FigColorSpace) => {
 }
 const matrix = (m: any): Matrix =>
   m ? [m.m00, m.m10, m.m01, m.m11, m.m02, m.m12] : [1, 0, 0, 1, 0, 0]
+// A present FIG matrix omits nothing the native reader treats as zero.
+// Absent matrices stay identity. The 1e-9 cutoff matches singular.rs.
+const figMatrix = (m: any): Matrix => {
+  if (!m) return [1, 0, 0, 1, 0, 0]
+  return [m.m00, m.m10, m.m01, m.m11, m.m02, m.m12].map(value =>
+    typeof value === 'number' && Number.isFinite(value) ? value : 0) as Matrix
+}
+const mayBeSingular = (transform: Matrix) =>
+  transform.length === 6 && transform.every(value => Number.isFinite(value) && Math.abs(value) <= 1e7) &&
+  Math.abs(transform[0] * transform[3] - transform[1] * transform[2]) < 1e-9
 const bytesData = (bytes: Uint8Array) => {
   let binary = ''
   for (let i = 0; i < bytes.length; i += 32768)
@@ -633,6 +643,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     blobs = data.blobs || [],
     reverseZ = new Set<string>()
   const receipts: FigReceipts = new Map()
+  const sourceGeom = new Map<string, { width: number; height: number; transform: Matrix }>()
   const resolveLayer = (g: any) => {
     const source = guid(g)
     const record = records.get(source)
@@ -869,7 +880,9 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     if (unresolvedSize) figNote(receipts, n.id, `size=${String(rawWidth)},${String(rawHeight)}`)
     else if (!zeroLine && (width < 0.01 || height < 0.01)) figNote(receipts, n.id, `size=${width},${height}`)
     n.name = r.name || r.type
-    n.transform = matrix(r.transform)
+    const sourceTransform = figMatrix(r.transform)
+    sourceGeom.set(n.id, { width, height, transform: sourceTransform })
+    n.transform = sourceTransform
     n.visible = r.visible !== false
     n.locked = !!r.locked
     n.opacity = r.opacity ?? 1
@@ -1175,6 +1188,54 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
   }
   if (!doc.pages.length) throw new Error('FIG 文件没有可导入页面')
   const instanceTextLayouts = importFigComponents(doc, records, ids, toPaint, strokesOf, warnings, receipts, effectsOf)
+  // #1343: a normalized objectBoundingBox mask can carry a zero matrix.
+  // Rust decides which containers may be rewritten. Positive singular layers stay invalid.
+  const parentOf = new Map<string, string>()
+  for (const parent of [...Object.values(doc.nodes), ...doc.pages]) {
+    for (const child of parent.children) parentOf.set(child, parent.id)
+  }
+  const followingOf = (id: string) => {
+    const parentId = parentOf.get(id)
+    const parent = parentId ? (doc.nodes[parentId] ?? doc.pages.find(page => page.id === parentId)) : undefined
+    const children = parent?.children ?? []
+    const index = children.indexOf(id)
+    if (index < 0) return []
+    return children.slice(index + 1).flatMap(childId => {
+      const child = doc.nodes[childId]
+      const source = sourceGeom.get(childId)
+      if (!child || !source) return []
+      return [{ mask: child.mask === true, visible: child.visible !== false, width: source.width, height: source.height, transform: source.transform }]
+    })
+  }
+  const singularFix = (layer: DesignNode, parentAdmitted: boolean) => {
+    const source = sourceGeom.get(layer.id)
+    if (!source || !mayBeSingular(source.transform) || layer.instance || layer.booleanOperation || layer.component) return null
+    return JSON.parse(fig_singular_container_json(JSON.stringify({
+      kind: layer.kind, mask: layer.mask === true, width: source.width, height: source.height,
+      childCount: layer.children.length, name: layer.name, transform: source.transform,
+      parentAdmittedUnitMask: parentAdmitted, following: parentAdmitted ? [] : followingOf(layer.id),
+    }))) as { transform: Matrix; note: string; warning: string; role: string } | null
+  }
+  const applySingular = (layer: DesignNode, parentAdmitted: boolean) => {
+    const decision = singularFix(layer, parentAdmitted)
+    if (!decision) return null
+    layer.transform = decision.transform
+    figNote(receipts, layer.id, decision.note)
+    warnings.add(decision.warning)
+    return decision.role
+  }
+  const admittedMasks = new Set<string>()
+  const fixed = new Set<string>()
+  for (const layer of Object.values(doc.nodes)) {
+    const role = applySingular(layer, false)
+    if (!role) continue
+    fixed.add(layer.id)
+    if (role === 'unit-mask') admittedMasks.add(layer.id)
+  }
+  for (const layer of Object.values(doc.nodes)) {
+    const parent = parentOf.get(layer.id)
+    if (!fixed.has(layer.id) && parent && admittedMasks.has(parent)) applySingular(layer, true)
+  }
   // A FIG mask owns its following siblings through the next visible mask.
   // Identity groups preserve the imported IDs and local coordinates.
   for (const parent of [...Object.values(doc.nodes), ...doc.pages]) {
