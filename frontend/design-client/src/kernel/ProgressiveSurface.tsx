@@ -25,7 +25,7 @@ import { frameTransform, presentationMatches, useDevicePixelRatio, useDisplayCap
 import { LodSnapshotCache } from './lod-snapshot-cache'
 import { viewportPreviewRole } from './frame-handoff'
 import { acceptFrameClarity } from './frame-acceptance'
-import { previewCameraScaleWithinLimit, tileHasNativePhase, tileIntersectsView, tilePlacementAtView, tilePreviewContractMatches } from './tile-preview'
+import { MAX_PREVIEW_SCALE_RATIO, previewCameraScaleWithinLimit, tileHasNativePhase, tileIntersectsView, tilePlacementAtView, tilePreviewContractMatches } from './tile-preview'
 import { canvasStatusLabel } from '../canvas-status-label'
 import { fitBounds, MAX_CANVAS_ZOOM, type CanvasCamera } from '../canvas-camera'
 import { boundsContain, intersectBounds } from './page-translation'
@@ -1176,13 +1176,14 @@ export function ProgressiveSurfaceImpl(
       residentDisplay&&!navigationZoom.active&&syncedDoc.current===doc&&
       navigationHasCoverage(validCoverage(),requestedView,width,height)
     // Once input has settled, already covering same-owner pixels can stay
-    // visible while the exact lattice starts. A lower-density whole-viewport
-    // capture would only delay those tiles, even at the same camera zoom.
+    // visible while the exact lattice starts. An undelivered whole-viewport
+    // preview capture cannot certify native readiness and would only delay
+    // those exact tiles, including at the same camera zoom or after reversal.
     if (!nativeNavigation && residentDisplay && !navigationZoom.active && syncedDoc.current === doc &&
         !props.paused && !navigationZoom.suspended && props.visible !== false && hasContinuityBacking()) {
       const flight = coverageFlight.current
       if (flight?.contract === contract && flight.generation === generation)
-        flight.cancelForNative(requestedView.zoom * dpr)
+        flight.cancelForNative()
     }
     // A large reversal can leave a costly zoom-in capture occupying the sole
     // raster lane after its crop stopped covering the current view. Keep
@@ -1194,10 +1195,9 @@ export function ProgressiveSurfaceImpl(
       if (flight?.contract === contract && flight.generation === generation) {
         if (coveredHighZoomOut) flight.cancelForNative()
         else if (navigationZoom.active && zoomOutCoverage)
-          // A covered hand pan needs the latest viewport even if the old
-          // capture is less than 2× narrower. Its remaining zoom-in pixels
-          // cannot improve continuity for the panned view.
-          flight.cancelObsoleteZoomOut(requestedView, width, height, coveredOutwardPan ? 1 : hasReadyCoverage() ? 2 : 4)
+          // A covered hand pan or resident-covered outward reversal already owns
+          // the wider viewport; its remaining zoom-in pixels cannot cover the view.
+          flight.cancelObsoleteZoomOut(requestedView, width, height, coveredOutwardPan || hasContinuityBacking() ? 1 : 4)
         if (coveredOutwardPan) flight.cancelShiftedPan(requestedView, width, height)
         // A zoom-in capture more than the preview ratio behind the live camera
         // can only be stretched. Yield the raster channel to closer tiles.
@@ -1215,13 +1215,17 @@ export function ProgressiveSurfaceImpl(
         flight.cancelMissedViewport(requestedView, width, height, 0.5, navigationZoom.active)
       }
       // One in-flight native tile may finish when it is still on screen.
-      // After a long pan it is the old camera: yielding it lets the live
-      // viewport capture use the raster channel. Accepted pixels stay.
+      // After a long pan or >2× zoom divergence it belongs to an obsolete
+      // camera/density: yielding it lets the live camera use the raster channel.
       const refining = refinementTile.current
       if (refining && !refining.cancelled) {
+        const targetDensity = requestedView.zoom * dpr
         const exactEndpointCovered = !navigationZoom.active && requestedView.zoom === MAX_CANVAS_ZOOM &&
-          refining.density < requestedView.zoom * dpr && hasContinuityBacking()
-        if (exactEndpointCovered || captureMostlyOffscreen(refining, requestedView, width, height)) {
+          refining.density < targetDensity && hasContinuityBacking()
+        const refinementDiverged = navigationZoom.active && Number.isFinite(targetDensity) && targetDensity > 0 &&
+          (targetDensity > refining.density * MAX_PREVIEW_SCALE_RATIO * (1 + 1e-6) ||
+            refining.density > targetDensity * MAX_PREVIEW_SCALE_RATIO * (1 + 1e-6))
+        if (exactEndpointCovered || refinementDiverged || captureMostlyOffscreen(refining, requestedView, width, height)) {
           // Cancel the older tile's CPU preparation as well as its fill.
           // Later pointer samples must not cancel this same owner again.
           refining.cancelled = true
@@ -1498,7 +1502,7 @@ focus?: SurfaceProps['overview'],
               ...(prefetchOnly ? {} : { tileFillPriorities: ordered.map(tile => priorities.get(tile)!) }),
               tilePrepareViewport: import.meta.env.VITE_DESIGN_PREPARE_CACHE === '0' ? undefined :
                 nativeVisibleTiles ? tilePrepareViewport(ordered, renderCamera) :
-                  tileBatchPrepareViewport(preparePlan, prefetch.rim, ordered, renderCamera),
+                  tileBatchPrepareViewport(!prefetchOnly && resident.length ? missing : preparePlan, prefetch.rim, ordered, renderCamera),
               renderIntent: 'canvas',
               ...(props.presentationEpoch === undefined ? {} : {
                 tileOwner: { documentId: doc.id, sessionEpoch: props.presentationEpoch },
@@ -1729,13 +1733,15 @@ focus?: SurfaceProps['overview'],
     // Filtered navigation used to return after CSS-density continuity for the
     // entire held gesture. Give actual screen-density work a bounded turn,
     // without turning every intermediate camera into an unbounded tile fill.
-    if (movingDetailAvailable && (filteredContent || detailInsteadOfPreview) && navigationZoom.sample) {
+    const coalescedInwardRefinement = movingDetailAvailable && navigationZoom.zoomingIn === true &&
+      !cameraDependent && !props.panGestureActive && syncedDoc.current === doc && hasContinuityBacking()
+    if (movingDetailAvailable && (filteredContent || detailInsteadOfPreview || coalescedInwardRefinement) && navigationZoom.sample) {
       const refinementScope = JSON.stringify([contract.revision, width, height, dpr, generation,
         previewDevice.current.client === c ? previewDevice.current.key : undefined])
       // Once the stretched preview has yielded, there is no whole-frame
       // capture to pace. A new inward camera can use the idle raster turn
       // without waiting for the next 160 ms preview sample.
-      const refinementSequence = detailInsteadOfPreview && filteredContent && !zoomOutCoverage
+      const refinementSequence = (detailInsteadOfPreview && filteredContent || coalescedInwardRefinement) && !zoomOutCoverage
         ? [navigationZoom.sample.sequence, requestedView.x, requestedView.y, requestedView.zoom].join('/')
         : navigationZoom.sample.sequence
       navigationCost.reset(refinementScope)
@@ -1778,7 +1784,7 @@ focus?: SurfaceProps['overview'],
           const priorities = new Map<RasterTile, import('./tile-cache').TileFillPriority>()
           const ordered = prioritizeUncoveredTiles(missing, resident.filter(tile => tile.zoom >= native.scale), bounds, priorities)
           const held = displayed?.view
-          const focus = held && filteredContent && !cameraDependent && !zoomOutCoverage && target.zoom > held.zoom
+          const focus = held && (filteredContent || coalescedInwardRefinement) && !cameraDependent && !zoomOutCoverage && target.zoom > held.zoom
             ? focusTileDuringZoom(ordered, target, held, { width, height })
             : undefined
           // During a warm revisit the same anchor already has maximum-zoom
@@ -1814,7 +1820,10 @@ focus?: SurfaceProps['overview'],
                 (!deviceAtStart || previewDevice.current.client === c && previewDevice.current.key === deviceAtStart)) {
               navigationCost.record(refinementScope,result.key,result.milliseconds)
               receive(result)
-              delivered ||= result.key === tile.key
+              if (result.key === tile.key) {
+                delivered = true
+                if (tileBounds && refinementTile.current === tileBounds) refinementTile.current = undefined
+              }
               return
             }
             // Content, suspension and actual device replacement revoke late
@@ -2087,9 +2096,13 @@ focus?: SurfaceProps['overview'],
           // Skip expensive filtered captures only when retained pixels cover
           // the viewport at the sampling density this sample would produce.
           // Keep low-density pixels visible while that bounded refresh runs.
-          const retained = filteredContent && !nativeNavigation ? validCoverage() : []
-          if (retained.length && tilesCoverBounds(retained, viewport,
-              navigationReadyDensity(captureView.zoom,dpr,width,height))) {
+          const retained = !nativeNavigation ? validCoverage() : []
+          const coalescedWithinPreviewLimit = syncedDoc.current === doc && !cameraDependent && !props.panGestureActive &&
+            retained.some(tile => !tile.viewportPreview) &&
+            tilesCoverBounds(retained.filter(tile => !tile.viewportPreview &&
+              tile.zoom * MAX_PREVIEW_SCALE_RATIO > detailLevel + 1e-6), viewport)
+          if (retained.length && (coalescedWithinPreviewLimit ||
+              filteredContent && tilesCoverBounds(retained, viewport, navigationReadyDensity(captureView.zoom,dpr,width,height)))) {
             // Only the optional continuity capture is superseded. A channel-
             // wide cancel also revokes the native tile currently filling this
             // same camera, repeatedly starving detail during continuous zoom.
@@ -2100,7 +2113,7 @@ focus?: SurfaceProps['overview'],
           }
           if (movingDetailAvailable && !cameraDependent && !props.panGestureActive &&
               requestedView.x === view.x && requestedView.y === view.y && requestedView.zoom === view.zoom &&
-              deferCoveredOutwardPreview(retained, captureView.zoom, requestedView, width, height, navigationZoom.zoomingOut)) {
+              deferCoveredOutwardPreview(filteredContent ? retained : [], captureView.zoom, requestedView, width, height, navigationZoom.zoomingOut)) {
             void navigationRefinement.request()
             return
           }
@@ -2962,7 +2975,8 @@ focus?: SurfaceProps['overview'],
       navigationZoom.zoomingIn && !cameraDependent && !props.panGestureActive
     // Publish ready screen-density regions during zoom-in, including the first
     // small step over a retained frame. Zoom-out keeps its coverage path.
-    const size = { width, height, dpr: progressiveNativeRepair && navigationZoom.active && !cameraDependent ? dpr : undefined }
+    const size = { width, height, dpr: progressiveNativeRepair &&
+      (navigationZoom.active || !!displayed && requestedView.zoom > displayed.view.zoom) && !cameraDependent ? dpr : undefined }
     if (tilesCoverBounds(shown, world)) {
       if (zoomingOut && !zoomingIn) return none
       const sharper = selectSharperCoverage(candidates, requestedView, size, shown)

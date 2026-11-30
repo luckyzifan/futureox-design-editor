@@ -21,6 +21,7 @@ import { settleResidentImport } from './resident-import-ownership'
 import { viewportPreviewDeviceKey, type ViewportPreviewDevice } from './viewport-preview-cache'
 import {allowIncompletePanPreview,suppressCameraPreviewForZoom,type PanPreviewBacking} from './pan-preview'
 import {zoomOutBeyondPreview} from './tile-preview'
+import { tilesCoverBounds } from './tile-cache'
 import { allowsReducedSampling } from './render-quality'
 import {CameraReprojection,atomicPresentationContext,coalescedSameZoomPan,consumePresentationBitmap,keepCompleteCameraBacking,nativePanBackingCovers,subscribeCoalescedPan,type PanFollowOwner} from './camera-reprojection'
 import { canProjectCoalescedZoom, keepReversibleZoomBasis, redundantActiveZoomComposite } from './navigation-backing'
@@ -323,11 +324,14 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
         { view: p.view, width: p.width, height: p.height, dpr: p.dpr },
         activeCompositeItems.map(item => ({ gpuTile: item.tile.gpuTile!, zoom: item.tile.zoom })),
       )
+    const narrowCandidate: ResidentAcknowledgement = {
+      view: p.view, width: p.width, height: p.height, dpr: p.dpr, interaction: false, ids: [],
+    }
     const deferNarrowFrame = !moved && p.preserveZoomBasis && p.zoomInputActive && projected?.active && projected.allowed &&
       !overlay?.measurements?.length &&
       camera && camera.source.gpuSelectionIdentity === (overlay?.selection ? scopedOverlay?.selectionIdentity : undefined) &&
-      keepReversibleZoomBasis(camera.actual, { view: p.view, width: p.width, height: p.height,
-        dpr: p.dpr, interaction: false, ids: [] }, p, cameraProjection.current?.history.completeFrame)
+      keepReversibleZoomBasis(camera.actual, narrowCandidate, p,
+        cameraProjection.current?.history.reversibleBasis(camera.actual, narrowCandidate, p.overview))
     const activeRepairItems = p.progressiveBlurDragActive && !moved ? items.filter(item=>item.active) : undefined
     // The last complete bitmap can remain on screen while the next repair
     // arrives. Repainting the same viewport would queue another full copy.
@@ -366,6 +370,13 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       const panPreview=!suppressCameraPreviewForZoom(heldZoom,p.view.zoom)&&!zoomOutBeyondPreview(heldZoom,p.view.zoom)&&!moved&&allowIncompletePanPreview({allowed:p.allowPanPreview &&
         (atomicCanvas.current || actualPresentation.current?.view.zoom===p.view.zoom),frame:p.presentation,
         document:p.sourceDocument,revision:p.contentRevision,pageId:p.pageId,width:p.width,height:p.height,dpr:p.dpr,items:p.items,backing:p.panBacking})
+      const backingDensity = camera && !camera.actual.interaction ? camera.actual.view.zoom * camera.actual.dpr : 0
+      const hasSharperFocalTile = backingDensity > 0 && p.view.zoom > (camera?.actual.view.zoom ?? 0) &&
+        activeCompositeItems.some(item => item.tile.gpuTile !== undefined && !item.placement && !item.clip && !item.blend &&
+          item.tile.zoom > backingDensity * (1 + 1e-6))
+      const activeWorld = { x: -p.view.x / p.view.zoom, y: -p.view.y / p.view.zoom, width: p.width / p.view.zoom, height: p.height / p.view.zoom }
+      const zoomUnderlay = (!moved && !panPreview && hasSharperFocalTile &&
+        !tilesCoverBounds(activeCompositeItems.map(item => item.tile), activeWorld)) || undefined
       const frame: ResidentFrame = {
         presentationId,
         overlayPoseSlot:overlay?capturedOverlay?.overlayPoseSlot:undefined,
@@ -376,6 +387,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
         height: p.height,
         dpr: p.dpr,
         interaction: !!moved,
+        zoomUnderlay,
         panGesture: (!moved && p.panGestureActive && !!projected?.allowed && camera?.actual.view.zoom === p.view.zoom &&
           (import.meta.env.VITE_DESIGN_PAN_BITMAP_PIPELINE === '1' ||
             (renderExecutionPolicy.desktopDisplay && import.meta.env.VITE_DESIGN_NATIVE_PAN_BACKING !== '0'))) || undefined,
@@ -557,7 +569,8 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
               target.view.zoom < previous.view.zoom && !nav.history.canAdvance(previous,actual,target,target.overview)) return
           if (bitmap && keepCompleteCameraBacking(previous,actual,projectionAllowed,
               nav?.zooming || target.preserveZoomBasis && target.zoomInputActive,
-              target,nav?.history.completeFrame,target.preserveZoomBasis)) return
+              target,previous ? nav?.history.reversibleBasis(previous,actual,target.overview) : nav?.history.completeFrame,
+              target.preserveZoomBasis)) return
           if(bitmap&&bitmapContext){
             consumePresentationBitmap(bitmapContext,el,bitmap)
             bitmapApplied=true

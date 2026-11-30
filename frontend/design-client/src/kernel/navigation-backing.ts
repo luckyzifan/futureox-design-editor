@@ -324,7 +324,9 @@ export class NavigationBacking {
     ctx.clearRect(left,top,w,h)
     ctx.drawImage(source,gutter,gutter,source.width-2*gutter,source.height-2*gutter,left,top,w,h)
     this.atlas.covered.set(id,region)
-    if (contains(region,bounds)) this.atlas.complete = true
+    if (!this.atlas.complete && (contains(region,bounds) ||
+        tilesCoverBounds([...this.atlas.covered.values()].map((rect,index) => ({...rect,key:String(index),zoom:1,gutter:0})),bounds)))
+      this.atlas.complete = true
     this.lastClip=''
     return true
   }
@@ -403,6 +405,15 @@ export class NavigationBacking {
     if (!this.frame) return []
     if (!this.atlas || this.atlas.complete) return [project(this.frame,target)]
     return Array.from(this.atlas.covered.values(), area => screenBounds(area,target.view))
+  }
+
+  /** Wide camera basis for reversible zoom-in admission. Multi-tile page
+   * atlases can cover every on-page pixel lost on wheel reversal before every
+   * distant overview tile finishes copying. */
+  reversibleBasis(backing: ResidentAcknowledgement, next: ResidentAcknowledgement, bounds?: ScreenRect): CameraWindow | undefined {
+    if (this.completeFrame) return this.completeFrame
+    if (bounds && this.coversPage(next, backing, bounds))
+      return { view: { ...backing.view }, width: backing.width, height: backing.height }
   }
 
   /** A shrinking viewport crop may reveal real artwork. Only a matching page

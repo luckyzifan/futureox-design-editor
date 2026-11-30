@@ -259,7 +259,7 @@ let tileFillGeneration = 0
 // Cancellation is restricted to CPU-only packet waits before any encoder owns
 // resources. Ordered document synchronization and exact outputs always finish.
 const packetWaits = new Set<{ requestId: number; channel: string; tiled: boolean; controller: AbortController }>()
-const canvasTilePreparations = new Set<{ requestId: number; density: number; controller: AbortController }>()
+const canvasTilePreparations = new Set<{ requestId: number; density: number; prefetch?: boolean; controller: AbortController }>()
 let unusedCanvasPacket: {
   owner: object; namespace: string; options: string; packet: CompiledScenePacket; expiry: ReturnType<typeof setTimeout>
 } | undefined
@@ -1507,12 +1507,15 @@ self.onmessage = (e) => {
     const previous=displayFrame
     displayFrame=request.frame
     // The live camera moves before the settled tile plan changes. Yield
-    // substantially over-dense CPU work at that earlier boundary.
-    if (previous && displayFrame && !displayFrame.interaction && displayFrame.view.zoom < previous.view.zoom) {
+    // substantially over-dense or under-dense CPU work at that earlier boundary.
+    if (previous && displayFrame && !displayFrame.interaction && displayFrame.view.zoom !== previous.view.zoom) {
       const density = displayFrame.view.zoom * displayFrame.dpr
       if (Number.isFinite(density) && density > 0) {
         for (const wait of canvasTilePreparations) {
-          if (wait.controller.signal.aborted || wait.density < density * 2) continue
+          const outOfBand = displayFrame.view.zoom < previous.view.zoom
+            ? wait.density >= density * 2
+            : wait.density * 2 < density || wait.prefetch === true
+          if (wait.controller.signal.aborted || !outOfBand) continue
           terminalDiagnostics.record('cancel', { requestId: wait.requestId, reasonCode: 3, channel: 0,
             generation: previewGenerations.canvas, fillGeneration: tileFillGeneration })
           wait.controller.abort()
@@ -1674,7 +1677,10 @@ if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask
     try {
       executionPolicy = pinRenderPolicy(executionPolicy, request.executionPolicy)
       previewGenerations[channel]++
-      if (channel === 'canvas') discardUnusedCanvasPacket()
+      if (channel === 'canvas') {
+        discardUnusedCanvasPacket()
+        for (const wait of canvasTilePreparations) if (!wait.controller.signal.aborted) wait.controller.abort()
+      }
       for (const wait of packetWaits) if (wait.channel === channel) wait.controller.abort()
     } catch {
       /* malformed control envelope has no effect */
@@ -1685,13 +1691,30 @@ if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask
     tileFillGeneration++
     for (const wait of packetWaits) if (wait.channel === 'canvas' && wait.tiled) wait.controller.abort()
     const density = request.abandonedDensity
-    if (Number.isFinite(density) && density > 0)
+    if (Number.isFinite(density) && density! > 0) {
       for (const wait of canvasTilePreparations) if (wait.density === density && !wait.controller.signal.aborted) {
         terminalDiagnostics.record('cancel', { requestId: wait.requestId, reasonCode: 3, channel: 0,
           generation: previewGenerations.canvas, fillGeneration: tileFillGeneration })
         wait.controller.abort()
       }
+    } else if (density === undefined) {
+      const liveDensity = displayFrame && !displayFrame.interaction ? displayFrame.view.zoom * displayFrame.dpr : 0
+      for (const wait of canvasTilePreparations) {
+        if (wait.controller.signal.aborted) continue
+        const samePanDensity = Number.isFinite(liveDensity) && liveDensity > 0 && Math.abs(wait.density - liveDensity) <= 1e-6
+        if (!wait.prefetch && (wait.density <= LOW_ZOOM_SAMPLING_LIMIT || samePanDensity)) continue
+        terminalDiagnostics.record('cancel', { requestId: wait.requestId, reasonCode: 3, channel: 0,
+          generation: previewGenerations.canvas, fillGeneration: tileFillGeneration })
+        wait.controller.abort()
+      }
+    }
     return
+  }
+  if (channel === 'canvas' && request.command === undefined &&
+      (request.document !== undefined || request.documentPatch !== undefined ||
+        request.deriveFrom !== undefined || request.sourceSnapshot !== undefined)) {
+    for (const wait of canvasTilePreparations) if (!wait.controller.signal.aborted) wait.controller.abort()
+    for (const wait of packetWaits) if (wait.channel === 'canvas' && wait.tiled) wait.controller.abort()
   }
   const generation = previewGenerations[channel]
   const fillGeneration = tileFillGeneration
@@ -2190,11 +2213,14 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
           // though these exact synchronized pixels and native translation proof
           // remain valid. A deferred/unsynchronized source cannot qualify.
           const synchronizedPixels=!wasDeferred&&!!actualBefore&&actualBefore===priorAuthoredDocument
+          if (synchronizedPixels && !damage.full) {
+            priorRepairOwner = priorPixelOwner
+            gpu?.driver.forwardPaintDamage?.(priorPixelOwner, kernel.contentIdentity, paintDamage)
+          }
           bitmapViewportCommit = synchronizedPixels && !!laneState.interactionDocument &&
             renderOptions.rasterProfile === 'analytic' &&
             isBitmapTranslationPatch(actualBefore, laneState.interactionDocument, patch)
           if (bitmapViewportCommit && !damage.full) {
-            priorRepairOwner = priorPixelOwner
             const session = poseSession
             if (session?.native && session.canvasOwner === priorPixelOwner && session.scene.interactionSelection?.length === 1 &&
                 Object.hasOwn(patch.nodes, session.scene.interactionSelection[0])) session.canvasOwner = kernel.contentIdentity
@@ -2224,16 +2250,8 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
               progressiveRepairBasis = {...savedRepair, owner, scene}
             } else progressiveRepairBasis = undefined
           } else progressiveRepairBasis = undefined
-          const entries = Object.entries(patch.nodes)
-          if (synchronizedPixels && !damage.full && !Object.keys(patch.fields).length && entries.length === 1) {
-            const [[id, next]] = entries
-            if (next?.effects.some(effect => effect.visible && effect.gradientBlur) ||
-                actualBefore.nodes[id]?.effects.some(effect => effect.visible && effect.gradientBlur))
-              gpu?.driver.forwardPaintDamage?.(priorPixelOwner, kernel.contentIdentity, paintDamage)
-          }
           if (synchronizedPixels && !damage.full && laneState.interactionDocument &&
               isInnerShadowPosePatch(actualBefore,laneState.interactionDocument,patch)) {
-            priorRepairOwner = priorPixelOwner
             // This accepted one-layer transform (including Undo) advances the
             // same native pose lease. A reload or a different layer breaks it.
             const session = poseSession, ids = session?.scene.interactionSelection
@@ -2538,7 +2556,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
               }
             }
             if (priorRepairOwner && paintDamage && !tileViewport.length && displayFrame && renderIntent==='canvas' &&
-                (renderOptions.rasterProfile==='figmaSubpixel' || overviewBitmapCommit || progressiveBlurCommit) &&
+                (renderOptions.rasterProfile==='figmaSubpixel' || renderOptions.rasterProfile==='analytic' || overviewBitmapCommit || progressiveBlurCommit) &&
                 backend==='webgpu' && allowsResidentSdr(executionPolicy) &&
                 !request.png && !request.readback && !exportFormat && !request.sourceSnapshot && !renderOptions.animation &&
                 !renderOptions.grid && !renderOptions.checkerboard && !renderOptions.exportRegion && !renderOptions.pixelPreview &&
@@ -2552,12 +2570,13 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
               const origin = { x: view.x - frame.view.x * frame.dpr, y: view.y - frame.view.y * frame.dpr }
               const windowCamera = { ...view, x: view.x - origin.x, y: view.y - origin.y }
               const region = viewportDamage(paintDamage, windowCamera, width, height)
-              const aligned = origin.x === 0 && origin.y === 0 || progressiveBlurCommit &&
-                Number.isSafeInteger(origin.x) && Number.isSafeInteger(origin.y)
+              const aligned = Number.isSafeInteger(origin.x) && Number.isSafeInteger(origin.y)
               if (region && view.zoom===frame.view.zoom*frame.dpr && aligned &&
-                  width===frame.width*frame.dpr && height===frame.height*frame.dpr) {
+                  width===Math.ceil(frame.width*frame.dpr) && height===Math.ceil(frame.height*frame.dpr)) {
                 let repair:ReturnType<NonNullable<Driver['beginViewportRepair']>>, captured:TileRender|undefined, output:number|undefined
                 let compileMs=0
+                const repairWait = packetWait ?? { requestId: request.id, channel, tiled: true, controller: new AbortController() }
+                if (repairWait !== packetWait) packetWaits.add(repairWait)
                 try {
                   repair=driver.beginViewportRepair!(priorRepairOwner,owner,contract,view,width,height,region,origin)
                   if(repair){
@@ -2574,7 +2593,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                       let scene: GpuScene
                       if (basis) scene = basis.scene
                       else {
-                        const packet = await compilePacket(kernel,options,packetWait?.controller.signal)
+                        const packet = await compilePacket(kernel,options,repairWait.controller.signal)
                         scene = decodeScenePacket(packet)
                         if (progressiveRepairNode) basis=progressiveBasis(kernel,packet,driver,owner,options,contract,progressiveRepairNode)
                         if (basis) {
@@ -2609,6 +2628,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                   if(!isDisplayBudgetError(error)&&!isAnalyticProgramBudget(error)&&!isScenePathBudget(error)&&
                     !/GPU surface budget exceeded|GPU 表面内存预算超限/.test(String(error)))throw error
                 } finally {
+                  if (repairWait !== packetWait) packetWaits.delete(repairWait)
                   repair?.cancel()
                   if(output)driver.releasePresented?.([output])
                   if(captured?.gpuTile)driver.releasePresented?.([captured.gpuTile])
@@ -2803,9 +2823,9 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
               // Only the CPU packet preparation can be interrupted. The
               // batch still owns synchronization and previously drawn tiles.
               // Ordinary opening-zoom tiles keep their existing Fit handoff.
-              const tilePreparation = cancelOversampledTile && displayFrame &&
-                tile.zoom >= 2 * displayFrame.dpr && kernel.canPrepareConcurrently
-                ? { requestId: request.id, density: tile.zoom, controller: new AbortController() } : undefined
+              const tilePreparation = cancelOversampledTile && kernel.canPrepareConcurrently &&
+                (tile.prefetch === true || tile.zoom > LOW_ZOOM_SAMPLING_LIMIT)
+                ? { requestId: request.id, density: tile.zoom, prefetch: tile.prefetch === true, controller: new AbortController() } : undefined
               if (tilePreparation) canvasTilePreparations.add(tilePreparation)
               let packetOptions: string | undefined
               const compile = async () => {
@@ -3193,7 +3213,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
               backend,
               color,
               settingsJson,
-              256, undefined, undefined, false, undefined, previewPresentOnly, previewDisplayFilters, canvasMath, undefined, previewCurrent, hydrateImages, undefined, canvasImageSource, boundedDisplayLimit, canvasMaterialSource, canvasTentRadius, undefined, displayBackpressure,
+              256, undefined, undefined, false, undefined, previewPresentOnly, previewDisplayFilters, canvasMath, undefined, previewCurrent, hydrateImages, undefined, canvasImageSource, boundedDisplayLimit, canvasMaterialSource, canvasTentRadius, undefined, displayBackpressure, false, false, packetWait?.controller.signal,
             )
             self.postMessage(
               { id: request.id, ...result, loadMs, previewLane: 'regional-fallback', previewReadback: !result.bitmap && !result.gpuTile, residentAttached: !!displayCanvas },
@@ -3780,6 +3800,7 @@ async function renderTiledPreview(
   displayBackpressure=false,
   sourceDetailTile=false,
   sourceImageDisplay=false,
+  abortSignal?: AbortSignal,
 ) {
   const regionChannel=activeLane
   const tileCost = createTileCostDiagnostics(terminalDiagnostics.enabled)
@@ -3978,7 +3999,7 @@ async function renderTiledPreview(
           view: options.view, gpuViewport: { x: (crop?.x || 0) + tile.x,
             y: (crop?.y || 0) + tile.y, w: tile.width, h: tile.height },
           ...(prepareViewport ? { prepareViewport } : {}) }
-          try { return await compilePacket(kernel,JSON.stringify(regionOptions)) }
+          try { return await compilePacket(kernel,JSON.stringify(regionOptions),abortSignal) }
           catch(error){
             const allowed=regionalGaussianDisplay({backend,channel:regionChannel,profile:options.rasterProfile,colorSpace:color?.documentSpace,
               displayOnly:presentOnly&&!managedOutput,regional:options.gpuGaussianRegions,hdr:executionPolicy?.hdrCompositing,
@@ -3986,7 +4007,7 @@ async function renderTiledPreview(
               {auto:import.meta.env.VITE_DESIGN_GAUSSIAN_AUTO,prefix:import.meta.env.VITE_DESIGN_GAUSSIAN_PREFIX,regions:import.meta.env.VITE_DESIGN_GAUSSIAN_REGIONS})
             if(!allowed||!regionalGaussianAllocationFailure(error))throw error
             checkCurrent()
-            return compilePacket(kernel,JSON.stringify({...regionOptions,gpuGaussianRegions:true,gpuGaussianReduction:0}))
+            return compilePacket(kernel,JSON.stringify({...regionOptions,gpuGaussianRegions:true,gpuGaussianReduction:0}),abortSignal)
           }
         }
         let scene = prepared
