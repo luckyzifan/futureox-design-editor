@@ -5,7 +5,12 @@
 //! policy. The desktop pins the same startup budget in every child and WASM VM.
 use std::sync::OnceLock;
 
-pub const REPRESENTATION_RESERVE: u64 = 16;
+/// Headroom for the JSON document, the parsed model, an isolated draft and
+/// history. One eighth still scales with the trusted working budget. A real
+/// component expansion (`gold-preview.fig`, 38,323 nodes, 102,043,920 JSON
+/// bytes) fits a 1 GiB working session; the previous one-sixteenth allowance
+/// of that session did not.
+pub const REPRESENTATION_RESERVE: u64 = 8;
 /// wasm32 linear addressability is a physical ceiling, not available RAM.
 pub const WASM_ADDRESS_BYTES: u64 = 1u64 << 32;
 /// Fail-safe only when the host exposes no resource information.

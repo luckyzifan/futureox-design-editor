@@ -1,6 +1,7 @@
 import { decode_fig_network_json, decode_fig_network_stroke_json, decode_fig_rounded_network_json, decode_fig_fill_commands_json, fig_boolean_outline_key_json, network_geometry_json, fig_mask_suffixes, fig_stroke_caps_json, fig_progressive_background_json } from './generated/design-kernel/design_kernel'
 import { assertImportInputBytes } from './import-input-policy'
-import { figArchive, inflateFigDeflate } from './import-fig-archive'
+import { figArchive, figArchiveBudget, inflateFigDeflate } from './import-fig-archive'
+import { assertFigSourceLayerCount } from './import-fig-limits'
 export { figArchive } from './import-fig-archive'
 import { preflightFigZstd } from './import-fig-zstd'
 import { boundedImportWarnings } from './import-warnings'
@@ -41,8 +42,8 @@ import { figExportSettings, figLayoutGrids, figPrototypeOverflow } from './impor
 import { applyFigDocumentSemantics, figGuides, importFigVariableNodes, includeFigRecord, storeFigVariables } from './import-fig-document'
 import { inverse } from './commands/affine'
 
-const MAX = 64 * 1024 * 1024
-function collector(limit = MAX, compressedLength?: number) {
+const BYTE_ARRAY_LIMIT = 64 * 1024 * 1024
+function collector(limit = BYTE_ARRAY_LIMIT, compressedLength?: number) {
   const chunks: Uint8Array[] = []
   let size = 0
   return {
@@ -64,7 +65,7 @@ function collector(limit = MAX, compressedLength?: number) {
     },
   }
 }
-function inflate(bytes: Uint8Array, limit = MAX) {
+function inflate(bytes: Uint8Array, limit = figArchiveBudget().kiwiData) {
   const c = collector(limit, bytes.length),
     zstd = bytes[0] === 0x28 && bytes[1] === 0xb5 && bytes[2] === 0x2f && bytes[3] === 0xfd
   if (bytes[0] >= 0x50 && bytes[0] <= 0x5f && bytes[1] === 0x2a && bytes[2] === 0x4d && bytes[3] === 0x18)
@@ -110,7 +111,7 @@ export function decodeKiwi(schema: Schema, bytes: Uint8Array): Record<string, an
     if (!f.type) throw new Error('FIG 字段缺少类型')
     if (!f.isArray) return read(f.type, depth + 1)
     const count = bb.readVarUint()
-    if (count > MAX || (f.type !== 'byte' && count > 200000)) throw new Error('FIG 数组过大')
+    if (count > BYTE_ARRAY_LIMIT || (f.type !== 'byte' && count > 200000)) throw new Error('FIG 数组过大')
     if (f.type === 'byte') {
       const out = new Uint8Array(count)
       for (let i = 0; i < count; i++) out[i] = bb.readByte()
@@ -212,7 +213,7 @@ export function decodeFig(bytes: Uint8Array) {
   }
   if (offset !== canvas.length) throw new Error('FIG 分段存在尾随数据')
   const schema = inflate(parts[0], 4 * 1024 * 1024)
-  const data = inflate(parts[1], MAX)
+  const data = inflate(parts[1], figArchiveBudget().kiwiData)
   return { data: decodeKiwi(decodeBinarySchema(schema), data), files }
 }
 const guid = (g: any) => (typeof g === 'string' ? g : g ? `${g.sessionID}:${g.localID}` : '')
@@ -604,7 +605,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     doc = blank(name),
     warnings = boundedImportWarnings(),
     source: any[] = data.nodeChanges || []
-  if (source.length > 20000) throw new Error('FIG 图层超过 20000 个')
+  assertFigSourceLayerCount(source.length)
   const capEntries: [string, Stroke['cap'], StrokeMarker][] = JSON.parse(fig_stroke_caps_json())
   const strokeCaps = new Map(capEntries.map(([name, cap, marker]) => [name, { cap, marker }]))
   const records = new Map<string, any>()

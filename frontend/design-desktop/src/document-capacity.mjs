@@ -59,7 +59,9 @@ export const STARTUP_MEMORY = Object.freeze(inherited ? {} : {
 export const DOCUMENT_MEMORY_BYTES = inherited ? inheritedBytes : selectDocumentMemoryBytes({
   ...STARTUP_MEMORY, configured: process.env.CORE_DOCUMENT_MEMORY_BYTES,
 })
-export const DOCUMENT_BYTE_LIMIT = Math.floor(DOCUMENT_MEMORY_BYTES / 16)
+// Matches kernel REPRESENTATION_RESERVE and document-capacity.ts.
+export const DOCUMENT_REPRESENTATION_RESERVE = 8
+export const DOCUMENT_BYTE_LIMIT = Math.floor(DOCUMENT_MEMORY_BYTES / DOCUMENT_REPRESENTATION_RESERVE)
 export const DOCUMENT_TRANSFER_BYTES = DOCUMENT_BYTE_LIMIT * 2 + 64 * 1024
 // Children inherit this exact admission, rather than independently resampling.
 export const documentChildEnvironment = env => ({ ...env, CORE_DOCUMENT_MEMORY_BYTES: String(DOCUMENT_MEMORY_BYTES), CORE_DOCUMENT_MEMORY_INHERITED: '1' })

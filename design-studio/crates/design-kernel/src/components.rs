@@ -23,6 +23,7 @@ fn encoded_len(value: &impl Serialize, limit: usize) -> Result<usize, String> {
     struct Counter {
         bytes: usize,
         limit: usize,
+        exceeded: bool,
     }
     impl std::io::Write for Counter {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -31,6 +32,7 @@ fn encoded_len(value: &impl Serialize, limit: usize) -> Result<usize, String> {
                 .checked_add(bytes.len())
                 .ok_or_else(|| std::io::Error::other("component byte budget"))?;
             if self.bytes > self.limit {
+                self.exceeded = true;
                 return Err(std::io::Error::other("component byte budget"));
             }
             Ok(bytes.len())
@@ -39,9 +41,16 @@ fn encoded_len(value: &impl Serialize, limit: usize) -> Result<usize, String> {
             Ok(())
         }
     }
-    let mut counter = Counter { bytes: 0, limit };
-    serde_json::to_writer(&mut counter, value)
-        .map_err(|_| "Expanded component document exceeds this session's resource allowance".to_owned())?;
+    let mut counter = Counter { bytes: 0, limit, exceeded: false };
+    // A non-finite number or other serializer fault must not be reported as a
+    // capacity rejection. Only the byte counter's own overflow is the allowance.
+    serde_json::to_writer(&mut counter, value).map_err(|error| {
+        if counter.exceeded {
+            format!("Expanded component document exceeds this session's resource allowance ({limit} byte document allowance)")
+        } else {
+            format!("Expanded component document cannot be serialized: {error}")
+        }
+    })?;
     Ok(counter.bytes)
 }
 pub fn check_budget(doc: &Document) -> Result<(), String> {

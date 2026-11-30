@@ -1,8 +1,29 @@
+import { documentCapacity, WASM_ADDRESS_BYTES } from './document-capacity'
 import { assertImportInputBytes } from './import-input-policy'
 import { Inflate } from 'fflate'
 
-const EXPANDED_LIMIT = 64 * 1024 * 1024
+/** One zip member still cannot inflate past this ceiling. Issue #1362's
+ * canvas.fig and every embedded image are each under it; only their sum is not. */
+export const FIG_ARCHIVE_ENTRY_LIMIT = 64 * 1024 * 1024
+/** Matches the native kiwi inflater (`decompress_to_vec_with_limit` 256 MiB). */
+export const FIG_KIWI_DATA_CEILING = 256 * 1024 * 1024
+const ARCHIVE_TOTAL_FLOOR = 16 * 1024 * 1024
 const ENTRY_LIMIT = 2048
+
+/** Native `sketch::archive::total_bytes_for`: trusted memory, clamped to the
+ * wasm32 address ceiling. Not a fixed 64 MiB product quota. */
+export function figArchiveBudget(memoryBytes = documentCapacity().memoryBytes) {
+  if (!Number.isSafeInteger(memoryBytes) || memoryBytes < 16) throw new Error('FIG 归档预算无效')
+  const total = Math.min(WASM_ADDRESS_BYTES, Math.max(ARCHIVE_TOTAL_FLOOR, memoryBytes))
+  return {
+    total,
+    entry: FIG_ARCHIVE_ENTRY_LIMIT,
+    kiwiData: Math.min(FIG_KIWI_DATA_CEILING, total),
+  }
+}
+function budgetLabel(bytes: number) {
+  return bytes % (1024 * 1024) === 0 ? `${bytes / (1024 * 1024)} MiB` : `${bytes} 字节`
+}
 const RATIO_LIMIT = 200
 const SMALL_ENTRY = 4096
 const fail = (reason: string): never => { throw new Error(`无效 FIG 归档：${reason}`) }
@@ -18,7 +39,7 @@ function crcUpdate(crc: number, data: Uint8Array) {
 }
 /** Streaming raw DEFLATE with an exact compressed endpoint and a caller-owned sink. */
 export function inflateFigDeflate(bytes: Uint8Array, limit: number, onData: (chunk: Uint8Array) => void): void {
-  if (!bytes.length || !Number.isSafeInteger(limit) || limit < 0 || limit > EXPANDED_LIMIT)
+  if (!bytes.length || !Number.isSafeInteger(limit) || limit < 0 || limit > FIG_KIWI_DATA_CEILING)
     fail('DEFLATE 数据或展开预算无效')
   let size = 0
   const stream = new Inflate(chunk => {
@@ -53,7 +74,7 @@ interface Entry {
 }
 
 /** Strict, bounded ZIP32 admission. Archive paths are data, never filesystem paths. */
-export function figArchive(bytes: Uint8Array): Record<string, Uint8Array> {
+export function figArchive(bytes: Uint8Array, budget = figArchiveBudget()): Record<string, Uint8Array> {
   assertImportInputBytes(bytes.length)
   const files: Record<string, Uint8Array> = Object.create(null)
   if (bytes.length >= 8 && [102, 105, 103, 45, 107, 105, 119, 105].every((v, i) => bytes[i] === v)) {
@@ -135,9 +156,10 @@ export function figArchive(bytes: Uint8Array): Record<string, Uint8Array> {
     else regular.add(key)
     if (directory && expanded !== 0) fail('目录包含文件内容')
     if (method === 0 && compressed !== expanded) fail('存储条目长度不一致')
+    if (expanded > budget.entry) fail('单个条目展开超过 64 MiB')
     if (expanded > SMALL_ENTRY && expanded > compressed * RATIO_LIMIT) fail('展开比例超过 200')
     declaredTotal += expanded
-    if (declaredTotal > EXPANDED_LIMIT) fail('展开超过 64 MiB')
+    if (declaredTotal > budget.total) fail(`展开超过 ${budgetLabel(budget.total)}`)
     extra(at + 46 + nameLength, extraLength)
     entries.push({ name, rawName, directory, flags, method, crc, compressed, expanded, local, start: 0 })
     at += 46 + nameLength + extraLength + commentLength
@@ -186,7 +208,8 @@ export function figArchive(bytes: Uint8Array): Record<string, Uint8Array> {
     const consume = (chunk: Uint8Array) => {
       size += chunk.length
       total += chunk.length
-      if (size > entry.expanded || total > EXPANDED_LIMIT) fail('实际展开长度超限')
+      if (size > entry.expanded || size > budget.entry) fail('实际展开长度超限')
+      if (total > budget.total) fail(`展开超过 ${budgetLabel(budget.total)}`)
       if (size > SMALL_ENTRY && size > entry.compressed * RATIO_LIMIT) fail('实际展开比例超过 200')
       crc = crcUpdate(crc, chunk)
       if (retain) chunks.push(chunk.slice())

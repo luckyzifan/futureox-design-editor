@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { deflateSync, strToU8 } from 'fflate'
-import { figArchive, inflateFigDeflate } from './import-fig-archive'
+import { figArchive, figArchiveBudget, inflateFigDeflate } from './import-fig-archive'
 
 // Source-only regression cases. Running this suite requires the separate CPU gate.
 const text = (s: string) => strToU8(s)
@@ -135,12 +135,47 @@ describe('FIG ZIP32 admission', () => {
     const bytes = { length: 1024 ** 3 + 1 } as Uint8Array
     expect(() => figArchive(bytes)).toThrow(/1 GiB/)
   })
-  it('rejects declared total expansion above 64 MiB before decoding', () => {
+  it('rejects declared total expansion above the active budget before decoding', () => {
+    const budget = figArchiveBudget(64 * 1024 * 1024)
+    expect(budget.total).toBe(64 * 1024 * 1024)
     const a = archive([base, { name: 'metadata', method: 8, data: text('ignored') }])
     // Keep each declaration within its ratio while avoiding allocating the expansion.
     put16(a.bytes, a.centrals[0] + 10, 8)
     for (const central of a.centrals) { put32(a.bytes, central + 20, 200000); put32(a.bytes, central + 24, 34 * 1024 * 1024) }
-    expect(() => figArchive(a.bytes)).toThrow(/64 MiB/)
+    expect(() => figArchive(a.bytes, budget)).toThrow(/64 MiB/)
+  })
+  it('admits the Figma Draw Playground declared expansion inside a 4 GiB session', () => {
+    // Issue #1362 measurements. Headers only: the bodies are not these sizes,
+    // so admission of the declared total must fail later on integrity, not on
+    // the retired fixed 64 MiB sum.
+    const budget = figArchiveBudget(4 * 1024 * 1024 * 1024)
+    expect(budget.total).toBeGreaterThanOrEqual(79_508_274)
+    expect(budget.entry).toBe(64 * 1024 * 1024)
+    expect(budget.kiwiData).toBeGreaterThanOrEqual(23_620_394)
+    const a = archive([
+      base,
+      { name: 'images/draw.png', data: text('png') },
+      { name: 'meta.json', data: text('{}') },
+    ])
+    const declared = [23_620_394, 50_351_225, 79_508_274 - 23_620_394 - 50_351_225]
+    const compressed = [200_000, 300_000, 40_000]
+    for (let i = 0; i < declared.length; i++) {
+      put16(a.bytes, a.centrals[i] + 10, 8)
+      put32(a.bytes, a.centrals[i] + 20, compressed[i])
+      put32(a.bytes, a.centrals[i] + 24, declared[i])
+    }
+    let message = ''
+    try { figArchive(a.bytes, budget) } catch (error) { message = error instanceof Error ? error.message : String(error) }
+    expect(message).not.toMatch(/展开超过|64 MiB/)
+    expect(message.length).toBeGreaterThan(0)
+    expect(() => figArchive(a.bytes, figArchiveBudget(64 * 1024 * 1024))).toThrow(/展开超过 64 MiB/)
+  })
+  it('keeps the 64 MiB per-member ceiling on a large session', () => {
+    const a = archive([base])
+    put16(a.bytes, a.centrals[0] + 10, 8)
+    put32(a.bytes, a.centrals[0] + 20, 400_000)
+    put32(a.bytes, a.centrals[0] + 24, 64 * 1024 * 1024 + 1)
+    expect(() => figArchive(a.bytes, figArchiveBudget(4 * 1024 * 1024 * 1024))).toThrow(/单个条目展开超过 64 MiB/)
   })
   it('rejects expansion ratio above 200 outside the 4 KiB exception', () => {
     const a = archive([base, { name: 'metadata', method: 8, data: new Uint8Array(32768) }])
