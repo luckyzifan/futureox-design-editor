@@ -294,6 +294,10 @@ test('get_design_context requires a Figma node and returns React and Tailwind', 
   assert.equal(calls.some(call => call.method === 'context.get' && call.params.nodeIds[0] === 'card'), true)
   const listed = ok(await api.callTool('get_design_context', { fileKey: FILE_KEY, nodeId, clientFrameworks: ['react'], clientLanguages: ['typescript'], skillNames: ['figma-design-to-code'], excludeScreenshot: true }))
   assert.equal(listed.result.format, 'react-tailwind')
+  ok(await api.callTool('get_design_context', { fileKey: FILE_KEY, nodeId, clientFrameworks: ['react'] }))
+  const included = calls.filter(call => call.method === 'preview.capture').at(-1)
+  assert.equal(Object.hasOwn(included.params, 'contentsOnly'), false)
+  assert.deepEqual(included.params.nodeIds, ['card'])
 })
 
 test('get_design_context derives a React/Tailwind tree with tokens and explicit unmapped fields', async () => {
@@ -452,22 +456,82 @@ test('get_screenshot requires a node and returns a URL plus separate sizes', asy
   assert.deepEqual(schema.required, ['fileKey', 'nodeId'])
   assert.equal(schema.properties.scale, undefined)
   assert.equal(schema.properties.format, undefined)
+  assert.equal(schema.properties.maxDimension.default, 1024)
   assert.equal(schema.properties.maxDimension.maximum, 65536)
+  assert.equal(schema.properties.contentsOnly.default, false)
+  assert.equal(schema.properties.enableBase64Response.default, false)
   assert.equal((await api.callTool('get_screenshot', { fileKey: FILE_KEY })).error.code, 'invalid_params')
+  const omitted = ok(await api.callTool('get_screenshot', { fileKey: FILE_KEY, nodeId: '1:2' })).result
+  assert.deepEqual(calls.at(-1).params, { format: 'png', maxDimension: 1024, contentsOnly: false, nodeIds: ['1:2'] })
+  assert.equal(omitted.contentsOnly, false)
+  assert.equal(omitted.pixelSource, 'product-cpu-export')
+  assert.equal(omitted.width, 2)
+  assert.equal(omitted.height, 2)
+  assert.equal(omitted.original_width, 20)
+  assert.equal(omitted.original_height, 20)
+  assert.match(omitted.modelText, new RegExp(`^${omitted.url.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\n`))
+  assert.match(omitted.modelText, /curl -fsSL/)
   const shot = ok(await api.callTool('get_screenshot', { fileKey: FILE_KEY, nodeId: '1-2', contentsOnly: true })).result
   assert.deepEqual(calls.at(-1).params, { format: 'png', maxDimension: 1024, contentsOnly: true, nodeIds: ['1:2'] })
+  assert.equal(shot.contentsOnly, true)
   assert.match(shot.url, /^http:\/\/127\.0\.0\.1:9\/assets\//)
   assert.match(shot.curl, /Authorization: Bearer \$FUTUREOX_DESIGN_BRIDGE_TOKEN/)
   assert.equal(shot.dataUrl, undefined)
   assert.deepEqual(shot.renderedSize, { width: 2, height: 2 })
   assert.deepEqual(shot.naturalSize, { width: 20, height: 20 })
+  assert.equal((await api.callTool('get_screenshot', { fileKey: FILE_KEY, nodeId: '9:9' })).error.code, 'not_found')
+  assert.equal(calls.some(call => call.method === 'preview.capture' && call.params.nodeIds?.[0] === '9:9'), false)
   const inline = ok(await api.callTool('get_screenshot', { fileKey: FILE_KEY, nodeId: '1:2', enableBase64Response: true, maxDimension: 512 })).result
   assert.equal(calls.at(-1).params.maxDimension, 512)
+  assert.equal(calls.at(-1).params.contentsOnly, false)
   const decoded = decodePng(Buffer.from(inline.dataUrl.slice('data:image/png;base64,'.length), 'base64'))
   assert.deepEqual([decoded.width, decoded.height], [2, 2])
   assert.deepEqual(decoded.pixels, [...pixels])
   for (const args of [{ scale: 2 }, { format: 'webp' }, { maxDimension: 0 }, { contentsOnly: 'true' }])
     assert.equal((await api.callTool('get_screenshot', { fileKey: FILE_KEY, nodeId: '1:2', ...args })).error.code, 'invalid_params')
+})
+
+test('get_screenshot MCP text is the URL and curl, with an image only when requested', async t => {
+  const pixels = Buffer.from([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255])
+  const png = makePng(2, 2, pixels)
+  const { api } = facade({
+    'node.find': () => ({ nodes: [{ id: '1:2', kind: 'rectangle' }], total: 1, nextCursor: null }),
+    'preview.capture': () => ({
+      format: 'futureox.design-preview.v1', mimeType: 'image/png', width: 2, height: 2,
+      naturalWidth: 20, naturalHeight: 20, contentsOnly: false,
+      dataUrl: `data:image/png;base64,${png.toString('base64')}`,
+    }),
+  })
+  const input = new PassThrough(), output = new PassThrough()
+  let bytes = ''
+  const messages = []
+  output.on('data', chunk => { bytes += chunk; let index; while ((index = bytes.indexOf('\n')) !== -1) { messages.push(JSON.parse(bytes.slice(0, index))); bytes = bytes.slice(index + 1) } })
+  const server = new DesignMcpServer({ input, output, diagnostics: new PassThrough(), backend: api }).start()
+  t.after(async () => { await server.close(); input.destroy(); output.destroy() })
+  const send = message => input.write(`${JSON.stringify(message)}\n`)
+  const wait = async count => { const end = Date.now() + 1000; while (messages.length < count) { if (Date.now() > end) throw new Error(`expected ${count}`); await delay(2) }; return messages.at(-1) }
+  send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: 'figma-client', version: '1' } } })
+  await wait(1)
+  send({ jsonrpc: '2.0', method: 'notifications/initialized' })
+  send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'get_screenshot', arguments: { fileKey: FILE_KEY, nodeId: '1:2' } } })
+  const call = await wait(2)
+  assert.equal(call.result.isError, false)
+  assert.match(call.result.content[0].text, /^http:\/\/127\.0\.0\.1:9\/assets\//)
+  assert.match(call.result.content[0].text, /curl -fsSL/)
+  assert.equal(call.result.content.some(item => item.type === 'image'), false)
+  const meta = call.result.structuredContent.result
+  assert.equal(meta.modelText, undefined)
+  assert.equal(meta.dataUrl, undefined)
+  assert.equal(meta.width, 2)
+  assert.equal(meta.original_width, 20)
+  assert.equal(meta.contentsOnly, false)
+  assert.equal(meta.pixelSource, 'product-cpu-export')
+  send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'get_screenshot', arguments: { fileKey: FILE_KEY, nodeId: '1:2', enableBase64Response: true } } })
+  const inline = await wait(3)
+  const image = inline.result.content.find(item => item.type === 'image')
+  assert.equal(image.mimeType, 'image/png')
+  assert.deepEqual(decodePng(Buffer.from(image.data, 'base64')).pixels, [...pixels])
+  assert.match(inline.result.content[0].text, /^http:\/\/127\.0\.0\.1:9\/assets\//)
 })
 
 test('download_assets returns temporary URLs for up to 20 nodes and the original images', async () => {
