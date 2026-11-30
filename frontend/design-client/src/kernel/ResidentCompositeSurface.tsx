@@ -340,13 +340,17 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       camera.actual.ids.length === activeRepairItems.length && activeRepairItems.every((item,i)=>
         camera.actual.ids[i] === item.tile.gpuTile && !item.placement && !item.clip && !item.blend) &&
       (!camera.actual.gpuOverlay || camera.source.gpuOverlayIdentity === p.overlay?.uiIdentity)
-    if (deferNarrowFrame) deferredZoomSubmission.current = true
+    const cameraMatchesTarget = !!camera &&
+      camera.actual.width === p.width && camera.actual.height === p.height && camera.actual.dpr === p.dpr &&
+      camera.actual.view.x === p.view.x && camera.actual.view.y === p.view.y && camera.actual.view.zoom === p.view.zoom
+    if (deferNarrowFrame || deferZoomComposite) deferredZoomSubmission.current = true
     else if (nativePan) deferredPanBacking.current = true
-    else if (!deferZoomComposite && !holdRepairBacking) {
+    else if (!holdRepairBacking) {
       if (deferredZoomSubmission.current || deferredPanBacking.current) {
+        const clearSignature = deferredPanBacking.current || !cameraMatchesTarget
         deferredZoomSubmission.current = false
         deferredPanBacking.current = false
-        lastFrameSignature.current = ''
+        if (clearSignature) lastFrameSignature.current = ''
       }
       let presentationId: string | undefined
       try { presentationId = presentation.current.stage(p.presentation ? { ...p.presentation, gpuOverlay: !!overlay, gpuOverlayIdentity: overlay ? scopedOverlay?.uiIdentity : undefined,

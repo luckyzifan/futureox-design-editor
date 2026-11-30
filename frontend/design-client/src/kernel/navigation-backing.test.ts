@@ -1,10 +1,20 @@
 // @vitest-environment jsdom
+import React, { act } from 'react'
+import { createRoot } from 'react-dom/client'
 import { afterEach, expect, test, vi } from 'vitest'
+import { canvasOverlayCommands } from '../canvas-overlay-commands'
+import { selectionLocalBounds } from '../canvas-view'
+import { apply, bounds, boxPoints, scene } from '../geometry'
+import { blank, node } from '../model'
 import { canProjectCoalescedZoom, keepCompleteCameraBacking, NavigationBacking, NAVIGATION_BACKING_BYTES, redundantActiveZoomComposite } from './navigation-backing'
 import { navigationOverview, nearOverviewTiles, overviewWarmBatch } from './navigation-overview'
+import { ResidentCompositeSurface } from './ResidentCompositeSurface'
 import { tilePlacementAtView } from './tile-preview'
 
-afterEach(()=>vi.restoreAllMocks())
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
 
 test('active Figma zoom keeps a reversible basis until released or backed by a wider image', () => {
   const wide = { view: { x: 0, y: 0, zoom: 1 }, width: 200, height: 200, dpr: 2, interaction: false, ids: [1] }
@@ -150,4 +160,146 @@ test('canProjectCoalescedZoom projects covered zoom-in and warm outward reversal
   // Cold zoom-out stays on committed scheduleCanvasView pin unless warm history proves outward coverage.
   expect(canProjectCoalescedZoom(backing, { x: 50, y: 40, zoom: 0.75 }, committed, 1000, 800, false)).toBe(false)
   expect(canProjectCoalescedZoom(backing, { x: 50, y: 40, zoom: 0.75 }, committed, 1000, 800, true)).toBe(true)
+})
+
+test('mounted ResidentCompositeSurface skips redundant active zoom composites with real canvasOverlayCommands and submits on settle', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal('OffscreenCanvas', class {
+    constructor(public width: number, public height: number) {}
+    getContext() { return null }
+  })
+  vi.stubGlobal('ImageBitmapRenderingContext', class {})
+  const bitmapContext = { transferFromImageBitmap: vi.fn() } as unknown as ImageBitmapRenderingContext
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(((kind: string) =>
+    kind === 'bitmaprenderer' ? bitmapContext : null) as typeof HTMLCanvasElement.prototype.getContext)
+
+  const doc = blank('Active zoom overlay')
+  const board = node('frame', 0, 0, 600, 400)
+  board.name = 'Hero Board'
+  const shape = node('rectangle', 80, 60, 120, 80)
+  board.children = [shape.id]
+  doc.nodes = { [board.id]: board, [shape.id]: shape }
+  doc.pages[0].children = [board.id]
+  const pageId = doc.pages[0].id
+  const entries = scene(doc, pageId)
+  const boardEntry = entries.find(entry => entry.id === board.id)!
+  const shapeEntry = entries.find(entry => entry.id === shape.id)!
+  const local = selectionLocalBounds(doc, shape.id)
+  const corners = boxPoints(local).map(point => apply(shapeEntry.matrix, point))
+  const box = bounds(corners)
+
+  const client = {
+    attachPresentation: vi.fn(),
+    present: vi.fn(),
+    acceptPresentation: vi.fn(),
+    releasePresented: vi.fn(),
+    cancelTileFill: vi.fn(),
+    presentationDiagnosticsEnabled: () => false,
+    onPresentation: undefined as ((stats: Record<string, unknown>) => void) | undefined,
+  }
+  const coarseTile = {
+    key: 'coarse:0',
+    serial: 1,
+    gpuTile: 10,
+    x: 0,
+    y: 0,
+    width: 2000,
+    height: 1600,
+    zoom: 2,
+    gutter: 0,
+    bytes: new Uint8Array(0),
+    document: doc,
+    revision: 1,
+  }
+  const items = [{ tile: coarseTile, active: true, gutter: 0, layer: 0 }]
+
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  const renderAt = async (view: { x: number; y: number; zoom: number }, zoomInputActive: boolean, activeItems = items) => {
+    const overlay = canvasOverlayCommands({
+      document: doc, pageId, epoch: 1, tool: 'select', pixelGrid: false, canTransform: true,
+      selected: [shapeEntry], owners: [shape.id], frameTitles: [boardEntry],
+      localSelection: local, selectionCorners: corners, selectionBox: box,
+      measurementTarget: null, uiMode: 'figma', zoom: view.zoom,
+    })
+    await act(async () => {
+      root.render(React.createElement(ResidentCompositeSurface, {
+        client: client as never,
+        items: activeItems as never,
+        view,
+        width: 1000,
+        height: 800,
+        dpr: 2,
+        pageId,
+        rasterProfile: 'analytic',
+        backend: 'webgpu',
+        sourceDocument: doc,
+        contentRevision: 1,
+        translationItems: activeItems as never,
+        allowPageTranslation: true,
+        allowPanPreview: true,
+        zoomInputActive,
+        overlay,
+        onReady: () => {},
+        onGone: () => {},
+        onFailure: message => { throw new Error(message) },
+        presentation: {
+          document: doc, pageId, epoch: 1, view, width: 1000, height: 800,
+          pixelRatio: 2, rasterProfile: 'analytic', managed: false,
+          grid: false, checkerboard: false, pixelPreview: 0,
+        } as never,
+      }))
+    })
+  }
+
+  try {
+    await renderAt({ x: 0, y: 0, zoom: 1 }, false)
+    expect(client.present).toHaveBeenCalledTimes(1)
+    const initialFrame = client.present.mock.calls[0][0]
+    await act(async () => {
+      client.onPresentation?.({
+        bitmap: { width: 2000, height: 1600, close: vi.fn() },
+        presented: {
+          presentationId: initialFrame.presentationId,
+          presentationToken: 1,
+          view: { x: 0, y: 0, zoom: 1 },
+          width: 1000,
+          height: 800,
+          dpr: 2,
+          gpuOverlay: true,
+          gpuSelection: true,
+          interaction: false,
+          preview: false,
+          ids: [10],
+        },
+      })
+    })
+
+    // Active zoom within 2x with unchanged fitted frame title and selection chrome skips worker present().
+    await renderAt({ x: -80, y: -50, zoom: 1.25 }, true)
+    await renderAt({ x: -160, y: -100, zoom: 1.55 }, true)
+    expect(client.present).toHaveBeenCalledTimes(1)
+    const surfaceCanvas = host.querySelector<HTMLCanvasElement>('canvas.kernel-compositor')!
+    expect(surfaceCanvas.dataset.cameraReprojected).toBe('true')
+
+    // Reversing back to the exact accepted view and settling avoids a duplicate present().
+    await renderAt({ x: 0, y: 0, zoom: 1 }, false)
+    expect(client.present).toHaveBeenCalledTimes(1)
+
+    // Zooming again defers while active, then immediately submits the crisp native frame when settled.
+    await renderAt({ x: -160, y: -100, zoom: 1.55 }, true)
+    expect(client.present).toHaveBeenCalledTimes(1)
+    await renderAt({ x: -160, y: -100, zoom: 1.55 }, false)
+    expect(client.present).toHaveBeenCalledTimes(2)
+    expect(client.present.mock.calls[1][0].view).toEqual({ x: -160, y: -100, zoom: 1.55 })
+
+    // Arriving denser tiles during active zoom also bypass deferral immediately.
+    const denserTile = { ...coarseTile, key: 'dense:0', serial: 2, gpuTile: 11, zoom: 3.1 }
+    await renderAt({ x: -180, y: -110, zoom: 1.65 }, true, [{ tile: denserTile, active: true, gutter: 0, layer: 0 }])
+    expect(client.present).toHaveBeenCalledTimes(3)
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+  }
 })

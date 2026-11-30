@@ -1035,7 +1035,6 @@ export function ProgressiveSurfaceImpl(
               [...candidates].reverse().filter(tile => !tile.viewportPreview && !tile.lod),
             ],
             pageResidency.limit,
-            estimatedTileResidencyBytes,
           )
         : []
       if (retain.length) pageResidency.store(old.pageId, retain,

@@ -100,3 +100,33 @@ node frontend/design-desktop/scripts/check-real-canvas-regression.mjs \
 ```
 
 - 9,403 节点全套 15 步（`open`、`zoom-3200`、`zoom-return`、`reverse-wheel-and-pan: 10ms`、`move`、`rotate`、`rotate-back`、`resize`、`move-after-resize`、`property-edit`、`undo`、`redo`、`edit-after-redo`、`cancel: 10ms`、`sqlite-autosave-reopen`、`page-roundtrip`）退出码 `0` 全部通过，源文件 SHA-256 未变。
+
+## 后续增量修正与验证（基于 `7bcdea3394a3a533f8c1ad70b039085e25bc53ec`）
+
+### 1. 修正内容
+
+1. **叠加层 `uiIdentity` 缩放不变性与延迟合成签名恢复（`Refs #1507`）**：
+   - 原 `canvasOverlayCommands`（`frontend/design-client/src/canvas-overlay-commands.ts`）无条件把 `Math.round(zoom * 100) / 100` 编入 `uiIdentity`。生产 `Canvas` 始终传入非空 `overlay`，导致连续缩放每一步 `scopedOverlay.uiIdentity` 都变化，`ResidentCompositeSurface` 中 `deferZoomComposite` 的 `camera.source.gpuOverlayIdentity === scopedOverlay.uiIdentity` 几乎永不成立。
+   - 修正后：Figma 帧标题随缩放截断后的实际文本已由 `titleIdentity` 完整捕获；仅当存在 Option / Dev Mode 目标测量（`measurementTarget && !direct`）时才把 `measurementZoom` 纳入 `uiIdentity`，同时保持选择世界几何与 `uiIdentity` 分离（不破坏 `InteractionRenderer` 驻留移动/旋转/放缩释放交接契约）。
+   - `ResidentCompositeSurface.tsx` 将 `deferZoomComposite` 纳入 `deferredZoomSubmission` 标记：当缩放停手或退出延迟条件且已确认相机与目标相机不一致时清理 `lastFrameSignature`，保证精确原生帧即时重提；若反向缩回原已确认相机则不重复提交。
+2. **`selectBoundedPageResidents` 改为 `TileResidencyLedger` 增量 `O(N)` 累计（`Refs #1506`）**：
+   - 原实现每次尝试候选瓦片均执行 `[...selected, value]` 与 `estimatedTileResidencyBytes(next)` 全量扫描（`O(N²)`），在大页累积较多历史瓦片切页时会放大主线程耗时。
+   - 修正后复用 `page-memory-policy.ts` 的 `TileResidencyLedger`（`add` / 超预算 `remove`），保持共享 `ArrayBuffer`、`gpuTile`、`ImageBitmap` 与色彩管理字节口径逐项一致，将筛选复杂度降至 `O(N)`。
+
+### 2. 本轮重跑门禁与结果（macOS `Darwin 25.3.0 arm64`，Node `v24.12.0`，Bun `1.4.0`）
+
+- `(cd frontend/design-client && bun run typecheck)`：通过（0 错误）。
+- `(cd frontend/design-client && bunx biome check ...)`：全部修改文件 0 告警。
+- 叠加层、缩放投射与驻留定向 Vitest（12 个文件，121 项）：全部通过（含 `page-frame-chrome.test.ts` 缩放不变性/标题截断/Option 间距缩放回归、`navigation-backing.test.ts` 真实 `ResidentCompositeSurface + canvasOverlayCommands` 挂载跳过重复合成与停手重提回归、`release-overlay-ownership.integration.test.tsx` 全套释放交接回归、`page-residency-cache.test.ts` 共享句柄精确对拍与 2,500 瓦片线性规模回归）。
+- 隔离虚拟环境 `fonttools==4.61.1` 下 `page-residency-editor.test.ts`（`node scripts/run-test.mjs`）：5 项全部通过（补齐上文第 27 行原先未运行的第 2 项）。
+- `(cd frontend/design-client && bun run test --config camera-handoff.vitest.config.ts)`：15 个文件 208 项全部通过。
+- `bun run test:render-contracts`（65 项）、`bun run test:renderer-contracts`（55 项）、`bun run test:node-entries`（129 项）、运行器策略测试（26 项）：全部通过。
+- 上文 Electron `--release` 真窗口配对 ABBA 数据对应提交 `7bcdea3394a3a533f8c1ad70b039085e25bc53ec`；本修正增量未重打包 Electron `--release` 真窗口录屏（`NOT_RUN`）。
+
+### 3. `selectBoundedPageResidents` 隔离 CPU 成对交替 A/B 基准（5 轮预热 + 15 轮交替，保留前 40% 预算）
+
+| 候选瓦片数 `N`（保留数） | 原 `O(N²)` 中位数（均值 / P95） | `TileResidencyLedger` `O(N)` 中位数（均值 / P95） | 中位数加速比 |
+| ---: | ---: | ---: | ---: |
+| `500`（`200`） | `3.407 ms`（`3.572 / 5.079 ms`） | **`0.273 ms`**（`1.041 / 6.767 ms`） | **12.5×** |
+| `1,500`（`600`） | `28.606 ms`（`28.569 / 29.130 ms`） | **`0.695 ms`**（`1.216 / 9.048 ms`） | **41.2×** |
+| `2,500`（`1,000`） | `76.529 ms`（`79.237 / 85.047 ms`） | **`1.074 ms`**（`1.192 / 2.752 ms`） | **71.3×** |

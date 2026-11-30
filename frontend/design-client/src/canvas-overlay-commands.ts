@@ -73,9 +73,13 @@ export function canvasOverlayCommands(input: CanvasOverlayInputs): CanvasOverlay
   ] : null
   const diagram = direct ?? (measurementTarget ? spacingDiagram(selectionBox, measurementTarget.bounds, zoom) : { lines: [] as Measurement[], pills: [] })
   const measurements = diagram.lines
+  // Only Option/Dev-Mode target measurements depend on zoom outside fitted frame
+  // titles (which already enter titleIdentity); keep selection geometry out of
+  // uiIdentity so retained move/rotate/scale captures preserve release ownership.
+  const measurementZoom = measurementTarget && !direct ? Math.round(zoom * 100) / 100 : 0
   const crispMeasurements = input.uiMode === 'figma' && measurements.length > 0
-  const uiIdentity = JSON.stringify([5, input.pixelGrid, selectionIdentity, selectionName, sizeText, spin, titleIdentity,
-    targetIdentity, Math.round(zoom * 100) / 100, ...(directIdentity ? [directIdentity] : []), crispMeasurements])
+  const uiIdentity = JSON.stringify([6, input.pixelGrid, selectionIdentity, selectionName, sizeText, spin, titleIdentity,
+    targetIdentity, measurementZoom, ...(directIdentity ? [directIdentity] : []), crispMeasurements])
   // Mac Figma does not draw a layer name above an ordinary shape. Frame and
   // section titles are the names on the canvas. The chip under the box is the size.
   if(showSelection) labels.push({anchor:{x:selectionBox.x+selectionBox.width/2,y:selectionBox.y+selectionBox.height},offset:{x:0,y:21},
