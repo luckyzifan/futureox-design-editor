@@ -187,16 +187,71 @@ function replayMutation(store, name, mutationId, fingerprint) {
   return { ...structuredClone(previous.response), result: { ...structuredClone(previous.response.result), replayed: true } }
 }
 
-/** Mappings already stored for these nodes. Omit frameworks to use the stored Dev Mode labels; pass clientFrameworks to filter by label. */
+/** Connected clientFrameworks values are comma-separated framework names, not Code Connect label enums. */
+const FRAMEWORK_LABELS = new Map([
+  ['react', 'React'],
+  ['vue', 'Vue'],
+  ['svelte', 'Svelte'],
+  ['webcomponents', 'Web Components'],
+  ['web-components', 'Web Components'],
+  ['web components', 'Web Components'],
+  ['storybook', 'Storybook'],
+  ['javascript', 'Javascript'],
+  ['js', 'Javascript'],
+  ['swift', 'Swift'],
+  ['swiftui', 'SwiftUI'],
+  ['swift ui', 'SwiftUI'],
+  ['swift uikit', 'Swift UIKit'],
+  ['uikit', 'Swift UIKit'],
+  ['objective-c', 'Objective-C UIKit'],
+  ['objective-c uikit', 'Objective-C UIKit'],
+  ['objc', 'Objective-C UIKit'],
+  ['compose', 'Compose'],
+  ['java', 'Java'],
+  ['kotlin', 'Kotlin'],
+  ['android', 'Android XML Layout'],
+  ['android xml layout', 'Android XML Layout'],
+  ['flutter', 'Flutter'],
+  ['markdown', 'Markdown'],
+])
+
+function frameworkValues(frameworks) {
+  if (frameworks === undefined || frameworks === null) return null
+  if (typeof frameworks === 'string') return frameworks.split(',').map(part => part.trim()).filter(Boolean)
+  if (Array.isArray(frameworks)) return frameworks.filter(value => typeof value === 'string' && value.trim())
+  return null
+}
+
+/** null means use every stored Dev Mode label. `unknown` and an empty list do not filter. */
+export function codeConnectLabelFilter(frameworks) {
+  const values = frameworkValues(frameworks)
+  if (!values) return null
+  const labels = new Set()
+  for (const value of values) {
+    const key = value.trim().toLowerCase()
+    if (!key || key === 'unknown') continue
+    labels.add(FRAMEWORK_LABELS.get(key) ?? value.trim())
+  }
+  return labels.size ? labels : null
+}
+
+function labelSelected(labels, label) {
+  if (typeof label !== 'string') return false
+  if (labels.has(label)) return true
+  const mapped = FRAMEWORK_LABELS.get(label.trim().toLowerCase())
+  return mapped ? labels.has(mapped) : false
+}
+
+/** Mappings already stored for these nodes. Omit frameworks, or pass `unknown`, to use the stored Dev Mode labels. A comma-separated clientFrameworks string filters by Code Connect label. */
 export function codeConnectMappingsFor(documentId, nodeIds, frameworks) {
   const store = codeConnectStores.get(documentId)
   if (!store || !Array.isArray(nodeIds)) return []
   const wanted = new Set(nodeIds.filter(id => typeof id === 'string'))
-  const labels = Array.isArray(frameworks) ? new Set(frameworks.filter(value => typeof value === 'string')) : null
+  const labels = codeConnectLabelFilter(frameworks)
   const found = []
   for (const mapping of store.mappings.values()) {
     if (!wanted.has(mapping.nodeId) && !wanted.has(mapping.componentId)) continue
-    if (labels && labels.size && !labels.has(mapping.label)) continue
+    if (labels && !labelSelected(labels, mapping.label)) continue
     found.push({
       nodeId: mapping.nodeId, componentId: mapping.componentId, label: mapping.label,
       componentName: mapping.componentName, source: mapping.source, snippet: mapping.snippet ?? '',

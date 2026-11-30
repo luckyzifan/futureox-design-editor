@@ -4,6 +4,8 @@
  * the bounded context.get tree and the document's variables and styles.
  * Fields that have no Tailwind equivalent are listed in `unmapped`.
  * Node ids in the JSX are the Figma ids `speakId` returns.
+ * Image fills with a resolved download URL become a const and an img.
+ * This is local JSX, not output from a Figma cloud code generator.
  */
 
 import { isRecord } from './framing.mjs'
@@ -197,6 +199,7 @@ function paintClasses(kind, paint) {
 export function buildLocalDesignContext({ context, variables, styles, options = {} } = {}) {
   if (!isRecord(context) || !Array.isArray(context.nodes)) throw new TypeError('Design context requires a context.get result')
   const speak = typeof options.speakId === 'function' ? options.speakId : id => id
+  const assetUrls = isRecord(options.assetUrls) ? options.assetUrls : {}
   const entries = new Map()
   const order = []
   for (const raw of context.nodes.slice(0, 500)) {
@@ -299,13 +302,22 @@ export function buildLocalDesignContext({ context, variables, styles, options = 
       else if (node.fills.some(fill => fill.visible)) mark(nodeId, 'fills', 'text paint is not a solid color; no text color class was generated', node.fills)
     } else {
       const visible = node.fills.filter(fill => fill.visible)
-      const first = visible[0]
+      const imageFill = visible.find(fill => fill.kind === 'image')
+      const published = imageFill?.assetId ? assetUrls[imageFill.assetId] : undefined
+      if (imageFill) {
+        if (published && typeof published.url === 'string' && typeof published.constName === 'string') {
+          node.image = published
+          if (!node.classes.some(name => name === 'relative' || name === 'absolute' || name === 'fixed' || name === 'sticky')) node.classes.push('relative')
+          mark(nodeId, 'fills.image', 'the JSX places the image in the node box; crop, tile, and color adjustments are not represented', imageFill.assetId)
+        } else mark(nodeId, 'fills[0]', 'image fill has no local download URL', imageFill.assetId ?? imageFill.kind)
+      }
+      const first = visible.find(fill => fill !== imageFill)
       if (first) {
         const classes = paintClasses('bg', first)
         node.classes.push(...classes)
         if (!classes.length) mark(nodeId, 'fills[0]', 'paint kind has no Tailwind background equivalent', first)
-        if (visible.length > 1) mark(nodeId, 'fills', 'only the first paint layer maps to a background; stacked paints are not represented', visible.length)
       }
+      if (visible.length > 1) mark(nodeId, 'fills', 'only the first paint layer maps to a background; stacked paints are not represented', visible.length)
     }
 
     const stroke = node.strokes.find(item => item.visible && item.width > 0)
@@ -365,7 +377,8 @@ export function buildLocalDesignContext({ context, variables, styles, options = 
   if (list(context.warnings).length) warnings.push(...context.warnings)
   if (unmappedCount > unmapped.length) warnings.push({ code: 'UNMAPPED_TRUNCATED', message: `unmapped lists the first ${unmapped.length} of ${unmappedCount} unmapped fields.` })
   const frameworks = list(options.clientFrameworks).filter(value => typeof value === 'string')
-  if (frameworks.length && !frameworks.some(value => /react|javascript|typescript/i.test(value)))
+  const skillNames = list(options.skillNames).filter(value => typeof value === 'string').slice(0, 20)
+  if (frameworks.length && !frameworks.some(value => /react|javascript|typescript|unknown/i.test(value)))
     warnings.push({ code: 'FRAMEWORK_DEFAULT_REACT', message: `clientFrameworks (${frameworks.join(', ')}) selects Code Connect labels. The generated source is React and Tailwind.` })
   const sparse = options.forceCode !== true && Boolean(pagination?.nextCursor)
   const result = {
@@ -378,6 +391,7 @@ export function buildLocalDesignContext({ context, variables, styles, options = 
     fileKey: typeof options.fileKey === 'string' ? options.fileKey : undefined,
     clientFrameworks: frameworks.length ? frameworks : undefined,
     clientLanguages: list(options.clientLanguages).filter(value => typeof value === 'string'),
+    ...(skillNames.length ? { skillNames } : {}),
     forceCode: options.forceCode === true,
     tree: { page, roots: tree },
     variables: variablesList.slice(0, 256),
@@ -408,10 +422,25 @@ function collectClasses(node) {
 }
 
 function renderJsx(page, roots) {
-  if (!roots.length) return 'export default function Design() {\n  return null\n}\n'
+  const images = []
+  const seen = new Set()
+  const visit = node => {
+    if (node.image && !seen.has(node.image.constName)) {
+      seen.add(node.image.constName)
+      images.push(node.image)
+    }
+    for (const child of node.children) visit(child)
+  }
+  for (const root of roots) visit(root)
+  const declarations = images.map(image => `const ${image.constName} = ${JSON.stringify(image.url)}`).join('\n')
+  const note = images.some(image => image.source === 'embedded')
+    ? '/* Embedded image URLs are loopback assets. Fetch them with the same Authorization bearer as this MCP connection. */\n'
+    : ''
+  const header = `${note}${declarations ? `${declarations}\n\n` : ''}`
+  if (!roots.length) return `${header}export default function Design() {\n  return null\n}\n`
   const pageClasses = ['relative', ...(page.background ? [`bg-[${page.background}]`] : [])]
   const body = roots.map(node => renderNode(node, 4)).join('\n')
-  return `export default function Design() {\n  return (\n    <div data-node-id=${JSON.stringify(page.id ?? 'page')} className="${pageClasses.join(' ')}">\n${body}\n    </div>\n  )\n}\n`
+  return `${header}export default function Design() {\n  return (\n    <div data-node-id=${JSON.stringify(page.id ?? 'page')} className="${pageClasses.join(' ')}">\n${body}\n    </div>\n  )\n}\n`
 }
 
 function renderNode(node, depth) {
@@ -421,8 +450,9 @@ function renderNode(node, depth) {
   if (node.name) attributes.push(`data-name=${JSON.stringify(node.name)}`)
   if (node.classes.length) attributes.push(`className="${node.classes.join(' ')}"`)
   const text = node.text && node.text.content ? `{${JSON.stringify(node.text.content)}}` : ''
+  const image = node.image ? `${indent}  <img alt="" className="absolute inset-0 h-full w-full max-w-none" src={${node.image.constName}} />` : ''
   const children = node.children.map(child => renderNode(child, depth + 2))
-  if (!text && !children.length) return `${indent}<${element} ${attributes.join(' ')} />`
-  const inner = [text, ...children].filter(Boolean).join('\n')
+  if (!text && !image && !children.length) return `${indent}<${element} ${attributes.join(' ')} />`
+  const inner = [image, text, ...children].filter(Boolean).join('\n')
   return `${indent}<${element} ${attributes.join(' ')}>\n${inner}\n${indent}</${element}>`
 }

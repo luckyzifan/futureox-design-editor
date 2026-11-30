@@ -164,6 +164,11 @@ test('get_metadata returns the page list for an unknown Figma node id', async ()
   assert.match(urlForm.modelText, /<canvas id="0:1" name="Cover" \/>/)
   assert.equal(urlForm.nextCursor, undefined)
   assert.equal((await api.callTool('get_metadata', { fileKey: FILE_KEY, nodeId: 'missing-local-id' })).error.code, 'invalid_params')
+  const instance = ok(await empty.api.callTool('get_metadata', { fileKey: FILE_KEY, nodeId: 'I1:2' })).result
+  assert.equal(instance.scope, 'pages')
+  assert.equal(instance.unresolvedNodeId, 'I1:2')
+  const triple = ok(await empty.api.callTool('get_metadata', { fileKey: FILE_KEY, nodeId: 'T1:2;3:4;5:6' })).result
+  assert.equal(triple.unresolvedNodeId, 'T1:2;3:4;5:6')
 })
 
 test('get_metadata accepts connected instance and three-part T ids and speaks them unchanged', async () => {
@@ -185,7 +190,7 @@ test('get_metadata accepts connected instance and three-part T ids and speaks th
   assert.equal(spokenNodeId('I42:7', pages), 'I42:7')
   assert.equal(spokenNodeId('I42-7', pages), 'I42:7')
   assert.equal(spokenNodeId('T10:1;20:2;30:3', pages), 'T10:1;20:2;30:3')
-  assert.equal(spokenNodeId('T1:2:3', pages).includes('T1:2:3'), false)
+  assert.equal(spokenNodeId('T1:2:3', pages), 'T1:2:3')
   const nodes = [
     { id: 'I42:7', name: 'Instance', kind: 'frame', parentId: 'page-1', x: 1, y: 2, width: 30, height: 40 },
     { id: 'child-1', name: 'Label', kind: 'text', parentId: 'I42:7', width: 8, height: 8 },
@@ -206,7 +211,7 @@ test('get_metadata accepts connected instance and three-part T ids and speaks th
   const text = ok(await api.callTool('get_metadata', { fileKey: FILE_KEY, nodeId: 'T10-1;20-2;30-3' })).result
   assert.equal(text.nodeId, 'T10:1;20:2;30:3')
   assert.match(text.xml, /id="T10:1;20:2;30:3"/)
-  for (const nodeId of ['T1:2:3', '1:2;3:4', 'T1:2;3:4', 'I']) {
+  for (const nodeId of ['T1:2;3:4', 'T1:2;3:4;5:6;7:8', 'I']) {
     const rejected = await api.callTool('get_metadata', { fileKey: FILE_KEY, nodeId })
     assert.equal(rejected.error.code, 'invalid_params', nodeId)
   }
@@ -216,14 +221,14 @@ test('get_metadata accepts connected instance and three-part T ids and speaks th
   assert.equal(unknown.nextCursor, undefined)
 })
 
-test('get_design_context accepts a connected instance id and rejects a colon T id', async () => {
+test('get_design_context accepts connected and legacy IDs while rejecting malformed T IDs', async () => {
   const { api, calls } = facade({
     'node.find': () => ({ nodes: [{ id: 'I1:2', name: 'Button', kind: 'frame' }], total: 1, nextCursor: null }),
     'context.get': () => ({ nodes: [{ id: 'I1:2', name: 'Button', kind: 'frame' }], rootIds: ['I1:2'] }),
     'variable.list': () => [],
     'style.list': () => [],
   })
-  assert.equal((await api.callTool('get_design_context', { fileKey: FILE_KEY, nodeId: 'T1:2:3', excludeScreenshot: true })).error.code, 'invalid_params')
+  assert.equal((await api.callTool('get_design_context', { fileKey: FILE_KEY, nodeId: 'T1:2;3:4', excludeScreenshot: true })).error.code, 'invalid_params')
   const result = ok(await api.callTool('get_design_context', { fileKey: FILE_KEY, nodeId: 'I1-2', excludeScreenshot: true }))
   assert.equal(result.result.format, 'react-tailwind')
   assert.equal(calls.some(call => call.method === 'context.get' && call.params.nodeIds[0] === 'I1:2'), true)
@@ -267,10 +272,17 @@ test('get_design_context requires a Figma node and returns React and Tailwind', 
   })
   const schema = FIGMA_MCP_TOOLS.find(tool => tool.name === 'get_design_context').inputSchema
   assert.deepEqual(schema.required, ['fileKey', 'nodeId'])
-  for (const name of ['clientFrameworks', 'clientLanguages', 'disableCodeConnect', 'excludeScreenshot', 'forceCode', 'skillNames'])
-    assert.ok(schema.properties[name], name)
+  for (const name of ['clientFrameworks', 'clientLanguages', 'skillNames'])
+    assert.equal(schema.properties[name].type, 'string', name)
+  for (const name of ['disableCodeConnect', 'excludeScreenshot', 'forceCode'])
+    assert.equal(schema.properties[name].type, 'boolean', name)
+  const patterns = schema.properties.nodeId.anyOf.map(item => item.pattern)
+  for (const sample of ['1:2', '1-2', 'I1:2', 'I1:2;3:4', 'T1:2;3:4;5:6', '1:2;3:4', 'T1:2:3'])
+    assert.equal(patterns.some(pattern => new RegExp(pattern).test(sample)), true, sample)
   assert.equal((await api.callTool('get_design_context', { fileKey: FILE_KEY })).error.code, 'invalid_params')
-  const result = ok(await api.callTool('get_design_context', { fileKey: FILE_KEY, nodeId, clientFrameworks: ['react'], excludeScreenshot: true }))
+  assert.equal((await api.callTool('get_design_context', { fileKey: FILE_KEY, nodeId: 'I1:2', excludeScreenshot: true })).error.code, 'not_found')
+  assert.equal((await api.callTool('get_design_context', { fileKey: FILE_KEY, nodeId: 'T1:2;3:4;5:6', excludeScreenshot: true })).error.code, 'not_found')
+  const result = ok(await api.callTool('get_design_context', { fileKey: FILE_KEY, nodeId, clientFrameworks: 'react', excludeScreenshot: true }))
   assert.equal(result.result.format, 'react-tailwind')
   assert.equal(result.result.language, 'jsx')
   assert.equal(result.result.styling, 'tailwind')
@@ -278,7 +290,10 @@ test('get_design_context requires a Figma node and returns React and Tailwind', 
   assert.equal(result.result.modelText.includes('not Figma'), false)
   assert.equal(result.result.notFigmaOutput, undefined)
   assert.equal(calls.some(call => call.method === 'code.export'), false)
+  assert.equal(calls.some(call => call.method === 'raster.sourceAssets'), false)
   assert.equal(calls.some(call => call.method === 'context.get' && call.params.nodeIds[0] === 'card'), true)
+  const listed = ok(await api.callTool('get_design_context', { fileKey: FILE_KEY, nodeId, clientFrameworks: ['react'], clientLanguages: ['typescript'], skillNames: ['figma-design-to-code'], excludeScreenshot: true }))
+  assert.equal(listed.result.format, 'react-tailwind')
 })
 
 test('get_design_context derives a React/Tailwind tree with tokens and explicit unmapped fields', async () => {
@@ -342,6 +357,84 @@ test('get_design_context derives a React/Tailwind tree with tokens and explicit 
   assert.equal(firstContext.params.cursor, undefined)
   assert.equal((await api.callTool('get_design_context', { fileKey: FILE_KEY, nodeId, cursor: 'context-v2:next' })).error.code, 'invalid_params')
   assert.equal((await api.callTool('get_design_context', { fileKey: FILE_KEY, nodeId, excludeScreenshot: 'yes' })).error.code, 'invalid_params')
+  assert.equal((await api.callTool('get_design_context', { fileKey: FILE_KEY, nodeId, clientFrameworks: 1 })).error.code, 'invalid_params')
+})
+
+test('get_design_context accepts connected string arguments and publishes image download URLs', async () => {
+  const png = makePng(1, 1, Buffer.from([9, 8, 7, 255]))
+  const nodeId = spokenNodeId('photo', [{ id: 'page-1' }])
+  const { api, calls } = facade({
+    'node.find': () => ({ nodes: [{ id: 'photo', name: 'Photo', kind: 'rectangle' }, { id: 'cc-card', kind: 'frame' }], total: 2, nextCursor: null }),
+    'node.get': () => ({ node: { id: 'cc-card', component: { key: 'cc-card' } } }),
+    'context.get': request => request.params.nodeIds?.[0] === 'photo'
+      ? {
+        nodes: [{
+          id: 'photo', name: 'Photo', kind: 'rectangle',
+          geometry: { transform: [1, 0, 0, 1, 0, 0], width: 40, height: 20 },
+          fills: [
+            { kind: 'image', assetId: 'image-1', visible: true, opacity: 1 },
+            { kind: 'image', assetId: 'image-remote', visible: true, opacity: 1 },
+          ],
+        }],
+        rootIds: ['photo'],
+        assets: [
+          { id: 'image-1', source: 'embedded', nodeIds: ['photo'] },
+          { id: 'image-remote', source: 'remote', uri: 'https://cdn.example/photo.png', nodeIds: ['photo'] },
+        ],
+      }
+      : { nodes: [{ id: 'cc-card', name: 'Card', kind: 'frame' }], rootIds: ['cc-card'] },
+    'raster.sourceAssets': request => {
+      assert.deepEqual(request.params.nodeIds, ['photo'])
+      return { assets: [{ nodeId: 'photo', mimeType: 'image/png', base64: png.toString('base64') }] }
+    },
+    'variable.list': () => [],
+    'style.list': () => [],
+  })
+  const added = ok(await api.callTool('add_code_connect_map', {
+    nodeId: 'cc-card', fileKey: FILE_KEY, source: 'src/Card.tsx', componentName: 'Card', label: 'React',
+    snippet: 'export const Card = () => null',
+  }))
+  assert.equal(added.result.stored, true)
+  const cardId = spokenNodeId('cc-card', [{ id: 'page-1' }])
+  const react = ok(await api.callTool('get_design_context', {
+    fileKey: FILE_KEY, nodeId: cardId, clientFrameworks: 'react', clientLanguages: 'typescript',
+    skillNames: 'figma-design-to-code', excludeScreenshot: true,
+  })).result
+  assert.match(react.code, /Code Connect React: Card/)
+  assert.deepEqual(react.skillNames, ['figma-design-to-code'])
+  const vue = ok(await api.callTool('get_design_context', {
+    fileKey: FILE_KEY, nodeId: cardId, clientFrameworks: 'vue', excludeScreenshot: true,
+  })).result
+  assert.equal(vue.code.includes('Code Connect'), false)
+  assert.equal(vue.warnings.some(warning => warning.code === 'FRAMEWORK_DEFAULT_REACT'), true)
+  const unknown = ok(await api.callTool('get_design_context', {
+    fileKey: FILE_KEY, nodeId: cardId, clientFrameworks: 'unknown', excludeScreenshot: true,
+  })).result
+  assert.match(unknown.code, /Code Connect React: Card/)
+  const photo = ok(await api.callTool('get_design_context', {
+    fileKey: FILE_KEY, nodeId, clientFrameworks: 'react,vue', excludeScreenshot: true, disableCodeConnect: true,
+  })).result
+  assert.match(photo.code, /const imgImage1 = "http:\/\/127\.0\.0\.1:9\/assets\//)
+  assert.match(photo.code, /src=\{imgImage1\}/)
+  assert.match(photo.code, /Authorization bearer/)
+  assert.equal(photo.code.includes('https://cdn.example/photo.png'), false)
+  assert.equal(photo.downloadUrls.imgImage1.startsWith('http://127.0.0.1:9/assets/'), true)
+  assert.equal(calls.filter(call => call.method === 'raster.sourceAssets').length, 1)
+  const mismatched = facade({
+    'node.find': () => ({ nodes: [{ id: 'photo' }], total: 1, nextCursor: null }),
+    'context.get': () => ({
+      nodes: [{ id: 'photo', name: 'Photo', kind: 'rectangle', fills: [{ kind: 'image', assetId: 'image-1', visible: true }] }],
+      rootIds: ['photo'],
+      assets: [{ id: 'image-1', source: 'embedded', nodeIds: ['photo'] }],
+    }),
+    'raster.sourceAssets': () => ({ assets: [{ nodeId: 'other', mimeType: 'image/png', base64: png.toString('base64') }] }),
+    'variable.list': () => [],
+    'style.list': () => [],
+  })
+  const withheld = ok(await mismatched.api.callTool('get_design_context', { fileKey: FILE_KEY, nodeId, excludeScreenshot: true })).result
+  assert.equal(withheld.downloadUrls, undefined)
+  assert.equal(withheld.code.includes('http://'), false)
+  assert.ok(withheld.unmapped.some(entry => entry.field === 'fills[0]'))
 })
 
 test('get_screenshot requires a node and returns a URL plus separate sizes', async () => {

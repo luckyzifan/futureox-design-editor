@@ -32,6 +32,7 @@ const METADATA_NODE_HINT = 'a Figma id such as 1:2, an instance id such as I1:2,
 const METADATA_NODE_ERROR = `nodeId must be ${METADATA_NODE_HINT}`
 const METADATA_NODE_SCHEMA = figmaGuidSchema('Connected node id: 1:2 or 1-2, an instance id such as I1:2 or I1:2;3:4, or a three-part T id such as T1:2;3:4;5:6. Omit it to list pages.')
 const DESIGN_CONTEXT_NODE_SCHEMA = figmaGuidSchema('Connected node id: 1:2 or 1-2, an instance id such as I1:2 or I1:2;3:4, or a three-part T id such as T1:2;3:4;5:6.')
+const CLIENT_LIST_SCHEMA = description => ({ type: 'string', maxLength: 2048, description })
 
 export const FIGMA_MCP_GAPS = Object.freeze([
   { id: 'whoami', tool: 'whoami', status: 'local', detail: 'Returns the local Futureox identity, one local plan key, and the local owner seat. No Figma email, plan, team, or OAuth grant.' },
@@ -50,7 +51,7 @@ export const FIGMA_MCP_GAPS = Object.freeze([
   ...REMOTE_FIGMA_GAPS.filter(gap => gap.id !== 'shaders'),
   { id: 'use_figma_plugin_javascript', tool: 'use_figma', status: 'local', detail: 'Requires fileKey, code, and description. code runs on the editor QuickJS Plugin API host with the figma global. loadAllPagesAsync, setPluginData, and createImageAsync return unsupported_api. The MCP process does not eval the source. There is no operations array.' },
   { id: 'download_assets_urls_pdf_raw', tool: 'download_assets', status: 'local', detail: 'Requires fileKey and nodeId. Up to 20 nodes, comma-separated. defaultFormat is png, jpg, svg, or pdf. defaultScale is 0.01 to 4. Each call returns temporary bearer-protected URLs for the renders and for up to 20 original JPEG, PNG, GIF, or WebP fills, with rawImagesTruncated. 1x renders without export settings are capped at 4096 px.' },
-  { id: 'design_context_not_react', tool: 'get_design_context', status: 'local', detail: 'Requires fileKey and nodeId. Returns React and Tailwind. clientFrameworks filters Code Connect labels; omitting it uses the stored Dev Mode mappings. disableCodeConnect, excludeScreenshot, forceCode, and skillNames are accepted. A screenshot is included unless excludeScreenshot is true.' },
+  { id: 'design_context_not_react', tool: 'get_design_context', status: 'local', detail: 'Requires fileKey and nodeId. Returns local React and Tailwind derived from context.get, not the Figma cloud code generator. clientFrameworks, clientLanguages, and skillNames are comma-separated strings; an array of names is still accepted. clientFrameworks filters stored Code Connect labels. Omit it, or pass unknown, to use the stored Dev Mode mappings. disableCodeConnect, excludeScreenshot, and forceCode are booleans. A screenshot is included unless excludeScreenshot is true. Image fills become URL constants when a remote URI or embedded bytes can be published. Other fields without a Tailwind equivalent stay in unmapped.' },
   { id: 'screenshot_is_cpu_export', tool: 'get_screenshot', status: 'local', detail: 'Requires fileKey and a Figma node id. PNG only. maxDimension defaults to 1024 and caps at 65536. The default result is a temporary URL and curl instructions; enableBase64Response includes the PNG. renderedSize and naturalSize are separate. Pixels are the product CPU export of the node.' },
   { id: 'file_key_ignored', tool: 'fileKey', status: 'local', detail: 'fileKey must match the open document. A different key is rejected and does not read another file. get_metadata speaks connected node ids: 1:2, instance ids such as I1:2, and three-part T ids such as T1:2;3:4;5:6. The first page that is not already one of those ids is 0:1. The outline is Futureox XML, capped at 2000 nodes, with no selection preamble and no hasMotion attribute.' },
   { id: 'team_libraries', tool: 'get_variable_defs', status: 'local', detail: 'Requires fileKey and nodeId. Returns variables and styles used on that node, including variables installed from a library, with libraryKey and libraryName. It does not dump the document catalog.' },
@@ -87,15 +88,15 @@ export const FIGMA_MCP_TOOLS = Object.freeze([
     nodeId: METADATA_NODE_SCHEMA,
   }, ['fileKey']),
   tool('get_selection', '[Futureox extension] Read the active page and current selection. Up to 20 nodes include id, name, kind, size, and world bounds. This is not a name in the Figma MCP tools index; the Figma desktop server implies selection in other tools. Listed by default and omitted from tools/list when FUTUREOX_FIGMA_STRICT_TOOLS=1.', {}),
-  tool('get_design_context', 'React and Tailwind for one node, plus the variables and styles it uses. A screenshot is included unless excludeScreenshot is true. clientFrameworks filters Code Connect labels; omitting it uses the stored Dev Mode mappings. disableCodeConnect skips those mappings. forceCode returns React and Tailwind even when the node is larger than one context page. skillNames is accepted.', {
+  tool('get_design_context', 'Local React and Tailwind for one node in the open document, plus the variables and styles it uses. This is not the Figma cloud design-to-code service. A screenshot is included unless excludeScreenshot is true. clientFrameworks is a comma-separated list such as react or react,vue and filters stored Code Connect labels; omit it, or pass unknown, to use the stored Dev Mode mappings. disableCodeConnect skips those mappings. forceCode returns React and Tailwind when the node is larger than one context page. clientLanguages and skillNames are comma-separated strings and are recorded, not executed. Image fills become URL constants when the fill has a remote URI or its embedded bytes can be published on this loopback connection.', {
     fileKey: FILE_KEY_SCHEMA,
     nodeId: DESIGN_CONTEXT_NODE_SCHEMA,
-    clientFrameworks: { type: 'array', maxItems: 20, items: { type: 'string', minLength: 1, maxLength: 128 } },
-    clientLanguages: { type: 'array', maxItems: 20, items: { type: 'string', minLength: 1, maxLength: 128 } },
-    disableCodeConnect: { type: 'boolean' },
-    excludeScreenshot: { type: 'boolean' },
-    forceCode: { type: 'boolean' },
-    skillNames: { type: 'array', maxItems: 20, items: { type: 'string', minLength: 1, maxLength: 128 }, description: 'Accepted. Skill execution is not part of this document session.' },
+    clientFrameworks: CLIENT_LIST_SCHEMA('Comma-separated frameworks, for example react or react,vue. Filters stored Code Connect labels. Omit it, or pass unknown, to use the stored Dev Mode mappings. An array of names is also accepted.'),
+    clientLanguages: CLIENT_LIST_SCHEMA('Comma-separated languages, for example typescript. Recorded with the result. The generated source stays React and Tailwind. An array of names is also accepted.'),
+    disableCodeConnect: { type: 'boolean', description: 'Skip stored Code Connect snippets. Set this only when the caller asks to disable Code Connect.' },
+    excludeScreenshot: { type: 'boolean', description: 'Omit the screenshot. The default includes one.' },
+    forceCode: { type: 'boolean', description: 'Return React and Tailwind even when the node is larger than one context page.' },
+    skillNames: CLIENT_LIST_SCHEMA('Comma-separated skill names. Recorded for this call. This document session does not load or run skills. An array of names is also accepted.'),
   }, ['fileKey', 'nodeId']),
   tool('get_screenshot', 'PNG of one node. The default result is a short-lived URL and curl instructions that send the same Authorization bearer as this connection. Set enableBase64Response to include the PNG inline. maxDimension defaults to 1024 and must be an integer from 1 to 65536. contentsOnly false includes overlapping page content inside the node bounds. renderedSize is the PNG; naturalSize is the node bounds.', {
     fileKey: FILE_KEY_SCHEMA,
@@ -127,6 +128,31 @@ const failure = (method, code, message, identity = {}, details) => ({
   error: { code, message, ...(details === undefined ? {} : { details }) },
 })
 const done = (method, identity, result) => ({ ok: true, method, documentId: identity.documentId, session: identity.session, revision: identity.revision, result })
+
+function clientList(value, key) {
+  if (value === undefined) return { values: undefined }
+  const items = typeof value === 'string'
+    ? (value.length > 2048 ? null : value.split(',').map(part => part.trim()).filter(Boolean))
+    : Array.isArray(value) ? value : null
+  if (!items || items.length > 20 || items.some(item => typeof item !== 'string' || !item.trim() || item.length > 128))
+    return { error: `${key} must be a comma-separated string of at most 20 names` }
+  return { values: items.map(item => item.trim()) }
+}
+
+function imageConstName(assetId, used) {
+  const words = String(assetId).replace(/[^A-Za-z0-9]+/g, ' ').trim().split(/\s+/).filter(Boolean)
+  const body = words.map(word => word[0].toUpperCase() + word.slice(1)).join('').slice(0, 40)
+  let base = `img${body || 'Asset'}`
+  if (!/^img[A-Za-z][A-Za-z0-9]*$/.test(base)) base = 'imgAsset'
+  let name = base
+  let index = 2
+  while (used.has(name)) {
+    name = `${base}${index}`
+    index += 1
+  }
+  used.add(name)
+  return name
+}
 
 function downloadNodeIds(value) {
   if (typeof value !== 'string') return { error: 'nodeId is required' }
@@ -502,6 +528,76 @@ export class FigmaFacade {
     })
   }
 
+  async designContextAssets(snapshot, context, identity, pages) {
+    const nodes = Array.isArray(snapshot?.nodes) ? snapshot.nodes : []
+    const catalog = new Map()
+    for (const asset of Array.isArray(snapshot?.assets) ? snapshot.assets : []) {
+      if (isRecord(asset) && typeof asset.id === 'string') catalog.set(asset.id, asset)
+    }
+    const urls = {}
+    const downloadUrls = {}
+    const assets = []
+    const usedNames = new Set()
+    const embedded = []
+    const seen = new Set()
+    const remember = (assetId, url, extra) => {
+      const constName = imageConstName(assetId, usedNames)
+      urls[assetId] = { url, constName, source: extra.source }
+      downloadUrls[constName] = url
+      assets.push({ id: assetId, constName, url, ...extra })
+    }
+    for (const node of nodes) {
+      if (!isRecord(node) || typeof node.id !== 'string') continue
+      for (const fill of Array.isArray(node.fills) ? node.fills : []) {
+        if (!isRecord(fill) || fill.kind !== 'image' || fill.visible === false || typeof fill.assetId !== 'string' || seen.has(fill.assetId)) continue
+        seen.add(fill.assetId)
+        const asset = catalog.get(fill.assetId)
+        const spoken = this.speak(node.id, pages)
+        if (asset?.source === 'remote' && typeof asset.uri === 'string' && /^https?:\/\//.test(asset.uri) && !/[\s<>"']/.test(asset.uri)) {
+          remember(fill.assetId, asset.uri, { source: 'remote', nodeId: spoken })
+          continue
+        }
+        if (asset?.source === 'embedded') embedded.push({ assetId: fill.assetId, nodeId: node.id, spoken })
+      }
+    }
+    if (!embedded.length || embedded.length > FIGMA_ASSET_LIMIT || !this.methodNames.has('raster.sourceAssets'))
+      return { ok: true, urls, downloadUrls, assets }
+    const nodeIds = []
+    for (const item of embedded) {
+      if (!nodeIds.includes(item.nodeId) && nodeIds.length < FIGMA_ASSET_LIMIT) nodeIds.push(item.nodeId)
+    }
+    if (!nodeIds.length) return { ok: true, urls, downloadUrls, assets }
+    const raw = await this.call('raster.sourceAssets', { nodeIds }, context, identity)
+    if (!raw.ok) return { ...raw, method: 'get_design_context' }
+    if (raw.revision !== identity.revision)
+      return failure('get_design_context', 'stale_revision', 'Document changed while reading image fills.', identity)
+    const returned = Array.isArray(raw.result?.assets) ? raw.result.assets : []
+    if (returned.length !== embedded.length || raw.result?.rawImagesTruncated === true)
+      return { ok: true, urls, downloadUrls, assets }
+    const paired = []
+    for (let index = 0; index < embedded.length; index += 1) {
+      const item = returned[index]
+      const target = embedded[index]
+      if (!isRecord(item) || item.nodeId !== target.nodeId || typeof item.base64 !== 'string' || typeof item.mimeType !== 'string')
+        return { ok: true, urls, downloadUrls, assets }
+      if (item.base64.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(item.base64))
+        return { ok: true, urls, downloadUrls, assets }
+      const bytes = Buffer.from(item.base64, 'base64')
+      if (!bytes.length) return { ok: true, urls, downloadUrls, assets }
+      paired.push({ target, item, bytes })
+    }
+    for (const [index, pair] of paired.entries()) {
+      const extension = pair.item.mimeType === 'image/jpeg' ? 'jpg' : pair.item.mimeType === 'image/webp' ? 'webp' : pair.item.mimeType === 'image/gif' ? 'gif' : 'png'
+      const published = this.publishAsset(pair.bytes, pair.item.mimeType, `design-context-${index + 1}.${extension}`)
+      if (published.error) continue
+      remember(pair.target.assetId, published.url, {
+        source: 'embedded', nodeId: pair.target.spoken, mimeType: pair.item.mimeType,
+        expiresAt: published.expiresAt, curl: published.curl,
+      })
+    }
+    return { ok: true, urls, downloadUrls, assets }
+  }
+
   async designContext(args, context) {
     const invalid = unknownArguments(args, new Set(['fileKey', 'nodeId', 'clientFrameworks', 'clientLanguages', 'disableCodeConnect', 'excludeScreenshot', 'forceCode', 'skillNames']))
     if (invalid) return failure('get_design_context', 'invalid_params', invalid)
@@ -510,9 +606,11 @@ export class FigmaFacade {
     for (const key of ['disableCodeConnect', 'excludeScreenshot', 'forceCode']) {
       if (args[key] !== undefined && typeof args[key] !== 'boolean') return failure('get_design_context', 'invalid_params', `${key} must be a boolean`)
     }
+    const parsed = {}
     for (const key of ['clientFrameworks', 'clientLanguages', 'skillNames']) {
-      if (args[key] !== undefined && (!Array.isArray(args[key]) || args[key].length > 20 || args[key].some(value => typeof value !== 'string' || !value || value.length > 128)))
-        return failure('get_design_context', 'invalid_params', `${key} must be an array of up to 20 nonempty strings`)
+      const list = clientList(args[key], key)
+      if (list.error) return failure('get_design_context', 'invalid_params', list.error)
+      parsed[key] = list.values
     }
     const bound = await this.boundFile(args, context, 'get_design_context')
     if (!bound.ok) return bound
@@ -538,15 +636,34 @@ export class FigmaFacade {
       if (!response.ok) return response
       styles = response.result
     }
+    const sparse = args.forceCode !== true && isRecord(contextResult.result?.pagination) && Boolean(contextResult.result.pagination.nextCursor)
+    let assetUrls = {}
+    let downloadUrls
+    let assetRecords = []
+    if (!sparse) {
+      const images = await this.designContextAssets(contextResult.result, context, identity, resolved.pages)
+      if (!images.ok) return images
+      assetUrls = images.urls
+      downloadUrls = images.downloadUrls
+      assetRecords = images.assets
+    }
     const result = buildLocalDesignContext({
       context: contextResult.result, variables, styles,
       options: {
-        ...args, fileKey: bound.fileKey, nodeId: resolved.figmaId,
+        ...args,
+        ...(parsed.clientFrameworks !== undefined ? { clientFrameworks: parsed.clientFrameworks } : {}),
+        ...(parsed.clientLanguages !== undefined ? { clientLanguages: parsed.clientLanguages } : {}),
+        ...(parsed.skillNames !== undefined ? { skillNames: parsed.skillNames } : {}),
+        fileKey: bound.fileKey, nodeId: resolved.figmaId, assetUrls,
         speakId: id => this.speak(id, resolved.pages),
       },
     })
+    if (assetRecords.length) {
+      result.downloadUrls = downloadUrls
+      result.assets = assetRecords
+    }
     if (args.disableCodeConnect !== true) {
-      const mappings = codeConnectMappingsFor(identity.documentId, [resolved.localId, resolved.figmaId], args.clientFrameworks)
+      const mappings = codeConnectMappingsFor(identity.documentId, [resolved.localId, resolved.figmaId], parsed.clientFrameworks)
       if (mappings.length && typeof result.code === 'string') {
         const block = mappings.map(mapping => `/* Code Connect ${mapping.label}: ${mapping.componentName} (${mapping.source}) */\n${mapping.snippet}`).join('\n')
         result.code = `${result.code}\n${block}`
