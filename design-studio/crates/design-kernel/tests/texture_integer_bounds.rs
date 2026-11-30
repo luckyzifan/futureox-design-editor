@@ -1,9 +1,9 @@
 //! Issue #178. The browser-2026-10-07 texture fixture is an 88×88 integer
-//! rectangle at (20, 20). Real Figma parameters are radius 2, noise size 8 and
-//! clip-to-shape; this document keeps the legacy amount-2 mapping. The integer
-//! fill itself does not leave the box. Legacy displacement was sampling that
-//! fill into the effect halo, which is a different failure from pointwise
-//! noise crops.
+//! rectangle at (20, 20). The published document now carries radius 2, noise
+//! size 8 and clip-to-shape. These checks also rebuild the legacy amount-2
+//! mapping, which has no texture object. The integer fill itself does not
+//! leave the box. Legacy displacement was sampling that fill into the effect
+//! halo, which is a different failure from pointwise noise crops.
 use futureox_design_kernel::Engine;
 use serde_json::{Value, json};
 
@@ -19,6 +19,19 @@ fn texture_case() -> Value {
         .find(|case| case["id"] == "texture")
         .unwrap()
         .clone()
+}
+
+fn legacy_amount_document(case: &Value) -> Value {
+    let mut document = case["document"].clone();
+    document["schemaVersion"] = json!(4);
+    document["nodes"]["a"]["effects"] = json!([{
+        "kind": "texture",
+        "radius": 0,
+        "amount": 2,
+        "opacity": 1,
+        "color": "#000000"
+    }]);
+    document
 }
 
 fn render(document: &Value, profile: &str, scale: usize) -> Vec<u8> {
@@ -39,7 +52,7 @@ fn render(document: &Value, profile: &str, scale: usize) -> Vec<u8> {
 #[test]
 fn legacy_texture_sampling_stays_inside_the_authored_integer_rectangle() {
     let case = texture_case();
-    let authored = case["document"].clone();
+    let authored = legacy_amount_document(&case);
     let mut plain = authored.clone();
     plain["nodes"]["a"]["effects"] = json!([]);
     let (x0, y0, x1, y1) = (20_i32, 20_i32, 108_i32, 108_i32);
@@ -83,7 +96,7 @@ fn legacy_texture_sampling_stays_inside_the_authored_integer_rectangle() {
 #[test]
 fn legacy_texture_has_no_empty_texels_inside_an_opaque_shape() {
     let case = texture_case();
-    let authored = &case["document"];
+    let authored = legacy_amount_document(&case);
     // The independently exported Figma reference has no white background
     // pixels inside the integer rectangle. The random noise itself can differ.
     let reference = image::load_from_memory(include_bytes!(
@@ -97,21 +110,23 @@ fn legacy_texture_has_no_empty_texels_inside_an_opaque_shape() {
             assert_ne!(reference.get_pixel(x, y).0, [255; 4]);
         }
     }
-    for profile in ["figma", "figmaSoftware", "figmaSubpixel"] {
-        for scale in [1, 2, 3] {
-            let textured = render(authored, profile, scale);
-            let mut holes = 0;
-            let mut outside = 0;
-            let edge = 20 * scale..108 * scale;
-            for (index, pixel) in textured.chunks_exact(4).enumerate() {
-                let x = index % (128 * scale);
-                let y = index / (128 * scale);
-                let inside = edge.contains(&x) && edge.contains(&y);
-                holes += usize::from(inside && pixel == [255; 4]);
-                outside += usize::from(!inside && pixel != [255; 4]);
+    for (label, document) in [("published", &case["document"]), ("legacy", &authored)] {
+        for profile in ["figma", "figmaSoftware", "figmaSubpixel"] {
+            for scale in [1, 2, 3] {
+                let textured = render(document, profile, scale);
+                let mut holes = 0;
+                let mut outside = 0;
+                let edge = 20 * scale..108 * scale;
+                for (index, pixel) in textured.chunks_exact(4).enumerate() {
+                    let x = index % (128 * scale);
+                    let y = index / (128 * scale);
+                    let inside = edge.contains(&x) && edge.contains(&y);
+                    holes += usize::from(inside && pixel == [255; 4]);
+                    outside += usize::from(!inside && pixel != [255; 4]);
+                }
+                assert_eq!(holes, 0, "{label} {profile} at {scale}x: white texels inside");
+                assert_eq!(outside, 0, "{label} {profile} at {scale}x: paint outside");
             }
-            assert_eq!(holes, 0, "{profile} at {scale}x: white texels inside");
-            assert_eq!(outside, 0, "{profile} at {scale}x: paint outside");
         }
     }
 }

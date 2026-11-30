@@ -1598,10 +1598,10 @@
   },
   {
     "id": "texture",
-    "strictComparable": false,
-    "mappingNote": "Illustrative approximation: Figma noiseSize 8/radius 2/clipToShape true; kernel has no independent noiseSize or clipToShape and uses another noise function.",
+    "strictComparable": true,
+    "mappingNote": "Measured noise size, radius and clip-to-shape. Reference PNG bytes stay the Figma export.",
     "document": {
-      "schemaVersion": 4,
+      "schemaVersion": 5,
       "id": "texture",
       "name": "texture",
       "pages": [
@@ -1666,10 +1666,17 @@
           "effects": [
             {
               "kind": "texture",
-              "radius": 0,
-              "amount": 2,
+              "radius": 2,
+              "amount": 0,
               "opacity": 1,
-              "color": "#000000"
+              "color": "#000000",
+              "texture": {
+                "noiseSize": [
+                  8,
+                  8
+                ],
+                "clipToShape": true
+              }
             }
           ],
           "opacity": 1
