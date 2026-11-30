@@ -5,6 +5,7 @@ import { StringDecoder } from 'node:string_decoder'
 import { pathToFileURL } from 'node:url'
 import { DesignMcpServer, PROTOCOL_VERSION } from './server.mjs'
 import { FIGMA_ASSET_LIMIT, FIGMA_MCP_INSTRUCTIONS, FigmaFacade } from './figma-facade.mjs'
+import { TemporaryAssetStore, assetIdFromPath } from './figma-assets.mjs'
 import { MODERN_PROTOCOL_VERSION } from './modern-protocol.mjs'
 import { SocketDesignBackend } from './socket-backend.mjs'
 import { parseOptions } from './cli.mjs'
@@ -168,6 +169,7 @@ async function facadeFromSocket({ endpoint, sessionId, token, connectTimeoutMs, 
     target: operation.target,
     terminalSignal: socket.terminalSignal,
     pluginBridge,
+    pluginRun: pluginBridge ? false : true,
   })
   return { facade, close: () => socket.close() }
 }
@@ -184,6 +186,12 @@ export async function startLoopbackFigmaMcp({ endpoint, sessionId, token, backen
   const urlHost = host === '::1' ? '[::1]' : host
   const owned = backend ? null : await facadeFromSocket({ endpoint, sessionId, token, connectTimeoutMs, pluginBridge })
   const source = backend ?? owned.facade
+  const assets = new TemporaryAssetStore()
+  let assetBaseUrl = null
+  if (source && typeof source === 'object') {
+    source.assets = assets
+    source.assetBaseUrl = () => assetBaseUrl
+  }
   const sharedBackend = {
     listTools: (...args) => source.listTools(...args),
     callTool: (...args) => source.callTool(...args),
@@ -221,6 +229,23 @@ export async function startLoopbackFigmaMcp({ endpoint, sessionId, token, backen
     if (!authorized(request.headers.authorization, token)) {
       response.writeHead(401, { 'content-type': 'application/json', 'www-authenticate': 'Bearer' })
       response.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Unauthorized' } }))
+      return
+    }
+    const assetId = request.method === 'GET' || request.method === 'HEAD' ? assetIdFromPath(request.url) : null
+    if (assetId) {
+      const entry = assets.read(assetId)
+      if (!entry) {
+        response.writeHead(404, { 'content-type': 'application/json' })
+        response.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32002, message: 'Asset expired or unknown' } }))
+        return
+      }
+      response.writeHead(request.method === 'HEAD' ? 200 : 200, {
+        'content-type': entry.mimeType,
+        'content-length': entry.bytes.length,
+        'cache-control': 'private, no-store',
+        'content-disposition': `attachment; filename="${String(entry.filename).replace(/["\r\n]/g, '')}"`,
+      })
+      response.end(request.method === 'HEAD' ? undefined : entry.bytes)
       return
     }
     if (request.url !== '/mcp') {
@@ -349,6 +374,7 @@ export async function startLoopbackFigmaMcp({ endpoint, sessionId, token, backen
   }
   const address = server.address()
   const boundPort = typeof address === 'object' && address ? address.port : port
+  assetBaseUrl = `http://${urlHost}:${boundPort}`
   return {
     url: `http://${urlHost}:${boundPort}/mcp`,
     port: boundPort,

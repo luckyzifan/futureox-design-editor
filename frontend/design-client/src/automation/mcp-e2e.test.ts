@@ -13,7 +13,7 @@ import type { AutomationResponse } from './types'
 import { OperationBackend } from '../../../design-mcp/src/operation-backend.mjs'
 import { DesignMcpServer } from '../../../design-mcp/src/server.mjs'
 // @ts-expect-error The dependency-free stdio adapter is native JavaScript.
-import { FigmaFacade } from '../../../design-mcp/src/figma-facade.mjs'
+import { FigmaFacade, fileKeyForDocument, spokenNodeId } from '../../../design-mcp/src/figma-facade.mjs'
 
 type Json = Record<string, any>
 const cleanup: (() => Promise<void>)[] = []
@@ -93,62 +93,69 @@ const ids = {
   label: '10000000-0000-4000-8000-000000000005',
 }
 
-it('Figma metadata reads each real subtree member once and rejects a stale cursor after an Editor edit', async () => {
+it('Figma metadata requires the open file key, speaks Figma ids, and returns the page list for an unknown id', async () => {
   const document = blank(), frame = node('frame'), child = node('rectangle'), other = node('ellipse')
+  frame.name = 'Card'
+  child.name = 'Label'
   frame.children.push(child.id)
   document.nodes = { [frame.id]: frame, [child.id]: child, [other.id]: other }
   document.pages[0].children = [frame.id, other.id]
   const f = await fixture(document, 'read', 'figma')
-  const pages = await f.read('get_metadata')
-  expect(pages.result.pages).toEqual([{ id: document.pages[0].id, name: document.pages[0].name }])
-  const absent = await f.call('get_metadata', { nodeId: node('rectangle').id })
-  expect(absent.structuredContent.error).toMatchObject({ code: 'not_found', details: { pages: pages.result.pages } })
-  const page = await f.read('get_metadata', { nodeId: document.pages[0].id, limit: 1 })
-  expect(page.result.total).toBe(3)
-  const first = await f.read('get_metadata', { nodeId: frame.id, limit: 1 })
-  expect(first.result.nextCursor).toBeTruthy()
-  expect(first.result.total).toBe(2)
-  const second = await f.read('get_metadata', { nodeId: frame.id, limit: 1, cursor: first.result.nextCursor })
-  expect(second.result.nextCursor).toBeNull()
-  const nodes = [...first.result.nodes, ...second.result.nodes]
-  expect(new Set(nodes.map(entry => entry.id))).toEqual(new Set([frame.id, child.id]))
-  expect(nodes.find(entry => entry.id === child.id).parentId).toBe(frame.id)
-  const wrong = await f.call('get_metadata', { nodeId: other.id, cursor: first.result.nextCursor })
-  expect(wrong.structuredContent.error.code).toBe('invalid_params')
+  const fileKey = fileKeyForDocument(document.id)
+  expect((await f.call('get_metadata', {})).structuredContent.error.code).toBe('invalid_params')
+  expect((await f.call('get_metadata', { fileKey, cursor: 'next' })).structuredContent.error.code).toBe('invalid_params')
+  expect((await f.call('get_metadata', { fileKey: 'a'.repeat(32) })).structuredContent.error.code).toBe('file_key_mismatch')
+  const pages = await f.read('get_metadata', { fileKey })
+  expect(pages.result.pages).toEqual([{ id: '0:1', name: document.pages[0].name }])
+  expect(pages.result.xml).toContain('id="0:1"')
+  const absent = await f.read('get_metadata', { fileKey, nodeId: '9:9' })
+  expect(absent.result.scope).toBe('pages')
+  expect(absent.result.pages).toEqual(pages.result.pages)
+  const page = await f.read('get_metadata', { fileKey, nodeId: '0:1' })
+  const frameId = spokenNodeId(frame.id, document.pages)
+  const childId = spokenNodeId(child.id, document.pages)
+  expect(page.result.nodes.map((entry: { id: string }) => entry.id)).toEqual(expect.arrayContaining(['0:1', frameId, childId]))
+  expect(page.result.xml).toContain(`id="${childId}"`)
+  expect(page.result.xml).toContain('name="Label"')
   f.editor.change('Rename member', draft => { draft.nodes[child.id].name = 'Updated' })
-  const stale = await f.call('get_metadata', { nodeId: frame.id, cursor: first.result.nextCursor })
-  expect(stale.structuredContent.error.code).toBe('stale_cursor')
-  const fresh = await f.read('get_metadata', { nodeId: frame.id })
+  const fresh = await f.read('get_metadata', { fileKey, nodeId: frameId })
   expect(fresh.result.xml).toContain('Updated')
+  expect(fresh.result.nodeId).toBe(frameId)
 })
 
-it('Figma variables returns real local dependencies for both a selected and an explicit node', async () => {
+it('Figma variables require a node and include aliases plus an installed library', async () => {
   const document = blank(), shape = node('rectangle')
+  const libraryId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
   document.schemaVersion = 6
   document.designSystem = emptySystem()
   document.designSystem.collections.theme = { name: 'Theme', modes: ['Light', 'Dark'], defaultMode: 'Light' }
   document.designSystem.activeModes.theme = 'Light'
+  document.designSystem.libraries[libraryId] = { name: 'Team Kit', version: 1, digest: 'abc', componentIds: [], nodeMap: {} }
   document.designSystem.variables = {
     brand: { name: 'Brand', kind: 'color', collection: 'theme', values: { Light: { alias: 'palette' }, Dark: { alias: 'night' } } },
     palette: { name: 'Palette', kind: 'color', collection: 'theme', values: { Light: { alias: 'base' }, Dark: '#445566' } },
     base: { name: 'Base', kind: 'color', collection: 'theme', values: { Light: '#112233', Dark: '#445566' } },
     night: { name: 'Night', kind: 'color', collection: 'theme', values: { Light: '#776655', Dark: '#665544' } },
     spare: { name: 'Spare', kind: 'color', collection: 'theme', values: { Light: '#000000', Dark: '#ffffff' } },
+    [`${libraryId}/space`]: { name: 'Space', kind: 'number', collection: 'theme', values: { Light: 8, Dark: 12 } },
   }
   document.designSystem.styles.fill = { name: 'Shared fill', kind: 'paint', value: [paint('#123456')] }
-  shape.bindings = { 'fills.0.color': 'brand' }
+  shape.bindings = { 'fills.0.color': 'brand', width: `${libraryId}/space` }
   shape.styleRefs = { fills: 'fill' }
   document.nodes[shape.id] = shape
   document.pages[0].children = [shape.id]
   const f = await fixture(document, 'read', 'figma')
-  f.editor.select([shape.id])
-  const selection = await f.read('get_variable_defs')
-  const explicit = await f.read('get_variable_defs', { nodeId: shape.id })
-  expect(selection.result).toEqual(explicit.result)
-  expect(new Set(selection.result.variables.map((variable: { id: string }) => variable.id))).toEqual(new Set(['brand', 'palette', 'base', 'night']))
-  expect(selection.result.styles.map((style: { id: string }) => style.id)).toEqual(['fill'])
-  expect(selection.result.truncated).toBe(false)
-  expect(selection.revision).toBe(f.editor.state.version)
+  const fileKey = fileKeyForDocument(document.id)
+  const nodeId = spokenNodeId(shape.id, document.pages)
+  expect((await f.call('get_variable_defs', { fileKey })).structuredContent.error.code).toBe('invalid_params')
+  const explicit = await f.read('get_variable_defs', { fileKey, nodeId })
+  expect(new Set(explicit.result.variables.map((variable: { id: string }) => variable.id))).toEqual(new Set(['brand', 'palette', 'base', 'night', `${libraryId}/space`]))
+  expect(explicit.result.variables.find((variable: { id: string }) => variable.id === `${libraryId}/space`)).toMatchObject({ libraryKey: libraryId, libraryName: 'Team Kit' })
+  expect(explicit.result.styles.map((style: { id: string }) => style.id)).toEqual(['fill'])
+  expect(explicit.result.libraries).toEqual(expect.arrayContaining([{ key: 'local-document', name: 'Local document' }, { key: libraryId, name: 'Team Kit' }]))
+  expect(explicit.result.truncated).toBe(false)
+  expect(explicit.result.nodeId).toBe(nodeId)
+  expect(explicit.revision).toBe(f.editor.state.version)
 })
 
 const operations = [

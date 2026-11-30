@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { isRecord } from './framing.mjs'
+import { fileKeyForDocument } from './figma-ids.mjs'
 
 /** Figma remote/catalog tool names that the core Figma-shaped facade did not
  * list. Every entry keeps the public Figma tool name and the documented input
@@ -399,7 +400,7 @@ async function whoami(facade, args, context, { failure, done, identityOf }) {
     const read = await facade.call('document.get', {}, context)
     if (!read.ok) return read
     identity = identityOf(read)
-    document = { documentId: read.documentId, name: typeof read.result?.name === 'string' ? read.result.name : null }
+    document = { documentId: read.documentId, name: typeof read.result?.name === 'string' ? read.result.name : null, fileKey: fileKeyForDocument(read.documentId) }
   }
   return done('whoami', identity, {
     format: 'futureox.local-identity.v1',

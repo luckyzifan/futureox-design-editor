@@ -4,7 +4,7 @@ import { deflateSync, inflateSync } from 'node:zlib'
 import { PassThrough } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
 import { DesignMcpServer, PROTOCOL_VERSION } from '../src/server.mjs'
-import { FIGMA_MCP_GAPS, FIGMA_MCP_INSTRUCTIONS, FIGMA_MCP_TOOLS, FigmaFacade, metadataXml, registerFigmaPluginBridge, validateFigmaOperation } from '../src/figma-facade.mjs'
+import { FIGMA_MCP_GAPS, FIGMA_MCP_INSTRUCTIONS, FIGMA_MCP_TOOLS, FigmaFacade, fileKeyForDocument, metadataXml, registerFigmaPluginBridge, spokenNodeId, validateFigmaOperation } from '../src/figma-facade.mjs'
 import { FIGMA_COMPATIBILITY_TOOLS } from '../src/figma-weave-tools.mjs'
 import { FIGMA_DESKTOP_TOOL_NAMES, FIGMA_DESKTOP_WRITE_TOOLS } from '../src/figma-desktop-tools.mjs'
 import { REMOTE_FIGMA_TOOLS } from '../src/figma-remote-tools.mjs'
@@ -14,11 +14,18 @@ const READ_REMOTE_TOOL_NAMES = REMOTE_FIGMA_TOOLS.filter(entry => entry.annotati
 
 const METHODS = ['document.get', 'page.list', 'node.find', 'node.get', 'selection.get', 'context.get', 'code.export', 'preview.capture', 'variable.list', 'style.list', 'vector.export', 'raster.sourceAssets', 'batch.apply', 'workspace.open']
 
-function facade(handlers, { scope = 'write', pluginBridge, methods = METHODS } = {}) {
+const FILE_KEY = fileKeyForDocument('doc-1')
+
+function facade(handlers, { scope = 'write', pluginBridge, pluginRun = false, methods = METHODS } = {}) {
   const calls = []
+  const defaults = {
+    'document.get': () => ({}),
+    'page.list': () => ({ pages: [{ id: 'page-1', name: 'Cover' }] }),
+    'node.find': () => ({ nodes: [], total: 0, nextCursor: null }),
+  }
   const execute = async request => {
     calls.push(request)
-    const handler = handlers[request.method]
+    const handler = handlers[request.method] ?? defaults[request.method]
     if (!handler) return { ok: false, method: request.method, documentId: 'doc-1', session: 3, revision: 4, error: { code: 'missing', message: request.method } }
     const result = await handler(request)
     return { ok: true, method: request.method, documentId: 'doc-1', session: 3, revision: result?.revision ?? 4, result }
@@ -26,8 +33,8 @@ function facade(handlers, { scope = 'write', pluginBridge, methods = METHODS } =
   return {
     calls,
     api: new FigmaFacade({
-      execute, scope, pluginBridge,
-      methods: methods.map(name => ({ name, description: name, inputSchema: { type: 'object' }, mutates: name === 'batch.apply' || name === 'workspace.open' })),
+      execute, scope, pluginBridge, pluginRun, assetBaseUrl: 'http://127.0.0.1:9',
+      methods: methods.map(name => ({ name, description: name, inputSchema: { type: 'object' }, mutates: name === 'batch.apply' || name === 'workspace.open' || name === 'plugin.run' })),
       target: { documentId: 'doc-1', session: 3 },
     }),
   }
@@ -108,75 +115,54 @@ test('advertised tools match the Figma-shaped subset and do not invent registry 
 })
 
 test('metadata XML escapes names and nests by parent', () => {
-  const xml = metadataXml('Doc', [
-    { id: 'parent', name: 'A&B', kind: 'frame', width: 100, height: 40, worldBounds: { x: 1, y: 2 } },
-    { id: 'child', name: 'Title', kind: 'text', parentId: 'parent', width: 10, height: 8 },
+  const xml = metadataXml([
+    { id: '1:2', name: 'A&B', kind: 'frame', width: 100, height: 40, worldBounds: { x: 1, y: 2 } },
+    { id: '1:3', name: 'Title', kind: 'text', parentId: '1:2', width: 10, height: 8 },
   ])
-  assert.equal(xml, '<canvas name="Doc"><frame id="parent" name="A&amp;B" x="1" y="2" width="100" height="40"><text id="child" name="Title" width="10" height="8" /></frame></canvas>')
+  assert.equal(xml, '<frame id="1:2" name="A&amp;B" x="1" y="2" width="100" height="40"><text id="1:3" name="Title" width="10" height="8" /></frame>')
 })
 
-test('get_metadata lists pages, then a subtree, and ignores fileKey', async () => {
+test('get_metadata lists pages as Figma ids and requires fileKey', async () => {
   const { api, calls } = facade({
-    'page.list': () => ({ pages: [{ id: 'page-1', name: 'Cover' }] }),
-    'node.find': request => ({ nodes: [{ id: request.params.rootId, name: 'Card', kind: 'frame', width: 20, height: 10 }], total: 1, nextCursor: null }),
+    'node.find': () => ({ nodes: [{ id: 'node-1', name: 'Card', kind: 'frame', width: 20, height: 10, parentId: 'page-1' }], total: 1, nextCursor: null }),
   })
-  const pages = ok(await api.callTool('get_metadata', { fileKey: 'figma-file' }, {}))
-  assert.match(pages.result.modelText, /<page id="page-1" name="Cover"/)
-  assert.equal(pages.result.fileKeyIgnored, true)
-  const subtree = ok(await api.callTool('get_metadata', { nodeId: 'node-1' }, {}))
-  assert.equal(calls.at(-1).params.rootId, 'node-1')
-  assert.match(subtree.result.xml, /id="node-1"/)
-  const cursor = await api.callTool('get_metadata', { cursor: 'next' }, {})
+  const metadata = FIGMA_MCP_TOOLS.find(tool => tool.name === 'get_metadata')
+  assert.deepEqual(metadata.inputSchema.required, ['fileKey'])
+  assert.equal(metadata.inputSchema.properties.cursor, undefined)
+  assert.equal((await api.callTool('get_metadata', {})).error.code, 'invalid_params')
+  assert.equal((await api.callTool('get_metadata', { fileKey: 'figma-file' })).error.code, 'invalid_params')
+  const pages = ok(await api.callTool('get_metadata', { fileKey: FILE_KEY }))
+  assert.equal(pages.result.fileKey, FILE_KEY)
+  assert.equal(pages.result.fileKeyIgnored, undefined)
+  assert.equal(pages.result.format, undefined)
+  assert.match(pages.result.xml, /<canvas id="0:1" name="Cover" \/>/)
+  assert.deepEqual(pages.result.pages, [{ id: '0:1', name: 'Cover' }])
+  const nodeId = spokenNodeId('node-1', [{ id: 'page-1', name: 'Cover' }])
+  const subtree = ok(await api.callTool('get_metadata', { fileKey: FILE_KEY, nodeId }))
+  assert.equal(subtree.result.nodeId, nodeId)
+  assert.match(subtree.result.xml, new RegExp(`id="${nodeId}"`))
+  assert.equal(subtree.result.xml.includes('node-1'), false)
+  assert.equal(calls.some(call => call.method === 'node.find' && call.params.rootId === 'node-1'), true)
+  const cursor = await api.callTool('get_metadata', { fileKey: FILE_KEY, cursor: 'next' })
   assert.equal(cursor.error.code, 'invalid_params')
+  assert.match(cursor.error.message, /cursor/)
+  const mismatch = await api.callTool('get_metadata', { fileKey: 'a'.repeat(22) })
+  assert.equal(mismatch.error.code, 'file_key_mismatch')
+  assert.equal(mismatch.error.details.fileKey, FILE_KEY)
 })
 
-test('get_metadata accepts Figma node ids and returns the page list when the id is not local', async () => {
-  const calls = []
-  const api = new FigmaFacade({
-    methods: ['page.list', 'node.find'].map(name => ({ name, description: name, inputSchema: { type: 'object' } })),
-    target: { documentId: 'doc-1', session: 3 },
-    execute: async request => {
-      calls.push(request)
-      if (request.method === 'page.list') return { ok: true, method: request.method, documentId: 'doc-1', session: 3, revision: 4, result: { pages: [{ id: 'page-1', name: 'Cover' }] } }
-      return { ok: false, method: request.method, documentId: 'doc-1', session: 3, revision: 4, error: { code: 'not_found', message: 'Node does not exist' } }
-    },
+test('get_metadata returns the page list for an unknown Figma node id', async () => {
+  const { api } = facade({
+    'node.find': () => { const error = new Error('missing'); error.code = 'not_found'; throw error },
   })
-  const urlForm = ok(await api.callTool('get_metadata', { nodeId: '1-23', fileKey: 'abcdefghijklmnopqrstuv', limit: 25 }, {})).result
+  // The default node.find returns an empty list, so an unknown id is unresolved.
+  const empty = facade({})
+  const urlForm = ok(await empty.api.callTool('get_metadata', { nodeId: '1-23', fileKey: FILE_KEY })).result
   assert.equal(urlForm.scope, 'pages')
-  assert.equal(urlForm.requestedNodeId, '1-23')
-  assert.equal(urlForm.nodeId, '1:23')
-  assert.equal(urlForm.normalizedFrom, '1-23')
   assert.equal(urlForm.unresolvedNodeId, '1:23')
-  assert.equal(urlForm.figmaStyleNodeId, true)
-  assert.match(urlForm.modelText, /<page id="page-1" name="Cover"/)
-  assert.deepEqual(calls.map(call => call.method), ['page.list', 'node.find'])
-  assert.deepEqual(calls.at(-1).params, { rootId: '1:23', limit: 25 })
-  const unknownLocal = await api.callTool('get_metadata', { nodeId: 'missing-local-id' }, {})
-  assert.equal(unknownLocal.error.code, 'not_found')
-  assert.deepEqual(unknownLocal.error.details.pages, [{ id: 'page-1', name: 'Cover' }])
-})
-
-test('get_metadata continues the native query with the same nodeId and fresh read fences', async () => {
-  const { api, calls } = facade({
-    'page.list': () => ({ pages: [{ id: 'page-1', name: 'Cover' }] }),
-    'node.find': ({ params }) => ({
-      nodes: [{ id: params.cursor ? 'second' : 'first', kind: 'rectangle' }],
-      total: 2,
-      nextCursor: params.cursor ? null : '4:1',
-    }),
-  })
-  const first = ok(await api.callTool('get_metadata', { nodeId: 'page-1', limit: 1 })).result
-  assert.deepEqual(first.nodes.map(node => node.id), ['first'])
-  assert.equal(first.truncated, true)
-  assert.equal(typeof first.nextCursor, 'string')
-  const second = ok(await api.callTool('get_metadata', { nodeId: 'page-1', limit: 1, cursor: first.nextCursor })).result
-  assert.deepEqual(second.nodes.map(node => node.id), ['second'])
-  assert.equal(second.nextCursor, null)
-  assert.equal(second.truncated, false)
-  assert.deepEqual(calls.at(-1), { method: 'node.find', params: { pageId: 'page-1', limit: 1, cursor: '4:1' }, documentId: 'doc-1', session: 3, expectedRevision: 4 })
-  const mismatch = await api.callTool('get_metadata', { nodeId: 'another', cursor: first.nextCursor })
-  assert.equal(mismatch.error.code, 'invalid_params')
-  assert.equal(calls.at(-1).method, 'page.list')
+  assert.match(urlForm.modelText, /<canvas id="0:1" name="Cover" \/>/)
+  assert.equal(urlForm.nextCursor, undefined)
+  assert.equal((await api.callTool('get_metadata', { fileKey: FILE_KEY, nodeId: 'missing-local-id' })).error.code, 'invalid_params')
 })
 
 test('get_selection reads ids and summarizes at most the requested nodes', async () => {
@@ -206,20 +192,35 @@ test('a packaged stdio session assertion must match the authenticated grant', as
   assert.deepEqual(calls.map(request => request.params), [{}])
 })
 
-test('get_design_context asks for context and HTML/CSS without claiming React output', async () => {
+test('get_design_context requires a Figma node and returns React and Tailwind', async () => {
+  const nodeId = spokenNodeId('card', [{ id: 'page-1' }])
   const { api, calls } = facade({
-    'selection.get': () => ({ pageId: 'page-1', ids: ['card'] }),
-    'context.get': () => ({ nodes: [{ id: 'card', name: 'Card', kind: 'frame' }] }),
-    'code.export': () => ({ html: '<main></main>', css: '.card{}', fidelity: 'approximate', warnings: [] }),
+    'node.find': () => ({ nodes: [{ id: 'card', name: 'Card', kind: 'frame' }], total: 1, nextCursor: null }),
+    'context.get': () => ({ nodes: [{ id: 'card', name: 'Card', kind: 'frame' }], rootIds: ['card'] }),
+    'variable.list': () => [],
+    'style.list': () => [],
+    'preview.capture': () => ({ format: 'futureox.design-preview.v1', mimeType: 'image/png', width: 4, height: 4, naturalWidth: 40, naturalHeight: 20, dataUrl: `data:image/png;base64,${makePng(1, 1, Buffer.from([0, 0, 0, 255])).toString('base64')}` }),
   })
-  const result = ok(await api.callTool('get_design_context', { clientFrameworks: ['react'] }, {}))
-  assert.equal(result.result.format, 'futureox.design-code.v1')
-  assert.match(result.result.modelText, /not Figma React/)
-  assert.equal(calls.some(call => call.method === 'code.export' && call.params.nodeIds[0] === 'card'), true)
+  const schema = FIGMA_MCP_TOOLS.find(tool => tool.name === 'get_design_context').inputSchema
+  assert.deepEqual(schema.required, ['fileKey', 'nodeId'])
+  for (const name of ['clientFrameworks', 'clientLanguages', 'disableCodeConnect', 'excludeScreenshot', 'forceCode', 'skillNames'])
+    assert.ok(schema.properties[name], name)
+  assert.equal((await api.callTool('get_design_context', { fileKey: FILE_KEY })).error.code, 'invalid_params')
+  const result = ok(await api.callTool('get_design_context', { fileKey: FILE_KEY, nodeId, clientFrameworks: ['react'], excludeScreenshot: true }))
+  assert.equal(result.result.format, 'react-tailwind')
+  assert.equal(result.result.language, 'jsx')
+  assert.equal(result.result.styling, 'tailwind')
+  assert.match(result.result.modelText, /export default function Design/)
+  assert.equal(result.result.modelText.includes('not Figma'), false)
+  assert.equal(result.result.notFigmaOutput, undefined)
+  assert.equal(calls.some(call => call.method === 'code.export'), false)
+  assert.equal(calls.some(call => call.method === 'context.get' && call.params.nodeIds[0] === 'card'), true)
 })
 
-test('get_design_context derives a React/Tailwind tree with tokens, pagination, and explicit unmapped fields', async () => {
+test('get_design_context derives a React/Tailwind tree with tokens and explicit unmapped fields', async () => {
+  const nodeId = spokenNodeId('card', [{ id: 'page-1' }])
   const { api, calls } = facade({
+    'node.find': () => ({ nodes: [{ id: 'card' }, { id: 'title' }], total: 2, nextCursor: null }),
     'selection.get': () => ({ pageId: 'page-1', ids: [] }),
     'context.get': () => ({
       format: 'futureox.design-context.v1',
@@ -250,223 +251,172 @@ test('get_design_context derives a React/Tailwind tree with tokens, pagination, 
     }),
     'variable.list': () => [{ id: 'brand', name: 'Brand', collection: 'Colors', values: { Light: '#112233' } }],
     'style.list': () => [{ id: 'body', name: 'Body' }],
-    'code.export': () => ({ html: '<main></main>', css: '.card{}', fidelity: 'approximate', warnings: [] }),
   })
   const result = ok(await api.callTool('get_design_context', {
     clientFrameworks: ['react'], clientLanguages: ['typescript'], disableCodeConnect: true,
-    excludeScreenshot: true, forceCode: true, limit: 2, fileKey: 'figma-file',
+    excludeScreenshot: true, forceCode: true, fileKey: FILE_KEY, nodeId, skillNames: ['figma-use'],
   }, {})).result
-  assert.equal(result.format, 'futureox.design-code.v1')
+  assert.equal(result.format, 'react-tailwind')
   assert.equal(result.language, 'jsx')
-  assert.equal(result.notFigmaOutput, true)
-  assert.equal(result.fileKeyIgnored, true)
+  assert.equal(result.notFigmaOutput, undefined)
+  assert.equal(result.fileKey, FILE_KEY)
   assert.match(result.code, /export default function Design\(\)/)
   assert.match(result.code, /className="flex flex-col/)
   assert.match(result.code, /bg-\[#112233\]/)
   assert.match(result.code, /text-\[16px\]/)
   assert.match(result.code, /Hello & bye/)
-  assert.equal(result.tree.roots[0].children[0].id, 'title')
+  assert.equal(result.tree.roots[0].children[0].id, spokenNodeId('title', [{ id: 'page-1' }]))
   assert.equal(result.usedVariables[0], 'brand')
   assert.equal(result.usedStyles[0], 'body')
-  assert.ok(result.unmapped.some(entry => entry.nodeId === 'card' && entry.field === 'effects'))
-  assert.ok(result.unmapped.some(entry => entry.nodeId === 'title' && entry.field === 'text.style.fontId'))
-  assert.equal(result.nextCursor, 'context-v2:next')
+  assert.ok(result.unmapped.some(entry => entry.nodeId === nodeId && entry.field === 'effects'))
+  assert.ok(result.unmapped.some(entry => entry.nodeId === spokenNodeId('title', [{ id: 'page-1' }]) && entry.field === 'text.style.fontId'))
+  assert.equal(result.nextCursor, undefined)
   assert.equal(result.truncated, true)
+  assert.match(result.modelText, /export default function Design/)
   const firstContext = calls.find(call => call.method === 'context.get')
-  assert.equal(firstContext.params.limit, 2)
-  ok(await api.callTool('get_design_context', { cursor: 'context-v2:next' }, {}))
-  const lastContext = calls.filter(call => call.method === 'context.get').at(-1)
-  assert.equal(lastContext.params.cursor, 'context-v2:next')
-  assert.equal((await api.callTool('get_design_context', { limit: 41 }, {})).error.code, 'invalid_params')
-  assert.equal((await api.callTool('get_design_context', { excludeScreenshot: 'yes' }, {})).error.code, 'invalid_params')
+  assert.equal(firstContext.params.nodeIds[0], 'card')
+  assert.equal(firstContext.params.cursor, undefined)
+  assert.equal((await api.callTool('get_design_context', { fileKey: FILE_KEY, nodeId, cursor: 'context-v2:next' })).error.code, 'invalid_params')
+  assert.equal((await api.callTool('get_design_context', { fileKey: FILE_KEY, nodeId, excludeScreenshot: 'yes' })).error.code, 'invalid_params')
 })
 
-test('get_screenshot and single-node download call the CPU export', async () => {
-  const preview = { format: 'futureox.design-preview.v1', mimeType: 'image/png', width: 4, height: 4 }
-  const { api, calls } = facade({
-    'selection.get': () => ({ pageId: 'page-1', ids: [] }),
-    'preview.capture': request => ({
-      ...preview, nodeIds: request.params.nodeIds, formatName: request.params.format,
-      ...(request.params.format === 'pdf' ? {
-        mimeType: 'application/pdf',
-        dataUrl: `data:application/pdf;base64,${Buffer.from('%PDF-1.4').toString('base64')}`,
-      } : {}),
-    }),
-    'vector.export': () => ({ format: 'futureox.design-vector.v1', content: '<svg/>' }),
-  })
-  const shot = ok(await api.callTool('get_screenshot', {}, {}))
-  assert.equal(shot.method, 'preview.capture')
-  assert.equal(calls.at(-1).params.format, 'png')
-  assert.equal(calls.at(-1).params.nodeIds, undefined)
-  const png = ok(await api.callTool('download_assets', { nodeId: 'icon', defaultFormat: 'png' }, {}))
-  assert.equal(png.result.rawImagesUnsupported, false)
-  assert.equal(png.result.urls, false)
-  assert.equal(png.result.delivery, 'mcp-resources')
-  assert.equal(png.result.temporaryUrls, false)
-  assert.equal(png.result.urlExport.supported, false)
-  assert.equal(png.result.urlExport.code, 'unsupported_remote_capability')
-  assert.equal(JSON.stringify(png.result).includes('http'), false)
-  const many = await api.callTool('download_assets', { nodeIds: Array.from({ length: 21 }, (_, i) => `node-${i}`) }, {})
-  assert.equal(many.error.code, 'too_many_nodes')
-  const pdf = ok(await api.callTool('download_assets', { nodeId: 'icon', defaultFormat: 'pdf' }, {}))
-  assert.equal(pdf.result.mimeType, 'application/pdf')
-  assert.deepEqual(calls.at(-1).params, { format: 'pdf', nodeIds: ['icon'] })
-  ok(await api.callTool('download_assets', { nodeId: 'icon', defaultFormat: 'svg' }, {}))
-  assert.equal(calls.at(-1).method, 'vector.export')
-})
-
-test('download_assets batches individual exports against one revision', async () => {
-  const { api, calls } = facade({
-    'document.get': () => ({}),
-    'preview.capture': request => ({
-      format: 'futureox.design-preview.v1', mimeType: 'image/png',
-      dataUrl: `data:image/png;base64,${Buffer.from(request.params.nodeIds[0]).toString('base64')}`,
-    }),
-  })
-  const result = ok(await api.callTool('download_assets', { nodeId: 'a', nodeIds: ['b', 'a'], defaultScale: 2 }, {}))
-  assert.deepEqual(result.result.assets.map(asset => asset.nodeId), ['a', 'b'])
-  assert.deepEqual(calls.map(call => call.method), ['document.get', 'preview.capture', 'preview.capture'])
-  for (const request of calls.slice(1)) {
-    assert.equal(request.documentId, 'doc-1')
-    assert.equal(request.session, 3)
-    assert.equal(request.expectedRevision, 4)
-    assert.equal(request.params.scale, 2)
-  }
-  const stale = facade({
-    'document.get': () => ({}),
-    'vector.export': request => ({ content: '<svg/>', revision: request.params.nodeIds[0] === 'b' ? 5 : 4 }),
-  }).api
-  const failed = await stale.callTool('download_assets', { nodeIds: ['a', 'b'], defaultFormat: 'svg' }, {})
-  assert.equal(failed.error.code, 'stale_revision')
-  assert.equal(failed.result, undefined)
-})
-
-test('download_assets returns twenty real PNG payloads as local resources, never invented URLs', async () => {
-  const png = makePng(1, 1, Buffer.from([12, 34, 56, 255]))
-  const base64 = png.toString('base64')
-  const { api } = facade({
-    'document.get': () => ({}),
-    'preview.capture': () => ({ format: 'futureox.design-preview.v1', mimeType: 'image/png', dataUrl: `data:image/png;base64,${base64}`, width: 1, height: 1 }),
-    'raster.sourceAssets': request => ({ format: 'futureox.design-asset-batch.v1', rawImagesTruncated: false,
-      assets: request.params.nodeIds.map(nodeId => ({ nodeId, mimeType: 'image/png', base64 })) }),
-  })
-  const nodeIds = Array.from({ length: 20 }, (_, index) => `node-${index}`)
-  const batch = ok(await api.callTool('download_assets', { nodeIds, defaultFormat: 'png', defaultScale: 2, fileKey: 'figma-file' }, {})).result
-  assert.equal(batch.assets.length, 20)
-  assert.deepEqual(batch.assets.map(asset => asset.nodeId), nodeIds)
-  for (const asset of batch.assets) {
-    const decoded = decodePng(Buffer.from(asset.base64, 'base64'))
-    assert.deepEqual([decoded.width, decoded.height], [1, 1])
-    assert.deepEqual(decoded.pixels, [12, 34, 56, 255])
-  }
-  assert.equal(batch.delivery, 'mcp-resources')
-  assert.equal(batch.temporaryUrls, false)
-  assert.equal(batch.urls, false)
-  assert.equal(batch.urlExport.supported, false)
-  assert.equal(JSON.stringify(batch).includes('http'), false)
-  assert.equal((await api.callTool('download_assets', { nodeIds: [...nodeIds, 'twenty-one'] }, {})).error.code, 'too_many_nodes')
-  const raw = ok(await api.callTool('download_assets', { nodeIds: ['a', 'b'], rawImagesOnly: true }, {})).result
-  assert.equal(raw.delivery, 'mcp-resources')
-  assert.equal(raw.assets.length, 2)
-  assert.equal(raw.urlExport.code, 'unsupported_remote_capability')
-})
-
-test('screenshots pin the selection and forward the requested crop and size', async () => {
-  const { api, calls } = facade({
-    'selection.get': () => ({ pageId: 'page-1', ids: ['icon'] }),
-    'preview.capture': request => ({ format: 'futureox.design-preview.v1', parameters: request.params }),
-  })
-  const shot = ok(await api.callTool('get_screenshot', { maxDimension: 512, contentsOnly: false, enableBase64Response: false }, {}))
-  assert.equal(shot.result.inlineImage, false)
-  assert.deepEqual(calls.at(-1).params, { format: 'png', maxDimension: 512, contentsOnly: false, pageId: 'page-1', nodeIds: ['icon'] })
-  assert.equal(calls.at(-1).expectedRevision, 4)
-  for (const args of [{ maxDimension: 0 }, { maxDimension: Infinity }, { contentsOnly: 'true' }, { enableBase64Response: 1 }])
-    assert.equal((await api.callTool('get_screenshot', args, {})).error.code, 'invalid_params')
-  assert.equal(calls.length, 2)
-})
-
-test('get_screenshot forwards Figma size/format parameters and returns decodable PNG pixels without a fake URL', async () => {
+test('get_screenshot requires a node and returns a URL plus separate sizes', async () => {
   const pixels = Buffer.from([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255])
   const png = makePng(2, 2, pixels)
   const { api, calls } = facade({
-    'selection.get': () => ({ pageId: 'page-1', ids: ['icon'] }),
+    'node.find': () => ({ nodes: [{ id: '1:2', kind: 'frame' }], total: 1, nextCursor: null }),
     'preview.capture': request => ({
       format: 'futureox.design-preview.v1', mimeType: 'image/png', width: 2, height: 2,
       naturalWidth: 20, naturalHeight: 20, dataUrl: `data:image/png;base64,${png.toString('base64')}`,
       parameters: request.params,
     }),
   })
-  const shot = ok(await api.callTool('get_screenshot', { nodeId: 'icon', contentsOnly: true }, {})).result
-  assert.deepEqual(calls.at(-1).params, { format: 'png', maxDimension: 1024, contentsOnly: true, nodeIds: ['icon'] })
-  assert.equal(shot.temporaryUrl, false)
-  assert.equal(shot.delivery, 'mcp-image-or-resource')
-  assert.equal(shot.urlExport.supported, false)
-  assert.equal(shot.urlExport.code, 'unsupported_remote_capability')
-  assert.equal(shot.naturalWidth, 20)
-  const decoded = decodePng(Buffer.from(shot.dataUrl.slice('data:image/png;base64,'.length), 'base64'))
+  const schema = FIGMA_MCP_TOOLS.find(tool => tool.name === 'get_screenshot').inputSchema
+  assert.deepEqual(schema.required, ['fileKey', 'nodeId'])
+  assert.equal(schema.properties.scale, undefined)
+  assert.equal(schema.properties.format, undefined)
+  assert.equal(schema.properties.maxDimension.maximum, 65536)
+  assert.equal((await api.callTool('get_screenshot', { fileKey: FILE_KEY })).error.code, 'invalid_params')
+  const shot = ok(await api.callTool('get_screenshot', { fileKey: FILE_KEY, nodeId: '1-2', contentsOnly: true })).result
+  assert.deepEqual(calls.at(-1).params, { format: 'png', maxDimension: 1024, contentsOnly: true, nodeIds: ['1:2'] })
+  assert.match(shot.url, /^http:\/\/127\.0\.0\.1:9\/assets\//)
+  assert.match(shot.curl, /Authorization: Bearer \$FUTUREOX_DESIGN_BRIDGE_TOKEN/)
+  assert.equal(shot.dataUrl, undefined)
+  assert.deepEqual(shot.renderedSize, { width: 2, height: 2 })
+  assert.deepEqual(shot.naturalSize, { width: 20, height: 20 })
+  const inline = ok(await api.callTool('get_screenshot', { fileKey: FILE_KEY, nodeId: '1:2', enableBase64Response: true, maxDimension: 512 })).result
+  assert.equal(calls.at(-1).params.maxDimension, 512)
+  const decoded = decodePng(Buffer.from(inline.dataUrl.slice('data:image/png;base64,'.length), 'base64'))
   assert.deepEqual([decoded.width, decoded.height], [2, 2])
   assert.deepEqual(decoded.pixels, [...pixels])
-  ok(await api.callTool('get_screenshot', { nodeId: 'icon', scale: 2 }, {}))
-  assert.equal(calls.at(-1).params.scale, 2)
-  assert.equal(calls.at(-1).params.maxDimension, undefined)
-  ok(await api.callTool('get_screenshot', { nodeId: 'icon', format: 'webp', maxDimension: 512 }, {}))
-  assert.equal(calls.at(-1).params.format, 'webp')
-  assert.equal((await api.callTool('get_screenshot', { nodeId: 'icon', format: 'pdf' }, {})).error.code, 'invalid_params')
+  for (const args of [{ scale: 2 }, { format: 'webp' }, { maxDimension: 0 }, { contentsOnly: 'true' }])
+    assert.equal((await api.callTool('get_screenshot', { fileKey: FILE_KEY, nodeId: '1:2', ...args })).error.code, 'invalid_params')
 })
 
-test('get_variable_defs keeps selection bindings and their transitive aliases at one revision', async () => {
+test('download_assets returns temporary URLs for up to 20 nodes and the original images', async () => {
+  const png = makePng(1, 1, Buffer.from([12, 34, 56, 255]))
+  const base64 = png.toString('base64')
+  const ids = Array.from({ length: 20 }, (_, index) => `1:${index + 1}`)
   const { api, calls } = facade({
-    'selection.get': () => ({ ids: ['label'] }),
-    'node.get': () => ({ node: { bindings: { fill: 'brand' }, styleRefs: { text: 'body' } } }),
+    'node.find': () => ({ nodes: ids.map(id => ({ id })), total: ids.length, nextCursor: null }),
+    'node.get': request => ({ node: { id: request.params.id, exportSettings: request.params.id === '1:1' ? [{ format: 'svg', scale: 2 }] : [] } }),
+    'preview.capture': request => ({
+      format: 'futureox.design-preview.v1', mimeType: request.params.format === 'pdf' ? 'application/pdf' : request.params.format === 'jpeg' ? 'image/jpeg' : 'image/png',
+      width: 8, height: 4, naturalWidth: 40, naturalHeight: 20,
+      dataUrl: `data:${request.params.format === 'pdf' ? 'application/pdf' : request.params.format === 'jpeg' ? 'image/jpeg' : 'image/png'};base64,${request.params.format === 'pdf' ? Buffer.from('%PDF-1.4').toString('base64') : base64}`,
+    }),
+    'vector.export': () => ({ content: '<svg xmlns="http://www.w3.org/2000/svg"/>' }),
+    'raster.sourceAssets': request => ({ rawImagesTruncated: request.params.nodeIds.length > 1, assets: request.params.nodeIds.slice(0, 20).map(nodeId => ({ nodeId, mimeType: 'image/png', base64 })) }),
+  })
+  const schema = FIGMA_MCP_TOOLS.find(tool => tool.name === 'download_assets').inputSchema
+  assert.deepEqual(schema.required, ['fileKey', 'nodeId'])
+  assert.deepEqual(schema.properties.defaultFormat.enum, ['png', 'jpg', 'svg', 'pdf'])
+  assert.equal(schema.properties.defaultScale.minimum, 0.01)
+  assert.equal(schema.properties.nodeIds, undefined)
+  assert.equal(schema.properties.rawImagesOnly, undefined)
+  const one = ok(await api.callTool('download_assets', { fileKey: FILE_KEY, nodeId: '1:1', defaultFormat: 'png', defaultScale: 3 })).result
+  assert.equal(one.temporaryUrls, true)
+  assert.equal(one.exports[0].format, 'svg')
+  assert.equal(one.exports[0].scale, 2)
+  assert.match(one.exports[0].url, /^http:\/\/127\.0\.0\.1:9\/assets\//)
+  assert.equal(one.exports[0].base64, undefined)
+  assert.equal(one.rawImages.length, 1)
+  assert.equal(one.rawImagesTruncated, false)
+  assert.equal(calls.some(call => call.method === 'vector.export' && call.params.nodeIds[0] === '1:1' && call.params.scale === 2), true)
+  const jpg = ok(await api.callTool('download_assets', { fileKey: FILE_KEY, nodeId: '1:2', defaultFormat: 'jpg', defaultScale: 1 })).result
+  assert.equal(jpg.exports[0].format, 'jpg')
+  assert.equal(calls.at(-2).params.format, 'jpeg')
+  assert.equal(calls.at(-2).params.maxDimension, 4096)
+  const pdf = ok(await api.callTool('download_assets', { fileKey: FILE_KEY, nodeId: '1:3', defaultFormat: 'pdf' })).result
+  assert.equal(pdf.exports[0].format, 'pdf')
+  const many = ok(await api.callTool('download_assets', { fileKey: FILE_KEY, nodeId: ids.join(','), defaultFormat: 'png', defaultScale: 2 })).result
+  assert.equal(many.exports.length, 20)
+  assert.deepEqual(many.exports.map(item => item.nodeId), ids)
+  assert.equal(many.rawImages.length, 20)
+  assert.equal(many.rawImagesTruncated, true)
+  const pngExport = many.exports.find(item => item.nodeId === '1:2')
+  const bytes = api.assets.read(new URL(pngExport.url).pathname.split('/').at(-1))
+  assert.deepEqual(decodePng(bytes.bytes).pixels, [12, 34, 56, 255])
+  assert.equal((await api.callTool('download_assets', { fileKey: FILE_KEY, nodeId: [...ids, '1:99'].join(',') })).error.code, 'invalid_params')
+  assert.equal((await api.callTool('download_assets', { fileKey: FILE_KEY, nodeId: '1:2', defaultFormat: 'webp' })).error.code, 'invalid_params')
+  assert.equal((await api.callTool('download_assets', { fileKey: FILE_KEY, nodeId: '1:2', defaultScale: 0.001 })).error.code, 'invalid_params')
+  const stale = facade({
+    'node.find': () => ({ nodes: [{ id: '1:2' }, { id: '1:3' }], nextCursor: null }),
+    'node.get': request => ({ node: { id: request.params.id } }),
+    'vector.export': request => ({ content: '<svg/>', revision: request.params.nodeIds[0] === '1:3' ? 5 : 4 }),
+  }).api
+  assert.equal((await stale.callTool('download_assets', { fileKey: FILE_KEY, nodeId: '1:2,1:3', defaultFormat: 'svg' })).error.code, 'stale_revision')
+})
+
+test('get_variable_defs requires a node and attributes installed libraries', async () => {
+  const libraryId = '11111111-1111-4111-8111-111111111111'
+  const { api, calls } = facade({
+    'node.find': () => ({ nodes: [{ id: '2:2', kind: 'text' }], total: 1, nextCursor: null }),
+    'node.get': () => ({ node: { id: '2:2', bindings: { fill: `${libraryId}/brand` }, styleRefs: { text: 'body' } } }),
+    'document.get': () => ({ designSystem: { libraries: { [libraryId]: { name: 'Brand kit' } } } }),
     'variable.list': () => [
-      { id: 'brand', values: { Light: { alias: 'palette' }, Dark: { alias: 'dark' } } },
+      { id: `${libraryId}/brand`, name: 'Brand', values: { Light: { alias: 'palette' } } },
       { id: 'palette', values: { Light: { alias: 'literal' } } },
       { id: 'literal', values: { Light: '#112233' } },
-      { id: 'dark', values: { Dark: '#332211' } },
       { id: 'gap', values: { Light: 12 } },
     ],
     'style.list': () => [{ id: 'body', name: 'Body' }, { id: 'other', name: 'Other' }],
   })
-  const defs = ok(await api.callTool('get_variable_defs', {}, {}))
-  assert.deepEqual(defs.result.variables.map(item => item.id), ['brand', 'palette', 'literal', 'dark'])
+  const schema = FIGMA_MCP_TOOLS.find(tool => tool.name === 'get_variable_defs').inputSchema
+  assert.deepEqual(schema.required, ['fileKey', 'nodeId'])
+  assert.equal(schema.properties.clientFrameworks, undefined)
+  assert.equal((await api.callTool('get_variable_defs', { fileKey: FILE_KEY })).error.code, 'invalid_params')
+  assert.equal((await api.callTool('get_variable_defs', { fileKey: FILE_KEY, nodeId: '2:2', clientFrameworks: ['react'] })).error.code, 'invalid_params')
+  const defs = ok(await api.callTool('get_variable_defs', { fileKey: FILE_KEY, nodeId: '2:2' }))
+  assert.deepEqual(defs.result.variables.map(item => item.id), [`${libraryId}/brand`, 'palette', 'literal'])
   assert.deepEqual(defs.result.styles.map(item => item.id), ['body'])
-  assert.equal(defs.result.librarySupport, false)
-  assert.equal(defs.result.libraries.status, 'unsupported')
-  assert.equal(defs.result.libraries.code, 'unsupported_remote_capability')
-  assert.match(defs.result.libraries.message, /Team libraries/)
-  assert.equal(defs.result.fileKeyIgnored, false)
-  assert.ok(calls.slice(1).every(call => call.documentId === 'doc-1' && call.session === 3 && call.expectedRevision === 4))
-  const explicit = ok(await api.callTool('get_variable_defs', { nodeId: 'label' }, {}))
-  assert.deepEqual(explicit.result, defs.result)
+  assert.equal(defs.result.variables[0].libraryKey, libraryId)
+  assert.equal(defs.result.variables[0].libraryName, 'Brand kit')
+  assert.equal(defs.result.variables[1].libraryKey, 'local-document')
+  assert.deepEqual(defs.result.libraries.map(library => library.key).sort(), [libraryId, 'local-document'].sort())
+  assert.equal(defs.result.librarySupport, undefined)
+  assert.ok(calls.filter(call => call.method !== 'document.get' && call.method !== 'page.list' && call.method !== 'node.find').every(call => call.documentId === 'doc-1' && call.session === 3 && call.expectedRevision === 4))
 })
 
-test('use_figma compiles structured writes into one batch and refuses plugin source without a bridge', async () => {
-  const { api, calls } = facade({
-    'document.get': () => ({ revision: 8 }),
-    'node.get': () => ({ revision: 8, node: { transform: [1, 0, 0, 1, 10, 20] } }),
-    'batch.apply': request => ({ applied: request.params.operations.length, revision: 9 }),
-  }, { pluginBridge: null })
-  const created = ok(await api.callTool('use_figma', {
-    description: 'Add a label',
-    operations: [
-      { op: 'create', kind: 'rectangle', x: 0, y: 0, width: 100, height: 40, name: 'Card', fill: '#112233' },
-      { op: 'update', nodeId: 'title', x: 30, text: 'Hello' },
-      { op: 'select', nodeIds: [] },
-    ],
-  }, {}))
-  assert.equal(created.result.revision, 9)
-  const batch = calls.find(call => call.method === 'batch.apply')
-  assert.equal(batch.expectedRevision, 8)
-  assert.equal(batch.params.operations[0].method, 'node.create')
-  assert.deepEqual(batch.params.operations[0].params.patch.fills[0], { kind: 'solid', color: '#112233', opacity: 1, angle: 0, stops: [] })
-  assert.deepEqual(batch.params.operations[1], { method: 'node.patch', params: { ids: ['title'], patch: { transform: { x: 30 } } } })
-  assert.equal(batch.params.operations[2].params.patch.text, 'Hello')
-  assert.equal(batch.params.operations[3].method, 'selection.set')
-  calls.length = 0
-  const blocked = await api.callTool('use_figma', { description: 'Run plugin', code: 'FIGMA_PLUGIN_SOURCE_SENTINEL' }, {})
+test('use_figma requires plugin code and does not eval it in this process', async () => {
+  const schema = FIGMA_MCP_TOOLS.find(tool => tool.name === 'use_figma').inputSchema
+  assert.deepEqual(schema.required, ['fileKey', 'code', 'description'])
+  assert.equal(schema.properties.operations, undefined)
+  assert.equal(schema.properties.code.maxLength, 50000)
+  assert.equal(schema.properties.description.maxLength, 2000)
+  const { api, calls } = facade({}, { pluginBridge: null })
+  const blocked = await api.callTool('use_figma', { fileKey: FILE_KEY, description: 'Run plugin', code: 'FIGMA_PLUGIN_SOURCE_SENTINEL' })
   assert.equal(blocked.error.code, 'plugin_host_unavailable')
-  assert.equal(calls.length, 0)
+  assert.equal(calls.some(call => call.method === 'plugin.run'), false)
   assert.equal(JSON.stringify(blocked).includes('FIGMA_PLUGIN_SOURCE_SENTINEL'), false)
+  assert.equal((await api.callTool('use_figma', { fileKey: FILE_KEY, description: 'Edit', operations: [{ op: 'delete', nodeId: 'a' }] })).error.code, 'invalid_params')
+  const hosted = facade({
+    'plugin.run': request => ({ ran: request.params.code, revision: 9 }),
+  }, { pluginRun: true })
+  const ran = ok(await hosted.api.callTool('use_figma', { fileKey: FILE_KEY, description: 'Rename', code: 'figma.createRectangle()' }))
+  assert.equal(ran.result.ran, 'figma.createRectangle()')
+  assert.equal(hosted.calls.at(-1).method, 'plugin.run')
+  assert.equal(hosted.calls.at(-1).expectedRevision, 4)
 })
 
 test('registered plugin bridge receives source and the facade does not eval it', async () => {
@@ -474,11 +424,12 @@ test('registered plugin bridge receives source and the facade does not eval it',
   const bridge = { run: async input => { seen.push(input.code); return { ok: true, method: 'use_figma', documentId: input.documentId, session: input.session, revision: input.revision, result: { forwarded: true } } } }
   registerFigmaPluginBridge(bridge)
   try {
-    const { api, calls } = facade({ 'document.get': () => ({ revision: 2 }) })
-    const result = ok(await api.callTool('use_figma', { description: 'Rename', code: 'figma.currentPage.selection' }, {}))
+    const { api, calls } = facade({})
+    const result = ok(await api.callTool('use_figma', { fileKey: FILE_KEY, description: 'Rename', code: 'figma.currentPage.selection' }))
     assert.equal(result.result.forwarded, true)
     assert.deepEqual(seen, ['figma.currentPage.selection'])
-    assert.deepEqual(calls.map(call => call.method), ['document.get'])
+    assert.equal(calls.at(-1).method, 'document.get')
+    assert.equal(calls.some(call => call.method === 'plugin.run'), false)
   } finally { registerFigmaPluginBridge(null) }
 })
 
@@ -488,7 +439,7 @@ test('read-only scope rejects writes before calling the Design API', async () =>
     ...READ_DESKTOP_TOOL_NAMES,
     ...FIGMA_COMPATIBILITY_TOOLS.map(entry => entry.name),
     ...READ_REMOTE_TOOL_NAMES])
-  const write = await api.callTool('use_figma', { description: 'Edit', operations: [{ op: 'delete', nodeId: 'a' }] }, {})
+  const write = await api.callTool('use_figma', { fileKey: FILE_KEY, description: 'Edit', code: 'figma.createRectangle()' }, {})
   const open = await api.callTool('open_document', { rootHandle: 'root', documentHandle: 'doc', mutationId: 'open-1' }, {})
   assert.equal(write.error.code, 'read_only')
   assert.equal(open.error.code, 'read_only')
@@ -525,9 +476,9 @@ test('stdio tool text for get_metadata is the XML outline', async t => {
   const wait = async count => { const end = Date.now() + 1000; while (messages.length < count) { if (Date.now() > end) throw new Error(`expected ${count}`); await delay(2) }; return messages.at(-1) }
   send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: 'figma-client', version: '1' } } })
   const initialized = await wait(1)
-  assert.match(initialized.result.instructions, /plugin_host_unavailable/)
+  assert.match(initialized.result.instructions, /does not eval/)
   send({ jsonrpc: '2.0', method: 'notifications/initialized' })
-  send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'get_metadata', arguments: {} } })
+  send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'get_metadata', arguments: { fileKey: FILE_KEY } } })
   const call = await wait(2)
   assert.equal(call.result.isError, false)
   assert.match(call.result.content[0].text, /^<canvas /)

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { FigmaFacade } from '../src/figma-facade.mjs'
+import { FigmaFacade, fileKeyForDocument } from '../src/figma-facade.mjs'
 import { loopbackAddressAllowed, startLoopbackFigmaMcp } from '../src/figma-http.mjs'
 
 const token = 'ab'.repeat(16)
@@ -82,7 +82,7 @@ test('HTTP server refuses public bind and serves only authorized clients with th
   const list = await post(server.url, listRequest, authorization, { ...headers, 'mcp-protocol-version': '2025-11-25' })
   const tools = await list.json()
   assert.ok(tools.result.tools.every(tool => tool.annotations.readOnlyHint))
-  const write = await post(server.url, { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'use_figma', arguments: { description: 'Update selection', operations: [{ op: 'select', nodeIds: [] }] } } }, authorization, headers)
+  const write = await post(server.url, { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'use_figma', arguments: { fileKey: 'a'.repeat(32), description: 'Update selection', code: 'figma.currentPage.selection = []' } } }, authorization, headers)
   assert.deepEqual((await write.json()).error, { code: -32602, message: 'Unknown tool name' })
   const call = await post(server.url, selectionRequest, authorization, headers)
   const selected = await call.json()
@@ -211,39 +211,42 @@ test('HTTP body and session limits allow recovery without replacing another clie
   assert.equal((await post(server.url, listRequest, authorization, clients[0])).status, 200)
 })
 
-test('HTTP exposes all twenty local assets atomically as resources in the exporting session', async t => {
+test('HTTP download_assets URLs require the same bearer and are not anonymous', async t => {
+  const nodeIds = Array.from({ length: 20 }, (_, i) => `1:${i + 1}`)
   const backend = new FigmaFacade({
-    methods: ['document.get', 'vector.export'].map(name => ({ name })),
+    methods: ['document.get', 'page.list', 'node.find', 'node.get', 'vector.export', 'raster.sourceAssets'].map(name => ({ name })),
     scope: 'read',
     execute: async request => ({
       ok: true, method: request.method, documentId: 'doc', session: 1, revision: 2,
       result: request.method === 'vector.export'
-        ? { content: `<svg xmlns="http://www.w3.org/2000/svg"><title>${request.params.nodeIds[0]}</title></svg>` } : {},
+        ? { content: `<svg xmlns="http://www.w3.org/2000/svg"><title>${request.params.nodeIds[0]}</title></svg>` }
+        : request.method === 'page.list' ? { pages: [{ id: '0:1', name: 'Page' }] }
+        : request.method === 'node.find' ? { nodes: nodeIds.map(id => ({ id })), nextCursor: null }
+        : request.method === 'node.get' ? { node: { id: request.params.id } }
+        : request.method === 'raster.sourceAssets' ? { rawImagesTruncated: false, assets: [] }
+        : {},
     }),
   })
   const server = await startLoopbackFigmaMcp({ backend, token })
   t.after(() => server.close())
-  const [exporter, peer] = await Promise.all([openClient(server.url), openClient(server.url)])
-  const nodeIds = Array.from({ length: 20 }, (_, i) => `shape-${i}`)
+  const exporter = await openClient(server.url)
   const response = await post(server.url, { jsonrpc: '2.0', id: 2, method: 'tools/call', params: {
-    name: 'download_assets', arguments: { nodeIds, defaultFormat: 'svg' },
+    name: 'download_assets', arguments: { fileKey: fileKeyForDocument('doc'), nodeId: nodeIds.join(','), defaultFormat: 'svg' },
   } }, authorization, exporter)
   const result = (await response.json()).result
-  assert.equal(result.isError, false)
-  assert.deepEqual(result.structuredContent.result.assets.map(asset => asset.nodeId), nodeIds)
-  assert.ok(result.structuredContent.result.assets.every(asset => !Object.hasOwn(asset, 'base64')))
-  const links = result.content.filter(item => item.type === 'resource_link')
-  assert.equal(links.length, 20)
-  for (const [i, artifact] of links.entries()) {
-    const read = { jsonrpc: '2.0', id: 10 + i, method: 'resources/read', params: { uri: artifact.uri } }
-    const own = await (await post(server.url, read, authorization, exporter)).json()
-    assert.equal(own.result.contents[0].mimeType, 'image/svg+xml')
-    assert.match(Buffer.from(own.result.contents[0].blob, 'base64').toString(), new RegExp(`<title>${nodeIds[i]}</title>`))
-    if (i === 0) {
-      const other = await (await post(server.url, read, authorization, peer)).json()
-      assert.equal(other.error.code, -32002)
-    }
-  }
+  assert.equal(result.isError, false, JSON.stringify(result))
+  assert.equal(result.structuredContent.result.temporaryUrls, true)
+  assert.deepEqual(result.structuredContent.result.exports.map(asset => asset.nodeId), nodeIds)
+  assert.equal(result.content.some(item => item.type === 'resource_link'), false)
+  assert.equal(JSON.stringify(result).includes(token), false)
+  const first = result.structuredContent.result.exports[0]
+  assert.equal((await fetch(first.url)).status, 401)
+  assert.equal((await fetch(first.url, { headers: { authorization: 'Bearer not-the-token' } })).status, 401)
+  const body = await fetch(first.url, { headers: { authorization } })
+  assert.equal(body.status, 200)
+  assert.equal(body.headers.get('content-type'), 'image/svg+xml')
+  assert.match(await body.text(), /<title>1:1<\/title>/)
+  assert.equal((await fetch(new URL('/assets/' + 'a'.repeat(43), server.url), { headers: { authorization } })).status, 404)
 })
 
 test('HTTP use_figma sends plugin code to the injected host bridge and keeps the typed boundary otherwise', async t => {
@@ -260,7 +263,7 @@ test('HTTP use_figma sends plugin code to the injected host bridge and keeps the
   t.after(() => server.close())
   const headers = await openClient(server.url)
   const call = await post(server.url, { jsonrpc: '2.0', id: 2, method: 'tools/call', params: {
-    name: 'use_figma', arguments: { description: 'Plugin edit', code: 'figma.currentPage.selection.length' },
+    name: 'use_figma', arguments: { fileKey: fileKeyForDocument('doc'), description: 'Plugin edit', code: 'figma.currentPage.selection.length' },
   } }, authorization, headers)
   const result = (await call.json()).result
   assert.equal(result.isError, false)
@@ -272,7 +275,7 @@ test('HTTP use_figma sends plugin code to the injected host bridge and keeps the
   t.after(() => blockedServer.close())
   const blockedHeaders = await openClient(blockedServer.url)
   const blocked = await post(blockedServer.url, { jsonrpc: '2.0', id: 2, method: 'tools/call', params: {
-    name: 'use_figma', arguments: { description: 'Plugin edit', code: 'PLUGIN_SENTINEL' },
+    name: 'use_figma', arguments: { fileKey: fileKeyForDocument('doc'), description: 'Plugin edit', code: 'PLUGIN_SENTINEL' },
   } }, authorization, blockedHeaders)
   const blockedResult = (await blocked.json()).result
   assert.equal(blockedResult.isError, true)
@@ -288,37 +291,43 @@ test('IPv6 loopback publishes its own reachable URL', async t => {
   assert.equal(response.status, 401)
 })
 
-test('single and batched PDF exports are resource links without inline images', async t => {
+test('PDF export URLs return the PDF bytes only with the bearer', async t => {
   const pdf = id => Buffer.from(`%PDF-1.4\n% ${id}\n%%EOF\n`).toString('base64')
+  const known = ['1:1', '1:2']
   const backend = new FigmaFacade({
-    methods: ['document.get', 'preview.capture'].map(name => ({ name })),
+    methods: ['document.get', 'page.list', 'node.find', 'node.get', 'preview.capture', 'raster.sourceAssets'].map(name => ({ name })),
     scope: 'read',
     execute: async request => ({
       ok: true, method: request.method, documentId: 'doc', session: 1, revision: 2,
       result: request.method === 'preview.capture' && request.params.format === 'pdf'
-        ? { format: 'futureox.design-preview.v1', mimeType: 'application/pdf',
-            dataUrl: `data:application/pdf;base64,${pdf(request.params.nodeIds[0])}` } : {},
+        ? { format: 'futureox.design-preview.v1', mimeType: 'application/pdf', dataUrl: `data:application/pdf;base64,${pdf(request.params.nodeIds[0])}` }
+        : request.method === 'page.list' ? { pages: [{ id: '0:1', name: 'Page' }] }
+        : request.method === 'node.find' ? { nodes: known.map(id => ({ id })), nextCursor: null }
+        : request.method === 'node.get' ? { node: { id: request.params.id } }
+        : request.method === 'raster.sourceAssets' ? { assets: [], rawImagesTruncated: false }
+        : {},
     }),
   })
   const server = await startLoopbackFigmaMcp({ backend, token })
   t.after(() => server.close())
   const headers = await openClient(server.url)
   let requestId = 2
-  for (const nodeIds of [['one'], ['one', 'two']]) {
+  for (const nodeIds of [['1:1'], ['1:1', '1:2']]) {
     const capture = { jsonrpc: '2.0', id: requestId++, method: 'tools/call', params: {
-      name: 'download_assets', arguments: { nodeIds, defaultFormat: 'pdf' },
+      name: 'download_assets', arguments: { fileKey: fileKeyForDocument('doc'), nodeId: nodeIds.join(','), defaultFormat: 'pdf' },
     } }
-    const result = (await (await post(server.url, capture, authorization, headers)).json()).result
-    assert.equal(result.isError, false)
+    const response = await post(server.url, capture, authorization, headers)
+    const body = await response.json()
+    if (!body.result) throw new Error(`${response.status} ${JSON.stringify(body)}`)
+    const result = body.result
+    assert.equal(result.isError, false, JSON.stringify(result))
     assert.equal(result.content.some(item => item.type === 'image'), false)
-    const links = result.content.filter(item => item.type === 'resource_link')
-    assert.equal(links.length, nodeIds.length)
-    for (const [i, link] of links.entries()) {
-      assert.match(link.name, /\.pdf$/)
-      assert.equal(link.mimeType, 'application/pdf')
-      const read = { jsonrpc: '2.0', id: requestId++, method: 'resources/read', params: { uri: link.uri } }
-      const resource = await (await post(server.url, read, authorization, headers)).json()
-      assert.equal(resource.result.contents[0].blob, pdf(nodeIds[i]))
+    assert.equal(result.structuredContent.result.exports.length, nodeIds.length)
+    for (const [i, item] of result.structuredContent.result.exports.entries()) {
+      const saved = await fetch(item.url, { headers: { authorization } })
+      assert.equal(saved.status, 200)
+      assert.equal(saved.headers.get('content-type'), 'application/pdf')
+      assert.equal(Buffer.from(await saved.arrayBuffer()).toString('base64'), pdf(nodeIds[i]))
     }
   }
 })
