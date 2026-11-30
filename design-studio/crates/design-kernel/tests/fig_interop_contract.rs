@@ -49,6 +49,165 @@ fn fig_authored_list_spacing_stays_distinct_from_paragraph_spacing() {
     assert!(value["textStyle"].get("list").is_none());
 }
 
+fn list_sample(line_type: &str, bullet: &str) -> Document {
+    import(json!({
+        "type":"TEXT", "fontSize":16,
+        "fillPaints":[{"type":"SOLID","color":{"r":0,"g":0,"b":0,"a":1}}],
+        "textListData":{"bulletType": bullet, "indentationLevel": 0, "lineNumber": 0},
+        "textData":{"characters":"Alpha\nBeta","lines":[
+            {"lineType": line_type, "indentationLevel": 0, "listStartOffset": 0, "isFirstLineOfList": true},
+            {"lineType": line_type, "indentationLevel": 0, "listStartOffset": 0, "isFirstLineOfList": false},
+        ]},
+    }))
+}
+
+fn measure_list(node: &futureox_design_kernel::scene::Node, fonts: &futureox_design_kernel::font::Fonts) -> (f64, usize) {
+    let layout = fonts.node_layout(node, None).unwrap();
+    (layout.width, layout.glyphs.len())
+}
+
+/// Ordered and unordered FIG lines use the existing list layout. A checklist
+/// stays plain and says so. The hyperlink is kept; maxLines and hangingList
+/// are named degradations.
+#[test]
+fn fig_list_lines_keep_markers_indent_and_name_the_checklist_gap() {
+    let mut fonts = futureox_design_kernel::font::Fonts::new();
+    fonts.load(include_bytes!("../../../../frontend/design-client/public/fonts/NotoSansSC.ttf")).unwrap();
+    let plain = list_sample("PLAIN", "NO_LIST");
+    let ordered = list_sample("ORDERED_LIST", "ORDERED");
+    let bullet = list_sample("UNORDERED_LIST", "UNORDERED");
+    let check = list_sample("CHECKLIST", "UNORDERED");
+    let plain_node = &plain.nodes["fig-1-3"];
+    let ordered_node = &ordered.nodes["fig-1-3"];
+    let bullet_node = &bullet.nodes["fig-1-3"];
+    let check_node = &check.nodes["fig-1-3"];
+    assert!(plain_node.text_style.as_ref().unwrap().list.is_empty());
+    assert_eq!(ordered_node.text_style.as_ref().unwrap().list, "ordered");
+    assert_eq!(bullet_node.text_style.as_ref().unwrap().list, "bullet");
+    assert!(check_node.text_style.as_ref().unwrap().list.is_empty());
+    assert!(ordered.schema_version >= 33 && bullet.schema_version >= 33);
+    let plain_layout = measure_list(plain_node, &fonts);
+    let ordered_layout = measure_list(ordered_node, &fonts);
+    let bullet_layout = measure_list(bullet_node, &fonts);
+    let check_layout = measure_list(check_node, &fonts);
+    eprintln!("PLAIN {plain_layout:?} ORDERED {ordered_layout:?} BULLET {bullet_layout:?} CHECK {check_layout:?}");
+    assert_eq!(plain_layout.0, 42.912);
+    assert!((ordered_layout.0 - 64.240).abs() < 1e-6, "ordered width {}", ordered_layout.0);
+    assert!((bullet_layout.0 - 66.912).abs() < 1e-6, "bullet width {}", bullet_layout.0);
+    assert!((check_layout.0 - plain_layout.0).abs() < 1e-6);
+    assert_eq!(ordered_layout.1, plain_layout.1);
+    assert_eq!(bullet_layout.1, 9);
+    assert!(untranslated(&ordered, "fig-1-3").is_empty(), "{}", untranslated(&ordered, "fig-1-3"));
+    assert!(untranslated(&bullet, "fig-1-3").is_empty());
+    let check_notes = untranslated(&check, "fig-1-3");
+    assert!(check_notes.contains("CHECKLIST") && check_notes.contains("not drawn"), "{check_notes}");
+    let mut cleared = ordered_node.clone();
+    cleared.text_style.as_mut().unwrap().list.clear();
+    let cleared_layout = measure_list(&cleared, &fonts);
+    assert!((cleared_layout.0 - plain_layout.0).abs() < 1e-6);
+    let started = std::time::Instant::now();
+    for _ in 0..20 {
+        let _ = fonts.node_layout(plain_node, None).unwrap();
+        let _ = fonts.node_layout(ordered_node, None).unwrap();
+    }
+    eprintln!("list layout 40 calls {} ms", started.elapsed().as_millis());
+
+    let encoded = futureox_design_kernel::binfmt::encode(&ordered);
+    let reopened = futureox_design_kernel::binfmt::decode(&encoded).unwrap();
+    reopened.validate().unwrap();
+    assert_eq!(reopened.nodes["fig-1-3"].text_style.as_ref().unwrap().list, "ordered");
+    let mut editor = futureox_design_kernel::editing::DocumentEditor::new(ordered.clone()).unwrap();
+    let mut edited = editor.document().clone();
+    edited.nodes.get_mut("fig-1-3").unwrap().text = "Gamma\nBeta".into();
+    let patch = futureox_design_kernel::editing::DocumentPatch::between(editor.document(), &edited).unwrap();
+    editor.apply(editor.revision(), patch).unwrap();
+    editor.undo().unwrap();
+    assert_eq!(editor.document().nodes["fig-1-3"].text, "Alpha\nBeta");
+    assert_eq!(editor.document().nodes["fig-1-3"].text_style.as_ref().unwrap().list, "ordered");
+
+    let link = import(json!({
+        "type":"TEXT", "fontSize":16,
+        "hyperlink":{"url":"https://example.com/spec"},
+        "maxLines": 1,
+        "hangingList": true,
+        "textData":{"characters":"Spec"},
+    }));
+    let link_node = &link.nodes["fig-1-3"];
+    assert_eq!(link_node.text_runs[0].link.as_deref(), Some("https://example.com/spec"));
+    let link_notes = untranslated(&link, "fig-1-3");
+    assert!(link_notes.contains("maxLines=1") && link_notes.contains("hangingList"), "{link_notes}");
+    assert!(serde_json::to_string(link_node).unwrap().contains("https://example.com/spec"));
+    let reopened_link = futureox_design_kernel::binfmt::decode(
+        &futureox_design_kernel::binfmt::encode(&link),
+    ).unwrap();
+    assert_eq!(
+        reopened_link.nodes["fig-1-3"].text_runs[0].link.as_deref(),
+        Some("https://example.com/spec")
+    );
+    if let Ok(path) = std::env::var("FUTUREOX_WRITE_LIST_FD") {
+        std::fs::write(path, futureox_design_kernel::binfmt::encode(&ordered)).unwrap();
+    }
+}
+
+#[test]
+fn fig_text_list_data_and_mixed_levels_follow_the_line_records() {
+    let only_data = import(json!({
+        "type":"TEXT", "fontSize":16,
+        "textListData":{"bulletType":"UNORDERED","indentationLevel":1,"lineNumber":0},
+        "textData":{"characters":"Alpha\nBeta"},
+    }));
+    let style = only_data.nodes["fig-1-3"].text_style.as_ref().unwrap();
+    assert_eq!(style.list, "bullet");
+    assert_eq!(style.list_level, Some(1));
+    let mixed = import(json!({
+        "type":"TEXT", "fontSize":16,
+        "textData":{"characters":"Alpha\nBeta","lines":[
+            {"lineType":"ORDERED_LIST","indentationLevel":0},
+            {"lineType":"ORDERED_LIST","indentationLevel":1,"listStartOffset":3},
+        ]},
+    }));
+    let node = &mixed.nodes["fig-1-3"];
+    assert!(node.text_style.as_ref().unwrap().list.is_empty());
+    assert_eq!(node.text_runs.len(), 2);
+    assert_eq!(node.text_runs[0].paragraph.as_ref().unwrap().list, "ordered");
+    assert!(node.text_runs[0].paragraph.as_ref().unwrap().list_level.is_none());
+    assert_eq!(node.text_runs[1].paragraph.as_ref().unwrap().list, "ordered");
+    assert_eq!(node.text_runs[1].paragraph.as_ref().unwrap().list_level, Some(1));
+    assert!(untranslated(&mixed, "fig-1-3").contains("listStartOffset=3"), "{}", untranslated(&mixed, "fig-1-3"));
+    mixed.validate().unwrap();
+}
+
+#[test]
+fn fig_instance_list_override_is_executable_and_checklist_is_named() {
+    let input = json!({"nodeChanges":[
+        {"guid":{"sessionID":1,"localID":1},"type":"DOCUMENT"},
+        {"guid":{"sessionID":1,"localID":2},"type":"CANVAS","parentIndex":{"guid":{"sessionID":1,"localID":1},"position":"a"}},
+        {"guid":{"sessionID":1,"localID":3},"type":"SYMBOL","name":"Chip","parentIndex":{"guid":{"sessionID":1,"localID":2},"position":"a"},"size":{"x":160,"y":48}},
+        {"guid":{"sessionID":1,"localID":4},"type":"TEXT","name":"Label","parentIndex":{"guid":{"sessionID":1,"localID":3},"position":"a"},
+            "size":{"x":120,"y":40},"fontSize":16,"textData":{"characters":"No"}},
+        {"guid":{"sessionID":1,"localID":5},"type":"INSTANCE","name":"Use","parentIndex":{"guid":{"sessionID":1,"localID":2},"position":"b"},
+            "symbolData":{"symbolID":{"sessionID":1,"localID":3},"symbolOverrides":[
+                {"guidPath":{"guids":[{"sessionID":1,"localID":4}]},"textData":{"characters":"Alpha\nBeta","lines":[
+                    {"lineType":"ORDERED_LIST","indentationLevel":0},
+                    {"lineType":"CHECKLIST","indentationLevel":0,"isLineChecked":true}
+                ]}}
+            ]}}
+    ]});
+    let doc = fig::document_from_canvas(&input, BTreeMap::new(), vec![]).unwrap();
+    doc.validate().unwrap();
+    assert!(doc.schema_version >= 33, "schema {}", doc.schema_version);
+    let fields = &doc.nodes["fig-1-5"].instance.as_ref().unwrap().overrides["fig-1-4"];
+    assert!(
+        fields.get("textStyle").and_then(|style| style.get("list")).is_none(),
+        "mixed lines are not one layer list: {fields:?}"
+    );
+    assert!(fields.get("textRuns").is_some(), "list runs missing: {fields:?}");
+    assert_eq!(fields["textRuns"][0]["paragraph"]["list"], "ordered");
+    let notes = doc.design_system.as_ref().unwrap().sketch_containers["figDocument"]["notes"].to_string();
+    assert!(notes.contains("CHECKLIST") && notes.contains("not drawn"), "{notes}");
+    assert!(!notes.contains("textData.lines"), "{notes}");
+}
+
 #[test]
 fn fig_unrendered_noise_remains_readable_and_does_not_reject_the_archive() {
     let input = include_bytes!(

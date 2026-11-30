@@ -1,3 +1,4 @@
+import { hasSketchSmartLayout } from './page-edit-scope'
 import type { Bounds, DesignDocument, DesignNode, Matrix, Point } from './model'
 import { apply, around, inverse, multiply, rotate, boxPoints, bounds } from './geometry'
 import { kernelSnapPoint, kernelBounds } from './kernel/picking'
@@ -11,7 +12,7 @@ export function localBounds(n: DesignNode): Bounds {
  * children in the group's own axes instead of rotating a world AABB twice. */
 export function selectionLocalBounds(doc: DesignDocument, id: string): Bounds {
   const n=doc.nodes[id]
-  if(n.kind!=='group')return localBounds(n)
+  if(n.kind!=='group' || hasSketchSmartLayout(doc, n))return localBounds(n)
   const points=n.children.filter(id=>doc.nodes[id]?.visible).flatMap(id=>{
     const child=doc.nodes[id]
     return boxPoints(selectionLocalBounds(doc,id)).map(p=>apply(child.transform,p))

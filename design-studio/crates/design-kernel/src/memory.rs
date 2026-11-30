@@ -71,6 +71,17 @@ impl Budget {
     pub fn usage(&self) -> Usage {
         *self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
+
+    /// True when `extra_bytes` and `extra_pixels` can be reserved without
+    /// touching the rejection counter. Callers that can fall back must use
+    /// this instead of a failed `reserve`, which records a rejection.
+    pub(crate) fn admits(&self, extra_bytes: usize, extra_pixels: usize) -> bool {
+        let Ok(state) = self.state.lock() else {
+            return false;
+        };
+        state.live_bytes.saturating_add(extra_bytes) <= self.limit
+            && state.allocated_surface_pixels.saturating_add(extra_pixels) <= SURFACE_WORK_PIXELS
+    }
 }
 
 /// One reservation per owned buffer. Arc<Surface> clones share its reservation;

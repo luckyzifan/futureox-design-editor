@@ -402,16 +402,11 @@ fn face_name_value(face: &ttf_parser::Face<'_>, ids: &[u16]) -> Option<String> {
     None
 }
 
-fn face_name_keys(face: &ttf_parser::Face<'_>) -> BTreeSet<String> {
-    let family = face_name_value(
-        face,
-        &[ttf_parser::name_id::TYPOGRAPHIC_FAMILY, ttf_parser::name_id::FAMILY],
-    );
-    let style = face_name_value(
-        face,
-        &[ttf_parser::name_id::TYPOGRAPHIC_SUBFAMILY, ttf_parser::name_id::SUBFAMILY],
-    );
-    let postscript = face_name_value(face, &[ttf_parser::name_id::POST_SCRIPT_NAME]);
+fn face_name_key_set(
+    family: Option<String>,
+    style: Option<String>,
+    postscript: Option<String>,
+) -> BTreeSet<String> {
     let mut keys = BTreeSet::new();
     for name in family.iter().chain(postscript.iter()) {
         let key = compact_font_name(name);
@@ -428,6 +423,152 @@ fn face_name_keys(face: &ttf_parser::Face<'_>) -> BTreeSet<String> {
         }
     }
     keys
+}
+
+fn face_name_keys(face: &ttf_parser::Face<'_>) -> BTreeSet<String> {
+    face_name_key_set(
+        face_name_value(
+            face,
+            &[ttf_parser::name_id::TYPOGRAPHIC_FAMILY, ttf_parser::name_id::FAMILY],
+        ),
+        face_name_value(
+            face,
+            &[ttf_parser::name_id::TYPOGRAPHIC_SUBFAMILY, ttf_parser::name_id::SUBFAMILY],
+        ),
+        face_name_value(face, &[ttf_parser::name_id::POST_SCRIPT_NAME]),
+    )
+}
+
+struct NameTableRecord {
+    language: u16,
+    name_id: u16,
+    unicode: Option<String>,
+    mac_roman: Option<String>,
+}
+
+fn read_be_u16(data: &[u8], offset: usize) -> Option<u16> {
+    let bytes = data.get(offset..offset + 2)?;
+    Some(u16::from_be_bytes([bytes[0], bytes[1]]))
+}
+
+/// Unicode names use the same platforms as ttf-parser 0.25 `Name::to_string`:
+/// Unicode, plus Windows symbol and BMP. An unpaired surrogate drops the
+/// whole record. An odd trailing byte is ignored.
+fn unicode_name_string(platform: u16, encoding: u16, raw: &[u8]) -> Option<String> {
+    let unicode = platform == 0 || (platform == 3 && (encoding == 0 || encoding == 1));
+    if !unicode {
+        return None;
+    }
+    let mut units = Vec::with_capacity(raw.len() / 2);
+    let mut index = 0;
+    while index + 1 < raw.len() {
+        units.push(u16::from_be_bytes([raw[index], raw[index + 1]]));
+        index += 2;
+    }
+    String::from_utf16(&units).ok()
+}
+
+fn mac_roman_name_string(platform: u16, encoding: u16, raw: &[u8]) -> Option<String> {
+    if platform != 1 || encoding != 0 || !raw.iter().all(|byte| matches!(*byte, b' '..=b'~')) {
+        return None;
+    }
+    checked_face_name(std::str::from_utf8(raw).ok()?).map(str::to_owned)
+}
+
+/// Records ttf-parser would yield. The first record it cannot parse ends the
+/// list, matching `NamesIter`.
+fn name_table_records(table: &[u8]) -> Option<Vec<NameTableRecord>> {
+    let version = read_be_u16(table, 0)?;
+    let count = usize::from(read_be_u16(table, 2)?);
+    let storage_offset = usize::from(read_be_u16(table, 4)?);
+    let mut cursor = 6usize;
+    if version == 1 {
+        let languages = usize::from(read_be_u16(table, cursor)?);
+        cursor = cursor.checked_add(2)?.checked_add(languages.checked_mul(4)?)?;
+        if cursor > table.len() {
+            return None;
+        }
+    } else if version != 0 {
+        return None;
+    }
+    let records_end = cursor.checked_add(count.checked_mul(12)?)?;
+    if records_end > table.len() {
+        return None;
+    }
+    let storage_at = records_end.max(storage_offset);
+    if storage_at > table.len() {
+        return None;
+    }
+    let storage = &table[storage_at..];
+    let mut records = Vec::with_capacity(count);
+    for index in 0..count {
+        let at = cursor + index * 12;
+        let platform = read_be_u16(table, at)?;
+        if platform > 4 {
+            break;
+        }
+        let encoding = read_be_u16(table, at + 2)?;
+        let language = read_be_u16(table, at + 4)?;
+        let name_id = read_be_u16(table, at + 6)?;
+        let length = usize::from(read_be_u16(table, at + 8)?);
+        let offset = usize::from(read_be_u16(table, at + 10)?);
+        let Some(end) = offset.checked_add(length) else { break };
+        let Some(raw) = storage.get(offset..end) else { break };
+        records.push(NameTableRecord {
+            language,
+            name_id,
+            unicode: unicode_name_string(platform, encoding, raw),
+            mac_roman: mac_roman_name_string(platform, encoding, raw),
+        });
+    }
+    Some(records)
+}
+
+fn pick_name_table_value(records: &[NameTableRecord], ids: &[u16], mac_roman: bool) -> Option<String> {
+    for id in ids {
+        let mut fallback = None;
+        for record in records.iter().filter(|record| record.name_id == *id) {
+            let text = if mac_roman {
+                record.mac_roman.as_deref()
+            } else {
+                record.unicode.as_deref().and_then(checked_face_name)
+            };
+            let Some(text) = text else { continue };
+            if !mac_roman && record.language == 0x0409 {
+                return Some(text.to_owned());
+            }
+            if mac_roman {
+                return Some(text.to_owned());
+            }
+            if fallback.is_none() {
+                fallback = Some(text.to_owned());
+            }
+        }
+        if let Some(fallback) = fallback {
+            return Some(fallback);
+        }
+    }
+    None
+}
+
+/// Family, style and PostScript keys from a raw `name` table. Used when the
+/// file name does not contain the Sketch source name. Must agree with
+/// `face_name_keys` for every face ttf-parser can open.
+pub(super) fn name_keys_from_name_table(table: &[u8]) -> BTreeSet<String> {
+    let Some(records) = name_table_records(table) else {
+        return BTreeSet::new();
+    };
+    let family_ids = [ttf_parser::name_id::TYPOGRAPHIC_FAMILY, ttf_parser::name_id::FAMILY];
+    let style_ids = [ttf_parser::name_id::TYPOGRAPHIC_SUBFAMILY, ttf_parser::name_id::SUBFAMILY];
+    let postscript_ids = [ttf_parser::name_id::POST_SCRIPT_NAME];
+    face_name_key_set(
+        pick_name_table_value(&records, &family_ids, false)
+            .or_else(|| pick_name_table_value(&records, &family_ids, true)),
+        pick_name_table_value(&records, &style_ids, false)
+            .or_else(|| pick_name_table_value(&records, &style_ids, true)),
+        pick_name_table_value(&records, &postscript_ids, false)
+            .or_else(|| pick_name_table_value(&records, &postscript_ids, true)),
+    )
 }
 
 /// Rank a face against a requested source name. PostScript is the most exact
@@ -1663,7 +1804,7 @@ impl Fonts {
         if names.is_empty() {
             return 0;
         }
-        self.install_source_candidates(local_sources::system().candidates(&names))
+        self.install_indexed_names(local_sources::system(), &names)
     }
     /// Faces already resolved for the current document. The payload matches
     /// `load_local_fonts` so a WASM renderer installs the same runtime faces
@@ -1733,7 +1874,24 @@ impl Fonts {
         dirs: &[std::path::PathBuf],
         names: &BTreeSet<String>,
     ) -> usize {
-        self.install_source_candidates(local_sources::index(dirs).candidates(names))
+        self.install_indexed_names(&local_sources::index(dirs), names)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn install_indexed_names(
+        &mut self,
+        index: &local_sources::Index,
+        names: &BTreeSet<String>,
+    ) -> usize {
+        let mut installed = self.install_source_candidates(index.candidates(names));
+        let missing: BTreeSet<String> = names
+            .iter()
+            .filter(|name| self.local_face_id(name).is_none())
+            .cloned()
+            .collect();
+        if !missing.is_empty() {
+            installed += self.install_source_candidates(index.name_table_candidates(&missing));
+        }
+        installed
     }
     #[cfg(not(target_arch = "wasm32"))]
     fn install_source_candidates(&mut self, candidates: Vec<(String, std::path::PathBuf)>) -> usize {
@@ -4067,11 +4225,14 @@ mod tests {
         }
     }
     fn host_document(name: &str) -> String {
+        host_text_document(name, "Ag", 36.)
+    }
+    fn host_text_document(name: &str, text: &str, size: f64) -> String {
         serde_json::json!({
             "schemaVersion": 16, "id": "host-fonts", "name": "host fonts",
             "pages": [{"id":"p","name":"p","children":["t"],"background":"#ffffff"}],
             "nodes": {"t": {
-                "id":"t","kind":"text","text":"Ag","fontSize":36,
+                "id":"t","kind":"text","text":text,"fontSize":size,
                 "width":140,"height":64,"transform":[1,0,0,1,8,4],
                 "textStyle":{"fontId":"default"},
                 "fills":[{"kind":"solid","color":"#111111"}]
@@ -4210,6 +4371,181 @@ mod tests {
         assert!(dejavu_vs_noto > 20, "system DejaVu did not change production pixels");
         assert!(arimo_vs_dejavu > 20, "second system face was not installed for the second document");
         assert_ne!(dejavu_png, arimo_png);
+    }
+    fn parsed_face_name_keys(bytes: &[u8]) -> BTreeSet<String> {
+        let count = ttf_parser::fonts_in_collection(bytes).unwrap_or(1).min(64);
+        let mut keys = BTreeSet::new();
+        for index in 0..count {
+            let face = ttf_parser::Face::parse(bytes, index).unwrap();
+            keys.extend(face_name_keys(&face));
+        }
+        keys
+    }
+    #[test]
+    fn name_table_reader_matches_parsed_faces_without_reading_the_body() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let paths = [
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../../../frontend/design-client/public/fonts/abeezee/ABeeZee-Regular.ttf"),
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../../../frontend/design-client/public/fonts/NotoSansSC.ttf"),
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+            "/usr/share/fonts/truetype/noto/NotoSerifNyiakengPuachueHmong-Regular.ttf",
+        ];
+        for path in paths {
+            let bytes = std::fs::read(path).unwrap_or_else(|_| panic!("missing font fixture {path}"));
+            let counter = AtomicUsize::new(0);
+            let found = local_sources::name_keys_of_file(std::path::Path::new(path), &counter);
+            let read = counter.load(Ordering::Relaxed);
+            assert_eq!(found, parsed_face_name_keys(&bytes), "{path}");
+            assert!(read < bytes.len(), "{path} name discovery read {read} of {}", bytes.len());
+            if bytes.len() > 1024 * 1024 {
+                assert!(read < 256 * 1024, "{path} name discovery read {read} bytes");
+            }
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn renamed_source_face_is_found_by_its_name_table_and_the_png_matches() {
+        let regular = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../frontend/design-client/public/fonts/abeezee/ABeeZee-Regular.ttf"
+        )).unwrap();
+        let italic = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../frontend/design-client/public/fonts/abeezee/ABeeZee-Italic.ttf"
+        )).unwrap();
+        let dir = std::env::temp_dir().join(format!(
+            "futureox-renamed-face-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        // A same-stem impostor must not block the real face, and a versioned
+        // filename like Alibaba PuHuiTi 2.0 must still resolve.
+        std::fs::write(dir.join("ABeeZee-Regular.ttf"), &italic).unwrap();
+        std::fs::write(dir.join("AlibabaPuHuiTi-2-65-Medium.ttf"), &regular).unwrap();
+        std::fs::write(dir.join("优设标题黑.ttf"), &regular).unwrap();
+        std::fs::write(dir.join("blank.ttf"), vec![0u8; 256 * 1024]).unwrap();
+        let named = std::env::temp_dir().join(format!(
+            "futureox-named-face-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&named).unwrap();
+        std::fs::write(named.join("ABeeZee-Regular.ttf"), &regular).unwrap();
+        let stem_index = local_sources::index(&[named.clone()]);
+        let mut wanted = BTreeSet::new();
+        wanted.insert("ABeeZee-Regular".to_string());
+        assert_eq!(stem_index.candidates(&wanted).len(), 1);
+        assert_eq!(stem_index.name_bytes_read(), 0, "a stem hit must not read name tables");
+        let index = local_sources::index(&[dir.clone()]);
+        assert!(index.candidates(&wanted).iter().all(|(_, path)| path.ends_with("ABeeZee-Regular.ttf")));
+        let mut portable = crate::Engine::new();
+        portable.load_font(&font_bytes()).unwrap();
+        portable.load_document(&host_document("ABeeZee-Regular")).unwrap();
+        let (noto_rgba, noto_png) = render_pair(&mut portable);
+        let mut engine = crate::Engine::new();
+        engine.load_font(&font_bytes()).unwrap();
+        // Adopt the source name first. Enabling resolution afterwards keeps this
+        // check on the private directory instead of the process-wide font index.
+        engine.load_document(&host_document("ABeeZee-Regular")).unwrap();
+        engine.fonts.enable_local_source_fonts();
+        assert_eq!(engine.fonts.resolve_sketch_source_fonts_from_dirs(&[dir.clone()]), 1);
+        let payload = engine.fonts.host_font_payload_json();
+        let parsed: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(parsed[0]["postscript"], "ABeeZee-Regular");
+        assert!(!payload.contains("ABeeZee-Italic"));
+        let node = engine.doc.as_ref().unwrap().nodes.get("t").unwrap();
+        assert_eq!(node.text_style.as_ref().unwrap().font_id, "default");
+        assert!(engine.authored_document().unwrap().fonts.is_empty());
+        let (host_rgba, host_png) = render_pair(&mut engine);
+        let mut wasm_install = crate::Engine::new();
+        wasm_install.load_font(&font_bytes()).unwrap();
+        wasm_install.load_document(&host_document("ABeeZee-Regular")).unwrap();
+        assert_eq!(wasm_install.fonts.install_local_fonts_json(&payload).unwrap(), 1);
+        let (installed_rgba, installed_png) = render_pair(&mut wasm_install);
+        assert_eq!(installed_rgba, host_rgba, "WASM load_local_fonts did not reproduce the host face");
+        assert_eq!(installed_png, host_png);
+        assert!(strong_differences(&host_rgba, &noto_rgba) > 20);
+        assert_ne!(host_png, noto_png);
+        let matched = index.name_table_candidates(&wanted);
+        assert!(matched.iter().any(|(_, path)| path.ends_with("AlibabaPuHuiTi-2-65-Medium.ttf")));
+        assert!(matched.iter().any(|(_, path)| path.file_name().and_then(|name| name.to_str()) == Some("优设标题黑.ttf")));
+        let read = index.name_bytes_read();
+        let _ = index.name_table_candidates(&wanted);
+        assert_eq!(index.name_bytes_read(), read, "cached name tables were read again");
+        assert!(read < 64 * 1024, "name discovery read {read} bytes, including a 256 KiB decoy");
+        let mut missing = crate::Engine::new();
+        missing.load_font(&font_bytes()).unwrap();
+        missing.load_document(&host_document("YouSheBiaoTiHei")).unwrap();
+        missing.fonts.enable_local_source_fonts();
+        assert_eq!(missing.fonts.resolve_sketch_source_fonts_from_dirs(&[dir.clone()]), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&named);
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_wenquanyi_file_name_misses_the_family_and_the_png_uses_the_face() {
+        use std::time::Instant;
+        let path = std::path::PathBuf::from("/usr/share/fonts/truetype/wqy/wqy-microhei.ttc");
+        assert!(path.is_file(), "this Linux check needs WenQuanYi Micro Hei");
+        let stem = local_sources::compact_name(path.file_stem().unwrap().to_str().unwrap());
+        let family = local_sources::compact_name("WenQuanYi Micro Hei");
+        assert!(!stem.contains(&family) && !family.contains(&stem), "stem {stem} unexpectedly matches {family}");
+        let wqy_dir = path.parent().unwrap().to_path_buf();
+        let wqy_index = local_sources::index(&[wqy_dir]);
+        let mut wqy_names = BTreeSet::new();
+        wqy_names.insert("WenQuanYi Micro Hei".to_string());
+        assert!(wqy_index.candidates(&wqy_names).is_empty(), "file stem matched WenQuanYi");
+        assert_eq!(wqy_index.name_bytes_read(), 0);
+        assert!(wqy_index.name_table_candidates(&wqy_names).iter().any(|(_, font)| font.ends_with("wqy-microhei.ttc")));
+        let wqy_read = wqy_index.name_bytes_read();
+        let _ = wqy_index.name_table_candidates(&wqy_names);
+        assert_eq!(wqy_index.name_bytes_read(), wqy_read);
+        assert!(wqy_read < 64 * 1024, "WenQuanYi name table read {wqy_read} bytes");
+        let roots = local_sources::index(&[std::path::PathBuf::from("/usr/share/fonts")]);
+        let mut dejavu_names = BTreeSet::new();
+        dejavu_names.insert("DejaVu Sans".to_string());
+        assert!(!roots.candidates(&dejavu_names).is_empty());
+        assert_eq!(roots.name_bytes_read(), 0, "DejaVu stem hit read name tables");
+        let mut missing_names = BTreeSet::new();
+        missing_names.insert("YouSheBiaoTiHei".to_string());
+        let started = Instant::now();
+        assert!(roots.name_table_candidates(&missing_names).is_empty());
+        let cold = started.elapsed();
+        let scanned = roots.name_bytes_read();
+        let warm_started = Instant::now();
+        assert!(roots.name_table_candidates(&missing_names).is_empty());
+        let warm = warm_started.elapsed();
+        assert_eq!(roots.name_bytes_read(), scanned);
+        assert!(scanned < 4 * 1024 * 1024, "system name scan read {scanned} bytes");
+        let document = host_text_document("WenQuanYi Micro Hei", "称", 40.);
+        let mut noto = crate::Engine::new();
+        noto.load_font(&font_bytes()).unwrap();
+        noto.load_document(&document).unwrap();
+        let (noto_rgba, noto_png) = render_pair(&mut noto);
+        let mut engine = crate::Engine::new();
+        engine.load_font(&font_bytes()).unwrap();
+        engine.load_document(&document).unwrap();
+        engine.fonts.enable_local_source_fonts();
+        assert_eq!(engine.fonts.resolve_sketch_source_fonts_from_dirs(&[std::path::PathBuf::from("/usr/share/fonts")]), 1);
+        let payload: serde_json::Value = serde_json::from_str(&engine.fonts.host_font_payload_json()).unwrap();
+        assert_eq!(payload.as_array().unwrap().len(), 1);
+        assert_eq!(payload[0]["postscript"], "WenQuanYiMicroHei");
+        let node = engine.doc.as_ref().unwrap().nodes.get("t").unwrap();
+        let layout = engine.fonts.node_measure(node, None).unwrap();
+        assert!(layout.glyphs.iter().all(|glyph| glyph.font_id.starts_with(HOST_FONT_ID_PREFIX)));
+        assert_eq!(node.text_style.as_ref().unwrap().font_id, "default");
+        assert!(engine.authored_document().unwrap().fonts.is_empty());
+        let (host_rgba, host_png) = render_pair(&mut engine);
+        let diff = strong_differences(&host_rgba, &noto_rgba);
+        eprintln!(
+            "WENQUANYI_PIXELS diff={} cold_ms={} warm_ms={} name_bytes={} wqy_name_bytes={} host_png_sha256={} noto_png_sha256={} host_rgba_sha256={} noto_rgba_sha256={}",
+            diff, cold.as_millis(), warm.as_millis(), scanned, wqy_read,
+            sha256_hex(&host_png), sha256_hex(&noto_png), sha256_hex(&host_rgba), sha256_hex(&noto_rgba)
+        );
+        assert!(diff > 20, "WenQuanYi did not change the production PNG versus Noto");
+        assert_ne!(host_png, noto_png);
     }
     #[cfg(target_os = "macos")]
     #[test]

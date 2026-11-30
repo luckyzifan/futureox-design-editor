@@ -1149,3 +1149,123 @@ fn number_text_from_guid_or_parameter_map_follows_edits_and_reopens() {
     );
     opened.validate().unwrap();
 }
+
+#[test]
+fn number_text_named_only_by_the_text_data_ordinal_follows_edits_and_reopens() {
+    let guid = |session, local| json!({"sessionID": session, "localID": local});
+    let alias = json!({"dataType": "ALIAS", "resolvedDataType": "FLOAT", "value": {"alias": {"guid": guid(1, 4)}}});
+    for (name, entry) in [
+        (
+            "ordinal",
+            json!({"nodeField": 42, "variableData": alias.clone()}),
+        ),
+        (
+            "missing",
+            json!({"nodeField": 42, "variableField": "MISSING", "variableData": alias.clone()}),
+        ),
+    ] {
+        let input = json!({"nodeChanges":[
+            {"guid": guid(1, 1), "type": "DOCUMENT", "name": "Variables"},
+            {"guid": guid(1, 2), "type": "CANVAS", "name": "Page", "parentIndex": {"guid": guid(1, 1), "position": "a"}},
+            {"guid": guid(1, 3), "type": "VARIABLE_SET", "name": "QA", "key": "qa",
+                "variableSetModes": [
+                    {"name": "Mode 1", "id": guid(9, 1)},
+                    {"name": "Mode 2", "id": guid(9, 2)}
+                ]},
+            {"guid": guid(1, 4), "type": "VARIABLE", "name": "Gap QA 2", "key": "gap",
+                "variableResolvedType": "FLOAT", "variableSetID": {"assetRef": {"key": "qa"}},
+                "variableDataValues": {"entries": [
+                    {"modeID": guid(9, 1), "variableData": {"value": {"floatValue": 42.5}}},
+                    {"modeID": guid(9, 2), "variableData": {"value": {"floatValue": 73.0}}}
+                ]}},
+            {"guid": guid(1, 10), "type": "TEXT", "name": name,
+                "parentIndex": {"guid": guid(1, 2), "position": "a"},
+                "size": {"x": 40., "y": 20.}, "textData": {"characters": "73"},
+                "variableConsumptionMap": {"entries": [entry]},
+                "variableModeBySetMap": {"entries": [
+                    {"variableSetID": {"assetRef": {"key": "qa"}}, "variableModeID": guid(9, 2)}
+                ]}}
+        ]});
+        let mut doc = fig::document_from_canvas(&input, BTreeMap::new(), Vec::new()).unwrap();
+        doc.validate().unwrap();
+        assert_eq!(doc.nodes["fig-1-10"].bindings["text"], "fig-1-4", "{name}");
+        let notes = doc
+            .design_system
+            .as_ref()
+            .unwrap()
+            .sketch_containers
+            .get("figDocument")
+            .and_then(|receipt| receipt.get("notes"))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            notes.iter().all(|note| note.as_str() != Some(
+                "FIG variable fields without an executable property are retained as figVariableConsumption"
+            )),
+            "{name} {notes:?}"
+        );
+        futureox_design_kernel::design_system::resolve(&mut doc).unwrap();
+        assert_eq!(doc.nodes["fig-1-10"].text, "73", "{name}");
+        let mut editor = DocumentEditor::new(doc).unwrap();
+        let mut inherited = editor.document().clone();
+        inherited
+            .nodes
+            .get_mut("fig-1-10")
+            .unwrap()
+            .variable_modes
+            .clear();
+        futureox_design_kernel::design_system::resolve(&mut inherited).unwrap();
+        let patch = DocumentPatch::between(editor.document(), &inherited).unwrap();
+        editor.apply(editor.revision(), patch).unwrap();
+        assert_eq!(editor.document().nodes["fig-1-10"].text, "42.50", "{name}");
+        assert_eq!(
+            editor.document().nodes["fig-1-10"].bindings["text"],
+            "fig-1-4"
+        );
+        let mut edited = editor.document().clone();
+        edited
+            .design_system
+            .as_mut()
+            .unwrap()
+            .variables
+            .get_mut("fig-1-4")
+            .unwrap()
+            .values
+            .insert("Mode 1".into(), json!(18.0));
+        futureox_design_kernel::design_system::resolve(&mut edited).unwrap();
+        let patch = DocumentPatch::between(editor.document(), &edited).unwrap();
+        editor.apply(editor.revision(), patch).unwrap();
+        assert_eq!(editor.document().nodes["fig-1-10"].text, "18", "{name}");
+        editor.undo().unwrap();
+        assert_eq!(editor.document().nodes["fig-1-10"].text, "42.50", "{name}");
+        editor.undo().unwrap();
+        assert_eq!(editor.document().nodes["fig-1-10"].text, "73", "{name}");
+        editor.redo().unwrap();
+        editor.redo().unwrap();
+        let opened = binfmt::decode(&binfmt::encode(editor.document())).unwrap();
+        assert_eq!(opened.nodes["fig-1-10"].text, "18", "{name}");
+        assert_eq!(opened.nodes["fig-1-10"].bindings["text"], "fig-1-4");
+        opened.validate().unwrap();
+    }
+    let size_only = json!({"nodeChanges":[
+        {"guid": guid(1, 1), "type": "DOCUMENT", "name": "Variables"},
+        {"guid": guid(1, 2), "type": "CANVAS", "name": "Page", "parentIndex": {"guid": guid(1, 1), "position": "a"}},
+        {"guid": guid(1, 3), "type": "VARIABLE_SET", "name": "QA", "key": "qa",
+            "variableSetModes": [{"name": "Mode 1", "id": guid(9, 1)}]},
+        {"guid": guid(1, 4), "type": "VARIABLE", "name": "Gap QA 2", "key": "gap",
+            "variableResolvedType": "FLOAT", "variableSetID": {"assetRef": {"key": "qa"}},
+            "variableDataValues": {"entries": [
+                {"modeID": guid(9, 1), "variableData": {"value": {"floatValue": 42.5}}}
+            ]}},
+        {"guid": guid(1, 10), "type": "TEXT", "name": "Size ordinal",
+            "parentIndex": {"guid": guid(1, 2), "position": "a"},
+            "size": {"x": 40., "y": 20.}, "textData": {"characters": "73"},
+            "variableConsumptionMap": {"entries": [
+                {"nodeField": 11, "variableData": alias}
+            ]}}
+    ]});
+    let size_doc = fig::document_from_canvas(&size_only, BTreeMap::new(), Vec::new()).unwrap();
+    assert!(size_doc.nodes["fig-1-10"].bindings.get("text").is_none());
+    assert!(size_doc.nodes["fig-1-10"].bindings.get("width").is_none());
+}

@@ -480,7 +480,7 @@ fn apply_projection(doc: &mut Document, patches: BTreeMap<String, Projection>) -
         node.spatial = None;
         node.transform = projection.transform;
         node.visible = projection.visible;
-        node.paint_projection = projection.paint_projection;
+        node.paint_projection = projection.paint_projection.map(Box::new);
         if projection.hide_fills {
             for paint in &mut node.fills { paint.visible = false; }
         }
@@ -997,7 +997,7 @@ mod tests {
                         pixel(image, x, y).into_iter().zip(native).map(|(a, b)| a.abs_diff(b)).max().unwrap()
                     };
                     assert!(error(&unsnapped) >= 20);
-                    assert!(error(&snapped) <= 8, "edge at {x},{y}: {:?}", pixel(&snapped, x, y));
+                    assert_eq!(pixel(&snapped, x, y), native, "edge at {x},{y}");
                 }
                 assert_eq!(pixel(&snapped, 108, 99), [0, 0, 0, 255]);
                 assert_eq!(pixel(&snapped, 150, 99), [231, 82, 82, 255]);
@@ -1140,7 +1140,7 @@ mod tests {
         let resolved = engine.doc.as_ref().unwrap();
         let node = &resolved.nodes["shape"];
         let inverse = node.transform.inverse().unwrap();
-        let projection = node.paint_projection.unwrap();
+        let projection = node.copied_paint_projection().unwrap();
         let page = crate::math::Point::new(150.5, 100.5);
         let error = (projection.point(inverse.point(page)) - source_at_page(page)).length();
         assert!(error < 1e-6, "homography error {error}");

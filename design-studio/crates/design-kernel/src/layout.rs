@@ -1000,6 +1000,56 @@ fn resize_graphic_member(doc: &mut Document, id: &str, sx: f64, sy: f64, parent_
     }
 }
 
+/// Authored Sketch rotation and flips, when they still describe this node.
+fn authored_sketch_frame(node: &Node) -> Option<([f64; 4], f64, [bool; 2])> {
+    let value: serde_json::Value =
+        serde_json::from_str(node.bindings.get("sketchSourceTransform")?).ok()?;
+    let frame = value.get("frame")?.as_array()?;
+    if frame.len() != 4 {
+        return None;
+    }
+    let frame = [
+        frame[0].as_f64()?,
+        frame[1].as_f64()?,
+        frame[2].as_f64()?,
+        frame[3].as_f64()?,
+    ];
+    if (frame[2] - node.width).abs() > 1e-6 || (frame[3] - node.height).abs() > 1e-6 {
+        return None;
+    }
+    let matrix = value.get("matrix")?.as_array()?;
+    if matrix.len() != 6 {
+        return None;
+    }
+    let current = node.transform.0;
+    for (index, item) in matrix.iter().enumerate() {
+        if (item.as_f64()? - current[index]).abs() > 1e-6 {
+            return None;
+        }
+    }
+    let rotation = value.get("rotation")?.as_f64()?;
+    let flip = value.get("flip")?.as_array()?;
+    if flip.len() != 2 {
+        return None;
+    }
+    let flip = [flip[0].as_bool()?, flip[1].as_bool()?];
+    let composed = crate::sketch::geometry::layer_transform(frame, rotation, flip);
+    if composed.0.iter().zip(current).any(|(left, right)| (left - right).abs() > 1e-4) {
+        return None;
+    }
+    Some((frame, rotation, flip))
+}
+
+/// Frame solved for a rotated or flipped layer. Identity stays on the
+/// translation path so the common pin does not pay for a trig round trip.
+fn rigid_pin_frame(node: &Node) -> Option<([f64; 4], f64, [bool; 2])> {
+    if node.constrain_proportions || node.transform.0[..4] == [1., 0., 0., 1.] {
+        return None;
+    }
+    authored_sketch_frame(node)
+        .or_else(|| crate::sketch::geometry::frame_placement(node.transform, node.width, node.height))
+}
+
 fn constrain(doc: &mut Document, parent: &str) {
     let p = &doc.nodes[parent];
     let (w, h) = (p.width, p.height);
@@ -1043,15 +1093,46 @@ fn constrain(doc: &mut Document, parent: &str) {
             if !flow {
                 let horizontal = ConstraintOpcode::from_anchor(0, c.horizontal);
                 let vertical = ConstraintOpcode::from_anchor(1, c.vertical);
-                let (x, nw) = constrained_axis(
-                    n.transform.0[4], n.width, c.reference_width.unwrap_or(w), w, horizontal, legacy_x, relative_width,
-                );
-                let (y, nh) = constrained_axis(
-                    n.transform.0[5], n.height, c.reference_height.unwrap_or(h), h, vertical, legacy_y, relative_height,
-                );
-                n.transform.0[4] = x;
-                n.transform.0[5] = y;
-                resize(n, nw, nh);
+                // Rotation and flips are around the frame center. Scaling the
+                // baked translation moves the pinned edge with the whole axis.
+                if let Some((frame, rotation, flip)) = rigid_pin_frame(n) {
+                    let (x, nw) = constrained_axis(
+                        frame[0], frame[2], c.reference_width.unwrap_or(w), w, horizontal, legacy_x, relative_width,
+                    );
+                    let (y, nh) = constrained_axis(
+                        frame[1], frame[3], c.reference_height.unwrap_or(h), h, vertical, legacy_y, relative_height,
+                    );
+                    let moved = (x - frame[0]).abs() > 1e-6
+                        || (y - frame[1]).abs() > 1e-6
+                        || (nw - frame[2]).abs() > 1e-6
+                        || (nh - frame[3]).abs() > 1e-6;
+                    if moved {
+                        n.transform = crate::sketch::geometry::layer_transform([x, y, nw, nh], rotation, flip);
+                        resize(n, nw, nh);
+                        if n.bindings.contains_key("sketchSourceTransform") {
+                            n.bindings.insert(
+                                "sketchSourceTransform".into(),
+                                serde_json::json!({
+                                    "frame": [x, y, nw, nh],
+                                    "rotation": rotation,
+                                    "flip": flip,
+                                    "matrix": n.transform.0,
+                                })
+                                .to_string(),
+                            );
+                        }
+                    }
+                } else {
+                    let (x, nw) = constrained_axis(
+                        n.transform.0[4], n.width, c.reference_width.unwrap_or(w), w, horizontal, legacy_x, relative_width,
+                    );
+                    let (y, nh) = constrained_axis(
+                        n.transform.0[5], n.height, c.reference_height.unwrap_or(h), h, vertical, legacy_y, relative_height,
+                    );
+                    n.transform.0[4] = x;
+                    n.transform.0[5] = y;
+                    resize(n, nw, nh);
+                }
             }
             c.reference_width = Some(w);
             c.reference_height = Some(h);

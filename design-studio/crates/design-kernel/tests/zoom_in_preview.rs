@@ -258,3 +258,112 @@ fn a_ready_tile_below_the_preview_ratio_is_sharper_than_the_stretch() {
     );
     assert_eq!(sharp_far, 0, "the ready tile matches the 1.5x raster");
 }
+
+/// Frozen before the second publish: a region whose tile is already ready must
+/// stay within 1 channel of the direct zoom-4 raster when a later tile is
+/// published. Publishing only the later tile puts that region back on the
+/// stretch (at least 40 channels). The first tile is rendered once. Linux CPU,
+/// analytic, 64². Not a Metal frame time and not a 117 file.
+#[test]
+fn a_later_ready_tile_keeps_the_earlier_region_off_the_stretch() {
+    let mut engine = Engine::new();
+    engine.load_document(&bars()).expect("bars");
+    let base_started = Instant::now();
+    let base = engine
+        .render(&frame(View { x: 0.0, y: 0.0, zoom: 1.0 }, 64, 64))
+        .expect("zoom-1");
+    let base_ms = base_started.elapsed().as_secs_f64() * 1_000.0;
+    let direct_started = Instant::now();
+    let direct = engine
+        .render(&frame(View { x: -64.0, y: -64.0, zoom: 4.0 }, 64, 64))
+        .expect("zoom-4");
+    let direct_ms = direct_started.elapsed().as_secs_f64() * 1_000.0;
+    let left_started = Instant::now();
+    let left = engine
+        .render(&frame(View { x: -72.0, y: -72.0, zoom: 4.0 }, 24, 24))
+        .expect("left tile");
+    let left_ms = left_started.elapsed().as_secs_f64() * 1_000.0;
+    let right_started = Instant::now();
+    let right = engine
+        .render(&frame(View { x: -104.0, y: -72.0, zoom: 4.0 }, 24, 24))
+        .expect("right tile");
+    let right_ms = right_started.elapsed().as_secs_f64() * 1_000.0;
+
+    let base_picture = picture(0.0, 0.0, 64.0, 64.0);
+    let target = picture(16.0, 16.0, 16.0, 16.0);
+    let left_picture = picture(18.0, 18.0, 6.0, 6.0);
+    let right_picture = picture(26.0, 18.0, 6.0, 6.0);
+    let stretch = compose_zoom_in_preview(&base_picture, &base, 64, 64, &[], &target, 64, 64)
+        .expect("stretch");
+    let dropped = compose_zoom_in_preview(
+        &base_picture,
+        &base,
+        64,
+        64,
+        &[(&right_picture, right.as_slice(), 24, 24)],
+        &target,
+        64,
+        64,
+    )
+    .expect("only the later tile");
+    let kept = compose_zoom_in_preview(
+        &base_picture,
+        &base,
+        64,
+        64,
+        &[
+            (&left_picture, left.as_slice(), 24, 24),
+            (&right_picture, right.as_slice(), 24, 24),
+        ],
+        &target,
+        64,
+        64,
+    )
+    .expect("both ready tiles");
+
+    let mut left_stretch = 0usize;
+    let mut left_sharp = 0usize;
+    let mut right_sharp = 0usize;
+    let mut left_px = 0usize;
+    let mut right_px = 0usize;
+    let mut border = 0usize;
+    for y in 0..64usize {
+        for x in 0..64usize {
+            let index = (y * 64 + x) * 4;
+            let world_x = 16.0 + (x as f64 + 0.5) * 16.0 / 64.0;
+            let world_y = 16.0 + (y as f64 + 0.5) * 16.0 / 64.0;
+            let in_left = (19.0..23.0).contains(&world_x) && (19.0..23.0).contains(&world_y);
+            let in_right = (27.0..31.0).contains(&world_x) && (19.0..23.0).contains(&world_y);
+            let on_tile = (18.0..24.0).contains(&world_x) && (18.0..24.0).contains(&world_y)
+                || (26.0..32.0).contains(&world_x) && (18.0..24.0).contains(&world_y);
+            let direct_px = &direct[index..index + 4];
+            if in_left {
+                left_px += 1;
+                if channel_delta(&dropped[index..index + 4], direct_px) >= 40 {
+                    left_stretch += 1;
+                }
+                if channel_delta(&kept[index..index + 4], direct_px) > 1 {
+                    left_sharp += 1;
+                }
+            } else if in_right {
+                right_px += 1;
+                if channel_delta(&kept[index..index + 4], direct_px) > 1 {
+                    right_sharp += 1;
+                }
+            } else if !on_tile && channel_delta(&kept[index..index + 4], &stretch[index..index + 4]) != 0 {
+                border += 1;
+            }
+        }
+    }
+    eprintln!(
+        "zoom-in second publish cpu analytic 64px bars: base {base_ms:.3} ms, direct {direct_ms:.3} ms, left tile once {left_ms:.3} ms, right tile {right_ms:.3} ms, dropped-left stretch pixels {left_stretch}/{left_px}, kept-left delta>1 {left_sharp}/{left_px}, kept-right delta>1 {right_sharp}/{right_px}, border changed {border}"
+    );
+    assert!(left_px > 0 && right_px > 0);
+    assert!(
+        left_stretch >= 16,
+        "publishing only the later tile puts the earlier ready region back on the stretch ({left_stretch})"
+    );
+    assert_eq!(left_sharp, 0, "the earlier ready region stays the direct raster");
+    assert_eq!(right_sharp, 0, "the later ready region matches the direct raster");
+    assert_eq!(border, 0, "outside both tiles the original picture is sampled once");
+}

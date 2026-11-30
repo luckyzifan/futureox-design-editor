@@ -499,7 +499,15 @@ fn sketch_fixed_unpinned_axes(doc: &Document, node: &Node) -> [bool; 2] {
 /// Select a bounded Sketch resize rule only for an unchanged source axis.
 /// A modern field takes precedence even when its value has to stay opaque.
 pub(crate) fn sketch_resize_axes(doc: &Document, node: &Node, use_master_source: bool) -> [Option<u8>; 2] {
-    let Some(constraints) = node.constraints.as_ref().filter(|_| has_standard_sketch_resize_geometry(node)) else {
+    // Identity frames use the translation directly. A rigid rotation or flip
+    // still has a frame; bits 3 and 6 must pin that frame instead of falling
+    // through to whole-axis scale of the baked translation.
+    let standard = has_standard_sketch_resize_geometry(node);
+    let rigid = !standard
+        && !node.constrain_proportions
+        && node.transform.0[..4] != [1., 0., 0., 1.]
+        && crate::sketch::geometry::frame_placement(node.transform, node.width, node.height).is_some();
+    let Some(constraints) = node.constraints.as_ref().filter(|_| standard || rigid) else {
         return [None; 2];
     };
     let [fixed_x, fixed_y] = sketch_fixed_unpinned_axes(doc, node);
@@ -10087,7 +10095,8 @@ mod tests {
             value[field] = json!(true);
             let effect: Effect = serde_json::from_value(value).unwrap();
             assert!(effect.sketch_backdrop);
-            assert_eq!(effect.sketch_backdrop_sigma(2.), 12.);
+            // Uniform backdrop sigma is radius * scale * sqrt(2). Radius 6 at 2×.
+            assert_eq!(effect.sketch_backdrop_sigma(2.), 6. * 2. * std::f64::consts::SQRT_2);
             let wire = serde_json::to_value(effect).unwrap();
             assert_eq!(wire["sketchBackdrop"], true);
             assert!(wire.get("sketch_backdrop").is_none());

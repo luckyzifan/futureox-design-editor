@@ -425,6 +425,75 @@ fn sketch_progressive_background_exports_authored_filter_support_and_sharp_limit
     }
 }
 
+/// Default analytic documents blur with a Gaussian. On b9dbd144 the crossfade
+/// of the two ends was 8 codes off the local radius at the middle column.
+/// The composed kernel has to match that Gaussian through the lens interior.
+/// Figma's portable tent stays on its own path and is checked with the same stripes.
+#[test]
+fn analytic_progressive_columns_match_the_uniform_gaussian() {
+    let mut nodes = serde_json::Map::new();
+    let mut children = Vec::new();
+    for index in 0..12 {
+        let id = format!("stripe{index}");
+        children.push(id.clone());
+        nodes.insert(id.clone(), json!({
+            "id": id, "kind": "rectangle", "width": 8, "height": 48,
+            "transform": [1, 0, 0, 1, index * 8, 0],
+            "fills": [{"kind": "solid", "color": if index % 2 == 0 { "#111111" } else { "#eeeeee" }}]
+        }));
+    }
+    children.push("lens".into());
+    let document = |profile: &str, radius: f64, progressive: bool| {
+        let mut effect = json!({"kind":"background-blur","radius": radius,"color":"#000000"});
+        if progressive {
+            effect["radius"] = json!(1);
+            effect["gradientBlur"] = json!({
+                "start":[0.5, 16.], "end":[63.5, 16.], "startCount": 4, "endCount": 12, "smooth": true
+            });
+        }
+        let mut nodes = nodes.clone();
+        nodes.insert("lens".into(), json!({
+            "id":"lens","kind":"rectangle","width":64,"height":32,"transform":[1,0,0,1,16,8],
+            "fills":[{"kind":"solid","color":"#ffffff","opacity":0.1}],
+            "effects":[effect]
+        }));
+        json!({
+            "schemaVersion":19,"id":"d","name":"Analytic ramp","rasterProfile": profile,
+            "pages":[{"id":"p","name":"Page","children":children,"background":"#ffffff"}],
+            "nodes": nodes
+        })
+    };
+    let draw = |profile: &str, radius: f64, progressive: bool| {
+        let mut engine = Engine::new();
+        engine.load_document(&document(profile, radius, progressive).to_string()).unwrap();
+        let options = engine.parse_options(json!({
+            "pageId":"p","width":96,"height":64,"view":{"x":0,"y":0,"zoom":1},
+            "transparent":true,"rasterProfile": profile
+        })).unwrap();
+        engine.render(&options).unwrap()
+    };
+    for profile in ["analytic", "figma"] {
+        let progressive = draw(profile, 1., true);
+        let mut worst = 0_i16;
+        let mut where_ = 0usize;
+        for x in [16usize, 32, 48, 64, 79] {
+            let local = x as f64 + 0.5 - 16.;
+            let t = ((local - 0.5) / 63.).clamp(0., 1.);
+            let radius = 4. + 8. * t;
+            let uniform = draw(profile, radius, false);
+            let mut column = 0_i16;
+            for y in 8..40 {
+                column = column.max(channel_delta(pixel(&progressive, x, y), pixel(&uniform, x, y)));
+            }
+            if column > worst { worst = column; where_ = x; }
+            if profile == "analytic" && (x == 32 || x == 48) {
+                assert_eq!(column, 0, "analytic interior column {x} left the uniform radius");
+            }
+        }
+        assert!(worst <= 1, "{profile} progressive column {where_} differs by {worst}");
+    }
+}
+
 fn archived_lens(bytes: &[u8]) -> Value {
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
     let page = (0..zip.len())

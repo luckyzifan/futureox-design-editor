@@ -2486,45 +2486,39 @@ impl FigImporter {
                 }
             }
         }
-        node.text_style = Some((style).into());
-
-        // per-segment styles
         let characters = node.text.clone();
-        if characters.is_empty() {
-            return;
-        }
-        node.text_runs = styled_text_runs(&td, &characters, self.display_p3, node.font_size, untranslated).into();
+        let mut runs = if characters.is_empty() {
+            Vec::new()
+        } else {
+            styled_text_runs(&td, &characters, self.display_p3, node.font_size, untranslated)
+        };
         // node-level decoration applies to the whole string when no
         // per-character styles carve it up
-        match str_of(change, "textDecoration") {
-            Some("UNDERLINE") | Some("STRIKETHROUGH") => {
-                let underline = str_of(change, "textDecoration") == Some("UNDERLINE");
-                if node.text_runs.is_empty() {
-                    node.text_runs.push(crate::font::TextRun {
-                        paragraph: None,
-                        text_case: None,
-                        color: None,
-                        underline,
-                        italic: false,
-                        strikethrough: !underline,
-                        link: None,
-                        start: 0,
-                        end: characters.encode_utf16().count(),
-                        font_id: None,
-                        font_size: None,
-                        weight: None,
-                        letter_spacing: None,
-                        line_height: None,
-                    });
-                } else {
-                    untranslated.push(format!(
-                        "textDecoration={}",
-                        str_of(change, "textDecoration").unwrap_or_default()
-                    ));
+        if !characters.is_empty() {
+            match str_of(change, "textDecoration") {
+                Some("UNDERLINE") | Some("STRIKETHROUGH") => {
+                    let underline = str_of(change, "textDecoration") == Some("UNDERLINE");
+                    if runs.is_empty() {
+                        runs.push(crate::font::TextRun {
+                            underline,
+                            strikethrough: !underline,
+                            start: 0,
+                            end: characters.encode_utf16().count(),
+                            ..crate::font::TextRun::default()
+                        });
+                    } else {
+                        untranslated.push(format!(
+                            "textDecoration={}",
+                            str_of(change, "textDecoration").unwrap_or_default()
+                        ));
+                    }
                 }
+                _ => {}
             }
-            _ => {}
         }
+        apply_fig_text_lists(&mut style, &mut runs, &characters, &td, change, untranslated);
+        node.text_runs = runs.into();
+        node.text_style = Some(style.into());
     }
 }
 
@@ -2667,6 +2661,313 @@ fn styled_text_runs(
         ));
     }
     runs
+}
+
+fn push_note(notes: &mut Vec<String>, message: &str) {
+    if notes.iter().all(|note| note != message) {
+        notes.push(message.to_owned());
+    }
+}
+
+fn paragraph_byte_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut paragraphs = Vec::new();
+    let mut start = 0usize;
+    for (byte, character) in text.char_indices() {
+        if matches!(character, '\n' | '\r' | '\u{2028}' | '\u{2029}') {
+            if character == '\n' && byte > 0 && text.as_bytes()[byte - 1] == b'\r' {
+                start = byte + 1;
+                continue;
+            }
+            paragraphs.push(start..byte);
+            start = byte + character.len_utf8();
+        }
+    }
+    paragraphs.push(start..text.len());
+    paragraphs
+}
+
+fn utf16_prefix(text: &str, byte: usize) -> usize {
+    text.get(..byte).map(|prefix| prefix.encode_utf16().count()).unwrap_or(0)
+}
+
+fn indentation_level(value: &Value, notes: &mut Vec<String>) -> u8 {
+    let Some(level) = value.get("indentationLevel").and_then(Value::as_i64) else {
+        if value.get("indentationLevel").is_some() {
+            push_note(notes, "indentationLevel is not an integer and was ignored");
+        }
+        return 0;
+    };
+    if (0..=4).contains(&level) {
+        return level as u8;
+    }
+    push_note(notes, &format!("indentationLevel={level} is outside 0..=4; the list uses the nearest supported level"));
+    level.clamp(0, 4) as u8
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FigListKind {
+    Plain,
+    Bullet,
+    Ordered,
+}
+
+fn line_list_kind(line_type: &str, notes: &mut Vec<String>) -> FigListKind {
+    match line_type {
+        "PLAIN" => FigListKind::Plain,
+        "ORDERED_LIST" => FigListKind::Ordered,
+        "UNORDERED_LIST" => FigListKind::Bullet,
+        "CHECKLIST" => {
+            push_note(notes, "lineType=CHECKLIST is not drawn; checked state was not imported");
+            FigListKind::Plain
+        }
+        other => {
+            push_note(notes, &format!("lineType={other} is not applied"));
+            FigListKind::Plain
+        }
+    }
+}
+
+fn listed_paragraph(style: &crate::font::TextStyle, list: &str, level: u8) -> crate::font::TextParagraph {
+    crate::font::TextParagraph {
+        align: style.align.clone(),
+        spacing: style.paragraph_spacing,
+        indent: style.paragraph_indent,
+        list: list.into(),
+        list_level: (level > 0).then_some(level),
+        ..crate::font::TextParagraph::default()
+    }
+}
+
+fn attach_paragraph(runs: &mut Vec<crate::font::TextRun>, start: usize, end: usize, paragraph: crate::font::TextParagraph) {
+    if start >= end {
+        return;
+    }
+    runs.sort_by_key(|run| run.start);
+    if let Some(index) = runs.iter().position(|run| run.start <= start && start < run.end) {
+        if runs[index].start == start {
+            if runs[index].paragraph.is_none() {
+                runs[index].paragraph = Some(paragraph);
+            }
+            return;
+        }
+        let mut right = runs[index].clone();
+        runs[index].end = start;
+        right.start = start;
+        right.paragraph = Some(paragraph);
+        runs.insert(index + 1, right);
+        return;
+    }
+    let next = runs.iter().find(|run| run.start > start).map(|run| run.start).unwrap_or(end);
+    let run_end = next.min(end);
+    if run_end > start {
+        runs.push(crate::font::TextRun {
+            paragraph: Some(paragraph),
+            start,
+            end: run_end,
+            ..crate::font::TextRun::default()
+        });
+        runs.sort_by_key(|run| run.start);
+    }
+}
+
+fn paragraph_coverage(text: &str, range: std::ops::Range<usize>) -> Option<(usize, usize)> {
+    let start = utf16_prefix(text, range.start);
+    if range.end > range.start {
+        let end = utf16_prefix(text, range.end);
+        return (end > start).then_some((start, end));
+    }
+    let next = text.get(range.start..)?.chars().next()?;
+    let end = start + next.len_utf16();
+    (end > start).then_some((start, end))
+}
+
+fn apply_line_lists(
+    style: &mut crate::font::TextStyle,
+    runs: &mut Vec<crate::font::TextRun>,
+    characters: &str,
+    text_data: &Value,
+    change: &Value,
+    notes: &mut Vec<String>,
+) {
+    let lines = text_data.get("lines").and_then(Value::as_array);
+    if text_data.get("lines").is_some() && lines.is_none() {
+        push_note(notes, "textData.lines is not an array and was not applied");
+    }
+    if let Some(lines) = lines.filter(|lines| !lines.is_empty()) {
+        let paragraphs = paragraph_byte_ranges(characters);
+        if lines.len() != paragraphs.len() {
+            push_note(notes, &format!(
+                "textData.lines ({}) does not match paragraphs ({}); list styles were not applied",
+                lines.len(),
+                paragraphs.len()
+            ));
+            return;
+        }
+        let mut items = Vec::with_capacity(lines.len());
+        for (index, line) in lines.iter().enumerate() {
+            let kind = line_list_kind(str_of(line, "lineType").unwrap_or("PLAIN"), notes);
+            if kind == FigListKind::Ordered
+                && line.get("listStartOffset").and_then(Value::as_i64).is_some_and(|offset| offset != 0)
+            {
+                let offset = line.get("listStartOffset").and_then(Value::as_i64).unwrap_or(0);
+                push_note(notes, &format!("listStartOffset={offset} is not applied; ordered items start at 1"));
+            }
+            if kind == FigListKind::Ordered
+                && bool_of(line, "isFirstLineOfList") == Some(true)
+                && index > 0
+                && str_of(&lines[index - 1], "lineType") == Some("ORDERED_LIST")
+            {
+                push_note(notes, "isFirstLineOfList is not applied; ordered numbering continues");
+            }
+            items.push((kind, indentation_level(line, notes)));
+        }
+        let executable: Vec<Option<(&str, u8)>> = items.iter().map(|(kind, level)| match kind {
+            FigListKind::Bullet => Some(("bullet", *level)),
+            FigListKind::Ordered => Some(("ordered", *level)),
+            FigListKind::Plain => None,
+        }).collect();
+        let listed: Vec<(&str, u8)> = executable.iter().copied().flatten().collect();
+        if !listed.is_empty() && executable.iter().all(Option::is_some) && listed.iter().all(|item| *item == listed[0]) {
+            style.list = listed[0].0.into();
+            style.list_level = (listed[0].1 > 0).then_some(listed[0].1);
+            return;
+        }
+        style.list.clear();
+        style.list_level = None;
+        if listed.is_empty() {
+            return;
+        }
+        for (paragraph, item) in paragraphs.iter().zip(&executable) {
+            let Some((kind, level)) = item else { continue };
+            let Some((start, end)) = paragraph_coverage(characters, paragraph.clone()) else {
+                push_note(notes, "an empty trailing list item was not styled");
+                continue;
+            };
+            attach_paragraph(runs, start, end, listed_paragraph(style, kind, *level));
+        }
+        return;
+    }
+    let Some(data) = change.get("textListData") else { return };
+    let level = indentation_level(data, notes);
+    match str_of(data, "bulletType") {
+        Some("ORDERED") => {
+            style.list = "ordered".into();
+            style.list_level = (level > 0).then_some(level);
+        }
+        Some("UNORDERED") => {
+            style.list = "bullet".into();
+            style.list_level = (level > 0).then_some(level);
+        }
+        Some("INDENT") => push_note(notes, "textListData.bulletType=INDENT is not drawn as a list marker"),
+        Some("NO_LIST") | None => {}
+        Some(other) => push_note(notes, &format!("textListData.bulletType={other} is not applied")),
+    }
+    if let Some(number) = data.get("lineNumber").and_then(Value::as_i64)
+        && number != 0
+        && number != 1
+    {
+        push_note(notes, &format!("textListData.lineNumber={number} is not applied; ordered items start at 1"));
+    }
+}
+
+fn valid_text_link(url: &str) -> bool {
+    url.len() <= 4096
+        && (url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:"))
+}
+
+fn attach_link(runs: &mut Vec<crate::font::TextRun>, characters: &str, url: &str) {
+    let end = characters.encode_utf16().count();
+    if end == 0 {
+        return;
+    }
+    runs.sort_by_key(|run| run.start);
+    let mut cursor = 0usize;
+    let mut index = 0usize;
+    let mut extra = Vec::new();
+    while cursor < end {
+        if index < runs.len() && runs[index].start <= cursor && cursor < runs[index].end {
+            if runs[index].link.is_none() {
+                runs[index].link = Some(url.to_owned());
+            }
+            cursor = runs[index].end;
+            index += 1;
+            continue;
+        }
+        if index < runs.len() && runs[index].start < cursor {
+            index += 1;
+            continue;
+        }
+        let next = if index < runs.len() { runs[index].start } else { end };
+        if next <= cursor {
+            break;
+        }
+        extra.push(crate::font::TextRun {
+            link: Some(url.to_owned()),
+            start: cursor,
+            end: next.min(end),
+            ..crate::font::TextRun::default()
+        });
+        cursor = next.min(end);
+    }
+    runs.extend(extra);
+    runs.sort_by_key(|run| run.start);
+}
+
+fn apply_hyperlink(runs: &mut Vec<crate::font::TextRun>, characters: &str, change: &Value, notes: &mut Vec<String>) {
+    let Some(link) = change.get("hyperlink") else { return };
+    if bool_of(link, "openInNewTab") == Some(true) {
+        push_note(notes, "hyperlink.openInNewTab is not applied");
+    }
+    if link.get("guid").is_some() || link.get("cmsTarget").is_some() {
+        push_note(notes, "hyperlink target other than a URL was not applied");
+    }
+    let Some(url) = str_of(link, "url").filter(|url| !url.is_empty()) else {
+        if link.get("url").is_some() {
+            push_note(notes, "hyperlink.url is empty and was not applied");
+        }
+        return;
+    };
+    if !valid_text_link(url) {
+        push_note(notes, &format!("hyperlink.url={url} was not applied"));
+        return;
+    }
+    if characters.is_empty() {
+        push_note(notes, &format!("hyperlink.url={url} was not applied to empty text"));
+        return;
+    }
+    attach_link(runs, characters, url);
+}
+
+/// FIG schema 106 list lines, layer hyperlinks, maxLines and hangingList.
+/// Ordered and unordered lines use the existing list layout. Checklist,
+/// maxLines and hanging markers stay explicit compatibility notes.
+pub(crate) fn apply_fig_text_lists(
+    style: &mut crate::font::TextStyle,
+    runs: &mut Vec<crate::font::TextRun>,
+    characters: &str,
+    text_data: &Value,
+    change: &Value,
+    notes: &mut Vec<String>,
+) {
+    apply_line_lists(style, runs, characters, text_data, change, notes);
+    apply_hyperlink(runs, characters, change, notes);
+    if let Some(value) = change.get("maxLines") {
+        match value.as_i64() {
+            Some(lines) if lines > 0 => push_note(
+                notes,
+                &format!("maxLines={lines} is not applied; the full string stays editable"),
+            ),
+            Some(lines) if lines < 0 => push_note(notes, &format!("maxLines={lines} is not applied")),
+            Some(_) => {}
+            None => push_note(notes, &format!("maxLines={value} is not applied")),
+        }
+    }
+    match bool_of(change, "hangingList") {
+        Some(true) => push_note(notes, "hangingList is not applied; list markers indent the text"),
+        Some(false) | None if change.get("hangingList").is_none() => {}
+        Some(false) => {}
+        None => push_note(notes, "hangingList is not a boolean and was not applied"),
+    }
 }
 
 impl FigImporter {

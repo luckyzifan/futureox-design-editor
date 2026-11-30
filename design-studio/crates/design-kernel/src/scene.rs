@@ -254,9 +254,10 @@ pub struct Node {
     pub(crate) projected_inset_stroke: Option<Box<crate::spatial_material::InsetStroke>>,
     /// Device-local to authored-local paint mapping, regenerated for rendering.
     /// Absent on every flat and solid projected layer, so those sample phases
-    /// stay on the existing coordinate path.
+    /// stay on the existing coordinate path. Boxed so the common node does not
+    /// carry the 3x3 homography inline.
     #[serde(skip)]
-    pub(crate) paint_projection: Option<crate::spatial::PaintProjection>,
+    pub(crate) paint_projection: Option<Box<crate::spatial::PaintProjection>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vector_brush: Option<Box<crate::vector_brush::VectorBrush>>,
     #[serde(default, skip_serializing_if = "cold_node_vec_is_empty")]
@@ -392,6 +393,10 @@ impl Node {
         if self.fills.capacity() > self.fills.len() { self.fills.shrink_to_fit(); }
         if self.strokes.capacity() > self.strokes.len() { self.strokes.shrink_to_fit(); }
         if self.effects.capacity() > self.effects.len() { self.effects.shrink_to_fit(); }
+    }
+
+    pub(crate) fn copied_paint_projection(&self) -> Option<crate::spatial::PaintProjection> {
+        self.paint_projection.as_deref().copied()
     }
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]

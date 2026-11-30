@@ -1168,6 +1168,33 @@ fn component_property_reference(entry: &Value) -> bool {
             .is_some()
 }
 
+/// `variableField` is the `VariableField` enum. The same entry also carries
+/// `nodeField`, a uint: the `NodeChange` ordinal of the property. Text content
+/// is `textData`, ordinal 42, in the schemas embedded in this repository from
+/// kiwi version 20 through 106. A file that writes only that ordinal, or pairs
+/// it with `MISSING`, is still a text binding.
+pub(super) fn consumption_field_name<'a>(entry: &'a Value) -> &'a str {
+    let named = str_of(entry, "variableField").unwrap_or("");
+    if !named.is_empty() && named != "MISSING" {
+        return named;
+    }
+    if text_content_node_field(entry) {
+        return "TEXT_DATA";
+    }
+    if named == "MISSING" {
+        return named;
+    }
+    ""
+}
+
+fn text_content_node_field(entry: &Value) -> bool {
+    match entry.get("nodeField") {
+        Some(Value::Number(number)) => number.as_u64() == Some(42),
+        Some(Value::String(text)) => text == "TEXT_DATA" || text == "42",
+        _ => false,
+    }
+}
+
 fn executable_variable_field(field: &str) -> Option<&'static str> {
     Some(match field {
         "WIDTH" => "width",
@@ -1203,7 +1230,7 @@ fn bind_map_entries(
         {
             continue;
         }
-        let field = str_of(entry, "variableField").unwrap_or("");
+        let field = consumption_field_name(entry);
         let Some(path) = executable_variable_field(field) else {
             if !field.is_empty() {
                 *unsupported = true;
@@ -1620,5 +1647,8 @@ pub(super) fn raise_schema(doc: &Document, version: &mut u32) {
     }
     if doc.requires_schema20() {
         *version = (*version).max(20);
+    }
+    if doc.requires_schema33() {
+        *version = (*version).max(33);
     }
 }

@@ -75,11 +75,11 @@ async fn release_preserves_conflict_replay_rollback_deleted_and_unknown_fields()
     assert_eq!(store.commit(&first, None, "first").await.unwrap(), entry);
     assert!(store.commit(&document("changed"), None, "first").await.is_err());
     assert!(store.commit(&document("stale"), Some(99), "stale").await.is_err());
-    sqlx::query("CREATE TRIGGER fail_receipt BEFORE INSERT ON mutations WHEN new.mutation_id='fail' BEGIN SELECT RAISE(ABORT,'test rollback'); END").execute(&store.pool).await.unwrap();
+    sqlx::query("CREATE TRIGGER fail_receipt BEFORE INSERT ON mutations WHEN new.mutation_id='fail' BEGIN SELECT RAISE(ABORT,'test rollback'); END").execute(&store.sqlite().await).await.unwrap();
     assert!(store.commit(&document("failed"), Some(1), "fail").await.is_err());
     assert_eq!(store.read(ID, None).await.unwrap().document, first);
-    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM revisions").fetch_one(&store.pool).await.unwrap(), 1);
-    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM mutations").fetch_one(&store.pool).await.unwrap(), 1);
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM revisions").fetch_one(&store.sqlite().await).await.unwrap(), 1);
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM mutations").fetch_one(&store.sqlite().await).await.unwrap(), 1);
     let second = document("second"); let saved = store.commit(&second, Some(1), "second").await.unwrap();
     assert_eq!(store.commit(&second, Some(1), "second").await.unwrap(), saved);
     store.trash(ID, 2, "trash", true).await.unwrap();
@@ -93,9 +93,9 @@ async fn release_preserves_conflict_replay_rollback_deleted_and_unknown_fields()
 async fn release_keeps_old_head_integrity_check_before_any_write() {
     let f = Fixture::new(); let store = WorkspaceStore::open(&f.db()).await.unwrap();
     store.commit(&document("first"), None, "first").await.unwrap();
-    sqlx::query("UPDATE revisions SET hash=? WHERE revision=1").bind("0".repeat(64)).execute(&store.pool).await.unwrap();
+    sqlx::query("UPDATE revisions SET hash=? WHERE revision=1").bind("0".repeat(64)).execute(&store.sqlite().await).await.unwrap();
     assert_eq!(store.commit(&document("next"), Some(1), "next").await.unwrap_err().code, "WORKSPACE_CORRUPT");
-    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT head_revision FROM documents WHERE id=?").bind(ID).fetch_one(&store.pool).await.unwrap(), 1);
-    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM mutations").fetch_one(&store.pool).await.unwrap(), 1);
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT head_revision FROM documents WHERE id=?").bind(ID).fetch_one(&store.sqlite().await).await.unwrap(), 1);
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM mutations").fetch_one(&store.sqlite().await).await.unwrap(), 1);
     store.close().await;
 }
