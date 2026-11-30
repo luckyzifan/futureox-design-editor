@@ -12,6 +12,7 @@ import {
   type Network,
   type Edge,
   identity,
+  supportsIndividualStrokes,
   uid,
 } from './model'
 export const EPS = 1e-7
@@ -300,10 +301,10 @@ export function scene(d: DesignDocument, pageId: string, roots?: ReadonlySet<str
       : boxPoints({ x: 0, y: 0, width: n.width, height: n.height })
     const b =
       ((n.network||n.vectorGeometry||n.textPath||n.pathOffset) ? kernelBounds(n, wm) : null) || bounds((localPoints.length ? localPoints : [{x:0,y:0}]).map((p) => apply(wm, p)))
-    const padding =
-      Math.max(0, ...n.strokes.filter((s) => s.visible).map(maximumStrokeWidth)) *
-      4 *
-      Math.hypot(wm[0], wm[1], wm[2], wm[3])
+    const maxStroke = Array.isArray(n.strokeWeights) && supportsIndividualStrokes(n)
+      ? (n.strokes.some((s) => s.visible) ? Math.max(0, ...n.strokeWeights) : 0)
+      : Math.max(0, ...n.strokes.filter((s) => s.visible).map(maximumStrokeWidth))
+    const padding = maxStroke * 4 * Math.hypot(wm[0], wm[1], wm[2], wm[3])
     const entry: SceneEntry = {
       hitBounds: {
         x: b.x - padding,
@@ -379,7 +380,7 @@ export function worldMatrix(d: DesignDocument, id: string, parents: ParentMap = 
     : n.transform
 }
 export function preciseHit(n: DesignNode, p: Point, tolerance: number): boolean {
-  if(n.vectorGeometry)return kernelHit(n,p,tolerance)
+  if (n.vectorGeometry || (n.kind === 'rectangle' && !n.network && Array.isArray(n.strokeWeights))) return kernelHit(n, p, tolerance)
   if (n.kind === 'text' || n.kind === 'frame' || n.kind === 'section')
     return contains({ x: 0, y: 0, width: n.width, height: n.height }, p)
   if (n.fills.some((f) => f.visible) && pointInContours(p, contours(n), n.network?.fillRule))

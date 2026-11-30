@@ -27,7 +27,7 @@ import { validColor } from './color'
 import { InputFamily } from './input-diagnostics'
 import { rememberPaintChannel } from './eyedropper-target'
 import type { SolidFillTarget } from './property-preview'
-import { StrokeProfilePanel } from './StrokeProfilePanel'
+import { StrokeProfilePanel, syncSingleSideStrokeWeight } from './StrokeProfilePanel'
 import { TextInput } from './TextEditor'
 import { TextStylePanel } from './TextStylePanel'
 import { TextSizingControls } from './TextSizingControls'
@@ -1215,7 +1215,10 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                   max={10000}
                   onChange={(v) =>
                     update((n) => {
-                      if (n.strokes[i]) n.strokes[i].width = v
+                      if (n.strokes[i]) {
+                        n.strokes[i].width = v
+                        if (i === 0) syncSingleSideStrokeWeight(n, v)
+                      }
                     })
                   }
                 />

@@ -6,10 +6,10 @@ import {allParents} from './geometry'
 
 export const PROPERTY_PREFIX='FUTUREOX-DESGIN-PROPERTIES-V1\n'
 export type PropertyKind='all'|'fills'|'strokes'|'effects'
-const appearance=['opacity','blend','fills','strokes','effects','radii','smoothing','cornerRadius'] as const
+const appearance=['opacity','blend','fills','strokes','strokeWeights','effects','radii','smoothing','cornerRadius'] as const
 const cornerFields = new Set(['radii', 'smoothing', 'cornerRadius'])
 const typography=['fontSize','textStyle'] as const
-function fields(kind:PropertyKind,text:boolean):string[]{return kind==='all'?[...appearance,...(text?typography:[])]:[kind]}
+function fields(kind:PropertyKind,text:boolean):string[]{return kind==='all'?[...appearance,...(text?typography:[])]:kind==='strokes'?['strokes','strokeWeights']:[kind]}
 function keepReferences(n:DesignNode,allowed:string[]){
   n.bindings=Object.fromEntries(Object.entries(n.bindings||{}).filter(([key])=>allowed.includes(key.split('.')[0])))
   n.styleRefs=Object.fromEntries(Object.entries(n.styleRefs||{}).filter(([key])=>allowed.includes(key)))
@@ -58,7 +58,7 @@ export function pasteProperties(target:DesignDocument,ids:string[],packet:Return
   const deps=importDesignDependencies(target,packet.document,[source]);importFonts(target,packet.document,[source]);remapDesignDependencies(source,deps)
   for(const id of ids){
     const n=target.nodes[id];if(!n)throw Error('粘贴目标已移除')
-    const keys=allowed.filter(key=>(!typography.includes(key as any)||n.kind==='text')&&(key!=='cornerRadius'||(['polygon','star'].includes(n.kind)&&!n.network)))
+    const keys=allowed.filter(key=>(!typography.includes(key as any)||n.kind==='text')&&(key!=='cornerRadius'||(['polygon','star'].includes(n.kind)&&!n.network))&&(key!=='strokeWeights'||(['rectangle','frame','section'].includes(n.kind)&&!n.network)))
     for(const key of keys){if((source as any)[key]===undefined)delete (n as any)[key];else (n as any)[key]=cloneValue((source as any)[key])}
     // Applying one text style intentionally clears mixed run formatting without
     // copying character ranges from text with a different length.
@@ -71,6 +71,7 @@ export function pasteProperties(target:DesignDocument,ids:string[],packet:Return
     }
     if (target.schemaVersion < 34 && (keys.includes('fills') && n.fills.some(paint => paint.video) ||
         keys.includes('strokes') && n.strokes.some(stroke => stroke.paint.video))) target.schemaVersion = 34
+    if (target.schemaVersion < 38 && (n.strokeWeights !== undefined || Object.keys(n.bindings || {}).some(k => k.startsWith('strokeWeights.')))) target.schemaVersion = 38
     if(source.variableModes)n.variableModes={...n.variableModes,...cloneValue(source.variableModes)}
   }
 }

@@ -22,7 +22,7 @@ const fillColorScopes = ['ALL_FILLS', 'FRAME_FILL', 'SHAPE_FILL', 'TEXT_FILL']
 export function bindingScopeNames(path: string): readonly string[] | undefined {
   if (/^fills\.(?:[0-9]|1[0-5])\.color$/.test(path)) return fillColorScopes
   if (/^strokes\.(?:[0-9]|1[0-5])\.paint\.color$/.test(path)) return ['STROKE_COLOR']
-  if (/^strokes\.(?:[0-9]|1[0-5])\.width$/.test(path)) return ['STROKE_FLOAT']
+  if (/^strokes\.(?:[0-9]|1[0-5])\.width$/.test(path) || /^strokeWeights\.[0-3]$/.test(path)) return ['STROKE_FLOAT']
   if (/^fills\.(?:[0-9]|1[0-5])\.opacity$/.test(path)) return ['COLOR_OPACITY']
   if (path === 'width' || path === 'height' || path.startsWith('sizing.')) return ['WIDTH_HEIGHT']
   if (path === 'opacity') return ['OPACITY']
@@ -311,7 +311,7 @@ export function bindingKindsForProperty(path: string): VariableKind[] {
   if (/^fills\.(?:[0-9]|1[0-5])\.color$/.test(path) || /^strokes\.(?:[0-9]|1[0-5])\.paint\.color$/.test(path)) return ['color']
   if (path === 'text') return ['string', 'number']
   if (path === 'visible') return ['boolean']
-  if (NUMBER_BINDING_PATHS.includes(path) || /^fills\.(?:[0-9]|1[0-5])\.opacity$/.test(path) || /^strokes\.(?:[0-9]|1[0-5])\.width$/.test(path) || /^radii\.[0-3]$/.test(path) || /^layout\.padding\.[0-3]$/.test(path)) return ['number']
+  if (NUMBER_BINDING_PATHS.includes(path) || /^fills\.(?:[0-9]|1[0-5])\.opacity$/.test(path) || /^strokes\.(?:[0-9]|1[0-5])\.width$/.test(path) || /^strokeWeights\.[0-3]$/.test(path) || /^radii\.[0-3]$/.test(path) || /^layout\.padding\.[0-3]$/.test(path)) return ['number']
   throw new Error(`Unsupported variable binding path: ${path}`)
 }
 export function validVariableDescription(value: string) {

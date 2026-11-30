@@ -1,6 +1,7 @@
 import {sourceBitmap} from './source-bitmap'
 import { assertDocumentStructure } from './document-capacity'
-import { hasSchema15Features } from './schema-features'
+import { hasSchema15Features, hasSchema38Features, INDIVIDUAL_STROKE_SCHEMA, supportsIndividualStrokes } from './schema-features'
+export { hasSchema38Features, INDIVIDUAL_STROKE_SCHEMA, supportsIndividualStrokes } from './schema-features'
 import { validateRepeat, validateRepeatDocument, type RepeatTransform } from './repeat-transforms'
 import { hasLogic, validateLogicActions } from './prototype-logic'
 import { hasExtendedPrototypeTriggers, isPrototypeTrigger, normalizePrototypeKey, PROTOTYPE_TRIGGER_SCHEMA } from './prototype-triggers'
@@ -444,6 +445,8 @@ export type DesignNode = {
   blend: NodeBlend
   fills: Paint[]
   strokes: Stroke[]
+  /** Figma Individual Strokes: [top, right, bottom, left] border weights (schema 38). */
+  strokeWeights?: [number, number, number, number]
   effects: Effect[]
   radii: [number, number, number, number]
   smoothing: number
@@ -577,7 +580,7 @@ export type DesignDocument = {
   rasterProfile?: 'analytic' | 'figma' | 'figmaSoftware'
   fonts?: Record<string, { family: string; data: string; index?: number; postscript?: string }>
   animations?: AnimationClip[]
-  schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37
+  schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 | 38
   id: string
   name: string
   pages: Page[]
@@ -927,7 +930,7 @@ export type DocumentValidationScope = { pageId: string; ids: readonly string[] }
 export function validateDocument(value: unknown, scope?: DocumentValidationScope): DesignDocument {
   if (
     !isObject(value) ||
-    ![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37].includes(value.schemaVersion as number) ||
+    ![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38].includes(value.schemaVersion as number) ||
     typeof value.id !== 'string' ||
     typeof value.name !== 'string' ||
     !Array.isArray(value.pages) ||
@@ -995,6 +998,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
   if (d.schemaVersion < 21 && hasSchema21Features(featureDoc)) throw new Error('片段字距或行高需要设计文件版本 21')
   if (d.schemaVersion < 33 && hasSchema33Features(featureDoc)) throw new Error('文字列表需要设计文件版本 33')
   if (d.schemaVersion < 37 && hasSchema37Features(featureDoc)) throw new Error('平衡换行和末尾截断需要设计文件版本 37')
+  if (d.schemaVersion < INDIVIDUAL_STROKE_SCHEMA && hasSchema38Features(featureDoc)) throw new Error('独立四边描边需要设计文件版本 38')
   // Mirror scene::Document::validate and animation::validate schema gates.
   // This pre-initialization boundary is not a replacement for full Rust validation.
   for (const events of Object.values(d.prototype?.interactions || {})) for (const event of events) {
@@ -1262,6 +1266,12 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
       throw new Error('原型溢出设置需要版本12，且只能属于画板')
     if (n?.fixedToViewport !== undefined && (typeof n.fixedToViewport !== 'boolean' || d.schemaVersion < PROTOTYPE_FIXED_SCHEMA))
       throw new Error('滚动固定图层需要设计文件版本 37')
+    if (n?.strokeWeights !== undefined) {
+      if (d.schemaVersion < INDIVIDUAL_STROKE_SCHEMA) throw new Error('独立四边描边需要设计文件版本 38')
+      if (!supportsIndividualStrokes(n) || !Array.isArray(n.strokeWeights) || n.strokeWeights.length !== 4 ||
+          !n.strokeWeights.every(w => finite(w, 0, 10000)))
+        throw new Error('独立四边描边参数无效')
+    }
     if (n?.exportSettings !== undefined) {
       const settings = n.exportSettings
       if (!Array.isArray(settings) || settings.length > 16 || new Set(settings.map(s => s?.id)).size !== settings.length || settings.some(s =>
@@ -1542,6 +1552,15 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
         (n.instance.propertyValues !== undefined && !isObject(n.instance.propertyValues))
       )
         throw new Error('实例引用或覆盖数据无效')
+      if (n.instance.overrides) {
+        for (const fields of Object.values(n.instance.overrides)) {
+          if (isObject(fields) && Object.hasOwn(fields, 'strokeWeights') && fields.strokeWeights !== null && fields.strokeWeights !== undefined) {
+            if (!Array.isArray(fields.strokeWeights) || fields.strokeWeights.length !== 4 ||
+                !(fields.strokeWeights as unknown[]).every(w => finite(w, 0, 10000)))
+              throw new Error('实例引用或覆盖数据无效')
+          }
+        }
+      }
     }
     if (n.instanceOrigin !== undefined) {
       const o = n.instanceOrigin

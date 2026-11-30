@@ -1,5 +1,5 @@
 import type { ComponentProperty, DesignDocument, Effect, Paint, Stroke } from './model'
-import { defaultLayout, defaultSizing, defaultTextStyle, validNodeTransform } from './model'
+import { defaultLayout, defaultSizing, defaultTextStyle, supportsIndividualStrokes, validNodeTransform } from './model'
 import type { FigReceipts } from './import-fig-nodes'
 import { figExportSettings } from './import-fig-properties'
 import { figBindingAccepts, figCollectionModes, figConsumptionFieldName, figIsPropertyRef, figReferenceGuid, figVariableKind, unwrapFigConsumptionData } from './import-fig-document'
@@ -118,7 +118,7 @@ function resolveOverridePath(addressesByComponent: Map<string, Map<string, strin
   return resolved
 }
 
-export function importFigComponents(doc: DesignDocument, records: Map<string,any>, ids: Map<string,string>, toPaint: (p:any, note?: (message: string) => void)=>Paint | undefined, strokesOf: (record:any)=>Stroke[], warnings?: { add(message: string): unknown }, receipts?: FigReceipts, effectsOf?: (record: any, note?: (message: string) => void) => Effect[]) {
+export function importFigComponents(doc: DesignDocument, records: Map<string,any>, ids: Map<string,string>, toPaint: (p:any, note?: (message: string) => void)=>Paint | undefined, strokesOf: (record:any, note?: (message: string) => void, supportsIndividual?: boolean)=>Stroke[], warnings?: { add(message: string): unknown }, receipts?: FigReceipts, effectsOf?: (record: any, note?: (message: string) => void) => Effect[]) {
   const instanceTextLayouts: FigInstanceTextLayout[] = []
   for (const [sourceId, r] of records) {
     const n=doc.nodes[ids.get(sourceId)!]
@@ -247,7 +247,10 @@ export function importFigComponents(doc: DesignDocument, records: Map<string,any
       applyEffects(fields, override, effectsOf, warnings)
       applyLayout(fields, override, target, source, records, warnings)
       applyStyles(fields, override, target, source, records, ids, warnings)
-      if(Array.isArray(override.strokePaints)) fields.strokes = strokesOf(override)
+      if(Array.isArray(override.strokePaints)) {
+        fields.strokes = strokesOf(override, undefined, supportsIndividualStrokes(target))
+        applyBorderWeights(fields, override, target, warnings)
+      }
       else if(STROKE_INPUTS.some(key => override[key] !== undefined)) applyStrokeAttrs(fields, override, target, warnings)
       const kept = applyConsumption(fields, override, target, variables, warnings)
       if(override.exportSettings !== undefined) kept.exportSettings = override.exportSettings
@@ -337,7 +340,59 @@ function applyCorners(fields: Record<string, unknown>, override: any, target: { 
   }
 }
 
-function applyStrokeAttrs(fields: Record<string, unknown>, override: any, target: { strokes?: Stroke[] } | undefined, warnings?: { add(message: string): unknown }) {
+const BORDER_WEIGHT_KEYS = ['borderTopWeight', 'borderRightWeight', 'borderBottomWeight', 'borderLeftWeight'] as const
+
+function applyBorderWeights(fields: Record<string, unknown>, override: any, target: { kind?: string; network?: unknown; strokes?: Stroke[]; strokeWeights?: [number, number, number, number] } | undefined, warnings?: { add(message: string): unknown }) {
+  const hasIndep = override.borderStrokeWeightsIndependent !== undefined
+  const hasSide = BORDER_WEIGHT_KEYS.some(key => override[key] !== undefined)
+  if (!hasIndep && !hasSide) return
+  if (hasIndep && typeof override.borderStrokeWeightsIndependent !== 'boolean') {
+    warnings?.add('FIG 实例覆盖 borderStrokeWeightsIndependent 暂不能执行，其余覆盖已保留')
+    return
+  }
+  const strokeList = Array.isArray(fields.strokes) ? fields.strokes as Stroke[] : target?.strokes
+  const canUseIndividual = !!target && supportsIndividualStrokes(target as any) && !!strokeList?.length
+  if (!canUseIndividual) {
+    if (override.borderStrokeWeightsIndependent === true) {
+      const borders = BORDER_WEIGHT_KEYS.map(key => override[key])
+      if (!borders.every(value => finite(value, 0, 10000) && Math.abs(value - borders[0]) < 1e-9))
+        warnings?.add('FIG 实例覆盖 borderStrokeWeightsIndependent 暂不能执行，其余覆盖已保留')
+    } else if (hasSide) {
+      warnings?.add('FIG 实例覆盖 borderStrokeWeightsIndependent 暂不能执行，其余覆盖已保留')
+    }
+    return
+  }
+  if (override.borderStrokeWeightsIndependent === false) {
+    if (target.strokeWeights !== undefined) fields.strokeWeights = null
+    return
+  }
+  if (override.borderStrokeWeightsIndependent !== true && target.strokeWeights === undefined) {
+    for (const key of BORDER_WEIGHT_KEYS) {
+      if (override[key] !== undefined) warnings?.add(`FIG 实例覆盖 ${key} 暂不能执行，其余覆盖已保留`)
+    }
+    return
+  }
+  const explicitBase = finite(override.strokeWeight, 0, 10000) ? override.strokeWeight as number : undefined
+  const fallbackW = explicitBase ?? strokeList?.[0]?.width ?? target.strokes?.[0]?.width ?? 1
+  const borders: [number, number, number, number] = explicitBase !== undefined
+    ? [fallbackW, fallbackW, fallbackW, fallbackW]
+    : target.strokeWeights ? [...target.strokeWeights] : [fallbackW, fallbackW, fallbackW, fallbackW]
+  BORDER_WEIGHT_KEYS.forEach((key, index) => {
+    if (override[key] === undefined) return
+    if (finite(override[key], 0, 10000)) borders[index] = override[key]
+    else warnings?.add(`FIG 实例覆盖 ${key} 暂不能执行，其余覆盖已保留`)
+  })
+  if (borders.every(value => Math.abs(value - borders[0]) < 1e-9)) {
+    if (Array.isArray(fields.strokes)) {
+      fields.strokes = (fields.strokes as Stroke[]).map(s => ({ ...s, width: borders[0] }))
+    }
+    if (target.strokeWeights !== undefined) fields.strokeWeights = null
+  } else {
+    fields.strokeWeights = borders
+  }
+}
+
+function applyStrokeAttrs(fields: Record<string, unknown>, override: any, target: { kind?: string; network?: unknown; strokes?: Stroke[]; strokeWeights?: [number, number, number, number] } | undefined, warnings?: { add(message: string): unknown }) {
   const strokes = target?.strokes?.map(stroke => ({ ...stroke }))
   if(!strokes?.length) {
     warnings?.add('FIG 实例覆盖 strokeWeight 暂不能执行，其余覆盖已保留')
@@ -347,18 +402,19 @@ function applyStrokeAttrs(fields: Record<string, unknown>, override: any, target
   if(override.strokeAlign !== undefined && !align) warnings?.add('FIG 实例覆盖 strokeAlign 暂不能执行，其余覆盖已保留')
   const weight = finite(override.strokeWeight, 0, 10000) ? override.strokeWeight : undefined
   if(override.strokeWeight !== undefined && weight === undefined) warnings?.add('FIG 实例覆盖 strokeWeight 暂不能执行，其余覆盖已保留')
-  if(override.borderStrokeWeightsIndependent === true) {
-    const borders = [override.borderTopWeight, override.borderRightWeight, override.borderBottomWeight, override.borderLeftWeight]
-    if(!borders.every(value => value === borders[0])) warnings?.add('FIG 实例覆盖 borderStrokeWeightsIndependent 暂不能执行，其余覆盖已保留')
-  }
   const miterLimit = override.miterLimit === undefined ? undefined : (typeof override.miterLimit === 'number' && Number.isFinite(override.miterLimit) && override.miterLimit >= 1 && override.miterLimit <= 1000 ? override.miterLimit : null)
   if (miterLimit === null) warnings?.add(`FIG 实例覆盖 miterLimit=${JSON.stringify(override.miterLimit)} 暂不能执行，其余覆盖已保留`)
-  fields.strokes = strokes.map(stroke => ({
-    ...stroke,
-    ...(weight !== undefined ? { width: weight } : {}),
-    ...(align ? { align } : {}),
-    ...(typeof miterLimit === 'number' ? miterLimit === 4 ? { miterLimit: undefined } : { miterLimit } : {}),
-  }))
+  const changedStrokeScalar = weight !== undefined || override.strokeAlign !== undefined || miterLimit !== undefined
+  if (changedStrokeScalar || override.borderStrokeWeightsIndependent === true) {
+    fields.strokes = strokes.map(stroke => ({
+      ...stroke,
+      ...(weight !== undefined ? { width: weight } : {}),
+      ...(align ? { align } : {}),
+      ...(typeof miterLimit === 'number' ? miterLimit === 4 ? { miterLimit: undefined } : { miterLimit } : {}),
+    }))
+  }
+  applyBorderWeights(fields, override, target, warnings)
+  if (fields.strokeWeights && !changedStrokeScalar) delete fields.strokes
 }
 
 function metricSize(fields: Record<string, unknown>, target: { fontSize?: number } | undefined) {
@@ -761,6 +817,17 @@ function consumptionPaths(field: string, fields: Record<string, unknown>, target
     const strokes = Array.isArray(fields.strokes) ? fields.strokes : target?.strokes
     const count = Math.min(Array.isArray(strokes) ? strokes.length : 0, 16)
     return count ? Array.from({ length: count }, (_, index) => `strokes.${index}.width`) : []
+  }
+  const borders: Record<string, string> = {
+    BORDER_TOP_WEIGHT: 'strokeWeights.0',
+    BORDER_RIGHT_WEIGHT: 'strokeWeights.1',
+    BORDER_BOTTOM_WEIGHT: 'strokeWeights.2',
+    BORDER_LEFT_WEIGHT: 'strokeWeights.3',
+  }
+  if(borders[field]) {
+    const strokes = Array.isArray(fields.strokes) ? fields.strokes : target?.strokes
+    const count = Array.isArray(strokes) ? strokes.length : 0
+    return target && supportsIndividualStrokes(target as any) && count > 0 ? [borders[field]] : []
   }
   const padding: Record<string, string> = {
     STACK_PADDING_TOP: 'layout.padding.0', STACK_PADDING_RIGHT: 'layout.padding.1',

@@ -1,8 +1,60 @@
-import type { DesignNode, WidthPoint } from './model'
+import { useState } from 'react'
+import { supportsIndividualStrokes, type DesignNode, type WidthPoint } from './model'
 import { NumberField } from './fields'
+import { UnitNumberField } from './UnitNumberField'
+import { PropertyVariableSlot } from './PropertyVariableSlot'
+import { propertyUnits, styleUnitDescription } from './property-units'
+import { useInterfacePreferences } from './interface-preference'
+import { usePropertyText } from './property-interface-messages'
 import { profilePreset, profileTopology } from './stroke-profile'
 import type { Editor } from './engine'
 import { useProfessionalDialogText } from './professional-dialog-messages'
+
+export type IndividualStrokeSide = 'all' | 'top' | 'bottom' | 'left' | 'right' | 'custom'
+
+export const INDIVIDUAL_STROKE_SIDE_LABELS = ['上边粗细', '右边粗细', '下边粗细', '左边粗细'] as const
+
+export function individualStrokeSideOf(weights: readonly number[] | undefined): IndividualStrokeSide {
+  if (!weights || weights.length !== 4) return 'all'
+  const [t, r, b, l] = weights
+  if (t > 0 && r === 0 && b === 0 && l === 0) return 'top'
+  if (r > 0 && t === 0 && b === 0 && l === 0) return 'right'
+  if (b > 0 && t === 0 && r === 0 && l === 0) return 'bottom'
+  if (l > 0 && t === 0 && r === 0 && b === 0) return 'left'
+  return 'custom'
+}
+
+export function individualStrokePresetWeights(
+  side: IndividualStrokeSide,
+  baseWidth: number,
+  current?: readonly number[],
+): [number, number, number, number] | undefined {
+  const w = Number.isFinite(baseWidth) && baseWidth >= 0 ? Math.min(10000, baseWidth) : 1
+  if (side === 'all') return undefined
+  if (side === 'top') return [w, 0, 0, 0]
+  if (side === 'right') return [0, w, 0, 0]
+  if (side === 'bottom') return [0, 0, w, 0]
+  if (side === 'left') return [0, 0, 0, w]
+  return current && current.length === 4
+    ? [current[0], current[1], current[2], current[3]]
+    : [w, w, w, w]
+}
+
+export function syncSingleSideStrokeWeight(node: DesignNode, width: number) {
+  if (!node.strokeWeights || !supportsIndividualStrokes(node)) return
+  const side = individualStrokeSideOf(node.strokeWeights)
+  if (side === 'top') node.strokeWeights = [width, 0, 0, 0]
+  else if (side === 'right') node.strokeWeights = [0, width, 0, 0]
+  else if (side === 'bottom') node.strokeWeights = [0, 0, width, 0]
+  else if (side === 'left') node.strokeWeights = [0, 0, 0, width]
+}
+
+export function clearIndividualStrokeBindings(node: DesignNode) {
+  if (!node.bindings) return
+  const next = Object.fromEntries(Object.entries(node.bindings).filter(([key]) => !key.startsWith('strokeWeights.')))
+  if (Object.keys(next).length) node.bindings = next
+  else delete node.bindings
+}
 
 export function StrokeProfilePanel({
   n,
@@ -16,9 +68,48 @@ export function StrokeProfilePanel({
   update: (fn: (n: DesignNode) => void, label?: string) => void
 }) {
   const { tr } = useProfessionalDialogText()
+  const { tr: trProp } = usePropertyText()
+  const { uiMode } = useInterfacePreferences()
+  const [customExpandedId, setCustomExpandedId] = useState<string | null>(null)
   const s = n.strokes[index],
     ps = s.widthProfile || [],
     topology = profileTopology(n)
+  const canUseIndividual = index === 0 && supportsIndividualStrokes(n)
+  const detectedSide = individualStrokeSideOf(n.strokeWeights)
+  const hasSideBindings = Object.keys(n.bindings || {}).some(k => k.startsWith('strokeWeights.'))
+  const customOpen = customExpandedId === n.id || detectedSide === 'custom' || (hasSideBindings && n.strokeWeights !== undefined)
+  const activeSide: IndividualStrokeSide = customOpen && n.strokeWeights !== undefined ? 'custom' : detectedSide
+  const units = canUseIndividual ? propertyUnits(editor.state.doc, n.id, editor.parentMap()) : undefined
+  const unitScale = units?.style ?? 1
+  const unitDescription = canUseIndividual ? styleUnitDescription(editor.state.doc, [n.id], editor.parentMap()) : undefined
+  const selectSide = (nextSide: IndividualStrokeSide) => {
+    if (nextSide === 'custom') setCustomExpandedId(n.id)
+    else setCustomExpandedId(null)
+    update((target) => {
+      if (!supportsIndividualStrokes(target)) return
+      const prevMax = target.strokeWeights ? Math.max(0, ...target.strokeWeights) : 0
+      const baseW = prevMax > 0 ? prevMax : (target.strokes[0]?.width ?? 1) || 1
+      if (nextSide === 'all') {
+        if (target.strokes[0] && target.strokes[0].width === 0 && prevMax > 0) target.strokes[0].width = prevMax
+        delete target.strokeWeights
+        clearIndividualStrokeBindings(target)
+      } else {
+        target.strokeWeights = individualStrokePresetWeights(nextSide, baseW, target.strokeWeights)
+        if (nextSide !== 'custom' && target.strokes[0]) target.strokes[0].width = baseW
+      }
+    }, '修改四边描边')
+  }
+  const changeSideWeight = (sideIdx: 0 | 1 | 2 | 3, value: number) => {
+    update((target) => {
+      if (!supportsIndividualStrokes(target)) return
+      const fallback = target.strokes[0]?.width ?? 1
+      const next: [number, number, number, number] = target.strokeWeights
+        ? [...target.strokeWeights]
+        : [fallback, fallback, fallback, fallback]
+      next[sideIdx] = value
+      target.strokeWeights = next
+    }, INDIVIDUAL_STROKE_SIDE_LABELS[sideIdx])
+  }
   const replace = (points?: WidthPoint[]) =>
     update((target) => {
       if (!target.strokes[index]) return
@@ -57,6 +148,66 @@ export function StrokeProfilePanel({
   }
   return (
     <div className="stroke-profile">
+      {canUseIndividual && (
+        <div className="individual-strokes">
+          <label className="labeled-select">
+            {trProp('四边描边')}
+            <select
+              aria-label={trProp('四边描边')}
+              value={activeSide}
+              onChange={(e) => selectSide(e.target.value as IndividualStrokeSide)}
+            >
+              <option value="all">{trProp('全部')}</option>
+              <option value="top">{trProp('上')}</option>
+              <option value="bottom">{trProp('下')}</option>
+              <option value="left">{trProp('左')}</option>
+              <option value="right">{trProp('右')}</option>
+              <option value="custom">{trProp('自定义')}</option>
+            </select>
+          </label>
+          {activeSide === 'custom' && n.strokeWeights && (
+            <div className="field-grid">
+              {([0, 1, 2, 3] as const).map((sideIdx) => {
+                const labelKey = INDIVIDUAL_STROKE_SIDE_LABELS[sideIdx]
+                const field = (
+                  <UnitNumberField
+                    key={labelKey}
+                    unitDescription={unitDescription}
+                    historyLabel={labelKey}
+                    diagnosticFamily={2}
+                    unit="length"
+                    unitScale={unitScale}
+                    label={trProp(labelKey)}
+                    value={n.strokeWeights![sideIdx]}
+                    min={0}
+                    max={10000}
+                    onChange={(v) => changeSideWeight(sideIdx, v)}
+                  />
+                )
+                return uiMode === 'figma' ? (
+                  <PropertyVariableSlot
+                    key={labelKey}
+                    editor={editor}
+                    nodeId={n.id}
+                    path={`strokeWeights.${sideIdx}`}
+                    kinds={['number']}
+                    preserveField
+                    applyLabel={`应用${labelKey}变量`}
+                    boundPrefix={{ zh: `${labelKey}变量`, en: `${trProp(labelKey)} variable` }}
+                    unbindLabel={`解除${labelKey}变量`}
+                    searchLabel="搜索描边变量"
+                    filterLabel="描边变量集合"
+                    listLabel="描边变量"
+                    emptyLabel="没有匹配的描边变量"
+                  >
+                    {field}
+                  </PropertyVariableSlot>
+                ) : field
+              })}
+            </div>
+          )}
+        </div>
+      )}
       <label>
         {tr('宽度轮廓')}
         <select

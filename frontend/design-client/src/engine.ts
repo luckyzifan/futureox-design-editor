@@ -19,7 +19,7 @@ import { beginEditorAction } from './editor-action-route'
 import { CanvasAction, ActionSource, ActionOutcome, ActionReason, closeCanvasActions } from './canvas-action-diagnostics'
 import { gestureCategory, patchCategory, type OperationCategory } from './canvas-operation-diagnostics'
 import { createCanvasOperationDiagnostics } from './canvas-operation-terminal'
-import { hasSchema15Features } from './schema-features'
+import { hasSchema15Features, hasSchema38Features, INDIVIDUAL_STROKE_SCHEMA } from './schema-features'
 import { expandRepeats, repeatSourceId } from './repeat-transforms'
 import * as ComponentSlots from './component-slots'
 import { previewLayoutSuggestion, applyLayoutSuggestion, type LayoutSuggestionPreview } from './layout-suggestions'
@@ -846,6 +846,7 @@ export class Editor {
         if (draft.schemaVersion < 33 && hasSchema33Features(featureDocOf(authored))) draft.schemaVersion = 33
         if (draft.schemaVersion < 37 && hasSchema37Features(featureDocOf(authored))) draft.schemaVersion = 37
         if (draft.schemaVersion < 37 && featureNodesOf(authored).some(n => n.devStatus)) draft.schemaVersion = 37
+        if (draft.schemaVersion < INDIVIDUAL_STROKE_SCHEMA && hasSchema38Features(featureDocOf(authored))) draft.schemaVersion = INDIVIDUAL_STROKE_SCHEMA
         if (draft.schemaVersion < PROTOTYPE_FLOW_SCHEMA && draft.prototype?.flows !== undefined)
           draft.schemaVersion = PROTOTYPE_FLOW_SCHEMA
         if (draft.schemaVersion < PROTOTYPE_FIXED_SCHEMA && featureNodesOf(authored).some(n => n.fixedToViewport !== undefined))

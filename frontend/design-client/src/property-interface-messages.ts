@@ -95,6 +95,14 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "描边": "Stroke",
   "添加描边": "Add stroke",
   "粗细": "Width",
+  "四边描边": "Individual strokes",
+  "全部": "All",
+  "上": "Top",
+  "左": "Left",
+  "上边粗细": "Top stroke weight",
+  "右边粗细": "Right stroke weight",
+  "下边粗细": "Bottom stroke weight",
+  "左边粗细": "Left stroke weight",
   "描边位置": "Stroke position",
   "居中": "Center",
   "内部": "Inside",
@@ -792,7 +800,7 @@ export function stylePropertyLabel(field: 'fills' | 'strokes' | 'effects', index
   if (locale !== 'en') return `${titles[field]} ${index + 1}${suffix}`
   const details: Record<string, string> = {
     '颜色': 'color', '不透明度 %': 'opacity %', '混合模式': 'blend mode', '渐变角度': 'gradient angle',
-    '图片适配': 'image fit', '粗细': 'width', '位置': 'position', '端点': 'cap', '连接': 'join',
+    '图片适配': 'image fit', '粗细': 'width', '四边': 'sides', '上边粗细': 'top width', '右边粗细': 'right width', '下边粗细': 'bottom width', '左边粗细': 'left width', '位置': 'position', '端点': 'cap', '连接': 'join',
     '模糊': 'blur', '阴影颜色': 'shadow color', '偏移 X': 'offset X', '偏移 Y': 'offset Y', '扩展': 'spread',
     '强度 %': 'intensity %', '幅度': 'amount', '深度': 'depth', '倒角宽度': 'bevel width',
     '磨砂': 'frost', '折射 %': 'refraction %', '色散 %': 'dispersion %', '光线角度': 'light angle', '照明 %': 'light intensity',

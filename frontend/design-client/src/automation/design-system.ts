@@ -6,7 +6,7 @@ import {
   type DesignSystem, type VariableValue,
 } from '../design-system'
 import {
-  container, defaultTextStyle, node, uid, validateDocument,
+  container, defaultTextStyle, INDIVIDUAL_STROKE_SCHEMA, node, supportsIndividualStrokes, uid, validateDocument,
   type ComponentProperty, type DesignDocument, type DesignNode,
 } from '../model'
 import { validColor } from '../color'
@@ -187,7 +187,7 @@ function validateSample(d: DesignDocument, sample: DesignNode) {
   delete n.component; delete n.componentSet; delete n.instance; delete n.instanceOrigin
   delete n.variableModes; delete n.bindings; delete n.styleRefs; delete n.sketchLayerStyleOverridden
   validateDocument({
-    id: d.id, name: d.name, schemaVersion: Math.max(15,d.schemaVersion) as DesignDocument['schemaVersion'], fonts: d.fonts, colorManagement: d.colorManagement,
+    id: d.id, name: d.name, schemaVersion: Math.max(INDIVIDUAL_STROKE_SCHEMA, d.schemaVersion) as DesignDocument['schemaVersion'], fonts: d.fonts, colorManagement: d.colorManagement,
     rasterProfile: d.rasterProfile,
     pages: [{ ...d.pages[0], children: [n.id], guides: undefined }], nodes: { [n.id]: n },
   })
@@ -578,6 +578,7 @@ export const designSystemExtensions: AutomationExtension[] = [
     const n = instance(d, p.nodeId), path = key(p.targetKey, 'targetKey'), values = object(p.values, 'values')
     if (n.instanceOrigin) throw new Error('Set overrides on the outer owning instance')
     validateOverride(d, n, path, values)
+    if (Object.hasOwn(values, 'strokeWeights') && d.schemaVersion < INDIVIDUAL_STROKE_SCHEMA) d.schemaVersion = INDIVIDUAL_STROKE_SCHEMA
     Components.setOverride(d, n.id, path, values); return { id: n.id, targetKey: path }
   }),
   extension('component.clearOverride', 'Remove selected fields or all overrides for a template key.', { nodeId: str, targetKey: str, fields: ids }, ['nodeId', 'targetKey'], true, (d, p) => {
@@ -724,6 +725,10 @@ export const designSystemExtensions: AutomationExtension[] = [
     if (path.startsWith('layout.') && !n.layout) throw new Error('Binding requires an existing layout')
     if (path.startsWith('sizing.') && !n.sizing) throw new Error('Binding requires sizing')
     if (/^strokes\.(?:[0-9]|1[0-5])\.(?:width|paint\.color)$/.test(path) && !n.strokes[Number(path.split('.')[1])]) throw new Error('Binding stroke index does not exist')
+    if (/^strokeWeights\.[0-3]$/.test(path)) {
+      if (!supportsIndividualStrokes(n)) throw new Error('Individual stroke weights require a rectangle, frame, or section without a vector network')
+      if (d.schemaVersion < INDIVIDUAL_STROKE_SCHEMA) d.schemaVersion = INDIVIDUAL_STROKE_SCHEMA
+    }
     if (path === 'text' && n.kind !== 'text') throw new Error('Text binding requires a text node')
     if (path.startsWith('textStyle.') && n.kind !== 'text') throw new Error('Text-style binding requires a text node')
     if (path.startsWith('textStyle.') && !n.textStyle) n.textStyle = defaultTextStyle()

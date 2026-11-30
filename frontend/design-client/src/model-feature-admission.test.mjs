@@ -237,9 +237,57 @@ test('progressive layer and backdrop blur settings require schema 9 and preserve
 test('the correspondence names the canonical Rust feature and transform predicates', () => {
   const read = file => readFileSync(new URL(file, import.meta.url), 'utf8')
   const scene = read('../../../design-studio/crates/design-kernel/src/scene.rs')
+  const individualStroke = read('../../../design-studio/crates/design-kernel/src/individual_stroke.rs')
   const animation = read('../../../design-studio/crates/design-kernel/src/animation.rs')
   const math = read('../../../design-studio/crates/design-kernel/src/math.rs')
-  for (const term of ['pub fn requires_schema4', 'self.mask_type.is_some()', '!self.bindings.is_empty()', '!self.style_refs.is_empty()', 'p.transform.is_some()', '"angular" | "diamond"', '"Material parameters require schema 5"', '"Material styles require schema 5"']) assert.ok(scene.includes(term), term)
+  for (const term of ['pub fn requires_schema4', 'self.mask_type.is_some()', '!self.bindings.is_empty()', '!self.style_refs.is_empty()', 'p.transform.is_some()', '"angular" | "diamond"', '"Material parameters require schema 5"', '"Material styles require schema 5"', 'pub fn requires_schema38']) assert.ok(scene.includes(term), term)
+  for (const term of ['pub const INDIVIDUAL_STROKE_SCHEMA: u32 = 38', '"Individual stroke weights require document schema 38"']) assert.ok(individualStroke.includes(term), term)
   assert.match(animation, /doc\.schema_version < 5/)
   assert.match(math, /d\.abs\(\) < 1e-12/)
+})
+
+test('individual per-side stroke weights require schema 38 and rectangular/container targets', () => {
+  for (const kind of ['rectangle', 'frame', 'section']) {
+    const { document, shape } = fixture(37, kind)
+    shape.strokes = [stroke()]
+    shape.strokeWeights = [0, 0, 1, 0]
+    assert.throws(() => validateDocument(document), /设计文件版本 38/)
+    document.schemaVersion = 38
+    assert.equal(validateDocument(document), document)
+  }
+  // Variable bindings on strokeWeights.* and instance overrides also require schema 38
+  {
+    const { document, shape } = fixture(37, 'rectangle')
+    document.designSystem = system()
+    document.designSystem.collections.c = { name: 'C', modes: ['day'], defaultMode: 'day' }
+    document.designSystem.variables.v = { name: 'Bottom', collection: 'c', kind: 'number', values: { day: 1 } }
+    shape.strokes = [stroke()]
+    shape.bindings = { 'strokeWeights.2': 'v' }
+    assert.throws(() => validateDocument(document), /设计文件版本 38/)
+    document.schemaVersion = 38
+    assert.equal(validateDocument(document), document)
+  }
+  {
+    const { document, shape } = fixture(37, 'frame')
+    const main = node('frame')
+    main.component = { variants: {}, properties: {} }
+    document.nodes[main.id] = main
+    document.pages[0].children.push(main.id)
+    shape.instance = { componentId: main.id, overrides: { $root: { strokeWeights: [1, 2, 3, 4] } }, propertyValues: {} }
+    assert.throws(() => validateDocument(document), /设计文件版本 38/)
+    document.schemaVersion = 38
+    assert.equal(validateDocument(document), document)
+  }
+  // Reject non-rectangular shapes and out-of-range weights
+  for (const invalidKind of ['ellipse', 'polygon', 'star', 'line', 'vector', 'text']) {
+    const { document, shape } = fixture(38, invalidKind)
+    if (invalidKind === 'text') shape.text = 'A'
+    shape.strokeWeights = [1, 0, 1, 0]
+    assert.throws(() => validateDocument(document), /独立四边描边参数无效/)
+  }
+  for (const bad of [[1, 2, 3], [1, 2, 3, 4, 5], [-1, 0, 0, 0], [0, 10001, 0, 0], [NaN, 0, 0, 0]]) {
+    const { document, shape } = fixture(38, 'rectangle')
+    shape.strokeWeights = bad
+    assert.throws(() => validateDocument(document), /独立四边描边参数无效/)
+  }
 })

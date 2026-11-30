@@ -229,6 +229,7 @@ pub const FIELDS: &[&str] = &[
     "opacity",
     "fills",
     "strokes",
+    "strokeWeights",
     "effects",
     "radii",
     "smoothing",
@@ -342,6 +343,18 @@ fn validate_instance(d: &Document, i: &Instance) -> Result<(), String> {
             }
             if field == "propertyValues" && value.as_object().is_none_or(|m| m.len() > 256) {
                 return Err("Invalid nested property values".into());
+            }
+            if field == "strokeWeights"
+                && !value.is_null()
+                && value.as_array().is_none_or(|ws| {
+                    ws.len() != 4
+                        || ws.iter().any(|w| {
+                            w.as_f64()
+                                .is_none_or(|v| !v.is_finite() || !(0. ..=10000.).contains(&v))
+                        })
+                })
+            {
+                return Err("Invalid individual stroke weights override".into());
             }
         }
     }

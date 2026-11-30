@@ -93,7 +93,7 @@ fn world_entry(doc:&Document,n:&Node,m:Transform,absolute:Transform,depth:u32,fo
     // encloses that clamp for every admitted camera scale >= 1e-3.
     let scale=mul(frobenius,1.+gamma(depth)).max(0.001);
     // Same conservative stroke support as the existing leaf preparation guard.
-    let stroke=n.strokes.iter().filter(|s|s.visible).map(crate::stroke::maximum_width).fold(0.,f64::max);
+    let stroke=n.strokes.iter().filter(|s|s.visible).map(|s|crate::individual_stroke::node_max_stroke_width(n,s)).fold(0.,f64::max);
     // Init 4, and allowance_scale returns 4 unless a miter is sharper, so the
     // common path stays mul(mul(width, 4), scale).
     let allowance=n.strokes.iter().filter(|s|s.visible).map(crate::stroke::allowance_scale).fold(4.,f64::max);

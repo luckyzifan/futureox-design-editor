@@ -168,7 +168,7 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
         if let Some(bounds) = crate::geometry_support::leaf_control_bounds(n,matrix) {
             let halo = n.effect_outset(scale);
             let stroke = n.strokes.iter().filter(|s|s.visible)
-                .map(|s|stroke::maximum_width(s)*stroke::allowance_scale(s)*scale).fold(0.,f64::max);
+                .map(|s|crate::individual_stroke::node_max_stroke_width(n,s)*stroke::allowance_scale(s)*scale).fold(0.,f64::max);
             if halo.is_finite() && halo.ceil() <= 16_000_000. && stroke.is_finite() {
                 let padding=(halo.ceil() as i32).saturating_add(stroke.ceil() as i32).saturating_add(2);
                 if bounds.expand(padding).intersect(guard).empty() {
@@ -189,7 +189,7 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
     {
         if let Some(bounds) = crate::geometry_support::primitive_device_box(n, matrix) {
             let stroke = n.strokes.iter().filter(|s| s.visible)
-                .map(|s| stroke::maximum_width(s) * stroke::allowance_scale(s) * scale).fold(0., f64::max);
+                .map(|s| crate::individual_stroke::node_max_stroke_width(n, s) * stroke::allowance_scale(s) * scale).fold(0., f64::max);
             if stroke.is_finite() {
                 let padding = (stroke.ceil() as i32).saturating_add(2);
                 // Descendant effects can extend past the clip by their own
@@ -215,7 +215,7 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
     {
         let (fill, stroke_path) = n.paths()?;
         let padding = (n.strokes.iter().filter(|s| s.visible)
-            .map(|s| stroke::maximum_width(s) * stroke::allowance_scale(s) * scale).fold(0., f64::max)).ceil() as i32;
+            .map(|s| crate::individual_stroke::node_max_stroke_width(n, s) * stroke::allowance_scale(s) * scale).fold(0., f64::max)).ceil() as i32;
         let bound = fill.control_bounds(matrix).union(stroke_path.control_bounds(matrix))
             .expand(padding.saturating_add(2));
         if bound.intersect(guard).empty() {
@@ -251,7 +251,7 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
             n.strokes
                 .iter()
                 .filter(|s| s.visible)
-                .map(|s| stroke::maximum_width(s) * stroke::allowance_scale(s) * scale)
+                .map(|s| crate::individual_stroke::node_max_stroke_width(n, s) * stroke::allowance_scale(s) * scale)
                 .fold(0., f64::max)
                 .ceil() as i32,
         )
@@ -328,6 +328,18 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
         );
         bound=bound.union(stroke_bounds);stroke_program_bounds.push(stroke_bounds.expand(1));
         strokes.push(Arc::new(outline));
+    }
+    if crate::individual_stroke::active_weights(n).is_some() && !n.strokes.is_empty() {
+        crate::individual_stroke::prepare_device_strokes(
+            n,
+            matrix,
+            scale,
+            compatible,
+            &fill,
+            &mut bound,
+            &mut strokes,
+            &mut stroke_program_bounds,
+        )?;
     }
     let fill_bounds = crate::bounds::path_bounds(fill_path, matrix);
     let own = bound;
