@@ -499,7 +499,15 @@ fn sketch_fixed_unpinned_axes(doc: &Document, node: &Node) -> [bool; 2] {
 /// Select a bounded Sketch resize rule only for an unchanged source axis.
 /// A modern field takes precedence even when its value has to stay opaque.
 pub(crate) fn sketch_resize_axes(doc: &Document, node: &Node, use_master_source: bool) -> [Option<u8>; 2] {
-    let Some(constraints) = node.constraints.as_ref().filter(|_| has_standard_sketch_resize_geometry(node)) else {
+    // Identity frames use the translation directly. A rigid rotation or flip
+    // still has a frame; bits 3 and 6 must pin that frame instead of falling
+    // through to whole-axis scale of the baked translation.
+    let standard = has_standard_sketch_resize_geometry(node);
+    let rigid = !standard
+        && !node.constrain_proportions
+        && node.transform.0[..4] != [1., 0., 0., 1.]
+        && crate::sketch::geometry::frame_placement(node.transform, node.width, node.height).is_some();
+    let Some(constraints) = node.constraints.as_ref().filter(|_| standard || rigid) else {
         return [None; 2];
     };
     let [fixed_x, fixed_y] = sketch_fixed_unpinned_axes(doc, node);
