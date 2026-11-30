@@ -201,7 +201,7 @@ export interface DesktopBridge {
   setInterfaceMode?(mode: 'figma' | 'sketch'): Promise<DesktopResult>
   setFigmaKeyboardLayout?(layout: import('./interface-preference').FigmaKeyboardLayout): Promise<DesktopResult>
   rendererReady?(): Promise<DesktopResult>
-  performTextCommand?(command: 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'selectAll'): Promise<DesktopResult>
+  performTextCommand?(command: 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'delete' | 'selectAll'): Promise<DesktopResult>
   readonly fonts?: {
     list(): Promise<DesktopResult<{ fonts: DesktopFont[]; truncated: boolean; skippedCollections: number }>>
     read(request: { id: string }): Promise<DesktopResult<DesktopFontData>>

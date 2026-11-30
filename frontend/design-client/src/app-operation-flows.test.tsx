@@ -2082,12 +2082,12 @@ test('native undo finalizes only the owned keyboard nudge, while modal text comm
   await act(async () => button('设置').click())
   const input = document.querySelector<HTMLInputElement>('.nudge-settings input')!
   await act(async () => input.focus())
-  for (const name of ['copy', 'cut', 'paste', 'select-all', 'undo', 'redo']) await act(async () => command(name))
-  expect(performTextCommand.mock.calls.map(args => args[0])).toEqual(['copy', 'cut', 'paste', 'selectAll', 'undo', 'redo'])
+  for (const name of ['copy', 'cut', 'paste', 'delete', 'select-all', 'undo', 'redo']) await act(async () => command(name))
+  expect(performTextCommand.mock.calls.map(args => args[0])).toEqual(['copy', 'cut', 'paste', 'delete', 'selectAll', 'undo', 'redo'])
   await act(async () => command('save')); expect(save).not.toHaveBeenCalled(); expect(editor!.state.doc).toEqual(before)
   await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="关闭设置"]')!.focus())
   await act(async () => { command('delete'); command('copy') }); expect(editor!.state.doc).toEqual(before)
-  expect(performTextCommand).toHaveBeenCalledTimes(6)
+  expect(performTextCommand).toHaveBeenCalledTimes(7)
 })
 
 test('mounted App workspace rail preserves section on pending-input veto, busy state and active interaction', async () => {

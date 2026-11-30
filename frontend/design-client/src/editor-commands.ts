@@ -122,10 +122,10 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
   // Resolve focused text ownership before any document boundary. Native menus
   // must still copy/paste/select invalid or composing drafts without committing
   // them. Read-only controls retain the native text command's own semantics.
-  if (editable && ['undo','redo','cut','copy','paste','selectAll'].includes(textCommand) && !(command === 'undo' && ownsPropertyPopover)) {
+  if (editable && ['undo','redo','cut','copy','paste','delete','selectAll'].includes(textCommand) && !(command === 'undo' && ownsPropertyPopover)) {
     const native = desktopBridge()?.performTextCommand
     try {
-      if (native) await native(textCommand as 'undo'|'redo'|'cut'|'copy'|'paste'|'selectAll')
+      if (native) await native(textCommand as 'undo'|'redo'|'cut'|'copy'|'paste'|'delete'|'selectAll')
       else if (!document.execCommand(textCommand)) { action.result(ActionOutcome.rejected, ActionReason.validation); return }
       action.result(ActionOutcome.observed, ActionReason.editingText)
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); editor.notify(String(error)) }
