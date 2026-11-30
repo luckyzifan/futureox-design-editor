@@ -15,7 +15,7 @@ import type { Editor } from './engine'
 import { desktopBridge } from './desktop'
 import { assertClipboardSize as assertSize, CLIPBOARD_TEXT_PREFIX as TEXT_PREFIX, readEditorClipboard as readClipboard, writeWebGraphClipboard } from './clipboard-adapter'
 import { commitPendingEdits } from './pending-edits'
-import { blank, defaultSizing, node, paint, container, type Bounds, type DesignNode, type DesignDocument, type Point } from './model'
+import { blank, defaultSizing, defaultTextStyle, node, paint, container, type Bounds, type DesignNode, type DesignDocument, type Point } from './model'
 import { clearStyleStack } from './style-stack'
 import { lockedSelectionIds, sketchSelectionCommands } from './canvas-menu-model'
 import { fitBounds, fitSelectedBounds, zoomAt, zoomStep } from './canvas-camera'
@@ -235,6 +235,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       const content = await readClipboard()
       if (!current()) throw new Error('读取剪贴板期间设计已变化，请重新粘贴')
       let normalized: string | undefined
+      let pastedPlainText: { width: number; height: number } | undefined
       if (content) {
         if(content.text?.startsWith(PROPERTY_PREFIX)){
           if (command === 'paste-over-selection') throw Error('覆盖粘贴需要图层、图片或文字内容，不支持属性剪贴板')
@@ -261,6 +262,12 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         } else if (content.text) {
           assertSize(content.text)
           const doc = blank('粘贴的文字'), n = node('text', 0, 0, 240, 32)
+          if (interfacePreference.getSnapshot().uiMode === 'figma') {
+            n.fontSize = 12
+            n.fills[0].color = '#000000'
+            n.textStyle = { ...defaultTextStyle(), lineHeightAuto: true }
+            pastedPlainText = { width: n.width, height: n.height }
+          }
           n.text = content.text; doc.nodes[n.id] = n; doc.pages[0].children.push(n.id); normalized = packet(doc)
         } else if (command === 'paste-here' || command === 'paste-to-replace') {
           action.result(ActionOutcome.rejected, ActionReason.validation)
@@ -278,6 +285,22 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         return
       }
       if (normalized) editor.importClipboard(normalized)
+      if (command === 'paste' && pastedPlainText && !editor.topSelection().length) {
+        const point = options.worldPoint && Number.isFinite(options.worldPoint.x) && Number.isFinite(options.worldPoint.y)
+          ? options.worldPoint
+          : (() => {
+            const host = typeof document === 'undefined' ? null : document.querySelector('[data-testid=canvas]')
+            const width = host?.clientWidth || 800, height = host?.clientHeight || 600
+            const view = editor.flushPendingView()
+            const zoom = Number.isFinite(view.zoom) && view.zoom > 0 ? view.zoom : 1
+            return {
+              x: Math.round((width / 2 - view.x) / zoom - pastedPlainText.width / 2),
+              y: Math.round((height / 2 - view.y) / zoom - pastedPlainText.height / 2),
+            }
+          })()
+        editor.paste(false, point)
+        return
+      }
       if(command==='paste' || command==='paste-to-replace') editor.pasteToSelection(command==='paste-to-replace')
       else if (command === 'paste-in-place' && interfacePreference.getSnapshot().uiMode === 'sketch') editor.pasteToSelection(false, true)
       else editor.paste(command === 'paste-in-place', command === 'paste-here' ? options.worldPoint : undefined)
