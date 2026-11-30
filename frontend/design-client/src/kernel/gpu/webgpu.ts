@@ -3190,6 +3190,10 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
   densePathOffset(first:number){return this.programOffsets?this.programOffsets.get(first):first}
   get sourceLayersReady(){return this.modePipelines.has(SOURCE_LAYER_MODE)}
   private sourceLayersFailed=false
+  private sourceLayerShader?: GPUShaderModule
+  private sourceLayerPairPipeline?: GPURenderPipeline
+  private sourceLayerPairFailed=false
+  get sourceLayerPairsReady(){return !!this.sourceLayerPairPipeline}
   async prepareSourceLayers(){
     if(this.sourceLayersReady||this.sourceLayersFailed||!this.managed||this.displayMath||this.hdr)return
     const device=this.device
@@ -3202,11 +3206,80 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         const pipeline=await device.createRenderPipelineAsync({layout:device.createPipelineLayout({bindGroupLayouts:[this.layout]}),
           vertex:{module,entryPoint:'quad'},fragment:{module,entryPoint,targets:[{format:this.layerFormat}]},primitive:{topology:'triangle-list'}})
         this.assertPipelinePublicationOwner(device);this.modePipelines.set(mode,pipeline)
+        if(mode===SOURCE_LAYER_MODE)this.sourceLayerShader=module
       })
     }
     try{await this.pipelines.prepare(['source-layer','source-image-layer'])}catch(error){
       this.assertPipelinePublicationOwner(device);this.sourceLayersFailed=true
     }
+    if(this.sourceLayersReady)await this.prepareSourceLayerPairs()
+  }
+  private async prepareSourceLayerPairs(){
+    if(import.meta.env.VITE_DESIGN_SOURCE_LAYER_PHASE_PAIRS==='0'||this.sourceLayerPairPipeline||this.sourceLayerPairFailed||
+      !this.sourceLayerShader||this.timingQueries||this.layerFormat!=='rgba32float'||
+      this.device.limits.maxColorAttachments<2||this.device.limits.maxColorAttachmentBytesPerSample<32)return
+    const device=this.device,module=this.sourceLayerShader
+    this.pipelines.register('source-layer-pair',async()=>{
+      const pipeline=await device.createRenderPipelineAsync({
+        layout:device.createPipelineLayout({bindGroupLayouts:[this.layout]}),
+        vertex:{module,entryPoint:'quad'},
+        fragment:{module,entryPoint:'sourceLayerPair',targets:[{format:'rgba32float'},{format:'rgba32float'}]},
+        primitive:{topology:'triangle-list'},
+      })
+      this.assertPipelinePublicationOwner(device)
+      this.sourceLayerPairPipeline=pipeline
+    })
+    try{await this.pipelines.prepare(['source-layer-pair'])}
+    catch{this.assertPipelinePublicationOwner(device);this.sourceLayerPairFailed=true}
+  }
+  /** Evaluate two consecutive sample phases of a phase-independent source-layer
+   * batch in one MRT pass. Each attachment keeps its own exact RGBA32F output. */
+  drawSourceLayerPair(targets: readonly [Texture,Texture], inputs: readonly [Texture,Texture], u: Float32Array) {
+    if (!this.sourceLayerPairPipeline || !this.curves || !this.blank || this.lost || this.disposed ||
+        targets[0].resource === targets[1].resource || u.length !== 256 ||
+        u[16] !== SOURCE_LAYER_MODE || !Number.isInteger(u[17]) || u[17] < 1 || u[18] !== 0 ||
+        (u[20] !== 0 && u[20] !== 2)) return false
+    // Validate layer layout and ensure no soft-shadow texture reads (h.w > 0)
+    // or non-solid gradient brushes enter the phase-paired pass.
+    let base = 5
+    for (let layer = 0; layer < u[17]; layer++) {
+      const hdr = base * 4
+      if (hdr + 4 > 224) return false
+      const brushesEnd = u[hdr + 2], end = u[hdr + 3]
+      if (!Number.isInteger(brushesEnd) || !Number.isInteger(end) || brushesEnd < 9 || end < brushesEnd ||
+          (brushesEnd - 9) % 3 !== 0 || (end - brushesEnd) % 3 !== 0 || base + end - 5 > 56) return false
+      for (let at = 9; at < brushesEnd; ) {
+        const bh = (base + at - 5) * 4
+        if (bh + 8 > 224 || u[bh + 6] !== 0) return false
+        at += 3
+      }
+      for (let at = brushesEnd; at < end; at += 3) {
+        const sh = (base + at - 5) * 4
+        if (sh + 4 > 224 || u[sh + 3] > 0) return false
+      }
+      base += end - 5
+    }
+    for (const target of targets) {
+      const texture = target.resource as GPUTexture, creation = this.byteTentTextures.get(target)
+      if (!this.textures.has(target) || !creation || creation.resource !== texture || creation.format !== 'rgba32float' ||
+          target.binaryCoverage || target.scalarCoverage || target.width !== u[2] || target.height !== u[3] ||
+          texture.width !== u[2] || texture.height !== u[3] || texture.format !== 'rgba32float' ||
+          inputs.some(input => input.resource === texture)) return false
+    }
+    if (inputs.some(t => !this.textures.has(t) || (t.resource as GPUTexture).format !== 'rgba32float')) return false
+    this.closeOver()
+    for (const target of targets) this.invalidateTextureCertificates(target)
+    const bind = this.bind(u, [inputs[0], this.blank, inputs[1]])
+    const pass = this.encoder.beginRenderPass({colorAttachments: targets.map(t => ({
+      view: this.bindingCache.view(t.resource as GPUTexture), loadOp: 'clear' as const, storeOp: 'store' as const, clearValue: [0, 0, 0, 0],
+    }))})
+    pass.setPipeline(this.sourceLayerPairPipeline)
+    pass.setBindGroup(0, bind.group, bind.offsets)
+    pass.draw(3)
+    pass.end()
+    this.noteDraw(SOURCE_LAYER_MODE, 1, 2 * u[2] * u[3])
+    this.triangles++
+    return true
   }
   get sourceImageLayersReady(){return this.modePipelines.has(SOURCE_IMAGE_LAYER_MODE)}
   sourceProgramOffset(path:PathMesh){return path.area&&(this.programOffsets?this.programOffsets.get(path.area.first):path.area.first)}
@@ -4209,6 +4282,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
   /** Full synchronous teardown: reclaim every resource and destroy the device. */
   private destroyDeviceNow() {
     this.densePairPipeline=undefined;this.denseShader=undefined
+    this.sourceLayerPairPipeline=undefined;this.sourceLayerShader=undefined
     this.terminal = true
     recordDeviceLifecycle(this, deviceLifecyclePhase.disposed, this.lifecycleFields())
     this.boxPrefix?.release();this.boxPrefix=undefined

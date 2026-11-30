@@ -52,11 +52,8 @@ fn soft(tex:texture_2d<f32>,p:vec2<f32>,r:vec4<f32>)->f32{
  let q=vec2<i32>(floor(p));let k=fract(p);
  return mix(mix(alphaAt(tex,q,r),alphaAt(tex,q+vec2<i32>(1,0),r),k.x),mix(alphaAt(tex,q+vec2<i32>(0,1),r),alphaAt(tex,q+vec2<i32>(1),r),k.x),k.y);
 }
-@fragment fn fragment(@builtin(position) pos:vec4<f32>)->@location(0)vec4<f32>{
- let p=vec2<i32>(floor(pos.xy))+vec2<i32>(params.values[0].xy);let phase=u32(params.values[5].x);
- let r=params.values[1];var back=vec4<f32>(0.);
- if(inside(p,r)){back=textureLoad(dst,min(p-vec2<i32>(r.xy),vec2<i32>(textureDimensions(dst))-1),0);}
- if(params.values[4].z>0.&&alphaAt(soft1,p,params.values[2])==0.){return back;}
+fn evalSourceLayer(p:vec2<i32>,phase:u32,startBack:vec4<f32>)->vec4<f32>{
+ var back=startBack;
  nodeBase=5u;
  for(var layer=0u;layer<u32(params.values[4].y);layer++){
  let end=u32(word(5u).w);
@@ -72,6 +69,28 @@ fn soft(tex:texture_2d<f32>,p:vec2<f32>,r:vec4<f32>)->f32{
  }
  back=over(back,value*word(5u).y);nodeBase+=end-5u;
  }return back;
+}
+@fragment fn fragment(@builtin(position) pos:vec4<f32>)->@location(0)vec4<f32>{
+ let p=vec2<i32>(floor(pos.xy))+vec2<i32>(params.values[0].xy);let phase=u32(params.values[5].x);
+ let r=params.values[1];var back=vec4<f32>(0.);
+ if(inside(p,r)){back=textureLoad(dst,min(p-vec2<i32>(r.xy),vec2<i32>(textureDimensions(dst))-1),0);}
+ if(params.values[4].z>0.&&alphaAt(soft1,p,params.values[2])==0.){return back;}
+ return evalSourceLayer(p,phase,back);
+}
+struct SourceLayerPair {
+ @location(0) first:vec4<f32>,
+ @location(1) second:vec4<f32>,
+}
+// Phase-independent solid/sharp-shadow source layers evaluate two consecutive
+// sample phases in one pass. soft2 carries the second phase's backdrop since
+// no soft shadow fields or clip texture are bound on this path.
+@fragment fn sourceLayerPair(@builtin(position) pos:vec4<f32>)->SourceLayerPair{
+ let p=vec2<i32>(floor(pos.xy))+vec2<i32>(params.values[0].xy);let phase=u32(params.values[5].x);
+ let r0=params.values[1];let r1=params.values[3];
+ var back0=vec4<f32>(0.);var back1=vec4<f32>(0.);
+ if(inside(p,r0)){back0=textureLoad(dst,min(p-vec2<i32>(r0.xy),vec2<i32>(textureDimensions(dst))-1),0);}
+ if(inside(p,r1)){back1=textureLoad(soft2,min(p-vec2<i32>(r1.xy),vec2<i32>(textureDimensions(soft2))-1),0);}
+ return SourceLayerPair(evalSourceLayer(p,phase,back0),evalSourceLayer(p,phase+1u,back1));
 }`
 
 
