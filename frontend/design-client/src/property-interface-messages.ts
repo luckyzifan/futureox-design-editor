@@ -204,6 +204,25 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "混合表示数值不同。输入后会同时应用于所选图层。": "Mixed means the values differ. Entering a value applies it to all selected layers.",
   "混合": "Mixed",
   "穿透": "Pass through",
+  "正常": "Normal",
+  "正片叠底": "Multiply",
+  "滤色": "Screen",
+  "叠加": "Overlay",
+  "变暗": "Darken",
+  "变亮": "Lighten",
+  "颜色减淡": "Color dodge",
+  "颜色加深": "Color burn",
+  "强光": "Hard light",
+  "柔光": "Soft light",
+  "差值": "Difference",
+  "色相": "Hue",
+  "饱和度": "Saturation",
+  "明度": "Luminosity",
+  "线性加深": "Linear burn",
+  "线性减淡": "Linear dodge",
+  "联集": "Union",
+  "减去": "Subtract",
+  "相交": "Intersect",
   "智能选择": "Smart selection",
   "多选文字": "Multi-selection text",
   "排版": "Typography",
@@ -724,6 +743,45 @@ const enText = (source: string) => translateProperty(source, 'en')
 export function usePropertyText() {
   const { locale } = useInterfacePreferences()
   return { locale, tr: locale === 'en' ? enText : zhText }
+}
+
+const blendModeLabels: Readonly<Record<string, readonly [zh: string, en: string]>> = Object.freeze({
+  'pass-through': ['穿透', 'Pass through'],
+  normal: ['正常', 'Normal'],
+  multiply: ['正片叠底', 'Multiply'],
+  screen: ['滤色', 'Screen'],
+  overlay: ['叠加', 'Overlay'],
+  darken: ['变暗', 'Darken'],
+  lighten: ['变亮', 'Lighten'],
+  'color-dodge': ['颜色减淡', 'Color dodge'],
+  'color-burn': ['颜色加深', 'Color burn'],
+  'hard-light': ['强光', 'Hard light'],
+  'soft-light': ['柔光', 'Soft light'],
+  difference: ['差值', 'Difference'],
+  exclusion: ['排除', 'Exclusion'],
+  hue: ['色相', 'Hue'],
+  saturation: ['饱和度', 'Saturation'],
+  color: ['颜色', 'Color'],
+  luminosity: ['明度', 'Luminosity'],
+  'linear-burn': ['线性加深', 'Linear burn'],
+  'linear-dodge': ['线性减淡', 'Linear dodge'],
+})
+
+const booleanOperationLabels: Readonly<Record<string, readonly [zh: string, en: string]>> = Object.freeze({
+  union: ['联集', 'Union'],
+  subtract: ['减去', 'Subtract'],
+  intersect: ['相交', 'Intersect'],
+  exclude: ['排除', 'Exclude'],
+})
+
+export function blendModeLabel(mode: string, locale: InterfaceLocale) {
+  const pair = blendModeLabels[mode]
+  return pair ? pair[locale === 'en' ? 1 : 0] : mode
+}
+
+export function booleanOperationLabel(op: string, locale: InterfaceLocale) {
+  const pair = booleanOperationLabels[op]
+  return pair ? pair[locale === 'en' ? 1 : 0] : op
 }
 export function propertyOwnerLabel(name: string, locale: InterfaceLocale) { return locale === 'en' ? `Properties for ${name}` : `${name} 属性` }
 export function propertyLayerCount(count: number, locale: InterfaceLocale) { return locale === 'en' ? `${count} ${count === 1 ? 'layer' : 'layers'}` : `${count} 个图层` }

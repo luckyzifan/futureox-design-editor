@@ -20,6 +20,8 @@ export function loadRendererTestModule(url, context, nextLoad) {
     const file = new URL(url)
     if (file.search === '?raw') return {format: 'module', shortCircuit: true,
       source: 'export default ' + JSON.stringify(readFileSync(file, 'utf8'))}
+    if (file.pathname.endsWith('.json')) return {format: 'module', shortCircuit: true,
+      source: 'export default ' + JSON.stringify(JSON.parse(readFileSync(file, 'utf8')))}
     if (url.endsWith('.ts')) return {format: 'module', shortCircuit: true,
       source: transform(readFileSync(file, 'utf8'), file.pathname).replaceAll('import.meta.env', '({ DEV: false })')}
   }
