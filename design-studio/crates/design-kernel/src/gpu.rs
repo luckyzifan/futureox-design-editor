@@ -2566,7 +2566,7 @@ impl Compiler<'_> {
                                 paint.fixed_gradient = None;
                             }
                             if matches!(p.kind.as_str(), "linear" | "image")
-                                && let Some(projection) = n.paint_projection
+                                && let Some(projection) = n.copied_paint_projection()
                             {
                                 // The projected contour stays the coverage path.
                                 // Affine gradient planes would recolor that contour

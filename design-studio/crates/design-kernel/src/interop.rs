@@ -10087,7 +10087,8 @@ mod tests {
             value[field] = json!(true);
             let effect: Effect = serde_json::from_value(value).unwrap();
             assert!(effect.sketch_backdrop);
-            assert_eq!(effect.sketch_backdrop_sigma(2.), 12.);
+            // Uniform backdrop sigma is radius * scale * sqrt(2). Radius 6 at 2×.
+            assert_eq!(effect.sketch_backdrop_sigma(2.), 6. * 2. * std::f64::consts::SQRT_2);
             let wire = serde_json::to_value(effect).unwrap();
             assert_eq!(wire["sketchBackdrop"], true);
             assert!(wire.get("sketch_backdrop").is_none());
