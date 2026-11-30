@@ -46,7 +46,7 @@
 
 需要 `get_metadata`、`get_design_context`、`get_screenshot` 等兼容工具时，在 MCP 连接与权限面板选 **复制 Figma 兼容 stdio 配置**。JSON 中的 `futureox_design_figma` 会启动随应用打包的 `figma-cli.mjs`。只有具备编辑权限的连接才会列出 `use_figma`，打开已保存文档还需要工作区写入授权。
 
-HTTP 客户端可从「复制连接详情」取 **原样的 `figmaMcp.url`**，每次请求带 `Authorization: Bearer <本次 token>`。回环监听器以 JSON 响应 MCP POST 请求，GET 事件流返回 `405`。该入口一次服务一个 HTTP 客户端会话，不同客户端可各用独立 stdio。 [Figma 兼容入口的工具和参数](FIGMA_MCP_FACADE.md)
+HTTP 客户端使用「复制连接详情」里的 **原样 `figmaMcp.url`**。这是回环上的 Streamable HTTP：`POST` 返回一条 JSON-RPC，`initialize` 带 `Mcp-Session-Id`，`GET` 且 `Accept` 含 `text/event-stream` 时为该会话打开一条事件流，通知和客户端 JSON-RPC 响应返回 `202`，`DELETE` 结束会话。可以不带 `Authorization`；如果带了，必须是 `Authorization: Bearer <本次 token>`，否则 `401`。临时导出 URL 仍然要这枚 token。端口是启用时分配的回环端口，不是 3845，除非设置了 `FUTUREOX_DESIGN_HTTP_PORT`。这不是官方 Figma MCP。同一授权最多八个 HTTP 会话。 [Figma 兼容入口的工具和参数](FIGMA_MCP_FACADE.md)
 
 ## 包内位置和排错
 

@@ -111,12 +111,13 @@ export function attachFigmaMcp(bridge, start) {
   }
 }
 
-export async function startDesktopFigmaMcp(config, resourcesPath) {
-  const { startLoopbackFigmaMcp } = await import(pathToFileURL(desktopMcpPaths(resourcesPath).http).href)
-  return startLoopbackFigmaMcp({
+export async function startDesktopFigmaMcp(config, resourcesPath, env = process.env) {
+  const http = await import(pathToFileURL(desktopMcpPaths(resourcesPath).http).href)
+  return http.startLoopbackFigmaMcp({
     endpoint: config.endpoint,
     sessionId: config.sessionId,
     token: config.token,
     connectTimeoutMs: 2000,
+    port: http.loopbackHttpPort(env.FUTUREOX_DESIGN_HTTP_PORT),
   })
 }

@@ -28,6 +28,36 @@ function authorized(header, token) {
   return presented.length === expected.length && timingSafeEqual(presented, expected)
 }
 
+function authorizationDecision(header, token) {
+  if (header === undefined) return 'absent'
+  return authorized(header, token) ? 'match' : 'reject'
+}
+
+/** Explicit listener port. Empty means ephemeral. This does not default to 3845. */
+export function loopbackHttpPort(value) {
+  if (value === undefined || value === null || value === '') return 0
+  const text = typeof value === 'number' ? String(value) : value
+  if (typeof text !== 'string' || !/^\d+$/.test(text)) throw new TypeError('HTTP port must be an integer from 0 to 65535')
+  const port = Number(text)
+  if (port > 65535) throw new TypeError('HTTP port must be an integer from 0 to 65535')
+  return port
+}
+
+function jsonRpcClass(message) {
+  if (!message || typeof message !== 'object' || Array.isArray(message) || message.jsonrpc !== '2.0') return 'invalid'
+  if (Object.hasOwn(message, 'method')) {
+    if (typeof message.method !== 'string' || message.method.length === 0) return 'invalid'
+    if (Object.hasOwn(message, 'id') && !isRequestId(message.id)) return 'invalid'
+    return Object.hasOwn(message, 'id') ? 'request' : 'notification'
+  }
+  if (!isRequestId(message.id)) return 'invalid'
+  const hasResult = Object.hasOwn(message, 'result')
+  const hasError = Object.hasOwn(message, 'error')
+  if (hasResult === hasError) return 'invalid'
+  if (hasError && (message.error === null || typeof message.error !== 'object' || Array.isArray(message.error))) return 'invalid'
+  return 'response'
+}
+
 /** One server-initiated MCP event stream. The stream carries JSON-RPC
  * notifications emitted by the per-client server; POST still owns request
  * responses. A second concurrent GET for the same session is refused. */
@@ -175,7 +205,11 @@ async function facadeFromSocket({ endpoint, sessionId, token, connectTimeoutMs, 
 }
 
 /** Loopback Streamable HTTP using JSON responses and per-client MCP sessions.
- * Bind address must be a loopback host. The bearer token is the desktop bridge token.
+ * Bind address must be a loopback host. The desktop bridge token is still required
+ * to start the listener. A client may omit Authorization on POST/GET/DELETE /mcp;
+ * a presented bearer must match. Other paths, including temporary asset URLs, reject
+ * a missing bearer. This is not the official Figma MCP and does not bind port 3845
+ * unless the caller passes that port.
  * GET /mcp opens one text/event-stream per session for server notifications.
  * Host code may inject a pluginBridge ({ run }) so use_figma code reaches the
  * registered QuickJS plugin host; without one the facade keeps its typed
@@ -226,7 +260,10 @@ export async function startLoopbackFigmaMcp({ endpoint, sessionId, token, backen
       response.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Origin is not allowed' } }))
       return
     }
-    if (!authorized(request.headers.authorization, token)) {
+    // Missing Authorization is accepted only on the MCP endpoint. A presented
+    // bearer must still match. Asset URLs and every other path stay locked.
+    const decision = authorizationDecision(request.headers.authorization, token)
+    if (decision === 'reject' || (decision === 'absent' && request.url !== '/mcp')) {
       response.writeHead(401, { 'content-type': 'application/json', 'www-authenticate': 'Bearer' })
       response.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Unauthorized' } }))
       return
@@ -321,9 +358,20 @@ export async function startLoopbackFigmaMcp({ endpoint, sessionId, token, backen
         response.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Invalid JSON' } }))
         return
       }
-      if (!message || message.jsonrpc !== '2.0' || typeof message.method !== 'string'
-        || Object.hasOwn(message, 'id') && !isRequestId(message.id)) {
-        respond(response, 400, rpcError(-32600, 'Expected one JSON-RPC request or notification'))
+      const kind = jsonRpcClass(message)
+      if (kind === 'invalid') {
+        respond(response, 400, rpcError(-32600, 'Expected one JSON-RPC request, notification, or response'))
+        return
+      }
+      if (kind === 'response') {
+        // The listener does not issue server requests. A client response is
+        // accepted so the streamable HTTP handshake can complete, and it is
+        // not dispatched as a tool call.
+        if (!existing) respond(response, 400, rpcError(-32600, 'MCP-Session-Id is required'))
+        else {
+          existing.lastUsed = Date.now()
+          respond(response, 202)
+        }
         return
       }
       if (existing) {
@@ -391,14 +439,32 @@ export async function startLoopbackFigmaMcp({ endpoint, sessionId, token, backen
   }
 }
 
+export function httpLaunchOptions(argv = [], env = process.env) {
+  const rest = []
+  let portArg
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--port') {
+      portArg = argv[i + 1]
+      if (portArg === undefined) throw new TypeError('Use --port 0-65535')
+      i += 1
+      continue
+    }
+    rest.push(argv[i])
+  }
+  const options = parseOptions(rest, env)
+  if (options.help) return options
+  const port = loopbackHttpPort(portArg !== undefined ? portArg : env.FUTUREOX_DESIGN_HTTP_PORT)
+  return { ...options, port }
+}
+
 async function main(argv = process.argv.slice(2)) {
-  const options = parseOptions(argv)
+  const options = httpLaunchOptions(argv)
   if (options.help) {
-    process.stderr.write('Futureox Design Figma-shaped MCP (loopback Streamable HTTP)\nUsage: node src/figma-http.mjs --socket ABSOLUTE_SOCKET_PATH --session SESSION_ID\nToken: FUTUREOX_DESIGN_BRIDGE_TOKEN. The URL is printed to stderr. Clients send Authorization: Bearer <token>.\nPOST sends JSON-RPC; GET with Accept: text/event-stream opens one notification stream per session; DELETE ends it.\nThe desktop app starts this listener when local automation is enabled. Use this command when that listener is unavailable.\n')
+    process.stderr.write('Futureox Design Figma-shaped MCP (loopback Streamable HTTP)\nUsage: node src/figma-http.mjs [--port 0-65535] --socket ABSOLUTE_SOCKET_PATH --session SESSION_ID\nToken: FUTUREOX_DESIGN_BRIDGE_TOKEN. The URL is printed to stderr. The token is not an argument and is not printed.\nAuthorization may be omitted on /mcp. A presented Authorization: Bearer must match the token. Asset URLs still require it.\nPOST sends one JSON-RPC message and returns JSON, or 202 for a notification or client response. GET with Accept: text/event-stream opens one notification stream per session. DELETE ends it.\nThe port is ephemeral unless --port or FUTUREOX_DESIGN_HTTP_PORT is set. This listener does not pretend to be the official Figma MCP.\nThe desktop app starts this listener when local automation is enabled. Use this command when that listener is unavailable.\n')
     return
   }
-  const server = await startLoopbackFigmaMcp({ endpoint: options.endpoint, sessionId: options.sessionId, token: options.token })
-  process.stderr.write(`Futureox Figma MCP listening on ${server.url}\nSend Authorization: Bearer with FUTUREOX_DESIGN_BRIDGE_TOKEN. The token is not printed.\n`)
+  const server = await startLoopbackFigmaMcp({ endpoint: options.endpoint, sessionId: options.sessionId, token: options.token, port: options.port })
+  process.stderr.write(`Futureox Figma MCP listening on ${server.url}\nAuthorization may be omitted. A presented Bearer token must match FUTUREOX_DESIGN_BRIDGE_TOKEN. The token is not printed.\n`)
   await new Promise(resolve => {
     const stop = () => { void server.close().then(resolve) }
     process.once('SIGINT', stop)

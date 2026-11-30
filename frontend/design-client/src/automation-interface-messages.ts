@@ -14,7 +14,7 @@ const phrases = {
   connection: ['本地 MCP 连接', 'Local MCP connection'],
   webOnly: ['Web 版可使用下方编辑 API、检查和导出；本地外部 MCP 连接需要 Electron 桌面版。浏览器页面不监听端口。桌面版启用本地自动化后，会在 127.0.0.1 上提供 Figma 风格 MCP；完整 design_* 目录仍使用原来的 stdio 适配器。', 'The web app can use the editing API, checks and export below. A local MCP connection needs the Electron app. The browser page does not listen on a port. After you enable local automation in the desktop app, a Figma-shaped MCP is available on 127.0.0.1; the full design_* catalog still uses the existing stdio adapter.'],
   figmaMcpUrl: ['Figma 风格 MCP（仅 127.0.0.1）：', 'Figma-shaped MCP (127.0.0.1 only): '],
-  figmaMcpUrlRest: ['。HTTP 请求带上连接配置里的 token，头为 Authorization: Bearer。', '. Send the token from the connection config as Authorization: Bearer.'],
+  figmaMcpUrlRest: ['。可以不带 Authorization；如果带了 Bearer，必须与连接配置里的 token 一致。临时资源 URL 仍要这枚 token。这不是官方 Figma MCP。', '. Authorization may be omitted. A Bearer token, when sent, must match the connection token. Temporary asset URLs still require that token. This is not the official Figma MCP.'],
   figmaMcpUnavailable: ['Figma 风格 HTTP MCP 未启动：', 'Figma-shaped HTTP MCP did not start: '],
   disabled: ['未启用', 'Off'],
   enabled: ['已启用', 'On'],

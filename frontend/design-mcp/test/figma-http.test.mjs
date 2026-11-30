@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { FigmaFacade, fileKeyForDocument } from '../src/figma-facade.mjs'
-import { loopbackAddressAllowed, startLoopbackFigmaMcp } from '../src/figma-http.mjs'
+import { httpLaunchOptions, loopbackAddressAllowed, loopbackHttpPort, startLoopbackFigmaMcp } from '../src/figma-http.mjs'
 
 const token = 'ab'.repeat(16)
 
@@ -54,14 +54,22 @@ async function openClient(url, init = initialize) {
   return headers
 }
 
-test('HTTP server refuses public bind and serves only authorized clients with the negotiated session', async t => {
+test('HTTP server refuses public bind, accepts a missing bearer, and rejects a different one', async t => {
   await assert.rejects(() => startLoopbackFigmaMcp({ backend: facade(), token, host: '0.0.0.0' }), /loopback/)
   const server = await startLoopbackFigmaMcp({ backend: facade(), token, host: '127.0.0.1', port: 0 })
   t.after(() => server.close())
   assert.match(server.url, /^http:\/\/127\.0\.0\.1:\d+\/mcp$/)
-  const anonymous = await post(server.url, { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })
-  assert.equal(anonymous.status, 401)
-  assert.equal(anonymous.headers.get('www-authenticate'), 'Bearer')
+  assert.notEqual(server.port, 3845)
+  const anonymous = await post(server.url, initialize)
+  assert.equal(anonymous.status, 200)
+  assert.equal(anonymous.headers.get('www-authenticate'), null)
+  assert.match(anonymous.headers.get('mcp-session-id'), /^[0-9a-f-]{36}$/)
+  assert.equal((await anonymous.json()).result.serverInfo.name, 'futureox-design')
+  const foreign = await post(server.url, initialize, undefined, { origin: 'https://example.invalid' })
+  assert.equal(foreign.status, 403)
+  const hidden = await fetch(new URL('/assets/' + 'a'.repeat(43), server.url))
+  assert.equal(hidden.status, 401)
+  assert.equal(hidden.headers.get('www-authenticate'), 'Bearer')
   const wrong = await post(server.url, { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }, 'Bearer not-the-token')
   assert.equal(wrong.status, 401)
   const remoteOrigin = await post(server.url, initialize, `Bearer ${token}`, { origin: 'https://example.invalid' })
@@ -283,12 +291,47 @@ test('HTTP use_figma sends plugin code to the injected host bridge and keeps the
   assert.equal(JSON.stringify(blockedResult).includes('PLUGIN_SENTINEL'), false)
 })
 
-test('IPv6 loopback publishes its own reachable URL', async t => {
+test('IPv6 loopback publishes its own reachable URL and still accepts a missing bearer', async t => {
   const server = await startLoopbackFigmaMcp({ backend: facade(), token, host: '::1' })
   t.after(() => server.close())
   assert.match(server.url, /^http:\/\/\[::1\]:\d+\/mcp$/)
-  const response = await fetch(server.url)
-  assert.equal(response.status, 401)
+  const probe = await fetch(server.url)
+  assert.equal(probe.status, 400)
+  const response = await post(server.url, initialize)
+  assert.equal(response.status, 200)
+  assert.ok(response.headers.get('mcp-session-id'))
+})
+
+test('a client JSON-RPC response is accepted with 202 and does not replace another session', async t => {
+  const server = await startLoopbackFigmaMcp({ backend: facade(), token })
+  t.after(() => server.close())
+  const headers = await openClient(server.url)
+  const missing = await post(server.url, { jsonrpc: '2.0', id: 7, result: {} })
+  assert.equal(missing.status, 400)
+  const accepted = await post(server.url, { jsonrpc: '2.0', id: 7, result: {} }, authorization, headers)
+  assert.equal(accepted.status, 202)
+  assert.equal(await accepted.text(), '')
+  const bad = await post(server.url, { jsonrpc: '2.0', id: 8, result: {}, error: { code: -1, message: 'both' } }, authorization, headers)
+  assert.equal(bad.status, 400)
+  const list = await post(server.url, listRequest, authorization, headers)
+  assert.equal(list.status, 200)
+})
+
+test('an occupied explicit port fails instead of moving, and the launcher parses that port', async t => {
+  assert.equal(loopbackHttpPort(undefined), 0)
+  assert.equal(loopbackHttpPort(''), 0)
+  assert.equal(loopbackHttpPort('3845'), 3845)
+  assert.throws(() => loopbackHttpPort('65536'), /0 to 65535/)
+  assert.throws(() => loopbackHttpPort('nope'), /0 to 65535/)
+  const first = await startLoopbackFigmaMcp({ backend: facade(), token, port: 0 })
+  t.after(() => first.close())
+  await assert.rejects(() => startLoopbackFigmaMcp({ backend: facade(), token, port: first.port }), /EADDRINUSE/)
+  assert.equal((await post(first.url, initialize, authorization)).status, 200)
+  const env = { FUTUREOX_DESIGN_SOCKET: '/tmp/bridge.sock', FUTUREOX_DESIGN_SESSION: 'sid', FUTUREOX_DESIGN_BRIDGE_TOKEN: token, FUTUREOX_DESIGN_HTTP_PORT: String(first.port) }
+  assert.equal(httpLaunchOptions([], env).port, first.port)
+  assert.equal(httpLaunchOptions(['--port', '0'], env).port, 0)
+  assert.equal(httpLaunchOptions(['--help'], {}).help, true)
+  assert.throws(() => httpLaunchOptions(['--port'], env), /--port/)
 })
 
 test('PDF export URLs return the PDF bytes only with the bearer', async t => {

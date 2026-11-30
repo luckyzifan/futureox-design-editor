@@ -8,6 +8,7 @@ import path from 'node:path'
 import { LocalAutomationBridge, registerAutomationBridge, MAX_AUTOMATION_FRAME_BYTES } from '../src/automation-bridge.mjs'
 import { assertSender, APP_URL } from '../src/security.mjs'
 import { startLoopbackFigmaMcp } from '../../design-mcp/src/figma-http.mjs'
+import { fileKeyForDocument } from '../../design-mcp/src/figma-ids.mjs'
 
 const methods = [
   { name: 'document.get', description: 'Read', inputSchema: {}, mutates: false },
@@ -181,7 +182,7 @@ test('IPC only binds the trusted main frame and menu enable is the only granting
 
 test('loopback HTTP rejects malformed UTF-8 before dispatching through a real desktop grant', async t => {
   const identity = { documentId: 'local-pin-proof', session: 12, revision: 5 }
-  const methods = ['page.list', 'node.query'].map(name => ({
+  const methods = ['document.get', 'page.list', 'node.query'].map(name => ({
     name, description: 'Read local design', inputSchema: { type: 'object' }, mutates: false,
   }))
   const forwarded = []
@@ -189,8 +190,9 @@ test('loopback HTTP rejects malformed UTF-8 before dispatching through a real de
     if (kind === 'capabilities') {
       return { ...identity, capabilities: { version: 1, methods, limits: {}, unsupported: [] } }
     }
-    assert.equal(request.method, 'page.list')
     forwarded.push(request.method)
+    if (request.method === 'document.get') return { ok: true, ...identity, method: request.method, result: { name: 'Local Unicode fixture' } }
+    assert.equal(request.method, 'page.list')
     return { ok: true, ...identity, method: request.method, result: { pages: [{ id: 'page', name: '画板' }] } }
   } })
   t.after(() => bridge.close())
@@ -206,9 +208,13 @@ test('loopback HTTP rejects malformed UTF-8 before dispatching through a real de
   const initialize = rpc('initialize', 1, {
     protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'Local transport test', version: '1' },
   })
-  const denied = await post(initialize)
-  assert.equal(denied.status, 401)
-  assert.equal(denied.headers.get('www-authenticate'), 'Bearer')
+  const wrong = await post(initialize, { authorization: 'Bearer not-the-token' })
+  assert.equal(wrong.status, 401)
+  assert.equal(wrong.headers.get('www-authenticate'), 'Bearer')
+  const omitted = await post(initialize)
+  assert.equal(omitted.status, 200)
+  assert.match(omitted.headers.get('mcp-session-id') ?? '', /^[0-9a-f-]{36}$/)
+  await omitted.json()
   const authorization = `Bearer ${token}`
   async function open() {
     const response = await post(initialize, { authorization })
@@ -228,14 +234,15 @@ test('loopback HTTP rejects malformed UTF-8 before dispatching through a real de
   const second = await open()
   assert.notEqual(first['mcp-session-id'], second['mcp-session-id'])
   const activeSession = first['mcp-session-id']
+  const fileKey = fileKeyForDocument(identity.documentId)
   const metadata = rpc('tools/call', 2, {
-    name: 'get_metadata', arguments: { sessionId: activeSession, fileKey: 'fixture-key' },
+    name: 'get_metadata', arguments: { sessionId: activeSession, fileKey },
   })
   const foreign = (await (await post(metadata, second)).json()).result
   assert.equal(foreign.structuredContent.error.code, 'invalid_local_session')
   assert.deepEqual(forwarded, [])
 
-  const [head, tail] = metadata.split('fixture-key')
+  const [head, tail] = metadata.split(fileKey)
   const invalid = Buffer.concat([Buffer.from(head), Buffer.from([0xc3, 0x28]), Buffer.from(tail)])
   const rejected = await post(invalid, first)
   assert.equal(rejected.status, 400)
@@ -245,5 +252,5 @@ test('loopback HTTP rejects malformed UTF-8 before dispatching through a real de
   const recovered = (await (await post(metadata, first)).json()).result
   assert.equal(recovered.isError, false)
   assert.equal(recovered.structuredContent.result.pages[0].name, '画板')
-  assert.deepEqual(forwarded, ['page.list'])
+  assert.deepEqual(forwarded, ['document.get', 'page.list'])
 })

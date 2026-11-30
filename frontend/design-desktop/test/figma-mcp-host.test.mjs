@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import path from 'node:path'
 import { LocalAutomationBridge, registerAutomationBridge } from '../src/automation-bridge.mjs'
-import { attachFigmaMcp, desktopMcpClientConfig, desktopMcpPaths } from '../src/figma-mcp-host.mjs'
+import { attachFigmaMcp, desktopMcpClientConfig, desktopMcpPaths, startDesktopFigmaMcp } from '../src/figma-mcp-host.mjs'
 import { APP_URL, assertSender } from '../src/security.mjs'
 
 const editor = {
@@ -115,4 +115,8 @@ test('confirmed enable publishes the loopback URL without putting the token in s
   await call('disable')
   assert.deepEqual(call('copy-connection', 'figma-stdio'), { copied: false })
   assert.equal(copied.length, 4)
+})
+
+test('the desktop HTTP listener rejects a non-numeric port before it opens a socket', async () => {
+  await assert.rejects(() => startDesktopFigmaMcp({ endpoint: '/tmp/unused.sock', sessionId: 's', token: 'ab'.repeat(16) }, undefined, { FUTUREOX_DESIGN_HTTP_PORT: 'nope' }), /0 to 65535/)
 })

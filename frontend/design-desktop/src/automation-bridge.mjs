@@ -379,7 +379,7 @@ export function registerAutomationBridge({ ipcMain, getWindow, assertSender, dia
       const rootInfo = rootAtPrompt ? await workspace.status() : undefined
       const confirmation = await dialog.showMessageBox(window, {
         type: 'question', title: 'Local design automation', message: `Allow ${scope === 'write' ? 'read and edit' : 'read-only'} access to “${editor.name || editor.documentId}”?`,
-        detail: `${Object.keys(grants).length ? `Additional explicitly selected access for workspace “${String(rootInfo?.displayName ?? 'current workspace').slice(0, 256)}”: ${Object.entries(grants).map(([area, level]) => `${area}: ${level}`).join(', ')}. Workspace access is bound to the current root; workspace changes and history restoration require separate confirmations. ` : ''}Only local clients with the temporary connection details can connect. Access ends when disabled, the design changes, or this window closes. Edit access can change the open document through undoable design commands. No arbitrary file-system, shell, or network commands are exposed.`,
+        detail: `${Object.keys(grants).length ? `Additional explicitly selected access for workspace “${String(rootInfo?.displayName ?? 'current workspace').slice(0, 256)}”: ${Object.entries(grants).map(([area, level]) => `${area}: ${level}`).join(', ')}. Workspace access is bound to the current root; workspace changes and history restoration require separate confirmations. ` : ''}Only local clients with the temporary connection details can use the stdio adapter. The loopback HTTP server accepts a client that omits Authorization, so another local process that can open its port can call the enabled facade; a bearer that is sent must match the token. Access ends when disabled, the design changes, or this window closes. Edit access can change the open document through undoable design commands. No arbitrary file-system, shell, or network commands are exposed.`,
         buttons: ['Cancel', 'Enable for this design'], defaultId: 0, cancelId: 0,
       })
       if (confirmation.response !== 1) return
@@ -388,7 +388,7 @@ export function registerAutomationBridge({ ipcMain, getWindow, assertSender, dia
       const shown = figma ? await figma.afterEnable(config) : config
       const copy = await dialog.showMessageBox(window, {
         type: 'info', title: 'Local automation enabled', message: `${scope === 'write' ? 'Read and edit' : 'Read-only'} access is enabled for this design.`,
-        detail: `Keep these temporary connection details private. The stdio adapter uses endpoint, sessionId and token. figmaMcp.url is the loopback Figma-shaped HTTP server; send the same token as Authorization: Bearer. Configure either client with this JSON:\n\n${JSON.stringify(shown, null, 2)}`,
+        detail: `Keep these temporary connection details private. The stdio adapter uses endpoint, sessionId and token. figmaMcp.url is the loopback Figma-shaped HTTP server. Authorization may be omitted; Authorization: Bearer must match this token when it is sent. This is not the official Figma MCP. Configure either client with this JSON:\n\n${JSON.stringify(shown, null, 2)}`,
         buttons: ['Done', 'Copy connection details', ...(clientConfig ? ['Copy stdio MCP client config'] : [])], defaultId: 0, cancelId: 0,
       })
       if (bridge.active?.sessionId === config.sessionId && [1, 2].includes(copy.response)) {
