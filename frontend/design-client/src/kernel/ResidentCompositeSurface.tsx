@@ -1,3 +1,4 @@
+import { desktopClippedViewportReuse } from './clipped-board-drag'
 import { createHandoffTrace, gestureCode, type HandoffTrace } from './handoff-trace'
 import { useEffect, useLayoutEffect, useMemo, useRef, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
@@ -21,7 +22,7 @@ import { viewportPreviewDeviceKey, type ViewportPreviewDevice } from './viewport
 import {allowIncompletePanPreview,suppressCameraPreviewForZoom,type PanPreviewBacking} from './pan-preview'
 import {zoomOutBeyondPreview} from './tile-preview'
 import { allowsReducedSampling } from './render-quality'
-import {CameraReprojection,atomicPresentationContext,coalescedSameZoomPan,consumePresentationBitmap,keepCompleteCameraBacking,subscribeCoalescedPan,type PanFollowOwner} from './camera-reprojection'
+import {CameraReprojection,atomicPresentationContext,coalescedSameZoomPan,consumePresentationBitmap,keepCompleteCameraBacking,nativePanBackingCovers,subscribeCoalescedPan,type PanFollowOwner} from './camera-reprojection'
 import { keepReversibleZoomBasis } from './navigation-backing'
 
 const activeAffineGesture = (interaction?: InteractionProps) =>
@@ -214,7 +215,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       if(canvas.current){canvas.current.dataset.inputTrace='[]';canvas.current.dataset.contentSequence='0'}
     }
     p.client.presentationInputOwner=owner
-    const warmClipped = import.meta.env.VITE_DESIGN_CLIPPED_IDLE_CAPTURE === '1' && moving === pageTranslation.current
+    const warmClipped = desktopClippedViewportReuse(renderExecutionPolicy, import.meta.env.VITE_DESIGN_CLIPPED_IDLE_CAPTURE) && moving === pageTranslation.current
       ? interaction.current?.tiles.filter(tile=>!!tile.gpuTile) : undefined
     const all = [...p.items.map((i) => i.tile), ...(moving?.tiles || []), ...(warmClipped || [])]
     const keep = new Set(all.map((t) => t.serial)),
@@ -260,7 +261,11 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       ? translation.items(p.view, liveDocument)
       : moving?.items(p.view)
     const projected=projectCamera(),camera=acceptedCamera.current
-    if(projected?.active&&projected.changed&&camera&&!moved){
+    const nativePan = p.panGestureActive && !!camera && !!projected?.allowed && !moved &&
+      !p.overlay?.commands.measurements?.length &&
+      camera.source.gpuOverlayIdentity === p.overlay?.uiIdentity &&
+      nativePanBackingCovers(camera.actual, p.view, p.width, p.height, p.dpr)
+    if(projected?.active&&projected.changed&&camera&&!moved&&!nativePan){
       // This receipt describes a DOM projection of previously accepted pixels,
       // not a new worker submission. Exact readiness explicitly excludes it.
       const actual={...camera.actual,view:projected.view,width:p.width,height:p.height,dpr:p.dpr,preview:true}
@@ -321,7 +326,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
         camera.actual.ids[i] === item.tile.gpuTile && !item.placement && !item.clip && !item.blend) &&
       (!camera.actual.gpuOverlay || camera.source.gpuOverlayIdentity === p.overlay?.uiIdentity)
     if (deferNarrowFrame) deferredZoomSubmission.current = true
-    else if (!holdRepairBacking) {
+    else if (!holdRepairBacking && !nativePan) {
       if (deferredZoomSubmission.current) {
         deferredZoomSubmission.current = false
         lastFrameSignature.current = ''
@@ -350,7 +355,9 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
         height: p.height,
         dpr: p.dpr,
         interaction: !!moved,
-        panGesture: import.meta.env.VITE_DESIGN_PAN_BITMAP_PIPELINE === '1' && !moved && p.panGestureActive || undefined,
+        panGesture: (!moved && p.panGestureActive && !!projected?.allowed && camera?.actual.view.zoom === p.view.zoom &&
+          (import.meta.env.VITE_DESIGN_PAN_BITMAP_PIPELINE === '1' ||
+            (renderExecutionPolicy.desktopDisplay && import.meta.env.VITE_DESIGN_NATIVE_PAN_BACKING !== '0'))) || undefined,
         gestureGuides:!!p.interaction?.active && p.interaction.gestureKind === 'move',
         allowEmpty: !!moved && moving === interaction.current && moving?.mode !== 'live-kernel',
         cameraPreview: panPreview ? { anchor: p.items.find(item => item.tile.gpuTile)?.tile.gpuTile || 0 } : undefined,
@@ -659,7 +666,7 @@ if (p.overviewPresentation) p.overviewPresentation.current = undefined
         p.clippedTranslationItems,
       ) === true
     if (usePageTranslation.current) {
-      const canWarmClipped = import.meta.env.VITE_DESIGN_CLIPPED_IDLE_CAPTURE === '1' &&
+      const canWarmClipped = desktopClippedViewportReuse(renderExecutionPolicy, import.meta.env.VITE_DESIGN_CLIPPED_IDLE_CAPTURE) &&
         !!p.interaction && !p.interaction.navigating && p.sourceDocument === p.interaction.document &&
         p.settledDocument === p.sourceDocument && p.rasterProfile === 'analytic' && p.backend === 'webgpu' &&
         pageTranslation.current?.ownsClippedSource(p.sourceDocument, p.pageId,

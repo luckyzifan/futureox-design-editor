@@ -158,11 +158,13 @@ test('a long pan after the zoom sample yields the native tile that left the view
     await f.render({ view: { x: -12, y: 4, zoom: 4 } })
     expect(state.clients[0].cancelTileFill).toHaveBeenCalledTimes(cancels)
     await f.render({ view: { x: -4000, y: 80, zoom: 0.5 } })
-    expect(state.clients[0].cancelTileFill.mock.calls.length).toBeGreaterThan(cancels)
+    expect(state.clients[0].cancelTileFill.mock.calls.slice(cancels)).toEqual([[8]])
+    await f.render({ view: { x: -4020, y: 100, zoom: 0.5 } })
+    expect(state.clients[0].cancelTileFill.mock.calls.slice(cancels)).toEqual([[8]])
   } finally { await act(async () => f.root.unmount()) }
 })
 
-test.each(['covered', 'exposed', 'unacknowledged', 'plain-pan', 'stationary'] as const)(
+test.each(['covered', 'exposed', 'unacknowledged', 'plain-pan', 'stationary', 'covered-narrower', 'exposed-narrower'] as const)(
   'an outward hand pan yields the unfinished old viewport only with ready coverage: %s', async scenario => {
     const f = await fixture(.4)
     try {
@@ -177,19 +179,21 @@ test.each(['covered', 'exposed', 'unacknowledged', 'plain-pan', 'stationary'] as
         width: f.props.width, height: f.props.height, dpr: 2, interaction: false,
       }, undefined, device))
 
-      const outward = { x: -151.5, y: -507, zoom: 1 }
+      const narrower = scenario.endsWith('-narrower')
+      const covered = scenario === 'covered' || scenario === 'covered-narrower'
+      const outward = { x: -151.5, y: -507, zoom: narrower ? 1.5 : 1 }
       state.sequence++
       state.sampleView = outward
       await f.render({ view: outward })
       await vi.waitFor(() => expect(state.pending).toHaveLength(2))
       const capture = state.pending[1]
-      expect(capture.options).toMatchObject({ livePreview: true, view: { x: -303, y: -1014, zoom: 2 } })
+      expect(capture.options).toMatchObject({ livePreview: true, view: { x: -303, y: -1014, zoom: outward.zoom * 2 } })
       expect(capture.signal.aborted).toBe(false)
       state.panAfterZoomOut = scenario !== 'plain-pan' && scenario !== 'stationary'
-      const moved = { ...outward, x: scenario === 'exposed' ? 48.5 : scenario === 'stationary' ? -151.5 : -111.625 }
+      const moved = { x: scenario.startsWith('exposed') ? 48.5 : scenario === 'stationary' ? -151.5 : -111.625, y: narrower ? -350 : -507, zoom: 1 }
       await f.render({ view: moved, panGestureActive: true })
-      expect(capture.signal.aborted).toBe(scenario === 'covered')
-      if (scenario !== 'covered') return
+      expect(capture.signal.aborted).toBe(covered)
+      if (!covered) return
 
       await act(async () => capture.reject(Error('PREVIEW_CANCELLED')))
       await vi.waitFor(() => expect(state.pending).toHaveLength(3))

@@ -136,6 +136,8 @@ export class WebGpuDriver implements Driver {
   private focusCaptureRequested = false
   private focusRasterSubmitted = 0
   private focusRasterCompleted = 0
+  private clippedRasterSubmitted?: { epoch: number; sequence: number }
+  private clippedRasterObserved = 0
   get zoomFocusMask() {
     return this.zoomFocusMaskRequested && this.canvasSpatialPipelines.has(ZOOM_MASK_SUMMARY_MODE) &&
       this.canvasSpatialPipelines.has(ZOOM_MASK_COMPOSITE_MODE)
@@ -298,19 +300,26 @@ export class WebGpuDriver implements Driver {
   attachPresenter(canvas: OffscreenCanvas, report: (stats: Record<string, unknown>) => void, atomic=false) {
     if(this.presenter)this.presenter.attachCanvas(canvas,atomic)
     else this.presenter=new ResidentPresenter(this.presentationDevice||this.device, canvas, this.format, report,atomic,
-      this.presentationDevice ? undefined : completion=>this.observeFocusRasterCompletion(completion))
+      this.presentationDevice ? undefined : completion=>this.observeResidentRasterCompletion(completion))
   }
-  private observeFocusRasterCompletion(completion: Promise<void>) {
+  private observeResidentRasterCompletion(completion: Promise<void>) {
     // Snapshot the last fully validated raster before awaiting the compositor
     // fence. A later encoder may still be open when this promise resolves.
-    const epoch = this.focusRasterSubmitted, device = this.device
-    if (!epoch || epoch <= this.focusRasterCompleted) return
+    const focus = this.focusRasterSubmitted, clipped = this.clippedRasterSubmitted, device = this.device
+    const observeFocus = focus > this.focusRasterCompleted
+    const observeClipped = clipped && clipped.epoch > Math.max(this.completedResourceEpoch, this.clippedRasterObserved)
+    if (!observeFocus && !observeClipped) return
+    if (observeClipped) this.clippedRasterObserved = clipped.epoch
     void completion.then(() => {
-      if (this.device === device && !this.lost && !this.disposed)
-        this.focusRasterCompleted = Math.max(this.focusRasterCompleted, epoch)
+      if (this.device !== device || this.lost || this.disposed) return
+      if (observeFocus) this.focusRasterCompleted = Math.max(this.focusRasterCompleted, focus)
+      if (observeClipped) {
+        this.completedResourceEpoch = Math.max(this.completedResourceEpoch, clipped.epoch)
+        this.completedSubmissionSequence = Math.max(this.completedSubmissionSequence, clipped.sequence)
+      }
     }, () => {})
   }
-  acceptPresentation(token:number,accepted=true){this.presenter?.acceptPresentation(token,accepted)}
+  acceptPresentation(token:number,accepted=true){return this.presenter?.acceptPresentation(token,accepted)}
   hasDeferredPosePresentation(slot:number){return this.presenter?.hasDeferredPosePresentation(slot) ?? false}
   cancelQueuedPoseRepaint(frame:ResidentFrame,slot:number,owner:string|undefined,sequence:number){
     this.presenter?.cancelQueuedPoseRepaint(frame,slot,owner,sequence)
@@ -398,6 +407,7 @@ export class WebGpuDriver implements Driver {
   commandSubmissions = 0
   private presentationSubmissions = 0
   private releasePose = false
+  private clippedViewport = false
   private releaseFence?: { device: GPUDevice; epoch: number; completion: Promise<void> }
   waitForRasterTurn() {
     const fence = this.releaseFence
@@ -1473,8 +1483,9 @@ fn analyticGradientBatch(p:vec2<f32>,base:u32,count:u32)->vec4<f32>{
     this.interactionPresentation = scene.interactionRetained === true
     this.nativeInteractionPresentation = scene.nativeInteraction === true
 this.queuedNativeInteractionPresentation = this.interactionPresentation && this.nativeInteractionPresentation && !scene.softwareRaster
-    this.releasePose = displayOnly && scene.interactionRelease === true && scene.interactionFixedMask === true &&
-      this.queuedNativeInteractionPresentation
+    this.clippedViewport = displayOnly && this.queuedNativeInteractionPresentation && scene.queuedClippedMotion === true
+    this.releasePose = this.clippedViewport || (displayOnly && this.queuedNativeInteractionPresentation &&
+      scene.interactionRelease === true && scene.interactionFixedMask === true)
     this.smallExactBoxRequested = displayOnly && scene.interactionFixedMask===true && this.queuedNativeInteractionPresentation &&
       this.managed && !this.hdr && !this.displayMath && !scene.displayFilters
     this.queuedInteractionPresentation = scene.interactionRetained === true && scene.nativeInteraction === true &&
@@ -3954,7 +3965,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       !samples && !this.linearCapture && !this.transientTargets.length && !this.transient.length && !this.transientBytes
     // Keep the existing interaction/periodic backpressure. Only per-tile waits
     // whose purpose was scratch destruction or diagnostic counters disappear.
-    if (this.focusCaptureRequested && this.focusRasterCompleted > 0 && this.focusRasterCompleted === this.resourceEpoch - 1) {
+    if ((this.focusCaptureRequested && this.focusRasterCompleted > 0 && this.focusRasterCompleted === this.resourceEpoch - 1) ||
+      (this.clippedViewport && this.completedResourceEpoch === this.resourceEpoch - 1)) {
       // The atomic compositor already waited on this same queue. Reuse that
       // completion for cadence only; resource lifetimes keep their own fences.
       this.presentationSubmissions = 0
@@ -4084,6 +4096,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     }
     if (captured) this.residentCaptures++
     this.focusRasterSubmitted = this.focusCaptureRequested && captured && !readback && !transfer ? this.resourceEpoch : 0
+    if (this.clippedViewport && queuedPose)
+      this.clippedRasterSubmitted = { epoch: this.resourceEpoch, sequence: this.submissionSequence }
     this.submittedBoundaryReady = true
     return { gpuTile: captured?.id, bitmap, rgba, linear, straightRgba }
     } catch (error) {

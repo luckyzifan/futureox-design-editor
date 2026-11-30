@@ -19,6 +19,23 @@ export function coalescedSameZoomPan(live: CanvasCamera, committed: CanvasCamera
     && live.zoom === committed.zoom && (live.x !== committed.x || live.y !== committed.y)
 }
 
+/** Use only a complete resident image whose exact physical pixels cover
+ * the latest view. Chrome includes CSS-pixel-snapped strokes. */
+export function nativePanBackingCovers(
+  backing: ResidentAcknowledgement,
+  view: CanvasCamera,
+  width: number,
+  height: number,
+  dpr: number,
+) {
+  if (!backing.panBacking || backing.preview || backing.interaction ||
+    backing.dpr !== dpr || backing.view.zoom !== view.zoom) return false
+  const dx = backing.view.x - view.x, dy = backing.view.y - view.y
+  return Number.isSafeInteger(dx * dpr) && Number.isSafeInteger(dy * dpr) &&
+    (!backing.gpuOverlay || (Number.isSafeInteger(dx) && Number.isSafeInteger(dy))) &&
+    dx >= 0 && dy >= 0 && dx + width <= backing.width && dy + height <= backing.height
+}
+
 export type PanFollowOwner = {
   subscribeCamera?: (listener: () => void) => () => void
   effectiveView?: () => CanvasCamera

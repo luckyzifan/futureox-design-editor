@@ -1,4 +1,4 @@
-import { sameBoardViewport } from './clipped-board-drag'
+import { desktopClippedViewportReuse, sameBoardViewport } from './clipped-board-drag'
 import { settledPoseDamage } from './interaction-pose-damage'
 import { admitAction, admitPreparedTile } from './zoom-refine-schedule'
 import { equalValue } from '../document-patch'
@@ -305,6 +305,7 @@ function invalidateTileCache() {
   tileCaches.clear()
   discardUnusedCanvasPacket()
   progressiveRepairBasis = undefined
+  disposeRecentClippedPhases()
   regionAdmissions.clear()
   fullDensityGaussianWindow = ''
   cacheGeneration++
@@ -414,7 +415,7 @@ const queue = new RenderWorkQueue()
 type ResidentPose={terminal?:boolean;committed?:boolean;forceExact?:boolean;slot:number;transforms:Record<string,Matrix>;input:import('./interaction-layers').InteractionInput & {owner?:string}}
 type CapturedClippedRelease = {
   slot:number; texture:object; driver:Driver; frame:NonNullable<typeof displayFrame>;
-  document:DesignDocument; contract:string;
+  document:DesignDocument; contract:string; input: ResidentPose['input'];
 }
 type PoseSession={pageId:string;capturedRelease?:CapturedClippedRelease;phasePixels?:ClippedPhaseReplay;phaseStarted?:boolean;phaseInputClosed?:boolean;phaseAnchorsDisabled?:boolean;phaseCommit?:{ transform: Matrix; texture: object };renderedRoot?:RenderedRootPose;canvasOwner?:object;baseFill?:{x:number;y:number;width:number;height:number};softEffectPreview?: boolean;bitmapPreviewOnly?:boolean;reuse?:ResidentPoseReuse;nativePosePending?:boolean;controller:AbortController;slot:number;document:DesignDocument;baseDocument:DesignDocument;scene:GpuScene;
   origins:ReadonlyMap<string,readonly[number,number]>;
@@ -424,6 +425,58 @@ type PoseSession={pageId:string;capturedRelease?:CapturedClippedRelease;phasePix
    * a React repaint cannot snap the cached texture back to its base pose. */
   affinePreview?:Record<string,Matrix>}
 let poseSession:PoseSession|undefined,pendingPose:ResidentPose|undefined,poseQueued=false
+let recentClippedPhases: {
+  phase: ClippedPhaseReplay; document: DesignDocument; pageId: string; contract: string;
+  timer: ReturnType<typeof setTimeout>; release?: CapturedClippedRelease;
+} | undefined
+
+function disposeRecentClippedPhases() {
+  const recent = recentClippedPhases
+  if (!recent) return
+  recentClippedPhases = undefined
+  clearTimeout(recent.timer)
+  recent.phase.dispose()
+}
+
+function retainClippedPhases(session: PoseSession, release: CapturedClippedRelease) {
+  const phase = session.phasePixels
+  if (!phase?.populated || !desktopClippedViewportReuse(executionPolicy, import.meta.env.VITE_DESIGN_CLIPPED_PHASE_RETAIN)) return
+  disposeRecentClippedPhases()
+  session.phasePixels = undefined
+  phase.bindSession()
+  // Keep one bounded atlas through an immediate Undo and repeated gesture.
+  recentClippedPhases = {
+    phase, document: session.baseDocument, pageId: session.pageId, contract: release.contract,
+    release, timer: setTimeout(disposeRecentClippedPhases, 5000),
+  }
+}
+
+function recordAcceptedClippedRelease(frame: NonNullable<typeof displayFrame>) {
+  const recent = recentClippedPhases, release = recent?.release
+  if (!recent || !release || frame.interaction || !recent.phase.sameViewport(frame) ||
+    !frame.items.some(item => item.active && item.tile.gpuTile === release.slot)) return
+  recent.release = undefined
+  if (gpu?.driver !== release.driver || release.driver.lost ||
+    release.driver.presentedContentToken?.(release.slot) !== release.texture) return
+  try { recent.phase.record(release.slot, release.document.nodes[recent.phase.id].transform) }
+  catch { disposeRecentClippedPhases() }
+}
+
+function takeClippedPhases(session: PoseSession, driver: Driver, id: string) {
+  const recent = recentClippedPhases
+  if (!recent) return
+  if (recent.phase.id !== id || recent.pageId !== session.pageId || !recent.phase.ownsDevice(driver) ||
+    !recent.phase.sameViewport(displayFrame) ||
+    recent.contract !== clippedReleaseContract(JSON.parse(session.options)) ||
+    !equalValue(recent.document, session.baseDocument)) {
+    disposeRecentClippedPhases()
+    return
+  }
+  recentClippedPhases = undefined
+  clearTimeout(recent.timer)
+  recent.phase.bindSession(session.controller.signal)
+  return recent.phase
+}
 /** Motion-time affine content preview (default off). During a rotate/scale
  * gesture the cached native pose texture is reprojection-transformed on the GPU
  * instead of re-rasterized per pointer sample; a quiet window then renders the
@@ -602,8 +655,8 @@ function replayClippedPose(session: PoseSession, pose: ResidentPose, started=per
   allowTerminal=false, work?: {compileMs:number;sceneUpdateBytes:number;graphMs:number;finishMs:number;posePrepareMs:number;drawCalls:number}) {
   const phase = session.phasePixels, driver = gpu?.driver, frame = displayFrame
   const output = session.scene.output
-  const committing = allowTerminal && pose.terminal && import.meta.env.VITE_DESIGN_CLIPPED_PHASE_COMMIT === '1'
-  if (!phase || !driver?.replacePresented || driver.lost || !output || session.stopped ||
+  const committing = allowTerminal && pose.terminal && desktopClippedViewportReuse(executionPolicy, import.meta.env.VITE_DESIGN_CLIPPED_PHASE_COMMIT)
+  if (!phase || !driver?.replacePresented || driver.lost || !phase.ownsDevice(driver) || !output || session.stopped ||
       session.controller.signal.aborted || (session.phaseInputClosed || pose.terminal) && !committing ||
       !session.input?.owner || pose.input.owner !== session.input.owner ||
       pose.input.sequence <= (session.input?.sequence ?? -1) || Object.keys(pose.transforms).length !== 1 ||
@@ -611,8 +664,17 @@ function replayClippedPose(session: PoseSession, pose: ResidentPose, started=per
   const transform = pose.transforms[phase.id]
   if (!Array.isArray(transform) || transform.length !== 6 || !transform.every(Number.isFinite)) return false
   const replay = phase.find(transform)
-  const next = replay && phase.show(replay)
+  const next = replay && phase.show(replay, pose.terminal ? undefined : session.slot)
   if (next === undefined) return false
+  if (committing && pose.committed &&
+    desktopClippedViewportReuse(executionPolicy, import.meta.env.VITE_DESIGN_CLIPPED_DIRECT_RELEASE) &&
+    nativeClippedViewport(session.scene, frame) &&
+    storeClippedRelease(session, driver, frame, next, phase.id, pose)) {
+    // The canvas consumes this exact cached pose after the authored commit.
+    // Leave the current bitmap up until that revision reaches the window.
+    terminalDiagnostics.record('cache', { pageCommitStage: 3, pageCommitReason: 8, inputSequence: pose.input.sequence })
+    return true
+  }
   driver.replacePresented(session.slot, next)
   const texture = committing ? driver.presentedContentToken?.(session.slot) : undefined
   session.phaseCommit = texture ? { transform: [...transform] as Matrix, texture } : undefined
@@ -645,10 +707,39 @@ function nativeClippedViewport(scene:GpuScene,frame:NonNullable<typeof displayFr
     scene.view.x-frame.view.x*frame.dpr===output.x && scene.view.y-frame.view.y*frame.dpr===output.y &&
     frame.width*frame.dpr===output.w && frame.height*frame.dpr===output.h
 }
+function clippedReleaseViewport(session: PoseSession, pose: ResidentPose, scene: GpuScene, driver: Driver) {
+  const frame = displayFrame
+  return frame && pose.terminal && pose.committed && session.patch &&
+    driver.presentedContentToken && !driver.displayMath && !driver.lost &&
+    desktopClippedViewportReuse(executionPolicy, import.meta.env.VITE_DESIGN_CLIPPED_DIRECT_RELEASE) &&
+    nativeClippedViewport(scene, frame) ? frame : undefined
+}
 function retireCapturedClippedRelease(session:PoseSession) {
   const capture=session.capturedRelease
   session.capturedRelease=undefined
   if(capture)capture.driver.releasePresented?.([capture.slot])
+}
+function storeClippedRelease(session: PoseSession, driver: Driver, frame: NonNullable<typeof displayFrame>, slot: number, id: string, pose: ResidentPose) {
+  const texture = driver.presentedContentToken?.(slot)
+  if (!texture) return false
+  const root = session.baseDocument.nodes[id]
+  if (!root) return false
+  const document = applyDocumentPatch(session.baseDocument, {
+    fields: {}, nodes: { [id]: { ...root, transform: [...pose.transforms[id]] } },
+  })
+  const capture: CapturedClippedRelease = {
+    slot, texture, driver, frame, document,
+    contract: clippedReleaseContract(JSON.parse(session.options)), input: pose.input,
+  }
+  retireCapturedClippedRelease(session)
+  session.capturedRelease = capture
+  session.controller.signal.addEventListener('abort', () => {
+    if (session.capturedRelease === capture) retireCapturedClippedRelease(session)
+  }, { once: true })
+  return true
+}
+function capturedClippedPose(session: PoseSession | undefined, pose: ResidentPose | undefined) {
+  return !!pose?.terminal && session?.capturedRelease?.input === pose.input
 }
 
 /** Reproject a display frame's cached resident slot onto the session's last
@@ -728,15 +819,26 @@ function schedulePose(){
     type Advance={pose:ResidentPose; transforms:ResidentPose['transforms']; sequence:number; session:PoseSession; kernel:RenderKernel; previous:Record<string,Matrix>; mutated:boolean; motion?:AbortController}
     let advance:Advance|undefined, displacedAbsolutePose:Advance|undefined
     const ahead=new PrepareAhead<{packet:Awaited<ReturnType<RenderKernel['prepare_gpu_scene']>>|undefined; compileMs:number}>()
-    const restoreAdvance=async(old:Advance)=>{
-      // No other CPU mutation can enter this queue until the abandoned move
-      // is drained. Restore the pre-advance state, including on stop/rebase.
-      try { if (await old.kernel.apply_interaction_transforms(JSON.stringify(old.previous))) return } catch { /* reload the last published state */ }
+    const motionOvertaken = (old: Advance, next: ResidentPose) => {
+      const { session } = old, shown = session.input, phase = session.phasePixels
+      const transform = phase && next.transforms[phase.id]
+      return !!shown && !!session.renderedRoot && shown.owner === old.pose.input.owner &&
+        shown.owner === next.input.owner && shown.sequence > old.pose.input.sequence &&
+        next.input.sequence > shown.sequence && !!phase && Array.isArray(transform) && !phase.find(transform)
+    }
+    const deferAdvanceRestore = (old: Advance) => {
       const lane=lanes.get('interaction')
       const last=old.session.patch?.snapshot()??old.session.document
       lane.interactionDocument=lane.deferredInteractionDocument=last
       lane.synchronizedInteractionDocument=undefined; lane.compiledScene=undefined
       synchronizedAuthored.delete('interaction')
+      old.session.nativePosePending=true
+    }
+    const restoreAdvance=async(old:Advance)=>{
+      // No other CPU mutation can enter this queue until the abandoned move
+      // is drained. Restore the pre-advance state, including on stop/rebase.
+      try { if (await old.kernel.apply_interaction_transforms(JSON.stringify(old.previous))) return } catch { /* reload the last published state */ }
+      deferAdvanceRestore(old)
       if (poseSession===old.session) rebasePose(old.pose)
     }
     const discardAdvance=async(replacement?:ResidentPose)=>{
@@ -745,8 +847,13 @@ function schedulePose(){
       old.motion?.abort()
       await ahead.drain()
       if (!old.mutated) return
+      if (old.session === poseSession && capturedClippedPose(old.session, replacement)) {
+        deferAdvanceRestore(old)
+        return
+      }
       const id=old.session.scene.interactionSelection?.[0], transform=id&&replacement?.transforms[id]
-      if (import.meta.env.VITE_DESIGN_CLIPPED_ABSOLUTE_RELEASE === '1' && replacement?.terminal && old.motion &&
+      if (desktopClippedViewportReuse(executionPolicy, import.meta.env.VITE_DESIGN_CLIPPED_ABSOLUTE_RELEASE) &&
+          replacement && old.motion && (replacement.terminal || motionOvertaken(old, replacement)) &&
           !displacedAbsolutePose && old.session===poseSession && !old.session.stopped &&
           old.session.clippedBoard && old.session.native && old.session.fixedWindow && old.session.patch &&
           newerPoseDisposition(old.pose,replacement)!=='none' && id && Object.keys(replacement.transforms).length===1 &&
@@ -761,13 +868,14 @@ function schedulePose(){
       }
       await restoreAdvance(old)
     }
-    // One admitted motion can finish while the mailbox keeps accepting newer
-    // input. A released or replaced owner can still supersede that work.
+    // One admitted motion can finish while the mailbox accepts input. Once a
+    // replay has overtaken it, give the first newer miss the raster turn.
     const nextPose = () => {
       const motion = advance?.motion
       if (advance && motion && !motion.signal.aborted && advance.session === poseSession &&
           !advance.session.stopped && pendingPose && pendingPose.slot === advance.pose.slot &&
-          pendingPose.input.owner === advance.pose.input.owner && !pendingPose.terminal) return advance.pose
+          pendingPose.input.owner === advance.pose.input.owner && !pendingPose.terminal &&
+          !motionOvertaken(advance, pendingPose)) return advance.pose
       return pendingPose
     }
     try{
@@ -781,12 +889,14 @@ function schedulePose(){
         if (pendingPose === pose) pendingPose = undefined
         runningPose=pose
         const session=poseSession
-        if (advance && (advance.pose!==pose || advance.session!==session || session?.stopped)) await discardAdvance(pose)
+        if (advance && (advance.pose!==pose || advance.session!==session || session?.stopped || capturedClippedPose(session, pose))) await discardAdvance(pose)
+        if (capturedClippedPose(session, pose)) continue
         if(!session||session!==poseSession||session.stopped||session.slot!==pose.slot||!gpu?.driver.replacePresented)continue
         let terminalMaySupersede=!!session.scene.interactionLocalFootprint
         const current=()=>poseSession===session&&!session.stopped&&!session.controller.signal.aborted &&
           !(session.native && terminalMaySupersede && latestPendingPose()?.terminal &&
-            terminalPoseDisposition(pose,latestPendingPose())==='changed')
+            (capturedClippedPose(session, latestPendingPose()) ||
+              terminalPoseDisposition(pose,latestPendingPose())==='changed'))
         const started=performance.now()
         selectLane('interaction')
         const ids=Object.keys(pose.transforms)
@@ -868,18 +978,20 @@ terminalMaySupersede ||= fullNativePose || viewportPatch || clippedTranslation
         const window={x,y,w:right-x,h:bottom-y}
         const displayGeometry=displayFrame?[displayFrame.view.x,displayFrame.view.y,displayFrame.view.zoom,
           displayFrame.width,displayFrame.height,displayFrame.dpr]:undefined
-        if (import.meta.env.VITE_DESIGN_CLIPPED_PHASE_REPLAY === '1' && clippedTranslation &&
+        if (desktopClippedViewportReuse(executionPolicy, import.meta.env.VITE_DESIGN_CLIPPED_PHASE_REPLAY) && clippedTranslation &&
             !session.phaseStarted && session.patch && displayFrame && current() && !pose.terminal) {
           session.phaseStarted = true
           const frame = displayFrame
-          session.phasePixels = ClippedPhaseReplay.create(gpu.driver, session.scene, session.baseDocument, session.pageId, ids[0],
-            { ...frame.view, width: frame.width, height: frame.height, dpr: frame.dpr }, session.controller.signal)
-          session.phasePixels?.record(session.slot, session.baseDocument.nodes[ids[0]].transform)
+          session.phasePixels = takeClippedPhases(session, gpu.driver, ids[0]) ??
+            ClippedPhaseReplay.create(gpu.driver, session.scene, session.baseDocument, session.pageId, ids[0],
+              { ...frame.view, width: frame.width, height: frame.height, dpr: frame.dpr }, session.controller.signal)
+          // Only a completed native render below owns both a texture and
+          // the matching authored transform. A startup slot has no per-pose receipt.
         }
-        const phasePixels = clippedTranslation && session.phasePixels?.sameViewport(displayFrame) ? session.phasePixels : undefined
+        const phasePixels = clippedTranslation && session.phasePixels?.ownsDevice(gpu.driver) && session.phasePixels.sameViewport(displayFrame) ? session.phasePixels : undefined
         if (phasePixels && !advance && current()) {
           if (replayClippedPose(session, pose, started, true)) {
-            if (pose.terminal) await gpu.driver.waitForSubmittedWork?.()
+            if (pose.terminal && !session.capturedRelease) await gpu.driver.waitForSubmittedWork?.()
             continue
           }
           if (!pose.terminal && session.input?.owner === pose.input.owner &&
@@ -908,6 +1020,20 @@ terminalMaySupersede ||= fullNativePose || viewportPatch || clippedTranslation
             session.document = laneState.interactionDocument = document
             laneState.deferredInteractionDocument = document
           }
+          const frame = clippedTranslation && clippedReleaseViewport(session, pose, session.scene, gpu.driver)
+          if (frame && session.scene.output) {
+            // The matching native draw already finished encoding before this
+            // copy. Canvas consumes its own slot on the same ordered queue.
+            const { w, h } = session.scene.output
+            const release = gpu.driver.saveClippedRegion?.(session.slot, { x: 0, y: 0, w, h })
+            if (release !== undefined) {
+              if (storeClippedRelease(session, gpu.driver, frame, release, ids[0], pose)) {
+                terminalDiagnostics.record('cache', { pageCommitStage: 3, pageCommitReason: 8, inputSequence: pose.input.sequence })
+                continue
+              }
+              gpu.driver.releasePresented?.([release])
+            }
+          }
           if (pose.terminal && session.scene.queuedClippedMotion) {
             // The repeated position owns the same texture, but a motion
             // submission may still be in flight. Keep the terminal fence.
@@ -924,7 +1050,7 @@ terminalMaySupersede ||= fullNativePose || viewportPatch || clippedTranslation
           continue
         }
         const chooseTransforms = (requested: ResidentPose) => {
-          if (phasePixels && import.meta.env.VITE_DESIGN_CLIPPED_PHASE_ANCHOR === '1' &&
+          if (phasePixels && desktopClippedViewportReuse(executionPolicy, import.meta.env.VITE_DESIGN_CLIPPED_PHASE_ANCHOR) &&
               !requested.terminal && !session.phaseAnchorsDisabled && session.input?.owner === requested.input.owner) {
             const transform = phasePixels.representative(requested.transforms[ids[0]])
             if (transform) return { [ids[0]]: transform }
@@ -951,7 +1077,7 @@ terminalMaySupersede ||= fullNativePose || viewportPatch || clippedTranslation
           if (advance?.pose===pose && advance.session===session) {
 const motion = advance.motion
             if (motion) prioritizeTerminalPose = terminal => {
-              if (terminalPoseDisposition(pose,terminal) === 'changed') motion.abort()
+              if (capturedClippedPose(session, terminal) || terminalPoseDisposition(pose,terminal) === 'changed') motion.abort()
             }
             let prepared
             try { prepared=await ahead.take(advance.sequence) }
@@ -1021,7 +1147,7 @@ const compileStarted=performance.now()
               ? new AbortController() : undefined
             const signal = superseded ? AbortSignal.any([session.controller.signal, superseded.signal]) : session.controller.signal
             if (superseded) prioritizeTerminalPose = terminal => {
-              if (terminalPoseDisposition(pose,terminal)==='changed')superseded.abort()
+              if (capturedClippedPose(session, terminal) || terminalPoseDisposition(pose,terminal)==='changed')superseded.abort()
             }
 const terminal = pose.terminal && terminalOptions
             const poseOptions = pose.terminal || prepareMotionAhead ? terminalOptions ?? session.options : session.options
@@ -1082,10 +1208,9 @@ pose.input=ending.input;pose.terminal=true;pose.committed=ending.committed;pendi
         if(bitmapRepairScene && pose.terminal) next={...next,nodes:bitmapRepairScene.nodes,
           interactionRetained:false,nativeInteraction:false,repairOutput:true}
         next.gestureSoftEffects = session.softEffectPreview === true && !pose.terminal
-        const releaseFrame = import.meta.env.VITE_DESIGN_CLIPPED_DIRECT_RELEASE === '1' &&
-          clippedTranslation && pose.terminal && pose.committed && !movedForCoverage &&
-          session.patch && displayFrame && sameDisplay && nativeClippedViewport(next,displayFrame) &&
-          gpu.driver.presentedContentToken && !gpu.driver.displayMath ? displayFrame : undefined
+        const releaseFrame = clippedTranslation && !movedForCoverage && sameDisplay
+          ? clippedReleaseViewport(session, pose, next, gpu.driver) : undefined
+        const renderedViewport = clippedTranslation ? displayFrame : undefined
         // The raw terminal texture is consumed by the same device queue.
         // The normal transient/scratch/periodic fences and the actual window
         // presentation fence still apply. No intermediate live bitmap is owed.
@@ -1118,7 +1243,7 @@ pose.input=ending.input;pose.terminal=true;pose.committed=ending.committed;pendi
                 // transform as the already validated clipped translation.
                 if (motion && (nextPose.transforms[ids[0]].slice(0,4).some((value,i) => value !== pose.transforms[ids[0]][i]) ||
                     phasePixels?.find(nextPose.transforms[ids[0]]))) return
-                if (nextPose.terminal && import.meta.env.VITE_DESIGN_CLIPPED_PHASE_COMMIT === '1' &&
+                if (nextPose.terminal && desktopClippedViewportReuse(executionPolicy, import.meta.env.VITE_DESIGN_CLIPPED_PHASE_COMMIT) &&
                     phasePixels?.find(nextPose.transforms[ids[0]])) return
                 const retired = superseded && ahead.drain()
                 const transforms = chooseTransforms(nextPose)
@@ -1148,10 +1273,12 @@ const packet=await journalCompile(()=>kernel.prepare_gpu_scene(terminalOptions ?
                 ahead.start(work.sequence,()=>preparation?preparation.withPoseTransport(prepare):prepare())
               }
               prioritizeTerminalPose=terminal=>{
+                if (capturedClippedPose(session, terminal)) { advance?.motion?.abort(); return }
                 if (advance?.motion) {
                   const relation = terminalPoseDisposition(advance.pose, terminal)
-                  if (relation === 'same' && !advance.motion.signal.aborted) advance.pose = terminal
-                  else if (relation === 'changed') {
+                  if (relation === 'same' && !advance.motion.signal.aborted &&
+                    samePoseTransforms(advance.transforms, terminal.transforms)) advance.pose = terminal
+                  else if (relation === 'changed' || relation === 'same') {
                     const displaced = advance
                     displaced.motion!.abort()
                     start(terminal, undefined, displaced)
@@ -1170,7 +1297,9 @@ if (bitmapTerminal || clippedTranslation) prepareTerminal?.()
             renderingBitmapRelease = pose
             prepareBitmapCommit()
           }
-          const result=await failureAttempt(12, () => gpu!.render(next,false,true,current,undefined,false,
+          const paceClippedRaster = next.queuedClippedMotion &&
+            desktopClippedViewportReuse(executionPolicy, import.meta.env.VITE_DESIGN_CLIPPED_RASTER_PACING)
+          const result=await failureAttempt(12, () => gpu!.render(next,false,true,current,undefined,paceClippedRaster,
             bitmapTerminal || clippedTranslation ? undefined : prepareTerminal))
             .finally(()=>{prioritizeTerminalPose=undefined;renderingBitmapRelease=undefined})
           if(!result.gpuTile)throw Error('Resident movement did not produce a GPU texture')
@@ -1180,27 +1309,22 @@ if (bitmapTerminal || clippedTranslation) prepareTerminal?.()
           const supersededByReplay = !!session.renderedRoot && !pose.terminal && session.input?.owner === pose.input.owner &&
             (session.input?.sequence ?? 0) > pose.input.sequence
           next.gestureSoftEffects = result.gestureBlurPixels > 0
-if (releaseFrame && displayFrame && nativeClippedViewport(next,displayFrame) &&
-              sameBoardViewport(releaseFrame,displayFrame)) {
-            const texture=gpu.driver.presentedContentToken?.(result.gpuTile)
-            if (texture) {
-              retireCapturedClippedRelease(session)
-              const id=ids[0],root=session.baseDocument.nodes[id]
-              const document=applyDocumentPatch(session.baseDocument,{
-                fields:{},nodes:{[id]:{...root,transform:[...pose.transforms[id]] as Matrix}},
-              })
-              const capture:CapturedClippedRelease={slot:result.gpuTile,texture,driver:gpu.driver,frame:releaseFrame,
-                document,contract:clippedReleaseContract(JSON.parse(session.options))}
-              session.capturedRelease=capture
-              session.controller.signal.addEventListener('abort',()=>{
-                if(session.capturedRelease===capture)retireCapturedClippedRelease(session)
-              },{once:true})
-              terminalDiagnostics.record('cache',{pageCommitStage:3,pageCommitReason:8,inputSequence:pose.input.sequence,
-                compileMs:poseCompileMs,graphMs:result.graphMs,finishMs:result.finishMs,scenePacketBytes:sceneUpdateBytes})
-              // Leave the visible slot and its chrome basis on the last
-              // accepted pose until the canvas lane adopts this exact texture.
-              continue
-            }
+          const ending=latestPendingPose()
+          // Pointer-up can match the exact draw already on the GPU. Hand
+          // that texture to the authored revision before presenting it again.
+          const matchedRelease = ending && !pose.terminal && !movedForCoverage &&
+            terminalPoseDisposition(pose, ending) === 'same' ? ending : undefined
+          const completedRelease = releaseFrame ??
+            (matchedRelease && renderedViewport && clippedReleaseViewport(session, matchedRelease, next, gpu.driver))
+          if (completedRelease && displayFrame && renderedViewport && nativeClippedViewport(next,displayFrame) &&
+              sameBoardViewport(renderedViewport,displayFrame) &&
+              storeClippedRelease(session, gpu.driver, completedRelease, result.gpuTile, ids[0], matchedRelease ?? pose)) {
+            if (matchedRelease) pendingPose = undefined
+            terminalDiagnostics.record('cache',{pageCommitStage:3,pageCommitReason:8,inputSequence:(matchedRelease ?? pose).input.sequence,
+              compileMs:poseCompileMs,graphMs:result.graphMs,finishMs:result.finishMs,scenePacketBytes:sceneUpdateBytes})
+            // Leave the visible slot and its chrome basis on the last
+            // accepted pose until the canvas lane adopts this exact texture.
+            continue
           }
           if (phasePixels && (!session.phaseInputClosed && !pose.terminal || movedForCoverage) &&
               !next.gestureSoftEffects && phasePixels.sameViewport(displayFrame))
@@ -1211,10 +1335,9 @@ if (releaseFrame && displayFrame && nativeClippedViewport(next,displayFrame) &&
             session.renderedRoot=undefined
             session.phaseCommit=undefined
           }
-          const ending=latestPendingPose()
           // If release repeated the pose while it was rasterizing, the first
           // exact presentation can already carry the terminal input identity.
-          if(session.native && (!session.affine || terminalMaySupersede) && !pose.terminal &&
+          if(session.native && (!session.affine || terminalMaySupersede) && !pose.terminal && !movedForCoverage &&
               !next.gestureSoftEffects && !bitmapRepairScene && ending && terminalPoseDisposition(pose,ending)==='same'){
             pose.input=ending.input;pose.terminal=true;pendingPose=undefined
             if(!session.patch&&!document)document=authoredPose()
@@ -1234,7 +1357,7 @@ if(session.patch)session.patch.accept(next,renderTransforms)
             if (!supersededByReplay && current()) {
               if (replayClippedPose(session,pose,started,true,{compileMs:poseCompileMs,sceneUpdateBytes,
                   graphMs:result.graphMs,finishMs:result.finishMs,posePrepareMs,drawCalls:result.drawCalls})) {
-                if (pose.terminal) await gpu.driver.waitForSubmittedWork?.()
+                if (pose.terminal && !session.capturedRelease) await gpu.driver.waitForSubmittedWork?.()
               } else {
                 // Optional storage may decline under pressure. The alternate
                 // capture never becomes visible at the requested position.
@@ -1268,7 +1391,8 @@ if(session.patch)session.patch.accept(next,renderTransforms)
         }catch(error){
           const ending = latestPendingPose()
           if (poseSession === session && !session.stopped && String(error).includes('PREVIEW_CANCELLED') &&
-              (advance && ending === advance.pose || clippedTranslation && terminalPoseDisposition(pose, ending) === 'changed'))
+              (advance && ending === advance.pose || clippedTranslation &&
+                (capturedClippedPose(session, ending) || terminalPoseDisposition(pose, ending) === 'changed')))
             continue
           if(current()){console.warn('[resident-interaction] rebuilding capture',String(error));rebasePose(pose)}break}
       }
@@ -1345,6 +1469,7 @@ self.onmessage = (e) => {
   if (request.command === 'display-attach') {
     try {
       if (displayCanvas !== request.canvas) {
+        disposeRecentClippedPhases()
         heldBitmapViewport = undefined
         bitmapRelease = undefined
       }
@@ -1356,7 +1481,12 @@ self.onmessage = (e) => {
     return
   }
   if(request.command==='display-accept'){
-    try{if(Number.isSafeInteger(request.token)&&request.token>0)displayAttachment?.driver.acceptPresentation?.(request.token,request.accepted===true)}catch(error){reportDisplay({error:String(error)})}
+    try{
+      if(Number.isSafeInteger(request.token)&&request.token>0){
+        const frame = displayAttachment?.driver.acceptPresentation?.(request.token,request.accepted===true)
+        if (frame) recordAcceptedClippedRelease(frame)
+      }
+    }catch(error){reportDisplay({error:String(error)})}
     const pending = pendingPose, session = poseSession
     if (session && pending && pending.slot === session.slot && !waitingForPoseSubmission(pending)) {
       try {
@@ -1465,8 +1595,11 @@ if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask
       // A terminal/release pose renders exact immediately; retire any armed
       // motion-preview quiet window so it cannot re-queue an older pose.
       if (request.terminal && affinePreviewQuiet.session === poseSession) affinePreviewQuiet.cancel()
-      if (request.terminal && atomicDisplay && driver && poseSession.native && poseSession.affine &&
-          poseSession.scene.interactionFixedMask && displayFrame?.interaction &&
+      if (request.terminal && atomicDisplay && driver && poseSession.native && displayFrame?.interaction &&
+          ((poseSession.affine && poseSession.scene.interactionFixedMask) ||
+            (poseSession.clippedBoard &&
+              desktopClippedViewportReuse(executionPolicy, import.meta.env.VITE_DESIGN_CLIPPED_DIRECT_RELEASE) &&
+              nativeClippedViewport(poseSession.scene, displayFrame))) &&
           displayFrame.input?.owner === request.input.owner && displayFrame.items.some(item=>item.active && item.tile.gpuTile===request.slot)) {
         bitmapRelease = { session: poseSession, driver, input: request.input, viewport: displayFrame }
         driver.cancelQueuedPoseRepaint?.(displayFrame,request.slot,request.input.owner,request.input.sequence)
@@ -1477,7 +1610,14 @@ if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask
           request.input.sequence > (heldBitmapViewport.frame.input?.sequence ?? 0)) resumeBitmapViewport()
       const session=poseSession
       if (session.capturedRelease)retireCapturedClippedRelease(session)
-      if (request.terminal) { session.phaseInputClosed = true; request.committed=true }
+      if (request.terminal) {
+        session.phaseInputClosed = true
+        request.committed=true
+        if (driver && clippedReleaseViewport(session, request, session.scene, driver)) {
+          try { replayClippedPose(session, request, undefined, true) }
+          catch { /* The ordinary release still prepares the exact pose. */ }
+        }
+      }
       else if (!pendingPose?.terminal && !waitingForPoseSubmission(request)) {
         try {
           // Leave one queued miss available to warm that phase. It may
@@ -2273,6 +2413,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 release.texture===release.driver.presentedContentToken?.(release.slot) &&
                 equalValue(laneState.interactionDocument,release.document)) {
               settledPose.capturedRelease=undefined
+              retainClippedPhases(settledPose, release)
               const {view,dpr}=release.frame
               self.postMessage({id:request.id,tile:{key:`clipped-release:${laneState.loadedRevision}:${release.slot}`,
                 x:-view.x*dpr,y:-view.y*dpr,width:renderOptions.width,height:renderOptions.height,zoom:view.zoom*dpr,
@@ -3192,7 +3333,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
             return !!slot && poseSession?.slot===slot
           }
           prepareDisplay(!request.png && !request.readback)
-          if (import.meta.env.VITE_DESIGN_CLIPPED_BOOTSTRAP === '1' && channel==='interaction' &&
+          if (desktopClippedViewportReuse(executionPolicy, import.meta.env.VITE_DESIGN_CLIPPED_BOOTSTRAP) && channel==='interaction' &&
               interactionClippedIdleCapture === true && interactionClippedBoard === true && interactionWindowFixed === true &&
               interactionNative === true && !interactionAffine && !interactionLocalFootprint && backend==='webgpu' &&
               renderOptions.rasterProfile==='analytic' && !request.readback && !request.png && !exportFormat &&

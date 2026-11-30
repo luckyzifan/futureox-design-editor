@@ -42,6 +42,8 @@ test('same-phase motion copies only source texels that the earlier viewport actu
   const match = atlas.find(pose(15, 15))!
   expect(atlas.show(match)).toBe(13)
   expect(device.copyClippedPose).toHaveBeenCalledWith(11, 12, { x: 0, y: 0, w: 138, h: 132 }, { x: 22, y: 22 })
+  expect(atlas.ownsDevice(device as unknown as Driver)).toBe(true)
+  expect(atlas.ownsDevice({ ...device } as unknown as Driver)).toBe(false)
   expect(atlas.sameViewport(viewport)).toBe(true)
   expect(atlas.sameViewport({ ...viewport, view: { ...viewport.view, x: .5 } })).toBe(false)
 })
@@ -76,4 +78,18 @@ test('a miss can capture a wider portion of the same phase without extending the
   atlas.record(5, anchor!)
   expect(atlas.find(pose(40, 15))).toBeDefined()
   expect(atlas.find(pose(15, 15))).toBeDefined()
+})
+
+test('a committed atlas can transfer to a new session without releasing texels under the old owner', () => {
+  const { atlas, controller, device } = fixture()
+  atlas.record(5, pose(10))
+  atlas.bindSession()
+  controller.abort()
+  expect(atlas.find(pose(15))).toBeDefined()
+  expect(device.releasePresented).not.toHaveBeenCalled()
+  const next = new AbortController()
+  atlas.bindSession(next.signal)
+  next.abort()
+  expect(device.releasePresented).toHaveBeenCalledExactlyOnceWith([11, 12])
+  expect(atlas.find(pose(15))).toBeUndefined()
 })

@@ -43,6 +43,7 @@ function fixture(){
   vi.stubGlobal('GPUBufferUsage',{UNIFORM:1,COPY_DST:2,MAP_READ:4})
   vi.stubGlobal('GPUShaderStage',{VERTEX:1,FRAGMENT:2});vi.stubGlobal('GPUMapMode',{READ:1})
   const queue=new QueueModel(),reports:Record<string,unknown>[]=[],canvases:MockCanvas[]=[]
+  const textureCopies: { from: number[] | undefined; to: number[] | undefined; size: number[] }[] = []
   class MockCanvas{
     current?:Resource;configured=false;owner='transient-canvas'
     context={configure:()=>{this.configured=true},unconfigure:()=>{this.configured=false;this.current?.destroy();this.current=undefined},
@@ -61,7 +62,7 @@ function fixture(){
     createBindGroup:({entries}:{entries:{resource:{texture?:Resource;buffer?:Resource}}[]})=>({uses:entries.flatMap(entry=>entry.resource.texture||entry.resource.buffer||[])}),
     createCommandEncoder:()=>{
       const uses=new Set<Resource>()
-      return{copyTextureToTexture:(source:{texture:Resource},target:{texture:Resource})=>{uses.add(source.texture);uses.add(target.texture)},
+      return{copyTextureToTexture:(source:{texture:Resource;origin?:number[]},target:{texture:Resource;origin?:number[]},size:number[])=>{uses.add(source.texture);uses.add(target.texture);textureCopies.push({from:source.origin,to:target.origin,size})},
         copyTextureToBuffer:(source:{texture:Resource},target:{buffer:Resource})=>{uses.add(source.texture);uses.add(target.buffer)},
         beginRenderPass:({colorAttachments}:{colorAttachments:{view:{texture:Resource}}[]})=>{
           colorAttachments.forEach(attachment=>uses.add(attachment.view.texture))
@@ -71,7 +72,7 @@ function fixture(){
     }}
   const canvas=new MockCanvas(16,16);canvas.owner='display-canvas'
   const presenter=new ResidentPresenter(device as unknown as GPUDevice,canvas as unknown as OffscreenCanvas,'rgba8unorm',report=>reports.push(report))
-  return{queue,presenter,device,canvas,canvases,reports,lose}
+  return{queue,presenter,device,canvas,canvases,reports,lose,textureCopies}
 }
 function frame(id?:number,width=16,height=16):ResidentFrame{
   return{items:id===undefined?[]:[{active:true,layer:0,gutter:0,tile:{gpuTile:id,serial:id,width,height,zoom:1,x:0,y:0}as any}],
@@ -265,6 +266,28 @@ test('regional repairs publish only complete old-owner coverage plus a verified 
   expect(abandoned.finish(changed.id)).toBeUndefined()
   expect(f.presenter.contentToken(base.id)).toBe(base.texture)
   f.presenter.release([base.id,changed.id,foreign.id,completed]);f.presenter.dispose()
+})
+
+test('clipped replay rewrites only the moving pixels and exposed backdrop in the same motion slot', () => {
+  const f = fixture()
+  const base = f.presenter.capture(16, 16), board = f.presenter.capture(6, 6)
+  const from = { x: 1, y: 1, w: 4, h: 3 }
+  const slot = f.presenter.copyClippedPose(base.id, board.id, from, { x: 2, y: 2 })!
+  const token = f.presenter.contentToken(slot), bytes = f.presenter.payloadStats.liveBytes
+  f.textureCopies.length = 0
+  expect(f.presenter.copyClippedPose(base.id, board.id, from, { x: 3, y: 3 }, slot)).toBe(slot)
+  expect(f.presenter.contentToken(slot)).not.toBe(token)
+  expect(f.presenter.payloadStats.liveBytes).toBe(bytes)
+  expect(f.textureCopies).toEqual([
+    { from: [2, 2], to: [2, 2], size: [4, 1] },
+    { from: [2, 3], to: [2, 3], size: [1, 2] },
+    { from: [1, 1], to: [3, 3], size: [4, 3] },
+  ])
+  const release = f.presenter.copyClippedPose(base.id, board.id, from, { x: 3, y: 3 })
+  expect(release).not.toBe(slot)
+  const anotherPage = f.presenter.capture(16, 16)
+  expect(f.presenter.copyClippedPose(anotherPage.id, board.id, from, { x: 3, y: 3 }, slot)).not.toBe(slot)
+  f.presenter.dispose()
 })
 
 test('a native repair can span skipped revisions on the same lattice when it covers all prior damage', () => {
