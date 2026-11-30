@@ -3485,8 +3485,9 @@ impl Engine {
         }
     }
 
-    /// One settled device frame. Aligned cameras reuse tiled residency, and
-    /// other cameras rasterise on their requested device sampling lattice.
+    /// One settled device frame. Aligned cameras reuse tiled residency.
+    /// A camera between bucket scales still rasterises on its requested
+    /// lattice, and it also commits that bucket's tiles so the mip survives.
     pub fn render_tiled_frame(
         &mut self,
         options: &RenderOptions,
@@ -3519,19 +3520,33 @@ impl Engine {
             return Err("Pixel preview presents a resampled frame".into());
         }
         let level_index = level_index_for_scale(instruction.level_scale);
-        if !allow_bucket_preview
-            && (options.view.zoom != instruction.level_scale
-                || options.view.x.fract() != 0.
-                || options.view.y.fract() != 0.)
-        {
+        let off_bucket = options.view.zoom != instruction.level_scale;
+        let fractional_phase = options.view.x.fract() != 0. || options.view.y.fract() != 0.;
+        if !allow_bucket_preview && (off_bucket || fractional_phase) {
+            // The returned pixels stay on the requested lattice. Paint that
+            // frame before the bucket update so tile workers cannot change
+            // the samples this camera certifies. An off-bucket zoom used to
+            // stop after the exact frame, so the new mip never received tiles
+            // and the previous level was not recorded.
             let rgba = self.render_unretained(options)?;
-            let renderer = self.tiled_renderer();
+            let (status, previous_level, telemetry) = if off_bucket {
+                self.publish_settled_bucket(options, &instruction, damage)?
+            } else {
+                let renderer = self.tiled_renderer();
+                (
+                    UpdateStatus::Completed,
+                    renderer.and_then(|renderer| renderer.previous_level()),
+                    renderer
+                        .map(|renderer| renderer.telemetry().report_statistics())
+                        .unwrap_or_default(),
+                )
+            };
             return Ok(AssembledFrame {
-                status: UpdateStatus::Completed,
+                status,
                 level: level_index,
-                previous_level: renderer.and_then(|renderer| renderer.previous_level()),
+                previous_level,
                 level_scale: instruction.level_scale,
-                telemetry: renderer.map(|renderer| renderer.telemetry().report_statistics()).unwrap_or_default(),
+                telemetry,
                 visible_tiles: 0,
                 exact_viewport: true,
                 rgba,
@@ -3571,6 +3586,35 @@ impl Engine {
             exact_viewport: false,
             rgba,
         })
+    }
+
+    /// Raster the bucket that owns this settled camera without presenting
+    /// those tiles as the device frame. The caller still returns an exact
+    /// viewport. A repeat of the same instruction does not rasterise again,
+    /// and other mip levels stay resident.
+    fn publish_settled_bucket(
+        &mut self,
+        options: &RenderOptions,
+        instruction: &crate::render_instruction::RenderInstruction,
+        damage: Option<&[crate::render_instruction::WorldRect]>,
+    ) -> Result<
+        (
+            crate::tiled_renderer::UpdateStatus,
+            Option<usize>,
+            crate::render_telemetry::TelemetryReport,
+        ),
+        String,
+    > {
+        let mut renderer = std::mem::take(
+            self.tiled
+                .get_or_insert_with(crate::tiled_renderer::TiledRenderer::default),
+        );
+        renderer.enable_native_parallelism();
+        let status = renderer.update_with_instruction(self, options, instruction, damage);
+        let previous_level = renderer.previous_level();
+        let telemetry = renderer.telemetry().report_statistics();
+        self.tiled = Some(renderer);
+        Ok((status?, previous_level, telemetry))
     }
 
     /// An isolated engine sharing fonts, decoded images and flattened path
