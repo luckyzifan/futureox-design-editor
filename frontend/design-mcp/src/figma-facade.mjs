@@ -5,7 +5,7 @@ import { FIGMA_DESKTOP_TOOL_SPECS, callFigmaDesktopTool, codeConnectMappingsFor,
 import { REMOTE_FIGMA_GAPS, REMOTE_FIGMA_TOOL_NAMES, REMOTE_FIGMA_TOOLS, callRemoteFigmaTool } from './figma-remote-tools.mjs'
 import { TemporaryAssetStore, curlForAsset } from './figma-assets.mjs'
 import {
-  FILE_KEY_PATTERN, SIMPLE_NODE_ID, fileKeyForDocument, isMetadataNodeId, isSimpleNodeId,
+  FILE_KEY_PATTERN, SIMPLE_NODE_ID, fileKeyForDocument, figmaGuidSchema, isMetadataNodeId, isSimpleNodeId,
   metadataXml, normalizeNodeId, pageIdMap, spokenNodeId,
 } from './figma-ids.mjs'
 
@@ -15,7 +15,7 @@ export { fileKeyForDocument, metadataXml, normalizeNodeId as normalizeFigmaNodeI
  * These names are not added to the shared Design API registry. Every call is
  * translated into that API. This module does not store a document, eval plugin
  * code, or claim Figma account, library, or pixel parity. */
-export const FIGMA_MCP_INSTRUCTIONS = 'Futureox Design Figma-shaped MCP facade for the document whose desktop automation bridge is enabled. Tools call the existing Design API; this server applies document/session/revision fences itself. Loopback Streamable HTTP supports POST JSON-RPC, one GET text/event-stream per session, Mcp-Session-Id, MCP-Protocol-Version, and DELETE. The MCP endpoint and temporary asset URLs both require Authorization: Bearer; asset ids are unguessable and expire. fileKey selects the open document. get_metadata speaks Figma node ids, lists pages when nodeId is omitted or unknown, and has no cursor. get_design_context returns React and Tailwind. get_screenshot returns a PNG URL (inline PNG only when enableBase64Response is true) and separates rendered size from natural size. get_variable_defs requires a node and returns the variables and styles used on it, including ones installed from a library. download_assets returns temporary URLs for up to 20 nodes in png, jpg, svg, or pdf, plus original uploaded images. use_figma runs JavaScript with the figma global on the editor Plugin API host. loadAllPagesAsync, setPluginData, and createImageAsync are unsupported. This process does not eval plugin source. upload_assets imports inline SVG or raster assets in one batch.apply because no upload-URL endpoint exists locally; a revision conflict commits none of that call. get_selection and open_document are Futureox extension tools, labeled [Futureox extension] and listed by default. Set FUTUREOX_FIGMA_STRICT_TOOLS=1 to omit those two from tools/list; calls stay available. Cancellation cannot undo a committed edit.'
+export const FIGMA_MCP_INSTRUCTIONS = 'Futureox Design Figma-shaped MCP facade for the document whose desktop automation bridge is enabled. Tools call the existing Design API; this server applies document/session/revision fences itself. Loopback Streamable HTTP supports POST JSON-RPC, one GET text/event-stream per session, Mcp-Session-Id, MCP-Protocol-Version, and DELETE. The MCP endpoint and temporary asset URLs both require Authorization: Bearer; asset ids are unguessable and expire. fileKey selects the open document. get_metadata speaks connected node ids (1:2, instance ids such as I1:2, and three-part T ids such as T1:2;3:4;5:6), lists pages as Futureox canvas XML when nodeId is omitted or unknown, and has no cursor. It does not add a selection preamble or hasMotion. get_design_context returns React and Tailwind. get_screenshot returns a PNG URL (inline PNG only when enableBase64Response is true) and separates rendered size from natural size. get_variable_defs requires a node and returns the variables and styles used on it, including ones installed from a library. download_assets returns temporary URLs for up to 20 nodes in png, jpg, svg, or pdf, plus original uploaded images. use_figma runs JavaScript with the figma global on the editor Plugin API host. loadAllPagesAsync, setPluginData, and createImageAsync are unsupported. This process does not eval plugin source. upload_assets imports inline SVG or raster assets in one batch.apply because no upload-URL endpoint exists locally; a revision conflict commits none of that call. get_selection and open_document are Futureox extension tools, labeled [Futureox extension] and listed by default. Set FUTUREOX_FIGMA_STRICT_TOOLS=1 to omit those two from tools/list; calls stay available. Cancellation cannot undo a committed edit.'
 export const FIGMA_ASSET_LIMIT = 20
 export const FIGMA_EXTENSION_TOOLS = Object.freeze(['get_selection', 'open_document'])
 export const FUTUREOX_FIGMA_STRICT_TOOLS_ENV = 'FUTUREOX_FIGMA_STRICT_TOOLS'
@@ -28,7 +28,10 @@ const OUTLINE_LIMIT = 2000
 const VARIABLE_WALK = 200
 const FILE_KEY_SCHEMA = { type: 'string', minLength: 22, maxLength: 128, pattern: '^[0-9a-zA-Z]{22,128}$', description: 'Key of the open document. A document UUID without hyphens is that key; any other document id uses the SHA-256 hex of futureox-file-key and the id. whoami returns it.' }
 const SIMPLE_NODE_SCHEMA = { type: 'string', pattern: '^\\d+[:-]\\d+$', description: 'Figma node id, for example 1:2 or the URL form 1-2.' }
-const METADATA_NODE_SCHEMA = { type: 'string', pattern: '^(?:I\\d+[:-]\\d+(?:;\\d+[:-]\\d+)+|T\\d+[:-]\\d+[:-]\\d+|\\d+[:-]\\d+(?:;\\d+[:-]\\d+)*)$', description: 'Figma node id: 1:2, an instance id such as I1:2;3:4, or a three-part T id such as T1:2:3. Omit it to list pages.' }
+const METADATA_NODE_HINT = 'a Figma id such as 1:2, an instance id such as I1:2, or a three-part T id such as T1:2;3:4;5:6'
+const METADATA_NODE_ERROR = `nodeId must be ${METADATA_NODE_HINT}`
+const METADATA_NODE_SCHEMA = figmaGuidSchema('Connected node id: 1:2 or 1-2, an instance id such as I1:2 or I1:2;3:4, or a three-part T id such as T1:2;3:4;5:6. Omit it to list pages.')
+const DESIGN_CONTEXT_NODE_SCHEMA = figmaGuidSchema('Connected node id: 1:2 or 1-2, an instance id such as I1:2 or I1:2;3:4, or a three-part T id such as T1:2;3:4;5:6.')
 
 export const FIGMA_MCP_GAPS = Object.freeze([
   { id: 'whoami', tool: 'whoami', status: 'local', detail: 'Returns the local Futureox identity, one local plan key, and the local owner seat. No Figma email, plan, team, or OAuth grant.' },
@@ -49,7 +52,7 @@ export const FIGMA_MCP_GAPS = Object.freeze([
   { id: 'download_assets_urls_pdf_raw', tool: 'download_assets', status: 'local', detail: 'Requires fileKey and nodeId. Up to 20 nodes, comma-separated. defaultFormat is png, jpg, svg, or pdf. defaultScale is 0.01 to 4. Each call returns temporary bearer-protected URLs for the renders and for up to 20 original JPEG, PNG, GIF, or WebP fills, with rawImagesTruncated. 1x renders without export settings are capped at 4096 px.' },
   { id: 'design_context_not_react', tool: 'get_design_context', status: 'local', detail: 'Requires fileKey and nodeId. Returns React and Tailwind. clientFrameworks filters Code Connect labels; omitting it uses the stored Dev Mode mappings. disableCodeConnect, excludeScreenshot, forceCode, and skillNames are accepted. A screenshot is included unless excludeScreenshot is true.' },
   { id: 'screenshot_is_cpu_export', tool: 'get_screenshot', status: 'local', detail: 'Requires fileKey and a Figma node id. PNG only. maxDimension defaults to 1024 and caps at 65536. The default result is a temporary URL and curl instructions; enableBase64Response includes the PNG. renderedSize and naturalSize are separate. Pixels are the product CPU export of the node.' },
-  { id: 'file_key_ignored', tool: 'fileKey', status: 'local', detail: 'fileKey must match the open document. A different key is rejected and does not read another file. Figma node ids are the ids get_metadata returns, including 0:1 for the first page that does not already have a Figma guid.' },
+  { id: 'file_key_ignored', tool: 'fileKey', status: 'local', detail: 'fileKey must match the open document. A different key is rejected and does not read another file. get_metadata speaks connected node ids: 1:2, instance ids such as I1:2, and three-part T ids such as T1:2;3:4;5:6. The first page that is not already one of those ids is 0:1. The outline is Futureox XML, capped at 2000 nodes, with no selection preamble and no hasMotion attribute.' },
   { id: 'team_libraries', tool: 'get_variable_defs', status: 'local', detail: 'Requires fileKey and nodeId. Returns variables and styles used on that node, including variables installed from a library, with libraryKey and libraryName. It does not dump the document catalog.' },
   { id: 'streamable_http_get', tool: 'GET /mcp', status: 'partial', detail: 'POST JSON-RPC, one GET text/event-stream per session, Mcp-Session-Id, MCP-Protocol-Version and DELETE are implemented on loopback with the desktop bearer grant. There is no remote OAuth or multi-user service.' },
   { id: 'no_remote_account', tool: 'remote MCP', status: 'absent', detail: 'Loopback HTTP and stdio only. No mcp.figma.com, OAuth, or multi-user account.' },
@@ -79,14 +82,14 @@ const tool = (name, description, properties, required = [], annotations) => ({
 })
 
 export const FIGMA_MCP_TOOLS = Object.freeze([
-  tool('get_metadata', 'Lightweight XML outline of ids, names, types, positions, and sizes. Omit nodeId to list top-level pages as canvas elements with Figma ids (the first page that is not already a Figma guid is 0:1). An unknown node id returns that page list. There is no cursor.', {
+  tool('get_metadata', 'Lightweight XML outline of ids, names, types, positions, and sizes. Omit nodeId to list top-level pages as canvas elements. The first page that is not already a connected guid is 0:1. nodeId is 1:2, an instance id such as I1:2 or I1:2;3:4, or a three-part T id such as T1:2;3:4;5:6. An unknown id in that form returns the page list. There is no cursor. This outline has no selection preamble and no hasMotion attribute.', {
     fileKey: FILE_KEY_SCHEMA,
     nodeId: METADATA_NODE_SCHEMA,
   }, ['fileKey']),
   tool('get_selection', '[Futureox extension] Read the active page and current selection. Up to 20 nodes include id, name, kind, size, and world bounds. This is not a name in the Figma MCP tools index; the Figma desktop server implies selection in other tools. Listed by default and omitted from tools/list when FUTUREOX_FIGMA_STRICT_TOOLS=1.', {}),
   tool('get_design_context', 'React and Tailwind for one node, plus the variables and styles it uses. A screenshot is included unless excludeScreenshot is true. clientFrameworks filters Code Connect labels; omitting it uses the stored Dev Mode mappings. disableCodeConnect skips those mappings. forceCode returns React and Tailwind even when the node is larger than one context page. skillNames is accepted.', {
     fileKey: FILE_KEY_SCHEMA,
-    nodeId: METADATA_NODE_SCHEMA,
+    nodeId: DESIGN_CONTEXT_NODE_SCHEMA,
     clientFrameworks: { type: 'array', maxItems: 20, items: { type: 'string', minLength: 1, maxLength: 128 } },
     clientLanguages: { type: 'array', maxItems: 20, items: { type: 'string', minLength: 1, maxLength: 128 } },
     disableCodeConnect: { type: 'boolean' },
@@ -394,7 +397,7 @@ export class FigmaFacade {
   async resolveNode(figmaId, context, identity, { pattern = 'simple' } = {}) {
     const normalized = normalizeNodeId(figmaId)
     const valid = pattern === 'metadata' ? isMetadataNodeId(normalized) : isSimpleNodeId(normalized)
-    if (!valid) return { error: 'nodeId must be a Figma node id such as 1:2 or 1-2' }
+    if (!valid) return { error: pattern === 'metadata' ? METADATA_NODE_ERROR : 'nodeId must be a Figma node id such as 1:2 or 1-2' }
     const pages = await this.loadPages(context, identity)
     if (!pages.ok) return pages
     const pageLocal = pages.map.figmaToLocal.get(normalized)
@@ -441,7 +444,7 @@ export class FigmaFacade {
     const invalid = unknownArguments(args, new Set(['fileKey', 'nodeId']))
     if (invalid) return failure('get_metadata', 'invalid_params', invalid)
     if (args.nodeId !== undefined && (typeof args.nodeId !== 'string' || !isMetadataNodeId(normalizeNodeId(args.nodeId))))
-      return failure('get_metadata', 'invalid_params', 'nodeId must be a Figma id such as 1:2, an instance id, or a three-part T id')
+      return failure('get_metadata', 'invalid_params', METADATA_NODE_ERROR)
     const bound = await this.boundFile(args, context, 'get_metadata')
     if (!bound.ok) return bound
     const pages = await this.loadPages(context, bound.identity)
@@ -503,7 +506,7 @@ export class FigmaFacade {
     const invalid = unknownArguments(args, new Set(['fileKey', 'nodeId', 'clientFrameworks', 'clientLanguages', 'disableCodeConnect', 'excludeScreenshot', 'forceCode', 'skillNames']))
     if (invalid) return failure('get_design_context', 'invalid_params', invalid)
     if (args.nodeId === undefined || typeof args.nodeId !== 'string' || !isMetadataNodeId(normalizeNodeId(args.nodeId)))
-      return failure('get_design_context', 'invalid_params', 'nodeId is required and must be a Figma node id')
+      return failure('get_design_context', 'invalid_params', `nodeId is required and must be ${METADATA_NODE_HINT}`)
     for (const key of ['disableCodeConnect', 'excludeScreenshot', 'forceCode']) {
       if (args[key] !== undefined && typeof args[key] !== 'boolean') return failure('get_design_context', 'invalid_params', `${key} must be a boolean`)
     }

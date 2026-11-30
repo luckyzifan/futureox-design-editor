@@ -53,7 +53,7 @@ The browser page does not listen on a port and cannot host stdio. The in-app Des
 
 | Tool | Design API | Notes |
 |---|---|---|
-| `get_metadata` | `page.list`, `node.find` | Requires `fileKey`. Omit `nodeId` to list pages as `<canvas>` elements. The first page that is not already a Figma guid is `0:1`. A node id returns XML of ids, names, types, positions, and sizes. An unknown Figma id returns the page list. There is no `cursor`. |
+| `get_metadata` | `page.list`, `node.find` | Requires `fileKey`. Omit `nodeId` to list pages as `<canvas>` elements. The first page that is not already a connected guid is `0:1`. `nodeId` accepts `1:2`, an instance id such as `I1:2` or `I1:2;3:4`, or a three-part `T` id such as `T1:2;3:4;5:6`, including URL hyphens. Those stored ids are spoken back unchanged. An unknown id in that form returns the page list. Any other `nodeId` is `invalid_params`. There is no `cursor`. The XML has no selection preamble and no `hasMotion` attribute, and one page or subtree stops at 2000 nodes. |
 | `get_selection` | `selection.get`, `node.get` | `[Futureox extension]` Active page and selection. At most 20 node summaries. Not a Figma tools-index name; listed by default. |
 | `get_design_context` | `context.get`, `variable.list`, `style.list`, `preview.capture` | Requires `fileKey` and `nodeId`. Returns React and Tailwind. `clientFrameworks` filters Code Connect labels; omitting it uses the stored Dev Mode mappings. `disableCodeConnect`, `excludeScreenshot`, `forceCode`, and `skillNames` are accepted. A screenshot is included unless `excludeScreenshot` is true. |
 | `get_screenshot` | `preview.capture` | Requires `fileKey` and a Figma `nodeId`. PNG only. `maxDimension` defaults to 1024 and is an integer from 1 to 65536. The default result is a temporary URL and curl instructions; `enableBase64Response` also includes the PNG. `renderedSize` and `naturalSize` are separate. `contentsOnly: false` includes overlapping page content. |
@@ -114,7 +114,7 @@ These names are visible in `tools/list` with their documented input schemas. Eve
 | `create_shader` | required `name`, `description`, `planKey`, `kind` effect/fill | No shader platform or build service. |
 | `update_shader` | required `id`, `kind`, `commitMessage`; `files[].path` main.ts; optional `metadata` with `isAnimated`/`usesMouse` | No shader source store or build service. |
 
-`get_metadata` has no cursor. XML nests the nodes in the requested page or subtree. An unknown Figma node id returns the page list with `unresolvedNodeId`. A node id that does not match the Figma guid pattern is `invalid_params`.
+`get_metadata` has no cursor. XML nests the nodes in the requested page or subtree. An unknown connected node id returns the page list with `unresolvedNodeId`. A node id outside `1:2`, instance ids (`I1:2` or `I1:2;3:4`), and three-part `T` ids (`T1:2;3:4;5:6`) is `invalid_params`. Stored ids in those forms are returned unchanged; other local ids stay stable synthetic `session:local` ids. This is not the Figma account tool: the page list is Futureox `<canvas>` XML, there is no "Currently selected nodes" preamble, layers do not get `hasMotion`, and the outline is capped at 2000 nodes.
 
 Use the `create_design_system_rules` MCP prompt to draft project guidance from supported local reads. Retrieve the prompt without arguments through `prompts/get`.
 
@@ -213,7 +213,7 @@ Partial:
 - `get_design_context` returns React and Tailwind, with Code Connect snippets from the process-local map unless `disableCodeConnect` is set. A screenshot is included unless `excludeScreenshot` is true.
 - `get_screenshot` is a CPU design-content PNG, not a GPU or window screenshot. It requires a Figma `nodeId`. `maxDimension` defaults to 1024. The default result is a URL; `enableBase64Response` also includes the PNG. `renderedSize` and `naturalSize` are separate.
 - `get_variable_defs` requires `nodeId` and returns the variables and styles used on that node. Installed library variables are labeled with that library.
-- `fileKey` must match the open document. Figma node ids are what `get_metadata` returns. An unknown id returns the page list. There is no metadata cursor.
+- `fileKey` must match the open document. `get_metadata` speaks connected node ids (`1:2`, `I1:2`, `T1:2;3:4;5:6`) and returns the page list for an unknown id in that form. There is no metadata cursor. The outline is still Futureox XML, without a selection preamble or `hasMotion`, and stops at 2000 nodes.
 - Streamable HTTP supports `POST`, one `GET` event stream per session, `Mcp-Session-Id`, `MCP-Protocol-Version` and `DELETE`, still behind the loopback bearer grant.
 
 The full `design_*` catalog remains available through `frontend/design-mcp/src/cli.mjs` for clients that already speak the Futureox operation names.
