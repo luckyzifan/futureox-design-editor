@@ -5,10 +5,28 @@ export const FILE_KEY_PATTERN = /^[0-9a-zA-Z]{22,128}$/
 /** Connected get_screenshot / get_variable_defs / download node id. */
 export const SIMPLE_NODE_ID = /^\d+[:-]\d+$/
 /**
- * get_metadata node id: `1:2`, a URL hyphen form, an instance id (`I1:2;3:4`
- * or `1:2;3:4`), or a three-part `T` id (`T1:2:3`).
+ * Connected `get_metadata` / `get_design_context` node id, one pattern per form.
+ * These are the connected server's three `anyOf` patterns: `1:2` or `1-2`,
+ * an instance id (`I1:2`, `I1:2;3:4`), or a three-part `T` id (`T1:2;3:4;5:6`).
  */
-export const METADATA_NODE_ID = /^(?:I\d+[:-]\d+(?:;\d+[:-]\d+)+|T\d+[:-]\d+[:-]\d+|\d+[:-]\d+(?:;\d+[:-]\d+)*)$/
+export const FIGMA_GUID_PATTERNS = Object.freeze([
+  String.raw`^\d+[:-]\d+$`,
+  String.raw`^I\d+[:-]\d+(?:;\d+[:-]\d+)*$`,
+  String.raw`^T\d+[:-]\d+(?:;\d+[:-]\d+){2}$`,
+])
+const GUID_BODIES = FIGMA_GUID_PATTERNS.map(pattern => {
+  if (!pattern.startsWith('^') || !pattern.endsWith('$')) throw new Error('Figma guid patterns must be anchored')
+  return pattern.slice(1, -1)
+})
+export const METADATA_NODE_ID = new RegExp(`^(?:${GUID_BODIES.join('|')})$`)
+
+/** Advertised nodeId schema. The patterns are the connected ones; the description is Futureox's. */
+export function figmaGuidSchema(description) {
+  return {
+    description,
+    anyOf: FIGMA_GUID_PATTERNS.map(pattern => ({ type: 'string', minLength: 1, pattern })),
+  }
+}
 
 export function fileKeyForDocument(documentId) {
   const compact = String(documentId ?? '').replace(/-/g, '')

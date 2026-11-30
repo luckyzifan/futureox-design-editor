@@ -5,6 +5,7 @@ import { PassThrough } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
 import { DesignMcpServer, PROTOCOL_VERSION } from '../src/server.mjs'
 import { FIGMA_MCP_GAPS, FIGMA_MCP_INSTRUCTIONS, FIGMA_MCP_TOOLS, FigmaFacade, fileKeyForDocument, metadataXml, registerFigmaPluginBridge, spokenNodeId, validateFigmaOperation } from '../src/figma-facade.mjs'
+import { FIGMA_GUID_PATTERNS, isMetadataNodeId } from '../src/figma-ids.mjs'
 import { FIGMA_COMPATIBILITY_TOOLS } from '../src/figma-weave-tools.mjs'
 import { FIGMA_DESKTOP_TOOL_NAMES, FIGMA_DESKTOP_WRITE_TOOLS } from '../src/figma-desktop-tools.mjs'
 import { REMOTE_FIGMA_TOOLS } from '../src/figma-remote-tools.mjs'
@@ -163,6 +164,69 @@ test('get_metadata returns the page list for an unknown Figma node id', async ()
   assert.match(urlForm.modelText, /<canvas id="0:1" name="Cover" \/>/)
   assert.equal(urlForm.nextCursor, undefined)
   assert.equal((await api.callTool('get_metadata', { fileKey: FILE_KEY, nodeId: 'missing-local-id' })).error.code, 'invalid_params')
+})
+
+test('get_metadata accepts connected instance and three-part T ids and speaks them unchanged', async () => {
+  const connected = FIGMA_GUID_PATTERNS.map(pattern => new RegExp(pattern))
+  const accepts = id => connected.some(pattern => pattern.test(id))
+  const metadata = FIGMA_MCP_TOOLS.find(tool => tool.name === 'get_metadata')
+  const design = FIGMA_MCP_TOOLS.find(tool => tool.name === 'get_design_context')
+  assert.deepEqual(metadata.inputSchema.properties.nodeId.anyOf.map(branch => branch.pattern), [...FIGMA_GUID_PATTERNS])
+  assert.deepEqual(design.inputSchema.properties.nodeId.anyOf.map(branch => branch.pattern), [...FIGMA_GUID_PATTERNS])
+  assert.equal(metadata.inputSchema.properties.nodeId.pattern, undefined)
+  assert.equal(metadata.inputSchema.properties.cursor, undefined)
+  const samples = [
+    '1:2', '1-2', '0:1', 'I1:2', 'I1-2', 'I42:7', 'I1:2;3:4', 'I1:2;3:4;5:6', 'I1-2;3-4',
+    'T1:2;3:4;5:6', 'T1-2;3-4;5-6', 'T10:1;20:2;30:3',
+    'T1:2:3', 'T1:2', 'T1:2;3:4', 'T1:2;3:4;5:6;7:8', '1:2;3:4', 'missing-local-id', '',
+  ]
+  for (const id of samples) assert.equal(isMetadataNodeId(id), accepts(id), id)
+  const pages = [{ id: 'page-1', name: 'Cover' }]
+  assert.equal(spokenNodeId('I42:7', pages), 'I42:7')
+  assert.equal(spokenNodeId('I42-7', pages), 'I42:7')
+  assert.equal(spokenNodeId('T10:1;20:2;30:3', pages), 'T10:1;20:2;30:3')
+  assert.equal(spokenNodeId('T1:2:3', pages).includes('T1:2:3'), false)
+  const nodes = [
+    { id: 'I42:7', name: 'Instance', kind: 'frame', parentId: 'page-1', x: 1, y: 2, width: 30, height: 40 },
+    { id: 'child-1', name: 'Label', kind: 'text', parentId: 'I42:7', width: 8, height: 8 },
+    { id: 'T10:1;20:2;30:3', name: 'Text path', kind: 'text', parentId: 'page-1', x: 4, y: 5, width: 6, height: 7 },
+    { id: 'node-1', name: 'Card', kind: 'frame', parentId: 'page-1', width: 20, height: 10 },
+  ]
+  const { api, calls } = facade({
+    'node.find': () => ({ nodes, total: nodes.length, nextCursor: null }),
+  })
+  const page = ok(await api.callTool('get_metadata', { fileKey: FILE_KEY, nodeId: '0:1' })).result
+  assert.match(page.xml, /<frame id="I42:7" name="Instance" x="1" y="2" width="30" height="40"><text id="[^"]+" name="Label" width="8" height="8" \/><\/frame>/)
+  assert.match(page.xml, /<text id="T10:1;20:2;30:3" name="Text path" x="4" y="5" width="6" height="7" \/>/)
+  assert.equal(page.xml.includes('node-1'), false)
+  const instance = ok(await api.callTool('get_metadata', { fileKey: FILE_KEY, nodeId: 'I42-7' })).result
+  assert.equal(instance.scope, 'subtree')
+  assert.equal(instance.nodeId, 'I42:7')
+  assert.equal(calls.some(call => call.method === 'node.find' && call.params.rootId === 'I42:7'), true)
+  const text = ok(await api.callTool('get_metadata', { fileKey: FILE_KEY, nodeId: 'T10-1;20-2;30-3' })).result
+  assert.equal(text.nodeId, 'T10:1;20:2;30:3')
+  assert.match(text.xml, /id="T10:1;20:2;30:3"/)
+  for (const nodeId of ['T1:2:3', '1:2;3:4', 'T1:2;3:4', 'I']) {
+    const rejected = await api.callTool('get_metadata', { fileKey: FILE_KEY, nodeId })
+    assert.equal(rejected.error.code, 'invalid_params', nodeId)
+  }
+  const unknown = ok(await api.callTool('get_metadata', { fileKey: FILE_KEY, nodeId: 'T9:9;8:8;7:7' })).result
+  assert.equal(unknown.scope, 'pages')
+  assert.equal(unknown.unresolvedNodeId, 'T9:9;8:8;7:7')
+  assert.equal(unknown.nextCursor, undefined)
+})
+
+test('get_design_context accepts a connected instance id and rejects a colon T id', async () => {
+  const { api, calls } = facade({
+    'node.find': () => ({ nodes: [{ id: 'I1:2', name: 'Button', kind: 'frame' }], total: 1, nextCursor: null }),
+    'context.get': () => ({ nodes: [{ id: 'I1:2', name: 'Button', kind: 'frame' }], rootIds: ['I1:2'] }),
+    'variable.list': () => [],
+    'style.list': () => [],
+  })
+  assert.equal((await api.callTool('get_design_context', { fileKey: FILE_KEY, nodeId: 'T1:2:3', excludeScreenshot: true })).error.code, 'invalid_params')
+  const result = ok(await api.callTool('get_design_context', { fileKey: FILE_KEY, nodeId: 'I1-2', excludeScreenshot: true }))
+  assert.equal(result.result.format, 'react-tailwind')
+  assert.equal(calls.some(call => call.method === 'context.get' && call.params.nodeIds[0] === 'I1:2'), true)
 })
 
 test('get_selection reads ids and summarizes at most the requested nodes', async () => {
