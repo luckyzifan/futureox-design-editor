@@ -25,14 +25,10 @@ export function connectNativePreparation(bridge: NonNullable<DesktopBridge['prep
   }
   const session = bridge.open()
   session.catch(failed)
-  if (bridge.terminalPortV1) void session.then(owner => {
-    if (closed) return
-    const direct = new MessageChannel()
-    try {
-      window.postMessage({ type:'futureox-terminal-port-v1', session:owner }, window.location.origin, [direct.port1])
-      port.postMessage({ terminalPort:direct.port2 }, [direct.port2])
-    } catch { direct.port1.close(); direct.port2.close() }
-  }, () => {})
+  // Interaction pose packets are compiled on the renderer's preparation
+  // worker and transferred on an in-process MessagePort. MessagePortMain
+  // serializes an ArrayBuffer before rejecting its transfer list, so this
+  // session does not hand a terminal port to the main process.
   port.onmessage = async event => {
     if(event.data?.terminalTransportFailed){failed(Error('Terminal preparation transport closed'));return}
     if (event.data.cancel) { active.get(event.data.cancel)?.(); return }

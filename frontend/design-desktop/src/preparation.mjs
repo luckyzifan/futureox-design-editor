@@ -135,9 +135,27 @@ export function poseReplyPlan(reply) {
   const moved = value instanceof Float32Array ? new Float32Array(copy.buffer) : copy
   return { reply: { ...reply, value: moved }, transfers: [copy.buffer] }
 }
+const poseSlabs = new WeakMap()
+function poseSlab(port, byteLength) {
+  let slab = poseSlabs.get(port)
+  if (!slab || slab.bytes.byteLength < byteLength) {
+    slab = { bytes: new SharedArrayBuffer(byteLength), length: 0, generation: 0 }
+    poseSlabs.set(port, slab)
+  }
+  return slab
+}
+/** Bytes published for a port that cannot transfer ArrayBuffers. The view
+ * aliases the shared slab; it is not a structured clone of the payload. */
+export function poseSharedBytes(port) {
+  const slab = poseSlabs.get(port)
+  if (!slab || !slab.generation) return undefined
+  return { generation: slab.generation, encoding: slab.encoding, bytes: new Uint8Array(slab.bytes, 0, slab.length) }
+}
 /** MessagePortMain serializes the message before rejecting an ArrayBuffer
  * transfer list. Probe with one byte so a pose packet is never that discarded
- * copy. A port that cannot move buffers clones once; the source is then released. */
+ * copy. A port that cannot move buffers publishes into a same-agent slab.
+ * That slab is not visible across Electron processes, so desktop pose packets
+ * are presented on the in-renderer preparation worker instead of this port. */
 function portMovesArrayBuffers(port) {
   const probe = new Uint8Array(1)
   try {
@@ -155,6 +173,30 @@ function releasePoseBuffers(transfers) {
   try { sink.port1.postMessage(null, transfers) }
   catch { /* The peer already holds its clone. Keeping the source is safer than retiring the session. */ }
   finally { sink.port1.close(); sink.port2.close() }
+}
+function deliverPoseReply(port, reply, movesBuffers) {
+  const value = reply?.value
+  if (!(value instanceof Uint8Array || value instanceof Float32Array)) return { message: reply, transfers: [] }
+  const buffer = value.buffer
+  const exact = buffer instanceof ArrayBuffer && value.byteOffset === 0 && value.byteLength === buffer.byteLength
+  if (movesBuffers) {
+    if (exact) return { message: reply, transfers: [buffer] }
+    if (!(buffer instanceof ArrayBuffer)) return { message: reply, transfers: [] }
+    const planned = poseReplyPlan(reply)
+    return { message: planned.reply, transfers: planned.transfers }
+  }
+  // One write into shared memory. The posted record stays a few dozen bytes,
+  // so a rejecting port cannot structured-clone the FGSC payload.
+  const { value: _payload, ...rest } = reply
+  const byteLength = value.byteLength
+  const view = new Uint8Array(buffer, value.byteOffset, byteLength)
+  const slab = poseSlab(port, byteLength)
+  new Uint8Array(slab.bytes, 0, byteLength).set(view)
+  slab.length = byteLength
+  slab.encoding = value instanceof Float32Array ? 'f32' : 'u8'
+  slab.generation += 1
+  if (exact) releasePoseBuffers([buffer])
+  return { message: { ...rest, poseShared: { byteLength, encoding: slab.encoding, generation: slab.generation } }, transfers: [] }
 }
 /** The renderer owns its existing preparation process. Only real pose mutations
  * and packets cross this port, in the same physical queue as ordinary calls. */
@@ -183,10 +225,8 @@ export function bindPosePreparationPort(port,worker,current,retire){
     ...(diagnostics?{diagnostics:{...diagnostics,preparationId:id}}:{}),
     ...(method==='compile_gpu_packet'&&cancellable?{cancellationId:id}:{})})
    if(!closed&&current()){
-    const plan=poseReplyPlan(reply)
-    const message={...plan.reply,id}
-    if(plan.transfers.length&&movesBuffers)port.postMessage(message,plan.transfers)
-    else{port.postMessage(message);releasePoseBuffers(plan.transfers)}
+    const delivery=deliverPoseReply(port,reply,movesBuffers)
+    port.postMessage({...delivery.message,id},delivery.transfers)
    }
   }catch(error){if(!closed&&current())fatal(error)}finally{active=0}
  })

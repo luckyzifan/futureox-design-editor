@@ -232,3 +232,38 @@ test('native pose port shares the physical queue, ignores foreign replies and dr
   await expect(patch).resolves.toMatchObject({ value:'damage' })
   direct.port2.close()
 })
+
+test('interaction pose bytes move on the in-process pose port and do not enter the host port', async () => {
+  const host = new MessageChannel(), pose = new MessageChannel()
+  const client = new PreparationChannel(host.port1, undefined, true, pose.port1)
+  close.push(() => { client.close(); host.port2.close() })
+  const hostMethods: string[] = []
+  host.port2.onmessage = event => {
+    hostMethods.push(event.data.method)
+    if (event.data.method === 'host_fonts_v1') {
+      const payload = new TextEncoder().encode('[]')
+      host.port2.postMessage({ id: event.data.id, value: payload }, [payload.buffer])
+    } else host.port2.postMessage({ id: event.data.id, value: 'canvas' })
+  }
+  const installed: string[] = []
+  pose.port2.onmessage = event => {
+    if (typeof event.data.installHostFonts === 'string') { installed.push(event.data.installHostFonts); return }
+    expect(event.data.lane).toBe('interaction')
+    expect(event.data.method).toBe('compile_gpu_packet')
+    const bytes = new Uint8Array(8 * 1024)
+    bytes[0] = 70; bytes[bytes.length - 1] = 67
+    const owned = bytes.buffer
+    pose.port2.postMessage({ id: event.data.id, value: bytes, compileStats: { compilations: 1 } }, [bytes.buffer])
+    expect(owned.byteLength).toBe(0)
+  }
+  const reply = await client.request('interaction', 'compile_gpu_packet', ['{"page":1}'])
+  const value = reply.value as Uint8Array
+  expect(value[0]).toBe(70)
+  expect(value[value.length - 1]).toBe(67)
+  expect(value.byteLength).toBe(8 * 1024)
+  expect(hostMethods).not.toContain('compile_gpu_packet')
+  expect((await client.request('canvas', 'stats')).value).toBe('canvas')
+  expect(hostMethods).toContain('stats')
+  expect(await client.request('interaction', 'host_fonts_v1')).toMatchObject({ value: new Uint8Array([91, 93]) })
+  await vi.waitFor(() => expect(installed).toEqual(['[]']))
+})

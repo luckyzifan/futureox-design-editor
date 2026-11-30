@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="128">
+<rect width="100%" height="100%" fill="#ffffff"/>
+<text x="8" y="20" font-family="sans-serif" font-size="14" fill="#111111">8 MiB structuredClone, Node v22.23.4, Linux x64, 2402 samples, 2.5 s</text>
+<rect x="0" y="32" width="960" height="32" fill="#c45c26"/>
+<text x="8" y="53" font-family="sans-serif" font-size="13" fill="#ffffff">structuredClone 100%</text>
+<rect x="0" y="68" width="874.2" height="32" fill="#e4572e"/>
+<text x="8" y="89" font-family="sans-serif" font-size="12" fill="#111111">libc 128-byte vector copy 91.0%</text>
+<rect x="874.2" y="68" width="46.1" height="32" fill="#f3a712"/>
+<rect x="920.3" y="68" width="39.7" height="32" fill="#4c78a8"/>
+<text x="8" y="118" font-family="sans-serif" font-size="12" fill="#333333">orange: vector copy 2187. yellow: allocator/locks 117. blue: other 98. MessagePortMain uses this clone.</text>
+</svg>

@@ -21,12 +21,23 @@ async function engine(lane: string) {
   if (result) return result
   const font = await resources()
   result = new VectorEngine()
-  try { result.load_font(font); result.set_image_mips(snapshots.imageMips(lane)); engines.set(lane, result); return result }
+  try {
+    result.load_font(font); result.set_image_mips(snapshots.imageMips(lane))
+    if (hostFonts) result.load_local_fonts(hostFonts)
+    engines.set(lane, result); return result
+  }
   catch (error) { result.free(); throw error }
 }
 const snapshots = new PreparationSnapshots()
 const states = new PreparationStates()
 let attached = false
+let hostFonts = ''
+function installHostFonts(fonts: string) {
+  hostFonts = fonts
+  for (const engine of engines.values()) {
+    try { engine.load_local_fonts(fonts) } catch { /* Optional fidelity; the bundled face remains. */ }
+  }
+}
 self.onmessage = event => {
   if (attached || !(event.data.port instanceof MessagePort)) return
   if (event.data.memoryBytes !== undefined) pinDocumentCapacity(event.data.memoryBytes, 'trusted-worker-bootstrap')
@@ -34,6 +45,11 @@ self.onmessage = event => {
   const port = event.data.port as MessagePort
   let queue = Promise.resolve()
   port.onmessage = event => {
+    if (typeof event.data?.installHostFonts === 'string') {
+      const fonts = event.data.installHostFonts as string
+      queue = queue.then(() => installHostFonts(fonts), () => undefined)
+      return
+    }
     if (event.data.cancel) return // Without shared memory, retain the physical fence until completion.
     const { id, lane, method, args, diagnostics, cancellation } = event.data as { id: number; lane: string; method: PreparationMethod; args: unknown[]; diagnostics?: unknown; cancellation?: SharedArrayBuffer }
     const receivedAt = performance.now()

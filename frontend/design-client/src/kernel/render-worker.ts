@@ -1324,7 +1324,17 @@ self.onmessage = (e) => {
     return
   }
   if (request.command === 'prepare-port') {
-    if (!preparation && !laneState.enginePromise && request.port instanceof MessagePort) preparation = new PreparationChannel(request.port, { enabled: () => terminalDiagnostics.enabled, owner: () => diagnosticRequestId, record: (event, fields) => terminalDiagnostics.record(event, fields) }, request.hostFonts === true)
+    if (!preparation && !laneState.enginePromise && request.port instanceof MessagePort) {
+      let posePort: MessagePort | undefined
+      if (request.poseLocal === true) {
+        const pose = new Worker(new URL('./preparation-worker.ts', import.meta.url), { type: 'module' })
+        const channel = new MessageChannel()
+        pose.postMessage({ port: channel.port1, memoryBytes: request.documentMemoryBytes }, [channel.port1])
+        pose.onerror = event => preparation?.close(new Error(event.message || 'Pose preparation worker failed'))
+        posePort = channel.port2
+      }
+      preparation = new PreparationChannel(request.port, { enabled: () => terminalDiagnostics.enabled, owner: () => diagnosticRequestId, record: (event, fields) => terminalDiagnostics.record(event, fields) }, request.hostFonts === true, posePort)
+    }
     return
   }
   const channel = request.channel === 'interaction' ? 'interaction' : 'canvas'

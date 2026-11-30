@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { inflateSync } from 'node:zlib'
 import { MessageChannel } from 'node:worker_threads'
-import { NativePreparation, PreparationAdmission, registerNativePreparation, bindPosePreparationPort, poseReplyTransfers } from '../src/preparation.mjs'
+import { NativePreparation, PreparationAdmission, registerNativePreparation, bindPosePreparationPort, poseReplyTransfers, poseSharedBytes } from '../src/preparation.mjs'
 import { DOCUMENT_BYTE_LIMIT } from '../src/document-capacity.mjs'
 
 test('host admits the shared interaction pose query without admitting unknown methods or private snapshots', async () => {
@@ -86,7 +86,11 @@ test('local document codec roundtrips UTF-8 and rejects oversized/invalid input 
   assert.equal(encoded,JSON.stringify(document))
   assert.deepEqual((await call('parse',encoded)).value,JSON.parse(JSON.stringify(document)))
   assert.ok((await call('parse','{')).error)
-  assert.match((await call('serialize','x'.repeat(DOCUMENT_BYTE_LIMIT))).error,/working-memory/)
+  // One string of the full allowance is not representable when that allowance
+  // is V8's maximum string length. Several chunks still cross the same limit.
+  const chunk='x'.repeat(1<<20)
+  const oversized=Array.from({length:Math.floor(DOCUMENT_BYTE_LIMIT/chunk.length)+1},()=>chunk)
+  assert.match((await call('serialize',oversized)).error,/working-memory/)
   assert.deepEqual((await call('parse','{"name":"still usable"}')).value,{name:'still usable'})
  }finally{await codec.close()}
 })
@@ -172,9 +176,14 @@ test('pose transport binds one native interaction owner and retains the physical
  send(packet);assert.deepEqual(jobs.at(-1).args,packet.args)
  send({...packet,id:4});assert.equal(jobs.length,1);send({cancel:2});send({cancel:3});assert.deepEqual(cancels,[3])
  const packetBytes=new Uint8Array([3,4]);resolve({value:packetBytes,unpackedPoseBytes:8*1024*1024,packedPoseSplit:1})
- await new Promise(done=>setImmediate(done));assert.equal(sent.at(-1).value[0],3)
+ await new Promise(done=>setImmediate(done))
+ const shared=poseSharedBytes(port)
+ assert.equal(sent.at(-1).value,undefined)
+ assert.equal(sent.at(-1).poseShared.byteLength,2)
  assert.equal(sent.at(-1).unpackedPoseBytes,8*1024*1024);assert.equal(sent.at(-1).packedPoseSplit,1)
- assert.deepEqual(transfers.at(-1),[]);assert.deepEqual(sent.at(-1).value,new Uint8Array([3,4]));assert.equal(packetBytes.byteLength,0)
+ assert.deepEqual(transfers.at(-1),[])
+ assert.deepEqual(shared.bytes,new Uint8Array([3,4]));assert.equal(packetBytes.byteLength,0)
+ assert.ok(JSON.stringify(sent.at(-1)).length<512)
  send(packet);assert.match(sent.at(-1).error,/Invalid/);assert.equal(jobs.length,1)
  const patch={id:5,lane:'interaction',method:'apply_document_patch_with_damage',args:['{"fields":{},"nodes":{}}']}
  send({...patch,lane:'canvas'});assert.match(sent.at(-1).error,/Invalid/)
@@ -289,12 +298,27 @@ test('a desktop pose port delivers an exact buffer when ArrayBuffer transfer is 
   assert.equal(retired, 0)
   assert.equal(sent.some(message => message.fatal), false)
   const reply = sent.at(-1)
-  assert.equal(reply.value[0], 9)
-  assert.equal(reply.value[reply.value.byteLength - 1], 8)
-  assert.equal(reply.value.byteLength, 256 * 1024)
+  const shared = poseSharedBytes(port)
+  assert.equal(reply.value, undefined)
+  assert.equal(reply.poseShared.byteLength, 256 * 1024)
+  assert.equal(reply.poseShared.encoding, 'u8')
+  assert.equal(shared.bytes[0], 9)
+  assert.equal(shared.bytes[shared.bytes.byteLength - 1], 8)
+  assert.equal(shared.bytes.byteLength, 256 * 1024)
   assert.equal(reply.compileStats.compilations, 1)
   assert.equal(packet.byteLength, 0)
-  assert.notEqual(reply.value.buffer, packet.buffer)
+  assert.ok(JSON.stringify(reply).length < 512)
+  const floats = new Float32Array([1.5, -3])
+  port.emit('message', { data: { id: 2, lane: 'interaction', method: 'compile_gpu_packet', args: ['{}'] } })
+  resolve({ value: floats })
+  await new Promise(done => setImmediate(done))
+  const floatShared = poseSharedBytes(port)
+  assert.equal(sent.at(-1).value, undefined)
+  assert.equal(sent.at(-1).poseShared.encoding, 'f32')
+  assert.equal(sent.at(-1).poseShared.byteLength, 8)
+  assert.deepEqual(new Float32Array(floatShared.bytes.buffer, floatShared.bytes.byteOffset, 2), new Float32Array([1.5, -3]))
+  assert.equal(floats.byteLength, 0)
+  assert.equal(JSON.stringify(sent.at(-1)).includes('1.5'), false)
 })
 
 test('a rejecting port pays one transfer throw and still sends exact pooled bytes', async () => {
@@ -327,9 +351,11 @@ test('a rejecting port pays one transfer throw and still sends exact pooled byte
   assert.equal(retired, 0)
   assert.equal(attempts, 1)
   assert.deepEqual(thrown, [1])
-  assert.deepEqual(sent.at(-1).value, new Uint8Array([7, 7, 7, 7, 7, 7, 7, 7]))
-  assert.equal(sent.at(-1).value.byteOffset, 0)
-  assert.equal(sent.at(-1).value.buffer.byteLength, 8)
+  const shared = poseSharedBytes(port)
+  assert.equal(sent.at(-1).value, undefined)
+  assert.deepEqual(shared.bytes, new Uint8Array([7, 7, 7, 7, 7, 7, 7, 7]))
+  assert.equal(shared.bytes.byteOffset, 0)
+  assert.equal(shared.bytes.buffer.byteLength >= 8, true)
   assert.equal(pool.byteLength, 64)
   assert.equal(pool[4], 7)
 })

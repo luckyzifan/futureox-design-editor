@@ -6,7 +6,7 @@ export type PreparationReply = { progress?: PreparationProgress; bridgeBoundaryA
 
 const methods: PreparationMethod[] = preparationProtocol.methods.map(method => method.name)
 type Diagnostics = { enabled: () => boolean; owner: () => number; record: (event: string, fields: Record<string, number | boolean>) => void }
-type Job = { terminal?:MessagePort; cancellation?: Int32Array<SharedArrayBuffer>; cancellable?: boolean; owner?: number; queuedAt?: number; startedAt?: number; id: number; lane: string; method: PreparationMethod; args: unknown[];
+type Job = { direct?:MessagePort; terminal?:MessagePort; cancellation?: Int32Array<SharedArrayBuffer>; cancellable?: boolean; owner?: number; queuedAt?: number; startedAt?: number; id: number; lane: string; method: PreparationMethod; args: unknown[];
   resolve: (reply: PreparationReply) => void; reject: (error: Error) => void; cleanup?: () => void; cancelled?: boolean; backendCode?: number; boundaryCode?: number; diagnosticTimer?: ReturnType<typeof setTimeout> }
 /** CPU preparation has its own event loop. Keep at most one physical job in
  * flight until its actual reply, including cooperative cancellation. Later packet
@@ -61,7 +61,7 @@ export class PreparationChannel {
     this.terminalDepth++
     try {return await work()} finally {this.terminalDepth--}
   }
-  constructor(private port: MessagePort, private diagnostics?: Diagnostics, readonly hostFonts = false) {
+  constructor(private port: MessagePort, private diagnostics?: Diagnostics, readonly hostFonts = false, private posePort?: MessagePort) {
     const receive=(event:MessageEvent,source:MessagePort)=>{
       if(source===port && event.data?.terminalPort instanceof MessagePort && !this.terminalPort){
         const direct:MessagePort=event.data.terminalPort;this.terminalPort=direct
@@ -81,7 +81,7 @@ export class PreparationChannel {
         this.close(new Error(reply.fatal));return
       }
       const job = this.active
-      if (!job || job.id !== reply.id || source!==(job.terminal??port)) return
+      if (!job || job.id !== reply.id || source!==(job.direct??job.terminal??port)) return
       // Clocks carry their performance time origin: retain sender time separately
       // from this worker's receive timestamp. This is delivery/event-loop delay,
       // not Rust execution time. Invalid or clock-discontinuous ages are omitted.
@@ -119,6 +119,10 @@ export class PreparationChannel {
       job.cleanup?.()
       // A late packet owns only CPU bytes, never a GPU resource. Do not
       // publish it or admit it to a cache after the consumer was cancelled.
+      if (!reply.error && job.method === 'host_fonts_v1' && this.posePort && reply.value instanceof Uint8Array) {
+        try { this.posePort.postMessage({ installHostFonts: new TextDecoder().decode(reply.value) }) }
+        catch { /* Host faces are optional fidelity for the in-renderer pose engine. */ }
+      }
       if (!job.cancelled) {
         if (reply.error) job.reject(new Error(reply.error)); else job.resolve(reply)
       }
@@ -127,6 +131,16 @@ export class PreparationChannel {
     port.onmessage=event=>receive(event,port)
     port.onmessageerror = () => this.close(new Error('CPU preparation response could not be decoded'))
     port.start()
+    if (posePort) {
+      posePort.onmessage = event => receive(event, posePort)
+      posePort.onmessageerror = () => this.close(new Error('Pose preparation response could not be decoded'))
+      posePort.addEventListener('close', () => { if (!this.closed) this.close(new Error('Pose preparation transport closed')) })
+      posePort.start()
+    }
+  }
+  private poseOwned(job: Pick<Job, 'lane' | 'method'>) {
+    return !!this.posePort && job.lane === 'interaction' &&
+      job.method !== 'host_fonts_v1' && job.method !== 'load_source_snapshot' && job.method !== 'source_hit'
   }
   request(lane: string, method: PreparationMethod, args: unknown[] = [], signal?: AbortSignal): Promise<PreparationReply> {
     if (this.closed) return Promise.reject(this.closed)
@@ -135,7 +149,10 @@ export class PreparationChannel {
     if (this.queued.length + Number(!!this.active) >= 128) return Promise.reject(new Error('CPU preparation request budget exceeded'))
     return new Promise((resolve, reject) => {
       const job: Job = { id: ++this.sequence, lane, method, args, resolve, reject, cancellable: !!signal }
-      if(this.terminalDepth && this.terminalReady && lane==='interaction' &&
+      // Interaction packets stay on the in-renderer pose worker. MessagePortMain
+      // copies every ArrayBuffer, so that port is not the pose byte path.
+      if (this.poseOwned(job)) job.direct = this.posePort
+      else if(this.terminalDepth && this.terminalReady && lane==='interaction' &&
           (method==='apply_interaction_transforms'||method==='compile_gpu_packet'||
            method==='apply_document_patch_with_damage'&&args.length===1))job.terminal=this.terminalPort
       if (signal && !job.terminal && typeof SharedArrayBuffer !== 'undefined') job.cancellation = new Int32Array(new SharedArrayBuffer(4))
@@ -145,7 +162,7 @@ export class PreparationChannel {
         const cancel = () => {
           job.cancelled = true
           if (job.cancellation) Atomics.store(job.cancellation, 0, 1)
-          else if (this.active === job) (job.terminal??this.port).postMessage({ cancel: job.id })
+          else if (this.active === job) (job.direct??job.terminal??this.port).postMessage({ cancel: job.id })
           this.trace(job, 3)
           const index = this.queued.indexOf(job)
           if (index >= 0) this.queued.splice(index, 1)
@@ -185,7 +202,7 @@ export class PreparationChannel {
     this.trace(job, 2, { waitMs: (job.startedAt ?? 0) - (job.queuedAt ?? 0) })
     this.watch(job)
     if(job.terminal && !this.terminalReady)job.terminal=undefined
-    try { (job.terminal??this.port).postMessage({ id: job.id, lane: job.lane, method: job.method, args: job.args, ...(job.cancellable ? { cancellable: true, cancellation: job.cancellation?.buffer } : {}), ...(this.diagnostics?.enabled() ? { diagnostics: { originChannelId: this.originChannelId, requestId: job.owner ?? 0 } } : {}) }) }
+    try { (job.direct??job.terminal??this.port).postMessage({ id: job.id, lane: job.lane, method: job.method, args: job.args, ...(job.cancellable ? { cancellable: true, cancellation: job.cancellation?.buffer } : {}), ...(this.diagnostics?.enabled() ? { diagnostics: { originChannelId: this.originChannelId, requestId: job.owner ?? 0 } } : {}) }) }
     catch (error) {
       clearTimeout(job.diagnosticTimer); this.trace(job, 7, { reasonCode: 1 }); this.active = undefined; job.cleanup?.(); job.reject(error as Error); this.dispatch()
     }
@@ -193,7 +210,7 @@ export class PreparationChannel {
   close(error = new Error('CPU preparation closed')) {
     this.closed = error
     this.receipts.clear()
-    this.terminalReady=false;this.terminalPort?.close()
+    this.terminalReady=false;this.terminalPort?.close();this.posePort?.close()
     this.port.close()
     for (const job of [...(this.active ? [this.active] : []), ...this.queued]) { clearTimeout(job.diagnosticTimer); this.trace(job, 7, { reasonCode: 2 }); job.cleanup?.(); job.reject(error) }
     this.active = undefined; this.queued = []

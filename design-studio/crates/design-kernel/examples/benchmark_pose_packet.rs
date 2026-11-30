@@ -129,11 +129,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     pixel_options["width"] = json!(160);
     pixel_options["height"] = json!(120);
     let parsed = engine.parse_options(pixel_options)?;
+    let png_started = Instant::now();
     let png_before = if profile {
         Vec::new()
     } else {
         engine.render_png(&parsed)?
     };
+    let png_before_ms = if profile { 0. } else { png_started.elapsed().as_secs_f64() * 1000. };
 
     let raw_started = Instant::now();
     let raw = engine.compile_gpu_packet_request(&request(&options, false, false, None))?;
@@ -147,11 +149,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(engine.apply_interaction_transforms(
         &[("board-0".into(), Transform([1., 0., 0., 1., 2.4, 40.35]))].into()
     )?);
+    let png_hold_started = Instant::now();
     let png_hold = if profile {
         Vec::new()
     } else {
         engine.render_png(&parsed)?
     };
+    let png_hold_ms = if profile { 0. } else { png_hold_started.elapsed().as_secs_f64() * 1000. };
     if !profile {
         assert_ne!(png_hold, png_before);
     }
@@ -241,6 +245,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "ackedDragPipeMs": drag_pipe,
         "rawSameThreadCopyMs": raw_clone_ms,
         "dragCompileMedianMs": drag_ms[drag_ms.len() / 2],
+        "pngBeforeMs": png_before_ms,
+        "pngHoldMs": png_hold_ms,
+        "pngBytes": png_hold.len(),
         "pngHoldDiffers": !profile && png_hold != png_before,
         "pngUndoMatches": !profile,
     });
