@@ -4,6 +4,7 @@ import { FIGMA_COMPATIBILITY_GAPS, FIGMA_COMPATIBILITY_TOOLS, callCompatibilityT
 import { FIGMA_DESKTOP_TOOL_SPECS, callFigmaDesktopTool, codeConnectMappingsFor, isFigmaDesktopTool } from './figma-desktop-tools.mjs'
 import { REMOTE_FIGMA_GAPS, REMOTE_FIGMA_TOOL_NAMES, REMOTE_FIGMA_TOOLS, callRemoteFigmaTool } from './figma-remote-tools.mjs'
 import { TemporaryAssetStore, curlForAsset } from './figma-assets.mjs'
+import { LocalMediaUploadStore } from './figma-weave-upload.mjs'
 import {
   FILE_KEY_PATTERN, SIMPLE_NODE_ID, fileKeyForDocument, isMetadataNodeId, isSimpleNodeId,
   metadataXml, normalizeNodeId, pageIdMap, spokenNodeId,
@@ -15,7 +16,7 @@ export { fileKeyForDocument, metadataXml, normalizeNodeId as normalizeFigmaNodeI
  * These names are not added to the shared Design API registry. Every call is
  * translated into that API. This module does not store a document, eval plugin
  * code, or claim Figma account, library, or pixel parity. */
-export const FIGMA_MCP_INSTRUCTIONS = 'Futureox Design Figma-shaped MCP facade for the document whose desktop automation bridge is enabled. Tools call the existing Design API; this server applies document/session/revision fences itself. Loopback Streamable HTTP supports POST JSON-RPC, one GET text/event-stream per session, Mcp-Session-Id, MCP-Protocol-Version, and DELETE. The MCP endpoint and temporary asset URLs both require Authorization: Bearer; asset ids are unguessable and expire. fileKey selects the open document. get_metadata speaks Figma node ids, lists pages when nodeId is omitted or unknown, and has no cursor. get_design_context returns React and Tailwind. get_screenshot returns a PNG URL (inline PNG only when enableBase64Response is true) and separates rendered size from natural size. get_variable_defs requires a node and returns the variables and styles used on it, including ones installed from a library. download_assets returns temporary URLs for up to 20 nodes in png, jpg, svg, or pdf, plus original uploaded images. use_figma runs JavaScript with the figma global on the editor Plugin API host. loadAllPagesAsync, setPluginData, and createImageAsync are unsupported. This process does not eval plugin source. upload_assets imports inline SVG or raster assets in one batch.apply because no upload-URL endpoint exists locally; a revision conflict commits none of that call. get_selection and open_document are Futureox extension tools, labeled [Futureox extension] and listed by default. Set FUTUREOX_FIGMA_STRICT_TOOLS=1 to omit those two from tools/list; calls stay available. Cancellation cannot undo a committed edit.'
+export const FIGMA_MCP_INSTRUCTIONS = 'Futureox Design Figma-shaped MCP facade for the document whose desktop automation bridge is enabled. Tools call the existing Design API; this server applies document/session/revision fences itself. Loopback Streamable HTTP supports POST JSON-RPC, one GET text/event-stream per session, Mcp-Session-Id, MCP-Protocol-Version, and DELETE. The MCP endpoint and temporary asset URLs both require Authorization: Bearer; asset ids are unguessable and expire. fileKey selects the open document. get_metadata speaks Figma node ids, lists pages when nodeId is omitted or unknown, and has no cursor. get_design_context returns React and Tailwind. get_screenshot returns a PNG URL (inline PNG only when enableBase64Response is true) and separates rendered size from natural size. get_variable_defs requires a node and returns the variables and styles used on it, including ones installed from a library. download_assets returns temporary URLs for up to 20 nodes in png, jpg, svg, or pdf, plus original uploaded images. use_figma runs JavaScript with the figma global on the editor Plugin API host. loadAllPagesAsync, setPluginData, and createImageAsync are unsupported. This process does not eval plugin source. upload_assets imports inline SVG or raster assets in one batch.apply because that tool has no upload-URL endpoint; a revision conflict commits none of that call. weave_upload_asset is separate: it issues a single-use loopback ticket for image, video, audio, or 3D bytes and does not import them into the document or send them to Figma. get_selection and open_document are Futureox extension tools, labeled [Futureox extension] and listed by default. Set FUTUREOX_FIGMA_STRICT_TOOLS=1 to omit those two from tools/list; calls stay available. Cancellation cannot undo a committed edit.'
 export const FIGMA_ASSET_LIMIT = 20
 export const FIGMA_EXTENSION_TOOLS = Object.freeze(['get_selection', 'open_document'])
 export const FUTUREOX_FIGMA_STRICT_TOOLS_ENV = 'FUTUREOX_FIGMA_STRICT_TOOLS'
@@ -254,7 +255,7 @@ function patchFrom(operation) {
 }
 
 export class FigmaFacade {
-  constructor({ execute, methods, scope = 'write', pluginBridge = undefined, target, terminalSignal, localSessionId, strictFigmaTools, assets, assetBaseUrl, pluginRun = false } = {}) {
+  constructor({ execute, methods, scope = 'write', pluginBridge = undefined, target, terminalSignal, localSessionId, strictFigmaTools, assets, assetBaseUrl, uploads, pluginRun = false } = {}) {
     if (typeof execute !== 'function') throw new TypeError('FigmaFacade requires the Design API execute function')
     if (!Array.isArray(methods) || methods.some(method => !isRecord(method) || typeof method.name !== 'string')) throw new TypeError('FigmaFacade requires Design API method descriptors')
     if (!['read', 'write'].includes(scope)) throw new TypeError('FigmaFacade scope must be read or write')
@@ -266,6 +267,8 @@ export class FigmaFacade {
     this.terminalSignal = terminalSignal
     this.localSessionId = localSessionId
     this.assets = assets ?? new TemporaryAssetStore()
+    this.uploads = uploads ?? new LocalMediaUploadStore()
+    if (!(this.uploads instanceof LocalMediaUploadStore)) throw new TypeError('FigmaFacade weave uploads must be a LocalMediaUploadStore')
     this.assetBaseUrl = assetBaseUrl ?? null
     this.pluginRun = pluginRun === true
     this.nodeIndex = null
@@ -323,6 +326,7 @@ export class FigmaFacade {
           name, args: toolArgs,
           sessionId: context.localSessionId ?? this.localSessionId,
           call: (method, params, fences) => this.call(method, params, context, fences),
+          uploadHost: { baseUrl: this.assetBase(), uploads: this.uploads },
         })
       }
       return failure(name, 'unknown_tool', `Unknown Figma-shaped tool ${name}`)

@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url'
 import { DesignMcpServer, PROTOCOL_VERSION } from './server.mjs'
 import { FIGMA_ASSET_LIMIT, FIGMA_MCP_INSTRUCTIONS, FigmaFacade } from './figma-facade.mjs'
 import { TemporaryAssetStore, assetIdFromPath } from './figma-assets.mjs'
+import { LocalMediaUploadStore, handleWeaveUpload, weaveUploadIdFromPath } from './figma-weave-upload.mjs'
 import { MODERN_PROTOCOL_VERSION } from './modern-protocol.mjs'
 import { SocketDesignBackend } from './socket-backend.mjs'
 import { parseOptions } from './cli.mjs'
@@ -191,6 +192,7 @@ export async function startLoopbackFigmaMcp({ endpoint, sessionId, token, backen
   if (source && typeof source === 'object') {
     source.assets = assets
     source.assetBaseUrl = () => assetBaseUrl
+    if (!(source.uploads instanceof LocalMediaUploadStore)) source.uploads = new LocalMediaUploadStore()
   }
   const sharedBackend = {
     listTools: (...args) => source.listTools(...args),
@@ -231,9 +233,13 @@ export async function startLoopbackFigmaMcp({ endpoint, sessionId, token, backen
       response.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Unauthorized' } }))
       return
     }
+    if (weaveUploadIdFromPath(request.url)) {
+      void handleWeaveUpload(request, response, source.uploads, { assetBase: () => assetBaseUrl })
+      return
+    }
     const assetId = request.method === 'GET' || request.method === 'HEAD' ? assetIdFromPath(request.url) : null
     if (assetId) {
-      const entry = assets.read(assetId)
+      const entry = assets.read(assetId) ?? source.uploads?.readAsset?.(assetId)
       if (!entry) {
         response.writeHead(404, { 'content-type': 'application/json' })
         response.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32002, message: 'Asset expired or unknown' } }))

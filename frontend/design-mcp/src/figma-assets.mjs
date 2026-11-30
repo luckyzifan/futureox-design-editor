@@ -1,5 +1,6 @@
 import http from 'node:http'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { handleWeaveUpload, weaveUploadIdFromPath } from './figma-weave-upload.mjs'
 
 const TOKEN_BYTES = 32
 const ID_PATTERN = /^[A-Za-z0-9_-]{43}$/
@@ -78,7 +79,7 @@ export function curlForAsset(url) {
  * Stdio clients have no MCP HTTP port of their own. This listener is loopback-only
  * and rejects every request that does not present the same desktop bearer.
  */
-export function startTemporaryAssetServer({ token, store, host = '127.0.0.1' } = {}) {
+export function startTemporaryAssetServer({ token, store, uploads = null, host = '127.0.0.1' } = {}) {
   if (host !== '127.0.0.1' && host !== '::1') throw new TypeError('Temporary asset URLs listen on loopback only')
   if (typeof token !== 'string' || token.length < 16) throw new TypeError('An ephemeral bridge token is required')
   if (!(store instanceof TemporaryAssetStore)) throw new TypeError('Temporary asset server requires a store')
@@ -92,12 +93,19 @@ export function startTemporaryAssetServer({ token, store, host = '127.0.0.1' } =
       response.writeHead(401, { 'www-authenticate': 'Bearer' }).end()
       return
     }
+    if (weaveUploadIdFromPath(request.url)) {
+      const address = server.address()
+      const port = typeof address === 'object' && address ? address.port : 0
+      const urlHost = host === '::1' ? '[::1]' : host
+      void handleWeaveUpload(request, response, uploads, { assetBase: `http://${urlHost}:${port}` })
+      return
+    }
     if (request.method !== 'GET' && request.method !== 'HEAD') {
       response.writeHead(405, { allow: 'GET, HEAD' }).end()
       return
     }
     const id = assetIdFromPath(request.url)
-    const entry = id ? store.read(id) : null
+    const entry = id ? store.read(id) ?? uploads?.readAsset?.(id) : null
     if (!entry) {
       response.writeHead(404).end()
       return

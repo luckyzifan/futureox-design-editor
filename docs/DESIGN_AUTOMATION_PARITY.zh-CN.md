@@ -163,9 +163,9 @@ Figma 当前将图像生成、Make 提示与 Weave 的计费分别处理；其�
 | weave_find_model | R | query | 模型候选、ID、输入/参数契约、预估费用 | 模型目录与契约  Weave账户/模型/费用非目标；自有媒体编排可选 | P3 计划/未验收 |
 | weave_run_model | W/J | id、input；acknowledgedCost? | 直接模型运行，返回predictionId；不经工作流 | 单模型网关、费用与作业  Weave账户/模型/费用非目标；自有媒体编排可选 | P3 计划/未验收 |
 | weave_get_model_run_output | R/J | predictionIds[] | 直接模型作业输出/状态 | 模型作业轮询  Weave账户/模型/费用非目标；自有媒体编排可选 | P3 计划/未验收 |
-| weave_upload_asset | W | recipeId | 上传地址与约10分钟token；multipart提交后得到资产对象 | 带时效上传票据与媒体资产  Weave账户/模型/费用非目标；自有媒体编排可选 | P3 计划/未验收 |
+| weave_upload_asset | W | recipeId? | 本机单次 loopback `submitUrl` 与约 10 分钟 token；multipart 提交后得到 `futureox.local-media.v1`，不是托管 URL | 进程内媒体票据。拒绝设计文稿。不连接 Weave，`weave_run_tool` 不接收该收据 | 本地票据已实现；Weave 账户/模型/费用仍非目标 |
 
-这是可独立排期的 AI 媒体服务子产品，不是原生设计 CRUD 的先决条件。模型运行与工作流运行有不同 ID 和状态接口，不应混用。把报价、明确授权、输入默认值确认及实际执行拆开，是 Futureox 可采用的设计，不代表 MCP 协议自带账务系统。公开工具页列出 `weave_upload_asset` 的 `recipeId`，并把 `weave_run_tool` 的 `numberOfRuns` 标为 1–10。Figma 兼容 facade 按这些名字广告参数；调用仍返回 `unsupported_remote_capability`，不解释参数，也不连接 Weave。
+这是可独立排期的 AI 媒体服务子产品，不是原生设计 CRUD 的先决条件。模型运行与工作流运行有不同 ID 和状态接口，不应混用。把报价、明确授权、输入默认值确认及实际执行拆开，是 Futureox 可采用的设计，不代表 MCP 协议自带账务系统。公开工具页列出 `weave_upload_asset` 的 `recipeId`，并把 `weave_run_tool` 的 `numberOfRuns` 标为 1–10。Figma 兼容 facade 对除 `weave_upload_asset` 以外的这些名字广告参数；那些调用仍返回 `unsupported_remote_capability`，不解释参数，也不连接 Weave。`weave_upload_asset` 发放本机 loopback 票据，`recipeId` 只作为标签保存。
 
 ## 4. use_figma 背后应对齐的对象语义
 

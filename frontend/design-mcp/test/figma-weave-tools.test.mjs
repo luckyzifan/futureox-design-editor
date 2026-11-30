@@ -51,7 +51,10 @@ test('the compatibility catalog keeps its documented order and stays separate fr
   // stay readable and the loopback HTTP read-only contract keeps holding.
   assert.ok(FIGMA_COMPATIBILITY_TOOLS.every(entry => entry.annotations.readOnlyHint === true))
   assert.equal(byName('create_session').annotations.openWorldHint, false)
-  for (const name of COMPATIBILITY_NAMES.filter(name => name !== 'create_session'))
+  assert.equal(byName('weave_upload_asset').annotations.openWorldHint, false)
+  assert.equal(byName('weave_upload_asset').annotations.idempotentHint, false)
+  assert.equal(byName('weave_upload_asset').annotations.readOnlyHint, true)
+  for (const name of COMPATIBILITY_NAMES.filter(name => name !== 'create_session' && name !== 'weave_upload_asset'))
     assert.equal(byName(name).annotations.openWorldHint, true, name)
 })
 
@@ -59,7 +62,7 @@ test('weave schemas follow the public parameter list without inventing fileKey',
   const required = {
     weave_get_tool_inputs: ['recipeId'], weave_run_tool: ['recipeId'], weave_get_tool_run_output: ['recipeId'],
     weave_cancel_tool_run: ['recipeId'], weave_find_model: ['query'], weave_run_model: ['id', 'input'],
-    weave_get_model_run_output: ['predictionIds'], weave_list_tools: [], weave_upload_asset: ['recipeId'],
+    weave_get_model_run_output: ['predictionIds'], weave_list_tools: [], weave_upload_asset: [],
   }
   for (const [name, fields] of Object.entries(required)) assert.deepEqual(byName(name).inputSchema.required, fields, name)
   assert.deepEqual(Object.keys(byName('weave_list_tools').inputSchema.properties).sort(), ['search', 'sessionId'])
@@ -78,8 +81,9 @@ test('weave schemas follow the public parameter list without inventing fileKey',
   assert.equal(byName('create_session').inputSchema.properties.sessionId, undefined)
   for (const name of FIGMA_WEAVE_TOOL_NAMES) {
     assert.equal(byName(name).inputSchema.properties.fileKey, undefined, name)
-    assert.equal(byName(name).inputSchema.additionalProperties, true, name)
+    assert.equal(byName(name).inputSchema.additionalProperties, name !== 'weave_upload_asset', name)
   }
+  assert.equal(byName('weave_upload_asset').inputSchema.additionalProperties, false)
   assert.deepEqual(Object.keys(byName('create_branch').inputSchema.properties).sort(), ['fileKey', 'sessionId'])
   // The public page lists parameter names, not a connected JSON schema, and
   // the three connected-only names are not in that index. Unknown arguments
@@ -89,6 +93,8 @@ test('weave schemas follow the public parameter list without inventing fileKey',
   assert.match(byName('weave_request_report').description, /not in the public tools-and-prompts index/)
   assert.match(byName('create_branch').description, /not in the public tools-and-prompts index/)
   assert.match(byName('weave_upload_asset').description, /recipeId/)
+  assert.match(byName('weave_upload_asset').description, /loopback/)
+  assert.match(byName('weave_upload_asset').description, /not a Weave hosted asset/)
 })
 
 test('every read-only session lists the compatibility names after the base six', () => {
@@ -106,7 +112,7 @@ test('every read-only session lists the compatibility names after the base six',
 
 test('weave names return the documented typed error and never call the Design API', async () => {
   const { api, calls } = facade()
-  for (const name of [...FIGMA_WEAVE_TOOL_NAMES, 'weave_request_report']) {
+  for (const name of [...FIGMA_WEAVE_TOOL_NAMES.filter(name => name !== 'weave_upload_asset'), 'weave_request_report']) {
     const response = await api.callTool(name, {})
     assert.equal(response.ok, false, name)
     assert.equal(response.method, name)
@@ -130,10 +136,13 @@ test('weave arguments are advertised but not interpreted', async () => {
   assert.equal(guessed.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
   assert.deepEqual(calls, [])
   const upload = await api.callTool('weave_upload_asset', {})
-  assert.match(upload.error.message, /svg\.import/)
-  const uploadWithRecipe = await api.callTool('weave_upload_asset', { recipeId: 'recipe-1', fileName: 'ref.png' })
-  assert.equal(uploadWithRecipe.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
-  assert.equal('result' in uploadWithRecipe, false)
+  assert.equal(upload.error.code, 'upload_listener_unavailable')
+  assert.equal(upload.error.details.capability, 'futureox.local-media')
+  assert.match(upload.error.message, /no submitUrl/)
+  const uploadWithFile = await api.callTool('weave_upload_asset', { recipeId: 'recipe-1', fileName: 'ref.png' })
+  assert.equal(uploadWithFile.error.code, 'invalid_params')
+  assert.match(uploadWithFile.error.message, /submitUrl/)
+  assert.equal('result' in uploadWithFile, false)
   const publishedRuns = await api.callTool('weave_run_tool', { recipeId: 'recipe-1', numberOfRuns: 10 })
   const abovePublishedRuns = await api.callTool('weave_run_tool', { recipeId: 'recipe-1', numberOfRuns: 100 })
   assert.equal(publishedRuns.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
@@ -197,9 +206,12 @@ test('create_branch reports the branch boundary and points at open_document', as
 
 test('the gaps table records each compatibility boundary', () => {
   const gap = (id) => FIGMA_MCP_GAPS.find(entry => entry.id === id)
-  assert.deepEqual(FIGMA_MCP_GAPS.filter(entry => ['weave_recipes', 'weave_models', 'weave_request_report', 'create_session', 'create_branch'].includes(entry.id)).map(entry => entry.id),
-    ['weave_recipes', 'weave_models', 'weave_request_report', 'create_session', 'create_branch'])
+  assert.deepEqual(FIGMA_MCP_GAPS.filter(entry => ['weave_recipes', 'weave_upload_asset', 'weave_models', 'weave_request_report', 'create_session', 'create_branch'].includes(entry.id)).map(entry => entry.id),
+    ['weave_recipes', 'weave_upload_asset', 'weave_models', 'weave_request_report', 'create_session', 'create_branch'])
   assert.match(gap('weave_recipes').tool, /weave_list_tools/)
+  assert.doesNotMatch(gap('weave_recipes').tool, /weave_upload_asset/)
+  assert.equal(gap('weave_upload_asset').status, 'local')
+  assert.match(gap('weave_upload_asset').detail, /futureox\.local-media\.v1/)
   assert.equal(gap('weave_models').status, 'unsupported')
   assert.equal(gap('create_session').status, 'partial')
   assert.match(gap('create_branch').detail, /Connected Figma server only/)

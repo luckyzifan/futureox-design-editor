@@ -9,8 +9,10 @@
  *
  * Weave tool inputs follow the public tools-and-prompts parameter list.
  * That page names the fields and the numberOfRuns range; it does not publish
- * the connected server's JSON schema. Arguments are advertised for client
- * planning and are not validated or interpreted here.
+ * the connected server's JSON schema. Arguments on the unsupported names are
+ * advertised for client planning and are not validated or interpreted here.
+ * weave_upload_asset is the exception: it issues a loopback media ticket and
+ * does not contact Figma.
  *
  * create_session is the one supported mapping: it returns the active local
  * automation transport session, which is exactly the value the facade accepts
@@ -20,6 +22,7 @@
  * branch or merge model; open_document opens a saved local copy instead. */
 
 import { isRecord } from './framing.mjs'
+import { curlForWeaveUpload, loopbackHttpBase } from './figma-weave-upload.mjs'
 
 export const UNSUPPORTED_REMOTE_CAPABILITY = 'unsupported_remote_capability'
 export const FIGMA_COMPATIBILITY_DOC = 'docs/FIGMA_MCP_FACADE.md#weave-sessions-and-branches'
@@ -55,7 +58,7 @@ const tool = (name, description, properties = {}, required = [], options = {}) =
     // No name here changes local state: supported create_session only reads
     // identity and unsupported names return before any Design API call. Keep
     // readOnlyHint so read-only catalogs and their contracts stay coherent.
-    readOnlyHint: true, destructiveHint: false, idempotentHint: true,
+    readOnlyHint: true, destructiveHint: false, idempotentHint: options.idempotentHint ?? true,
     openWorldHint: options.openWorldHint ?? true,
   },
 })
@@ -68,9 +71,9 @@ export const FIGMA_COMPATIBILITY_TOOLS = Object.freeze([
     recipeId: { type: 'string', minLength: 1, maxLength: 256, description: 'Public Weave tool id. Advertised and not interpreted.' },
     version: { type: 'string', minLength: 1, maxLength: 128, description: 'Public tool version. The Figma service defaults it to latest. Not interpreted.' },
   }, ['recipeId'], { additionalProperties: true }),
-  tool('weave_upload_asset', 'Compatibility name for a Figma Weave asset upload ticket. The public tools page lists recipeId. Futureox has no remote asset store, so the call returns unsupported_remote_capability and issues no upload URL or token. recipeId is advertised and not interpreted. Import local images or SVG in the app; the design_* catalog also exposes svg.import.', {
-    recipeId: { type: 'string', minLength: 1, maxLength: 256, description: 'Public Weave tool id the file would be for. Advertised and not interpreted.' },
-  }, ['recipeId'], { additionalProperties: true }),
+  tool('weave_upload_asset', 'Issue a single-use loopback ticket for one local image, video, audio, or 3D file. The call returns submitUrl and token. POST multipart/form-data with a file field and header X-Weave-Upload-Token. This listener also requires Authorization: Bearer with the desktop bridge token. The POST returns a futureox.local-media.v1 receipt whose url is loopback and expires in about 10 minutes. recipeId is optional and is stored as a label, not looked up. Design documents are rejected and nothing is sent to Figma. This is not a Weave hosted asset, and weave_run_tool does not accept the receipt. A connection with no loopback listener returns upload_listener_unavailable.', {
+    recipeId: { type: 'string', minLength: 1, maxLength: 256, description: 'Optional label from the public tools page. Stored on the local ticket and not looked up in a Weave catalog.' },
+  }, [], { additionalProperties: false, openWorldHint: false, idempotentHint: false }),
   tool('weave_run_tool', 'Compatibility name for a paid Figma Weave recipe run. Futureox has no run queue or credit ledger, so the call returns unsupported_remote_capability and queues nothing. Public arguments, including numberOfRuns 1 to 10, are advertised and not interpreted. Use use_figma for local edits.', {
     recipeId: { type: 'string', minLength: 1, maxLength: 256, description: 'Public Weave tool id. Advertised and not interpreted.' },
     version: { type: 'string', minLength: 1, maxLength: 128, description: 'Public tool version. Not interpreted.' },
@@ -112,8 +115,12 @@ export const FIGMA_WEAVE_TOOL_NAMES = Object.freeze(FIGMA_COMPATIBILITY_TOOLS
 
 export const FIGMA_COMPATIBILITY_GAPS = Object.freeze([
   {
-    id: 'weave_recipes', tool: 'weave_list_tools, weave_get_tool_inputs, weave_run_tool, weave_get_tool_run_output, weave_cancel_tool_run, weave_upload_asset', status: 'unsupported',
-    detail: 'Listed by name for Figma clients. Public parameters are advertised, including recipeId on weave_upload_asset and numberOfRuns 1–10 on weave_run_tool, and are not interpreted. Every call returns unsupported_remote_capability and contacts no service. This document session exposes no Weave account, credits, hosted recipes, upload tickets, or job state.',
+    id: 'weave_recipes', tool: 'weave_list_tools, weave_get_tool_inputs, weave_run_tool, weave_get_tool_run_output, weave_cancel_tool_run', status: 'unsupported',
+    detail: 'Listed by name for Figma clients. Public parameters are advertised, including numberOfRuns 1–10 on weave_run_tool, and are not interpreted. Every call returns unsupported_remote_capability and contacts no service. This document session exposes no Weave account, credits, hosted recipes, or job state.',
+  },
+  {
+    id: 'weave_upload_asset', tool: 'weave_upload_asset', status: 'local',
+    detail: 'Issues a single-use loopback submitUrl and token. The POST stores one PNG, JPEG, WebP, HEIC, MP4, MOV, WebM, MP3, WAV, OGG, GLB, OBJ, FBX, or PLY file of at most 8 MiB and returns a futureox.local-media.v1 receipt. recipeId is optional and is not interpreted. Design documents are rejected. Nothing is sent to Figma. weave_run_tool does not accept the receipt. A connection without a loopback listener returns upload_listener_unavailable.',
   },
   {
     id: 'weave_models', tool: 'weave_find_model, weave_run_model, weave_get_model_run_output', status: 'unsupported',
@@ -136,7 +143,6 @@ export const FIGMA_COMPATIBILITY_GAPS = Object.freeze([
 const UNSUPPORTED = {
   weave_list_tools: { capability: 'figma.weave.catalog', hint: 'Read the local document with get_metadata and get_variable_defs.' },
   weave_get_tool_inputs: { capability: 'figma.weave.catalog', hint: 'The local editing schema is advertised on use_figma.' },
-  weave_upload_asset: { capability: 'figma.weave.assets', hint: 'Import images or SVG in the app, or use svg.import on the design_* catalog; use_figma creates local nodes.' },
   weave_run_tool: { capability: 'figma.weave.recipes', hint: 'Nothing was queued. Use use_figma for local edits.' },
   weave_get_tool_run_output: { capability: 'figma.weave.recipes', hint: 'This session has no Weave run to report on.' },
   weave_cancel_tool_run: { capability: 'figma.weave.recipes', hint: 'This session has no Weave run to cancel.' },
@@ -180,12 +186,48 @@ async function createSession(args, sessionId, call) {
   }
 }
 
+function uploadAsset(args, host) {
+  if (!isRecord(args)) return failure('weave_upload_asset', 'invalid_params', 'Tool arguments must be an object')
+  const extra = Object.keys(args).filter(key => key !== 'recipeId')
+  if (extra.length) return failure('weave_upload_asset', 'invalid_params', `Unknown arguments: ${extra.join(', ')}. The file is not a tool argument. POST it to the submitUrl from a successful call.`)
+  if (args.recipeId !== undefined && (typeof args.recipeId !== 'string' || args.recipeId.length < 1 || args.recipeId.length > 256)) {
+    return failure('weave_upload_asset', 'invalid_params', 'recipeId, when present, must be a string of 1 to 256 characters. It is stored as a label and is not looked up.')
+  }
+  const base = loopbackHttpBase(host?.baseUrl)
+  if (!base || !host?.uploads) {
+    return failure('weave_upload_asset', 'upload_listener_unavailable', 'This connection has no loopback listener, so no submitUrl was issued. Nothing was stored and no remote service was contacted.', {
+      capability: 'futureox.local-media', docs: FIGMA_COMPATIBILITY_DOC,
+    })
+  }
+  let ticket
+  try { ticket = host.uploads.issue({ recipeId: typeof args.recipeId === 'string' ? args.recipeId : null }) }
+  catch (error) {
+    return failure('weave_upload_asset', typeof error?.code === 'string' ? error.code : 'upload_ticket_unavailable', error?.message || 'No upload ticket was issued.', {
+      capability: 'futureox.local-media', docs: FIGMA_COMPATIBILITY_DOC,
+    })
+  }
+  const submitUrl = `${base}/weave-upload/${ticket.id}`
+  return {
+    ok: true, method: 'weave_upload_asset', documentId: '', session: 0, revision: 0,
+    result: {
+      schema: 'futureox.weave-upload-ticket.v1',
+      submitUrl, token: ticket.token, expiresAt: new Date(ticket.expiresAt).toISOString(),
+      header: 'X-Weave-Upload-Token', expiresInSeconds: Math.round(host.uploads.ttlMs / 1000),
+      ...(args.recipeId === undefined ? {} : { recipeId: args.recipeId, recipeIdInterpreted: false }),
+      curl: curlForWeaveUpload(submitUrl, ticket.token), hosted: false,
+      note: 'Loopback single-use ticket. POST multipart field file. This listener also requires Authorization: Bearer $FUTUREOX_DESIGN_BRIDGE_TOKEN. The POST returns a futureox.local-media.v1 receipt. It is not a Figma Weave asset, it is not sent off this machine, and weave_run_tool does not accept it. Design documents are rejected.',
+    },
+  }
+}
+
 /** Resolve one compatibility name. Unsupported names answer with a typed error
  * before any Design API read, so a client never mistakes an empty or invented
- * result for a real Weave, model, report, or branch outcome. */
-export async function callCompatibilityTool({ name, args = {}, sessionId, call }) {
+ * result for a real Weave, model, report, or branch outcome. weave_upload_asset
+ * issues a loopback ticket and also makes no Design API call. */
+export async function callCompatibilityTool({ name, args = {}, sessionId, call, uploadHost }) {
   if (!isCompatibilityTool(name)) return failure(name, 'unknown_tool', `Unknown Figma-shaped tool ${name}`)
   if (name === 'create_session') return createSession(args, sessionId, call)
+  if (name === 'weave_upload_asset') return uploadAsset(args, uploadHost)
   const boundary = UNSUPPORTED[name]
   return failure(name, UNSUPPORTED_REMOTE_CAPABILITY, `${name} was not executed. ${WEAVE_BOUNDARY} ${boundary.hint}`, {
     capability: boundary.capability, docs: FIGMA_COMPATIBILITY_DOC,
