@@ -123,6 +123,77 @@ fn fill_rgba8(buffer: &mut [u8], pixel: [u8; 4]) {
     }
 }
 
+/// Copy the overlap of an integer device-pixel camera move.
+/// `dx`/`dy` are new_view − old_view. A pixel in the new frame comes from
+/// `x - dx` in the old frame when that source is inside the old viewport.
+fn shift_viewport_bytes(previous: &[u8], width: u32, height: u32, dx: i32, dy: i32) -> Vec<u8> {
+    let w = width as i32;
+    let h = height as i32;
+    let stride = width as usize * 4;
+    let mut out = vec![0u8; stride * height as usize];
+    let dest_x0 = dx.max(0);
+    let dest_x1 = (w + dx).min(w);
+    let dest_y0 = dy.max(0);
+    let dest_y1 = (h + dy).min(h);
+    if dest_x1 <= dest_x0 || dest_y1 <= dest_y0 {
+        return out;
+    }
+    let row_bytes = (dest_x1 - dest_x0) as usize * 4;
+    for y in dest_y0..dest_y1 {
+        let src_y = y - dy;
+        let src_x = dest_x0 - dx;
+        let dst = y as usize * stride + dest_x0 as usize * 4;
+        let src = src_y as usize * stride + src_x as usize * 4;
+        out[dst..dst + row_bytes].copy_from_slice(&previous[src..src + row_bytes]);
+    }
+    out
+}
+
+fn copy_packed_rect(frame: &mut [u8], frame_w: u32, x: u32, y: u32, w: u32, h: u32, packed: &[u8]) -> bool {
+    if w == 0 || h == 0 || packed.len() != w as usize * h as usize * 4 {
+        return false;
+    }
+    let stride = frame_w as usize * 4;
+    if x as usize * 4 + w as usize * 4 > stride || y as usize + h as usize > frame.len() / stride {
+        return false;
+    }
+    for row in 0..h as usize {
+        let dst = (y as usize + row) * stride + x as usize * 4;
+        let src = row * w as usize * 4;
+        frame[dst..dst + w as usize * 4].copy_from_slice(&packed[src..src + w as usize * 4]);
+    }
+    true
+}
+
+/// Device rectangles that an integer pan must raster again: the newly
+/// exposed strip, plus `halo` pixels into the overlap so viewport-edge
+/// coverage and effect support are not reused from the clipped previous frame.
+fn pan_repaint_rects(width: u32, height: u32, dx: i32, dy: i32, halo: i32) -> Vec<(u32, u32, u32, u32)> {
+    let w = width as i32;
+    let h = height as i32;
+    let mut rects = Vec::new();
+    let mut push = |x0: i32, y0: i32, x1: i32, y1: i32| {
+        let x0 = x0.clamp(0, w);
+        let x1 = x1.clamp(0, w);
+        let y0 = y0.clamp(0, h);
+        let y1 = y1.clamp(0, h);
+        if x1 > x0 && y1 > y0 {
+            rects.push((x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32));
+        }
+    };
+    if dx > 0 {
+        push(0, 0, dx + halo, h);
+    } else if dx < 0 {
+        push(w + dx - halo, 0, w, h);
+    }
+    if dy > 0 {
+        push(0, 0, w, dy + halo);
+    } else if dy < 0 {
+        push(0, h + dy - halo, w, h);
+    }
+    rects
+}
+
 fn color_is_opaque(color: &str) -> bool {
     crate::color::parse(color, crate::color::ColorSpace::Srgb)
         .is_ok_and(|(_, _, alpha)| alpha >= 1.)
@@ -2137,16 +2208,22 @@ if retain_translated_roots {
     /// even when a pan missed most of them. On real 117.sketch that cold batch
     /// disagreed with the exact viewport by one channel, so the exact frame is
     /// the certified display. Recent cameras stay cached within one shared
-    /// byte budget, so a repeat or a reversal copies them. Figma subpixel
-    /// keeps the tiled batch. Export profiles and screen-anchored checkerboards
-    /// keep their own sampling. Analytic pressure falls through to that batch.
+    /// byte budget, so a repeat or a reversal copies them. A later analytic
+    /// camera with the same sample phase and an integer device-pixel
+    /// translation reuses that frame and rasters only the exposed band plus
+    /// effect support. Figma subpixel keeps the tiled batch. Export profiles
+    /// and screen-anchored checkerboards keep their own sampling. Analytic
+    /// pressure falls through to that batch.
     pub(crate) fn render_exact(&mut self, options: &RenderOptions) -> Result<Vec<u8>, String> {
-        if self.integer_bucket_residency(options)
-            && options.raster_profile == crate::fidelity::RasterProfile::Analytic
-        {
+        if self.analytic_exact_display(options) {
             crate::render_cancellation::checkpoint()?;
             if let Some(bytes) = self.recall_exact_viewport(options) {
                 crate::render_cancellation::checkpoint()?;
+                return Ok(bytes);
+            }
+            if let Ok(Some(bytes)) = self.shift_exact_pan(options) {
+                crate::render_cancellation::checkpoint()?;
+                self.remember_exact_viewport(options, &bytes)?;
                 return Ok(bytes);
             }
             match self.render_unretained(options) {
@@ -2230,6 +2307,137 @@ if retain_translated_roots {
     }
     fn exact_viewport_bytes(&self) -> usize {
         self.exact_viewports.iter().map(|frame| frame.bytes.len()).sum()
+    }
+    /// Analytic cameras that can keep an exact viewport, including a fractional
+    /// phase. Checkerboards stay on their own sampling. A screen-anchored grid
+    /// is cached but never translated. The phase itself may be fractional;
+    /// only the delta between two retained cameras has to be a whole device pixel.
+    fn analytic_exact_display(&self, options: &RenderOptions) -> bool {
+        if options.raster_profile != crate::fidelity::RasterProfile::Analytic
+            || !options.view.x.is_finite()
+            || !options.view.y.is_finite()
+        {
+            return false;
+        }
+        let mut phase = options.clone();
+        phase.view.x = 0.;
+        phase.view.y = 0.;
+        self.integer_bucket_residency(&phase)
+    }
+    fn pan_repaint_halo(&self, zoom: f64) -> Option<i32> {
+        let doc = self.doc.as_ref()?;
+        if doc.color_management.is_some() || !zoom.is_finite() || zoom <= 0. {
+            return None;
+        }
+        let mut halo = 1.0f64;
+        for node in doc.nodes.values() {
+            if !node.visible {
+                continue;
+            }
+            let outset = node.effect_outset(zoom);
+            if !outset.is_finite() || outset > 256. {
+                return None;
+            }
+            halo = halo.max(outset);
+        }
+        let halo = halo.ceil() as i32;
+        (1..=256).contains(&halo).then_some(halo)
+    }
+    /// Rebuild an analytic frame from the closest retained exact camera when
+    /// the move is an integer number of device pixels on both axes.
+    fn shift_exact_pan(&mut self, options: &RenderOptions) -> Result<Option<Vec<u8>>, String> {
+        if options.grid {
+            return Ok(None);
+        }
+        let revision = self.content_revision();
+        let expected = (options.width as usize)
+            .saturating_mul(options.height as usize)
+            .saturating_mul(4);
+        if expected == 0 || expected > EXACT_VIEWPORT_BYTES {
+            return Ok(None);
+        }
+        let zoom_bits = options.view.zoom.to_bits();
+        let mut best: Option<(usize, i32, i32, i32)> = None;
+        for (index, frame) in self.exact_viewports.iter().enumerate() {
+            if frame.key.revision != revision
+                || frame.key.page != options.page_id
+                || frame.key.width != options.width
+                || frame.key.height != options.height
+                || frame.key.zoom != zoom_bits
+                || frame.key.profile != options.raster_profile
+                || frame.key.transparent != options.transparent
+                || frame.key.grid != options.grid
+                || frame.bytes.len() != expected
+            {
+                continue;
+            }
+            let old_x = f64::from_bits(frame.key.x);
+            let old_y = f64::from_bits(frame.key.y);
+            let dx = options.view.x - old_x;
+            let dy = options.view.y - old_y;
+            if !dx.is_finite()
+                || !dy.is_finite()
+                || dx.fract() != 0.
+                || dy.fract() != 0.
+                || old_x.fract() != options.view.x.fract()
+                || old_y.fract() != options.view.y.fract()
+            {
+                continue;
+            }
+            let dx_i = dx as i32;
+            let dy_i = dy as i32;
+            if dx as f64 != f64::from(dx_i) || dy as f64 != f64::from(dy_i) {
+                continue;
+            }
+            if dx_i == 0 && dy_i == 0 {
+                continue;
+            }
+            let width = options.width as i32;
+            let height = options.height as i32;
+            if dx_i.abs() >= width || dy_i.abs() >= height {
+                continue;
+            }
+            let score = dx_i.abs().saturating_add(dy_i.abs());
+            if best.as_ref().is_none_or(|(_, _, _, previous)| score < *previous) {
+                best = Some((index, dx_i, dy_i, score));
+            }
+        }
+        let Some((index, dx, dy, _)) = best else {
+            return Ok(None);
+        };
+        let Some(halo) = self.pan_repaint_halo(options.view.zoom) else {
+            return Ok(None);
+        };
+        let rects = pan_repaint_rects(options.width, options.height, dx, dy, halo);
+        let mut repaint = 0u64;
+        for (_, _, w, h) in &rects {
+            repaint = repaint.saturating_add(u64::from(*w).saturating_mul(u64::from(*h)));
+        }
+        let frame_pixels = u64::from(options.width).saturating_mul(u64::from(options.height));
+        if rects.is_empty() || repaint == 0 || repaint.saturating_mul(2) > frame_pixels {
+            return Ok(None);
+        }
+        let previous = self.exact_viewports[index].bytes.clone();
+        let mut shifted = shift_viewport_bytes(&previous, options.width, options.height, dx, dy);
+        // The exposed strip is not the document. Keep the full-frame layer
+        // count the status chip already showed for this revision.
+        let frame_stats = self.stats.clone();
+        for (x, y, w, h) in rects {
+            let packed = match self.render_device_rect(options, x, y, w, h) {
+                Ok(packed) => packed,
+                Err(error) => {
+                    self.stats = frame_stats;
+                    return Err(error);
+                }
+            };
+            if !copy_packed_rect(&mut shifted, options.width, x, y, w, h, &packed) {
+                self.stats = frame_stats;
+                return Ok(None);
+            }
+        }
+        self.stats = frame_stats;
+        crate::render_cancellation::checkpoint()?;
+        Ok(Some(shifted))
     }
     fn integer_bucket_residency(&self, options: &RenderOptions) -> bool {
         // File-backed image rows share an in-flight read budget. Keep their
