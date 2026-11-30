@@ -79,6 +79,77 @@ function imported() {
   return { doc, frame, label }
 }
 
+test('guid and parameter-map number text stay live through edits, undo and reopen', async () => {
+  storageBoundary()
+  const doc = blank('Variables')
+  doc.schemaVersion = 4
+  const byGuid = node('text', 0, 0, 40, 20)
+  byGuid.name = 'By guid'
+  byGuid.text = '73'
+  const byParameter = node('text', 0, 30, 40, 20)
+  byParameter.name = 'By parameter map'
+  byParameter.text = '73'
+  doc.nodes = { [byGuid.id]: byGuid, [byParameter.id]: byParameter }
+  doc.pages[0].children = [byGuid.id, byParameter.id]
+  const records = new Map<string, Record<string, unknown>>([
+    ['1:3', { type: 'VARIABLE_SET', name: 'QA', key: 'qa', variableSetModes: [
+      { name: 'Mode 1', id: { sessionID: 9, localID: 1 } },
+      { name: 'Mode 2', id: { sessionID: 9, localID: 2 } },
+    ] }],
+    ['1:4', { type: 'VARIABLE', name: 'Gap QA 2', key: 'gap', variableResolvedType: 'FLOAT', variableSetID: { assetRef: { key: 'qa' } },
+      variableDataValues: { entries: [
+        { modeID: { sessionID: 9, localID: 1 }, variableData: { value: { floatValue: 42.5 } } },
+        { modeID: { sessionID: 9, localID: 2 }, variableData: { value: { floatValue: 73 } } },
+      ] } }],
+    ['by-guid', { type: 'TEXT', variableConsumptionMap: { entries: [{
+      variableField: 'TEXT_DATA',
+      variableData: { dataType: 'ALIAS', resolvedDataType: 'FLOAT', value: { alias: { guid: { sessionID: 1, localID: 4 } } } },
+    }] }, variableModeBySetMap: { entries: [{ variableSetID: { assetRef: { key: 'qa' } }, variableModeID: { sessionID: 9, localID: 2 } }] } }],
+    ['by-parameter', { type: 'TEXT', parameterConsumptionMap: { entries: [
+      { variableField: 'VISIBLE', variableData: { dataType: 'PROP_REF', resolvedDataType: 'BOOLEAN', value: { propRefValue: { defId: { sessionID: 9, localID: 9 } } } } },
+      { variableField: 'TEXT_DATA', variableData: { dataType: 'ALIAS', resolvedDataType: 'FLOAT', value: { alias: { assetRef: { key: 'gap' } } } } },
+    ] }, variableModeBySetMap: { entries: [{ variableSetID: { guid: { sessionID: 1, localID: 3 } }, variableModeID: { sessionID: 9, localID: 2 } }] } }],
+  ])
+  importFigVariableNodes(doc, records, new Map([['by-guid', byGuid.id], ['by-parameter', byParameter.id]]))
+  expect(byGuid.bindings?.text).toBe('1:4')
+  expect(byParameter.bindings?.text).toBe('1:4')
+  expect(byParameter.bindings?.visible).toBeUndefined()
+  expect(doc.designSystem?.sketchContainers?.figDocument).toBeUndefined()
+  const editor = new Editor(doc)
+  editors.push(editor)
+  expect(editor.state.doc.nodes[byGuid.id].text).toBe('73')
+  expect(editor.state.doc.nodes[byParameter.id].text).toBe('73')
+  const bound = editor.state.doc
+  editor.change('切回继承模式', draft => {
+    setNodeVariableMode(draft, byGuid.id, 'qa')
+    setNodeVariableMode(draft, byParameter.id, 'qa')
+  })
+  expect(editor.state.doc.nodes[byGuid.id].text).toBe('42.50')
+  expect(editor.state.doc.nodes[byParameter.id].text).toBe('42.50')
+  expect(editor.state.doc.nodes[byGuid.id].bindings?.text).toBe('1:4')
+  editor.change('改 Mode 1 数值', draft => {
+    draft.designSystem!.variables['1:4'].values['Mode 1'] = 18
+  })
+  expect(editor.state.doc.nodes[byGuid.id].text).toBe('18')
+  expect(editor.state.doc.nodes[byParameter.id].text).toBe('18')
+  const edited = editor.state.doc
+  await localSave(edited)
+  const reopened = await localOpen(doc.id)
+  expect(reopened?.document.nodes[byGuid.id].text).toBe('18')
+  expect(reopened?.document.nodes[byParameter.id].bindings?.text).toBe('1:4')
+  expect(reopened?.document.designSystem?.variables['1:4'].values['Mode 2']).toBe(73)
+  const again = new Editor(reopened!.document)
+  editors.push(again)
+  expect(again.state.doc.nodes[byParameter.id].text).toBe('18')
+  editor.undo()
+  expect(editor.state.doc.nodes[byGuid.id].text).toBe('42.50')
+  expect(editor.state.doc.designSystem?.variables['1:4'].values['Mode 1']).toBe(42.5)
+  editor.undo()
+  expect(editor.state.doc).toEqual(bound)
+  expect(editor.state.doc.nodes[byGuid.id].text).toBe('73')
+  expect(editor.state.doc.nodes[byGuid.id].variableModes).toEqual({ qa: 'Mode 2' })
+})
+
 test('number text and stroke color follow mode changes, undo and save', async () => {
   storageBoundary()
   const { doc, frame, label } = imported()

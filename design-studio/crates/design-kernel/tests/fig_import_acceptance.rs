@@ -1014,3 +1014,138 @@ fn variable_details_and_number_text_bindings_import() {
     assert_eq!(again.description, "Stroke only QA");
     assert_eq!(again.code_syntax.web, "arity4");
 }
+
+#[test]
+fn number_text_from_guid_or_parameter_map_follows_edits_and_reopens() {
+    let guid = |session, local| json!({"sessionID": session, "localID": local});
+    let input = json!({"nodeChanges":[
+        {"guid": guid(1, 1), "type": "DOCUMENT", "name": "Variables"},
+        {"guid": guid(1, 2), "type": "CANVAS", "name": "Page", "parentIndex": {"guid": guid(1, 1), "position": "a"}},
+        {"guid": guid(1, 3), "type": "VARIABLE_SET", "name": "QA", "key": "qa",
+            "variableSetModes": [
+                {"name": "Mode 1", "id": guid(9, 1)},
+                {"name": "Mode 2", "id": guid(9, 2)}
+            ]},
+        {"guid": guid(1, 4), "type": "VARIABLE", "name": "Gap QA 2", "key": "gap",
+            "variableResolvedType": "FLOAT", "variableSetID": {"assetRef": {"key": "qa"}},
+            "variableDataValues": {"entries": [
+                {"modeID": guid(9, 1), "variableData": {"value": {"floatValue": 42.5}}},
+                {"modeID": guid(9, 2), "variableData": {"value": {"floatValue": 73.0}}}
+            ]}},
+        {"guid": guid(1, 10), "type": "TEXT", "name": "By guid",
+            "parentIndex": {"guid": guid(1, 2), "position": "a"},
+            "size": {"x": 40., "y": 20.}, "textData": {"characters": "73"},
+            "variableConsumptionMap": {"entries": [
+                {"variableField": "TEXT_DATA", "variableData": {
+                    "dataType": "ALIAS", "resolvedDataType": "FLOAT",
+                    "value": {"alias": {"guid": guid(1, 4)}}
+                }}
+            ]},
+            "variableModeBySetMap": {"entries": [
+                {"variableSetID": {"assetRef": {"key": "qa"}}, "variableModeID": guid(9, 2)}
+            ]}},
+        {"guid": guid(1, 11), "type": "TEXT", "name": "By parameter map",
+            "parentIndex": {"guid": guid(1, 2), "position": "b"},
+            "size": {"x": 40., "y": 20.}, "textData": {"characters": "73"},
+            "parameterConsumptionMap": {"entries": [
+                {"variableField": "VISIBLE", "variableData": {
+                    "dataType": "PROP_REF", "resolvedDataType": "BOOLEAN",
+                    "value": {"propRefValue": {"defId": guid(9, 9)}}
+                }},
+                {"variableField": "TEXT_DATA", "variableData": {
+                    "dataType": "ALIAS", "resolvedDataType": "FLOAT",
+                    "value": {"alias": {"assetRef": {"key": "gap"}}}
+                }}
+            ]},
+            "variableModeBySetMap": {"entries": [
+                {"variableSetID": {"guid": guid(1, 3)}, "variableModeID": guid(9, 2)}
+            ]}}
+    ]});
+    let mut doc = fig::document_from_canvas(&input, BTreeMap::new(), Vec::new()).unwrap();
+    doc.validate().unwrap();
+    assert_eq!(doc.nodes["fig-1-10"].bindings["text"], "fig-1-4");
+    assert_eq!(doc.nodes["fig-1-11"].bindings["text"], "fig-1-4");
+    assert!(doc.nodes["fig-1-11"].bindings.get("visible").is_none());
+    let notes = doc
+        .design_system
+        .as_ref()
+        .unwrap()
+        .sketch_containers
+        .get("figDocument")
+        .and_then(|receipt| receipt.get("notes"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        notes.iter().all(|note| note.as_str() != Some(
+            "FIG variable fields without an executable property are retained as figVariableConsumption"
+        )),
+        "{notes:?}"
+    );
+    futureox_design_kernel::design_system::resolve(&mut doc).unwrap();
+    assert_eq!(doc.nodes["fig-1-10"].text, "73");
+    assert_eq!(doc.nodes["fig-1-11"].text, "73");
+    let mut editor = DocumentEditor::new(doc).unwrap();
+    let mut inherited = editor.document().clone();
+    inherited
+        .nodes
+        .get_mut("fig-1-10")
+        .unwrap()
+        .variable_modes
+        .clear();
+    inherited
+        .nodes
+        .get_mut("fig-1-11")
+        .unwrap()
+        .variable_modes
+        .clear();
+    futureox_design_kernel::design_system::resolve(&mut inherited).unwrap();
+    let patch = DocumentPatch::between(editor.document(), &inherited).unwrap();
+    editor.apply(editor.revision(), patch).unwrap();
+    assert_eq!(editor.document().nodes["fig-1-10"].text, "42.50");
+    assert_eq!(editor.document().nodes["fig-1-11"].text, "42.50");
+    assert_eq!(
+        editor.document().nodes["fig-1-10"].bindings["text"],
+        "fig-1-4"
+    );
+    let mut edited = editor.document().clone();
+    edited
+        .design_system
+        .as_mut()
+        .unwrap()
+        .variables
+        .get_mut("fig-1-4")
+        .unwrap()
+        .values
+        .insert("Mode 1".into(), json!(18.0));
+    futureox_design_kernel::design_system::resolve(&mut edited).unwrap();
+    let patch = DocumentPatch::between(editor.document(), &edited).unwrap();
+    editor.apply(editor.revision(), patch).unwrap();
+    assert_eq!(editor.document().nodes["fig-1-10"].text, "18");
+    assert_eq!(editor.document().nodes["fig-1-11"].text, "18");
+    editor.undo().unwrap();
+    assert_eq!(editor.document().nodes["fig-1-10"].text, "42.50");
+    assert_eq!(
+        editor.document().design_system.as_ref().unwrap().variables["fig-1-4"].values["Mode 1"],
+        json!(42.5)
+    );
+    editor.undo().unwrap();
+    assert_eq!(editor.document().nodes["fig-1-10"].text, "73");
+    assert_eq!(
+        editor.document().nodes["fig-1-10"]
+            .variable_modes
+            .get("qa")
+            .map(String::as_str),
+        Some("Mode 2")
+    );
+    editor.redo().unwrap();
+    editor.redo().unwrap();
+    let opened = binfmt::decode(&binfmt::encode(editor.document())).unwrap();
+    assert_eq!(opened.nodes["fig-1-10"].text, "18");
+    assert_eq!(opened.nodes["fig-1-11"].bindings["text"], "fig-1-4");
+    assert_eq!(
+        opened.design_system.as_ref().unwrap().variables["fig-1-4"].values["Mode 2"],
+        json!(73.0)
+    );
+    opened.validate().unwrap();
+}
