@@ -4991,6 +4991,14 @@ impl Painter<'_> {
             let field = crate::gradient_blur::CompositeField::new(&inverse, gradient);
             return effects::variable_endpoint_tent(source, &field, r0, r1, origin, cropped);
         }
+        // Analytic documents have no color management and blur the node rect
+        // with a Gaussian of sigma = radius / 2. A cropped non-portable capture
+        // stays on the linear tent below. The uncropped Gaussian is the default
+        // editor profile, so its ramp has to be that same Gaussian at each end.
+        if self.doc.color_management.is_none() && !cropped {
+            let projection = crate::gradient_blur::projection(&inverse, gradient);
+            return effects::variable_endpoint_gaussian(source, projection, r0 * 0.5, r1 * 0.5, origin);
+        }
         let blur_one = |radius: f64| -> Result<crate::blend::Surface, String> {
             if !(radius > 0.) {
                 return source.try_clone();

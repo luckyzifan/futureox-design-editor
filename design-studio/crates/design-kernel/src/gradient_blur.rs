@@ -102,26 +102,32 @@ fn narrow(v: f64) -> f32 {
     v.clamp(-1e30, 1e30) as f32
 }
 
+/// Device-pixel projection `t = a·p + b·p + c` in f64. Narrowing this to f32
+/// can move an endpoint across a Gaussian box-radius tie.
+pub(crate) fn projection(
+    inverse: &crate::math::Transform,
+    params: &crate::scene::GradientBlurParameters,
+) -> [f64; 3] {
+    let d = [params.end[0] - params.start[0], params.end[1] - params.start[1]];
+    let len2 = d[0] * d[0] + d[1] * d[1];
+    if !(len2 > 0. && len2.is_finite()) {
+        return [0., 0., 0.];
+    }
+    let m = inverse.0;
+    [
+        (d[0] * m[0] + d[1] * m[1]) / len2,
+        (d[0] * m[2] + d[1] * m[3]) / len2,
+        (d[0] * (m[4] - params.start[0]) + d[1] * (m[5] - params.start[1])) / len2,
+    ]
+}
+
 impl CompositeField {
     pub fn new(
         inverse: &crate::math::Transform,
         params: &crate::scene::GradientBlurParameters,
     ) -> Self {
-        let d = [
-            params.end[0] - params.start[0],
-            params.end[1] - params.start[1],
-        ];
-        let len2 = d[0] * d[0] + d[1] * d[1];
-        let (a, b, c) = if len2 > 0. && len2.is_finite() {
-            let m = inverse.0;
-            (
-                narrow((d[0] * m[0] + d[1] * m[1]) / len2),
-                narrow((d[0] * m[2] + d[1] * m[3]) / len2),
-                narrow((d[0] * (m[4] - params.start[0]) + d[1] * (m[5] - params.start[1])) / len2),
-            )
-        } else {
-            (0., 0., 0.)
-        };
+        let [a, b, c] = projection(inverse, params);
+        let (a, b, c) = (narrow(a), narrow(b), narrow(c));
         Self {
             a,
             b,

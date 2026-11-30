@@ -253,6 +253,129 @@ pub fn variable_endpoint_tent(
     Ok(current)
 }
 
+/// Analytic background blur is `blur` at `sigma = radius / 2`: three rational
+/// boxes. A crossfade of the two endpoint blurs matches only the ends. The
+/// composed separable kernel is that stack away from the crop, so an
+/// axis-aligned ramp matches `blur` of the local sigma through the interior.
+pub(crate) fn variable_endpoint_gaussian(
+    source: &Surface,
+    projection: [f64; 3],
+    start_sigma: f64,
+    end_sigma: f64,
+    origin: crate::math::Point,
+) -> Result<Surface, String> {
+    if !(0. ..=512.).contains(&start_sigma) || !(0. ..=512.).contains(&end_sigma) {
+        return Err("Progressive background blur sigma must be in [0, 512]".into());
+    }
+    if start_sigma == end_sigma || (projection[0] == 0. && projection[1] == 0.) {
+        let t = projection[2].clamp(0., 1.);
+        return blur(source, if projection[0] == 0. && projection[1] == 0. {
+            start_sigma + (end_sigma - start_sigma) * t
+        } else {
+            start_sigma
+        });
+    }
+    gaussian_ramp_kernel(source, projection, start_sigma, end_sigma, origin)
+}
+
+fn gaussian_sigma_at(
+    projection: [f64; 3],
+    x: i32,
+    y: i32,
+    origin: crate::math::Point,
+    start_sigma: f64,
+    end_sigma: f64,
+) -> f64 {
+    let px = f64::from(x) + 0.5 + origin.x;
+    let py = f64::from(y) + 0.5 + origin.y;
+    let t = (projection[0] * px + projection[1] * py + projection[2]).clamp(0., 1.);
+    start_sigma + (end_sigma - start_sigma) * t
+}
+
+fn gaussian_ramp_kernel(
+    source: &Surface,
+    projection: [f64; 3],
+    start_sigma: f64,
+    end_sigma: f64,
+    origin: crate::math::Point,
+) -> Result<Surface, String> {
+    let mut current = source.try_clone()?;
+    let passes = if projection[1].abs() > projection[0].abs() { [false, true] } else { [true, false] };
+    let mut kernels: std::collections::HashMap<[u32; 3], Vec<f64>> = std::collections::HashMap::new();
+    for horizontal in passes {
+        let rect = current.rect;
+        let (lines, len) = if horizontal { (rect.h as i32, rect.w as i32) } else { (rect.w as i32, rect.h as i32) };
+        let mut next = current.new_like(rect)?;
+        let mut line = vec![[0_f32; 4]; len.max(0) as usize];
+        for scan in 0..lines {
+            crate::render_cancellation::checkpoint()?;
+            for at in 0..len {
+                let pixel = if horizontal {
+                    current.at(rect.x + at, rect.y + scan)
+                } else {
+                    current.at(rect.x + scan, rect.y + at)
+                };
+                line[at as usize] = pixel.0;
+            }
+            let sample = |at: i32| {
+                if at < 0 || at >= len { [0_f32; 4] } else { line[at as usize] }
+            };
+            let mut previous = [u32::MAX; 3];
+            let mut weights = vec![1_f64];
+            for at in 0..len {
+                let (sx, sy) = if horizontal { (rect.x + at, rect.y + scan) } else { (rect.x + scan, rect.y + at) };
+                let sigma = gaussian_sigma_at(projection, sx, sy, origin, start_sigma, end_sigma);
+                let radii = gaussian_box_radii(sigma)?;
+                if radii != previous {
+                    if let std::collections::hash_map::Entry::Vacant(entry) = kernels.entry(radii) {
+                        entry.insert(compose_gaussian_kernel(radii));
+                    }
+                    weights.clone_from(kernels.get(&radii).expect("kernel cached"));
+                    previous = radii;
+                }
+                let reach = (weights.len() / 2) as i32;
+                let mut acc = [0_f64; 4];
+                for (index, weight) in weights.iter().enumerate() {
+                    let tap = sample(at + index as i32 - reach);
+                    for channel in 0..4 {
+                        acc[channel] += f64::from(tap[channel]) * weight;
+                    }
+                }
+                let index = if horizontal {
+                    scan as usize * rect.w as usize + at as usize
+                } else {
+                    at as usize * rect.w as usize + scan as usize
+                };
+                next.pixels[index] = Pixel(acc.map(|value| value.clamp(0., 1.) as f32));
+            }
+        }
+        current = next;
+    }
+    Ok(current)
+}
+
+fn compose_gaussian_kernel(radii: [u32; 3]) -> Vec<f64> {
+    let mut kernel = vec![1_f64];
+    for radius in radii {
+        if radius == 0 {
+            continue;
+        }
+        let reach = kernel.len() / 2;
+        let extra = radius as usize;
+        let next_reach = reach + extra;
+        let denom = f64::from(2 * radius + 1);
+        let mut next = vec![0_f64; next_reach * 2 + 1];
+        for (index, weight) in kernel.iter().enumerate() {
+            let offset = index as isize - reach as isize;
+            for tap in -(extra as isize)..=extra as isize {
+                next[(offset + tap + next_reach as isize) as usize] += weight / denom;
+            }
+        }
+        kernel = next;
+    }
+    kernel
+}
+
 pub fn tent_blur(surface: &Surface, radius: f64) -> Result<Surface, String> {
     tent_blur_edge(surface, radius, false)
 }
@@ -2491,6 +2614,46 @@ mod gradient_blur_pipeline_tests {
             mid,
             px(35)[0]
         );
+    }
+
+    #[test]
+    fn variable_gaussian_matches_uniform_sigma_on_axis_aligned_columns() {
+        let rect = Rect::new(0, 0, 96, 48);
+        let mut source = Surface::new(rect).unwrap();
+        for y in 0..48 {
+            for x in 0..96 {
+                let on = (x / 8) % 2 == 0;
+                let color = if on { 17. / 255. } else { 238. / 255. };
+                source.pixels[rect.index(x, y).unwrap()] = Pixel([color, color, color, 1.]);
+            }
+        }
+        let horizontal = [1. / 95., 0., -0.5 / 95.];
+        let code = |pixel: Pixel| (pixel.0[0] * 255.).round() as i16;
+        let filtered = variable_endpoint_gaussian(&source, horizontal, 2., 6., crate::math::Point::default()).unwrap();
+        for x in [16_i32, 32, 48, 64, 80] {
+            let t = (horizontal[0] * (f64::from(x) + 0.5) + horizontal[2]).clamp(0., 1.);
+            let sigma = 2. + 4. * t;
+            let uniform = blur(&source, sigma).unwrap();
+            for y in 16..32 {
+                assert_eq!(
+                    code(filtered.at(x, y)),
+                    code(uniform.at(x, y)),
+                    "x={x} y={y} sigma={sigma}"
+                );
+            }
+        }
+        let vertical = [0., 1. / 47., -0.5 / 47.];
+        let down = variable_endpoint_gaussian(&source, vertical, 2., 6., crate::math::Point::default()).unwrap();
+        for y in [16_i32, 24, 32] {
+            let t = (vertical[1] * (f64::from(y) + 0.5) + vertical[2]).clamp(0., 1.);
+            let sigma = 2. + 4. * t;
+            let uniform = blur(&source, sigma).unwrap();
+            for x in 16..80 {
+                assert_eq!(code(down.at(x, y)), code(uniform.at(x, y)), "vertical y={y} x={x}");
+            }
+        }
+        let flat = variable_endpoint_gaussian(&source, [0., 0., 0.], 4., 4., crate::math::Point::default()).unwrap();
+        assert_eq!(flat.pixels, blur(&source, 4.).unwrap().pixels);
     }
 
     #[test]
