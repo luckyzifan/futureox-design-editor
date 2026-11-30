@@ -152,3 +152,48 @@ test('workspace document framing reduces caller event-loop lag', async () => {
     await codec.close()
   }
 })
+
+test('streaming byte validator frames >4 MiB documents without JSON.parse and rejects malformed inputs', async () => {
+  const codec = createWorkspaceSqliteCodec()
+  try {
+    const bigBlob = 'data:image/png;base64,' + 'QUJD'.repeat(1_100_000)
+    const source = {
+      schemaVersion: 6,
+      id: '10000000-0000-0000-0000-000000000099',
+      name: '超大画布 "quoted" \\ slash \n newline 😀 \u001f',
+      flags: [true, false, null, 0, -12.5, 1.25e6],
+      assets: { hero: bigBlob },
+      nodes: { n1: { id: 'n1', x: 0, y: 0, width: 100, height: 100 } },
+    }
+    const documentJson = JSON.stringify(source)
+    assert.ok(Buffer.byteLength(documentJson, 'utf8') > 4 * 1024 * 1024)
+    const encoded = await codec.encodeRequest('big-1', 'workspace.commit', {
+      documentJson, expectedRevision: null, mutationId: 'big-save',
+    })
+    const parsedFrame = JSON.parse(Buffer.from(encoded.frame).toString('utf8'))
+    assert.equal(parsedFrame.id, 'big-1')
+    assert.equal(parsedFrame.params.document.id, source.id)
+    assert.equal(parsedFrame.params.document.name, source.name)
+    assert.equal(parsedFrame.params.document.assets.hero.length, bigBlob.length)
+
+    const pad = ' '.repeat(4 * 1024 * 1024 + 64)
+    await assert.rejects(
+      codec.encodeRequest('big-arr', 'workspace.commit', { documentJson: `[${pad}]`, expectedRevision: 1, mutationId: 'm' }),
+      /Invalid document/,
+    )
+    await assert.rejects(
+      codec.encodeRequest('big-trunc', 'workspace.commit', { documentJson: `{"a":"${'x'.repeat(4 * 1024 * 1024 + 64)}"`, expectedRevision: 1, mutationId: 'm' }),
+      /Invalid document/,
+    )
+    await assert.rejects(
+      codec.encodeRequest('big-trail', 'workspace.commit', { documentJson: `{"a":1}${pad}extra`, expectedRevision: 1, mutationId: 'm' }),
+      /Invalid document/,
+    )
+    await assert.rejects(
+      codec.encodeRequest('big-bom', 'workspace.commit', { documentJson: `\ufeff{"a":1}${pad}`, expectedRevision: 1, mutationId: 'm' }),
+      /Invalid document/,
+    )
+  } finally {
+    await codec.close()
+  }
+})

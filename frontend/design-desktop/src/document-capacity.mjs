@@ -162,9 +162,16 @@ export function assertDocumentSerialization(value, limit = DOCUMENT_BYTE_LIMIT) 
       add(Math.max(0,current.length-1))
       for(let i=current.length-1;i>=0;i--)stack.push({value:current[i],inArray:true})
     } else {
-      const entries=Object.entries(current).filter(([,value])=>value!==undefined)
-      add(Math.max(0,entries.length-1))
-      for(const [key,value] of entries){add(stringBytes(key)+1);stack.push({value,inArray:false})}
+      const keys=Object.keys(current)
+      let count=0
+      for(let i=0;i<keys.length;i++){
+        const key=keys[i],prop=current[key]
+        if(prop===undefined)continue
+        count++
+        add(stringBytes(key)+1)
+        stack.push({value:prop,inArray:false})
+      }
+      if(count>1)add(count-1)
     }
   }
   return bytes

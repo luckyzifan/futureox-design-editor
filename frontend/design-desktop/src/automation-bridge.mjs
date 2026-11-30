@@ -295,7 +295,7 @@ export function registerAutomationBridge({ ipcMain, getWindow, assertSender, dia
     statusTimer = setTimeout(() => {
       statusTimer = undefined
       const window = getWindow()
-      if (window && !window.isDestroyed()) { try { window.webContents.send('design-desktop:automation-status', getStatus()) } catch {} }
+      if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) { try { window.webContents.send('design-desktop:automation-status', getStatus()) } catch {} }
     }, 50)
     statusTimer.unref?.()
   }

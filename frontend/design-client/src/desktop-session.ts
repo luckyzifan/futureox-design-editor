@@ -500,6 +500,7 @@ export class DesktopSession {
   private hadPending = false
   private hadPropertyPreview = false
   private closeSnapshot?: number
+  private postAdoptPersisting = false
   private pristineBlankGeneration: number | null
 
   constructor(
@@ -865,7 +866,12 @@ export class DesktopSession {
       if (!this.load(prepared, false)) return false
       const adoptedGeneration = this.generation
       onAdopted?.()
-      await this.updateRecovery()
+      this.postAdoptPersisting = true
+      try {
+        await this.updateRecovery()
+      } finally {
+        this.postAdoptPersisting = false
+      }
       if (!this.disposed && this.generation === adoptedGeneration)
         this.editor.notify(this.supportsWorkspace ? (this.dirty ? '编辑后将自动保存到本机文档库' : '新设计已保存到本机文档库') : '新设计尚未保存到文件')
       return true
@@ -899,7 +905,10 @@ export class DesktopSession {
     if (this.started && this.dirty) this.scheduleRecovery()
   }
 
-  requestClose() {
+  requestClose(): Promise<boolean> {
+    if (this.postAdoptPersisting && this.active) {
+      return this.active.then(() => this.requestClose())
+    }
     return this.run('close', async () => {
       if (this.editor.state.busy) {
         this.editor.notify('设计计算尚未完成，暂未关闭窗口；请稍后重试')

@@ -15,18 +15,29 @@ parentPort.on('message',message=>{
    value=JSON.stringify(message.args[0])
    if(typeof value!=='string'||Buffer.byteLength(value)>LIMIT)throw Error('Document exceeds the available working-memory allowance')
   }else if(message.method==='serialize_delta'){
-   const {owner,sequence,json}=resident.encode(message.args[0])
-   if(json.length>=COMPRESS_REPLY_CHARS){
-    // Keep large round trips compact. The renderer can pass these exact bytes
-    // back for persistence, and only the codec workers inflate/parse the write.
-    const compressed=deflateSync(json,{level:1})
-    if(compressed.byteLength<=json.length/2){
+   const encoded=resident.encode(message.args[0],{compressThresholdBytes:COMPRESS_REPLY_CHARS})
+   const {owner,sequence}=encoded
+   if(encoded.utf8){
+    // Keep large round trips compact without allocating a multi-megabyte V8
+    // ConsString tree before zlib compression.
+    const compressed=deflateSync(encoded.utf8,{level:1})
+    if(compressed.byteLength<=encoded.utf8.byteLength/2){
      const documentDeflate=Uint8Array.from(compressed)
      parentPort.postMessage({id:message.id,reply:{id:message.id,value:{owner,sequence,documentDeflate}}},[documentDeflate.buffer])
      return
     }
+    value={owner,sequence,json:encoded.utf8.toString('utf8')}
+   }else if(encoded.json.length>=COMPRESS_REPLY_CHARS){
+    const compressed=deflateSync(encoded.json,{level:1})
+    if(compressed.byteLength<=encoded.json.length/2){
+     const documentDeflate=Uint8Array.from(compressed)
+     parentPort.postMessage({id:message.id,reply:{id:message.id,value:{owner,sequence,documentDeflate}}},[documentDeflate.buffer])
+     return
+    }
+    value=encoded
+   }else{
+    value=encoded
    }
-   value={owner,sequence,json}
   }else if(message.method==='parse'){
    const text=message.args[0]
    if(typeof text!=='string'||Buffer.byteLength(text)>LIMIT)throw Error('Invalid document JSON size')
