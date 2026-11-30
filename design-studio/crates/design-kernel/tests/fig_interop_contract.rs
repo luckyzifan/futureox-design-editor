@@ -66,8 +66,13 @@ fn fig_unrendered_noise_remains_readable_and_does_not_reject_the_archive() {
         .any(|entry| entry["effect"]["type"] == "NOISE" && entry["index"].is_u64()));
     assert!(report.warnings.iter().any(|warning|
         warning.contains("NOISE") && warning.contains("not rendered")));
-    assert!(report.document.nodes.values().any(|node|
-        node.effects.iter().any(|effect| effect.kind == "texture")));
+    let grain = report.document.nodes.values().find_map(|node| {
+        node.effects.iter().find(|effect| effect.kind == "texture")
+    }).expect("GRAIN imports as texture");
+    let texture = grain.texture.as_ref().unwrap();
+    assert!((texture.noise_size[0] - 0.8870420455932617).abs() < 1e-12, "{:?}", texture.noise_size);
+    assert_eq!(texture.noise_size[0], texture.noise_size[1]);
+    assert!(!texture.clip_to_shape);
 }
 
 #[test]
@@ -120,6 +125,15 @@ fn rectangle_is_renderable_and_native_fixture_passes_admission() {
     let bytes=include_bytes!("../../../../testing/fixtures/design/figma-materials-native-2026-10-08.fig");
     let doc=fig::import_fig_native(bytes).unwrap(); doc.validate().unwrap();
     assert_eq!(doc.nodes.len(),381);assert!(doc.nodes.values().all(|n| !matches!(n.kind.as_str(),"rect"|"path")));
+    let child = |frame: &str| {
+        let frame = doc.nodes.values().find(|node| node.name == frame).unwrap();
+        &doc.nodes[frame.children.last().unwrap()]
+    };
+    let anisotropic = child("MaterialQA-texture-anisotropic").effects[0].texture.as_ref().unwrap();
+    assert_eq!(anisotropic.noise_size, [8., 16.]);
+    assert!(anisotropic.clip_to_shape);
+    let unclipped = child("MaterialQA-texture-unclipped").effects[0].texture.as_ref().unwrap();
+    assert!(!unclipped.clip_to_shape);
 }
 
 #[test]

@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { expect, test } from 'vitest'
-import { compileSchema, decodeBinarySchema } from 'kiwi-schema'
+import { compileSchema, decodeBinarySchema, encodeBinarySchema } from 'kiwi-schema'
 import { deflateSync, inflateSync } from 'fflate'
-import { figArchive, importFig } from './import-fig'
+import { figArchive, figGrainTexture, importFig } from './import-fig'
 import { uid, validateDocument } from './model'
 import { kernelSvgPaths, prepareDocumentForEditing } from './kernel/picking'
 import { edit_vector_corners_json, export_sketch_json, import_sketch_json, forma_decode_json, forma_encode_json, VectorEngine } from './generated/design-kernel/design_kernel'
@@ -786,6 +786,45 @@ test('positive singular layers and invertible normalized masks keep the existing
   const invertible = importFig(measuredClip({ m00: 1, m01: 0, m02: 0, m10: 0, m11: 1, m12: 0 }))
   validateDocument(invertible.document)
   expect(invertible.warnings.some(warning => warning.includes('userSpaceOnUse'))).toBe(false)
+})
+
+test('GRAIN texture keeps a vector size when clip is omitted and accepts a scalar size', () => {
+  expect(figGrainTexture({ noiseSize: { x: 8, y: 16 } })).toEqual({ noiseSize: [8, 16], clipToShape: false })
+  expect(figGrainTexture({ noiseSize: { x: 8, y: 16 }, clipToShape: true }).clipToShape).toBe(true)
+  expect(figGrainTexture({ noiseSize: 1.5, noiseSizeVector: { x: 1.5, y: 3 }, clipToShape: false }))
+    .toEqual({ noiseSize: [1.5, 3], clipToShape: false })
+  expect(figGrainTexture({ noiseSize: 8 }).noiseSize).toEqual([8, 8])
+  expect(() => figGrainTexture({ radius: 2, clipToShape: true })).toThrow(/纹理参数不完整/)
+  expect(() => figGrainTexture({ noiseSize: 8, noiseSizeVector: { x: 9, y: 9 } })).toThrow(/纹理参数不完整/)
+  expect(() => figGrainTexture({ noiseSize: { x: 8, y: 8 }, clipToShape: 'yes' })).toThrow(/纹理参数不完整/)
+
+  const omitted = subject({ effects: [{ type: 'GRAIN', radius: 2, visible: true, noiseSize: { x: 8, y: 16 } }] })
+  expect(omitted.node.effects[0].texture).toEqual({ noiseSize: [8, 16], clipToShape: false })
+
+  const scalarSchema = structuredClone(schema)
+  const effect = scalarSchema.definitions.find((definition) => definition.name === 'Effect')!
+  const size = effect.fields.find((field) => field.name === 'noiseSize')!
+  size.type = 'float'
+  effect.fields.push({ name: 'noiseSizeVector', type: 'Vector', isArray: false, value: 80 })
+  const scalarEncoder = compileSchema(scalarSchema)
+  const message = scalarEncoder.encodeMessage({ nodeChanges: [
+    { guid: guid(1), type: 'DOCUMENT', name: 'Document', documentColorProfile: 'SRGB' },
+    { guid: guid(2), type: 'CANVAS', name: 'Page', parentIndex: { guid: guid(1), position: 'a' } },
+    { guid: guid(3), type: 'RECTANGLE', name: 'Subject', parentIndex: { guid: guid(2), position: 'a' },
+      size: { x: 40, y: 24 },
+      effects: [{ type: 'GRAIN', radius: 2, visible: true, noiseSize: 6, noiseSizeVector: { x: 6, y: 9 }, clipToShape: true }] },
+  ] })
+  const schemaBytes = deflateSync(encodeBinarySchema(scalarSchema))
+  const parts = [schemaBytes, deflateSync(message)]
+  const bytes = new Uint8Array(12 + parts.reduce((n, part) => n + 4 + part.length, 0))
+  const view = new DataView(bytes.buffer)
+  bytes.set(new TextEncoder().encode('fig-kiwi')); view.setUint32(8, 15, true)
+  let offset = 12
+  for (const part of parts) { view.setUint32(offset, part.length, true); bytes.set(part, offset + 4); offset += part.length + 4 }
+  const scalar = importFig(bytes)
+  validateDocument(scalar.document)
+  const node = Object.values(scalar.document.nodes).find((item) => item.name === 'Subject')!
+  expect(node.effects[0].texture).toEqual({ noiseSize: [6, 9], clipToShape: true })
 })
 
 test('legacy FIG instances retain the outer ring of a union with a collapsed stroke interior', () => {

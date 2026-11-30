@@ -941,6 +941,37 @@ fn str_of<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
 fn bool_of(v: &Value, key: &str) -> Option<bool> {
     v.get(key).and_then(Value::as_bool)
 }
+fn finite_axis(source: Option<&Value>, key: &str) -> Option<f64> {
+    source.and_then(|value| value.get(key)).and_then(Value::as_f64).filter(|value| value.is_finite())
+}
+/// Older kiwi files store GRAIN `noiseSize` as a Vector. The published texture
+/// effect also uses a scalar `noiseSize` plus optional `noiseSizeVector`.
+/// An omitted clip flag is the unset bool. A scalar/vector conflict, a
+/// non-bool clip, or no finite size rejects the effect before it is published.
+fn grain_texture(effect: &Value) -> Result<crate::scene::TextureParameters, Error> {
+    let scalar = effect.get("noiseSize").and_then(Value::as_f64).filter(|value| value.is_finite());
+    let vector = effect.get("noiseSizeVector").filter(|value| value.is_object());
+    let legacy = effect.get("noiseSize").filter(|value| value.is_object());
+    let vector_x = finite_axis(vector, "x");
+    if let (Some(scalar), Some(vector_x)) = (scalar, vector_x) {
+        if scalar.to_bits() != vector_x.to_bits() {
+            return Err(Error::Malformed("FIG texture parameters incomplete".into()));
+        }
+    }
+    let x = vector_x.or(finite_axis(legacy, "x")).or(scalar);
+    let y = finite_axis(vector, "y").or(finite_axis(legacy, "y")).or(scalar);
+    let (Some(x), Some(y)) = (x, y) else {
+        return Err(Error::Malformed("FIG texture parameters incomplete".into()));
+    };
+    if effect.get("clipToShape").is_some() && bool_of(effect, "clipToShape").is_none() {
+        return Err(Error::Malformed("FIG texture parameters incomplete".into()));
+    }
+    Ok(crate::scene::TextureParameters {
+        noise_size: [x, y],
+        clip_to_shape: bool_of(effect, "clipToShape").unwrap_or(false),
+        noise: None,
+    })
+}
 
 /// Node types with a lossless (or explicitly partial) kernel mapping.
 ///
@@ -1857,11 +1888,7 @@ impl FigImporter {
                         light_angle: f64_of(Some(e), "specularAngle"),
                         light_intensity: f64_of(Some(e), "specularIntensity"),
                     }) } else { None },
-                    texture: if kind == "texture" { Some(crate::scene::TextureParameters {
-                        noise_size: [f64_of(e.get("noiseSize"), "x"), f64_of(e.get("noiseSize"), "y")],
-                        clip_to_shape: bool_of(e, "clipToShape").unwrap_or(false),
-                        noise: None,
-                    }) } else { None },
+                    texture: if kind == "texture" { Some(grain_texture(e)?) } else { None },
                     gradient_blur,
                     inactive_gradient_blur: None,
                     show_shadow_behind_node,
@@ -4036,6 +4063,9 @@ mod tests {
                         ("startRadius", -5, false, 42),
                         ("startOffset", 3, false, 43),
                         ("endOffset", 3, false, 44),
+                        ("noiseSize", 3, false, 22),
+                        ("clipToShape", -1, false, 23),
+                        ("noiseSizeVector", 3, false, 60),
                     ],
                 ), // 9
                 (
@@ -4047,6 +4077,7 @@ mod tests {
                         ("FOREGROUND_BLUR", 0, false, 2),
                         ("BACKGROUND_BLUR", 0, false, 3),
                         ("LAYER_BLUR", 0, false, 4),
+                        ("GRAIN", 0, false, 6),
                     ],
                 ), // 10
                 (
@@ -5174,6 +5205,33 @@ mod tests {
         }
 
         #[test]
+        fn grain_texture_accepts_vector_scalar_and_omitted_clip() {
+            let parsed = |effect| grain_texture(&effect).unwrap();
+            let vector = parsed(json!({"type":"GRAIN","noiseSize":{"x":8.0,"y":16.0}}));
+            assert_eq!(vector.noise_size, [8., 16.]);
+            assert!(!vector.clip_to_shape);
+            let clipped = parsed(json!({"noiseSize":{"x":8.0,"y":16.0},"clipToShape":true}));
+            assert!(clipped.clip_to_shape);
+            let scalar = parsed(json!({"noiseSize":6.0,"noiseSizeVector":{"x":6.0,"y":9.0},"clipToShape":false}));
+            assert_eq!(scalar.noise_size, [6., 9.]);
+            let uniform = parsed(json!({"noiseSize":8.0}));
+            assert_eq!(uniform.noise_size, [8., 8.]);
+            assert!(grain_texture(&json!({"clipToShape":true})).is_err());
+            assert!(grain_texture(&json!({"noiseSize":8.0,"noiseSizeVector":{"x":9.0,"y":9.0}})).is_err());
+            assert!(grain_texture(&json!({"noiseSize":{"x":8.0,"y":8.0},"clipToShape":"yes"})).is_err());
+
+            let mut changes = canvas_only();
+            let mut frame = base_change("FRAME", 1, 2);
+            frame["size"] = json!({"x":40,"y":24});
+            frame["effects"] = json!([{"type":"GRAIN","radius":2,"visible":true,"noiseSize":{"x":8,"y":16}}]);
+            changes.push(frame);
+            let doc = doc_with(changes).unwrap();
+            let texture = node_of(&doc, 1, 2).effects[0].texture.clone().unwrap();
+            assert_eq!(texture.noise_size, [8., 16.]);
+            assert!(!texture.clip_to_shape);
+            doc.validate().unwrap();
+        }
+
         fn layer_blur_alias_maps_like_foreground_blur() {
             let mut changes = canvas_only();
             let mut frame = base_change("FRAME", 1, 2);

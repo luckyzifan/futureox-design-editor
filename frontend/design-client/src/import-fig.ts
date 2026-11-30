@@ -241,6 +241,31 @@ function pageBackground(record: any, space: FigColorSpace) {
     throw new Error('FIG 页面背景颜色无效')
   return `color(${space} ${values.join(' ')} / ${factor})`
 }
+const finiteNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)
+const axisOf = (source: unknown, key: 'x' | 'y') => {
+  if (!source || typeof source !== 'object' || Array.isArray(source)) return undefined
+  const value = (source as Record<string, unknown>)[key]
+  return finiteNumber(value) ? value : undefined
+}
+/** GRAIN size is a Vector in older kiwi schemas and a scalar `noiseSize`
+ * plus optional `noiseSizeVector` in the published texture effect. An omitted
+ * clip flag is the unset bool, matching the native importer. A present
+ * non-bool, a scalar/vector x conflict, or no finite size still rejects the
+ * whole file before any node is published. */
+export function figGrainTexture(effect: any): { noiseSize: [number, number]; clipToShape: boolean } {
+  const scalar = finiteNumber(effect?.noiseSize) ? effect.noiseSize : undefined
+  const vector = effect?.noiseSizeVector
+  const legacy = scalar === undefined ? effect?.noiseSize : undefined
+  const vectorX = axisOf(vector, 'x')
+  if (scalar !== undefined && vectorX !== undefined && scalar !== vectorX)
+    throw new Error('FIG 纹理参数不完整；原文件未修改')
+  const x = vectorX ?? axisOf(legacy, 'x') ?? scalar
+  const y = axisOf(vector, 'y') ?? axisOf(legacy, 'y') ?? scalar
+  if (!finiteNumber(x) || !finiteNumber(y)) throw new Error('FIG 纹理参数不完整；原文件未修改')
+  if (effect?.clipToShape !== undefined && typeof effect.clipToShape !== 'boolean')
+    throw new Error('FIG 纹理参数不完整；原文件未修改')
+  return { noiseSize: [x, y], clipToShape: effect?.clipToShape === true }
+}
 const rgb = (c: any, space: FigColorSpace) => {
   const values = ['r','g','b'].map(k=>c?.[k] ?? 0)
   if(values.some(v=>typeof v!=='number'||!Number.isFinite(v)))throw new Error('FIG 颜色数值无效')
@@ -797,13 +822,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       ].every(Number.isFinite)
     )
       throw new Error('FIG 玻璃参数不完整；原文件未修改')
-    if (
-      kind === 'texture' &&
-      (!Number.isFinite(x.noiseSize?.x) ||
-        !Number.isFinite(x.noiseSize?.y) ||
-        typeof x.clipToShape !== 'boolean')
-    )
-      throw new Error('FIG 纹理参数不完整；原文件未修改')
+    const texture = kind === 'texture' ? figGrainTexture(x) : undefined
     const progressive = kind === 'background-blur' || kind === 'blur'
       ? mapFigBlurEffect(x, kind, size, note) : undefined
     return {
@@ -829,14 +848,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
             },
           }
         : {}),
-      ...(kind === 'texture'
-        ? {
-            texture: {
-              noiseSize: [x.noiseSize.x, x.noiseSize.y] as [number, number],
-              clipToShape: x.clipToShape,
-            },
-          }
-        : {}),
+      ...(texture ? { texture } : {}),
       ...(x.showShadowBehindNode === true ? { showShadowBehindNode: true } : {}),
     }
   })
