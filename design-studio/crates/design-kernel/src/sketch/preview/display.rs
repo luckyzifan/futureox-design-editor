@@ -469,9 +469,14 @@ impl Projection<'_> {
             });
         }
         for (key, kind) in [("shadows", "shadow"), ("innerShadows", "inner-shadow")] {
-            for (i, e) in array(style, key)
-                .iter()
-                .enumerate()
+            let entries = array(style, key);
+            let ordered: Vec<(usize, &Value)> = if key == "shadows" {
+                entries.iter().enumerate().rev().collect()
+            } else {
+                entries.iter().enumerate().collect()
+            };
+            for (i, e) in ordered
+                .into_iter()
                 .filter(|(_, e)| yes(e, "isEnabled", true))
             {
                 n.effects.push(Effect {

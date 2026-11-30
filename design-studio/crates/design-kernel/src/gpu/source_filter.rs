@@ -431,6 +431,7 @@ impl Compiler<'_> {
             fragments: Default::default(),
             fragment_targets: Default::default(),
             compiled_order: Vec::new(),
+            shadow_spread_paths: BTreeMap::new(),
             nodes: BTreeMap::new(),
         };
         let result = n
@@ -440,6 +441,7 @@ impl Compiler<'_> {
         self.curves = small.curves;
         self.vertices = small.vertices;
         self.area_paths = small.area_paths;
+        self.shadow_spread_paths.extend(small.shadow_spread_paths);
         result?;
         let roots = if field.gaussian {
             self.compiled_order.extend(small.compiled_order);

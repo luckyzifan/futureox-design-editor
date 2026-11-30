@@ -1072,6 +1072,8 @@ pub struct GpuScene {
     pub color_management: Option<crate::color::ColorSettings>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub colors: BTreeMap<String, [f32; 4]>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub shadow_spread_paths: BTreeMap<String, GpuPath>,
     pub backdrop_samples: bool,
     pub coherent_samples: bool,
     pub integrated_blur: bool,
@@ -2133,6 +2135,7 @@ struct Compiler<'a> {
     fragment_targets: std::collections::HashSet<String>,
     compiled_order: Vec<String>,
     programs: ProgramCache,
+    shadow_spread_paths: BTreeMap<String, GpuPath>,
     nodes: BTreeMap<String, GpuNode>,
     vertices: Vec<f32>,
 }
@@ -2631,6 +2634,22 @@ impl Compiler<'_> {
                     .collect(),
             },
         );
+        for (fx_idx, fx) in n.effects.iter().enumerate().filter(|(_, e)| e.visible) {
+            if crate::sketch_shadow_optics::is_non_trivial_rect_spread(self.doc, n, fx, matrix) {
+                let key = crate::sketch_shadow_optics::spread_path_key(id, fx);
+                if !self.shadow_spread_paths.contains_key(&key) {
+                    let contours =
+                        crate::sketch_shadow_optics::spread_rect_contours(n, fx, matrix)?;
+                    let mut spread_path =
+                        self.area_path(&contours, (id, 4096 + fx_idx), rect, false, None, None)?;
+                    if self.profile != crate::fidelity::RasterProfile::Analytic {
+                        spread_path.analytic_rect = None;
+                        spread_path.sample_count = Some(4);
+                    }
+                    self.shadow_spread_paths.insert(key, spread_path);
+                }
+            }
+        }
         Ok(rect)
     }
 }
@@ -3488,6 +3507,7 @@ impl Engine {
             keep_program_phase,
             fragments, fragment_targets, compiled_order:Vec::new(),
             programs,
+            shadow_spread_paths: BTreeMap::new(),
             nodes: BTreeMap::new(),
             vertices: scratch::take_vertices(),
         };
@@ -3592,6 +3612,7 @@ impl Engine {
                 || options.raster_profile == crate::fidelity::RasterProfile::Analytic,
             color_management: doc.color_management,
             colors,
+            shadow_spread_paths: compiler.shadow_spread_paths,
             backdrop_samples: options.raster_profile != crate::fidelity::RasterProfile::Analytic
                 && self.source_compile_context.as_ref().map_or_else(||crate::fidelity::has_backdrop(doc, options),|c|c.backdrop),
             coherent_samples,

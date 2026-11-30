@@ -296,6 +296,26 @@ fn write_curve_bits(out: &mut Vec<u8>, scene: &GpuScene, node: &GpuNode) {
             push(analytic.first, analytic.count.saturating_mul(4));
         }
     }
+    for fx in &node.effects {
+        if fx.visible {
+            let key = futureox_design_kernel::sketch_shadow_optics::spread_path_key(&node.id, fx);
+            if let Some(path) = scene.shadow_spread_paths.get(&key) {
+                if let Some(area) = &path.area {
+                    push(area.first, area.count);
+                }
+            }
+        }
+    }
+    for fx in &node.effects {
+        if fx.visible {
+            let key = futureox_design_kernel::sketch_shadow_optics::spread_path_key(&node.id, fx);
+            if let Some(path) = scene.shadow_spread_paths.get(&key) {
+                for word in [path.rect.x, path.rect.y, path.rect.w as i32, path.rect.h as i32] {
+                    out.extend_from_slice(&word.to_le_bytes());
+                }
+            }
+        }
+    }
 }
 
 fn curves_bits(scene: &GpuScene, node: &GpuNode) -> Vec<u8> {
