@@ -51,8 +51,9 @@ test('the compatibility catalog keeps its documented order and stays separate fr
   // stay readable and the loopback HTTP read-only contract keeps holding.
   assert.ok(FIGMA_COMPATIBILITY_TOOLS.every(entry => entry.annotations.readOnlyHint === true))
   assert.equal(byName('create_session').annotations.openWorldHint, false)
-  for (const name of COMPATIBILITY_NAMES.filter(name => name !== 'create_session'))
+  for (const name of COMPATIBILITY_NAMES.filter(name => name !== 'create_session' && name !== 'weave_find_model'))
     assert.equal(byName(name).annotations.openWorldHint, true, name)
+  assert.equal(byName('weave_find_model').annotations.openWorldHint, false)
 })
 
 test('weave schemas follow the public parameter list without inventing fileKey', () => {
@@ -78,8 +79,13 @@ test('weave schemas follow the public parameter list without inventing fileKey',
   assert.equal(byName('create_session').inputSchema.properties.sessionId, undefined)
   for (const name of FIGMA_WEAVE_TOOL_NAMES) {
     assert.equal(byName(name).inputSchema.properties.fileKey, undefined, name)
-    assert.equal(byName(name).inputSchema.additionalProperties, true, name)
+    assert.equal(byName(name).inputSchema.additionalProperties, name !== 'weave_find_model', name)
   }
+  const findModel = byName('weave_find_model').inputSchema
+  assert.equal(findModel.properties.query.type, 'string')
+  assert.equal(findModel.properties.query.minLength, 3)
+  assert.equal(findModel.properties.query.maxLength, undefined)
+  assert.equal(typeof findModel.properties.sessionId, 'object')
   assert.deepEqual(Object.keys(byName('create_branch').inputSchema.properties).sort(), ['fileKey', 'sessionId'])
   // The public page lists parameter names, not a connected JSON schema, and
   // the three connected-only names are not in that index. Unknown arguments
@@ -110,6 +116,11 @@ test('weave names return the documented typed error and never call the Design AP
     const response = await api.callTool(name, {})
     assert.equal(response.ok, false, name)
     assert.equal(response.method, name)
+    if (name === 'weave_find_model') {
+      assert.equal(response.error.code, 'invalid_params', name)
+      assert.match(response.error.message, /query is required/)
+      continue
+    }
     assert.equal(response.error.code, UNSUPPORTED_REMOTE_CAPABILITY, name)
     assert.match(response.error.message, new RegExp(`^${name} was not executed\\.`))
     assert.match(response.error.message, /local-first/)
@@ -117,6 +128,39 @@ test('weave names return the documented typed error and never call the Design AP
     assert.equal(typeof response.error.details.capability, 'string')
     assert.equal('result' in response, false, name)
   }
+  assert.deepEqual(calls, [])
+})
+
+test('weave_find_model checks the connected input and does not search', async () => {
+  const { api, calls } = facade({ localSessionId: 'grant-1' })
+  const missing = await api.callTool('weave_find_model', {})
+  assert.equal(missing.error.code, 'invalid_params')
+  assert.match(missing.error.message, /query is required/)
+  const short = await api.callTool('weave_find_model', { query: 'ab' })
+  assert.equal(short.error.code, 'invalid_params')
+  assert.match(short.error.message, /at least 3/)
+  const blank = await api.callTool('weave_find_model', { query: '' })
+  assert.equal(blank.error.code, 'invalid_params')
+  const typed = await api.callTool('weave_find_model', { query: 3 })
+  assert.equal(typed.error.code, 'invalid_params')
+  assert.match(typed.error.message, /must be a string/)
+  const extra = await api.callTool('weave_find_model', { query: 'model', extra: true })
+  assert.equal(extra.error.code, 'invalid_params')
+  assert.match(extra.error.message, /Unknown arguments: extra/)
+  const array = await api.callTool('weave_find_model', ['model'])
+  assert.equal(array.error.code, 'invalid_params')
+  const spaces = await api.callTool('weave_find_model', { query: '   ' })
+  assert.equal(spaces.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
+  const valid = await api.callTool('weave_find_model', { query: 'model' })
+  assert.equal(valid.ok, false)
+  assert.equal(valid.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
+  assert.equal('result' in valid, false)
+  assert.match(valid.error.message, /no Weave model catalog/)
+  assert.equal(valid.error.details.capability, 'figma.weave.models')
+  const withSession = await api.callTool('weave_find_model', { query: 'model', sessionId: 'grant-1' })
+  assert.equal(withSession.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
+  const badSession = await api.callTool('weave_find_model', { query: 'model', sessionId: 'other' })
+  assert.equal(badSession.error.code, 'invalid_local_session')
   assert.deepEqual(calls, [])
 })
 
@@ -219,8 +263,14 @@ test('tools/list over MCP advertises the names and tools/call returns isError wi
   await wait(1)
   send({ jsonrpc: '2.0', method: 'notifications/initialized' })
   send({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
-  const listed = (await wait(2)).result.tools.map(tool => tool.name)
+  const listedTools = (await wait(2)).result.tools
+  const listed = listedTools.map(tool => tool.name)
   for (const name of COMPATIBILITY_NAMES) assert.ok(listed.includes(name), name)
+  const findModel = listedTools.find(tool => tool.name === 'weave_find_model')
+  assert.equal(findModel.inputSchema.additionalProperties, false)
+  assert.equal(findModel.inputSchema.properties.query.minLength, 3)
+  assert.equal(findModel.inputSchema.properties.query.maxLength, undefined)
+  assert.deepEqual(findModel.inputSchema.required, ['query'])
   send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'weave_list_tools', arguments: {} } })
   const weave = await wait(3)
   assert.equal(weave.result.isError, true)
@@ -229,6 +279,15 @@ test('tools/list over MCP advertises the names and tools/call returns isError wi
   const session = await wait(4)
   assert.equal(session.result.isError, false)
   assert.equal(session.result.structuredContent.result.sessionId, 'stdio-grant-1')
+  send({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'weave_find_model', arguments: { query: 'ab' } } })
+  const short = await wait(5)
+  assert.equal(short.result.isError, true)
+  assert.equal(short.result.structuredContent.error.code, 'invalid_params')
+  send({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'weave_find_model', arguments: { query: 'model' } } })
+  const found = await wait(6)
+  assert.equal(found.result.isError, true)
+  assert.equal(found.result.structuredContent.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
+  assert.equal('result' in found.result.structuredContent, false)
   assert.deepEqual(calls.map(call => call.method), ['document.get'])
 })
 
@@ -249,8 +308,12 @@ test('the loopback HTTP entry lists the names and create_session returns its MCP
   assert.ok(mcpSessionId)
   const headers = { 'mcp-session-id': mcpSessionId, 'mcp-protocol-version': (await init.json()).result.protocolVersion }
   assert.equal((await post({ jsonrpc: '2.0', method: 'notifications/initialized' }, headers)).status, 202)
-  const listed = (await (await post({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }, headers)).json()).result.tools.map(tool => tool.name)
+  const listedTools = (await (await post({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }, headers)).json()).result.tools
+  const listed = listedTools.map(tool => tool.name)
   for (const name of COMPATIBILITY_NAMES) assert.ok(listed.includes(name), name)
+  const findModel = listedTools.find(tool => tool.name === 'weave_find_model')
+  assert.equal(findModel.inputSchema.properties.query.minLength, 3)
+  assert.equal(findModel.inputSchema.additionalProperties, false)
   const weave = (await (await post({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'weave_list_tools', arguments: {} } }, headers)).json()).result
   assert.equal(weave.isError, true)
   assert.equal(weave.structuredContent.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
@@ -259,5 +322,12 @@ test('the loopback HTTP entry lists the names and create_session returns its MCP
   assert.equal(session.structuredContent.result.sessionId, mcpSessionId)
   const selection = (await (await post({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'get_selection', arguments: { sessionId: mcpSessionId } } }, headers)).json()).result
   assert.equal(selection.isError, false)
+  const short = (await (await post({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'weave_find_model', arguments: { query: 'ab', sessionId: mcpSessionId } } }, headers)).json()).result
+  assert.equal(short.isError, true)
+  assert.equal(short.structuredContent.error.code, 'invalid_params')
+  const found = (await (await post({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'weave_find_model', arguments: { query: 'model', sessionId: mcpSessionId } } }, headers)).json()).result
+  assert.equal(found.isError, true)
+  assert.equal(found.structuredContent.error.code, UNSUPPORTED_REMOTE_CAPABILITY)
+  assert.equal('result' in found.structuredContent, false)
   assert.deepEqual(calls.filter(call => call.method === 'document.get').length, 1)
 })

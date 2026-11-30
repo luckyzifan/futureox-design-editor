@@ -8,9 +8,17 @@
  * and every call answers with an explicit typed result.
  *
  * Weave tool inputs follow the public tools-and-prompts parameter list.
- * That page names the fields and the numberOfRuns range; it does not publish
- * the connected server's JSON schema. Arguments are advertised for client
- * planning and are not validated or interpreted here.
+ * That page names the fields and the numberOfRuns range. It does not publish
+ * JSON Schema for those fields. Arguments on every weave name except
+ * weave_find_model are advertised for client planning and are not validated
+ * or interpreted here.
+ *
+ * weave_find_model is the exception. Its connected input is one required
+ * query string of at least 3 characters and no other Weave fields. The
+ * facade also accepts the local sessionId assertion. This module checks the
+ * query after that assertion is removed, then still returns
+ * unsupported_remote_capability. It does not search a model catalog, quote
+ * a price, or contact a service.
  *
  * create_session is the one supported mapping: it returns the active local
  * automation transport session, which is exactly the value the facade accepts
@@ -44,9 +52,10 @@ const tool = (name, description, properties = {}, required = [], options = {}) =
   description,
   inputSchema: {
     type: 'object',
-    // The public page lists parameter names, not the connected JSON schema.
-    // Unsupported names accept unknown arguments so a client is not rejected
-    // for a field this summary did not copy. create_session stays closed.
+    // The public page lists parameter names, not a JSON Schema. Most
+    // unsupported names accept unknown arguments so a client is not rejected
+    // for a field that summary did not copy. create_session and
+    // weave_find_model stay closed.
     additionalProperties: options.additionalProperties ?? false,
     properties: { ...properties, ...(options.sessionAssertion === false ? {} : { sessionId: SESSION_ASSERTION }) },
     required,
@@ -90,9 +99,9 @@ export const FIGMA_COMPATIBILITY_TOOLS = Object.freeze([
     recipeId: { type: 'string', minLength: 1, maxLength: 256, description: 'Public Weave tool id. Advertised and not interpreted.' },
     runIds: { type: 'array', maxItems: 100, items: { type: 'string', minLength: 1, maxLength: 256 }, description: 'Public run ids. Omit to ask for every current run of that tool. Not interpreted.' },
   }, ['recipeId'], { additionalProperties: true }),
-  tool('weave_find_model', 'Compatibility name for the Figma Weave model catalog. This document session exposes no Weave-compatible model catalog, pricing, or credits, so the call returns unsupported_remote_capability with no candidates. query is advertised and not interpreted.', {
-    query: { type: 'string', minLength: 1, maxLength: 512, description: 'Public model name. Advertised and not interpreted.' },
-  }, ['query'], { additionalProperties: true }),
+  tool('weave_find_model', 'Compatibility name for a Figma Weave model lookup. The connected input is a required query string of at least 3 characters and no other Weave fields. This document session exposes no Weave model catalog, pricing, or credits, so a valid query returns unsupported_remote_capability and no candidates. The query is checked and not searched. sessionId is only the local transport assertion.', {
+    query: { type: 'string', minLength: 3, description: 'Model name supplied by the caller. Must be a string of at least 3 characters. Checked, then not searched.' },
+  }, ['query'], { openWorldHint: false }),
   tool('weave_run_model', 'Compatibility name for a direct paid Figma Weave model prediction. This document session exposes no Weave-compatible model gateway, so the call returns unsupported_remote_capability and starts no prediction. Public arguments are not interpreted. Use use_figma for local edits.', {
     id: { type: 'string', minLength: 1, maxLength: 256, description: 'Public model id. Advertised and not interpreted.' },
     input: { description: 'Public model input. Type is not published; not interpreted.' },
@@ -117,7 +126,7 @@ export const FIGMA_COMPATIBILITY_GAPS = Object.freeze([
   },
   {
     id: 'weave_models', tool: 'weave_find_model, weave_run_model, weave_get_model_run_output', status: 'unsupported',
-    detail: 'Listed by name for Figma clients. Public parameters are advertised and not interpreted. Every call returns unsupported_remote_capability. This document session exposes no Weave-compatible model catalog, pricing, or prediction service.',
+    detail: 'Listed by name for Figma clients. weave_find_model checks the connected input first: query is a required string of at least 3 characters, and any field other than that query or the local sessionId assertion is invalid_params. A valid query returns unsupported_remote_capability and no candidates. weave_run_model and weave_get_model_run_output still advertise their public parameters without interpreting them. This document session exposes no Weave-compatible model catalog, pricing, or prediction service.',
   },
   {
     id: 'weave_request_report', tool: 'weave_request_report', status: 'unsupported',
@@ -180,12 +189,29 @@ async function createSession(args, sessionId, call) {
   }
 }
 
+/** Connected weave_find_model input: one required string of at least 3
+ * characters and no other properties. sessionId is removed by the facade
+ * before this check. A query that passes is still not searched. */
+function findModelArgumentsProblem(args) {
+  if (!isRecord(args)) return 'Tool arguments must be an object'
+  const extra = Object.keys(args).filter(key => key !== 'query')
+  if (extra.length) return `Unknown arguments: ${extra.join(', ')}`
+  if (args.query === undefined) return 'query is required'
+  if (typeof args.query !== 'string') return 'query must be a string'
+  if (args.query.length < 3) return 'query must be a string of at least 3 characters'
+  return null
+}
+
 /** Resolve one compatibility name. Unsupported names answer with a typed error
  * before any Design API read, so a client never mistakes an empty or invented
  * result for a real Weave, model, report, or branch outcome. */
 export async function callCompatibilityTool({ name, args = {}, sessionId, call }) {
   if (!isCompatibilityTool(name)) return failure(name, 'unknown_tool', `Unknown Figma-shaped tool ${name}`)
   if (name === 'create_session') return createSession(args, sessionId, call)
+  if (name === 'weave_find_model') {
+    const problem = findModelArgumentsProblem(args)
+    if (problem) return failure(name, 'invalid_params', problem)
+  }
   const boundary = UNSUPPORTED[name]
   return failure(name, UNSUPPORTED_REMOTE_CAPABILITY, `${name} was not executed. ${WEAVE_BOUNDARY} ${boundary.hint}`, {
     capability: boundary.capability, docs: FIGMA_COMPATIBILITY_DOC,
