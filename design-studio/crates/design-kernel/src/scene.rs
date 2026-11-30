@@ -1844,6 +1844,29 @@ impl Document {
         }
         Ok(())
     }
+    pub fn requires_schema37(&self) -> bool {
+        let marked = |style: &crate::font::TextStyle| {
+            style.wrap_style == "balance" || style.truncation == "ending"
+        };
+        let raw = |value: &serde_json::Value| {
+            value.get("wrapStyle").and_then(|item| item.as_str()) == Some("balance")
+                || value.get("truncation").and_then(|item| item.as_str()) == Some("ending")
+        };
+        self.nodes.values().any(|node| {
+            node.text_style.as_ref().is_some_and(|style| marked(style))
+                || node.instance.as_ref().is_some_and(|instance| {
+                    instance
+                        .overrides
+                        .values()
+                        .any(|override_value| override_value.get("textStyle").is_some_and(raw))
+                })
+        }) || self.design_system.as_ref().is_some_and(|system| {
+            system
+                .styles
+                .values()
+                .any(|style| style.kind == "text" && raw(&style.value))
+        })
+    }
     pub fn requires_schema33(&self) -> bool {
         let listed = |style: &crate::font::TextStyle| !style.list.is_empty() || style.list_level.is_some();
         let paragraph = |p: &crate::font::TextParagraph| !p.list.is_empty() || p.list_level.is_some();
@@ -1929,6 +1952,7 @@ impl Document {
     fn validate_edit_scope(&self, changed:Option<&std::collections::BTreeSet<String>>) -> Result<(),String> {
         if self.schema_version<21 && self.requires_schema21() {return Err("Per-run letter spacing and line height require schema 21".into());}
         if self.schema_version<33 && self.requires_schema33() {return Err("Text lists require schema 33".into());}
+        if self.schema_version<37 && self.requires_schema37() {return Err("Balanced wrapping and ending truncation require schema 37".into());}
         if self.schema_version<20 && self.requires_schema20() {return Err("Paragraph and vertical text layout require schema 20".into());}
         if self.schema_version<19 && self.requires_schema19() {return Err("Zoom blur requires schema 19".into());}
         if self.schema_version<18 && self.requires_schema18() {return Err("Spatial sigma filters require schema 18".into());}
@@ -2018,7 +2042,7 @@ impl Document {
         {
             return Err("Ruler guide limit exceeded".into());
         }
-        if !(1..=36).contains(&self.schema_version)
+        if !(1..=37).contains(&self.schema_version)
             || self.name.trim().is_empty()
             || self.name.encode_utf16().count() > 200
             || self.fonts.len() > 32

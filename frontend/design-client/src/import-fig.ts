@@ -22,6 +22,7 @@ import {
   hasLayerExports,
   hasLocalTools,
   hasSchema20Features,
+  hasSchema37Features,
   hasGradientBlur,
   type DesignDocument, type DesignNode,
   type Matrix,
@@ -33,7 +34,7 @@ import {
 } from './model'
 import type { ImportedDesign } from './import-svg'
 import { emptySystem } from './design-system'
-import { figTextCase, hasFigAutomaticLineHeight, importFigTextExtras, importFigTextRuns, type FigInstanceTextLayout } from './import-fig-text'
+import { applyFigTextLayout, figTextCase, hasFigAutomaticLineHeight, importFigTextExtras, importFigTextRuns, type FigInstanceTextLayout } from './import-fig-text'
 import { applyFigFacet, assertFigStructure, figNodeKind, figNote, importFigPrototype, parkFigReceipts, type FigReceipts } from './import-fig-nodes'
 import { defaultColorSettings } from './color'
 import { figImageAdjust, figImageTile } from './import-fig-image'
@@ -1021,6 +1022,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
                 ? 'justify'
                 : 'start',
       }
+      applyFigTextLayout(n.textStyle, r, warnings)
       const textCase = figTextCase(r.textCase)
       if (textCase && textCase !== 'original') n.textStyle.textCase = textCase
       else if (r.textCase && !textCase) warnings.add(`文字大小写 ${r.textCase} 尚需核对`)
@@ -1311,6 +1313,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
   if (Object.values(doc.designSystem?.styles || {}).some(style => style.kind === 'text' && style.value && typeof style.value === 'object' && 'textCase' in style.value && style.value.textCase && style.value.textCase !== 'original'))
     doc.schemaVersion = Math.max(15, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasSchema20Features(doc)) doc.schemaVersion = Math.max(20, doc.schemaVersion) as typeof doc.schemaVersion
+  if (hasSchema37Features(doc)) doc.schemaVersion = Math.max(37, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasGradientBlur(doc)) doc.schemaVersion = Math.max(9, doc.schemaVersion) as typeof doc.schemaVersion
   if (reverseZ.size && doc.schemaVersion < 31) doc.schemaVersion = 31
   retainFigTextBoxes(doc)

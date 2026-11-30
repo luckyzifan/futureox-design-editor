@@ -219,6 +219,8 @@ const TEXT_KEYS: &[&str] = &[
     "toggledOnOTFeatures",
     "toggledOffOTFeatures",
     "fontVariations",
+    "textWrapStyle",
+    "textTruncation",
 ];
 const CORNER_KEYS: &[(&str, usize)] = &[
     ("rectangleTopLeftCornerRadius", 0),
@@ -1428,6 +1430,36 @@ fn apply_text(
             }
         }
     }
+    if ov.get("textWrapStyle").is_some() {
+        match str_of(ov, "textWrapStyle") {
+            Some("AUTO") | None => {
+                style.wrap_style.clear();
+                changed = true;
+            }
+            Some("BALANCE") => {
+                style.wrap_style = "balance".into();
+                changed = true;
+            }
+            Some(other) => {
+                unsupported.insert(format!("textWrapStyle={other}"));
+            }
+        }
+    }
+    if ov.get("textTruncation").is_some() {
+        match str_of(ov, "textTruncation") {
+            Some("DISABLED") | None => {
+                style.truncation.clear();
+                changed = true;
+            }
+            Some("ENDING") => {
+                style.truncation = "ending".into();
+                changed = true;
+            }
+            Some(other) => {
+                unsupported.insert(format!("textTruncation={other}"));
+            }
+        }
+    }
     if let Some(value) = ov.get("lineHeight") {
         match super::line_height_multiplier(value, font_size).filter(|v| (0.1..=10.).contains(v)) {
             Some(multiplier) => {
@@ -1830,6 +1862,11 @@ pub(super) fn schema_floor(doc: &Document) -> u32 {
                     .is_some_and(|value| value != "original")
                 {
                     version = version.max(15);
+                }
+                if style.get("wrapStyle").and_then(Value::as_str) == Some("balance")
+                    || style.get("truncation").and_then(Value::as_str) == Some("ending")
+                {
+                    version = version.max(37);
                 }
             }
             if fields

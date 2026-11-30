@@ -1,6 +1,6 @@
 import type { DesignDocument, Effect, Paint, RulerGuide, Stroke } from './model'
 import { defaultTextStyle } from './model'
-import { figTextCase } from './import-fig-text'
+import { applyFigTextLayout, figTextCase } from './import-fig-text'
 
 type FigRecord = Record<string, any>
 type Warnings = { add(message: string): unknown }
@@ -57,7 +57,7 @@ function weightOf(style: unknown): number | undefined {
   return ({ thin: 100, extralight: 200, ultralight: 200, light: 300, regular: 400, normal: 400, book: 400, medium: 500, semibold: 600, demibold: 600, bold: 700, extrabold: 800, ultrabold: 800, heavy: 800, black: 900 } as Record<string, number>)[lower]
 }
 
-function textStyleOf(record: FigRecord) {
+function textStyleOf(record: FigRecord, warnings: Warnings) {
   const fontSize = record.fontSize || 16
   const style = {
     ...defaultTextStyle(),
@@ -78,6 +78,7 @@ function textStyleOf(record: FigRecord) {
   if (record.letterSpacing?.units === 'PERCENT') style.letterSpacing = record.letterSpacing.value * fontSize / 100
   const textCase = figTextCase(record.textCase)
   if (textCase && textCase !== 'original') style.textCase = textCase
+  applyFigTextLayout(style, record, warnings)
   return style
 }
 
@@ -133,7 +134,7 @@ export function applyFigDocumentSemantics(
       styles[id] = { name, kind: 'effect', value: tools.effectsOf(record, message => { if (!notes.includes(message)) notes.push(message) }) }
       for (const message of notes) warnings.add(`FIG 共享样式 ${name}: ${message}`)
     }
-    else styles[id] = { name, kind: 'text', value: textStyleOf(record) }
+    else styles[id] = { name, kind: 'text', value: textStyleOf(record, warnings) }
     if (record.fontName?.family) remember(notes, `shared style ${name}: fontName.family=${record.fontName.family}`)
   }
 

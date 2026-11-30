@@ -3,7 +3,7 @@ import { defaultLayout, defaultSizing, defaultTextStyle, validNodeTransform } fr
 import type { FigReceipts } from './import-fig-nodes'
 import { figExportSettings } from './import-fig-properties'
 import { figCollectionModes, figReferenceGuid } from './import-fig-document'
-import { figInstanceTextFace, figTextCase, type FigInstanceTextLayout } from './import-fig-text'
+import { applyFigTextLayout, figInstanceTextFace, figTextCase, type FigInstanceTextLayout } from './import-fig-text'
 const guid = (g: any): string => typeof g === 'string' ? g : g ? `${g.sessionID}:${g.localID}` : ''
 function literal(kind: ComponentProperty['kind'], value: any, ids: Map<string,string>): string | boolean {
   if (kind === 'boolean' && typeof value?.boolValue === 'boolean') return value.boolValue
@@ -212,7 +212,7 @@ export function importFigComponents(doc: DesignDocument, records: Map<string,any
       const sourceKey = [...ids].find(([, id]) => id === targetId)?.[0]
       const source = sourceKey ? records.get(sourceKey) : undefined
       const fields:Record<string,unknown>={}
-      const skip = new Set(['guidPath','overrideKey','styleID','guid','phase','parentIndex','type','cornerRadius','cornerSmoothing','size','textData','effects','textTracking','exportSettings','pluginData','derivedTextData','variableConsumptionMap','parameterConsumptionMap','variableModeBySetMap','stackReverseZIndex','styleIdForGrid','componentPropAssignments',...STROKE_INPUTS,...LAYOUT_KEYS,...Object.keys(STYLE_FIELDS),...FONT_KEYS,'textAlignHorizontal','textAlignVertical','textAutoResize','lineHeight','letterSpacing','paragraphSpacing','paragraphIndent','textCase','fontName','textDecoration','rectangleTopLeftCornerRadius','rectangleTopRightCornerRadius','rectangleBottomRightCornerRadius','rectangleBottomLeftCornerRadius'])
+      const skip = new Set(['guidPath','overrideKey','styleID','guid','phase','parentIndex','type','cornerRadius','cornerSmoothing','size','textData','effects','textTracking','exportSettings','pluginData','derivedTextData','variableConsumptionMap','parameterConsumptionMap','variableModeBySetMap','stackReverseZIndex','styleIdForGrid','componentPropAssignments',...STROKE_INPUTS,...LAYOUT_KEYS,...Object.keys(STYLE_FIELDS),...FONT_KEYS,'textAlignHorizontal','textAlignVertical','textAutoResize','textWrapStyle','textTruncation','lineHeight','letterSpacing','paragraphSpacing','paragraphIndent','textCase','fontName','textDecoration','rectangleTopLeftCornerRadius','rectangleTopRightCornerRadius','rectangleBottomRightCornerRadius','rectangleBottomLeftCornerRadius'])
       for(const [key,value] of Object.entries(override)) {
         if(Array.isArray(override.strokePaints) && STROKE_INPUTS.includes(key)) continue
         if(skip.has(key)) continue
@@ -458,6 +458,11 @@ function applyText(fields: Record<string, unknown>, override: any, target: { tex
     if(override.textAutoResize === 'WIDTH_AND_HEIGHT') { style.wrap = false; changed = true }
     else if(override.textAutoResize === 'HEIGHT' || override.textAutoResize === 'NONE' || override.textAutoResize === 'TRUNCATE') { style.wrap = true; changed = true }
     else warnings?.add('FIG 实例覆盖 textAutoResize 暂不能执行，其余覆盖已保留')
+  }
+  if (override.textWrapStyle !== undefined || override.textTruncation !== undefined) {
+    const before = `${style.wrapStyle ?? ''}\0${style.truncation ?? ''}`
+    applyFigTextLayout(style, override, warnings)
+    if (`${style.wrapStyle ?? ''}\0${style.truncation ?? ''}` !== before) changed = true
   }
   if(applyOpenType(style, override, warnings)) changed = true
   if(changed) fields.textStyle = style

@@ -10,6 +10,8 @@ export function applyWholeTextStyle(node: DesignNode, patch: Partial<TextStyle>)
   node.textStyle ??= defaultTextStyle()
   const missing = Object.fromEntries(Object.entries(defaultTextStyle()).filter(([key]) => !Object.hasOwn(node.textStyle!, key)))
   Object.assign(node.textStyle, missing, patch)
+  if ('wrapStyle' in patch && patch.wrapStyle === undefined) delete node.textStyle.wrapStyle
+  if ('truncation' in patch && patch.truncation === undefined) delete node.textStyle.truncation
   if (patch.lineHeight !== undefined && patch.lineHeightAuto === undefined) node.textStyle.lineHeightAuto = false
   if (patch.lineHeightAuto || (patch.lineHeight !== undefined && !Object.hasOwn(patch, 'lineHeightPixels'))) {
     delete node.textStyle.lineHeightPixels
