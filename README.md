@@ -74,7 +74,7 @@ The capability review is a map of modules and entry points. It is not a claim th
 
 Build it, try it, and tell us where the real work breaks. Continuous zoom, large documents, heavy effects, format fidelity, and cross-platform desktop behavior are still open work. What a feature covers is written in its own note and in the verification records, not in a slogan.
 
-Current direction: [roadmap](docs/ROADMAP.md#english). Open questions are collected in [issue index #91](https://github.com/luckyzifan/futureox-design-editor/issues/91).
+Current direction: [roadmap](docs/ROADMAP.md#english). The 2026-11-09 index is reread against current `main` in the [30 Nov 2026 reconciliation](docs/verification/ISSUE_INDEX_91_20261130.zh-CN.md) of [issue #91](https://github.com/luckyzifan/futureox-design-editor/issues/91).
 
 ## Download
 

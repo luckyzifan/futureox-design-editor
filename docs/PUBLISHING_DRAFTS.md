@@ -26,4 +26,4 @@ To build from source: Bun 1.4+, Node.js 24+, the pinned Rust toolchain, and `was
 
 The README has an 18-second recording of the live editor on Ubuntu 24.04 / Electron 44.7.0. That machine had no display GPU, so the status chip stayed on CPU. The clip is a product walkthrough, not a benchmark.
 
-Issues and small pull requests are welcome. Start with [CONTRIBUTING.md](../CONTRIBUTING.md#english) and [issue index #91](https://github.com/luckyzifan/futureox-design-editor/issues/91).
+Issues and small pull requests are welcome. Start with [CONTRIBUTING.md](../CONTRIBUTING.md#english) and the [30 Nov 2026 reading](verification/ISSUE_INDEX_91_20261130.zh-CN.md) of [issue index #91](https://github.com/luckyzifan/futureox-design-editor/issues/91).

@@ -74,7 +74,7 @@ Futureox Design 是面向界面排版、矢量绘制和本地设计文件的开�
 
 欢迎构建、试用，并告诉我们真实工作流在哪里断开。连续缩放、大文件、重效果、格式保真和跨平台桌面体验仍在进行。一项功能覆盖到哪里，以它自己的说明和验证记录为准。
 
-当前方向见[路线图](docs/ROADMAP.md)。待处理的问题汇总在[索引 #91](https://github.com/luckyzifan/futureox-design-editor/issues/91)。
+当前方向见[路线图](docs/ROADMAP.md)。2026-11-09 的 33 项按当前 `main` 重读，见[2026-11-30 对照](docs/verification/ISSUE_INDEX_91_20261130.zh-CN.md)（讨论仍在[索引 #91](https://github.com/luckyzifan/futureox-design-editor/issues/91)）。
 
 ## 下载
 
