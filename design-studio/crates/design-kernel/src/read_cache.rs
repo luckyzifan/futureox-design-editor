@@ -58,14 +58,16 @@ mod tests {
         let first = cache.insert(0, vec![0], 1);
         for i in 1..4 { cache.insert(i, vec![i], 1); }
         let cache = Arc::new(RwLock::new(cache));
-        std::thread::scope(|scope| {
-            for _ in 0..8 {
-                let cache = &cache; let first = &first;
-                scope.spawn(move || for _ in 0..1000 {
-                    assert!(Arc::ptr_eq(&cache.read().unwrap().get(&0).unwrap(), first));
-                });
-            }
-        });
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cache_ref = Arc::clone(&cache);
+        let first_ref = Arc::clone(&first);
+        crate::worker_pool::global()
+            .execute_indexed(8, cancel, move |_, _| {
+                for _ in 0..1000 {
+                    assert!(Arc::ptr_eq(&cache_ref.read().unwrap().get(&0).unwrap(), &first_ref));
+                }
+            })
+            .unwrap();
         let mut cache = cache.write().unwrap();
         assert_eq!(cache.stats()["hits"], 8000);
         cache.insert(4, vec![4], 1);

@@ -29,6 +29,7 @@ import { canvasSpatialBlurWgsl } from './canvas-spatial-blur'
 import { ZOOM_MASK_SUMMARY_MODE, ZOOM_MASK_COMPOSITE_MODE, zoomFocusMaskWgsl } from './zoom-focus-mask'
 import { exactFilterPacketLayout, exactFilterPacketTexels } from './exact-filter-packet-layout'
 import { managedBackgroundEntryPoint, managedBackgroundWgsl } from './managed-background'
+import { RenderBundleCache, decodeFloat16ToFloat32, formatBytesPerPixel, type ManagedLayerFormat, selectManagedLayerFormat } from './render-bundle-cache'
 import { baseCompositorModes, compositorModes, SOLID_BIN_DRAW_MODE } from './compositor-modes'
 import { gaussianReductionWgsl } from './gaussian-reduction'
 import { linearRetainedCaptureWgsl } from './linear-retained-capture'
@@ -230,6 +231,9 @@ export class WebGpuDriver implements Driver {
     }, error => { ended(this.lost ? 3 : 2); throw markRenderFailure(error, { failureStage: 9 }) })
   }
   private bindingCache = new GpuBindingCache()
+  private renderBundles = new RenderBundleCache()
+  private renderBundlesEnabled = import.meta.env.VITE_DESIGN_RENDER_BUNDLES !== '0'
+  private displayHalfFloatEnabled = import.meta.env.VITE_DESIGN_DISPLAY_HALF_FLOAT !== '0'
   // Rollout gate until real-device validation and timings are available. The
   // static-offset route remains an exact negative control for bisection.
   private dynamicUniformBindings = import.meta.env.VITE_DESIGN_DYNAMIC_UNIFORMS !== '0'
@@ -747,8 +751,8 @@ private queuedNativeInteractionPresentation = false
     readonly certifiedFilter = managed,
     readonly displayMath = false,
   ) {}
-  private get layerFormat(): GPUTextureFormat {
-    return this.managed ? 'rgba32float' : 'rgba8unorm'
+  private get layerFormat(): ManagedLayerFormat {
+    return selectManagedLayerFormat(this.managed, this.hdr, this.displayMath, this.displayHalfFloatEnabled)
   }
   static async create(managed = false, hdr = false, linearLight = managed, certified = true, displayMath = false) {
     displayMath = displayMath && managed && !hdr
@@ -1675,7 +1679,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         const errors = (await module.getCompilationInfo()).messages.filter(message => message.type === 'error')
         if (errors.length) throw Error(errors.map(message => `${message.lineNum}:${message.message}`).join('\n'))
         const layout = await validated(() => this.device.createPipelineLayout({ bindGroupLayouts: [this.layout] }))
-        const jobs = (['rgba32float', 'rgba8unorm', 'r32float'] as GPUTextureFormat[]).map(format =>
+        const jobs = ([this.layerFormat, 'rgba8unorm', 'r32float'] as GPUTextureFormat[]).map(format =>
           validated(() => this.device.createRenderPipelineAsync({ layout, vertex: { module, entryPoint: 'areaQuad' },
             fragment: { module, entryPoint: this.sparseCoverageEnabled ? 'areaSampleFragmentSparse' : 'areaSampleFragment', targets: [{ format }] }, primitive: { topology: 'triangle-list' } })))
         if (this.packedCoverageEnabled) jobs.push(validated(() => this.device.createRenderPipelineAsync({ layout,
@@ -1769,7 +1773,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       const device = this.device
       try {
         const source = `const BYTE_SURFACE:bool=${!this.managed};\n` + samplingShader + '\n' + rationalStubWgsl + '\n' +
-          variableFilterSource(vectorShader, this.managed ? 'rgba32float' : 'rgba8unorm')
+          variableFilterSource(vectorShader, this.layerFormat)
         device.pushErrorScope('validation')
         let pending: Promise<GPUComputePipeline>, layout: GPUBindGroupLayout
         try {
@@ -2319,6 +2323,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         this.submitQueue(encoder.finish());this.commandSubmissions++
       }
       previous?.destroy()
+      this.renderBundles.clear()
     }
     const curveUpdate=programs
       ?this.programGpuValid?programs.upload:{offset:0,data:programs.words}
@@ -2396,6 +2401,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       if (target < this.curveCapacity) {
         console.debug(`DESIGN_GPU_SHRINK ${JSON.stringify({ buffer: 'curves', from: this.curveCapacity, to: target })}`)
         this.curves.destroy()
+        this.renderBundles.clear()
         this.curveMirror.reset()
         this.programGpuValid=false
         this.curveCapacity = target
@@ -2472,8 +2478,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       width > this.device.limits.maxTextureDimension2D ||
       height > this.device.limits.maxTextureDimension2D
     )
-      throw textureAllocationError(width,height,this.device.limits.maxTextureDimension2D,format==='rgba32float'?16:4)
-    const bytes = textureByteLength(width, height, format === 'rgba32float' ? 16 : 4)
+      throw textureAllocationError(width,height,this.device.limits.maxTextureDimension2D,formatBytesPerPixel(format))
+    const bytes = textureByteLength(width, height, formatBytesPerPixel(format))
     const resource = this.device.createTexture({
       label: `Forma layer ${width}x${height} ${this.layerFormat}`,
       size: [width, height],
@@ -2512,7 +2518,11 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     this.invalidateTextureCertificates(t)
     this.byteTentTextures?.delete(t)
     this.replayParameterTextures.delete(t)
-    if (this.textures.delete(t)) (t.resource as GPUTexture).destroy()
+    if (this.textures.delete(t)) {
+      const resource = t.resource as GPUTexture
+      this.renderBundles.invalidateTexture(resource)
+      resource.destroy()
+    }
   }
   upload(bitmap: ImageBitmap) {
     const t = this.create(bitmap.width, bitmap.height)
@@ -2891,7 +2901,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
   copyColorRegion(target: Texture, source: Texture, sourceRegion: Rect, targetOrigin: [number, number]) {
     const from=source.resource as GPUTexture,to=target.resource as GPUTexture
     if(!this.textures.has(source)||!this.textures.has(target)||from===to||
-        !['rgba8unorm','rgba32float'].includes(from.format)||to.format!==from.format||
+        !['rgba8unorm','rgba16float','rgba32float'].includes(from.format)||to.format!==from.format||
         source.binaryCoverage||source.scalarCoverage||target.binaryCoverage||target.scalarCoverage||
         source.width!==from.width||source.height!==from.height||target.width!==to.width||target.height!==to.height||
         ![sourceRegion.x,sourceRegion.y,sourceRegion.w,sourceRegion.h,...targetOrigin].every(Number.isSafeInteger)||
@@ -3054,7 +3064,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     // the historical w·h·4·(d²·9+1); rgba32float is ~2.7× that, which the old
     // single-formula budget let through the 64 MiB gate.
     // Tiles keep all resolve/color/stencil scratch within the 64 MiB budget.
-    const layerBpp = this.layerFormat === 'rgba32float' ? 16 : 4
+    const layerBpp = formatBytesPerPixel(this.layerFormat)
     const required =
       width * height *
       (layerBpp * (density * density + 1) + density * density * 4 * (layerBpp + 4))
@@ -3368,7 +3378,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     const key = byteResource ? [this.layout, uniform.buffer, this.curves!, ...textures, byteResource] : [this.layout, uniform.buffer, this.curves!, ...textures]
     if (import.meta.env.VITE_DESIGN_BINDING_CACHE === '0') { this.bindingCache.groupCreates++; group = create() }
     else group = this.bindingCache.group(key, offset, create)
-    return { group, offsets: this.dynamicUniformBindings ? [uniform.offset] : [] }
+    const resources = byteResource ? [...textures, byteResource] : textures
+    return { group, offsets: this.dynamicUniformBindings ? [uniform.offset] : [], resources }
   }
   solidBatchRemaining() {
     // Four sample planes share one data object. Only unique uploads consume
@@ -3687,7 +3698,9 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       const pass = this.encoder.beginRenderPass({ colorAttachments: [{
         view: this.bindingCache.view((target.resource as GPUTexture)), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0],
       }] })
-      pass.setPipeline(this.pairedDisplay); pass.setBindGroup(0, bind.group, bind.offsets); pass.draw(3); pass.end()
+      const targetFormat = (target.resource as GPUTexture).format || this.layerFormat
+      this.renderBundles.executeFullscreenQuad(pass, this.device, targetFormat, [this.pairedDisplay], bind.group, bind.offsets, bind.resources, this.renderBundlesEnabled)
+      pass.end()
       this.noteDraw(u[16],1,target.width*target.height)
       this.pairedFilterPasses++
       if (this.displayFilterRadiusLimit !== undefined) this.boundedDisplayFilterPasses++
@@ -3699,7 +3712,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     // spare uniform lanes must never select them or require optional samplers.
     const sampleDispatch = this.sampleOnlyDispatch, resource = target.resource as GPUTexture
     const sampleFormat: GPUTextureFormat | undefined = this.managed === true
-      ? target.scalarCoverage ? 'r32float' : target.binaryCoverage ? 'rgba8unorm' : 'rgba32float'
+      ? target.scalarCoverage ? 'r32float' : target.binaryCoverage ? 'rgba8unorm' : this.layerFormat
       : this.managed === false && !target.scalarCoverage && !target.binaryCoverage ? 'rgba8unorm' : undefined
     // Reuse createFormat's private resource/format record. Normal byte masks
     // share the RGBA8 sample shader with binary masks, never the RGBA32 one.
@@ -3711,7 +3724,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       sampleDispatch.epoch === this.resourceEpoch && this.textures.has(target) &&
       sampleFlagsKnown && sampleFormat !== undefined && !!sampleCreation && sampleCreation.resource === resource &&
       sampleCreation.format === sampleFormat && sampleCreation.width === target.width && sampleCreation.height === target.height &&
-      target.bytes === target.width * target.height * (sampleFormat === 'rgba32float' ? 16 : 4) &&
+      target.bytes === target.width * target.height * formatBytesPerPixel(sampleFormat) &&
       resource.format === sampleFormat && resource.width === target.width && resource.height === target.height
     const canvasBlur = !displayFilter && !sourceWindow && !target.binaryCoverage &&
       (!target.scalarCoverage || channels === 8 && !!this.canvasBlurScalarPipeline) &&
@@ -3739,6 +3752,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     // reducers/draws in the original order, clearing/storing the attachment once.
     // Scissored/partial-channel work and per-channel timestamp probes retain
     // the established clear/load and query boundaries below.
+    const targetFormat = resource.format || (target.scalarCoverage ? 'r32float' : target.binaryCoverage ? 'rgba8unorm' : this.layerFormat)
     if (this.managed && u[16] === 22 && !displayFilter && !target.scalarCoverage &&
         !target.binaryCoverage && (pipelines === this.filterPipelines || pipelines === this.canvasBlurPipelines) && pipelines.length === 4 &&
         channels === 15 && !region && !this.timingQueries) {
@@ -3746,12 +3760,8 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         view: this.bindingCache.view(target.resource as GPUTexture),
         loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0],
       }] })
-      for (const pipeline of pipelines) {
-        pass.setPipeline(pipeline)
-        pass.setBindGroup(0, bind.group, bind.offsets)
-        pass.draw(3)
-        this.noteDraw(u[16],1,target.width*target.height)
-      }
+      this.renderBundles.executeFullscreenQuad(pass, this.device, targetFormat, pipelines, bind.group, bind.offsets, bind.resources, this.renderBundlesEnabled)
+      for (let i = 0; i < pipelines.length; i++) this.noteDraw(u[16],1,target.width*target.height)
       pass.end()
       if (canvasBlur) this.canvasBlurPasses++
       else this.mergedExactFilterPasses++
@@ -3775,10 +3785,14 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         },
       ],
     })
-    pass.setPipeline(pipelines[channel])
-    pass.setBindGroup(0, bind.group, bind.offsets)
-    if (region) pass.setScissorRect(region.x, region.y, region.w, region.h)
-    pass.draw(3)
+    if (region) {
+      pass.setPipeline(pipelines[channel])
+      pass.setBindGroup(0, bind.group, bind.offsets)
+      pass.setScissorRect(region.x, region.y, region.w, region.h)
+      pass.draw(3)
+    } else {
+      this.renderBundles.executeFullscreenQuad(pass, this.device, targetFormat, [pipelines[channel]], bind.group, bind.offsets, bind.resources, this.renderBundlesEnabled)
+    }
     pass.end()
     drawn = true
     this.noteDraw(u[16],1,(region?.w||target.width)*(region?.h||target.height))
@@ -3918,7 +3932,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     }
     }
     let buffer: GPUBuffer | undefined, output: Texture | undefined
-    const bpp = this.managed ? 16 : 4
+    const bpp = formatBytesPerPixel(this.layerFormat)
     const stride = Math.ceil((width * bpp) / 256) * 256
     if (readback) {
       output = this.create(width, height)
@@ -4066,7 +4080,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       for (let y = 0; y < height; y++)
         rgba.set(data.subarray(y * stride, y * stride + width * bpp), y * width * bpp)
       if (this.managed) {
-        linear = new Float32Array(rgba.buffer)
+        linear = bpp === 8 ? decodeFloat16ToFloat32(new Uint16Array(rgba.buffer)) : new Float32Array(rgba.buffer)
         rgba = undefined
       }
       buffer.unmap()
@@ -4146,6 +4160,10 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       bindGroupCreates: this.bindingCache.groupCreates,
       bindGroupHits: this.bindingCache.groupHits,
       bindGroupCacheSize: this.bindingCache.size,
+      renderBundleRecords: this.renderBundles.records,
+      renderBundleHits: this.renderBundles.hits,
+      renderBundleCacheSize: this.renderBundles.size,
+      layerFormat: this.layerFormat,
       dynamicUniformBindings: this.dynamicUniformBindings,
       mergedExactFilterPasses: this.mergedExactFilterPasses,
       displayImageSourcePasses: this.displayImageSourcePasses,
@@ -4170,6 +4188,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
   dispose() {
     this.submittedBoundaryReady = false; this.submittedBoundaryGeneration++
     this.bindingCache.clear()
+    this.renderBundles.clear()
     if (this.disposed) return
     this.disposed = true
     this.closeOver()
@@ -4336,6 +4355,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
    * next request to dispose. */
   private releaseLostResources() {
     this.bindingCache.clear()
+    this.renderBundles.clear()
     console.debug(
       `DESIGN_GPU_LOST ${JSON.stringify({ event: 'immediate-cleanup', textures: this.textures.size })}`,
     )
