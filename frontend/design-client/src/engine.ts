@@ -53,6 +53,7 @@ import { defaultPencil, defaultBrush, defaultMarker, defaultTape, SKETCH_PENCIL_
 import { drawBrushPresetId, reconcileDrawBrush } from './draw-brush-style'
 import { wrappedInsertion } from './layout-order'
 import { sketchMaskScene } from './render-outline-mask'
+import { breakOpenPageMaskChain } from './shape-creation'
 import { isEmptyLeafAlphaMask } from './mask-coverage'
 import { deeperSelectionHit, interactivePath, marqueeScope, navigateSelection, shallowSelectionHit } from './selection-hierarchy'
 import * as Components from './components'
@@ -2650,6 +2651,13 @@ export class Editor {
         d.nodes[created].transform = placeIn && d.nodes[placeIn]
           ? multiply(inverse(worldMatrix(d, placeIn)), world)
           : world
+        if (nestInSelection && !placeIn) {
+          const page = d.pages.find(p => p.id === this.state.page)
+          const placedNode = d.nodes[created]
+          if (page && placedNode && !placedNode.mask && placedNode.maskChain === undefined) {
+            breakOpenPageMaskChain(d, page.children, placedNode)
+          }
+        }
       })
       if (this.state.doc.nodes[created]?.instance) this.select([created])
       if (!inPlace && !position) this.duplicateOffset += 10
@@ -2691,6 +2699,11 @@ export class Editor {
           d.nodes[placeIn].children.push(...placed)
           const basis = inverse(worldMatrix(d, placeIn))
           for (const id of placed) d.nodes[id].transform = multiply(basis, d.nodes[id].transform)
+        } else if (nestInSelection && placed.length) {
+          const first = d.nodes[placed[0]]
+          if (first && !first.mask && first.maskChain === undefined) {
+            breakOpenPageMaskChain(d, page.children, first)
+          }
         }
       },
       content.selection?.map(id => ids.get(id)!) || roots,

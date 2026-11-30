@@ -131,9 +131,15 @@ impl Engine {
             if selected.is_empty() || selected.len() > 1000 {
                 return Err("Export selection requires 1–1000 nodes".into());
             }
+            let page_roots: std::collections::HashSet<&str> = self
+                .authored_document()
+                .and_then(|source| source.pages.iter().find(|p| p.id == request.page_id))
+                .into_iter()
+                .flat_map(|page| page.children.iter().map(String::as_str))
+                .collect();
             let mask_groups = self.authored_document().into_iter()
                 .flat_map(|source| source.nodes.values())
-                .filter(|node| crate::sketch_masks::starts(node))
+                .filter(|node| !page_roots.contains(node.id.as_str()) && crate::sketch_masks::starts(node))
                 .map(|node| crate::repeat::derived_id(&format!("sketch-mask-chain/{}", node.id)))
                 .collect();
             let mut selection = RegionSelection {
@@ -2245,5 +2251,151 @@ mod tests {
         };
         let scaled = region(&mut engine, 2., 184., 96., RasterProfile::Figma);
         assert_eq!(scaled.as_raw(), doubled.as_raw(), "2x export must match the doubled 1x shape");
+    }
+
+    #[test]
+    fn selection_export_ignores_unselected_page_root_mask_chain_for_cjk_text() {
+        let font = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../frontend/design-client/public/fonts/NotoSansSC.ttf"
+        ))
+        .expect("bundled NotoSansSC.ttf");
+        let doc = json!({
+            "schemaVersion": 4,
+            "id": "doc-1460",
+            "name": "工程.未命名设计",
+            "pages": [{
+                "id": "p",
+                "name": "页面 1",
+                "background": "#f5f5f5",
+                "children": ["green-comp", "page-mask-union", "masked-ellipse", "cjk-text"]
+            }],
+            "nodes": {
+                "green-comp": {
+                    "id": "green-comp",
+                    "kind": "frame",
+                    "name": "文字",
+                    "transform": [1, 0, 0, 1, 10, 10],
+                    "width": 240,
+                    "height": 32,
+                    "fills": [{"kind": "solid", "color": "#22c55e"}],
+                    "children": ["comp-text"]
+                },
+                "comp-text": {
+                    "id": "comp-text",
+                    "kind": "text",
+                    "name": "文字",
+                    "transform": [1, 0, 0, 1, 0, 0],
+                    "width": 240,
+                    "height": 32,
+                    "text": "Hello 中文",
+                    "fontSize": 28,
+                    "fills": [{"kind": "solid", "color": "#818cf8"}]
+                },
+                "page-mask-union": {
+                    "id": "page-mask-union",
+                    "kind": "vector",
+                    "name": "联集",
+                    "booleanOperation": "union",
+                    "transform": [1, 0, 0, 1, 200, 150],
+                    "width": 120,
+                    "height": 90,
+                    "mask": true,
+                    "maskType": "alpha",
+                    "maskChain": "start",
+                    "fills": [{"kind": "solid", "color": "#e85d4c"}],
+                    "children": ["op-a", "op-b"]
+                },
+                "op-a": {
+                    "id": "op-a",
+                    "kind": "rectangle",
+                    "transform": [1, 0, 0, 1, 0, 0],
+                    "width": 80,
+                    "height": 70,
+                    "fills": [{"kind": "solid", "color": "#e85d4c"}]
+                },
+                "op-b": {
+                    "id": "op-b",
+                    "kind": "ellipse",
+                    "transform": [1, 0, 0, 1, 40, 20],
+                    "width": 80,
+                    "height": 70,
+                    "fills": [{"kind": "solid", "color": "#d9d9d9"}]
+                },
+                "masked-ellipse": {
+                    "id": "masked-ellipse",
+                    "kind": "ellipse",
+                    "transform": [1, 0, 0, 1, 220, 160],
+                    "width": 80,
+                    "height": 80,
+                    "fills": [{"kind": "solid", "color": "#d9d9d9"}]
+                },
+                "cjk-text": {
+                    "id": "cjk-text",
+                    "kind": "text",
+                    "name": "文字",
+                    "transform": [1, 0, 0, 1, 10, 10],
+                    "width": 240,
+                    "height": 32,
+                    "text": "Hello 中文",
+                    "fontSize": 28,
+                    "fills": [{"kind": "solid", "color": "#818cf8"}]
+                }
+            }
+        });
+
+        let mut engine = Engine::new();
+        engine.load_font(&font).unwrap();
+        engine.load_document(&doc.to_string()).unwrap();
+
+        let page_options = engine
+            .parse_options(json!({
+                "pageId": "p",
+                "width": 360,
+                "height": 260,
+                "view": {"x": 0, "y": 0, "zoom": 1},
+                "transparent": true,
+                "rasterProfile": "analytic"
+            }))
+            .unwrap();
+        let before_page = engine.render(&page_options).unwrap();
+
+        for (scale, expected_w, expected_h) in [(1., 240_u32, 32_u32), (2., 480, 64), (3., 720, 96)] {
+            let bytes = engine
+                .render_region_png(&RegionRequest {
+                    page_id: "p".into(),
+                    bounds: ExportBounds { x: 10., y: 10., width: 240., height: 32. },
+                    scale,
+                    node_ids: Some(vec!["cjk-text".into()]),
+                    raster_profile: Some(RasterProfile::Analytic),
+                    color_output: None,
+                })
+                .unwrap();
+            let png = image::load_from_memory(&bytes).unwrap().into_rgba8();
+            assert_eq!(png.dimensions(), (expected_w, expected_h));
+
+            let split_x = (78. * scale) as u32;
+            let (mut total_ink, mut latin_ink, mut cjk_ink, mut exact_fill) = (0usize, 0usize, 0usize, 0usize);
+            for (x, _y, px) in png.enumerate_pixels() {
+                if px[3] > 0 {
+                    total_ink += 1;
+                    if x < split_x {
+                        latin_ink += 1;
+                    } else {
+                        cjk_ink += 1;
+                    }
+                    if px.0 == [0x81, 0x8c, 0xf8, 0xff] {
+                        exact_fill += 1;
+                    }
+                }
+            }
+            assert!(total_ink > 0, "scale {scale}x exported an all-transparent PNG");
+            assert!(latin_ink > 0, "scale {scale}x missing Latin 'Hello' glyph pixels");
+            assert!(cjk_ink > 0, "scale {scale}x missing CJK '中文' glyph pixels");
+            assert!(exact_fill > 0, "scale {scale}x missing #818cf8 interior glyph fill");
+        }
+
+        // Whole-page rendering (including the active page-root mask on `masked-ellipse`) and node state stay intact.
+        assert_eq!(engine.render(&page_options).unwrap(), before_page);
     }
 }
