@@ -33,6 +33,53 @@ fn invalid() -> io::Error {
         "Invalid desktop document transfer",
     )
 }
+const fn base64_sextet(byte: u8) -> u8 {
+    match byte {
+        b'A'..=b'Z' => byte - b'A',
+        b'a'..=b'z' => byte - b'a' + 26,
+        b'0'..=b'9' => byte - b'0' + 52,
+        b'+' => 62,
+        b'/' => 63,
+        _ => 0xff,
+    }
+}
+const BASE64_TABLE: [u8; 256] = {
+    let mut table = [0xff; 256];
+    let mut i = 0;
+    while i < 256 {
+        table[i] = base64_sextet(i as u8);
+        i += 1;
+    }
+    table
+};
+pub(crate) fn canonical_base64_decoded_len(data: &[u8]) -> Option<usize> {
+    let len = data.len();
+    if len < 4 || !len.is_multiple_of(4) {
+        return None;
+    }
+    let pad = if data[len - 1] == b'=' {
+        if data[len - 2] == b'=' { 2 } else { 1 }
+    } else {
+        0
+    };
+    let body_end = len - pad;
+    for &b in &data[..body_end] {
+        if BASE64_TABLE[b as usize] == 0xff {
+            return None;
+        }
+    }
+    if pad == 1 && (BASE64_TABLE[data[len - 2] as usize] & 0b11) != 0 {
+        return None;
+    }
+    if pad == 2 && (BASE64_TABLE[data[len - 3] as usize] & 0b1111) != 0 {
+        return None;
+    }
+    Some((len / 4) * 3 - pad)
+}
+#[cfg(test)]
+pub(crate) fn is_canonical_base64(data: &str, decoded_len: usize) -> bool {
+    matches!(canonical_base64_decoded_len(data.as_bytes()), Some(expected) if expected > 0 && expected == decoded_len)
+}
 impl Assembler {
     pub fn incomplete(&self) -> bool {
         self.active.is_some()
@@ -55,8 +102,12 @@ impl Assembler {
         {
             return Err(invalid());
         }
+        let decoded_len = canonical_base64_decoded_len(c.data.as_bytes()).ok_or_else(invalid)?;
+        if decoded_len == 0 || decoded_len > CHUNK_BYTES {
+            return Err(invalid());
+        }
         let bytes = STANDARD.decode(&c.data).map_err(|_| invalid())?;
-        if bytes.is_empty() || bytes.len() > CHUNK_BYTES || STANDARD.encode(&bytes) != c.data {
+        if bytes.len() != decoded_len {
             return Err(invalid());
         }
         if self.active.is_none() {
@@ -160,6 +211,92 @@ mod tests {
             a.accept(chunk(&bytes, 0, "one").unwrap(), bytes.len() - 1)
                 .is_err()
         );
+        assert!(!a.incomplete());
+    }
+    #[test]
+    fn canonical_base64_matches_standard_reencode_across_all_trailing_bits_and_bytes() {
+        const ALPHABET: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let reference = |s: &str| -> Option<usize> {
+            let decoded = STANDARD.decode(s).ok()?;
+            if decoded.is_empty() || STANDARD.encode(&decoded) != s {
+                return None;
+            }
+            Some(decoded.len())
+        };
+
+        let mut valid_two_pad = 0usize;
+        for &c0 in ALPHABET {
+            for &c1 in ALPHABET {
+                let candidate = String::from_utf8(vec![c0, c1, b'=', b'=']).unwrap();
+                let expected = reference(&candidate);
+                if expected.is_some() {
+                    valid_two_pad += 1;
+                }
+                assert_eq!(
+                    canonical_base64_decoded_len(candidate.as_bytes()),
+                    expected,
+                    "{candidate}"
+                );
+                assert_eq!(is_canonical_base64(&candidate, 1), expected == Some(1));
+                assert!(!is_canonical_base64(&candidate, 2));
+            }
+        }
+        assert_eq!(valid_two_pad, 256);
+
+        let mut valid_one_pad = 0usize;
+        for &c1 in ALPHABET {
+            for &c2 in ALPHABET {
+                let candidate = String::from_utf8(vec![b'A', c1, c2, b'=']).unwrap();
+                let expected = reference(&candidate);
+                if expected.is_some() {
+                    valid_one_pad += 1;
+                }
+                assert_eq!(
+                    canonical_base64_decoded_len(candidate.as_bytes()),
+                    expected,
+                    "{candidate}"
+                );
+                assert_eq!(is_canonical_base64(&candidate, 2), expected == Some(2));
+                assert!(!is_canonical_base64(&candidate, 1));
+            }
+        }
+        assert_eq!(valid_one_pad, 1024);
+
+        for b in 0u8..=255 {
+            for candidate in [
+                [b, b'A', b'A', b'A'],
+                [b'A', b, b'A', b'A'],
+                [b'A', b'A', b, b'A'],
+                [b'A', b'A', b'A', b],
+                [b, b'A', b'=', b'='],
+                [b'A', b, b'=', b'='],
+                [b'A', b'A', b, b'='],
+            ] {
+                let expected = std::str::from_utf8(&candidate).ok().and_then(&reference);
+                assert_eq!(canonical_base64_decoded_len(&candidate), expected);
+            }
+        }
+
+        for invalid in [
+            "", "A", "AA", "AAA", "AAAAA", "====", "A===", "AA=A", "=AAA", "AA-A", "AA_A", "AAAA\n",
+        ] {
+            assert_eq!(canonical_base64_decoded_len(invalid.as_bytes()), None);
+        }
+
+        // 349526 unpadded 4-char blocks fit the wire string cap but decode to CHUNK_BYTES + 2.
+        let over_chunk = serde_json::to_vec(&Envelope {
+            desktop_chunk: Chunk {
+                version: 1,
+                id: "over".into(),
+                total: CHUNK_BYTES + 2,
+                offset: 0,
+                data: "AAAA".repeat(CHUNK_BYTES.div_ceil(3)),
+            },
+        })
+        .unwrap();
+        let mut a = Assembler::default();
+        assert!(a.accept(over_chunk, CHUNK_BYTES * 2).is_err());
         assert!(!a.incomplete());
     }
 }
