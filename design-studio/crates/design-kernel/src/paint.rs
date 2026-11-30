@@ -1889,7 +1889,7 @@ impl Sampler {
                     samples,
                     image.size(),
                 )
-                .map(|coords| coords.with_projection(n.paint_projection).with_sketch_magnification(m,
+                .map(|coords| coords.with_projection(n.copied_paint_projection()).with_sketch_magnification(m,
                     sketch_bitmap && !images.mips_enabled() && images.settings.is_none()
                         && p.image.as_deref().is_some_and(|uri| uri.starts_with("data:"))
                         && p.adjust.is_none())
@@ -1914,7 +1914,7 @@ impl Sampler {
                     [n.width, n.height],
                     m,
                     samples,
-                )?.with_projection(n.paint_projection))
+                )?.with_projection(n.copied_paint_projection()))
             } else {
                 None
             };
