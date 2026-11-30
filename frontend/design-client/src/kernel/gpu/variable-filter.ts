@@ -4,7 +4,7 @@ export const VARIABLE_FILTER_LANES = 64
 /** The original filters supply the ramp, clamp, coefficients and reduction.
  * Specialize just their source-A taps for the compute entry point. Keep the
  * original fragment module available for the exact and unsupported paths. */
-export function variableFilterSource(source: string, format: 'rgba32float' | 'rgba8unorm') {
+export function variableFilterSource(source: string, format: 'rgba32float' | 'rgba16float' | 'rgba8unorm') {
   const patchFunction = (source: string, signature: string, specialize: (body: string) => string) => {
     const start = source.indexOf(signature)
     if (start < 0) throw Error(`Missing variable filter function: ${signature}`)

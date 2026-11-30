@@ -42,6 +42,8 @@ pub mod export_formats;
 pub mod heic_export;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod ffmpeg_encode;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod worker_pool;
 pub mod facet;
 pub mod fidelity;
 #[cfg(any(test, feature = "frame-split-profile"))]

@@ -640,164 +640,141 @@ fn warm_pose_area_programs(
         }
     }
     jobs.sort_by(|a, b| a.id.cmp(&b.id).then(a.shape.0.cmp(&b.shape.0)));
-    let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
-    // One core has nothing to overlap with. More than eight workers just
-    // contend on the same prepared contours.
-    if jobs.len() < 48 || workers < 2 { return Ok(()); }
-    let workers = workers.min(8);
-    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let results = std::sync::Mutex::new(vec![None; jobs.len()]);
-    let arrived = Arc::new((std::sync::Mutex::new(0usize), std::sync::Condvar::new()));
-    struct Arrival<'a>(&'a (std::sync::Mutex<usize>, std::sync::Condvar));
-    impl Drop for Arrival<'_> {
-        fn drop(&mut self) {
-            let (lock, cvar) = self.0;
-            if let Ok(mut count) = lock.lock() {
-                *count += 1;
-                cvar.notify_one();
-            }
-        }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = keep_phase;
+        return Ok(());
     }
-    std::thread::scope(|scope| {
-        for _ in 0..workers {
-            let jobs = &jobs;
-            let cancel = Arc::clone(&cancel);
-            let next = &next;
-            let results = &results;
-            let arrived = Arc::clone(&arrived);
-            scope.spawn(move || {
-                let _arrived = Arrival(&arrived);
-                let _guard = crate::render_cancellation::SharedCancelGuard::bind(Arc::clone(&cancel));
-                loop {
-                    if cancel.load(std::sync::atomic::Ordering::Acquire) { break; }
-                    let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    if index >= jobs.len() { break; }
-                    let job = &jobs[index];
-                    let outcome = crate::area_program::AreaProgram::compile_crop(
-                        &job.contours, job.crop, job.even_odd, job.samples,
-                    ).map(|program| {
-                        Arc::new(CachedProgram::new(program, keep_phase.then(|| Arc::clone(&job.contours))))
-                    });
-                    if outcome.is_err() { cancel.store(true, std::sync::atomic::Ordering::Release); }
-                    if let Ok(mut slot) = results.lock() { slot[index] = Some(outcome); }
-                }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let pool = crate::worker_pool::global();
+        if jobs.len() < 16 || pool.concurrency() < 2 {
+            return Ok(());
+        }
+        let total = jobs.len();
+        let jobs = Arc::new(jobs);
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let results = Arc::new(std::sync::Mutex::new(vec![None; total]));
+        let jobs_ref = Arc::clone(&jobs);
+        let results_ref = Arc::clone(&results);
+        pool.execute_indexed(total, Arc::clone(&cancel), move |index, cancel_flag| {
+            let job = &jobs_ref[index];
+            let outcome = crate::area_program::AreaProgram::compile_crop(
+                &job.contours,
+                job.crop,
+                job.even_odd,
+                job.samples,
+            )
+            .map(|program| {
+                Arc::new(CachedProgram::new(
+                    program,
+                    keep_phase.then(|| Arc::clone(&job.contours)),
+                ))
             });
-        }
-        let (lock, cvar) = &*arrived;
-        loop {
-            if crate::render_cancellation::checkpoint().is_err() {
-                cancel.store(true, std::sync::atomic::Ordering::Release);
+            if outcome.is_err() {
+                cancel_flag.store(true, std::sync::atomic::Ordering::Release);
             }
-            let guard = lock.lock().unwrap_or_else(|error| error.into_inner());
-            if *guard == workers { break; }
-            let (guard, _) = cvar.wait_timeout(guard, std::time::Duration::from_millis(2))
-                .unwrap_or_else(|error| error.into_inner());
-            drop(guard);
-        }
-    });
-    let results = results.into_inner().unwrap_or_else(|error| error.into_inner());
-    let mut failure = None;
-    for (job, outcome) in jobs.iter().zip(results) {
-        match outcome {
-            Some(Ok(program)) => programs.insert(&job.id, job.shape, program),
-            Some(Err(error)) => {
-                if failure.is_none() && error != "PREVIEW_CANCELLED" { failure = Some(error); }
+            if let Ok(mut slot) = results_ref.lock() {
+                slot[index] = Some(outcome);
             }
-            None => {}
+        })?;
+        let results = match Arc::try_unwrap(results) {
+            Ok(mutex) => mutex.into_inner().unwrap_or_else(|error| error.into_inner()),
+            Err(shared) => shared
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .drain(..)
+                .collect(),
+        };
+        let mut failure = None;
+        for (job, outcome) in jobs.iter().zip(results) {
+            match outcome {
+                Some(Ok(program)) => programs.insert(&job.id, job.shape, program),
+                Some(Err(error)) => {
+                    if failure.is_none() && error != "PREVIEW_CANCELLED" {
+                        failure = Some(error);
+                    }
+                }
+                None => {}
+            }
         }
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        if cancel.load(std::sync::atomic::Ordering::Acquire) {
+            return Err("PREVIEW_CANCELLED".into());
+        }
+        Ok(())
     }
-    if let Some(error) = failure { return Err(error); }
-    if cancel.load(std::sync::atomic::Ordering::Acquire) { return Err("PREVIEW_CANCELLED".into()); }
-    Ok(())
 }
 
-/// Below this many roots a scoped fan-out (spawn plus join) costs more than
-/// it saves; the sequential folds are already ~0.6 ms at 1k roots.
-const PARALLEL_ROOTS: usize = 2048;
+/// Persistent worker wakeups avoid OS thread spawn/join overhead, allowing
+/// parallel root evaluation to amortize down to 256 roots instead of 2048.
+const PARALLEL_ROOTS: usize = 256;
 
 /// Page roots are disjoint subtrees, so a whole-frame pass that only reads the
-/// document and prepared geometry can split them across the idle cores. Each
-/// chunk index is written by exactly one worker and the caller folds the
+/// document and prepared geometry can split them across the warm worker pool.
+/// Each chunk index is written by exactly one worker and the caller folds the
 /// chunks in document order, so the result equals the single-threaded fold
-/// bit for bit. Cancellation uses the same shared flag as tile batches: a
-/// worker stops before its next chunk once the caller's probe fires, and the
-/// caller then reports the same `PREVIEW_CANCELLED` contract as a checkpoint.
-fn parallel_root_map<T: Send, F: Fn(&str) -> T + Sync>(
-    roots: &[String],
+/// bit for bit.
+fn parallel_root_map<T: Send + 'static, F: Fn(&Document, &str) -> T + Send + Sync + 'static>(
+    shared_doc: &crate::renderer::SharedDocument,
+    page_index: usize,
     evaluate: F,
 ) -> Result<Vec<T>, String> {
-    let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
-    if workers < 2 || roots.len() < PARALLEL_ROOTS {
-        return Ok(roots.iter().map(|id| evaluate(id)).collect());
+    let roots = &shared_doc.pages[page_index].children;
+    #[cfg(target_arch = "wasm32")]
+    {
+        return Ok(roots.iter().map(|id| evaluate(shared_doc, id)).collect());
     }
-    let workers = workers.min(8);
-    // Four chunks per worker keeps a document whose roots differ in cost from
-    // leaving one worker idle at the tail.
-    let chunk = roots.len().div_ceil(workers * 4).max(1);
-    let chunks = roots.len().div_ceil(chunk);
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let slots: std::sync::Mutex<Vec<Option<Vec<T>>>> =
-        std::sync::Mutex::new((0..chunks).map(|_| None).collect());
-    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let arrived = Arc::new((std::sync::Mutex::new(0usize), std::sync::Condvar::new()));
-    struct Arrival<'a>(&'a (std::sync::Mutex<usize>, std::sync::Condvar));
-    impl Drop for Arrival<'_> {
-        fn drop(&mut self) {
-            let (lock, cvar) = self.0;
-            if let Ok(mut count) = lock.lock() {
-                *count += 1;
-                cvar.notify_one();
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let pool = crate::worker_pool::global();
+        let workers = pool.concurrency();
+        if workers < 2 || roots.len() < PARALLEL_ROOTS {
+            return Ok(roots.iter().map(|id| evaluate(shared_doc, id)).collect());
+        }
+        let root_len = roots.len();
+        let chunk = root_len.div_ceil(workers * 4).max(1);
+        let chunks = root_len.div_ceil(chunk);
+        let slots: Arc<std::sync::Mutex<Vec<Option<Vec<T>>>>> =
+            Arc::new(std::sync::Mutex::new((0..chunks).map(|_| None).collect()));
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let doc_owned = shared_doc.clone();
+        let slots_ref = Arc::clone(&slots);
+        let evaluate = Arc::new(evaluate);
+        pool.execute_indexed(chunks, Arc::clone(&cancel), move |index, _cancel| {
+            let roots = &doc_owned.pages[page_index].children;
+            let start = index * chunk;
+            let end = (start + chunk).min(roots.len());
+            let mut local = Vec::with_capacity(end - start);
+            for id in &roots[start..end] {
+                local.push(evaluate(&doc_owned, id));
             }
-        }
-    }
-    std::thread::scope(|scope| {
-        for _ in 0..workers {
-            let next = &next;
-            let slots = &slots;
-            let evaluate = &evaluate;
-            let cancel = Arc::clone(&cancel);
-            let arrived = Arc::clone(&arrived);
-            scope.spawn(move || {
-                let _arrived = Arrival(&arrived);
-                let _guard = crate::render_cancellation::SharedCancelGuard::bind(Arc::clone(&cancel));
-                loop {
-                    if cancel.load(std::sync::atomic::Ordering::Acquire) { break; }
-                    let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    if index >= chunks { break; }
-                    let start = index * chunk;
-                    let end = (start + chunk).min(roots.len());
-                    let mut local = Vec::with_capacity(end - start);
-                    for id in &roots[start..end] {
-                        local.push(evaluate(id));
-                    }
-                    if let Ok(mut slots) = slots.lock() {
-                        slots[index] = Some(local);
-                    }
-                }
-            });
-        }
-        let (lock, cvar) = &*arrived;
-        loop {
-            if crate::render_cancellation::checkpoint().is_err() {
-                cancel.store(true, std::sync::atomic::Ordering::Release);
+            if let Ok(mut guard) = slots_ref.lock() {
+                guard[index] = Some(local);
             }
-            let guard = lock.lock().unwrap_or_else(|error| error.into_inner());
-            if *guard == workers { break; }
-            let (guard, _) = cvar.wait_timeout(guard, std::time::Duration::from_millis(2))
-                .unwrap_or_else(|error| error.into_inner());
-            drop(guard);
+        })?;
+        if cancel.load(std::sync::atomic::Ordering::Acquire) {
+            return Err("PREVIEW_CANCELLED".into());
         }
-    });
-    if cancel.load(std::sync::atomic::Ordering::Acquire) {
-        return Err("PREVIEW_CANCELLED".into());
+        let mut collected = match Arc::try_unwrap(slots) {
+            Ok(mutex) => mutex.into_inner().unwrap_or_else(|error| error.into_inner()),
+            Err(shared) => shared
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .drain(..)
+                .collect(),
+        };
+        let mut result = Vec::with_capacity(root_len);
+        for slot in collected.drain(..) {
+            let Some(mut values) = slot else {
+                return Err("PREVIEW_CANCELLED".into());
+            };
+            result.append(&mut values);
+        }
+        Ok(result)
     }
-    let mut result = Vec::with_capacity(roots.len());
-    for slot in slots.into_inner().unwrap_or_else(|error| error.into_inner()) {
-        let Some(mut values) = slot else { return Err("PREVIEW_CANCELLED".into()); };
-        result.append(&mut values);
-    }
-    Ok(result)
 }
 
 #[derive(Clone, Serialize)]
@@ -2906,11 +2883,13 @@ impl Engine {
         {
             return Err("Invalid GPU viewport".into());
         }
-        let doc = self.doc.as_ref().ok_or("Load document first")?;
-        let page = doc
+        let shared_doc = self.doc.as_ref().ok_or("Load document first")?;
+        let doc: &Document = shared_doc;
+        let (page_index, page) = doc
             .pages
             .iter()
-            .find(|p| p.id == options.page_id)
+            .enumerate()
+            .find(|(_, p)| p.id == options.page_id)
             .ok_or("Missing page")?;
         let camera = Transform([
             options.view.zoom,
@@ -3287,12 +3266,13 @@ impl Engine {
                 // Every root is an independent subtree, and this bound is a
                 // pure maximum over them: evaluating the roots on the idle
                 // cores returns the same halo as the sequential fold.
-                let halos = parallel_root_map(&page.children, |id| {
+                let prepared_ref = Arc::clone(&prepared);
+                let halos = parallel_root_map(shared_doc, page_index, move |doc, id| {
                     required_halo(
                         doc,
                         id,
                         viewport,
-                        &prepared,
+                        &prepared_ref,
                         padding,
                         analytic_managed,
                         true,
@@ -3459,23 +3439,26 @@ impl Engine {
             && !gaussian_regions && !source_filter_fields
             && wide_image_gaussians.is_empty() && !retain_fragments
         {
-            let offscreen = |id: &str| -> bool {
-                let Some(node) = doc.nodes.get(id) else { return false; };
-                // An outline mask paints a projected copy of this id instead.
-                if node.outline_mask_node(false).is_some() { return false; }
-                if !node.visible { return true; }
-                let Some(entry) = prepared.get(id) else { return false; };
-                if entry.support_culled { return true; }
-                if !node.render_children().is_empty() { return false; }
-                // The walk owns the precision-budget error; an unbounded
-                // transform must still reach it.
-                let scale = entry.matrix.max_scale();
-                if !scale.is_finite() || entry.matrix.0.iter().any(|value| value.abs() > 1e12) {
-                    return false;
-                }
-                entry.bounds.intersect(extent).empty()
-            };
-            let visible = parallel_root_map(&page.children, |id| !offscreen(id))?;
+            let prepared_ref = Arc::clone(&prepared);
+            let visible = parallel_root_map(shared_doc, page_index, move |doc, id| {
+                let offscreen = |id: &str| -> bool {
+                    let Some(node) = doc.nodes.get(id) else { return false; };
+                    // An outline mask paints a projected copy of this id instead.
+                    if node.outline_mask_node(false).is_some() { return false; }
+                    if !node.visible { return true; }
+                    let Some(entry) = prepared_ref.get(id) else { return false; };
+                    if entry.support_culled { return true; }
+                    if !node.render_children().is_empty() { return false; }
+                    // The walk owns the precision-budget error; an unbounded
+                    // transform must still reach it.
+                    let scale = entry.matrix.max_scale();
+                    if !scale.is_finite() || entry.matrix.0.iter().any(|value| value.abs() > 1e12) {
+                        return false;
+                    }
+                    entry.bounds.intersect(extent).empty()
+                };
+                !offscreen(id)
+            })?;
             Some(visible.iter().enumerate()
                 .filter_map(|(index, visible)| visible.then_some(index)).collect())
         } else { None };
