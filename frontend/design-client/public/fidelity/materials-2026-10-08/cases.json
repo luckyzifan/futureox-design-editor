@@ -4700,7 +4700,7 @@
   {
     "id": "MaterialQA-texture-neutral",
     "strictComparable": true,
-    "mappingNote": "Zero displacement neutral control.",
+    "mappingNote": "Zero displacement with the measured noise size and clip flag.",
     "figmaNodeId": "62:177",
     "figmaEffects": [
       {
@@ -4717,7 +4717,7 @@
       }
     ],
     "document": {
-      "schemaVersion": 4,
+      "schemaVersion": 5,
       "id": "MaterialQA-texture-neutral",
       "name": "MaterialQA-texture-neutral",
       "pages": [
@@ -4785,7 +4785,14 @@
               "radius": 0,
               "amount": 0,
               "opacity": 1,
-              "color": "#000000"
+              "color": "#000000",
+              "texture": {
+                "noiseSize": [
+                  8,
+                  8
+                ],
+                "clipToShape": true
+              }
             }
           ]
         }
@@ -4807,8 +4814,8 @@
   },
   {
     "id": "MaterialQA-texture-size-1",
-    "strictComparable": false,
-    "mappingNote": "Approximate diagnostic mapping only: noiseSizeVector and clipToShape are not implemented; current kernel noise differs from Figma.",
+    "strictComparable": true,
+    "mappingNote": "Measured noise size, radius and clip-to-shape. Reference PNG bytes stay the Figma export.",
     "figmaNodeId": "62:179",
     "figmaEffects": [
       {
@@ -4825,7 +4832,7 @@
       }
     ],
     "document": {
-      "schemaVersion": 4,
+      "schemaVersion": 5,
       "id": "MaterialQA-texture-size-1",
       "name": "MaterialQA-texture-size-1",
       "pages": [
@@ -4890,10 +4897,17 @@
           "effects": [
             {
               "kind": "texture",
-              "radius": 0,
-              "amount": 2,
+              "radius": 2,
+              "amount": 0,
               "opacity": 1,
-              "color": "#000000"
+              "color": "#000000",
+              "texture": {
+                "noiseSize": [
+                  1,
+                  1
+                ],
+                "clipToShape": true
+              }
             }
           ]
         }
@@ -4915,8 +4929,8 @@
   },
   {
     "id": "MaterialQA-texture-size-8",
-    "strictComparable": false,
-    "mappingNote": "Approximate diagnostic mapping only: noiseSizeVector and clipToShape are not implemented; current kernel noise differs from Figma.",
+    "strictComparable": true,
+    "mappingNote": "Measured noise size, radius and clip-to-shape. Reference PNG bytes stay the Figma export.",
     "figmaNodeId": "62:181",
     "figmaEffects": [
       {
@@ -4933,7 +4947,7 @@
       }
     ],
     "document": {
-      "schemaVersion": 4,
+      "schemaVersion": 5,
       "id": "MaterialQA-texture-size-8",
       "name": "MaterialQA-texture-size-8",
       "pages": [
@@ -4998,10 +5012,17 @@
           "effects": [
             {
               "kind": "texture",
-              "radius": 0,
-              "amount": 2,
+              "radius": 2,
+              "amount": 0,
               "opacity": 1,
-              "color": "#000000"
+              "color": "#000000",
+              "texture": {
+                "noiseSize": [
+                  8,
+                  8
+                ],
+                "clipToShape": true
+              }
             }
           ]
         }
@@ -5023,8 +5044,8 @@
   },
   {
     "id": "MaterialQA-texture-unclipped",
-    "strictComparable": false,
-    "mappingNote": "Approximate diagnostic mapping only: noiseSizeVector and clipToShape are not implemented; current kernel noise differs from Figma.",
+    "strictComparable": true,
+    "mappingNote": "Measured noise size, radius and clip-to-shape. Reference PNG bytes stay the Figma export.",
     "figmaNodeId": "62:183",
     "figmaEffects": [
       {
@@ -5041,7 +5062,7 @@
       }
     ],
     "document": {
-      "schemaVersion": 4,
+      "schemaVersion": 5,
       "id": "MaterialQA-texture-unclipped",
       "name": "MaterialQA-texture-unclipped",
       "pages": [
@@ -5106,10 +5127,17 @@
           "effects": [
             {
               "kind": "texture",
-              "radius": 0,
-              "amount": 2,
+              "radius": 2,
+              "amount": 0,
               "opacity": 1,
-              "color": "#000000"
+              "color": "#000000",
+              "texture": {
+                "noiseSize": [
+                  8,
+                  8
+                ],
+                "clipToShape": false
+              }
             }
           ]
         }
@@ -5131,8 +5159,8 @@
   },
   {
     "id": "MaterialQA-texture-size-32",
-    "strictComparable": false,
-    "mappingNote": "Approximate diagnostic mapping only: noiseSizeVector and clipToShape are not implemented; current kernel noise differs from Figma.",
+    "strictComparable": true,
+    "mappingNote": "Measured noise size, radius and clip-to-shape. Reference PNG bytes stay the Figma export.",
     "figmaNodeId": "62:185",
     "figmaEffects": [
       {
@@ -5149,7 +5177,7 @@
       }
     ],
     "document": {
-      "schemaVersion": 4,
+      "schemaVersion": 5,
       "id": "MaterialQA-texture-size-32",
       "name": "MaterialQA-texture-size-32",
       "pages": [
@@ -5214,10 +5242,17 @@
           "effects": [
             {
               "kind": "texture",
-              "radius": 0,
-              "amount": 2,
+              "radius": 2,
+              "amount": 0,
               "opacity": 1,
-              "color": "#000000"
+              "color": "#000000",
+              "texture": {
+                "noiseSize": [
+                  32,
+                  32
+                ],
+                "clipToShape": true
+              }
             }
           ]
         }
@@ -5239,8 +5274,8 @@
   },
   {
     "id": "MaterialQA-texture-radius-4",
-    "strictComparable": false,
-    "mappingNote": "Approximate diagnostic mapping only: noiseSizeVector and clipToShape are not implemented; current kernel noise differs from Figma.",
+    "strictComparable": true,
+    "mappingNote": "Measured noise size, radius and clip-to-shape. Reference PNG bytes stay the Figma export.",
     "figmaNodeId": "62:187",
     "figmaEffects": [
       {
@@ -5257,7 +5292,7 @@
       }
     ],
     "document": {
-      "schemaVersion": 4,
+      "schemaVersion": 5,
       "id": "MaterialQA-texture-radius-4",
       "name": "MaterialQA-texture-radius-4",
       "pages": [
@@ -5322,10 +5357,17 @@
           "effects": [
             {
               "kind": "texture",
-              "radius": 0,
-              "amount": 4,
+              "radius": 4,
+              "amount": 0,
               "opacity": 1,
-              "color": "#000000"
+              "color": "#000000",
+              "texture": {
+                "noiseSize": [
+                  8,
+                  8
+                ],
+                "clipToShape": true
+              }
             }
           ]
         }
@@ -5347,8 +5389,8 @@
   },
   {
     "id": "MaterialQA-texture-anisotropic",
-    "strictComparable": false,
-    "mappingNote": "Approximate diagnostic mapping only: noiseSizeVector and clipToShape are not implemented; current kernel noise differs from Figma.",
+    "strictComparable": true,
+    "mappingNote": "Measured noise size, radius and clip-to-shape. Reference PNG bytes stay the Figma export.",
     "figmaNodeId": "62:189",
     "figmaEffects": [
       {
@@ -5365,7 +5407,7 @@
       }
     ],
     "document": {
-      "schemaVersion": 4,
+      "schemaVersion": 5,
       "id": "MaterialQA-texture-anisotropic",
       "name": "MaterialQA-texture-anisotropic",
       "pages": [
@@ -5430,10 +5472,17 @@
           "effects": [
             {
               "kind": "texture",
-              "radius": 0,
-              "amount": 2,
+              "radius": 2,
+              "amount": 0,
               "opacity": 1,
-              "color": "#000000"
+              "color": "#000000",
+              "texture": {
+                "noiseSize": [
+                  8,
+                  16
+                ],
+                "clipToShape": true
+              }
             }
           ]
         }
@@ -5455,8 +5504,8 @@
   },
   {
     "id": "MaterialQA-texture-size-8-twin",
-    "strictComparable": false,
-    "mappingNote": "Approximate diagnostic mapping only: noiseSizeVector and clipToShape are not implemented; current kernel noise differs from Figma.",
+    "strictComparable": true,
+    "mappingNote": "Measured noise size, radius and clip-to-shape. Reference PNG bytes stay the Figma export.",
     "figmaNodeId": "63:2",
     "figmaEffects": [
       {
@@ -5473,7 +5522,7 @@
       }
     ],
     "document": {
-      "schemaVersion": 4,
+      "schemaVersion": 5,
       "id": "MaterialQA-texture-size-8-twin",
       "name": "MaterialQA-texture-size-8-twin",
       "pages": [
@@ -5538,10 +5587,17 @@
           "effects": [
             {
               "kind": "texture",
-              "radius": 0,
-              "amount": 2,
+              "radius": 2,
+              "amount": 0,
               "opacity": 1,
-              "color": "#000000"
+              "color": "#000000",
+              "texture": {
+                "noiseSize": [
+                  8,
+                  8
+                ],
+                "clipToShape": true
+              }
             }
           ]
         }

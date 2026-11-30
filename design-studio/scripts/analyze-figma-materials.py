@@ -2,8 +2,9 @@
 """Build reproducible probes and measure untouched real Figma PNG exports.
 
 This is calibration evidence, not an assertion that Figma uses our filter or
-noise algorithm. Approximate glass/texture mappings cannot count as fidelity
-passes. No image is aligned, resampled or modified before measurement.
+noise algorithm. Approximate glass mappings cannot count as fidelity passes.
+Texture cases carry the measured noise size, radius and clip flag. No image
+is aligned, resampled or modified before measurement.
 """
 import copy
 from fractions import Fraction
@@ -76,7 +77,7 @@ def main():
                 nodes['frame']['children'].append(key)
         t = probe['transform']
         node = rectangle('a', t[0][2], t[1][2], probe['width'], probe['height'], '#ffffff')
-        note, strict = '', True
+        note, strict, schema = '', True, 4
         fx = probe['effects'][0] if probe['effects'] else None
         if is_blur:
             radius = fx['radius'] if fx else 0
@@ -102,16 +103,21 @@ def main():
             node['fills'] = [{'kind': 'linear', 'color': '#4477dd', 'angle': 45,
                               'opacity': 1, 'stops': [{'offset': 0, 'color': '#4477dd'},
                                                      {'offset': 1, 'color': '#dd7744'}]}]
-            node['effects'] = [{'kind': 'texture', 'radius': 0, 'amount': fx['radius'],
-                                'opacity': 1, 'color': '#000000'}]
-            strict = fx['radius'] == 0
-            note = ('Zero displacement neutral control.' if strict else
-                    'Approximate diagnostic mapping only: noiseSizeVector and clipToShape are not implemented; current kernel noise differs from Figma.')
+            vector = fx.get('noiseSizeVector') or {'x': fx['noiseSize'], 'y': fx['noiseSize']}
+            node['effects'] = [{'kind': 'texture', 'radius': fx['radius'], 'amount': 0,
+                                'opacity': 1, 'color': '#000000',
+                                'texture': {'noiseSize': [vector['x'], vector['y']],
+                                            'clipToShape': bool(fx.get('clipToShape'))}}]
+            strict = True
+            schema = 5
+            note = ('Zero displacement with the measured noise size and clip flag.'
+                    if fx['radius'] == 0 else
+                    'Measured noise size, radius and clip-to-shape. Reference PNG bytes stay the Figma export.')
         nodes['a'] = node
         nodes['frame']['children'].append('a')
         cases.append({'id': name, 'strictComparable': strict, 'mappingNote': note,
                       'figmaNodeId': probe['id'], 'figmaEffects': copy.deepcopy(probe['effects']),
-                      'document': {'schemaVersion': 4, 'id': name, 'name': name,
+                      'document': {'schemaVersion': schema, 'id': name, 'name': name,
                                    'pages': [{'id': 'p', 'name': 'Page', 'background': color, 'children': ['frame']}],
                                    'nodes': nodes},
                       'options': {'pageId': 'p', 'width': 128, 'height': 128,

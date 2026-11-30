@@ -287,3 +287,29 @@ fn software_color_coverage_proof_preserves_deep_glass_bytes() {
     // Preserve every byte of the existing external PNG, including alpha.
     assert_eq!(gap(&actual, &expected), (0, 0));
 }
+
+#[test]
+fn published_texture_requests_match_the_figma_pngs() {
+    let packs = [
+        ("browser-2026-10-07", "cases.json"),
+        ("materials-2026-10-08", "cases.json"),
+        ("combined-2026-10-08", "cases.json"),
+    ];
+    let mut count = 0;
+    for (directory, manifest) in packs {
+        for case in cases(&format!("{directory}/{manifest}")) {
+            let id = case["id"].as_str().unwrap();
+            if id != "texture" && !id.starts_with("MaterialQA-texture-") {
+                continue;
+            }
+            assert_eq!(case["strictComparable"], true, "{directory}/{id}");
+            let expected = png(directory, &case);
+            for profile in ["figma", "figmaSoftware"] {
+                let actual = render_profile(&case["document"], &case["options"], profile);
+                assert_eq!(gap(&actual, &expected), (0, 0), "{directory}/{id}/{profile}");
+            }
+            count += 1;
+        }
+    }
+    assert_eq!(count, 18);
+}
