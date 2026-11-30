@@ -19,17 +19,73 @@ function expandU16Curves(bytes: Uint8Array, offset: number, words: number) {
   return out
 }
 
-/** `FGCU` is the u16 form of curve words that were exact integers in `0..=65535`. */
+function readLaneDirectory(bytes: Uint8Array, offset: number) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset + offset, bytes.byteLength - offset)
+  const count = view.getUint32(0, true)
+  if (!Number.isSafeInteger(count) || count === 0 || count > 8192) throw Error('Invalid packed curve lane')
+  const ranges: Array<[number, number]> = []
+  for (let index = 0; index < count; index++) {
+    const at = 4 + index * 8
+    ranges.push([view.getUint32(at, true), view.getUint32(at + 4, true)])
+  }
+  return { size: 4 + count * 8, ranges }
+}
+
+function unlaneUnplane(bytes: Uint8Array) {
+  if (bytes.byteLength % 2 !== 0) throw Error('Invalid packed curve lane')
+  const words = bytes.byteLength / 2
+  const laned = new Uint16Array(words)
+  for (let index = 0; index < words; index++) laned[index] = bytes[index] | (bytes[words + index] << 8)
+  const out = new Uint8Array(bytes.byteLength)
+  const view = new DataView(out.buffer)
+  const groups = Math.floor(words / 12)
+  for (let index = 0; index < groups * 12; index++) {
+    const lane = index % 12
+    const group = Math.floor(index / 12)
+    view.setUint16(index * 2, laned[lane * groups + group], true)
+  }
+  for (let tail = 0; tail < words % 12; tail++) {
+    const index = groups * 12 + tail
+    view.setUint16(index * 2, laned[index], true)
+  }
+  return out
+}
+
+function restoreLaneRanges(bytes: Uint8Array, ranges: Array<[number, number]>) {
+  if (!ranges.length) return bytes
+  const out = bytes.slice()
+  const saved = bytes.slice()
+  let next = 0
+  for (const [start, len] of ranges) {
+    const end = start + len
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(len) || start < next || len <= 0 || end * 2 > saved.byteLength) throw Error('Invalid packed curve lane')
+    out.set(unlaneUnplane(saved.subarray(start * 2, end * 2)), start * 2)
+    next = end
+  }
+  return out
+}
+
+/** `FGCU` is the u16 form of curve words that were exact integers in `0..=65535`.
+ * Version 2 lists span bodies stored as lanes. Both expand to the same `f32` bits. */
 function expandCurveResource(data: Uint8Array): Uint8Array {
   if (data.byteLength < 12 || data[0] !== 0x46 || data[1] !== 0x47 || data[2] !== 0x43 || data[3] !== 0x55) return data
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength)
-  if (view.getUint32(4, true) !== 1) throw Error('Unsupported packed curve program')
+  const version = view.getUint32(4, true)
+  if (version !== 1 && version !== 2) throw Error('Unsupported packed curve program')
   const count = view.getUint32(8, true)
-  const need = 12 + count * 2
+  let payloadAt = 12
+  let ranges: Array<[number, number]> = []
+  if (version === 2) {
+    const directory = readLaneDirectory(data, 12)
+    payloadAt += directory.size
+    ranges = directory.ranges
+  }
+  const need = payloadAt + count * 2
   const padded = (need + 3) & ~3
   if (!Number.isSafeInteger(count) || count > 8_000_000 || data.byteLength !== padded) throw Error('Invalid packed curve program')
   for (let i = need; i < padded; i++) if (data[i] !== 0) throw Error('Invalid packed curve program')
-  const floats = expandU16Curves(data, 12, count)
+  const payload = restoreLaneRanges(data.subarray(payloadAt, payloadAt + count * 2), ranges)
+  const floats = expandU16Curves(payload, 0, count)
   return new Uint8Array(floats.buffer, floats.byteOffset, floats.byteLength)
 }
 const wireCurveBytes = new WeakMap<Uint8Array, number>()
@@ -106,13 +162,21 @@ export function decodeScenePacket(input:ScenePacket,store?:FrameResources,lease?
   if(bytes.length<24)throw Error('Truncated GPU scene packet')
   const header=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength)
   const version=header.getUint32(4,true)
-  if(header.getUint32(0,true)!==FGSC||(version!==1&&version!==2))throw Error('Unsupported GPU scene packet')
+  if(header.getUint32(0,true)!==FGSC||(version!==1&&version!==2&&version!==3))throw Error('Unsupported GPU scene packet')
   rememberTransport(input, bytes)
   const metadataLength=header.getUint32(8,true),nv=header.getUint32(12,true),nc=header.getUint32(16,true),payload=header.getUint32(20,true)
   const start=Math.ceil((24+metadataLength)/4)*4
-  const inlineWire=version===2?(nc*2+3)&~3:nc*4
-  const resourceStart=start+nv*4+inlineWire
-  if(version===2&&(nc>8_000_000||inlineWire<nc*2)||resourceStart+payload!==bytes.length)throw Error('Invalid GPU scene packet length')
+  const packedInline=version===2||version===3
+  const inlineWire=packedInline?(nc*2+3)&~3:nc*4
+  let laneDirectory=0
+  let inlineLanes: Array<[number, number]> = []
+  if(version===3){
+    const directory=readLaneDirectory(bytes,start+nv*4+inlineWire)
+    laneDirectory=directory.size
+    inlineLanes=directory.ranges
+  }
+  const resourceStart=start+nv*4+inlineWire+laneDirectory
+  if(packedInline&&(nc>8_000_000||inlineWire<nc*2)||resourceStart+payload!==bytes.length)throw Error('Invalid GPU scene packet length')
   const metadata=decodeFrameValue(bytes.subarray(24,24+metadataLength))
   const {resourceScope,frameSequence,nodeResources,scenePlan,curveResources,...fields}=metadata
   if(typeof resourceScope!=='string'||!Number.isSafeInteger(frameSequence)||frameSequence<=0||!Array.isArray(nodeResources)||
@@ -175,12 +239,13 @@ export function decodeScenePacket(input:ScenePacket,store?:FrameResources,lease?
 let geometry: Uint8Array<ArrayBuffer>, curveWords = nc, curveBytes = 0
   let curveIds: Set<number> | undefined
   if (curveResources === undefined) {
-    if (version === 2) {
+    if (version === 2 || version === 3) {
       geometry = new Uint8Array((nv + nc) * 4)
       geometry.set(bytes.subarray(start, start + nv * 4))
-      const inline = expandU16Curves(bytes, start + nv * 4, nc)
+      const inlineBytes = restoreLaneRanges(bytes.subarray(start + nv * 4, start + nv * 4 + nc * 2), inlineLanes)
+      const inline = expandU16Curves(inlineBytes, 0, nc)
       geometry.set(new Uint8Array(inline.buffer, inline.byteOffset, inline.byteLength), nv * 4)
-    } else geometry = bytes.slice(start, resourceStart)
+    } else geometry = bytes.slice(start, start + nv * 4 + inlineWire)
   } else {
     const { words, ids } = curveResources
     if (!resourceScope || nc !== 0 || !Number.isSafeInteger(words) || words <= 0 || words > 8_000_000 ||
