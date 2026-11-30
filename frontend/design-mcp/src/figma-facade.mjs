@@ -26,6 +26,7 @@ const ASSET_ONE_X_MAX = 4096
 const FIND_PAGE = 1000
 const OUTLINE_LIMIT = 2000
 const VARIABLE_WALK = 200
+const RESOLVE_LIMIT = 64
 const FILE_KEY_SCHEMA = { type: 'string', minLength: 22, maxLength: 128, pattern: '^[0-9a-zA-Z]{22,128}$', description: 'Key of the open document. A document UUID without hyphens is that key; any other document id uses the SHA-256 hex of futureox-file-key and the id. whoami returns it.' }
 const SIMPLE_NODE_SCHEMA = { type: 'string', pattern: '^\\d+[:-]\\d+$', description: 'Figma node id, for example 1:2 or the URL form 1-2.' }
 const METADATA_NODE_HINT = 'a Figma id such as 1:2, an instance id such as I1:2, or a three-part T id such as T1:2;3:4;5:6'
@@ -54,7 +55,7 @@ export const FIGMA_MCP_GAPS = Object.freeze([
   { id: 'design_context_not_react', tool: 'get_design_context', status: 'local', detail: 'Requires fileKey and nodeId. Returns local React and Tailwind derived from context.get, not the Figma cloud code generator. clientFrameworks, clientLanguages, and skillNames are comma-separated strings; an array of names is still accepted. clientFrameworks filters stored Code Connect labels. Omit it, or pass unknown, to use the stored Dev Mode mappings. disableCodeConnect, excludeScreenshot, and forceCode are booleans. A screenshot is included unless excludeScreenshot is true. Image fills become URL constants when a remote URI or embedded bytes can be published. Other fields without a Tailwind equivalent stay in unmapped.' },
   { id: 'screenshot_is_cpu_export', tool: 'get_screenshot', status: 'local', detail: 'Requires fileKey and a Figma node id. PNG only. maxDimension defaults to 1024 and caps at 65536. The default result is a temporary URL and curl instructions; enableBase64Response includes the PNG. renderedSize and naturalSize are separate. Pixels are the product CPU export of the node.' },
   { id: 'file_key_ignored', tool: 'fileKey', status: 'local', detail: 'fileKey must match the open document. A different key is rejected and does not read another file. get_metadata speaks connected node ids: 1:2, instance ids such as I1:2, and three-part T ids such as T1:2;3:4;5:6. The first page that is not already one of those ids is 0:1. The outline is Futureox XML, capped at 2000 nodes, with no selection preamble and no hasMotion attribute.' },
-  { id: 'team_libraries', tool: 'get_variable_defs', status: 'local', detail: 'Requires fileKey and nodeId. Returns variables and styles used on that node, including variables installed from a library, with libraryKey and libraryName. It does not dump the document catalog.' },
+  { id: 'team_libraries', tool: 'get_variable_defs', status: 'partial', detail: 'Requires fileKey and nodeId. Returns variables and styles used on that node, including instance overrides and alias targets, with a resolved literal when variable.resolve is available. An installed document library is named only when the id is namespaced to designSystem.libraries. teamLibraries is false: team, organization, and Community libraries are not available, and local variables are not labeled as a library. This is not the Figma name-to-value map.' },
   { id: 'streamable_http_get', tool: 'GET /mcp', status: 'partial', detail: 'POST JSON-RPC, one GET text/event-stream per session, Mcp-Session-Id, MCP-Protocol-Version and DELETE are implemented on loopback with the desktop bearer grant. There is no remote OAuth or multi-user service.' },
   { id: 'no_remote_account', tool: 'remote MCP', status: 'absent', detail: 'Loopback HTTP and stdio only. No mcp.figma.com, OAuth, or multi-user account.' },
   ...FIGMA_COMPATIBILITY_GAPS,
@@ -105,7 +106,7 @@ export const FIGMA_MCP_TOOLS = Object.freeze([
     contentsOnly: { type: 'boolean' },
     enableBase64Response: { type: 'boolean', description: 'Default false. True includes the PNG inline as well as the URL.' },
   }, ['fileKey', 'nodeId']),
-  tool('get_variable_defs', 'Variables and styles used on the node: colors, spacing, and typography, including variables installed from a library. Requires the node.', {
+  tool('get_variable_defs', 'Variables and styles used on one node, including instance overrides: colors, spacing, and typography. Requires fileKey and nodeId. A page id uses the layers on that page. Installed document libraries are named on the entries they contributed. Team, organization, and Community libraries are not available. Resolved literals come from variable.resolve. This is not the Figma name-to-value map.', {
     fileKey: FILE_KEY_SCHEMA,
     nodeId: SIMPLE_NODE_SCHEMA,
   }, ['fileKey', 'nodeId']),
@@ -276,15 +277,29 @@ function libraryCatalog(document) {
 }
 
 function libraryFor(id, libraries) {
-  if (typeof id === 'string') {
-    const slash = id.indexOf('/')
-    if (slash > 0) {
-      const key = id.slice(0, slash)
-      const library = libraries?.[key]
-      if (isRecord(library)) return { key, name: typeof library.name === 'string' && library.name ? library.name : key }
-    }
-  }
-  return { key: 'local-document', name: 'Local document' }
+  if (typeof id !== 'string') return null
+  const slash = id.indexOf('/')
+  if (slash <= 0) return null
+  const key = id.slice(0, slash)
+  const library = libraries?.[key]
+  if (!isRecord(library)) return null
+  return { key, name: typeof library.name === 'string' && library.name ? library.name : key }
+}
+
+/** Authored instance overrides carry bindings the same way design-system reads do. */
+function bindingRefs(source) {
+  if (!isRecord(source)) return []
+  const refs = [source]
+  const overrides = source.instance?.overrides
+  if (isRecord(overrides)) for (const fields of Object.values(overrides)) if (isRecord(fields)) refs.push(fields)
+  return refs
+}
+
+/** Instances and local mode maps change variable.resolve. Plain siblings do not. */
+function modeSensitive(source) {
+  if (!isRecord(source)) return false
+  if (isRecord(source.variableModes) && Object.keys(source.variableModes).length > 0) return true
+  return isRecord(source.instance) && !source.instanceOrigin
 }
 const identityOf = response => ({ documentId: response.documentId, session: response.session, revision: response.revision })
 
@@ -822,10 +837,10 @@ export class FigmaFacade {
     if (args.nodeId === undefined) return failure('get_variable_defs', 'invalid_params', 'nodeId is required')
     const bound = await this.boundFile(args, context, 'get_variable_defs')
     if (!bound.ok) return bound
-    const resolved = await this.resolveNode(args.nodeId, context, bound.identity)
-    if (resolved.error) return failure('get_variable_defs', 'invalid_params', resolved.error, bound.identity)
-    if (!resolved.ok) return resolved
-    if (resolved.missing) return failure('get_variable_defs', 'not_found', `Node ${normalizeNodeId(args.nodeId)} is not in this document.`, bound.identity)
+    const located = await this.resolveNode(args.nodeId, context, bound.identity)
+    if (located.error) return failure('get_variable_defs', 'invalid_params', located.error, bound.identity)
+    if (!located.ok) return located
+    if (located.missing) return failure('get_variable_defs', 'not_found', `Node ${normalizeNodeId(args.nodeId)} is not in this document.`, bound.identity)
     const variables = await this.call('variable.list', {}, context, bound.identity)
     if (!variables.ok) return variables
     const identity = bound.identity
@@ -833,18 +848,42 @@ export class FigmaFacade {
     if (!styles.ok) return styles
     const usedVariables = new Set()
     const usedStyles = new Set()
-    const ids = [resolved.localId]
-    if (resolved.kind !== 'page' && this.methodNames.has('node.find')) {
-      const found = await this.collectNodes({ rootId: resolved.localId }, context, identity)
-      if (found.ok) for (const node of found.nodes) if (typeof node?.id === 'string' && !ids.includes(node.id)) ids.push(node.id)
+    const sites = []
+    const seenSites = new Set()
+    const noteBinding = (variableId, nodeId, parentId, sensitive) => {
+      if (typeof variableId !== 'string' || !variableId) return
+      usedVariables.add(variableId)
+      const key = `${sensitive ? 'node' : 'parent'}\0${sensitive ? nodeId : parentId}\0${variableId}`
+      if (seenSites.has(key)) return
+      seenSites.add(key)
+      sites.push({ variableId, nodeId, parentId, sensitive })
+    }
+    const take = (source, nodeId, parentId, sensitive) => {
+      for (const ref of bindingRefs(source)) {
+        if (isRecord(ref.bindings)) for (const value of Object.values(ref.bindings)) noteBinding(value, nodeId, parentId, sensitive)
+        if (isRecord(ref.styleRefs)) for (const value of Object.values(ref.styleRefs)) if (typeof value === 'string' && value) usedStyles.add(value)
+      }
+    }
+    let ids = []
+    if (located.kind === 'page') {
+      if (!this.methodNames.has('node.find')) return failure('get_variable_defs', 'method_unavailable', 'node.find is not available, so variables used on a page cannot be collected.', identity)
+      const found = await this.collectNodes({ pageId: located.localId }, context, identity)
+      if (!found.ok) return found
+      for (const node of found.nodes ?? []) if (typeof node?.id === 'string') ids.push(node.id)
+    } else {
+      ids = [located.localId]
+      if (this.methodNames.has('node.find')) {
+        const found = await this.collectNodes({ rootId: located.localId }, context, identity)
+        if (found.ok) for (const node of found.nodes) if (typeof node?.id === 'string' && !ids.includes(node.id)) ids.push(node.id)
+      }
     }
     const walked = ids.slice(0, VARIABLE_WALK)
     for (const id of walked) {
       const node = await this.call('node.get', { id }, context, identity)
       if (!node.ok) return node
       const source = node.result?.node ?? node.result ?? {}
-      for (const value of Object.values(source.bindings ?? {})) if (typeof value === 'string') usedVariables.add(value)
-      for (const value of Object.values(source.styleRefs ?? {})) if (typeof value === 'string') usedStyles.add(value)
+      const parentId = typeof node.result?.parentId === 'string' ? node.result.parentId : ''
+      take(source, id, parentId, modeSensitive(source))
     }
     const variableList = asList(variables.result)
     const styleList = asList(styles.result)
@@ -860,21 +899,71 @@ export class FigmaFacade {
         if (isRecord(value) && typeof value.alias === 'string' && !seen.has(value.alias)) pending.push(value.alias)
       }
     }
-    const libraries = libraryCatalog(bound.document)
-    const annotate = entry => {
-      const library = libraryFor(entry?.id, libraries)
-      return { ...entry, libraryKey: library.key, libraryName: library.name }
+    const resolutions = new Map()
+    let resolutionTruncated = false
+    let resolutionIncomplete = false
+    if (this.methodNames.has('variable.resolve')) {
+      const chosen = sites.filter(site => byId.has(site.variableId)).slice(0, RESOLVE_LIMIT)
+      resolutionTruncated = sites.filter(site => byId.has(site.variableId)).length > chosen.length
+      for (const site of chosen) {
+        const literal = await this.call('variable.resolve', { variableId: site.variableId, nodeId: site.nodeId }, context, identity)
+        if (!literal.ok) {
+          if (literal.error?.code === 'stale_revision') return literal
+          resolutionIncomplete = true
+          continue
+        }
+        if (literal.revision !== identity.revision) return failure('get_variable_defs', 'stale_revision', 'Document changed while resolving variables. Read the node again.', identity)
+        const value = literal.result?.value
+        if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') {
+          resolutionIncomplete = true
+          continue
+        }
+        const variable = byId.get(site.variableId)
+        const modes = isRecord(literal.result?.modes) ? literal.result.modes : {}
+        const mode = variable?.collection && typeof modes[variable.collection] === 'string' ? modes[variable.collection] : undefined
+        const hit = { nodeId: this.speak(site.nodeId, located.pages), value, ...(mode ? { mode } : {}) }
+        const list = resolutions.get(site.variableId) ?? []
+        list.push(hit)
+        resolutions.set(site.variableId, list)
+      }
     }
-    const selectedVariables = variableList.filter(entry => usedVariables.has(entry.id)).map(annotate)
-    const selectedStyles = styleList.filter(entry => usedStyles.has(entry.id)).map(annotate)
+    const libraries = libraryCatalog(bound.document)
+    const label = entry => {
+      const library = libraryFor(entry?.id, libraries)
+      return library ? { ...entry, libraryKey: library.key, libraryName: library.name } : entry
+    }
+    const withResolution = entry => {
+      const hits = resolutions.get(entry?.id) ?? []
+      if (!hits.length) return entry
+      const distinct = []
+      for (const hit of hits) {
+        if (!distinct.some(item => item.value === hit.value && item.mode === hit.mode)) distinct.push(hit)
+      }
+      if (distinct.length > 8) resolutionTruncated = true
+      if (distinct.length === 1) {
+        const hit = distinct[0]
+        const nodes = [...new Set(hits.map(item => item.nodeId))]
+        return {
+          ...entry, resolvedValue: hit.value, ...(hit.mode ? { resolvedMode: hit.mode } : {}),
+          ...(nodes.length === 1 ? { resolvedNodeId: nodes[0] } : {}),
+        }
+      }
+      return { ...entry, resolvedValues: distinct.slice(0, 8) }
+    }
+    const selectedVariables = variableList.filter(entry => usedVariables.has(entry.id)).map(entry => withResolution(label(entry)))
+    const selectedStyles = styleList.filter(entry => usedStyles.has(entry.id)).map(label)
     const usedLibraries = []
     for (const entry of [...selectedVariables, ...selectedStyles]) {
-      if (!usedLibraries.some(library => library.key === entry.libraryKey)) usedLibraries.push({ key: entry.libraryKey, name: entry.libraryName })
+      if (typeof entry.libraryKey === 'string' && !usedLibraries.some(library => library.key === entry.libraryKey)) usedLibraries.push({ key: entry.libraryKey, name: entry.libraryName })
     }
     return done('get_variable_defs', identityOf(styles), {
-      nodeId: resolved.figmaId, fileKey: bound.fileKey,
+      format: 'futureox.variable-defs.v1',
+      nodeId: located.figmaId, fileKey: bound.fileKey,
       variables: selectedVariables, styles: selectedStyles, libraries: usedLibraries,
+      teamLibraries: false,
       truncated: ids.length > walked.length,
+      ...(resolutionTruncated ? { resolutionTruncated: true } : {}),
+      ...(resolutionIncomplete ? { resolutionIncomplete: true } : {}),
     })
   }
 
