@@ -686,3 +686,130 @@ fn group_parent_one_edge_pin_keeps_the_start() {
     assert_box(&document, "child", [20., 30., 80., 17.5]);
     assert_eq!(export_sketch_layer_fields(&document, "child").unwrap()["resizingConstraint"], 27);
 }
+
+#[test]
+fn freeform_sketch_symbols_with_resizes_content_false_text_rc63_and_nested_instances_reflow() {
+    let mut fonts = Fonts::new();
+    fonts
+        .load(include_bytes!(
+            "../../../../frontend/design-client/public/fonts/poppins/v2.000/Poppins-Bold.ttf"
+        ))
+        .unwrap();
+    let meta = json!({"app": "com.bohemiancoding.sketch3", "appVersion": "54.1", "version": 118});
+    let archive = sketch_archive(
+        meta,
+        json!({
+            "_class": "group", "do_objectID": "root", "name": "Root",
+            "frame": {"x": 0, "y": 0, "width": 800, "height": 400},
+            "layers": [{
+                "_class": "symbolMaster", "do_objectID": "icon-master", "name": "Icon",
+                "frame": {"x": 0, "y": 0, "width": 20, "height": 20}, "symbolID": "sym-icon",
+                "resizesContent": false,
+                "layers": [{
+                    "_class": "rectangle", "do_objectID": "icon-rect", "name": "IconRect",
+                    "frame": {"x": 0, "y": 0, "width": 20, "height": 20},
+                    "resizingConstraint": 63
+                }]
+            }, {
+                "_class": "symbolMaster", "do_objectID": "card-master", "name": "Card",
+                "frame": {"x": 100, "y": 0, "width": 100, "height": 100}, "symbolID": "sym-card",
+                "groupLayout": {"_class": "MSImmutableFreeformGroupLayout"},
+                "resizesContent": false,
+                "layers": [{
+                    "_class": "rectangle", "do_objectID": "bg", "name": "Bg",
+                    "frame": {"x": 0, "y": 0, "width": 100, "height": 100},
+                    "resizingConstraint": 63
+                }, {
+                    "_class": "rectangle", "do_objectID": "pin", "name": "Pin",
+                    "frame": {"x": 10, "y": 10, "width": 20, "height": 20},
+                    "resizingConstraint": 9
+                }, {
+                    "_class": "text", "do_objectID": "label", "name": "Label",
+                    "frame": {"x": 10, "y": 40, "width": 80, "height": 20},
+                    "resizingConstraint": 27,
+                    "textBehaviour": 2,
+                    "attributedString": {"_class": "attributedString", "string": "Card", "attributes": []}
+                }, {
+                    "_class": "symbolInstance", "do_objectID": "close", "name": "Close",
+                    "frame": {"x": 70, "y": 10, "width": 20, "height": 20},
+                    "symbolID": "sym-icon", "scale": 1, "resizingConstraint": 12
+                }]
+            }, {
+                "_class": "symbolInstance", "do_objectID": "card-inst", "name": "CardInst",
+                "frame": {"x": 300, "y": 20, "width": 150, "height": 80},
+                "symbolID": "sym-card", "scale": 1, "resizingConstraint": 63
+            }]
+        }),
+    );
+    let authored = import_sketch_report(&archive).unwrap().document;
+    assert_eq!(authored.nodes["card-inst"].kind, "frame");
+    assert!(authored.nodes["bg"].constraints.is_none(), "master default rc=63 stays untouched");
+    let mut resolved = authored.clone();
+    components::resolve(&mut resolved).unwrap();
+    layout::resolve(&mut resolved, &fonts).unwrap();
+    assert_box(&resolved, "card-inst", [300., 20., 150., 80.]);
+    let kids = &resolved.nodes["card-inst"].children;
+    assert_box(&resolved, &kids[0], [0., 0., 150., 80.]);
+    assert_box(&resolved, &kids[1], [10., 10., 20., 20.]);
+    assert_box(&resolved, &kids[2], [10., 40., 120., 16.]);
+    assert_box(&resolved, &kids[3], [120., 10., 20., 20.]);
+    // Master stays at authored 100x100 geometry.
+    assert_box(&resolved, "bg", [0., 0., 100., 100.]);
+    assert_eq!(export_sketch_layer_fields(&authored, "bg").unwrap()["resizingConstraint"], 63);
+}
+
+#[test]
+fn real_wireframe_kit_button_and_modal_symbol_instances_reflow_to_placed_boxes() {
+    let mut fonts = Fonts::new();
+    fonts
+        .load(include_bytes!(
+            "../../../../frontend/design-client/public/fonts/poppins/v2.000/Poppins-Bold.ttf"
+        ))
+        .unwrap();
+    let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let fixture = project.join(
+        "testing/fixtures/sketch-public-20261105/Simple-Sketch-Wireframe-Kit/wireframe_kit_chevalier.sketch",
+    );
+    let mut resolved = import_sketch_report(&std::fs::read(fixture).unwrap())
+        .unwrap()
+        .document;
+    components::resolve(&mut resolved).unwrap();
+    layout::resolve(&mut resolved, &fonts).unwrap();
+
+    let button_board = resolved
+        .nodes
+        .values()
+        .find(|n| n.kind == "frame" && n.name == "Button")
+        .expect("Button artboard");
+    let primary_btn_id = button_board
+        .children
+        .iter()
+        .find(|id| resolved.nodes[*id].name == "Button/Primary")
+        .expect("Button/Primary instance")
+        .clone();
+    assert_box(&resolved, &primary_btn_id, [20., 20., 120., 30.]);
+    let btn_bg = resolved.nodes[&primary_btn_id].children[0].clone();
+    assert_box(&resolved, &btn_bg, [0., 0., 120., 30.]);
+
+    let icon_btn_id = button_board
+        .children
+        .iter()
+        .find(|id| resolved.nodes[*id].name == "Button/Primary-Icon")
+        .expect("Button/Primary-Icon instance")
+        .clone();
+    assert_box(&resolved, &icon_btn_id, [160., 20., 30., 30.]);
+    let icon_bg = resolved.nodes[&icon_btn_id].children[0].clone();
+    assert_box(&resolved, &icon_bg, [0., 0., 30., 30.]);
+
+    let modal_board = resolved
+        .nodes
+        .values()
+        .find(|n| n.kind == "frame" && n.name == " Modal")
+        .expect("Modal artboard");
+    let modal_inst_id = modal_board.children[0].clone();
+    assert_box(&resolved, &modal_inst_id, [21., 20., 389., 230.]);
+    let modal_kids = resolved.nodes[&modal_inst_id].children.clone();
+    assert_box(&resolved, &modal_kids[0], [0., 0., 389., 230.]);
+    assert_box(&resolved, &modal_kids[1], [0., 0., 389., 40.]);
+    assert_box(&resolved, &modal_kids[3], [351., 8., 24., 24.]);
+}

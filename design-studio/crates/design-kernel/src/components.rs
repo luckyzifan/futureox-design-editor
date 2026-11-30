@@ -820,8 +820,14 @@ impl Builder<'_> {
         for id in &template.children {
             let child = self.layer(id, prefix, &overrides, depth + 1, &modes)?;
             if responsive_sketch
-                && let Some(constraints) = self.output.get_mut(&child).and_then(|node| node.constraints.as_mut())
+                && let Some(node) = self.output.get_mut(&child)
             {
+                let constraints = node.constraints.get_or_insert_with(|| layout::Constraints {
+                    horizontal: layout::Anchor::Scale,
+                    vertical: layout::Anchor::Scale,
+                    reference_width: None,
+                    reference_height: None,
+                });
                 constraints.reference_width.get_or_insert(template.width);
                 constraints.reference_height.get_or_insert(template.height);
             }
