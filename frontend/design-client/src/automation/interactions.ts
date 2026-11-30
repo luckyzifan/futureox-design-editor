@@ -1,6 +1,6 @@
 /** Authored interaction data only. Uses the editor's atomic commit/validation boundary. */
 import { current, isDraft, type Draft } from 'immer'
-import { createClip, recordKeyframe, type AnimationClip, type Easing } from '../animation'
+import { createClip, promoteLayoutSpacingSchema, recordKeyframe, type AnimationClip, type Easing } from '../animation'
 import { PROTOTYPE_FLOW_SCHEMA, uid, validatePrototypeFlows, type DesignDocument, type LocalReview } from '../model'
 import { type Prototype, isPrototypeEasing, hasSchemaExtras } from '../prototype'
 import { hasLogic, validateLogicActions } from '../prototype-logic'
@@ -127,7 +127,7 @@ export const interactionExtensions: AutomationExtension[] = [
     if((d.animations?.length??0)>=256)throw new Error('Animation limit reached')
     const c=createClip(d,pageId,ids(d,p.nodeIds,pageId),p.descendants!==false)
     if(p.name!==undefined)c.name=str(p.name,'name')
-    ;(d.animations??=[]).push(c);d.schemaVersion=Math.max(d.schemaVersion,5) as DesignDocument['schemaVersion'];return copy(c)
+    ;(d.animations??=[]).push(c);d.schemaVersion=Math.max(d.schemaVersion,5) as DesignDocument['schemaVersion'];promoteLayoutSpacingSchema(d);return copy(c)
   }),
   tool('animation.update','Update clip timing/name without silently dropping keyframes.',true,{id:S,name:{type:'string',minLength:1,maxLength:200},durationMs:{type:'number',minimum:1,maximum:1e6},delayMs:{type:'number',minimum:0,maximum:1e6},repeat:{enum:['once','loop','alternate']}},['id'],(d,p)=>{
     const c=clip(d,p.id)

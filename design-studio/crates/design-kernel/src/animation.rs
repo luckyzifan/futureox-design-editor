@@ -7,7 +7,7 @@ use crate::{
     scene::{Document, Effect, Network, Node, Paint, Stroke},
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Default)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -178,6 +178,10 @@ pub struct Pose {
     pub network: Option<std::sync::Arc<Network>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vector_geometry: Option<std::sync::Arc<crate::vector_geometry::VectorGeometry>>,
+    /// Main-axis auto-layout spacing. Absent keeps the node's static gap and
+    /// does not reflow children; other layout fields stay on the node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout_gap: Option<f64>,
 }
 impl From<&Node> for Pose {
     fn from(n: &Node) -> Self {
@@ -196,6 +200,11 @@ impl From<&Node> for Pose {
             effects: n.effects.clone(),
             network: n.network.clone(),
             vector_geometry: n.vector_geometry.clone(),
+            layout_gap: n
+                .layout
+                .as_ref()
+                .filter(|layout| layout.mode != crate::layout::Flow::None)
+                .map(|layout| layout.gap),
         }
     }
 }
@@ -214,6 +223,12 @@ impl Pose {
         n.effects = self.effects.clone();
         n.network = self.network.clone();
         n.vector_geometry = self.vector_geometry.clone();
+        if let Some(gap) = self.layout_gap
+            && let Some(layout) = n.layout.as_mut()
+            && layout.mode != crate::layout::Flow::None
+        {
+            layout.gap = gap;
+        }
     }
     fn validate(
         &self,
@@ -229,6 +244,19 @@ impl Pose {
         )?;
         if self.kind != base.kind {
             return Err("Animation target kind changed; re-record its keyframes".into());
+        }
+        if let Some(gap) = self.layout_gap {
+            let active = base
+                .layout
+                .as_ref()
+                .is_some_and(|layout| layout.mode != crate::layout::Flow::None);
+            if schema_version < 37 || !active || !gap.is_finite() || !(-1e5..=1e5).contains(&gap) {
+                return Err(if schema_version < 37 {
+                    "Animated auto-layout spacing requires schema 37".into()
+                } else {
+                    "Invalid animated layout spacing".into()
+                });
+            }
         }
         if self.transform.inverse().is_err()
             || self
@@ -724,6 +752,9 @@ pub(crate) fn interpolate(
             o.noise_size = std::array::from_fn(|i| mix(a.noise_size[i], b.noise_size[i], t));
         }
     }
+    if let (Some(left), Some(right)) = (a.layout_gap, b.layout_gap) {
+        out.layout_gap = Some(mix(left, right, t).clamp(-1e5, 1e5));
+    }
     if let (Some(out), Some(a), Some(b)) = (&mut out.network, &a.network, &b.network) {
         let out = std::sync::Arc::make_mut(out);
         for ((v, a), b) in out.vertices.iter_mut().zip(&a.vertices).zip(&b.vertices) {
@@ -768,6 +799,7 @@ pub(crate) fn sample_validated(
         }
     };
     let mut result = doc.clone();
+    let mut spacing_ids = Vec::new();
     for track in &clip.tracks {
         let index = track.keyframes.partition_point(|k| k.time_ms <= local_ms);
         let value = if index == 0 {
@@ -786,12 +818,34 @@ pub(crate) fn sample_validated(
                 doc.color_management,
             )
         };
+        if value.layout_gap.is_some() {
+            spacing_ids.push(track.node_id.clone());
+        }
         let node = result
             .nodes
             .get_mut(&track.node_id)
             .ok_or("Animation target disappeared")?;
         value.validate(node, doc.color_management, doc.schema_version)?;
         value.apply(node);
+    }
+    // Item spacing is part of the frame pose. Reflow only those stacks, then
+    // put tracked nodes back so position tracks keep the sampled pose. Padding
+    // and the other layout fields stay on the static node.
+    if !spacing_ids.is_empty() {
+        let saved: BTreeMap<String, crate::scene::Node> = clip
+            .tracks
+            .iter()
+            .map(|track| {
+                (
+                    track.node_id.clone(),
+                    result.nodes[&track.node_id].clone(),
+                )
+            })
+            .collect();
+        crate::layout::reflow_animated_stacks(&mut result, &spacing_ids)?;
+        for (id, node) in saved {
+            result.nodes.insert(id, node);
+        }
     }
     Ok((
         result,
