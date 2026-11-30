@@ -28,3 +28,10 @@ sqlx = { version = "0.9.0", default-features = false, features = ["sqlite", "run
 
 [target.'cfg(windows)'.dependencies]
 same-file = "=1.0.6"
+
+[dev-dependencies]
+fs2 = "=0.4.3"
+serde_json.workspace = true
+sha2.workspace = true
+sqlx = { version = "0.9.0", default-features = false, features = ["sqlite", "runtime-tokio"] }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }

@@ -677,3 +677,685 @@ fn autosave_recovery_legacy_synced_temp_still_adopts_by_timestamp() {
     assert_eq!(restored.document["name"], "recovered edit");
     assert!(!recovery.join(".fd-write-legacy.tmp").exists());
 }
+
+#[cfg(unix)]
+mod signed_package_sidecar {
+    use super::{Fixture, ID, document, sha256};
+    use serde_json::{Value, json};
+    use sqlx::{Connection, Executor, sqlite::SqliteConnection};
+    use std::{
+        fs,
+        io::{BufRead, BufReader, Write},
+        path::{Path, PathBuf},
+        process::{Child, Command, Stdio},
+        sync::{Arc, Mutex},
+        thread::JoinHandle,
+        time::{Duration, Instant},
+    };
+
+    fn binary() -> PathBuf {
+        std::env::var_os("FUTUREOX_TEST_PACKAGED_AUTOSAVE_SIDECAR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_futureox-design-desktop-backend")))
+    }
+
+    struct Sidecar {
+        child: Option<Child>,
+        input: Option<std::process::ChildStdin>,
+        lines: std::sync::mpsc::Receiver<String>,
+        stderr: Arc<Mutex<Vec<u8>>>,
+        reader: Option<JoinHandle<()>>,
+        stderr_thread: Option<JoinHandle<()>>,
+    }
+
+    impl Sidecar {
+        fn spawn(recovery: &Path, database: Option<&Path>) -> Self {
+            let mut command = Command::new(binary());
+            command
+                .arg("--recovery-dir")
+                .arg(recovery)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            if let Some(database) = database {
+                command.arg("--workspace-db").arg(database);
+            }
+            let mut child = command.spawn().unwrap_or_else(|error| {
+                panic!(
+                    "sidecar failed to start from {}: {error}",
+                    binary().display()
+                )
+            });
+            let input = child.stdin.take().unwrap();
+            let stdout = child.stdout.take().unwrap();
+            let stderr = child.stderr.take().unwrap();
+            let (tx, lines) = std::sync::mpsc::channel();
+            let reader = std::thread::spawn(move || {
+                let mut output = BufReader::new(stdout);
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    match output.read_line(&mut line) {
+                        Ok(0) => break,
+                        Ok(_) => {
+                            if tx.send(line.trim().to_owned()).is_err() {
+                                break;
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+            let stderr_bytes = Arc::new(Mutex::new(Vec::new()));
+            let stderr_slot = Arc::clone(&stderr_bytes);
+            let stderr_thread = std::thread::spawn(move || {
+                let mut captured = Vec::new();
+                let _ =
+                    std::io::Read::read_to_end(&mut std::io::BufReader::new(stderr), &mut captured);
+                if let Ok(mut slot) = stderr_slot.lock() {
+                    slot.extend_from_slice(&captured);
+                }
+            });
+            Self {
+                child: Some(child),
+                input: Some(input),
+                lines,
+                stderr: stderr_bytes,
+                reader: Some(reader),
+                stderr_thread: Some(stderr_thread),
+            }
+        }
+
+        fn stderr_text(&self) -> String {
+            String::from_utf8_lossy(&self.stderr.lock().expect("stderr").clone()).into_owned()
+        }
+
+        fn call(&mut self, id: &str, method: &str, params: Value) -> Value {
+            let input = self.input.as_mut().expect("stdin");
+            writeln!(
+                input,
+                "{}",
+                json!({"id": id, "method": method, "params": params})
+            )
+            .unwrap();
+            input.flush().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(20);
+            loop {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    panic!("no reply for {method}; stderr={}", self.stderr_text());
+                }
+                let line = self.lines.recv_timeout(remaining).unwrap_or_else(|_| {
+                    panic!(
+                        "sidecar closed before {method}; stderr={}",
+                        self.stderr_text()
+                    )
+                });
+                if line.is_empty() {
+                    continue;
+                }
+                let value: Value = serde_json::from_str(&line).unwrap_or_else(|error| {
+                    panic!(
+                        "sidecar reply is not JSON ({error}): {line}; stderr={}",
+                        self.stderr_text()
+                    )
+                });
+                if value["id"].as_str() == Some(id) {
+                    return value;
+                }
+            }
+        }
+
+        fn close_ok(mut self) {
+            drop(self.input.take());
+            let mut child = self.child.take().unwrap();
+            let status = wait_timeout(&mut child, Duration::from_secs(15));
+            assert!(
+                status.success(),
+                "sidecar exited {status}; stderr={}",
+                self.stderr_text()
+            );
+        }
+    }
+
+    impl Drop for Sidecar {
+        fn drop(&mut self) {
+            drop(self.input.take());
+            if let Some(mut child) = self.child.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            if let Some(handle) = self.reader.take() {
+                let _ = handle.join();
+            }
+            if let Some(handle) = self.stderr_thread.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    fn wait_timeout(child: &mut Child, timeout: Duration) -> std::process::ExitStatus {
+        let start = Instant::now();
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                return status;
+            }
+            if start.elapsed() > timeout {
+                let _ = child.kill();
+                return child.wait().unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn assert_rejected(reply: &Value) {
+        let message = reply["error"]["message"].as_str().unwrap_or("");
+        assert!(reply["error"]["code"].is_string(), "{reply}");
+        assert!(!message.contains("saved"), "{reply}");
+        assert!(!message.contains("已自动保存"), "{reply}");
+        assert!(
+            reply.get("result").is_none() || reply["result"].is_null(),
+            "{reply}"
+        );
+    }
+
+    fn sql_exec(database: &Path, statement: &'static str) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let mut connection =
+                SqliteConnection::connect(&format!("sqlite://{}", database.display()))
+                    .await
+                    .unwrap();
+            connection.execute(statement).await.unwrap();
+            connection.close().await.unwrap();
+        });
+    }
+
+    fn sql_i64(database: &Path, statement: &'static str) -> i64 {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let mut connection =
+                SqliteConnection::connect(&format!("sqlite://{}", database.display()))
+                    .await
+                    .unwrap();
+            let value = sqlx::query_scalar::<_, i64>(statement)
+                .fetch_one(&mut connection)
+                .await
+                .unwrap();
+            connection.close().await.unwrap();
+            value
+        })
+    }
+
+    struct TinyVolume {
+        mount: PathBuf,
+        mounted: bool,
+    }
+
+    impl TinyVolume {
+        fn mount() -> Self {
+            let mount = std::env::temp_dir().join(format!(
+                "futureox-signed-volume-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            fs::create_dir(&mount).unwrap();
+            let mount = mount.canonicalize().unwrap();
+            let uid = id_number("-u");
+            let gid = id_number("-g");
+            let options = format!("size=8M,mode=700,uid={uid},gid={gid}");
+            let output = Command::new("sudo")
+                .args(["-n", "mount", "-t", "tmpfs", "-o", &options, "tmpfs"])
+                .arg(&mount)
+                .output()
+                .expect("sudo mount");
+            assert!(
+                output.status.success(),
+                "private tmpfs mount failed (passwordless sudo is required): {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            Self {
+                mount,
+                mounted: true,
+            }
+        }
+
+        fn fill_until_exhausted(&self) {
+            let mut file = fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .open(self.mount.join("filler.bin"))
+                .unwrap();
+            let chunk = vec![0u8; 64 * 1024];
+            loop {
+                let available = fs2::available_space(&self.mount).unwrap();
+                if available == 0 {
+                    break;
+                }
+                let size = usize::try_from(available).unwrap().min(chunk.len());
+                if file.write_all(&chunk[..size]).is_err() {
+                    break;
+                }
+            }
+            let _ = file.sync_all();
+            assert_eq!(
+                fs2::available_space(&self.mount).unwrap(),
+                0,
+                "tmpfs did not report zero available bytes"
+            );
+        }
+
+        fn free_space(&self) {
+            fs::remove_file(self.mount.join("filler.bin")).unwrap();
+            assert!(
+                fs2::available_space(&self.mount).unwrap() >= 512 * 1024,
+                "freeing the filler did not restore a writable volume"
+            );
+        }
+    }
+
+    impl Drop for TinyVolume {
+        fn drop(&mut self) {
+            if !self.mounted {
+                return;
+            }
+            for _ in 0..20 {
+                let status = Command::new("sudo")
+                    .args(["-n", "umount"])
+                    .arg(&self.mount)
+                    .status();
+                if status.ok().is_some_and(|status| status.success()) {
+                    let _ = fs::remove_dir_all(&self.mount);
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let _ = Command::new("sudo")
+                .args(["-n", "umount", "-l"])
+                .arg(&self.mount)
+                .status();
+        }
+    }
+
+    fn id_number(flag: &str) -> u32 {
+        let output = Command::new("id").arg(flag).output().unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    }
+
+    struct DirectoryMode {
+        path: PathBuf,
+        mode: u32,
+    }
+
+    impl Drop for DirectoryMode {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let mut permissions = fs::metadata(&self.path).unwrap().permissions();
+            permissions.set_mode(self.mode);
+            let _ = fs::set_permissions(&self.path, permissions);
+        }
+    }
+
+    #[test]
+    #[ignore = "mounts a private 8 MiB tmpfs; signed-package acceptance opts in"]
+    fn autosave_recovery_signed_package_volume_reopens_revision_and_commits_after_space() {
+        let volume = TinyVolume::mount();
+        let fixture = Fixture::new();
+        let import = fixture.0.join("original-import.fig");
+        let import_bytes = b"user-import-bytes-must-stay".to_vec();
+        fs::write(&import, &import_bytes).unwrap();
+        let database = volume.mount.join("workspace.sqlite3");
+        let recovery = fixture.0.join("recovery");
+        {
+            let mut sidecar = Sidecar::spawn(&recovery, Some(&database));
+            let health = sidecar.call("health", "health", json!({}));
+            assert_eq!(health["result"]["workspaceAvailable"], true, "{health}");
+            let created = sidecar.call(
+                "create",
+                "workspace.commit",
+                json!({"document": document("first"), "expectedRevision": null, "mutationId": "signed-create"}),
+            );
+            assert_eq!(created["result"]["revision"], 1, "{created}");
+            let edited = sidecar.call(
+                "edit",
+                "workspace.commit",
+                json!({"document": document("consistent"), "expectedRevision": 1, "mutationId": "signed-edit"}),
+            );
+            assert_eq!(edited["result"]["revision"], 2, "{edited}");
+            sidecar.close_ok();
+        }
+        let reserve = volume.mount.join(".workspace.sqlite3.reopen-space-v1");
+        assert!(reserve.is_file(), "a clean commit keeps a reopen reserve");
+        fs::remove_file(&reserve).unwrap();
+        let before = fs::read(&database).unwrap();
+        volume.fill_until_exhausted();
+        {
+            let mut sidecar = Sidecar::spawn(&recovery, Some(&database));
+            let health = sidecar.call("health", "health", json!({}));
+            assert_eq!(health["result"]["workspaceAvailable"], true, "{health}");
+            let opened = sidecar.call("open", "workspace.open", json!({"id": ID}));
+            assert!(opened.get("error").is_none(), "{opened}");
+            assert_eq!(opened["result"]["revision"], 2, "{opened}");
+            assert_eq!(opened["result"]["document"]["name"], "consistent");
+            let rejected = sidecar.call(
+                "full",
+                "workspace.commit",
+                json!({"document": document("must-not-commit"), "expectedRevision": 2, "mutationId": "signed-full"}),
+            );
+            assert_eq!(
+                rejected["error"]["code"], "WORKSPACE_STORAGE_FULL",
+                "{rejected}"
+            );
+            assert_rejected(&rejected);
+            assert!(
+                rejected["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("not written"),
+                "{rejected}"
+            );
+            assert_eq!(fs::read(&database).unwrap(), before);
+            sidecar.close_ok();
+        }
+        assert_eq!(fs::read(&import).unwrap(), import_bytes);
+        volume.free_space();
+        {
+            let mut sidecar = Sidecar::spawn(&recovery, Some(&database));
+            let saved = sidecar.call(
+                "after",
+                "workspace.commit",
+                json!({"document": document("after-space"), "expectedRevision": 2, "mutationId": "signed-after"}),
+            );
+            assert_eq!(saved["result"]["revision"], 3, "{saved}");
+            assert_eq!(saved["result"]["name"], "after-space", "{saved}");
+            sidecar.close_ok();
+        }
+        {
+            let mut sidecar = Sidecar::spawn(&recovery, Some(&database));
+            let opened = sidecar.call("reopen", "workspace.open", json!({"id": ID}));
+            assert_eq!(opened["result"]["revision"], 3, "{opened}");
+            assert_eq!(opened["result"]["document"]["name"], "after-space");
+            sidecar.close_ok();
+        }
+        assert_eq!(fs::read(&import).unwrap(), import_bytes);
+        eprintln!(
+            "MEASURE signed_volume import_bytes={} before_bytes={} reopened_revision=3",
+            import_bytes.len(),
+            before.len()
+        );
+    }
+
+    #[test]
+    #[ignore = "mounts a private 8 MiB tmpfs; signed-package acceptance opts in"]
+    fn autosave_recovery_signed_package_uncheckpointed_journal_is_not_applied() {
+        let volume = TinyVolume::mount();
+        let fixture = Fixture::new();
+        let database = volume.mount.join("workspace.sqlite3");
+        let recovery = fixture.0.join("recovery");
+        {
+            let mut sidecar = Sidecar::spawn(&recovery, Some(&database));
+            let created = sidecar.call(
+                "create",
+                "workspace.commit",
+                json!({"document": document("consistent"), "expectedRevision": null, "mutationId": "signed-journal"}),
+            );
+            assert_eq!(created["result"]["revision"], 1, "{created}");
+            sidecar.close_ok();
+        }
+        fs::remove_file(volume.mount.join(".workspace.sqlite3.reopen-space-v1")).unwrap();
+        let before = fs::read(&database).unwrap();
+        let wal = volume.mount.join("workspace.sqlite3-wal");
+        fs::write(&wal, vec![9; 64]).unwrap();
+        volume.fill_until_exhausted();
+        {
+            let mut sidecar = Sidecar::spawn(&recovery, Some(&database));
+            let health = sidecar.call("health", "health", json!({}));
+            assert_eq!(health["result"]["workspaceAvailable"], false, "{health}");
+            assert_eq!(
+                health["result"]["workspaceError"]["code"], "WORKSPACE_STORAGE_FULL",
+                "{health}"
+            );
+            let message = health["result"]["workspaceError"]["message"]
+                .as_str()
+                .unwrap();
+            assert!(message.contains("last committed revision"), "{health}");
+            assert!(!message.contains("saved"), "{health}");
+            assert_eq!(fs::read(&database).unwrap(), before);
+            assert_eq!(fs::read(&wal).unwrap(), vec![9; 64]);
+            sidecar.close_ok();
+        }
+        volume.free_space();
+        fs::remove_file(&wal).unwrap();
+        {
+            let mut sidecar = Sidecar::spawn(&recovery, Some(&database));
+            let health = sidecar.call("health", "health", json!({}));
+            assert_eq!(health["result"]["workspaceAvailable"], true, "{health}");
+            let opened = sidecar.call("open", "workspace.open", json!({"id": ID}));
+            assert_eq!(opened["result"]["revision"], 1, "{opened}");
+            assert_eq!(opened["result"]["document"]["name"], "consistent");
+            sidecar.close_ok();
+        }
+        eprintln!(
+            "MEASURE signed_uncheckpointed before_bytes={} wal_bytes=64 reopened_revision=1",
+            before.len()
+        );
+    }
+
+    fn recovery_params(source: &Path, name: &str, import_hash: &str) -> Value {
+        json!({
+            "recoveryId": "session-1",
+            "document": document(name),
+            "sourcePath": source,
+            "sourceHash": import_hash,
+        })
+    }
+
+    #[test]
+    #[ignore = "drives the packaged sidecar; signed-package acceptance opts in"]
+    fn autosave_recovery_signed_package_source_exit_adopts_synced_temp() {
+        let fixture = Fixture::new();
+        let import = fixture.0.join("original-import.fig");
+        let import_bytes = b"user-import-bytes-must-stay".to_vec();
+        fs::write(&import, &import_bytes).unwrap();
+        let import_hash = sha256(&import_bytes);
+        let source = import.canonicalize().unwrap();
+        let recovery = fixture.0.join("recovery");
+        {
+            let mut sidecar = Sidecar::spawn(&recovery, None);
+            let wrote = sidecar.call(
+                "older",
+                "recovery.write",
+                recovery_params(&source, "consistent", &import_hash),
+            );
+            assert!(wrote.get("error").is_none(), "{wrote}");
+            sidecar.close_ok();
+        }
+        let published = recovery.join("session-1.recovery.json");
+        let older = fs::read(&published).unwrap();
+        {
+            let mut sidecar = Sidecar::spawn(&recovery, None);
+            let wrote = sidecar.call(
+                "newer",
+                "recovery.write",
+                recovery_params(&source, "recovered edit", &import_hash),
+            );
+            assert!(wrote.get("error").is_none(), "{wrote}");
+            sidecar.close_ok();
+        }
+        let newer = fs::read(&published).unwrap();
+        assert_ne!(older, newer);
+        fs::write(&published, &older).unwrap();
+        fs::write(recovery.join(".fd-write-crash.tmp"), &newer).unwrap();
+        {
+            let mut sidecar = Sidecar::spawn(&recovery, None);
+            let read = sidecar.call("read", "recovery.read", json!({"recoveryId": "session-1"}));
+            assert_eq!(
+                read["result"]["document"]["name"], "recovered edit",
+                "{read}"
+            );
+            assert!(!recovery.join(".fd-write-crash.tmp").exists());
+            sidecar.close_ok();
+        }
+        let adopted = fs::read(&published).unwrap();
+        let partial = recovery.join(".fd-write-partial.tmp");
+        fs::write(&partial, b"{").unwrap();
+        {
+            let mut sidecar = Sidecar::spawn(&recovery, None);
+            let read = sidecar.call(
+                "read-partial",
+                "recovery.read",
+                json!({"recoveryId": "session-1"}),
+            );
+            assert_eq!(
+                read["result"]["document"]["name"], "recovered edit",
+                "{read}"
+            );
+            sidecar.close_ok();
+        }
+        assert_eq!(fs::read(&partial).unwrap(), b"{");
+        assert_eq!(fs::read(&published).unwrap(), adopted);
+        assert_eq!(fs::read(&import).unwrap(), import_bytes);
+        eprintln!(
+            "MEASURE signed_source_exit import_bytes={} adopted_bytes={}",
+            import_bytes.len(),
+            adopted.len()
+        );
+    }
+
+    #[test]
+    #[ignore = "drives the packaged sidecar; signed-package acceptance opts in"]
+    fn autosave_recovery_signed_package_recovery_write_denied_keeps_import() {
+        use std::os::unix::fs::PermissionsExt;
+        let fixture = Fixture::new();
+        let import = fixture.0.join("original-import.fig");
+        let import_bytes = b"user-import-bytes-must-stay".to_vec();
+        fs::write(&import, &import_bytes).unwrap();
+        let import_hash = sha256(&import_bytes);
+        let source = import.canonicalize().unwrap();
+        let recovery = fixture.0.join("recovery");
+        {
+            let mut sidecar = Sidecar::spawn(&recovery, None);
+            let wrote = sidecar.call(
+                "kept",
+                "recovery.write",
+                recovery_params(&source, "consistent", &import_hash),
+            );
+            assert!(wrote.get("error").is_none(), "{wrote}");
+            sidecar.close_ok();
+        }
+        let published = recovery.join("session-1.recovery.json");
+        let before = fs::read(&published).unwrap();
+        let mode = fs::metadata(&recovery).unwrap().permissions().mode();
+        let _restore = DirectoryMode {
+            path: recovery.clone(),
+            mode,
+        };
+        let mut readonly = fs::metadata(&recovery).unwrap().permissions();
+        readonly.set_mode(0o555);
+        fs::set_permissions(&recovery, readonly).unwrap();
+        {
+            let mut sidecar = Sidecar::spawn(&recovery, None);
+            let rejected = sidecar.call(
+                "denied",
+                "recovery.write",
+                recovery_params(&source, "must-not-land", &import_hash),
+            );
+            assert_eq!(rejected["error"]["code"], "IO_ERROR", "{rejected}");
+            assert_rejected(&rejected);
+            assert!(
+                rejected["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("original retained"),
+                "{rejected}"
+            );
+            sidecar.close_ok();
+        }
+        assert_eq!(fs::read(&published).unwrap(), before);
+        assert_eq!(fs::read(&import).unwrap(), import_bytes);
+        drop(_restore);
+        {
+            let mut sidecar = Sidecar::spawn(&recovery, None);
+            let read = sidecar.call("read", "recovery.read", json!({"recoveryId": "session-1"}));
+            assert_eq!(read["result"]["name"], "consistent", "{read}");
+            assert_eq!(read["result"]["document"]["name"], "consistent", "{read}");
+            sidecar.close_ok();
+        }
+        assert_eq!(fs::read(&import).unwrap(), import_bytes);
+        eprintln!(
+            "MEASURE signed_write_denied import_bytes={} published_bytes={}",
+            import_bytes.len(),
+            before.len()
+        );
+    }
+
+    #[test]
+    #[ignore = "drives the packaged sidecar; signed-package acceptance opts in"]
+    fn autosave_recovery_signed_package_failed_upgrade_keeps_prior_schema() {
+        let fixture = Fixture::new();
+        let database = fixture.db();
+        let recovery = fixture.0.join("recovery");
+        {
+            let mut sidecar = Sidecar::spawn(&recovery, Some(&database));
+            let created = sidecar.call(
+                "create",
+                "workspace.commit",
+                json!({"document": document("before-upgrade"), "expectedRevision": null, "mutationId": "signed-upgrade"}),
+            );
+            assert_eq!(created["result"]["revision"], 1, "{created}");
+            sidecar.close_ok();
+        }
+        sql_exec(&database, "CREATE TABLE assets_v6(blocked TEXT)");
+        sql_exec(&database, "PRAGMA user_version=5");
+        {
+            let mut sidecar = Sidecar::spawn(&recovery, Some(&database));
+            let health = sidecar.call("health", "health", json!({}));
+            assert_eq!(health["result"]["workspaceAvailable"], false, "{health}");
+            assert_eq!(
+                health["result"]["workspaceError"]["code"], "WORKSPACE_UNAVAILABLE",
+                "{health}"
+            );
+            let message = health["result"]["workspaceError"]["message"]
+                .as_str()
+                .unwrap();
+            assert!(message.contains("WORKSPACE_MIGRATION"), "{health}");
+            assert!(message.contains("retained"), "{health}");
+            assert!(!message.contains("saved"), "{health}");
+            sidecar.close_ok();
+        }
+        assert_eq!(sql_i64(&database, "PRAGMA user_version"), 5);
+        assert_eq!(sql_i64(&database, "SELECT count(*) FROM documents"), 1);
+        sql_exec(&database, "DROP TABLE assets_v6");
+        {
+            let mut sidecar = Sidecar::spawn(&recovery, Some(&database));
+            let health = sidecar.call("health", "health", json!({}));
+            assert_eq!(health["result"]["workspaceAvailable"], true, "{health}");
+            let opened = sidecar.call("open", "workspace.open", json!({"id": ID}));
+            assert_eq!(
+                opened["result"]["document"]["name"], "before-upgrade",
+                "{opened}"
+            );
+            assert_eq!(opened["result"]["revision"], 1, "{opened}");
+            sidecar.close_ok();
+        }
+        assert_eq!(
+            sql_i64(&database, "PRAGMA user_version"),
+            futureox_design_desktop_backend::workspace::SCHEMA_VERSION
+        );
+        eprintln!("MEASURE signed_upgrade reopened_revision=1 schema_retried=1");
+    }
+}

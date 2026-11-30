@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EXPECTED_RECOVERY_TESTS, RELEASE_FLOW, buildReport } from '../scripts/accept-autosave-recovery.mjs'
+import { SIGNED_PACKAGE_CASES, SIGNED_PACKAGE_GAPS } from '../scripts/signed-package-autosave.mjs'
 
 const completed = names => names.map(name => `test ${name} ... ok`).join('\n')
 
@@ -87,4 +88,56 @@ test('an unsigned release candidate with zero selected crash tests stays not run
   const report = buildReport({ candidateCrash: { identity: {}, cargo: { status: 0, stdout: 'running 0 tests' } } })
   assert.equal(report.faults.find(item => item.id === 'candidate_exit_during_save').status, 'not_run')
   assert.equal(report.releaseAcceptance, 'not_closed')
+})
+
+test('a verified linux sidecar reports each fault independently and leaves installer gaps not run', () => {
+  const report = buildReport({
+    cargo: { status: 0, stdout: completed(EXPECTED_RECOVERY_TESTS) },
+    signedPackage: {
+      verification: 'passed',
+      identity: { sourceCommit: 'a'.repeat(40), packageSha256: 'b'.repeat(64), formalRelease: false },
+      cargo: { status: 0, stdout: completed(SIGNED_PACKAGE_CASES.map(item => item.test)) },
+    },
+  })
+  assert.equal(report.signedLinuxPackageFaults, 'passed')
+  assert.equal(report.faults.find(item => item.id === 'signed_package_signature').status, 'passed')
+  for (const item of SIGNED_PACKAGE_CASES) {
+    assert.equal(report.faults.find(fault => fault.id === item.id).status, 'passed')
+    assert.equal(report.faults.find(fault => fault.id === item.id).scope, 'signed_linux_package_sidecar')
+  }
+  for (const gap of SIGNED_PACKAGE_GAPS) {
+    assert.equal(report.faults.find(item => item.id === gap.id).status, 'not_run')
+  }
+  assert.equal(report.releaseAcceptance, 'not_closed')
+  assert.equal(report.faults.find(item => item.id === 'install_release_package').status, 'not_run')
+  assert.equal(JSON.stringify(report).includes('File saved'), false)
+})
+
+test('one failed signed sidecar fault does not pass its siblings or close release acceptance', () => {
+  const [failed, ...rest] = SIGNED_PACKAGE_CASES
+  const report = buildReport({
+    cargo: { status: 0, stdout: completed(EXPECTED_RECOVERY_TESTS) },
+    signedPackage: {
+      verification: 'passed',
+      cargo: { status: 1, stdout: `${completed(rest.map(item => item.test))}\ntest ${failed.test} ... FAILED\n` },
+    },
+  })
+  assert.equal(report.faults.find(item => item.id === failed.id).status, 'failed')
+  for (const item of rest) assert.equal(report.faults.find(fault => fault.id === item.id).status, 'passed')
+  assert.equal(report.signedLinuxPackageFaults, 'failed')
+  assert.equal(report.releaseAcceptance, 'not_closed')
+})
+
+test('a rejected signature does not run sidecar faults and does not close release acceptance', () => {
+  const report = buildReport({
+    signedPackage: { verification: 'failed', reason: 'Signed package statement signature did not verify' },
+  })
+  assert.equal(report.faults.find(item => item.id === 'signed_package_signature').status, 'failed')
+  for (const item of SIGNED_PACKAGE_CASES) {
+    assert.equal(report.faults.find(fault => fault.id === item.id).status, 'not_run')
+  }
+  assert.equal(report.signedLinuxPackageFaults, 'failed')
+  assert.equal(report.releaseAcceptance, 'not_closed')
+  assert.equal(report.faults.find(item => item.id === 'macos_installer_autosave_fault').status, 'not_run')
+  assert.equal(report.faults.find(item => item.id === 'windows_installer_autosave_fault').status, 'not_run')
 })
