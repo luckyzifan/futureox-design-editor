@@ -1442,3 +1442,63 @@ fn outer_then_inner_matches_the_independent_gaussian() {
         "the inner shadow was dropped after the outer shadow"
     );
 }
+
+fn render_shifted(
+    doc: &Document,
+    width: u32,
+    height: u32,
+    zoom: f64,
+    x: f64,
+    y: f64,
+) -> Vec<u8> {
+    let mut options = render_options(doc, width, height, zoom, false);
+    options.view.x = x;
+    options.view.y = y;
+    let mut engine = Engine::new();
+    engine
+        .load_document(&serde_json::to_string(doc).unwrap())
+        .unwrap();
+    engine.render_unretained(&options).unwrap()
+}
+
+/// A display window must match that window of one analytic frame. Inner
+/// shadows used to keep only the silhouette, so the later box passes lost
+/// the spread that a full frame still had.
+#[test]
+fn partial_viewports_match_the_full_analytic_frame() {
+    let windows = [(0i32, 0i32), (64, 80), (160, 120), (256, 200), (384, 360)];
+    let mut failures = Vec::new();
+    for cell in cells() {
+        let doc = import_cell(&cell);
+        let full = render_shifted(&doc, 512, 512, 2., 0., 0.);
+        for (ox, oy) in windows {
+            let tile = render_shifted(&doc, 128, 128, 2., -f64::from(ox), -f64::from(oy));
+            let mut max = 0i32;
+            let mut count = 0usize;
+            for y in 0..128i32 {
+                for x in 0..128i32 {
+                    let full_i = (((oy + y) * 512 + (ox + x)) * 4) as usize;
+                    let tile_i = ((y * 128 + x) * 4) as usize;
+                    let mut delta = 0i32;
+                    for channel in 0..4 {
+                        delta = delta.max(
+                            (full[full_i + channel] as i32 - tile[tile_i + channel] as i32).abs(),
+                        );
+                    }
+                    if delta > 0 {
+                        count += 1;
+                        max = max.max(delta);
+                    }
+                }
+            }
+            println!("TILE\t{}\t{ox},{oy}\tmax={max}\tn={count}", cell.name);
+            if max > 0 {
+                failures.push((cell.name, ox, oy, max, count));
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "partial viewports left the full analytic frame: {failures:?}"
+    );
+}
