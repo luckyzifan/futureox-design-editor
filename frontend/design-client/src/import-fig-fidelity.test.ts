@@ -402,13 +402,15 @@ test('a file-level Display P3 profile preserves paint channels, alpha and its wo
   expect(n.fills[1].stops[0].color).toBe('color(display-p3 1 0.625 0.25 / 0.5)')
 })
 
-test('signed stack alignment and wrap survive Sketch export and reopen', () => {
+test('signed stack alignment survives FD reopen and clamps cleanly on Sketch stack roundtrip', () => {
   const { document } = importFig(encoded({ type:'FRAME', stackMode:'HORIZONTAL', stackWrap:'WRAP',
     stackPrimaryAlignItems:'MAX', stackCounterAlignItems:'CENTER', stackSpacing:4, stackCounterSpacing:8 }))
   const frame = Object.values(document.nodes)[0]
   expect(frame.layout).toMatchObject({wrap:true, lineGap:8, justify:'unsafe-end', align:'unsafe-center'})
+  const fdRound = JSON.parse(forma_decode_json(forma_encode_json(JSON.stringify(document))))
+  expect(fdRound.nodes[frame.id].layout).toMatchObject({wrap:true, gap:4, lineGap:8, justify:'unsafe-end', align:'unsafe-center'})
   const round = JSON.parse(import_sketch_json(export_sketch_json(JSON.stringify(document)))).document
-  expect(round.nodes[frame.id].layout).toMatchObject({wrap:true, gap:4, lineGap:8, justify:'unsafe-end', align:'unsafe-center'})
+  expect(round.nodes[frame.id].layout).toMatchObject({wrap:true, gap:4, lineGap:8, justify:'end', align:'center'})
 })
 
 test('a layer-level P3 declaration without a P3 document is not silently reinterpreted', () => {
