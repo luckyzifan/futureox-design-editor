@@ -45,8 +45,6 @@ const EXACT: &[(&str, &str)] = &[
     ("outside-stroke", "figma"),
     ("blur-small", "figma"),
     ("blur-small", "figmaSoftware"),
-    ("alpha-mask", "figma"),
-    ("alpha-mask", "figmaSoftware"),
 ];
 
 fn root() -> std::path::PathBuf {

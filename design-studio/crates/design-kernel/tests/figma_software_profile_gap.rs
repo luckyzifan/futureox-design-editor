@@ -33,20 +33,21 @@ fn pixel(image: &[u8], x: usize, y: usize, width: usize) -> &[u8] {
     &image[i..i + 4]
 }
 
-/// Quantizing the mask to UNORM 128 and blending again is the rejected result.
-/// The preserved export is one rounding of the exact one-half factor.
+/// Official WebGPU mode 29 weights opacity with round(opacity*65535). For 0.5
+/// that weight is 32768, and blue over white lands on 127. An exact one-half
+/// factor quantizes to 128, which is the Chrome UI PNG and not this contract.
 #[test]
-fn double_quantized_half_mask_is_one_code_below_the_reference_composite() {
+fn half_mask_byte_weight_matches_the_pinned_composite_not_the_exact_half() {
     let white = Pixel([1., 1., 1., 1.]);
     let blue = Pixel([0., 0., 1., 1.]);
-    let rejected = over(white, blue.opacity(128. / 255.), "normal")
+    let byte_weight = over(white, blue.opacity(128. / 255.), "normal")
         .rgba8_quantized()
         .straight_rgba8();
-    let accepted = over(white, blue.opacity(0.5), "normal")
+    let exact_half = over(white, blue.opacity(0.5), "normal")
         .rgba8_quantized()
         .straight_rgba8();
-    assert_eq!(rejected, [127, 127, 255, 255]);
-    assert_eq!(accepted, [128, 128, 255, 255]);
+    assert_eq!(byte_weight, [127, 127, 255, 255]);
+    assert_eq!(exact_half, [128, 128, 255, 255]);
 }
 
 /// Separable filtering of a two-and-two 0/255 split is 127. The export resolve
@@ -82,16 +83,15 @@ fn binary_two_and_two_split_uses_one_rounding_of_the_four_taps() {
 #[test]
 fn software_profile_matches_the_bit_exact_browser_references() {
     let (root, cases) = references();
-    // integer-rectangle and blur-small were already exact. alpha-mask became
-    // exact once the mask factor stopped taking a second UNORM rounding.
-    // The black fractional rectangle becomes exact once a 0/255 two-and-two
-    // split takes one rounding of the four taps. Colored edges, gradients,
-    // filters, glass, and texture stay outside this gate with no tolerance.
+    // integer-rectangle and blur-small were already exact. The black fractional
+    // rectangle becomes exact once a 0/255 two-and-two split takes one rounding
+    // of the four taps. The 50% alpha mask is a separate byte-weight contract.
+    // Colored edges, gradients, filters, glass, and texture stay outside this
+    // gate with no tolerance.
     for id in [
         "integer-rectangle",
         "fractional-rectangle",
         "blur-small",
-        "alpha-mask",
     ] {
         let case = cases.iter().find(|case| case["id"] == id).unwrap();
         let expected = image::open(root.join(case["reference"].as_str().unwrap()))
@@ -122,12 +122,12 @@ fn half_alpha_mask_stays_on_the_reference_code_at_integer_scales() {
         // pixel just inside the far edge stay on the 1x reference code.
         assert_eq!(
             pixel(&image, 48 * zoom as usize, 48 * zoom as usize, width),
-            &[128, 128, 255, 255],
+            &[127, 127, 255, 255],
             "center x{zoom}"
         );
         assert_eq!(
             pixel(&image, 79 * zoom as usize, 79 * zoom as usize, width),
-            &[128, 128, 255, 255],
+            &[127, 127, 255, 255],
             "inside far corner x{zoom}"
         );
         assert_eq!(pixel(&image, 0, 0, width), &[255, 255, 255, 255]);
