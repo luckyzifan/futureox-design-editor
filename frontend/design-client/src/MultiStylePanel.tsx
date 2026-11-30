@@ -1,4 +1,4 @@
-import { usePropertyText, stylePropertyLabel } from './property-interface-messages'
+import { usePropertyText, stylePropertyLabel, blendModeLabel } from './property-interface-messages'
 import type { Editor } from './engine'
 import { blendModes, paint, stroke, effect, type DesignNode, type Effect } from './model'
 import { propertyUnitReader, styleUnitDescription, type PropertyUnitReader } from './property-units'
@@ -74,7 +74,7 @@ export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnit
       {field !== 'effects' && <>
         {slot.kind === 'solid' && color(`${prefix}color`, `${title}颜色`)}
         {number(`${prefix}opacity`, `${title}不透明度 %`, 0, 100, false, true)}
-        {choice(`${prefix}blend`, `${title}混合模式`, blendModes.map(v => [v, v]))}
+        {choice(`${prefix}blend`, `${title}混合模式`, blendModes.map(v => [v, blendModeLabel(v, locale)]))}
         {['linear', 'radial', 'angular', 'diamond'].includes(slot.kind) && <>
           {number(`${prefix}angle`, `${title}渐变角度`, -360, 360)}
           {Array.from({ length: Math.max(...items.map(item => (styleValue(item, `${prefix}stops`) as unknown[]).length)) }, (_, i) => <div key={i}>

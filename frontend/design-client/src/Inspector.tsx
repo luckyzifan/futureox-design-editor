@@ -1,6 +1,6 @@
 import { clearStyleStack, type StyleField } from './style-stack'
 import { StylePropertyRow, useSketchStyleOptions } from './StylePropertyRow'
-import { usePropertyText, propertyOwnerLabel } from './property-interface-messages'
+import { usePropertyText, propertyOwnerLabel, blendModeLabel, booleanOperationLabel } from './property-interface-messages'
 import { RepeatPanel } from './RepeatPanel'
 import {BoardPanel} from './BoardPanel'
 import { AlignmentControls, FlipControls } from './AlignmentControls'
@@ -117,7 +117,7 @@ const effects: Record<Effect['kind'], string> = {
 }
 
 function VideoFillPreview({ video, image }: { video: string; image: string | undefined }) {
-  const { tr } = usePropertyText()
+  const { locale, tr } = usePropertyText()
   const [open, setOpen] = useState(false), [source, setSource] = useState<string>(), [failed, setFailed] = useState(false)
   useEffect(() => {
     setSource(undefined)
@@ -156,7 +156,7 @@ function PaintEditor({
   maxImagePixels: number
   channel?: 'fill' | 'stroke'
 }) {
-  const { tr } = usePropertyText()
+  const { locale, tr } = usePropertyText()
   const file = useRef<HTMLInputElement>(null), videoFile = useRef<HTMLInputElement>(null)
   const videoRead = useRef<AbortController | null>(null)
   const editor = useContext(PendingEditContext), mounted = useRef(true), latestPaint = useRef(p), imageRequest = useRef(0)
@@ -204,6 +204,25 @@ function PaintEditor({
     }
   }
   const paintOptions = <div className="field-grid">
+        <label className="labeled-select">{tr("填充类型")}<select
+          aria-label={tr("填充类型")}
+          value={p.video ? 'video' : p.kind}
+          onChange={event => {
+            const kind = event.target.value
+            if (kind === 'video') chooseVideo?.()
+            else onChange(kind === 'noise-image' ? { ...kernelNoiseFillPreset(), id: p.id, visible: p.visible }
+              : { ...stillPaint(p), kind: kind as Paint['kind'] })
+          }}
+        >
+          <option value="solid">{tr("纯色")}</option>
+          <option value="linear">{tr("线性渐变")}</option>
+          <option value="radial">{tr("径向渐变")}</option>
+          <option value="angular">{tr("角度渐变")}</option>
+          <option value="diamond">{tr("菱形渐变")}</option>
+          <option value="image">{tr("图片")}</option>
+          {(chooseVideo || p.video) && <option value="video" disabled={!chooseVideo}>{tr('视频')}</option>}
+          <option value="noise-image">{tr("噪声图片预设")}</option>
+        </select></label>
         {target ? null : <NumberField historyLabel="不透明度 %" diagnosticFamily={11} unit="percent"
           label={tr("不透明度 %")}
           value={p.opacity * 100}
@@ -211,15 +230,15 @@ function PaintEditor({
           max={100}
           onChange={(v) => onChange({ ...p, opacity: v / 100 })}
         />}
-        <select
+        <label className="labeled-select">{tr("混合模式")}<select
           aria-label={tr("填充混合模式")}
           value={p.blend}
           onChange={(e) => onChange({ ...p, blend: e.target.value as Blend })}
         >
           {blends.map((b) => (
-            <option key={b}>{b}</option>
+            <option key={b} value={b}>{blendModeLabel(b, locale)}</option>
           ))}
-        </select>
+        </select></label>
       </div>
   const paintOptionsLabel = tr(channel === 'fill' ? '填充选项' : '描边选项')
   const inline = figma && !!target && !!editor?.canEditSolidFill(target)
@@ -269,26 +288,6 @@ function PaintEditor({
         </> : <LoosePaintColor label={tr('颜色')} color={p.color} opacity={p.opacity} hex={hex} kind={p.kind} channel={channel} onKind={changeKind}
           onVideo={chooseVideo} isVideo={!!p.video}
           onChange={patch => onChange({ ...p, ...patch })} />}
-        <select
-          className="paint-kind-native"
-          aria-label={tr("填充类型")}
-          value={p.video ? 'video' : p.kind}
-          onChange={event => {
-            const kind = event.target.value
-            if (kind === 'video') chooseVideo?.()
-            else onChange(kind === 'noise-image' ? { ...kernelNoiseFillPreset(), id: p.id, visible: p.visible }
-              : { ...stillPaint(p), kind: kind as Paint['kind'] })
-          }}
-        >
-          <option value="solid">{tr("纯色")}</option>
-          <option value="linear">{tr("线性渐变")}</option>
-          <option value="radial">{tr("径向渐变")}</option>
-          <option value="angular">{tr("角度渐变")}</option>
-          <option value="diamond">{tr("菱形渐变")}</option>
-          <option value="image">{tr("图片")}</option>
-          {(chooseVideo || p.video) && <option value="video" disabled={!chooseVideo}>{tr('视频')}</option>}
-          <option value="noise-image">{tr("噪声图片预设")}</option>
-        </select>
       </div>
       {p.kind !== 'solid' && (
         <details>
@@ -557,7 +556,7 @@ const pencilCapChoices = [
   ['round', '端点圆形'],
 ] as const
 function PencilCapSection({ editor, cap }: { editor: Editor; cap: PencilCap }) {
-  const { tr } = usePropertyText()
+  const { locale, tr } = usePropertyText()
   return (
     <section className="pencil-cap-section">
       <h3>{tr('描边')}</h3>
@@ -1072,9 +1071,9 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 })
               }
             >
-              <option value="pass-through">{tr("穿透（Pass through）")}</option>
+              <option value="pass-through">{blendModeLabel('pass-through', locale)}</option>
               {blends.map((b) => (
-                <option key={b}>{b}</option>
+                <option key={b} value={b}>{blendModeLabel(b, locale)}</option>
               ))}
             </select>
           </label>
@@ -1153,7 +1152,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               <option value="compoundNonzero">{tr("复合路径（非零绕组）")}</option>
               <option value="compoundEvenodd">{tr("复合路径（奇偶规则）")}</option>
               {['union', 'subtract', 'intersect', 'exclude'].map((op) => (
-                <option key={op}>{op}</option>
+                <option key={op} value={op}>{booleanOperationLabel(op, locale)}</option>
               ))}
             </select>
             <p>{tr("在图层树选择原图形可继续修改；组合会重新计算。")}</p>
