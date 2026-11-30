@@ -443,11 +443,36 @@ fn opaque_color_endpoints(planes: &[[[u8; 4]; 4]; 4]) -> bool {
     })
 }
 
+/// Opaque grey or chromatic paint against a clear sample. Black and white
+/// already take the four-tap mean. A separable byte filter of any other solid
+/// is one code off the ordered sum used for official Figma curve exports.
+fn solid_clear_coverage(planes: &[[[u8; 4]; 4]; 4]) -> bool {
+    let mut color = None;
+    let mut clear = false;
+    for pixel in planes.iter().flatten() {
+        if *pixel == [0, 0, 0, 0] {
+            clear = true;
+            continue;
+        }
+        if pixel[3] != 255 {
+            return false;
+        }
+        if color.get_or_insert(*pixel) != pixel {
+            return false;
+        }
+    }
+    let Some(color) = color else {
+        return false;
+    };
+    clear && color.iter().any(|channel| *channel != 0 && *channel != 255)
+}
+
 /// Same four jitter planes and 2x source density, with byte-precision
 /// horizontal/vertical filtering and separately rounded UNORM blend terms.
 /// Certified solid coverage uses the exact spatial sum and jitter weights for
-/// colored pairs and pure black/white pairs. Other grey and material
-/// neighborhoods keep their byte arithmetic.
+/// colored pairs, pure black/white pairs, and an opaque grey or chromatic
+/// solid against a clear sample. Other grey and material neighborhoods keep
+/// their byte arithmetic.
 pub fn resolve_software_sample_planes_2x(
     samples: [&[u8]; 4], width: u32, height: u32, allow_color_coverage: bool,
 ) -> Vec<u8> {
@@ -465,10 +490,11 @@ pub fn resolve_software_sample_planes_2x(
                     premultiplied_bytes(samples[index], i).map(|v| v as u8)
                 })
             });
-            let coverage = allow_color_coverage && opaque_color_endpoints(&planes);
+            let color_pair = allow_color_coverage && opaque_color_endpoints(&planes);
+            let clear_solid = !color_pair && allow_color_coverage && solid_clear_coverage(&planes);
             let mut accumulated = [0_u8; 4];
             for (pass, pixels) in planes.into_iter().enumerate() {
-                if coverage {
+                if color_pair || clear_solid {
                     let source = pair_source(pixels.map(|pixel| pixel.map(u32::from)));
                     accumulated = accumulate_export(accumulated, source, pass + 1);
                     continue;
@@ -478,8 +504,13 @@ pub fn resolve_software_sample_planes_2x(
                     crate::software_raster::encode_unorm8((1.0_f64 / (pass + 1) as f64) as f32);
                 accumulated = crate::software_raster::blend_constant(accumulated, source, factor);
             }
+            let straight = if clear_solid {
+                straight_bytes(accumulated)
+            } else {
+                crate::software_raster::straight_rgba8(accumulated)
+            };
             let i = (y * width as usize + x) * 4;
-            out[i..i + 4].copy_from_slice(&crate::software_raster::straight_rgba8(accumulated));
+            out[i..i + 4].copy_from_slice(&straight);
         }
     }
     out

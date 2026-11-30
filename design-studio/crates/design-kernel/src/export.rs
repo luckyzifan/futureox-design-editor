@@ -2184,39 +2184,66 @@ mod tests {
     }
 
     #[test]
-    fn figma_software_region_matches_the_transparent_rounded_rectangle_export() {
+    fn figma_software_region_matches_the_figma_rounded_rectangle_export() {
         use sha2::{Digest, Sha256};
 
-        let doc = json!({
-            "schemaVersion": 7, "id": "d", "name": "Rounded rectangle",
-            "pages": [{"id": "p", "name": "Page", "background": "#F5F5F5", "children": ["r", "outside"]}],
-            "nodes": {
-                "r": {"id": "r", "kind": "rectangle", "width": 184, "height": 96,
-                    "transform": [1, 0, 0, 1, 100, 80], "radii": [12, 12, 12, 12],
-                    "fills": [{"kind": "solid", "color": "#D9D9D9"}]},
-                "outside": {"id": "outside", "kind": "rectangle", "width": 184, "height": 96,
-                    "transform": [1, 0, 0, 1, 100, 80],
-                    "fills": [{"kind": "solid", "color": "#FFFFFF"}]}
-            }
-        });
+        fn decode(png: &[u8]) -> image::RgbaImage {
+            image::load_from_memory(png).unwrap().into_rgba8()
+        }
+        fn digest(bytes: &[u8]) -> String {
+            Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
+        }
+        fn rounded(width: f64, height: f64, radius: f64) -> serde_json::Value {
+            json!({
+                "schemaVersion": 7, "id": "d", "name": "Rounded rectangle",
+                "pages": [{"id": "p", "name": "Page", "background": "#F5F5F5", "children": ["r", "outside"]}],
+                "nodes": {
+                    "r": {"id": "r", "kind": "rectangle", "width": width, "height": height,
+                        "transform": [1, 0, 0, 1, 100, 80], "radii": [radius, radius, radius, radius],
+                        "fills": [{"kind": "solid", "color": "#D9D9D9"}]},
+                    "outside": {"id": "outside", "kind": "rectangle", "width": width, "height": height,
+                        "transform": [1, 0, 0, 1, 100, 80],
+                        "fills": [{"kind": "solid", "color": "#FFFFFF"}]}
+                }
+            })
+        }
+        fn region(engine: &mut Engine, scale: f64, width: f64, height: f64, profile: RasterProfile) -> image::RgbaImage {
+            decode(&engine.render_region_png(&RegionRequest {
+                page_id: "p".into(),
+                scale,
+                node_ids: Some(vec!["r".into()]),
+                color_output: None,
+                raster_profile: Some(profile),
+                bounds: ExportBounds { x: 100., y: 80., width, height },
+            }).unwrap())
+        }
+
+        // Issue #1331: the layer inspector's software sampling of this
+        // 184×96 radius-12 #D9D9D9 rectangle differed from the ordered Figma
+        // sum on 39 pixels at 1× (37 on white, max alpha 1) and 89 at 2×
+        // (85 on white, max alpha 1). The old 1× digest was 5df57cd3….
         let mut engine = Engine::new();
-        engine.load_document(&doc.to_string()).unwrap();
-        let png = engine.render_region_png(&RegionRequest {
-            page_id: "p".into(),
-            scale: 1.,
-            node_ids: Some(vec!["r".into()]),
-            color_output: None,
-            raster_profile: Some(RasterProfile::FigmaSoftware),
-            bounds: ExportBounds { x: 100., y: 80., width: 184., height: 96. },
-        }).unwrap();
-        let image = image::load_from_memory(&png).unwrap().into_rgba8();
-        assert_eq!(image.dimensions(), (184, 96));
-        // Decoded RGBA8 of the opaque fill on a transparent Figma layer export.
-        let digest: String = Sha256::digest(image.as_raw())
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-        assert_eq!(digest,
-            "5df57cd348ab7b4b2c3888c296c9b9a5af6a61987e721a6a2543a98a44c121e2");
+        engine.load_document(&rounded(184., 96., 12.).to_string()).unwrap();
+        for (scale, hash) in [
+            (1., "8305cbc36227c585200d899cde37a155123968b85c4540bdbda76fa31009f8d6"),
+            (2., "ebee5dd6bc1468317a66182d1260ba00b7e123e21af736335dfd59b8d04a49d1"),
+        ] {
+            let figma = region(&mut engine, scale, 184., 96., RasterProfile::Figma);
+            let software = region(&mut engine, scale, 184., 96., RasterProfile::FigmaSoftware);
+            assert_eq!(figma.dimensions(), ((184. * scale) as u32, (96. * scale) as u32));
+            assert_eq!(software.as_raw(), figma.as_raw(), "scale {scale}");
+            assert_eq!(digest(software.as_raw()), hash, "scale {scale}");
+            let width = figma.width() as usize;
+            let mid = figma.height() as usize / 2;
+            assert_eq!(&software.as_raw()[(width / 2 + width * mid) * 4..][..4], &[217, 217, 217, 255]);
+        }
+        assert_eq!(&region(&mut engine, 1., 184., 96., RasterProfile::FigmaSoftware).as_raw()[(184 + 6) * 4..][..4], &[218, 218, 218, 191]);
+        let doubled = {
+            let mut engine = Engine::new();
+            engine.load_document(&rounded(368., 192., 24.).to_string()).unwrap();
+            region(&mut engine, 1., 368., 192., RasterProfile::Figma)
+        };
+        let scaled = region(&mut engine, 2., 184., 96., RasterProfile::Figma);
+        assert_eq!(scaled.as_raw(), doubled.as_raw(), "2x export must match the doubled 1x shape");
     }
 }
