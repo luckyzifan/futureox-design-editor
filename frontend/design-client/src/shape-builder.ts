@@ -1,77 +1,529 @@
 import { cloneValue } from './draft'
 import { geometry_json } from './generated/design-kernel/design_kernel'
-import { allParents, apply, bounds, inverse, worldMatrix } from './geometry'
-import { node, type DesignDocument, type DesignNode, type Network } from './model'
+import { allParents, apply, bounds, inverse, multiply, worldMatrix } from './geometry'
+import { imageUvTransform } from './image-crop'
+import { node, type DesignDocument, type DesignNode, type Matrix, type Network, type Paint } from './model'
+
+export const MAX_SHAPE_BUILDER_INPUTS = 64
 
 export type ShapeBuilderMode = 'merge' | 'erase'
-export interface ShapeBuilderRegion { id: string; sources: number[]; network: Network }
-export interface ShapeBuilderResponse { regions: ShapeBuilderRegion[]; networks: Network[] }
+
+export interface ShapeBuilderStyleSource {
+  node: number
+  stroke?: number
+  order: number
+}
+
+export interface ShapeBuilderRegion {
+  id: string
+  sources: number[]
+  styleSource?: ShapeBuilderStyleSource
+  bounds?: [number, number, number, number]
+  network: Network
+}
+
+export interface ShapeBuilderResponse {
+  regions: ShapeBuilderRegion[]
+  networks: Network[]
+  warnings?: string[]
+  imageSizes?: Record<string, [number, number]>
+  cacheId?: number
+  hitRegionIds?: string[]
+}
+
 export interface ShapeBuilderPreview {
-  ids: string[]; parent: string; position: number; nodes: DesignNode[]; regions: ShapeBuilderRegion[]
+  ids: string[]
+  parent: string
+  position: number
+  nodes: DesignNode[]
+  regions: ShapeBuilderRegion[]
+  warnings: string[]
+  imageSizes: Record<string, [number, number]>
+  cacheId?: number
   /** Revision-independent content fence also used inside atomic MCP batches. */
   fingerprint: string
 }
-const fail = (message: string): never => { throw new Error(message) }
+
+export class ShapeBuilderCancelledError extends Error {
+  constructor() {
+    super('Shape Builder session cancelled')
+    this.name = 'ShapeBuilderCancelledError'
+  }
+}
+
+export type ShapeBuilderTransport = (
+  payload: unknown,
+  signal: AbortSignal,
+) => Promise<ShapeBuilderResponse>
+
+function fail(message: string): never {
+  throw new Error(message)
+}
+
 function inputs(doc: DesignDocument, ids: string[]) {
-  if (!ids.length || ids.length > 16 || new Set(ids).size !== ids.length) fail('请选择 1–16 个不重复的闭合形状')
-  const parents = allParents(doc), parent = parents.get(ids[0])
-  if (!parent || ids.some(id => !doc.nodes[id] || parents.get(id) !== parent)) fail('形状构建需要同一容器中的图层')
-  const siblings = doc.nodes[parent!]?.children || doc.pages.find(p => p.id === parent)!.children
-  const ordered = [...ids].sort((a,b) => siblings.indexOf(a)-siblings.indexOf(b))
-  if (siblings.some(id => doc.nodes[id].mask)) fail('请先将蒙版内容转换为独立矢量')
+  if (!ids.length || ids.length > MAX_SHAPE_BUILDER_INPUTS || new Set(ids).size !== ids.length) {
+    fail('请选择 1–64 个不重复的形状')
+  }
+  const parents = allParents(doc)
+  const parent = parents.get(ids[0])
+  if (!parent || ids.some((id) => !doc.nodes[id] || parents.get(id) !== parent)) {
+    fail('形状构建需要同一容器中的图层')
+  }
+  const parentId: string = parent!
+  const siblings: string[] =
+    doc.nodes[parentId]?.children || doc.pages.find((p) => p.id === parentId)!.children
+  const ordered = [...ids].sort((a, b) => siblings.indexOf(a) - siblings.indexOf(b))
+  if (siblings.some((id: string) => doc.nodes[id]?.mask)) {
+    fail('请先将蒙版内容转换为独立矢量')
+  }
   for (const id of ordered) {
     const n = doc.nodes[id]
-    if (!['rectangle','ellipse','polygon','star','vector'].includes(n.kind) || n.children.length || n.booleanOperation || n.repeat || n.mask || n.maskType || (n as DesignNode & { vectorBrush?: unknown }).vectorBrush) fail('仅支持未蒙版的闭合形状；请先烘焙布尔或画笔路径')
-    if (n.strokes.some(s => s.visible && s.width > 0)) fail('请先将可见描边转换为轮廓')
-    if (n.pathOffset || n.effects.some(e => e.visible)) fail('请先烘焙路径偏移或效果')
-    if (n.fills.some(p => p.visible && p.kind !== 'solid') || !n.fills.some(p => p.visible)) fail('当前形状构建支持纯色填充')
+    if (
+      !['rectangle', 'ellipse', 'polygon', 'star', 'vector', 'line'].includes(n.kind) ||
+      n.children.length ||
+      n.booleanOperation ||
+      n.repeat ||
+      n.mask ||
+      n.maskType ||
+      (n as DesignNode & { vectorBrush?: unknown }).vectorBrush
+    ) {
+      fail('仅支持未蒙版的基础形状、直线或矢量路径；请先烘焙布尔或画笔路径')
+    }
+    const hasVisibleFill = n.fills.some((p) => p.visible && p.opacity > 0)
+    const hasVisibleStroke = n.strokes.some(
+      (s) => s.visible && s.width > 0 && s.paint.visible && s.paint.opacity > 0,
+    )
+    const isOpenCandidate = n.kind === 'line' || (n.kind === 'vector' && (!!n.network || !!n.vectorGeometry))
+    if (!hasVisibleFill && !hasVisibleStroke && !isOpenCandidate) {
+      fail('所选形状需要可见填充、可见描边或开放分割路径')
+    }
     let at: string | undefined = id
     while (at && doc.nodes[at]) {
       const ancestor: DesignNode = doc.nodes[at]
-      if (ancestor.locked || !ancestor.visible || ancestor.mask || (at !== id && (ancestor.clip || ancestor.instance || ancestor.repeat))) fail('锁定、隐藏、裁切或实例内容无法直接构建')
+      if (
+        ancestor.locked ||
+        !ancestor.visible ||
+        ancestor.mask ||
+        (at !== id && (ancestor.instance || ancestor.repeat))
+      ) {
+        fail('锁定、隐藏、蒙版或实例内容无法直接构建')
+      }
       at = parents.get(at)
     }
   }
-  const nodes = ordered.map(id => ({ ...doc.nodes[id], transform: worldMatrix(doc,id,parents) }))
-  const fingerprint = JSON.stringify({ parent, siblings, nodes, parentTransform: worldMatrix(doc,parent!,parents) })
-  return { ids: ordered, parent: parent!, position: Math.min(...ordered.map(id => siblings.indexOf(id))), nodes, fingerprint }
+  const nodes = ordered.map((id) => ({ ...doc.nodes[id], transform: worldMatrix(doc, id, parents) }))
+  const parentTransform = worldMatrix(doc, parentId, parents)
+  const fingerprint = JSON.stringify({ parent: parentId, siblings, nodes, parentTransform })
+  return {
+    ids: ordered,
+    parent: parentId,
+    position: Math.min(...ordered.map((id) => siblings.indexOf(id))),
+    nodes,
+    parentTransform,
+    fingerprint,
+  }
 }
-function kernel(nodes: DesignNode[], mode: 'partition' | ShapeBuilderMode, regionIds: string[] = []): ShapeBuilderResponse {
-  return JSON.parse(geometry_json(JSON.stringify({ operation: 'shape-builder', nodes, mode, regionIds }))) as ShapeBuilderResponse
+
+function kernel(
+  nodes: DesignNode[],
+  mode: 'partition' | ShapeBuilderMode,
+  regionIds: string[] = [],
+): ShapeBuilderResponse {
+  return JSON.parse(
+    geometry_json(JSON.stringify({ operation: 'shape-builder', nodes, mode, regionIds })),
+  ) as ShapeBuilderResponse
 }
-export function previewShapeBuilder(doc: DesignDocument, ids: string[]): ShapeBuilderPreview {
-  const prepared = inputs(doc,ids)
-  return { ...prepared, regions: kernel(prepared.nodes,'partition').regions }
+
+function linearAngleTransform(angleDeg: number): Matrix {
+  const rad = (angleDeg * Math.PI) / 180
+  const c = Math.cos(rad)
+  const s = Math.sin(rad)
+  const norm = Math.max(Math.abs(c) + Math.abs(s), 1e-12)
+  const a = c / norm
+  const b = s / norm
+  const ox = 0.5 - ((c + s) / norm) * 0.5
+  const oy = 0.5 - (-b + a) * 0.5
+  return inverse([a, -b, b, a, ox, oy])
 }
-/** Applies a complete region gesture to an isolated document draft. No history,
- * I/O, renderer or secondary mutation: callers own the single atomic commit. */
-export function applyShapeBuilder(doc: DesignDocument, preview: ShapeBuilderPreview, regionIds: string[], mode: ShapeBuilderMode): string[] {
-  const current = inputs(doc,preview.ids)
-  if (current.fingerprint !== preview.fingerprint) fail('形状构建预览已过期，请重新打开')
-  if (!['merge','erase'].includes(mode)) fail('未知形状构建操作')
+
+function remapPaintToTarget(
+  sourcePaint: Paint,
+  sourceNode: DesignNode,
+  targetWorldMatrix: Matrix,
+  targetWidth: number,
+  targetHeight: number,
+  naturalImageSize?: [number, number],
+): Paint {
+  const next = cloneValue(sourcePaint)
+  if (!next.visible || next.kind === 'solid') return next
+
+  const sw = Math.max(sourceNode.width, 1e-6)
+  const sh = Math.max(sourceNode.height, 1e-6)
+  const tw = Math.max(targetWidth, 1e-6)
+  const th = Math.max(targetHeight, 1e-6)
+
+  const sourceBox = multiply(sourceNode.transform, [sw, 0, 0, sh, 0, 0])
+  const targetBox = multiply(targetWorldMatrix, [tw, 0, 0, th, 0, 0])
+  const boxMap = multiply(inverse(targetBox), sourceBox)
+
+  let sourceUv: Matrix = [1, 0, 0, 1, 0, 0]
+  if (next.transform) {
+    sourceUv = next.transform
+  } else if (next.kind === 'linear') {
+    sourceUv = linearAngleTransform(next.angle)
+  } else if (next.kind === 'image' && next.fit !== 'stretch' && naturalImageSize) {
+    const [iw, ih] = naturalImageSize
+    if (iw > 0 && ih > 0) {
+      sourceUv = imageUvTransform(next, sw, sh, { width: iw, height: ih })
+    }
+  }
+  const composed = multiply(boxMap, sourceUv)
+  if (composed.every((v) => Number.isFinite(v) && Math.abs(v) <= 1e7)) {
+    next.transform = composed
+  }
+  return next
+}
+
+function resolveRegionStyle(region: ShapeBuilderRegion): ShapeBuilderStyleSource {
+  if (region.styleSource) return region.styleSource
+  const topNode = Math.max(...region.sources)
+  return { node: topNode, order: topNode }
+}
+
+function buildReplacements(
+  doc: DesignDocument,
+  current: ReturnType<typeof inputs>,
+  result: ShapeBuilderResponse,
+  regionIds: string[],
+  mode: ShapeBuilderMode,
+): string[] {
   const selected = new Set(regionIds)
-  if (!selected.size || selected.size !== regionIds.length || regionIds.some(id => !preview.regions.some(r => r.id === id))) fail('请选择有效区域')
-  const result = kernel(current.nodes,mode,regionIds)
-  const styles = result.regions.filter(r => !selected.has(r.id)).map(r => Math.max(...r.sources))
-  if (mode === 'merge') styles.push(Math.max(...result.regions.filter(r => selected.has(r.id)).flatMap(r => r.sources)))
-  const toParent = inverse(worldMatrix(doc,current.parent))
-  const replacements = result.networks.map((network,index) => {
-    const source = current.nodes[styles[index]], n = node('vector',0,0,1,1)
-    const transformed: Network = { ...network, vertices: network.vertices.map(v => ({ ...v, ...apply(toParent,v) })),
-      edges: network.edges.map(e => ({ ...e, ...(e.c1 ? {c1:apply(toParent,e.c1)} : {}), ...(e.c2 ? {c2:apply(toParent,e.c2)} : {}) })) }
-    const box = bounds([...transformed.vertices, ...transformed.edges.flatMap(e => [e.c1,e.c2].filter((p): p is NonNullable<typeof p> => !!p))])
-    n.name = mode === 'merge' && index === result.networks.length-1 ? '合并区域' : '构建区域'
-    n.width = Math.max(.01,box.width); n.height = Math.max(.01,box.height)
-    n.transform = [1,0,0,1,box.x,box.y]
-    const local = (p: {x:number;y:number}) => ({x:p.x-box.x,y:p.y-box.y})
-    n.network = { ...transformed, vertices: transformed.vertices.map(v => ({ ...v,...local(v) })), edges: transformed.edges.map(e => ({ ...e,...(e.c1?{c1:local(e.c1)}:{}),...(e.c2?{c2:local(e.c2)}:{}) })) }
-    n.fills = cloneValue(source.fills); n.strokes = []; n.opacity = source.opacity; n.blend = source.blend
+  const styles = result.regions
+    .filter((r) => !selected.has(r.id))
+    .map((r) => resolveRegionStyle(r))
+  if (mode === 'merge') {
+    const chosenStyles = result.regions
+      .filter((r) => selected.has(r.id))
+      .map((r) => resolveRegionStyle(r))
+    const winner = chosenStyles.reduce((best, item) => (item.order >= best.order ? item : best))
+    styles.push(winner)
+  }
+
+  const parentWorld = current.parentTransform
+  const toParent = inverse(parentWorld)
+  const imageSizes = result.imageSizes ?? {}
+  let requiresSchema4 = false
+
+  const replacements = result.networks.map((network, index) => {
+    const style = styles[index]
+    const source = current.nodes[style.node]
+    const n = node('vector', 0, 0, 1, 1)
+    const transformed: Network = {
+      ...network,
+      vertices: network.vertices.map((v) => ({ ...v, ...apply(toParent, v) })),
+      edges: network.edges.map((e) => ({
+        ...e,
+        ...(e.c1 ? { c1: apply(toParent, e.c1) } : {}),
+        ...(e.c2 ? { c2: apply(toParent, e.c2) } : {}),
+      })),
+    }
+    const box = bounds([
+      ...transformed.vertices,
+      ...transformed.edges.flatMap((e) =>
+        [e.c1, e.c2].filter((p): p is NonNullable<typeof p> => !!p),
+      ),
+    ])
+    n.name = mode === 'merge' && index === result.networks.length - 1 ? '合并区域' : '构建区域'
+    n.width = Math.max(0.01, box.width)
+    n.height = Math.max(0.01, box.height)
+    n.transform = [1, 0, 0, 1, box.x, box.y]
+    const local = (p: { x: number; y: number }) => ({ x: p.x - box.x, y: p.y - box.y })
+    n.network = {
+      ...transformed,
+      vertices: transformed.vertices.map((v) => ({ ...v, ...local(v) })),
+      edges: transformed.edges.map((e) => ({
+        ...e,
+        ...(e.c1 ? { c1: local(e.c1) } : {}),
+        ...(e.c2 ? { c2: local(e.c2) } : {}),
+      })),
+    }
+
+    const targetWorld = multiply(parentWorld, n.transform)
+    if (style.stroke !== undefined && source.strokes[style.stroke]) {
+      const strokePaint = source.strokes[style.stroke].paint
+      const size = imageSizes[`s:${style.node}:${style.stroke}`]
+      n.fills = [remapPaintToTarget(strokePaint, source, targetWorld, n.width, n.height, size)]
+    } else {
+      n.fills = source.fills.map((fill, fillIdx) =>
+        remapPaintToTarget(
+          fill,
+          source,
+          targetWorld,
+          n.width,
+          n.height,
+          imageSizes[`f:${style.node}:${fillIdx}`],
+        ),
+      )
+    }
+    if (
+      n.fills.some(
+        (p) => p.transform != null || p.kind === 'angular' || p.kind === 'diamond',
+      )
+    ) {
+      requiresSchema4 = true
+    }
+    n.strokes = []
+    n.effects = []
+    n.opacity = source.opacity
+    n.blend = source.blend
     return n
   })
-  const siblings = doc.nodes[current.parent]?.children || doc.pages.find(p => p.id === current.parent)!.children
-  const keep = siblings.filter(id => !current.ids.includes(id)); keep.splice(current.position,0,...replacements.map(n => n.id))
-  siblings.splice(0,siblings.length,...keep)
+
+  if (requiresSchema4 && doc.schemaVersion < 4) {
+    doc.schemaVersion = 4
+  }
+
+  const siblings =
+    doc.nodes[current.parent]?.children || doc.pages.find((p) => p.id === current.parent)!.children
+  const keep = siblings.filter((id) => !current.ids.includes(id))
+  keep.splice(current.position, 0, ...replacements.map((n) => n.id))
+  siblings.splice(0, siblings.length, ...keep)
   for (const id of current.ids) delete doc.nodes[id]
   for (const n of replacements) doc.nodes[n.id] = n
-  return replacements.map(n => n.id)
+  return replacements.map((n) => n.id)
+}
+
+export function previewShapeBuilder(doc: DesignDocument, ids: string[]): ShapeBuilderPreview {
+  const prepared = inputs(doc, ids)
+  const response = kernel(prepared.nodes, 'partition')
+  return {
+    ids: prepared.ids,
+    parent: prepared.parent,
+    position: prepared.position,
+    nodes: prepared.nodes,
+    fingerprint: prepared.fingerprint,
+    regions: response.regions,
+    warnings: response.warnings ?? [],
+    imageSizes: response.imageSizes ?? {},
+    cacheId: response.cacheId,
+  }
+}
+
+/** Applies a complete region gesture to an isolated document draft. No history,
+ * I/O, renderer or secondary mutation: callers own the single atomic commit. */
+export function applyShapeBuilder(
+  doc: DesignDocument,
+  preview: ShapeBuilderPreview,
+  regionIds: string[],
+  mode: ShapeBuilderMode,
+): string[] {
+  const current = inputs(doc, preview.ids)
+  if (current.fingerprint !== preview.fingerprint) fail('形状构建预览已过期，请重新打开')
+  if (!['merge', 'erase'].includes(mode)) fail('未知形状构建操作')
+  const selected = new Set(regionIds)
+  if (
+    !selected.size ||
+    selected.size !== regionIds.length ||
+    regionIds.some((id) => !preview.regions.some((r) => r.id === id))
+  ) {
+    fail('请选择有效区域')
+  }
+  const result = kernel(current.nodes, mode, regionIds)
+  return buildReplacements(doc, current, result, regionIds, mode)
+}
+
+function canUseGeometryWorker(): boolean {
+  return (
+    typeof Worker === 'function' &&
+    typeof window !== 'undefined' &&
+    !/jsdom/i.test(window.navigator?.userAgent ?? '')
+  )
+}
+
+const defaultTransport: ShapeBuilderTransport = (payload, signal) => {
+  if (signal.aborted) return Promise.reject(new ShapeBuilderCancelledError())
+  if (canUseGeometryWorker()) {
+    return new Promise<ShapeBuilderResponse>((resolve, reject) => {
+      const worker = new Worker(new URL('./kernel/geometry-worker.ts', import.meta.url), {
+        type: 'module',
+      })
+      let settled = false
+      const cleanup = () => {
+        clearTimeout(timer)
+        signal.removeEventListener('abort', onAbort)
+        worker.onmessage = null
+        worker.onerror = null
+        worker.terminate()
+      }
+      const finish = (fn: () => void) => {
+        if (settled) return
+        settled = true
+        cleanup()
+        fn()
+      }
+      const onAbort = () => finish(() => reject(new ShapeBuilderCancelledError()))
+      signal.addEventListener('abort', onAbort, { once: true })
+      const timer = setTimeout(() => {
+        finish(() => reject(new Error('形状构建计算超时，原图层已保留')))
+      }, 15_000)
+      worker.onmessage = (event) => {
+        if (event.data?.error) finish(() => reject(new Error(String(event.data.error))))
+        else finish(() => resolve(event.data.results as ShapeBuilderResponse))
+      }
+      worker.onerror = (event) => {
+        finish(() => reject(new Error(event.message || '形状构建后台线程异常')))
+      }
+      try {
+        worker.postMessage(payload)
+      } catch (error) {
+        finish(() => reject(error))
+      }
+    })
+  }
+  return new Promise<ShapeBuilderResponse>((resolve, reject) => {
+    queueMicrotask(() => {
+      if (signal.aborted) {
+        reject(new ShapeBuilderCancelledError())
+        return
+      }
+      try {
+        const parsed = JSON.parse(geometry_json(JSON.stringify(payload))) as ShapeBuilderResponse
+        if (signal.aborted) {
+          reject(new ShapeBuilderCancelledError())
+          return
+        }
+        resolve(parsed)
+      } catch (error) {
+        reject(error)
+      }
+    })
+  })
+}
+
+export interface ShapeBuilderSessionStats {
+  uiStalls: number
+  maxMainThreadStepMs: number
+  cancelledRequests: number
+  completedRequests: number
+}
+
+export interface ShapeBuilderSession {
+  preview(doc: DesignDocument, ids: string[]): Promise<ShapeBuilderPreview>
+  apply(
+    doc: DesignDocument,
+    preview: ShapeBuilderPreview,
+    regionIds: string[],
+    mode: ShapeBuilderMode,
+  ): Promise<{ doc: DesignDocument; ids: string[] }>
+  cancel(): void
+  dispose(): void
+  readonly stats: ShapeBuilderSessionStats
+}
+
+/** Cancellable Shape Builder session. Superseding or cancelling a request
+ * aborts any in-flight Worker immediately and prevents stale completions. */
+export function createShapeBuilderSession(
+  transport: ShapeBuilderTransport = defaultTransport,
+): ShapeBuilderSession {
+  let activeController: AbortController | null = null
+  let sequence = 0
+  let disposed = false
+  const stats: ShapeBuilderSessionStats = {
+    uiStalls: 0,
+    maxMainThreadStepMs: 0,
+    cancelledRequests: 0,
+    completedRequests: 0,
+  }
+
+  const recordStep = (startMs: number) => {
+    const elapsed = performance.now() - startMs
+    if (elapsed > stats.maxMainThreadStepMs) stats.maxMainThreadStepMs = elapsed
+    // G2 UI stall threshold: continuous main-thread blocking >= 100ms during active session.
+    if (elapsed >= 100) stats.uiStalls += 1
+  }
+
+  const nextTicket = () => {
+    if (activeController) {
+      activeController.abort()
+      stats.cancelledRequests += 1
+    }
+    const controller = new AbortController()
+    activeController = controller
+    const id = ++sequence
+    return { id, controller }
+  }
+
+  return {
+    stats,
+    cancel() {
+      if (activeController) {
+        activeController.abort()
+        activeController = null
+        stats.cancelledRequests += 1
+      }
+      sequence += 1
+    },
+    dispose() {
+      disposed = true
+      this.cancel()
+    },
+    async preview(doc, ids) {
+      if (disposed) throw new ShapeBuilderCancelledError()
+      const { id, controller } = nextTicket()
+      const t0 = performance.now()
+      const prepared = inputs(doc, ids)
+      recordStep(t0)
+      const response = await transport(
+        { operation: 'shape-builder', nodes: prepared.nodes, mode: 'partition', regionIds: [] },
+        controller.signal,
+      )
+      if (disposed || id !== sequence || controller.signal.aborted) {
+        throw new ShapeBuilderCancelledError()
+      }
+      if (activeController === controller) activeController = null
+      stats.completedRequests += 1
+      return {
+        ids: prepared.ids,
+        parent: prepared.parent,
+        position: prepared.position,
+        nodes: prepared.nodes,
+        fingerprint: prepared.fingerprint,
+        regions: response.regions,
+        warnings: response.warnings ?? [],
+        imageSizes: response.imageSizes ?? {},
+        cacheId: response.cacheId,
+      }
+    },
+    async apply(doc, preview, regionIds, mode) {
+      if (disposed) throw new ShapeBuilderCancelledError()
+      const { id, controller } = nextTicket()
+      const t0 = performance.now()
+      const current = inputs(doc, preview.ids)
+      if (current.fingerprint !== preview.fingerprint) fail('形状构建预览已过期，请重新打开')
+      if (!['merge', 'erase'].includes(mode)) fail('未知形状构建操作')
+      const selected = new Set(regionIds)
+      if (
+        !selected.size ||
+        selected.size !== regionIds.length ||
+        regionIds.some((rid) => !preview.regions.some((r) => r.id === rid))
+      ) {
+        fail('请选择有效区域')
+      }
+      recordStep(t0)
+      const response = await transport(
+        { operation: 'shape-builder', nodes: current.nodes, mode, regionIds },
+        controller.signal,
+      )
+      if (disposed || id !== sequence || controller.signal.aborted) {
+        throw new ShapeBuilderCancelledError()
+      }
+      if (activeController === controller) activeController = null
+      const t1 = performance.now()
+      const nextDoc = cloneValue(doc)
+      const created = buildReplacements(nextDoc, current, response, regionIds, mode)
+      recordStep(t1)
+      stats.completedRequests += 1
+      return { doc: nextDoc, ids: created }
+    },
+  }
 }

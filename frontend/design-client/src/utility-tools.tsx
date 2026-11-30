@@ -22,6 +22,7 @@ export const utilityToolNames: Partial<Record<Tool, string>> = {
   'text-path': '路径文本',
   'offset-path': '偏移路径',
   'paint-bucket': '油漆桶',
+  'shape-builder': '形状构建器',
   comments: '评论',
   annotate: '标注',
   measure: '测量',

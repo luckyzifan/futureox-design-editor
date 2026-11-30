@@ -30,6 +30,7 @@ export const TOOL_COMMANDS: ToolCommand[] = [
   { id: 'set-tool-pencil', label: '铅笔', category: 'vector', tool: 'pencil', shortcut: 'N' },
   { id: 'set-tool-brush', label: '画笔', category: 'vector', tool: 'brush', shortcut: 'B' },
   { id: 'set-tool-marker', label: '马克笔', category: 'vector', tool: 'marker' },
+  { id: 'set-tool-shape-builder', label: '形状构建器', category: 'vector', tool: 'shape-builder' },
   { id: 'set-tool-eraser', tool: 'eraser', label: '橡皮', category: 'utility', shortcut: 'E' },
   { id: 'set-tool-scale', label: '缩放', category: 'utility', tool: 'scale', shortcut: 'K' },
   { id: 'set-tool-slice', label: '切片', category: 'utility', tool: 'slice', shortcut:'S' },
@@ -92,6 +93,7 @@ export function unavailableReason(commandId: string, locale: InterfaceLocale = '
 
 /** Explicit presentation lookup, independent of command/shortcut dispatch and authored node names. */
 const englishToolLabels: Readonly<Record<string, string>> = {
+  'set-tool-shape-builder': 'Shape builder',
   'set-tool-default': 'Move', 'set-tool-hand': 'Hand', 'set-tool-zoom': 'Zoom area', 'set-tool-frame': 'Frame', 'set-tool-graphic': 'Graphic',
   'set-tool-section': 'Section', 'set-tool-rectangle': 'Rectangle', 'set-tool-ellipse': 'Ellipse',
   'set-tool-regular-polygon': 'Polygon', 'set-tool-star': 'Star', 'set-tool-line': 'Line', 'set-tool-arrow': 'Arrow',

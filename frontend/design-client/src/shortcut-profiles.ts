@@ -77,6 +77,9 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
     tools.delete('set-tool-brush')
     tools.set('set-tool-code-block', 'B')
   }
+  if (profile === 'figma-like' && uiMode !== 'sketch' && figmaDraw) {
+    tools.set('set-tool-shape-builder', 'M')
+  }
   if (uiMode === 'sketch') for (const command of sketchBooleanCommandIds) {
     const { letter } = sketchBooleanCommands[command]
     bindings.push({ command, combo: `Mod+Alt+${letter}`, physicalCode: `Key${letter}` })

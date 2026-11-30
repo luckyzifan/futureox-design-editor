@@ -169,6 +169,7 @@ import { usePrototypeTab } from './prototype-chrome'
 import { authorSketchHotspot, isSketchHotspot } from './sketch-hotspot'
 import { canvasLayerFeedback } from './canvas-layer-feedback'
 import { CanvasOutlines, createOutlineScene, outlineHits } from './CanvasOutlines'
+import { ShapeBuilderCanvasOverlay } from './ShapeBuilderCanvasOverlay'
 type TextEditEntry = { id: string; session: number; page: string; token: number }
 type GradientStopKeyboardTarget = { nodeId: string; paintId: string; index: number; session: number; page: string; revision: number }
 type CanvasHandleTap = {
@@ -2643,7 +2644,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     if (e.button === 1 || space.current || s.tool === 'hand') { dragKind = 'pan'; setPanning(true); editor.hoverLayer(null, 'canvas') }
     else if (kind === 'marquee') { ids = []; setRubber({ ...p, width: 0, height: 0 }) }
     else if(!kind&&s.tool==='zoom'){dragKind='zoom';setRubber({...p,width:0,height:0})}
-    else if (!kind && !['select', 'multiselect', 'scale', 'vector', 'width'].includes(s.tool)) {
+    else if (!kind && !['select', 'multiselect', 'scale', 'vector', 'width', 'shape-builder'].includes(s.tool)) {
       dragKind = 'create'
       ids = []
       setRubber({ ...p, width: 0, height: 0 })
@@ -4280,6 +4281,9 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         view={displayView} requestedView={state.view} size={size} visible={!!editPreviewVisible} inputAt={editInputAt.current}/>}
       {editPreviewVisible && <span className="canvas-edit-status" role="status">{chromeCopy.editPreviewRefining}</span>}
       {outlineScene && <CanvasOutlines source={outlineScene} view={displayView} size={size} selected={selection} />}
+      {state.tool === 'shape-builder' && !nativeSource && !openingSource && (
+        <ShapeBuilderCanvasOverlay editor={editor} view={displayView} size={size} spaceHeld={panning} />
+      )}
       {['pencil', 'brush', 'marker', 'washi-tape'].includes(state.tool) && (
         <div
           className="pencil-controls"
