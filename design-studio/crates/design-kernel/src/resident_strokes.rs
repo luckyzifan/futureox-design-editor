@@ -18,12 +18,16 @@ impl ResidentStrokes {
     pub(crate) fn stats(&self)->serde_json::Value {serde_json::json!({"bytes":self.bytes,"entries":self.entries.len(),"hits":self.hits,"builds":self.builds})}
     pub(crate) fn clear(&mut self){self.entries.clear();self.order.clear();self.bytes=0;}
     pub(crate) fn get(&mut self,paths:&crate::path::SharedPaths,stroke:&Stroke,flat:f64,expansion:f64)->Result<Arc<Vec<Contour>>,String>{
+        self.get_with_network(paths, None, stroke, flat, expansion)
+    }
+    pub(crate) fn get_with_network(&mut self,paths:&crate::path::SharedPaths,network:Option<&crate::scene::Network>,stroke:&Stroke,flat:f64,expansion:f64)->Result<Arc<Vec<Contour>>,String>{
+        let zero_seam = network.is_some_and(crate::stroke::has_zero_seam_edge);
         // Exhaustive destructuring requires revisiting this proof when Stroke
         // gains a field. Material/id/visibility do not enter stroke::expand.
         let Stroke {paint:_,id:_,visible:_,width,align,cap,join,miter_limit,dash,dash_offset,center_dashes,width_profile,start_marker,end_marker}=stroke;
         let style={
             let _span = crate::drag_profile::Span::stroke_style_key();
-            serde_json::to_vec(&(width.to_bits(),align,cap,join,miter_limit.to_bits(),dash,dash_offset.to_bits(),center_dashes,start_marker,end_marker,
+            serde_json::to_vec(&(zero_seam,width.to_bits(),align,cap,join,miter_limit.to_bits(),dash,dash_offset.to_bits(),center_dashes,start_marker,end_marker,
                 width_profile.iter().map(|p|[p.position.to_bits(),p.left.to_bits(),p.right.to_bits()]).collect::<Vec<_>>())).map_err(|e|e.to_string())?
         };
         let key=Key{owner:Arc::as_ptr(paths) as usize,flat:flat.to_bits(),expansion:expansion.to_bits(),style:style.into()};
@@ -38,8 +42,14 @@ impl ResidentStrokes {
         self.builds+=1;
         let contours={
             let _span = crate::drag_profile::Span::stroke_expand();
-            let local=paths.pair().1.flatten(Transform::default(),flat)?;
-            Arc::new(crate::stroke::expand(&local,stroke,expansion,0.)?)
+            if let Some(net) = network.filter(|_| zero_seam)
+                && let Some(expanded) = crate::stroke::expand_network_with_zero_seams(net, stroke, flat, expansion, 0.)?
+            {
+                Arc::new(expanded)
+            } else {
+                let local=paths.pair().1.flatten(Transform::default(),flat)?;
+                Arc::new(crate::stroke::expand(&local,stroke,expansion,0.)?)
+            }
         };
         let bytes=contours.capacity()*std::mem::size_of::<Contour>()+
             contours.iter().map(|c|c.points.capacity()*std::mem::size_of::<crate::math::Point>()).sum::<usize>()+

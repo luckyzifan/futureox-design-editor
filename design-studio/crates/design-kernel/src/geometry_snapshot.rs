@@ -311,7 +311,18 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
             stroke_program_bounds.push(Rect::default());
             continue;
         }
-        let local=local_strokes.get(&paths[id],s,(0.125/scale).min(1.),0.125/scale)?;
+        let stroke_tol = if compatible {
+            0.0009765625 / scale
+        } else {
+            0.125 / scale
+        };
+        let local = local_strokes.get_with_network(
+            &paths[id],
+            n.network.as_deref(),
+            s,
+            stroke_tol.min(1.),
+            stroke_tol,
+        )?;
         let mut outline = {
             let _span = crate::drag_profile::Span::stroke_transform();
             let mut outline = (*local).clone();

@@ -22,9 +22,63 @@ import {residentFrameMessage} from './gpu/resident-frame'
 import { recordRenderProfile } from './render-profile'
 import { connectNativePreparation } from './native-preparation'
 import { currentPreparedDocumentJson } from '../prepared-document'
+import { figReceipt } from '../fig-document'
 import { interactionDocumentSource } from './interaction-document-source'
 import { isZoomSourceHaloAdmission } from './zoom-source-preview'
 import { sourceRenderSnapshot, type SourceRenderSnapshot } from './source-render-snapshot'
+
+function figmaExportPngProfile(
+  document: DesignDocument,
+  options: KernelOptions,
+  png: boolean,
+): 'figma' | undefined {
+  if (
+    !png ||
+    options.exportFormat ||
+    !options.exportRegion ||
+    options.rasterProfile ||
+    document.colorManagement ||
+    (document.rasterProfile && document.rasterProfile !== 'analytic') ||
+    figReceipt(document)?.source !== 'figma'
+  ) {
+    return undefined
+  }
+  const scale = options.exportRegion.scale
+  if (
+    !(scale <= 64) ||
+    options.width > 8192 ||
+    options.height > 8192 ||
+    options.width * options.height > 8_388_608
+  ) {
+    return undefined
+  }
+  const metadata = document.designSystem?.sketchContainers?.nodeMetadata as
+    | Record<string, { bindings?: Record<string, string> }>
+    | undefined
+  const hasSketchBinding = (id: string) => {
+    const node = document.nodes[id]
+    if (!node) return false
+    return (
+      Object.keys(node.bindings ?? {}).some((key) => key.startsWith('sketch')) ||
+      Object.keys(metadata?.[id]?.bindings ?? {}).some((key) => key.startsWith('sketch'))
+    )
+  }
+  const roots =
+    options.exportRegion.nodeIds ??
+    document.pages.find((page) => page.id === options.pageId)?.children ??
+    []
+  const pending = [...roots]
+  const seen = new Set<string>()
+  while (pending.length) {
+    const id = pending.pop()!
+    if (seen.has(id)) continue
+    seen.add(id)
+    if (hasSketchBinding(id)) return undefined
+    const node = document.nodes[id]
+    if (node) pending.push(...node.children)
+  }
+  return 'figma'
+}
 
 // The immutable preload bridge is installed before this module evaluates.
 // Neither localStorage nor a render request can relax this launch policy.
@@ -1009,6 +1063,7 @@ export class KernelClient {
               ...options,
               rasterProfile:
                 options.rasterProfile ||
+                figmaExportPngProfile(document, options, png) ||
                 document.rasterProfile ||
                 (document.colorManagement ? 'figma' : 'analytic'),
             },

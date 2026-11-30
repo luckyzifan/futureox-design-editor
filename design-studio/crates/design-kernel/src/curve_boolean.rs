@@ -437,6 +437,111 @@ fn stroke_operand(node: &Node) -> Result<Option<Path>, String> {
     Ok((!outline.commands.is_empty()).then_some(outline))
 }
 
+fn operand_zero_seams(network: &Network, transform: Transform) -> Vec<Point> {
+    if !crate::stroke::has_zero_seam_edge(network) {
+        return Vec::new();
+    }
+    let vertices: std::collections::HashMap<&str, Point> = network
+        .vertices
+        .iter()
+        .map(|v| (v.id.as_str(), v.point()))
+        .collect();
+    let mut degree: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for e in &network.edges {
+        *degree.entry(e.from.as_str()).or_default() += 1;
+        *degree.entry(e.to.as_str()).or_default() += 1;
+    }
+    let mut seams = Vec::new();
+    for e in &network.edges {
+        if e.from != e.to
+            && e.c1.is_none()
+            && e.c2.is_none()
+            && degree.get(e.from.as_str()) == Some(&2)
+            && degree.get(e.to.as_str()) == Some(&2)
+            && let Some((a, b)) = vertices
+                .get(e.from.as_str())
+                .zip(vertices.get(e.to.as_str()))
+            && *a == *b
+        {
+            seams.push(transform.point(*a));
+        }
+    }
+    seams
+}
+
+fn preserve_zero_seams(g: &mut Network, seams: &[Point]) {
+    if seams.is_empty() {
+        return;
+    }
+    for seam in seams {
+        if g.vertices.len() >= 10000 || g.edges.len() >= 20000 {
+            break;
+        }
+        let Some(vi) = g
+            .vertices
+            .iter()
+            .position(|v| (v.point() - *seam).length() <= 1e-3)
+        else {
+            continue;
+        };
+        let vid = g.vertices[vi].id.clone();
+        let vp = g.vertices[vi].point();
+        let mut incident = Vec::new();
+        for (ei, e) in g.edges.iter().enumerate() {
+            if e.from == vid {
+                incident.push((ei, false));
+            }
+            if e.to == vid {
+                incident.push((ei, true));
+            }
+        }
+        if incident.len() != 2 || incident[0].0 == incident[1].0 {
+            continue;
+        }
+        let already_zero = incident.iter().any(|&(ei, _)| {
+            let e = &g.edges[ei];
+            e.c1.is_none()
+                && e.c2.is_none()
+                && g.vertices
+                    .iter()
+                    .find(|v| v.id == e.from)
+                    .zip(g.vertices.iter().find(|v| v.id == e.to))
+                    .is_some_and(|(a, b)| a.point() == b.point())
+        });
+        if already_zero {
+            continue;
+        }
+        let mut next_v = g.vertices.len();
+        while g.vertices.iter().any(|v| v.id == next_v.to_string()) {
+            next_v += 1;
+        }
+        let dup_id = next_v.to_string();
+        let mut next_e = g.edges.len();
+        while g.edges.iter().any(|e| e.id == next_e.to_string()) {
+            next_e += 1;
+        }
+        let edge_id = next_e.to_string();
+        g.vertices.push(Vertex {
+            id: dup_id.clone(),
+            x: vp.x,
+            y: vp.y,
+        });
+        let (rewire_ei, rewire_to) = incident[1];
+        if rewire_to {
+            g.edges[rewire_ei].to = dup_id.clone();
+        } else {
+            g.edges[rewire_ei].from = dup_id.clone();
+        }
+        g.edges.push(Edge {
+            id: edge_id,
+            from: vid,
+            to: dup_id,
+            c1: None,
+            c2: None,
+        });
+    }
+}
+
 fn identical_operands(inputs: &[(Path, Transform, bool)]) -> bool {
     let Some((path, transform, even)) = inputs.first() else { return false };
     inputs.iter().skip(1).all(|(next, pose, rule)| next == path && pose == transform && rule == even)
@@ -464,6 +569,16 @@ fn resolve_with_cache(doc: &mut Document, cache: &mut crate::curve_boolean_cache
             // centerlines of its operands with the parent's stroke. Open
             // paths contribute no fill area to the Boolean clipper.
             let keep_open_strokes = op == Operation::Union && node.kind == "vector" && !node.strokes.is_empty() && !stroke_operands;
+            let track_zero_seams = !stroke_operands && node.strokes.iter().any(stroke_paints_area);
+            let mut zero_seams = Vec::new();
+            if track_zero_seams {
+                for c in children.iter().filter(|c| doc.nodes[*c].visible) {
+                    let child = &doc.nodes[c];
+                    if let Some(net) = &child.network {
+                        zero_seams.extend(operand_zero_seams(net, child.transform));
+                    }
+                }
+            }
             let mut open_strokes = Vec::new();
             let mut open_edges = 0usize;
             let mut inputs = children
@@ -587,6 +702,7 @@ fn resolve_with_cache(doc: &mut Document, cache: &mut crate::curve_boolean_cache
                 return Err(format!("Boolean node {id}: vector network vertex budget exceeded"));
             }
             append_contours(&mut g, open_strokes, false);
+            preserve_zero_seams(&mut g, &zero_seams);
             let node=doc.nodes.get_mut(id).unwrap();node.vector_geometry=None;node.network=Some((g).into());
         }
         Ok(())
