@@ -135,6 +135,14 @@ describe('bounded keyboard presets', () => {
     expect(editor.state.tool).toBe('brush')
     expect(editor.state.doc).toBe(before)
     expect(editor.canUndo).toBe(false)
+
+    const { commandSearchEntries } = await import('./command-search')
+    const designEntries = commandSearchEntries(editor, design, 'en')
+    expect(designEntries.find(item => item.id === 'set-tool-code-block')?.shortcut).toBe('B')
+    expect(designEntries.find(item => item.id === 'set-tool-brush')?.shortcut).toBeUndefined()
+    const drawEntries = commandSearchEntries(editor, draw, 'en')
+    expect(drawEntries.find(item => item.id === 'set-tool-brush')?.shortcut).toBe('B')
+    expect(drawEntries.find(item => item.id === 'set-tool-code-block')?.shortcut).toBeUndefined()
   })
   test.each(contexts)('menu hints match the actual dispatcher: $profile $platform desktop=$desktop', context => {
     const { editor, a, b } = fixture(); editor.select([a.id, b.id]);

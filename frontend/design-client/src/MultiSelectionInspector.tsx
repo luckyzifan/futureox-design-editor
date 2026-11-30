@@ -60,7 +60,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
       const label = axis === 'x' ? '水平间距' : '垂直间距'
       return <MixedNumberField key={axis} historyLabel={label} unit="length" diagnosticFamily={2}
         label={tr(label)} value={smart.unevenAxis === axis ? undefined : axis === 'x' ? smart.gapX : smart.gapY}
-        min={0} onChange={value => {
+        onChange={value => {
           const doc = editor.state.doc
           const current = smartSelection(doc, editor.state.page, editor.topSelection(), editor.entries(), sketch)
           if (!current || current[axis].length < 2) return

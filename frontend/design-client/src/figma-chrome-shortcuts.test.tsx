@@ -336,12 +336,43 @@ test('Design B selects the code tool, Draw B keeps the brush, and text fields ke
   expect(current.canUndo).toBe(false)
 
   await act(async () => mode('设计').click())
+  expect(current.state.tool).toBe('select')
   expect(codeButton()?.getAttribute('data-tooltip')).toBe('代码块 (B)')
   expect(brushButton()).toBeNull()
   await press(canvas(), 'b', { code: 'KeyB' })
   expect(current.state.tool).toBe('code-block')
   expect(codeButton()?.getAttribute('aria-pressed')).toBe('true')
   expect(shortcutRow('set-tool-code-block')?.textContent).toBe('B')
+
+  // Editable textarea / contenteditable fields also keep B without switching tools.
+  const editable = document.createElement('div')
+  editable.setAttribute('contenteditable', 'true')
+  document.body.append(editable)
+  try {
+    await act(async () => { current.set({ tool: 'select' }); editable.focus() })
+    const contentTyped = await press(editable, 'b', { code: 'KeyB' })
+    expect(contentTyped.defaultPrevented).toBe(false)
+    expect(current.state.tool).toBe('select')
+  } finally {
+    editable.remove()
+  }
+
+  // English locale tooltips and Arrange & Edit menu shortcut hints reflect Design vs Draw accurately.
+  await act(async () => { interfacePreference.set({ locale: 'en' }); canvas().focus() })
+  const enCodeButton = () => document.querySelector<HTMLButtonElement>('.figma-workspace-tools button[aria-label="Code block"]')
+  const enBrushButton = () => document.querySelector<HTMLButtonElement>('.figma-workspace-tools button[aria-label="Brush"]')
+  const enMode = (label: string) => document.querySelector<HTMLButtonElement>(`.figma-toolbelt-mode [aria-label="${label}"]`)!
+  expect(enCodeButton()?.getAttribute('data-tooltip')).toBe('Code block (B)')
+  await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Arrange and edit"]')!.click())
+  expect(document.querySelector('[role="menuitem"][aria-label="Code block"] kbd')?.textContent).toBe('B')
+  await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Arrange and edit"]')!.click())
+
+  await act(async () => enMode('Draw').click())
+  expect(enBrushButton()?.getAttribute('data-tooltip')).toBe('Brush (B)')
+  await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Arrange and edit"]')!.click())
+  expect(document.querySelector('[role="menuitem"][aria-label="Code block"] kbd')).toBeNull()
+  await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Arrange and edit"]')!.click())
+
   expect(current.authoredDocument).toBe(before)
   expect(current.canUndo).toBe(false)
 })

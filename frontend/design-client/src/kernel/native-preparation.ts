@@ -4,12 +4,15 @@ import type { PreparationMethod } from './preparation-channel'
 /** Move exact binary replies; copy a subview once so its backing pool stays
  * with the sender. Cloning a subview would also clone the unrelated pool. */
 function exactReply(value: unknown): { value: unknown; transfer: ArrayBuffer[] } {
-  if (!(value instanceof Uint8Array || value instanceof Float32Array)) return { value, transfer: [] }
+  if (!ArrayBuffer.isView(value)) return { value, transfer: [] }
   const buffer = value.buffer
-  if (!(buffer instanceof ArrayBuffer)) return { value, transfer: [] }
+  if ((typeof SharedArrayBuffer !== 'undefined' && buffer instanceof SharedArrayBuffer) || !(buffer instanceof ArrayBuffer)) {
+    return { value, transfer: [] }
+  }
   if (value.byteOffset === 0 && value.byteLength === buffer.byteLength) return { value, transfer: [buffer] }
   const copy = new Uint8Array(buffer, value.byteOffset, value.byteLength).slice()
-  return { value: value instanceof Float32Array ? new Float32Array(copy.buffer) : copy, transfer: [copy.buffer] }
+  const Ctor = value.constructor as { new (buffer: ArrayBuffer): ArrayBufferView }
+  return { value: value instanceof DataView ? new DataView(copy.buffer) : new Ctor(copy.buffer), transfer: [copy.buffer] }
 }
 
 /** Transport only: the preload sends jobs to a host Node worker + Rust child.

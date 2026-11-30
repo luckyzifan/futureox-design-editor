@@ -85,6 +85,35 @@ test('a selected Sketch layer exposes and edits the rest of its evenly spaced ro
   expect(editor.state.doc).toBe(before)
 })
 
+test('smart selection gap handle supports negative spacing without clamping to zero and undoes in one step', async () => {
+  const { CanvasSmartSelection } = await import('./CanvasSmartSelection')
+  interfacePreference.set({ uiMode: 'sketch' })
+  const nodes = [node('rectangle', 20, 20, 40, 40), node('rectangle', 80, 20, 40, 40), node('rectangle', 140, 20, 40, 40)]
+  editor.change('fixture', d => {
+    for (const n of nodes) {
+      d.nodes[n.id] = n
+      d.pages[0].children.push(n.id)
+    }
+  })
+  editor.select(nodes.map(n => n.id))
+  const before = editor.state.doc
+  await act(async () => root.render(<CanvasSmartSelection editor={editor} view={view} size={size} visible />))
+  const layer = host.querySelector('.canvas-smart-selection')!
+  const handle = host.querySelector('[data-testid="smart-gap-x"]')!
+  expect(handle).not.toBeNull()
+  // Initial gap is 20 (x=20..60, 80..120, 140..180); drag left by 30 -> gap = -10 -> x = 20, 50, 80.
+  await act(async () => {
+    fire(handle, 'pointerdown', 70, 40)
+    fire(layer, 'pointermove', 40, 40)
+    fire(layer, 'pointerup', 40, 40)
+  })
+  expect(nodes.map(n => editor.state.doc.nodes[n.id].transform[4])).toEqual([20, 50, 80])
+  await act(async () => root.render(<CanvasSmartSelection editor={editor} view={view} size={size} visible />))
+  expect(host.querySelector('[data-testid="smart-gap-x"]')).not.toBeNull()
+  editor.undo()
+  expect(editor.state.doc).toBe(before)
+})
+
 test('ruler context menu removes the editable guides of one axis in one undo',async()=>{
  interfacePreference.set({uiMode:'sketch'})
  editor.set({rulers:true})

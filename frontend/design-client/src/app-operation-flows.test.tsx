@@ -672,21 +672,36 @@ test('Sketch Tidy exposes the uneven row spacing beside its button with one-step
   const tidy = document.querySelector<HTMLButtonElement>('[aria-label="整理"]')!
   expect(tidy.disabled).toBe(false)
   const alignment = document.querySelector('.sketch-inspector-alignment')!
-  const spacing = alignment.querySelector<HTMLInputElement>('input[aria-label="水平间距"]')!
+  const spacing = () => alignment.querySelector<HTMLInputElement>('input[aria-label="水平间距"]')!
   const tidyButton = alignment.querySelector('[aria-label="整理"]')!
-  expect(spacing).not.toBeNull()
-  expect(tidyButton.compareDocumentPosition(spacing) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(spacing()).not.toBeNull()
+  expect(tidyButton.compareDocumentPosition(spacing()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   expect(document.querySelector('.inspector-scroll .selection-spacing-fields')).toBeNull()
   const before = editor!.authoredDocument
   const revision = editor!.state.version
   await act(async () => {
-    spacing.focus()
-    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(spacing, '24')
-    spacing.dispatchEvent(new Event('input', { bubbles: true }))
-    spacing.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    const field = spacing()
+    field.focus()
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(field, '24')
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
   })
-  expect(row.map(layer => editor!.state.doc.nodes[layer.id].transform[4])).toEqual([0, 44, 88])
+  expect(row.map(layer => editor!.state.doc.nodes[layer.id].transform.slice(4))).toEqual([[0, 0], [44, 2], [88, 1]])
+  expect(spacing().value).toBe('24')
   expect(editor!.state.version).toBe(revision + 1)
+  await act(async () => editor!.undo())
+  expect(editor!.authoredDocument).toEqual(before)
+  expect(editor!.canUndo).toBe(false)
+  await act(async () => {
+    const field = spacing()
+    field.focus()
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(field, '-5')
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  })
+  expect(row.map(layer => editor!.state.doc.nodes[layer.id].transform.slice(4))).toEqual([[0, 0], [15, 2], [30, 1]])
+  expect(spacing().value).toBe('-5')
+  expect(editor!.state.version).toBe(revision + 3)
   await act(async () => editor!.undo())
   expect(editor!.authoredDocument).toEqual(before)
   expect(editor!.canUndo).toBe(false)
@@ -723,7 +738,7 @@ test('Sketch Tidy spacing exposes an uneven column on the vertical axis', async 
   await act(async () => applyInterfaceLayout('figma'))
 })
 
-test('Sketch Tidy spacing keeps an even row editable and holds the zero lower bound', async () => {
+test('Sketch Tidy spacing keeps an even row editable and supports negative overlap', async () => {
   applyInterfaceLayout('sketch')
   await render()
   const doc = blank('Tidy even spacing')
@@ -732,27 +747,29 @@ test('Sketch Tidy spacing keeps an even row editable and holds the zero lower bo
   doc.pages[0].children = row.map(layer => layer.id)
   await act(async () => { editor!.load(doc); editor!.select(row.map(layer => layer.id)); canvas().focus() })
   const alignment = document.querySelector('.sketch-inspector-alignment')!
-  const spacing = alignment.querySelector<HTMLInputElement>('input[aria-label="水平间距"]')!
-  expect(spacing.value).toBe('20')
-  expect(spacing.getAttribute('aria-valuemin')).toBe('0')
+  const spacing = () => alignment.querySelector<HTMLInputElement>('input[aria-label="水平间距"]')!
+  expect(spacing().value).toBe('20')
+  expect(spacing().getAttribute('aria-valuemin')).toBe('-1000000')
   expect(document.querySelector('.inspector-scroll .selection-spacing-fields')).toBeNull()
   const before = editor!.authoredDocument
   const revision = editor!.state.version
   const enter = async (value: string) => act(async () => {
-    spacing.focus()
-    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(spacing, value)
-    spacing.dispatchEvent(new Event('input', { bubbles: true }))
-    spacing.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    const field = spacing()
+    field.focus()
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(field, value)
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
   })
-  // Negative gaps stay rejected until a Mac Sketch comparison proves native
-  // behavior; the field never mutates the document through the 0 lower bound.
   await enter('-5')
-  expect(editor!.state.version).toBe(revision)
-  expect(row.map(layer => editor!.state.doc.nodes[layer.id].transform[4])).toEqual([0, 40, 80])
-  await act(async () => spacing.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })))
+  expect(editor!.state.version).toBe(revision + 1)
+  expect(row.map(layer => editor!.state.doc.nodes[layer.id].transform[4])).toEqual([0, 15, 30])
+  expect(spacing().value).toBe('-5')
+  await act(async () => editor!.undo())
+  expect(editor!.authoredDocument).toEqual(before)
+  expect(editor!.canUndo).toBe(false)
   await enter('30')
   expect(row.map(layer => editor!.state.doc.nodes[layer.id].transform[4])).toEqual([0, 50, 100])
-  expect(editor!.state.version).toBe(revision + 1)
+  expect(editor!.state.version).toBe(revision + 3)
   expect(editor!.state.message).toBe('调整智能选区间距')
   await act(async () => editor!.undo())
   expect(editor!.authoredDocument).toEqual(before)
@@ -760,7 +777,7 @@ test('Sketch Tidy spacing keeps an even row editable and holds the zero lower bo
   await act(async () => applyInterfaceLayout('figma'))
 })
 
-test('Sketch Tidy spacing opens an overlapping row beside the button and keeps negative entry rejected', async () => {
+test('Sketch Tidy spacing opens an overlapping row beside the button and accepts negative entry', async () => {
   applyInterfaceLayout('sketch')
   await render()
   const doc = blank('Tidy overlap spacing')
@@ -769,28 +786,32 @@ test('Sketch Tidy spacing opens an overlapping row beside the button and keeps n
   doc.pages[0].children = row.map(layer => layer.id)
   await act(async () => { editor!.load(doc); editor!.select(row.map(layer => layer.id)); canvas().focus() })
   const alignment = document.querySelector('.sketch-inspector-alignment')!
-  const spacing = alignment.querySelector<HTMLInputElement>('input[aria-label="水平间距"]')!
+  const spacing = () => alignment.querySelector<HTMLInputElement>('input[aria-label="水平间距"]')!
   const tidy = alignment.querySelector('[aria-label="整理"]')!
-  expect(spacing).not.toBeNull()
-  expect(tidy.compareDocumentPosition(spacing) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(spacing()).not.toBeNull()
+  expect(tidy.compareDocumentPosition(spacing()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   expect(alignment.querySelector('input[aria-label="垂直间距"]')).toBeNull()
   expect(document.querySelector('.inspector-scroll .selection-spacing-fields')).toBeNull()
-  expect(spacing.placeholder).toBe('混合')
+  expect(spacing().placeholder).toBe('混合')
   const before = editor!.authoredDocument
   const revision = editor!.state.version
   const enter = async (value: string) => act(async () => {
-    spacing.focus()
-    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(spacing, value)
-    spacing.dispatchEvent(new Event('input', { bubbles: true }))
-    spacing.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    const field = spacing()
+    field.focus()
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(field, value)
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
   })
   await enter('-4')
-  expect(editor!.state.version).toBe(revision)
-  expect(row.map(layer => editor!.state.doc.nodes[layer.id].transform[4])).toEqual([0, 15, 50])
-  await act(async () => spacing.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })))
+  expect(editor!.state.version).toBe(revision + 1)
+  expect(row.map(layer => editor!.state.doc.nodes[layer.id].transform[4])).toEqual([0, 16, 32])
+  expect(spacing().value).toBe('-4')
+  await act(async () => editor!.undo())
+  expect(editor!.authoredDocument).toEqual(before)
+  expect(editor!.canUndo).toBe(false)
   await enter('10')
   expect(row.map(layer => editor!.state.doc.nodes[layer.id].transform[4])).toEqual([0, 30, 60])
-  expect(editor!.state.version).toBe(revision + 1)
+  expect(editor!.state.version).toBe(revision + 3)
   expect(editor!.state.message).toBe('调整智能选区间距')
   await act(async () => editor!.undo())
   expect(editor!.authoredDocument).toEqual(before)
@@ -807,28 +828,34 @@ test('Sketch Tidy spacing shows the longer axis of an overlapped stack', async (
   doc.pages[0].children = stack.map(layer => layer.id)
   await act(async () => { editor!.load(doc); editor!.select(stack.map(layer => layer.id)); canvas().focus() })
   const alignment = document.querySelector('.sketch-inspector-alignment')!
-  const spacing = alignment.querySelector<HTMLInputElement>('input[aria-label="垂直间距"]')!
-  expect(spacing.value).toBe('-10')
-  expect(spacing.getAttribute('aria-valuemin')).toBe('0')
+  const spacing = () => alignment.querySelector<HTMLInputElement>('input[aria-label="垂直间距"]')!
+  expect(spacing().value).toBe('-10')
+  expect(spacing().getAttribute('aria-valuemin')).toBe('-1000000')
   expect(alignment.querySelector('input[aria-label="水平间距"]')).toBeNull()
+  const before = editor!.authoredDocument
   const revision = editor!.state.version
   await act(async () => {
-    spacing.focus()
-    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(spacing, '-20')
-    spacing.dispatchEvent(new Event('input', { bubbles: true }))
-    spacing.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    const field = spacing()
+    field.focus()
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(field, '-15')
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
   })
-  expect(editor!.state.version).toBe(revision)
-  expect(stack.map(layer => editor!.state.doc.nodes[layer.id].transform.slice(4))).toEqual([[0, 0], [0, 10], [0, 20]])
-  await act(async () => spacing.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })))
+  expect(editor!.state.version).toBe(revision + 1)
+  expect(stack.map(layer => editor!.state.doc.nodes[layer.id].transform.slice(4))).toEqual([[0, 0], [0, 5], [0, 10]])
+  expect(spacing().value).toBe('-15')
+  await act(async () => editor!.undo())
+  expect(editor!.authoredDocument).toEqual(before)
+  expect(editor!.canUndo).toBe(false)
   await act(async () => {
-    spacing.focus()
-    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(spacing, '8')
-    spacing.dispatchEvent(new Event('input', { bubbles: true }))
-    spacing.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    const field = spacing()
+    field.focus()
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(field, '8')
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
   })
   expect(stack.map(layer => editor!.state.doc.nodes[layer.id].transform.slice(4))).toEqual([[0, 0], [0, 28], [0, 56]])
-  expect(editor!.state.version).toBe(revision + 1)
+  expect(editor!.state.version).toBe(revision + 3)
   await act(async () => editor!.undo())
   expect(editor!.canUndo).toBe(false)
   await act(async () => applyInterfaceLayout('figma'))

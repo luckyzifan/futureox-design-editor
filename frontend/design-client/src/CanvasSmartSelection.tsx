@@ -24,7 +24,10 @@ export function CanvasSmartSelection({editor,view,size,entries,visible}:{editor:
   },[editor])
   const {doc,selection} = editor.state
   const selectionModel = useMemo(() => {
-    if (selection.length > 1) return smartSelection(doc, page, editor.topSelection(), entries)
+    if (selection.length > 1) {
+      const candidate = smartSelection(doc, page, editor.topSelection(), entries, uiMode === 'sketch')
+      return candidate?.unevenAxis ? null : candidate
+    }
     return uiMode === 'sketch' && selection.length === 1
       ? smartSelectionForLayer(doc, page, selection[0], entries) : null
   }, [editor, doc, page, selection, entries, uiMode])
@@ -50,7 +53,7 @@ export function CanvasSmartSelection({editor,view,size,entries,visible}:{editor:
     if(a.axis){
       let gap=(a.axis==='x'?a.model.gapX:a.model.gapY)+p[a.axis]-a.start[a.axis]
       if(!e.ctrlKey)gap=Math.round(gap/(e.shiftKey?10:1))*(e.shiftKey?10:1)
-      gap=Math.max(0,Math.min(1e6,gap))
+      gap=Math.max(-1e6,Math.min(1e6,gap))
       editor.preview(smartSpacing(a.doc,a.model,a.axis,gap));setLabel({point:p,text:String(Number(gap.toFixed(3)))})
     }else{
       const nearest=a.model.ids.reduce((best,id)=>{const b=a.model.boxes[id],c=a.model.boxes[best];return Math.hypot(p.x-b.x-b.width/2,p.y-b.y-b.height/2)<Math.hypot(p.x-c.x-c.width/2,p.y-c.y-c.height/2)?id:best},a.model.ids[0])

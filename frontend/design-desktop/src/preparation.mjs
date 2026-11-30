@@ -1,4 +1,4 @@
-import { MessageChannel, Worker } from 'node:worker_threads'
+import { MessageChannel, MessagePort as ThreadMessagePort, Worker } from 'node:worker_threads'
 import { documentChildEnvironment, DOCUMENT_TRANSFER_BYTES, assertDocumentSerialization } from './document-capacity.mjs'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
@@ -111,13 +111,17 @@ export class NativePreparation {
   return this.done
  }
 }
+function isTransferableArrayBuffer(buffer) {
+  return (typeof SharedArrayBuffer === 'undefined' || !(buffer instanceof SharedArrayBuffer)) && buffer instanceof ArrayBuffer
+}
+
 /** An exact view can move, including an exact Node Buffer. A shorter view stays
  * put: transferring it would detach bytes the sender still owns. */
 export function poseReplyTransfers(reply) {
   const value = reply?.value
-  if (!(value instanceof Uint8Array || value instanceof Float32Array)) return []
+  if (!ArrayBuffer.isView(value)) return []
   const buffer = value.buffer
-  if (!(buffer instanceof ArrayBuffer) || value.byteOffset !== 0 || value.byteLength !== buffer.byteLength) return []
+  if (!isTransferableArrayBuffer(buffer) || value.byteOffset !== 0 || value.byteLength !== buffer.byteLength) return []
   return [buffer]
 }
 
@@ -125,14 +129,18 @@ export function poseReplyTransfers(reply) {
  * owned pool can stay with its sender; an exact view moves its own buffer. */
 export function poseReplyPlan(reply) {
   const value = reply?.value
-  if (!(value instanceof Uint8Array || value instanceof Float32Array)) return { reply, transfers: [] }
+  if (!ArrayBuffer.isView(value)) return { reply, transfers: [] }
   const buffer = value.buffer
-  if (!(buffer instanceof ArrayBuffer)) return { reply, transfers: [] }
+  if (!isTransferableArrayBuffer(buffer)) return { reply, transfers: [] }
   if (value.byteOffset === 0 && value.byteLength === buffer.byteLength) return { reply, transfers: [buffer] }
   // Structured cloning a subview also clones its backing store. Keep the
   // owned pool in place and send an exact copy of the exposed bytes.
   const copy = new Uint8Array(buffer, value.byteOffset, value.byteLength).slice()
-  const moved = value instanceof Float32Array ? new Float32Array(copy.buffer) : copy
+  const moved = value instanceof DataView
+    ? new DataView(copy.buffer)
+    : typeof Buffer !== 'undefined' && Buffer.isBuffer(value)
+      ? copy
+      : new value.constructor(copy.buffer)
   return { reply: { ...reply, value: moved }, transfers: [copy.buffer] }
 }
 /** MessagePortMain serializes the message before rejecting an ArrayBuffer
@@ -165,7 +173,9 @@ export function bindPosePreparationPort(port,worker,current,retire){
   if(!closed&&current())port.postMessage({fatal:String(error)})
   closed=true;retire();port.close()
  }
- port.on('message',async({data})=>{
+ const unwrap=port instanceof ThreadMessagePort?message=>message:event=>event?.data
+ port.on('message',async event=>{
+  const data=unwrap(event)
   if(closed)return
   if(!current()||worker.closed){fatal('Terminal preparation session closed');return}
   if(data?.cancel!==undefined){if(active&&data.cancel===active)worker.cancel(active);return}
