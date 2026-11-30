@@ -1,3 +1,5 @@
+import { estimatedTileResidencyBytes, TileResidencyLedger, type ResidentTile } from './page-memory-policy'
+
 /** Authored revision/resource/font/color identity is the immutable document
  * object passed to synchronize. Camera, viewport, density and phase remain in
  * each RasterTile's exact key/geometry; they are not collapsed to this scope. */
@@ -77,4 +79,38 @@ export class PageResidencyCache<T> {
   clear() { for (const page of this.entries.keys()) this.remove(page) }
   get bytes() { return this.measure ? this.measure(this.values()) : [...this.entries.values()].reduce((sum, entry) => sum + entry.bytes, 0) }
   get size() { return this.entries.size }
+}
+
+/** Select a deterministic subset of ready page residents within `byteLimit`,
+ * preserving priority groups (displayed viewport, active plan, overview,
+ * current-scale world tiles, then MRU history) instead of dropping the entire
+ * outgoing page when historical navigation tiles exceed the inactive budget. */
+export function selectBoundedPageResidents<T extends ResidentTile>(
+  candidates: Iterable<T>,
+  priorityGroups: readonly Iterable<T>[],
+  byteLimit: number,
+): T[] {
+  if (!Number.isSafeInteger(byteLimit) || byteLimit <= 0) return []
+  const allowed = new Set(candidates)
+  if (!allowed.size) return []
+  const all = [...allowed]
+  if (estimatedTileResidencyBytes(all) <= byteLimit) return all
+  const ordered: T[] = []
+  const seen = new Set<T>()
+  const push = (value: T) => {
+    if (allowed.has(value) && !seen.has(value)) {
+      seen.add(value)
+      ordered.push(value)
+    }
+  }
+  for (const group of priorityGroups) for (const value of group) push(value)
+  for (let i = all.length - 1; i >= 0; i--) push(all[i])
+  const ledger = new TileResidencyLedger([])
+  const selected: T[] = []
+  for (const value of ordered) {
+    ledger.add(value)
+    if (ledger.bytes <= byteLimit) selected.push(value)
+    else ledger.remove(value)
+  }
+  return selected
 }

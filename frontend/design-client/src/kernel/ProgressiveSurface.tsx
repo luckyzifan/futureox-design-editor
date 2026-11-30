@@ -45,7 +45,7 @@ import { ResidentCompositeSurface, type ProjectedPageOverview } from './Resident
 import { isolatedSrgbBoard } from './page-translation'
 import { clippedBoardPrefetch, clippedBoardSource, clippedCommitTiles, tileOnBoardLattice } from './clipped-board-drag'
 import { PresentationOwnership } from './presentation-ownership'
-import { PageResidencyCache, pageResidencyScope } from './page-residency-cache'
+import { PageResidencyCache, pageResidencyScope, selectBoundedPageResidents } from './page-residency-cache'
 import { BitmapRetirement } from './bitmap-retirement'
 import { estimatedTileResidencyBytes, TileResidencyLedger, PAGE_MEMORY_POLICIES, pageResidencyBudget } from './page-memory-policy'
 import { useRenderMemoryTier } from '../page-memory-preference'
@@ -1016,8 +1016,27 @@ export function ProgressiveSurfaceImpl(
       // the very page being revisited. No content edit or resource replacement
       // can reuse old pixels, even when document/page IDs are unchanged.
       const restored = pageResidency.take(pageId)
-      const retain = !invalidated && old.document === doc && old.scope === pageScope && syncedDoc.current === doc
+      const candidates = !invalidated && old.document === doc && old.scope === pageScope && syncedDoc.current === doc
         ? [...tileRef.current.values()].filter(tile => ready.current.has(tile.key) && tile.document === doc) : []
+      const outgoingDisplayed = heldDisplay.current?.document === doc && heldDisplay.current.pageId === old.pageId
+        ? [...heldDisplay.current.residents.values()] : []
+      const outgoingPlan = activePlan.current?.document === doc && activePlan.current.pageId === old.pageId
+        ? [...activePlan.current.ids].flatMap(key => {
+            const tile = tileRef.current.get(key)
+            return tile ? [tile] : []
+          }) : []
+      const retain = candidates.length
+        ? selectBoundedPageResidents(
+            candidates,
+            [
+              outgoingDisplayed,
+              outgoingPlan,
+              candidates.filter(tile => tile.overview && !tile.viewportPreview),
+              [...candidates].reverse().filter(tile => !tile.viewportPreview && !tile.lod),
+            ],
+            pageResidency.limit,
+          )
+        : []
       if (retain.length) pageResidency.store(old.pageId, retain,
         estimatedTileResidencyBytes(retain))
       const retained = new Set(pageResidency.values())
@@ -1939,11 +1958,22 @@ focus?: SurfaceProps['overview'],
             }
           }
         }
+        const restoredCoversViewport = !displayed && syncedDoc.current === doc &&
+          tilesCoverBounds(
+            [...tileRef.current.values()].filter(tile =>
+              tile.document === doc && tile.revision === contract.revision &&
+              ready.current.has(tile.key) && !tile.viewportPreview && !tile.lod &&
+              tile.zoom >= renderScale &&
+              (!residentDisplay || (tile.gpuTile !== undefined &&
+                (!tile.residentDevice || (tile.residentDevice.client === c && tile.residentDevice.key === previewDevice.current.key))))),
+            viewport,
+            renderScale,
+          )
         // The first ready frame can immediately be followed by a wheel burst.
         // Seed bounded local coverage before capture/viewport-cache early returns,
         // including the latest zoom-out target. Edits retain the settle lane and
         // do not pay for a page overview on pointer release.
-        if (residentDisplay && !reusePageOverview && !nativeReturnReady && !coveredHighZoomOut && !sharpNavigation && !nativeVisibleTiles && !props.grid && !props.checkerboard &&
+        if (residentDisplay && !restoredCoversViewport && !reusePageOverview && !nativeReturnReady && !coveredHighZoomOut && !sharpNavigation && !nativeVisibleTiles && !props.grid && !props.checkerboard &&
             !props.pixelPreview && !props.interaction?.active && !retainedEditViewport && (!navigationZoom.active || zoomOutCoverage) &&
             (!settledMaximum || !hasRepairBacking()) &&
             (!displayed || (displayed.document === doc && displayed.revision === contract.revision && previousView &&
@@ -2606,7 +2636,7 @@ focus?: SurfaceProps['overview'],
           }
         }
         if (!current()) return
-        const bootstrap = !primedFit && !sharpNavigation && !nativeVisibleTiles && !displayed && residentDisplay && !cameraDependent &&
+        const bootstrap = !restoredCoversViewport && !primedFit && !sharpNavigation && !nativeVisibleTiles && !displayed && residentDisplay && !cameraDependent &&
           baseOverview && !pageFitsView && !props.interaction?.active && coverageBootstrap.current !== contract.revision ? async () => {
             try {
               await fillOverview()

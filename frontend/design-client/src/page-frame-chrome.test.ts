@@ -67,6 +67,33 @@ test('Figma keeps a nested title off its selected parent and fits long labels to
     selectionBox: outer.bounds, measurementTarget: null, uiMode: 'figma', zoom,
   })
   expect(overlay(1).commands.labels[0].text).toBe(frame.name)
+  expect(overlay(1.35).uiIdentity).toBe(overlay(1).uiIdentity)
+  expect(overlay(1.85).uiIdentity).toBe(overlay(1).uiIdentity)
   expect(overlay(.11).commands.labels[0].text).toBe('03…')
+  expect(overlay(.11).uiIdentity).not.toBe(overlay(1).uiIdentity)
   expect(overlay(.01).commands.labels).toEqual([])
+  expect(overlay(.01).uiIdentity).not.toBe(overlay(.11).uiIdentity)
+})
+
+test('overlay uiIdentity stays zoom-invariant without active target measurement and updates when Option spacing zooms', () => {
+  const doc = blank('Zoom identity')
+  const left = node('rectangle', 0, 0, 40, 40)
+  const right = node('rectangle', 52, 0, 40, 40)
+  doc.nodes = { [left.id]: left, [right.id]: right }
+  doc.pages[0].children = [left.id, right.id]
+  const entries = scene(doc, doc.pages[0].id)
+  const selected = entries.find(entry => entry.id === left.id)!
+  const target = entries.find(entry => entry.id === right.id)!
+  const local = selectionLocalBounds(doc, left.id)
+  const corners = boxPoints(local).map(point => apply(selected.matrix, point))
+  const build = (zoom: number, measure = false) => canvasOverlayCommands({
+    document: doc, pageId: doc.pages[0].id, epoch: 1, tool: 'select', pixelGrid: false, canTransform: true,
+    selected: [selected], owners: [left.id], frameTitles: [], localSelection: local,
+    selectionCorners: corners, selectionBox: bounds(corners),
+    measurementTarget: measure ? { id: right.id, bounds: target.bounds } : null,
+    uiMode: 'figma', zoom,
+  })
+  expect(build(1.12).uiIdentity).toBe(build(1).uiIdentity)
+  expect(build(1.75).uiIdentity).toBe(build(1).uiIdentity)
+  expect(build(1.6, true).uiIdentity).not.toBe(build(1.2, true).uiIdentity)
 })

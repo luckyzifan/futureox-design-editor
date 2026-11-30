@@ -88,6 +88,49 @@ export function keepReversibleZoomBasis(backing: ResidentAcknowledgement, next: 
   return !lost || lost.some(hole => !wider || !contains(wider, hole))
 }
 
+/** Coalesced wheel-zoom camera samples arrive before the next React commit.
+ * Project them directly on the accepted bitmap only when the frame already
+ * covers the sample without gaps (or warm page history proves outward coverage)
+ * within the 2× preview scale ratio, avoiding cold zoom-out pin changes. */
+export function canProjectCoalescedZoom(
+  backing: ResidentAcknowledgement | undefined,
+  live: CanvasCamera,
+  committed: CanvasCamera,
+  width: number,
+  height: number,
+  canProjectOutward = false,
+) {
+  if (!backing || backing.interaction ||
+      ![live.x, live.y, live.zoom, committed.x, committed.y, committed.zoom, width, height].every(Number.isFinite) ||
+      width <= 0 || height <= 0 || live.zoom <= 0 ||
+      (live.x === committed.x && live.y === committed.y && live.zoom === committed.zoom) ||
+      live.zoom === committed.zoom ||
+      !previewCameraScaleWithinLimit(backing.view.zoom, live.zoom)) return false
+  const target: CameraWindow = { view: live, width, height }
+  if (live.zoom >= backing.view.zoom) return missing(backing, target)?.length === 0
+  return canProjectOutward && (!backing.preview ||
+    (backing.previewGaps !== undefined && backing.previewGaps.length <= MAX_NAVIGATION_GAPS))
+}
+
+/** During active zoom, CSS reprojection already places an accepted frame when
+ * it covers the live viewport without gaps within the 2× preview ratio and the
+ * active composite stack introduces no new GPU tile handle or denser texture. */
+export function redundantActiveZoomComposite(
+  backing: ResidentAcknowledgement | undefined,
+  target: CameraWindow & { dpr: number },
+  activeGpuTiles: readonly { gpuTile: number; zoom: number }[],
+) {
+  if (!backing || backing.interaction || !activeGpuTiles.length ||
+      backing.dpr !== target.dpr ||
+      (backing.view.x === target.view.x && backing.view.y === target.view.y && backing.view.zoom === target.view.zoom) ||
+      !previewCameraScaleWithinLimit(backing.view.zoom, target.view.zoom) ||
+      missing(backing, target)?.length !== 0) return false
+  const accepted = new Set(backing.ids)
+  const backingDensity = backing.view.zoom * backing.dpr
+  return activeGpuTiles.every(tile =>
+    accepted.has(tile.gpuTile) && tile.zoom <= backingDensity + 1e-6)
+}
+
 export function keepCompleteCameraBacking(backing: ResidentAcknowledgement | undefined, next: ResidentAcknowledgement,
   allowed: boolean, zooming = false, target?: CameraWindow, history?: CameraWindow, preserveZoomBasis = false) {
   if (!allowed || !backing || backing.preview || backing.interaction || next.interaction) return false

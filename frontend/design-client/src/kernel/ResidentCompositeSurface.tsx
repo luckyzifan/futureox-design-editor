@@ -23,7 +23,7 @@ import {allowIncompletePanPreview,suppressCameraPreviewForZoom,type PanPreviewBa
 import {zoomOutBeyondPreview} from './tile-preview'
 import { allowsReducedSampling } from './render-quality'
 import {CameraReprojection,atomicPresentationContext,coalescedSameZoomPan,consumePresentationBitmap,keepCompleteCameraBacking,nativePanBackingCovers,subscribeCoalescedPan,type PanFollowOwner} from './camera-reprojection'
-import { keepReversibleZoomBasis } from './navigation-backing'
+import { canProjectCoalescedZoom, keepReversibleZoomBasis, redundantActiveZoomComposite } from './navigation-backing'
 
 const activeAffineGesture = (interaction?: InteractionProps) =>
   !!interaction?.active && !!interaction.gestureKind && interaction.gestureKind !== 'move'
@@ -122,20 +122,16 @@ export function ResidentCompositeSurface(props: {
   currentHistoryScope.current = historyScope
 const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
   const projectLivePan=(live: CanvasCamera)=>{
-    const committed = latest.current.view
-    if (!coalescedSameZoomPan(live, committed)) return
-    const p = latest.current, backing = acceptedCamera.current, projection = cameraProjection.current
-    const allowed = atomicCanvas.current && p.allowPanPreview === true && !!backing &&
-      backing.client === p.client && backing.source.document === p.sourceDocument && backing.source.pageId === p.pageId &&
-      backing.source.epoch === p.presentation?.epoch && backing.source.rasterProfile === p.rasterProfile &&
-      (backing.actual.dpr === p.dpr || backing.actual.preview === true) && backing.source.displayCapability === p.presentation?.displayCapability &&
-      !p.presentation?.managed && !p.presentation?.grid && !p.presentation?.checkerboard && !p.presentation?.pixelPreview &&
-      backing.source.animation === p.presentation?.animation &&
-      !backing.actual.interaction && !p.interaction?.active && !backing.source.managed && !backing.source.grid && !backing.source.checkerboard && !backing.source.pixelPreview
-    if (!allowed || !projection) return
+    const p = latest.current, committed = p.view, backing = acceptedCamera.current, projection = cameraProjection.current
+    const sameZoom = coalescedSameZoomPan(live, committed)
+    if (!canProject(p, backing) || !projection || !backing) return
+    projection.history.bind(currentHistoryScope.current)
+    if (!sameZoom && !canProjectCoalescedZoom(
+      backing.actual, live, committed, p.width, p.height,
+      !!p.overview && projection.history.canProject(backing.actual, { view: live, width: p.width, height: p.height }, p.overview),
+    )) return
     // DOM only. A GPU submit still belongs to the committed frame, so the
     // present queue is not filled with samples the browser will coalesce.
-    projection.history.bind(currentHistoryScope.current)
     projection.update(backing.actual, live, p.width, p.height, true, p.overview)
   }
   const projectLivePanRef = useRef(projectLivePan)
@@ -197,7 +193,10 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     // A render of the committed camera must not pull the picture back over a
     // newer same-zoom sample that has not reached this snapshot yet.
     const followed = !p.livePanCamera ? panOwner?.effectiveView?.() : undefined
-    if (followed && projection && backing && allowed && coalescedSameZoomPan(followed, p.view))
+    if (followed && projection && backing && allowed &&
+        (coalescedSameZoomPan(followed, p.view) ||
+          canProjectCoalescedZoom(backing.actual, followed, p.view, p.width, p.height,
+            !!p.overview && projection.history.canProject(backing.actual, { view: followed, width: p.width, height: p.height }, p.overview))))
       projection.update(backing.actual, followed, p.width, p.height, true, p.overview)
     return { ...projected, allowed, view: shown }
   }
@@ -309,6 +308,21 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     }
     // The accepted bitmap already covers this camera. Skip a submission that
     // would be discarded, keeping current selection ownership and measure UI.
+    const activeCompositeItems = !moved ? items.filter(item => item.active) : []
+    const deferZoomComposite = !moved && p.zoomInputActive && projected?.active && projected.allowed &&
+      !overlay?.measurements?.length &&
+      camera && camera.client === p.client &&
+      camera.source.document === p.sourceDocument && camera.source.pageId === p.pageId &&
+      camera.source.epoch === p.presentation?.epoch &&
+      camera.source.gpuOverlayIdentity === (overlay ? scopedOverlay?.uiIdentity : undefined) &&
+      camera.source.gpuSelectionIdentity === (overlay?.selection ? scopedOverlay?.selectionIdentity : undefined) &&
+      activeCompositeItems.length > 0 &&
+      activeCompositeItems.every(item => item.tile.gpuTile !== undefined && !item.placement && !item.clip && !item.blend) &&
+      redundantActiveZoomComposite(
+        camera.actual,
+        { view: p.view, width: p.width, height: p.height, dpr: p.dpr },
+        activeCompositeItems.map(item => ({ gpuTile: item.tile.gpuTile!, zoom: item.tile.zoom })),
+      )
     const deferNarrowFrame = !moved && p.preserveZoomBasis && p.zoomInputActive && projected?.active && projected.allowed &&
       !overlay?.measurements?.length &&
       camera && camera.source.gpuSelectionIdentity === (overlay?.selection ? scopedOverlay?.selectionIdentity : undefined) &&
@@ -326,13 +340,17 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       camera.actual.ids.length === activeRepairItems.length && activeRepairItems.every((item,i)=>
         camera.actual.ids[i] === item.tile.gpuTile && !item.placement && !item.clip && !item.blend) &&
       (!camera.actual.gpuOverlay || camera.source.gpuOverlayIdentity === p.overlay?.uiIdentity)
-    if (deferNarrowFrame) deferredZoomSubmission.current = true
+    const cameraMatchesTarget = !!camera &&
+      camera.actual.width === p.width && camera.actual.height === p.height && camera.actual.dpr === p.dpr &&
+      camera.actual.view.x === p.view.x && camera.actual.view.y === p.view.y && camera.actual.view.zoom === p.view.zoom
+    if (deferNarrowFrame || deferZoomComposite) deferredZoomSubmission.current = true
     else if (nativePan) deferredPanBacking.current = true
     else if (!holdRepairBacking) {
       if (deferredZoomSubmission.current || deferredPanBacking.current) {
+        const clearSignature = deferredPanBacking.current || !cameraMatchesTarget
         deferredZoomSubmission.current = false
         deferredPanBacking.current = false
-        lastFrameSignature.current = ''
+        if (clearSignature) lastFrameSignature.current = ''
       }
       let presentationId: string | undefined
       try { presentationId = presentation.current.stage(p.presentation ? { ...p.presentation, gpuOverlay: !!overlay, gpuOverlayIdentity: overlay ? scopedOverlay?.uiIdentity : undefined,

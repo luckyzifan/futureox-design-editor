@@ -42,7 +42,7 @@ export function estimatedTileResidencyBytes(tiles: Iterable<{
   return bytes
 }
 
-type ResidentTile = Parameters<typeof estimatedTileResidencyBytes>[0] extends Iterable<infer T> ? T : never
+export type ResidentTile = Parameters<typeof estimatedTileResidencyBytes>[0] extends Iterable<infer T> ? T : never
 /** Transaction-local accounting. A shared handle keeps the first remaining
  * owner's charge, exactly like the independent enumeration above. Duplicate
  * tile objects (including held display aliases) own one set of allocations. */
