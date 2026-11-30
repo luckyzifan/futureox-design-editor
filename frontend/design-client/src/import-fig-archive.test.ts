@@ -177,6 +177,27 @@ describe('FIG ZIP32 admission', () => {
     put32(a.bytes, a.centrals[0] + 24, 64 * 1024 * 1024 + 1)
     expect(() => figArchive(a.bytes, figArchiveBudget(4 * 1024 * 1024 * 1024))).toThrow(/单个条目展开超过 64 MiB/)
   })
+  it('retains bounded meta.json and unpacks a >64 MiB multi-image archive inside a 4 GiB session', () => {
+    const budget = figArchiveBudget(4 * 1024 * 1024 * 1024)
+    expect(budget.metaBytes).toBe(64 * 1024)
+    const meta = text('{"file_name":"Figma Draw Playground"}')
+    const imgA = new Uint8Array(34 * 1024 * 1024)
+    const imgB = new Uint8Array(34 * 1024 * 1024)
+    imgA[0] = 0x89; imgB[0] = 0xff
+    const valid = archive([
+      base,
+      { name: 'meta.json', data: meta },
+      { name: 'images/a.png', data: imgA },
+      { name: 'images/b.jpg', data: imgB },
+    ])
+    const files = figArchive(valid.bytes, budget)
+    expect(files['meta.json']).toEqual(meta)
+    expect(files['images/a.png'].byteLength + files['images/b.jpg'].byteLength).toBeGreaterThan(64 * 1024 * 1024)
+    expect(() => figArchive(valid.bytes, figArchiveBudget(64 * 1024 * 1024))).toThrow(/展开超过 64 MiB/)
+
+    const hugeMeta = archive([base, { name: 'meta.json', data: new Uint8Array(64 * 1024 + 1) }])
+    expect(figArchive(hugeMeta.bytes, budget)['meta.json']).toBeUndefined()
+  })
   it('rejects expansion ratio above 200 outside the 4 KiB exception', () => {
     const a = archive([base, { name: 'metadata', method: 8, data: new Uint8Array(32768) }])
     expect(() => figArchive(a.bytes)).toThrow(/比例/)

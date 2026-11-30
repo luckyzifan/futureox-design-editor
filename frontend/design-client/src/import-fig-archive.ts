@@ -7,6 +7,8 @@ import { Inflate } from 'fflate'
 export const FIG_ARCHIVE_ENTRY_LIMIT = 64 * 1024 * 1024
 /** Matches the native kiwi inflater (`decompress_to_vec_with_limit` 256 MiB). */
 export const FIG_KIWI_DATA_CEILING = 256 * 1024 * 1024
+/** Optional display-name metadata in `meta.json`; oversized metadata is validated but not retained. */
+export const FIG_META_JSON_LIMIT = 64 * 1024
 const ARCHIVE_TOTAL_FLOOR = 16 * 1024 * 1024
 const ENTRY_LIMIT = 2048
 
@@ -18,6 +20,7 @@ export function figArchiveBudget(memoryBytes = documentCapacity().memoryBytes) {
   return {
     total,
     entry: FIG_ARCHIVE_ENTRY_LIMIT,
+    metaBytes: FIG_META_JSON_LIMIT,
     kiwiData: Math.min(FIG_KIWI_DATA_CEILING, total),
   }
 }
@@ -202,7 +205,8 @@ export function figArchive(bytes: Uint8Array, budget = figArchiveBudget()): Reco
   if (end !== central) fail('本地记录与中央目录边界不符')
   let total = 0
   for (const entry of entries) {
-    const retain = !entry.directory && (entry.name === 'canvas.fig' || entry.name.startsWith('images/'))
+    const retain = !entry.directory && (entry.name === 'canvas.fig' || entry.name.startsWith('images/') ||
+      (entry.name === 'meta.json' && entry.expanded <= (budget.metaBytes ?? FIG_META_JSON_LIMIT)))
     const chunks: Uint8Array[] = []
     let size = 0, crc = 0xffffffff
     const consume = (chunk: Uint8Array) => {

@@ -374,6 +374,26 @@ for (const desktopFullMath of [false, true]) test(`regional preview recovery pre
   expect(state.createCount).toBe(1)
 })
 
+test('previewTileFallback without livePreview recovers from GPU analytic interval program budget exceeded (#1367)', async () => {
+  const f = fixture(4), w = await worker(false)
+  f.doc.schemaVersion = 3; f.doc.rasterProfile = 'figma'
+  f.doc.colorManagement = { documentSpace: 'srgb', referenceWhiteNits: 203, peakLuminanceNits: 1000 }
+  vi.stubGlobal('__mockBitmapPreview', true)
+  vi.stubGlobal('OffscreenCanvas', class {
+    constructor(public width: number, public height: number) {}
+    getContext() { return { drawImage: vi.fn(), imageSmoothingEnabled: false } }
+    transferToImageBitmap() { return { width: this.width, height: this.height, close: vi.fn() } }
+  })
+  w.send({ command: 'display-attach', canvas: {} })
+  state.failBudgetOnce = true
+  const options = { ...f.options, rasterProfile: 'figmaSubpixel', previewTileFallback: true, renderIntent: 'preview' }
+  w.send({ id: 103, document: JSON.stringify(f.doc), documentRevision: 1, options })
+  const result = await w.finish(103)
+  expect(result.error).toBeUndefined()
+  expect(result.bitmap).toBeDefined()
+  expect(result.previewLane).toBe('regional-fallback')
+})
+
 function nativePreviewHost() {
   vi.stubEnv('VITE_DESIGN_NATIVE_PREVIEW_TILES', '1')
   vi.stubEnv('VITE_DESIGN_NATIVE_NAVIGATION', '1')

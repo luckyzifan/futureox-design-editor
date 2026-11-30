@@ -1269,3 +1269,213 @@ fn number_text_named_only_by_the_text_data_ordinal_follows_edits_and_reopens() {
     assert!(size_doc.nodes["fig-1-10"].bindings.get("text").is_none());
     assert!(size_doc.nodes["fig-1-10"].bindings.get("width").is_none());
 }
+
+#[test]
+fn stringify_expression_number_text_binding_follows_mode_switches_edits_undo_and_fd_roundtrip() {
+    let guid = |session, local| json!({"sessionID": session, "localID": local});
+    let stringify_alias = json!({
+        "dataType": "EXPRESSION",
+        "resolvedDataType": "STRING",
+        "value": {
+            "expressionValue": {
+                "expressionFunction": "STRINGIFY",
+                "expressionArguments": [{
+                    "dataType": "ALIAS",
+                    "resolvedDataType": "FLOAT",
+                    "value": {"alias": {"guid": guid(1, 4)}}
+                }]
+            }
+        }
+    });
+    let stringify_prop_ref = json!({
+        "dataType": "EXPRESSION",
+        "resolvedDataType": "STRING",
+        "value": {
+            "expressionValue": {
+                "expressionFunction": "STRINGIFY",
+                "expressionArguments": [{
+                    "dataType": "PROP_REF",
+                    "resolvedDataType": "FLOAT",
+                    "value": {"propRefValue": {"defId": guid(9, 99)}}
+                }]
+            }
+        }
+    });
+    let input = json!({"nodeChanges":[
+        {"guid": guid(1, 1), "type": "DOCUMENT", "name": "Variables QA"},
+        {"guid": guid(1, 2), "type": "CANVAS", "name": "Page 1", "parentIndex": {"guid": guid(1, 1), "position": "a"}},
+        {"guid": guid(1, 3), "type": "VARIABLE_SET", "name": "QA", "key": "qa",
+            "variableSetModes": [
+                {"name": "Mode 1", "id": guid(9, 1)},
+                {"name": "Mode 2", "id": guid(9, 2)}
+            ]},
+        {"guid": guid(1, 4), "type": "VARIABLE", "name": "Gap QA 2", "key": "gap",
+            "variableResolvedType": "FLOAT", "variableSetID": {"assetRef": {"key": "qa"}},
+            "variableDataValues": {"entries": [
+                {"modeID": guid(9, 1), "variableData": {"value": {"floatValue": 42.5}}},
+                {"modeID": guid(9, 2), "variableData": {"value": {"floatValue": 73.0}}}
+            ]}},
+        {"guid": guid(1, 5), "type": "VARIABLE", "name": "body/medium/lineHeight", "key": "lh",
+            "variableResolvedType": "FLOAT", "variableSetID": {"assetRef": {"key": "qa"}},
+            "variableScopes": ["LINE_HEIGHT"],
+            "variableDataValues": {"entries": [
+                {"modeID": guid(9, 1), "variableData": {"value": {"floatValue": 16.0}}},
+                {"modeID": guid(9, 2), "variableData": {"value": {"floatValue": 24.0}}}
+            ]}},
+        {"guid": guid(1, 10), "type": "TEXT", "name": "Bound Number Text",
+            "parentIndex": {"guid": guid(1, 2), "position": "a"},
+            "size": {"x": 80., "y": 24.}, "fontSize": 11., "textData": {"characters": "73"},
+            "lineHeight": {"units": "PIXELS", "value": 24.},
+            "parameterConsumptionMap": {"entries": [
+                {"variableField": "TEXT_DATA", "variableData": stringify_alias},
+                {"variableField": "LINE_HEIGHT", "variableData": {"dataType": "ALIAS", "resolvedDataType": "FLOAT", "value": {"alias": {"guid": guid(1, 5)}}}}
+            ]},
+            "variableModeBySetMap": {"entries": [
+                {"variableSetID": {"assetRef": {"key": "qa"}}, "variableModeID": guid(9, 2)}
+            ]}},
+        {"guid": guid(1, 11), "type": "TEXT", "name": "PropRef Stringify",
+            "parentIndex": {"guid": guid(1, 2), "position": "b"},
+            "size": {"x": 40., "y": 20.}, "textData": {"characters": "0"},
+            "parameterConsumptionMap": {"entries": [
+                {"variableField": "TEXT_DATA", "variableData": stringify_prop_ref}
+            ]}},
+        {"guid": guid(1, 12), "type": "FRAME", "name": "Dormant Stack Spacing",
+            "parentIndex": {"guid": guid(1, 2), "position": "c"},
+            "size": {"x": 100., "y": 40.}, "stackMode": "NONE",
+            "variableConsumptionMap": {"entries": [
+                {"variableField": "STACK_SPACING", "variableData": {"dataType": "ALIAS", "resolvedDataType": "FLOAT", "value": {"alias": {"guid": guid(1, 4)}}}}
+            ]}}
+    ]});
+    let mut doc = fig::document_from_canvas(&input, BTreeMap::new(), Vec::new()).unwrap();
+    doc.validate().unwrap();
+    assert_eq!(doc.nodes["fig-1-10"].bindings["text"], "fig-1-4");
+    assert_eq!(doc.nodes["fig-1-10"].bindings["textStyle.lineHeight"], "fig-1-5");
+    assert!(!doc.nodes["fig-1-11"].bindings.contains_key("text"));
+    assert!(!doc.nodes["fig-1-12"].bindings.contains_key("layout.gap"));
+
+    futureox_design_kernel::design_system::resolve(&mut doc).unwrap();
+    doc.validate().unwrap();
+    assert_eq!(doc.nodes["fig-1-10"].text, "73");
+    assert_eq!(doc.nodes["fig-1-10"].text_style.as_ref().unwrap().line_height_pixels, Some(24.0));
+
+    let mut editor = DocumentEditor::new(doc).unwrap();
+    let mut auto_mode = editor.document().clone();
+    auto_mode.nodes.get_mut("fig-1-10").unwrap().variable_modes.clear();
+    futureox_design_kernel::design_system::resolve(&mut auto_mode).unwrap();
+    let patch = DocumentPatch::between(editor.document(), &auto_mode).unwrap();
+    editor.apply(editor.revision(), patch).unwrap();
+    assert_eq!(editor.document().nodes["fig-1-10"].text, "42.50");
+    assert_eq!(editor.document().nodes["fig-1-10"].text_style.as_ref().unwrap().line_height_pixels, Some(16.0));
+
+    let mut edited = editor.document().clone();
+    edited.design_system.as_mut().unwrap().variables.get_mut("fig-1-4").unwrap()
+        .values.insert("Mode 1".into(), json!(99.25));
+    futureox_design_kernel::design_system::resolve(&mut edited).unwrap();
+    let patch = DocumentPatch::between(editor.document(), &edited).unwrap();
+    editor.apply(editor.revision(), patch).unwrap();
+    assert_eq!(editor.document().nodes["fig-1-10"].text, "99.25");
+
+    editor.undo().unwrap();
+    assert_eq!(editor.document().nodes["fig-1-10"].text, "42.50");
+    editor.undo().unwrap();
+    assert_eq!(editor.document().nodes["fig-1-10"].text, "73");
+    editor.redo().unwrap();
+    assert_eq!(editor.document().nodes["fig-1-10"].text, "42.50");
+
+    let reopened = binfmt::decode(&binfmt::encode(editor.document())).unwrap();
+    reopened.validate().unwrap();
+    assert_eq!(reopened.nodes["fig-1-10"].text, "42.50");
+    assert_eq!(reopened.nodes["fig-1-10"].bindings["text"], "fig-1-4");
+}
+
+#[test]
+fn figma_draw_constructs_and_uniform_grid_import_without_aborting() {
+    let guid = |session, local| json!({"sessionID": session, "localID": local});
+    let flex_track = |id| json!({
+        "id": id,
+        "trackSize": {
+            "minSizing": {"type": "FLEX", "value": 1.0},
+            "maxSizing": {"type": "FLEX", "value": 1.0}
+        }
+    });
+    let input = json!({"nodeChanges":[
+        {"guid": guid(1, 1), "type": "DOCUMENT", "name": "Figma Draw"},
+        {"guid": guid(1, 2), "type": "CANVAS", "name": "Page 1", "parentIndex": {"guid": guid(1, 1), "position": "a"}},
+        {"guid": guid(1, 3), "type": "VARIABLE_SET", "name": "Colors", "key": "colors",
+            "variableSetModes": [{"name": "Light", "id": guid(9, 1)}]},
+        {"guid": guid(1, 4), "type": "VARIABLE", "name": "Accent", "key": "accent",
+            "variableResolvedType": "COLOR", "variableSetID": {"assetRef": {"key": "colors"}},
+            "variableDataValues": {"entries": [
+                {"modeID": guid(9, 1), "variableData": {"value": {"colorValue": {"r": 0.2, "g": 0.4, "b": 0.8, "a": 1.0}}}}
+            ]}},
+        {"guid": guid(1, 10), "type": "TRANSFORM", "name": "Repeater",
+            "parentIndex": {"guid": guid(1, 2), "position": "a"},
+            "size": {"x": 200., "y": 200.},
+            "transformModifiers": [{"type": "REPEAT"}]},
+        {"guid": guid(1, 11), "type": "TEXT_PATH", "name": "Curved label",
+            "parentIndex": {"guid": guid(1, 10), "position": "a"},
+            "size": {"x": 120., "y": 24.}, "fontSize": 14.,
+            "lineHeight": {"units": "PIXELS", "value": 0.},
+            "textData": {"characters": "Draw on path"}},
+        {"guid": guid(1, 12), "type": "FRAME", "name": "Pattern & Grain Card",
+            "parentIndex": {"guid": guid(1, 2), "position": "b"},
+            "size": {"x": 96., "y": 96.},
+            "cornerRadius": 11_162_791.,
+            "fillPaints": [
+                {"type": "PATTERN", "opacity": 1., "visible": true},
+                {"type": "SOLID", "color": {"r": 1., "g": 0., "b": 0., "a": 1.}, "opacity": 1., "visible": true,
+                    "colorVar": {"value": {"alias": {"guid": guid(1, 4)}}}}
+            ],
+            "effects": [
+                {"type": "GRAIN", "visible": true, "radius": 4., "noiseSize": {"x": 0., "y": 0.}}
+            ]},
+        {"guid": guid(1, 13), "type": "BOOLEAN_OPERATION", "name": "Empty Union",
+            "parentIndex": {"guid": guid(1, 2), "position": "c"},
+            "booleanOperation": "UNION",
+            "size": {"x": null, "y": null},
+            "transform": {"m00": null, "m01": null, "m02": null, "m10": null, "m11": null, "m12": null}},
+        {"guid": guid(1, 14), "type": "FRAME", "name": "See it in action",
+            "parentIndex": {"guid": guid(1, 2), "position": "d"},
+            "size": {"x": 600., "y": 720.},
+            "stackMode": "GRID",
+            "stackHorizontalPadding": 28., "stackVerticalPadding": 28.,
+            "stackPaddingRight": 28., "stackPaddingBottom": 28.,
+            "gridColumnGap": 24., "gridRowGap": 24.,
+            "gridColumns": {"entries": [{"id": guid(8, 1), "position": "!"}]},
+            "gridRows": {"entries": [{"id": guid(8, 2), "position": "!"}]},
+            "gridColumnsSizing": {"entries": [flex_track(guid(8, 1))]},
+            "gridRowsSizing": {"entries": [flex_track(guid(8, 2))]}},
+        {"guid": guid(1, 15), "type": "FRAME", "name": "Video aside",
+            "parentIndex": {"guid": guid(1, 14), "position": "a"},
+            "size": {"x": 544., "y": 664.},
+            "stackChildPrimaryGrow": 1., "stackChildAlignSelf": "STRETCH",
+            "gridChildHorizontalAlign": "MIN", "gridChildVerticalAlign": "MIN"}
+    ]});
+    let mut doc = fig::document_from_canvas(&input, BTreeMap::new(), Vec::new()).unwrap();
+    futureox_design_kernel::design_system::resolve(&mut doc).unwrap();
+    doc.validate().unwrap();
+    assert_eq!(doc.nodes["fig-1-10"].kind, "group");
+    assert_eq!(doc.nodes["fig-1-11"].kind, "text");
+    assert_eq!(doc.nodes["fig-1-11"].text_style.as_ref().unwrap().line_height, 0.1);
+    assert_eq!(doc.nodes["fig-1-12"].radii, [1e7; 4]);
+    assert_eq!(doc.nodes["fig-1-12"].fills.len(), 1);
+    assert_eq!(doc.nodes["fig-1-12"].bindings["fills.0.color"], "fig-1-4");
+    assert!(doc.nodes["fig-1-13"].boolean_operation.is_none());
+    assert_eq!(doc.nodes["fig-1-14"].layout.as_ref().unwrap().mode, futureox_design_kernel::layout::Flow::Grid);
+    assert_eq!(doc.nodes["fig-1-14"].layout.as_ref().unwrap().columns, 1);
+    assert!(doc.nodes["fig-1-14"].layout.as_ref().unwrap().fill_rows);
+
+    // Non-uniform FLEX tracks (1fr vs 2fr) must still reject rather than collapse into equal columns.
+    let mut non_uniform = input.clone();
+    non_uniform["nodeChanges"][8]["gridColumns"]["entries"] = json!([
+        {"id": guid(8, 1), "position": "!"},
+        {"id": guid(8, 3), "position": "\""}
+    ]);
+    non_uniform["nodeChanges"][8]["gridColumnsSizing"]["entries"] = json!([
+        flex_track(guid(8, 1)),
+        {"id": guid(8, 3), "trackSize": {"minSizing": {"type": "FLEX", "value": 2.0}, "maxSizing": {"type": "FLEX", "value": 2.0}}}
+    ]);
+    let err = fig::document_from_canvas(&non_uniform, BTreeMap::new(), Vec::new()).unwrap_err();
+    assert!(err.to_string().contains("GRID"), "{err}");
+}
+

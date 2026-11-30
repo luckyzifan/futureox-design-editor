@@ -67,6 +67,9 @@ export type ImageAdjust = {
   shadows: number
   color: number
   highlightShadowThreshold?: number
+  detail?: number
+  vignette?: number
+  brightness?: number
 }
 export const defaultImageAdjust = (): ImageAdjust => ({
   exposure: 0,
@@ -1060,9 +1063,9 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
   const validAdjust = (a: unknown) =>
     isObject(a) &&
     Object.keys(a).every((k) =>
-      ['exposure', 'contrast', 'temperature', 'tint', 'highlights', 'shadows', 'color', 'highlightShadowThreshold'].includes(k),
+      ['exposure', 'contrast', 'temperature', 'tint', 'highlights', 'shadows', 'color', 'highlightShadowThreshold', 'detail', 'vignette', 'brightness'].includes(k),
     ) &&
-    ['exposure', 'contrast', 'temperature', 'tint', 'highlights', 'shadows', 'color'].every(
+    ['exposure', 'contrast', 'temperature', 'tint', 'highlights', 'shadows', 'color', 'detail', 'vignette', 'brightness'].every(
       (k) => a[k] === undefined || finite(a[k], -1, 1),
     ) &&
     (a.highlightShadowThreshold === undefined || finite(a.highlightShadowThreshold, 0, 1))

@@ -67,7 +67,17 @@ fn gold_preview_expansion_is_measured_against_the_desktop_allowance() {
         eprintln!("{text}");
         return;
     }
-    let path = std::env::var("GOLD_PREVIEW_FIG").unwrap_or_else(|_| "/tmp/fig-fixtures/gold-preview.fig".into());
+    let path = std::env::var("GOLD_PREVIEW_FIG").unwrap_or_else(|_| {
+        let candidates = [
+            "/tmp/fig-fixtures/gold-preview.fig",
+            "/Users/Apple/Downloads/Futureox-public-design-samples-20261104.s6PFHY/gold-preview.fig",
+        ];
+        candidates
+            .into_iter()
+            .find(|candidate| std::path::Path::new(candidate).exists())
+            .unwrap_or(candidates[0])
+            .into()
+    });
     if !std::path::Path::new(&path).exists() {
         eprintln!("gold-preview fixture absent");
         return;
@@ -92,4 +102,240 @@ fn gold_preview_expansion_is_measured_against_the_desktop_allowance() {
     assert_eq!(expanded_nodes, 38_323, "expanded editable nodes");
     assert!(expanded_bytes > 90_000_000, "expected the measured heavy expansion, got {expanded_bytes}");
     assert!(expanded_bytes <= limit, "expanded JSON is {expanded_bytes} bytes and the 1 GiB session allowance is {limit}");
+
+    // Issue #1367: verify instance editing, undo, and .fd round-trip on the expanded document.
+    let mut editor = crate::editing::DocumentEditor::new(expanded).expect("editor admits gold-preview");
+    let inst_id = editor
+        .document()
+        .nodes
+        .values()
+        .find(|n| n.instance.is_some() && n.instance_origin.is_none())
+        .expect("top-level instance")
+        .id
+        .clone();
+    let original_opacity = editor.document().nodes[&inst_id].opacity;
+    let mut edited = editor.document().clone();
+    edited.nodes.get_mut(&inst_id).unwrap().opacity = 0.5;
+    let patch = crate::editing::DocumentPatch::between(editor.document(), &edited).unwrap();
+    editor.apply(editor.revision(), patch).unwrap();
+    assert_eq!(editor.document().nodes[&inst_id].opacity, 0.5);
+    editor.undo().unwrap();
+    assert_eq!(editor.document().nodes[&inst_id].opacity, original_opacity);
+    let fd = crate::binfmt::encode(editor.document());
+    let reopened = crate::binfmt::decode(&fd).expect("reopen .fd");
+    assert_eq!(reopened.nodes.len(), 38_323);
 }
+
+#[test]
+fn synthetic_over_64_mib_embedded_image_fig_archive_imports_on_4_gib_session() {
+    const CHILD: &str = "FIG_OVER_64_MIB_ARCHIVE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "fig_open_capacity::synthetic_over_64_mib_embedded_image_fig_archive_imports_on_4_gib_session",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("CORE_DOCUMENT_MEMORY_BYTES", (4096u64 * 1024 * 1024).to_string())
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.status.success(), "{text}");
+        assert!(text.contains("over-64-mib archive imported"), "{text}");
+        return;
+    }
+    let template = include_bytes!("../../../../testing/fixtures/design/figma-materials-native-2026-10-08.fig");
+    let template_files = crate::interop::read_zip_public(template).unwrap();
+    let template_canvas = &template_files["canvas.fig"];
+    let hash_a = [0x11u8; 20];
+    let hash_b = [0x22u8; 20];
+    let hex = |h: &[u8]| h.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let tree = serde_json::json!({
+        "blobs": [],
+        "nodeChanges": [
+            {"guid": {"sessionID": 1, "localID": 1}, "type": "DOCUMENT", "name": "Document"},
+            {"guid": {"sessionID": 1, "localID": 2}, "type": "CANVAS", "name": "Page 1", "parentIndex": {"guid": {"sessionID": 1, "localID": 1}, "position": "a"}},
+            {"guid": {"sessionID": 1, "localID": 3}, "type": "RECTANGLE", "name": "Hero A",
+                "parentIndex": {"guid": {"sessionID": 1, "localID": 2}, "position": "a"},
+                "size": {"x": 400.0, "y": 300.0},
+                "fillPaints": [{"type": "IMAGE", "opacity": 1.0, "visible": true, "image": {"hash": hash_a.to_vec()}}]},
+            {"guid": {"sessionID": 1, "localID": 4}, "type": "RECTANGLE", "name": "Hero B",
+                "parentIndex": {"guid": {"sessionID": 1, "localID": 2}, "position": "b"},
+                "size": {"x": 400.0, "y": 300.0},
+                "fillPaints": [{"type": "IMAGE", "opacity": 1.0, "visible": true, "image": {"hash": hash_b.to_vec()}}]}
+        ]
+    });
+    let canvas_bytes = crate::fig::rewrite_canvas(template_canvas, &tree).unwrap();
+    // Construct a minimal valid 1x1 PNG header + deterministic padding chunk so each image is ~34 MiB (total > 68 MiB > 64 MiB).
+    let minimal_png: &[u8] = &[
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2,
+        0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 8, 215, 99, 248, 207, 192, 0, 0,
+        3, 1, 1, 0, 24, 221, 141, 176, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ];
+    let mut big_png = Vec::with_capacity(34 * 1024 * 1024 + 128);
+    big_png.extend_from_slice(&minimal_png[..minimal_png.len() - 12]);
+    let pad_len = 34u32 * 1024 * 1024;
+    big_png.extend_from_slice(&pad_len.to_be_bytes());
+    big_png.extend_from_slice(b"tEXt");
+    big_png.resize(big_png.len() + pad_len as usize, b'A');
+    big_png.extend_from_slice(&0u32.to_be_bytes());
+    big_png.extend_from_slice(&minimal_png[minimal_png.len() - 12..]);
+
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    use std::io::Write;
+    zip.start_file("canvas.fig", stored).unwrap();
+    zip.write_all(&canvas_bytes).unwrap();
+    zip.start_file("meta.json", stored).unwrap();
+    zip.write_all(br#"{"file_name":"Synthetic 68MiB Playground"}"#).unwrap();
+    zip.start_file(format!("images/{}", hex(&hash_a)), stored).unwrap();
+    zip.write_all(&big_png).unwrap();
+    zip.start_file(format!("images/{}", hex(&hash_b)), stored).unwrap();
+    zip.write_all(&big_png).unwrap();
+    let archive_bytes = zip.finish().unwrap().into_inner();
+    assert!(archive_bytes.len() > 68 * 1024 * 1024);
+
+    let doc = crate::fig::import_fig_native(&archive_bytes).expect("import >64 MiB .fig archive");
+    assert_eq!(doc.name, "Synthetic 68MiB Playground");
+    doc.validate().unwrap();
+    assert_eq!(doc.nodes.len(), 2);
+    eprintln!("over-64-mib archive imported bytes={}", archive_bytes.len());
+}
+
+#[test]
+fn synthetic_two_page_twenty_three_thousand_vector_fig_imports_edits_and_roundtrips_fd() {
+    const CHILD: &str = "FIG_23K_VECTORS_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "fig_open_capacity::synthetic_two_page_twenty_three_thousand_vector_fig_imports_edits_and_roundtrips_fd",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("CORE_DOCUMENT_MEMORY_BYTES", (2048u64 * 1024 * 1024).to_string())
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.status.success(), "{text}");
+        assert!(text.contains("23k vectors imported"), "{text}");
+        return;
+    }
+    let mut changes = Vec::with_capacity(23_150);
+    changes.push(serde_json::json!({"guid": {"sessionID": 1, "localID": 1}, "type": "DOCUMENT", "name": "Vectors 23k"}));
+    changes.push(serde_json::json!({"guid": {"sessionID": 1, "localID": 2}, "type": "CANVAS", "name": "V3000", "parentIndex": {"guid": {"sessionID": 1, "localID": 1}, "position": "a"}}));
+    changes.push(serde_json::json!({"guid": {"sessionID": 1, "localID": 3}, "type": "CANVAS", "name": "V20000", "parentIndex": {"guid": {"sessionID": 1, "localID": 1}, "position": "b"}}));
+    changes.push(serde_json::json!({"guid": {"sessionID": 1, "localID": 10}, "type": "FRAME", "name": "Board 3000",
+        "parentIndex": {"guid": {"sessionID": 1, "localID": 2}, "position": "a"}, "size": {"x": 2400.0, "y": 1500.0}}));
+    changes.push(serde_json::json!({"guid": {"sessionID": 1, "localID": 11}, "type": "FRAME", "name": "Board 20000",
+        "parentIndex": {"guid": {"sessionID": 1, "localID": 3}, "position": "a"}, "size": {"x": 4800.0, "y": 3000.0}}));
+
+    let mut next_id = 100u32;
+    for i in 0..3_000u32 {
+        changes.push(serde_json::json!({
+            "guid": {"sessionID": 1, "localID": next_id},
+            "type": "VECTOR", "name": format!("v3k-{i}"),
+            "parentIndex": {"guid": {"sessionID": 1, "localID": 10}, "position": format!("p{i:05}")},
+            "size": {"x": 12.0, "y": 12.0}
+        }));
+        next_id += 1;
+    }
+    for row in 0..125u32 {
+        let row_id = next_id;
+        next_id += 1;
+        changes.push(serde_json::json!({
+            "guid": {"sessionID": 1, "localID": row_id},
+            "type": "FRAME", "resizeToFit": true, "name": format!("Row {row}"),
+            "parentIndex": {"guid": {"sessionID": 1, "localID": 11}, "position": format!("r{row:04}")},
+            "size": {"x": 4800.0, "y": 24.0}
+        }));
+        for col in 0..160u32 {
+            changes.push(serde_json::json!({
+                "guid": {"sessionID": 1, "localID": next_id},
+                "type": "VECTOR", "name": format!("v20k-{row}-{col}"),
+                "parentIndex": {"guid": {"sessionID": 1, "localID": row_id}, "position": format!("c{col:04}")},
+                "size": {"x": 12.0, "y": 12.0}
+            }));
+            next_id += 1;
+        }
+    }
+    let tree = serde_json::json!({"nodeChanges": changes});
+    let doc = crate::fig::document_from_canvas(&tree, std::collections::BTreeMap::new(), Vec::new())
+        .expect("import 23,127-node 2-page vector document");
+    doc.validate().unwrap();
+    assert_eq!(doc.pages.len(), 2);
+    assert_eq!(doc.nodes.len(), 23_127);
+
+    let mut editor = crate::editing::DocumentEditor::new(doc).unwrap();
+    let mut edited = editor.document().clone();
+    edited.nodes.get_mut("fig-1-11").unwrap().opacity = 0.75;
+    let patch = crate::editing::DocumentPatch::between(editor.document(), &edited).unwrap();
+    editor.apply(editor.revision(), patch).unwrap();
+    assert_eq!(editor.document().nodes["fig-1-11"].opacity, 0.75);
+    editor.undo().unwrap();
+    assert_eq!(editor.document().nodes["fig-1-11"].opacity, 1.0);
+
+    let reopened = crate::binfmt::decode(&crate::binfmt::encode(editor.document())).unwrap();
+    assert_eq!(reopened.nodes.len(), 23_127);
+    eprintln!("23k vectors imported={}", reopened.nodes.len());
+}
+
+#[test]
+fn figma_draw_playground_real_fixture_opens_when_present() {
+    const CHILD: &str = "FIG_DRAW_PLAYGROUND_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "fig_open_capacity::figma_draw_playground_real_fixture_opens_when_present",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("CORE_DOCUMENT_MEMORY_BYTES", (3072u64 * 1024 * 1024).to_string())
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.status.success(), "{text}");
+        assert!(
+            text.contains("draw-playground imported=") || text.contains("draw-playground fixture absent"),
+            "{text}"
+        );
+        return;
+    }
+    let path = std::env::var("DRAW_PLAYGROUND_FIG")
+        .unwrap_or_else(|_| "/Users/Apple/Downloads/Figma Draw Playground (Community).fig".into());
+    if !std::path::Path::new(&path).exists() {
+        eprintln!("draw-playground fixture absent");
+        return;
+    }
+    let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("read {path}: {error}"));
+    assert_eq!(bytes.len(), 79_541_074);
+    let digest = Sha256::digest(&bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    assert_eq!(
+        digest,
+        "cae93e80a516c494dc866a1f092c29bdbef3427ec92044651cdeb0be8e48da90"
+    );
+    let mut doc = crate::fig::import_fig_native(&bytes).expect("native import of Figma Draw Playground");
+    let imported = doc.nodes.len();
+    crate::components::resolve(&mut doc).expect("expand Figma Draw Playground components");
+    crate::design_system::resolve(&mut doc).expect("resolve Figma Draw Playground variables");
+    doc.validate().expect("validate expanded Figma Draw Playground");
+    eprintln!("draw-playground imported={imported} expanded={}", doc.nodes.len());
+}
+

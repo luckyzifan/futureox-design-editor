@@ -88,6 +88,31 @@ impl<'a> Reader<'a> {
             (v >> 1) as i64
         })
     }
+    /// Kiwi `uint64`: up to eight 7-bit continuation bytes, followed by a raw
+    /// 8-bit 9th byte at shift 56 (`ByteBuffer.readVarUint64`).
+    fn uint64(&mut self) -> Result<u64, Error> {
+        let mut v = 0u64;
+        let mut sh = 0u32;
+        loop {
+            let b = self.byte()?;
+            if sh == 56 {
+                return Ok(v | (u64::from(b) << 56));
+            }
+            v |= u64::from(b & 0x7f) << sh;
+            if b & 0x80 == 0 {
+                return Ok(v);
+            }
+            sh += 7;
+        }
+    }
+    fn int64(&mut self) -> Result<i64, Error> {
+        let v = self.uint64()?;
+        Ok(if v & 1 == 1 {
+            !((v >> 1) as i64)
+        } else {
+            (v >> 1) as i64
+        })
+    }
     fn float(&mut self) -> Result<f64, Error> {
         let first = self.byte()?;
         if first == 0 {
@@ -214,8 +239,8 @@ fn decode_value_limited(
             4 => Value::from(r.uint()?),
             5 => json_float(r.float()?),
             6 => Value::from(r.string()?),
-            7 => Value::from(r.int()?),
-            8 => Value::from(r.uint()?),
+            7 => Value::from(r.int64()?),
+            8 => Value::from(r.uint64()?),
             _ => return Err(Error::Malformed(format!("bad builtin {type_id}"))),
         });
     }
@@ -485,6 +510,19 @@ impl Writer {
     fn int(&mut self, v: i64) {
         self.uint(((v << 1) ^ (v >> 63)) as u64);
     }
+    fn uint64(&mut self, mut v: u64) {
+        for _ in 0..8 {
+            if v <= 0x7f {
+                break;
+            }
+            self.byte(((v as u8) & 0x7f) | 0x80);
+            v >>= 7;
+        }
+        self.byte(v as u8);
+    }
+    fn int64(&mut self, v: i64) {
+        self.uint64(((v << 1) ^ (v >> 63)) as u64);
+    }
     fn float(&mut self, v: f64) {
         let bits = (v as f32).to_bits();
         if bits == 0 {
@@ -529,8 +567,10 @@ fn encode_value(
         match -type_id {
             1 => w.byte(u8::from(v.as_bool().unwrap_or(false))),
             2 => w.byte((v.as_i64().unwrap_or(0).rem_euclid(256)) as u8),
-            3 | 7 => w.int(v.as_i64().ok_or_else(|| Error::Malformed("expected int".into()))?),
-            4 | 8 => w.uint(v.as_u64().ok_or_else(|| Error::Malformed("expected uint".into()))?),
+            3 => w.int(v.as_i64().ok_or_else(|| Error::Malformed("expected int".into()))?),
+            4 => w.uint(v.as_u64().ok_or_else(|| Error::Malformed("expected uint".into()))?),
+            7 => w.int64(v.as_i64().ok_or_else(|| Error::Malformed("expected int64".into()))?),
+            8 => w.uint64(v.as_u64().ok_or_else(|| Error::Malformed("expected uint64".into()))?),
             5 => w.float(f64_value(v).unwrap_or(0.)),
             6 => w.string(v.as_str().ok_or_else(|| Error::Malformed("expected string".into()))?),
             other => return Err(Error::Malformed(format!("bad builtin {other}"))),
@@ -990,6 +1030,8 @@ const KNOWN_KINDS: &[(&str, &str)] = &[
     ("CODE_SANDBOX", "frame"),
     ("COMPONENT_SET", "frame"),
     ("MINI_MAP", "frame"),
+    ("TRANSFORM", "group"),
+    ("TEXT_PATH", "text"),
 ];
 
 fn kind_of(fig_type: &str) -> Option<&'static str> {
@@ -1352,11 +1394,16 @@ impl FigImporter {
                 for key in ["fillPaints", "strokePaints", "backgroundPaints"] {
                     for paint in value.get(key).and_then(Value::as_array).into_iter().flatten() {
                         let kind = str_of(paint, "type").unwrap_or("SOLID");
+                        if matches!(kind, "PATTERN" | "VIDEO" | "EMOJI") {
+                            continue;
+                        }
                         if !matches!(kind, "SOLID" | "IMAGE" | "GRADIENT_LINEAR" | "GRADIENT_RADIAL" | "GRADIENT_ANGULAR" | "GRADIENT_DIAMOND") {
                             return Err(Error::Unsupported(format!("paintType={kind}")));
                         }
-                        if kind == "IMAGE" { self.image_bytes(paint)?; }
-                        reject_unrepresentable_tile(paint)?;
+                        if kind == "IMAGE" {
+                            self.image_bytes(paint)?;
+                            reject_unrepresentable_tile(paint)?;
+                        }
                         if let Some(filter)=paint.get("paintFilter").or_else(||paint.get("filterColorAdjust")) {
                             for (key,value) in filter.as_object().into_iter().flatten() {
                                 if value.as_f64().is_none_or(|v|!v.is_finite() || v.abs()>1.) {
@@ -1631,14 +1678,29 @@ impl FigImporter {
             node.height = node.height.max(0.01);
         }
         if let Some(m) = change.get("transform") {
-            node.transform = Transform([
-                f64_of(Some(m), "m00"),
-                f64_of(Some(m), "m10"),
-                f64_of(Some(m), "m01"),
-                f64_of(Some(m), "m11"),
-                f64_of(Some(m), "m02"),
-                f64_of(Some(m), "m12"),
-            ]);
+            let unresolved_transform = ["m00", "m01", "m10", "m11"]
+                .iter()
+                .all(|key| m.get(*key) == Some(&Value::Null));
+            if unresolved_transform {
+                untranslated.push("transform=NaN".into());
+                node.transform = Transform([
+                    1.,
+                    0.,
+                    0.,
+                    1.,
+                    f64_of(Some(m), "m02"),
+                    f64_of(Some(m), "m12"),
+                ]);
+            } else {
+                node.transform = Transform([
+                    f64_of(Some(m), "m00"),
+                    f64_of(Some(m), "m10"),
+                    f64_of(Some(m), "m01"),
+                    f64_of(Some(m), "m11"),
+                    f64_of(Some(m), "m02"),
+                    f64_of(Some(m), "m12"),
+                ]);
+            }
         }
         node.mask = bool_of(change, "mask").unwrap_or(false);
         if str_of(change, "maskType") == Some("OUTLINE") {
@@ -1673,7 +1735,17 @@ impl FigImporter {
         // corners: per-corner radii with the scalar as fallback (TS :557-563).
         // kernel `corner_radius` is polygon/star corner rounding only
         // (authoring_shapes::validate); rectangles keep rounding in `radii`.
-        let scalar_radius = f64_of(Some(change), "cornerRadius");
+        let mut clamp_radius = |raw: f64| -> f64 {
+            if !raw.is_finite() {
+                0.
+            } else if raw > 1e7 {
+                untranslated.push(format!("cornerRadius={raw}->1e7"));
+                1e7
+            } else {
+                raw.max(0.)
+            }
+        };
+        let scalar_radius = clamp_radius(f64_of(Some(change), "cornerRadius"));
         if matches!(fig_type, "STAR" | "REGULAR_POLYGON") {
             node.corner_radius = scalar_radius;
         }
@@ -1681,18 +1753,22 @@ impl FigImporter {
             change
                 .get("rectangleTopLeftCornerRadius")
                 .and_then(Value::as_f64)
+                .map(&mut clamp_radius)
                 .unwrap_or(scalar_radius),
             change
                 .get("rectangleTopRightCornerRadius")
                 .and_then(Value::as_f64)
+                .map(&mut clamp_radius)
                 .unwrap_or(scalar_radius),
             change
                 .get("rectangleBottomRightCornerRadius")
                 .and_then(Value::as_f64)
+                .map(&mut clamp_radius)
                 .unwrap_or(scalar_radius),
             change
                 .get("rectangleBottomLeftCornerRadius")
                 .and_then(Value::as_f64)
+                .map(&mut clamp_radius)
                 .unwrap_or(scalar_radius),
         ];
         node.smoothing = change
@@ -1858,7 +1934,12 @@ impl FigImporter {
                         light_intensity: f64_of(Some(e), "specularIntensity"),
                     }) } else { None },
                     texture: if kind == "texture" { Some(crate::scene::TextureParameters {
-                        noise_size: [f64_of(e.get("noiseSize"), "x"), f64_of(e.get("noiseSize"), "y")],
+                        noise_size: e.get("noiseSize")
+                            .map(|ns| [
+                                f64_of(Some(ns), "x").clamp(0.001, 10_000.),
+                                f64_of(Some(ns), "y").clamp(0.001, 10_000.),
+                            ])
+                            .unwrap_or([8., 8.]),
                         clip_to_shape: bool_of(e, "clipToShape").unwrap_or(false),
                         noise: None,
                     }) } else { None },
@@ -1882,7 +1963,19 @@ impl FigImporter {
         // fig_prototype::install_fig_prototype. `reactions` is not a kiwi field.
 
         match fig_type {
-            "TEXT" | "TABLE_CELL" => self.import_text(&mut node, change, untranslated),
+            "TEXT" | "TABLE_CELL" | "TEXT_PATH" => {
+                if fig_type == "TEXT_PATH" {
+                    untranslated.push("TEXT_PATH imported as editable text".into());
+                }
+                self.import_text(&mut node, change, untranslated);
+            }
+            "TRANSFORM" => {
+                if let Some(modifiers) = change.get("transformModifiers").and_then(Value::as_array)
+                    && !modifiers.is_empty()
+                {
+                    untranslated.push(format!("transformModifiers={}", modifiers.len()));
+                }
+            }
             "ELLIPSE" => {
                 if let Some(arc)=change.get("arcData") {
                     let start=f64_of(Some(arc),"startingAngle");
@@ -2393,11 +2486,13 @@ impl FigImporter {
         }
         if let Some(lh) = change.get("lineHeight") {
             match line_height_multiplier(lh, node.font_size) {
-                Some(m) => {
-                    style.line_height = m;
+                Some(m) if m.is_finite() => {
+                    if !(0.1..=10.).contains(&m) {
+                        untranslated.push(format!("lineHeight={lh}"));
+                    }
+                    style.line_height = m.clamp(0.1, 10.);
                     if str_of(lh, "units") == Some("PIXELS") {
                         style.line_height_pixels = lh["value"].as_f64().filter(|value| (0.1..=40960.).contains(value));
-                        if style.line_height_pixels.is_some() { style.line_height = m.clamp(0.1, 10.); }
                     }
                     if has_fig_automatic_line_height(change, node.font_size) {
                         style.line_height_auto = true;
@@ -2409,7 +2504,7 @@ impl FigImporter {
                         style.line_box_baseline = "figma-pixel-leading".into();
                     }
                 }
-                None => untranslated.push(format!("lineHeight={lh}")),
+                _ => untranslated.push(format!("lineHeight={lh}")),
             }
         }
         if let Some(ls) = change.get("letterSpacing") {
@@ -2984,9 +3079,11 @@ impl FigImporter {
             None | Some("NONE") => Flow::None,
             Some("HORIZONTAL") => Flow::Horizontal,
             Some("VERTICAL") => Flow::Vertical,
+            Some("GRID") => Flow::Grid,
             Some(other) => return Err(layout_unsupported("stackMode", other)),
         };
         let has_layout = mode != Flow::None;
+        let mut grid_fill_rows = false;
         if has_layout {
             if !matches!(node.kind.as_str(), "frame" | "group" | "section") {
                 return Err(layout_unsupported("stackMode", node.kind.as_str()));
@@ -3062,36 +3159,112 @@ impl FigImporter {
             {
                 return Err(layout_unsupported("stackPadding*", "out of range"));
             }
-            let wrap = match enum_str(record, "stackWrap") {
-                None | Some("NO_WRAP") => false,
-                Some("WRAP") => true,
-                Some(other) => return Err(layout_unsupported("stackWrap", other)),
-            };
-            let justify = match enum_str(record, "stackPrimaryAlignItems") {
-                Some(v) => align_of_stack_justify(v)?,
-                None => Align::Start,
-            };
-            let (align, baseline) = match enum_str(record, "stackCounterAlignItems") {
-                Some(v) => align_of_stack_align(v)?,
-                None => (Align::Start, false),
-            };
-            if baseline {
-                untranslated.push("stackCounterAlignItems=BASELINE".into());
-            }
-            let gap = spacing(record, "stackSpacing")?;
             let first_on_top = bool_of(record, "stackReverseZIndex").unwrap_or(false);
-            node.layout = Some(Layout {
-                mode,
-                gap,
-                line_gap: if record.get("stackCounterSpacing") == Some(&Value::Null) { gap }
-                    else { spacing(record, "stackCounterSpacing")? },
-                padding,
-                wrap,
-                justify,
-                align,
-                stacking_order: first_on_top.then_some(StackingOrder::FirstOnTop),
-                ..Layout::default()
-            });
+            if mode == Flow::Grid {
+                let col_entries = record
+                    .get("gridColumns")
+                    .and_then(|v| v.get("entries"))
+                    .and_then(Value::as_array);
+                let row_entries = record
+                    .get("gridRows")
+                    .and_then(|v| v.get("entries"))
+                    .and_then(Value::as_array);
+                let col_sizing = record
+                    .get("gridColumnsSizing")
+                    .and_then(|v| v.get("entries"))
+                    .and_then(Value::as_array);
+                let row_sizing = record
+                    .get("gridRowsSizing")
+                    .and_then(|v| v.get("entries"))
+                    .and_then(Value::as_array);
+                let (Some(cols), Some(rows), Some(col_sz), Some(row_sz)) =
+                    (col_entries, row_entries, col_sizing, row_sizing)
+                else {
+                    return Err(layout_unsupported("stackMode", "GRID"));
+                };
+                if !(1..=64).contains(&cols.len())
+                    || !(1..=64).contains(&rows.len())
+                    || col_sz.len() != cols.len()
+                    || row_sz.len() != rows.len()
+                {
+                    return Err(layout_unsupported("stackMode", "GRID"));
+                }
+                let uniform_flex = |entries: &[Value]| -> bool {
+                    let Some(first) = entries
+                        .first()
+                        .and_then(|e| e.get("trackSize"))
+                        .and_then(|t| t.get("minSizing"))
+                        .and_then(|s| s.get("value"))
+                        .and_then(Value::as_f64)
+                        .filter(|v| v.is_finite() && *v > 0.)
+                    else {
+                        return false;
+                    };
+                    entries.iter().all(|entry| {
+                        let min_s = entry.get("trackSize").and_then(|t| t.get("minSizing"));
+                        let max_s = entry.get("trackSize").and_then(|t| t.get("maxSizing"));
+                        min_s.and_then(|s| str_of(s, "type")) == Some("FLEX")
+                            && max_s.and_then(|s| str_of(s, "type")) == Some("FLEX")
+                            && min_s.and_then(|s| s.get("value")).and_then(Value::as_f64) == Some(first)
+                            && max_s.and_then(|s| s.get("value")).and_then(Value::as_f64) == Some(first)
+                    })
+                };
+                let uniform_hug = |entries: &[Value]| -> bool {
+                    entries.iter().all(|entry| {
+                        let min_s = entry.get("trackSize").and_then(|t| t.get("minSizing"));
+                        let max_s = entry.get("trackSize").and_then(|t| t.get("maxSizing"));
+                        min_s.and_then(|s| str_of(s, "type")) == Some("HUG")
+                            && max_s.and_then(|s| str_of(s, "type")) == Some("HUG")
+                    })
+                };
+                if !uniform_flex(col_sz) {
+                    return Err(layout_unsupported("stackMode", "GRID"));
+                }
+                grid_fill_rows = uniform_flex(row_sz);
+                if !grid_fill_rows && !uniform_hug(row_sz) {
+                    return Err(layout_unsupported("stackMode", "GRID"));
+                }
+                node.layout = Some(Layout {
+                    mode: Flow::Grid,
+                    gap: spacing(record, "gridColumnGap")?,
+                    line_gap: spacing(record, "gridRowGap")?,
+                    padding,
+                    columns: cols.len(),
+                    fill_rows: grid_fill_rows,
+                    stacking_order: first_on_top.then_some(StackingOrder::FirstOnTop),
+                    ..Layout::default()
+                });
+            } else {
+                let wrap = match enum_str(record, "stackWrap") {
+                    None | Some("NO_WRAP") => false,
+                    Some("WRAP") => true,
+                    Some(other) => return Err(layout_unsupported("stackWrap", other)),
+                };
+                let justify = match enum_str(record, "stackPrimaryAlignItems") {
+                    Some(v) => align_of_stack_justify(v)?,
+                    None => Align::Start,
+                };
+                let (align, baseline) = match enum_str(record, "stackCounterAlignItems") {
+                    Some(v) => align_of_stack_align(v)?,
+                    None => (Align::Start, false),
+                };
+                if baseline {
+                    untranslated.push("stackCounterAlignItems=BASELINE".into());
+                }
+                let gap = spacing(record, "stackSpacing")?;
+                node.layout = Some(Layout {
+                    mode,
+                    gap,
+                    line_gap: if record.get("stackCounterSpacing") == Some(&Value::Null) { gap }
+                        else { spacing(record, "stackCounterSpacing")? },
+                    padding,
+                    wrap,
+                    justify,
+                    align,
+                    stacking_order: first_on_top.then_some(StackingOrder::FirstOnTop),
+                    ..Layout::default()
+                });
+            }
             if first_on_top {
                 // Tree assembly mirrors painter slots. The modeled stack
                 // order restores the original flow when the kernel resolves it.
@@ -3117,30 +3290,40 @@ impl FigImporter {
             }
         }
         if has_layout {
-            // Native frames commonly omit primary sizing; hug/fixed are the
-            // fig2sketch defaults (TS :320-328)
-            let primary = match enum_str(record, "stackPrimarySizing") {
-                Some(v) => size_mode_of(v)?,
-                None => SizeMode::Hug,
-            };
-            let counter = match enum_str(record, "stackCounterSizing") {
-                Some(v) => size_mode_of(v)?,
-                None => SizeMode::Fixed,
-            };
-            sizing.width = if mode == Flow::Horizontal {
-                primary
+            if mode == Flow::Grid {
+                sizing.width = SizeMode::Fixed;
+                sizing.height = if grid_fill_rows {
+                    SizeMode::Fixed
+                } else {
+                    SizeMode::Hug
+                };
             } else {
-                counter
-            };
-            sizing.height = if mode == Flow::Horizontal {
-                counter
-            } else {
-                primary
-            };
+                // Native frames commonly omit primary sizing; hug/fixed are the
+                // fig2sketch defaults (TS :320-328)
+                let primary = match enum_str(record, "stackPrimarySizing") {
+                    Some(v) => size_mode_of(v)?,
+                    None => SizeMode::Hug,
+                };
+                let counter = match enum_str(record, "stackCounterSizing") {
+                    Some(v) => size_mode_of(v)?,
+                    None => SizeMode::Fixed,
+                };
+                sizing.width = if mode == Flow::Horizontal {
+                    primary
+                } else {
+                    counter
+                };
+                sizing.height = if mode == Flow::Horizontal {
+                    counter
+                } else {
+                    primary
+                };
+            }
         }
         let parent_mode = parent.and_then(|p| enum_str(p, "stackMode"));
         let parent_has_layout = matches!(parent_mode, Some("HORIZONTAL") | Some("VERTICAL"));
-        if parent_has_layout && record.get("stackPositioning").is_some() {
+        let parent_is_grid = parent_mode == Some("GRID");
+        if (parent_has_layout || parent_is_grid) && record.get("stackPositioning").is_some() {
             sizing.absolute = match enum_str(record, "stackPositioning") {
                 Some("AUTO") => false,
                 Some("ABSOLUTE") => true,
@@ -3187,6 +3370,67 @@ impl FigImporter {
                     }
                 }
                 sizing.align_self = self_align;
+                has_sizing = true;
+            }
+        }
+        if parent_is_grid && !sizing.absolute {
+            let span = |field: &str| -> Result<usize, Error> {
+                match record.get(field) {
+                    None => Ok(1),
+                    Some(v) => v
+                        .as_u64()
+                        .and_then(|n| usize::try_from(n).ok())
+                        .filter(|n| (1..=64).contains(n))
+                        .ok_or_else(|| layout_unsupported(field, &v.to_string())),
+                }
+            };
+            let col_span = span("gridColumnSpan")?;
+            let row_span = span("gridRowSpan")?;
+            if col_span != 1 {
+                sizing.column_span = col_span;
+                has_sizing = true;
+            }
+            if row_span != 1 {
+                sizing.row_span = row_span;
+                has_sizing = true;
+            }
+            let grid_align = |field: &str| -> Result<Align, Error> {
+                match enum_str(record, field) {
+                    None | Some("AUTO") | Some("MIN") => Ok(Align::Start),
+                    Some("CENTER") => Ok(Align::Center),
+                    Some("MAX") => Ok(Align::End),
+                    Some("STRETCH") => Ok(Align::Stretch),
+                    Some(other) => Err(layout_unsupported(field, other)),
+                }
+            };
+            let h_align = grid_align("gridChildHorizontalAlign")?;
+            let v_align = grid_align("gridChildVerticalAlign")?;
+            if h_align == Align::Stretch {
+                sizing.width = SizeMode::Fill;
+                has_sizing = true;
+            }
+            if v_align == Align::Stretch {
+                sizing.height = SizeMode::Fill;
+                has_sizing = true;
+            }
+            let non_stretch_h = (h_align != Align::Stretch).then_some(h_align);
+            let non_stretch_v = (v_align != Align::Stretch).then_some(v_align);
+            if let (Some(h), Some(v)) = (non_stretch_h, non_stretch_v)
+                && h != v
+            {
+                return Err(layout_unsupported(
+                    "gridChildHorizontalAlign",
+                    &format!(
+                        "{},{}",
+                        str_of(record, "gridChildHorizontalAlign").unwrap_or("MIN"),
+                        str_of(record, "gridChildVerticalAlign").unwrap_or("MIN")
+                    ),
+                ));
+            }
+            if let Some(cell_align) = non_stretch_h.or(non_stretch_v)
+                && cell_align != Align::Start
+            {
+                sizing.align_self = Some(cell_align);
                 has_sizing = true;
             }
         }
@@ -3651,6 +3895,17 @@ pub fn document_from_canvas(
     }
     for (id, record) in &records {
         let Some(mut node) = nodes.remove(id) else { continue; };
+        if let Some(op) = node.boolean_operation
+            && node.children.is_empty()
+            && (record.get("size").is_some_and(|s| s.get("x") == Some(&Value::Null))
+                || record.get("transform").is_some_and(|m| m.get("m00") == Some(&Value::Null)))
+        {
+            untranslated_by_id
+                .entry(id.clone())
+                .or_default()
+                .push(format!("booleanOperation={op:?}(empty)"));
+            node.boolean_operation = None;
+        }
         if node.boolean_operation.is_some() && (node.strokes.is_empty() || node.strokes.iter().all(|s| !s.paint.visible)) {
             let field = if node.bindings.get("figBooleanStrokeOperands").map(String::as_str) == Some("true") {
                 "strokeGeometry"

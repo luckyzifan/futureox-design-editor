@@ -3176,7 +3176,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
             return
           }
           if (
-            livePreview && !canvasViewportCapture &&
+            (livePreview || (previewTileFallback && tiledPreviewMode)) && !canvasViewportCapture &&
             (tiledPreviewMode || (import.meta.env.DEV && request.debug?.forcePreviewTiles) ||
               usesNativePreviewTiles({ tiles: import.meta.env.VITE_DESIGN_NATIVE_PREVIEW_TILES,
                 navigation: import.meta.env.VITE_DESIGN_NATIVE_NAVIGATION,
@@ -3542,7 +3542,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
             gpu = undefined
           }
           const message = `${backend}: ${error instanceof Error ? error.message : String(error)}`
-          if (livePreview && previewBudget) {
+          if ((livePreview || previewTileFallback) && previewBudget) {
             if (!previewTileFallback || tiledPreviewMode)
               throw renderErrorWithBudget(error, `PREVIEW_BUDGET: ${message}`)
             tiledPreviewMode = true

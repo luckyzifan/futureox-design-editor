@@ -232,3 +232,105 @@ test('number text and stroke color follow mode changes, undo and save', async ()
   expect(editor.state.doc.nodes[label.id].text).toBe('73')
   expect(editor.state.doc.nodes[frame.id].strokes[0].paint.color).toBe('#112233')
 })
+
+test('STRINGIFY expression number-to-text bindings stay live across mode switch, value edits, undo/redo, and .fd binary round-trip (#1327)', async () => {
+  const { encodeDocumentBinary, decodeDocumentBinary } = await import('./kernel/binfmt')
+  const { initializePicking, prepareDocumentForEditing } = await import('./kernel/picking')
+  await initializePicking()
+
+  const doc = blank('Variables STRINGIFY')
+  doc.schemaVersion = 4
+  const label = node('text', 0, 0, 60, 24)
+  label.name = 'Gap text'
+  label.text = '73'
+  const propText = node('text', 0, 30, 60, 24)
+  propText.name = 'PropRef text'
+  propText.text = '0'
+  doc.nodes = { [label.id]: label, [propText.id]: propText }
+  doc.pages[0].children = [label.id, propText.id]
+
+  const records = new Map<string, Record<string, unknown>>([
+    ['1:3', { type: 'VARIABLE_SET', name: 'QA', key: 'qa', variableSetModes: [
+      { name: 'Mode 1', id: { sessionID: 9, localID: 1 } },
+      { name: 'Mode 2', id: { sessionID: 9, localID: 2 } },
+    ] }],
+    ['1:4', { type: 'VARIABLE', name: 'Gap QA 2', key: 'gap', variableResolvedType: 'FLOAT', variableSetID: { assetRef: { key: 'qa' } },
+      variableDataValues: { entries: [
+        { modeID: { sessionID: 9, localID: 1 }, variableData: { value: { floatValue: 42.5 } } },
+        { modeID: { sessionID: 9, localID: 2 }, variableData: { value: { floatValue: 73 } } },
+      ] } }],
+    ['label', {
+      type: 'TEXT',
+      parameterConsumptionMap: { entries: [{
+        variableField: 'TEXT_DATA',
+        variableData: {
+          dataType: 'EXPRESSION',
+          resolvedDataType: 'STRING',
+          value: {
+            expressionValue: {
+              expressionFunction: 'STRINGIFY',
+              expressionArguments: [{
+                dataType: 'ALIAS',
+                resolvedDataType: 'FLOAT',
+                value: { alias: { guid: { sessionID: 1, localID: 4 } } },
+              }],
+            },
+          },
+        },
+      }] },
+      variableModeBySetMap: { entries: [{ variableSetID: { assetRef: { key: 'qa' } }, variableModeID: { sessionID: 9, localID: 2 } }] },
+    }],
+    ['prop-text', {
+      type: 'TEXT',
+      parameterConsumptionMap: { entries: [{
+        variableField: 'TEXT_DATA',
+        variableData: {
+          dataType: 'EXPRESSION',
+          resolvedDataType: 'STRING',
+          value: {
+            expressionValue: {
+              expressionFunction: 'STRINGIFY',
+              expressionArguments: [{
+                dataType: 'PROP_REF',
+                resolvedDataType: 'FLOAT',
+                value: { propRefValue: { defId: { sessionID: 9, localID: 99 } } },
+              }],
+            },
+          },
+        },
+      }] },
+    }],
+  ])
+
+  importFigVariableNodes(doc, records, new Map([['label', label.id], ['prop-text', propText.id]]))
+  expect(label.bindings?.text).toBe('1:4')
+  expect(propText.bindings?.text).toBeUndefined()
+  expect(doc.designSystem?.sketchContainers?.figDocument).toBeUndefined()
+
+  const prepared = prepareDocumentForEditing(doc)
+  const editor = new Editor(prepared)
+  editors.push(editor)
+  expect(editor.state.doc.nodes[label.id].text).toBe('73')
+
+  editor.change('reset layer mode to Auto', draft => {
+    setNodeVariableMode(draft, label.id, 'qa')
+  })
+  expect(editor.state.doc.nodes[label.id].text).toBe('42.50')
+
+  editor.change('update Mode 1 float value', draft => {
+    draft.designSystem!.variables['1:4'].values['Mode 1'] = 99.25
+  })
+  expect(editor.state.doc.nodes[label.id].text).toBe('99.25')
+
+  editor.undo()
+  expect(editor.state.doc.nodes[label.id].text).toBe('42.50')
+  editor.undo()
+  expect(editor.state.doc.nodes[label.id].text).toBe('73')
+  editor.redo()
+  expect(editor.state.doc.nodes[label.id].text).toBe('42.50')
+
+  const fdBytes = encodeDocumentBinary(editor.state.doc)
+  const reopened = prepareDocumentForEditing(decodeDocumentBinary(fdBytes))
+  expect(reopened.nodes[label.id].text).toBe('42.50')
+  expect(reopened.nodes[label.id].bindings?.text).toBe('1:4')
+})
