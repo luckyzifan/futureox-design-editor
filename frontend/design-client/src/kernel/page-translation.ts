@@ -65,6 +65,9 @@ export class PageTranslation {
   private fractional = false
   private feedback = new PoseFeedback()
   private offset = { x: 0, y: 0 }
+  /** Whole-device-pixel picture shown while a covered clipped pose is still
+   * waiting for its exact native frame. Never the committed document pose. */
+  private handoffSnap?: { x: number; y: number }
   private epoch = -1
   private input: InteractionInput = { sequence: 0, at: 0 }
   private pendingPose?: { document: DesignDocument; patches: Parameters<GpuMoveControl['apply']>[1] }
@@ -102,10 +105,11 @@ private tracking = false
   get backgroundTranslation() { return this.board ? undefined : { ...this.offset } }
   get backgroundBoard() {
     if (!this.srgbBoard || !this.board) return
+    const shift = this.shownOffset() ?? this.offset
     const view = this.srgbBoard.viewport
     const visible = this.srgbBoard.others.filter(b => b.x < view.x + view.width && b.x + b.width > view.x &&
       b.y < view.y + view.height && b.y + b.height > view.y)
-    return { moving: { ...this.board, x: this.board.x + this.offset.x, y: this.board.y + this.offset.y }, stationary: visible }
+    return { moving: { ...this.board, x: this.board.x + shift.x, y: this.board.y + shift.y }, stationary: visible }
   }
   /** A viewport crop is not a complete page. Missing original pixels are
    * filled through the existing tile budget. A clipped board asks for its own
@@ -196,6 +200,9 @@ if (this.clippedInputClosed) return null
       })),
     } }
   }
+  private poseIntersectsViewport(offset: { x: number; y: number }) {
+    return !!this.board && !!this.srgbBoard && !!visibleBoardSource(this.board, this.srgbBoard.viewport, offset)
+  }
   private clippedPoseCovered(offset: { x: number; y: number }) {
     const clip = this.srgbBoard?.clipped
     if (!clip || !this.board || !this.srgbBoard) return true
@@ -269,7 +276,18 @@ if (this.clippedInputClosed) return null
 // A clipped crop preserves antialiasing coverage only on its native pixel
       // lattice. Fractional poses require the existing native renderer; final
       // readiness always belongs to the committed native page, not this pose.
-      if (!this.clippedPoseCovered(offset) || !this.reusableOffset(offset)) return this.rebase(document, patches, guides)
+      if (!this.clippedPoseCovered(offset) || !this.reusableOffset(offset)) {
+        // Until the exact native frame arrives, keep the blit on the nearest
+        // whole device pixel of this pose. That picture stays within half a
+        // pixel of the committed pose. A pose outside the certified crop does
+        // not get a blit; native owns that handoff.
+        if (this.srgbBoard?.clipped && this.clippedPoseCovered(offset) && this.poseIntersectsViewport(offset)) {
+          const snapped = this.deviceSnap(offset)
+          this.handoffSnap = snapped && this.clippedPoseCovered(snapped) && this.poseIntersectsViewport(snapped)
+            && !this.overlapsStationary(snapped) ? snapped : undefined
+        } else if (this.srgbBoard?.clipped) this.handoffSnap = undefined
+        return this.rebase(document, patches, guides)
+      }
       const id = this.plan.ids[0],
         before = document.nodes[id].transform,
         after = patches[id]?.transform || before
@@ -431,8 +449,10 @@ const coveredBoard = !!board && (this.active && !!this.board || boardTilesCover(
     }
     if(offset)this.props.onPosePresented?.({sequence,offset,document,epoch:this.props.epoch,control:this.control,latencyMs:Math.max(0,performance.now()-at)})
   }
-  items(view: CanvasCamera): CompositeItem[] | null {
-    if (!this.active) return null
+  items(view: CanvasCamera, live?: DesignDocument): CompositeItem[] | null {
+    const snap = this.shownOffset(live)
+    if (!this.active && !snap) return null
+    const shift = snap ?? this.offset
     if (this.board) {
       const b = this.board, left = b.x * view.zoom + view.x, top = b.y * view.zoom + view.y
       const width = b.width * view.zoom, height = b.height * view.zoom
@@ -450,7 +470,7 @@ const coveredBoard = !!board && (this.active && !!this.board || boardTilesCover(
           { left: x0, top: Math.max(y0, top), width: Math.min(x1, left) - x0, height: Math.min(y1, top + height) - Math.max(y0, top) },
           { left: Math.max(x0, left + width), top: Math.max(y0, top), width: x1 - Math.max(x0, left + width), height: Math.min(y1, top + height) - Math.max(y0, top) },
         ]) if (clip.width > 0 && clip.height > 0) items.push({ tile, active: true, layer: 0, placement, clip, gutter: tile.gutter ?? 1 })
-        const dx = this.offset.x * view.zoom, dy = this.offset.y * view.zoom
+        const dx = shift.x * view.zoom, dy = shift.y * view.zoom
         items.push({ tile, active: true, layer: 4, gutter: tile.gutter ?? 1,
           placement: { ...placement, left: placement.left + dx, top: placement.top + dy },
           clip: { left: left + dx, top: top + dy, width, height } })
@@ -465,8 +485,8 @@ const coveredBoard = !!board && (this.active && !!this.board || boardTilesCover(
         layer: 0,
         gutter: tile.gutter ?? 1,
         placement: {
-          left: (tile.x - (tile.phaseX || 0)) * scale + view.x + this.offset.x * view.zoom,
-          top: (tile.y - (tile.phaseY || 0)) * scale + view.y + this.offset.y * view.zoom,
+          left: (tile.x - (tile.phaseX || 0)) * scale + view.x + shift.x * view.zoom,
+          top: (tile.y - (tile.phaseY || 0)) * scale + view.y + shift.y * view.zoom,
           width: tile.width * scale,
           height: tile.height * scale,
         },
@@ -508,6 +528,41 @@ const coveredBoard = !!board && (this.active && !!this.board || boardTilesCover(
     this.boardCommit = undefined
     this.pendingPose = undefined
     this.offset = { x: 0, y: 0 }
+    this.handoffSnap = undefined
+  }
+  /** Latest covered pose while native is still painting the fractional frame.
+   * Callers pass the live preview document so the blit follows the pointer.
+   * Omitted, the last admitted snap remains. Non-clipped drags do not snap. */
+  private shownOffset(live?: DesignDocument) {
+    if (!this.phaseRevoked || !this.srgbBoard?.clipped) return
+    const liveDelta = live ? this.poseDelta(live) : undefined
+    const candidate = liveDelta && (live !== this.plan?.document || liveDelta.x !== 0 || liveDelta.y !== 0)
+      ? liveDelta : this.handoffSnap
+    if (!candidate || !this.clippedPoseCovered(candidate) || !this.poseIntersectsViewport(candidate)
+      || this.overlapsStationary(candidate)) return
+    const snapped = this.deviceSnap(candidate)
+    if (!snapped || !this.clippedPoseCovered(snapped) || !this.poseIntersectsViewport(snapped)
+      || this.overlapsStationary(snapped)) return
+    this.handoffSnap = snapped
+    return snapped
+  }
+  private poseDelta(document: DesignDocument) {
+    const id = this.plan?.ids[0]
+    const before = id ? this.plan?.document.nodes[id]?.transform : undefined
+    const after = id ? document.nodes[id]?.transform : undefined
+    if (!before || !after || after.length !== 6 || before.slice(0, 4).some((value, index) => value !== after[index])) return
+    return { x: after[4] - before[4], y: after[5] - before[5] }
+  }
+  /** Nearest whole device pixel of a covered clipped pose. The committed
+   * transform stays exact; this is only the interim blit. */
+  private deviceSnap(offset: { x: number; y: number }) {
+    const zoom = this.residents[0]?.zoom
+    if (!(zoom > 0) || this.residents.some(tile => tile.zoom !== zoom)) return
+    const rx = Math.round(offset.x * zoom), ry = Math.round(offset.y * zoom)
+    if (!Number.isSafeInteger(rx) || !Number.isSafeInteger(ry)) return
+    const snapped = { x: rx / zoom, y: ry / zoom }
+    if (Math.abs(snapped.x * zoom - rx) > 1e-6 || Math.abs(snapped.y * zoom - ry) > 1e-6) return
+    return snapped
   }
 }
 

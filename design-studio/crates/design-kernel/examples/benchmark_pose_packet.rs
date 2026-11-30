@@ -24,7 +24,20 @@ fn count() -> usize {
         .clamp(4, 8000)
 }
 
+fn shape_kind() -> String {
+    env::var("POSE_SHAPE_KIND").unwrap_or_else(|_| "ellipse".into())
+}
+
+fn shape_box() -> (f64, f64, u32) {
+    let width = env::var("POSE_SHAPE_W").ok().and_then(|v| v.parse().ok()).unwrap_or(28.);
+    let height = env::var("POSE_SHAPE_H").ok().and_then(|v| v.parse().ok()).unwrap_or(16.);
+    let points = env::var("POSE_SHAPE_POINTS").ok().and_then(|v| v.parse().ok()).unwrap_or(7);
+    (width, height, points)
+}
+
 fn fixture(per_board: usize) -> (Value, Value) {
+    let kind = shape_kind();
+    let (width, height, points) = shape_box();
     let mut nodes = serde_json::Map::new();
     let mut boards = Vec::new();
     for board_index in 0..4 {
@@ -34,10 +47,21 @@ fn fixture(per_board: usize) -> (Value, Value) {
         for index in 0..per_board {
             let id = format!("shape-{board_index}-{index}");
             children.push(id.clone());
+            let phase = env::var("POSE_SHAPE_PHASE").ok().as_deref() == Some("1");
+            let x = if phase {
+                (index % 20) as f64 * (width + 8.) + 3.37
+            } else {
+                (index % 40) as f64 * 36.
+            };
+            let y = if phase {
+                (index / 20) as f64 * (height + 6.) + 2.19
+            } else {
+                (index / 40) as f64 * 32.
+            };
             nodes.insert(
                 id.clone(),
-                json!({"id":id,"kind":"ellipse","width":28,"height":16,
-                "transform":[1,0,0,1,(index%40)*36,(index/40)*32],
+                json!({"id":id,"kind":kind,"width":width,"height":height,"points":points,
+                "transform":[1,0,0,1,x,y],
                 "fills":[{"kind":"solid","color":"#2244bb"}],
                 "strokes":[{"width":1.25,"paint":{"kind":"solid","color":"#102030"}}]}),
             );
@@ -67,6 +91,9 @@ fn request(options: &Value, lz4: bool, curves: bool, ack: Option<u32>) -> String
     if curves {
         resources["curvePrograms"] = json!(true);
     }
+    if env::var("POSE_CURVE_U16").ok().as_deref() == Some("1") {
+        resources["curveU16"] = json!(true);
+    }
     if let Some(end) = ack {
         resources["ranges"] = json!([[1, end]]);
     }
@@ -84,6 +111,41 @@ fn open_packet(packet: &[u8]) -> Vec<u8> {
 
 fn word(packet: &[u8], at: usize) -> usize {
     u32::from_le_bytes(packet[at..at + 4].try_into().unwrap()) as usize
+}
+
+/// Classify inline curve words. Area programs store exact integers: zeros,
+/// small floors, and 16-bit remainder chunks. A non-integer means a packer
+/// that only round-trips integers cannot cover that block.
+fn curve_word_classes(packet: &[u8]) -> Value {
+    let packet = open_packet(packet);
+    let version = u32::from_le_bytes(packet[4..8].try_into().unwrap());
+    if version != 1 {
+        return json!({"skipped": true, "version": version});
+    }
+    let start = (24 + word(&packet, 8) + 3) & !3;
+    let curves = word(&packet, 16);
+    let bytes = &packet[start + word(&packet, 12) * 4..start + (word(&packet, 12) + curves) * 4];
+    let mut zero = 0u64;
+    let mut small = 0u64;
+    let mut i16 = 0u64;
+    let mut i32 = 0u64;
+    let mut other = 0u64;
+    for chunk in bytes.chunks_exact(4) {
+        let value = f32::from_le_bytes(chunk.try_into().unwrap());
+        let bits_ok = value.is_finite() && (value as i32 as f32).to_bits() == value.to_bits();
+        if !bits_ok {
+            other += 1;
+        } else if value == 0. {
+            zero += 1;
+        } else if (-64. ..64.).contains(&value) {
+            small += 1;
+        } else if (-32768. ..32768.).contains(&value) {
+            i16 += 1;
+        } else {
+            i32 += 1;
+        }
+    }
+    json!({"zero": zero, "small": small, "i16": i16, "i32": i32, "other": other, "words": curves})
 }
 
 fn max_resource_id(packet: &[u8]) -> u32 {
@@ -239,6 +301,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "rawPipeMs": raw_pipe,
         "releasePipeMs": release_pipe,
         "ackedDragPipeMs": drag_pipe,
+        "shapeKind": shape_kind(),
+        "shapeWidth": shape_box().0,
+        "shapeHeight": shape_box().1,
+        "shapePoints": shape_box().2,
+        "curveWordClasses": curve_word_classes(&raw),
         "rawSameThreadCopyMs": raw_clone_ms,
         "dragCompileMedianMs": drag_ms[drag_ms.len() / 2],
         "pngHoldDiffers": !profile && png_hold != png_before,
