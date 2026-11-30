@@ -24,6 +24,8 @@ export const EXPECTED_RECOVERY_TESTS = [
   'autosave_recovery_checkpoint_refresh_failure_reopens_last_journal',
   'autosave_recovery_unpublished_crash_copy_is_discarded',
   'autosave_recovery_sqlite_storage_full_keeps_last_commit',
+  'autosave_recovery_exhausted_reserve_reopens_checkpoint_and_refuses_writes',
+  'autosave_recovery_uncheckpointed_journal_without_reserve_is_not_applied',
   'autosave_recovery_synced_journal_next_reopens_edit',
   'autosave_recovery_source_write_denied_keeps_original',
   'autosave_recovery_sqlite_readonly_is_not_saved',
@@ -70,7 +72,7 @@ export function buildReport({ cargo, releasePackagePresent = false, packagedCras
     },
     {
       id: 'storage_full_or_write_failure',
-      evidence: 'autosave_recovery_storage_full_preserves_original_and_is_not_saved, autosave_recovery_sqlite_storage_full_keeps_last_commit, autosave_recovery_sqlite_readonly_is_not_saved, autosave_recovery_readonly_directory_is_not_corrupt, autosave_recovery_source_write_denied_keeps_original, autosave_recovery_checkpoint_refresh_failure_reopens_last_journal, and autosave_recovery_readonly_and_leftover_temp_keep_import_and_recovery',
+      evidence: 'autosave_recovery_storage_full_preserves_original_and_is_not_saved, autosave_recovery_sqlite_storage_full_keeps_last_commit, autosave_recovery_exhausted_reserve_reopens_checkpoint_and_refuses_writes, autosave_recovery_uncheckpointed_journal_without_reserve_is_not_applied, autosave_recovery_sqlite_readonly_is_not_saved, autosave_recovery_readonly_directory_is_not_corrupt, autosave_recovery_source_write_denied_keeps_original, autosave_recovery_checkpoint_refresh_failure_reopens_last_journal, and autosave_recovery_readonly_and_leftover_temp_keep_import_and_recovery',
       status: unitStatus,
       scope: 'simulated_backend',
     },

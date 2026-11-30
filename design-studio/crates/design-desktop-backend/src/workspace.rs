@@ -9,7 +9,7 @@ use sqlx::{
 };
 use std::{
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -109,6 +109,18 @@ fn not_found() -> BackendError {
     BackendError::new(
         "WORKSPACE_NOT_FOUND",
         "Local document or revision does not exist",
+    )
+}
+fn no_reopen_reserve() -> BackendError {
+    BackendError::new(
+        "WORKSPACE_STORAGE_FULL",
+        "Local document storage has no reopen reserve; this change was not written and the last committed revision is unchanged",
+    )
+}
+fn reserve_poisoned() -> BackendError {
+    BackendError::new(
+        "WORKSPACE_ERROR",
+        "Reopen reserve lock failed; this change was not written and the last committed revision is unchanged",
     )
 }
 fn conflict() -> BackendError {
@@ -282,9 +294,21 @@ pub(crate) fn prepare_database_file(path: &Path) -> Result<()> {
     Ok(())
 }
 
+enum StartupMode {
+    Writable,
+    ReadOnly,
+    Immutable,
+}
+
 pub struct WorkspaceStore {
     pool: SqlitePool,
+    database: PathBuf,
     heads_cache: Mutex<HeadsCache>,
+    /// A checkpointed database opened without a reopen reserve. Reads return
+    /// the last committed revision. Writes fail instead of extending a WAL
+    /// that the next crash could not replay.
+    read_only: bool,
+    reserve: Mutex<Option<fs::File>>,
 }
 
 #[derive(Default)]
@@ -341,54 +365,104 @@ impl WorkspaceStore {
                     format!("Database preflight task failed: {error}"),
                 )
             })??;
-        match Self::open_prepared(path).await {
-            Ok(store) => {
-                let database = path.to_path_buf();
-                // Best effort on a healthy volume. A failure must not make a
-                // valid workspace unavailable.
-                let _ = tokio::task::spawn_blocking(move || reserve::replenish(&database)).await;
-                Ok(store)
-            }
-            Err(error) if matches!(error.code, "WORKSPACE_WRITE_FAILED" | "WORKSPACE_STORAGE_FULL") => {
-                // On a full volume SQLite can report a refused WAL open or a
-                // read-only database instead of SQLITE_FULL. Retry ordinary
-                // SQLite recovery once after reclaiming our reserved space.
-                let database = path.to_path_buf();
-                let released = tokio::task::spawn_blocking(move || reserve::release_if_full(&database))
-                    .await
-                    .ok()
-                    .flatten();
-                match released {
-                    Some(true) => Self::open_prepared(path).await.map_err(|retry| {
-                        if retry.code == "WORKSPACE_WRITE_FAILED" {
-                            BackendError::new("WORKSPACE_STORAGE_FULL", retry.message)
-                        } else {
-                            retry
+        // Decide whether the reopen reserve can be spent before SQLite tries to
+        // create a WAL. A full volume with no reserve must not block on a write
+        // that cannot replay an uncheckpointed journal.
+        let database = path.to_path_buf();
+        let released = tokio::task::spawn_blocking(move || reserve::release_if_full(&database))
+            .await
+            .ok()
+            .flatten();
+        match released {
+            // A live writer still holds the reserve. Do not read around it:
+            // its WAL may contain a commit this process cannot see.
+            Some(reserve::ReserveRelease::Busy) => Err(BackendError::new(
+                "WORKSPACE_STORAGE_FULL",
+                "Local document storage is full and another window holds the reopen reserve. This process did not write, and the last committed revision is unchanged.",
+            )),
+            Some(reserve::ReserveRelease::Absent) => Self::open_exhausted(path).await,
+            Some(reserve::ReserveRelease::Released) | None => {
+                match Self::open_prepared(path, StartupMode::Writable).await {
+                    Ok(store) => store.finish_writable().await,
+                    Err(error)
+                        if released.is_some()
+                            && matches!(error.code, "WORKSPACE_WRITE_FAILED" | "WORKSPACE_STORAGE_FULL") =>
+                    {
+                        // The reclaimed reserve was not enough for a writable
+                        // replay. A fully backfilled database can still be read.
+                        match Self::open_exhausted(path).await {
+                            Ok(store) => Ok(store),
+                            Err(_) => Err(BackendError::new("WORKSPACE_STORAGE_FULL", error.message)),
                         }
-                    }),
-                    Some(false) => Err(BackendError::new("WORKSPACE_STORAGE_FULL", error.message)),
-                    None => Err(error),
+                    }
+                    Err(error) => Err(error),
                 }
             }
-            result => result,
         }
     }
 
-    async fn open_prepared(path: &Path) -> Result<Self> {
+    async fn finish_writable(self) -> Result<Self> {
+        // Fold acknowledged commits into the main file while this process can
+        // still use the reserve if the checkpoint itself is interrupted.
+        let _ = self.fold_wal().await;
+        let database = self.database.clone();
+        let held = tokio::task::spawn_blocking(move || reserve::acquire(&database))
+            .await
+            .ok()
+            .flatten();
+        if let Ok(mut reserve) = self.reserve.lock() {
+            *reserve = held;
+        }
+        Ok(self)
+    }
+
+    async fn open_exhausted(path: &Path) -> Result<Self> {
+        let database = path.to_path_buf();
+        let checkpointed = tokio::task::spawn_blocking(move || reserve::wal_checkpointed(&database))
+            .await
+            .unwrap_or(false);
+        if !checkpointed {
+            return Err(BackendError::new(
+                "WORKSPACE_STORAGE_FULL",
+                "Local document storage is full and the reopen reserve is exhausted, so the latest journal was not applied. Free space and reopen to recover the last committed revision. The database was not modified.",
+            ));
+        }
+        // The main file already contains every committed frame. Immutable mode
+        // does not create a WAL or shared-memory file, so this still works
+        // when the volume has no free bytes.
+        match Self::open_prepared(path, StartupMode::Immutable).await {
+            Ok(store) => Ok(store),
+            Err(_) => match Self::open_prepared(path, StartupMode::ReadOnly).await {
+                Ok(store) => Ok(store),
+                Err(_) => Err(BackendError::new(
+                    "WORKSPACE_STORAGE_FULL",
+                    "Local document storage is full and the reopen reserve is exhausted. Free space and reopen to recover the last committed revision. The database was not modified.",
+                )),
+            },
+        }
+    }
+
+    async fn open_prepared(path: &Path, mode: StartupMode) -> Result<Self> {
         let options = SqliteConnectOptions::new()
             .filename(path)
             .create_if_missing(false)
             .foreign_keys(true)
             .busy_timeout(Duration::from_secs(2));
+        if matches!(mode, StartupMode::Immutable) {
+            return Self::open_immutable(path, options).await;
+        }
         // Read-only preflight precedes journal-mode changes, including future DBs.
         let preflight = SqlitePoolOptions::new()
             .max_connections(1)
             .connect_with(options.clone().read_only(true))
             .await
             .map_err(preflight_connect)?;
-        let check = Self::inspect(&preflight).await;
+        let version = Self::inspect(&preflight).await;
         preflight.close().await;
-        check?;
+        let version = version?;
+        if matches!(mode, StartupMode::ReadOnly) {
+            return Self::finish_readonly(path, options.read_only(true), version).await;
+        }
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
             .min_connections(1)
@@ -431,7 +505,60 @@ impl WorkspaceStore {
         }
         Ok(Self {
             pool,
+            database: path.to_path_buf(),
             heads_cache: Mutex::new(HeadsCache::default()),
+            read_only: false,
+            reserve: Mutex::new(None),
+        })
+    }
+    async fn open_immutable(path: &Path, options: SqliteConnectOptions) -> Result<Self> {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .min_connections(1)
+            .acquire_timeout(Duration::from_secs(5))
+            .connect_with(options.immutable(true))
+            .await
+            .map_err(db)?;
+        let version = match Self::inspect(&pool).await {
+            Ok(version) => version,
+            Err(error) => {
+                pool.close().await;
+                return Err(error);
+            }
+        };
+        Self::readonly_store(path, pool, version).await
+    }
+    async fn finish_readonly(
+        path: &Path,
+        options: SqliteConnectOptions,
+        version: i64,
+    ) -> Result<Self> {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .min_connections(1)
+            .acquire_timeout(Duration::from_secs(5))
+            .connect_with(options)
+            .await
+            .map_err(db)?;
+        match Self::readonly_store(path, pool, version).await {
+            Ok(store) => Ok(store),
+            Err(error) => Err(error),
+        }
+    }
+    async fn readonly_store(path: &Path, pool: SqlitePool, version: i64) -> Result<Self> {
+        if version != SCHEMA_VERSION {
+            pool.close().await;
+            return Err(BackendError::new(
+                "WORKSPACE_STORAGE_FULL",
+                "Workspace upgrade did not finish; the previous schema and documents are unchanged. Free space and reopen to retry the upgrade.",
+            ));
+        }
+        Ok(Self {
+            pool,
+            database: path.to_path_buf(),
+            heads_cache: Mutex::new(HeadsCache::default()),
+            read_only: true,
+            reserve: Mutex::new(None),
         })
     }
     async fn inspect(pool: &SqlitePool) -> Result<i64> {
@@ -578,7 +705,51 @@ impl WorkspaceStore {
         &self.pool
     }
     pub async fn close(&self) {
+        if !self.read_only {
+            let _ = self.fold_wal().await;
+        }
         self.pool.close().await;
+    }
+    async fn fold_wal(&self) -> Result<()> {
+        sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+            .execute(&self.pool)
+            .await
+            .map_err(db)?;
+        Ok(())
+    }
+    /// A durable mutation is acknowledged only when a crash can still reach it.
+    /// The held reserve is that crash space. Creating it is filesystem work, so
+    /// it stays off the Tokio worker.
+    pub(crate) async fn require_reopen_reserve(&self) -> Result<()> {
+        if self.read_only {
+            return Err(no_reopen_reserve());
+        }
+        if self
+            .reserve
+            .lock()
+            .map_err(|_| reserve_poisoned())?
+            .is_some()
+        {
+            return Ok(());
+        }
+        let database = self.database.clone();
+        let held = tokio::task::spawn_blocking(move || reserve::acquire(&database))
+            .await
+            .map_err(|error| {
+                BackendError::new(
+                    "WORKSPACE_ERROR",
+                    format!("Reopen reserve task failed: {error}"),
+                )
+            })?;
+        let mut slot = self.reserve.lock().map_err(|_| reserve_poisoned())?;
+        if slot.is_none() {
+            *slot = held;
+        }
+        if slot.is_some() {
+            Ok(())
+        } else {
+            Err(no_reopen_reserve())
+        }
     }
     pub async fn list(&self, include_deleted: bool) -> Result<Value> {
         Ok(json!({"documents":self.list_entries(include_deleted).await?}))
@@ -847,6 +1018,7 @@ impl WorkspaceStore {
                 .unwrap()
                 .as_bytes(),
         );
+        self.require_reopen_reserve().await?;
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
         if let Some(replayed) = Self::replay(&mut tx, mutation, &request_hash).await? {
             tx.commit().await.map_err(db)?;
@@ -875,6 +1047,7 @@ impl WorkspaceStore {
         )
         .await?;
         tx.commit().await.map_err(db)?;
+        let _ = self.fold_wal().await;
         Ok(entry)
     }
     pub async fn trash(
@@ -887,6 +1060,7 @@ impl WorkspaceStore {
         validate_id(id)?;
         validate_revision(expected)?;
         validate_mutation(mutation)?;
+        self.require_reopen_reserve().await?;
         let request_hash = hash(
             serde_json::to_string(&json!(["trash", id, expected, deleted]))
                 .unwrap()
@@ -912,6 +1086,7 @@ impl WorkspaceStore {
         )
         .await?;
         tx.commit().await.map_err(db)?;
+        let _ = self.fold_wal().await;
         Ok(entry)
     }
     pub async fn restore(
@@ -925,6 +1100,7 @@ impl WorkspaceStore {
         validate_revision(revision)?;
         validate_revision(expected)?;
         validate_mutation(mutation)?;
+        self.require_reopen_reserve().await?;
         let request_hash = hash(
             serde_json::to_string(&json!(["restore", id, revision, expected]))
                 .unwrap()
@@ -958,6 +1134,7 @@ impl WorkspaceStore {
         )
         .await?;
         tx.commit().await.map_err(db)?;
+        let _ = self.fold_wal().await;
         Ok(Opened {
             entry,
             document: source.document,
@@ -1014,9 +1191,15 @@ impl WorkspaceStore {
         for id in &presence.selection {
             validate_id(id)?
         }
-        let time = now()?;
-        let bytes = crate::bounded_json(&presence, 256 * 1024, "INVALID_REQUEST")?;
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
+        let session = u64::from(
+            u32::from_str_radix(&presence.id[..8], 16).map_err(|_| invalid("Invalid session"))?,
+        );
+        // Presence is not a document revision. When a crash could not replay a
+        // new WAL frame, keep the document list readable and skip the write.
+        let peers = if self.require_reopen_reserve().await.is_ok() {
+            let time = now()?;
+            let bytes = crate::bounded_json(&presence, 256 * 1024, "INVALID_REQUEST")?;
+            let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
         sqlx::query("DELETE FROM local_sessions WHERE updated_at < ?")
             .bind(time - 15000)
             .execute(&mut *tx)
@@ -1047,7 +1230,11 @@ impl WorkspaceStore {
                     .map_err(|_| corrupt("Invalid local session"))
             })
             .collect::<Result<Vec<_>>>()?;
-        tx.commit().await.map_err(db)?;
+            tx.commit().await.map_err(db)?;
+            peers
+        } else {
+            Vec::new()
+        };
         let entries = self.list_entries(false).await?;
         #[cfg(test)]
         if let Ok(mut cache) = self.heads_cache.lock() {
@@ -1057,15 +1244,13 @@ impl WorkspaceStore {
         let (hash, documents) = self.observe_heads(entries, &view_hash)?;
         let changed = hash != view_hash;
         // Bind the existing presence/control envelope vocabulary to actual local data.
-        let session = u64::from(
-            u32::from_str_radix(&presence.id[..8], 16).map_err(|_| invalid("Invalid session"))?,
-        );
         Ok(
             json!({"viewHash":hash,"changed":changed,"control":Envelope::ViewLoaded{view_name},"presenceControl":Envelope::Presence{session},"peers":peers,"documents":documents}),
         )
     }
     pub async fn leave_session(&self, id: &str) -> Result<()> {
         validate_id(id)?;
+        self.require_reopen_reserve().await?;
         sqlx::query("DELETE FROM local_sessions WHERE id=?")
             .bind(id)
             .execute(&self.pool)
@@ -1320,6 +1505,153 @@ mod autosave_recovery_tests {
         assert_eq!(fs::read(&original).unwrap(), original_bytes);
         reopened.close().await;
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn autosave_recovery_exhausted_reserve_reopens_checkpoint_and_refuses_writes() {
+        static N: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "futureox-reserve-exhausted-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let db = root.join("workspace.sqlite3");
+        let store = WorkspaceStore::open(&db).await.unwrap();
+        let saved = store
+            .commit(&document("consistent"), None, "create-exhausted")
+            .await
+            .unwrap();
+        store.close().await;
+        let before = fs::read(&db).unwrap();
+        let reserve = root.join(".workspace.sqlite3.reopen-space-v1");
+        assert!(reserve.is_file(), "a healthy open keeps a reopen reserve");
+        fs::remove_file(&reserve).unwrap();
+        assert!(
+            super::reserve::wal_checkpointed(&db),
+            "acknowledged commit must be in the main database before the reserve can be spent"
+        );
+        let _guard = FullVolume::new(&db);
+        set_sqlite_readonly(&db, true);
+        let reopened = WorkspaceStore::open(&db)
+            .await
+            .expect("a checkpointed database reopens after the reserve is exhausted");
+        let current = reopened.read(ID, None).await.unwrap();
+        assert_eq!(current.entry.revision, saved.revision);
+        assert_eq!(current.entry.hash, saved.hash);
+        assert_eq!(current.document, document("consistent"));
+        let error = reopened
+            .commit(&document("must-not-commit"), Some(saved.revision), "edit-exhausted")
+            .await
+            .expect_err("an exhausted reserve must not report a new revision as saved");
+        eprintln!(
+            "MEASURE exhausted_reserve status=error {}: {}",
+            error.code, error.message
+        );
+        assert_eq!(error.code, "WORKSPACE_STORAGE_FULL");
+        assert!(error.message.contains("not written"));
+        assert!(error.message.contains("unchanged"));
+        assert!(!error.message.contains("saved"));
+        assert_eq!(fs::read(&db).unwrap(), before);
+        reopened.close().await;
+        drop(_guard);
+        set_sqlite_readonly(&db, false);
+        let restored = WorkspaceStore::open(&db).await.unwrap();
+        let rewritten = restored
+            .commit(&document("after-space"), Some(saved.revision), "edit-after-space")
+            .await
+            .expect("free space and a new reserve accept the next commit");
+        assert_eq!(rewritten.revision, saved.revision + 1);
+        assert_eq!(
+            restored.read(ID, None).await.unwrap().document["name"],
+            "after-space"
+        );
+        restored.close().await;
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn autosave_recovery_uncheckpointed_journal_without_reserve_is_not_applied() {
+        static N: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "futureox-reserve-journal-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let db = root.join("workspace.sqlite3");
+        let store = WorkspaceStore::open(&db).await.unwrap();
+        let saved = store
+            .commit(&document("consistent"), None, "create-journal")
+            .await
+            .unwrap();
+        store.close().await;
+        let before = fs::read(&db).unwrap();
+        fs::remove_file(root.join(".workspace.sqlite3.reopen-space-v1")).unwrap();
+        // A crash can leave bytes after the last backfilled frame. Those bytes
+        // are not safe to ignore, and applying them needs free space.
+        fs::write(root.join("workspace.sqlite3-wal"), vec![9; 64]).unwrap();
+        assert!(!super::reserve::wal_checkpointed(&db));
+        let _guard = FullVolume::new(&db);
+        set_sqlite_readonly(&db, true);
+        let error = match WorkspaceStore::open(&db).await {
+            Err(error) => error,
+            Ok(_) => panic!("an uncheckpointed journal must not reopen as the older snapshot"),
+        };
+        eprintln!(
+            "MEASURE uncheckpointed_journal status=error {}: {}",
+            error.code, error.message
+        );
+        assert_eq!(error.code, "WORKSPACE_STORAGE_FULL");
+        assert!(error.message.contains("not applied"));
+        assert!(error.message.contains("not modified"));
+        assert!(!error.message.contains("saved"));
+        assert_eq!(fs::read(&db).unwrap(), before);
+        assert_eq!(fs::read(root.join("workspace.sqlite3-wal")).unwrap(), vec![9; 64]);
+        drop(_guard);
+        set_sqlite_readonly(&db, false);
+        fs::remove_file(root.join("workspace.sqlite3-wal")).unwrap();
+        let restored = WorkspaceStore::open(&db).await.unwrap();
+        assert_eq!(
+            restored.read(ID, None).await.unwrap().entry.hash,
+            saved.hash
+        );
+        assert_eq!(
+            restored.read(ID, None).await.unwrap().document,
+            document("consistent")
+        );
+        restored.close().await;
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    struct FullVolume(PathBuf);
+    impl FullVolume {
+        fn new(database: &Path) -> Self {
+            super::reserve::force_volume_full_for_test(database, true);
+            Self(database.to_path_buf())
+        }
+    }
+    impl Drop for FullVolume {
+        fn drop(&mut self) {
+            super::reserve::force_volume_full_for_test(&self.0, false);
+        }
+    }
+    fn set_sqlite_readonly(database: &Path, readonly: bool) {
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let path = if suffix.is_empty() {
+                database.to_path_buf()
+            } else {
+                PathBuf::from(format!("{}{suffix}", database.display()))
+            };
+            let Ok(metadata) = fs::metadata(&path) else {
+                continue;
+            };
+            let mut permissions = metadata.permissions();
+            permissions.set_readonly(readonly);
+            fs::set_permissions(&path, permissions).unwrap();
+        }
     }
 
 }

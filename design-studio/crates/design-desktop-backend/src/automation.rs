@@ -310,6 +310,7 @@ pub(crate) async fn dispatch(store: &WorkspaceStore, method: &str, params: Value
         }
         "automation.config.set" => {
             let input: ConfigPatch = parse(params)?;
+            store.require_reopen_reserve().await?;
             let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
             let mut config = read_config(&mut tx).await?;
             if let Some(value) = input.audit_enabled {
@@ -356,6 +357,7 @@ pub(crate) async fn dispatch(store: &WorkspaceStore, method: &str, params: Value
             {
                 return Err(invalid());
             }
+            store.require_reopen_reserve().await?;
             let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
             let config = read_config(&mut tx).await?;
             let timestamp = now()?;
@@ -430,6 +432,7 @@ pub(crate) async fn dispatch(store: &WorkspaceStore, method: &str, params: Value
             {
                 return Err(invalid());
             }
+            store.require_reopen_reserve().await?;
             let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
             let config = read_config(&mut tx).await?;
             let timestamp = now()?;
