@@ -1,6 +1,6 @@
 import { isRecord } from './framing.mjs'
 import { buildLocalDesignContext, DESIGN_CONTEXT_NODE_LIMIT } from './figma-design-context.mjs'
-import { FIGMA_COMPATIBILITY_GAPS, FIGMA_COMPATIBILITY_TOOLS, callCompatibilityTool, isCompatibilityTool } from './figma-weave-tools.mjs'
+import { FIGMA_COMPATIBILITY_GAPS, FIGMA_COMPATIBILITY_TOOLS, callCompatibilityTool, connectedSessionIdProblem, isCompatibilityTool } from './figma-weave-tools.mjs'
 import { FIGMA_DESKTOP_TOOL_SPECS, callFigmaDesktopTool, codeConnectMappingsFor, isFigmaDesktopTool } from './figma-desktop-tools.mjs'
 import { REMOTE_FIGMA_GAPS, REMOTE_FIGMA_TOOL_NAMES, REMOTE_FIGMA_TOOLS, callRemoteFigmaTool } from './figma-remote-tools.mjs'
 import { TemporaryAssetStore, curlForAsset } from './figma-assets.mjs'
@@ -413,6 +413,10 @@ export class FigmaFacade {
   async callTool(name, args, context = {}) {
     let toolArgs = args ?? {}
     try {
+      if (name === 'create_branch' && isRecord(toolArgs) && Object.hasOwn(toolArgs, 'sessionId')) {
+        const problem = connectedSessionIdProblem(toolArgs.sessionId)
+        if (problem) return failure(name, 'invalid_params', problem)
+      }
       if (name !== 'create_session' && isRecord(toolArgs) && Object.hasOwn(toolArgs, 'sessionId')) {
         const { sessionId, ...parameters } = toolArgs
         const boundSession = context.localSessionId ?? this.localSessionId

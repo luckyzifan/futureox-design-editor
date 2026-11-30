@@ -12,17 +12,29 @@
  * are validated locally. Well-formed calls stop at the unsupported capability
  * boundary before any catalog lookup or remote operation.
  *
- * create_session is the one supported mapping: it returns the active local
- * automation transport session, which is exactly the value the facade accepts
- * as sessionId. An official description is a 1–2000 character label returned
- * with that session. It does not create a Figma cloud file session and does not
- * contact Figma. create_branch stays unsupported because Futureox has no
+ * create_session accepts the connected fileKey and description pair and returns
+ * the active local automation transport session. fileKey must be the open
+ * document; a different key is file_key_mismatch and does not issue a session.
+ * The returned sessionId is the value the facade accepts on later tools. The
+ * call does not create a Figma cloud file session and does not contact Figma.
+ * create_branch accepts the connected fileKey, branchName, and optional
+ * sessionId, then returns unsupported_remote_capability. Futureox has no
  * branch or merge model; open_document opens a saved local copy instead. */
 
 import { isRecord } from './framing.mjs'
+import { FILE_KEY_PATTERN, fileKeyForDocument } from './figma-ids.mjs'
 
 export const UNSUPPORTED_REMOTE_CAPABILITY = 'unsupported_remote_capability'
 export const FIGMA_COMPATIBILITY_DOC = 'docs/FIGMA_MCP_FACADE.md#weave-sessions-and-branches'
+
+/** Connected create_branch sessionId, including the nil and all-ones sentinels that schema allows. */
+export const CONNECTED_SESSION_ID_PATTERN = /^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$/
+
+export function connectedSessionIdProblem(value) {
+  if (typeof value !== 'string' || !CONNECTED_SESSION_ID_PATTERN.test(value))
+    return 'sessionId must be the UUID returned by create_session'
+  return null
+}
 
 const WEAVE_BOUNDARY = 'Weave runs recipes and models on a Figma account with credits. Futureox is local-first, and this document session exposes no Weave account, credit ledger, hosted recipe catalog, upload store, or hosted prediction service; this call contacted no remote service.'
 
@@ -30,13 +42,20 @@ const SESSION_ASSERTION = {
   type: 'string', minLength: 1, maxLength: 256,
   description: 'Optional Futureox session assertion. Use the sessionId returned by create_session, the current HTTP Mcp-Session-Id, or the packaged Figma stdio desktop grant session.',
 }
-const FILE_KEY = {
-  type: 'string', minLength: 1, maxLength: 512,
-  description: 'Accepted and ignored. This server is bound to the enabled local document.',
-}
+const connectedFileKey = description => ({
+  type: 'string', minLength: 22, maxLength: 128, pattern: FILE_KEY_PATTERN.source, description,
+})
 const SESSION_DESCRIPTION = {
   type: 'string', minLength: 1, maxLength: 2000,
-  description: 'Official create_session label. Returned with the local transport session. It does not create a Figma cloud file session, select another document, or change authentication.',
+  description: 'Required label of 1–2000 characters. Returned with the local transport session. It does not create a Figma cloud file session, select another document, or change authentication.',
+}
+const BRANCH_NAME = {
+  type: 'string', minLength: 1,
+  description: 'Connected branch name. It must contain a non-whitespace character. Futureox does not create the branch.',
+}
+const CONNECTED_SESSION_ID = {
+  type: 'string', format: 'uuid', pattern: CONNECTED_SESSION_ID_PATTERN.source,
+  description: 'Optional. Pass the sessionId returned by create_session for this connection. A different UUID is rejected.',
 }
 
 // Connected Figma MCP schema for weave_request_report, observed from that
@@ -66,11 +85,11 @@ const tool = (name, description, properties = {}, required = [], options = {}) =
   description,
   inputSchema: {
     type: 'object',
-    // The public page lists parameter names, not the connected JSON schema.
-    // Unsupported names accept unknown arguments so a client is not rejected
-    // for a field this summary did not copy. create_session stays closed.
+    // Weave names follow the public parameter list, which is not the connected
+    // JSON schema, and accept unknown arguments. create_session and
+    // create_branch use the connected argument lists and reject unknown fields.
     additionalProperties: options.additionalProperties ?? false,
-    properties: { ...properties, ...(options.sessionAssertion === false ? {} : { sessionId: SESSION_ASSERTION }) },
+    properties: { ...properties, ...(options.sessionAssertion === false ? {} : { sessionId: options.sessionSchema ?? SESSION_ASSERTION }) },
     required,
   },
   annotations: {
@@ -145,8 +164,14 @@ export const FIGMA_COMPATIBILITY_TOOLS = Object.freeze([
     },
   }, ['predictionIds']),
   tool('weave_request_report', 'Connected Figma MCP name for a Weave credit-usage report. It is not in the public tools-and-prompts index. Futureox has no Weave account, credit ledger, or report pipeline, so a schema-valid call returns unsupported_remote_capability, creates no report, sends no email, and contacts no remote service. sessionId is the local Futureox transport assertion and is not part of the connected report contract.', REPORT_PROPERTIES, ['action', 'reportType'], { additionalProperties: false }),
-  tool('create_session', 'Issue the active Futureox local automation session for this connection. The official request may include fileKey and description; description is a 1–2000 character label and is returned with the session. The returned sessionId is the value other facade tools accept as sessionId. This is not a Figma cloud file session and does not contact Figma; fileKey is accepted and ignored.', { fileKey: FILE_KEY, description: SESSION_DESCRIPTION }, [], { sessionAssertion: false, openWorldHint: false }),
-  tool('create_branch', 'Compatibility name that appears on the connected Figma MCP server but not in the public tools-and-prompts index. Futureox has no cloud branch or merge model, so the call returns unsupported_remote_capability and creates nothing. Save a copy of the design and open it with open_document. Unknown arguments are accepted because the connected schema is not published.', { fileKey: FILE_KEY }, [], { additionalProperties: true }),
+  tool('create_session', 'Issue the active Futureox local automation session for the open document. Requires fileKey (the open document key; whoami returns it) and description (1–2000 characters). Returns that fileKey and sessionId, the transport id later facade tools accept. A different fileKey is file_key_mismatch and does not open another file. This is not a Figma cloud file session and does not contact Figma.', {
+    fileKey: connectedFileKey('Key of the open document. whoami returns it. A different key is rejected and does not select another file.'),
+    description: SESSION_DESCRIPTION,
+  }, ['fileKey', 'description'], { sessionAssertion: false, openWorldHint: false }),
+  tool('create_branch', 'Connected Figma name for a cloud branch of a main design file. It is not in the public tools-and-prompts index. Requires fileKey and branchName, and may include sessionId. Futureox has no cloud branch or merge model: a well-formed call returns unsupported_remote_capability and creates nothing. Save a copy of the design and open it with open_document. This is not create_new_file.', {
+    fileKey: connectedFileKey('Checked for the connected 22–128 character shape. It does not select a file to branch, and no branch is created.'),
+    branchName: BRANCH_NAME,
+  }, ['fileKey', 'branchName'], { additionalProperties: false, openWorldHint: false, sessionSchema: CONNECTED_SESSION_ID }),
 ])
 
 export const FIGMA_WEAVE_TOOL_NAMES = Object.freeze(FIGMA_COMPATIBILITY_TOOLS
@@ -168,11 +193,11 @@ export const FIGMA_COMPATIBILITY_GAPS = Object.freeze([
   },
   {
     id: 'create_session', tool: 'create_session', status: 'partial',
-    detail: 'Returns the active local automation transport session, which other facade tools accept as sessionId. The official description string is accepted (1–2000 characters) and returned as a label. No Figma cloud file session is created and Figma is not contacted.',
+    detail: 'Requires the open document fileKey and a 1–2000 character description. Returns the active local automation transport session, which other facade tools accept as sessionId, and that same fileKey. A different fileKey is file_key_mismatch. No Figma cloud file session is created and Figma is not contacted.',
   },
   {
     id: 'create_branch', tool: 'create_branch', status: 'unsupported',
-    detail: 'Connected Figma server only; the public tools-and-prompts index does not list it. No cloud branch or merge model. Returns unsupported_remote_capability; save a copy and open_document instead.',
+    detail: 'Connected Figma server only; the public tools-and-prompts index does not list it. fileKey, branchName, and optional sessionId are validated, then the call returns unsupported_remote_capability. No cloud branch or merge model; nothing is created. Save a copy and open_document instead.',
   },
 ])
 
@@ -202,24 +227,71 @@ const failure = (method, code, message, details) => ({
   error: { code, message, ...(details === undefined ? {} : { details }) },
 })
 
+const patternCache = new Map()
+
+function matchesPattern(pattern, value) {
+  let compiled = patternCache.get(pattern)
+  if (!compiled) {
+    compiled = new RegExp(pattern)
+    patternCache.set(pattern, compiled)
+  }
+  return compiled.test(value)
+}
+
+function stringFieldProblem(value, schema, label) {
+  if (schema.type !== 'string') return null
+  if (label === 'description' && (typeof value !== 'string' || value.length < 1 || value.length > 2000))
+    return 'description must be a string of 1 to 2000 characters'
+  if (label === 'branchName' && (typeof value !== 'string' || !/\S/.test(value)))
+    return 'branchName must contain a non-whitespace character'
+  if (typeof value !== 'string') return `${label} must be a string`
+  if (schema.minLength !== undefined && value.length < schema.minLength) return `${label} must be at least ${schema.minLength} characters`
+  if (schema.maxLength !== undefined && value.length > schema.maxLength) return `${label} must be at most ${schema.maxLength} characters`
+  if (schema.pattern !== undefined && !matchesPattern(schema.pattern, value)) return `${label} must match ${schema.pattern}`
+  return null
+}
+
+function compatibilityArgumentsProblem(name, args) {
+  const definition = COMPATIBILITY.get(name)
+  if (!isRecord(args)) return 'Tool arguments must be an object'
+  const properties = definition.inputSchema.properties
+  const extra = Object.keys(args).filter(key => !Object.hasOwn(properties, key))
+  if (extra.length) {
+    const listed = `Unknown arguments: ${extra.join(', ')}`
+    return name === 'create_session'
+      ? `${listed}. create_session issues the local session; it does not accept a sessionId assertion.`
+      : listed
+  }
+  for (const [key, schema] of Object.entries(properties)) {
+    if (args[key] === undefined) continue
+    const problem = stringFieldProblem(args[key], schema, key)
+    if (problem) return problem
+  }
+  for (const key of definition.inputSchema.required) if (args[key] === undefined) return `${key} is required`
+  return null
+}
+
 async function createSession(args, sessionId, call) {
-  if (!isRecord(args)) return failure('create_session', 'invalid_params', 'Tool arguments must be an object')
-  const extra = Object.keys(args).filter(key => key !== 'fileKey' && key !== 'description')
-  if (extra.length) return failure('create_session', 'invalid_params', `Unknown arguments: ${extra.join(', ')}. create_session issues the local session; it does not accept a sessionId assertion.`)
-  if (args.description !== undefined && (typeof args.description !== 'string' || args.description.length < 1 || args.description.length > 2000))
-    return failure('create_session', 'invalid_params', 'description must be a string of 1 to 2000 characters')
+  const problem = compatibilityArgumentsProblem('create_session', args)
+  if (problem) return failure('create_session', 'invalid_params', problem)
   if (typeof sessionId !== 'string' || !sessionId.length || sessionId.length > 256) {
     return failure('create_session', 'session_unavailable', 'This transport does not bind a local session assertion, so there is no sessionId to issue. Omit sessionId on facade calls, or connect through the desktop automation grant or HTTP listener, which supply one.', { docs: FIGMA_COMPATIBILITY_DOC })
   }
   const read = await call('document.get', {})
   if (!isRecord(read) || typeof read.ok !== 'boolean') return failure('create_session', 'invalid_backend', 'Design API returned an invalid response')
   if (!read.ok) return { ...read, method: 'create_session' }
+  const fileKey = fileKeyForDocument(read.documentId)
+  if (args.fileKey !== fileKey) {
+    return {
+      ok: false, method: 'create_session', documentId: read.documentId, session: read.session, revision: read.revision,
+      error: { code: 'file_key_mismatch', message: 'fileKey does not select the open document.', details: { fileKey } },
+    }
+  }
   return {
     ok: true, method: 'create_session', documentId: read.documentId, session: read.session, revision: read.revision,
     result: {
-      sessionId, documentId: read.documentId, revision: read.revision, fileKeyIgnored: args.fileKey !== undefined,
-      ...(args.description === undefined ? {} : { description: args.description }),
-      note: 'Active local automation session, not a Figma cloud file session. Other facade tools accept this value as sessionId. description is a label for this request and does not change authentication, document ownership, or session lifetime. It ends when this MCP connection or the desktop grant ends.',
+      sessionId, fileKey, documentId: read.documentId, revision: read.revision, description: args.description,
+      note: 'Active local automation session for this open document, not a Figma cloud file session. Pass this sessionId and fileKey to later facade tools. description is a label for this request and does not change authentication, document ownership, or session lifetime. It ends when this MCP connection or the desktop grant ends.',
     },
   }
 }
@@ -391,6 +463,14 @@ function modelRunOutput(args) {
   })
 }
 
+function createBranch(args) {
+  const problem = compatibilityArgumentsProblem('create_branch', args)
+  if (problem) return failure('create_branch', 'invalid_params', problem)
+  return failure('create_branch', UNSUPPORTED_REMOTE_CAPABILITY, 'create_branch was not executed. Futureox has no cloud branch or merge model, so no branch file or URL was created. This is not create_new_file. Save a copy of the design and open it with open_document.', {
+    capability: 'figma.branch', docs: FIGMA_COMPATIBILITY_DOC,
+  })
+}
+
 /** Resolve one compatibility name. Unsupported names answer with a typed error
  * before any Design API read, so a client never mistakes an empty or invented
  * result for a real Weave, model, report, or branch outcome. */
@@ -427,6 +507,7 @@ export async function callCompatibilityTool({ name, args = {}, sessionId, call }
     if (problem) return failure(name, 'invalid_params', problem)
   }
   if (name === 'weave_get_model_run_output') return modelRunOutput(args)
+  if (name === 'create_branch') return createBranch(args)
   const boundary = UNSUPPORTED[name]
   const hint = name === 'weave_request_report' && args.action === 'status'
     ? 'No report was looked up and no status was invented.'
