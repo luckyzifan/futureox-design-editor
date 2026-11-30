@@ -41,6 +41,8 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
   const [active, setActive] = useState(0)
   const [group, setGroup] = useState<string | null>(null)
   const [filterOpen, setFilterOpen] = useState(false)
+  const [filterFocus, setFilterFocus] = useState(0)
+  const filterAnchor = useRef<string | null>(null)
   const revision = useSyncExternalStore(editor.subscribe, () => [
     editor.sessionGeneration, editor.state.version, editor.state.selection.join('\n'), editor.state.tool, editor.state.page,
     editor.state.busy, editor.interactionActive, editor.canUndo, editor.canRedo,
@@ -59,8 +61,11 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
     option?.scrollIntoView?.({ block: 'nearest' })
   }, [selected, listId])
   useEffect(() => {
-    if (filterOpen) filterMenu.current?.querySelector<HTMLButtonElement>('button')?.focus()
-  }, [filterOpen])
+    if (!filterOpen) return
+    const buttons = [...(filterMenu.current?.querySelectorAll<HTMLButtonElement>('button') ?? [])]
+    const match = filterAnchor.current ? buttons.find(button => button.dataset.group === filterAnchor.current) : undefined
+    ;(match ?? buttons[0])?.focus()
+  }, [filterOpen, filterFocus])
   const closeFilter = () => {
     setFilterOpen(false)
     input.current?.focus()
@@ -90,8 +95,21 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
           event.preventDefault()
           if (!event.repeat) {
             if (filterOpen) closeFilter()
-            else setFilterOpen(true)
+            else {
+              filterAnchor.current = null
+              setFilterOpen(true)
+              setFilterFocus(value => value + 1)
+            }
           }
+          return
+        }
+        // Sketch Command Bar: ⌘↓ opens the filter at the highlighted command's group.
+        if (!inserting && primary && !event.altKey && !event.shiftKey && event.key === 'ArrowDown') {
+          event.preventDefault()
+          if (event.repeat) return
+          filterAnchor.current = group ?? selected?.group ?? null
+          setFilterOpen(true)
+          setFilterFocus(value => value + 1)
           return
         }
         // Sketch Command Bar: ⌘↑ enters the selected group or goes back to all
@@ -156,8 +174,8 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
           if (event.key !== 'Escape') return
           event.preventDefault(); event.stopPropagation(); closeFilter()
         }}>
-        <button type="button" role="menuitemradio" aria-checked={!group} onClick={() => chooseGroup(null)}>{text.allCommands}</button>
-        {groups.map(item => <button type="button" role="menuitemradio" key={item} aria-checked={group === item}
+        <button type="button" role="menuitemradio" data-group="" aria-checked={!group} onClick={() => chooseGroup(null)}>{text.allCommands}</button>
+        {groups.map(item => <button type="button" role="menuitemradio" key={item} data-group={item} aria-checked={group === item}
           onClick={() => chooseGroup(item)}>{commandSearchGroupLabel(item, locale)}</button>)}
       </div>}
       <input ref={input} role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls={listId}

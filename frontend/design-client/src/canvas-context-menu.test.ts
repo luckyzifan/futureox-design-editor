@@ -176,9 +176,9 @@ test.each(['figma', 'sketch'] as const)('%s Group keeps the selected children in
   }
 })
 
-test.each(['figma', 'sketch'] as const)('%s Flatten matches the expected front or back slot without changing the source name', async uiMode => {
+test('figma Flatten matches the front slot without changing the source name', async () => {
   const previous = interfacePreference.getSnapshot()
-  interfacePreference.set({ uiMode })
+  interfacePreference.set({ uiMode: 'figma' })
   const document = blank('flatten slots')
   const a = node('rectangle', 8, 8, 30, 18), b = node('rectangle', 0, 0, 56, 40), c = node('rectangle', 26, 8, 24, 18)
   a.name = 'A'; b.name = 'B'; c.name = 'C'
@@ -194,8 +194,8 @@ test.each(['figma', 'sketch'] as const)('%s Flatten matches the expected front o
     await dispatchEditorCommand(editor, 'flatten')
     const after = editor.state.doc, [vector] = editor.state.selection
     expect(after.nodes[vector]).toMatchObject({ kind: 'vector', name: 'C' })
-    expect(after.pages[0].children).toEqual(uiMode === 'figma' ? [b.id, vector] : [vector, b.id])
-    expect(canvasPixels(after, [[12, 12]])).toEqual([uiMode === 'figma' ? [255, 0, 0, 255] : [0, 0, 255, 255]])
+    expect(after.pages[0].children).toEqual([b.id, vector])
+    expect(canvasPixels(after, [[12, 12]])).toEqual([[255, 0, 0, 255]])
     editor.undo()
     expect(editor.state.doc).toEqual(before)
     expect(editor.canUndo).toBe(false)

@@ -38,14 +38,22 @@ const triggers: readonly { value: Interaction['trigger']; zh: string; en: string
   { value: 'after-delay', zh: '延迟后', en: 'After delay' },
 ]
 
-const animations: readonly { value: PrototypeTransitionStyle | 'smart'; zh: string; en: string }[] = [
-  { value: 'none', zh: '无', en: 'None' },
-  { value: 'smart', zh: '智能动画', en: 'Smart Animate' },
+const easeInBack = 'cubic-bezier(0.6, -0.28, 0.735, 0.045)'
+const easeOutBack = 'cubic-bezier(0.175, 0.885, 0.32, 1.275)'
+const easeInOutBack = 'cubic-bezier(0.68, -0.55, 0.265, 1.55)'
+
+const animations: readonly { value: 'none' | 'smart' | 'dissolve' | 'slide'; zh: string; en: string }[] = [
+  { value: 'none', zh: '即时', en: 'Instant' },
   { value: 'dissolve', zh: '溶解', en: 'Dissolve' },
-  { value: 'slide-left', zh: '向左滑动', en: 'Slide left' },
-  { value: 'slide-right', zh: '向右滑动', en: 'Slide right' },
-  { value: 'slide-top', zh: '向上滑动', en: 'Slide up' },
-  { value: 'slide-bottom', zh: '向下滑动', en: 'Slide down' },
+  { value: 'smart', zh: '智能动画', en: 'Smart Animate' },
+  { value: 'slide', zh: '滑动', en: 'Slide' },
+]
+
+const slideDirections: readonly { value: PrototypeTransitionStyle; zh: string; en: string }[] = [
+  { value: 'slide-left', zh: '从左侧', en: 'From left' },
+  { value: 'slide-right', zh: '从右侧', en: 'From right' },
+  { value: 'slide-top', zh: '从上方', en: 'From top' },
+  { value: 'slide-bottom', zh: '从下方', en: 'From bottom' },
 ]
 
 const easings: readonly { value: string; zh: string; en: string }[] = [
@@ -54,6 +62,9 @@ const easings: readonly { value: string; zh: string; en: string }[] = [
   { value: 'ease-in', zh: '缓入', en: 'Ease In' },
   { value: 'ease-out', zh: '缓出', en: 'Ease Out' },
   { value: 'ease-in-out', zh: '缓入缓出', en: 'Ease In Out' },
+  { value: easeInBack, zh: '回弹缓入', en: 'Ease In Back' },
+  { value: easeOutBack, zh: '回弹缓出', en: 'Ease Out Back' },
+  { value: easeInOutBack, zh: '回弹缓入缓出', en: 'Ease In and Out Back' },
   { value: 'spring', zh: '弹簧', en: 'Spring' },
 ]
 
@@ -82,6 +93,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed }: {
   const scrollLabel = english ? 'Scrolling' : '滚动方向'
   const triggerLabel = english ? 'Trigger On' : '触发方式'
   const animationLabel = english ? 'Animation Type' : '动画类型'
+  const directionLabel = english ? 'Direction' : '滑动方向'
   const durationLabel = english ? 'Duration (ms)' : '时长（毫秒）'
   const easingLabel = english ? 'Easing' : '缓动'
   const delayLabel = english ? 'Delay (ms)' : '延迟（毫秒）'
@@ -92,6 +104,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed }: {
   const target = action?.kind === 'back' ? previous : action?.target ?? ''
   const trigger = event?.trigger ?? 'click'
   const animation = action && action.kind !== 'overlay' ? action.transitionStyle ?? 'smart' : 'none'
+  const animationChoice = animation.startsWith('slide-') ? 'slide' : animation
   const durationDisabled = !action || animation === 'none'
   const frames = Object.values(doc.nodes).filter(node => node.kind === 'frame')
   const update = (label: string, change: (draft: DesignDocument, event: Interaction | undefined) => void) =>
@@ -228,9 +241,9 @@ export function SketchInteractionPanel({ editor, doc, selection, armed }: {
         update('修改交互触发', (_draft, event) => { if (event) event.delayMs = Math.round(Number(raw)) })
       }} /></label>}
     <label>{animationLabel}<select aria-label={animationLabel} disabled={!action || action.kind === 'overlay'}
-      value={animation}
+      value={animationChoice}
       onChange={change => {
-        const next = change.currentTarget.value as PrototypeTransitionStyle | 'smart'
+        const next = change.currentTarget.value
         update('修改交互动画', (_draft, event) => {
           const action = navigationAction(event)
           if (!action || action.kind === 'overlay') return
@@ -239,7 +252,11 @@ export function SketchInteractionPanel({ editor, doc, selection, armed }: {
             delete action.transitionShouldSmartAnimate
             return
           }
-          action.transitionStyle = next
+          if (next === 'slide') {
+            action.transitionStyle = animation.startsWith('slide-') ? animation as PrototypeTransitionStyle : 'slide-left'
+            return
+          }
+          action.transitionStyle = next as PrototypeTransitionStyle
           if (next === 'none') {
             delete action.durationMs
             delete action.easingCurve
@@ -249,6 +266,18 @@ export function SketchInteractionPanel({ editor, doc, selection, armed }: {
       }}>
       {animations.map(item => <option key={item.value} value={item.value}>{english ? item.en : item.zh}</option>)}
     </select></label>
+    {animationChoice === 'slide' && <label>{directionLabel}<select aria-label={directionLabel}
+      value={animation.startsWith('slide-') ? animation : 'slide-left'}
+      onChange={change => {
+        const next = change.currentTarget.value as PrototypeTransitionStyle
+        update('修改交互动画', (_draft, event) => {
+          const action = navigationAction(event)
+          if (!action || action.kind === 'overlay') return
+          action.transitionStyle = next
+        })
+      }}>
+      {slideDirections.map(item => <option key={item.value} value={item.value}>{english ? item.en : item.zh}</option>)}
+    </select></label>}
     <label>{durationLabel}<DraftInput key={layer.id} editor={editor}
       type="number" aria-label={durationLabel} min={0} max={10000} step={50}
       disabled={durationDisabled} placeholder="300"

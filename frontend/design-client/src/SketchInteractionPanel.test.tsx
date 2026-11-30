@@ -76,12 +76,25 @@ test('ordinary Sketch layers expose Target, Trigger, Animation, Duration and Eas
   await setSelect('触发方式', 'hover')
   await render()
   expect(editor.state.doc.prototype?.interactions[rectangle.id][0].trigger).toBe('hover')
+  expect(document.querySelector('[aria-label="动画类型"]')?.textContent).toContain('即时')
+  expect(document.querySelector('[aria-label="滑动方向"]')).toBeNull()
+  await setSelect('动画类型', 'slide')
+  await render()
+  expect(editor.state.doc.prototype?.interactions[rectangle.id][0].actions[0].transitionStyle).toBe('slide-left')
+  await setSelect('滑动方向', 'slide-bottom')
+  expect(editor.state.doc.prototype?.interactions[rectangle.id][0].actions[0].transitionStyle).toBe('slide-bottom')
   await setSelect('动画类型', 'dissolve')
   await render()
   await setNumber('时长（毫秒）', '450')
   await setSelect('缓动', 'linear')
+  await setSelect('缓动', 'cubic-bezier(0.6, -0.28, 0.735, 0.045)')
+  expect(editor.state.doc.prototype?.interactions[rectangle.id][0].actions[0].easingCurve).toBe('cubic-bezier(0.6, -0.28, 0.735, 0.045)')
+  await act(async () => { editor.undo() })
+  expect(editor.state.doc.prototype?.interactions[rectangle.id][0].actions[0].easingCurve).toBe('linear')
+  await act(async () => { editor.redo() })
   expect(editor.state.doc.prototype?.interactions[rectangle.id][0].actions[0]).toMatchObject({
-    kind: 'navigate', target: frame.id, transitionStyle: 'dissolve', durationMs: 450, easingCurve: 'linear',
+    kind: 'navigate', target: frame.id, transitionStyle: 'dissolve', durationMs: 450,
+    easingCurve: 'cubic-bezier(0.6, -0.28, 0.735, 0.045)',
   })
 
   await render()

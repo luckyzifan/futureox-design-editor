@@ -221,8 +221,8 @@ test('Sketch native menu commands reach the renderer as admitted IDs only', () =
   const observed = []
   const unsubscribe = api.onCommand(value => observed.push(value))
   const commands = [
-    'set-tool-frame', 'set-tool-rectangle', 'set-tool-ellipse', 'set-tool-line',
-    'set-tool-pen', 'set-tool-text', 'set-tool-hotspot', 'set-tool-slice',
+    'set-tool-frame', 'set-tool-graphic', 'set-tool-section', 'set-tool-rectangle', 'set-tool-ellipse', 'set-tool-line',
+    'set-tool-arrow', 'set-tool-regular-polygon', 'set-tool-star', 'set-tool-pen', 'set-tool-pencil', 'set-tool-text', 'set-tool-hotspot', 'set-tool-slice',
     'flip-horizontal', 'flip-vertical', 'create-component', 'detach-instance',
     'mask-selection', 'flatten', 'select-containing-symbol', 'edit-selection', 'rename',
     'bring-to-front', 'bring-forward', 'send-backward', 'send-to-back',
@@ -230,6 +230,7 @@ test('Sketch native menu commands reach the renderer as admitted IDs only', () =
     'boolean-union', 'boolean-subtract', 'boolean-intersect', 'boolean-exclude', 'next-page', 'previous-page', 'command-search',
     'duplicate-behind', 'zoom-next-frame', 'zoom-previous-frame',
     'set-prototype-start', 'convert-to-hotspot', 'remove-prototype-links', 'preview-prototype',
+    'auto-link-right', 'link-previous-frame', 'fix-layer-position', 'toggle-pixel-grid',
   ]
   for (const command of [...commands, 'set-tool-unregistered', ['close-path'], { command: 'edit-selection' }]) {
     events.emit('design-desktop:command', {}, command)

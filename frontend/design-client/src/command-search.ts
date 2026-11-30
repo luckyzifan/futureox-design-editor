@@ -17,7 +17,8 @@ import { componentSourceId, containingSymbolId } from './component-navigation'
 import { commandRecentRank, recordCommandSearchUse } from './command-recent'
 import { canCloseSelectionPath, canJoinSelectionPaths, canReverseSelectionPath } from './sketch-path-commands'
 import { canRotateCopies } from './sketch-rotate-copies'
-import { canConvertToHotspot, canRemovePrototypeLinks, canSetPrototypeStart } from './sketch-prototype-actions'
+import { bitmapFlattenPlan } from './sketch-bitmap-flatten'
+import { canAutoLinkFrames, canConvertToHotspot, canFixLayerPosition, canRemovePrototypeLinks, canSetPrototypeStart } from './sketch-prototype-actions'
 import { editableFrameCrop } from './selection-properties'
 import { commitPendingEdits } from './pending-edits'
 import { componentSources } from './components'
@@ -100,6 +101,10 @@ const catalog: readonly Spec[] = [
   { command: 'set-prototype-start', layout: 'sketch', zh: '将画框设为起点', en: 'Use Frame as Start Point', group: 'prototype', aliases: ['start point', '原型起点'] },
   { command: 'convert-to-hotspot', layout: 'sketch', zh: '转换为热区', en: 'Convert to Hotspot Layer', group: 'prototype', aliases: ['hotspot', '热区'] },
   { command: 'remove-prototype-links', layout: 'sketch', zh: '移除链接', en: 'Remove Links', group: 'prototype', aliases: ['remove links', '移除原型链接'] },
+  { command: 'fix-layer-position', layout: 'sketch', zh: '滚动时固定图层位置', en: 'Fix Layer Position when Scrolling', group: 'prototype', aliases: ['fix position when scrolling', '滚动时保持固定'] },
+  { command: 'auto-link-right', layout: 'sketch', zh: '自动链接到右侧画框', en: 'Auto Link to Right Frame', group: 'prototype', aliases: ['auto link'] },
+  { command: 'link-previous-frame', layout: 'sketch', zh: '链接到左侧画框', en: 'Link to Previous Frame', group: 'prototype', aliases: ['previous frame'] },
+  { command: 'toggle-pixel-grid', layout: 'sketch', zh: '显示像素', en: 'Show Pixels', group: 'view', aliases: ['pixel grid', '像素网格'] },
   { command: 'select-containing-symbol', layout: 'sketch', zh: '选择包含的控件', en: 'Select Containing Symbol', group: 'selection' },
   { command: 'fit-pixel-bounds', layout: 'sketch', zh: '使边界贴合像素', en: 'Fit to pixel bounds', group: 'transform' },
   { command: 'round-to-pixel', layout: 'sketch', zh: '舍入到像素', en: 'Round to pixel', group: 'transform' },
@@ -280,6 +285,11 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     phrase(locale, '请选择未锁定的非画框图层', 'Select unlocked non-frame layers')
   if (command === 'remove-prototype-links') return canRemovePrototypeLinks(editor) ? undefined :
     phrase(locale, '所选图层没有原型链接', 'The selected layers have no prototype links')
+  if (command === 'fix-layer-position') return canFixLayerPosition(editor) ? undefined :
+    phrase(locale, '请选择未锁定的图层', 'Select unlocked layers')
+  if (command === 'auto-link-right' || command === 'link-previous-frame') return canAutoLinkFrames(editor, command === 'auto-link-right' ? 'right' : 'left') ? undefined :
+    phrase(locale, '没有可链接的相邻画框', 'No neighboring frame to link')
+  if (command === 'toggle-pixel-grid') return undefined
   if (command === 'select-containing-symbol') {
     const target = nodes.length === 1 ? containingSymbolId(doc, nodes[0].id, editor.parentMap()) : undefined
     return target ? undefined : phrase(locale, '当前图层不在控件内', 'The layer is not inside a component')
@@ -343,6 +353,15 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
   if (command === 'fit-pixel-bounds' || command === 'round-to-pixel') return mutable()
   if (command === 'swap-fills-and-strokes') return mutable() ?? (selectedPaintSwap(editor)?.length ? undefined : phrase(locale, '选区没有可交换的填充或边框', 'No eligible fills or borders in the selection'))
   if (command === 'flatten') {
+    if (context.uiMode === 'sketch') {
+      const plan = bitmapFlattenPlan(doc, editor.state.page, editor.topSelection(), editor.parentMap())
+      if (typeof plan !== 'string') return undefined
+      return plan === 'locked' ? locked
+        : plan === 'parent' ? phrase(locale, '选中的图层不在同一父级', 'Flatten requires the same immediate parent')
+        : plan === 'component' ? phrase(locale, '组件源不能拼合为图像', 'A component source cannot be flattened to a bitmap')
+        : plan === 'hidden' ? phrase(locale, '没有可拼合的可见图层', 'No visible layers to flatten')
+        : none
+    }
     const owned = mutable()
     if (owned) return owned
     if (nodes.some(node => node.kind === 'text' || node.kind === 'slice' || node.instance || node.component || node.componentSet))

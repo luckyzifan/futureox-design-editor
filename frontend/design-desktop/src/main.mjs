@@ -1558,13 +1558,19 @@ async function buildWindow() {
       ...(sketchMenu ? [{
         label: 'Insert',
         submenu: [
-          { label: 'Artboard', click: () => sendCommand('set-tool-frame') },
+          { label: 'Frame', click: () => sendCommand('set-tool-frame') },
+          { label: 'Graphic', click: () => sendCommand('set-tool-graphic') },
+          { label: 'Section', click: () => sendCommand('set-tool-section') },
           { label: 'Rectangle', click: () => sendCommand('set-tool-rectangle') },
-          { label: 'Ellipse', click: () => sendCommand('set-tool-ellipse') },
+          { label: 'Oval', click: () => sendCommand('set-tool-ellipse') },
           { label: 'Line', click: () => sendCommand('set-tool-line') },
-          { label: 'Pen', click: () => sendCommand('set-tool-pen') },
+          { label: 'Arrow', click: () => sendCommand('set-tool-arrow') },
+          { label: 'Polygon', click: () => sendCommand('set-tool-regular-polygon') },
+          { label: 'Star', click: () => sendCommand('set-tool-star') },
+          { label: 'Vector', click: () => sendCommand('set-tool-pen') },
+          { label: 'Pencil', click: () => sendCommand('set-tool-pencil') },
           { label: 'Text', click: () => sendCommand('set-tool-text') },
-          { label: 'Hotspot', click: () => sendCommand('set-tool-hotspot') },
+          { label: 'Interaction', click: () => sendCommand('set-tool-hotspot') },
           { label: 'Slice', click: () => sendCommand('set-tool-slice') },
         ],
       }, {
@@ -1613,9 +1619,17 @@ async function buildWindow() {
         submenu: [
           { label: 'Preview Prototype…', accelerator: 'CmdOrCtrl+P', click: () => sendCommand('preview-prototype') },
           { type: 'separator' },
+          { label: 'Interaction', submenu: [
+            { label: 'Create Interaction', click: () => sendCommand('set-tool-hotspot') },
+            { label: 'Auto Link to Right Frame', click: () => sendCommand('auto-link-right') },
+            { label: 'Link to Previous Frame', click: () => sendCommand('link-previous-frame') },
+          ] },
+          { type: 'separator' },
           { label: 'Use Frame as Start Point', click: () => sendCommand('set-prototype-start') },
           { label: 'Convert to Hotspot Layer', click: () => sendCommand('convert-to-hotspot') },
           { label: 'Remove Links', click: () => sendCommand('remove-prototype-links') },
+          { type: 'separator' },
+          { label: 'Fix Layer Position when Scrolling', click: () => sendCommand('fix-layer-position') },
         ],
       }, {
         label: 'Arrange',
@@ -1677,6 +1691,10 @@ async function buildWindow() {
             },
           }, { type: 'separator' }] : []),
           { label: 'Center Selection', click: () => sendCommand('center-selection') },
+          ...(sketchMenu ? [
+            // The renderer owns ⌃X so the menu does not register a second accelerator.
+            { label: 'Show Pixels', click: () => sendCommand('toggle-pixel-grid') },
+          ] : []),
           ...(sketchMenu ? [
             { label: 'Previous Frame', click: () => sendCommand('zoom-previous-frame') },
             { label: 'Next Frame', click: () => sendCommand('zoom-next-frame') },

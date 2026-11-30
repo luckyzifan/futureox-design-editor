@@ -1641,6 +1641,19 @@ test('Sketch menu bar follows the native 2025.1.3 groups and every leaf dispatch
     ])
     const flatten = top('Layer').submenu.find(item => item.label === 'Flatten Selection to Bitmap')
     assert.equal(typeof flatten.click, 'function')
+    assert.equal(top('Insert').submenu.some(item => item.label === 'Artboard'), false)
+    state.sent = []
+    top('Insert').submenu.find(item => item.label === 'Frame').click()
+    assert.deepEqual(state.sent.map(([, command]) => command), ['set-tool-frame'])
+    const interaction = prototype.find(item => item.label === 'Interaction').submenu
+    state.sent = []
+    interaction.find(item => item.label === 'Create Interaction').click()
+    interaction.find(item => item.label === 'Auto Link to Right Frame').click()
+    interaction.find(item => item.label === 'Link to Previous Frame').click()
+    prototype.find(item => item.label === 'Fix Layer Position when Scrolling').click()
+    assert.deepEqual(state.sent.map(([, command]) => command), [
+      'set-tool-hotspot', 'auto-link-right', 'link-previous-frame', 'fix-layer-position',
+    ])
     assert.equal(top('Layer').submenu.find(item => item.label === 'Convert to Outlines').accelerator, 'CmdOrCtrl+Alt+O')
     assert.equal(prototype.find(item => item.label === 'Preview Prototype…').accelerator, 'CmdOrCtrl+P')
     const edit = top('Edit').submenu
@@ -1654,6 +1667,10 @@ test('Sketch menu bar follows the native 2025.1.3 groups and every leaf dispatch
     assert.equal(arrange.find(item => item.label === 'Ungroup').accelerator, 'CmdOrCtrl+Shift+G')
     const view = leaves(top('View'))
     assert.equal(view.find(item => item.label === 'Previous Page').accelerator, undefined)
+    assert.equal(view.find(item => item.label === 'Show Pixels').accelerator, undefined)
+    state.sent = []
+    view.find(item => item.label === 'Show Pixels').click()
+    assert.deepEqual(state.sent.map(([, command]) => command), ['toggle-pixel-grid'])
     state.sent = []
     view.find(item => item.label === 'Previous Page').click()
     view.find(item => item.label === 'Next Page').click()
@@ -1671,6 +1688,11 @@ test('Sketch menu bar follows the native 2025.1.3 groups and every leaf dispatch
     assert.ok(top('视图').submenu.some(item => item.label === '上一页'))
     assert.ok(top('视图').submenu.some(item => item.label === '下一页'))
     assert.ok(top('排列').submenu.some(item => item.label === '编组画框'))
+    assert.ok(top('插入').submenu.some(item => item.label === '画框'))
+    assert.equal(top('插入').submenu.some(item => item.label === 'Artboard' || item.label === '画板'), false)
+    assert.ok(top('原型').submenu.find(item => item.label === '交互').submenu.some(item => item.label === '自动链接到右侧画框'))
+    assert.ok(top('原型').submenu.some(item => item.label === '滚动时固定图层位置'))
+    assert.ok(top('视图').submenu.some(item => item.label === '显示像素'))
   } finally { await state.dispose() }
 })
 

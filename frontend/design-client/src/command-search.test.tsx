@@ -337,6 +337,23 @@ test('⌘F filter menu, ⌘↑ parent group and ⌥⌘↑ all commands stay insi
   expect(document.querySelector('[role="dialog"]')).toBeNull()
 })
 
+test('⌘↓ opens the filter at the highlighted command group and leaves the document idle', async () => {
+  const shape = node('rectangle', 10, 20, 30, 40)
+  const editor = editorWith([shape])
+  const before = editor.state.doc
+  const input = await openSearch()
+  await setQuery(input, '闭合')
+  expect(option('close-path')?.getAttribute('aria-selected')).toBe('true')
+  await act(async () => { press(input, 'ArrowDown', { metaKey: true }) })
+  await flush()
+  const menu = document.querySelector<HTMLElement>('[role="menu"][aria-label="命令分组"]')
+  expect(menu).not.toBeNull()
+  expect(document.activeElement?.textContent).toBe('路径')
+  expect(document.querySelector('[role="dialog"]')).not.toBeNull()
+  expect(editor.state.doc).toBe(before)
+  expect(editor.canUndo).toBe(false)
+})
+
 test('Enter on a focused filter group leaves the current document action idle', async () => {
   const shape = node('rectangle', 10, 20, 30, 40)
   const editor = editorWith([shape])

@@ -16,6 +16,8 @@ import { selectTopLevelCanvasIds } from './canvas-workflow-shortcuts'
 import { pageMoveRoots } from './layer-drop'
 import { componentSourceId, containingSymbolId } from './component-navigation'
 import { canCloseSelectionPath, canJoinSelectionPaths, canReverseSelectionPath } from './sketch-path-commands'
+import { canFlattenSelectionToBitmap } from './sketch-bitmap-flatten'
+import { canAutoLinkFrames, canFixLayerPosition } from './sketch-prototype-actions'
 import { canRotateCopies } from './sketch-rotate-copies'
 import { editableFrameCrop } from './selection-properties'
 
@@ -62,7 +64,9 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
   )
   if (nodes.length && nodes.every((n) => (['group', 'frame', 'section'].includes(n.kind) || n.booleanOperation) && !n.component && !n.instance && !n.componentSet))
     items.push({ command: 'ungroup', label: '解除编组', group: 'structure', disabled: !mutable })
-  if (nodes.length) items.push({ command: 'flatten', label: '展平', group: 'structure', disabled: !mutable || nodes.some(n => n.kind === 'text' || n.kind === 'slice' || !!n.instance || !!n.component || !!n.componentSet) })
+  if (nodes.length) items.push({ command: 'flatten', label: '展平', group: 'structure', disabled: context.uiMode === 'sketch'
+    ? !canFlattenSelectionToBitmap(editor)
+    : !mutable || nodes.some(n => n.kind === 'text' || n.kind === 'slice' || !!n.instance || !!n.component || !!n.componentSet) })
   if (nodes.length) items.push({ command: 'auto-layout', label: '添加自动布局', group: 'layout', disabled: !mutable || !siblings })
   if (nodes.length === 1 && nodes[0].layout?.mode && nodes[0].layout.mode !== 'none') items.push({ command: 'remove-auto-layout', label: '移除自动布局', group: 'layout', disabled: !mutable })
   if (nodes.length) items.push(
@@ -187,6 +191,7 @@ const sketchContextOrder: EditorCommand[] = [
   ...alignmentCommandIds,
   'make-grid', 'close-path', 'join-paths', 'reverse-order', 'rotate-copies',
   'flip-horizontal', 'flip-vertical', 'fit-pixel-bounds', 'round-to-pixel', 'mask-selection', 'flatten', 'convert-vector', 'outline-stroke',
+  'fix-layer-position', 'auto-link-right', 'link-previous-frame',
 ]
 const sketchLabels: Partial<Record<EditorCommand, readonly [string, string]>> = {
   'copy': ['拷贝', 'Copy'],
@@ -215,6 +220,9 @@ const sketchLabels: Partial<Record<EditorCommand, readonly [string, string]>> = 
   'set-prototype-start': ['将画框设为起点', 'Use Frame as Start Point'],
   'convert-to-hotspot': ['转换为热区', 'Convert to Hotspot Layer'],
   'remove-prototype-links': ['移除链接', 'Remove Links'],
+  'fix-layer-position': ['滚动时固定图层位置', 'Fix Layer Position when Scrolling'],
+  'auto-link-right': ['自动链接到右侧画框', 'Auto Link to Right Frame'],
+  'link-previous-frame': ['链接到左侧画框', 'Link to Previous Frame'],
 }
 export function sketchCommandLabel(command: EditorCommand, locale: 'zh-CN' | 'en') {
   return sketchLabels[command]?.[locale === 'en' ? 1 : 0]
@@ -285,6 +293,21 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
     if (selection.length) available.set('make-grid', {
       command: 'make-grid', label: locale === 'en' ? 'Make Grid…' : '制作网格…', group: 'arrange',
       disabled: disabled || !canMakeSketchGrid(editor),
+    })
+    available.set('fix-layer-position', {
+      command: 'fix-layer-position', group: 'prototype',
+      label: sketchCommandLabel('fix-layer-position', locale) ?? '',
+      disabled: disabled || !canFixLayerPosition(editor),
+    })
+    available.set('auto-link-right', {
+      command: 'auto-link-right', group: 'prototype',
+      label: sketchCommandLabel('auto-link-right', locale) ?? '',
+      disabled: disabled || !canAutoLinkFrames(editor, 'right'),
+    })
+    available.set('link-previous-frame', {
+      command: 'link-previous-frame', group: 'prototype',
+      label: sketchCommandLabel('link-previous-frame', locale) ?? '',
+      disabled: disabled || !canAutoLinkFrames(editor, 'left'),
     })
     available.set('paste', { command: 'paste', label: locale === 'en' ? 'Paste' : '粘贴', group: 'clipboard',
       disabled, shortcut: shortcutLabel('paste', context) })
