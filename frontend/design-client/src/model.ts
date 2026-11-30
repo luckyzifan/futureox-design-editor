@@ -266,6 +266,7 @@ export type Effect = {
   color: string
   opacity: number
   amount: number
+  blend?: Blend
   glass?: {
     bevelSize?: number
     splay?: number
@@ -276,6 +277,13 @@ export type Effect = {
     lightIntensity: number
   }
   texture?: { noiseSize: [number, number]; clipToShape: boolean; noise?: 'figma' | 'gabor' | 'perlin' }
+  noise?: {
+    mode: 'mono' | 'duotone' | 'multitone'
+    noiseSize: number
+    density: number
+    secondaryColor?: string
+    secondaryOpacity?: number
+  }
   gradientBlur?: GradientBlur
   inactiveGradientBlur?: { baseRadius: number; parameters: GradientBlur }
   /** kiwi Effect.showShadowBehindNode. Preserved on import; shadow clipping does not branch on it yet. */
@@ -1007,7 +1015,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
   if (d.schemaVersion < 4 && (d.designSystem != null || d.prototype != null))
     throw new Error('设计系统和原型需要设计文件版本 4')
   const hasMaterialParameters = (effects: unknown) =>
-    Array.isArray(effects) && effects.some((e) => isObject(e) && (e.glass != null || e.texture != null))
+    Array.isArray(effects) && effects.some((e) => isObject(e) && (e.glass != null || e.texture != null || e.noise != null))
   if (d.schemaVersion < 5 && (
     Object.values(d.designSystem?.styles || {}).some((s) => s?.kind === 'effect' && hasMaterialParameters(s.value)) ||
     (Array.isArray(d.animations) && d.animations.some((c) =>
@@ -1318,24 +1326,26 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
           (e.showShadowBehindNode === undefined || typeof e.showShadowBehindNode === 'boolean') &&
           (e.shadowKnockout === undefined || typeof e.shadowKnockout === 'boolean' && (!e.shadowKnockout || e.kind === 'shadow')) &&
           (e.sketchBackdrop === undefined || typeof e.sketchBackdrop === 'boolean' && (!e.sketchBackdrop || e.kind === 'background-blur' && (!e.gradientBlur || !!e.gradientBlur.sketch))) &&
-          (e.zoomBlur == null ? e.kind!=='zoom-blur' : (e.kind==='zoom-blur' && validZoomBlur(e.zoomBlur) && e.radius===0 && !e.colorControls && !e.glass && !e.texture && !e.gradientBlur)) &&
+          (e.zoomBlur == null ? e.kind!=='zoom-blur' : (e.kind==='zoom-blur' && validZoomBlur(e.zoomBlur) && e.radius===0 && !e.colorControls && !e.glass && !e.texture && !e.noise && !e.gradientBlur)) &&
           (e.motionAngle === undefined || (finite(e.motionAngle, -1e7, 1e7) &&
             (e.kind === 'motion-blur' || e.kind === 'zoom-blur' || e.motionAngle === 0))) &&
           (e.motionZoomOrigin == null || (e.kind === 'motion-blur' && Array.isArray(e.motionZoomOrigin) &&
             e.motionZoomOrigin.length === 2 && e.motionZoomOrigin.every(value => finite(value, -1e6, 1e6)))) &&
           (e.kind !== 'color-controls' || e.colorControls != null) &&
-          (e.colorControls == null || (d.schemaVersion >= 17 && (['color-controls','background-blur'].includes(e.kind) || e.kind==='glass' && !!e.glass) && validColorControls(e.colorControls) && !e.texture && (!e.gradientBlur || e.kind === 'background-blur'))) &&
+          (e.colorControls == null || (d.schemaVersion >= 17 && (['color-controls','background-blur'].includes(e.kind) || e.kind==='glass' && !!e.glass) && validColorControls(e.colorControls) && !e.texture && !e.noise && (!e.gradientBlur || e.kind === 'background-blur'))) &&
+          (e.blend == null || (['shadow', 'inner-shadow', 'noise'].includes(e.kind) && blendModes.includes(e.blend))) &&
           finite(e.radius, 0, 1000) &&
           [e.x, e.y, e.spread, e.amount].every((v) => finite(v)) &&
           finite(e.opacity, 0, 1) &&
-          (e.gradientBlur == null || (validBlurKind(e.kind, e.gradientBlur) && !e.glass && !e.texture &&
+          (e.gradientBlur == null || (validBlurKind(e.kind, e.gradientBlur) && !e.glass && !e.texture && !e.noise &&
             validGradientBlur(e.gradientBlur))) &&
-          (e.inactiveGradientBlur == null || (validBlurKind(e.kind, e.inactiveGradientBlur.parameters) && !e.glass && !e.texture &&
+          (e.inactiveGradientBlur == null || (validBlurKind(e.kind, e.inactiveGradientBlur.parameters) && !e.glass && !e.texture && !e.noise &&
             !e.gradientBlur && finite(e.inactiveGradientBlur.baseRadius, 0, 1000) &&
             validGradientBlur(e.inactiveGradientBlur.parameters))) &&
           (!e.glass ||
             (e.kind === 'glass' &&
               !e.texture &&
+              !e.noise &&
               finite(e.glass.depth, 0, 1000) &&
               (e.glass.splay === undefined || finite(e.glass.splay, 0, 1)) &&
               (e.glass.bevelSize === undefined || finite(e.glass.bevelSize, 0.001, 1000)) &&
@@ -1346,11 +1356,26 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
           (!e.texture ||
             (e.kind === 'texture' &&
               !e.glass &&
+              !e.noise &&
               Array.isArray(e.texture.noiseSize) &&
               e.texture.noiseSize.length === 2 &&
               e.texture.noiseSize.every((v) => finite(v, 0.001, 10000)) &&
               typeof e.texture.clipToShape === 'boolean' &&
               (e.texture.noise === undefined || ['figma', 'gabor', 'perlin'].includes(e.texture.noise)))) &&
+          (!e.noise ||
+            (e.kind === 'noise' &&
+              isObject(e.noise) &&
+              !e.glass &&
+              !e.texture &&
+              Object.keys(e.noise).every((k) =>
+                ['mode', 'noiseSize', 'density', 'secondaryColor', 'secondaryOpacity'].includes(k),
+              ) &&
+              ['mono', 'duotone', 'multitone'].includes(e.noise.mode) &&
+              finite(e.noise.noiseSize, 0.01, 10000) &&
+              finite(e.noise.density, 0, 1) &&
+              (e.noise.mode === 'duotone' || (e.noise.secondaryColor === undefined && e.noise.secondaryOpacity === undefined)) &&
+              (e.noise.secondaryColor === undefined || color.test(e.noise.secondaryColor)) &&
+              (e.noise.secondaryOpacity === undefined || finite(e.noise.secondaryOpacity, 0, 1)))) &&
           color.test(e.color),
       ) ||
       !Array.isArray(n.radii) ||

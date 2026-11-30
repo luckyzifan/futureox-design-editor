@@ -28,6 +28,8 @@ import {
   PROTOTYPE_FLOW_SCHEMA,
   PROTOTYPE_TRIGGER_SCHEMA,
   hasGradientBlur,
+  blendModes,
+  type Blend,
   type DesignDocument, type DesignNode,
   type Matrix,
   type Paint,
@@ -807,6 +809,12 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       throw new Error('FIG 纹理参数不完整；原文件未修改')
     const progressive = kind === 'background-blur' || kind === 'blur'
       ? mapFigBlurEffect(x, kind, size, note) : undefined
+    const rawBlend = typeof x.blendMode === 'string' && x.blendMode !== 'NORMAL'
+      ? x.blendMode.toLowerCase().replaceAll('_', '-')
+      : undefined
+    const carriedBlend = rawBlend && (kind === 'shadow' || kind === 'inner-shadow') && blendModes.includes(rawBlend as Blend)
+      ? (rawBlend as Blend)
+      : undefined
     return {
       ...effect(kind),
       color: rgb(x.color, colorSpace),
@@ -816,6 +824,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       radius: progressive?.radius ?? (x.radius || 0),
       spread: x.spread || 0,
       visible: x.visible !== false,
+      ...(carriedBlend ? { blend: carriedBlend } : {}),
       ...(progressive?.gradientBlur ? { gradientBlur: progressive.gradientBlur } : {}),
       ...(kind === 'glass'
         ? {
@@ -954,8 +963,12 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     }
     for (const x of r.effects || []) {
       if (x?.blendMode && x.blendMode !== 'NORMAL') {
-        figNote(receipts, n.id, `effectBlendMode=${x.blendMode}`)
-        warnings.add(`FIG 效果混合 ${x.blendMode} 已保留效果，混合方式尚未绘制`)
+        const mapped = String(x.blendMode).toLowerCase().replaceAll('_', '-')
+        const executable = (x.type === 'DROP_SHADOW' || x.type === 'INNER_SHADOW') && blendModes.includes(mapped as Blend)
+        if (!executable) {
+          figNote(receipts, n.id, `effectBlendMode=${x.blendMode}`)
+          warnings.add(`FIG 效果混合 ${x.blendMode} 已保留效果，混合方式尚未绘制`)
+        }
       }
     }
     const mixedRegions = figMixedVectorRegions(r, n, getBlob, toPaint)

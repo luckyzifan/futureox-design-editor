@@ -2368,6 +2368,116 @@ pub fn noise(x: i32, y: i32, seed: u32) -> f32 {
     h ^= h >> 16;
     (h & 0x00ffffff) as f32 / 0x00ffffff as f32
 }
+pub fn apply_noise_surface(
+    out: &mut Surface,
+    transform: crate::math::Transform,
+    fx: &crate::scene::Effect,
+    color_settings: Option<crate::color::ColorSettings>,
+    compatible: bool,
+) -> Result<(), String> {
+    let inv = transform.inverse_composed(out.rect)?;
+    let blend = fx.effective_blend();
+    let Some(np) = &fx.noise else {
+        let density = fx.amount.max(0.01);
+        for y in out.rect.y..out.rect.bottom() {
+            for x in out.rect.x..out.rect.right() {
+                let i = out.rect.index(x, y).expect("noise");
+                let p = out.pixels[i];
+                let q = inv.point(crate::math::Point::new(
+                    f64::from(x) + 0.5,
+                    f64::from(y) + 0.5,
+                ));
+                let v = noise(
+                    (q.x * density).floor() as i32,
+                    (q.y * density).floor() as i32,
+                    7,
+                );
+                let source = Pixel::rgba(v, v, v, fx.opacity as f32 * p.0[3]);
+                out.pixels[i] = crate::blend::over(
+                    p,
+                    if compatible {
+                        source.rgba8_quantized()
+                    } else {
+                        source
+                    },
+                    blend,
+                );
+            }
+        }
+        return Ok(());
+    };
+    let parse_straight = |s: &str| -> Result<[f32; 4], String> {
+        match color_settings {
+            Some(settings) => settings.parse_straight(s),
+            None => crate::color::unmanaged_straight(s),
+        }
+    };
+    let c1_raw = parse_straight(&fx.color)?;
+    let c1 = [c1_raw[0], c1_raw[1], c1_raw[2], (fx.opacity as f32) * c1_raw[3]];
+    let c2_raw = parse_straight(np.secondary_color.as_deref().unwrap_or("#ffffff"))?;
+    let c2 = [
+        c2_raw[0],
+        c2_raw[1],
+        c2_raw[2],
+        (np.secondary_opacity.unwrap_or(1.) as f32) * c2_raw[3],
+    ];
+    let inv_size = (1. / np.noise_size.max(0.01)) as f32;
+    let dens = np.density as f32;
+    let mode_code = match np.mode.as_str() {
+        "mono" => 1,
+        "duotone" => 2,
+        _ => 3,
+    };
+    let inv_f32 = inv.0.map(|v| v as f32);
+    for y in out.rect.y..out.rect.bottom() {
+        for x in out.rect.x..out.rect.right() {
+            let i = out.rect.index(x, y).expect("noise");
+            let p = out.pixels[i];
+            if dens <= 0. || p.0[3] <= 0. {
+                continue;
+            }
+            let px = (x as f32) + 0.5;
+            let py = (y as f32) + 0.5;
+            let lx = ((inv_f32[0] * px) + (inv_f32[2] * py)) + inv_f32[4];
+            let ly = ((inv_f32[1] * px) + (inv_f32[3] * py)) + inv_f32[5];
+            let cx = (lx * inv_size).floor() as i32;
+            let cy = (ly * inv_size).floor() as i32;
+            if dens < 1. && noise(cx, cy, 19) >= dens {
+                continue;
+            }
+            let source = match mode_code {
+                1 => {
+                    let v = noise(cx, cy, 7);
+                    let w = (c1[3] * v) * p.0[3];
+                    Pixel([c1[0] * w, c1[1] * w, c1[2] * w, w])
+                }
+                2 => {
+                    let v = 0.5 + (0.5 * noise(cx, cy, 7));
+                    let c = if noise(cx, cy, 31) < 0.5 { c1 } else { c2 };
+                    let w = (c[3] * v) * p.0[3];
+                    Pixel([c[0] * w, c[1] * w, c[2] * w, w])
+                }
+                _ => {
+                    let vr = noise(cx, cy, 7);
+                    let vg = noise(cx, cy, 13);
+                    let vb = noise(cx, cy, 23);
+                    let w = c1[3] * p.0[3];
+                    Pixel([vr * w, vg * w, vb * w, w])
+                }
+            };
+            out.pixels[i] = crate::blend::over(
+                p,
+                if compatible {
+                    source.rgba8_quantized()
+                } else {
+                    source
+                },
+                blend,
+            );
+        }
+    }
+    Ok(())
+}
 pub fn texture(
     input: &Surface,
     amount: f64,

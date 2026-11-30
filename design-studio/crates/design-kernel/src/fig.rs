@@ -1814,10 +1814,14 @@ impl FigImporter {
                     .get("offset")
                     .map(|o| (f64_of(Some(o), "x"), f64_of(Some(o), "y")))
                     .unwrap_or((0., 0.));
-                // per-effect blend has no kernel Effect slot — report instead
-                // of silently dropping it (normal stays quiet).
+                let mut effect_blend = None;
                 if let Some(mode) = str_of(e, "blendMode").filter(|m| *m != "NORMAL") {
-                    untranslated.push(format!("effectBlendMode={mode}"));
+                    let mapped = blend_name(e.get("blendMode").expect("blendMode present"));
+                    if matches!(kind, "shadow" | "inner-shadow") && crate::blend::valid_mode(&mapped) {
+                        effect_blend = Some(mapped);
+                    } else {
+                        untranslated.push(format!("effectBlendMode={mode}"));
+                    }
                 }
                 let show_shadow_behind_node = bool_of(e, "showShadowBehindNode").unwrap_or(false);
                 let mut radius = f64_of(Some(e), "radius");
@@ -1848,6 +1852,7 @@ impl FigImporter {
                         .unwrap_or_else(|| "#000000".into()),
                     opacity: alpha_of(e.get("color")),
                     amount: 0.,
+                    blend: effect_blend,
                     glass: if kind == "glass" { Some(crate::scene::GlassParameters {
                         bevel_size: e.get("bevelSize").and_then(Value::as_f64),
                         splay: e.get("reflectionDistance").and_then(Value::as_f64).filter(|value| *value != 0.),
@@ -1862,6 +1867,7 @@ impl FigImporter {
                         clip_to_shape: bool_of(e, "clipToShape").unwrap_or(false),
                         noise: None,
                     }) } else { None },
+                    noise: None,
                     gradient_blur,
                     inactive_gradient_blur: None,
                     show_shadow_behind_node,
@@ -3768,7 +3774,7 @@ pub fn document_from_canvas(
     {
         version = version.max(10);
     }
-    if doc.nodes.values().any(|n| n.effects.iter().any(|e| e.glass.is_some() || e.texture.is_some())) {
+    if doc.nodes.values().any(|n| n.effects.iter().any(crate::scene::Effect::has_material_parameters)) {
         version = version.max(13);
     }
     // Source receipts are inert metadata, never executable variable bindings.
@@ -6494,7 +6500,7 @@ mod tests {
         }
 
         #[test]
-        fn effect_blend_mode_reported_and_shadow_behind_node_carried() {
+        fn effect_blend_mode_carried_on_shadow_and_shadow_behind_node_carried() {
             let mut changes = canvas_only();
             let mut frame = base_change("FRAME", 1, 2);
             frame["effects"] = json!([
@@ -6505,18 +6511,23 @@ mod tests {
             plain["effects"] = json!([
                 {"type": "DROP_SHADOW", "radius": 4, "visible": true},
             ]);
+            let mut blur = base_change("FRAME", 1, 4);
+            blur["effects"] = json!([
+                {"type": "LAYER_BLUR", "radius": 4, "visible": true, "blendMode": "SCREEN"},
+            ]);
             changes.push(frame);
             changes.push(plain);
+            changes.push(blur);
             let doc = doc_with(changes).unwrap();
             let n = node_of(&doc, 1, 2);
             assert_eq!(n.effects.len(), 1);
-            // kiwi Effect ordinal 8 is a real model slot now: carried, not
-            // reported. The per-effect blend mode still has no slot.
             assert!(n.effects[0].show_shadow_behind_node);
-            let note = source_note(&doc, n, "figUntranslated").unwrap();
-            assert!(note.contains("effectBlendMode=MULTIPLY"), "{note}");
-            assert!(!note.contains("showShadowBehindNode"), "{note}");
+            assert_eq!(n.effects[0].blend.as_deref(), Some("multiply"));
+            assert!(source_note(&doc, n, "figUntranslated").is_none());
             assert!(!node_of(&doc, 1, 3).effects[0].show_shadow_behind_node);
+            assert_eq!(node_of(&doc, 1, 3).effects[0].blend, None);
+            let blur_note = source_note(&doc, node_of(&doc, 1, 4), "figUntranslated").unwrap();
+            assert!(blur_note.contains("effectBlendMode=SCREEN"), "{blur_note}");
         }
 
         // ---------------- text variants ----------------

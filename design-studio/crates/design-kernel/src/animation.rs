@@ -315,7 +315,7 @@ impl Pose {
         }
         for e in &self.effects {
             e.validate_material()?;
-            crate::color::pixel(color, &e.color, 1.)?;
+            e.validate_colors(color)?;
             if !matches!(
                 e.kind.as_str(),
                 "blur"
@@ -500,7 +500,7 @@ pub fn validate(doc: &Document) -> Result<(), String> {
             .flat_map(|c| &c.tracks)
             .flat_map(|t| &t.keyframes)
             .flat_map(|k| &k.value.effects)
-            .any(|e| e.glass.is_some() || e.texture.is_some())
+            .any(crate::scene::Effect::has_material_parameters)
     {
         return Err("Material parameters require schema 5".into());
     }

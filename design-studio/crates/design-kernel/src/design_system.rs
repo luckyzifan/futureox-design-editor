@@ -516,7 +516,7 @@ fn validate_style_parts(doc: &Document, style: &SharedStyle) -> Result<(), Strin
     }
     for e in &style.effects {
         e.validate_material()?;
-        crate::color::pixel(doc.color_management, &e.color, 1.)?;
+        e.validate_colors(doc.color_management)?;
         if [e.radius, e.spread, e.x, e.y, e.amount, e.opacity]
             .iter()
             .any(|v| !v.is_finite())

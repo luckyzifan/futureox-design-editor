@@ -45,14 +45,16 @@ const gradientBlur = obj({
   }, ['shape', 'ellipse', 'stops']),
 }, ['start', 'end', 'startCount', 'endCount', 'smooth'])
 const effect = obj({ motionZoomOrigin: nullable(describe(tuple(num(-1e6, 1e6), 2), 'Retained normalized zoom origin while motion blur is active.')), zoomBlur: describe(obj({amount:num(0,1000),center:tuple(num(-1e6,1e6),2)}, ['amount','center']), 'Zoom-blur only: dimensionless amount, normalized node-local focal point; radius must be zero.'), colorControls, motionAngle: describe(num(-1e7,1e7), "Motion blur direction in node-local degrees, also retained while zoom blur is active. For motion blur radius is Gaussian sigma."), id: str(), kind: en('shadow', 'inner-shadow', 'blur', 'background-blur', 'glass', 'noise', 'texture', 'color-controls', 'gaussian-blur', 'motion-blur', 'zoom-blur'), visible: bool, radius: num(0, 1000), x: num(), y: num(), spread: num(), color, opacity: unit, amount: num(),
+  blend: describe(nullable(en(...blendModes)), 'Per-effect blend mode for shadow, inner-shadow, and noise.'),
   showShadowBehindNode: describe(bool, 'Optional FIG drop-shadow flag. Preserved on import; the renderer does not yet branch shadow clipping on this value.'),
-  glass: describe(obj({ bevelSize: num(0.001, 1000), depth: num(0, 1000), refraction: unit, dispersion: unit, lightAngle: num(), lightIntensity: unit, splay: unit }, ['depth', 'refraction', 'dispersion', 'lightAngle', 'lightIntensity']), 'Glass kind only; mutually exclusive with texture/gradientBlur.'),
-  texture: describe(obj({ noiseSize: tuple(num(0.001, 10000), 2), clipToShape: bool, noise: en('figma', 'gabor', 'perlin') }, ['noiseSize', 'clipToShape']), 'Texture kind only; mutually exclusive with glass/gradientBlur.'),
+  glass: describe(obj({ bevelSize: num(0.001, 1000), depth: num(0, 1000), refraction: unit, dispersion: unit, lightAngle: num(), lightIntensity: unit, splay: unit }, ['depth', 'refraction', 'dispersion', 'lightAngle', 'lightIntensity']), 'Glass kind only; mutually exclusive with texture/noise/gradientBlur.'),
+  texture: describe(obj({ noiseSize: tuple(num(0.001, 10000), 2), clipToShape: bool, noise: en('figma', 'gabor', 'perlin') }, ['noiseSize', 'clipToShape']), 'Texture kind only; mutually exclusive with glass/noise/gradientBlur.'),
+  noise: describe(obj({ mode: en('mono', 'duotone', 'multitone'), noiseSize: num(0.01, 10000), density: unit, secondaryColor: color, secondaryOpacity: unit }, ['mode', 'noiseSize', 'density']), 'Noise kind only; mutually exclusive with glass/texture/gradientBlur. secondaryColor and secondaryOpacity apply only when mode is duotone.'),
   gradientBlur: describe(gradientBlur, 'Layer or background blur only, with node-local endpoints. Mutually exclusive with glass and texture.'),
   inactiveGradientBlur: describe(obj({ baseRadius: num(0, 1000), parameters: gradientBlur }, ['baseRadius', 'parameters']),
     'Retained progressive settings while a layer or background blur uses uniform radius.'),
 }, ['kind', 'radius', 'x', 'y', 'spread', 'color', 'opacity', 'amount'])
-for (const key of ['glass', 'texture', 'gradientBlur', 'inactiveGradientBlur', 'colorControls']) {
+for (const key of ['glass', 'texture', 'noise', 'gradientBlur', 'inactiveGradientBlur', 'colorControls']) {
   const properties = effect.properties as Record<string, Schema>
   properties[key] = nullable(properties[key])
 }

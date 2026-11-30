@@ -123,7 +123,7 @@ pub(super) fn solid_shadow(
 ) -> Option<NodeRegion> {
     let mut effects = node.effects.iter().filter(|effect| effect.visible);
     let effect = effects.next()?;
-    if effect.kind != "shadow" || effects.next().is_some() || effect.spread != 0. ||
+    if effect.kind != "shadow" || effect.effective_blend() != "normal" || effects.next().is_some() || effect.spread != 0. ||
         effect.x != 0. || effect.y != 0. || effect.gradient_blur.is_some() || !bounded_color(&effect.color) ||
         node.render_children().len() > 64 || doc.mask_child(node).is_some() { return None; }
     let p = prepared.get(&node.id)?;
@@ -196,7 +196,7 @@ impl Walk<'_> {
             }));
         }
         let scale = p.matrix.max_scale();
-        let omit_shadow = !visible.is_empty() && visible.iter().all(|e| e.kind == "shadow")
+        let omit_shadow = !visible.is_empty() && visible.iter().all(|e| e.kind == "shadow" && e.effective_blend() == "normal")
             && opaque_interior(n, p.matrix, output);
         let mut bounds = p.stroke_program_bounds.iter().fold(Rect::default(), |a, r| a.union(*r));
         if n.fills.iter().any(|paint| paint.visible) || n.backdrop_effect().is_some() {
@@ -213,7 +213,7 @@ impl Walk<'_> {
         }
         let mut stages = Vec::new();
         for effect in visible.into_iter().filter(|_| !omit_shadow) {
-            if effect.gradient_blur.is_some() || effect.spread != 0. || !bounded_color(&effect.color)
+            if effect.gradient_blur.is_some() || effect.spread != 0. || effect.effective_blend() != "normal" || !bounded_color(&effect.color)
                 || !matches!(effect.kind.as_str(), "blur" | "gaussian-blur" | "shadow" | "inner-shadow") { return None; }
             let sigma = effect.radius * scale;
             let gaussian = (effect.kind == "gaussian-blur").then(|| effects::small_gaussian_reach(sigma)).flatten();

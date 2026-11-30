@@ -570,9 +570,13 @@ pub struct Effect {
     #[serde(default)]
     pub amount: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blend: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub glass: Option<GlassParameters>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub texture: Option<TextureParameters>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub noise: Option<NoiseParameters>,
     /// Gradient-modulated blur: strength ramps between two node-space
     /// anchors; the blurred and sharp layers blend per pixel by the
     /// decoded two-tier weight curves.
@@ -690,7 +694,57 @@ pub struct TextureParameters {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub noise: Option<String>,
 }
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NoiseParameters {
+    pub mode: String,
+    pub noise_size: f64,
+    pub density: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secondary_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secondary_opacity: Option<f64>,
+}
+pub fn has_blended_drop_shadow(node_blend: &str, mask: bool, effects: &[Effect]) -> bool {
+    if mask
+        || !matches!(node_blend, "normal" | "pass-through")
+        || selected_backdrop(effects).is_some()
+    {
+        return false;
+    }
+    let mut seen = false;
+    for e in effects.iter().filter(|e| e.visible) {
+        if e.kind == "shadow" && e.effective_blend() != "normal" {
+            seen = true;
+        } else if seen && !matches!(e.kind.as_str(), "shadow" | "inner-shadow") {
+            return false;
+        }
+    }
+    seen
+}
 impl Effect {
+    pub fn effective_blend(&self) -> &str {
+        if let Some(blend) = self.blend.as_deref() {
+            blend
+        } else if self.kind == "noise" {
+            "soft-light"
+        } else {
+            "normal"
+        }
+    }
+    pub fn has_material_parameters(&self) -> bool {
+        self.glass.is_some() || self.texture.is_some() || self.noise.is_some()
+    }
+    pub fn validate_colors(
+        &self,
+        color: Option<crate::color::ColorSettings>,
+    ) -> Result<(), String> {
+        crate::color::pixel(color, &self.color, 1.)?;
+        if let Some(secondary) = self.noise.as_ref().and_then(|n| n.secondary_color.as_deref()) {
+            crate::color::pixel(color, secondary, 1.)?;
+        }
+        Ok(())
+    }
     pub(crate) fn sketch_ramp(&self) -> Option<&GradientBlurParameters> {
         self.gradient_blur.as_ref().filter(|gradient| gradient.sketch.is_some())
     }
@@ -711,7 +765,7 @@ impl Effect {
             return Err("Invalid Sketch effect model".into());
         }
         if (self.kind=="zoom-blur") != self.zoom_blur.is_some() || self.zoom_blur.is_some_and(|p|!p.validate()
-            || self.radius!=0. || self.color_controls.is_some() || self.glass.is_some() || self.texture.is_some() || self.gradient_blur.is_some()) {
+            || self.radius!=0. || self.color_controls.is_some() || self.has_material_parameters() || self.gradient_blur.is_some()) {
             return Err("Invalid zoom blur parameters".into());
         }
         if !self.motion_angle.is_finite() || self.motion_angle.abs() > 1e7
@@ -728,7 +782,7 @@ impl Effect {
         if self.kind == "color-controls" && self.color_controls.is_none() { return Err("Color controls parameters required".into()); }
         if let Some(c) = &self.color_controls
             && (!(matches!(self.kind.as_str(), "color-controls" | "background-blur") || self.kind=="glass" && self.glass.is_some())
-                || !c.validate() || self.texture.is_some()
+                || !c.validate() || self.texture.is_some() || self.noise.is_some()
                 || (self.gradient_blur.is_some() && self.kind != "background-blur")) {
             return Err("Invalid color controls".into());
         }
@@ -738,7 +792,7 @@ impl Effect {
             } else {
                 matches!(self.kind.as_str(), "blur" | "background-blur")
             };
-            supported && self.glass.is_none() && self.texture.is_none()
+            supported && !self.has_material_parameters()
         };
         if self.gradient_blur.as_ref().is_some_and(|parameters| !gradient_kind(parameters) || !parameters.validate())
             || self.inactive_gradient_blur.as_ref().is_some_and(|inactive| {
@@ -748,9 +802,16 @@ impl Effect {
         {
             return Err("Invalid gradient blur parameters".into());
         }
+        if let Some(blend) = self.blend.as_deref()
+            && (!matches!(self.kind.as_str(), "shadow" | "inner-shadow" | "noise")
+                || !crate::blend::valid_mode(blend))
+        {
+            return Err("Invalid effect blend mode".into());
+        }
         if let Some(g) = &self.glass
             && (self.kind != "glass"
                 || self.texture.is_some()
+                || self.noise.is_some()
                 || g.bevel_size
                     .is_some_and(|b| !b.is_finite() || !(0.001..=1000.).contains(&b))
                 || !g.depth.is_finite()
@@ -767,6 +828,7 @@ impl Effect {
         if let Some(t) = &self.texture
             && (self.kind != "texture"
                 || self.glass.is_some()
+                || self.noise.is_some()
                 || t.noise_size
                     .iter()
                     .any(|v| !v.is_finite() || !(0.001..=10000.).contains(v))
@@ -775,6 +837,22 @@ impl Effect {
                     .is_some_and(|n| !matches!(n, "figma" | "gabor" | "perlin")))
         {
             return Err("Invalid texture parameters".into());
+        }
+        if let Some(n) = &self.noise
+            && (self.kind != "noise"
+                || self.glass.is_some()
+                || self.texture.is_some()
+                || !matches!(n.mode.as_str(), "mono" | "duotone" | "multitone")
+                || !n.noise_size.is_finite()
+                || !(0.01..=10000.).contains(&n.noise_size)
+                || !n.density.is_finite()
+                || !(0. ..=1.).contains(&n.density)
+                || (n.mode != "duotone"
+                    && (n.secondary_color.is_some() || n.secondary_opacity.is_some()))
+                || n.secondary_opacity
+                    .is_some_and(|v| !v.is_finite() || !(0. ..=1.).contains(&v)))
+        {
+            return Err("Invalid noise parameters".into());
         }
         Ok(())
     }
@@ -1720,7 +1798,7 @@ impl Document {
             if self.schema_version < 5
                 && n.effects
                     .iter()
-                    .any(|e| e.glass.is_some() || e.texture.is_some())
+                    .any(Effect::has_material_parameters)
             {
                 return Err("Material parameters require schema 5".into());
             }
@@ -1879,7 +1957,7 @@ impl Document {
                     return Err("Color controls require schema 17".into());
                 }
                 e.validate_material()?;
-                crate::color::pixel(self.color_management, &e.color, 1.)?;
+                e.validate_colors(self.color_management)?;
                 if [e.radius, e.spread, e.x, e.y, e.amount, e.opacity]
                     .iter()
                     .any(|v| !v.is_finite())
@@ -2104,6 +2182,7 @@ impl Document {
                             effects.iter().any(|e| {
                                 e.get("glass").is_some_and(|v| !v.is_null())
                                     || e.get("texture").is_some_and(|v| !v.is_null())
+                                    || e.get("noise").is_some_and(|v| !v.is_null())
                             })
                         })
                 })

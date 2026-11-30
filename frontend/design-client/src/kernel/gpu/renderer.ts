@@ -55,7 +55,7 @@ import { markRuntimeConfiguration } from '../../../../design-desktop/src/render-
 import { markFailureAllocation } from '../../../../design-desktop/src/render-failure-allocation.mjs'
 import { snapshotSurfaceLedger, surfaceAllocationTag, SurfaceAllocationSite, type SurfaceAllocationTag } from '../../../../design-desktop/src/render-surface-ledger.mjs'
 import { markRenderFailure, renderFailureFields, renderFailureThrownKind } from '../render-failure-telemetry'
-import { backdropEffect, backdropRadius, classifyCompiledSourceReuse } from '../render-dependency'
+import { backdropEffect, backdropRadius, classifyCompiledSourceReuse, effectBlend, hasBlendedDropShadow } from '../render-dependency'
 import { prefixRationalUnsupported } from './prefix-preflight'
 import { renderErrorWithBudget, sanitizeRenderBudget, type RenderBudgetDiagnostic } from '../render-diagnostics'
 import { textureByteLength } from './texture-byte-length'
@@ -1878,6 +1878,34 @@ export class GpuRenderer {
       u[18] = opacity
       u[19] = mask ? 1 : 0
     })
+  }
+  private configureNoiseOrTexture(u: Float32Array, n: GpuNode, fx: Effect) {
+    this.transform(u, n)
+    u.set(
+      [
+        fx.kind === 'noise' ? fx.amount : fx.amount * fx.opacity * 2,
+        fx.opacity,
+        fx.texture ? 1 : 0,
+        fx.texture?.clipToShape ? 1 : 0,
+      ],
+      40,
+    )
+    if (fx.kind === 'noise') {
+      const modeName = fx.blend ?? 'soft-light'
+      const code = blends.indexOf(modeName)
+      if (code < 0) throw new Error(`未知混合模式 ${modeName}`)
+      u[17] = code
+      if (fx.noise) {
+        const np = fx.noise
+        const c1 = this.color(fx.color), a1 = fx.opacity * this.alpha(fx.color)
+        const secColor = np.secondaryColor ?? '#ffffff'
+        const c2 = this.color(secColor), a2 = (np.secondaryOpacity ?? 1) * this.alpha(secColor)
+        u.set([c1[0], c1[1], c1[2], a1], 28)
+        u.set([c2[0], c2[1], c2[2], a2], 32)
+        const modeCode = np.mode === 'mono' ? 1 : np.mode === 'duotone' ? 2 : 3
+        u.set([modeCode, 1 / Math.max(0.01, np.noiseSize), np.density, 0], 36)
+      }
+    }
   }
   /** A private managed target can be updated in place after preserving only
    * the affected destination rectangle. Keep the positive bilinear neighbours
@@ -4113,7 +4141,8 @@ export class GpuRenderer {
       this.passPixels += region.w * region.h
       return target
     }
-    const source = await this.nodeSource(id, target)
+    const blendedDrop = !n.passthrough && !n.rotatedBackdropBounds && hasBlendedDropShadow(n)
+    const source = await this.nodeSource(id, target, blendedDrop)
     if (!source) return target
     // Child capture can consume the remaining headroom after the node's
     // admission check. Reclaim completed scratch before allocating its final
@@ -4121,7 +4150,7 @@ export class GpuRenderer {
     if(this.driver.managed&&(this.scene.interactionRetained||this.surfaceNeedsAdmission(target.rect)))
       await this.reclaimForSurface(target.rect)
     let next: Surface
-    if (n.passthrough) {
+    if (n.passthrough || blendedDrop) {
       next = this.interpolate(source, target, n.opacity, clip)
       this.release(target)
     } else if (n.rotatedBackdropBounds) {
@@ -4135,19 +4164,19 @@ export class GpuRenderer {
     this.release(source)
     return next
   }
-  private async nodeSource(id: string, backdrop: Surface): Promise<Surface | undefined> {
+  private async nodeSource(id: string, backdrop: Surface, blendedDrop = false): Promise<Surface | undefined> {
     const n = this.scene.nodes[id]
     if (!n) return
     if (n.opacity <= 0) return this.empty(n.rect)
     // An externally blurred root must resample its backdrop, but its isolated
     // child groups need not repaint hundreds of paths. Cache raw child sources
     // before parent opacity/blend/clip, preserving those live dependencies.
-    const cacheable = !n.previewDynamic && !this.nativeChanging.has(id) && this.scene.interactionRetained && this.optimized && this.driver.managed &&
+    const cacheable = !blendedDrop && !hasBlendedDropShadow(n) && !n.previewDynamic && !this.nativeChanging.has(id) && this.scene.interactionRetained && this.optimized && this.driver.managed &&
       !this.scene.coherentSamples && !this.interactionCapturing && !sceneIndex(this.scene).roots.has(id) &&
       (n.children.length > 1 || n.fills.some(paint=>paint.kind==='image') ||
         n.effects.some(effect=>effect.visible) || n.rect.w*n.rect.h>=262144&&n.fills.length>0) &&
       classifyCompiledSourceReuse(n, sceneIndex(this.scene).unknownEffectSubtrees.has(id)).reusable
-    if (!cacheable) return this.node(id, backdrop)
+    if (!cacheable) return this.node(id, backdrop, false, blendedDrop)
     const key = n.previewSource || n, cached = this.interactionRoots.get(key)
     if (cached?.source && cached.anchor.w === n.rect.w && cached.anchor.h === n.rect.h) {
       const source = cached.planes[0], dx = n.rect.x - cached.anchor.x, dy = n.rect.y - cached.anchor.y
@@ -4892,7 +4921,7 @@ export class GpuRenderer {
       }
       // Independent isolated source computation does not read the old parent.
       // A backdrop must first capture the original wide prefix below.
-      if (!backdropEffect(n.effects)) targets = await this.cropPainterTargets(targets, n.postCompositeBox)
+      if (!backdropEffect(n.effects) && !hasBlendedDropShadow(n)) targets = await this.cropPainterTargets(targets, n.postCompositeBox)
       if(import.meta.env.VITE_DESIGN_COHERENT_SUBTREES==='1'&&this.scene.nativeInteraction&&this.scene.interactionRetained&&!this.interactionCapturing){
         const retainedSubtree=await this.drawCoherentSubtree(n,targets,clip)
         if(retainedSubtree){targets=retainedSubtree;continue}
@@ -5442,14 +5471,15 @@ export class GpuRenderer {
       // Do not pin four no-longer-needed masks throughout their scratch passes.
       this.retireLeafMasks(n, undefined, clip,
         [...targets, ...layers, ...(coverage.value || [])])
+      const blendedDrop = !n.passthrough && !coverage.value && hasBlendedDropShadow(n)
       if (n.effects.some((e) => e.visible)) {
-        layers = await this.applySampleEffects(n, layers, coverage, resolvedFirstBlur)
+        layers = await this.applySampleEffects(n, layers, coverage, resolvedFirstBlur, blendedDrop ? targets : undefined)
         this.orderedEffectLayers++
       }
       targets = await this.cropPainterTargets(targets, n.postCompositeBox)
       const mergedSamples: { src: Surface; dst: Surface; mask?: Surface; out: Surface }[] = []
       const shareMerge = this.optimized && this.driver.managed && !this.allowSolidBatch &&
-        !n.passthrough && !coverage.value
+        !n.passthrough && !blendedDrop && !coverage.value
       for (let i = 0; i < 4; i++) {
         await this.reclaimScratch()
         this.checkFrameCurrent()
@@ -5467,7 +5497,7 @@ export class GpuRenderer {
         const output = this.suffixRect(dst, n)
         await this.reclaimForSurface(output || dst.rect)
         this.checkFrameCurrent()
-        if (n.passthrough) {
+        if (n.passthrough || blendedDrop) {
           const old = targets[i]
           targets[i] = this.interpolate(layers[i], old, n.opacity, clip?.[i], output || old.rect)
           this.release(old)
@@ -7130,7 +7160,7 @@ export class GpuRenderer {
     if(!this.fixedUnitGradient(n,paint)||!paint.visible||paint.blend!=='normal'||paint.opacity!==1||
         ![paint.color,...paint.stops.map(s=>s.color)].every(c=>bounded(c)&&this.alpha(c)===1)||
         !n.fill.area||n.fill.sampleCount!==4||![3,4].includes(this.scene.curves?.[n.fill.area.first*4]??0)||
-        !containsRect(n.rect,n.fill.rect)||!n.effects.every(e=>e.visible&&e.kind==='inner-shadow'&&!e.spread&&!e.gradientBlur&&
+        !containsRect(n.rect,n.fill.rect)||!n.effects.every(e=>e.visible&&e.kind==='inner-shadow'&&effectBlend(e)==='normal'&&!e.spread&&!e.gradientBlur&&
           e.radius>0&&e.radius*sc<=128&&!this.displayFilterActive(e.radius*sc)&&e.opacity>=0&&e.opacity<=1&&bounded(e.color))||
         !masks.every(m=>m.texture.binaryCoverage&&exactBlendLattice([m.rect])&&m.rect.x===masks[0].rect.x&&m.rect.y===masks[0].rect.y&&m.rect.w===masks[0].rect.w&&m.rect.h===masks[0].rect.h)||
         !exactBlendLattice([n.rect,...targets.map(t=>t.rect)])||targets.some(t=>t.logicalBounds||normalMergeRegion(n.rect,t.rect))||
@@ -7165,6 +7195,7 @@ export class GpuRenderer {
     planes: Surface[],
     coverage: { value?: Surface[]; owned?: boolean },
     resolvedFirstBlur?: Surface,
+    backdrops?: Surface[],
   ): Promise<Surface[]> {
     let pendingSurfaceAdmission: Surface | Promise<Surface>
     const sc = scale(n.matrix)
@@ -7172,12 +7203,12 @@ export class GpuRenderer {
     // bounded normal SDR colors. Filtering alpha with a positive kernel and
     // shadow-over preserve finiteness. On the integer lattice the three
     // zero-weight neighbour reads only canonicalize zero in these planes.
-    const boundedCorners=!!this.poseDemand && this.driver.managed && !this.driver.hdr && !this.driver.displayMath &&
+    const boundedCorners=!!this.poseDemand && !backdrops && this.driver.managed && !this.driver.hdr && !this.driver.displayMath &&
       this.scene.integratedBlur && !coverage.value && !n.children.length && !n.strokes.length &&
       !n.mask && !n.maskId && !n.clip && !n.passthrough && n.blend==='normal' && !n.captureReplay && !n.textureReplay &&
       n.fills.every(p=>p.blend==='normal' && ['solid','linear','radial'].includes(p.kind) && p.opacity>=0 && p.opacity<=1 &&
         [p.color,...p.stops.map(s=>s.color)].every(c=>this.color(c).every(v=>v>=0&&v<=1) && this.alpha(c)>=0&&this.alpha(c)<=1)) &&
-      n.effects.every(e=>!e.visible || ['shadow','inner-shadow'].includes(e.kind) && e.radius*sc<=128 && e.opacity>=0 && e.opacity<=1 &&
+      n.effects.every(e=>!e.visible || ['shadow','inner-shadow'].includes(e.kind) && effectBlend(e)==='normal' && e.radius*sc<=128 && e.opacity>=0 && e.opacity<=1 &&
         this.color(e.color).every(v=>v>=0&&v<=1) && this.alpha(e.color)>=0 && this.alpha(e.color)<=1)
     const shadows = boundedCorners ? n.effects.filter(e=>e.visible) : []
     const paint=n.fills[0]
@@ -7214,16 +7245,31 @@ export class GpuRenderer {
     // A blur, colour control, noise or texture starts a new chain. Glass and
     // background blur do not, matching the native painter.
     let shadowBasis: Surface[] | undefined
-    const sharesShadowBasis = n.effects.filter(e => e.visible && (e.kind === 'shadow' || e.kind === 'inner-shadow')).length >= 2
+    const sharesShadowBasis = !!backdrops || n.effects.filter(e => e.visible && (e.kind === 'shadow' || e.kind === 'inner-shadow')).length >= 2
+    const visibleFx = n.effects.filter(e => e.visible && e.kind !== 'background-blur' && e.kind !== 'glass')
+    let tailStart = visibleFx.length
+    if (backdrops) {
+      tailStart = 0
+      for (let i = visibleFx.length - 1; i >= 0; i--) {
+        if (visibleFx[i].kind !== 'shadow' && visibleFx[i].kind !== 'inner-shadow') { tailStart = i + 1; break }
+      }
+    }
+    const outerShadows: { shadow: Surface; blend: string }[][] = [[], [], [], []]
+    const releaseOuterShadows = () => {
+      for (const list of outerShadows) {
+        for (const item of list) this.release(item.shadow)
+        list.length = 0
+      }
+    }
     const releaseShadowBasis = () => {
       const held = shadowBasis
       shadowBasis = undefined
       if (held) this.release(...held)
     }
     try {
-    for (const fx of n.effects) {
+    for (let fxIdx = 0; fxIdx < visibleFx.length; fxIdx++) {
+      const fx = visibleFx[fxIdx]
       await this.reclaimScratch()
-      if (!fx.visible || fx.kind === 'background-blur' || fx.kind === 'glass') continue
       if (fx.kind === 'blur' && fx.radius === 0) { releaseShadowBasis(); continue }
       if (
         fx.kind === 'texture' &&
@@ -7310,8 +7356,21 @@ export class GpuRenderer {
         if (resolved !== blurred) this.release(resolved)
         if (silhouette !== resolved && silhouette !== blurred) this.release(silhouette)
         if (alpha !== silhouette && alpha !== blurred) this.release(alpha)
+        if (!inner && fxIdx >= tailStart) {
+          for (let index = 0; index < planes.length; index++) {
+            await this.reclaimScratch()
+            const plane = planes[index]
+            const shape = shadowBasis?.[index] ?? plane
+            const alphaSource = pointwise ? shape : blurred
+            const shadow = this.shadow(fx.shadowKnockout ? shape : plane, alphaSource, n, fx)
+            outerShadows[index].push({ shadow, blend: effectBlend(fx) })
+          }
+          this.release(resolved, alpha, blurred)
+          continue
+        }
         const outputs: Surface[] = [],
           shared = new Map<Texture, Surface>()
+        const mode = effectBlend(fx)
         for (let index = 0; index < planes.length; index++) {
           const plane = planes[index]
           let next = shared.get(plane.texture)
@@ -7322,12 +7381,22 @@ export class GpuRenderer {
             // Inner coverage reads source alpha. After the first inner shadow
             // that alpha lives on the retained silhouette, not the composite.
             const separateShape = inner && shape.texture !== plane.texture
-            if (!fx.shadowKnockout && !separateShape && this.optimized && this.driver.managed && !this.driver.displayMath && this.driver.exactShadowOver &&
+            if (mode === 'normal' && !fx.shadowKnockout && !separateShape && this.optimized && this.driver.managed && !this.driver.displayMath && this.driver.exactShadowOver &&
                 exactBlendLattice([n.rect, plane.rect, alphaSource.rect])) {
               next = this.shadow(plane, alphaSource, n, fx, true, boundedCorners)
             } else {
               const shadow = this.shadow(separateShape || fx.shadowKnockout ? shape : plane, alphaSource, n, fx)
-              next = inner ? this.compose(shadow, plane) : this.compose(plane, shadow)
+              if (inner) {
+                next = this.compose(shadow, plane, mode)
+              } else if (mode === 'normal') {
+                next = this.compose(plane, shadow, 'normal')
+              } else {
+                const empty = this.empty(n.rect)
+                const blended = this.compose(shadow, empty, mode)
+                this.release(empty)
+                next = this.compose(plane, blended, 'normal')
+                this.release(blended)
+              }
               this.release(shadow)
             }
             // A later aliased sample reuses this output without reading the
@@ -7350,18 +7419,7 @@ export class GpuRenderer {
               fx.kind === 'noise' ? 7 : 8,
               n.rect,
               addresses ? [plane, addresses] : [plane],
-              (u) => {
-                this.transform(u, n)
-                u.set(
-                  [
-                    fx.kind === 'noise' ? fx.amount : fx.amount * fx.opacity * 2,
-                    fx.opacity,
-                    fx.texture ? 1 : 0,
-                    fx.texture?.clipToShape ? 1 : 0,
-                  ],
-                  40,
-                )
-              },
+              (u) => this.configureNoiseOrTexture(u, n, fx),
             )
             shared.set(plane.texture, next)
           } else next = this.retain(next)
@@ -7374,8 +7432,27 @@ export class GpuRenderer {
         planes = outputs
       } else throw new Error(`不支持的采样效果 ${fx.kind}`)
     }
+    if (backdrops && outerShadows.some(list => list.length > 0)) {
+      const nextPlanes: Surface[] = []
+      for (let i = 0; i < planes.length; i++) {
+        await this.reclaimForSurface(n.rect, 2)
+        this.checkFrameCurrent()
+        let canvas = this.copy(backdrops[i], n.rect)
+        for (let j = outerShadows[i].length - 1; j >= 0; j--) {
+          const item = outerShadows[i][j]
+          const next = this.compose(item.shadow, canvas, item.blend)
+          this.release(canvas, item.shadow)
+          canvas = next
+        }
+        outerShadows[i].length = 0
+        const next = this.compose(planes[i], canvas, 'normal')
+        this.release(canvas, planes[i])
+        nextPlanes.push(next)
+      }
+      planes = nextPlanes
+    }
     return planes
-    } finally { releaseShadowBasis() }
+    } finally { releaseOuterShadows(); releaseShadowBasis() }
   }
   private reapRetiredKernels() {
     const completed = this.driver.completedResourceEpoch ?? -1
@@ -8102,7 +8179,7 @@ export class GpuRenderer {
       if (fx.glass) {
         const values = glass_material_uniforms(JSON.stringify(fx), s)
         u.set(values.subarray(0, 3), 36)
-        u.set(values.subarray(4, 9), 40)
+        u.set(values.subarray(4, 10), 40)
       }
     })
     this.release(field)
@@ -8617,7 +8694,7 @@ export class GpuRenderer {
     } finally { source.dispose?.() }
   }
 
-  private async node(id: string, backdrop: Surface, skipEffects = false): Promise<Surface | undefined> {
+  private async node(id: string, backdrop: Surface, skipEffects = false, blendedDrop = false): Promise<Surface | undefined> {
     let pendingSurfaceAdmission: Surface | Promise<Surface>
     const n = this.scene.nodes[id]
     if (!n) return
@@ -8741,20 +8818,33 @@ export class GpuRenderer {
     if (n.analyticRegion && !skipEffects) return this.applyAnalyticEffects(n, layer)
     const sc = scale(n.matrix)
     let shadowBasis: Surface | undefined
-    const sharesShadowBasis = n.effects.filter(e => e.visible && (e.kind === 'shadow' || e.kind === 'inner-shadow')).length >= 2
+    const sharesShadowBasis = blendedDrop || n.effects.filter(e => e.visible && (e.kind === 'shadow' || e.kind === 'inner-shadow')).length >= 2
+    const visibleFx = skipEffects ? [] : n.effects.filter(e => e.visible && e.kind !== 'background-blur' && e.kind !== 'glass')
+    let tailStart = visibleFx.length
+    if (blendedDrop) {
+      tailStart = 0
+      for (let i = visibleFx.length - 1; i >= 0; i--) {
+        if (visibleFx[i].kind !== 'shadow' && visibleFx[i].kind !== 'inner-shadow') { tailStart = i + 1; break }
+      }
+    }
+    const outerShadows: { shadow: Surface; blend: string }[] = []
+    const releaseOuterShadows = () => {
+      for (const item of outerShadows) this.release(item.shadow)
+      outerShadows.length = 0
+    }
     const releaseShadowBasis = () => {
       const held = shadowBasis
       shadowBasis = undefined
       if (held) this.release(held)
     }
     try {
-    for (const fx of n.effects) {
-      if (!fx.visible || skipEffects) continue
+    for (let fxIdx = 0; fxIdx < visibleFx.length; fxIdx++) {
+      const fx = visibleFx[fxIdx]
       if (fx.kind === 'texture' && (fx.texture ? fx.radius === 0 : fx.amount === 0 || fx.opacity === 0)) {
         releaseShadowBasis()
         continue
       }
-      if (fx.kind !== 'shadow' && fx.kind !== 'inner-shadow' && fx.kind !== 'glass' && fx.kind !== 'background-blur')
+      if (fx.kind !== 'shadow' && fx.kind !== 'inner-shadow')
         releaseShadowBasis()
       if (fx.kind === 'color-controls') {
         const next = this.colorControls(layer, fx.colorControls)
@@ -8801,7 +8891,28 @@ export class GpuRenderer {
             36,
           )
         })
-        const next = inner ? this.compose(shadow, layer) : this.compose(layer, shadow)
+        const mode = effectBlend(fx)
+        if (!inner && fxIdx >= tailStart) {
+          outerShadows.push({ shadow, blend: mode })
+          const retiring: Surface[] = []
+          if (alpha !== shadowBasis && alpha !== layer) retiring.push(alpha)
+          if (shape !== silhouette && shape !== alpha) retiring.push(shape)
+          if (blur !== alpha && blur !== shadowBasis && blur !== layer) retiring.push(blur)
+          this.release(...retiring)
+          continue
+        }
+        let next: Surface
+        if (inner) {
+          next = this.compose(shadow, layer, mode)
+        } else if (mode === 'normal') {
+          next = this.compose(layer, shadow, 'normal')
+        } else {
+          const empty = this.empty(n.rect)
+          const blended = this.compose(shadow, empty, mode)
+          this.release(empty)
+          next = this.compose(layer, blended, 'normal')
+          this.release(blended)
+        }
         const retiring: Surface[] = [layer, shadow]
         if (alpha !== shadowBasis) retiring.push(alpha)
         if (shape !== silhouette && shape !== alpha) retiring.push(shape)
@@ -8814,25 +8925,27 @@ export class GpuRenderer {
           fx.kind === 'noise' ? 7 : 8,
           n.rect,
           addresses ? [layer, addresses] : [layer],
-          (u) => {
-            this.transform(u, n)
-            u.set(
-              [
-                fx.kind === 'noise' ? fx.amount : fx.amount * fx.opacity * 2,
-                fx.opacity,
-                fx.texture ? 1 : 0,
-                fx.texture?.clipToShape ? 1 : 0,
-              ],
-              40,
-            )
-          },
+          (u) => this.configureNoiseOrTexture(u, n, fx),
         )
         this.release(layer)
         layer = next
       }
     }
+    if (outerShadows.length > 0) {
+      let canvas = this.copy(backdrop, n.rect)
+      for (let j = outerShadows.length - 1; j >= 0; j--) {
+        const item = outerShadows[j]
+        const next = this.compose(item.shadow, canvas, item.blend)
+        this.release(canvas, item.shadow)
+        canvas = next
+      }
+      outerShadows.length = 0
+      const next = this.compose(layer, canvas, 'normal')
+      this.release(canvas, layer)
+      layer = next
+    }
     return layer
-    } finally { releaseShadowBasis() }
+    } finally { releaseOuterShadows(); releaseShadowBasis() }
   }
   async abortFrameAndReleaseFilterScratch(reason: 'admission' | 'cancel' = 'admission') {
     const abort = this.driver.abortFrameAndReleaseFilterScratch

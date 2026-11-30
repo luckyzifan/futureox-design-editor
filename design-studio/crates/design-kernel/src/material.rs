@@ -211,6 +211,7 @@ pub struct GlassMaterial {
     pub light: f32,
     pub dispersion: f32,
     pub direction: [f32; 2],
+    pub splay: f32,
     pub modern: bool,
 }
 impl GlassMaterial {
@@ -234,6 +235,7 @@ impl GlassMaterial {
                 light: g.light_intensity as f32,
                 dispersion: g.chromatic_aberration(),
                 direction,
+                splay: g.splay.unwrap_or(0.) as f32,
                 modern: true,
             }
         } else {
@@ -244,11 +246,12 @@ impl GlassMaterial {
                 light: effect.opacity as f32,
                 dispersion: 0.,
                 direction: [0., 0.],
+                splay: 0.,
                 modern: false,
             }
         }
     }
-    pub fn uniforms(self) -> [f32; 9] {
+    pub fn uniforms(self) -> [f32; 10] {
         [
             self.depth,
             self.refraction,
@@ -259,6 +262,7 @@ impl GlassMaterial {
             self.direction[1],
             f32::from(self.modern),
             self.scale,
+            self.splay,
         ]
     }
 }
@@ -302,7 +306,15 @@ pub(crate) fn glass_pixel(
         p = crate::blend::over(p, Pixel::rgba(1., 1., 1., tint), "normal");
     }
     let rim = (1. - (d - 0.5).max(0.) / (m.scale * 0.9375)).clamp(0., 1.);
-    let angular = dot.abs() * dot.abs().sqrt();
+    let base_angular = dot.abs() * dot.abs().sqrt();
+    let angular = if m.splay > 0. {
+        let ls = 0.35_f32 * (1. - m.splay);
+        let t = ((dot.abs() - ls) / (1. - ls).max(1e-5)).clamp(0., 1.);
+        let sm = (t * t) * (3. - (2. * t));
+        base_angular + (m.splay * (sm - base_angular))
+    } else {
+        base_angular
+    };
     let highlight = (((m.light * angular) * (2. - 0.5 * dot)) * rim).clamp(0., 1.);
     crate::blend::over(p, Pixel::rgba(1., 1., 1., highlight), "normal")
 }

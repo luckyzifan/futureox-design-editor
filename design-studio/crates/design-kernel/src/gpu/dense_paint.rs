@@ -194,6 +194,7 @@ fn supported(n: &GpuNode, pre_effect: bool) -> bool {
         && n.gaussian_region.is_none()
         && n.effects.iter().filter(|e| e.visible).all(|e| {
             pre_effect
+                && e.effective_blend() == "normal"
                 && matches!(
                     e.kind.as_str(),
                     "shadow" | "inner-shadow" | "blur" | "gaussian-blur" | "color-controls"

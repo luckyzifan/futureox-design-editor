@@ -3520,7 +3520,7 @@ impl Engine {
         if options.raster_profile != crate::fidelity::RasterProfile::Analytic {
             let mut has_glass=false;
             for n in nodes.values_mut() {
-                has_glass |= n.glass_shape.is_some() && n.effects.iter().any(|fx| fx.visible && fx.evaluated_glass().is_some());
+                has_glass |= n.effects.iter().any(|fx| fx.visible && fx.evaluated_glass().is_some());
                 n.fill.analytic_rect = None;
                 n.fill.sample_count = Some(4);
                 for path in n.strokes.iter_mut().map(|s| &mut s.path).chain(
@@ -3581,6 +3581,9 @@ impl Engine {
                 }
                 for e in &n.effects {
                     add(&e.color)?;
+                    if let Some(secondary) = e.noise.as_ref().and_then(|p| p.secondary_color.as_deref()) {
+                        add(secondary)?;
+                    }
                 }
             }
         }

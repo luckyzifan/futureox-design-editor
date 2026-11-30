@@ -1175,12 +1175,12 @@ fn sketch_glass(blur: &Value, space: ColorSpace) -> Option<Effect> {
     let controls = crate::color_controls::ColorControls { space: Some(space),
         brightness: number("brightness",1.,2.)?-1., saturation: number("saturation",1.,2.)?, ..Default::default() };
     Some(Effect { id: String::new(), kind: "glass".into(), visible: true,
-        radius: number("radius",0.,1000.)?, x:0., y:0., spread:0., color:"#000000".into(), opacity:1., amount:0.,
+        radius: number("radius",0.,1000.)?, x:0., y:0., spread:0., color:"#000000".into(), opacity:1., amount:0., blend:None,
         glass: Some(crate::scene::GlassParameters { depth:number("depth",0.5,1.)? * SKETCH_GLASS_DEPTH_SCALE,
             refraction:number("distortion",0.5,1.)?, dispersion:number("chromaticAberrationMultiplier",0.,1.)?,
             bevel_size:None,splay:None,light_angle:45.,light_intensity:if light {0.5} else {0.} }),
         color_controls: (!controls.is_identity()).then_some(controls),
-        texture:None,gradient_blur:None,inactive_gradient_blur:None,zoom_blur:None,motion_angle:0.,motion_zoom_origin:None,show_shadow_behind_node:false,shadow_knockout:false,sketch_backdrop:false })
+        texture:None,noise:None,gradient_blur:None,inactive_gradient_blur:None,zoom_blur:None,motion_angle:0.,motion_zoom_origin:None,show_shadow_behind_node:false,shadow_knockout:false,sketch_backdrop:false })
 }
 
 fn sketch_blur_value(e: &Effect) -> Value {
@@ -1767,8 +1767,10 @@ impl<'a> Importer<'a> {
                         // shadow alpha lives in the archived color payload
                         opacity: part.get("color").map(color_alpha).unwrap_or(1.),
                         amount: 0.,
+                        blend: None,
                         glass: None,
                         texture: None,
+                        noise: None,
                         gradient_blur: None,
                         inactive_gradient_blur: None,
                         show_shadow_behind_node: false,
@@ -1827,8 +1829,10 @@ impl<'a> Importer<'a> {
                 color: "#000000".into(),
                 opacity: 1.,
                 amount: 0.,
+                blend: None,
                 glass: None,
                 texture: None,
+                noise: None,
                 sketch_backdrop: kind == "background-blur" && (!sketch_progressive_enabled(blur)
                     || gradient_blur.as_ref().is_some_and(|ramp| ramp.sketch.is_some())),
                 gradient_blur,
@@ -1860,8 +1864,8 @@ impl<'a> Importer<'a> {
             };
             if controls.validate() {
                 out.push(Effect { id:String::new(),kind:"color-controls".into(),visible:true,
-                    radius:0.,x:0.,y:0.,spread:0.,color:"#000000".into(),opacity:1.,amount:0.,
-                    glass:None,texture:None,gradient_blur:None,inactive_gradient_blur:None,show_shadow_behind_node:false,shadow_knockout:false,sketch_backdrop:false,color_controls:Some(controls),zoom_blur:None,motion_angle:0.,motion_zoom_origin:None });
+                    radius:0.,x:0.,y:0.,spread:0.,color:"#000000".into(),opacity:1.,amount:0.,blend:None,
+                    glass:None,texture:None,noise:None,gradient_blur:None,inactive_gradient_blur:None,show_shadow_behind_node:false,shadow_knockout:false,sketch_backdrop:false,color_controls:Some(controls),zoom_blur:None,motion_angle:0.,motion_zoom_origin:None });
             }
         }
         out
@@ -11068,8 +11072,10 @@ mod tests {
             color: "#102030".into(),
             opacity: 1.,
             amount: 0.,
+            blend: None,
             glass: None,
             texture: None,
+            noise: None,
             gradient_blur: None,
             inactive_gradient_blur: None,
             show_shadow_behind_node: false,
@@ -11821,8 +11827,10 @@ mod tests {
             color: "#000000".into(),
             opacity: 1.,
             amount: 0.,
+            blend: None,
             glass: None,
             texture: None,
+            noise: None,
             gradient_blur: None,
             inactive_gradient_blur: None,
             show_shadow_behind_node: false,

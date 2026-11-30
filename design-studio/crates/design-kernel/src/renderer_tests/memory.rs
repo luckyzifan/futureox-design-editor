@@ -24,6 +24,7 @@ fn sdr_glass_materializes_refraction_and_light_before_integer_source_over() {
             light: 1.,
             dispersion: 0.,
             direction: [0., 0.],
+            splay: 0.,
             modern: false,
         },
         true,
@@ -194,6 +195,7 @@ fn glass_distance_fields_and_result_copy_share_the_same_budget() {
                 light: 1.,
                 dispersion: 0.,
                 direction: [0., 0.],
+                splay: 0.,
                 modern: false
             },
             false

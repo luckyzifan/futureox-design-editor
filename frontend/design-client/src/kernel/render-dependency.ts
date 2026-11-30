@@ -24,6 +24,22 @@ export function backdropEffect(effects: Effect[]) {
     ? first
     : undefined
 }
+export function effectBlend(effect: Effect): string {
+  if (effect.blend) return effect.blend
+  return effect.kind === 'noise' ? 'soft-light' : 'normal'
+}
+
+export function hasBlendedDropShadow(node: Pick<GpuNode, 'blend' | 'mask' | 'effects'>): boolean {
+  if (node.mask || (node.blend !== 'normal' && node.blend !== 'pass-through') || backdropEffect(node.effects)) return false
+  let seen = false
+  for (const e of node.effects) {
+    if (!e.visible) continue
+    if (e.kind === 'shadow' && effectBlend(e) !== 'normal') seen = true
+    else if (seen && e.kind !== 'shadow' && e.kind !== 'inner-shadow') return false
+  }
+  return seen
+}
+
 export function backdropRadius(effect: Effect) {
   if (effect.kind === 'glass' && effect.glass) return Math.max(1, effect.radius)
   return effect.radius * Math.max(1, effect.gradientBlur?.startCount ?? 1, effect.gradientBlur?.endCount ?? 1)
@@ -46,7 +62,7 @@ export function classifyCompiledSourceReuse(node: GpuNode | undefined,
   else if (node.previewDynamic) reason = 'dynamic'
   else if (node.mask) reason = 'mask'
   else if (node.passthrough) reason = 'passthrough'
-  else if (backdropEffect(node.effects)) reason = 'backdrop'
+  else if (backdropEffect(node.effects) || hasBlendedDropShadow(node)) reason = 'backdrop'
   else if (![node.rect.x, node.rect.y, node.rect.w, node.rect.h].every(Number.isFinite)) reason = 'invalid-bounds'
   else if (node.rect.w <= 0 || node.rect.h <= 0) reason = 'empty'
   return { reusable: reason === 'isolated', reason }

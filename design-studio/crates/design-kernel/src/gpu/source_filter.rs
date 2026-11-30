@@ -158,7 +158,8 @@ fn layout(n: &Node, m: Transform, region: Rect, e: &Effect, bake_prefix: bool) -
     if !matches!(
         e.kind.as_str(),
         "shadow" | "inner-shadow" | "gaussian-blur" | "blur"
-    ) || e.spread != 0. && !matches!(e.kind.as_str(), "shadow" | "inner-shadow")
+    ) || e.effective_blend() != "normal"
+        || e.spread != 0. && !matches!(e.kind.as_str(), "shadow" | "inner-shadow")
         || e.gradient_blur.is_some()
         || !n.fills.iter().all(supported_paint)
         || !n

@@ -524,13 +524,19 @@ test('connectors, stickies and text style extras use the native schema', () => {
   expect(text.document.schemaVersion).toBeGreaterThanOrEqual(20)
 })
 
-test('effect blends stay noted and prototype clicks become playable', () => {
+test('shadow effect blends map to Effect.blend, blur blends stay noted, and prototype clicks become playable', () => {
   const shadow = importFig(encoded({ effects: [{ type: 'DROP_SHADOW', radius: 4, visible: true, blendMode: 'MULTIPLY', color: { r: 0, g: 0, b: 0, a: 0.5 }, offset: { x: 1, y: 2 } }] }))
   validateDocument(shadow.document)
   const layer = Object.values(shadow.document.nodes).find((n) => n.name === 'Subject')!
   expect(layer.effects[0].kind).toBe('shadow')
-  const note = (shadow.document.designSystem?.sketchContainers?.nodeMetadata as Record<string, { bindings?: { figUntranslated?: string } }>)[layer.id].bindings?.figUntranslated
-  expect(note).toContain('effectBlendMode=MULTIPLY')
+  expect(layer.effects[0].blend).toBe('multiply')
+  const shadowMeta = (shadow.document.designSystem?.sketchContainers?.nodeMetadata as Record<string, { bindings?: { figUntranslated?: string } }> | undefined)?.[layer.id]?.bindings?.figUntranslated
+  expect(shadowMeta).toBeUndefined()
+  const blurBlend = importFig(encoded({ effects: [{ type: 'FOREGROUND_BLUR', radius: 4, visible: true, blendMode: 'SCREEN' }] }))
+  validateDocument(blurBlend.document)
+  const blurLayer = Object.values(blurBlend.document.nodes).find((n) => n.name === 'Subject')!
+  const blurNote = (blurBlend.document.designSystem?.sketchContainers?.nodeMetadata as Record<string, { bindings?: { figUntranslated?: string } }>)[blurLayer.id].bindings?.figUntranslated
+  expect(blurNote).toContain('effectBlendMode=SCREEN')
   const flow = importFig(encoded({
     fillPaints: [],
     prototypeInteractions: [{ event: { interactionType: 'ON_CLICK' }, actions: [{ navigationType: 'NAVIGATE', transitionType: 'DISSOLVE', transitionDuration: 1, transitionNodeID: guid(3) }] }],
