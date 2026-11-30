@@ -20,6 +20,7 @@ import { settleResidentImport } from './resident-import-ownership'
 import { viewportPreviewDeviceKey, type ViewportPreviewDevice } from './viewport-preview-cache'
 import {allowIncompletePanPreview,suppressCameraPreviewForZoom,type PanPreviewBacking} from './pan-preview'
 import {zoomOutBeyondPreview} from './tile-preview'
+import { inwardZoomUnderlay } from './zoom-underlay'
 import { allowsReducedSampling } from './render-quality'
 import {CameraReprojection,atomicPresentationContext,coalescedSameZoomPan,consumePresentationBitmap,keepCompleteCameraBacking,subscribeCoalescedPan,type PanFollowOwner} from './camera-reprojection'
 import { keepReversibleZoomBasis } from './navigation-backing'
@@ -331,8 +332,17 @@ const projection = cameraProjection.current
       const panPreview=!suppressCameraPreviewForZoom(heldZoom,p.view.zoom)&&!zoomOutBeyondPreview(heldZoom,p.view.zoom)&&!moved&&allowIncompletePanPreview({allowed:p.allowPanPreview &&
         (atomicCanvas.current || actualPresentation.current?.view.zoom===p.view.zoom),frame:p.presentation,
         document:p.sourceDocument,revision:p.contentRevision,pageId:p.pageId,width:p.width,height:p.height,dpr:p.dpr,items:p.items,backing:p.panBacking})
+      const heldPicture = !moved ? acceptedCamera.current?.actual : undefined
+      // One resample of the picture already on screen, with ready finer tiles
+      // on top. Without this the presenter drops the partial cohort and the
+      // old bitmap stays CSS-stretched for the whole zoom.
+      const zoomUnderlay = !!heldPicture && !heldPicture.interaction && inwardZoomUnderlay(
+        heldPicture, { view: p.view, width: p.width, height: p.height, dpr: p.dpr },
+        items.filter(item => item.active && item.tile.gpuTile).map(item => item.tile),
+      )
       const frame: ResidentFrame = {
         presentationId,
+        zoomUnderlay: zoomUnderlay || undefined,
         overlayPoseSlot:overlay?capturedOverlay?.overlayPoseSlot:undefined,
         terminalQuality: !moved && !panPreview && p.client.presentationDiagnosticsEnabled() ? p.terminalQuality : undefined,
         overlay,

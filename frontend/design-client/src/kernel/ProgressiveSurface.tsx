@@ -1177,6 +1177,11 @@ export function ProgressiveSurfaceImpl(
         else if (navigationZoom.active && zoomOutCoverage)
           flight.cancelObsoleteZoomOut(requestedView, width, height, hasReadyCoverage() ? 2 : 4)
         if (coveredOutwardPan) flight.cancelShiftedPan(requestedView, width, height)
+        // A 2×–4× zoom-out capture still covers most of its own picture after
+        // the pointer moves, so the half-offscreen rule keeps rasterizing it.
+        // The live viewport is mostly new. Yield that capture and draw the
+        // camera under the pointer. Accepted pixels stay on screen.
+        if (navigationZoom.panAfterZoomOut) flight.cancelPannedZoomOut(requestedView, width, height)
         // A zoom-in capture more than the preview ratio behind the live camera
         // can only be stretched. Yield the raster channel to closer tiles.
         // A reverse tick can still need a wider capture to fill uncovered
@@ -1990,7 +1995,7 @@ focus?: SurfaceProps['overview'],
           // The 160 ms sample can still describe the pre-pan camera, or an
           // earlier zoom step. Rasterize the live camera once that picture
           // has left the viewport. A pure zoom-out keeps the sample.
-          const captureView = liveNavigationCapture(sample.view, requestedView, width, height)
+          const captureView = liveNavigationCapture(sample.view, requestedView, width, height, 0.5, navigationZoom.panAfterZoomOut)
           const ratio = navigationPreviewDensity(dpr, width, height, nativeNavigation, captureView.zoom), scale = captureView.zoom * ratio
           const w = Math.max(1, Math.ceil(width * ratio)), h = Math.max(1, Math.ceil(height * ratio))
           const camera = { x: captureView.x * ratio, y: captureView.y * ratio, zoom: scale }

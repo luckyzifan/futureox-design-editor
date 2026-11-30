@@ -121,6 +121,26 @@ export function zoomUnderlayImproves(
   })
 }
 
+/** Continuous zoom-in may resample the retained picture once and paint ready
+ * finer tiles over that sample. The flag is only for a closer camera whose
+ * viewport still lies inside the retained texture, and only when at least one
+ * tile is finer than that texture. A same-zoom pan, a zoom-out, and a camera
+ * that has left the picture stay on their existing paths. */
+export function inwardZoomUnderlay(
+  backing: CameraSample,
+  next: CameraSample,
+  tiles: readonly { zoom: number }[],
+) {
+  if (!zoomInCanShowReadyTile(backing.view.zoom, next.view.zoom)) return false
+  if (!(backing.dpr > 0) || backing.dpr !== next.dpr) return false
+  if (!(backing.width > 0) || backing.width !== next.width || backing.height !== next.height) return false
+  const density = backing.view.zoom * backing.dpr
+  if (!tiles.some(tile => Number.isFinite(tile.zoom) && tile.zoom > density * (1 + 1e-9))) return false
+  const textureWidth = Math.round(backing.width * backing.dpr)
+  const textureHeight = Math.round(backing.height * backing.dpr)
+  return retainedPreviewUnderlay({ ...backing, textureWidth, textureHeight }, next) !== undefined
+}
+
 /** A finished tile may paint over the retained picture as soon as this camera
  * is closer than the picture. The preview-ratio limit still refuses to call
  * that picture screen-ready; it is not a reason to keep the finished tile

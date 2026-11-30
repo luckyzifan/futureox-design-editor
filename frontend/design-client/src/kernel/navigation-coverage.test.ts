@@ -113,6 +113,28 @@ test('an active gesture keeps a pure zoom-out and yields a pan that leaves that 
   expect(liveNavigationCapture({ x: Number.NaN, y: 0, zoom: 2 }, panned, 1024, 512)).toEqual({ x: Number.NaN, y: 0, zoom: 2 })
 })
 
+test('a hand pan after zoom-out yields a higher capture that still shows its own picture', () => {
+  let cancelled = 0
+  const bounds = { x: 0, y: 0, width: 512, height: 256 }
+  const flight = navigationCoverageFlight({}, 1, { zoom: 2, bounds, cancel: () => cancelled++ })
+  const held = { x: 200, y: 100, zoom: 1 }
+  expect(captureVisibleFraction(bounds, held, 1024, 512)).toBe(1)
+  expect(viewportOverlapFraction(bounds, held, 1024, 512)).toBeLessThan(0.5)
+  expect(flight.cancelMissedViewport(held, 1024, 512, 0.5, true)).toBe(false)
+  expect(flight.cancelPannedZoomOut(held, 1024, 512)).toBe(true)
+  expect(cancelled).toBe(1)
+  expect(liveNavigationCapture({ x: 0, y: 0, zoom: 2 }, held, 1024, 512, 0.5, true)).toEqual(held)
+  expect(liveNavigationCapture({ x: 0, y: 0, zoom: 2 }, held, 1024, 512)).toEqual({ x: 0, y: 0, zoom: 2 })
+  const mild = navigationCoverageFlight({}, 1, {
+    zoom: 1.2, bounds: { x: 0, y: 0, width: 1024 / 1.2, height: 512 / 1.2 }, cancel: () => { throw Error('a covering capture stays') },
+  })
+  expect(mild.cancelPannedZoomOut({ x: 40, y: 20, zoom: 1 }, 1024, 512)).toBe(false)
+  const delivered = navigationCoverageFlight({}, 1, { zoom: 4, bounds: { x: 0, y: 0, width: 128, height: 64 }, cancel: () => { throw Error('delivered capture stays') } })
+  delivered.tile = {}
+  expect(delivered.cancelPannedZoomOut(held, 1024, 512)).toBe(false)
+  expect(flight.cancelPannedZoomOut({ x: 0, y: 0, zoom: 2 }, 1024, 512)).toBe(false)
+})
+
 test('a covering capture and finished/capture-free flights never spend reversal cancellation',()=>{
   const source={zoom:8,bounds:{x:-200,y:-200,width:1000,height:1000},cancel:()=>{throw Error('Unexpected cancel')}}
   const flight=navigationCoverageFlight({},1,source)

@@ -120,6 +120,18 @@ export function retainPannedTile(
   return overlap.tile >= minimumFraction && overlap.viewport >= minimumFraction / 4
 }
 
+/** The exact cohort's next margin may start even when it does not yet cover
+ * half the view. Anything else stays only while it still paints that view. */
+export function keepPannedExactTile(
+  key: string,
+  margin: ReadonlySet<string>,
+  tile: Parameters<typeof retainPannedTile>[0],
+  view: CanvasCamera,
+  size: { width: number; height: number },
+) {
+  return margin.has(key) || retainPannedTile(tile, view, size)
+}
+
 /** Page-level coarse tile for the pasteboard around a zoomed-out artboard.
  *  nodes is forced to 0 so a large file stays one tile, not a regional grid. */
 export function panStripOverview(page: Bounds, view: CanvasCamera, size: { width: number; height: number }) {

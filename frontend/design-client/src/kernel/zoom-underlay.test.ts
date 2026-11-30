@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest'
 import { sharperCoverageFrame } from './coverage-stack'
 import type { RasterTile } from './tile-cache'
-import { focusTileDuringZoom, hasCachedMaximumZoomCoverage, retainedPreviewUnderlay, zoomInCanShowReadyTile, zoomInPartialTiles, zoomUnderlayImproves } from './zoom-underlay'
+import { focusTileDuringZoom, hasCachedMaximumZoomCoverage, inwardZoomUnderlay, retainedPreviewUnderlay, zoomInCanShowReadyTile, zoomInPartialTiles, zoomUnderlayImproves } from './zoom-underlay'
 
 const view = { x: 0, y: 0, zoom: 8 }
 const size = { width: 800, height: 600, dpr: 2 }
@@ -48,6 +48,16 @@ test('the underlay uv is the new viewport inside the retained device texture', (
   }, {
     view: { x: 0, y: 0, zoom: 1 }, width: 128, height: 128, dpr: 2,
   })).toBeUndefined()
+})
+
+test('continuous zoom-in resamples the retained picture only when a finer tile is ready inside it', () => {
+  const backing = { view: { x: 0, y: 0, zoom: 1 }, width: 128, height: 128, dpr: 2 }
+  const closer = { view: { x: -64, y: -64, zoom: 2 }, width: 128, height: 128, dpr: 2 }
+  expect(inwardZoomUnderlay(backing, closer, [{ zoom: 4 }])).toBe(true)
+  expect(inwardZoomUnderlay(backing, closer, [{ zoom: 2 }])).toBe(false)
+  expect(inwardZoomUnderlay(backing, { ...closer, view: { x: 0, y: 0, zoom: 1 } }, [{ zoom: 4 }])).toBe(false)
+  expect(inwardZoomUnderlay(backing, { ...backing, view: { x: -400, y: 0, zoom: 2 } }, [{ zoom: 8 }])).toBe(false)
+  expect(inwardZoomUnderlay({ ...backing, dpr: 1 }, closer, [{ zoom: 4 }])).toBe(false)
 })
 
 test('a ready tile may replace the stretch before the preview ratio, and an equal zoom may not', () => {

@@ -5,7 +5,7 @@ import {useLayoutEffect,useMemo,useRef} from 'react'
 import {SourceOverviewHandoff,type OverviewMaterial} from './source-overview-handoff'
 import {sourceOverviewWindow} from './source-overview-window'
 import {desktopBridge,type SourceCanvasSnapshot} from '../desktop'
-import {navigationOverview,nearOverviewTiles,overviewWarmBatch,panStripOverview,retainPannedTile,viewportExtendsPastPage} from './navigation-overview'
+import {keepPannedExactTile,navigationOverview,nearOverviewTiles,overviewWarmBatch,panStripOverview,retainPannedTile,viewportExtendsPastPage} from './navigation-overview'
 import {NAVIGATION_BACKING_BYTES} from './navigation-backing'
 import type {CanvasCamera} from '../canvas-camera'
 import {KernelClient,backendPreference,renderExecutionPolicy,type TileResult} from './client'
@@ -1100,6 +1100,21 @@ export function NativeSourceSurface(props:Props){
         // from the zoom-in, both yield or the strip never follows the pointer.
         if(stripKey&&!cache.has(stripKey))
           workQueue.demand(false,tile=>tile.key===stripKey||retainPannedTile(tile,p.view,p))
+      }
+      // A full-source lattice does not take the pasteboard strip. The kernel
+      // still asks for the uncovered margin first. An in-flight center tile
+      // from the zoom-out keeps the raster owner unless it still paints most
+      // of the panned view, so the margin never starts.
+      if(wakeRefine?.decision.cohort==='exact'&&wakeRefine.decision.reorderHoles&&translationFollow&&panned&&!zoomingIn){
+        const planned=plan()
+        const holes=prioritizeUncoveredTiles(planned.tiles.filter(tile=>!cache.has(tile.key)),
+          [...cache.values()].filter(tile=>tile.gpuTile!=null||!!tile.bytes?.byteLength),
+          {x:-planned.p.view.x/planned.p.view.zoom,y:-planned.p.view.y/planned.p.view.zoom,
+            width:planned.p.width/planned.p.view.zoom,height:planned.p.height/planned.p.view.zoom})
+          .slice(0,wakeRefine.decision.batchLimit)
+        const keep=new Set(holes.map(tile=>tile.key))
+        const p=latest.current
+        workQueue.demand(false,tile=>keepPannedExactTile(tile.key,keep,tile,p.view,p))
       }
       // Wheel pans have no explicit release. Keep their existing motion
       // lattice between events on a large source so a brief gap cannot start

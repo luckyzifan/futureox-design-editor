@@ -64,13 +64,18 @@ export function captureMostlyOffscreen(
  *  the sample use the live camera. A zoom-out whose sample is still an
  *  earlier step does too, once that picture has left the live viewport.
  *  A pure zoom-out keeps the sample so each wheel tick is not a new frame.
- *  Zoom-in keeps the sample; closer detail is a separate decision. */
+ *  A hand pan after that zoom-out uses the live camera once the sample covers
+ *  less than half of the new viewport, even while the old picture is still
+ *  on screen. Zoom-in keeps the sample; closer detail is a separate decision. */
 export function liveNavigationCapture(
-  sample: CanvasCamera, requested: CanvasCamera, width: number, height: number, minimumFraction = 0.5): CanvasCamera {
+  sample: CanvasCamera, requested: CanvasCamera, width: number, height: number, minimumFraction = 0.5,
+  panAfterZoomOut = false): CanvasCamera {
   if (![sample.x, sample.y, sample.zoom, requested.x, requested.y, requested.zoom, width, height, minimumFraction].every(Number.isFinite)) return sample
   if (!(sample.zoom > 0) || !(requested.zoom > 0) || !(width > 0) || !(height > 0)) return sample
   if (!(minimumFraction > 0) || minimumFraction > 1) return sample
   const bounds = navigationCoverageBounds(sample, width, height)
+  if (panAfterZoomOut && requested.zoom < sample.zoom &&
+      viewportOverlapFraction(bounds, requested, width, height) < minimumFraction) return requested
   if (sample.zoom === requested.zoom)
     return viewportOverlapFraction(bounds, requested, width, height) < minimumFraction ? requested : sample
   if (requested.zoom < sample.zoom && captureVisibleFraction(bounds, requested, width, height) < minimumFraction)
@@ -151,6 +156,11 @@ export type NavigationCoverageFlight<T> = {
   /** At pointer release, keep only a same-scale capture that can serve the
    * entire final viewport. The replacement still waits for the work fence. */
   cancelShiftedPan(view: CanvasCamera, width: number, height: number): boolean
+  /** A hand pan after zoom-out yields a still-higher capture once it covers
+   * less than half of the live viewport. The old picture can remain on screen;
+   * that is not coverage of the camera under the pointer. A delivered tile
+   * stays. A pure zoom-out does not call this. */
+  cancelPannedZoomOut(view: CanvasCamera, width: number, height: number): boolean
   /** Yield an undelivered capture once most of the newest viewport is outside
    * it. A delivered tile and a capture that still covers the view stay.
    * sameZoomOnly leaves a zoom sample running while its picture is still on
@@ -198,6 +208,14 @@ export function navigationCoverageFlight<T>(contract: object, generation: number
       if (!source || source.zoom !== view.zoom || flight.tile !== undefined) return false
       const overlap = viewportIntersection(source.bounds, view, width, height)
       return !!overlap && overlap.area < overlap.targetArea * (1 - 1e-9) && cancelPending()
+    },
+    cancelPannedZoomOut: (view, width, height) => {
+      const source = pending
+      if (!source || flight.tile !== undefined) return false
+      if (!Number.isFinite(view.zoom) || !(view.zoom > 0) || !(source.zoom > view.zoom)) return false
+      if (!(width > 0) || !(height > 0)) return false
+      if (viewportOverlapFraction(source.bounds, view, width, height) >= 0.5) return false
+      return cancelPending()
     },
     cancelObsoleteZoomOut: (view, width, height, minimumRatio = 1) => {
       const source = pending

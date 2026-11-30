@@ -202,6 +202,26 @@ test.each(['covered', 'exposed', 'unacknowledged', 'plain-pan', 'stationary'] as
     } finally { await act(async () => f.root.unmount()) }
   })
 
+test('a hand pan after zoom-out leaves the higher capture and draws the live camera', async () => {
+  const f = await fixture(2)
+  try {
+    const capture = state.pending.find(job => job.options.livePreview)
+    expect(capture?.options.view.zoom).toBe(4)
+    expect(capture.signal.aborted).toBe(false)
+    state.sampleView = { x: 0, y: 0, zoom: 2 }
+    await f.render({ view: { x: 100, y: 80, zoom: 1 } })
+    expect(capture.signal.aborted).toBe(false)
+    state.panAfterZoomOut = true
+    await f.render({ view: { x: 40, y: 80, zoom: 1 }, panGestureActive: true })
+    expect(capture.signal.aborted).toBe(true)
+    await act(async () => capture.reject(Error('PREVIEW_CANCELLED')))
+    await vi.waitFor(() => expect(state.pending.filter(job => job.options.livePreview).length).toBeGreaterThan(1))
+    const live = state.pending.filter(job => job.options.livePreview).at(-1)
+    expect(live.options.view.zoom).toBe(2)
+    expect(live.signal.aborted).toBe(false)
+  } finally { await act(async () => f.root.unmount()) }
+})
+
 test('latest pan wins queued refinement while one in-flight native tile survives inputs and previews continue', async () => {
   const f = await fixture()
   try {
