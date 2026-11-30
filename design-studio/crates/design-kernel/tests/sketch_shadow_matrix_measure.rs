@@ -1442,3 +1442,78 @@ fn outer_then_inner_matches_the_independent_gaussian() {
         "the inner shadow was dropped after the outer shadow"
     );
 }
+
+
+fn band_matches_frame(doc: &Document, label: &str) {
+    let options = render_options(doc, 256, 256, 1., false);
+    let mut engine = Engine::new();
+    engine
+        .load_document(&serde_json::to_string(doc).unwrap())
+        .unwrap();
+    let frame = engine.render_unretained(&options).unwrap();
+    for y in [0u32, 128] {
+        let h = 128u32;
+        let mut tile_engine = Engine::new();
+        tile_engine
+            .load_document(&serde_json::to_string(doc).unwrap())
+            .unwrap();
+        let tile = tile_engine
+            .render_device_rect(&options, 0, y, 256, h)
+            .unwrap_or_else(|error| panic!("{label} band {y}: {error}"));
+        for row in 0..h {
+            let start = ((y + row) * 256) as usize * 4;
+            let got = &tile[row as usize * 256 * 4..(row as usize + 1) * 256 * 4];
+            let want = &frame[start..start + 256 * 4];
+            if got != want {
+                let mut max = 0i32;
+                let mut count = 0usize;
+                for i in 0..got.len() / 4 {
+                    let pixel = (0..4)
+                        .map(|c| (got[i * 4 + c] as i32 - want[i * 4 + c] as i32).abs())
+                        .max()
+                        .unwrap_or(0);
+                    if pixel > 0 {
+                        count += 1;
+                        max = max.max(pixel);
+                    }
+                }
+                panic!("{label} band y={y} left the analytic frame: max={max} pixels={count}");
+            }
+        }
+    }
+}
+
+/// A later small shadow must not shrink the wide shadow's box support.
+/// Before the chain used the widest support, a 128-row display band of a
+/// radius-48 outer shadow plus a radius-2 inner shadow differed from one
+/// analytic frame by 2 codes on 486 pixels.
+#[test]
+fn stacked_shadow_display_band_matches_the_analytic_frame() {
+    let wide_then_tight = Cell {
+        name: "wide-then-tight",
+        layer_opacity: 1.,
+        rotation: 0.,
+        stroke: false,
+        shadows: vec![
+            shadow("shadow", 48., 0., 6., 0., [0., 0., 0.], PROBE_ALPHA),
+            shadow("shadow", 2., 4., 8., 0., [0., 0., 0.], PROBE_ALPHA),
+        ],
+        inner: vec![],
+        exact_coverage: true,
+    };
+    let outer_and_inner = Cell {
+        name: "outer-and-inner-wide",
+        layer_opacity: 1.,
+        rotation: 0.,
+        stroke: false,
+        shadows: vec![shadow("shadow", 48., 0., 10., 0., [0., 0., 0.], PROBE_ALPHA)],
+        inner: vec![shadow("innerShadow", 2., 2., 2., 0., [0., 0., 0.], PROBE_ALPHA)],
+        exact_coverage: true,
+    };
+    band_matches_frame(&import_cell(&wide_then_tight), "wide-then-tight");
+    band_matches_frame(&import_cell(&outer_and_inner), "outer-and-inner");
+    // The published equal stack stays on the historical pad. Its bands
+    // already matched; this only checks the widened chain did not drop it.
+    let equal = cells().into_iter().find(|cell| cell.name == "drop-multiple").unwrap();
+    band_matches_frame(&import_cell(&equal), "drop-multiple");
+}

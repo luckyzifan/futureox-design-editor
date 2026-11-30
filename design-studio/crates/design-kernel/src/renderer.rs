@@ -5463,37 +5463,51 @@ impl Painter<'_> {
         let analytic_outer = !self.compatible && self.doc.color_management.is_none()
             && n.kind != "text" && !n.derived_text_paint
             && shadows.len() == 1 && shadows[0].kind == "shadow";
-        // A second shadow reads the first shadow's already-spread result.
-        // One shadow still runs three box passes: each pass reads the
-        // previous pass, so a tile clipped to the viewport loses about one
-        // box radius of a wide shadow along that edge.
-        let read = if shadows.len() > 1 {
-            let effect = shadows[shadows.len() - 1];
-            let pad = (effect.blur_radius() * 2.
-                + effect.spread.abs()
-                + effect.x.abs()
-                + effect.y.abs())
-                * scale;
-            if pad.is_finite() { pad.ceil() as i32 } else { return None; }
-        } else if analytic_outer || self.png_frame.is_some() {
-            let effect = shadows[0];
+        let analytic_chain = !self.compatible && self.doc.color_management.is_none()
+            && n.kind != "text" && !n.derived_text_paint;
+        // Each shadow blurs the pre-shadow silhouette. A later, smaller
+        // shadow must not shrink the box support of an earlier wide one:
+        // a display band then loses that wide shadow along its edge.
+        // The last shadow's historical pad stays the floor so equal stacks
+        // keep the same surface.
+        let box_support = |effect: &crate::scene::Effect| -> Option<i32> {
             let sigma = if !self.compatible && self.doc.color_management.is_none() {
                 n.text_shadow_radius(effect, scale) / 2.
             } else {
                 effect.blur_radius() * scale / 2.
             };
-            let boxes = match effects::gaussian_box_radii(sigma) {
-                Ok(radii) => radii.into_iter().map(|radius| radius as i32).sum::<i32>(),
-                Err(_) => return None,
-            };
+            let boxes = effects::gaussian_box_radii(sigma).ok()?;
             let offset = (effect.spread.abs() + effect.x.abs() + effect.y.abs()) * scale;
             if !sigma.is_finite() || !offset.is_finite() {
                 return None;
             }
-            boxes.saturating_add(offset.ceil() as i32).saturating_add(2)
+            Some(boxes.into_iter().map(|radius| radius as i32).sum::<i32>()
+                .saturating_add(offset.ceil() as i32)
+                .saturating_add(2))
+        };
+        let last_pad = |effect: &crate::scene::Effect| -> Option<i32> {
+            let pad = (effect.blur_radius() * 2.
+                + effect.spread.abs()
+                + effect.x.abs()
+                + effect.y.abs())
+                * scale;
+            pad.is_finite().then_some(pad.ceil() as i32)
+        };
+        let read = if shadows.len() > 1 {
+            let mut read = last_pad(shadows[shadows.len() - 1])?;
+            if analytic_chain {
+                for effect in &shadows {
+                    read = read.max(box_support(effect)?);
+                }
+            }
+            read
+        } else if analytic_outer || self.png_frame.is_some() {
+            box_support(shadows[0])?
         } else {
             0
         };
+        let widen_export = analytic_outer
+            || (analytic_chain && shadows.len() > 1 && read > last_pad(shadows[shadows.len() - 1]).unwrap_or(0));
         let full = prepared.bounds.intersect(self.extent);
         let mut needed = content.union(self.viewport.expand(read));
         if self.png_frame.is_none()
@@ -5515,9 +5529,10 @@ impl Painter<'_> {
             }
         }
         if let Some(mut frame) = self.png_frame {
-            // Keep the read margin of a single analytic outer shadow past
-            // the output edge, where an offset tap can still reach it.
-            if analytic_outer {
+            // Keep the read margin past the output edge, where an offset tap
+            // can still reach it. Equal stacks keep the historical pad, so
+            // their export frame does not grow.
+            if widen_export {
                 frame = frame.expand(read);
             }
             needed = needed.intersect(frame);
