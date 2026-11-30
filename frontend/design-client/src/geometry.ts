@@ -2,6 +2,7 @@ import { multiply, inverse, apply, translate, rotate, around, matrixString, boxP
 import { maximumStrokeWidth } from './stroke-profile'
 import { kernelBounds, kernelGeometryNetwork, kernelHit, kernelSpatialDocument, kernelSvgPaths } from './kernel/picking'
 import { documentTransition } from './document-patch'
+import { hasSketchSmartLayout } from './page-edit-scope'
 import {
   type Point,
   type Matrix,
@@ -326,7 +327,7 @@ export function scene(d: DesignDocument, pageId: string, roots?: ReadonlySet<str
       visit(c, id, wm, [...ancestors, id], locked || n.locked, hidden)
       if (result.length > start) childBounds.push(result[start].bounds)
     })
-    if (n.kind === 'group' && n.children.length) {
+    if (n.kind === 'group' && n.children.length && !hasSketchSmartLayout(d, n)) {
       if (childBounds.length) entry.bounds = unionBounds(childBounds)
     }
   }

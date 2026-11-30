@@ -547,10 +547,16 @@ fn valid_font_digest(value: &str) -> bool {
     value.len() == 40 && value.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+fn sketch_layout_receipt_only(node: &crate::scene::Node) -> bool {
+    node.bindings.len() == 1
+        && node.bindings.contains_key(crate::sketch_smart_layout::MODEL_BINDING)
+        && node.style_refs.is_empty()
+        && node.variable_modes.is_empty()
+}
 pub fn validate(doc: &Document) -> Result<(), String> {
     let Some(s) = &doc.design_system else {
         if doc.nodes.values().any(|n| {
-            !n.bindings.is_empty()
+            (!n.bindings.is_empty() && !sketch_layout_receipt_only(n))
                 || !n.style_refs.is_empty()
                 || !n.variable_modes.is_empty()
                 || n.instance.as_ref().is_some_and(|i| {

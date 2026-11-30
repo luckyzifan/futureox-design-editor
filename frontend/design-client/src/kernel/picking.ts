@@ -395,6 +395,42 @@ function islandBlocked(n: DesignNode): boolean {
     Object.keys(n.bindings || {}).length || Object.keys(n.styleRefs || {}).length ||
     Object.keys(n.variableModes || {}).length)
 }
+function sketchSmartLayoutReceipt(document: DesignDocument, id: string): string | undefined {
+  const metadata = document.designSystem?.sketchContainers?.nodeMetadata as
+    Record<string, { bindings?: Record<string, unknown> }> | undefined
+  const receipt = metadata?.[id]?.bindings?.sketchSmartLayout
+  return typeof receipt === 'string' ? receipt : undefined
+}
+/** The page island omits designSystem so it cannot replace the resident component
+ * snapshot. The Smart Layout receipt lives in that metadata, so copy it onto a
+ * clone for this solve only. */
+function withSmartLayoutReceipt(document: DesignDocument, node: DesignNode): DesignNode {
+  const receipt = sketchSmartLayoutReceipt(document, node.id)
+  if (!receipt || node.bindings?.sketchSmartLayout === receipt) return node
+  return { ...node, bindings: { ...node.bindings, sketchSmartLayout: receipt } }
+}
+function withoutInjectedSmartLayout(original: DesignNode, resolved: DesignNode): DesignNode {
+  if (resolved === original) return original
+  const injected = resolved.bindings?.sketchSmartLayout
+  const authored = original.bindings?.sketchSmartLayout
+  if (injected === undefined || injected === authored) return resolved
+  const bindings = { ...resolved.bindings }
+  delete bindings.sketchSmartLayout
+  if (authored !== undefined) bindings.sketchSmartLayout = authored
+  const next = { ...resolved }
+  if (Object.keys(bindings).length) next.bindings = bindings
+  else delete next.bindings
+  const keys = new Set([...Object.keys(original), ...Object.keys(next)])
+  for (const key of keys) {
+    if (key === 'bindings') continue
+    if ((original as unknown as Record<string, unknown>)[key] !== (next as unknown as Record<string, unknown>)[key]) return next
+  }
+  const left = { ...original.bindings }, right = { ...next.bindings }
+  delete left.sketchSmartLayout
+  delete right.sketchSmartLayout
+  const leftKeys = Object.keys(left)
+  return leftKeys.length === Object.keys(right).length && leftKeys.every(key => left[key] === right[key]) ? original : next
+}
 /** Layout one changed root island. The subset omits designSystem so this call
  * cannot replace the resident component snapshot. Cold pages are not walked. */
 function layoutPageIsland(previous: DesignDocument, document: DesignDocument, scope: PageEditScope): DesignDocument | undefined {
@@ -416,7 +452,7 @@ function layoutPageIsland(previous: DesignDocument, document: DesignDocument, sc
   const collect = (id: string): boolean => {
     const n = document.nodes[id]
     if (!n || islandBlocked(n)) return false
-    nodes[id] = n
+    nodes[id] = withSmartLayoutReceipt(document, n)
     return n.children.every(collect)
   }
   if (!roots.size || ![...roots].every(collect)) return
@@ -438,9 +474,11 @@ function layoutPageIsland(previous: DesignDocument, document: DesignDocument, sc
     const resolved = kernelLayout(subset)
     let merged = document.nodes
     for (const [id, n] of Object.entries(resolved.nodes)) {
-      if (merged[id] !== n) {
+      const original = document.nodes[id]
+      const next = original ? withoutInjectedSmartLayout(original, n) : n
+      if (merged[id] !== next) {
         if (merged === document.nodes) merged = { ...document.nodes }
-        merged[id] = n
+        merged[id] = next
       }
     }
     const result = merged === document.nodes ? document : { ...document, nodes: merged }
