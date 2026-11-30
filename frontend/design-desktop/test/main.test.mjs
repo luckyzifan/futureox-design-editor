@@ -80,7 +80,7 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
         setIgnoreMenuShortcuts(value) { state.ignoreMenuShortcuts = value },
         undo() { state.textCommand = 'undo' }, redo() { state.textCommand = 'redo' },
         cut() { state.textCommand = 'cut' }, copy() { state.textCommand = 'copy' },
-        paste() { state.textCommand = 'paste' }, selectAll() { state.textCommand = 'selectAll' },
+        paste() { state.textCommand = 'paste' }, delete() { state.textCommand = 'delete' }, selectAll() { state.textCommand = 'selectAll' },
         send(...args) {
           state.sent.push(args)
         },
@@ -1000,6 +1000,8 @@ test('workspace bridge rejects paths, invalid revisions and untrusted senders be
     assert.equal((await state.invoke('text-command','exec')).status,'error')
     assert.equal((await state.invoke('text-command','copy')).status,'ok')
     assert.equal(state.textCommand,'copy')
+    assert.equal((await state.invoke('text-command','delete')).status,'ok')
+    assert.equal(state.textCommand,'delete')
   } finally { await state.dispose() }
 })
 
@@ -1644,7 +1646,9 @@ test('Sketch menu bar follows the native 2025.1.3 groups and every leaf dispatch
     assert.equal(top('Layer').submenu.find(item => item.label === 'Convert to Outlines').accelerator, 'CmdOrCtrl+Alt+O')
     assert.equal(prototype.find(item => item.label === 'Preview Prototype…').accelerator, 'CmdOrCtrl+P')
     const edit = top('Edit').submenu
-    assert.equal(edit.find(item => item.label === 'Delete').accelerator, 'Backspace')
+    const deleteItem = edit.find(item => item.label === 'Delete')
+    assert.equal(deleteItem.accelerator, 'Backspace')
+    assert.equal(deleteItem.registerAccelerator, false)
     assert.equal(edit.find(item => item.label === 'Duplicate Behind').accelerator, 'CmdOrCtrl+Shift+D')
     assert.equal(edit.find(item => item.label === 'Rename').accelerator, 'CmdOrCtrl+R')
     const arrange = top('Arrange').submenu

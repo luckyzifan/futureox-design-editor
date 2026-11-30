@@ -764,7 +764,7 @@ register('fonts-read', async (value) => {
   catch (error) { if (['FONT_CHANGED', 'FONT_NOT_FOUND'].includes(error.code)) fontListing = undefined; throw error }
 }, false)
 register('text-command', async (value) => {
-  if (!['undo', 'redo', 'cut', 'copy', 'paste', 'selectAll'].includes(value)) throw new Error('Invalid text command')
+  if (!['undo', 'redo', 'cut', 'copy', 'paste', 'delete', 'selectAll'].includes(value)) throw new Error('Invalid text command')
   window.webContents[value]()
   return { status: 'ok' }
 }, false)
@@ -1542,7 +1542,8 @@ async function buildWindow() {
         { label: 'Duplicate', accelerator: 'CmdOrCtrl+D', click: () => sendCommand('duplicate') },
         ...(sketchMenu ? [
           { label: 'Duplicate Behind', accelerator: 'CmdOrCtrl+Shift+D', click: () => sendCommand('duplicate-behind') },
-          { label: 'Delete', accelerator: 'Backspace', click: () => sendCommand('delete') },
+          // Display ⌫ in the macOS Edit menu without hijacking Backspace from focused inputs or canvas handlers.
+          { label: 'Delete', accelerator: 'Backspace', registerAccelerator: false, click: () => sendCommand('delete') },
         ] : []),
         { type: 'separator' },
         { label:'Select Matching',accelerator:interfaceMode === 'figma' ? 'CmdOrCtrl+Alt+A' : undefined,click:()=>sendCommand('select-matching') },
