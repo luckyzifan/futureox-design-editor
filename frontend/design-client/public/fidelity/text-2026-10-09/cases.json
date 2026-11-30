@@ -4,8 +4,8 @@
   "strictComparable": true,
   "mappingNote": "Noto Sans SC Regular; per-case node geometry mirrored in create-in-figma.js",
   "document": {
-   "schemaVersion": 2,
-   "rasterProfile": "analytic",
+   "schemaVersion": 4,
+   "rasterProfile": "figma",
    "id": "Text · Latin basic",
    "name": "Text · Latin basic",
    "pages": [
@@ -77,7 +77,8 @@
      "fontSize": 28,
      "textStyle": {
       "lineHeightAuto": true,
-      "lineBoxBaseline": "figma-font-metrics"
+      "lineBoxBaseline": "figma-font-metrics",
+      "wrap": true
      }
     },
     "root": {
@@ -149,7 +150,8 @@
     "zoom": 1
    },
    "transparent": false,
-   "grid": false
+   "grid": false,
+   "rasterProfile": "figma"
   }
  },
  {
@@ -157,8 +159,8 @@
   "strictComparable": true,
   "mappingNote": "Noto Sans SC Regular; per-case node geometry mirrored in create-in-figma.js",
   "document": {
-   "schemaVersion": 2,
-   "rasterProfile": "analytic",
+   "schemaVersion": 4,
+   "rasterProfile": "figma",
    "id": "Text · Fractional position",
    "name": "Text · Fractional position",
    "pages": [
@@ -230,7 +232,8 @@
      "fontSize": 26,
      "textStyle": {
       "lineHeightAuto": true,
-      "lineBoxBaseline": "figma-font-metrics"
+      "lineBoxBaseline": "figma-font-metrics",
+      "wrap": true
      }
     },
     "root": {
@@ -302,7 +305,8 @@
     "zoom": 1
    },
    "transparent": false,
-   "grid": false
+   "grid": false,
+   "rasterProfile": "figma"
   }
  },
  {
@@ -310,8 +314,8 @@
   "strictComparable": true,
   "mappingNote": "Noto Sans SC Regular; per-case node geometry mirrored in create-in-figma.js",
   "document": {
-   "schemaVersion": 2,
-   "rasterProfile": "analytic",
+   "schemaVersion": 4,
+   "rasterProfile": "figma",
    "id": "Text · Sizes",
    "name": "Text · Sizes",
    "pages": [
@@ -383,7 +387,8 @@
      "fontSize": 12,
      "textStyle": {
       "lineHeightAuto": true,
-      "lineBoxBaseline": "figma-font-metrics"
+      "lineBoxBaseline": "figma-font-metrics",
+      "wrap": true
      }
     },
     "s2": {
@@ -444,7 +449,8 @@
      "fontSize": 30.5,
      "textStyle": {
       "lineHeightAuto": true,
-      "lineBoxBaseline": "figma-font-metrics"
+      "lineBoxBaseline": "figma-font-metrics",
+      "wrap": true
      }
     },
     "s3": {
@@ -505,7 +511,8 @@
      "fontSize": 64,
      "textStyle": {
       "lineHeightAuto": true,
-      "lineBoxBaseline": "figma-font-metrics"
+      "lineBoxBaseline": "figma-font-metrics",
+      "wrap": true
      }
     },
     "root": {
@@ -579,7 +586,8 @@
     "zoom": 1
    },
    "transparent": false,
-   "grid": false
+   "grid": false,
+   "rasterProfile": "figma"
   }
  },
  {
@@ -587,8 +595,8 @@
   "strictComparable": true,
   "mappingNote": "Noto Sans SC Regular; per-case node geometry mirrored in create-in-figma.js",
   "document": {
-   "schemaVersion": 2,
-   "rasterProfile": "analytic",
+   "schemaVersion": 4,
+   "rasterProfile": "figma",
    "id": "Text · CJK mixed",
    "name": "Text · CJK mixed",
    "pages": [
@@ -660,7 +668,8 @@
      "fontSize": 24,
      "textStyle": {
       "lineHeightAuto": true,
-      "lineBoxBaseline": "figma-font-metrics"
+      "lineBoxBaseline": "figma-font-metrics",
+      "wrap": true
      }
     },
     "c2": {
@@ -721,7 +730,8 @@
      "fontSize": 20,
      "textStyle": {
       "lineHeightAuto": true,
-      "lineBoxBaseline": "figma-font-metrics"
+      "lineBoxBaseline": "figma-font-metrics",
+      "wrap": true
      }
     },
     "root": {
@@ -794,7 +804,8 @@
     "zoom": 1
    },
    "transparent": false,
-   "grid": false
+   "grid": false,
+   "rasterProfile": "figma"
   }
  },
  {
@@ -802,8 +813,8 @@
   "strictComparable": true,
   "mappingNote": "Noto Sans SC Regular; per-case node geometry mirrored in create-in-figma.js",
   "document": {
-   "schemaVersion": 2,
-   "rasterProfile": "analytic",
+   "schemaVersion": 4,
+   "rasterProfile": "figma",
    "id": "Text · Multiline",
    "name": "Text · Multiline",
    "pages": [
@@ -875,7 +886,8 @@
      "fontSize": 18,
      "textStyle": {
       "lineHeight": 1.4,
-      "lineBoxBaseline": "figma-pixel-leading"
+      "lineBoxBaseline": "figma-pixel-leading",
+      "wrap": true
      }
     },
     "root": {
@@ -947,7 +959,8 @@
     "zoom": 1
    },
    "transparent": false,
-   "grid": false
+   "grid": false,
+   "rasterProfile": "figma"
   }
  },
  {
@@ -955,8 +968,8 @@
   "strictComparable": true,
   "mappingNote": "Noto Sans SC Regular; per-case node geometry mirrored in create-in-figma.js",
   "document": {
-   "schemaVersion": 2,
-   "rasterProfile": "analytic",
+   "schemaVersion": 4,
+   "rasterProfile": "figma",
    "id": "Text · Letter spacing",
    "name": "Text · Letter spacing",
    "pages": [
@@ -1029,7 +1042,8 @@
      "textStyle": {
       "lineHeightAuto": true,
       "lineBoxBaseline": "figma-font-metrics",
-      "letterSpacing": 2.5
+      "letterSpacing": 2.5,
+      "wrap": true
      }
     },
     "l2": {
@@ -1091,7 +1105,8 @@
      "textStyle": {
       "lineHeightAuto": true,
       "lineBoxBaseline": "figma-font-metrics",
-      "letterSpacing": -0.75
+      "letterSpacing": -0.75,
+      "wrap": true
      }
     },
     "root": {
@@ -1164,7 +1179,8 @@
     "zoom": 1
    },
    "transparent": false,
-   "grid": false
+   "grid": false,
+   "rasterProfile": "figma"
   }
  },
  {
@@ -1173,7 +1189,7 @@
   "mappingNote": "Noto Sans SC Regular; per-case node geometry mirrored in create-in-figma.js",
   "document": {
    "schemaVersion": 4,
-   "rasterProfile": "analytic",
+   "rasterProfile": "figma",
    "id": "Text · Styled runs",
    "name": "Text · Styled runs",
    "pages": [
@@ -1245,7 +1261,8 @@
      "fontSize": 24,
      "textStyle": {
       "lineHeightAuto": true,
-      "lineBoxBaseline": "figma-font-metrics"
+      "lineBoxBaseline": "figma-font-metrics",
+      "wrap": true
      },
      "textRuns": [
       {
@@ -1330,7 +1347,8 @@
     "zoom": 1
    },
    "transparent": false,
-   "grid": false
+   "grid": false,
+   "rasterProfile": "figma"
   }
  }
 ]
