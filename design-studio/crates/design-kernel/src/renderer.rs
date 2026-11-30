@@ -5223,7 +5223,11 @@ impl Painter<'_> {
                     && self.compatible
                     && self.profile == crate::fidelity::RasterProfile::Figma
                     && fx.blur_radius() * scale == 1.;
-                let filter = |mut source: Surface| -> Result<Surface, String> {
+                let dither_flat = compatible
+                    && self.profile == crate::fidelity::RasterProfile::Figma
+                    && fx.gradient_blur.is_none()
+                    && n.blend != "pass-through";
+                let filter = |mut source: Surface, dither: bool| -> Result<Surface, String> {
                     if let Some(g) = &fx.gradient_blur {
                         let blurred = blur_filter.apply(&source)?;
                         let inverse = m.inverse_composed(source.rect)?;
@@ -5241,6 +5245,8 @@ impl Painter<'_> {
                         // Correct half-code ties on the layer before later
                         // siblings and clips composite with the device samples.
                         effects::figma_portable_layer_blur(source)
+                    } else if dither {
+                        effects::portable_tent_blur_dithered(&source, fx.blur_radius() * scale)
                     } else {
                         blur_filter.apply(&source)
                     }
@@ -5262,7 +5268,7 @@ impl Painter<'_> {
                 } else {
                     Vec::new()
                 };
-                let output = Arc::new(filter(resolved)?);
+                let output = Arc::new(filter(resolved, dither_flat)?);
                 if !means.is_empty() {
                     self.false_half_fixes
                         .extend(effects::figma_false_half_fixes(&means, output.as_ref()));
@@ -5272,7 +5278,7 @@ impl Painter<'_> {
                 shadow_basis = planes.clone();
                 if let Some(mask) = coverage {
                     let resolved_mask = self.resolve_effect_planes(mask)?;
-                    let filtered = Arc::new(filter(resolved_mask)?);
+                    let filtered = Arc::new(filter(resolved_mask, false)?);
 
                     *mask = std::array::from_fn(|_| filtered.clone());
                 }
