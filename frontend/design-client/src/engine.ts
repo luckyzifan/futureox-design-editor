@@ -150,7 +150,7 @@ function applyInferredFrame(doc: DesignDocument, id: string, inferred: {directio
 export type Tool =
   | import('./board-tools').BoardTool
   | 'text-path' | 'offset-path' | 'multiselect' | 'paint-bucket' | 'comments' | 'annotate'
-  | 'measure' | 'vector-lasso' | 'bend' | 'cut' | 'eraser' | 'eyedropper' | 'hotspot'
+  | 'measure' | 'vector-lasso' | 'bend' | 'cut' | 'eraser' | 'eyedropper' | 'hotspot' | 'shape-builder'
   | 'slice'
   | 'select'
   | 'scale'

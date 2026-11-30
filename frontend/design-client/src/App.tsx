@@ -202,7 +202,7 @@ const utilityToolItems: { id: Tool; label: string; icon: GlyphIcon }[] = [
   { id: 'comments', label: '评论', icon: toolGlyph.comments },
 ]
 const figmaDrawPaintTools = new Set<Tool>(['brush', 'marker', 'washi-tape'])
-const figmaDrawUtilityTools = ['bend', 'cut', 'vector-lasso', 'eraser', 'paint-bucket', 'offset-path', 'text-path', 'multiselect'] as const
+const figmaDrawUtilityTools = ['shape-builder', 'bend', 'cut', 'vector-lasso', 'eraser', 'paint-bucket', 'offset-path', 'text-path', 'multiselect'] as const
 const figmaCommandTools = ['eyedropper', 'measure', 'comments', 'annotate'] as const
 const figmaToolbarTools = new Set<Tool>([
   ...toolItems.filter(({ id }) => !figmaDrawPaintTools.has(id)).map(({ id }) => id),
@@ -321,6 +321,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const setShowInspector = adaptivePanels.setRightOpen
   const [desktop] = useState(desktopBridge)
   const [editor] = useState(() => source?.editor || new Editor(blank()))
+  useLayoutEffect(() => {
+    if (!showShapeBuilder) return
+    setShowShapeBuilder(false)
+    void activateTool(editor, 'shape-builder')
+  }, [showShapeBuilder, editor])
   const inspectedMode = useRef(false)
   useEffect(() => {
     if (figmaDev === inspectedMode.current) return
@@ -336,8 +341,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     if (previousToolLayout.current === uiMode) return
     previousToolLayout.current = uiMode
     const { tool } = editor.state
-    const available = uiMode === 'sketch' ? sketchToolbarSupportsTool(tool) :
-      figmaToolbarTools.has(tool) || figmaDraw && figmaDrawExtraTools.has(tool)
+    const available = tool === 'shape-builder' || (uiMode === 'sketch' ? sketchToolbarSupportsTool(tool) :
+      figmaToolbarTools.has(tool) || figmaDraw && figmaDrawExtraTools.has(tool))
     if (available) return
     cancelToolActivation(editor)
     editor.set({ tool: 'select', frameCrop: null, editingVertex: null, editingVertices: [] })
@@ -1630,6 +1635,16 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
                   aria-keyshortcuts={key || undefined} data-tooltip={key ? `${label} (${key})` : label}
                   className={s.tool === id ? 'active' : undefined}
                   onClick={() => chooseTool(id)}><Icon size={18} aria-hidden="true" /></button>)}
+              {figmaDraw && (() => {
+                const sbLabel = localizedToolLabel('shape-builder', locale, '形状构建器')
+                const sbKey = toolShortcutLabel('shape-builder', shortcutContext)
+                const SbIcon = toolGlyph['shape-builder']
+                return <button type="button" data-testid="draw-shape-builder-tool" aria-label={sbLabel}
+                  aria-pressed={s.tool === 'shape-builder'} aria-keyshortcuts={sbKey || undefined}
+                  data-tooltip={sbKey ? `${sbLabel} (${sbKey})` : sbLabel}
+                  className={s.tool === 'shape-builder' ? 'active' : undefined}
+                  onClick={() => chooseTool('shape-builder')}><SbIcon size={18} aria-hidden="true" /></button>
+              })()}
               <ToolPopover label={figmaDesignTools ? toolbarText.creationTools : toolbarText.drawingTools} icon={<DrawingIcon size={18} />} open={showDrawing} onOpenChange={open => openToolbarMenu('drawing', open)}
                 primary={figmaDraw ? undefined : { label: drawingTool.label, title: `${drawingTool.label}${drawingTool.key ? ` (${drawingTool.key})` : ''}`, active: s.tool === drawingTool.id, onClick: () => chooseTool(drawingTool.id) }}>
                 {drawingTools.map(({ id, label, key, icon: Icon }) => (

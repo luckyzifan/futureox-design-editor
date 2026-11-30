@@ -4,3 +4,17 @@
 .shape-builder-dialog h2{margin:0;font-size:18px}.shape-builder-dialog p{font-size:13px;line-height:1.5}
 .shape-builder-dialog svg{display:block;width:100%;height:400px;max-height:50vh;background:#f8fafc;border:1px solid #cbd5e1;touch-action:none}.shape-builder-dialog path{cursor:crosshair}.shape-builder-dialog path:focus{outline:none;stroke:#2563eb;stroke-width:3}
 .shape-builder-dialog button,.shape-builder-dialog select{padding:7px 11px}.shape-builder-dialog [role=alert]{color:#dc2626}
+.shape-builder-notes{margin:6px 0 10px;padding:8px 12px 8px 26px;border-radius:8px;background:#eff6ff;color:#1e40af;font-size:12px;line-height:1.45}
+
+.shape-builder-canvas-overlay{position:absolute;inset:0;z-index:6;pointer-events:none}
+.shape-builder-canvas-svg{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;pointer-events:auto;cursor:crosshair}
+.shape-builder-canvas-svg[data-erase="true"]{cursor:not-allowed}
+.shape-builder-canvas-svg[data-panning="true"]{pointer-events:none}
+.shape-builder-canvas-hud{position:absolute;top:12px;left:50%;transform:translateX(-50%);z-index:7;pointer-events:auto;display:flex;flex-wrap:wrap;align-items:center;gap:8px;max-width:min(760px,calc(100% - 32px));padding:6px 12px;border-radius:10px;background:var(--workspace-panel,#fffffffa);color:var(--workspace-text,#1e293b);border:1px solid #cbd5e1;box-shadow:0 8px 24px #0f172a1f;font-size:12px}
+.shape-builder-canvas-hud [data-badge]{padding:2px 7px;border-radius:999px;font-weight:600;background:#dbeafe;color:#1d4ed8}
+.shape-builder-canvas-hud [data-badge="erase"]{background:#ffe4e6;color:#be123c}
+.shape-builder-canvas-hud button{padding:4px 10px;border-radius:6px;border:1px solid #cbd5e1;background:#fff;color:#0f172a;font-size:12px;cursor:pointer}
+.shape-builder-canvas-hud button[data-primary="true"]{background:#2563eb;border-color:#2563eb;color:#fff}
+.shape-builder-canvas-hud button:disabled{opacity:.45;cursor:default}
+.shape-builder-canvas-hud [role="alert"]{color:#dc2626;font-weight:500}
+.shape-builder-canvas-warnings{display:flex;flex-wrap:wrap;gap:6px;color:#b45309;font-size:11px}
