@@ -130,7 +130,7 @@ async fn mixed_leaf_kinds_stay_byte_identical() {
 }
 
 #[tokio::test]
-async fn fractional_rectangles_keep_the_analytic_mask() {
+async fn fractional_rectangles_batch_through_the_exact_sampled_program() {
     let mut gpu = NativeGpu::new(Backends::PRIMARY).await.unwrap();
     let opts = options(280, 120);
     let mut nodes = serde_json::Map::new();
@@ -141,7 +141,139 @@ async fn fractional_rectangles_keep_the_analytic_mask() {
         nodes.insert(id.clone(), solid(&id, x, 20.25, 24., 60., "#336699"));
         roots.push(Value::String(id));
     }
+    // The sampled interval program classifies each coherent sample exactly;
+    // CPU parity is asserted inside `render`, so the batch is byte-identical.
     let (_, draw_calls) = render(&mut gpu, &document(nodes.into(), roots.into()), &opts);
     println!("10 fractional rects: {draw_calls} draw calls");
-    assert!(draw_calls >= 80, "fractional leaves must keep their masks, got {draw_calls}");
+    assert!(draw_calls < 30, "fractional leaves should batch, got {draw_calls}");
+}
+
+/// A leaf grid mixing every shape class the instanced batch admits: sampled
+/// fractional rectangles, ellipses, single centre strokes (translucent), and
+/// fill plus one fully opaque stroke.
+fn mixed_grid(count: usize) -> (Value, Value) {
+    let mut nodes = serde_json::Map::new();
+    let mut roots = Vec::new();
+    let mut push = |id: String, node: Value| {
+        nodes.insert(id.clone(), node);
+        roots.push(Value::String(id));
+    };
+    for i in 0..count {
+        let x = 4. + (i % 25) as f64 * 38. + [0.25, 0.5, 0.75][i % 3];
+        let y = 4. + (i / 25) as f64 * 38. + [0.125, 0.625][i % 2];
+        let id = format!("n{i}");
+        // The final eight leaves are translucent stroke-only shapes: their
+        // partial coherent coverage keeps the historical mask multiply, so
+        // they double as the non-batchable negative controls. Everything
+        // before them is one uninterrupted run of exact batch classes.
+        let node = if i + 8 >= count {
+            json!({"id":id,"kind":"vector","transform":[1,0,0,1,x,y],
+                "width":30.,"height":22.,
+                "network":{"fillRule":"nonzero",
+                    "vertices":[{"id":"a","x":2,"y":2},{"id":"b","x":26,"y":4},{"id":"c","x":14,"y":20}],
+                    "edges":[{"id":"ab","from":"a","to":"b"},{"id":"bc","from":"b","to":"c"},{"id":"ca","from":"c","to":"a"}]},
+                "strokes":[{"paint":{"kind":"solid","color":"#228855","opacity":0.5},"width":3.}]})
+        } else {
+            match i % 3 {
+                0 => solid(&id, x, y, 30., 22., "#336699"),
+                1 => json!({"id":id,"kind":"ellipse","transform":[1,0,0,1,x,y],
+                    "width":30.,"height":22.,
+                    "fills":[{"kind":"solid","color":"#cc5533"}]}),
+                _ => {
+                    let mut node = solid(&id, x, y, 30., 22., "#665588");
+                    node["strokes"] =
+                        json!([{"paint":{"kind":"solid","color":"#101010"},"width":2.}]);
+                    node
+                }
+            }
+        };
+        push(id, node);
+    }
+    (Value::Object(nodes), Value::Array(roots))
+}
+
+#[tokio::test]
+async fn mixed_shape_classes_batch_with_identical_bytes_and_old_draws_off() {
+    let mut gpu = NativeGpu::new(Backends::PRIMARY).await.unwrap();
+    let opts = options(1000, 800);
+    let (nodes, roots) = mixed_grid(120);
+    let doc = document(nodes, roots);
+    let mut engine = Engine::new();
+    engine.load_document(&doc).unwrap();
+    let scene = engine.compile_gpu(&opts).unwrap();
+    let cpu = engine.render(&opts).unwrap();
+
+    // Negative control: the historical batch admits whole-pixel rectangles
+    // only, so the same scene keeps the per-leaf mask and paint draws. The
+    // byte gate is new-vs-old on the same device; CPU bytes are reported for
+    // attribution, not gated (this grid includes translucent strokes whose
+    // GPU/CPU edge kernels already diverge on the historical path).
+    gpu.set_instanced_area_batch(false);
+    let old = gpu.render(&scene).unwrap();
+    gpu.set_instanced_area_batch(true);
+    let batched = gpu.render(&scene).unwrap();
+    let cpu_diff = |rgba: &[u8]| {
+        rgba.chunks_exact(4)
+            .zip(cpu.chunks_exact(4))
+            .filter(|(a, b)| a != b)
+            .count()
+    };
+    println!(
+        "120 mixed leaves: batched={} draws (cpu {}/800000 differ), old={} draws (cpu {}/800000 differ)",
+        batched.draw_calls,
+        cpu_diff(&batched.rgba),
+        old.draw_calls,
+        cpu_diff(&old.rgba),
+    );
+    assert_eq!(old.rgba, batched.rgba, "batched bytes must equal the old path");
+    assert!(
+        batched.draw_calls * 8 < old.draw_calls,
+        "batch should cut draws sharply: {} vs {}",
+        batched.draw_calls,
+        old.draw_calls
+    );
+    // Eight translucent strokes keep their historical draws; the remaining
+    // 112 leaves are one instanced MRT batch plus the seed/resolve passes.
+    assert!(batched.draw_calls < 250, "got {} draws", batched.draw_calls);
+}
+
+#[tokio::test]
+async fn clipped_fractional_rectangles_batch_with_identical_bytes() {
+    let mut gpu = NativeGpu::new(Backends::PRIMARY).await.unwrap();
+    let opts = options(400, 300);
+    let mut nodes = serde_json::Map::new();
+    let mut children = Vec::new();
+    for i in 0..8 {
+        let id = format!("c{i}");
+        // One leaf crosses the clip edge so the unrounded mask alpha multiply
+        // is exercised on partially covered pixels.
+        let x = 16. + i as f64 * 24.5;
+        nodes.insert(id.clone(), solid(&id, x, 20.25, 30., 40., "#336699"));
+        children.push(Value::String(id));
+    }
+    nodes.insert(
+        "frame".into(),
+        json!({"id":"frame","kind":"frame","clip":true,"transform":[1,0,0,1,10,10],
+            "width":220.,"height":120.,"fills":[],"children":children}),
+    );
+    let doc = document(nodes.into(), json!(["frame"]));
+    let mut engine = Engine::new();
+    engine.load_document(&doc).unwrap();
+    let scene = engine.compile_gpu(&opts).unwrap();
+    gpu.set_instanced_area_batch(false);
+    let old = gpu.render(&scene).unwrap();
+    gpu.set_instanced_area_batch(true);
+    let batched = gpu.render(&scene).unwrap();
+    let differ = old
+        .rgba
+        .chunks_exact(4)
+        .zip(batched.rgba.chunks_exact(4))
+        .filter(|(a, b)| a != b)
+        .count();
+    println!(
+        "8 clipped fractional leaves: batched={} draws, old={} draws, differ_px={differ}",
+        batched.draw_calls, old.draw_calls,
+    );
+    assert_eq!(differ, 0, "clipped batch differs on {differ} pixels");
+    assert!(batched.draw_calls < old.draw_calls);
 }
