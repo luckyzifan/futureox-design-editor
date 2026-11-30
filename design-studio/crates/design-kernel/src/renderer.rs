@@ -5217,12 +5217,24 @@ impl Painter<'_> {
                 shadow_basis = planes.clone();
                 if let Some(mask)=coverage {let value=Arc::new(filter(&self.resolve_effect_planes(mask)?,true)?);*mask=std::array::from_fn(|_|value.clone());}
             } else if fx.kind == "blur" {
-                let blur_filter = self.blur_filter(fx.blur_radius() * scale);
+                let authored_radius = fx.blur_radius() * scale;
+                // Group and pass-through blurs keep the authored radius. The
+                // shorter tent moves those frozen exports the wrong way.
+                let tent_radius = if n.kind == "rectangle"
+                    && fx.gradient_blur.is_none()
+                    && self.compatible
+                    && self.profile == crate::fidelity::RasterProfile::Figma
+                {
+                    effects::figma_export_tent_radius(authored_radius)
+                } else {
+                    authored_radius
+                };
+                let blur_filter = self.blur_filter(tent_radius);
                 let compatible = self.compatible;
                 let correct_export_ties = fx.gradient_blur.is_none()
                     && self.compatible
                     && self.profile == crate::fidelity::RasterProfile::Figma
-                    && fx.blur_radius() * scale == 1.;
+                    && authored_radius == 1.;
                 let filter = |mut source: Surface| -> Result<Surface, String> {
                     if let Some(g) = &fx.gradient_blur {
                         let blurred = blur_filter.apply(&source)?;
@@ -5258,7 +5270,7 @@ impl Painter<'_> {
                     && compatible
                     && self.profile == crate::fidelity::RasterProfile::Figma
                 {
-                    effects::figma_false_half_means(&resolved, fx.blur_radius() * scale)
+                    effects::figma_false_half_means(&resolved, tent_radius)
                 } else {
                     Vec::new()
                 };

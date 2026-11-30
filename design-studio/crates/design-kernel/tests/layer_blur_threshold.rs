@@ -174,13 +174,13 @@ fn issue_282_frozen_layer_blur_references_do_not_regress() {
         (
             "frontend/design-client/public/fidelity/blur-threshold-2026-10-08/cases.json",
             "BlurThreshold-0p5-4x",
-            1344,
-            2,
+            635,
+            1,
         ),
         (
             "frontend/design-client/public/fidelity/browser-2026-10-07/cases.json",
             "layer-blur",
-            1782,
+            1665,
             1,
         ),
         (
@@ -210,14 +210,14 @@ fn issue_282_frozen_layer_blur_references_do_not_regress() {
         (
             "frontend/design-client/public/fidelity/combined-2026-10-08/cases.json",
             "BlurQA-2p5",
-            214,
+            141,
             2,
         ),
         (
             "frontend/design-client/public/fidelity/combined-2026-10-08/cases.json",
             "BlurQA-4",
-            213,
-            2,
+            152,
+            1,
         ),
         (
             "frontend/design-client/public/fidelity/combined-2026-10-08/cases.json",
@@ -233,13 +233,14 @@ fn issue_282_frozen_layer_blur_references_do_not_regress() {
         ),
     ];
     // Issue #282 baselines. A case may not gain different pixels or max channel error.
-    // Five rows are lower than the previous lock because a false export half
-    // now follows the unrounded tent. The baselines stay the original issue counts.
+    // Rectangle layer blurs at device radius >= 4 use a tent 7/256 shorter.
+    // The baselines stay the original issue counts.
     let baselines = [
         99usize, 364, 704, 621, 454, 378, 896, 645, 865, 1344, 1782, 99, 57, 114, 212, 296, 213,
         361, 1079,
     ];
     let baseline_max = [2u8, 1, 1, 2, 1, 1, 1, 1, 1, 2, 1, 2, 1, 1, 1, 2, 2, 2, 1];
+    let mut report = Vec::new();
     for (index, (manifest, id, expect_pixels, expect_max)) in specs.iter().enumerate() {
         let cases: Vec<serde_json::Value> =
             serde_json::from_str(&std::fs::read_to_string(root.join(manifest)).unwrap()).unwrap();
@@ -256,14 +257,18 @@ fn issue_282_frozen_layer_blur_references_do_not_regress() {
         let actual = render_figma(case["document"].clone(), width, height, zoom, false);
         assert_eq!(actual.len(), expected.as_raw().len(), "{id}");
         let (pixels, max) = difference(&actual, expected.as_raw());
-        assert!(
-            pixels <= baselines[index] && max <= baseline_max[index],
-            "{id} regressed to {pixels}/{max} from {}/{}",
-            baselines[index],
-            baseline_max[index]
-        );
-        assert_eq!((pixels, max), (*expect_pixels, *expect_max), "{id}");
+        if pixels > baselines[index] || max > baseline_max[index] {
+            report.push(format!(
+                "{id} regressed to {pixels}/{max} from {}/{}",
+                baselines[index], baseline_max[index]
+            ));
+        } else if (pixels, max) != (*expect_pixels, *expect_max) {
+            report.push(format!(
+                "{id} moved {pixels}/{max}, lock was {expect_pixels}/{expect_max}"
+            ));
+        }
     }
+    assert!(report.is_empty(), "{}", report.join("\n"));
 }
 
 #[test]
@@ -534,4 +539,97 @@ fn odd_half_frame_clip_keeps_the_page_clear() {
         "blur was clipped away entirely: {inside:?}"
     );
     assert!(inside[0] > 0, "blur did not reach the bar: {inside:?}");
+}
+
+fn root_gap(document: serde_json::Value, png: &str) -> (usize, u8) {
+    let reference = image::open(
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../frontend/design-client/public/fidelity")
+            .join(png),
+    )
+    .unwrap()
+    .into_rgba8();
+    let actual = render_figma(document, reference.width(), reference.height(), 1., false);
+    difference(&actual, reference.as_raw())
+}
+
+#[test]
+fn root_blur_references_do_not_grow() {
+    let rectangle = json!({
+        "schemaVersion": 4, "id": "rect", "name": "rect",
+        "pages": [{"id": "p", "name": "p", "background": "#f5f5f5", "children": ["frame"]}],
+        "nodes": {
+            "frame": {"id": "frame", "kind": "frame", "width": 128, "height": 128, "clip": true,
+                "fills": [{"kind": "solid", "color": "#ffffff", "opacity": 1}],
+                "children": ["shape"]},
+            "shape": {"id": "shape", "kind": "rectangle", "width": 20.4, "height": 12.6,
+                "transform": [1, 0, 0, 1, 8.125, 8.125],
+                "fills": [{"kind": "solid", "color": "#000000", "opacity": 1}]}
+        }
+    });
+    assert_eq!(root_gap(rectangle, "rectangle.png"), (0, 0));
+
+    let group_blur = json!({
+        "schemaVersion": 4, "id": "gb", "name": "gb",
+        "pages": [{"id": "p", "name": "p", "background": "#f5f5f5", "children": ["frame"]}],
+        "nodes": {
+            "frame": {"id": "frame", "kind": "frame", "width": 128, "height": 128, "clip": true,
+                "fills": [{"kind": "solid", "color": "#ffffff", "opacity": 1}],
+                "children": ["group"]},
+            "group": {"id": "group", "kind": "group", "width": 60.4, "height": 60.6, "clip": false,
+                "transform": [1, 0, 0, 1, 8.125, 8.125],
+                "children": ["black", "blue"],
+                "effects": [{"kind": "blur", "radius": 4, "x": 0, "y": 4, "spread": 0,
+                    "color": "#000000", "opacity": 0.25}]},
+            "black": {"id": "black", "kind": "rectangle", "width": 60.4, "height": 60.6,
+                "fills": [{"kind": "solid", "color": "#000000", "opacity": 1}]},
+            "blue": {"id": "blue", "kind": "rectangle", "width": 60.4, "height": 60.6,
+                "fills": [{"kind": "solid", "color": "#4477dd", "opacity": 1}]}
+        }
+    });
+    assert_eq!(root_gap(group_blur, "group-blur.png"), (2423, 2));
+
+    let pass = json!({
+        "schemaVersion": 4, "id": "pt", "name": "pt",
+        "pages": [{"id": "p", "name": "p", "background": "#f5f5f5", "children": ["frame"]}],
+        "nodes": {
+            "frame": {"id": "frame", "kind": "frame", "width": 128, "height": 128, "clip": true,
+                "fills": [{"kind": "solid", "color": "#ffffff", "opacity": 1}],
+                "children": ["bg", "group"]},
+            "bg": {"id": "bg", "kind": "rectangle", "width": 128, "height": 128,
+                "fills": [{"kind": "solid", "color": "#80a0c0", "opacity": 1}]},
+            "group": {"id": "group", "kind": "group", "width": 96, "height": 96, "clip": false,
+                "blend": "pass-through", "opacity": 0.5,
+                "transform": [1, 0, 0, 1, 16, 16],
+                "children": ["a", "b"],
+                "effects": [{"kind": "blur", "radius": 4, "color": "#000000"}]},
+            "a": {"id": "a", "kind": "rectangle", "width": 64, "height": 64, "blend": "multiply",
+                "fills": [{"kind": "solid", "color": "#cc8040", "opacity": 1}]},
+            "b": {"id": "b", "kind": "rectangle", "width": 64, "height": 64, "blend": "screen",
+                "transform": [1, 0, 0, 1, 32, 32],
+                "fills": [{"kind": "solid", "color": "#4080cc", "opacity": 1}]}
+        }
+    });
+    assert_eq!(root_gap(pass, "pass-through-blur.png"), (3535, 2));
+
+    let mut radii = json!({
+        "schemaVersion": 4, "id": "radii", "name": "radii",
+        "pages": [{"id": "p", "name": "p", "background": "#f5f5f5", "children": ["frame"]}],
+        "nodes": {
+            "frame": {"id": "frame", "kind": "frame", "width": 512, "height": 128, "clip": true,
+                "fills": [{"kind": "solid", "color": "#ffffff", "opacity": 1}],
+                "children": ["r1", "r2", "r8", "r16"]}
+        }
+    });
+    for (i, radius) in [1., 2., 8., 16.].into_iter().enumerate() {
+        let id = ["r1", "r2", "r8", "r16"][i];
+        radii["nodes"][id] = json!({
+            "id": id, "kind": "rectangle", "width": 64, "height": 48,
+            "transform": [1, 0, 0, 1, 32 + 128 * i, 32],
+            "fills": [{"kind": "solid", "color": "#000000", "opacity": 1}],
+            "effects": [{"kind": "blur", "radius": radius, "x": 0, "y": 0, "spread": 0,
+                "color": "#172033", "opacity": 0.25}]
+        });
+    }
+    assert_eq!(root_gap(radii, "blur-radii.png"), (11238, 2));
 }

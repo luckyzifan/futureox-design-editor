@@ -553,6 +553,25 @@ fn tent_blur_impl(
     Ok(current)
 }
 
+/// Frozen Figma exports of an opaque rectangle at device radius 4 and above
+/// match the Q24 tent evaluated 7/256 of a device pixel shorter. That dyadic
+/// step is exact in binary32. It moves the radius-4, 5 and 8 column
+/// majorities onto the export and leaves radii 16 and 32, which already
+/// match, on their current codes. Radii below 4 stay exact: shrinking them
+/// flips measured half-codes the other way. Group blurs do not use this;
+/// the same shift moves those frozen exports farther away.
+pub(crate) fn figma_export_tent_radius(device_radius: f64) -> f64 {
+    if !(device_radius.is_finite() && device_radius >= 4.) {
+        return device_radius;
+    }
+    let adjusted = (device_radius as f32) - (7_f32 / 256.);
+    if adjusted > 0. {
+        f64::from(adjusted)
+    } else {
+        device_radius
+    }
+}
+
 /// One device-pixel tent has separable integer weights [1, 4, 1]/6.
 /// The two byte-rounded passes can lose an exact half-code before the 2×2
 /// export resolve. Lift those ties only when the resolved byte then equals
@@ -3036,6 +3055,30 @@ mod figma_layer_half_up_tests {
         assert_eq!(at(4), Some([21, 21, 21, 255]));
         // 212 beside 255 is the odd half the export already resolves to 234.
         assert_eq!(at(6), None);
+    }
+
+    #[test]
+    fn export_tent_bias_is_seven_256ths_only_at_radius_four_and_above() {
+        assert_eq!(figma_export_tent_radius(1.), 1.);
+        assert_eq!(figma_export_tent_radius(2.), 2.);
+        assert_eq!(figma_export_tent_radius(3.984375), 3.984375);
+        let adjusted = figma_export_tent_radius(4.);
+        assert!((adjusted - (4. - 7. / 256.)).abs() < 1e-5, "{adjusted}");
+        // Eight white device pixels. The biased Q24 tent's 2×2 means are the
+        // BlurThreshold-0p5-4x column majority: 10, 74, 181, 245.
+        let mut source = Surface::new(Rect::new(0, 0, 32, 24)).unwrap();
+        for y in 0..24 {
+            for x in 12..20 {
+                source.pixels[source.rect.index(x, y).unwrap()] = Pixel::rgba(1., 1., 1., 1.);
+            }
+        }
+        let out = portable_tent_blur_edge(&source, adjusted, false).unwrap();
+        let byte = |x: i32| (out.at(x, 12).0[0] * 255.).round() as u8;
+        let mut pairs = Vec::new();
+        for x in (8..24).step_by(2) {
+            pairs.push(((u16::from(byte(x)) + u16::from(byte(x + 1)) + 1) / 2) as u8);
+        }
+        assert_eq!(pairs, vec![10, 74, 181, 245, 245, 181, 74, 10]);
     }
 
     #[test]

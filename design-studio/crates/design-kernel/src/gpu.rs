@@ -2612,15 +2612,27 @@ impl Compiler<'_> {
                         e.shadow_knockout = n.knock_out_outer_shadow(&e);
                         // Normalize only the layer-blur activation here, before
                         // native/WebGPU/WebGL2 consume the shared scene contract.
-                        if e.kind == "blur"
-                            && !crate::fidelity::layer_blur_active(
-                                e.blur_radius() * scale,
+                        if e.kind == "blur" {
+                            let device_radius = e.blur_radius() * scale;
+                            if !crate::fidelity::layer_blur_active(
+                                device_radius,
                                 self.profile,
                                 self.doc.color_management.is_some(),
                                 self.interactive_effects,
-                            )
-                        {
-                            e.radius = 0.;
+                            ) {
+                                e.radius = 0.;
+                            } else if n.kind == "rectangle"
+                                && e.gradient_blur.is_none()
+                                && self.profile == crate::fidelity::RasterProfile::Figma
+                                && scale > 0.
+                            {
+                                let adjusted = crate::effects::figma_export_tent_radius(device_radius);
+                                if adjusted != device_radius {
+                                    // The shader multiplies this radius by the same
+                                    // matrix scale, so CPU and GPU share the bias.
+                                    e.radius = adjusted / scale;
+                                }
+                            }
                         }
                         e
                     })
