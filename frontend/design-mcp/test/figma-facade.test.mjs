@@ -388,14 +388,91 @@ test('get_variable_defs requires a node and attributes installed libraries', asy
   assert.equal((await api.callTool('get_variable_defs', { fileKey: FILE_KEY })).error.code, 'invalid_params')
   assert.equal((await api.callTool('get_variable_defs', { fileKey: FILE_KEY, nodeId: '2:2', clientFrameworks: ['react'] })).error.code, 'invalid_params')
   const defs = ok(await api.callTool('get_variable_defs', { fileKey: FILE_KEY, nodeId: '2:2' }))
+  assert.equal(defs.result.format, 'futureox.variable-defs.v1')
+  assert.equal(defs.result.teamLibraries, false)
   assert.deepEqual(defs.result.variables.map(item => item.id), [`${libraryId}/brand`, 'palette', 'literal'])
   assert.deepEqual(defs.result.styles.map(item => item.id), ['body'])
   assert.equal(defs.result.variables[0].libraryKey, libraryId)
   assert.equal(defs.result.variables[0].libraryName, 'Brand kit')
-  assert.equal(defs.result.variables[1].libraryKey, 'local-document')
-  assert.deepEqual(defs.result.libraries.map(library => library.key).sort(), [libraryId, 'local-document'].sort())
+  assert.equal(defs.result.variables[1].libraryKey, undefined)
+  assert.deepEqual(defs.result.libraries, [{ key: libraryId, name: 'Brand kit' }])
   assert.equal(defs.result.librarySupport, undefined)
+  assert.equal(defs.result.variables[0].resolvedValue, undefined)
+  assert.equal(calls.filter(call => call.method === 'variable.resolve').length, 0)
   assert.ok(calls.filter(call => call.method !== 'document.get' && call.method !== 'page.list' && call.method !== 'node.find').every(call => call.documentId === 'doc-1' && call.session === 3 && call.expectedRevision === 4))
+})
+
+test('get_variable_defs reads instance overrides, page layers, and resolved literals', async () => {
+  const libraryId = '11111111-1111-4111-8111-111111111111'
+  const variables = [
+    { id: `${libraryId}/brand`, name: 'Brand', collection: 'theme', kind: 'color', values: { Light: { alias: 'literal' } } },
+    { id: 'literal', name: 'Literal', collection: 'theme', kind: 'color', values: { Light: '#112233' } },
+    { id: 'gap', name: 'Gap', collection: 'theme', kind: 'number', values: { Light: 12 } },
+  ]
+  const styles = [{ id: `${libraryId}/fill`, name: 'Kit fill', kind: 'paint' }, { id: 'other', name: 'Other', kind: 'text' }]
+  const { api, calls } = facade({
+    'node.find': () => ({ nodes: [{ id: '2:2', kind: 'instance' }], total: 1, nextCursor: null }),
+    'node.get': () => ({ node: { id: '2:2', instance: { componentId: 'main', overrides: { child: { bindings: { width: `${libraryId}/brand` }, styleRefs: { fills: `${libraryId}/fill` } } } } } }),
+    'document.get': () => ({ designSystem: { libraries: { [libraryId]: { name: 'Brand kit' } } } }),
+    'variable.list': () => variables,
+    'style.list': () => styles,
+    'variable.resolve': request => ({ value: request.params.variableId.endsWith('/brand') ? '#112233' : 12, modes: { theme: 'Light' } }),
+  }, { methods: [...METHODS, 'variable.resolve'] })
+  const defs = ok(await api.callTool('get_variable_defs', { fileKey: FILE_KEY, nodeId: '2:2' }))
+  assert.deepEqual(defs.result.variables.map(item => item.id), [`${libraryId}/brand`, 'literal'])
+  assert.deepEqual(defs.result.styles.map(item => item.id), [`${libraryId}/fill`])
+  assert.equal(defs.result.variables[0].libraryKey, libraryId)
+  assert.equal(defs.result.styles[0].libraryName, 'Brand kit')
+  assert.equal(defs.result.variables[0].resolvedValue, '#112233')
+  assert.equal(defs.result.variables[0].resolvedMode, 'Light')
+  assert.equal(defs.result.libraries.length, 1)
+  assert.equal(calls.filter(call => call.method === 'variable.resolve').length, 1)
+  const page = facade({
+    'node.find': request => request.params.pageId === 'page-1'
+      ? { nodes: [{ id: '2:2' }, { id: '2:3' }], total: 2, nextCursor: null }
+      : { nodes: [], total: 0, nextCursor: null },
+    'node.get': request => {
+      if (request.params.id === 'page-1') throw new Error('page id must not be read as a layer')
+      return { node: { id: request.params.id, parentId: 'page-1', bindings: request.params.id === '2:2' ? { fill: 'literal' } : {} }, parentId: 'page-1' }
+    },
+    'variable.list': () => variables,
+    'style.list': () => styles,
+    'variable.resolve': () => ({ value: '#112233', modes: { theme: 'Light' } }),
+  }, { methods: [...METHODS, 'variable.resolve'] })
+  const pages = ok(await page.api.callTool('get_variable_defs', { fileKey: FILE_KEY, nodeId: '0:1' }))
+  assert.deepEqual(pages.result.variables.map(item => item.id), ['literal'])
+  assert.equal(pages.result.variables[0].resolvedValue, '#112233')
+  assert.equal(page.calls.some(call => call.method === 'node.get' && call.params.id === 'page-1'), false)
+  assert.equal(page.calls.filter(call => call.method === 'variable.resolve').length, 1)
+  const siblings = facade({
+    'node.find': () => ({ nodes: [{ id: '2:2' }, { id: '2:3' }, { id: '2:4' }], total: 3, nextCursor: null }),
+    'node.get': request => ({ node: { id: request.params.id, bindings: { fill: 'literal' } }, parentId: 'frame' }),
+    'variable.list': () => variables,
+    'style.list': () => [],
+    'variable.resolve': () => ({ value: '#112233', modes: { theme: 'Light' }, revision: 4 }),
+  }, { methods: [...METHODS, 'variable.resolve'] })
+  const siblingResult = ok(await siblings.api.callTool('get_variable_defs', { fileKey: FILE_KEY, nodeId: '2:2' }))
+  assert.equal(siblingResult.result.variables[0].resolvedValue, '#112233')
+  assert.equal(siblings.calls.filter(call => call.method === 'variable.resolve').length, 1)
+  const instances = facade({
+    'node.find': () => ({ nodes: [{ id: '2:2' }, { id: '2:3' }], total: 2, nextCursor: null }),
+    'node.get': request => ({ node: { id: request.params.id, instance: { componentId: 'main', overrides: { child: { bindings: { width: 'literal' } } } } } }),
+    'variable.list': () => variables,
+    'style.list': () => [],
+    'variable.resolve': () => ({ value: '#112233', modes: { theme: 'Light' } }),
+  }, { methods: [...METHODS, 'variable.resolve'] })
+  const shared = ok(await instances.api.callTool('get_variable_defs', { fileKey: FILE_KEY, nodeId: '2:2' }))
+  assert.equal(shared.result.variables.find(item => item.id === 'literal').resolvedValue, '#112233')
+  assert.equal(shared.result.variables.find(item => item.id === 'literal').resolvedValues, undefined)
+  assert.equal(instances.calls.filter(call => call.method === 'variable.resolve').length, 2)
+  const stale = facade({
+    'node.find': () => ({ nodes: [{ id: '2:2' }], total: 1, nextCursor: null }),
+    'node.get': () => ({ node: { id: '2:2', bindings: { fill: 'literal' } } }),
+    'variable.list': () => variables,
+    'style.list': () => [],
+    'variable.resolve': () => ({ value: '#112233', modes: { theme: 'Light' }, revision: 9 }),
+  }, { methods: [...METHODS, 'variable.resolve'] })
+  assert.equal((await stale.api.callTool('get_variable_defs', { fileKey: FILE_KEY, nodeId: '2:2' })).error.code, 'stale_revision')
 })
 
 test('use_figma requires plugin code and does not eval it in this process', async () => {
