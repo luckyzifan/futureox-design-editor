@@ -1,6 +1,9 @@
-import { expect, test } from 'vitest'
-import { PageResidencyCache, selectBoundedPageResidents } from './page-residency-cache'
-import { estimatedTileResidencyBytes, type ResidentTile } from './page-memory-policy'
+import { expect, test, vi } from 'vitest'
+import { PageResidencyCache, prioritizePageResidents, selectBoundedPageResidents, type PageResidentCandidate } from './page-residency-cache'
+import { BitmapRetirement } from './bitmap-retirement'
+import { estimatedTileResidencyBytes, PAGE_MEMORY_POLICIES, type ResidentTile } from './page-memory-policy'
+import { Editor } from '../engine'
+import { blank } from '../model'
 
 test('A → B → A takes exact resident objects, without cloning pixels or history', () => {
   const cache = new PageResidencyCache<object>(100), document = {}
@@ -104,9 +107,11 @@ test('selectBoundedPageResidents preserves displayed viewport and overview when 
   const cache = new PageResidencyCache<(typeof candidates)[number]>(limit, 8, () => {}, estimatedTileResidencyBytes)
   const doc = {}
   cache.synchronize(doc, 'scope:1')
-  // Unbounded admission rejects the entire outgoing page when history pushes total above 96 MiB.
-  expect(cache.store('V20000', candidates, estimatedTileResidencyBytes(candidates))).toBe(false)
-  expect(cache.size).toBe(0)
+  // Priority-trimmed store retains the leading prefix up to 96 MiB instead of rejecting the entire page.
+  expect(cache.store('V20000', candidates, estimatedTileResidencyBytes(candidates))).toBe(true)
+  expect(cache.size).toBe(1)
+  expect(cache.bytes).toBe(96 * MiB)
+  expect(cache.take('V20000', false)).toHaveLength(96)
 
   const selected = selectBoundedPageResidents(
     candidates,
@@ -178,4 +183,211 @@ test('selectBoundedPageResidents matches exact residency accounting with shared 
   expect(estimatedTileResidencyBytes(selected)).toBe(96 * MiB)
   expect(selected.slice(0, 32)).toEqual(pinned)
   expect(selected[32]).toBe(large[2499])
+})
+
+test('prioritizePageResidents + PageResidencyCache trim >96 MiB multi-zoom history by strict priority, retire bitmaps once, and hit on A → B → A', () => {
+  const MiB = 1024 * 1024
+  const limit = PAGE_MEMORY_POLICIES.balanced.inactiveBytes // 96 MiB
+  const makeBitmap = () => ({ close: vi.fn() }) as unknown as ImageBitmap
+  const sharedBitmap = makeBitmap()
+  let nextGpuTile = 1
+  const makeTile = (
+    key: string,
+    x: number,
+    y: number,
+    zoom: number,
+    extra: Partial<PageResidentCandidate> = {},
+  ): PageResidentCandidate => ({
+    key,
+    x,
+    y,
+    width: 512,
+    height: 512,
+    zoom,
+    gpuTile: nextGpuTile++,
+    bytes: new Uint8Array(0),
+    bitmap: makeBitmap(),
+    ...extra,
+  }) // 1 MiB per distinct gpuTile
+
+  // Outgoing viewport at panoramic zoom = 0.2 (world viewport [0,0,6400,4100], renderScale = 0.4 at DPR=2)
+  const scale = 0.4
+  const viewport = { x: 0, y: 0, width: 6400, height: 4100 }
+
+  // 1) Historical high-zoom tiles rendered earlier (70 MiB across zoom=2 and zoom=8)
+  const oldZoom2 = Array.from({ length: 35 }, (_, i) => makeTile(`z2:${i}`, i * 512, 0, 2))
+  const oldZoom8 = Array.from({ length: 35 }, (_, i) => makeTile(`z8:${i}`, i * 512, 0, 8))
+  // Give one stale tile a shared bitmap also used by a displayed tile to verify safe non-closure.
+  oldZoom2[0].bitmap = sharedBitmap
+
+  // 2) Coarse / overview fallback tiles (8 overview + 6 coarse LOD = 14 MiB)
+  const overviewTiles = Array.from({ length: 8 }, (_, i) =>
+    makeTile(`ov:${i}`, i * 512, 0, 0.1, { overview: true }))
+  const coarseTiles = Array.from({ length: 6 }, (_, i) =>
+    makeTile(`lod:${i}`, i * 512, 0, 0.2, { lod: true }))
+
+  // 3) Same-zoom near-viewport prefetch ring tiles (16 MiB: 8 closer ring-1 along x=2600, 8 farther ring-2 along x=3112)
+  const farRing = Array.from({ length: 8 }, (_, i) =>
+    makeTile(`rim2:${i}`, 3112, i * 160, scale, { prefetch: true }))
+  const nearRing = Array.from({ length: 8 }, (_, i) =>
+    makeTile(`rim1:${i}`, 2600, i * 160, scale, { prefetch: true }))
+
+  // 4) Currently displayed visible frame residents at scale=0.4 (20 MiB)
+  const displayed = Array.from({ length: 20 }, (_, i) =>
+    makeTile(`disp:${i}`, (i % 5) * 512, Math.floor(i / 5) * 512, scale))
+  displayed[0].bitmap = sharedBitmap
+
+  // Also include a transient viewportPreview tile (should be lowest priority)
+  const previewTile = makeTile('vp-preview', 0, 0, scale, { viewportPreview: true })
+
+  // Deliberately place displayed/nearRing earlier in insertion order and stale zooms last (MRU)
+  // to prove visual priority beats raw insertion order. Total = 20 + 16 + 14 + 70 + 1 = 121 MiB > 96 MiB.
+  const rawTileRef = [
+    ...displayed,
+    ...farRing,
+    ...nearRing,
+    ...overviewTiles,
+    ...coarseTiles,
+    previewTile,
+    ...oldZoom2,
+    ...oldZoom8,
+  ]
+  expect(estimatedTileResidencyBytes(rawTileRef)).toBe(121 * MiB)
+
+  const bitmapRetirement = new BitmapRetirement()
+  const activeSurvivors: PageResidentCandidate[] = []
+  const cache = new PageResidencyCache<PageResidentCandidate>(
+    limit,
+    PAGE_MEMORY_POLICIES.balanced.maxPages,
+    tile => bitmapRetirement.retire([tile], [...activeSurvivors, ...cache.values()]),
+    estimatedTileResidencyBytes,
+  )
+  const doc = { id: 'doc-1506' }
+  cache.synchronize(doc, 'scope:webgpu')
+
+  // Order candidates by priority (pass Infinity first so PageResidencyCache.store itself also proves greedy trimming)
+  const prioritizedAll = prioritizePageResidents({
+    candidates: rawTileRef,
+    displayed,
+    viewport,
+    scale,
+    byteLimit: Number.MAX_SAFE_INTEGER,
+  })
+  // Tier 1: displayed -> Tier 2: same-zoom onscreen/nearRing before farRing -> Tier 3: overview + coarse -> Tier 4: MRU stale zooms
+  expect(prioritizedAll.slice(0, 20)).toEqual(displayed)
+  expect(prioritizedAll.slice(20, 28)).toEqual(nearRing)
+  expect(prioritizedAll.slice(28, 36)).toEqual(farRing)
+  expect(prioritizedAll.slice(36, 44)).toEqual(overviewTiles)
+  expect(prioritizedAll.slice(44, 50).every(tile => coarseTiles.includes(tile))).toBe(true)
+
+  // Switch A -> B: store prioritized list (> 96 MiB) into PageResidencyCache
+  expect(cache.store('page-A', prioritizedAll, estimatedTileResidencyBytes(prioritizedAll))).toBe(true)
+  expect(cache.bytes).toBe(96 * MiB)
+
+  // Page B stores a lightweight 4 MiB viewport; multi-page budget evicts oldest if total > 96 MiB,
+  // or with 92 MiB on A + 4 MiB on B fits both pages simultaneously!
+  const boundedA = prioritizePageResidents({
+    candidates: rawTileRef,
+    displayed,
+    viewport,
+    scale,
+    byteLimit: 92 * MiB,
+  })
+  expect(cache.store('page-A', boundedA, estimatedTileResidencyBytes(boundedA))).toBe(true)
+  const pageBTiles = Array.from({ length: 4 }, (_, i) => makeTile(`b:${i}`, i * 512, 0, 1))
+  expect(cache.store('page-B', pageBTiles, estimatedTileResidencyBytes(pageBTiles))).toBe(true)
+  expect(cache.size).toBe(2)
+  expect(cache.bytes).toBe(96 * MiB)
+
+  // Switch B -> A: take('page-A') hits immediately!
+  const restoredA = cache.take('page-A')
+  expect(restoredA).toBeDefined()
+  expect(cache.hits).toBe(1)
+  expect(displayed.every(tile => restoredA!.includes(tile))).toBe(true)
+  expect(nearRing.every(tile => restoredA!.includes(tile))).toBe(true)
+  expect(farRing.every(tile => restoredA!.includes(tile))).toBe(true)
+  expect(overviewTiles.every(tile => restoredA!.includes(tile))).toBe(true)
+  expect(coarseTiles.every(tile => restoredA!.includes(tile))).toBe(true)
+
+  // Oldest zoom=2 history tiles were trimmed and retired; sharedBitmap stayed open because displayed[0] still owns it!
+  expect(restoredA).not.toContain(oldZoom2[0])
+  expect(restoredA).not.toContain(oldZoom2[1])
+  expect((oldZoom2[1].bitmap as undefined)).toBeUndefined()
+  expect((sharedBitmap.close as ReturnType<typeof vi.fn>)).not.toHaveBeenCalled()
+})
+
+test('Editor.switchPage maintains per-page independent view cameras (pageViews) and resets on new document load', () => {
+  const docA = blank('Doc A')
+  const pageB = blank('Page B').pages[0]
+  const pageC = blank('Page C').pages[0]
+  docA.pages.push(pageB, pageC)
+  const pageAId = docA.pages[0].id
+
+  const editor = new Editor(docA)
+  try {
+    const initialRevision = editor.state.version
+    const initialSession = editor.sessionGeneration
+    const snapshotBefore = editor.snapshot().doc
+
+    // Pan & zoom Page A to panoramic 0.19x
+    const viewA = { x: -1240.5, y: 310.25, zoom: 0.19 }
+    editor.set({ view: viewA })
+    expect(editor.state.view).toEqual(viewA)
+    expect(editor.pageView(pageAId)).toEqual(viewA)
+
+    // Switch A -> B (first visit to B): does NOT inherit A's 0.19x panoramic camera!
+    expect(editor.pageView(pageB.id)).toBeUndefined()
+    expect(editor.switchPage(pageB.id)).toBe(true)
+    expect(editor.state.page).toBe(pageB.id)
+    expect(editor.state.view).toEqual({ x: 40, y: 40, zoom: 1 })
+
+    // Zoom Page B to 16x detail
+    const viewB = { x: -8400, y: -4200, zoom: 16 }
+    editor.set({ view: viewB })
+
+    // Switch B -> C (first visit to C): default camera { x: 40, y: 40, zoom: 1 }
+    expect(editor.switchPage(pageC.id)).toBe(true)
+    expect(editor.state.view).toEqual({ x: 40, y: 40, zoom: 1 })
+
+    // Switch C -> A -> B: each page restores its exact independent camera!
+    expect(editor.switchPage(pageAId)).toBe(true)
+    expect(editor.state.view).toEqual(viewA)
+    expect(editor.switchPage(pageB.id)).toBe(true)
+    expect(editor.state.view).toEqual(viewB)
+
+    // Document witness, revision, session, and undo/redo history remain untouched!
+    expect(editor.snapshot().doc).toBe(snapshotBefore)
+    expect(editor.state.version).toBe(initialRevision)
+    expect(editor.sessionGeneration).toBe(initialSession)
+    expect(editor.canUndo).toBe(false)
+    expect(editor.canRedo).toBe(false)
+
+    // Scales beyond 64 pages in a session without evicting Page A's camera
+    const manyDoc = blank('Many Pages')
+    for (let i = 1; i < 80; i++) {
+      const p = blank(`P${i}`).pages[0]
+      manyDoc.pages.push(p)
+    }
+    expect(editor.load(manyDoc)).toBe(true)
+    // Loading a different document resets previous document's pageViews
+    expect(editor.pageView(pageAId)).toBeUndefined()
+    const firstMany = manyDoc.pages[0].id
+    editor.set({ view: { x: -500, y: -600, zoom: 0.25 } })
+    for (let i = 1; i < 80; i++) {
+      expect(editor.switchPage(manyDoc.pages[i].id)).toBe(true)
+      editor.set({ view: { x: i * 10, y: i * 5, zoom: 1 + (i % 4) } })
+    }
+    expect(editor.switchPage(firstMany)).toBe(true)
+    expect(editor.state.view).toEqual({ x: -500, y: -600, zoom: 0.25 })
+    expect(editor.switchPage(manyDoc.pages[42].id)).toBe(true)
+    expect(editor.state.view).toEqual({ x: 420, y: 210, zoom: 1 + (42 % 4) })
+
+    // Reloading the same document ID without preserveView resets session pageViews
+    expect(editor.load(manyDoc, false)).toBe(true)
+    expect(editor.state.view).toEqual({ x: 40, y: 40, zoom: 1 })
+    expect(editor.switchPage(manyDoc.pages[42].id)).toBe(true)
+    expect(editor.state.view).toEqual({ x: 40, y: 40, zoom: 1 })
+  } finally {
+    editor.dispose()
+  }
 })

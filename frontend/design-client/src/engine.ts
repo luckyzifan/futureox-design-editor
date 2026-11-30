@@ -347,6 +347,15 @@ export class Editor {
     sourceSession?: number
   } | null = null
   private readonly cameraState = new CameraState(undefined, () => interfacePreference.getSnapshot().rememberViewport)
+  private readonly pageViews = new Map<string, View>()
+  private pageViewsScope = ''
+  private currentPageViewsScope(docId = this.state.doc.id) { return `${this.sessionEpoch}:${docId}` }
+  /** Session-scoped per-page camera (Figma parity). Returns a defensive copy. */
+  pageView(pageId: string): View | undefined {
+    if (this.pageViewsScope !== this.currentPageViewsScope() || !this.state.doc.pages.some(p => p.id === pageId)) return undefined
+    const saved = this.pageViews.get(pageId)
+    return saved ? { ...saved } : undefined
+  }
   private releaseCameraLifecycle: (() => void) | undefined
   restoredCamera = false
   private saveCamera = () => {
@@ -391,6 +400,8 @@ export class Editor {
       renamingLayer: null,
       version: 0,
     }
+    this.pageViewsScope = this.currentPageViewsScope(doc.id)
+    this.pageViews.set(this.state.page, { ...this.state.view })
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function' &&
         typeof window.removeEventListener === 'function') {
       const remove = window.removeEventListener.bind(window)
@@ -602,14 +613,29 @@ export class Editor {
     const navigationChanged = (patch.page !== undefined && patch.page !== this.state.page) ||
       (patch.doc !== undefined && patch.doc.id !== this.state.doc.id)
     if (navigationChanged) {
-      this.cameraState.remember(this.state.doc.id, this.state.page, this.temporaryZoom?.view ?? this.effectiveView())
+      const outgoing = this.temporaryZoom?.view ?? this.effectiveView()
+      this.cameraState.remember(this.state.doc.id, this.state.page, outgoing)
+      const targetDoc = patch.doc || this.state.doc
+      const targetScope = this.currentPageViewsScope(targetDoc.id)
+      if (this.pageViewsScope !== targetScope) {
+        this.pageViews.clear()
+        this.pageViewsScope = targetScope
+      } else {
+        const normalizedOutgoing = savedCamera(outgoing) ?? this.state.view
+        this.pageViews.set(this.state.page, { ...normalizedOutgoing })
+      }
       this.temporaryZoom = null
       this.discardPendingView()
       if (patch.view === undefined) {
-        const doc = patch.doc || this.state.doc
+        const doc = targetDoc
         const page = patch.page || this.state.page
-        const saved = this.cameraState.recall(doc.id, doc.pages.map(p => p.id), page, interfacePreference.getSnapshot().rememberViewport)
-        patch = { ...patch, view: saved?.view || { x: 40, y: 40, zoom: 1 } }
+        const sessionView = this.pageViewsScope === targetScope && doc.pages.some(p => p.id === page)
+          ? this.pageViews.get(page) : undefined
+        const saved = sessionView ? { view: sessionView }
+          : interfacePreference.getSnapshot().rememberViewport
+            ? this.cameraState.recall(doc.id, doc.pages.map(p => p.id), page, true)
+            : undefined
+        patch = { ...patch, view: saved?.view ? { ...saved.view } : { x: 40, y: 40, zoom: 1 } }
       }
     }
     if (this.temporaryZoom && this.temporaryZoom.session !== this.sessionGeneration) this.temporaryZoom = null
@@ -643,8 +669,20 @@ export class Editor {
     if (next.doc !== this.state.doc || next.version !== this.state.version)
       forgetPreparedDocumentEncoding(this.state.doc)
     this.state = next
-    if (patch.view !== undefined || navigationChanged)
-      this.cameraState.remember(next.doc.id, next.page, this.temporaryZoom?.view ?? next.view)
+    const nextScope = this.currentPageViewsScope(next.doc.id)
+    if (nextScope !== this.pageViewsScope) {
+      this.pageViews.clear()
+      this.pageViewsScope = nextScope
+    } else if (patch.doc !== undefined) {
+      const validPages = new Set(next.doc.pages.map(p => p.id))
+      for (const id of this.pageViews.keys()) if (!validPages.has(id)) this.pageViews.delete(id)
+    }
+    if (patch.view !== undefined || navigationChanged) {
+      const activeView = this.temporaryZoom?.view ?? next.view
+      const normalizedActive = savedCamera(activeView) ?? next.view
+      this.pageViews.set(next.page, { ...normalizedActive })
+      this.cameraState.remember(next.doc.id, next.page, activeView)
+    }
     if (patch.view !== undefined) this.publishCamera()
     // Notification callbacks do not inherit the internal preview capability.
     const propertyWrite = this.propertyPreviewWrite
@@ -1483,6 +1521,11 @@ export class Editor {
     this.historyCore?.free()
     this.historyCore = null
     this.transaction = null
+    if (preserveView && previous.doc.id === doc.id) {
+      this.pageViewsScope = this.currentPageViewsScope(doc.id)
+    } else {
+      this.pageViews.clear()
+    }
     this.set({
       doc,
       page: tabPage ?? visiblePage(saved?.pageId) ?? (preserveView ? visiblePage(previous.page) : undefined)
@@ -2154,7 +2197,22 @@ export class Editor {
     // or remove the target. Never carry the old navigation across that boundary.
     if (!ownsDocument() || !this.state.doc.pages.some(value => value.id === page)) { action.result(ActionOutcome.cancelled, ActionReason.superseded); return false }
     this.repeatedDuplicate = null
-    this.set({ page, selection: [], editingVertex: null })
+    if (page !== this.state.page) {
+      const outgoing = savedCamera(this.temporaryZoom?.view ?? this.effectiveView()) ?? this.state.view
+      const scope = this.currentPageViewsScope()
+      if (this.pageViewsScope !== scope) {
+        this.pageViews.clear()
+        this.pageViewsScope = scope
+      }
+      this.pageViews.set(this.state.page, { ...outgoing })
+      const restored = this.pageViews.get(page) ??
+        (interfacePreference.getSnapshot().rememberViewport
+          ? this.cameraState.recall(this.state.doc.id, this.state.doc.pages.map(p => p.id), page, true)?.view
+          : undefined)
+      this.set({ page, selection: [], editingVertex: null, view: restored ? { ...restored } : { x: 40, y: 40, zoom: 1 } })
+    } else {
+      this.set({ page, selection: [], editingVertex: null })
+    }
     return ownsDocument() && this.state.page === page
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
     finally { action.finish() }
