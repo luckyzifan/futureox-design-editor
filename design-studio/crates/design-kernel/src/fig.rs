@@ -433,28 +433,27 @@ fn zlib_inflate(raw: &[u8]) -> Result<Vec<u8>, Error> {
         .map_err(|e| Error::Io(format!("inflate: {e:?}")))
 }
 
-/// Decompress a `.fig` message chunk with a hard output ceiling (the zlib
-/// path has always been capped; ruzstd <0.9.1 plus an unbounded read was the
-/// RUSTSEC-2026-0344 decompression-bomb window). The decoder writes into a
-/// caller-sized buffer, so a tiny input can never allocate past the cap.
-fn zstd_decompress(raw: &[u8]) -> Result<Vec<u8>, Error> {
-    use ruzstd::decoding::FrameDecoder;
-    const LIMIT: usize = 256 << 20;
-    let mut decoder = FrameDecoder::new();
-    let mut capacity = 1usize << 20;
-    loop {
-        let mut out = vec![0u8; capacity];
-        match decoder.decode_all(raw, &mut out) {
-            Ok(written) => {
-                out.truncate(written);
-                return Ok(out);
-            }
-            Err(ruzstd::decoding::errors::FrameDecoderError::TargetTooSmall) if capacity < LIMIT => {
-                capacity = (capacity * 2).min(LIMIT);
-            }
-            Err(e) => return Err(Error::Io(format!("zstd: {e}"))),
-        }
+/// Decompress a `.fig` message chunk in a single streaming pass with a hard
+/// output ceiling (`RUSTSEC-2026-0344` decompression-bomb guard). Unlike the
+/// previous doubling retry loop, multi-megabyte frames decode once without
+/// re-decoding from byte 0 or zero-filling intermediate buffers.
+fn zstd_decompress_bounded(mut raw: &[u8], limit: usize) -> Result<Vec<u8>, Error> {
+    use std::io::Read;
+    let decoder = ruzstd::decoding::StreamingDecoder::new(&mut raw)
+        .map_err(|e| Error::Io(format!("zstd: {e}")))?;
+    let mut out = Vec::new();
+    decoder
+        .take((limit as u64).saturating_add(1))
+        .read_to_end(&mut out)
+        .map_err(|e| Error::Io(format!("zstd: {e}")))?;
+    if out.len() > limit {
+        return Err(Error::Io(format!("zstd: frame exceeds {limit} byte limit")));
     }
+    Ok(out)
+}
+
+fn zstd_decompress(raw: &[u8]) -> Result<Vec<u8>, Error> {
+    zstd_decompress_bounded(raw, 256 << 20)
 }
 
 // ---------------------------------------------------------------------------
@@ -6637,6 +6636,33 @@ mod tests {
             assert!(
                 notes.contains("property assignment fig-1-8"),
                 "unknown assignments are reported, not a whole-file reject: {notes}"
+            );
+        }
+
+        #[test]
+        fn streaming_zstd_decodes_single_pass_and_enforces_hard_limit() {
+            // Build a minimal valid uncompressed-block zstd frame (RFC 8878):
+            // magic (4B) + Frame_Header_Descriptor (0x20: Single_Segment_Flag=1, FCS_Field_Size=0 -> 1B FCS)
+            // + Frame_Content_Size (1B) + Block_Header (3B LE: Last_Block=1 | Block_Type=0 Raw | Size<<3) + payload.
+            let payload = b"Futureox-Zstd-Streaming-Test-Payload!";
+            let mut frame = vec![0x28, 0xB5, 0x2F, 0xFD, 0x20, payload.len() as u8];
+            let block_header = ((payload.len() as u32) << 3) | 1;
+            frame.extend_from_slice(&block_header.to_le_bytes()[..3]);
+            frame.extend_from_slice(payload);
+
+            let decoded = super::super::zstd_decompress_bounded(&frame, 64).unwrap();
+            assert_eq!(decoded, payload);
+
+            let err = super::super::zstd_decompress_bounded(&frame, 16).unwrap_err();
+            assert!(format!("{err:?}").contains("exceeds 16 byte limit"));
+        }
+
+        #[test]
+        fn default_compact_node_vectors_shrink_cold_node_fields_to_pointer_size() {
+            assert_eq!(
+                std::mem::size_of::<crate::scene::ColdNodeVec<crate::scene::RulerGuide>>(),
+                std::mem::size_of::<usize>(),
+                "ColdNodeVec should be pointer-sized via thin-vec by default"
             );
         }
     }

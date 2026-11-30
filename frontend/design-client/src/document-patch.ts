@@ -257,14 +257,14 @@ export function nodeFromKernel(n: DesignNode): DesignNode {
       if (result === n) result = { ...n }
       delete result[key]
     }
-  if (n.fills.some(paint => paint.image === null)) {
+  if (n.fills?.some(paint => paint.image === null)) {
     if (result === n) result = { ...n }
     result.fills = n.fills.map(paint => {
       if (paint.image !== null) return paint
       const copy = { ...paint }; delete copy.image; return copy
     })
   }
-  if (n.strokes.some(stroke => stroke.paint.image === null)) {
+  if (n.strokes?.some(stroke => stroke.paint.image === null)) {
     if (result === n) result = { ...n }
     result.strokes = n.strokes.map(stroke => {
       if (stroke.paint.image !== null) return stroke

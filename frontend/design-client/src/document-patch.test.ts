@@ -99,3 +99,16 @@ test('unknown branches, overlong chains and oversized witnesses fall back to com
   expect(scans).toBe(1)
   expect(oversizedPatch).toEqual(fullDiff(initial, replacement))
 })
+
+test('minimal kernel documents omitting empty fills or strokes diff and apply without crashing', () => {
+  const before = fixture(1)
+  const minimalNode = { ...before.nodes.n0 } as Record<string, unknown>
+  delete minimalNode.fills
+  delete minimalNode.strokes
+  const after = { ...before, nodes: { n0: minimalNode as unknown as DesignDocument['nodes'][string] } }
+  const patch = documentPatch(before, after)
+  expect(patch.nodes.n0).toBeDefined()
+  const applied = applyDocumentPatch(before, patch)
+  expect(applied.nodes.n0.fills).toBeUndefined()
+  expect(applied.nodes.n0.strokes).toBeUndefined()
+})

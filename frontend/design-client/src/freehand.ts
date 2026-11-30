@@ -1,4 +1,4 @@
-import { freehand_json } from './generated/design-kernel/design_kernel'
+import * as kernelModule from './generated/design-kernel/design_kernel'
 import { applyDrawBrushStyle, type DrawBrushStyle } from './draw-brush-style'
 import {
   node,
@@ -49,8 +49,73 @@ export type FittedStroke = {
   dotPressure: number | null
   inputSamples: number
 }
+let scratchSamples = new Float64Array(768)
+
+function unpackFittedStroke(words: Float64Array): FittedStroke {
+  const origin = { x: words[0], y: words[1] }
+  const width = words[2]
+  const height = words[3]
+  const dotPressure = Number.isNaN(words[4]) ? null : words[4]
+  const inputSamples = words[5]
+  const edgeCount = words[6]
+  const wpCount = words[7]
+  if (edgeCount === 0) {
+    return {
+      network: { vertices: [], edges: [], fillRule: 'nonzero' },
+      widthProfile: [],
+      origin,
+      width,
+      height,
+      dotPressure,
+      inputSamples,
+    }
+  }
+  const vertices: Network['vertices'] = new Array(edgeCount + 1)
+  const edges: Network['edges'] = new Array(edgeCount)
+  vertices[0] = { id: 'v0', x: words[8], y: words[9] }
+  let at = 10
+  for (let i = 0; i < edgeCount; i++) {
+    const toId = `v${i + 1}`
+    const c1 = { x: words[at], y: words[at + 1] }
+    const c2 = { x: words[at + 2], y: words[at + 3] }
+    vertices[i + 1] = { id: toId, x: words[at + 4], y: words[at + 5] }
+    edges[i] = { id: `e${i}`, from: `v${i}`, to: toId, c1, c2 }
+    at += 6
+  }
+  const widthProfile: WidthPoint[] = new Array(wpCount)
+  for (let i = 0; i < wpCount; i++) {
+    widthProfile[i] = { position: words[at], left: words[at + 1], right: words[at + 2] }
+    at += 3
+  }
+  return {
+    network: { vertices, edges, fillRule: 'nonzero' },
+    widthProfile,
+    origin,
+    width,
+    height,
+    dotPressure,
+    inputSamples,
+  }
+}
+
 export function fitFreehand(samples: FreehandSample[], tolerance: number): FittedStroke {
-  return JSON.parse(freehand_json(JSON.stringify({ samples, tolerance, pressureTolerance: 0.015 })))
+  const packedFn = (kernelModule as { freehand_packed?: (triples: Float64Array, tolerance: number, pressureTolerance: number) => Float64Array }).freehand_packed
+  if (typeof packedFn === 'function') {
+    if (!samples.length) throw new Error('Invalid freehand samples or fitting tolerance')
+    const needed = samples.length * 3
+    if (scratchSamples.length < needed) {
+      scratchSamples = new Float64Array(Math.max(needed, scratchSamples.length * 2))
+    }
+    const view = scratchSamples.subarray(0, needed)
+    for (let i = 0; i < samples.length; i++) {
+      const s = samples[i], base = i * 3
+      view[base] = s.x
+      view[base + 1] = s.y
+      view[base + 2] = s.pressure
+    }
+    return unpackFittedStroke(packedFn(view, tolerance, 0.015))
+  }
+  return JSON.parse(kernelModule.freehand_json(JSON.stringify({ samples, tolerance, pressureTolerance: 0.015 })))
 }
 function pencilEnds(
   tool: FreehandTool | undefined,

@@ -9,7 +9,7 @@ license.workspace = true
 crate-type = ["rlib", "cdylib"]
 
 [features]
-default = []
+default = ["compact-node-vectors"]
 native-sonic-json = ["dep:sonic-rs"]
 compact-node-vectors = ["dep:thin-vec"]
 mapped-source-snapshot = ["dep:rkyv", "dep:memmap2"]

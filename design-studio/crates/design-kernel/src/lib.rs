@@ -778,6 +778,15 @@ mod wasm {
         freehand::fit_json(json).map_err(|e| JsValue::from_str(&e))
     }
     #[wasm_bindgen]
+    pub fn freehand_packed(
+        triples: &[f64],
+        tolerance: f64,
+        pressure_tolerance: f64,
+    ) -> Result<Vec<f64>, JsValue> {
+        freehand::fit_packed(triples, tolerance, pressure_tolerance)
+            .map_err(|e| JsValue::from_str(&e))
+    }
+    #[wasm_bindgen]
     pub fn stroke_geometry_json(json: &str) -> Result<String, JsValue> {
         stroke_geometry(json).map_err(|e| JsValue::from_str(&e))
     }
