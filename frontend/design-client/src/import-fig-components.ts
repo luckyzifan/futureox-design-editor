@@ -2,7 +2,7 @@ import type { ComponentProperty, DesignDocument, Effect, Paint, Stroke } from '.
 import { defaultLayout, defaultSizing, defaultTextStyle, validNodeTransform } from './model'
 import type { FigReceipts } from './import-fig-nodes'
 import { figExportSettings } from './import-fig-properties'
-import { figBindingAccepts, figCollectionModes, figReferenceGuid, figVariableKind } from './import-fig-document'
+import { figBindingAccepts, figCollectionModes, figConsumptionFieldName, figReferenceGuid, figVariableKind } from './import-fig-document'
 import { applyFigTextLayout, figInstanceTextFace, figTextCase, type FigInstanceTextLayout } from './import-fig-text'
 const guid = (g: any): string => typeof g === 'string' ? g : g ? `${g.sessionID}:${g.localID}` : ''
 function literal(kind: ComponentProperty['kind'], value: any, ids: Map<string,string>): string | boolean {
@@ -770,7 +770,7 @@ function consumptionPaths(field: string, fields: Record<string, unknown>, target
 function bindConsumption(entries: any[], prefix: string, fields: Record<string, unknown>, target: { kind?: string; strokes?: unknown[]; layout?: unknown; textStyle?: unknown; sizing?: unknown; variableModes?: Record<string, string> } | undefined, variables: ReturnType<typeof variableCatalog>, bindings: Record<string, string>, warnings?: { add(message: string): unknown }) {
   const ordered = [...entries].sort((left, right) => Number(left?.variableField !== 'CORNER_RADIUS') - Number(right?.variableField !== 'CORNER_RADIUS'))
   for(const entry of ordered) {
-    const field = String(entry?.variableField || '')
+    const field = figConsumptionFieldName(entry)
     if(!field || field === 'MISSING') {
       if(entry?.nodeField !== undefined) warnings?.add(`FIG 实例覆盖 ${prefix}.nodeField.${entry.nodeField} 暂不能执行，消费表已保留`)
       continue

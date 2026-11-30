@@ -247,6 +247,17 @@ function variableColor(color: any): string | undefined {
   return `color(srgb ${r} ${g} ${b} / ${a})`
 }
 
+/** `nodeField` 42 is `NodeChange.textData` in the kiwi schemas shipped with
+ * local `.fig` files (version 20 through 106). `MISSING` leaves that ordinal
+ * as the only name of the text binding. */
+export function figConsumptionFieldName(entry: FigRecord | undefined): string {
+  const named = String(entry?.variableField || '')
+  if (named && named !== 'MISSING') return named
+  const nodeField = entry?.nodeField
+  if (nodeField === 42 || nodeField === '42' || nodeField === 'TEXT_DATA') return 'TEXT_DATA'
+  return named === 'MISSING' ? named : ''
+}
+
 const VARIABLE_FIELDS: Record<string, string> = {
   WIDTH: 'width', HEIGHT: 'height', OPACITY: 'opacity', VISIBLE: 'visible',
   TEXT_DATA: 'text', CHARACTERS: 'text', FONT_SIZE: 'fontSize',
@@ -500,9 +511,10 @@ export function importFigVariableNodes(doc: DesignDocument, records: Map<string,
           const value = data?.value
           // parameterConsumptionMap also stores component-property refs.
           if (data?.dataType === 'PROP_REF' || value?.propRefValue || (!strict && !value)) continue
-          const path = VARIABLE_FIELDS[String(entry?.variableField || '')]
+          const fieldName = figConsumptionFieldName(entry)
+          const path = VARIABLE_FIELDS[fieldName]
           if (!path) {
-            if (entry?.variableField) unsupportedField = true
+            if (fieldName) unsupportedField = true
             continue
           }
           if (seen.has(path)) continue

@@ -150,6 +150,55 @@ test('guid and parameter-map number text stay live through edits, undo and reope
   expect(editor.state.doc.nodes[byGuid.id].variableModes).toEqual({ qa: 'Mode 2' })
 })
 
+test('text named only by the textData ordinal stays live through a mode switch', () => {
+  const doc = blank('Variables')
+  doc.schemaVersion = 4
+  const label = node('text', 0, 0, 40, 20)
+  label.name = 'Gap label'
+  label.text = '73'
+  doc.nodes = { [label.id]: label }
+  doc.pages[0].children = [label.id]
+  const records = new Map<string, Record<string, unknown>>([
+    ['1:3', { type: 'VARIABLE_SET', name: 'QA', key: 'qa', variableSetModes: [
+      { name: 'Mode 1', id: { sessionID: 9, localID: 1 } },
+      { name: 'Mode 2', id: { sessionID: 9, localID: 2 } },
+    ] }],
+    ['1:4', { type: 'VARIABLE', name: 'Gap QA 2', key: 'gap', variableResolvedType: 'FLOAT', variableSetID: { assetRef: { key: 'qa' } },
+      variableDataValues: { entries: [
+        { modeID: { sessionID: 9, localID: 1 }, variableData: { value: { floatValue: 42.5 } } },
+        { modeID: { sessionID: 9, localID: 2 }, variableData: { value: { floatValue: 73 } } },
+      ] } }],
+    ['ordinal', { type: 'TEXT', variableConsumptionMap: { entries: [{
+      nodeField: 42,
+      variableData: { dataType: 'ALIAS', resolvedDataType: 'FLOAT', value: { alias: { guid: { sessionID: 1, localID: 4 } } } },
+    }] }, variableModeBySetMap: { entries: [{ variableSetID: { assetRef: { key: 'qa' } }, variableModeID: { sessionID: 9, localID: 2 } }] } }],
+    ['missing', { type: 'TEXT', variableConsumptionMap: { entries: [{
+      nodeField: 42, variableField: 'MISSING',
+      variableData: { dataType: 'ALIAS', resolvedDataType: 'FLOAT', value: { alias: { guid: { sessionID: 1, localID: 4 } } } },
+    }] } }],
+  ])
+  const missing = node('text', 0, 30, 40, 20)
+  missing.text = '73'
+  doc.nodes[missing.id] = missing
+  doc.pages[0].children.push(missing.id)
+  importFigVariableNodes(doc, records, new Map([['ordinal', label.id], ['missing', missing.id]]))
+  expect(label.bindings?.text).toBe('1:4')
+  expect(missing.bindings?.text).toBe('1:4')
+  expect(doc.designSystem?.sketchContainers?.figDocument).toBeUndefined()
+  const editor = new Editor(doc)
+  editors.push(editor)
+  expect(editor.state.doc.nodes[label.id].text).toBe('73')
+  editor.change('切回继承模式', draft => { setNodeVariableMode(draft, label.id, 'qa') })
+  expect(editor.state.doc.nodes[label.id].text).toBe('42.50')
+  expect(editor.state.doc.nodes[label.id].bindings?.text).toBe('1:4')
+  editor.change('改 Mode 1 数值', draft => { draft.designSystem!.variables['1:4'].values['Mode 1'] = 18 })
+  expect(editor.state.doc.nodes[label.id].text).toBe('18')
+  editor.undo()
+  expect(editor.state.doc.nodes[label.id].text).toBe('42.50')
+  editor.undo()
+  expect(editor.state.doc.nodes[label.id].text).toBe('73')
+})
+
 test('number text and stroke color follow mode changes, undo and save', async () => {
   storageBoundary()
   const { doc, frame, label } = imported()

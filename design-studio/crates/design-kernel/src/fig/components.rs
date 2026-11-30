@@ -388,7 +388,7 @@ fn bind_consumption_entries(
     // A uniform corner radius fills every corner; a later per-corner entry replaces one.
     ordered.sort_by_key(|entry| u8::from(str_of(entry, "variableField") != Some("CORNER_RADIUS")));
     for entry in ordered {
-        let field = str_of(entry, "variableField").unwrap_or("");
+        let field = super::document::consumption_field_name(entry);
         if field.is_empty() || field == "MISSING" {
             if let Some(node_field) = entry.get("nodeField") {
                 unsupported.insert(format!("{prefix}.nodeField.{node_field}"));
