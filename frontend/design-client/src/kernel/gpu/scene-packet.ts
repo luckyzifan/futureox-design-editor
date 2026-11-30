@@ -2,7 +2,7 @@ import type { GpuNode, GpuScene } from './types'
 import { bindScenePlan, type NativeScenePlan } from './scene-index'
 import { decodeFrameValue } from './frame-wire'
 import { bindSourceIdentity, bindSourcePrograms } from './source-identity'
-import { FrameResources, frameResource, type FrameResource, type ResourceLease } from './frame-resources'
+import { FrameResources, equalBytes, frameResource, type FrameResource, type ResourceLease } from './frame-resources'
 import {segmentedWitness,type CompilationWitness} from '../compilation-witness'
 import { inflateScenePacket } from './lz4-block.mjs'
 const decoded=new WeakMap<Uint8Array,GpuScene>()
@@ -10,13 +10,27 @@ const witnesses=new WeakMap<Uint8Array,CompilationWitness>()
 const byteEstimates = new WeakMap<Uint8Array, number>()
 const transportStats = new WeakMap<Uint8Array, PacketTransportStats>()
 const FGSC = 0x43534746
+const LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1
 
-function expandU16Curves(bytes: Uint8Array, offset: number, words: number) {
+export function expandU16Curves(bytes: Uint8Array, offset: number, words: number, out?: Float32Array): Float32Array {
   if (offset < 0 || words < 0 || offset + words * 2 > bytes.byteLength) throw Error('Truncated packed curves')
-  const view = new DataView(bytes.buffer, bytes.byteOffset + offset, words * 2)
-  const out = new Float32Array(words)
-  for (let i = 0; i < words; i++) out[i] = view.getUint16(i * 2, true)
-  return out
+  const target = out ?? new Float32Array(words)
+  if (target.length < words) throw Error('Truncated packed curves')
+  const byteStart = bytes.byteOffset + offset
+  if (LITTLE_ENDIAN && (byteStart & 1) === 0) {
+    const src = new Uint16Array(bytes.buffer, byteStart, words)
+    for (let i = 0; i < words; i++) target[i] = src[i]
+    return target
+  }
+  if (LITTLE_ENDIAN) {
+    for (let i = 0, at = offset; i < words; i++, at += 2) {
+      target[i] = bytes[at] | (bytes[at + 1] << 8)
+    }
+    return target
+  }
+  const view = new DataView(bytes.buffer, byteStart, words * 2)
+  for (let i = 0; i < words; i++) target[i] = view.getUint16(i * 2, true)
+  return target
 }
 
 function readLaneDirectory(bytes: Uint8Array, offset: number) {
@@ -31,38 +45,135 @@ function readLaneDirectory(bytes: Uint8Array, offset: number) {
   return { size: 4 + count * 8, ranges }
 }
 
-function unlaneUnplane(bytes: Uint8Array) {
-  if (bytes.byteLength % 2 !== 0) throw Error('Invalid packed curve lane')
-  const words = bytes.byteLength / 2
-  const laned = new Uint16Array(words)
-  for (let index = 0; index < words; index++) laned[index] = bytes[index] | (bytes[words + index] << 8)
-  const out = new Uint8Array(bytes.byteLength)
-  const view = new DataView(out.buffer)
+function unlaneUnplaneInto(src: Uint8Array, dst: Uint8Array) {
+  if (src.byteLength % 2 !== 0 || dst.byteLength !== src.byteLength) throw Error('Invalid packed curve lane')
+  const words = src.byteLength >>> 1
   const groups = Math.floor(words / 12)
-  for (let index = 0; index < groups * 12; index++) {
-    const lane = index % 12
-    const group = Math.floor(index / 12)
-    view.setUint16(index * 2, laned[lane * groups + group], true)
+  const g1 = groups, g2 = groups * 2, g3 = groups * 3, g4 = groups * 4, g5 = groups * 5
+  const g6 = groups * 6, g7 = groups * 7, g8 = groups * 8, g9 = groups * 9, g10 = groups * 10, g11 = groups * 11
+  if (LITTLE_ENDIAN && (dst.byteOffset & 1) === 0) {
+    const out = new Uint16Array(dst.buffer, dst.byteOffset, words)
+    let outAt = 0
+    for (let group = 0; group < groups; group++, outAt += 12) {
+      const hi = words + group
+      out[outAt] = src[group] | (src[hi] << 8)
+      out[outAt + 1] = src[g1 + group] | (src[g1 + hi] << 8)
+      out[outAt + 2] = src[g2 + group] | (src[g2 + hi] << 8)
+      out[outAt + 3] = src[g3 + group] | (src[g3 + hi] << 8)
+      out[outAt + 4] = src[g4 + group] | (src[g4 + hi] << 8)
+      out[outAt + 5] = src[g5 + group] | (src[g5 + hi] << 8)
+      out[outAt + 6] = src[g6 + group] | (src[g6 + hi] << 8)
+      out[outAt + 7] = src[g7 + group] | (src[g7 + hi] << 8)
+      out[outAt + 8] = src[g8 + group] | (src[g8 + hi] << 8)
+      out[outAt + 9] = src[g9 + group] | (src[g9 + hi] << 8)
+      out[outAt + 10] = src[g10 + group] | (src[g10 + hi] << 8)
+      out[outAt + 11] = src[g11 + group] | (src[g11 + hi] << 8)
+    }
+    for (let index = groups * 12; index < words; index++) {
+      out[index] = src[index] | (src[words + index] << 8)
+    }
+    return
   }
-  for (let tail = 0; tail < words % 12; tail++) {
-    const index = groups * 12 + tail
-    view.setUint16(index * 2, laned[index], true)
+  const view = new DataView(dst.buffer, dst.byteOffset, dst.byteLength)
+  let outByte = 0
+  for (let group = 0; group < groups; group++, outByte += 24) {
+    const hi = words + group
+    view.setUint16(outByte, src[group] | (src[hi] << 8), true)
+    view.setUint16(outByte + 2, src[g1 + group] | (src[g1 + hi] << 8), true)
+    view.setUint16(outByte + 4, src[g2 + group] | (src[g2 + hi] << 8), true)
+    view.setUint16(outByte + 6, src[g3 + group] | (src[g3 + hi] << 8), true)
+    view.setUint16(outByte + 8, src[g4 + group] | (src[g4 + hi] << 8), true)
+    view.setUint16(outByte + 10, src[g5 + group] | (src[g5 + hi] << 8), true)
+    view.setUint16(outByte + 12, src[g6 + group] | (src[g6 + hi] << 8), true)
+    view.setUint16(outByte + 14, src[g7 + group] | (src[g7 + hi] << 8), true)
+    view.setUint16(outByte + 16, src[g8 + group] | (src[g8 + hi] << 8), true)
+    view.setUint16(outByte + 18, src[g9 + group] | (src[g9 + hi] << 8), true)
+    view.setUint16(outByte + 20, src[g10 + group] | (src[g10 + hi] << 8), true)
+    view.setUint16(outByte + 22, src[g11 + group] | (src[g11 + hi] << 8), true)
+  }
+  for (let index = groups * 12; index < words; index++) {
+    view.setUint16(index * 2, src[index] | (src[words + index] << 8), true)
+  }
+}
+
+export function restoreLaneRanges(bytes: Uint8Array, ranges: ReadonlyArray<readonly [number, number]>): Uint8Array {
+  if (!ranges.length) return bytes
+  let next = 0
+  for (let i = 0; i < ranges.length; i++) {
+    const [start, len] = ranges[i]
+    const end = start + len
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(len) || start < next || len <= 0 || end * 2 > bytes.byteLength)
+      throw Error('Invalid packed curve lane')
+    next = end
+  }
+  const out = bytes.slice()
+  for (let i = 0; i < ranges.length; i++) {
+    const [start, len] = ranges[i]
+    const byteStart = start * 2
+    const byteEnd = (start + len) * 2
+    unlaneUnplaneInto(bytes.subarray(byteStart, byteEnd), out.subarray(byteStart, byteEnd))
   }
   return out
 }
 
-function restoreLaneRanges(bytes: Uint8Array, ranges: Array<[number, number]>) {
-  if (!ranges.length) return bytes
-  const out = bytes.slice()
-  const saved = bytes.slice()
+function unlaneUnplaneToF32(src: Uint8Array, target: Float32Array, targetOffset: number) {
+  const words = src.byteLength >>> 1
+  const groups = Math.floor(words / 12)
+  const g1 = groups, g2 = groups * 2, g3 = groups * 3, g4 = groups * 4, g5 = groups * 5
+  const g6 = groups * 6, g7 = groups * 7, g8 = groups * 8, g9 = groups * 9, g10 = groups * 10, g11 = groups * 11
+  let outAt = targetOffset
+  for (let group = 0; group < groups; group++, outAt += 12) {
+    const hi = words + group
+    target[outAt] = src[group] | (src[hi] << 8)
+    target[outAt + 1] = src[g1 + group] | (src[g1 + hi] << 8)
+    target[outAt + 2] = src[g2 + group] | (src[g2 + hi] << 8)
+    target[outAt + 3] = src[g3 + group] | (src[g3 + hi] << 8)
+    target[outAt + 4] = src[g4 + group] | (src[g4 + hi] << 8)
+    target[outAt + 5] = src[g5 + group] | (src[g5 + hi] << 8)
+    target[outAt + 6] = src[g6 + group] | (src[g6 + hi] << 8)
+    target[outAt + 7] = src[g7 + group] | (src[g7 + hi] << 8)
+    target[outAt + 8] = src[g8 + group] | (src[g8 + hi] << 8)
+    target[outAt + 9] = src[g9 + group] | (src[g9 + hi] << 8)
+    target[outAt + 10] = src[g10 + group] | (src[g10 + hi] << 8)
+    target[outAt + 11] = src[g11 + group] | (src[g11 + hi] << 8)
+  }
+  for (let index = groups * 12; index < words; index++) {
+    target[targetOffset + index] = src[index] | (src[words + index] << 8)
+  }
+}
+
+export function expandPackedU16Curves(
+  bytes: Uint8Array,
+  offset: number,
+  words: number,
+  ranges: ReadonlyArray<readonly [number, number]>,
+  out?: Float32Array,
+): Float32Array {
+  if (offset < 0 || words < 0 || offset + words * 2 > bytes.byteLength) throw Error('Truncated packed curves')
+  if (!ranges.length) return expandU16Curves(bytes, offset, words, out)
   let next = 0
-  for (const [start, len] of ranges) {
+  for (let i = 0; i < ranges.length; i++) {
+    const [start, len] = ranges[i]
     const end = start + len
-    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(len) || start < next || len <= 0 || end * 2 > saved.byteLength) throw Error('Invalid packed curve lane')
-    out.set(unlaneUnplane(saved.subarray(start * 2, end * 2)), start * 2)
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(len) || start < next || len <= 0 || end > words)
+      throw Error('Invalid packed curve lane')
     next = end
   }
-  return out
+  const target = out ?? new Float32Array(words)
+  if (target.length < words) throw Error('Truncated packed curves')
+  let cursor = 0
+  for (let i = 0; i < ranges.length; i++) {
+    const [start, len] = ranges[i]
+    if (start > cursor) {
+      expandU16Curves(bytes, offset + cursor * 2, start - cursor, target.subarray(cursor, start))
+    }
+    unlaneUnplaneToF32(bytes.subarray(offset + start * 2, offset + (start + len) * 2), target, start)
+    cursor = start + len
+  }
+  if (cursor < words) {
+    expandU16Curves(bytes, offset + cursor * 2, words - cursor, target.subarray(cursor, words))
+  }
+  return target
 }
 
 /** `FGCU` is the u16 form of curve words that were exact integers in `0..=65535`.
@@ -84,8 +195,7 @@ function expandCurveResource(data: Uint8Array): Uint8Array {
   const padded = (need + 3) & ~3
   if (!Number.isSafeInteger(count) || count > 8_000_000 || data.byteLength !== padded) throw Error('Invalid packed curve program')
   for (let i = need; i < padded; i++) if (data[i] !== 0) throw Error('Invalid packed curve program')
-  const payload = restoreLaneRanges(data.subarray(payloadAt, payloadAt + count * 2), ranges)
-  const floats = expandU16Curves(payload, 0, count)
+  const floats = expandPackedU16Curves(data, payloadAt, count, ranges)
   return new Uint8Array(floats.buffer, floats.byteOffset, floats.byteLength)
 }
 const wireCurveBytes = new WeakMap<Uint8Array, number>()
@@ -144,7 +254,8 @@ export class CompiledScenePacket {
 export type ScenePacket = Uint8Array | CompiledScenePacket
 function immutable<T>(value:T):T {
   if(value&&typeof value==='object'&&!Object.isFrozen(value)) {
-    for(const child of Object.values(value))immutable(child)
+    if(Array.isArray(value)){for(let i=0;i<value.length;i++)immutable(value[i])}
+    else{for(const key in value)if(Object.hasOwn(value,key))immutable((value as Record<string,unknown>)[key])}
     Object.freeze(value)
   }
   return value
@@ -192,7 +303,7 @@ export function decodeScenePacket(input:ScenePacket,store?:FrameResources,lease?
     if (kind === 4 && curveResources === undefined) throw Error('Curve program without an arena')
     const prior=priorResources?.get(id)
     if(prior){
-      if(prior.kind!==kind||prior.data.length!==data.length||!prior.data.every((v,i)=>v===data[i]))throw Error('Frame resource identity changed')
+      if(prior.kind!==kind||!equalBytes(prior.data,data))throw Error('Frame resource identity changed')
       incoming.set(id,prior)
     }else incoming.set(id,frameResource(id,kind,data))
   }
@@ -228,10 +339,11 @@ export function decodeScenePacket(input:ScenePacket,store?:FrameResources,lease?
     }else{
       const fills=raw.fills.map(image),strokes=raw.strokes.map(s=>({...s,paint:image(s.paint)})),replay=raw.textureReplay&&{...raw.textureReplay,paint:image(raw.textureReplay.paint)}
       node=immutable({...raw,fills,strokes,...(replay?{textureReplay:replay}:{})})
+      entry.node=new WeakRef(node)
     }
-    entry.node=new WeakRef(node)
     bindSourceIdentity(node,resourceScope,entry.value.sourceIdentity)
-    Object.defineProperty(nodes,id,{value:node,writable:true,enumerable:true,configurable:true})
+    if(id==='__proto__')Object.defineProperty(nodes,id,{value:node,writable:true,enumerable:true,configurable:true})
+    else nodes[id]=node
   }
   Object.freeze(nodes)
   // One independent program allocation replaces the old eager full-geometry
@@ -242,9 +354,13 @@ let geometry: Uint8Array<ArrayBuffer>, curveWords = nc, curveBytes = 0
     if (version === 2 || version === 3) {
       geometry = new Uint8Array((nv + nc) * 4)
       geometry.set(bytes.subarray(start, start + nv * 4))
-      const inlineBytes = restoreLaneRanges(bytes.subarray(start + nv * 4, start + nv * 4 + nc * 2), inlineLanes)
-      const inline = expandU16Curves(inlineBytes, 0, nc)
-      geometry.set(new Uint8Array(inline.buffer, inline.byteOffset, inline.byteLength), nv * 4)
+      expandPackedU16Curves(
+        bytes,
+        start + nv * 4,
+        nc,
+        inlineLanes,
+        new Float32Array(geometry.buffer, geometry.byteOffset + nv * 4, nc),
+      )
     } else geometry = bytes.slice(start, start + nv * 4 + inlineWire)
   } else {
     const { words, ids } = curveResources
