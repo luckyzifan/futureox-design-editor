@@ -15,7 +15,7 @@ export { fileKeyForDocument, metadataXml, normalizeNodeId as normalizeFigmaNodeI
  * These names are not added to the shared Design API registry. Every call is
  * translated into that API. This module does not store a document, eval plugin
  * code, or claim Figma account, library, or pixel parity. */
-export const FIGMA_MCP_INSTRUCTIONS = 'Futureox Design Figma-shaped MCP facade for the document whose desktop automation bridge is enabled. Tools call the existing Design API; this server applies document/session/revision fences itself. Loopback Streamable HTTP supports POST JSON-RPC, one GET text/event-stream per session, Mcp-Session-Id, MCP-Protocol-Version, and DELETE. The MCP endpoint and temporary asset URLs both require Authorization: Bearer; asset ids are unguessable and expire. fileKey selects the open document. get_metadata speaks Figma node ids, lists pages when nodeId is omitted or unknown, and has no cursor. get_design_context returns React and Tailwind. get_screenshot returns a PNG URL (inline PNG only when enableBase64Response is true) and separates rendered size from natural size. get_variable_defs requires a node and returns the variables and styles used on it, including ones installed from a library. download_assets returns temporary URLs for up to 20 nodes in png, jpg, svg, or pdf, plus original uploaded images. use_figma runs JavaScript with the figma global on the editor Plugin API host. loadAllPagesAsync, setPluginData, and createImageAsync are unsupported. This process does not eval plugin source. upload_assets imports inline SVG or raster assets in one batch.apply because no upload-URL endpoint exists locally; a revision conflict commits none of that call. get_selection and open_document are Futureox extension tools, labeled [Futureox extension] and listed by default. Set FUTUREOX_FIGMA_STRICT_TOOLS=1 to omit those two from tools/list; calls stay available. Cancellation cannot undo a committed edit.'
+export const FIGMA_MCP_INSTRUCTIONS = 'Futureox Design Figma-shaped MCP facade for the document whose desktop automation bridge is enabled. Tools call the existing Design API; this server applies document/session/revision fences itself. Loopback Streamable HTTP supports POST JSON-RPC, one GET text/event-stream per session, Mcp-Session-Id, MCP-Protocol-Version, and DELETE. The MCP endpoint and temporary asset URLs both require Authorization: Bearer; asset ids are unguessable and expire. fileKey selects the open document. get_metadata speaks Figma node ids, lists pages when nodeId is omitted or unknown, and has no cursor. get_design_context returns React and Tailwind. get_screenshot returns a PNG URL (inline PNG only when enableBase64Response is true). width and height are the rendered PNG; original_width and original_height are the node bounds. contentsOnly defaults to false and includes overlapping page content inside those bounds; true renders the node alone. Those pixels are the local product CPU export, not a window, the GPU canvas, or a Figma cloud render. get_variable_defs requires a node and returns the variables and styles used on it, including ones installed from a library. download_assets returns temporary URLs for up to 20 nodes in png, jpg, svg, or pdf, plus original uploaded images. use_figma runs JavaScript with the figma global on the editor Plugin API host. loadAllPagesAsync, setPluginData, and createImageAsync are unsupported. This process does not eval plugin source. upload_assets imports inline SVG or raster assets in one batch.apply because no upload-URL endpoint exists locally; a revision conflict commits none of that call. get_selection and open_document are Futureox extension tools, labeled [Futureox extension] and listed by default. Set FUTUREOX_FIGMA_STRICT_TOOLS=1 to omit those two from tools/list; calls stay available. Cancellation cannot undo a committed edit.'
 export const FIGMA_ASSET_LIMIT = 20
 export const FIGMA_EXTENSION_TOOLS = Object.freeze(['get_selection', 'open_document'])
 export const FUTUREOX_FIGMA_STRICT_TOOLS_ENV = 'FUTUREOX_FIGMA_STRICT_TOOLS'
@@ -48,7 +48,7 @@ export const FIGMA_MCP_GAPS = Object.freeze([
   { id: 'use_figma_plugin_javascript', tool: 'use_figma', status: 'local', detail: 'Requires fileKey, code, and description. code runs on the editor QuickJS Plugin API host with the figma global. loadAllPagesAsync, setPluginData, and createImageAsync return unsupported_api. The MCP process does not eval the source. There is no operations array.' },
   { id: 'download_assets_urls_pdf_raw', tool: 'download_assets', status: 'local', detail: 'Requires fileKey and nodeId. Up to 20 nodes, comma-separated. defaultFormat is png, jpg, svg, or pdf. defaultScale is 0.01 to 4. Each call returns temporary bearer-protected URLs for the renders and for up to 20 original JPEG, PNG, GIF, or WebP fills, with rawImagesTruncated. 1x renders without export settings are capped at 4096 px.' },
   { id: 'design_context_not_react', tool: 'get_design_context', status: 'local', detail: 'Requires fileKey and nodeId. Returns React and Tailwind. clientFrameworks filters Code Connect labels; omitting it uses the stored Dev Mode mappings. disableCodeConnect, excludeScreenshot, forceCode, and skillNames are accepted. A screenshot is included unless excludeScreenshot is true.' },
-  { id: 'screenshot_is_cpu_export', tool: 'get_screenshot', status: 'local', detail: 'Requires fileKey and a Figma node id. PNG only. maxDimension defaults to 1024 and caps at 65536. The default result is a temporary URL and curl instructions; enableBase64Response includes the PNG. renderedSize and naturalSize are separate. Pixels are the product CPU export of the node.' },
+  { id: 'screenshot_is_cpu_export', tool: 'get_screenshot', status: 'local', detail: 'Requires fileKey and a Figma node id. PNG only. maxDimension defaults to 1024 and caps at 65536. contentsOnly defaults to false and includes overlapping page content inside the node bounds; true renders the node alone. The default result is a temporary URL and curl instructions; enableBase64Response also includes the PNG. width/height are the rendered PNG and original_width/original_height are the node bounds. Pixels are the local product CPU export, not a window, the GPU canvas, or a Figma cloud render.' },
   { id: 'file_key_ignored', tool: 'fileKey', status: 'local', detail: 'fileKey must match the open document. A different key is rejected and does not read another file. Figma node ids are the ids get_metadata returns, including 0:1 for the first page that does not already have a Figma guid.' },
   { id: 'team_libraries', tool: 'get_variable_defs', status: 'local', detail: 'Requires fileKey and nodeId. Returns variables and styles used on that node, including variables installed from a library, with libraryKey and libraryName. It does not dump the document catalog.' },
   { id: 'streamable_http_get', tool: 'GET /mcp', status: 'partial', detail: 'POST JSON-RPC, one GET text/event-stream per session, Mcp-Session-Id, MCP-Protocol-Version and DELETE are implemented on loopback with the desktop bearer grant. There is no remote OAuth or multi-user service.' },
@@ -94,12 +94,12 @@ export const FIGMA_MCP_TOOLS = Object.freeze([
     forceCode: { type: 'boolean' },
     skillNames: { type: 'array', maxItems: 20, items: { type: 'string', minLength: 1, maxLength: 128 }, description: 'Accepted. Skill execution is not part of this document session.' },
   }, ['fileKey', 'nodeId']),
-  tool('get_screenshot', 'PNG of one node. The default result is a short-lived URL and curl instructions that send the same Authorization bearer as this connection. Set enableBase64Response to include the PNG inline. maxDimension defaults to 1024 and must be an integer from 1 to 65536. contentsOnly false includes overlapping page content inside the node bounds. renderedSize is the PNG; naturalSize is the node bounds.', {
+  tool('get_screenshot', 'PNG of one node from the local product CPU exporter. This is not an application window, the GPU canvas, or a Figma cloud render. The default result is a short-lived URL and curl instructions that send the same Authorization bearer as this connection. Set enableBase64Response to also include the PNG inline when it fits the MCP response. maxDimension defaults to 1024 and must be an integer from 1 to 65536. contentsOnly defaults to false and includes overlapping page content inside the node bounds; true renders the node alone. width and height are the PNG; original_width and original_height are the node bounds.', {
     fileKey: FILE_KEY_SCHEMA,
     nodeId: SIMPLE_NODE_SCHEMA,
-    maxDimension: { type: 'integer', minimum: 1, maximum: 65536, description: 'Longest rendered side. Default 1024.' },
-    contentsOnly: { type: 'boolean' },
-    enableBase64Response: { type: 'boolean', description: 'Default false. True includes the PNG inline as well as the URL.' },
+    maxDimension: { type: 'integer', minimum: 1, maximum: 65536, default: 1024, description: 'Longest rendered side. Default 1024. Positive integer, at most 65536.' },
+    contentsOnly: { type: 'boolean', default: false, description: 'Default false. Include overlapping page content inside the node bounds. True renders the node alone.' },
+    enableBase64Response: { type: 'boolean', default: false, description: 'Default false. True also includes the PNG inline when it fits the MCP response. The URL is always returned.' },
   }, ['fileKey', 'nodeId']),
   tool('get_variable_defs', 'Variables and styles used on the node: colors, spacing, and typography, including variables installed from a library. Requires the node.', {
     fileKey: FILE_KEY_SCHEMA,
@@ -573,12 +573,16 @@ export class FigmaFacade {
     if (published.error) return failure(tool, published.code || 'artifact_unavailable', published.error, identity)
     const renderedSize = { width: captured.result?.width ?? null, height: captured.result?.height ?? null }
     const naturalSize = { width: captured.result?.naturalWidth ?? null, height: captured.result?.naturalHeight ?? null }
+    const usedContentsOnly = typeof captured.result?.contentsOnly === 'boolean' ? captured.result.contentsOnly : contentsOnly !== false
     const shot = {
       url: published.url, expiresAt: published.expiresAt, curl: published.curl, mimeType: 'image/png',
+      width: renderedSize.width, height: renderedSize.height,
+      original_width: naturalSize.width, original_height: naturalSize.height,
       renderedSize, naturalSize, nodeId: target.figmaId,
+      contentsOnly: usedContentsOnly, pixelSource: 'product-cpu-export',
       ...(inline ? {
         format: 'futureox.design-preview.v1', dataUrl: `data:image/png;base64,${bytes.toString('base64')}`,
-        width: renderedSize.width, height: renderedSize.height, naturalWidth: naturalSize.width, naturalHeight: naturalSize.height,
+        naturalWidth: naturalSize.width, naturalHeight: naturalSize.height,
       } : { inlineImage: false }),
     }
     return { ok: true, identity: identityOf(captured), shot }
@@ -600,10 +604,11 @@ export class FigmaFacade {
     if (!resolved.ok) return resolved
     if (resolved.missing) return failure('get_screenshot', 'not_found', `Node ${normalizeNodeId(args.nodeId)} is not in this document.`, bound.identity)
     const shot = await this.capturePng(resolved, context, bound.identity, {
-      maxDimension: maxDimension ?? 1024, contentsOnly, inline: enableBase64Response === true,
+      maxDimension: maxDimension ?? 1024, contentsOnly: contentsOnly === true, inline: enableBase64Response === true,
     })
     if (!shot.ok) return shot
-    const text = `Rendered ${shot.shot.renderedSize.width}×${shot.shot.renderedSize.height}. Natural ${shot.shot.naturalSize.width}×${shot.shot.naturalSize.height}.\n${shot.shot.url}\n${shot.shot.curl}`
+    const { url, curl, width, height, original_width, original_height } = shot.shot
+    const text = `${url}\n${curl}\nwidth ${width} height ${height}\noriginal_width ${original_width} original_height ${original_height}`
     return done('get_screenshot', shot.identity, { ...shot.shot, fileKey: bound.fileKey, maxDimension: maxDimension ?? 1024, modelText: text })
   }
 

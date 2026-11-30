@@ -331,3 +331,53 @@ test('PDF export URLs return the PDF bytes only with the bearer', async t => {
     }
   }
 })
+
+test('get_screenshot URL is the PNG and the default crop includes overlapping content', async t => {
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')
+  const seen = []
+  const backend = new FigmaFacade({
+    methods: ['document.get', 'page.list', 'node.find', 'preview.capture'].map(name => ({ name })),
+    scope: 'read',
+    execute: async request => {
+      if (request.method === 'preview.capture') seen.push(request.params)
+      return {
+        ok: true, method: request.method, documentId: 'doc', session: 1, revision: 2,
+        result: request.method === 'preview.capture'
+          ? {
+            format: 'futureox.design-preview.v1', mimeType: 'image/png', width: 8, height: 4,
+            naturalWidth: 40, naturalHeight: 20, contentsOnly: request.params.contentsOnly === true,
+            dataUrl: `data:image/png;base64,${png.toString('base64')}`,
+          }
+          : request.method === 'page.list' ? { pages: [{ id: '0:1', name: 'Page' }] }
+          : request.method === 'node.find' ? { nodes: [{ id: '1:2', kind: 'rectangle' }], nextCursor: null }
+          : {},
+      }
+    },
+  })
+  const server = await startLoopbackFigmaMcp({ backend, token })
+  t.after(() => server.close())
+  const headers = await openClient(server.url)
+  const response = await post(server.url, { jsonrpc: '2.0', id: 2, method: 'tools/call', params: {
+    name: 'get_screenshot', arguments: { fileKey: fileKeyForDocument('doc'), nodeId: '1:2' },
+  } }, authorization, headers)
+  const body = await response.json()
+  const result = body.result
+  assert.equal(result.isError, false, JSON.stringify(result))
+  assert.deepEqual(seen[0], { format: 'png', maxDimension: 1024, contentsOnly: false, nodeIds: ['1:2'] })
+  assert.match(result.content[0].text, /^http:\/\/127\.0\.0\.1:\d+\/assets\//)
+  assert.match(result.content[0].text, /curl -fsSL/)
+  assert.equal(result.content.some(item => item.type === 'image'), false)
+  assert.equal(JSON.stringify(result).includes(token), false)
+  const meta = result.structuredContent.result
+  assert.equal(meta.width, 8)
+  assert.equal(meta.height, 4)
+  assert.equal(meta.original_width, 40)
+  assert.equal(meta.original_height, 20)
+  assert.equal(meta.contentsOnly, false)
+  assert.equal(meta.pixelSource, 'product-cpu-export')
+  assert.equal((await fetch(meta.url)).status, 401)
+  const saved = await fetch(meta.url, { headers: { authorization } })
+  assert.equal(saved.status, 200)
+  assert.equal(saved.headers.get('content-type'), 'image/png')
+  assert.equal(Buffer.compare(Buffer.from(await saved.arrayBuffer()), png), 0)
+})

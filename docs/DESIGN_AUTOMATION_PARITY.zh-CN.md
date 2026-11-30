@@ -58,7 +58,7 @@
 | create_new_file | W | editorType、fileName、planKey；projectId? | 新建文件及 URL；默认 drafts；editorType=design/figjam/slides/figmake | 文件仓库、目录、编辑器类型、初始文档  自有文件等价；Figma账户存储非目标 | P0 计划/未验收 |
 | get_metadata | R | F；N? | 有节点时为轻量 XML：ID/名称/类型/位置/尺寸；省略节点则列顶层页 | 层级查询、几何元数据、分页/深度限制  自有设计引擎等价；不代理Figma云端实现/权限 | P0 计划/未验收 |
 | get_design_context | R | F、N；clientFrameworks?、clientLanguages?、disableCodeConnect?、excludeScreenshot?、forceCode? | 设计参考代码、资源链接、元数据及默认截图；大结果可能退化为 sparse/metadata | 场景语义序列化、代码生成、资源解析、预算控制、代码映射  自有设计引擎等价；不代理Figma云端实现/权限 | P0 计划/未验收 |
-| get_screenshot | R | F、N；maxDimension?、contentsOnly?、enableBase64Response? | PNG、短期 URL、渲染尺寸和自然尺寸；maxDimension 默认1024，正整数且不超过65536；可隔离节点或包含重叠内容 | 服务端渲染、裁剪、画布叠放语义、图像存储  自有设计引擎等价；不代理Figma云端实现/权限 | P0 计划/未验收 |
+| get_screenshot | R | F、N；maxDimension?、contentsOnly?、enableBase64Response? | PNG、短期 URL；width/height 为渲染尺寸，original_width/original_height 为节点范围；maxDimension 默认1024，正整数且不超过65536；contentsOnly 默认 false，包含节点范围内的重叠页面内容，true 只画该节点。像素是本地产品 CPU 导出，不是窗口、GPU 画布或 Figma 云端截图 | 服务端渲染、裁剪、画布叠放语义、图像存储  自有设计引擎等价；不代理Figma云端实现/权限 | P0 计划/未验收 |
 | get_figjam | R | F、N；includeImagesOfNodes? | FigJam 上下文；官网描述 XML 与节点图像，工具描述还称 UI code，实际结果需实测 | 白板图结构、文本/连线语义、局部预览  自有设计引擎等价；不代理Figma云端实现/权限 | P2 计划/未验收 |
 | get_motion_context | R | F、N；recursive?、clientFrameworks?、clientLanguages? | 动画节点、轨道、easing、CSS/Motion 片段与时间轴关联；recursive 取后代 | 时间轴模型、关键帧序列化、代码转换  自有设计引擎等价；不代理Figma云端实现/权限 | P2 计划/未验收 |
 | open_figma_mcp_app_in_thread | U | 无 | 在宿主会话内打开 Figma 视图 | 客户端嵌入/路由集成；不是通用设计 REST 能力  Figma宿主嵌入专属；Futureox嵌入另议 | 非目标；独立替代另议 |
