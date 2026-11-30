@@ -4350,7 +4350,14 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         width={size.width}
         height={size.height}
         aria-label={chromeCopy.canvasSurface}
-        style={{ position: 'relative', zIndex: 3, background: 'transparent' }}
+        style={{
+          position: 'relative',
+          zIndex: 3,
+          background: 'transparent',
+          '--canvas-chrome-x': `${displayView.x}px`,
+          '--canvas-chrome-y': `${displayView.y}px`,
+          '--canvas-chrome-zoom': displayView.zoom,
+        } as React.CSSProperties}
       >
         {pixelGridPath && (!gpuOverlay||presented?.gpuPixelGrid===false) && (
           <g transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`}>
