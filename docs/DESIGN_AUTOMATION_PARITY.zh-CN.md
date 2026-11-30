@@ -157,15 +157,15 @@ Figma 当前将图像生成、Make 提示与 Weave 的计费分别处理；其�
 |---|---|---|---|---|---|
 | weave_list_tools | R | search? | 发布的工作流目录 | 工作流目录/搜索  Weave账户/模型/费用非目标；自有媒体编排可选 | P3 计划/未验收 |
 | weave_get_tool_inputs | R | recipeId；version? | 扁平输入契约、版本、默认值、必填、枚举、范围、迭代和输出摘要 | 动态输入schema及版本锁  Weave账户/模型/费用非目标；自有媒体编排可选 | P3 计划/未验收 |
-| weave_run_tool | W/J | recipeId；version?、inputs[{nodeId,value}]?、numberOfRuns?、acknowledgedCost? | 未确认费用时只报价；确认后创建一组runId | 报价→授权→作业，批量运行与费用约束  Weave账户/模型/费用非目标；自有媒体编排可选 | P3 计划/未验收 |
+| weave_run_tool | W/J | recipeId；version?、inputs[{nodeId,value}]?、numberOfRuns?(1–10)、acknowledgedCost? | 未确认费用时只报价；确认后创建一组runId | 报价→授权→作业，批量运行与费用约束  Weave账户/模型/费用非目标；自有媒体编排可选 | P3 计划/未验收 |
 | weave_get_tool_run_output | R/J | recipeId；runIds? | RUNNING/COMPLETED/FAILED/CANCELED、进度、错误、媒体链接；省略runIds取最近 | 作业观察和类型化产物  Weave账户/模型/费用非目标；自有媒体编排可选 | P3 计划/未验收 |
 | weave_cancel_tool_run | W | recipeId；runIds? | 取消指定或本人该工作流所有正在跑的作业 | 取消请求、计费/资源终止状态  Weave账户/模型/费用非目标；自有媒体编排可选 | P3 计划/未验收 |
 | weave_find_model | R | query | 模型候选、ID、输入/参数契约、预估费用 | 模型目录与契约  Weave账户/模型/费用非目标；自有媒体编排可选 | P3 计划/未验收 |
 | weave_run_model | W/J | id、input；acknowledgedCost? | 直接模型运行，返回predictionId；不经工作流 | 单模型网关、费用与作业  Weave账户/模型/费用非目标；自有媒体编排可选 | P3 计划/未验收 |
 | weave_get_model_run_output | R/J | predictionIds[] | 直接模型作业输出/状态 | 模型作业轮询  Weave账户/模型/费用非目标；自有媒体编排可选 | P3 计划/未验收 |
-| weave_upload_asset | W | 无 | 上传地址与约10分钟token；multipart提交后得到资产对象 | 带时效上传票据与媒体资产  Weave账户/模型/费用非目标；自有媒体编排可选 | P3 计划/未验收 |
+| weave_upload_asset | W | recipeId | 上传地址与约10分钟token；multipart提交后得到资产对象 | 带时效上传票据与媒体资产  Weave账户/模型/费用非目标；自有媒体编排可选 | P3 计划/未验收 |
 
-这是可独立排期的 AI 媒体服务子产品，不是原生设计 CRUD 的先决条件。模型运行与工作流运行有不同 ID 和状态接口，不应混用。把报价、明确授权、输入默认值确认及实际执行拆开，是 Futureox 可采用的设计，不代表 MCP 协议自带账务系统。
+这是可独立排期的 AI 媒体服务子产品，不是原生设计 CRUD 的先决条件。模型运行与工作流运行有不同 ID 和状态接口，不应混用。把报价、明确授权、输入默认值确认及实际执行拆开，是 Futureox 可采用的设计，不代表 MCP 协议自带账务系统。公开工具页列出 `weave_upload_asset` 的 `recipeId`，并把 `weave_run_tool` 的 `numberOfRuns` 标为 1–10。Figma 兼容 facade 按这些名字广告参数；调用仍返回 `unsupported_remote_capability`，不解释参数，也不连接 Weave。
 
 ## 4. use_figma 背后应对齐的对象语义
 

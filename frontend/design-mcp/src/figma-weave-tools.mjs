@@ -7,10 +7,10 @@
  * discover the boundary from tools/list instead of failing on an unknown tool,
  * and every call answers with an explicit typed result.
  *
- * Weave tool inputs follow the capability summary in
- * docs/DESIGN_AUTOMATION_PARITY.zh-CN.md section 3.7. The connected server's
- * exact published schemas were not available while this module was written, so
- * arguments are advertised for client planning and are not interpreted here.
+ * Weave tool inputs follow the public tools-and-prompts parameter list.
+ * That page names the fields and the numberOfRuns range; it does not publish
+ * the connected server's JSON schema. Arguments are advertised for client
+ * planning and are not validated or interpreted here.
  *
  * create_session is the one supported mapping: it returns the active local
  * automation transport session, which is exactly the value the facade accepts
@@ -44,8 +44,9 @@ const tool = (name, description, properties = {}, required = [], options = {}) =
   description,
   inputSchema: {
     type: 'object',
-    // Connected-server-only names have no published schema. Accept unknown
-    // arguments so a discovery client is not rejected over a guessed field.
+    // The public page lists parameter names, not the connected JSON schema.
+    // Unsupported names accept unknown arguments so a client is not rejected
+    // for a field this summary did not copy. create_session stays closed.
     additionalProperties: options.additionalProperties ?? false,
     properties: { ...properties, ...(options.sessionAssertion === false ? {} : { sessionId: SESSION_ASSERTION }) },
     required,
@@ -60,43 +61,46 @@ const tool = (name, description, properties = {}, required = [], options = {}) =
 })
 
 export const FIGMA_COMPATIBILITY_TOOLS = Object.freeze([
-  tool('weave_list_tools', 'Compatibility name for the Figma Weave workflow catalog. Futureox has no Weave account or hosted recipe catalog, so the call returns unsupported_remote_capability and makes no remote request. Read the local document with get_metadata instead.', {
-    search: { type: 'string', maxLength: 512, description: 'Catalog search text. Advertised for the Figma name; not interpreted.' },
-  }),
-  tool('weave_get_tool_inputs', 'Compatibility name for one Figma Weave recipe input contract. Futureox has no Weave recipe catalog, so the call returns unsupported_remote_capability. The local editing schema is advertised on use_figma.', {
-    recipeId: { type: 'string', minLength: 1, maxLength: 256 },
-    version: { type: 'string', minLength: 1, maxLength: 128, description: 'Recipe version, normally a 40-character commit SHA. Not interpreted.' },
-  }, ['recipeId']),
-  tool('weave_upload_asset', 'Compatibility name for a Figma Weave asset upload ticket. Futureox has no remote asset store, so the call returns unsupported_remote_capability and issues no upload URL or token. Import local images or SVG in the app; the design_* catalog also exposes svg.import.', {}),
-  tool('weave_run_tool', 'Compatibility name for a paid Figma Weave recipe run. Futureox has no run queue or credit ledger, so the call returns unsupported_remote_capability and queues nothing. Use use_figma for local edits.', {
-    recipeId: { type: 'string', minLength: 1, maxLength: 256 },
-    version: { type: 'string', minLength: 1, maxLength: 128 },
+  tool('weave_list_tools', 'Compatibility name for the Figma Weave workflow catalog. Futureox has no Weave account or hosted recipe catalog, so the call returns unsupported_remote_capability and makes no remote request. The public search argument is advertised and not interpreted. Read the local document with get_metadata instead.', {
+    search: { type: 'string', maxLength: 512, description: 'Public catalog search text. Advertised and not interpreted.' },
+  }, [], { additionalProperties: true }),
+  tool('weave_get_tool_inputs', 'Compatibility name for one Figma Weave recipe input contract. Futureox has no Weave recipe catalog, so the call returns unsupported_remote_capability. recipeId and version are advertised from the public tools page and are not interpreted. The local editing schema is advertised on use_figma.', {
+    recipeId: { type: 'string', minLength: 1, maxLength: 256, description: 'Public Weave tool id. Advertised and not interpreted.' },
+    version: { type: 'string', minLength: 1, maxLength: 128, description: 'Public tool version. The Figma service defaults it to latest. Not interpreted.' },
+  }, ['recipeId'], { additionalProperties: true }),
+  tool('weave_upload_asset', 'Compatibility name for a Figma Weave asset upload ticket. The public tools page lists recipeId. Futureox has no remote asset store, so the call returns unsupported_remote_capability and issues no upload URL or token. recipeId is advertised and not interpreted. Import local images or SVG in the app; the design_* catalog also exposes svg.import.', {
+    recipeId: { type: 'string', minLength: 1, maxLength: 256, description: 'Public Weave tool id the file would be for. Advertised and not interpreted.' },
+  }, ['recipeId'], { additionalProperties: true }),
+  tool('weave_run_tool', 'Compatibility name for a paid Figma Weave recipe run. Futureox has no run queue or credit ledger, so the call returns unsupported_remote_capability and queues nothing. Public arguments, including numberOfRuns 1 to 10, are advertised and not interpreted. Use use_figma for local edits.', {
+    recipeId: { type: 'string', minLength: 1, maxLength: 256, description: 'Public Weave tool id. Advertised and not interpreted.' },
+    version: { type: 'string', minLength: 1, maxLength: 128, description: 'Public tool version. Not interpreted.' },
     inputs: {
       type: 'array', maxItems: 100,
-      items: { type: 'object', additionalProperties: false, properties: { nodeId: { type: 'string', minLength: 1, maxLength: 256 }, value: {} }, required: ['nodeId', 'value'] },
+      description: 'Public list of { nodeId, value }. Not interpreted.',
+      items: { type: 'object', additionalProperties: true, properties: { nodeId: { type: 'string', minLength: 1, maxLength: 256 }, value: {} }, required: ['nodeId', 'value'] },
     },
-    numberOfRuns: { type: 'integer', minimum: 1, maximum: 100 },
+    numberOfRuns: { type: 'integer', minimum: 1, maximum: 10, description: 'Public range is 1 to 10. Advertised only; not validated and not executed.' },
     acknowledgedCost: { description: 'Cost acknowledgement from a Weave quote. Type is not published; not interpreted.' },
-  }, ['recipeId']),
-  tool('weave_get_tool_run_output', 'Compatibility name for Figma Weave recipe run status and outputs. Futureox has no local Weave run queue, so the call returns unsupported_remote_capability instead of inventing run states.', {
-    recipeId: { type: 'string', minLength: 1, maxLength: 256 },
-    runIds: { type: 'array', maxItems: 100, items: { type: 'string', minLength: 1, maxLength: 256 }, description: 'Omit to ask for the most recent runs. Not interpreted.' },
-  }, ['recipeId']),
-  tool('weave_cancel_tool_run', 'Compatibility name for cancelling Figma Weave recipe runs. Futureox has no local Weave run queue, so the call returns unsupported_remote_capability and cancels nothing.', {
-    recipeId: { type: 'string', minLength: 1, maxLength: 256 },
-    runIds: { type: 'array', maxItems: 100, items: { type: 'string', minLength: 1, maxLength: 256 } },
-  }, ['recipeId']),
-  tool('weave_find_model', 'Compatibility name for the Figma Weave model catalog. This document session exposes no Weave-compatible model catalog, pricing, or credits, so the call returns unsupported_remote_capability with no candidates.', {
-    query: { type: 'string', minLength: 1, maxLength: 512 },
-  }, ['query']),
-  tool('weave_run_model', 'Compatibility name for a direct paid Figma Weave model prediction. This document session exposes no Weave-compatible model gateway, so the call returns unsupported_remote_capability and starts no prediction. Use use_figma for local edits.', {
-    id: { type: 'string', minLength: 1, maxLength: 256 },
-    input: { description: 'Model input. Type is not published; not interpreted.' },
+  }, ['recipeId'], { additionalProperties: true }),
+  tool('weave_get_tool_run_output', 'Compatibility name for Figma Weave recipe run status and outputs. Futureox has no local Weave run queue, so the call returns unsupported_remote_capability instead of inventing run states. Public arguments are not interpreted.', {
+    recipeId: { type: 'string', minLength: 1, maxLength: 256, description: 'Public Weave tool id. Advertised and not interpreted.' },
+    runIds: { type: 'array', maxItems: 100, items: { type: 'string', minLength: 1, maxLength: 256 }, description: 'Public run ids. Omit to ask for the most recent runs. Not interpreted.' },
+  }, ['recipeId'], { additionalProperties: true }),
+  tool('weave_cancel_tool_run', 'Compatibility name for cancelling Figma Weave recipe runs. Futureox has no local Weave run queue, so the call returns unsupported_remote_capability and cancels nothing. Public arguments are not interpreted.', {
+    recipeId: { type: 'string', minLength: 1, maxLength: 256, description: 'Public Weave tool id. Advertised and not interpreted.' },
+    runIds: { type: 'array', maxItems: 100, items: { type: 'string', minLength: 1, maxLength: 256 }, description: 'Public run ids. Omit to ask for every current run of that tool. Not interpreted.' },
+  }, ['recipeId'], { additionalProperties: true }),
+  tool('weave_find_model', 'Compatibility name for the Figma Weave model catalog. This document session exposes no Weave-compatible model catalog, pricing, or credits, so the call returns unsupported_remote_capability with no candidates. query is advertised and not interpreted.', {
+    query: { type: 'string', minLength: 1, maxLength: 512, description: 'Public model name. Advertised and not interpreted.' },
+  }, ['query'], { additionalProperties: true }),
+  tool('weave_run_model', 'Compatibility name for a direct paid Figma Weave model prediction. This document session exposes no Weave-compatible model gateway, so the call returns unsupported_remote_capability and starts no prediction. Public arguments are not interpreted. Use use_figma for local edits.', {
+    id: { type: 'string', minLength: 1, maxLength: 256, description: 'Public model id. Advertised and not interpreted.' },
+    input: { description: 'Public model input. Type is not published; not interpreted.' },
     acknowledgedCost: { description: 'Cost acknowledgement from a Weave quote. Type is not published; not interpreted.' },
-  }, ['id', 'input']),
-  tool('weave_get_model_run_output', 'Compatibility name for Figma Weave model prediction status and outputs. Futureox has no local prediction queue, so the call returns unsupported_remote_capability instead of inventing outputs.', {
-    predictionIds: { type: 'array', minItems: 1, maxItems: 100, items: { type: 'string', minLength: 1, maxLength: 256 } },
-  }, ['predictionIds']),
+  }, ['id', 'input'], { additionalProperties: true }),
+  tool('weave_get_model_run_output', 'Compatibility name for Figma Weave model prediction status and outputs. Futureox has no local prediction queue, so the call returns unsupported_remote_capability instead of inventing outputs. predictionIds is advertised and not interpreted.', {
+    predictionIds: { type: 'array', minItems: 1, maxItems: 100, items: { type: 'string', minLength: 1, maxLength: 256 }, description: 'Public prediction ids. Advertised and not interpreted.' },
+  }, ['predictionIds'], { additionalProperties: true }),
   tool('weave_request_report', 'Compatibility name that appears on the connected Figma MCP server but not in the public tools-and-prompts index. Futureox has no report pipeline or account, so the call returns unsupported_remote_capability. Unknown arguments are accepted because the connected schema is not published.', {}, [], { additionalProperties: true }),
   tool('create_session', 'Issue the active Futureox local automation session for this connection. The official request may include fileKey and description; description is a 1–2000 character label and is returned with the session. The returned sessionId is the value other facade tools accept as sessionId. This is not a Figma cloud file session and does not contact Figma; fileKey is accepted and ignored.', { fileKey: FILE_KEY, description: SESSION_DESCRIPTION }, [], { sessionAssertion: false, openWorldHint: false }),
   tool('create_branch', 'Compatibility name that appears on the connected Figma MCP server but not in the public tools-and-prompts index. Futureox has no cloud branch or merge model, so the call returns unsupported_remote_capability and creates nothing. Save a copy of the design and open it with open_document. Unknown arguments are accepted because the connected schema is not published.', { fileKey: FILE_KEY }, [], { additionalProperties: true }),
@@ -109,11 +113,11 @@ export const FIGMA_WEAVE_TOOL_NAMES = Object.freeze(FIGMA_COMPATIBILITY_TOOLS
 export const FIGMA_COMPATIBILITY_GAPS = Object.freeze([
   {
     id: 'weave_recipes', tool: 'weave_list_tools, weave_get_tool_inputs, weave_run_tool, weave_get_tool_run_output, weave_cancel_tool_run, weave_upload_asset', status: 'unsupported',
-    detail: 'Listed by name for Figma clients. Every call returns unsupported_remote_capability and contacts no service. This document session exposes no Weave account, credits, hosted recipes, upload tickets, or job state.',
+    detail: 'Listed by name for Figma clients. Public parameters are advertised, including recipeId on weave_upload_asset and numberOfRuns 1–10 on weave_run_tool, and are not interpreted. Every call returns unsupported_remote_capability and contacts no service. This document session exposes no Weave account, credits, hosted recipes, upload tickets, or job state.',
   },
   {
     id: 'weave_models', tool: 'weave_find_model, weave_run_model, weave_get_model_run_output', status: 'unsupported',
-    detail: 'Listed by name for Figma clients. Every call returns unsupported_remote_capability. This document session exposes no Weave-compatible model catalog, pricing, or prediction service.',
+    detail: 'Listed by name for Figma clients. Public parameters are advertised and not interpreted. Every call returns unsupported_remote_capability. This document session exposes no Weave-compatible model catalog, pricing, or prediction service.',
   },
   {
     id: 'weave_request_report', tool: 'weave_request_report', status: 'unsupported',
