@@ -104,3 +104,108 @@ test('an irregular two-dimensional selection is not treated as a line', () => {
   expect(smartSelection(doc, page.id, ids)).toBeNull()
   expect(smartSelection(doc, page.id, ids, undefined, true)).toBeNull()
 })
+
+test('an even grid stays a grid when the Sketch line field is allowed', () => {
+  const doc = blank()
+  const cells = [0, 40].flatMap(y => [0, 30].map(x => node('rectangle', x, y, 20, 20)))
+  const ids = cells.map(shape => shape.id)
+  for (const shape of cells) doc.nodes[shape.id] = shape
+  const page = doc.pages[0]
+  page.children = ids
+  const model = smartSelection(doc, page.id, ids, undefined, true)!
+  expect(model.unevenAxis).toBeUndefined()
+  expect([model.gapX, model.gapY]).toEqual([10, 20])
+  expect([model.x.length, model.y.length]).toEqual([2, 2])
+})
+
+test('an overlapping uneven row can be respaced from the Sketch spacing field', () => {
+  const doc = blank()
+  const row = [0, 15, 50].map(x => node('rectangle', x, 0, 20, 20))
+  const ids = row.map(shape => shape.id)
+  for (const shape of row) doc.nodes[shape.id] = shape
+  const page = doc.pages[0]
+  page.children = ids
+  // Canvas Smart Distribute stays hidden: the gaps are not even.
+  expect(smartSelection(doc, page.id, ids)).toBeNull()
+  const model = smartSelection(doc, page.id, ids, undefined, true)!
+  expect(model.unevenAxis).toBe('x')
+  expect(model.y).toHaveLength(1)
+  const patches = smartSpacing(doc, model, 'x', 10)
+  expect(ids.map(id => patches[id].transform.slice(4))).toEqual([[0, 0], [30, 0], [60, 0]])
+})
+
+test('a tidy row whose cross-axis overlap is split by the shrinking track still exposes spacing', () => {
+  const doc = blank()
+  const row = [
+    node('rectangle', 0, 0, 40, 50),
+    node('rectangle', 60, 5, 40, 12),
+    node('rectangle', 120, 20, 40, 30),
+  ]
+  const ids = row.map(shape => shape.id)
+  for (const shape of row) doc.nodes[shape.id] = shape
+  const page = doc.pages[0]
+  page.children = ids
+  expect(smartSelection(doc, page.id, ids)).toBeNull()
+  const model = smartSelection(doc, page.id, ids, undefined, true)!
+  expect(model.unevenAxis).toBeUndefined()
+  expect(model.gapX).toBe(20)
+  expect(model.y).toHaveLength(1)
+  const patches = smartSpacing(doc, model, 'x', 30)
+  expect(ids.map(id => patches[id].transform.slice(4))).toEqual([[0, 0], [70, 5], [140, 20]])
+})
+
+test('a column whose horizontal overlap chain is split still exposes vertical spacing', () => {
+  const doc = blank()
+  const column = [
+    node('rectangle', 0, 0, 50, 20),
+    node('rectangle', 5, 40, 12, 20),
+    node('rectangle', 20, 80, 30, 20),
+  ]
+  const ids = column.map(shape => shape.id)
+  for (const shape of column) doc.nodes[shape.id] = shape
+  const page = doc.pages[0]
+  page.children = ids
+  expect(smartSelection(doc, page.id, ids)).toBeNull()
+  const model = smartSelection(doc, page.id, ids, undefined, true)!
+  expect(model.unevenAxis).toBeUndefined()
+  expect(model.gapY).toBe(20)
+  expect(model.x).toHaveLength(1)
+  const patches = smartSpacing(doc, model, 'y', 10)
+  expect(ids.map(id => patches[id].transform.slice(4))).toEqual([[0, 0], [5, 30], [20, 60]])
+})
+
+test('an evenly overlapped stack uses the longer axis and keeps a negative gap visible', () => {
+  const doc = blank()
+  const stack = [0, 10, 20].map(y => node('rectangle', 0, y, 20, 20))
+  const ids = stack.map(shape => shape.id)
+  for (const shape of stack) doc.nodes[shape.id] = shape
+  const page = doc.pages[0]
+  page.children = ids
+  expect(smartSelection(doc, page.id, ids)).toBeNull()
+  const model = smartSelection(doc, page.id, ids, undefined, true)!
+  expect(model.unevenAxis).toBeUndefined()
+  expect(model.gapY).toBe(-10)
+  expect(model.x).toHaveLength(1)
+  const editor = new Editor(doc)
+  const before = editor.state.doc
+  const patches = smartSpacing(before, model, 'y', 8)
+  editor.change('调整智能选区间距', draft => {
+    for (const [id, patch] of Object.entries(patches)) Object.assign(draft.nodes[id], patch)
+  })
+  expect(ids.map(id => editor.state.doc.nodes[id].transform.slice(4))).toEqual([[0, 0], [0, 28], [0, 56]])
+  editor.undo()
+  expect(editor.state.doc).toEqual(before)
+  expect(editor.canUndo).toBe(false)
+  editor.dispose()
+})
+
+test('a diagonal is not a single Sketch row or column', () => {
+  const doc = blank()
+  const diagonal = [0, 40, 80].map(offset => node('rectangle', offset, offset, 20, 20))
+  const ids = diagonal.map(shape => shape.id)
+  for (const shape of diagonal) doc.nodes[shape.id] = shape
+  const page = doc.pages[0]
+  page.children = ids
+  expect(smartSelection(doc, page.id, ids)).toBeNull()
+  expect(smartSelection(doc, page.id, ids, undefined, true)).toBeNull()
+})

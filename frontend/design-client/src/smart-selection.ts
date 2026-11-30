@@ -20,6 +20,61 @@ function gap(values: readonly number[]): number | null {
   if (!values.length) return 0
   return values.every(value => value >= -0.01 && Math.abs(value - values[0]) <= 0.02) ? values[0] : null
 }
+const clusterSlack = 0.01
+const spacingSlack = 0.02
+/** Connected overlap on one axis, expanding the far edge. This is the same row
+ * test Tidy uses. The shrinking frontier in `tracks` splits that chain. */
+function expandingClusters(ids: string[], boxes: Record<string, Bounds>, axis: 'x' | 'y'): string[][] {
+  const length = axis === 'x' ? 'width' : 'height'
+  const sorted = [...ids].sort((a, b) => boxes[a][axis] - boxes[b][axis])
+  const groups: { ids: string[]; end: number }[] = []
+  for (const id of sorted) {
+    const box = boxes[id]
+    const end = box[axis] + box[length]
+    const group = groups.at(-1)
+    if (group && box[axis] < group.end - clusterSlack) {
+      group.ids.push(id)
+      group.end = Math.max(group.end, end)
+    } else groups.push({ ids: [id], end })
+  }
+  return groups.map(group => group.ids)
+}
+function centerSpread(ids: string[], boxes: Record<string, Bounds>, axis: 'x' | 'y'): number {
+  const length = axis === 'x' ? 'width' : 'height'
+  const centers = ids.map(id => boxes[id][axis] + boxes[id][length] / 2)
+  const mean = centers.reduce((sum, value) => sum + value, 0) / centers.length
+  return centers.reduce((sum, value) => sum + (value - mean) ** 2, 0)
+}
+/** Horizontal when the selection is one row, vertical when it is one column.
+ * A pile that overlaps on both axes follows the longer side, then the wider
+ * center spread. A diagonal stays neither. */
+function sketchLineAxis(ids: string[], boxes: Record<string, Bounds>): 'x' | 'y' | null {
+  const oneRow = expandingClusters(ids, boxes, 'y').length === 1
+  const oneColumn = expandingClusters(ids, boxes, 'x').length === 1
+  if (oneRow && !oneColumn) return 'x'
+  if (oneColumn && !oneRow) return 'y'
+  if (!oneRow || !oneColumn) return null
+  const bounds = unionBounds(ids.map(id => boxes[id]))
+  if (bounds.width > bounds.height + clusterSlack) return 'x'
+  if (bounds.height > bounds.width + clusterSlack) return 'y'
+  return centerSpread(ids, boxes, 'y') > centerSpread(ids, boxes, 'x') + clusterSlack ? 'y' : 'x'
+}
+function sketchLineSelection(ids: string[], boxes: Record<string, Bounds>): SmartSelection | null {
+  const axis = sketchLineAxis(ids, boxes)
+  if (!axis) return null
+  const cross = axis === 'x' ? 'y' : 'x'
+  const sorted = [...ids].sort((a, b) => boxes[a][axis] - boxes[b][axis] || boxes[a][cross] - boxes[b][cross])
+  const main = sorted.map(id => ({ ids: [id], bounds: { ...boxes[id] } }))
+  const across = { ids: [...ids], bounds: unionBounds(main.map(track => track.bounds)) }
+  const gaps = trackGaps(main, axis)
+  const even = gaps.every(value => Math.abs(value - gaps[0]) <= spacingSlack) ? gaps[0] : null
+  const value = even ?? gaps.reduce((sum, gapValue) => sum + gapValue, 0) / gaps.length
+  return {
+    ids: [...ids], boxes, x: axis === 'x' ? main : [across], y: axis === 'y' ? main : [across],
+    gapX: axis === 'x' ? value : 0, gapY: axis === 'y' ? value : 0,
+    ...(even === null ? { unevenAxis: axis } : {}),
+  }
+}
 /** Geometric inference only. Never changes parentage or treats auto-layout
  * children as freely positioned objects. No retained inference in the file. */
 export function smartSelection(doc:DesignDocument,page:string,ids:string[],publishedEntries?:readonly SceneEntry[],
@@ -32,7 +87,14 @@ export function smartSelection(doc:DesignDocument,page:string,ids:string[],publi
     return entry.locked || entry.ancestors.some(id => selected.has(id)) || node.instanceOrigin ||
       (parent?.layout && parent.layout.mode !== 'none' && !node.sizing?.absolute)
   })) return null
-  const boxes=Object.fromEntries(entries.map(e=>[e.id,e.bounds])),x=tracks(ids,boxes,'x'),y=tracks(ids,boxes,'y')
+  const boxes=Object.fromEntries(entries.map(e=>[e.id,e.bounds]))
+  // The Inspector can space a rough row or column before Tidy. Canvas handles
+  // still require the even grid below, including its non-negative gap rule.
+  if (allowUnevenLine) {
+    const line = sketchLineSelection(ids, boxes)
+    if (line) return line
+  }
+  const x=tracks(ids,boxes,'x'),y=tracks(ids,boxes,'y')
   if(x.length*y.length!==ids.length||x.some(c=>y.some(r=>c.ids.filter(id=>r.ids.includes(id)).length!==1)))return null
   const gapsX = trackGaps(x, 'x'), gapsY = trackGaps(y, 'y')
   const gapX = gap(gapsX), gapY = gap(gapsY)
