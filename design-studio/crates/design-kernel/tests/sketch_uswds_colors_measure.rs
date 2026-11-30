@@ -1052,9 +1052,21 @@ fn every_shipped_text_preview_matches_the_quartz_text_matrix() {
         for (got, want) in got_x.iter().zip(&want_x) {
             x_err = x_err.max((got - want).abs());
         }
-        // Eleven centered labels differ by 6 or 8 font units (0.036–0.048px),
-        // a kern pair Quartz did not apply. That shift stays under the 16/255
-        // screening line. Baselines are exact.
+        // Hyphen–1 and hyphen–7 use Quartz's shorter kern, so centered
+        // labels that contain them sit on the text matrix. A remaining
+        // 1-unit advance leak can still move a centered origin by 0.5 unit.
+        if matches!(
+            row["text"].as_str(),
+            Some("yellow-10v" | "orange-10v" | "red-warm-10")
+        ) {
+            let err = (got_x[0] - want_x[0]).abs();
+            assert!(
+                err < 1e-3,
+                "page {} {:?} x {got_x:?} want {want_x:?} err {err}",
+                row["page"],
+                row["text"]
+            );
+        }
         if got_y
             .iter()
             .zip(&want_y)
@@ -1062,7 +1074,7 @@ fn every_shipped_text_preview_matches_the_quartz_text_matrix() {
             || got_x
                 .iter()
                 .zip(&want_x)
-                .any(|(got, want)| (got - want).abs() > 0.05)
+                .any(|(got, want)| (got - want).abs() > 1e-3)
         {
             failures.push(format!(
                 "page {} {:?} y {got_y:?} want {want_y:?} x {got_x:?} want {want_x:?}",
@@ -1077,8 +1089,8 @@ fn every_shipped_text_preview_matches_the_quartz_text_matrix() {
     );
     assert_eq!(y_err, 0., "a text-preview baseline moved");
     assert!(
-        x_err <= 0.048 + 1e-6,
-        "horizontal origin error {x_err} exceeds the measured 8-unit kern residual"
+        x_err <= 1e-6,
+        "horizontal origin error {x_err} left the Quartz text matrix"
     );
     assert!(
         failures.is_empty(),

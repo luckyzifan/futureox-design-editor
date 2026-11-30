@@ -1078,6 +1078,13 @@ fn sketch_font_line_box(style: &TextStyle) -> bool {
     style.line_height_auto && (style.line_height - 1.35).abs() <= 1e-9
 }
 
+fn sketch_quartz_advances(style: &TextStyle) -> bool {
+    matches!(
+        style.line_box_baseline.as_str(),
+        "nearest-point" | "sketch-font-leading" | "sketch-fixed-advance"
+    ) || sketch_font_line_box(style)
+}
+
 fn uses_figma_line_metrics(style: &TextStyle) -> bool {
     style.writing_mode == "horizontal"
         && matches!(style.line_box_baseline.as_str(), "figma-pixel-leading" | "figma-font-metrics")
@@ -2768,7 +2775,50 @@ impl Fonts {
                 }
             }
         }
+        if sketch_quartz_advances(style) {
+            self.nudge_quartz_hyphen_digits(text, base, &mut glyphs);
+        }
         Ok(glyphs)
+    }
+    /// Quartz draws two Public Sans Regular pairs to the right of the GPOS
+    /// kern. The USWDS colors text matrices (Poppler rasters of Sketch's
+    /// 2020-11-02 preview) place hyphen–1 at design kern -135 instead of
+    /// -151, and hyphen–7 at -220 instead of -232. Those are +16 and +12
+    /// design units of advance. Other pairs in that file stay on the GPOS
+    /// integer, so this does not touch them. Figma line metrics are unchanged.
+    fn nudge_quartz_hyphen_digits(&self, text: &str, base: usize, glyphs: &mut [Glyph]) {
+        for index in 0..glyphs.len().saturating_sub(1) {
+            let glyph = &glyphs[index];
+            let next = &glyphs[index + 1];
+            if glyph.font_id != "PublicSans-Regular" || next.font_id != glyph.font_id {
+                continue;
+            }
+            if glyph.byte < base || next.byte <= glyph.byte {
+                continue;
+            }
+            let Some(current) = text.get(glyph.byte - base..).and_then(|rest| rest.chars().next()) else {
+                continue;
+            };
+            let Some(following) = text.get(next.byte - base..).and_then(|rest| rest.chars().next()) else {
+                continue;
+            };
+            let units = match (current, following) {
+                ('-', '1') => 16.0,
+                ('-', '7') => 12.0,
+                _ => continue,
+            };
+            let Ok(face) = self.face_with(&glyph.font_id, glyph.weight, &glyph.vars) else {
+                continue;
+            };
+            let em = f64::from(face.borrow_face().units_per_em());
+            if em <= 0.0 {
+                continue;
+            }
+            let delta = units * glyph.size / em;
+            let glyph = &mut glyphs[index];
+            glyph.advance += delta;
+            glyph.wrap_advance += delta;
+        }
     }
     #[allow(clippy::too_many_arguments)]
     fn layout(
