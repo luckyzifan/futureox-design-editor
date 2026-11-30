@@ -336,19 +336,38 @@ test('download_assets returns temporary URLs for up to 20 nodes and the original
   assert.equal(schema.properties.rawImagesOnly, undefined)
   const one = ok(await api.callTool('download_assets', { fileKey: FILE_KEY, nodeId: '1:1', defaultFormat: 'png', defaultScale: 3 })).result
   assert.equal(one.temporaryUrls, true)
-  assert.equal(one.exports[0].format, 'svg')
-  assert.equal(one.exports[0].scale, 2)
+  assert.equal(one.exports[0].format, 'png')
+  assert.equal(one.exports[0].scale, 3)
+  assert.equal(one.exports[0].pdfEncoding, undefined)
   assert.match(one.exports[0].url, /^http:\/\/127\.0\.0\.1:9\/assets\//)
   assert.equal(one.exports[0].base64, undefined)
   assert.equal(one.rawImages.length, 1)
+  assert.equal(one.rawImages[0].format, 'png')
+  assert.equal(one.rawImages[0].imageHash, undefined)
   assert.equal(one.rawImagesTruncated, false)
+  assert.deepEqual(one.svgAssets, [])
+  assert.equal(one.svgAssetsTruncated, false)
+  assert.equal(one.svgAssetsStatus, 'local')
+  assert.equal(one.svgAssetRule, 'futureox-vector-subtree')
+  assert.equal(calls.some(call => call.method === 'preview.capture' && call.params.nodeIds[0] === '1:1' && call.params.format === 'png' && call.params.scale === 3 && call.params.maxDimension === undefined), true)
+  const fromSettings = ok(await api.callTool('download_assets', { fileKey: FILE_KEY, nodeId: '1:1' })).result
+  assert.equal(fromSettings.exports[0].format, 'svg')
+  assert.equal(fromSettings.exports[0].scale, 2)
   assert.equal(calls.some(call => call.method === 'vector.export' && call.params.nodeIds[0] === '1:1' && call.params.scale === 2), true)
+  const formatOnly = ok(await api.callTool('download_assets', { fileKey: FILE_KEY, nodeId: '1:1', defaultFormat: 'png' })).result
+  assert.equal(formatOnly.exports[0].format, 'png')
+  assert.equal(formatOnly.exports[0].scale, 2)
+  assert.equal(calls.at(-2).params.maxDimension, undefined)
+  const scaleOnly = ok(await api.callTool('download_assets', { fileKey: FILE_KEY, nodeId: '1:1', defaultScale: 3 })).result
+  assert.equal(scaleOnly.exports[0].format, 'svg')
+  assert.equal(scaleOnly.exports[0].scale, 3)
   const jpg = ok(await api.callTool('download_assets', { fileKey: FILE_KEY, nodeId: '1:2', defaultFormat: 'jpg', defaultScale: 1 })).result
   assert.equal(jpg.exports[0].format, 'jpg')
   assert.equal(calls.at(-2).params.format, 'jpeg')
   assert.equal(calls.at(-2).params.maxDimension, 4096)
   const pdf = ok(await api.callTool('download_assets', { fileKey: FILE_KEY, nodeId: '1:3', defaultFormat: 'pdf' })).result
   assert.equal(pdf.exports[0].format, 'pdf')
+  assert.equal(pdf.exports[0].pdfEncoding, 'bitmap')
   const many = ok(await api.callTool('download_assets', { fileKey: FILE_KEY, nodeId: ids.join(','), defaultFormat: 'png', defaultScale: 2 })).result
   assert.equal(many.exports.length, 20)
   assert.deepEqual(many.exports.map(item => item.nodeId), ids)
@@ -366,6 +385,85 @@ test('download_assets returns temporary URLs for up to 20 nodes and the original
     'vector.export': request => ({ content: '<svg/>', revision: request.params.nodeIds[0] === '1:3' ? 5 : 4 }),
   }).api
   assert.equal((await stale.callTool('download_assets', { fileKey: FILE_KEY, nodeId: '1:2,1:3', defaultFormat: 'svg' })).error.code, 'stale_revision')
+})
+
+test('download_assets follows explicit overrides and returns local vector SVG urls', async () => {
+  const gif = 'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'
+  const icon = [
+    { id: '1:2', kind: 'frame', name: 'Icon', parentId: 'page-1' },
+    { id: '1:5', kind: 'ellipse', name: 'Dot', parentId: '1:2' },
+    { id: '1:8', kind: 'vector', name: 'Mark', parentId: '1:2' },
+  ]
+  const card = [
+    { id: '1:3', kind: 'frame', name: 'Card', parentId: 'page-1' },
+    { id: '1:6', kind: 'vector', name: 'Glyph', parentId: '1:3' },
+    { id: '1:7', kind: 'rectangle', name: 'Box', parentId: '1:3' },
+    { id: '1:9', kind: 'text', name: 'Label', parentId: '1:3' },
+  ]
+  const vectors = Array.from({ length: 21 }, (_, index) => ({ id: `2:${index + 1}`, kind: 'vector', name: `V${index + 1}`, parentId: '2:0' }))
+  const tree = [...icon, ...card, { id: '2:0', kind: 'rectangle', name: 'Sheet', parentId: 'page-1' }, ...vectors, { id: '1:4', kind: 'frame', name: 'Poster', parentId: 'page-1' }]
+  const settings = {
+    '1:2': [{ format: 'svg', scale: 2 }],
+    '1:4': [{ format: 'pdf-vector', scale: 8 }],
+  }
+  const { api, calls } = facade({
+    'node.find': () => ({ nodes: tree, nextCursor: null }),
+    'node.get': request => ({ node: { id: request.params.id, exportSettings: settings[request.params.id] ?? [] } }),
+    'preview.capture': request => ({
+      mimeType: request.params.format === 'pdf' ? 'application/pdf' : 'image/png', width: 4, height: 4, naturalWidth: 40, naturalHeight: 40,
+      dataUrl: `data:${request.params.format === 'pdf' ? 'application/pdf' : 'image/png'};base64,${Buffer.from(request.params.format === 'pdf' ? '%PDF-1.4' : 'png').toString('base64')}`,
+    }),
+    'vector.export': request => ({ content: `<svg data-node="${request.params.nodeIds[0]}" data-scale="${request.params.scale}"/>` }),
+    'raster.sourceAssets': () => ({ rawImagesTruncated: false, assets: [{ nodeId: '1:7', mimeType: 'image/gif', base64: gif }, { nodeId: '1:7', mimeType: 'image/tiff', base64: gif }] }),
+  })
+  const overridden = ok(await api.callTool('download_assets', { fileKey: FILE_KEY, nodeId: '1:2', defaultFormat: 'png', defaultScale: 3 })).result
+  assert.equal(overridden.exports[0].format, 'png')
+  assert.equal(overridden.exports[0].scale, 3)
+  assert.deepEqual(overridden.svgAssets.map(item => item.nodeId), ['1:2'])
+  assert.equal(overridden.svgAssets[0].format, 'svg')
+  assert.equal(overridden.svgAssets[0].scale, 1)
+  assert.equal(overridden.svgAssets[0].name, 'Icon')
+  assert.equal(overridden.svgAssetsTruncated, false)
+  const svg = api.assets.read(new URL(overridden.svgAssets[0].url).pathname.split('/').at(-1))
+  assert.equal(svg.bytes.toString(), '<svg data-node="1:2" data-scale="1"/>')
+  assert.equal(calls.filter(call => call.method === 'vector.export').every(call => call.params.scale === 1 && call.params.nodeIds[0] === '1:2'), true)
+  const settingsWin = ok(await api.callTool('download_assets', { fileKey: FILE_KEY, nodeId: '1:2' })).result
+  assert.equal(settingsWin.exports[0].format, 'svg')
+  assert.equal(settingsWin.exports[0].scale, 2)
+  assert.deepEqual(settingsWin.svgAssets, [])
+  const mixed = ok(await api.callTool('download_assets', { fileKey: FILE_KEY, nodeId: '1:3' })).result
+  assert.deepEqual(mixed.svgAssets.map(item => [item.nodeId, item.name]), [['1:6', 'Glyph']])
+  assert.deepEqual(mixed.rawImages.map(item => item.format), ['gif', 'original'])
+  const poster = ok(await api.callTool('download_assets', { fileKey: FILE_KEY, nodeId: '1:4' })).result
+  assert.equal(poster.exports[0].format, 'pdf')
+  assert.equal(poster.exports[0].pdfEncoding, 'bitmap')
+  assert.equal(poster.exports[0].scale, 1)
+  assert.equal(poster.exports[0].authoredScaleIgnored, true)
+  assert.equal(calls.filter(call => call.method === 'preview.capture' && call.params.nodeIds[0] === '1:4').at(-1).params.maxDimension, 4096)
+  const many = ok(await api.callTool('download_assets', { fileKey: FILE_KEY, nodeId: '2:0' })).result
+  assert.equal(many.svgAssets.length, 20)
+  assert.equal(many.svgAssetsTruncated, true)
+  assert.deepEqual(many.svgAssets.map(item => item.nodeId), vectors.slice(0, 20).map(item => item.id))
+  const skipped = facade({
+    'node.find': () => ({ nodes: [{ id: '3:1', kind: 'vector', name: 'Bad', parentId: 'page-1' }, { id: '3:2', kind: 'ellipse', name: 'Good', parentId: 'page-1' }], nextCursor: null }),
+    'node.get': request => ({ node: { id: request.params.id } }),
+    'preview.capture': () => ({ mimeType: 'image/png', width: 1, height: 1, dataUrl: 'data:image/png;base64,cG5n' }),
+    'vector.export': request => request.params.nodeIds[0] === '3:1'
+      ? { ok: false, error: { code: 'unsupported_fidelity', message: 'effects' } }
+      : { content: '<svg data-node="3:2"/>' },
+    'raster.sourceAssets': () => ({ assets: [], rawImagesTruncated: false }),
+  })
+  const partial = ok(await skipped.api.callTool('download_assets', { fileKey: FILE_KEY, nodeId: '3:1,3:2' })).result
+  assert.deepEqual(partial.svgAssets.map(item => item.nodeId), ['3:2'])
+  assert.equal(partial.svgAssetsTruncated, false)
+  const unavailable = facade({
+    'node.find': () => ({ nodes: [{ id: '1:2', kind: 'vector' }], nextCursor: null }),
+    'node.get': () => ({ node: { id: '1:2' } }),
+    'preview.capture': () => ({ mimeType: 'image/png', width: 1, height: 1, dataUrl: 'data:image/png;base64,cG5n' }),
+  }, { methods: ['document.get', 'page.list', 'node.find', 'node.get', 'preview.capture'] })
+  const plain = ok(await unavailable.api.callTool('download_assets', { fileKey: FILE_KEY, nodeId: '1:2' })).result
+  assert.equal(plain.svgAssetsStatus, 'method_unavailable')
+  assert.deepEqual(plain.svgAssets, [])
 })
 
 test('get_variable_defs requires a node and attributes installed libraries', async () => {
