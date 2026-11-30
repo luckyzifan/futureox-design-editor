@@ -397,6 +397,12 @@ test('automation preload is frozen and routes only named IPC methods', async () 
   assert.equal(calls.length, Object.keys(requests).length)
   await api.automation.copyConnection('figma-stdio')
   assert.deepEqual(calls.at(-1), ['design-desktop:automation-copy-connection', 'figma-stdio'])
+  await api.automation.copyConnection('figma-http')
+  assert.deepEqual(calls.at(-1), ['design-desktop:automation-copy-connection', 'figma-http'])
+  await api.automation.copyConnection('https://invalid.example')
+  assert.deepEqual(calls.at(-1), ['design-desktop:automation-copy-connection', undefined])
+  await api.automation.copyConnection('not-a-format')
+  assert.deepEqual(calls.at(-1), ['design-desktop:automation-copy-connection', undefined])
 })
 
 test('automation subscriptions filter payloads, strip IPC events and independently unsubscribe', () => {

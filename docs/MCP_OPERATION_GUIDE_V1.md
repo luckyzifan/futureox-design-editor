@@ -227,3 +227,5 @@ Use the advertised `workspace.importCopy` schema with `rootHandle`, `format`, `m
 ### Outline masks
 
 The shared node descriptors and granular updates accept `maskType: "alpha" | "luminance" | "outline"`. Outline rendering uses visible fill/stroke geometry and propagates through container descendants while retaining authored materials for history and native persistence. It does not grant new operations or permissions. Foreign Sketch conversion of this Figma-style mask contract remains explicitly unsupported until its independent native codec is verified; see [format evidence](IMPORT_AND_LOCAL_OPERATION_CONTRACT_V1.md).
+
+The facade validates the connected input shapes for Weave catalog search, tool inputs, tool runs and cancellation, model search and prediction lookup, and credit-usage reports. Valid calls return `unsupported_remote_capability`. No account is contacted, credits spent, calls queued, or reports sent. The local `sessionId` assertion remains separate.

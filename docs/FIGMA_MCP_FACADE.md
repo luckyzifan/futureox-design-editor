@@ -130,6 +130,8 @@ run({ code, description, fileKey, documentId, session, revision }, context) => A
 
 ## Weave, sessions, and branches
 
+The facade validates the connected input shapes for Weave catalog search, tool inputs, tool runs and cancellation, model search and prediction lookup, and credit-usage reports. Valid calls return `unsupported_remote_capability`. No account is contacted, credits spent, calls queued, or reports sent. The local `sessionId` assertion remains separate.
+
 `frontend/design-mcp/src/figma-weave-tools.mjs` registers the connected server's Weave, session, and branch names so `tools/list` answers a Figma client instead of an unknown-tool error. Every call is explicit:
 
 - The nine `weave_*` names and `weave_request_report` return `unsupported_remote_capability` with `error.details.capability` and `error.details.docs`. Weave runs recipes and models on a Figma account with credits; this document session exposes no Weave account, credits, hosted catalog, upload ticket, job queue, or hosted prediction service, and no remote request is made. The desktop Design Assistant is a separate editor feature and is not reachable from this MCP session. Advertised fields follow the public [tools and prompts](https://developers.figma.com/docs/figma-mcp-server/tools-and-prompts/) parameter list, also summarized in [DESIGN_AUTOMATION_PARITY.zh-CN.md](DESIGN_AUTOMATION_PARITY.zh-CN.md) section 3.7: `weave_upload_asset` includes `recipeId`, and `weave_run_tool` `numberOfRuns` is 1–10. Those fields are not validated or interpreted. The connected server's JSON schema is not published here, so unknown arguments are accepted and still return the same typed error.
