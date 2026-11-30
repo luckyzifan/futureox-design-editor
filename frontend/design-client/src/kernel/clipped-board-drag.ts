@@ -4,6 +4,24 @@ import type { Rect } from './gpu/types'
 import { TILE_SIDE, type RasterTile } from './tile-cache'
 import { clipAlignedTile } from './tile-plan-aligned'
 import { MATERIAL_BAND } from './source-display-band'
+import type { RenderPolicy } from './render-policy'
+
+/** The exact clipped-viewport path is verified with the desktop Metal
+ * presenter. Each explicit build override still wins over that default. */
+export function desktopClippedViewportReuse(
+  policy: Pick<RenderPolicy, 'desktopDisplay' | 'desktopFullMath' | 'hdrCompositing'> | undefined,
+  setting: unknown,
+  platform = globalThis.navigator?.platform ?? '',
+) {
+  return (
+    setting === '1' ||
+    (setting !== '0' &&
+      platform.startsWith('Mac') &&
+      !!policy?.desktopDisplay &&
+      policy.desktopFullMath &&
+      !policy.hdrCompositing)
+  )
+}
 
 export type BoardViewport = { view: CanvasCamera; width: number; height: number; dpr?: number }
 

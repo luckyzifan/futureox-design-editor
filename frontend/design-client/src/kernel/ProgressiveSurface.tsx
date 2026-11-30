@@ -1175,7 +1175,10 @@ export function ProgressiveSurfaceImpl(
       if (flight?.contract === contract && flight.generation === generation) {
         if (coveredHighZoomOut) flight.cancelForNative()
         else if (navigationZoom.active && zoomOutCoverage)
-          flight.cancelObsoleteZoomOut(requestedView, width, height, hasReadyCoverage() ? 2 : 4)
+          // A covered hand pan needs the latest viewport even if the old
+          // capture is less than 2× narrower. Its remaining zoom-in pixels
+          // cannot improve continuity for the panned view.
+          flight.cancelObsoleteZoomOut(requestedView, width, height, coveredOutwardPan ? 1 : hasReadyCoverage() ? 2 : 4)
         if (coveredOutwardPan) flight.cancelShiftedPan(requestedView, width, height)
         // A zoom-in capture more than the preview ratio behind the live camera
         // can only be stretched. Yield the raster channel to closer tiles.
@@ -1197,13 +1200,14 @@ export function ProgressiveSurfaceImpl(
       // viewport capture use the raster channel. Accepted pixels stay.
       const refining = refinementTile.current
       if (refining && !refining.cancelled) {
-        if (!navigationZoom.active && requestedView.zoom === MAX_CANVAS_ZOOM &&
-            refining.density < requestedView.zoom * dpr && hasContinuityBacking()) {
-          // The exact endpoint already has continuity pixels. Yield the CPU
-          // preparation of the older, lower-density tile to its native fill.
+        const exactEndpointCovered = !navigationZoom.active && requestedView.zoom === MAX_CANVAS_ZOOM &&
+          refining.density < requestedView.zoom * dpr && hasContinuityBacking()
+        if (exactEndpointCovered || captureMostlyOffscreen(refining, requestedView, width, height)) {
+          // Cancel the older tile's CPU preparation as well as its fill.
+          // Later pointer samples must not cancel this same owner again.
           refining.cancelled = true
           c.cancelTileFill(refining.density)
-        } else if (captureMostlyOffscreen(refining, requestedView, width, height)) c.cancelTileFill()
+        }
       }
     }
     const pendingCoverage = () => {

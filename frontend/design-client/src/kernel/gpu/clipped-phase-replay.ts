@@ -27,6 +27,8 @@ export class ClippedPhaseReplay {
   private anchors: Anchor[] = []
   private background?: number
   private bytes = 0
+  private session?: AbortSignal
+  private readonly sessionEnded = () => this.dispose()
   private constructor(
     private readonly device: Device, readonly id: string,
     private readonly width: number, private readonly height: number,
@@ -67,14 +69,29 @@ export class ClippedPhaseReplay {
         .some(v=>!Number.isSafeInteger(v) || Math.abs(v)>1_000_000)) return
     const result = new ClippedPhaseReplay(device as Device, id, node.width, node.height,
       { ...output }, { ...scene.view }, stationary, { ...viewport })
-    signal.addEventListener('abort', () => result.clear(), { once: true })
+    result.bindSession(signal)
     return result
+  }
+
+  get populated() {
+    return this.anchors.length > 0
+  }
+
+  bindSession(signal?: AbortSignal) {
+    this.session?.removeEventListener('abort', this.sessionEnded)
+    this.session = signal
+    if (signal?.aborted) this.dispose()
+    else signal?.addEventListener('abort', this.sessionEnded, { once: true })
   }
 
   sameViewport(frame: { view: GpuScene['view']; width: number; height: number; dpr: number } | undefined) {
     const v = this.viewport
     return !!frame && frame.width === v.width && frame.height === v.height && frame.dpr === v.dpr &&
       frame.view.x === v.x && frame.view.y === v.y && frame.view.zoom === v.zoom
+  }
+
+  ownsDevice(device: Driver) {
+    return this.device === device
   }
 
   private pose(transform: Matrix) {
@@ -166,16 +183,19 @@ export class ClippedPhaseReplay {
     this.anchors.push({ id, ...pose, bytes })
   }
 
-  show(replay: Replay) {
+  show(replay: Replay, slot?: number) {
     if (this.background === undefined || !this.anchors.includes(replay.anchor)) return
-    const slot = this.device.copyClippedPose(this.background, replay.anchor.id, replay.from, replay.to)
-    if (slot === undefined) return
+    const target = slot === undefined
+      ? this.device.copyClippedPose(this.background, replay.anchor.id, replay.from, replay.to)
+      : this.device.copyClippedPose(this.background, replay.anchor.id, replay.from, replay.to, slot)
+    if (target === undefined) return
     this.anchors.splice(this.anchors.indexOf(replay.anchor), 1)
     this.anchors.push(replay.anchor)
-    return slot
+    return target
   }
 
-  private clear() {
+  dispose() {
+    this.bindSession()
     this.device.releasePresented([
       ...(this.background === undefined ? [] : [this.background]),
       ...this.anchors.map(frame=>frame.id),

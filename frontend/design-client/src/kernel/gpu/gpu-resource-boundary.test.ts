@@ -628,12 +628,14 @@ test('a masked bitmap canvas starts the exact rotation filter without waiting or
   } finally { release(); driver.dispose() }
 })
 
-test('a released bitmap can submit its display copy before the periodic fence while the next raster still waits', async () => {
+test.each([
+  { interactionFixedMask: true, interactionRelease: true },
+  { queuedClippedMotion: true },
+])('a native interaction capture can submit its display copy before the periodic fence %j', async hint => {
   const f = await residentPrefixBoundary(false)
   f.prefix.scratchBytes = 0
   try {
-    await f.driver.prepareScene({ ...empty, interactionRetained: true, nativeInteraction: true,
-      interactionFixedMask: true, interactionRelease: true }, true)
+    await f.driver.prepareScene({ ...empty, interactionRetained: true, nativeInteraction: true, ...hint }, true)
     for (let index = 0; index < 3; index++) await f.finish()
     f.boundary.holdWait()
     const last = await f.finish()
@@ -650,6 +652,30 @@ test('a released bitmap can submit its display copy before the periodic fence wh
     expect(f.driver.completedResourceEpoch).toBe(4)
     expect(f.driver.waitForRasterTurn()).toBeUndefined()
   } finally { f.boundary.releaseWait(); await f.close() }
+})
+
+test('resident composition covers the clipped raster submitted before its own fence', async () => {
+  const f = await residentPrefixBoundary(false)
+  f.prefix.scratchBytes = 0
+  try {
+    await f.driver.prepareScene({ ...empty, interactionRetained: true, nativeInteraction: true, queuedClippedMotion: true }, true)
+    await f.finish()
+    const internals = f.driver as any
+    const first = internals.clippedRasterSubmitted
+    let complete!: () => void
+    const completion = new Promise<void>(resolve => { complete = resolve })
+    internals.observeResidentRasterCompletion(completion)
+    await f.finish()
+    expect(f.driver.resourceEpoch).toBe(2)
+    expect(f.driver.completedResourceEpoch).toBe(0)
+    complete()
+    await completion
+    expect(f.driver.completedResourceEpoch).toBe(1)
+    expect(internals.completedSubmissionSequence).toBe(first.sequence)
+    internals.observeResidentRasterCompletion(Promise.reject(new Error('late compositor failure')))
+    await Promise.resolve()
+    expect(f.driver.completedResourceEpoch).toBe(1)
+  } finally { await f.close() }
 })
 
 test('resident prefix scratch stays owned across submitted frames and samples counters only at periodic completion', async () => {

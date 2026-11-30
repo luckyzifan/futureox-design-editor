@@ -1,7 +1,7 @@
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import { JSDOM } from 'jsdom'
 import { afterEach, expect, test, vi } from 'vitest'
-import { CameraReprojection, keepCompleteCameraBacking } from './camera-reprojection'
+import { CameraReprojection, keepCompleteCameraBacking, nativePanBackingCovers } from './camera-reprojection'
 import { NavigationBacking, NAVIGATION_BACKING_BYTES } from './navigation-backing'
 import { zoomOutBeyondPreview } from './tile-preview'
 const worlds:JSDOM[]=[]
@@ -336,4 +336,20 @@ test('an installed thumbnail underlay follows zoom-out immediately and stays vis
  expect(JSON.parse(f.canvas.dataset.projectedCamera!)).toEqual(target)
  expect([...f.host.querySelectorAll('div')].filter(e=>e.style.display==='block')).toHaveLength(0)
  f.projection.dispose()
+})
+
+test('the padded pan bitmap can cover only its own native lattice and viewport', () => {
+  const backing = {
+    panBacking: true, interaction: false,
+    view: { x: 120.25, y: 80.25, zoom: 0.8 }, width: 400, height: 300, dpr: 2, ids: [1],
+  }
+  const view = { x: 80.25, y: 60.25, zoom: 0.8 }
+  expect(nativePanBackingCovers(backing, view, 320, 240, 2)).toBe(true)
+  expect(nativePanBackingCovers(backing, { ...view, x: 80.125 }, 320, 240, 2)).toBe(false)
+  expect(nativePanBackingCovers(backing, { ...view, x: 32.25 }, 320, 240, 2)).toBe(false)
+  expect(nativePanBackingCovers(backing, { ...view, zoom: 1 }, 320, 240, 2)).toBe(false)
+  expect(nativePanBackingCovers(backing, view, 320, 240, 1)).toBe(false)
+  expect(nativePanBackingCovers({ ...backing, preview: true }, view, 320, 240, 2)).toBe(false)
+  expect(nativePanBackingCovers({ ...backing, panBacking: false }, view, 320, 240, 2)).toBe(false)
+  expect(nativePanBackingCovers({ ...backing, gpuOverlay: true }, { ...view, x: 80.75 }, 320, 240, 2)).toBe(false)
 })

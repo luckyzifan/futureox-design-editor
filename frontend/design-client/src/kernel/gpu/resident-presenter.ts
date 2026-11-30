@@ -50,6 +50,8 @@ export type ResidentFrame = {
   dpr: number
   interaction?: boolean
   panGesture?: boolean
+  /** Worker-local wide bitmap containing only certified native pixels. */
+  panBacking?: boolean
   /** Transient GPU affine motion preview. Coverage/terminal-quality gates are
    * bypassed because the picture is an explicitly approximate cached-pose
    * reprojection, not a native exact frame. Only set by the worker when the
@@ -181,6 +183,10 @@ export class ResidentPresenter {
   private uniforms: GPUBuffer
   private textures = new Map<number, { texture: GPUTexture; bytes: number; bind: GPUBindGroup; payload: PayloadToken; background?:PageBackgroundProof; content?:PixelContentProof; raster?:{view:CanvasCamera; rect:Rect; gutter:number}; repair?:{owner:object;bounds:PaintRect}; constantBackground?:boolean;linear?:boolean;samples?:1|4 }>()
   private readonly composedViewports = new WeakSet<GPUTexture>()
+  private readonly clippedReplays = new WeakMap<
+    GPUTexture,
+    { background: GPUTexture; board: { left: number; top: number; right: number; bottom: number }; token: object }
+  >()
   private terminalQualityGate = new TerminalQualityGate()
   private latest?: ResidentFrame
   private drawn?: ResidentFrame
@@ -207,6 +213,7 @@ export class ResidentPresenter {
     this.bitmapPending=undefined
     try { if(this.latest!==pending.frame)this.repaint() }
     finally { pending.onReleased?.() }
+    if (accepted) return pending.frame
   }
   /** An exact pose can be queued behind the browser's previous image. Resume
    * the commit after that handoff submits the latest draw. The caller still
@@ -471,7 +478,8 @@ export class ResidentPresenter {
   }
 
   contentToken(slot:number):object|undefined {
-    return this.disposed ? undefined : this.textures.get(slot)?.texture
+    const texture = this.disposed ? undefined : this.textures.get(slot)?.texture
+    return texture && (this.clippedReplays.get(texture)?.token ?? texture)
   }
   release(ids: number[]) {
     for (const id of ids) {
@@ -574,15 +582,36 @@ export class ResidentPresenter {
     return this.clippedCopy(region.w, region.h, (dst, commands) =>
       commands.copyTextureToTexture({ texture: source, origin: [region.x, region.y] }, { texture: dst }, [region.w, region.h]))
   }
-  copyClippedPose(background: number, board: number, from: Rect, to: { x: number; y: number }) {
+  copyClippedPose(background: number, board: number, from: Rect, to: { x: number; y: number }, slot?: number) {
     const base = this.clippedTexture(background), tile = this.clippedTexture(board)
-    if (!base || !tile || !this.fitsClippedTexture(tile, from) ||
+    if (!base || !tile || this.clippedReplays.has(base) || !this.fitsClippedTexture(tile, from) ||
         !this.fitsClippedTexture(base, { ...from, ...to })) return
-    return this.clippedCopy(base.width, base.height, (dst, commands) => {
-      commands.copyTextureToTexture({ texture: base }, { texture: dst }, [base.width, base.height])
+    const bounds = { left: to.x, top: to.y, right: to.x + from.w, bottom: to.y + from.h }
+    const target = slot === undefined ? undefined : this.clippedTexture(slot)
+    const previous = target && this.clippedReplays.get(target)
+    const compose = (dst: GPUTexture, commands: GPUCommandEncoder, oldBoard?: typeof bounds) => {
+      const restore = subtract([oldBoard ?? { left: 0, top: 0, right: base.width, bottom: base.height }], bounds)
+      for (const area of restore) {
+        const origin = [area.left, area.top], size = [area.right - area.left, area.bottom - area.top]
+        commands.copyTextureToTexture({ texture: base, origin }, { texture: dst, origin }, size)
+      }
       commands.copyTextureToTexture({ texture: tile, origin: [from.x, from.y] },
         { texture: dst, origin: [to.x, to.y] }, [from.w, from.h])
-    })
+    }
+    if (target && target !== base && target !== tile && previous?.background === base) {
+      // Earlier presenters already encoded their reads on this queue. The
+      // next pose only restores the old board pixels that become exposed.
+      this.payload.assertOpen()
+      const commands = this.device.createCommandEncoder()
+      compose(target, commands, previous.board)
+      this.device.queue.submit([commands.finish()])
+      this.clippedReplays.set(target, { background: base, board: bounds, token: {} })
+      return slot
+    }
+    const next = this.clippedCopy(base.width, base.height, compose)
+    const texture = next === undefined ? undefined : this.clippedTexture(next)
+    if (texture) this.clippedReplays.set(texture, { background: base, board: bounds, token: {} })
+    return next
   }
   tagExactTile(id:number, owner:object, contract:string, gutter:number) {
     const entry = this.textures.get(id)
@@ -855,10 +884,66 @@ export class ResidentPresenter {
     // One immutable display transfer in flight, plus the accepted image. The
     // latest request replaces queued cameras while the browser owns the handoff.
     if(this.atomic&&this.bitmapPending)return
-    try { this.drawAvailable(frame) }
+    try {
+      const backing = this.nativePanBacking(frame)
+      if (backing) {
+        try {
+          this.drawAvailable(backing, false, frame)
+          return
+        } catch (error) {
+          if (!isDisplayBudgetError(error)) throw error
+          if (this.bitmapReserved) this.payload.cancel(this.bitmapReserved)
+          this.bitmapReserved = undefined
+        }
+      }
+      this.drawAvailable(frame)
+    }
     finally { if(this.bitmapReserved){this.payload.cancel(this.bitmapReserved);this.bitmapReserved=undefined} }
   }
-  private drawAvailable(frame:ResidentFrame, captureOnly = false) {
+  /** An immutable pan image can include pixels already owned by whole
+   * native tiles outside the viewport. Every surviving fragment must address
+   * the same texel lattice, and the existing display ledger admits the image. */
+  private nativePanBacking(frame: ResidentFrame): ResidentFrame | undefined {
+    if (import.meta.env.VITE_DESIGN_NATIVE_PAN_BACKING === '0' || !this.atomic || !frame.panGesture ||
+      frame.dpr !== 2 || frame.interaction || frame.allowEmpty || frame.linearBlend ||
+      (frame.overlay?.pixelGrid && frame.view.zoom >= 4) || frame.overlay?.measurements?.length ||
+      frame.gestureGuides || ![frame.width, frame.height].every(Number.isSafeInteger)) return
+    const density = frame.view.zoom * frame.dpr
+    if (!Number.isFinite(density) || density <= 0) return
+    const active = frame.items.filter(item => item.active)
+    if (!active.length || active.some(item => item.affine || item.blend || !this.textures.has(item.tile.gpuTile))) return
+    for (const [x, y] of [[112, 48], [80, 32], [48, 24]]) {
+      const view = { x: frame.view.x + x, y: frame.view.y + y, zoom: frame.view.zoom }
+      const width = frame.width + 2 * x, height = frame.height + 2 * y
+      const w = width * frame.dpr, h = height * frame.dpr
+      if (w * h > 8_388_608 || w > this.device.limits.maxTextureDimension2D || h > this.device.limits.maxTextureDimension2D) continue
+      const rows = compositeDrawPlan(active as CompositeItem[], view, width, height)
+      let witness: PixelContentProof | undefined
+      const boxes: { x: number; y: number; width: number; height: number }[] = []
+      let eligible = true
+      for (const row of rows) {
+        const item = row.item as ResidentItem, tile = item.tile
+        const raster = compositeRasterQuad(row.placement, row.clip, width, height, frame.dpr)
+        if (!raster) continue
+        const entry = this.textures.get(tile.gpuTile)!
+        // A certified empty tile stores the actual encoded page background
+        // in one texel. Its whole tile is exact on a matching device lattice.
+        const nativeSource = entry.constantBackground
+          ? !!entry.background && entry.texture.width === 1 && entry.texture.height === 1
+          : entry.raster?.view.zoom === density && entry.texture.width === tile.width &&
+            entry.texture.height === tile.height && entry.raster.gutter === (item.gutter ?? 1)
+        if (item.placement || item.clip || entry.linear || tile.zoom !== density || !entry.content || !nativeSource ||
+          !Number.isSafeInteger(view.x * frame.dpr - (tile.phaseX ?? 0)) ||
+          !Number.isSafeInteger(view.y * frame.dpr - (tile.phaseY ?? 0)) ||
+          (witness && !sameContent(entry.content, witness))) { eligible = false; break }
+        witness ??= entry.content
+        boxes.push(raster)
+      }
+      if (eligible && witness && physicalPixelCoverage(boxes, w, h))
+        return { ...frame, view, width, height, panBacking: true, terminalQuality: undefined }
+    }
+  }
+  private drawAvailable(frame:ResidentFrame, captureOnly = false, requestFrame = frame) {
     const { view, width, height, dpr } = frame,
       w = Math.max(1, Math.ceil(width * dpr)),
       h = Math.max(1, Math.ceil(height * dpr))
@@ -1062,7 +1147,7 @@ export class ResidentPresenter {
     this.drawnContent = complete && !preview && !frame.interaction && !frame.linearBlend ? content : undefined
     this.drawnUnderlay = usedZoomUnderlay
     const pending: typeof this.bitmapPending = bitmapPayload
-      ? {token:++nextPresentationToken,payload:bitmapPayload,frame,sent:false} : undefined
+      ? {token:++nextPresentationToken,payload:bitmapPayload,frame:requestFrame,sent:false} : undefined
     if(pending){this.payload.commit(pending.payload);this.bitmapPending=pending;this.bitmapReserved=undefined}
     const submittedEpoch = performance.timeOrigin + performance.now()
     this.drawn = frame
@@ -1107,6 +1192,7 @@ export class ResidentPresenter {
       ...(measureCoverage?{coverageAt}:{}),
       compositor: 'webgpu-resident',
       compositorFrames: this.frames,
+      panBackingWidth: frame.panBacking ? width : 0,
       compositorTransformUploadBytes: uploadBytes,
       compositorUploads: this.imports,
       compositorCaptures: this.captures,
@@ -1121,6 +1207,7 @@ export class ResidentPresenter {
         presentationToken: pending?.token,
         ...(this.navigationBacking ? { navigationBackingBytes: this.navigationBacking.bytes } : {}),
         ...(this.atomic && preview && preview.gaps.length <= MAX_NAVIGATION_GAPS ? {previewGaps: preview.gaps} : {}),
+        ...(frame.panBacking ? { panBacking: true } : {}),
         preview: !!preview || usedZoomUnderlay || !!frame.affinePreview,
         zoomUnderlay: usedZoomUnderlay,
         gpuOverlay: !!frame.overlay,
