@@ -1,5 +1,6 @@
 import { pruneAnimations } from './animation'
 import { cloneValue } from './draft'
+import { immutableDocument } from './immutable-document'
 import { svgEmbeddedFonts } from './svg-font-embedding'
 import { expandRepeats, repeatSourceId, hasRepeats } from './repeat-transforms'
 import { prunePrototypeReferences } from './prototype'
@@ -7,7 +8,7 @@ import { roundSvgCoordinates } from './export-options'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { Scene } from './Renderer'
 import { sketchMaskScene } from './render-outline-mask'
-import { scene, unionBounds, boxPoints, apply, bounds as pointBounds, inverse, multiply, translate } from './geometry'
+import { scene, unionBounds, boxPoints, apply, bounds as pointBounds, inverse, multiply, translate, type SceneEntry } from './geometry'
 import { maskChild, container, type DesignDocument, type Bounds } from './model'
 import { KernelClient } from './kernel/client'
 import { pdfVectorIssues, sketchGroupPngBounds, type ExportTarget } from './export-metadata'
@@ -17,6 +18,7 @@ export { pdfVectorIssues, sliceExportTarget, type ExportTarget } from './export-
 import {
   kernelLayout,
   initializePicking,
+  pickingGeometryEpoch,
   kernelTextLayout,
   kernelExportPlan,
   kernelSpatialDocument,
@@ -26,6 +28,39 @@ import {
   kernelPdfVector,
 } from './kernel/picking'
 
+const exportSources = new WeakMap<DesignDocument, DesignDocument>()
+const repeatExportDocs = new WeakMap<DesignDocument, DesignDocument>()
+
+function sameDocumentEnvelope(a: DesignDocument, b: DesignDocument): boolean {
+  const keys = Object.keys(a) as (keyof DesignDocument)[]
+  return keys.length === Object.keys(b).length &&
+    keys.every((key) => Object.hasOwn(b, key) && Object.is(a[key], b[key]))
+}
+
+/** Bind a shallow frozen panel snapshot back to its proven immutable Editor
+ * document so WeakMap caches (spatial projection, wire JSON, parent topology)
+ * remain intact without mutating or exposing the live Editor reference. */
+export function bindExportSource(snapshot: DesignDocument, source: DesignDocument): void {
+  if (
+    snapshot !== source &&
+    Object.isFrozen(snapshot) &&
+    immutableDocument(source) &&
+    sameDocumentEnvelope(snapshot, source)
+  ) {
+    exportSources.set(snapshot, source)
+  }
+}
+
+function unwrapExportSource(doc: DesignDocument): DesignDocument {
+  const source = exportSources.get(doc)
+  return source && sameDocumentEnvelope(doc, source) ? source : doc
+}
+
+function resolveExportLayout(doc: DesignDocument): DesignDocument {
+  const source = unwrapExportSource(doc)
+  return kernelLayout(source, immutableDocument(source) ? source : undefined)
+}
+
 function repeatExport(doc: DesignDocument, target: ExportTarget): {doc: DesignDocument; target: ExportTarget} {
   const expanded = expandRepeats(doc)
   if (expanded === doc) return {doc,target}
@@ -33,16 +68,21 @@ function repeatExport(doc: DesignDocument, target: ExportTarget): {doc: DesignDo
     const selected = new Set(target.nodeIds)
     target = {...target,nodeIds:Object.keys(expanded.nodes).filter(id=>selected.has(repeatSourceId(expanded,id)))}
   }
-  // The export is a disposable visual snapshot: re-running layout/components
-  // after repetition would reposition appearances (especially auto-layout).
-  const nodes = Object.fromEntries(Object.entries(expanded.nodes).map(([id,source])=>{
-    const n={...source}
-    delete n.component;delete n.componentSet;delete n.componentKey;delete n.instance;delete n.instanceOrigin
-    delete n.layout;delete n.sizing;delete n.constraints;delete n.connector
-    delete n.bindings;delete n.styleRefs;delete n.variableModes
-    return [id,n]
-  }))
-  return {doc:{...expanded,nodes},target}
+  let stripped = repeatExportDocs.get(expanded)
+  if (!stripped) {
+    // The export is a disposable visual snapshot: re-running layout/components
+    // after repetition would reposition appearances (especially auto-layout).
+    const nodes = Object.fromEntries(Object.entries(expanded.nodes).map(([id,source])=>{
+      const n={...source}
+      delete n.component;delete n.componentSet;delete n.componentKey;delete n.instance;delete n.instanceOrigin
+      delete n.layout;delete n.sizing;delete n.constraints;delete n.connector
+      delete n.bindings;delete n.styleRefs;delete n.variableModes
+      return [id,n]
+    }))
+    stripped = {...expanded,nodes}
+    repeatExportDocs.set(expanded, stripped)
+  }
+  return {doc:stripped,target}
 }
 
 /** Use the same filter for a projected PNG whether exported as a selection
@@ -238,33 +278,117 @@ export function exportBounds(doc: DesignDocument, pageId: string, padding = 40) 
   }
 }
 
+type PageSceneIndex = {
+  spatialDoc: DesignDocument
+  entries: SceneEntry[]
+  bySourceId: Map<string, SceneEntry[]>
+  strokeBounds: Map<string, Bounds>
+}
+
+const immutablePageScenes = new WeakMap<DesignDocument, { epoch: object; pages: Map<string, PageSceneIndex> }>()
+
+function buildPageSceneIndex(doc: DesignDocument, pageId: string): PageSceneIndex {
+  const spatialDoc = kernelSpatialDocument(expandRepeats(doc))
+  const entries = scene(spatialDoc, pageId)
+  const bySourceId = new Map<string, SceneEntry[]>()
+  for (const entry of entries) {
+    const sourceId = repeatSourceId(spatialDoc, entry.id)
+    const bucket = bySourceId.get(sourceId)
+    if (bucket) bucket.push(entry)
+    else bySourceId.set(sourceId, [entry])
+  }
+  return { spatialDoc, entries, bySourceId, strokeBounds: new Map() }
+}
+
+function entryStrokeExpandedBounds(doc: DesignDocument, entry: SceneEntry, cache?: Map<string, Bounds>): Bounds {
+  const cached = cache?.get(entry.id)
+  if (cached) return cached
+  const n = doc.nodes[entry.id]
+  let value: Bounds
+  if (container(n) || !n.strokes.some((s) => s.visible && s.paint.visible && s.width > 0)) {
+    value = entry.bounds
+  } else {
+    const paths = kernelStrokeContours(n)
+    const points = paths.flatMap((cs, i) =>
+      n.strokes[i].visible && n.strokes[i].paint.visible ? cs.flat().map((p) => apply(entry.matrix, p)) : [],
+    )
+    value = points.length ? unionBounds([entry.bounds, pointBounds(points)]) : entry.bounds
+  }
+  cache?.set(entry.id, value)
+  return value
+}
+
+function targetBoundsWithCache(
+  doc: DesignDocument,
+  pageId: string,
+  target: ExportTarget,
+  sessionScenes?: WeakMap<DesignDocument, Map<string, PageSceneIndex>>,
+): Bounds {
+  doc = unwrapExportSource(doc)
+  if (target.kind === 'page') return exportBounds(doc, pageId, target.padding ?? 40)
+  if (target.kind === 'slice') {
+    const b = target.bounds
+    if (![b.x, b.y, b.width, b.height].every(Number.isFinite) || b.width <= 0 || b.height <= 0 ||
+      Math.max(Math.abs(b.x), Math.abs(b.y), b.width, b.height) > 1e9) throw new Error('切片边界无效')
+    return { ...b }
+  }
+  const ids = new Set(target.nodeIds)
+  if (!ids.size || ids.size > 1000) throw new Error('请选择当前页面的 1–1000 个可见图层')
+  let index: PageSceneIndex | undefined
+  if (sessionScenes) {
+    let pages = sessionScenes.get(doc)
+    if (!pages) {
+      pages = new Map()
+      sessionScenes.set(doc, pages)
+    }
+    index = pages.get(pageId)
+    if (!index) {
+      index = buildPageSceneIndex(doc, pageId)
+      pages.set(pageId, index)
+    }
+  } else if (immutableDocument(doc)) {
+    const epoch = pickingGeometryEpoch()
+    let record = immutablePageScenes.get(doc)
+    if (!record || record.epoch !== epoch) {
+      record = { epoch, pages: new Map() }
+      immutablePageScenes.set(doc, record)
+    }
+    index = record.pages.get(pageId)
+    if (!index) {
+      index = buildPageSceneIndex(doc, pageId)
+      record.pages.set(pageId, index)
+    }
+  }
+  if (index) {
+    const { spatialDoc, bySourceId, strokeBounds } = index
+    for (const id of ids) {
+      if (!bySourceId.get(id)?.length) throw new Error('请选择当前页面的 1–1000 个可见图层')
+    }
+    const matched = ids.size === 1
+      ? bySourceId.get(target.nodeIds[0])!
+      : [...ids].flatMap((id) => bySourceId.get(id)!)
+    return unionBounds(
+      matched
+        .filter((entry) => !entry.ancestors.some((id) => ids.has(repeatSourceId(spatialDoc, id))))
+        .map((entry) => entryStrokeExpandedBounds(spatialDoc, entry, strokeBounds)),
+    )
+  }
+  const spatialDoc = kernelSpatialDocument(expandRepeats(doc))
+  const entries = scene(spatialDoc, pageId).filter((entry) => ids.has(repeatSourceId(spatialDoc, entry.id)))
+  if (new Set(entries.map((e) => repeatSourceId(spatialDoc, e.id))).size !== ids.size)
+    throw new Error('请选择当前页面的 1–1000 个可见图层')
+  return unionBounds(
+    entries
+      .filter((entry) => !entry.ancestors.some((id) => ids.has(repeatSourceId(spatialDoc, id))))
+      .map((entry) => entryStrokeExpandedBounds(spatialDoc, entry)),
+  )
+}
+
 /** Frames retain their authored viewport. Leaf strokes include native expanded
  * endpoints, so thin lines and arrowheads can be exported without cropping them.
  * Selection subtrees are isolated from unselected siblings/ancestor effects. */
 export function targetBounds(doc: DesignDocument, pageId: string, target: ExportTarget): Bounds {
-  if (target.kind === 'page') return exportBounds(doc, pageId, target.padding ?? 40)
-  if (target.kind === 'slice') {
-    const b=target.bounds
-    if (![b.x,b.y,b.width,b.height].every(Number.isFinite) || b.width<=0 || b.height<=0 ||
-      Math.max(Math.abs(b.x),Math.abs(b.y),b.width,b.height)>1e9) throw new Error('切片边界无效')
-    return { ...b }
-  }
-  const ids = new Set(target.nodeIds)
-  doc = kernelSpatialDocument(expandRepeats(doc))
-  const entries = scene(doc, pageId).filter((entry) => ids.has(repeatSourceId(doc, entry.id)))
-  if (!ids.size || ids.size > 1000 || new Set(entries.map(e=>repeatSourceId(doc,e.id))).size !== ids.size)
-    throw new Error('请选择当前页面的 1–1000 个可见图层')
-  return unionBounds(
-    entries
-      .filter((entry) => !entry.ancestors.some((id) => ids.has(repeatSourceId(doc,id))))
-      .map((entry) => {
-        const n=doc.nodes[entry.id]
-        if(container(n) || !n.strokes.some(s=>s.visible && s.paint.visible && s.width>0)) return entry.bounds
-        const paths=kernelStrokeContours(n)
-        const points=paths.flatMap((cs,i)=>n.strokes[i].visible && n.strokes[i].paint.visible?cs.flat().map(p=>apply(entry.matrix,p)):[])
-        return points.length?unionBounds([entry.bounds,pointBounds(points)]):entry.bounds
-      }),
-  )
+  return targetBoundsWithCache(doc, pageId, target)
 }
 
 /** Use the PNG region for both budget checks and rendering. */
@@ -343,26 +467,38 @@ export async function exportVisualSvg(doc: DesignDocument, pageId: string, scale
   )
   return { name: `${doc.name}-visual.svg`, blob: new Blob([source], { type: 'image/svg+xml' }) }
 }
-export function svgSource(doc: DesignDocument, pageId: string, target: ExportTarget = {kind:'page'}, scale = 1, precision?: number, textMode: 'outlines' | 'editable' = 'outlines', fontMode: 'references' | 'embed' = 'references', fontEmbeddingAllowed = false, fontByteLimit = 4 * 1024 * 1024, embeddedFonts?: DesignDocument['fonts']) {
+function svgSourceFromAuthored(
+  authored: DesignDocument,
+  pageId: string,
+  target: ExportTarget = { kind: 'page' },
+  scale = 1,
+  precision?: number,
+  textMode: 'outlines' | 'editable' = 'outlines',
+  fontMode: 'references' | 'embed' = 'references',
+  fontEmbeddingAllowed = false,
+  fontByteLimit = 4 * 1024 * 1024,
+  embeddedFonts?: DesignDocument['fonts'],
+  sessionScenes?: WeakMap<DesignDocument, Map<string, PageSceneIndex>>,
+) {
   if (fontMode === 'embed' && (textMode !== 'editable' || !fontEmbeddingAllowed)) throw new Error('Explicit editable font redistribution permission is required')
-  const authored = kernelLayout(doc)
   if (requiresSpatialRaster(authored, target.kind === 'selection' ? target.nodeIds : []))
     throw new Error('3D 混色和投影描边请用 PNG 或保留视觉效果的 SVG 导出')
-  ;({doc,target} = repeatExport(kernelSpatialDocument(authored),target))
-  doc = projectSlice(doc,pageId,target)
-  const b = targetBounds(doc, pageId, target)
-  if(!Number.isFinite(scale) || scale<0.001 || scale>128) throw new Error('导出倍率必须在 0.001–128 之间')
+  let doc: DesignDocument
+  ;({ doc, target } = repeatExport(kernelSpatialDocument(authored), target))
+  doc = projectSlice(doc, pageId, target)
+  const b = targetBoundsWithCache(doc, pageId, target, sessionScenes)
+  if (!Number.isFinite(scale) || scale < 0.001 || scale > 128) throw new Error('导出倍率必须在 0.001–128 之间')
   if (target.kind === 'selection') {
     const selected = new Set(target.nodeIds)
-    const roots = scene(doc,pageId).filter(entry => selected.has(entry.id) && !entry.ancestors.some(id=>selected.has(id)))
-    const page = doc.pages.find(page=>page.id===pageId)!
+    const roots = scene(doc, pageId).filter((entry) => selected.has(entry.id) && !entry.ancestors.some((id) => selected.has(id)))
+    const page = doc.pages.find((page) => page.id === pageId)!
     // Render the resolved subtree without reapplying inherited opacity, clips or
     // instance overrides. Native selection PNG export uses this same isolation.
-    doc={...doc,pages:[{...page,children:roots.map(entry=>entry.id)}],nodes:{...doc.nodes}}
-    for(const entry of roots) doc.nodes[entry.id]={...doc.nodes[entry.id],transform:[...entry.matrix]}
+    doc = { ...doc, pages: [{ ...page, children: roots.map((entry) => entry.id) }], nodes: { ...doc.nodes } }
+    for (const entry of roots) doc.nodes[entry.id] = { ...doc.nodes[entry.id], transform: [...entry.matrix] }
   }
-  if (scene(doc,pageId).some(entry=>doc.nodes[entry.id].effects.some(e=>e.visible&&['motion-blur','zoom-blur'].includes(e.kind)))) throw new Error('运动模糊或缩放模糊需要保留视觉效果的 SVG 或位图导出')
-  if (scene(doc,pageId).some(entry => doc.nodes[entry.id].effects.some(e => e.visible && e.colorControls?.space === 'display-p3'))) throw new Error('Display-P3 编码域颜色调整需要保留视觉效果的 SVG 或位图导出')
+  if (scene(doc, pageId).some((entry) => doc.nodes[entry.id].effects.some((e) => e.visible && ['motion-blur', 'zoom-blur'].includes(e.kind)))) throw new Error('运动模糊或缩放模糊需要保留视觉效果的 SVG 或位图导出')
+  if (scene(doc, pageId).some((entry) => doc.nodes[entry.id].effects.some((e) => e.visible && e.colorControls?.space === 'display-p3'))) throw new Error('Display-P3 编码域颜色调整需要保留视觉效果的 SVG 或位图导出')
   const source = renderToStaticMarkup(
     <svg
       xmlns="http://www.w3.org/2000/svg"
@@ -372,12 +508,338 @@ export function svgSource(doc: DesignDocument, pageId: string, target: ExportTar
       colorInterpolation="sRGB"
     >
       <title>{doc.name}</title>
-      {fontMode === 'embed' && <defs>{svgEmbeddedFonts(embeddedFonts ?? doc.fonts, new Set(scene(doc,pageId).filter(e=>doc.nodes[e.id].kind === 'text').flatMap(e=>['default', doc.nodes[e.id].textStyle?.fontId || 'default', ...(doc.nodes[e.id].textStyle?.fallbacks || []), ...(doc.nodes[e.id].textRuns || []).map(r=>r.fontId || doc.nodes[e.id].textStyle?.fontId || 'default')])), fontByteLimit).map(font => <style key={font.id} data-svg-font="1" data-font-id={font.id} data-font-family={font.family}>{font.css}</style>)}</defs>}
+      {fontMode === 'embed' && <defs>{svgEmbeddedFonts(embeddedFonts ?? doc.fonts, new Set(scene(doc, pageId).filter((e) => doc.nodes[e.id].kind === 'text').flatMap((e) => ['default', doc.nodes[e.id].textStyle?.fontId || 'default', ...(doc.nodes[e.id].textStyle?.fallbacks || []), ...(doc.nodes[e.id].textRuns || []).map((r) => r.fontId || doc.nodes[e.id].textStyle?.fontId || 'default')])), fontByteLimit).map((font) => <style key={font.id} data-svg-font="1" data-font-id={font.id} data-font-family={font.family}>{font.css}</style>)}</defs>}
       <Scene doc={doc} pageId={pageId} exporting textMode={textMode} />
     </svg>,
   )
   return { source: roundSvgCoordinates(source, precision), box: b, issues: svgExportIssues(doc, pageId) }
 }
+
+export function svgSource(doc: DesignDocument, pageId: string, target: ExportTarget = {kind:'page'}, scale = 1, precision?: number, textMode: 'outlines' | 'editable' = 'outlines', fontMode: 'references' | 'embed' = 'references', fontEmbeddingAllowed = false, fontByteLimit = 4 * 1024 * 1024, embeddedFonts?: DesignDocument['fonts']) {
+  if (fontMode === 'embed' && (textMode !== 'editable' || !fontEmbeddingAllowed)) throw new Error('Explicit editable font redistribution permission is required')
+  const authored = resolveExportLayout(doc)
+  return svgSourceFromAuthored(authored, pageId, target, scale, precision, textMode, fontMode, fontEmbeddingAllowed, fontByteLimit, embeddedFonts)
+}
+
+export type RasterExportAsset = {
+  name: string
+  blob: Blob
+  backend: 'cpu'
+  width: number
+  height: number
+  scale: number
+}
+
+export type VectorPdfExportAsset = {
+  name: string
+  blob: Blob
+  width: number
+  height: number
+  scale: number
+  vector: true
+  fallback?: boolean
+}
+
+export type ExportImageAsset = {
+  name: string
+  blob: Blob
+  backend?: 'cpu'
+  width?: number
+  height?: number
+  scale?: number
+  vector?: boolean
+  fallback?: boolean
+}
+
+export type ExportSession = {
+  exportImage: (
+    pageId: string,
+    format: 'svg' | 'png' | 'jpeg' | 'webp' | 'pdf' | 'pdf-vector' | 'tiff' | 'heic',
+    scale?: number,
+    colorOutput?: import('./color').ColorOutput,
+    target?: ExportTarget,
+  ) => Promise<ExportImageAsset>
+  exportPdfVector: (
+    pageId: string,
+    target?: ExportTarget,
+  ) => Promise<VectorPdfExportAsset>
+  exportRasterBatch: (
+    pageId: string,
+    scales: number[],
+    target?: ExportTarget,
+    colorOutput?: import('./color').ColorOutput,
+    format?: 'png' | 'jpeg' | 'webp' | 'pdf' | 'tiff' | 'heic',
+    pageRegion?: Bounds,
+  ) => Promise<RasterExportAsset[]>
+  dispose: () => void
+}
+
+function targetCacheKey(pageId: string, target: ExportTarget): string {
+  if (target.kind === 'page') return `page:${pageId}:${target.padding ?? 40}`
+  if (target.kind === 'slice') {
+    const b = target.bounds
+    const t = target.transform ? target.transform.join(',') : ''
+    return `slice:${pageId}:${b.x},${b.y},${b.width},${b.height}:${t}`
+  }
+  return `sel:${pageId}:${target.nodeIds.join('\0')}`
+}
+
+/** Shared export session for multi-task batches (such as All Assets).
+ * Runs `initializePicking()` + `kernelLayout()` at most once for the immutable
+ * document snapshot, lazily allocates a single `KernelClient` only if raster
+ * rendering is needed, reuses the worker's resident `load_document` snapshot
+ * across presets/layers, and deterministically disposes the worker on abort or exit. */
+export function createExportSession(inputDoc: DesignDocument, signal?: AbortSignal): ExportSession {
+  let disposed = false
+  let prepared: { source: DesignDocument; authored: DesignDocument; repeatedVisual: boolean } | undefined
+  let kernel: KernelClient | undefined
+  const materialCache = new Map<string, ReturnType<typeof kernelSpatialRasterDocument>>()
+  const sliceProjections = new WeakMap<DesignDocument, Map<string, DesignDocument>>()
+  const sessionScenes = new WeakMap<DesignDocument, Map<string, PageSceneIndex>>()
+  const rasterTargetCache = new Map<
+    string,
+    {
+      exportDoc: DesignDocument
+      renderInput: DesignDocument
+      resolvedTarget: ExportTarget
+      materialView: ReturnType<typeof kernelSpatialRasterDocument> | undefined
+      spatialProfile: 'figma' | undefined
+      box: Bounds
+    }
+  >()
+
+  const dispose = () => {
+    if (disposed) return
+    disposed = true
+    signal?.removeEventListener('abort', dispose)
+    kernel?.dispose()
+    kernel = undefined
+    materialCache.clear()
+    rasterTargetCache.clear()
+  }
+  signal?.addEventListener('abort', dispose, { once: true })
+
+  const assertActive = () => {
+    if (disposed || signal?.aborted) throw new Error('已取消导出')
+  }
+
+  const ensurePrepared = async () => {
+    assertActive()
+    if (prepared) return prepared
+    await initializePicking()
+    assertActive()
+    const source = unwrapExportSource(inputDoc)
+    const authored = resolveExportLayout(source)
+    prepared = { source, authored, repeatedVisual: hasRepeats(source) }
+    return prepared
+  }
+
+  const ensureKernel = () => {
+    assertActive()
+    if (!kernel) kernel = new KernelClient()
+    return kernel
+  }
+
+  const cachedProjectSlice = (baseDoc: DesignDocument, pageId: string, target: ExportTarget): DesignDocument => {
+    if (target.kind !== 'slice' || !target.transform) return baseDoc
+    const key = `${pageId}:${target.transform.join(',')}`
+    let byKey = sliceProjections.get(baseDoc)
+    if (!byKey) {
+      byKey = new Map()
+      sliceProjections.set(baseDoc, byKey)
+    }
+    let projected = byKey.get(key)
+    if (!projected) {
+      projected = projectSlice(baseDoc, pageId, target)
+      byKey.set(key, projected)
+    }
+    return projected
+  }
+
+  const runRasterBatch: ExportSession['exportRasterBatch'] = async (
+    pageId,
+    scales,
+    target = { kind: 'page' },
+    colorOutput,
+    format = 'png',
+    pageRegion,
+  ) => {
+    if (format !== 'png' && colorOutput && colorOutput.space !== 'srgb' && colorOutput.space !== 'display-p3')
+      throw new Error('JPEG、WebP、TIFF、HEIC 与 PDF 只标记 sRGB 或 Display P3；其他色彩空间请导出 PNG')
+    assertActive()
+    if (!scales.length || scales.length > 16 || new Set(scales).size !== scales.length)
+      throw new Error('请选择 1–16 个不重复的导出倍率')
+    if (pageRegion && target.kind !== 'page') throw new Error('页面区域必须从完整页面内容导出')
+    const { authored } = await ensurePrepared()
+    const isPng = format === 'png'
+    const cacheKey = pageRegion ? undefined : `${isPng ? 1 : 0}:${targetCacheKey(pageId, target)}`
+    let resolved = cacheKey ? rasterTargetCache.get(cacheKey) : undefined
+    if (!resolved) {
+      const selection = target.kind === 'selection' ? target.nodeIds : []
+      const refineInsetStroke = isPng && target.kind === 'selection'
+      let materialView: ReturnType<typeof kernelSpatialRasterDocument> | undefined
+      if (requiresSpatialRaster(authored, selection)) {
+        const materialKey = `${refineInsetStroke ? 1 : 0}:${selection.join('\0')}`
+        materialView = materialCache.get(materialKey)
+        if (!materialView) {
+          materialView = kernelSpatialRasterDocument(authored, selection, refineInsetStroke)
+          materialCache.set(materialKey, materialView)
+        }
+      }
+      const projected = materialView?.geometry ?? kernelSpatialDocument(authored)
+      const spatialProfile = isPng ? spatialPngProfile(authored, projected, pageId, target) : undefined
+      let { doc: exportDoc, target: resolvedTarget } = repeatExport(projected, target)
+      exportDoc = cachedProjectSlice(exportDoc, pageId, resolvedTarget)
+      const renderInput = materialView
+        ? cachedProjectSlice(materialView.document, pageId, resolvedTarget)
+        : exportDoc
+      const rawBounds = pageRegion ?? targetBoundsWithCache(exportDoc, pageId, resolvedTarget, sessionScenes)
+      const box = pageRegion ? rawBounds : (isPng ? sketchGroupPngBounds(exportDoc, resolvedTarget, rawBounds) : rawBounds)
+      resolved = { exportDoc, renderInput, resolvedTarget, materialView, spatialProfile, box }
+      if (cacheKey) rasterTargetCache.set(cacheKey, resolved)
+    }
+    const { exportDoc, renderInput, resolvedTarget, materialView, spatialProfile, box } = resolved
+    const plans = scales.map((scale) => {
+      if (!Number.isFinite(scale) || scale < 0.001 || scale > 128)
+        throw new Error('导出倍率必须在 0.001–128 之间')
+      return kernelExportPlan(box, scale)
+    })
+    if (plans.reduce((pixels, plan) => pixels + plan.width * plan.height, 0) > 64e6)
+      throw new Error('批量导出总尺寸超过 6400 万像素，请拆分批次')
+    const client = ensureKernel()
+    const assets: RasterExportAsset[] = []
+    for (const [index, scale] of scales.entries()) {
+      assertActive()
+      const plan = plans[index]
+      const result = await client.render(
+        renderInput,
+        {
+          pageId,
+          ...plan,
+          exportRegion: {
+            bounds: box,
+            scale,
+            nodeIds: !materialView && resolvedTarget.kind === 'selection' ? resolvedTarget.nodeIds : undefined,
+          },
+          transparent: true,
+          grid: false,
+          rasterProfile: spatialProfile,
+          colorOutput,
+          ...(isPng ? {} : { exportFormat: format }),
+        },
+        true,
+        'cpu',
+      )
+      assertActive()
+      if (result.backend !== 'cpu') throw new Error('PNG 导出必须使用 CPU 内核')
+      assets.push({
+        name: `${filename(targetName(exportDoc, resolvedTarget))}${colorOutput ? `-${colorOutput.space}` : ''}@${scale}x.${format === 'jpeg' ? 'jpg' : format}`,
+        blob: new Blob([new Uint8Array(result.bytes)], { type: format === 'pdf' ? 'application/pdf' : `image/${format}` }),
+        backend: 'cpu',
+        width: plan.width,
+        height: plan.height,
+        scale,
+      })
+    }
+    return assets
+  }
+
+  const runPdfVector: ExportSession['exportPdfVector'] = async (
+    pageId,
+    target = { kind: 'page' },
+  ) => {
+    const { authored, repeatedVisual } = await ensurePrepared()
+    const originalTarget = target
+    if (requiresSpatialRaster(authored, target.kind === 'selection' ? target.nodeIds : [])) {
+      const bitmap = (await runRasterBatch(pageId, [1], originalTarget, undefined, 'pdf'))[0]
+      return { ...bitmap, scale: 1, vector: true, fallback: true }
+    }
+    let doc: DesignDocument
+    ;({ doc, target } = repeatExport(kernelSpatialDocument(authored), target))
+    doc = cachedProjectSlice(doc, pageId, target)
+    if (pdfVectorIssues(doc, pageId, target).length) {
+      const bitmap = (await runRasterBatch(pageId, [1], originalTarget, undefined, 'pdf'))[0]
+      return { ...bitmap, scale: 1, vector: true, fallback: true }
+    }
+    const box = targetBoundsWithCache(doc, pageId, target, sessionScenes)
+    const width = Math.round(box.width),
+      height = Math.round(box.height)
+    if (width < 1 || height < 1 || width > 14400 || height > 14400)
+      throw new Error('矢量 PDF 单边尺寸必须在 1–14400 pt 之间')
+    assertActive()
+    // The MediaBox starts at (0,0) and RenderOptions.view is ignored, so the
+    // exported roots are re-rooted at the target bounds' origin. Selections
+    // are isolated from unselected siblings and ancestor effects exactly like
+    // the native selection PNG/SVG export.
+    const selected = target.kind === 'selection' ? new Set(target.nodeIds) : undefined
+    const roots = scene(doc, pageId).filter((entry) =>
+      selected
+        ? selected.has(entry.id) && !entry.ancestors.some((id) => selected.has(id))
+        : entry.ancestors.length === 0,
+    )
+    if (selected && !roots.length) throw new Error('请选择当前页面的可见图层')
+    const page = doc.pages.find((p) => p.id === pageId)!
+    const shifted: DesignDocument = {
+      ...doc,
+      pages: [{ ...page, children: roots.map((entry) => entry.id) }],
+      nodes: { ...doc.nodes },
+    }
+    for (const entry of roots)
+      shifted.nodes[entry.id] = {
+        ...shifted.nodes[entry.id],
+        transform: multiply(translate(-box.x, -box.y), entry.matrix),
+      }
+    closeVectorExportSnapshot(shifted, repeatedVisual)
+    const bytes = kernelPdfVector(shifted, pageId, width, height, true)
+    return {
+      name: `${filename(targetName(doc, target))}.pdf`,
+      blob: new Blob([new Uint8Array(bytes)], { type: 'application/pdf' }),
+      width,
+      height,
+      scale: 1,
+      vector: true,
+    }
+  }
+
+  const runImage: ExportSession['exportImage'] = async (
+    pageId,
+    format,
+    scale = format === 'png' ? 2 : 1,
+    colorOutput,
+    target = { kind: 'page' },
+  ) => {
+    if (!['png', 'svg', 'jpeg', 'webp', 'pdf', 'pdf-vector', 'tiff', 'heic'].includes(format))
+      throw new Error(`不支持的导出格式 ${String(format)}`)
+    if (format === 'pdf-vector') return runPdfVector(pageId, target)
+    if (format !== 'svg')
+      return (await runRasterBatch(pageId, [scale], target, colorOutput, format))[0]
+    const { authored } = await ensurePrepared()
+    const { source, issues } = svgSourceFromAuthored(
+      authored,
+      pageId,
+      target,
+      scale,
+      undefined,
+      'outlines',
+      'references',
+      false,
+      4 * 1024 * 1024,
+      undefined,
+      sessionScenes,
+    )
+    if (issues.length)
+      throw new Error(`SVG 暂不能无损保留${issues.join('、')}，请导出 PNG；原设计已保留`)
+    return { name: `${filename(targetName(authored, target))}.svg`, blob: new Blob([source], { type: 'image/svg+xml' }) }
+  }
+
+  return {
+    exportImage: runImage,
+    exportPdfVector: runPdfVector,
+    exportRasterBatch: runRasterBatch,
+    dispose,
+  }
+}
+
 /** True-vector PDF: paths, axial/radial gradients, image fills and text
  * outlines become native PDF objects at design scale (one MediaBox point per
  * design unit). Content outside the vector writer's v1 scope falls back to
@@ -387,67 +849,12 @@ export async function exportPdfVector(
   pageId: string,
   target: ExportTarget = { kind: 'page' },
   signal?: AbortSignal,
-): Promise<{
-  name: string
-  blob: Blob
-  width: number
-  height: number
-  scale: number
-  vector: true
-  fallback?: boolean
-}> {
-  if (signal?.aborted) throw new Error('已取消导出')
-  await initializePicking()
-  if (signal?.aborted) throw new Error('已取消导出')
-  const repeatedVisual = hasRepeats(doc)
-  const authored = kernelLayout(doc)
-  if (requiresSpatialRaster(authored, target.kind === 'selection' ? target.nodeIds : [])) {
-    const bitmap = (await exportRasterBatch(doc, pageId, [1], target, undefined, signal, 'pdf'))[0]
-    return { ...bitmap, scale: 1, vector: true, fallback: true }
-  }
-  ;({doc,target} = repeatExport(kernelSpatialDocument(authored),target))
-  doc = projectSlice(doc, pageId, target)
-  if (pdfVectorIssues(doc, pageId, target).length) {
-    const bitmap = (await exportRasterBatch(doc, pageId, [1], target, undefined, signal, 'pdf'))[0]
-    return { ...bitmap, scale: 1, vector: true, fallback: true }
-  }
-  const box = targetBounds(doc, pageId, target)
-  const width = Math.round(box.width),
-    height = Math.round(box.height)
-  if (width < 1 || height < 1 || width > 14400 || height > 14400)
-    throw new Error('矢量 PDF 单边尺寸必须在 1–14400 pt 之间')
-  if (signal?.aborted) throw new Error('已取消导出')
-  // The MediaBox starts at (0,0) and RenderOptions.view is ignored, so the
-  // exported roots are re-rooted at the target bounds' origin. Selections
-  // are isolated from unselected siblings and ancestor effects exactly like
-  // the native selection PNG/SVG export.
-  const selected = target.kind === 'selection' ? new Set(target.nodeIds) : undefined
-  const roots = scene(doc, pageId).filter((entry) =>
-    selected
-      ? selected.has(entry.id) && !entry.ancestors.some((id) => selected.has(id))
-      : entry.ancestors.length === 0,
-  )
-  if (selected && !roots.length) throw new Error('请选择当前页面的可见图层')
-  const page = doc.pages.find((p) => p.id === pageId)!
-  const shifted: DesignDocument = {
-    ...doc,
-    pages: [{ ...page, children: roots.map((entry) => entry.id) }],
-    nodes: { ...doc.nodes },
-  }
-  for (const entry of roots)
-    shifted.nodes[entry.id] = {
-      ...shifted.nodes[entry.id],
-      transform: multiply(translate(-box.x, -box.y), entry.matrix),
-    }
-  closeVectorExportSnapshot(shifted, repeatedVisual)
-  const bytes = kernelPdfVector(shifted, pageId, width, height, true)
-  return {
-    name: `${filename(targetName(doc, target))}.pdf`,
-    blob: new Blob([new Uint8Array(bytes)], { type: 'application/pdf' }),
-    width,
-    height,
-    scale: 1,
-    vector: true,
+): Promise<VectorPdfExportAsset> {
+  const session = createExportSession(doc, signal)
+  try {
+    return await session.exportPdfVector(pageId, target)
+  } finally {
+    session.dispose()
   }
 }
 
@@ -459,28 +866,13 @@ export async function exportImage(
   colorOutput?: import('./color').ColorOutput,
   signal?: AbortSignal,
   target: ExportTarget = { kind: 'page' },
-): Promise<{
-  name: string
-  blob: Blob
-  backend?: 'cpu'
-  width?: number
-  height?: number
-  scale?: number
-  vector?: boolean
-  fallback?: boolean
-}> {
-  if (!['png','svg','jpeg','webp','pdf','pdf-vector','tiff','heic'].includes(format)) throw new Error(`不支持的导出格式 ${String(format)}`)
-  if (format === 'pdf-vector') return exportPdfVector(doc, pageId, target, signal)
-  if (format !== 'svg')
-    return (await exportRasterBatch(doc, pageId, [scale], target, colorOutput, signal, format))[0]
-  if (signal?.aborted) throw new Error('已取消导出')
-  await initializePicking()
-  if (signal?.aborted) throw new Error('已取消导出')
-  doc = kernelLayout(doc)
-  const { source, issues } = svgSource(doc, pageId, target, scale)
-  if (issues.length)
-    throw new Error(`SVG 暂不能无损保留${issues.join('、')}，请导出 PNG；原设计已保留`)
-  return { name: `${filename(targetName(doc,target))}.svg`, blob: new Blob([source], { type: 'image/svg+xml' }) }
+): Promise<ExportImageAsset> {
+  const session = createExportSession(doc, signal)
+  try {
+    return await session.exportImage(pageId, format, scale, colorOutput, target)
+  } finally {
+    session.dispose()
+  }
 }
 
 /** A batch shares one immutable snapshot and worker, and disposes it on every exit. */
@@ -500,79 +892,10 @@ export async function exportRasterBatch(
   format: 'png' | 'jpeg' | 'webp' | 'pdf' | 'tiff' | 'heic' = 'png',
   pageRegion?: Bounds,
 ) {
-  if (format !== 'png' && colorOutput && colorOutput.space !== 'srgb' && colorOutput.space !== 'display-p3') throw new Error('JPEG、WebP、TIFF、HEIC 与 PDF 只标记 sRGB 或 Display P3；其他色彩空间请导出 PNG')
-  if (signal?.aborted) throw new Error('已取消导出')
-  if (!scales.length || scales.length > 16 || new Set(scales).size !== scales.length)
-    throw new Error('请选择 1–16 个不重复的导出倍率')
-  if (pageRegion && target.kind !== 'page') throw new Error('页面区域必须从完整页面内容导出')
-  await initializePicking()
-  if (signal?.aborted) throw new Error('已取消导出')
-  const authored = kernelLayout(doc)
-  const selection = target.kind === 'selection' ? target.nodeIds : []
-  const materialView = requiresSpatialRaster(authored, selection)
-    ? kernelSpatialRasterDocument(authored, selection, format === 'png' && target.kind === 'selection')
-    : undefined
-  const projected = materialView?.geometry ?? kernelSpatialDocument(authored)
-  const spatialProfile = format === 'png' ? spatialPngProfile(authored, projected, pageId, target) : undefined
-  ;({doc,target} = repeatExport(projected,target))
-  doc = projectSlice(doc,pageId,target)
-  const renderInput = materialView ? projectSlice(materialView.document, pageId, target) : doc
-  const box = pageRegion ?? rasterExportBounds(doc, pageId, target, format)
-  const plans = scales.map((scale) => {
-    if (!Number.isFinite(scale) || scale < 0.001 || scale > 128)
-      throw new Error('导出倍率必须在 0.001–128 之间')
-    return kernelExportPlan(box, scale)
-  })
-  if (plans.reduce((pixels, plan) => pixels + plan.width * plan.height, 0) > 64e6)
-    throw new Error('批量导出总尺寸超过 6400 万像素，请拆分批次')
-  const kernel = new KernelClient()
-  const cancel = () => kernel.dispose()
-  signal?.addEventListener('abort', cancel, { once: true })
-  const assets: {
-    name: string
-    blob: Blob
-    backend: 'cpu'
-    width: number
-    height: number
-    scale: number
-  }[] = []
+  const session = createExportSession(doc, signal)
   try {
-    for (const [index, scale] of scales.entries()) {
-      if (signal?.aborted) throw new Error('已取消导出')
-      const plan = plans[index]
-      const result = await kernel.render(
-        renderInput,
-        {
-          pageId,
-          ...plan,
-          exportRegion: {
-            bounds: box,
-            scale,
-            nodeIds: !materialView && target.kind === 'selection' ? target.nodeIds : undefined,
-          },
-          transparent: true,
-          grid: false,
-          rasterProfile: spatialProfile,
-          colorOutput,
-          ...(format === 'png' ? {} : { exportFormat: format }),
-        },
-        true,
-        'cpu',
-      )
-      if (signal?.aborted) throw new Error('已取消导出')
-      if (result.backend !== 'cpu') throw new Error('PNG 导出必须使用 CPU 内核')
-      assets.push({
-        name: `${filename(targetName(doc, target))}${colorOutput ? `-${colorOutput.space}` : ''}@${scale}x.${format === 'jpeg' ? 'jpg' : format}`,
-        blob: new Blob([new Uint8Array(result.bytes)], { type: format === 'pdf' ? 'application/pdf' : `image/${format}` }),
-        backend: 'cpu',
-        width: plan.width,
-        height: plan.height,
-        scale,
-      })
-    }
-    return assets
+    return await session.exportRasterBatch(pageId, scales, target, colorOutput, format, pageRegion)
   } finally {
-    signal?.removeEventListener('abort', cancel)
-    kernel.dispose()
+    session.dispose()
   }
 }

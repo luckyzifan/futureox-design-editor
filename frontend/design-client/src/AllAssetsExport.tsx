@@ -15,6 +15,7 @@ import {
 } from './all-assets-run'
 import { commitExportEdits } from './export-ownership'
 import { subtreeNeedsExplicitColorEncoding } from './export-metadata'
+import { immutableDocument } from './immutable-document'
 import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
 import { desktopBridge } from './desktop'
@@ -167,7 +168,7 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
     const current = editor.snapshot()
     if (selection && (current.doc.id !== selection.documentId || current.page !== selection.pageId ||
         editor.sessionGeneration !== selection.session)) return
-    const document = structuredClone(current.doc)
+    const document = immutableDocument(current.doc) ? current.doc : structuredClone(current.doc)
     const fresh = planAllAssets(document, { scope, pageId: current.page, revision: current.version,
       nodeIds: selection?.ids })
     const session = editor.sessionGeneration

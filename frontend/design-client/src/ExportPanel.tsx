@@ -6,6 +6,8 @@ import { validateSvgOptions, svgFileBytes } from './export-options'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useInterfacePreferences } from './interface-preference'
 import type { Editor } from './engine'
+import { immutableDocument } from './immutable-document'
+import type { DesignDocument } from './model'
 import { pdfVectorIssues, sliceExportTarget, type ExportTarget } from './export-metadata'
 import { scene, unionBounds } from './geometry'
 import { fitBounds } from './canvas-camera'
@@ -24,6 +26,10 @@ import {
 
 const AllAssetsExport = lazy(() => import('./AllAssetsExport').then(module => ({ default: module.AllAssetsExport })))
 type Asset = { name: string; url: string; width: number; height: number; scale: number; pdf: boolean; pdfVector: boolean }
+
+function snapshotExportDocument(doc: DesignDocument): DesignDocument {
+  return immutableDocument(doc) ? Object.freeze({ ...doc }) : structuredClone(doc)
+}
 
 export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarget }: {
   editor: Editor; onClose: () => void; exportSelectedSketch?:()=>Promise<string|undefined>
@@ -173,7 +179,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
         trace.result(name?ActionOutcome.observed:ActionOutcome.cancelled)
         return
       }
-      const document = structuredClone(committed.doc)
+      const document = typeof snapshotExportDocument === 'function' ? snapshotExportDocument(committed.doc) : structuredClone(committed.doc)
       const page = committed.page
       const selection = [...committed.selection]
       const target: ExportTarget =
@@ -196,7 +202,9 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       if (format === 'svg') {
         if (!svgScale.trim()) throw new Error(tx('请填写 SVG 视口倍率', 'Enter the SVG viewport scale.'))
         const options = validateSvgOptions({ scale: Number(svgScale), precision: precision === '' ? undefined : Number(precision), compression, textMode, fontMode: textMode === 'editable' && embedFonts ? 'embed' : 'references', ...(embedFonts && textMode === 'editable' ? {fontEmbeddingAllowed: true} : {}) })
-        const { svgSource, filename } = await import('./export')
+        const exportModule = await import('./export')
+        if ('bindExportSource' in exportModule) exportModule.bindExportSource?.(document, committed.doc)
+        const { svgSource, filename } = exportModule
         if (options.fontMode === 'embed') {
           const { createSvgArtifact } = await import('./svg-artifact')
           const artifact = await createSvgArtifact(document, page, target, options, controller.signal)
@@ -221,7 +229,9 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       }
       if (format === 'pdf-vector') {
         // Vector PDF is resolution-independent; one file covers every scale.
-        const { exportPdfVector } = await import('./export')
+        const exportModule = await import('./export')
+        if ('bindExportSource' in exportModule) exportModule.bindExportSource?.(document, committed.doc)
+        const { exportPdfVector } = exportModule
         const asset = await exportPdfVector(document, page, target, controller.signal)
         if (controller.signal.aborted || request.current !== controller) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); return }
         const url = URL.createObjectURL(asset.blob)
@@ -246,7 +256,9 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
         )
         return
       }
-      const { exportRasterBatch } = await import('./export')
+      const exportModule = await import('./export')
+      if ('bindExportSource' in exportModule) exportModule.bindExportSource?.(document, committed.doc)
+      const { exportRasterBatch } = exportModule
       const colorOutput = gamut === 'display-p3' ? { space: 'display-p3' as const, toneMap: 'clip' as const } : undefined
       const results = await exportRasterBatch(
         document,
