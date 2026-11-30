@@ -1131,6 +1131,50 @@ vec4 progressiveTent(vec2 p){
  for(int i=-reach;i<=reach;i++)sum+=progressiveSample(p+axis*float(i))*tentWeight(radius,float(abs(i)))*255.;
  return roundEven(clamp(sum,0.,255.))/255.;
 }
+float tri3Box(int n){
+ if(n<0)return 0.;
+ return float((n+1)*(n+2)/2);
+}
+vec4 progressiveGaussian(vec2 p){
+ float d0x=addRN(addRN(p.x,-u[10].x),-u[10].z);
+ float d0y=addRN(addRN(p.y,-u[10].y),-u[10].w);
+ float d1x=addRN(addRN(p.x,-u[11].y),-u[12].x);
+ float d1y=addRN(addRN(p.y,-u[11].z),-u[12].y);
+ float t0=fmaRN(u[9].x,d0x,mulRN(u[9].y,d0y));
+ float t1=addRN(1.,fmaRN(u[9].x,d1x,mulRN(u[9].y,d1y)));
+ float t=clamp(t0>0.5?t1:t0,0.,1.);
+ float sigma=addRN(u[9].z,mulRN(addRN(u[9].w,-u[9].z),t));
+ vec4 bounds=u[1];
+ if(!(sigma>=0.1))return at(sourceA,p,bounds);
+ float s2=mulRN(sigma,sigma);
+ int lower=int(floor(sqrt(fmaRN(4.,s2,1.))));
+ if((lower&1)==0)lower-=1;
+ lower=max(lower,1);
+ float wLow=float(lower);
+ float lhs=fmaRN(3.*(wLow+1.),wLow+3.,-12.*s2);
+ float twoW1=2.*(wLow+1.);
+ int m=0;
+ if(lhs>=twoW1)m=1;
+ if(lhs>=3.*twoW1)m=2;
+ if(lhs>=5.*twoW1)m=3;
+ int low=(lower-1)/2;
+ int high=low+1;
+ int r0=m>=1?low:high;
+ int r1=m>=2?low:high;
+ int r2=m>=3?low:high;
+ int reach=r0+r1+r2;
+ if(reach<=0)return at(sourceA,p,bounds);
+ int w0=2*r0+1,w1=2*r1+1,w2=2*r2+1;
+ vec2 axis=u[11].x>.5?vec2(0.,1.):vec2(1.,0.);
+ float c0=tri3Box(reach)-tri3Box(reach-w0)-tri3Box(reach-w1)-tri3Box(reach-w2)+tri3Box(reach-w0-w1)+tri3Box(reach-w0-w2)+tri3Box(reach-w1-w2);
+ vec4 acc=at(sourceA,p,bounds)*c0;
+ for(int tap=1;tap<=reach;tap++){
+  int rem=reach-tap;
+  float weight=tri3Box(rem)-tri3Box(rem-w0)-tri3Box(rem-w1)-tri3Box(rem-w2)+tri3Box(rem-w0-w1)+tri3Box(rem-w0-w2)+tri3Box(rem-w1-w2);
+  acc+=(at(sourceA,p+axis*float(tap),bounds)+at(sourceA,p-axis*float(tap),bounds))*weight;
+ }
+ return clamp((acc/float(w0*w1))/float(w2),0.,1.);
+}
 ivec4 sketchGaussianByte(vec2 p){
  return ivec4(roundEven(clamp(at(sourceA,p,u[1]),0.,1.)*255.));
 }
@@ -1230,7 +1274,7 @@ vec4 sketchGradientPaint(vec2 q){
 }
 int clippedBlend(float mode,float opacity){return mode==19.&&opacity!=1.?0:int(mode);}
 vec4 shade(vec2 p){
- int mode=COMPOSITOR_MODE;if(mode==98)return sketchLayerGaussian(p);if(BYTE_SURFACE&&mode==43)return textureReplayEffect(p);if(BYTE_SURFACE&&mode==44)return textureReplayCopyback(p);if(BYTE_SURFACE&&mode==45)return textureReplaySource(p);if(BYTE_SURFACE&&mode==42)return measuredGradientOver(p);if(BYTE_SURFACE&&mode==40)return captureDownscale(p);if(BYTE_SURFACE&&mode==41)return captureTriangle(p);if(BYTE_SURFACE&&mode==36)return figmaFourPass(at(sourceA,p,u[1]),at(sourceB,p,u[2]),at(sourceC,p,u[3]),at(sourceD,p,u[1]),softwareRasterByte());if(BYTE_SURFACE&&mode==35)return solidPaintOver(p);if(mode==34)return analyticGlass(p);if(mode==33)return bytePreview(p);if(mode==61)return motionBlurPixel(p);if(mode==62)return zoomBlurPixel(p);if(mode==63)return vec4(min(1.,smp(sourceA,p,u[1]).a*u[10].y));if(mode==46)return gradientBlurComposite(p);if(mode==65)return progressiveTent(p);if(mode==64)return sketchBlurBox(p);if(mode==8&&u[10].z>.5)return materialTexture(p);if(mode==11&&u[10].w>.5)return materialGlass(p);vec4 a=smp(sourceA,p,u[1]);
+ int mode=COMPOSITOR_MODE;if(mode==98)return sketchLayerGaussian(p);if(BYTE_SURFACE&&mode==43)return textureReplayEffect(p);if(BYTE_SURFACE&&mode==44)return textureReplayCopyback(p);if(BYTE_SURFACE&&mode==45)return textureReplaySource(p);if(BYTE_SURFACE&&mode==42)return measuredGradientOver(p);if(BYTE_SURFACE&&mode==40)return captureDownscale(p);if(BYTE_SURFACE&&mode==41)return captureTriangle(p);if(BYTE_SURFACE&&mode==36)return figmaFourPass(at(sourceA,p,u[1]),at(sourceB,p,u[2]),at(sourceC,p,u[3]),at(sourceD,p,u[1]),softwareRasterByte());if(BYTE_SURFACE&&mode==35)return solidPaintOver(p);if(mode==34)return analyticGlass(p);if(mode==33)return bytePreview(p);if(mode==61)return motionBlurPixel(p);if(mode==62)return zoomBlurPixel(p);if(mode==63)return vec4(min(1.,smp(sourceA,p,u[1]).a*u[10].y));if(mode==46)return gradientBlurComposite(p);if(mode==65)return progressiveTent(p);if(mode==66)return progressiveGaussian(p);if(mode==64)return sketchBlurBox(p);if(mode==8&&u[10].z>.5)return materialTexture(p);if(mode==11&&u[10].w>.5)return materialGlass(p);vec4 a=smp(sourceA,p,u[1]);
  if(u[60].x>.5){
   if(mode==3||mode==15){float opacity=u[4].z;if(u[4].w>.5)opacity=mulRN(opacity,at(sourceC,p,u[3]).a);vec4 src=mulRN4(a,vec4(opacity));if(mode==15)return src;return over(smp(sourceB,p,u[2]),src,clippedBlend(u[4].y,opacity));}
   if(mode==8){return legacyTexture(p,true);}

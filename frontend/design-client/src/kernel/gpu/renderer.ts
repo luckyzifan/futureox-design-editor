@@ -19,7 +19,7 @@ import { EMBEDDED_RASTER_URI_PREFIX } from '../../embedded-raster'
 import { FastPathWork } from '../../../../design-desktop/src/render-pass-work.mjs'
 import { GRADIENT_PAINT_OVER_MODE, gradientFieldMaximumStop, gradientFusionWorthwhile } from './gradient-paint-over'
 import { gradientPhaseFieldLayout } from './gradient-phase-field'
-import { progressiveBackdropAxes } from './progressive-backdrop-order'
+import { progressiveBackdropAxes, progressiveGaussianAnchors } from './progressive-backdrop-order'
 import { shadowFilterRegion } from './shadow-filter-region'
 import { annotateTextureFailure } from '../../../../design-desktop/src/render-texture-failure.mjs'
 import { MaintenanceResidency } from './maintenance-residency'
@@ -8019,11 +8019,61 @@ export class GpuRenderer {
     }
   }
 
+  private async analyticGaussianBackdrop(source: Surface, n: GpuNode, fx: Effect): Promise<Surface> {
+    const ramp = fx.gradientBlur!
+    const factor = scale(n.matrix)
+    const startSigma = fx.radius * ramp.startCount * factor / 2
+    const endSigma = fx.radius * ramp.endCount * factor / 2
+    if (!Number.isFinite(startSigma) || !Number.isFinite(endSigma) ||
+        startSigma < 0 || startSigma > 512 || endSigma < 0 || endSigma > 512)
+      throw Error('Progressive background blur sigma must be in [0, 512]')
+    const values = gradient_blur_composite_uniforms(
+      JSON.stringify(guardedPixelWindow(source.rect)), new Float64Array(n.matrix), JSON.stringify(ramp),
+    )
+    if (startSigma === endSigma || (values[0] === 0 && values[1] === 0)) {
+      let blurred: Surface | undefined
+      try {
+        blurred = await this.blur(source, startSigma, false, false, false, true)
+        return blurred
+      } finally {
+        if (blurred !== source) this.release(source)
+      }
+    }
+    const anchors = progressiveGaussianAnchors(n.matrix, ramp.start, ramp.end)
+    let current = source
+    try {
+      for (const axis of progressiveBackdropAxes(values[0], values[1])) {
+        if (this.surfaceNeedsAdmission(current.rect)) await this.reclaimForSurface(current.rect)
+        this.checkFrameCurrent()
+        const next = this.run(66, current.rect, [current], u => {
+          u[36] = values[0]
+          u[37] = values[1]
+          u[38] = startSigma
+          u[39] = endSigma
+          u.set(anchors.p0, 40)
+          u[44] = axis
+          u[45] = anchors.p1Hi[0]
+          u[46] = anchors.p1Hi[1]
+          u[47] = 0
+          u[48] = anchors.p1Lo[0]
+          u[49] = anchors.p1Lo[1]
+        })
+        if (next !== current) this.release(current)
+        current = next
+      }
+      return current
+    } catch (error) {
+      this.release(current)
+      throw error
+    }
+  }
+
   private async filterBackdropEffect(background: Surface, n: GpuNode, fx: Effect, cropped: boolean): Promise<Surface> {
     if (fx.kind === 'background-blur' && fx.gradientBlur && !fx.gradientBlur.sketch) {
-      return this.scene.floatCompositing
-        ? this.floatBackdropEndpoints(background, n, fx, cropped)
-        : this.variableTentBackdrop(background, n, fx, cropped)
+      if (!this.scene.floatCompositing) return this.variableTentBackdrop(background, n, fx, cropped)
+      if (!this.scene.integratedBlur && !this.scene.colorManagement && !cropped)
+        return this.analyticGaussianBackdrop(background, n, fx)
+      return this.floatBackdropEndpoints(background, n, fx, cropped)
     }
     const sigma = (backdropRadius(fx) * scale(n.matrix)) / 2
     const blurred = cropped

@@ -272,9 +272,11 @@ export function BlurEffectPanel({
               onChange={value => onChange('饱和度', draft => {
                 draft.colorControls = { ...(draft.colorControls ?? defaultColorControls()), saturation: 1 + value / 100 }
               })} />
-          : !motion && effect.colorControls && <NumberField label={tr('饱和度')} historyLabel="饱和度" unit="number"
-          diagnosticFamily={2} value={effect.colorControls.saturation} min={0} max={4} step={0.05}
-          onChange={value => onChange('饱和度', draft => { if (draft.colorControls) draft.colorControls.saturation = value })} />}
+          : !motion && (effect.kind === 'background-blur' || effect.colorControls) && <NumberField label={tr('饱和度')} historyLabel="饱和度" unit="number"
+          diagnosticFamily={2} value={effect.colorControls?.saturation ?? 1} min={0} max={4} step={0.05}
+          onChange={value => onChange('饱和度', draft => {
+            draft.colorControls = { ...(draft.colorControls ?? defaultColorControls()), saturation: value }
+          })} />}
       </div>
     </div>
   </div>

@@ -43,6 +43,20 @@ impl SampleMasks {
     pub fn storage_bytes(&self) -> usize {
         self.data.len()
     }
+    pub fn intersect(&self, other: &Self) -> Self {
+        let rect = self.rect.intersect(other.rect);
+        let mut data = vec![0_u8; rect.pixels()];
+        for y in rect.y..rect.bottom() {
+            for x in rect.x..rect.right() {
+                if let (Some(out), Some(a), Some(b)) =
+                    (rect.index(x, y), self.rect.index(x, y), other.rect.index(x, y))
+                {
+                    data[out] = self.data[a] & other.data[b];
+                }
+            }
+        }
+        Self { rect, data: Arc::new(data) }
+    }
 }
 
 pub trait Coverage {

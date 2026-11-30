@@ -494,6 +494,102 @@ fn analytic_progressive_columns_match_the_uniform_gaussian() {
     }
 }
 
+#[test]
+fn rotated_rounded_clipped_and_saturated_progressive_backdrop_preserve_bounds_and_foreground() {
+    let mut stripes = serde_json::Map::new();
+    let mut children = Vec::new();
+    for index in 0..12 {
+        let id = format!("stripe{index}");
+        children.push(id.clone());
+        stripes.insert(id.clone(), json!({
+            "id": id, "kind": "rectangle", "width": 8, "height": 64,
+            "transform": [1, 0, 0, 1, index * 8, 0],
+            "fills": [{"kind": "solid", "color": if index % 2 == 0 { "#e11d48" } else { "#2563eb" }}]
+        }));
+    }
+    let angle = 18_f64.to_radians();
+    let (c, s) = (angle.cos(), angle.sin());
+    stripes.insert("clip_group".into(), json!({
+        "id": "clip_group", "kind": "frame", "width": 52, "height": 40,
+        "transform": [1, 0, 0, 1, 22, 12], "blend": "pass-through", "clip": true, "fills": [],
+        "children": ["lens"]
+    }));
+    stripes.insert("lens".into(), json!({
+        "id": "lens", "kind": "rectangle", "width": 64, "height": 32,
+        "transform": [c, s, -s, c, -6.0, 2.0], "radii": [10, 10, 10, 10],
+        "fills": [{"kind": "solid", "color": "#ffffff", "opacity": 0.12}],
+        "effects": [{
+            "kind": "background-blur", "radius": 1, "color": "#000000",
+            "colorControls": {"space": "srgb", "brightness": 0, "contrast": 1, "saturation": 1.0, "hue": 0},
+            "gradientBlur": {"start": [0, 16], "end": [64, 16], "startCount": 0, "endCount": 10, "smooth": true}
+        }]
+    }));
+    stripes.insert("caption".into(), json!({
+        "id": "caption", "kind": "text", "text": "Sharp", "fontSize": 14, "width": 44, "height": 20,
+        "transform": [1, 0, 0, 1, 28, 22], "fills": [{"kind": "solid", "color": "#ffffff"}]
+    }));
+    children.push("clip_group".into());
+    children.push("caption".into());
+    let base = json!({
+        "schemaVersion": 19, "id": "d", "name": "Clipped rotated saturated progressive", "rasterProfile": "figma",
+        "pages": [{"id": "p", "name": "Page", "children": children, "background": "#ffffff"}],
+        "nodes": stripes
+    });
+
+    let mut sharp_bg = base.clone();
+    sharp_bg["nodes"]["clip_group"]["visible"] = json!(false);
+    sharp_bg["nodes"]["caption"]["visible"] = json!(false);
+    let stripes_only = render(&sharp_bg);
+
+    let mut no_text = base.clone();
+    no_text["nodes"]["caption"]["visible"] = json!(false);
+    let clipped_progressive = render(&no_text);
+
+    // Pixels outside clip_group [22..74, 12..52] must match the unblurred stripes identically.
+    for (x, y) in [(18, 24), (21, 30), (74, 30), (48, 10), (48, 54)] {
+        assert_eq!(
+            pixel(&clipped_progressive, x, y),
+            pixel(&stripes_only, x, y),
+            "clipped progressive backdrop leaked at ({x}, {y})"
+        );
+    }
+
+    // Desaturating the progressive backdrop changes interior chroma while keeping clipped exterior untouched.
+    let mut desaturated = no_text.clone();
+    desaturated["nodes"]["lens"]["effects"][0]["colorControls"]["saturation"] = json!(0.0);
+    let desaturated_pixels = render(&desaturated);
+    assert_ne!(clipped_progressive, desaturated_pixels, "saturation control must modulate backdrop");
+    assert_eq!(pixel(&desaturated_pixels, 18, 24), pixel(&stripes_only, 18, 24));
+    let gray = pixel(&desaturated_pixels, 48, 32);
+    assert!(
+        (gray[0] as i16 - gray[2] as i16).abs() <= 2,
+        "zero saturation over white translucent fill should collapse red/blue stripe chroma: {gray:?}"
+    );
+
+    // Foreground text renders crisply above the progressive backdrop without blurring surrounding backdrop pixels.
+    let with_text = render(&base);
+    assert_eq!(
+        pixel(&with_text, 24, 16),
+        pixel(&clipped_progressive, 24, 16),
+        "text layer must not alter progressive backdrop pixels outside its bounds"
+    );
+    let mut opaque_white_glyph = false;
+    for y in 22..40 {
+        for x in 28..68 {
+            if pixel(&with_text, x, y) == [255, 255, 255, 255] && pixel(&clipped_progressive, x, y) != [255, 255, 255, 255] {
+                opaque_white_glyph = true;
+            }
+        }
+    }
+    assert!(opaque_white_glyph, "foreground text glyph core stays crisp white above progressive backdrop");
+
+    // FD binary container round-trip preserves progressive backdrop byte-identically in rendered output.
+    let encoded = futureox_design_kernel::binfmt::encode_value(&base).unwrap();
+    let decoded = futureox_design_kernel::binfmt::decode_value(&encoded).unwrap();
+    assert_eq!(decoded, base);
+    assert_eq!(render(&decoded), with_text);
+}
+
 fn archived_lens(bytes: &[u8]) -> Value {
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
     let page = (0..zip.len())

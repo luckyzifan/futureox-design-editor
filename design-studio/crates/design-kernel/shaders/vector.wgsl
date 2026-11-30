@@ -318,6 +318,52 @@ fn progressiveTent(p:vec2<f32>)->vec4<f32>{
  let up=(kept>vec4<u32>(0x00800000u))|((kept==vec4<u32>(0x00800000u))&((quotient&vec4<u32>(1u))!=vec4<u32>(0u)));
  return vec4<f32>(quotient+select(vec4<u32>(0u),vec4<u32>(1u),up))/255.;
 }
+fn tri3Box(n:i32)->f32{
+ if(n<0){return 0.;}
+ return f32((n+1)*(n+2)/2);
+}
+// Mode 66. Separable composed three-box Gaussian along the analytic ramp,
+// matching effects::variable_endpoint_gaussian with zero private scratch.
+fn progressiveGaussian(p:vec2<f32>)->vec4<f32>{
+ let d0x=addRN(addRN(p.x,-u(10).x),-u(10).z);
+ let d0y=addRN(addRN(p.y,-u(10).y),-u(10).w);
+ let d1x=addRN(addRN(p.x,-u(11).y),-u(12).x);
+ let d1y=addRN(addRN(p.y,-u(11).z),-u(12).y);
+ let t0=fmaRN(u(9).x,d0x,mulRN(u(9).y,d0y));
+ let t1=addRN(1.,fmaRN(u(9).x,d1x,mulRN(u(9).y,d1y)));
+ let t=clamp(select(t0,t1,t0>0.5),0.,1.);
+ let sigma=addRN(u(9).z,mulRN(addRN(u(9).w,-u(9).z),t));
+ let bounds=u(1);
+ if(!(sigma>=0.1)){return at(sourceA,p,bounds);}
+ let s2=mulRN(sigma,sigma);
+ var lower=i32(floor(sqrt(fmaRN(4.,s2,1.))));
+ if((lower&1)==0){lower=lower-1;}
+ lower=max(lower,1);
+ let wLow=f32(lower);
+ let lhs=fmaRN(3.*(wLow+1.),wLow+3.,-12.*s2);
+ let twoW1=2.*(wLow+1.);
+ var m=0;
+ if(lhs>=twoW1){m=1;}
+ if(lhs>=3.*twoW1){m=2;}
+ if(lhs>=5.*twoW1){m=3;}
+ let low=(lower-1)/2;
+ let high=low+1;
+ let r0=select(high,low,m>=1);
+ let r1=select(high,low,m>=2);
+ let r2=select(high,low,m>=3);
+ let reach=r0+r1+r2;
+ if(reach<=0){return at(sourceA,p,bounds);}
+ let w0=2*r0+1;let w1=2*r1+1;let w2=2*r2+1;
+ let axis=select(vec2<f32>(1.,0.),vec2<f32>(0.,1.),u(11).x>0.5);
+ let c0=tri3Box(reach)-tri3Box(reach-w0)-tri3Box(reach-w1)-tri3Box(reach-w2)+tri3Box(reach-w0-w1)+tri3Box(reach-w0-w2)+tri3Box(reach-w1-w2);
+ var acc=at(sourceA,p,bounds)*c0;
+ for(var tap=1;tap<=reach;tap=tap+1){
+  let rem=reach-tap;
+  let weight=tri3Box(rem)-tri3Box(rem-w0)-tri3Box(rem-w1)-tri3Box(rem-w2)+tri3Box(rem-w0-w1)+tri3Box(rem-w0-w2)+tri3Box(rem-w1-w2);
+  acc=acc+(at(sourceA,p+axis*f32(tap),bounds)+at(sourceA,p-axis*f32(tap),bounds))*weight;
+ }
+ return clamp((acc/f32(w0*w1))/f32(w2),vec4<f32>(0.),vec4<f32>(1.));
+}
 fn gradientBlurComposite(p:vec2<f32>)->vec4<f32>{
  var sharp=at(sourceA,p,u(1));var blurred=at(sourceB,p,u(2));
  // Floating backdrop textures contain the two filtered endpoints. Sample
@@ -1470,7 +1516,7 @@ fn sketchGradientPaint(q:vec2<f32>)->vec4<f32>{
 fn clippedBlend(mode:f32,opacity:f32)->i32{
  return i32(select(mode,0.,mode==19.&&opacity!=1.));
 }
-fn shade(p:vec2<f32>)->vec4<f32>{let mode=select(i32(u(4).x),COMPOSITOR_MODE,COMPOSITOR_MODE>=0);if(mode==98){return sketchLayerGaussian(p);}if(BYTE_SURFACE&&mode==43){return textureReplayEffect(p);}if(BYTE_SURFACE&&mode==44){return textureReplayCopyback(p);}if(BYTE_SURFACE&&mode==45){return textureReplaySource(p);}if(BYTE_SURFACE&&mode==42){return measuredGradientOver(p);}if(BYTE_SURFACE&&mode==40){return captureDownscale(p);}if(BYTE_SURFACE&&mode==41){return captureTriangle(p);}if(BYTE_SURFACE&&mode==36){return figmaFourPass(at(sourceA,p,u(1)),at(sourceB,p,u(2)),at(sourceC,p,u(3)),at(sourceD,p,u(1)),softwareRasterByte());}if(BYTE_SURFACE&&mode==35){return solidPaintOver(p);}if(mode==34){return analyticGlass(p);}if(mode==33){return bytePreview(p);}if(mode==46){return gradientBlurComposite(p);}if(mode==65){return progressiveTent(p);}if(mode==64){return sketchBlurBox(p);}if(mode==61){return motionBlurPixel(p);}if(mode==62){return zoomBlurPixel(p);}if(mode==63){return vec4<f32>(min(1.,smp(sourceA,p,u(1)).a*u(10).y));}if(mode==8&&u(10).z>0.5){return materialTexture(p);}if(mode==11&&u(10).w>0.5){return materialGlass(p);}let a=smp(sourceA,p,u(1));
+fn shade(p:vec2<f32>)->vec4<f32>{let mode=select(i32(u(4).x),COMPOSITOR_MODE,COMPOSITOR_MODE>=0);if(mode==98){return sketchLayerGaussian(p);}if(BYTE_SURFACE&&mode==43){return textureReplayEffect(p);}if(BYTE_SURFACE&&mode==44){return textureReplayCopyback(p);}if(BYTE_SURFACE&&mode==45){return textureReplaySource(p);}if(BYTE_SURFACE&&mode==42){return measuredGradientOver(p);}if(BYTE_SURFACE&&mode==40){return captureDownscale(p);}if(BYTE_SURFACE&&mode==41){return captureTriangle(p);}if(BYTE_SURFACE&&mode==36){return figmaFourPass(at(sourceA,p,u(1)),at(sourceB,p,u(2)),at(sourceC,p,u(3)),at(sourceD,p,u(1)),softwareRasterByte());}if(BYTE_SURFACE&&mode==35){return solidPaintOver(p);}if(mode==34){return analyticGlass(p);}if(mode==33){return bytePreview(p);}if(mode==46){return gradientBlurComposite(p);}if(mode==65){return progressiveTent(p);}if(mode==66){return progressiveGaussian(p);}if(mode==64){return sketchBlurBox(p);}if(mode==61){return motionBlurPixel(p);}if(mode==62){return zoomBlurPixel(p);}if(mode==63){return vec4<f32>(min(1.,smp(sourceA,p,u(1)).a*u(10).y));}if(mode==8&&u(10).z>0.5){return materialTexture(p);}if(mode==11&&u(10).w>0.5){return materialGlass(p);}let a=smp(sourceA,p,u(1));
  // Managed surfaces preserve extended-range linear light in RGBA32F.
  if(u(60).x>0.5){
   if(mode==3||mode==15){var opacity=u(4).z;if(u(4).w>0.5){opacity=mulRN(opacity,at(sourceC,p,u(3)).a);}let src=mulRN4(a,vec4<f32>(opacity));if(mode==15){return src;}return over(smp(sourceB,p,u(2)),src,clippedBlend(u(4).y,opacity));}

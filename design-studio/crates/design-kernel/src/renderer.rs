@@ -4419,6 +4419,26 @@ impl Painter<'_> {
             self.sample = None;
             return Ok(());
         }
+        if n.passes_backdrop()
+            && n.opacity == 1.
+            && mask_id.is_none()
+            && n.fills.iter().all(|p| !p.visible)
+            && n.strokes.iter().all(|s| !s.visible || s.width <= 0.)
+            && n.effects.iter().all(|e| !e.visible)
+        {
+            let combined = match (n.clip, clip) {
+                (true, Some(parent)) => {
+                    let masks = fill.intersect(parent);
+                    let allocation = self.budget.reserve(masks.rect.pixels(), 1, false)?;
+                    Some(AccountedSamples { masks, _allocation: allocation })
+                }
+                _ => None,
+            };
+            let child_clip = combined.as_ref().or(if n.clip { Some(&fill) } else { clip });
+            self.paint_siblings(n.render_children(), targets, child_clip, geometric, None)?;
+            self.sample = None;
+            return Ok(());
+        }
         // A partial-opacity measured gradient is one source-over onto the
         // backdrop. Isolating the leaf quantizes the premultiplied fill, then
         // quantizes that composite again; the second UNORM step moves the

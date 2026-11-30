@@ -28,10 +28,16 @@ export function compositorModes(scene: GpuScene) {
       if (effect.kind === 'motion-blur') modes.add(61)
       if (effect.kind === 'zoom-blur') modes.add(62)
       if (effect.kind === 'texture') modes.add(8)
-      // Floating backdrop and layer blur use the endpoint compositor.
-      // Byte backdrop keeps the variable-radius tent.
+      // Managed/cropped floating backdrop and layer blur use the endpoint compositor.
+      // Analytic SDR backdrop uses the composed three-box Gaussian ramp; byte backdrop keeps the variable-radius tent.
       if (effect.gradientBlur?.sketch) modes.add(64)
-      else if (effect.kind === 'background-blur' && effect.gradientBlur) modes.add(scene.floatCompositing ? 46 : 65)
+      else if (effect.kind === 'background-blur' && effect.gradientBlur) {
+        if (!scene.floatCompositing) modes.add(65)
+        else {
+          if (scene.integratedBlur !== true && !scene.colorManagement) modes.add(66)
+          if (scene.integratedBlur !== false || !!scene.colorManagement) modes.add(46)
+        }
+      }
       else if (effect.kind === 'blur' && effect.gradientBlur) modes.add(46)
     }
   }

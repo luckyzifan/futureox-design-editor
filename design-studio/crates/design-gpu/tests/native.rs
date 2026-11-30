@@ -1431,6 +1431,36 @@ async fn progressive_background_blur_matches_the_cpu_on_the_device() {
         "view": {"x": 0, "y": 0, "zoom": 1}
     })).unwrap();
     assert_parity(&mut gpu, &document.to_string(), &options);
+    for profile in ["analytic", "figma"] {
+        let mut profiled = document.clone();
+        profiled["rasterProfile"] = json!(profile);
+        let mut profile_options = options.clone();
+        profile_options.raster_profile = serde_json::from_value(json!(profile)).unwrap();
+        let mut engine = Engine::new();
+        engine.load_document(&profiled.to_string()).unwrap();
+        let cpu = engine.render(&profile_options).unwrap();
+        let native = gpu.render(&engine.compile_gpu(&profile_options).unwrap()).unwrap();
+        let worst = cpu.iter().zip(&native.rgba).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+        assert!(worst <= 1, "{profile} progressive backdrop GPU differed from CPU by {worst}");
+
+        let angle = 20_f64.to_radians();
+        let (c, s) = (angle.cos(), angle.sin());
+        let mut rotated = profiled.clone();
+        rotated["nodes"]["lens"]["transform"] = json!([c, s, -s, c, 12.0, 2.0]);
+        rotated["nodes"]["clip_frame"] = json!({
+            "id": "clip_frame", "kind": "frame", "width": 36, "height": 24,
+            "transform": [1, 0, 0, 1, 14, 4], "blend": "pass-through", "clip": true, "fills": [], "children": ["lens"]
+        });
+        rotated["pages"][0]["children"] = json!([
+            "stripe0", "stripe1", "stripe2", "stripe3", "stripe4", "stripe5", "stripe6", "stripe7", "clip_frame"
+        ]);
+        rotated["nodes"]["lens"]["transform"] = json!([c, s, -s, c, -4.0, -2.0]);
+        engine.load_document(&rotated.to_string()).unwrap();
+        let cpu_rot = engine.render(&profile_options).unwrap();
+        let gpu_rot = gpu.render(&engine.compile_gpu(&profile_options).unwrap()).unwrap();
+        let rot_worst = cpu_rot.iter().zip(&gpu_rot.rgba).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+        assert!(rot_worst <= 1, "{profile} clipped rotated progressive backdrop GPU differed from CPU by {rot_worst}");
+    }
     let mut uniform = document.clone();
     uniform["nodes"]["lens"]["effects"][0].as_object_mut().unwrap().remove("gradientBlur");
     uniform["nodes"]["lens"]["effects"][0]["radius"] = json!(6);

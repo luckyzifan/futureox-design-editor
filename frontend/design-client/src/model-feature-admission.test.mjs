@@ -189,6 +189,51 @@ test('invalid feature versions and paints are rejected before IndexedDB opens', 
   }
 })
 
+test('progressive layer and backdrop blur settings require schema 9 and preserve background saturation rules', () => {
+  const ramp = () => ({ start: [0, 0], end: [48, 24], startCount: 0, endCount: 8, smooth: true })
+  for (const kind of ['blur', 'background-blur']) {
+    for (const location of ['node', 'inactive', 'style', 'keyframe', 'override']) {
+      const { document, shape } = fixture(8)
+      const item = effect(kind)
+      if (location === 'inactive') item.inactiveGradientBlur = { baseRadius: 1, parameters: ramp() }
+      else item.gradientBlur = ramp()
+      if (location === 'node' || location === 'inactive') {
+        shape.effects = [item]
+      } else if (location === 'style') {
+        document.designSystem = system()
+        document.designSystem.styles.fx = { name: 'Progressive', kind: 'effect', value: [item] }
+      } else if (location === 'keyframe') {
+        const pose = { kind: shape.kind, transform: shape.transform, width: shape.width, height: shape.height, opacity: 1,
+          radii: shape.radii, smoothing: shape.smoothing, fills: shape.fills, strokes: [], effects: [item] }
+        document.animations = [{ id: 'clip', name: 'Clip', pageId: document.pages[0].id, durationMs: 500, delayMs: 0,
+          repeat: 'once', tracks: [{ nodeId: shape.id, rotationTurns: 0, keyframes: [{ timeMs: 0, value: pose, easing: { kind: 'linear' } }] }] }]
+      } else {
+        const main = node('frame')
+        main.component = { description: '' }
+        document.nodes[main.id] = main
+        document.pages[0].children.push(main.id)
+        shape.instance = { componentId: main.id, overrides: { $root: { effects: [item] } } }
+      }
+      assert.throws(() => validateDocument(document), /设计文件版本 9/)
+      document.schemaVersion = 9
+      assert.equal(validateDocument(document), document)
+    }
+  }
+  const { document, shape } = fixture(16)
+  const backdrop = effect('background-blur')
+  backdrop.gradientBlur = ramp()
+  backdrop.colorControls = { space: 'srgb', brightness: 0, contrast: 1, saturation: 0.4, hue: 0 }
+  shape.effects = [backdrop]
+  assert.throws(() => validateDocument(document), /设计文件版本 17/)
+  document.schemaVersion = 17
+  assert.equal(validateDocument(document), document)
+  const layer = effect('blur')
+  layer.gradientBlur = ramp()
+  layer.colorControls = { space: 'srgb', brightness: 0, contrast: 1, saturation: 0.4, hue: 0 }
+  shape.effects = [layer]
+  assert.throws(() => validateDocument(document), /图层数据无效/)
+})
+
 test('the correspondence names the canonical Rust feature and transform predicates', () => {
   const read = file => readFileSync(new URL(file, import.meta.url), 'utf8')
   const scene = read('../../../design-studio/crates/design-kernel/src/scene.rs')
