@@ -1,7 +1,18 @@
-import { prototypeFrameView } from './prototype'
+import {
+  effectivePrototypeInteractions,
+  endPrototypeMaintainedTrigger,
+  initialPrototype,
+  normalizeSafePrototypeUrl,
+  prototypeDocument,
+  prototypeEase,
+  prototypeEvent,
+  prototypeFixedViews,
+  prototypeFrameView,
+  type Interaction,
+} from './prototype'
 import { animation_plan_sample_json } from './generated/design-kernel/design_kernel'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type DOMAttributes, type PointerEvent } from 'react'
-import type { DesignDocument } from './model'
+import { uid, type DesignDocument, type DesignNode } from './model'
 import { KernelSurface } from './kernel/Surface'
 import { KernelClient } from './kernel/client'
 import { desktopBridge } from './desktop'
@@ -14,12 +25,43 @@ import {
 import { kernelLayout } from './kernel/picking'
 import { allParents, scene } from './geometry'
 import { createAnimationBakeSession, kernelBakeRevision, type KernelAnimationBakeSession } from './kernel/bake-session'
-import { initialPrototype, prototypeEase, prototypeEvent, prototypeDocument, prototypeFixedViews, type Interaction } from './prototype'
 import { applyPrototypePointer, normalizePrototypeKey, type PrototypeGesture, type PrototypePointerEvent } from './prototype-triggers'
 import { animatePrototypeScroll } from './prototype-scroll'
 import { framesNeedLightweightMotion, lightenPrototypeMotion, reducedMotionRequested, startTransitionClock } from './prototype-motion'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import { downloadAsset, prototypeTitle, useProfessionalDialogText } from './professional-dialog-messages'
+
+function buildChangeToBakeDocument(settled: DesignDocument, beforeDoc: DesignDocument, rootId: string): { document: DesignDocument; fromRootId: string } | undefined {
+  if (!settled.nodes[rootId] || !beforeDoc.nodes[rootId]) return undefined
+  const parents = allParents(settled)
+  let pageId = rootId
+  while (parents.has(pageId)) pageId = parents.get(pageId)!
+  const pageIndex = settled.pages.findIndex(p => p.id === pageId)
+  if (pageIndex === -1) return undefined
+  const nodes: Record<string, DesignNode> = { ...settled.nodes }
+  const cloneSubtree = (id: string): string => {
+    const src = beforeDoc.nodes[id]
+    const freshId = uid()
+    const copy: DesignNode = {
+      ...structuredClone(src),
+      id: freshId,
+      children: src.children.filter(child => !!beforeDoc.nodes[child]).map(cloneSubtree),
+    }
+    delete copy.instance
+    delete copy.instanceOrigin
+    delete copy.component
+    delete copy.componentSet
+    delete copy.componentKey
+    delete copy.layout
+    delete copy.devStatus
+    nodes[freshId] = copy
+    return freshId
+  }
+  const fromRootId = cloneSubtree(rootId)
+  nodes[fromRootId] = { ...nodes[fromRootId], visible: false }
+  const pages = settled.pages.map((p, idx) => idx === pageIndex ? { ...p, children: [...p.children, fromRootId] } : p)
+  return { document: { ...settled, nodes, pages }, fromRootId }
+}
 
 export function PrototypePlayer({
   document: liveDocument,
@@ -27,12 +69,14 @@ export function PrototypePlayer({
   startNode,
   pageId: startPage,
   onClose,
+  onOpenExternalLink,
 }: {
   document: DesignDocument
   inline?: boolean
   startNode?: string
   pageId?: string
   onClose: () => void
+  onOpenExternalLink?: (link: { url: string; openInNewTab: boolean }) => void
 }) {
   const { locale, tr } = useProfessionalDialogText()
   const [openingDocument] = useState(liveDocument)
@@ -73,41 +117,57 @@ export function PrototypePlayer({
     setProgress(0)
     return startTransitionClock(state.transitionMs, setProgress)
   }, [lightweight, transition, state.transitionMs, state.transitionSerial, state.transitionStyle, state.transitionFallback])
-  const valuesKey = JSON.stringify([state.values, state.modeValues])
+  const valuesKey = JSON.stringify([state.values, state.modeValues, state.activeModes, state.instanceStates])
   const settled = useMemo(() => kernelLayout(prototypeDocument(source, state)), [source, valuesKey])
+  const beforeChangeDoc = useMemo(() => {
+    if (!state.changeToTransition || !state.transitionMs) return undefined
+    try {
+      return kernelLayout(prototypeDocument(source, { ...state, instanceStates: state.changeToTransition.fromStates }))
+    } catch {
+      return undefined
+    }
+  }, [source, valuesKey, state.changeToTransition?.serial, state.transitionMs])
+  const bakeTarget = useMemo(() => {
+    if (!transition || !state.transitionMs || lightweight) return undefined
+    if (state.changeToTransition && beforeChangeDoc) {
+      const built = buildChangeToBakeDocument(settled, beforeChangeDoc, state.changeToTransition.root)
+      if (built) return { document: built.document, from: built.fromRootId, to: state.changeToTransition.root }
+    }
+    return { document: settled, from: transition.from, to: transition.to }
+  }, [settled, beforeChangeDoc, transition, state.changeToTransition, state.transitionMs, lightweight])
   // One bake per (document, from, to) transition through the kernel's stateful
   // bake session (plan cache + in-flight mutex); per-frame ticks only sample.
   // The stateless per-frame sampler below stays as the fallback when the
   // kernel module or the binding is unavailable.
-  const [bake, setBake] = useState<{ document: DesignDocument; transition: typeof transition; session: KernelAnimationBakeSession } | null>(null)
+  const [bake, setBake] = useState<{ document: DesignDocument; from: string; to: string; session: KernelAnimationBakeSession } | null>(null)
   // A render of the next transition must never sample the previous (possibly
   // already freed) WASM session before its effect installs the new owner.
-  const bakeSession = bake?.document === settled && bake.transition === transition ? bake.session : null
+  const bakeSession = bake && bakeTarget && bake.document === bakeTarget.document && bake.from === bakeTarget.from && bake.to === bakeTarget.to ? bake.session : null
   useEffect(() => {
-    if (!transition || !state.transitionMs || lightweight) { setBake(null); return }
+    if (!bakeTarget) { setBake(null); return }
     const session = createAnimationBakeSession()
     if (!session) { setBake(null); return }
     try {
-      const json = JSON.stringify(settled)
-      session.bake(json, json, transition.from, transition.to, kernelBakeRevision(settled))
+      const json = JSON.stringify(bakeTarget.document)
+      session.bake(json, json, bakeTarget.from, bakeTarget.to, kernelBakeRevision(bakeTarget.document))
     } catch {
       session.free()
       setBake(null)
       return
     }
-    setBake({ document: settled, transition, session })
+    setBake({ document: bakeTarget.document, from: bakeTarget.from, to: bakeTarget.to, session })
     // free() drops the session's guard, releasing the frame pair.
     return () => session.free()
-  }, [settled, transition, state.transitionMs, lightweight])
+  }, [bakeTarget])
   const sampled = useMemo(() => {
     try {
-      if (!transition || !state.transitionMs || lightweight) return { document: settled, error: '' }
+      if (!bakeTarget || progress >= 1) return { document: settled, error: '' }
       // Time remains [0,1]; eased position may overshoot. The kernel clamps
       // opacity and dimensions independently, preserving spring movement.
       const eased = prototypeEase(state.transitionEasing, progress)
       const parsed = JSON.parse(bakeSession
         ? bakeSession.sample_json(eased)
-        : animation_plan_sample_json(JSON.stringify(settled),transition.from,transition.to,eased)) as DesignDocument
+        : animation_plan_sample_json(JSON.stringify(bakeTarget.document), bakeTarget.from, bakeTarget.to, eased)) as DesignDocument
       // Open interval only. Endpoints stay on the authored document so glass
       // and blur settle at their saved values. The cap is a preview composite,
       // not a document edit and not a raster-budget change.
@@ -115,7 +175,7 @@ export function PrototypePlayer({
       return { document, error: '' }
     }
     catch { return { document: settled, error: '' } }
-  }, [settled,transition,progress,bakeSession,lightweight,state.transitionEasing,state.transitionMs])
+  }, [settled, bakeTarget, progress, bakeSession, state.transitionEasing])
   const doc = sampled.document
   const current = state.current,
     n = doc.nodes[current],
@@ -169,10 +229,16 @@ export function PrototypePlayer({
   const slideOffset = state.transitionStyle?.startsWith('slide-') && progress < 1
     ? `${state.transitionStyle==='slide-left'?-(1-slideProgress)*100:state.transitionStyle==='slide-right'?(1-slideProgress)*100:0}%,${state.transitionStyle==='slide-top'?-(1-slideProgress)*100:state.transitionStyle==='slide-bottom'?(1-slideProgress)*100:0}%` : '0%,0%'
   const previous = useMemo(()=> {
-    if (!state.transitionFrom || !settled.nodes[state.transitionFrom]) return undefined
-    const view=prototypeFrameView(settled,state.transitionFrom)
-    return {...view,entry:scene(view.document,view.pageId).find(e=>e.id===state.transitionFrom)}
-  }, [settled,state.transitionFrom])
+    if (state.transitionFrom && settled.nodes[state.transitionFrom]) {
+      const view = prototypeFrameView(settled, state.transitionFrom)
+      return { key: state.transitionFrom, ...view, entry: scene(view.document, view.pageId).find(e => e.id === state.transitionFrom) }
+    }
+    if (state.changeToTransition && state.changeToTransition.root === current && beforeChangeDoc?.nodes[current]) {
+      const view = prototypeFrameView(beforeChangeDoc, current, scrollX || scrollY)
+      return { key: `change-${state.changeToTransition.serial}`, ...view, entry: scene(view.document, view.pageId).find(e => e.id === current) }
+    }
+    return undefined
+  }, [settled, beforeChangeDoc, state.transitionFrom, state.changeToTransition, current, scrollX, scrollY])
   const previousScroll = useRef({ left: 0, top: 0 })
   const pointer = useRef<{ gesture: PrototypeGesture | null; suppressClick: boolean }>({ gesture: null, suppressClick: false })
   const publish = (reduce: (current: typeof state) => typeof state) => {
@@ -193,9 +259,7 @@ export function PrototypePlayer({
     publish(current => {
       for (const cue of next.cues) {
         if (cue.phase === 'end') {
-          for (const interaction of settled.prototype?.interactions[cue.id] || [])
-            if (interaction.trigger === cue.trigger)
-              current = prototypeEvent(settled, current, cue.id, cue.trigger, { ...interaction, actions: interaction.endActions ?? [] })
+          current = endPrototypeMaintainedTrigger(settled, current, cue.id, cue.trigger as 'while-hovering' | 'while-pressing')
         } else current = prototypeEvent(settled, current, cue.id, cue.trigger)
       }
       return current
@@ -204,9 +268,17 @@ export function PrototypePlayer({
   const playKey = (key: string) => {
     const canonical = normalizePrototypeKey(key)
     if (!canonical) return false
+    const activeScope = new Set<string>()
+    const topOverlay = state.overlays[state.overlays.length - 1]
+    if (topOverlay && doc.nodes[topOverlay]) {
+      const walkOverlay = (id: string) => { activeScope.add(id); doc.nodes[id]?.children.forEach(walkOverlay) }
+      walkOverlay(topOverlay)
+    } else {
+      for (const id of descendants) activeScope.add(id)
+    }
     const matches: Array<{ id: string; interaction: Interaction }> = []
-    for (const id of descendants)
-      for (const interaction of settled.prototype?.interactions[id] || [])
+    for (const id of activeScope)
+      for (const interaction of effectivePrototypeInteractions(settled, id))
         if (interaction.trigger === 'key' && normalizePrototypeKey(interaction.key) === canonical)
           matches.push({ id, interaction })
     if (!matches.length) return false
@@ -268,13 +340,12 @@ export function PrototypePlayer({
   }, [state.navigation?.serial, overflow, scrollX, scrollY])
   useEffect(() => {
     const timers: number[] = []
-    for (const [id, events] of Object.entries(doc.prototype?.interactions || {}))
-      if (descendants.has(id))
-        for (const e of events)
-          if (e.trigger === 'after-delay')
-            timers.push(window.setTimeout(() => dispatch(id, e.trigger, e), e.delayMs || 0))
+    for (const id of descendants)
+      for (const e of effectivePrototypeInteractions(doc, id))
+        if (e.trigger === 'after-delay')
+          timers.push(window.setTimeout(() => dispatch(id, e.trigger, e), e.delayMs || 0))
     return () => timers.forEach(clearTimeout)
-  }, [current])
+  }, [current, valuesKey])
   useEffect(() => {
     if (state.scrollTarget) {
       const target = entries.find((e) => e.id === state.scrollTarget)
@@ -397,6 +468,38 @@ export function PrototypePlayer({
           {videoAsset && <a href={videoAsset.url} download={videoAsset.name}>{downloadAsset(videoAsset.name, locale)}</a>}
         </header>
         {error && <p role="alert">{tr(error)}</p>}
+        {state.pendingLink && (
+          <div
+            role="region"
+            aria-label={tr('外部链接确认')}
+            data-testid="prototype-open-link-prompt"
+            className="prototype-link-confirm"
+            style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 12px', background: '#fefce8', borderBottom: '1px solid #fde047', fontSize: 13 }}
+          >
+            <span>{tr('即将打开外部链接：')}<code>{state.pendingLink.url}</code></span>
+            <button
+              type="button"
+              onClick={() => {
+                const pending = state.pendingLink
+                setState(s => ({ ...s, pendingLink: undefined }))
+                if (!pending) return
+                const safe = normalizeSafePrototypeUrl(pending.url)
+                if (!safe) { setError('外部链接仅支持 http、https 或 mailto 协议'); return }
+                if (onOpenExternalLink) onOpenExternalLink({ url: safe, openInNewTab: pending.openInNewTab })
+                else if (typeof window !== 'undefined' && typeof window.open === 'function')
+                  window.open(safe, pending.openInNewTab ? '_blank' : '_self', 'noopener,noreferrer')
+              }}
+            >
+              {tr('打开链接')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setState(s => ({ ...s, pendingLink: undefined }))}
+            >
+              {tr('取消')}
+            </button>
+          </div>
+        )}
         <div style={{ position: 'relative' }}>
           <div
             ref={scroll}
@@ -413,7 +516,7 @@ export function PrototypePlayer({
               background: '#fff',
             }}
           >
-            {previous?.entry && progress<1 && (lightweight || state.transitionStyle?.startsWith('slide-') || state.transitionStyle === 'dissolve') && <div key={state.transitionFrom} aria-hidden="true" style={{position:'absolute',inset:0,pointerEvents:'none',opacity:state.transitionStyle==='dissolve'?1-slideProgress:lightweight?1-progress:1}}>
+            {previous?.entry && progress<1 && (lightweight || state.transitionStyle?.startsWith('slide-') || state.transitionStyle === 'dissolve') && <div key={previous.key} aria-hidden="true" style={{position:'absolute',inset:0,pointerEvents:'none',opacity:state.transitionStyle==='dissolve'?1-slideProgress:lightweight?1-progress:1}}>
               <StillFrame document={previous.document} pageId={previous.pageId} width={Math.ceil(frame.width*zoom)} height={Math.ceil(frame.height*zoom)} x={-previous.entry.bounds.x*zoom} y={-previous.entry.bounds.y*zoom} zoom={zoom}/>
             </div>}
             <div
@@ -439,7 +542,7 @@ export function PrototypePlayer({
                 />
               </div>
               {entries
-                .filter((e) => descendants.has(e.id) && !fixedIds.has(e.id) && doc.prototype?.interactions[e.id]?.length)
+                .filter((e) => descendants.has(e.id) && !fixedIds.has(e.id) && effectivePrototypeInteractions(doc, e.id).length > 0)
                 .map((e) => {
                   return (
                     <button
@@ -455,7 +558,7 @@ export function PrototypePlayer({
                         height: Math.max(1, e.bounds.height * zoom),
                         zIndex: 2,
                       }}
-                      disabled={state.overlays.length > 0 || progress < 1}
+                      disabled={state.overlays.length > 0 || (!!state.transitionFrom && progress < 1)}
                       {...hotspotEvents(e.id)}
                     />
                   )
@@ -468,7 +571,7 @@ export function PrototypePlayer({
                 x={-frame.x * zoom} y={-frame.y * zoom} zoom={zoom} />
             </div>
             {entries
-              .filter((e) => fixedIds.has(e.id) && doc.prototype?.interactions[e.id]?.length)
+              .filter((e) => fixedIds.has(e.id) && effectivePrototypeInteractions(doc, e.id).length > 0)
               .map((e) => (
                 <button
                   type="button"
@@ -484,7 +587,7 @@ export function PrototypePlayer({
                     pointerEvents: 'auto',
                     zIndex: 2,
                   }}
-                  disabled={state.overlays.length > 0 || progress < 1}
+                  disabled={state.overlays.length > 0 || (!!state.transitionFrom && progress < 1)}
                   {...hotspotEvents(e.id)}
                 />
               ))}
@@ -507,7 +610,7 @@ export function PrototypePlayer({
                 zIndex: index + 1,
               }}
             >
-              <div style={{ position: 'absolute', left, top }}><Overlay doc={doc} id={id} zoom={zoom} dispatch={dispatch} hotspotEvents={hotspotEvents} /></div>
+              <div style={{ position: 'absolute', left, top }}><Overlay doc={doc} id={id} zoom={zoom} valuesKey={valuesKey} inactive={index < state.overlays.length - 1} dispatch={dispatch} hotspotEvents={hotspotEvents} /></div>
             </div>
           )})}
         </div>
@@ -532,12 +635,16 @@ function Overlay({
   doc,
   id,
   zoom,
+  valuesKey,
+  inactive = false,
   dispatch,
   hotspotEvents,
 }: {
   doc: DesignDocument
   id: string
   zoom: number
+  valuesKey: string
+  inactive?: boolean
   dispatch: (id: string, trigger: Interaction['trigger'], only?: Interaction) => void
   hotspotEvents: (id: string) => DOMAttributes<HTMLButtonElement>
 }) {
@@ -563,13 +670,14 @@ function Overlay({
     at = parent
   }
   useEffect(() => {
+    if (inactive) return
     const timers: number[] = []
     for (const target of children)
-      for (const e of doc.prototype?.interactions[target] || [])
+      for (const e of effectivePrototypeInteractions(doc, target))
         if (e.trigger === 'after-delay')
           timers.push(window.setTimeout(() => dispatch(target, e.trigger, e), e.delayMs || 0))
     return () => timers.forEach(clearTimeout)
-  }, [id])
+  }, [id, valuesKey, inactive])
   return (
     <div
       className="prototype-overlay"
@@ -590,7 +698,7 @@ function Overlay({
         grid={false}
       />
       {entries
-        .filter((e) => children.has(e.id) && doc.prototype?.interactions[e.id]?.length)
+        .filter((e) => children.has(e.id) && effectivePrototypeInteractions(doc, e.id).length > 0)
         .map((e) => {
           const m = e.matrix
           return (
@@ -599,6 +707,7 @@ function Overlay({
               key={e.id}
               className="prototype-hotspot"
               aria-label={doc.nodes[e.id].name || tr('弹层交互')}
+              disabled={inactive}
               style={{
                 position: 'absolute',
                 left: 0,

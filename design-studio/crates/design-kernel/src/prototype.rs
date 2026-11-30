@@ -91,13 +91,22 @@ pub struct Action {
     /// "linear" | "ease-in" | "ease-out" | "ease-in-out" | "spring".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub easing_curve: Option<String>,
-    /// Overlay placement for `overlay` actions (kiwi OverlayPositionType:
-    /// nine-grid + MANUAL with a relative offset).
+    /// Overlay placement for `overlay` and `swap-overlay` actions (kiwi
+    /// `OverlayPositionType`: nine-grid + MANUAL with a relative offset).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overlay_position: Option<OverlayPosition>,
-    // --- Figma action-schema passthrough fields.
-    // Every field below is schema passthrough only: it is persisted and
-    // shape-validated, but no runtime semantics consume it yet. ---
+    /// Safe external destination URL (`https:`, `http:`, `mailto:`) for
+    /// `open-link` actions (`ConnectionType::URL` / `OPEN_URL`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// Whether `open-link` opens in a new tab/window upon user confirmation.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "openUrlInNewTab"
+    )]
+    pub open_in_new_tab: Option<bool>,
+    // --- Figma action-schema fields. ---
 
     /// `targetVariable`: id of the variable an action binds. Schema
     /// passthrough only — `set-variable` still reads `target`/`value`.
@@ -281,6 +290,60 @@ pub fn valid_media_action(action: &str) -> bool {
         "play" | "pause" | "toggle" | "stop" | "previous" | "next" | "forward" | "rewind"
     )
 }
+/// Normalize and validate an external prototype URL. Only `https://`, `http://`,
+/// and `mailto:` are admitted; executable/local schemes (`javascript:`, `data:`,
+/// `file:`, `blob:`, `vbscript:`, custom OS handlers) are rejected.
+pub fn normalize_safe_prototype_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim_matches(|c: char| c.is_ascii_whitespace());
+    if trimmed.is_empty() || trimmed.len() > 2048 || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    let encoded = if trimmed.contains(' ') {
+        trimmed.replace(' ', "%20")
+    } else {
+        trimmed.to_string()
+    };
+    if encoded.len() > 2048 || encoded.chars().any(|c| c.is_control() || c.is_ascii_whitespace()) {
+        return None;
+    }
+    let colon = encoded.find(':')?;
+    let scheme = encoded[..colon].to_ascii_lowercase();
+    let rest = &encoded[colon + 1..];
+    match scheme.as_str() {
+        "https" | "http" => {
+            let after_slashes = rest.strip_prefix("//")?;
+            let authority_end = after_slashes
+                .find(['/', '?', '#'])
+                .unwrap_or(after_slashes.len());
+            let authority = &after_slashes[..authority_end];
+            if authority.is_empty()
+                || authority.starts_with(':')
+                || authority.contains('\\')
+                || authority.chars().all(|c| c == '.')
+            {
+                return None;
+            }
+            Some(format!("{scheme}://{after_slashes}"))
+        }
+        "mailto" => {
+            if rest.is_empty() || rest.starts_with("//") {
+                return None;
+            }
+            let recipient_end = rest.find(['?', '#']).unwrap_or(rest.len());
+            if rest[..recipient_end].is_empty() {
+                return None;
+            }
+            Some(format!("mailto:{rest}"))
+        }
+        _ => None,
+    }
+}
+pub fn valid_prototype_link_url(url: &str) -> bool {
+    !url.is_empty()
+        && url.len() <= 2048
+        && !url.chars().any(|c| c.is_control() || c.is_ascii_whitespace())
+        && normalize_safe_prototype_url(url).is_some()
+}
 fn resolved_variable<'a>(doc: &'a Document, id: &str) -> Option<&'a crate::design_system::Variable> {
     doc.design_system.as_ref()?.variables.get(id)
 }
@@ -430,7 +493,24 @@ pub fn validate(doc: &Document) -> Result<(), String> {
             while let Some(a) = pending.pop() {
                 if let Some(branch) = &a.then_actions { pending.extend(branch); }
                 if let Some(branch) = &a.else_actions { pending.extend(branch); }
-                if a.transition_style.as_deref().is_some_and(|v|doc.schema_version<20 || !["none","dissolve","slide-left","slide-right","slide-top","slide-bottom"].contains(&v) || !matches!(a.kind.as_str(),"navigate"|"back")) {return Err("Invalid directional prototype transition".into());}
+                if let Some(v) = a.transition_style.as_deref() {
+                    let valid_for_kind = match a.kind.as_str() {
+                        "navigate" | "back" | "swap-overlay" => [
+                            "none",
+                            "dissolve",
+                            "slide-left",
+                            "slide-right",
+                            "slide-top",
+                            "slide-bottom",
+                        ]
+                        .contains(&v),
+                        "change-to" => ["none", "dissolve"].contains(&v),
+                        _ => false,
+                    };
+                    if doc.schema_version < 20 || !valid_for_kind {
+                        return Err("Invalid directional prototype transition".into());
+                    }
+                }
                 if a.duration_ms > 10000 {
                     return Err("Prototype transition too long".into());
                 }
@@ -442,7 +522,7 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                 }
                 if let Some(p) = &a.overlay_position
                     && (doc.schema_version < 12
-                        || a.kind != "overlay"
+                        || !matches!(a.kind.as_str(), "overlay" | "swap-overlay")
                         || !valid_overlay_origin(&p.origin)
                         || !p.padding.is_finite()
                         || !(0. ..=1e7).contains(&p.padding)
@@ -454,18 +534,65 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                 {
                     return Err("Invalid prototype overlay position".into());
                 }
+                if a.kind != "open-link" && (a.url.is_some() || a.open_in_new_tab.is_some()) {
+                    return Err("Prototype link fields require open-link action".into());
+                }
                 validate_schema_extras(doc, a)?;
                 match a.kind.as_str() {
-                    "navigate" | "overlay" | "scroll-to" => {
+                    "navigate" | "overlay" | "swap-overlay" | "scroll-to" => {
                         if !a.target.as_ref().is_some_and(|t| doc.nodes.contains_key(t)) {
                             return Err("Missing prototype destination".into());
                         }
                     }
+                    "change-to" => {
+                        let Some(target) = a.target.as_deref().and_then(|t| doc.nodes.get(t)) else {
+                            return Err("Missing prototype destination".into());
+                        };
+                        if target.component.is_none() {
+                            return Err("Prototype change-to destination must be a component".into());
+                        }
+                    }
+                    "open-link" => {
+                        if a.target.is_some() {
+                            return Err("Prototype open-link action cannot target a node".into());
+                        }
+                        if !a.url.as_deref().is_some_and(valid_prototype_link_url) {
+                            return Err("Invalid or unsafe prototype link URL".into());
+                        }
+                    }
                     "back" | "close-overlay" | "if" => {}
                     "set-variable" => {
-                        let v = a.target_variable.as_deref()
+                        let var_id = a
+                            .target_variable
+                            .as_deref()
                             .or_else(|| a.target_variable_data.as_ref()?.get("id")?.as_str())
-                            .or(a.target.as_deref())
+                            .or(a.target.as_deref());
+                        if var_id.is_none()
+                            && a.value.is_none()
+                            && a.expression.is_none()
+                            && let Some(mode) = a
+                                .target_variable_mode_id
+                                .as_deref()
+                                .or_else(|| {
+                                    a.target_variable_data.as_ref()?.get("modeId")?.as_str()
+                                })
+                        {
+                            let col_id = a
+                                .target_variable_set_id
+                                .as_deref()
+                                .or(a.target_variable_set_key.as_deref())
+                                .ok_or("Missing prototype variable collection")?;
+                            let collection = doc
+                                .design_system
+                                .as_ref()
+                                .and_then(|s| s.collections.get(col_id))
+                                .ok_or("Missing prototype variable collection")?;
+                            if !collection.modes.iter().any(|m| m == mode) {
+                                return Err("Unknown prototype variable mode".into());
+                            }
+                            continue;
+                        }
+                        let v = var_id
                             .and_then(|id| doc.design_system.as_ref()?.variables.get(id))
                             .ok_or("Missing prototype variable")?;
                         if a.expression.is_some() { continue; }
@@ -685,5 +812,130 @@ mod tests {
         let click = &mut d.prototype.as_mut().unwrap().interactions.get_mut("a").unwrap()[1];
         click.key = Some("Enter".into());
         assert_eq!(validate(d).unwrap_err(), "Prototype key requires a key trigger");
+    }
+
+    #[test]
+    fn change_to_swap_overlay_open_link_and_mode_switch_validate_and_round_trip() {
+        let d: Document = serde_json::from_value(json!({
+            "schemaVersion": 20,
+            "id": "d",
+            "name": "Interactive",
+            "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["screen", "modal-1", "modal-2", "set"]}],
+            "nodes": {
+                "screen": {"id": "screen", "kind": "frame", "width": 320., "height": 240., "children": ["btn"]},
+                "btn": {"id": "btn", "kind": "frame", "width": 80., "height": 32., "instance": {"componentId": "v1"}},
+                "modal-1": {"id": "modal-1", "kind": "frame", "width": 160., "height": 120.},
+                "modal-2": {"id": "modal-2", "kind": "frame", "width": 160., "height": 120.},
+                "set": {"id": "set", "kind": "frame", "width": 200., "height": 80., "componentSet": true, "children": ["v1", "v2"]},
+                "v1": {"id": "v1", "kind": "frame", "width": 80., "height": 32., "component": {"variants": {"State": "Off"}, "properties": {}}},
+                "v2": {"id": "v2", "kind": "frame", "width": 80., "height": 32., "component": {"variants": {"State": "On"}, "properties": {}}}
+            },
+            "designSystem": {
+                "collections": {"theme": {"name": "Theme", "modes": ["Light", "Dark"], "defaultMode": "Light"}},
+                "variables": {"flag": {"name": "Flag", "collection": "theme", "kind": "boolean", "values": {"Light": false, "Dark": true}}}
+            },
+            "prototype": {
+                "startNode": "screen",
+                "interactions": {
+                    "v1": [{
+                        "trigger": "click",
+                        "actions": [
+                            {"kind": "change-to", "target": "v2", "transitionStyle": "dissolve", "durationMs": 180, "easingCurve": "ease-out"},
+                            {"kind": "set-variable", "targetVariableSetId": "theme", "targetVariableModeId": "Dark"}
+                        ]
+                    }],
+                    "modal-1": [{
+                        "trigger": "click",
+                        "actions": [
+                            {"kind": "swap-overlay", "target": "modal-2", "transitionStyle": "none", "overlayPosition": {"origin": "center", "padding": 0., "background": true}},
+                            {"kind": "open-link", "url": "https://figma.com/proto/example", "openInNewTab": true}
+                        ]
+                    }]
+                }
+            }
+        }))
+        .unwrap();
+        assert!(d.validate().is_ok(), "{:?}", d.validate());
+        let encoded = crate::binfmt::encode_authored_json(&serde_json::to_string(&d).unwrap()).unwrap();
+        let reopened = crate::binfmt::decode(&encoded).unwrap();
+        assert_eq!(reopened.prototype, d.prototype);
+
+        // Unsafe URL schemes are rejected
+        for unsafe_url in [
+            "javascript:alert(1)",
+            "JAVASCRIPT:void(0)",
+            "data:text/html,<script>alert(1)</script>",
+            "file:///etc/passwd",
+            "vbscript:msgbox(1)",
+            "blob:https://example.com/123",
+            "https://",
+            "mailto:",
+            "//evil.example/path",
+        ] {
+            let mut bad = d.clone();
+            bad.prototype
+                .as_mut()
+                .unwrap()
+                .interactions
+                .get_mut("modal-1")
+                .unwrap()[0]
+                .actions[1]
+                .url = Some(unsafe_url.into());
+            assert_eq!(
+                validate(&bad).unwrap_err(),
+                "Invalid or unsafe prototype link URL",
+                "expected rejection for {unsafe_url}"
+            );
+        }
+
+        // Safe schemes pass
+        for safe_url in [
+            "https://example.com/docs?tab=1#top",
+            "http://localhost:3000/preview",
+            "mailto:design@example.com?subject=Review",
+        ] {
+            let mut good = d.clone();
+            good.prototype
+                .as_mut()
+                .unwrap()
+                .interactions
+                .get_mut("modal-1")
+                .unwrap()[0]
+                .actions[1]
+                .url = Some(safe_url.into());
+            assert!(validate(&good).is_ok(), "expected {safe_url} to validate");
+        }
+
+        // change-to target must be a main component, not an ordinary frame
+        let mut non_component = d.clone();
+        non_component
+            .prototype
+            .as_mut()
+            .unwrap()
+            .interactions
+            .get_mut("v1")
+            .unwrap()[0]
+            .actions[0]
+            .target = Some("modal-1".into());
+        assert_eq!(
+            validate(&non_component).unwrap_err(),
+            "Prototype change-to destination must be a component"
+        );
+
+        // change-to rejects slide transitions
+        let mut slide_change = d.clone();
+        slide_change
+            .prototype
+            .as_mut()
+            .unwrap()
+            .interactions
+            .get_mut("v1")
+            .unwrap()[0]
+            .actions[0]
+            .transition_style = Some("slide-left".into());
+        assert_eq!(
+            validate(&slide_change).unwrap_err(),
+            "Invalid directional prototype transition"
+        );
     }
 }
