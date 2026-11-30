@@ -32,8 +32,8 @@
 |---|---|---|
 | html_to_figma | 官方索引列出，当前 48 工具中没有 | 记为公开可见但本会话未开放，不伪造可调用方法 |
 | create_design_system_rules | 官方定位为 MCP prompt，非普通 mutation tool | 应提供 prompts/list、prompts/get，不能只登记成工具 |
-| download_assets | 页面写至多 20 节点；`nodeId` 为单个 Figma id 或逗号分隔的至多 20 个 id | 返回临时 URL。格式 png/jpg/svg/pdf，并附带至多 20 张原始 JPEG/PNG/GIF/WebP，超出则 `rawImagesTruncated` |
-| export 参数优先级 | 当前工具契约称显式 defaultFormat/defaultScale 覆盖节点设置；页面描述不同 | 对兼容层写契约测试，不凭通用说明猜优先级 |
+| download_assets | 页面写至多 20 节点；`nodeId` 为单个 Figma id 或逗号分隔的至多 20 个 id。已连接 schema 的 pattern 仍是单个 id | 门面接受页面上的逗号分隔列表，最多 20 个。这不是 Figma 云端导出 |
+| export 参数优先级 | 当前工具契约称显式 defaultFormat/defaultScale 覆盖节点设置；页面描述不同 | 门面按已连接工具契约：显式 `defaultFormat` 与 `defaultScale` 各自覆盖。省略的字段才用节点导出设置，再默认 png @1。页面文字仍不同 |
 | generate_figma_design | 官网描述新文件/已有文件/剪贴板；当前参数必须给 fileKey | 当前使用前先具备目标文件；不要自造 outputMode 等不存在参数 |
 | create_new_file | 工具 enum 还包括 figmake | 不能只按页面文字实现 design/figjam/slides |
 | get_code_connect_map | 当前可选 codeConnectLabel；页面强调 clientFrameworks/clientLanguages | 此工具当前只能传其真实 schema，get_design_context 另有 framework/language 参数 |

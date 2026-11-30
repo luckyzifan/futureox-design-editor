@@ -50,7 +50,7 @@ export const FIGMA_MCP_GAPS = Object.freeze([
   { id: 'futureox_extension_tools', tool: 'get_selection, open_document', status: 'partial', detail: 'Futureox extension tools, not names in the Figma tools index. Descriptions are prefixed [Futureox extension] and the names are listed by default so existing clients keep working. FUTUREOX_FIGMA_STRICT_TOOLS=1 omits them from tools/list only; calls remain available.' },
   ...REMOTE_FIGMA_GAPS.filter(gap => gap.id !== 'shaders'),
   { id: 'use_figma_plugin_javascript', tool: 'use_figma', status: 'local', detail: 'Requires fileKey, code, and description. code runs on the editor QuickJS Plugin API host with the figma global. loadAllPagesAsync, setPluginData, and createImageAsync return unsupported_api. The MCP process does not eval the source. There is no operations array.' },
-  { id: 'download_assets_urls_pdf_raw', tool: 'download_assets', status: 'local', detail: 'Requires fileKey and nodeId. Up to 20 nodes, comma-separated. defaultFormat is png, jpg, svg, or pdf. defaultScale is 0.01 to 4. Each call returns temporary bearer-protected URLs for the renders and for up to 20 original JPEG, PNG, GIF, or WebP fills, with rawImagesTruncated. 1x renders without export settings are capped at 4096 px.' },
+  { id: 'download_assets_urls_pdf_raw', tool: 'download_assets', status: 'local', detail: 'Requires fileKey and nodeId. Up to 20 comma-separated Figma ids. The connected Figma schema pattern is one id; this server also accepts the tools-and-prompts list of up to 20. Explicit defaultFormat and defaultScale each override node export settings. Omitted values use the first png, jpg, svg, pdf, or pdf-vector setting, then png at scale 1. PDF is the product CPU bitmap PDF, including when the setting is pdf-vector. Returns temporary bearer-protected URLs for those renders, for up to 20 original JPEG, PNG, GIF, or WebP fills (format and rawImagesTruncated; no Figma imageHash), and for up to 20 SVG assets chosen by the local vector-subtree rule (not Figma\'s icon classifier). A 1x render that does not use a node export scale is capped at 4096 px.' },
   { id: 'design_context_not_react', tool: 'get_design_context', status: 'local', detail: 'Requires fileKey and nodeId. Returns local React and Tailwind derived from context.get, not the Figma cloud code generator. clientFrameworks, clientLanguages, and skillNames are comma-separated strings; an array of names is still accepted. clientFrameworks filters stored Code Connect labels. Omit it, or pass unknown, to use the stored Dev Mode mappings. disableCodeConnect, excludeScreenshot, and forceCode are booleans. A screenshot is included unless excludeScreenshot is true. Image fills become URL constants when a remote URI or embedded bytes can be published. Other fields without a Tailwind equivalent stay in unmapped.' },
   { id: 'screenshot_is_cpu_export', tool: 'get_screenshot', status: 'local', detail: 'Requires fileKey and a Figma node id. PNG only. maxDimension defaults to 1024 and caps at 65536. The default result is a temporary URL and curl instructions; enableBase64Response includes the PNG. renderedSize and naturalSize are separate. Pixels are the product CPU export of the node.' },
   { id: 'file_key_ignored', tool: 'fileKey', status: 'local', detail: 'fileKey must match the open document. A different key is rejected and does not read another file. get_metadata speaks connected node ids: 1:2, instance ids such as I1:2, and three-part T ids such as T1:2;3:4;5:6. The first page that is not already one of those ids is 0:1. The outline is Futureox XML, capped at 2000 nodes, with no selection preamble and no hasMotion attribute.' },
@@ -109,11 +109,11 @@ export const FIGMA_MCP_TOOLS = Object.freeze([
     fileKey: FILE_KEY_SCHEMA,
     nodeId: SIMPLE_NODE_SCHEMA,
   }, ['fileKey', 'nodeId']),
-  tool('download_assets', 'Export up to 20 nodes and return temporary URLs. nodeId is one Figma id or a comma-separated list of up to 20. Each call returns rendered files (png, jpg, svg, or pdf; defaultScale 0.01 to 4, or the node export settings) and the original uploaded JPEG, PNG, GIF, or WebP fills inside those nodes (at most 20, with rawImagesTruncated). 1x renders without export settings are capped at 4096 px on the longest edge. Figma marks this tool remote-only; this loopback server implements that export for the open document.', {
+  tool('download_assets', 'Export up to 20 nodes and return temporary bearer URLs. nodeId is one Figma id or a comma-separated list of up to 20. The connected Figma schema accepts one id; this server also accepts the public tools-and-prompts list. An explicit defaultFormat overrides the node export format, and an explicit defaultScale overrides the node export scale. Omitted values use the first png, jpg, svg, pdf, or pdf-vector export setting, then png at scale 1. PDF bytes are the product CPU bitmap PDF, not a vector PDF. Each call also returns up to 20 original JPEG, PNG, GIF, or WebP fills (format is png, jpeg, gif, webp, or original; there is no Figma imageHash) and up to 20 SVG URLs for a local vector subtree: vector, ellipse, polygon, star, and line nodes, or a frame or group whose descendants are only those kinds. That selection is not Figma\'s icon classifier and is not a set returned by get_design_context. SVG asset scale is 1. Scopes the SVG exporter rejects are omitted. A 1x render that does not use a node export scale is capped at 4096 px on the longest edge. Figma marks this tool remote-only; this loopback server implements the export for the open document and is not a Figma cloud call.', {
     fileKey: FILE_KEY_SCHEMA,
-    nodeId: { type: 'string', minLength: 3, maxLength: 2000, description: 'One Figma node id, or a comma-separated list of up to 20 ids (1:2 or 1-2).' },
-    defaultFormat: { type: 'string', enum: ['png', 'jpg', 'svg', 'pdf'], description: 'Used when the node has no export settings. Default png.' },
-    defaultScale: { type: 'number', minimum: ASSET_MIN_SCALE, maximum: 4, description: 'Used when the node has no export settings. Default 1. Range 0.01 to 4.' },
+    nodeId: { type: 'string', minLength: 3, maxLength: 2000, description: 'One Figma node id, or a comma-separated list of up to 20 ids (1:2 or 1-2). The connected Figma schema pattern is a single id; this server accepts the list.' },
+    defaultFormat: { type: 'string', enum: ['png', 'jpg', 'svg', 'pdf'], description: 'When set, overrides the node export format. Otherwise the first png, jpg, svg, pdf, or pdf-vector export setting is used, then png. pdf and pdf-vector settings both export the product CPU bitmap PDF.' },
+    defaultScale: { type: 'number', minimum: ASSET_MIN_SCALE, maximum: 4, description: 'When set, overrides the node export scale. Otherwise an in-range export-setting scale is used, then 1. Range 0.01 to 4. A 1x render that does not use a node export scale is capped at 4096 px.' },
   }, ['fileKey', 'nodeId']),
   tool('use_figma', 'Run JavaScript with the figma global against the open document. code is Plugin API JavaScript, at most 50000 characters. description is required and at most 2000 characters. loadAllPagesAsync, setPluginData, and createImageAsync are not supported. This process does not eval code; the editor Plugin API host runs it. Figma marks this tool remote-only; it is listed here so a write client can run that code on the open document.', {
     fileKey: FILE_KEY_SCHEMA,
@@ -167,15 +167,100 @@ function downloadNodeIds(value) {
   return { ids }
 }
 
+const EXPORT_SETTING_FORMATS = new Set(['png', 'jpg', 'jpeg', 'svg', 'pdf', 'pdf-vector'])
+const SVG_LEAF_KINDS = new Set(['vector', 'ellipse', 'polygon', 'star', 'line'])
+const SVG_CONTAINER_KINDS = new Set(['frame', 'group'])
+const SVG_ASSET_ATTEMPTS = FIGMA_ASSET_LIMIT * 2
+const RAW_IMAGE_FORMAT = Object.freeze({ 'image/png': 'png', 'image/jpeg': 'jpeg', 'image/gif': 'gif', 'image/webp': 'webp' })
+
+function toolExportFormat(format) {
+  if (format === 'jpeg') return 'jpg'
+  if (format === 'pdf-vector') return 'pdf'
+  return format
+}
+
+/** Explicit arguments override one field at a time. Omitted fields use the
+ * first supported export setting, then png at scale 1. pdf-vector is the
+ * product's vector-PDF setting; this path still emits the CPU bitmap PDF. */
 function exportPlan(node, args) {
   const settings = Array.isArray(node?.exportSettings) ? node.exportSettings : []
-  const setting = settings.find(item => isRecord(item) && ['png', 'jpg', 'jpeg', 'svg', 'pdf'].includes(item.format))
-  if (setting) {
-    const format = setting.format === 'jpeg' ? 'jpg' : setting.format
-    const scale = Number.isFinite(setting.scale) && setting.scale >= ASSET_MIN_SCALE && setting.scale <= 4 ? setting.scale : (args.defaultScale ?? 1)
-    return { format, scale, fromSettings: true }
+  const setting = settings.find(item => isRecord(item) && EXPORT_SETTING_FORMATS.has(item.format))
+  const settingFormat = setting ? toolExportFormat(setting.format) : null
+  const authoredScale = setting && Number.isFinite(setting.scale) ? setting.scale : null
+  const settingScale = authoredScale !== null && authoredScale >= ASSET_MIN_SCALE && authoredScale <= 4 ? authoredScale : null
+  const format = args.defaultFormat !== undefined ? args.defaultFormat : (settingFormat ?? 'png')
+  const scale = args.defaultScale !== undefined ? args.defaultScale : (settingScale ?? 1)
+  return {
+    format, scale,
+    scaleFromSettings: args.defaultScale === undefined && settingScale !== null,
+    pdfEncoding: format === 'pdf' ? 'bitmap' : undefined,
+    authoredScaleIgnored: args.defaultScale === undefined && authoredScale !== null && settingScale === null,
   }
-  return { format: args.defaultFormat ?? 'png', scale: args.defaultScale ?? 1, fromSettings: false }
+}
+
+function nodesInSubtree(nodes, rootId) {
+  const list = (Array.isArray(nodes) ? nodes : []).filter(node => isRecord(node) && typeof node.id === 'string')
+  const byId = new Map(list.map(node => [node.id, node]))
+  const inside = node => {
+    let current = node
+    const seen = new Set()
+    while (current && !seen.has(current.id)) {
+      if (current.id === rootId) return true
+      seen.add(current.id)
+      if (typeof current.parentId !== 'string') return false
+      current = byId.get(current.parentId)
+    }
+    return false
+  }
+  return list.filter(inside)
+}
+
+/** Local stand-in for "vector layers best represented as SVG". A pure frame
+ * or group is one asset and its descendants are not also exported. This is
+ * not Figma's icon classifier and not a set get_design_context returns. */
+function selectSvgAssetNodes(nodes) {
+  const list = (Array.isArray(nodes) ? nodes : []).filter(node => isRecord(node) && typeof node.id === 'string')
+  const byId = new Map(list.map(node => [node.id, node]))
+  const childIds = new Map()
+  for (const node of list) {
+    const parent = typeof node.parentId === 'string' ? node.parentId : ''
+    if (!childIds.has(parent)) childIds.set(parent, [])
+    childIds.get(parent).push(node.id)
+  }
+  const descendantIds = (id, seen = new Set()) => {
+    const out = []
+    for (const child of childIds.get(id) ?? []) {
+      if (seen.has(child)) continue
+      seen.add(child)
+      out.push(child, ...descendantIds(child, seen))
+    }
+    return out
+  }
+  const pure = []
+  for (const node of list) {
+    if (!SVG_CONTAINER_KINDS.has(node.kind)) continue
+    const below = descendantIds(node.id)
+    if (below.length && below.every(id => SVG_LEAF_KINDS.has(byId.get(id)?.kind))) pure.push(node)
+  }
+  const pureIds = new Set(pure.map(node => node.id))
+  const insidePure = id => {
+    let current = byId.get(id)
+    const seen = new Set()
+    while (current && typeof current.parentId === 'string' && !seen.has(current.id)) {
+      seen.add(current.id)
+      if (pureIds.has(current.parentId)) return true
+      current = byId.get(current.parentId)
+    }
+    return false
+  }
+  const chosen = pure.filter(node => !insidePure(node.id))
+  const covered = new Set()
+  for (const node of chosen) {
+    covered.add(node.id)
+    for (const id of descendantIds(node.id)) covered.add(id)
+  }
+  for (const node of list) if (!covered.has(node.id) && SVG_LEAF_KINDS.has(node.kind)) chosen.push(node)
+  return chosen
 }
 
 function bytesFromPreview(result, mime) {
@@ -440,7 +525,7 @@ export class FigmaFacade {
         const spoken = this.speak(node.id, pages.pages)
         if (!figmaToLocal.has(spoken)) figmaToLocal.set(spoken, node.id)
       }
-      this.nodeIndex = { key, figmaToLocal }
+      this.nodeIndex = { key, figmaToLocal, nodes: scanned.nodes ?? [], truncated: scanned.truncated === true }
     }
     const localId = this.nodeIndex.figmaToLocal.get(normalized)
     if (!localId) return { ok: true, missing: true, figmaId: normalized, pages: pages.pages, identity: pages.identity }
@@ -809,6 +894,7 @@ export class FigmaFacade {
       targets.push(resolved)
     }
     const exports = []
+    const svgRoots = new Set()
     let exportBytes = 0
     for (const target of targets) {
       context.signal?.throwIfAborted()
@@ -824,9 +910,12 @@ export class FigmaFacade {
       const mimeType = plan.format === 'svg' ? 'image/svg+xml' : plan.format === 'pdf' ? 'application/pdf' : plan.format === 'jpg' ? 'image/jpeg' : 'image/png'
       const published = this.publishAsset(rendered.bytes, mimeType, `${target.figmaId.replace(/[^0-9A-Za-z_-]+/g, '-')}.${extension}`)
       if (published.error) return failure('download_assets', published.code || 'artifact_unavailable', published.error, bound.identity)
+      if (plan.format === 'svg') svgRoots.add(target.localId)
       exports.push({
         nodeId: target.figmaId, format: plan.format, scale: plan.scale, url: published.url, expiresAt: published.expiresAt, curl: published.curl,
         renderedSize: rendered.renderedSize, naturalSize: rendered.naturalSize,
+        ...(plan.pdfEncoding ? { pdfEncoding: plan.pdfEncoding } : {}),
+        ...(plan.authoredScaleIgnored ? { authoredScaleIgnored: true } : {}),
       })
     }
     let rawImages = []
@@ -834,8 +923,10 @@ export class FigmaFacade {
     if (this.methodNames.has('raster.sourceAssets')) {
       const raw = await this.call('raster.sourceAssets', { nodeIds: targets.map(target => target.localId) }, context, bound.identity)
       if (!raw.ok) return raw
-      rawImagesTruncated = raw.result?.rawImagesTruncated === true
-      const assets = Array.isArray(raw.result?.assets) ? raw.result.assets.slice(0, FIGMA_ASSET_LIMIT) : []
+      if (raw.revision !== bound.identity.revision) return failure('download_assets', 'stale_revision', 'Document changed during export. Start a new batch.', bound.identity)
+      const reported = Array.isArray(raw.result?.assets) ? raw.result.assets : []
+      rawImagesTruncated = raw.result?.rawImagesTruncated === true || reported.length > FIGMA_ASSET_LIMIT
+      const assets = reported.slice(0, FIGMA_ASSET_LIMIT)
       for (const [index, asset] of assets.entries()) {
         if (typeof asset?.base64 !== 'string' || typeof asset.mimeType !== 'string') continue
         const bytes = Buffer.from(asset.base64, 'base64')
@@ -843,18 +934,98 @@ export class FigmaFacade {
         const published = this.publishAsset(bytes, asset.mimeType, `raw-${index + 1}.${extension}`)
         if (published.error) return failure('download_assets', published.code || 'artifact_unavailable', published.error, bound.identity)
         rawImages.push({
-          nodeId: this.speak(asset.nodeId, targets[0].pages), url: published.url, expiresAt: published.expiresAt, curl: published.curl, mimeType: asset.mimeType,
+          nodeId: this.speak(asset.nodeId, targets[0].pages), url: published.url, expiresAt: published.expiresAt, curl: published.curl,
+          mimeType: asset.mimeType, format: RAW_IMAGE_FORMAT[asset.mimeType] ?? 'original',
         })
       }
     }
+    const vectors = await this.vectorAssetUrls(targets, svgRoots, context, bound.identity, exportBytes)
+    if (!vectors.ok) return vectors
+    const { svgAssets, svgAssetsTruncated, svgAssetsStatus } = vectors
     const lines = [
       ...exports.map(item => `${item.nodeId} ${item.format} ${item.url}`),
-      ...rawImages.map(item => `raw ${item.nodeId} ${item.url}`),
+      ...rawImages.map(item => `raw ${item.nodeId} ${item.format} ${item.url}`),
+      ...svgAssets.map(item => `svg ${item.nodeId} ${item.url}`),
     ]
     return done('download_assets', bound.identity, {
       fileKey: bound.fileKey, temporaryUrls: true, exports, rawImages, rawImagesTruncated,
+      svgAssets, svgAssetsTruncated, svgAssetsStatus, svgAssetRule: 'futureox-vector-subtree',
       modelText: `${lines.join('\n')}${lines.length ? '\n' : ''}${exports[0]?.curl ?? ''}`.trim(),
     })
+  }
+
+  async svgSubtree(target, context, identity) {
+    const key = `${identity.documentId}:${identity.session}:${identity.revision}`
+    const index = this.nodeIndex
+    if (index?.key === key && index.truncated !== true && Array.isArray(index.nodes) && index.nodes.some(node => node?.id === target.localId))
+      return { ok: true, nodes: nodesInSubtree(index.nodes, target.localId), truncated: false }
+    const found = await this.collectNodes({ rootId: target.localId }, context, identity)
+    if (!found.ok) return found
+    if (found.identity && found.identity.revision !== identity.revision)
+      return failure('download_assets', 'stale_revision', 'Document changed during export. Start a new batch.', identity)
+    return { ok: true, nodes: found.nodes, truncated: found.truncated === true }
+  }
+
+  /** SVG URLs for the local vector subtree. A rejected exporter scope is omitted.
+   * Running out of the attempt cap, the 20-asset cap, or the byte budget sets
+   * svgAssetsTruncated and keeps the renders and raw images already published. */
+  async vectorAssetUrls(targets, svgRoots, context, identity, exportBytes) {
+    if (!this.methodNames.has('vector.export') || !this.methodNames.has('node.find'))
+      return { ok: true, svgAssets: [], svgAssetsTruncated: false, svgAssetsStatus: 'method_unavailable' }
+    const selected = []
+    const seen = new Set()
+    let svgAssetsTruncated = false
+    for (const target of targets) {
+      const subtree = await this.svgSubtree(target, context, identity)
+      if (!subtree.ok) {
+        if (subtree.error?.code === 'stale_revision') return subtree
+        svgAssetsTruncated = true
+        continue
+      }
+      if (subtree.truncated) svgAssetsTruncated = true
+      for (const node of selectSvgAssetNodes(subtree.nodes)) {
+        if (svgRoots.has(node.id) || seen.has(node.id)) continue
+        seen.add(node.id)
+        selected.push({ node, pages: target.pages })
+      }
+    }
+    if (selected.length > FIGMA_ASSET_LIMIT) svgAssetsTruncated = true
+    const svgAssets = []
+    let attempts = 0
+    for (const item of selected) {
+      if (svgAssets.length >= FIGMA_ASSET_LIMIT || attempts >= SVG_ASSET_ATTEMPTS) {
+        svgAssetsTruncated = true
+        break
+      }
+      attempts += 1
+      context.signal?.throwIfAborted()
+      const rendered = await this.renderAsset(
+        { localId: item.node.id, figmaId: this.speak(item.node.id, item.pages) },
+        { format: 'svg', scale: 1, scaleFromSettings: false },
+        context, identity,
+      )
+      if (!rendered.ok) {
+        if (rendered.error?.code === 'stale_revision') return rendered
+        continue
+      }
+      if (!rendered.bytes?.length) continue
+      exportBytes += rendered.bytes.length
+      if (exportBytes > ASSET_BATCH_BYTES) {
+        svgAssetsTruncated = true
+        break
+      }
+      const spoken = this.speak(item.node.id, item.pages)
+      const published = this.publishAsset(rendered.bytes, 'image/svg+xml', `${spoken.replace(/[^0-9A-Za-z_-]+/g, '-')}.svg`)
+      if (published.error) {
+        svgAssetsTruncated = true
+        break
+      }
+      svgAssets.push({
+        nodeId: spoken, format: 'svg', scale: 1, url: published.url, expiresAt: published.expiresAt, curl: published.curl,
+        ...(typeof item.node.name === 'string' && item.node.name ? { name: item.node.name } : {}),
+      })
+    }
+    return { ok: true, svgAssets, svgAssetsTruncated, svgAssetsStatus: 'local' }
   }
 
   async renderAsset(target, plan, context, identity) {
@@ -868,7 +1039,7 @@ export class FigmaFacade {
     const format = plan.format === 'jpg' ? 'jpeg' : plan.format
     const params = {
       format, nodeIds: [target.localId], scale: plan.scale,
-      ...(!plan.fromSettings && plan.scale === 1 ? { maxDimension: ASSET_ONE_X_MAX } : {}),
+      ...(!plan.scaleFromSettings && plan.scale === 1 ? { maxDimension: ASSET_ONE_X_MAX } : {}),
     }
     const captured = await this.call('preview.capture', params, context, identity)
     if (!captured.ok) return captured
