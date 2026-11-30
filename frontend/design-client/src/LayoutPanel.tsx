@@ -24,6 +24,7 @@ import {
 } from './model'
 import { NumberField } from './fields'
 import { LayoutGuidePanel } from './LayoutGuidePanel'
+import { SketchSmartLayoutEditor } from './SketchSmartLayoutEditor'
 import { LayoutDashboard, Rows3, Columns3, Grid2X2 } from 'lucide-react'
 const packed = ['start', 'center', 'end'] as const
 const alignments = [
@@ -265,6 +266,8 @@ export function LayoutPanel({
       {legacySmartLayout && <div className="layout-field-label" data-testid="sketch-legacy-smart-layout">
         {tr(legacySmartLayout.direction)} · {tr("布局锚点")} {tr(legacySmartLayout.anchor)}
       </div>}
+      {uiMode === 'sketch' && ids.length === 1 && !active && !n.graphic &&
+        <SketchSmartLayoutEditor editor={editor} doc={editor.state.doc} node={n} ids={ids} />}
       {container(n) && <div className="layout-flow" role="radiogroup" aria-label={tr("布局方向")}>
         {([['none','自由布局',LayoutDashboard],['vertical','纵向布局',Rows3],['horizontal','横向布局',Columns3],['grid','网格布局',Grid2X2]] as const)
           .filter(([mode]) => (allowsGrid || mode !== 'grid') && (!legacySmartLayout || mode !== 'none')).map(([mode,label,Icon]) => {

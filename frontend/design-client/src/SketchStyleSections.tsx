@@ -1,0 +1,792 @@
+import { ChevronDown, ChevronRight, ChevronUp, Minus, Plus, RotateCcw, Trash2 } from 'lucide-react'
+import { useState, type ReactNode } from 'react'
+import { BlurEffectPanel } from './BlurEffectPanel'
+import { canAddSketchEffect, isMotionZoomBlur, isSketchProgressiveBlur, setMotionZoomMode } from './blur-settings'
+import { ColorInput } from './ColorInput'
+import type { Editor } from './engine'
+import { NumberField } from './fields'
+import { GlassEffectPanel, createGlassEffect, prepareGlassFill } from './GlassEffectPanel'
+import type { LiveBlur } from './live-blur'
+import {
+  blendModes,
+  defaultColorControls,
+  effect,
+  paint,
+  type Blend,
+  type ColorControls,
+  type DesignDocument,
+  type DesignNode,
+  type Effect,
+} from './model'
+import { blendModeLabel, usePropertyText } from './property-interface-messages'
+import type { PropertyUnits } from './property-units'
+import { rememberDocumentEditor } from './sketch-document-editor'
+import { clearStyleStack } from './style-stack'
+import { StylePropertyRow } from './StylePropertyRow'
+import { clearWholeTextRunColor } from './text'
+import { UnitNumberField } from './UnitNumberField'
+
+const SKETCH_BLUR_ADD_KINDS = ['gaussian-blur', 'motion-blur', 'background-blur', 'glass'] as const
+const SKETCH_BLUR_FAMILY = new Set<Effect['kind']>([
+  'blur', 'gaussian-blur', 'motion-blur', 'zoom-blur', 'background-blur', 'glass',
+])
+const TINT_BLENDS: readonly Blend[] = blendModes.filter(mode => mode !== 'plus-lighter')
+
+function radToDeg(radians: number): number {
+  const degrees = (radians * 180) / Math.PI
+  const rounded = Math.round(degrees * 100) / 100
+  return Object.is(rounded, -0) ? 0 : Math.max(-180, Math.min(180, rounded))
+}
+
+function degToRad(degrees: number): number {
+  const clamped = Math.max(-180, Math.min(180, degrees))
+  return (clamped * Math.PI) / 180
+}
+
+function isIdentityColorControls(controls: ColorControls | undefined): boolean {
+  if (!controls) return true
+  return Math.abs(controls.hue) < 1e-9 &&
+    Math.abs(controls.saturation - 1) < 1e-9 &&
+    Math.abs(controls.brightness) < 1e-9 &&
+    Math.abs(controls.contrast - 1) < 1e-9
+}
+
+function switchSketchBlurKind(
+  target: Effect,
+  nextKind: 'gaussian-blur' | 'motion-blur' | 'zoom-blur' | 'background-blur',
+) {
+  if (target.kind === nextKind) return
+  if ((target.kind === 'motion-blur' || target.kind === 'zoom-blur') &&
+      (nextKind === 'motion-blur' || nextKind === 'zoom-blur')) {
+    setMotionZoomMode(target, nextKind)
+    return
+  }
+  const radius = target.kind === 'zoom-blur' ? (target.zoomBlur?.amount ?? 10) : (target.radius || 10)
+  delete target.glass
+  delete target.texture
+  delete target.sketchBackdrop
+  if (nextKind === 'zoom-blur') {
+    delete target.gradientBlur
+    delete target.inactiveGradientBlur
+    delete target.colorControls
+    target.kind = 'zoom-blur'
+    target.zoomBlur = { amount: radius, center: target.motionZoomOrigin ?? [0.5, 0.5] }
+    target.radius = 0
+    delete target.motionZoomOrigin
+    return
+  }
+  delete target.zoomBlur
+  if (nextKind === 'motion-blur') {
+    delete target.gradientBlur
+    delete target.inactiveGradientBlur
+    delete target.colorControls
+    target.kind = 'motion-blur'
+    target.radius = radius
+    target.motionAngle ??= 0
+    return
+  }
+  delete target.motionAngle
+  delete target.motionZoomOrigin
+  target.kind = nextKind
+  target.radius = radius
+  if (nextKind === 'gaussian-blur') {
+    delete target.colorControls
+  } else if (nextKind === 'background-blur') {
+    target.sketchBackdrop = true
+  }
+}
+
+function CollapsibleHeader({
+  open,
+  onToggle,
+  title,
+  leading,
+  trailing,
+}: {
+  open: boolean
+  onToggle: () => void
+  title: string
+  leading?: ReactNode
+  trailing?: ReactNode
+}) {
+  return (
+    <h3 className="sketch-style-section-heading">
+      {leading}
+      <button type="button" className="sketch-style-disclosure" aria-expanded={open} onClick={onToggle}>
+        {open ? <ChevronDown size={12} aria-hidden="true" /> : <ChevronRight size={12} aria-hidden="true" />}
+        <span>{title}</span>
+      </button>
+      <span className="sketch-style-section-actions">{trailing}</span>
+    </h3>
+  )
+}
+
+export function SketchStyleSections({
+  editor,
+  node: n,
+  doc,
+  update,
+  removeStacks,
+  units,
+  styleDescription,
+  blurEffectIndex,
+  blurStopIndex,
+  onSelectBlurStop,
+  onEditBlur,
+  blurReadout,
+  backdropFillNotice,
+  glassToOpen,
+  setGlassToOpen,
+  blurToOpen,
+  setBlurToOpen,
+}: {
+  editor: Editor
+  node: DesignNode
+  doc: DesignDocument
+  update: (fn: (node: DesignNode, document: DesignDocument) => void, label?: string) => void
+  removeStacks: boolean
+  units: PropertyUnits
+  styleDescription?: string
+  blurEffectIndex?: number
+  blurStopIndex?: number
+  onSelectBlurStop?: (index: number) => void
+  onEditBlur?: (index: number | null) => void
+  blurReadout?: LiveBlur
+  backdropFillNotice: (effect: Effect) => ReactNode
+  glassToOpen: string | null
+  setGlassToOpen: (id: string | null) => void
+  blurToOpen: string | null
+  setBlurToOpen: (id: string | null) => void
+}) {
+  rememberDocumentEditor(editor)
+  const { tr, locale } = usePropertyText()
+  const en = locale === 'en'
+  const [openSections, setOpenSections] = useState({
+    tints: true,
+    shadows: true,
+    innerShadows: true,
+    blur: true,
+    colorAdjust: true,
+  })
+  const toggleSection = (key: keyof typeof openSections) =>
+    setOpenSections(current => ({ ...current, [key]: !current[key] }))
+
+  const supportsTints = (n.kind === 'group' || !!n.instance) && !n.spatial?.preserve3d
+  const indexedEffects = n.effects.map((fx, index) => ({ fx, index }))
+  const shadows = indexedEffects.filter(({ fx }) => fx.kind === 'shadow')
+  const innerShadows = indexedEffects.filter(({ fx }) => fx.kind === 'inner-shadow')
+  const blurs = indexedEffects.filter(({ fx }) => SKETCH_BLUR_FAMILY.has(fx.kind))
+  const colorAdjustEntry = indexedEffects.find(({ fx }) => fx.kind === 'color-controls')
+  const colorAdjust = colorAdjustEntry?.fx
+  const colorControls = colorAdjust?.colorControls ?? defaultColorControls()
+
+  const usesSketchRamp = (fx: Effect) => !!(fx.gradientBlur?.sketch || fx.inactiveGradientBlur?.parameters.sketch)
+  const nativeBlurSettings = (kind: Effect['kind']) => isMotionZoomBlur(kind) || isSketchProgressiveBlur(kind)
+
+  const effectCheck = (fx: Effect, labelPrefix: string, ordinal: number) => {
+    const label = `${tr('启用')} ${labelPrefix} ${ordinal}`
+    return (
+      <input
+        type="checkbox"
+        className="sketch-style-check"
+        aria-label={label}
+        title={label}
+        checked={fx.visible}
+        onChange={event => {
+          const visible = event.currentTarget.checked
+          if (!visible) onEditBlur?.(null)
+          update(target => {
+            const current = target.effects.find(item => item.id === fx.id)
+            if (current) current.visible = visible
+          }, '切换可见性')
+        }}
+      />
+    )
+  }
+
+  const effectRowActions = (effectIndex: number, inRow = false, labelPrefix = tr('效果'), ordinal = 1) => {
+    const fx = n.effects[effectIndex]
+    return (
+      <div className="mini-actions" onClickCapture={() => onEditBlur?.(null)}>
+        {!inRow && fx && effectCheck(fx, labelPrefix, ordinal)}
+        <button
+          type="button"
+          title={tr('上移')}
+          disabled={!effectIndex}
+          onClick={() => update(target => {
+            const list = target.effects
+            if (list[effectIndex] && list[effectIndex - 1]) {
+              ;[list[effectIndex - 1], list[effectIndex]] = [list[effectIndex], list[effectIndex - 1]]
+            }
+          })}
+        >
+          <ChevronUp size={13} />
+        </button>
+        <button
+          type="button"
+          title={tr('下移')}
+          disabled={effectIndex === n.effects.length - 1}
+          onClick={() => update(target => {
+            const list = target.effects
+            if (list[effectIndex + 1]) {
+              ;[list[effectIndex + 1], list[effectIndex]] = [list[effectIndex], list[effectIndex + 1]]
+            }
+          })}
+        >
+          <ChevronDown size={13} />
+        </button>
+        <button
+          type="button"
+          title={tr('删除')}
+          aria-label={`${tr('删除')} ${labelPrefix} ${ordinal}`}
+          onClick={() => update(target => {
+            const idx = fx ? target.effects.findIndex(item => item.id === fx.id) : effectIndex
+            if (idx >= 0) target.effects.splice(idx, 1)
+          })}
+        >
+          <Trash2 size={13} />
+        </button>
+      </div>
+    )
+  }
+
+  const renderShadowRows = (entries: { fx: Effect; index: number }[], kindLabel: string) =>
+    entries.map(({ fx, index }, ordinal) => (
+      <StylePropertyRow
+        key={fx.id}
+        sketch
+        label={`${kindLabel} ${ordinal + 1}`}
+        effect
+        check={effectCheck(fx, kindLabel, ordinal + 1)}
+        actions={effectRowActions(index, true, kindLabel, ordinal + 1)}
+      >
+        <div className="field-grid effect-fields">
+          {(['x', 'y', 'radius', 'spread', 'opacity'] as const).map(key => {
+            const rawLabel = {
+              x: '偏移 X',
+              y: '偏移 Y',
+              radius: '模糊',
+              spread: '扩展',
+              opacity: '不透明度 %',
+            }[key]
+            return (
+              <UnitNumberField
+                key={key}
+                unitDescription={key !== 'opacity' ? styleDescription : undefined}
+                historyLabel={rawLabel}
+                unit={key === 'opacity' ? 'percent' : 'number'}
+                diagnosticFamily={2}
+                unitScale={key !== 'opacity' ? units.style : 1}
+                label={tr(rawLabel)}
+                value={key === 'opacity' ? fx.opacity * 100 : fx[key]}
+                min={key === 'x' || key === 'y' || key === 'spread' ? -1000 : 0}
+                max={key === 'opacity' ? 100 : 1000}
+                step={1}
+                onChange={value => update(target => {
+                  const current = target.effects.find(item => item.id === fx.id)
+                  if (current) current[key] = key === 'opacity' ? value / 100 : value
+                })}
+              />
+            )
+          })}
+        </div>
+        <ColorInput
+          label={tr('阴影颜色')}
+          value={fx.color}
+          onChange={color => update(target => {
+            const current = target.effects.find(item => item.id === fx.id)
+            if (current) current.color = color
+          })}
+        />
+      </StylePropertyRow>
+    ))
+
+  const addBlurKind = (kind: typeof SKETCH_BLUR_ADD_KINDS[number]) => {
+    if (n.effects.length >= 16 || !canAddSketchEffect(kind, n.effects)) return
+    const added = kind === 'glass' ? createGlassEffect('sketch') : effect(kind)
+    if (kind === 'background-blur') added.sketchBackdrop = true
+    if (nativeBlurSettings(kind)) added.radius = 10
+    update((target, document) => {
+      if (target.effects.length >= 16 || !canAddSketchEffect(kind, target.effects)) return
+      if (added.glass) {
+        prepareGlassFill(target, 'sketch')
+        if (document.schemaVersion < 5) document.schemaVersion = 5
+      }
+      if ((kind === 'gaussian-blur' || kind === 'motion-blur') && document.schemaVersion < 18)
+        document.schemaVersion = 18
+      target.effects.push(added)
+    }, '添加效果')
+    if (added.glass) setGlassToOpen(added.id)
+    else if (nativeBlurSettings(kind)) setBlurToOpen(added.id)
+  }
+
+  const updateColorControl = (key: keyof ColorControls, value: number, historyLabel: string) => {
+    update((target, document) => {
+      let fx = target.effects.find(item => item.kind === 'color-controls')
+      if (!fx) {
+        if (target.effects.length >= 16) return
+        fx = effect('color-controls')
+        target.effects.push(fx)
+      }
+      fx.visible = true
+      fx.colorControls = { ...(fx.colorControls ?? defaultColorControls()), [key]: value }
+      if (document.schemaVersion < 17) document.schemaVersion = 17
+    }, historyLabel)
+  }
+
+  const primaryBlur = blurs[0]?.fx
+  const blurLabel = (kind: Effect['kind']) =>
+    isMotionZoomBlur(kind) ? '运动和缩放模糊' :
+    kind === 'gaussian-blur' || kind === 'blur' ? '图层模糊' :
+    kind === 'background-blur' ? '背景模糊' : '玻璃'
+
+  return (
+    <>
+      {supportsTints && (
+        <section data-property-section="tints" aria-label={en ? 'Tints' : '色调'}>
+          <CollapsibleHeader
+            open={openSections.tints}
+            onToggle={() => toggleSection('tints')}
+            title={en ? 'Tints' : '色调'}
+            trailing={
+              <button
+                type="button"
+                aria-label={removeStacks ? (en ? 'Remove all tints' : '移除全部色调') : (en ? 'Add tint' : '添加色调')}
+                title={removeStacks ? (en ? 'Remove all tints' : '移除全部色调') : (en ? 'Add tint' : '添加色调')}
+                disabled={removeStacks ? !n.fills.length : n.fills.length >= 16}
+                onClick={() => update(target => {
+                  if (removeStacks) target.fills = []
+                  else if (target.fills.length < 16) target.fills.push(paint('#007aff'))
+                  clearWholeTextRunColor(target)
+                }, removeStacks ? '移除全部色调' : '添加色调')}
+              >
+                {removeStacks ? <Minus size={15} /> : <Plus size={15} />}
+              </button>
+            }
+          />
+          {openSections.tints && (
+            n.fills.length ? n.fills.map((tint, i) => (
+              <StylePropertyRow
+                key={tint.id}
+                sketch
+                label={`${en ? 'Tint' : '色调'} ${i + 1}`}
+                check={
+                  <input
+                    type="checkbox"
+                    className="sketch-style-check"
+                    aria-label={`${tr('启用')} ${en ? 'Tint' : '色调'} ${i + 1}`}
+                    checked={tint.visible}
+                    onChange={event => {
+                      const visible = event.currentTarget.checked
+                      update(target => {
+                        const item = target.fills.find(entry => entry.id === tint.id)
+                        if (item) item.visible = visible
+                      }, '切换色调可见性')
+                    }}
+                  />
+                }
+                actions={
+                  <div className="mini-actions">
+                    <button
+                      type="button"
+                      aria-label={`${tr('删除')} ${en ? 'Tint' : '色调'} ${i + 1}`}
+                      title={tr('删除')}
+                      onClick={() => update(target => {
+                        const idx = target.fills.findIndex(entry => entry.id === tint.id)
+                        if (idx >= 0) target.fills.splice(idx, 1)
+                      }, '删除色调')}
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
+                }
+              >
+                <div className="field-grid">
+                  <ColorInput
+                    label={en ? 'Tint color' : '色调颜色'}
+                    value={tint.color}
+                    onChange={color => update(target => {
+                      const item = target.fills.find(entry => entry.id === tint.id)
+                      if (item) {
+                        item.kind = 'solid'
+                        item.color = color
+                      }
+                    }, '修改色调颜色')}
+                  />
+                  <NumberField
+                    label={tr('不透明度 %')}
+                    historyLabel="色调不透明度 %"
+                    unit="percent"
+                    diagnosticFamily={2}
+                    min={0}
+                    max={100}
+                    value={tint.opacity * 100}
+                    onChange={value => update(target => {
+                      const item = target.fills.find(entry => entry.id === tint.id)
+                      if (item) item.opacity = value / 100
+                    }, '修改色调不透明度')}
+                  />
+                  <label className="labeled-select">
+                    {tr('混合模式')}
+                    <select
+                      aria-label={`${en ? 'Tint blend mode' : '色调混合模式'} ${i + 1}`}
+                      value={tint.blend}
+                      onChange={event => update(target => {
+                        const item = target.fills.find(entry => entry.id === tint.id)
+                        if (item) item.blend = event.target.value as Blend
+                      }, '修改色调混合模式')}
+                    >
+                      {TINT_BLENDS.map(mode => (
+                        <option key={mode} value={mode}>{blendModeLabel(mode, locale)}</option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+              </StylePropertyRow>
+            )) : <p className="muted">{en ? 'No tints' : '无色调'}</p>
+          )}
+        </section>
+      )}
+
+      <section data-property-section="shadows" aria-label={en ? 'Shadows' : '阴影'}>
+        <CollapsibleHeader
+          open={openSections.shadows}
+          onToggle={() => toggleSection('shadows')}
+          title={en ? 'Shadows' : '阴影'}
+          trailing={
+            <button
+              type="button"
+              aria-label={removeStacks ? (en ? 'Remove all shadows' : '移除全部阴影') : (en ? 'Add shadow' : '添加阴影')}
+              title={removeStacks ? (en ? 'Remove all shadows' : '移除全部阴影') : (en ? 'Add shadow' : '添加阴影')}
+              disabled={removeStacks ? !shadows.length : n.effects.length >= 16}
+              onClick={() => update(target => {
+                if (removeStacks) target.effects = target.effects.filter(item => item.kind !== 'shadow')
+                else if (target.effects.length < 16) target.effects.push(effect('shadow'))
+              }, removeStacks ? '移除全部阴影' : '添加阴影')}
+            >
+              {removeStacks ? <Minus size={15} /> : <Plus size={15} />}
+            </button>
+          }
+        />
+        {openSections.shadows && (
+          shadows.length ? renderShadowRows(shadows, en ? 'Shadow' : '阴影')
+            : <p className="muted">{en ? 'No shadows' : '无阴影'}</p>
+        )}
+      </section>
+
+      <section data-property-section="inner-shadows" aria-label={en ? 'Inner Shadows' : '内阴影'}>
+        <CollapsibleHeader
+          open={openSections.innerShadows}
+          onToggle={() => toggleSection('innerShadows')}
+          title={en ? 'Inner Shadows' : '内阴影'}
+          trailing={
+            <button
+              type="button"
+              aria-label={removeStacks ? (en ? 'Remove all inner shadows' : '移除全部内阴影') : (en ? 'Add inner shadow' : '添加内阴影')}
+              title={removeStacks ? (en ? 'Remove all inner shadows' : '移除全部内阴影') : (en ? 'Add inner shadow' : '添加内阴影')}
+              disabled={removeStacks ? !innerShadows.length : n.effects.length >= 16}
+              onClick={() => update(target => {
+                if (removeStacks) target.effects = target.effects.filter(item => item.kind !== 'inner-shadow')
+                else if (target.effects.length < 16) target.effects.push(effect('inner-shadow'))
+              }, removeStacks ? '移除全部内阴影' : '添加内阴影')}
+            >
+              {removeStacks ? <Minus size={15} /> : <Plus size={15} />}
+            </button>
+          }
+        />
+        {openSections.innerShadows && (
+          innerShadows.length ? renderShadowRows(innerShadows, en ? 'Inner Shadow' : '内阴影')
+            : <p className="muted">{en ? 'No inner shadows' : '无内阴影'}</p>
+        )}
+      </section>
+
+      <section data-property-section="blur" aria-label={en ? 'Blur' : '模糊'}>
+        <CollapsibleHeader
+          open={openSections.blur}
+          onToggle={() => toggleSection('blur')}
+          title={en ? 'Blur' : '模糊'}
+          leading={
+            <input
+              type="checkbox"
+              className="sketch-style-check"
+              aria-label={en ? 'Enable blur' : '启用模糊'}
+              checked={!!primaryBlur?.visible}
+              disabled={!primaryBlur && n.effects.length >= 16}
+              onChange={event => {
+                const checked = event.currentTarget.checked
+                if (!primaryBlur) {
+                  if (checked) addBlurKind('gaussian-blur')
+                  return
+                }
+                if (!checked) onEditBlur?.(null)
+                update(target => {
+                  const current = target.effects.find(item => item.id === primaryBlur.id)
+                  if (current) current.visible = checked
+                }, '切换模糊可见性')
+              }}
+            />
+          }
+          trailing={
+            <>
+              {removeStacks && (
+                <button
+                  type="button"
+                  aria-label={tr('移除全部效果')}
+                  title={tr('移除全部效果')}
+                  disabled={!n.effects.length && !n.styleRefs?.effects}
+                  onClick={() => {
+                    onEditBlur?.(null)
+                    update(target => clearStyleStack(target, 'effects'), '移除全部效果')
+                  }}
+                >
+                  <Minus size={15} />
+                </button>
+              )}
+              <button
+                type="button"
+                aria-label={removeStacks ? (en ? 'Remove blur' : '移除模糊') : (en ? 'Add blur' : '添加模糊')}
+                title={removeStacks ? (en ? 'Remove blur' : '移除模糊') : (en ? 'Add blur' : '添加模糊')}
+                disabled={removeStacks ? !blurs.length : n.effects.length >= 16 || !canAddSketchEffect('gaussian-blur', n.effects)}
+                onClick={() => {
+                  if (removeStacks) {
+                    onEditBlur?.(null)
+                    update(target => {
+                      target.effects = target.effects.filter(item => !SKETCH_BLUR_FAMILY.has(item.kind))
+                    }, '移除模糊')
+                  } else {
+                    addBlurKind('gaussian-blur')
+                  }
+                }}
+              >
+                {removeStacks ? <Minus size={15} /> : <Plus size={15} />}
+              </button>
+              <select
+                aria-label={tr('添加效果')}
+                value=""
+                onChange={event => {
+                  const kind = event.currentTarget.value as typeof SKETCH_BLUR_ADD_KINDS[number] | ''
+                  if (kind) addBlurKind(kind)
+                }}
+              >
+                <option value="">{tr('＋ 添加')}</option>
+                {SKETCH_BLUR_ADD_KINDS.map(kind => (
+                  <option key={kind} value={kind} disabled={!canAddSketchEffect(kind, n.effects)}>
+                    {tr(kind === 'motion-blur' ? '运动和缩放模糊' : kind === 'gaussian-blur' ? '图层模糊' : kind === 'background-blur' ? '背景模糊' : '玻璃')}
+                  </option>
+                ))}
+              </select>
+            </>
+          }
+        />
+        {openSections.blur && (
+          blurs.length ? blurs.map(({ fx, index }, ordinal) => (
+            <div key={fx.id} className="sketch-blur-entry">
+              {fx.kind !== 'glass' && (
+                <label className="labeled-select">
+                  {en ? 'Blur type' : '模糊类型'}
+                  <select
+                    aria-label={en ? 'Blur type' : '模糊类型'}
+                    value={fx.kind === 'blur' ? 'gaussian-blur' : fx.kind}
+                    onChange={event => {
+                      const nextKind = event.currentTarget.value as 'gaussian-blur' | 'motion-blur' | 'zoom-blur' | 'background-blur'
+                      onEditBlur?.(null)
+                      update((target, document) => {
+                        const current = target.effects.find(item => item.id === fx.id)
+                        if (!current) return
+                        switchSketchBlurKind(current, nextKind)
+                        if ((current.kind === 'gaussian-blur' || current.kind === 'motion-blur') && document.schemaVersion < 18)
+                          document.schemaVersion = 18
+                        if (current.kind === 'zoom-blur' && document.schemaVersion < 19)
+                          document.schemaVersion = 19
+                      }, '切换模糊类型')
+                    }}
+                  >
+                    <option value="gaussian-blur">{en ? 'Gaussian Blur' : '高斯模糊'}</option>
+                    <option value="motion-blur">{en ? 'Motion Blur' : '动感模糊'}</option>
+                    <option value="zoom-blur">{en ? 'Zoom Blur' : '缩放模糊'}</option>
+                    <option value="background-blur">{en ? 'Background Blur' : '背景模糊'}</option>
+                  </select>
+                </label>
+              )}
+              {nativeBlurSettings(fx.kind) || usesSketchRamp(fx) || fx.kind === 'blur' ? (
+                <BlurEffectPanel
+                  key={`sketch:${fx.id}`}
+                  effect={fx}
+                  layer={n}
+                  label={blurLabel(fx.kind)}
+                  sketchModes={usesSketchRamp(fx) || isSketchProgressiveBlur(fx.kind) || fx.kind === 'blur'}
+                  blurStopIndex={blurEffectIndex === index ? blurStopIndex : undefined}
+                  onSelectBlurStop={blurEffectIndex === index ? onSelectBlurStop : undefined}
+                  styleScale={units.style}
+                  coordinateScale={[units.x, units.y]}
+                  styleDescription={styleDescription}
+                  openOnCreate={fx.id === blurToOpen}
+                  onOpened={() => setBlurToOpen(null)}
+                  readout={blurReadout?.effectId === fx.id ? blurReadout : undefined}
+                  onEdit={onEditBlur && (enable => onEditBlur(enable ? index : null))}
+                  onChange={(label, apply) => update((target, document) => {
+                    const current = target.effects.find(item => item.id === fx.id)
+                    if (!current) return
+                    if (current.kind === 'blur') current.kind = 'gaussian-blur'
+                    apply(current)
+                    if ((current.gradientBlur || current.inactiveGradientBlur) && document.schemaVersion < 9) document.schemaVersion = 9
+                    if (current.colorControls && document.schemaVersion < 17) document.schemaVersion = 17
+                    if ((current.kind === 'gaussian-blur' || current.kind === 'motion-blur') && document.schemaVersion < 18) document.schemaVersion = 18
+                    if (current.kind === 'zoom-blur' && document.schemaVersion < 19) document.schemaVersion = 19
+                  }, label)}
+                  actions={effectRowActions(index, false, en ? 'Blur' : '模糊', ordinal + 1)}
+                  fillNotice={backdropFillNotice(fx)}
+                />
+              ) : (
+                <StylePropertyRow
+                  sketch
+                  label={tr('玻璃')}
+                  effect
+                  check={effectCheck(fx, en ? 'Blur' : '模糊', ordinal + 1)}
+                  actions={effectRowActions(index, true, en ? 'Blur' : '模糊', ordinal + 1)}
+                  extra={fx.glass && (
+                    <GlassEffectPanel
+                      effect={fx}
+                      mode="sketch"
+                      styleScale={units.style}
+                      styleDescription={styleDescription}
+                      documentSpace={doc.colorManagement?.documentSpace === 'display-p3' ? 'display-p3' : 'srgb'}
+                      openOnCreate={fx.id === glassToOpen}
+                      onOpened={() => setGlassToOpen(null)}
+                      onChange={apply => update(target => {
+                        const current = target.effects.find(item => item.id === fx.id)
+                        if (current?.glass) apply(current)
+                      }, '修改玻璃效果')}
+                    />
+                  )}
+                >
+                  {backdropFillNotice(fx)}
+                </StylePropertyRow>
+              )}
+            </div>
+          )) : <p className="muted">{en ? 'No blur' : '无模糊'}</p>
+        )}
+      </section>
+
+      <section data-property-section="color-adjust" aria-label={en ? 'Color Adjust' : '色彩调整'}>
+        <CollapsibleHeader
+          open={openSections.colorAdjust}
+          onToggle={() => toggleSection('colorAdjust')}
+          title={en ? 'Color Adjust' : '色彩调整'}
+          leading={
+            <input
+              type="checkbox"
+              className="sketch-style-check"
+              aria-label={en ? 'Enable color adjust' : '启用色彩调整'}
+              checked={!!colorAdjust?.visible}
+              disabled={!colorAdjust && n.effects.length >= 16}
+              onChange={event => {
+                const checked = event.currentTarget.checked
+                update((target, document) => {
+                  const existing = target.effects.find(item => item.kind === 'color-controls')
+                  if (existing) {
+                    existing.visible = checked
+                  } else if (checked && target.effects.length < 16) {
+                    target.effects.push(effect('color-controls'))
+                    if (document.schemaVersion < 17) document.schemaVersion = 17
+                  }
+                }, '切换色彩调整')
+              }}
+            />
+          }
+          trailing={
+            <>
+              <button
+                type="button"
+                aria-label={en ? 'Reset color adjust' : '重置色彩调整'}
+                title={en ? 'Reset' : '重置'}
+                disabled={!colorAdjust || isIdentityColorControls(colorAdjust.colorControls)}
+                onClick={() => update((target, document) => {
+                  const existing = target.effects.find(item => item.kind === 'color-controls')
+                  if (!existing) return
+                  existing.colorControls = {
+                    ...(existing.colorControls ?? defaultColorControls()),
+                    hue: 0,
+                    saturation: 1,
+                    brightness: 0,
+                    contrast: 1,
+                  }
+                  if (document.schemaVersion < 17) document.schemaVersion = 17
+                }, '重置色彩调整')}
+              >
+                <RotateCcw size={13} aria-hidden="true" />
+                {en ? 'Reset' : '重置'}
+              </button>
+              {colorAdjust && (
+                <button
+                  type="button"
+                  aria-label={en ? 'Remove color adjust' : '移除色彩调整'}
+                  title={tr('删除')}
+                  onClick={() => update(target => {
+                    const idx = target.effects.findIndex(item => item.id === colorAdjust.id)
+                    if (idx >= 0) target.effects.splice(idx, 1)
+                  }, '移除色彩调整')}
+                >
+                  <Trash2 size={13} />
+                </button>
+              )}
+            </>
+          }
+        />
+        {openSections.colorAdjust && (
+          <div className="field-grid effect-fields sketch-color-adjust-fields">
+            <NumberField
+              label={en ? 'Hue °' : '色相 °'}
+              historyLabel="色相 °"
+              unit="angle"
+              formatValue={value => String(Number(value.toFixed(2)))}
+              sliderLabel={en ? 'Hue slider' : '色相滑块'}
+              diagnosticFamily={2}
+              min={-180}
+              max={180}
+              step={1}
+              value={radToDeg(colorControls.hue)}
+              onChange={degrees => updateColorControl('hue', degToRad(degrees), '色相 °')}
+            />
+            <NumberField
+              label={tr('饱和度')}
+              historyLabel="饱和度"
+              unit="number"
+              sliderLabel={en ? 'Saturation slider' : '饱和度滑块'}
+              diagnosticFamily={2}
+              min={0}
+              max={4}
+              step={0.05}
+              value={colorControls.saturation}
+              onChange={value => updateColorControl('saturation', value, '饱和度')}
+            />
+            <NumberField
+              label={tr('亮度')}
+              historyLabel="亮度"
+              unit="number"
+              sliderLabel={en ? 'Brightness slider' : '亮度滑块'}
+              diagnosticFamily={2}
+              min={-1}
+              max={1}
+              step={0.05}
+              value={colorControls.brightness}
+              onChange={value => updateColorControl('brightness', value, '亮度')}
+            />
+            <NumberField
+              label={tr('对比度')}
+              historyLabel="对比度"
+              unit="number"
+              sliderLabel={en ? 'Contrast slider' : '对比度滑块'}
+              diagnosticFamily={2}
+              min={0}
+              max={4}
+              step={0.05}
+              value={colorControls.contrast}
+              onChange={value => updateColorControl('contrast', value, '对比度')}
+            />
+          </div>
+        )}
+      </section>
+    </>
+  )
+}

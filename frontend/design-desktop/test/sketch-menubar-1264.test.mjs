@@ -233,7 +233,7 @@ test('Sketch 2025.1.3 macOS menu bar exposes full groups, keeps Figma Object int
 
     // Insert covers Sketch 2025.1.3 shape, vector, text, hotspot, graphic, and slice tools.
     const insertLabels = top('Insert').submenu.filter(item => item.label).map(item => item.label)
-    for (const expected of ['Artboard', 'Graphic', 'Rectangle', 'Ellipse', 'Polygon', 'Star', 'Line', 'Arrow', 'Pen', 'Pencil', 'Text', 'Hotspot', 'Slice']) {
+    for (const expected of ['Artboard', 'Graphic', 'Rectangle', 'Rounded Rectangle', 'Ellipse', 'Triangle', 'Polygon', 'Star', 'Line', 'Arrow', 'Pen', 'Pencil', 'Text', 'Hotspot', 'Slice']) {
       assert.ok(insertLabels.includes(expected), `Insert > ${expected}`)
     }
 

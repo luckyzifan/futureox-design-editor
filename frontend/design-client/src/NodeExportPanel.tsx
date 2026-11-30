@@ -1,8 +1,33 @@
+import { selectionParentBounds } from './canvas-view'
 import { desktopPet } from './desktop-pet'
-import { defaultLayerExportSetting, layerExportColorOutput, pdfVectorIssues, sketchGroupPngBounds, sliceExportTarget, subtreeNeedsExplicitColorEncoding } from './export-metadata'
+import {
+  applySketchExportPreset,
+  defaultLayerExportSetting,
+  formatLayerExportStem,
+  isSketchFrameFillIncludedInExport,
+  layerExportColorOutput,
+  pdfVectorIssues,
+  readSketchExportAffixMode,
+  removeSketchExportFormatIndex,
+  setSketchExportAffixMode,
+  setSketchFrameFillIncludedInExport,
+  sketchGroupPngBounds,
+  sliceExportTarget,
+  subtreeNeedsExplicitColorEncoding,
+  type ExportAffixMode,
+  type SketchExportPresetId,
+} from './export-metadata'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Editor } from './engine'
-import { exportSuffixHasForbiddenCharacters, type DesignNode, type ExportSetting } from './model'
+import { apply, bounds, boxPoints, worldMatrix } from './geometry'
+import {
+  container,
+  exportSuffixHasForbiddenCharacters,
+  node as createNode,
+  uid,
+  type DesignNode,
+  type ExportSetting,
+} from './model'
 import { NumberField } from './fields'
 import { DraftInput } from './DraftInput'
 import { validColor } from './color'
@@ -11,10 +36,12 @@ import { figReceipt } from './fig-document'
 import { commitPendingEdits } from './pending-edits'
 import { download } from './persistence'
 import { usePropertyText } from './property-interface-messages'
+import { breakOpenPageMaskChain } from './shape-creation'
 
 type Preview = { name: string; url: string; pdf: boolean; pdfVector: boolean; tiff: boolean; heic: boolean }
 export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;node:DesignNode;figmaMode?:boolean}) {
   const { locale, tr } = usePropertyText()
+  const en = locale === 'en'
   const [busy,setBusy]=useState(false),[message,setMessage]=useState(''),[previews,setPreviews]=useState<Preview[]>([])
   const managed=!!editor.state.doc.colorManagement
   const explicit=managed && subtreeNeedsExplicitColorEncoding(editor.state.doc, node.id)
@@ -36,8 +63,9 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
   useEffect(()=>{mounted.current=true;const manager=owner.current;manager.activate(editor);return()=>{mounted.current=false;manager.dispose();release()}},[editor,node.id])
   useEffect(()=>{setEncoding(explicit?'':'srgb')},[node.id,explicit])
   useEffect(()=>{release();setPreviews([])},[node,editor.state.doc,editor.state.page])
-  const update=(fn:(settings:ExportSetting[])=>void)=>editor.updateProperties([node.id],n=>{n.exportSettings??=[];fn(n.exportSettings)},'修改图层导出设置')
-  const indexed = (zh: string, en: string, index: number) => locale === 'en' ? `${en} ${index + 1}` : `${zh} ${index + 1}`
+  const update=(fn:(settings:ExportSetting[], target:DesignNode, doc:import('./model').DesignDocument)=>void)=>
+    editor.updateProperties([node.id],(n,doc)=>{n.exportSettings??=[];fn(n.exportSettings,n,doc)},'修改图层导出设置')
+  const indexed = (zh: string, enLabel: string, index: number) => en ? `${enLabel} ${index + 1}` : `${zh} ${index + 1}`
   const present = (value: string) => {
     const generated = /^已生成 (\d+) 个文件$/.exec(value)
     if (locale === 'en' && generated) {
@@ -49,6 +77,40 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
     if (!wrapped) return tr(value)
     const inner = tr(wrapped[1])
     return inner === wrapped[1] ? value : inner
+  }
+  const createSliceFromLayer = () => {
+    if (busy || node.locked || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
+    let sliceId = ''
+    const result = editor.change('创建切片', draft => {
+      const current = draft.nodes[node.id]
+      if (!current || current.locked) return
+      const parents = editor.parentMap(draft)
+      const parentId = parents.get(current.id)
+      const parentNode = parentId ? draft.nodes[parentId] : undefined
+      let slice: DesignNode
+      if (parentNode && container(parentNode) && (!parentNode.layout || parentNode.layout.mode === 'none')) {
+        const box = selectionParentBounds(draft, current.id)
+        slice = createNode('slice', box.x, box.y, Math.max(1, box.width), Math.max(1, box.height))
+        const at = parentNode.children.indexOf(current.id)
+        parentNode.children.splice(at < 0 ? parentNode.children.length : at + 1, 0, slice.id)
+      } else {
+        const matrix = worldMatrix(draft, current.id, parents)
+        const box = bounds(boxPoints({ x: 0, y: 0, width: current.width, height: current.height }).map(point => apply(matrix, point)))
+        slice = createNode('slice', box.x, box.y, Math.max(1, box.width), Math.max(1, box.height))
+        const page = draft.pages.find(entry => entry.id === editor.state.page)
+        if (!page) return
+        page.children.push(slice.id)
+        breakOpenPageMaskChain(draft, page.children, slice)
+      }
+      slice.name = current.name
+      slice.exportSettings = current.exportSettings?.length
+        ? current.exportSettings.map(item => ({ ...item, id: uid() }))
+        : [defaultLayerExportSetting()]
+      draft.nodes[slice.id] = slice
+      if (draft.schemaVersion < 10) draft.schemaVersion = 10
+      sliceId = slice.id
+    })
+    if (result.status === 'committed' && sliceId) editor.select([sliceId])
   }
   async function generate(save = false) {
     if(busy || !commitExportEdits(editor))return
@@ -72,7 +134,8 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
       },0)
       if(pixels>64_000_000)throw new Error('批量导出总尺寸超过 6400 万像素，请拆分设置')
       const next:Preview[]=[]
-      for(const setting of settings) {
+      for(let settingIndex = 0; settingIndex < settings.length; settingIndex++) {
+        const setting = settings[settingIndex]
         const format=(setting.format==='jpg'?'jpeg':setting.format) as 'png'|'svg'|'jpeg'|'webp'|'pdf'|'pdf-vector'|'tiff'|'heic'
         const { document: source } = request
         const layer = source.nodes[node.id]
@@ -89,7 +152,8 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
         }
         const asset=await exportImage(document,request.page,format,setting.scale,colorOutput,request.signal,target)
         if(!request.isCurrent())throw new Error('导出已取消：图层或文档已变化')
-        const name=filename(request.document.nodes[node.id].name+(setting.suffix || (setting.scale===1?'':`@${setting.scale}x`)))+'.'+(setting.format==='jpeg'?'jpg':setting.format==='pdf-vector'?'pdf':setting.format)
+        const affixMode = readSketchExportAffixMode(request.document, layer, settingIndex)
+        const name=filename(formatLayerExportStem(layer.name,setting,affixMode))+'.'+(setting.format==='jpeg'?'jpg':setting.format==='pdf-vector'?'pdf':setting.format)
         if(save){
           download(name,asset.blob)
           desktopPet.event('export')
@@ -104,14 +168,101 @@ export function NodeExportPanel({editor,node,figmaMode=false}:{editor:Editor;nod
     } catch(error){if(request.isCurrent())desktopPet.event('error');release();if(mounted.current)setMessage(request.signal.aborted?'导出已取消':String(error))}
     finally{owner.current.cancel(request);if(mounted.current)setBusy(false)}
   }
+  const includeFrameFill = !figmaMode && node.kind === 'frame' && !node.graphic
+    ? isSketchFrameFillIncludedInExport(editor.state.doc, node) : true
   return <section aria-label={tr('图层导出设置')} className="node-export-panel" data-property-section="export">
-    <div className="section-title"><h3>{tr('导出')}</h3><button type="button" aria-label={tr('添加图层导出设置')} disabled={busy || (node.exportSettings?.length||0)>=16} onClick={()=>{if(commitPendingEdits(editor))update(s=>s.push(defaultLayerExportSetting()))}}>＋</button></div>
-    {(node.exportSettings||[]).map((setting,i)=><div className="node-export-setting" key={setting.id}>
-      <NumberField label={indexed('导出倍率', 'Export scale', i)} value={setting.scale} min={.001} max={128} onChange={value=>update(s=>{const item=s.find(s=>s.id===setting.id);if(item)item.scale=value})} />
-      <select aria-label={indexed('导出格式', 'Export format', i)} value={setting.format} onChange={event=>update(s=>{const item=s.find(s=>s.id===setting.id);if(item)item.format=event.target.value as ExportSetting['format']})}><option value="png">PNG</option><option value="svg">SVG</option><option value="jpeg">JPEG</option><option value="jpg">{tr('JPG（Sketch）')}</option><option value="webp">WebP</option><option value="pdf">PDF</option><option value="pdf-vector" disabled={vectorIssues.length>0}>{tr('PDF（矢量）')}</option><option value="tiff">TIFF</option><option value="heic">HEIC</option><option value="eps">{tr('EPS（仅 Sketch 往返）')}</option></select>
-      <DraftInput aria-label={indexed('导出后缀', 'Export suffix', i)} placeholder={tr('后缀')} value={setting.suffix} validate={v=>v.length<=80&&!exportSuffixHasForbiddenCharacters(v)} onCommit={value=>update(s=>{const item=s.find(s=>s.id===setting.id);if(item)item.suffix=value})}/>
-      <button type="button" aria-label={indexed('删除导出设置', 'Remove export setting', i)} onClick={()=>{if(commitPendingEdits(editor))update(s=>s.splice(s.findIndex(s=>s.id===setting.id),1))}}>−</button>
-    </div>)}
+    <div className="section-title">
+      <h3>{tr('导出')}</h3>
+      <span className="node-export-title-actions">
+        <select
+          aria-label={en ? 'Export presets' : '导出预设'}
+          value=""
+          disabled={busy}
+          onChange={event => {
+            const preset = event.currentTarget.value as SketchExportPresetId | ''
+            if (!preset || !commitPendingEdits(editor)) return
+            editor.updateProperties([node.id], (target, doc) => {
+              applySketchExportPreset(doc, target, preset)
+            }, '应用导出预设')
+          }}
+        >
+          <option value="">{en ? 'Presets…' : '预设…'}</option>
+          <option value="ios">iOS (@1x/@2x/@3x)</option>
+          <option value="android">Android (mdpi–xxxhdpi)</option>
+          <option value="web">Web (1x/2x)</option>
+        </select>
+        {!figmaMode && node.kind !== 'slice' && (
+          <button
+            type="button"
+            className="text-button create-slice-button"
+            aria-label={en ? 'Create Slice' : '创建切片'}
+            title={en ? 'Create Slice from Layer' : '从图层创建切片'}
+            disabled={busy || node.locked}
+            onClick={createSliceFromLayer}
+          >
+            {en ? 'Slice' : '创建切片'}
+          </button>
+        )}
+        <button type="button" aria-label={tr('添加图层导出设置')} disabled={busy || (node.exportSettings?.length||0)>=16} onClick={()=>{if(commitPendingEdits(editor))update(s=>s.push(defaultLayerExportSetting()))}}>＋</button>
+      </span>
+    </div>
+    {!figmaMode && node.kind === 'frame' && !node.graphic && (
+      <label className="check-row sketch-export-frame-fill">
+        <input
+          type="checkbox"
+          aria-label={en ? 'Include fill in exports' : '导出中包含背景色'}
+          checked={includeFrameFill}
+          disabled={busy || node.locked}
+          onChange={event => {
+            const checked = event.currentTarget.checked
+            if (!commitPendingEdits(editor)) return
+            editor.updateProperties([node.id], (target, doc) => {
+              setSketchFrameFillIncludedInExport(doc, target, checked)
+            }, '修改画板背景导出')
+          }}
+        />
+        {en ? 'Include fill in exports' : '导出中包含背景色'}
+      </label>
+    )}
+    {(node.exportSettings||[]).map((setting,i)=>{
+      const affixMode = readSketchExportAffixMode(editor.state.doc, node, i)
+      return <div className="node-export-setting" key={setting.id}>
+        <NumberField label={indexed('导出倍率', 'Export scale', i)} value={setting.scale} min={.001} max={128} onChange={value=>update(s=>{const item=s.find(s=>s.id===setting.id);if(item)item.scale=value})} />
+        <select
+          aria-label={indexed('前后缀模式', 'Affix mode', i)}
+          value={affixMode}
+          disabled={busy}
+          onChange={event => {
+            const nextMode = event.currentTarget.value as ExportAffixMode
+            if (!commitPendingEdits(editor)) return
+            update((settings, target, doc) => {
+              const idx = settings.findIndex(item => item.id === setting.id)
+              if (idx >= 0) setSketchExportAffixMode(doc, target, idx, nextMode)
+            })
+          }}
+        >
+          <option value="suffix">{en ? 'Suffix' : '后缀'}</option>
+          <option value="prefix">{en ? 'Prefix' : '前缀'}</option>
+        </select>
+        <DraftInput
+          aria-label={affixMode === 'prefix' ? indexed('导出前缀', 'Export prefix', i) : indexed('导出后缀', 'Export suffix', i)}
+          placeholder={affixMode === 'prefix' ? (en ? 'Prefix' : '前缀') : tr('后缀')}
+          value={setting.suffix}
+          validate={v=>v.length<=80&&!exportSuffixHasForbiddenCharacters(v)}
+          onCommit={value=>update(s=>{const item=s.find(s=>s.id===setting.id);if(item)item.suffix=value})}
+        />
+        <select aria-label={indexed('导出格式', 'Export format', i)} value={setting.format} onChange={event=>update(s=>{const item=s.find(s=>s.id===setting.id);if(item)item.format=event.target.value as ExportSetting['format']})}><option value="png">PNG</option><option value="svg">SVG</option><option value="jpeg">JPEG</option><option value="jpg">{tr('JPG（Sketch）')}</option><option value="webp">WebP</option><option value="pdf">PDF</option><option value="pdf-vector" disabled={vectorIssues.length>0}>{tr('PDF（矢量）')}</option><option value="tiff">TIFF</option><option value="heic">HEIC</option><option value="eps">{tr('EPS（仅 Sketch 往返）')}</option></select>
+        <button type="button" aria-label={indexed('删除导出设置', 'Remove export setting', i)} onClick={()=>{
+          if(commitPendingEdits(editor))update((s,target,doc)=>{
+            const idx=s.findIndex(item=>item.id===setting.id)
+            if(idx>=0){
+              s.splice(idx,1)
+              removeSketchExportFormatIndex(doc,target,idx)
+            }
+          })
+        }}>−</button>
+      </div>
+    })}
     {supportsNativePng && node.exportSettings?.some(setting => setting.format === 'png') &&
       <label className="node-export-encoding">{tr('PNG 采样')} <select aria-label={tr('PNG 采样')}
         value={selectedSampling} disabled={busy}

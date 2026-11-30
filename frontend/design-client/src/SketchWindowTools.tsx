@@ -1,21 +1,27 @@
-import { type ReactNode, useRef, useState, useSyncExternalStore } from 'react'
+import { type ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ArrowDownToLine, ArrowUpToLine, Component, Crop, Frame, Group, PenTool, Play, Plus, Search, Shapes, SlidersHorizontal, SquareDashed, TextCursor, Type } from 'lucide-react'
 import { DesignToolbar, ToolPopover, type WorkspaceSection } from './EditorChrome'
 import type { Editor, Tool } from './engine'
 import { dispatchEditorCommand, type EditorCommand } from './editor-commands'
+import { shortcutTargetOwnsKeyboard } from './editor-shortcuts'
 import { canvasMenuItems, lockedSelectionIds, sketchSelectionCommands } from './canvas-menu-model'
 import { activateTool } from './tool-activation'
 import { canvasText } from './canvas-interface-messages'
 import { commandSearchText } from './command-search'
 import { requestCommandSearch } from './command-search-session'
+import { desktopBridge } from './desktop'
 import { useInterfacePreferences } from './interface-preference'
 import { localizedToolLabel } from './tool-registry'
 import { RASTER_FILE_ACCEPT } from './image-import'
 import { canEnterOutlineEdit } from './figma-basic-ops'
+import { insertKeyboardPlacedNode, keyboardPlacedNode, keyboardPlacementPoint } from './keyboard-placement'
+import { uid } from './model'
 import { commitPendingEdits } from './pending-edits'
 import { editableFrameCrop } from './selection-properties'
 import { frameSizePresetGate } from './frame-presets'
+import { createShapeSeed } from './shape-creation'
 import { sketchInsertTools, sketchToolMenu } from './interface-layout'
+import { rememberDocumentEditor } from './sketch-document-editor'
 
 type Menu = 'insert' | 'shapes' | 'group' | 'tools' | 'combine'
 
@@ -38,6 +44,7 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
   const [open, setOpen] = useState<Menu | null>(null)
   const imageInput = useRef<HTMLInputElement>(null)
   const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
+  rememberDocumentEditor(editor)
   const selected = editor.topSelection(), node = selected.length === 1 ? s.doc.nodes[selected[0]] : undefined
   const commands = canvasMenuItems(editor)
   const { canBringForward, canSendBackward, canGroup, canUngroup, canCombine } = sketchSelectionCommands(editor)
@@ -50,6 +57,50 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
   const focusCanvas = () => document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
   const invoke = (id: EditorCommand) => { setOpen(null); focusCanvas(); void dispatchEditorCommand(editor, id) }
   const tool = (id: Tool) => { setOpen(null); void activateTool(editor, id); focusCanvas() }
+  const insertSketchShape = useCallback((kind: 'rounded-rectangle' | 'triangle') => {
+    setOpen(null)
+    if (disabled || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
+    const host = document.querySelector<HTMLElement>('[data-testid="canvas"]')
+    const width = host?.clientWidth && host.clientWidth > 0 ? host.clientWidth : 800
+    const height = host?.clientHeight && host.clientHeight > 0 ? host.clientHeight : 600
+    let point = { x: 100, y: 100 }
+    try { point = keyboardPlacementPoint(editor.state.view, { width, height }, editor.state.snapPixels) } catch {}
+    const rounded = kind === 'rounded-rectangle'
+    const seed = rounded ? createShapeSeed('rectangle') : createShapeSeed('polygon', uid(), 3)
+    if (rounded) {
+      seed.radii = [12, 12, 12, 12]
+      seed.name = locale === 'en' ? 'Rounded Rectangle' : '圆角矩形'
+    } else {
+      seed.points = 3
+      seed.name = locale === 'en' ? 'Triangle' : '三角形'
+    }
+    const created = keyboardPlacedNode(rounded ? 'rectangle' : 'polygon', point, editor.state.snapPixels, seed)
+    const result = editor.change(rounded ? '置入圆角矩形' : '置入三角形', doc => {
+      insertKeyboardPlacedNode(doc, editor.state.page, created)
+    }, [created.id])
+    if (result.status === 'committed') editor.set({ tool: 'select' })
+    focusCanvas()
+  }, [disabled, editor, locale])
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (disabled || event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229) return
+      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.getModifierState('AltGraph')) return
+      if (event.code !== 'KeyU' && event.key.toLowerCase() !== 'u') return
+      if (shortcutTargetOwnsKeyboard(event.target)) return
+      event.preventDefault()
+      event.stopPropagation()
+      insertSketchShape('rounded-rectangle')
+    }
+    window.addEventListener('keydown', onKeyDown)
+    const offCommand = desktopBridge()?.onCommand(command => {
+      if (command === 'insert-rounded-rectangle') insertSketchShape('rounded-rectangle')
+      else if (command === 'insert-triangle') insertSketchShape('triangle')
+    })
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      offCommand?.()
+    }
+  }, [disabled, insertSketchShape])
   const editLabel = label('编辑', 'Edit')
   const replaceLabel = label('替换画框模板…', 'Replace Frame Template…')
   const cropFrame = editableFrameCrop(editor)
@@ -71,6 +122,19 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
   const menuTool = (id: Tool) =>
     <button type="button" role="menuitemradio" tabIndex={-1} key={id} aria-checked={s.tool === id}
       onClick={() => tool(id)}>{id === 'frame' ? label('画框','Frame') : localizedToolLabel(id, locale)}</button>
+  const roundedRectItem = <button key="rounded-rectangle" type="button" role="menuitem" tabIndex={-1}
+    aria-keyshortcuts="U" onClick={() => insertSketchShape('rounded-rectangle')}>{label('圆角矩形', 'Rounded Rectangle')}</button>
+  const triangleItem = <button key="triangle" type="button" role="menuitem" tabIndex={-1}
+    onClick={() => insertSketchShape('triangle')}>{label('三角形', 'Triangle')}</button>
+  const insertMenuItems = sketchInsertTools
+    .filter((id): id is Exclude<typeof sketchInsertTools[number], 'section'> => id !== 'section')
+    .flatMap(id => id === 'rectangle' ? [menuTool(id), roundedRectItem]
+      : id === 'ellipse' ? [menuTool(id), triangleItem]
+      : [menuTool(id)])
+  const shapeMenuItems = (['rectangle', 'ellipse', 'line', 'arrow', 'polygon', 'star'] as const).flatMap(id =>
+    id === 'rectangle' ? [menuTool(id), roundedRectItem]
+      : id === 'ellipse' ? [menuTool(id), triangleItem]
+      : [menuTool(id)])
   const insertTool = (id: Tool, name: string, icon: ReactNode) =>
     <button type="button" className="sketch-main-tool" aria-label={name} data-tooltip={name} aria-pressed={s.tool === id} onClick={() => tool(id)}>{icon}</button>
   const menu = (id: Menu, name: string, icon: ReactNode, children: ReactNode, enabled = true, className?: string) =>
@@ -81,7 +145,7 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
       <button type="button" className="sketch-secondary-tool command-search-trigger" aria-label={commandSearchText[locale].label}
         data-tooltip={`${commandSearchText[locale].label} (S)`} onClick={() => requestCommandSearch()}><Search size={17} /></button>
       {menu('insert', label('置入', 'Insert'), <Plus size={18} />, <>
-        {sketchInsertTools.map(menuTool)}
+        {insertMenuItems}
         {onInsertTextStyle && <button type="button" role="menuitem" tabIndex={-1}
           onClick={() => { setOpen(null); onInsertTextStyle() }}>{label('文字样式…', 'Text Style…')}</button>}
         {onInsertSymbol && <button type="button" role="menuitem" tabIndex={-1}
@@ -94,14 +158,13 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
         if (files.length) onImages(files)
       }} />
     </div>
-    {!selected.length && <div className="tool-group">
+    <div className="tool-group">
       {insertTool('frame', label('画框','Frame'), <Frame size={17}/>)}
       {insertTool('graphic', label('图形','Graphic'), <SquareDashed size={17}/>)}
       {insertTool('text', label('字符','Text'), <Type size={17}/>)}
-      {menu('shapes', label('形状','Shapes'), <Shapes size={17}/>,
-        (['rectangle','ellipse','line','arrow','polygon','star'] as const).map(menuTool), true, 'sketch-main-tool')}
+      {menu('shapes', label('形状','Shapes'), <Shapes size={17}/>, shapeMenuItems, true, 'sketch-main-tool')}
       {insertTool('pen', label('矢量','Vector'), <PenTool size={17}/>)}
-    </div>}
+    </div>
     <div className="tool-group">
       {onReplaceTemplate && node?.kind === 'frame' && !node.graphic && <button type="button"
         aria-label={replaceLabel} aria-haspopup="dialog" data-tooltip={`${replaceLabel} (⌥⌘R)`}

@@ -262,7 +262,7 @@ test('layout buttons and Mod+Alt+S switch layouts while Sketch owns layer find',
   expect(kept()).toEqual(before)
 })
 
-test('a busy editor and the assets tab do not switch layout; assets returns to the find field', async () => {
+test('a busy editor does not switch layout; Sketch sidebar omits duplicate assets tab and focuses the find field', async () => {
   const before = kept()
   editor.set({ busy: true })
   await act(async () => { press(canvas, macFind) })
@@ -271,14 +271,10 @@ test('a busy editor and the assets tab do not switch layout; assets returns to t
   expect(kept()).toEqual(before)
   editor.set({ busy: false })
 
-  const assets = [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(button => button.textContent === '组件')!
-  await act(async () => { assets.click() })
-  expect(assets.getAttribute('aria-selected')).toBe('true')
-  expect(search()).toBeNull()
+  expect([...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(button => button.textContent === '组件')).toBeUndefined()
   canvas.focus()
   await act(async () => { press(canvas, macFind) })
   expect(mode()).toBe('sketch')
-  expect(document.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')?.textContent).toBe('图层')
   expect(document.activeElement).toBe(search())
   expect(kept()).toEqual(before)
 })
