@@ -45,7 +45,8 @@ export function VectorBrushPanel({ editor, node }: { editor: Editor; node: Desig
   return (
     <details onToggle={event => setOpen(event.currentTarget.open)}>
       <summary>
-        {tr('矢量笔刷')} {brush ? `· ${brush.mode}${brush.layers?.length ? ` (${brush.layers.length}色)` : ''}` : ''}
+        {tr('矢量笔刷')} {brush ? `· ${brush.mode}` : ''}
+        {!!brush?.layers?.length && ` (${tr(`${brush.layers.length}色`)})`}
       </summary>
       <p>
         {tr(
@@ -57,7 +58,7 @@ export function VectorBrushPanel({ editor, node }: { editor: Editor; node: Desig
         {candidates.map(n => (
           <option key={n.id} value={n.id}>
             {n.name || n.id}
-            {n.kind === 'group' || n.kind === 'frame' ? ' (复合源)' : ''}
+            {(n.kind === 'group' || n.kind === 'frame') && ` (${tr('复合源')})`}
           </option>
         ))}
       </select>
