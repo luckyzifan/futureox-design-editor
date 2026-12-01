@@ -11,6 +11,9 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
+- [2026-12-01 Sketch 宿主字体接入、USWDS 全板对拍与 1× 矢量图标边缘归因](SKETCH_FONTS_USWDS_AND_ICON_EDGES_20261201.zh-CN.md)
+- [2026-12-01 Sketch 18 类阴影矩阵、解析圆角/旋转扩散与径向渐进模糊 GPU 切片](SKETCH_SHADOW_MATRIX_AND_PROGRESSIVE_OPTICS_20261201.zh-CN.md)
+- [2026-12-01 连续滚轮缩放队列抢占、清晰焦点垫层与解析局部重绘收敛](ZOOM_BURST_FPS_AND_TRANSFORM_SETTLE_20261201.zh-CN.md)
 - [2026-12-01 Figma UI3 界面布局、检查器共享样式与原生菜单对照](FIGMA_UI3_LAYOUT_INSPECTOR_MENUS_20261201.zh-CN.md)
 - [2026-12-01 Sketch 2025.1.3 界面布局、组件视图与检查器对照](SKETCH_2025_UI_INSPECTOR_COMPONENTS_20261201.zh-CN.md)
 - [2026-12-01 Figma 与 Sketch 操作流、快捷键与路径工具对照](OPS_AND_SHORTCUTS_PARITY_20261201.zh-CN.md)
