@@ -11,6 +11,8 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
+- [2026-12-01 macOS 安装包组件清单、桌面会话与外部 MCP 客户端捕获验收](MACOS_RELEASE_INVENTORY_AND_MCP_20261201.zh-CN.md)
+- [2026-12-01 Figma 组件圆角导出、外阴影裁切边界与图层模糊 Q19 抖动对齐](FIGMA_STRICT_BLUR_SHADOW_GLASS_1331_20261201.zh-CN.md)
 - [2026-12-01 Sketch 宿主字体接入、USWDS 全板对拍与 1× 矢量图标边缘归因](SKETCH_FONTS_USWDS_AND_ICON_EDGES_20261201.zh-CN.md)
 - [2026-12-01 Sketch 18 类阴影矩阵、解析圆角/旋转扩散与径向渐进模糊 GPU 切片](SKETCH_SHADOW_MATRIX_AND_PROGRESSIVE_OPTICS_20261201.zh-CN.md)
 - [2026-12-01 连续滚轮缩放队列抢占、清晰焦点垫层与解析局部重绘收敛](ZOOM_BURST_FPS_AND_TRANSFORM_SETTLE_20261201.zh-CN.md)
