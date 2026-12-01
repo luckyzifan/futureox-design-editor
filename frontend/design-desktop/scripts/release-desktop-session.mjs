@@ -626,6 +626,8 @@ async function main() {
       observation.verification = await readVerification(verificationPath, zipInstall.resources, packagePath)
       publishedNativePaths = observation.verification.publishedNativePaths
       if (candidateSidecar) {
+        const original = describePackage(zipInstall.directory, { publishedNativePaths })
+        if (!planReleaseLaunch(original, { platform: process.platform, arch: process.arch }).canLaunch) throw new Error('Published resource inventory failed before candidate staging')
         zipInstall = await stageWindowsSidecarCandidate(zipInstall, candidateSidecar, output)
         observation.verification.status = 'matched_published_source_before_candidate_copy'
       }
@@ -647,9 +649,10 @@ async function main() {
       },
     })
     stage = 'validate_payload'
-    const described = describePackage(bundlePath, { platform: process.platform, arch: process.arch, publishedNativePaths })
+    const windowsSidecarCandidate = zipInstall?.candidate
+    const described = describePackage(bundlePath, { platform: process.platform, arch: process.arch, publishedNativePaths, windowsSidecarCandidate })
     plan = planReleaseLaunch(described, { platform: process.platform, arch: process.arch })
-    report = desktopFlowBaseline({ packagePath: bundlePath, platform: process.platform, arch: process.arch, originalPaths: [], publishedNativePaths })
+    report = desktopFlowBaseline({ packagePath: bundlePath, platform: process.platform, arch: process.arch, originalPaths: [], publishedNativePaths, windowsSidecarCandidate })
     if (debInstall) report = bindInstalledDeb(report, { debPath: packagePath, debSha256: debInstall.debSha256 })
     if (dmgInstall) report = bindInstalledDmg(report, { dmgPath: packagePath, dmgSha256: dmgInstall.dmgSha256 })
     if (zipInstall && !zipInstall.candidate) report = bindInstalledZip(report, { zipPath: packagePath, zipSha256: zipInstall.zipSha256 })
@@ -766,6 +769,7 @@ async function main() {
       launchOptions.checkpoint = () => writeFileSync(path.join(output, 'windows-progress.json'), JSON.stringify({
         phase: stage, windowsStartup: observation.windowsStartup, windowsWorkspaceProbe: observation.windowsWorkspaceProbe,
         installedSha256: observation.install.installedSha256, sourceKind: observation.originalSource,
+        completedActions: ['open', 'navigate', 'edit', 'undo', 'autosave', 'closeReopen', 'nativeExport'].filter(key => Object.keys(observation[key]).length),
       }))
       launchOptions.checkpoint()
       const diagnosticDir = await mkdtemp(path.join(output, 'windows-root-probe-'))
@@ -790,7 +794,7 @@ async function main() {
       const openOnArgv = process.platform !== 'darwin' && (contract?.argvFiles ?? true)
       ;({ app, page } = await launchPackaged(electron, executable, profile, openOnArgv ? [originalPath] : [], logs, launchOptions))
       launched = true
-      stage = 'measure_packaged_runtime'
+      launchOptions.onStage('measure_packaged_runtime')
       observation.install.launchedFromInstall = true
       reached.open = true
       const runtime = await hostFacts(app, profile)
@@ -837,6 +841,7 @@ async function main() {
           throw new Error(`Packaged process userData ${runtime.userData} is inside the real home`)
         }
       }
+      launchOptions.onStage('open_design')
       if (process.platform === 'darwin') {
         await page.locator('.app-shell[data-desktop-ready="true"]').waitFor({ timeout: 60000 })
         await app.evaluate(({ app }, file) => app.emit('open-file', { preventDefault() {} }, file), originalPath)
@@ -859,6 +864,7 @@ async function main() {
       await enterCanvas(page)
       observation.open = { ready: opened.ready, documentName: opened.name, renderer: (await readCanvas(page)).renderer }
       reached.navigate = true
+      launchOptions.onStage('navigate')
       await page.locator('[data-testid="canvas"]').click()
       const zoomReady = await waitFor(
         async () => readCanvas(page),
@@ -879,6 +885,7 @@ async function main() {
       const beforeEdit = await readCanvas(page)
       const editedName = `${beforeEdit.name} acceptance`
       reached.edit = true
+      launchOptions.onStage('edit')
       const title = page.getByLabel('文档名称', { exact: true })
       await title.fill(editedName)
       await title.press('Enter')
@@ -892,6 +899,7 @@ async function main() {
         nodeKeyAfter: nodeKey(afterEdit.ids),
       }
       reached.undo = true
+      launchOptions.onStage('undo')
       const canvas = page.locator('[data-testid="canvas"]')
       await canvas.focus()
       await page.keyboard.press(`${modifier}+z`)
@@ -903,6 +911,7 @@ async function main() {
       )
       observation.undo = { nodeCount: undone.ids.length, nodeKey: nodeKey(undone.ids), name: undone.name }
       reached.autosave = true
+      launchOptions.onStage('autosave')
       const saved = await waitFor(
         async () => readCanvas(page),
         value => value.save.includes('已自动保存') && !value.save.includes('失败') && nodeKey(value.ids) === observation.undo.nodeKey,
@@ -914,6 +923,7 @@ async function main() {
       app = undefined
       ;({ app, page } = await launchPackaged(electron, executable, profile, [], logs, launchOptions))
       reached.close_reopen = true
+      launchOptions.onStage('close_reopen')
       const reopened = await waitFor(
         async () => readCanvas(page),
         value => value.ready && value.name === observation.open.documentName && nodeKey(value.ids) === observation.undo.nodeKey,
@@ -923,6 +933,7 @@ async function main() {
       observation.closeReopen = { name: reopened.name, nodeCount: reopened.ids.length, nodeKey: nodeKey(reopened.ids) }
       await enterCanvas(page)
       const exportPath = path.join(output, 'export', 'acceptance-export.fd')
+      launchOptions.onStage('native_export')
       await mkdir(path.dirname(exportPath), { recursive: true, mode: 0o700 })
       reached.native_export = true
       await installSaveDialog(app, [originalPath, exportPath])
@@ -1003,6 +1014,7 @@ async function main() {
         arch: process.arch,
         originalPaths: observation.originals.paths || [],
         publishedNativePaths,
+        windowsSidecarCandidate: zipInstall?.candidate,
       })
       if (debInstall) {
         baseline = bindInstalledDeb(baseline, { debPath: packagePath, debSha256: debInstall.debSha256 })
