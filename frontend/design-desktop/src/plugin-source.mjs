@@ -12,15 +12,7 @@ if (!isMainThread && workerData?.purpose === PURPOSE) {
     // Transform mode also lowers enums and namespaces. The result is syntax
     // checked as a classic script; imports, decorators, and JSX still fail here,
     // which keeps this a type stripper rather than a module bundler.
-    let script
-    try {
-      script = nodeModule.stripTypeScriptTypes(workerData.source, { mode: 'transform' })
-    } catch (error) {
-      // Newer Node runtimes only expose strip mode. They can still compile
-      // standalone entries that use erasable TypeScript syntax.
-      if (error?.code !== 'ERR_INVALID_ARG_VALUE') throw error
-      script = nodeModule.stripTypeScriptTypes(workerData.source)
-    }
+    const script = nodeModule.stripTypeScriptTypes(workerData.source, { mode: 'transform' })
     new Script(script, { filename: 'plugin-entry.js' })
     parentPort.postMessage({ script })
   } catch {
