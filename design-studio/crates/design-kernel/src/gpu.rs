@@ -2740,6 +2740,7 @@ impl Compiler<'_> {
                                 e.radius = 0.;
                             } else if n.kind == "rectangle"
                                 && e.gradient_blur.is_none()
+                                && self.doc.color_management.is_none()
                                 && self.profile == crate::fidelity::RasterProfile::Figma
                                 && scale > 0.
                             {
