@@ -48,3 +48,81 @@ jobs:
         run: |
           $manifest = Join-Path $env:GITHUB_WORKSPACE design-studio/Cargo.toml
           cargo +1.99.1 test --locked --manifest-path $manifest -p futureox-design-desktop-backend --test workspace windows_drive_workspace_reopens_the_same_sqlite_document -- --exact
+      - name: Build the candidate sidecar
+        shell: pwsh
+        working-directory: ${{ runner.temp }}
+        run: |
+          $manifest = Join-Path $env:GITHUB_WORKSPACE design-studio/Cargo.toml
+          cargo +1.99.1 build --locked --manifest-path $manifest -p futureox-design-desktop-backend --bin futureox-design-desktop-backend
+      - name: Check out the published Windows acceptance driver
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 014a6767cb1846ff4e9f6199f5f6ac7604ce4c1e
+          path: acceptance-driver
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Prepare the sandboxed desktop test
+        working-directory: acceptance-driver
+        shell: pwsh
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $release = Join-Path $env:RUNNER_TEMP futureox-candidate
+          New-Item -Type Directory $release | Out-Null
+          $zip = 'futureox-design-0.0.0.1-windows-x64.zip'
+          gh release download v0.0.0.1 --repo luckyzifan/futureox-design-editor --dir $release --pattern $zip --pattern release-verification.json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-FileHash -Algorithm SHA256 (Join-Path $release $zip)).Hash -ne '921e1799445c31f9c521a63b825c0d2e69e0741b9e3d4d306fa2e920dcb0eaa1') { throw 'Unexpected published ZIP' }
+          if ((Get-FileHash -Algorithm SHA256 (Join-Path $release release-verification.json)).Hash -ne 'fd7194488d35c53e7cc9911904b3ea2395dedc486e2041ba7bc0c7e572127c3e') { throw 'Unexpected release verification' }
+          Remove-Item Env:GH_TOKEN
+          npm exec --yes --package=bun@1.4.0 -- bun install --cwd frontend/design-client --frozen-lockfile
+      - name: Exercise the distinct sidecar-candidate GUI
+        working-directory: acceptance-driver
+        shell: pwsh
+        run: |
+          $release = Join-Path $env:RUNNER_TEMP futureox-candidate
+          $output = Join-Path $release desktop
+          $sidecar = Join-Path $env:GITHUB_WORKSPACE design-studio/target/debug/futureox-design-desktop-backend.exe
+          $start = [Diagnostics.ProcessStartInfo]::new((Get-Command node).Source)
+          $start.WorkingDirectory = (Get-Location).Path
+          $start.UseShellExecute = $false
+          $start.RedirectStandardOutput = $true
+          $start.RedirectStandardError = $true
+          $start.Environment.Clear()
+          foreach ($name in 'PATH','SystemRoot','windir','ComSpec','PATHEXT','TEMP','TMP','USERPROFILE','USERNAME','APPDATA','LOCALAPPDATA','HOMEDRIVE','HOMEPATH','ProgramData','ProgramFiles','ProgramFiles(x86)','PROCESSOR_ARCHITECTURE','NUMBER_OF_PROCESSORS','OS') {
+            $value = [Environment]::GetEnvironmentVariable($name)
+            if ($value) { $start.Environment[$name] = $value }
+          }
+          foreach ($argument in @('frontend/design-desktop/scripts/release-desktop-session.mjs',
+              ('--candidate-sidecar=' + $sidecar), ('--package=' + (Join-Path $release 'futureox-design-0.0.0.1-windows-x64.zip')),
+              ('--verification=' + (Join-Path $release release-verification.json)), ('--output=' + $output))) { $start.ArgumentList.Add($argument) }
+          $process = [Diagnostics.Process]::Start($start)
+          $stdout = $process.StandardOutput.ReadToEndAsync()
+          $stderr = $process.StandardError.ReadToEndAsync()
+          if (!$process.WaitForExit(420000)) { $process.Kill($true); $null = $process.WaitForExit(10000) }
+          $null = $stdout.Wait(1000)
+          $null = $stderr.Wait(1000)
+          $result = [ordered]@{ candidateOnly=$true; sourceCommit=$env:GITHUB_SHA; inputSidecarSha256=(Get-FileHash -Algorithm SHA256 $sidecar).Hash }
+          if (Test-Path (Join-Path $output windows-progress.json)) { $result.progress = Get-Content -Raw (Join-Path $output windows-progress.json) | ConvertFrom-Json }
+          if (Test-Path (Join-Path $output session.json)) {
+            $session = Get-Content -Raw (Join-Path $output session.json) | ConvertFrom-Json
+            $result.identity = $session.candidate
+            $result.packageFlow = $session.packageFlow
+            $result.releaseAcceptance = $session.releaseAcceptance
+            $result.failureStage = $session.failureStage
+            $result.steps = @($session.steps | Select-Object id,status)
+            $result.originalUnchanged = $session.observation.originals.sourceUnchanged
+          }
+          $result | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8 (Join-Path $release candidate-summary.json)
+          if ($result.packageFlow -ne 'candidate_flow_complete' -or $result.releaseAcceptance -ne 'not_closed' -or $result.steps.Count -ne 12) { throw 'Candidate desktop session incomplete' }
+      - name: Retain only the candidate measurements
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-sidecar-candidate
+          path: ${{ runner.temp }}/futureox-candidate/candidate-summary.json
+          if-no-files-found: ignore
+          retention-days: 7
