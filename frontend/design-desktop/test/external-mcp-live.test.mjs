@@ -30,7 +30,7 @@ function fakeLauncher(directory) {
 
 test('client config wrappers keep the packaged stdio command and env', () => {
   assert.deepEqual(claudeConfig(config).mcpServers.futureox_design, { type: 'stdio', command: config.command, args: config.args, env: config.env })
-  assert.deepEqual(kimiConfig(config).mcpServers.futureox_design, { command: config.command, args: config.args, env: config.env })
+  assert.deepEqual(kimiConfig(config).mcpServers.futureox_design, { command: config.command, keep_alive: false, args: config.args, env: config.env })
 })
 
 test('client output parsers require a real connection or tool count', () => {
