@@ -1072,6 +1072,22 @@ vec4 sketchBlurBox(vec2 p){
   previous=stop;strength=stop.y;
  }
  float sigma=settings.x*strength;
+ if(u[12].y>1.5){
+  vec4 keep=at(sourceA,p,u[1]);
+  float lo=u[13].x,hi=u[13].y;
+  if(u[12].y<2.5){
+   if(sigma>lo&&sigma<=hi+1e-4){
+    float t=hi<=lo?1.:clamp((sigma-lo)/(hi-lo),0.,1.);
+    return mix(at(sourceB,p,u[2]),at(sourceC,p,u[3]),t);
+   }
+   return keep;
+  }
+  if(sigma<hi){
+   float w=max((sigma-lo)/(hi-lo),0.);
+   return mix(at(sourceB,p,u[2]),keep,w);
+  }
+  return keep;
+ }
  float sharpWeight=0.;
  if(u[12].y>0.5){
   const float calibration=1.4142135623730951*0.75;
@@ -1081,11 +1097,20 @@ vec4 sketchBlurBox(vec2 p){
   sharpWeight=1.-clamp((sigma-sharpStart)/fade,0.,1.);
   if(sharpWeight==1.)return at(sourceB,p,u[2]);
  }
- float variance=sigma*sigma/3.;
- float r=floor((sqrt(4.*sigma*sigma+1.)-1.)*0.5),edge=r+1.;
- float fraction=clamp((2.*r+1.)*(variance-r*edge/3.)/(2.*(edge*edge-variance)),0.,1.);
+ bool variable=a.w>0.5||b.w>2.5;
+ float boxes=variable&&sigma>=4.?4.:3.;
+ vec4 bounds=u[1];
+ if(u[12].w>=boxes){
+  vec4 kept=at(sourceA,p,bounds);
+  if(sharpWeight>0.)return mix(kept,at(sourceB,p,u[2]),sharpWeight);
+  return kept;
+ }
+ float variance=sigma*sigma/boxes;
+ float r=floor((sqrt(12.*variance+1.)-1.)*0.5),edge=r+1.;
+ float denom=2.*(edge*edge-variance);
+ float fraction=denom!=0.?clamp((2.*r+1.)*(variance-r*edge/3.)/denom,0.,1.):0.;
  vec2 axis=settings.y>0.5?vec2(0.,1.):vec2(1.,0.);
- vec4 bounds=u[1],sum=vec4(0.);
+ vec4 sum=vec4(0.);
  for(int tap=-int(r);tap<=int(r);tap++){
   vec2 q=p+axis*float(tap);
   if(settings.z>0.5)q=clamp(q,bounds.xy+0.5,bounds.xy+bounds.zw-0.5);

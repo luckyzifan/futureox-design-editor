@@ -988,3 +988,213 @@ fn gpu_radial_plate_schedule_triggers_only_for_steep_radial_ramps() {
         sketch_shadow_optics::gpu_radial_plate_schedule(&lin_field, 12.73, true, true).is_none()
     );
 }
+
+#[test]
+fn sketch_non_rectangular_bezier_polygon_and_boolean_shadow_spread_native_parity() {
+    let black50 = [0., 0., 0., 0.5];
+    let fill = [0.2, 0.4, 0.6, 1.0];
+    let style_with = |shadows: Vec<Value>, inner_shadows: Vec<Value>| {
+        json!({
+            "_class": "style",
+            "contextSettings": {"_class": "graphicsContextSettings", "blendMode": 0, "opacity": 1},
+            "fills": [{
+                "_class": "fill",
+                "isEnabled": true,
+                "fillType": 0,
+                "color": sketch_color(fill[0], fill[1], fill[2], fill[3]),
+                "contextSettings": {"_class": "graphicsContextSettings", "blendMode": 0, "opacity": 1}
+            }],
+            "borders": [],
+            "shadows": shadows,
+            "innerShadows": inner_shadows
+        })
+    };
+    let oval_points = || {
+        let k = 0.2761423749153966;
+        json!([
+            {"_class": "curvePoint", "cornerRadius": 0, "curveMode": 2, "hasCurveFrom": true, "hasCurveTo": true, "point": "{0.5, 0}", "curveFrom": format!("{{{}, 0}}", 0.5 + k), "curveTo": format!("{{{}, 0}}", 0.5 - k), "pointRadiusBehaviour": 1},
+            {"_class": "curvePoint", "cornerRadius": 0, "curveMode": 2, "hasCurveFrom": true, "hasCurveTo": true, "point": "{1, 0.5}", "curveFrom": format!("{{1, {}}}", 0.5 + k), "curveTo": format!("{{1, {}}}", 0.5 - k), "pointRadiusBehaviour": 1},
+            {"_class": "curvePoint", "cornerRadius": 0, "curveMode": 2, "hasCurveFrom": true, "hasCurveTo": true, "point": "{0.5, 1}", "curveFrom": format!("{{{}, 1}}", 0.5 - k), "curveTo": format!("{{{}, 1}}", 0.5 + k), "pointRadiusBehaviour": 1},
+            {"_class": "curvePoint", "cornerRadius": 0, "curveMode": 2, "hasCurveFrom": true, "hasCurveTo": true, "point": "{0, 0.5}", "curveFrom": format!("{{0, {}}}", 0.5 - k), "curveTo": format!("{{0, {}}}", 0.5 + k), "pointRadiusBehaviour": 1}
+        ])
+    };
+    let oval_layer = |id: &str, x: f64, y: f64, w: f64, h: f64, shadows: Vec<Value>, inner: Vec<Value>| {
+        json!({
+            "_class": "oval",
+            "do_objectID": id,
+            "name": id,
+            "isVisible": true,
+            "rotation": 0.0,
+            "frame": {"_class": "rect", "x": x, "y": y, "width": w, "height": h},
+            "points": oval_points(),
+            "isClosed": true,
+            "booleanOperation": -1,
+            "style": style_with(shadows, inner)
+        })
+    };
+    let tri_layer = |id: &str, x: f64, y: f64, w: f64, h: f64, shadows: Vec<Value>| {
+        json!({
+            "_class": "shapePath",
+            "do_objectID": id,
+            "name": id,
+            "isVisible": true,
+            "rotation": 0.0,
+            "frame": {"_class": "rect", "x": x, "y": y, "width": w, "height": h},
+            "points": [
+                {"_class": "curvePoint", "cornerRadius": 0, "curveMode": 1, "hasCurveFrom": false, "hasCurveTo": false, "point": "{0.5, 0}", "curveFrom": "{0.5, 0}", "curveTo": "{0.5, 0}", "pointRadiusBehaviour": 1},
+                {"_class": "curvePoint", "cornerRadius": 0, "curveMode": 1, "hasCurveFrom": false, "hasCurveTo": false, "point": "{1, 1}", "curveFrom": "{1, 1}", "curveTo": "{1, 1}", "pointRadiusBehaviour": 1},
+                {"_class": "curvePoint", "cornerRadius": 0, "curveMode": 1, "hasCurveFrom": false, "hasCurveTo": false, "point": "{0, 1}", "curveFrom": "{0, 1}", "curveTo": "{0, 1}", "pointRadiusBehaviour": 1}
+            ],
+            "isClosed": true,
+            "booleanOperation": -1,
+            "style": style_with(shadows, vec![])
+        })
+    };
+    let bezier_blob_layer = |id: &str, x: f64, y: f64, w: f64, h: f64, shadows: Vec<Value>| {
+        json!({
+            "_class": "shapePath",
+            "do_objectID": id,
+            "name": id,
+            "isVisible": true,
+            "rotation": 0.0,
+            "frame": {"_class": "rect", "x": x, "y": y, "width": w, "height": h},
+            "points": [
+                {"_class": "curvePoint", "cornerRadius": 0, "curveMode": 4, "hasCurveFrom": true, "hasCurveTo": true, "point": "{0.45, 0.05}", "curveFrom": "{0.82, 0.02}", "curveTo": "{0.12, 0.08}", "pointRadiusBehaviour": 1},
+                {"_class": "curvePoint", "cornerRadius": 0, "curveMode": 4, "hasCurveFrom": true, "hasCurveTo": true, "point": "{0.95, 0.48}", "curveFrom": "{0.98, 0.85}", "curveTo": "{0.92, 0.18}", "pointRadiusBehaviour": 1},
+                {"_class": "curvePoint", "cornerRadius": 0, "curveMode": 4, "hasCurveFrom": true, "hasCurveTo": true, "point": "{0.52, 0.94}", "curveFrom": "{0.18, 0.96}", "curveTo": "{0.86, 0.92}", "pointRadiusBehaviour": 1},
+                {"_class": "curvePoint", "cornerRadius": 0, "curveMode": 4, "hasCurveFrom": true, "hasCurveTo": true, "point": "{0.08, 0.55}", "curveFrom": "{0.04, 0.22}", "curveTo": "{0.12, 0.88}", "pointRadiusBehaviour": 1}
+            ],
+            "isClosed": true,
+            "booleanOperation": -1,
+            "style": style_with(shadows, vec![])
+        })
+    };
+    let boolean_union_layer = |id: &str, x: f64, y: f64, shadows: Vec<Value>| {
+        json!({
+            "_class": "shapeGroup",
+            "do_objectID": id,
+            "name": id,
+            "isVisible": true,
+            "rotation": 0.0,
+            "frame": {"_class": "rect", "x": x, "y": y, "width": 108, "height": 76},
+            "clippingMaskMode": 0,
+            "hasClippingMask": false,
+            "windingRule": 0,
+            "style": style_with(shadows, vec![]),
+            "layers": [
+                {
+                    "_class": "oval",
+                    "do_objectID": format!("{id}-a"),
+                    "name": "A",
+                    "isVisible": true,
+                    "rotation": 0.0,
+                    "frame": {"_class": "rect", "x": 0, "y": 6, "width": 64, "height": 64},
+                    "points": oval_points(),
+                    "isClosed": true,
+                    "booleanOperation": -1
+                },
+                {
+                    "_class": "oval",
+                    "do_objectID": format!("{id}-b"),
+                    "name": "B",
+                    "isVisible": true,
+                    "rotation": 0.0,
+                    "frame": {"_class": "rect", "x": 40, "y": 0, "width": 68, "height": 76},
+                    "points": oval_points(),
+                    "isClosed": true,
+                    "booleanOperation": 0
+                }
+            ]
+        })
+    };
+
+    let cases: Vec<(&str, Vec<Value>)> = vec![
+        ("oval-spread-pos", vec![oval_layer("nr-1", 80., 80., 96., 96., vec![sketch_shadow("shadow", 4., 6., 8., 12., black50)], vec![])]),
+        ("oval-spread-neg", vec![oval_layer("nr-2", 80., 80., 96., 96., vec![sketch_shadow("shadow", 4., 14., 16., -10., black50)], vec![])]),
+        ("oval-inner-pos", vec![oval_layer("nr-3", 80., 80., 96., 96., vec![], vec![sketch_shadow("innerShadow", 6., 4., 6., 10., black50)])]),
+        ("tri-miter-pos", vec![tri_layer("nr-4", 80., 80., 96., 96., vec![sketch_shadow("shadow", 0., 0., 0., 12., black50)])]),
+        ("bezier-blob-pos", vec![bezier_blob_layer("nr-5", 76., 76., 104., 104., vec![sketch_shadow("shadow", 6., 4., 6., 10., black50)])]),
+        ("bool-union-pos", vec![boolean_union_layer("nr-6", 74., 90., vec![sketch_shadow("shadow", 4., 4., 6., 8., black50)])]),
+    ];
+
+    let archive = build_sketch_archive(
+        1,
+        cases
+            .iter()
+            .enumerate()
+            .map(|(i, (name, layers))| artboard(name, (i as f64) * 300., 256., 256., layers.clone()))
+            .collect(),
+    );
+    let report = import_sketch_report(&archive).expect("import non-rect spread");
+    let page_id = report.document.pages[0].id.clone();
+    let mut engine = Engine::new();
+    engine
+        .load_document(&serde_json::to_string(&report.document).unwrap())
+        .unwrap();
+
+    // Exact geometric probe on hard-edge triangle miter apex (`tri-miter-pos`, artboard index 3):
+    // Top vertex is (128, 80); with miter join (miterLimit=10) and spread=+12, apex reaches y = 80 - 12*sqrt(5) = 53.17!
+    // Separable box morphology stopped flat at y = 80 - 12 = 68 (leaving y = 55..67 pure white 255!).
+    let tri_px = render_artboard_cpu(&mut engine, &page_id, 3. * 300., 256, 1.0);
+    let apex_band = pixel_at(&tri_px, 256, 128, 60);
+    assert!(
+        (apex_band[0] as i32 - 128).abs() <= 2,
+        "triangle miter spread apex at (128,60) must be shadow ~128 (y_apex=53.17), got {apex_band:?}"
+    );
+    let above_apex = pixel_at(&tri_px, 256, 128, 50);
+    assert_eq!(above_apex, [255, 255, 255, 255], "above triangle miter apex (128,50) must stay white");
+
+    // Live macOS sketchtool 2025.1.3 pixel parity across all 6 non-rectangular spread shapes at 1x & 2x!
+    let sketchtool = std::path::Path::new("/Applications/Sketch.app/Contents/Resources/sketchtool/bin/sketchtool");
+    if sketchtool.is_file() {
+        let tmp = std::env::temp_dir().join(format!(
+            "futureox-nonrect-spread-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let sketch_file = tmp.join("nonrect.sketch");
+        let exported_sketch = futureox_design_kernel::interop::export_sketch(&report.document)
+            .expect("export valid Sketch archive with user.json");
+        std::fs::write(&sketch_file, &exported_sketch).unwrap();
+        for (scale_u32, scale_f64) in [(1u32, 1.0), (2u32, 2.0)] {
+            let out_dir = tmp.join(format!("{scale_u32}x"));
+            std::fs::create_dir_all(&out_dir).unwrap();
+            let status = std::process::Command::new(sketchtool)
+                .args([
+                    "export",
+                    "artboards",
+                    sketch_file.to_str().unwrap(),
+                    &format!("--output={}", out_dir.display()),
+                    &format!("--scales={scale_u32}"),
+                    "--formats=png",
+                ])
+                .status()
+                .unwrap();
+            assert!(status.success());
+            let px_dim = 256 * scale_u32;
+            for (idx, (name, _)) in cases.iter().enumerate() {
+                let suffix = if scale_u32 == 1 { String::new() } else { format!("@{scale_u32}x") };
+                let png_bytes = std::fs::read(out_dir.join(format!("{name}{suffix}.png"))).unwrap();
+                let expected = image::load_from_memory(&png_bytes).unwrap().to_rgba8();
+                let actual = render_artboard_cpu(&mut engine, &page_id, (idx as f64) * 300., 256, scale_f64);
+                let mut gt16 = 0usize;
+                let mut max_d = 0u8;
+                for (a, b) in actual.chunks_exact(4).zip(expected.as_raw().chunks_exact(4)) {
+                    let d = (0..4).map(|c| a[c].abs_diff(b[c])).max().unwrap_or(0);
+                    max_d = max_d.max(d);
+                    if d > 16 {
+                        gt16 += 1;
+                    }
+                }
+                let ratio = gt16 as f64 / ((px_dim * px_dim) as f64);
+                eprintln!("NONRECT_SPREAD {name} {scale_u32}x gt16={gt16} ({:.4}%) max={max_d}", ratio * 100.);
+                assert!(
+                    ratio <= 0.001,
+                    "{name} {scale_u32}x vs sketchtool exceeded 0.1% >16: gt16={gt16}, max={max_d}"
+                );
+            }
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}

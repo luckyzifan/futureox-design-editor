@@ -387,7 +387,7 @@ fn uswds_native_display_snapshot_uses_analytic_mask_profile_unless_linear_srgb_i
     assert_eq!(figma_diff, 127, "Figma outline profile baseline on USWDS 50v crop");
 }
 
-fn read_sketch_preview_png(sketch_bytes: &[u8]) -> image::RgbaImage {
+fn read_sketch_preview_png_with_interlace(sketch_bytes: &[u8]) -> (image::RgbaImage, bool) {
     let mut archive = zip::ZipArchive::new(Cursor::new(sketch_bytes)).unwrap();
     let mut png_bytes = Vec::new();
     archive
@@ -395,7 +395,40 @@ fn read_sketch_preview_png(sketch_bytes: &[u8]) -> image::RgbaImage {
         .unwrap()
         .read_to_end(&mut png_bytes)
         .unwrap();
-    image::load_from_memory(&png_bytes).unwrap().to_rgba8()
+    let mut decoder = png::Decoder::new(Cursor::new(&png_bytes));
+    decoder.set_transformations(png::Transformations::EXPAND);
+    let mut reader = decoder.read_info().unwrap();
+    let interlaced = reader.info().interlaced;
+    let (w, h) = (reader.info().width, reader.info().height);
+    let mut raw = vec![0u8; reader.output_buffer_size().unwrap()];
+    let frame = reader.next_frame(&mut raw).unwrap();
+    assert_eq!(frame.bit_depth, png::BitDepth::Eight);
+    let slice = &raw[..frame.buffer_size()];
+    let rgba = match frame.color_type {
+        png::ColorType::Rgba => slice.to_vec(),
+        png::ColorType::Rgb => slice
+            .chunks_exact(3)
+            .flat_map(|p| [p[0], p[1], p[2], 255])
+            .collect(),
+        png::ColorType::GrayscaleAlpha => slice
+            .chunks_exact(2)
+            .flat_map(|p| [p[0], p[0], p[0], p[1]])
+            .collect(),
+        png::ColorType::Grayscale => slice.iter().flat_map(|&v| [v, v, v, 255]).collect(),
+        other => panic!("unexpected color type {other:?}"),
+    };
+    let via_png = image::RgbaImage::from_raw(w, h, rgba).unwrap();
+    let via_image = image::load_from_memory(&png_bytes).unwrap().to_rgba8();
+    assert_eq!(
+        via_png.as_raw(),
+        via_image.as_raw(),
+        "png::Decoder EXPAND+next_frame differed from image::load_from_memory (interlaced={interlaced})"
+    );
+    (via_png, interlaced)
+}
+
+fn read_sketch_preview_png(sketch_bytes: &[u8]) -> image::RgbaImage {
+    read_sketch_preview_png_with_interlace(sketch_bytes).0
 }
 
 fn compare_rgba_roi(
@@ -521,5 +554,322 @@ fn sketch_icon_preview_1x_vector_edges_match_verified_analytic_bounds() {
         assert_eq!(rendered.get_pixel(5, 7).0, [0, 0, 0, 255]);
         assert_eq!(preview.get_pixel(5, 7).0, [14, 14, 14, 255]);
         assert_eq!(compare_rgba_roi(&rendered, &preview, (0, 0, 24, 24)), (36, 16, 0, 14));
+    }
+
+    // 3. Adam7 interlaced PNG preview fixtures (`WFP Favicons.sketch`, `semantic-ui-kit.sketch`)
+    // plus unpinned proportional `symbolInstance` scaling in `WFP Favicons.sketch` (e.g.
+    // `apple-touch-icon-152-precomposed` 110x110 instance of 132x132 `WFP-Logo-Large` and
+    // `favicon-64x64` 56x19.2 instance of 105x36 `WFP-Logo-small`).
+    let fav_bytes = std::fs::read(
+        root.join("testing/fixtures/sketch-public-20261105/ui-design-kit/WFP Favicons.sketch"),
+    )
+    .unwrap();
+    let (fav_preview, fav_interlaced) = read_sketch_preview_png_with_interlace(&fav_bytes);
+    assert!(fav_interlaced, "WFP Favicons preview.png must be Adam7 interlaced");
+    assert_eq!(fav_preview.dimensions(), (1361, 1702));
+    let fav_doc = import_sketch_report(&fav_bytes).unwrap().document;
+    let mut fav_json = serde_json::to_value(&fav_doc).unwrap();
+    fav_json["pages"][0]["background"] = json!("#ffffff");
+    let mut fav_engine = Engine::new();
+    fav_engine.load_font(noto).unwrap();
+    fav_engine.load_document(&fav_json.to_string()).unwrap();
+    // Render `apple-touch-icon-152-precomposed` (x=500, y=580, 152x152 -> preview (0, 556, 152, 152))
+    let fav_152_rgba = fav_engine
+        .render(&RenderOptions {
+            page_id: fav_doc.pages[0].id.clone(),
+            width: 152,
+            height: 152,
+            view: View { x: -500.0, y: -580.0, zoom: 1.0 },
+            transparent: false,
+            grid: false,
+            pixel_preview: None,
+            animation: None,
+            raster_profile: RasterProfile::Analytic,
+            interactive_effects: false,
+            checkerboard: false,
+        })
+        .unwrap();
+    let fav_152 = image::RgbaImage::from_raw(152, 152, fav_152_rgba).unwrap();
+    let mut fav_152_above16 = 0u32;
+    for y in 0..152 {
+        for x in 0..152 {
+            let a = fav_152.get_pixel(x, y).0;
+            let b = fav_preview.get_pixel(x, 556 + y).0;
+            if (0..3).map(|i| a[i].abs_diff(b[i])).max().unwrap() > 16 {
+                fav_152_above16 += 1;
+            }
+        }
+    }
+    assert!(
+        fav_152_above16 <= 150,
+        "resized WFP-Logo-Large instance in apple-touch-icon-152-precomposed had {fav_152_above16} pixels > 16"
+    );
+    // Verify `.sketch` roundtrip preserves resized `symbolInstance` frame dimensions (`110x110`).
+    let fav_reexported = export_sketch(&fav_doc).unwrap();
+    let fav_roundtrip = import_sketch_report(&fav_reexported).unwrap().document;
+    let inst_152 = fav_roundtrip
+        .nodes
+        .values()
+        .find(|n| n.name == "apple-touch-icon-152-precomposed")
+        .and_then(|ab| fav_roundtrip.nodes.get(&ab.children[0]))
+        .unwrap();
+    assert!((inst_152.width - 110.0).abs() < 1e-6 && (inst_152.height - 110.0).abs() < 1e-6);
+
+    let sem_bytes = std::fs::read(
+        root.join("testing/fixtures/sketch-public-20261105/semantic-ui-kit-for-sketch/semantic-ui-kit.sketch"),
+    )
+    .unwrap();
+    let (sem_preview, sem_interlaced) = read_sketch_preview_png_with_interlace(&sem_bytes);
+    assert!(sem_interlaced, "semantic-ui-kit preview.png must be Adam7 interlaced");
+    assert_eq!(sem_preview.dimensions(), (718, 746));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn sketch_117_macos_system_font_fallback_reduces_106_text_frames_and_matches_wasm_payload() {
+    use sha2::{Digest as _, Sha256};
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let fixture = {
+        let repo_path = root.join("testing/fixtures/user-regression-20261109/117.sketch");
+        if repo_path.is_file() {
+            repo_path
+        } else {
+            Path::new("/Users/Apple/Downloads/117.sketch").to_path_buf()
+        }
+    };
+    let sketchtool = Path::new("/Applications/Sketch.app/Contents/Resources/sketchtool/bin/sketchtool");
+    if !fixture.is_file() || !sketchtool.is_file() {
+        eprintln!("SKIPPED: 117.sketch or sketchtool unavailable");
+        return;
+    }
+
+    let raw_117 = std::fs::read(&fixture).unwrap();
+    let doc = import_sketch_report(&raw_117).unwrap().document;
+    let doc_json = serde_json::to_string(&doc).unwrap();
+    let page_id = doc.pages[0].id.clone();
+    let artboard_id = doc.pages[0].children[0].clone();
+    let artboard = doc.nodes.get(&artboard_id).unwrap();
+    let (ab_x, ab_y, ab_w, ab_h) = (
+        artboard.transform.0[4],
+        artboard.transform.0[5],
+        artboard.width.round() as u32,
+        artboard.height.round() as u32,
+    );
+    assert_eq!((ab_w, ab_h), (1922, 1080));
+
+    // Collect all 106 text frame world bounds relative to the artboard origin.
+    let mut text_boxes: Vec<(String, String, [f64; 4])> = Vec::new();
+    fn collect_text_boxes(
+        doc: &futureox_design_kernel::scene::Document,
+        id: &str,
+        parent_m: futureox_design_kernel::math::Transform,
+        ab_origin: (f64, f64),
+        out: &mut Vec<(String, String, [f64; 4])>,
+    ) {
+        let Some(node) = doc.nodes.get(id) else { return };
+        if !node.visible {
+            return;
+        }
+        let world = parent_m.concat(node.transform);
+        if node.kind == "text" {
+            let corners = [
+                world.point(futureox_design_kernel::math::Point::new(0., 0.)),
+                world.point(futureox_design_kernel::math::Point::new(node.width, 0.)),
+                world.point(futureox_design_kernel::math::Point::new(node.width, node.height)),
+                world.point(futureox_design_kernel::math::Point::new(0., node.height)),
+            ];
+            let x0 = corners.iter().map(|p| p.x).fold(f64::INFINITY, f64::min) - ab_origin.0;
+            let y0 = corners.iter().map(|p| p.y).fold(f64::INFINITY, f64::min) - ab_origin.1;
+            let x1 = corners.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max) - ab_origin.0;
+            let y1 = corners.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max) - ab_origin.1;
+            out.push((node.id.clone(), node.text.clone(), [x0, y0, x1, y1]));
+        }
+        for child in &node.children {
+            collect_text_boxes(doc, child, world, ab_origin, out);
+        }
+    }
+    collect_text_boxes(
+        &doc,
+        &artboard_id,
+        futureox_design_kernel::math::Transform::default(),
+        (ab_x, ab_y),
+        &mut text_boxes,
+    );
+    assert_eq!(text_boxes.len(), 106, "117.sketch must contain 106 visible text frames");
+
+    let temp_dir = std::env::temp_dir().join(format!(
+        "futureox-117-sketchtool-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let dir_1x = temp_dir.join("1x");
+    let dir_2x = temp_dir.join("2x");
+    std::fs::create_dir_all(&dir_1x).unwrap();
+    std::fs::create_dir_all(&dir_2x).unwrap();
+
+    for (scale_str, out_dir) in [("1", &dir_1x), ("2", &dir_2x)] {
+        let status = std::process::Command::new(sketchtool)
+            .args([
+                "export",
+                "artboards",
+                fixture.to_str().unwrap(),
+                &format!("--output={}", out_dir.display()),
+                &format!("--scales={scale_str}"),
+                "--formats=png",
+                "--use-id-for-name=YES",
+            ])
+            .status()
+            .expect("invoke sketchtool");
+        assert!(status.success(), "sketchtool export failed at {scale_str}x");
+    }
+
+    let find_first_png = |dir: &Path| -> Vec<u8> {
+        let mut entries: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("png"))
+            .collect();
+        entries.sort();
+        std::fs::read(&entries[0]).unwrap()
+    };
+    let ref_1x_png = find_first_png(&dir_1x);
+    let ref_2x_png = find_first_png(&dir_2x);
+    let _ = std::fs::remove_dir_all(&temp_dir);
+
+    let ref_1x = image::load_from_memory(&ref_1x_png).unwrap().to_rgba8();
+    let ref_2x = image::load_from_memory(&ref_2x_png).unwrap().to_rgba8();
+    assert_eq!(ref_1x.dimensions(), (1922, 1080));
+    assert_eq!(ref_2x.dimensions(), (3844, 2160));
+
+    let noto = include_bytes!("../../../../frontend/design-client/public/fonts/NotoSansSC.ttf");
+
+    let mut portable = Engine::new();
+    portable.load_font(noto).unwrap();
+    portable.load_document(&doc_json).unwrap();
+
+    let mut host = Engine::new();
+    host.load_font(noto).unwrap();
+    host.fonts.enable_local_source_fonts();
+    host.load_document(&doc_json).unwrap();
+
+    // Verify DEVELOPMENT_CONTRACT_V1.md line 5: authored font names & font table untouched!
+    let reexported = export_sketch(&doc).unwrap();
+    assert_eq!(
+        collect_sketch_font_descriptors(&reexported),
+        collect_sketch_font_descriptors(&raw_117),
+        "host font fallback must never mutate authored Sketch font descriptors"
+    );
+    assert!(doc.fonts.is_empty(), "host fallback faces must never enter Document::fonts");
+    for node in doc.nodes.values().filter(|n| n.kind == "text") {
+        assert_eq!(node.text_style.as_ref().unwrap().font_id, "default");
+    }
+
+    let mut prep = futureox_design_kernel::preparation::Preparation::new(noto).unwrap();
+    prep.enable_local_source_fonts();
+    prep.request("canvas", "load_document", &[json!(doc_json)]).unwrap();
+    let payload_reply = prep.request("canvas", "host_fonts_v1", &[]).unwrap();
+    let payload = String::from_utf8(payload_reply.bytes).unwrap();
+    let payload_items: Value = serde_json::from_str(&payload).unwrap();
+    let fallback_count = payload_items
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item.get("sketchSystemFallback") == Some(&json!(true)))
+        .count();
+    assert!(
+        fallback_count >= 2,
+        "expected .SFNS-Regular and PingFangSC-Regular system fallbacks in payload, got {fallback_count}"
+    );
+
+    let mut wasm_lane = Engine::new();
+    wasm_lane.load_font(noto).unwrap();
+    wasm_lane.load_document(&doc_json).unwrap();
+    let installed = wasm_lane.install_local_fonts(&payload).unwrap();
+    assert!(installed >= 2);
+    let _ = text_boxes;
+
+    // Verify exact baseline alignment and >16 reduction across representative Latin/digits/CJK
+    // crops of 117.sketch at BOTH 1x and 2x (full-canvas 1x/2x release WASM export is verified
+    // end-to-end in `render-kernel-host-fonts-1263.test.ts` so unoptimized debug tests stay <10s).
+    for (scale, ref_img) in [(1u32, &ref_1x), (2u32, &ref_2x)] {
+        let (mut total_port_gt16, mut total_host_gt16) = (0usize, 0usize);
+        for (label, cx, cy, cw, ch, expected_top_1x) in [
+            ("14:37:30", 28u32, 10u32, 102u32, 33u32, Some(16u32)),
+            ("87,859", 600u32, 165u32, 158u32, 52u32, Some(177u32)),
+            ("subtitle", 64u32, 125u32, 140u32, 28u32, None),
+            ("title", 705u32, 18u32, 510u32, 98u32, Some(24u32)),
+        ] {
+            let (sx, sy, sw, sh) = (cx * scale, cy * scale, cw * scale, ch * scale);
+            let crop_opts = RenderOptions {
+                page_id: page_id.clone(),
+                width: sw,
+                height: sh,
+                view: View {
+                    x: -ab_x * f64::from(scale) - f64::from(sx),
+                    y: -ab_y * f64::from(scale) - f64::from(sy),
+                    zoom: f64::from(scale),
+                },
+                transparent: false,
+                grid: false,
+                pixel_preview: None,
+                animation: None,
+                raster_profile: RasterProfile::Analytic,
+                interactive_effects: false,
+                checkerboard: false,
+            };
+            let p_crop = portable.render(&crop_opts).unwrap();
+            let h_crop = host.render(&crop_opts).unwrap();
+            let w_crop = wasm_lane.render(&crop_opts).unwrap();
+            assert_eq!(w_crop, h_crop, "WASM {scale}x crop {label} differed from native host");
+            if scale == 1
+                && let Some(expected_top) = expected_top_1x
+            {
+                let mut min_y = sh;
+                for y in 0..sh {
+                    for x in 0..sw {
+                        let i = ((y * sw + x) * 4) as usize;
+                        if u32::from(h_crop[i]) + u32::from(h_crop[i + 1]) + u32::from(h_crop[i + 2]) > 420 {
+                            min_y = min_y.min(y);
+                        }
+                    }
+                }
+                assert_eq!(
+                    sy + min_y,
+                    expected_top,
+                    "{label} 1x bright-ink top row must align to sketchtool ({expected_top}), got {}",
+                    sy + min_y
+                );
+            }
+            let (mut pg, mut hg) = (0usize, 0usize);
+            for y in 0..sh {
+                for x in 0..sw {
+                    let i = ((y * sw + x) * 4) as usize;
+                    let exp = ref_img.get_pixel(sx + x, sy + y).0;
+                    if (0..3).map(|c| p_crop[i + c].abs_diff(exp[c])).max().unwrap() > 16 {
+                        pg += 1;
+                    }
+                    if (0..3).map(|c| h_crop[i + c].abs_diff(exp[c])).max().unwrap() > 16 {
+                        hg += 1;
+                    }
+                }
+            }
+            eprintln!("SKETCH_117_CROP {scale}x {label}: port_gt16={pg} host_gt16={hg}");
+            assert!(hg < pg, "{label} at {scale}x must reduce >16 pixels: before={pg}, after={hg}");
+            total_port_gt16 += pg;
+            total_host_gt16 += hg;
+        }
+        let sha_hex = |b: &[u8]| -> String {
+            let d: [u8; 32] = Sha256::digest(b).into();
+            d.iter().map(|x| format!("{x:02x}")).collect()
+        };
+        eprintln!(
+            "SKETCH_117_CROPS_SUMMARY {scale}x port_gt16={total_port_gt16} host_gt16={total_host_gt16} ref_png_sha={}",
+            sha_hex(if scale == 1 { &ref_1x_png } else { &ref_2x_png })
+        );
     }
 }

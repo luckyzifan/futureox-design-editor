@@ -150,6 +150,19 @@ pub(super) fn system_roots() -> Vec<PathBuf> {
     {
         roots.push(PathBuf::from("/System/Library/Fonts"));
         roots.push(PathBuf::from("/Library/Fonts"));
+        for asset_root in [
+            "/System/Library/AssetsV2/com_apple_MobileAsset_Font8",
+            "/System/Library/AssetsV2/com_apple_MobileAsset_Font7",
+        ] {
+            if let Ok(entries) = std::fs::read_dir(asset_root) {
+                for entry in entries.flatten() {
+                    let asset_data = entry.path().join("AssetData");
+                    if asset_data.join("PingFang.ttc").is_file() {
+                        roots.push(asset_data);
+                    }
+                }
+            }
+        }
         if let Some(home) = std::env::var_os("HOME") {
             let home = PathBuf::from(home);
             if home.is_absolute() {

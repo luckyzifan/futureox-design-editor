@@ -474,6 +474,24 @@ pub fn outline(
     }
     outline_geometry(cs, width, cap, join, default_miter_limit(), tolerance, &mut 0)
 }
+pub(crate) fn outline_with_miter_limit(
+    cs: &[Contour],
+    width: f64,
+    cap: &str,
+    join: &str,
+    miter_limit: f64,
+    tolerance: f64,
+) -> Result<Vec<Contour>, String> {
+    if !width.is_finite() || !(0. ..=20000.).contains(&width) {
+        return Err("Invalid stroke width".into());
+    }
+    let limit = if miter_limit.is_finite() {
+        miter_limit.clamp(1., 100.)
+    } else {
+        default_miter_limit()
+    };
+    outline_geometry(cs, width, cap, join, limit, tolerance, &mut 0)
+}
 // Internal normalized units must not be tested against authored width limits.
 pub(super) fn outline_geometry(
     cs: &[Contour],

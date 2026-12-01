@@ -64,7 +64,7 @@ import { DEFAULT_GPU_WORKING_BUDGET_BYTES, workingSetBudget, usesNativeNavigatio
 import {rectangleBorder} from './rect-partition'
 import {disjointNeutralGroup} from './neutral-group'
 import { localPoseDemand, backdropOverlap, exactBlendLattice, glassBackdropWindow, guardedPixelWindow, normalMergeRegion, interactionEffectRegion, interactionHalo } from './effect-region'
-import { gradient_blur_composite_uniforms, sketch_blur_ramp_uniforms, straight_srgb8_table } from '../../generated/design-kernel/design_kernel'
+import { gradient_blur_composite_uniforms, sketch_blur_radial_plate_schedule, sketch_blur_ramp_uniforms, straight_srgb8_table } from '../../generated/design-kernel/design_kernel'
 import { inverse } from '../../geometry'
 import { EncodeYield } from './encode-yield'
 import { RASTER_SLICE_COMMANDS } from './raster-queue-pacer'
@@ -171,6 +171,12 @@ type AtlasPage = {
 }
 export type Surface = { texture: Texture; rect: Rect; opaqueInterior?:Rect; normalizedCoverage?: true; logicalBounds?: Rect; compactMaxAbs?: readonly number[]; imageZeroOverIdentity?: true; linearParameterCorners?:true; linearParameterPlane?:true; radialParameterPlane?:true; imageUri?:string }
 const noGeometryWords = new Uint32Array(0)
+const spreadBitsF64 = new Float64Array(1)
+const spreadBitsU64 = new BigUint64Array(spreadBitsF64.buffer)
+export function spreadPathKey(nodeId: string, fx: Pick<Effect, 'kind' | 'spread'>): string {
+  spreadBitsF64[0] = fx.spread
+  return `${nodeId}:${fx.kind}:${spreadBitsU64[0].toString(16).padStart(16, '0')}`
+}
 function materialFieldKey(inputs: unknown[]): string {
   return JSON.stringify(inputs, (_key, value) => Object.is(value, -0) ? '-0' : value)
 }
@@ -7427,8 +7433,10 @@ export class GpuRenderer {
           Number.isInteger(n.matrix[1] * fx.x + n.matrix[3] * fx.y)
         const silhouette = cast === undefined ? resolved
           : this.run(63, n.rect, [resolved], u => { u[41] = 1 / cast })
-        const alpha =
-          Math.abs(fx.spread * sc) >= 0.5 && !this.sourceShadowField(n,fx)
+        const spreadMesh = this.scene.shadowSpreadPaths?.[spreadPathKey(n.id, fx)]
+        const alpha = spreadMesh
+          ? await this.spreadAlphaSurface(spreadMesh, n.rect)
+          : Math.abs(fx.spread * sc) >= 0.5 && !this.sourceShadowField(n,fx)
             ? this.morphology(
                 silhouette,
                 Math.round(Math.abs(fx.spread * sc)),
@@ -8014,6 +8022,23 @@ export class GpuRenderer {
     }
     return current
   }
+  private async spreadAlphaSurface(path: PathMesh, targetRect: Rect): Promise<Surface> {
+    if (path.count === 0 || path.rect.w <= 0 || path.rect.h <= 0) {
+      return this.empty(targetRect)
+    }
+    const prevSample = this.sampleIndex
+    this.sampleIndex = undefined
+    let raw: Surface
+    try {
+      const masked = this.mask(path, true)
+      raw = masked instanceof Promise ? await masked : masked
+    } finally {
+      this.sampleIndex = prevSample
+    }
+    if (this.surfaceNeedsAdmission(targetRect)) await this.reclaimForSurface(targetRect)
+    this.checkFrameCurrent()
+    return this.copy(raw, targetRect)
+  }
   private async sketchBlurRamp(input: Surface, node: GpuNode, effect: Effect, sigma: number, clampEdges: boolean): Promise<Surface> {
     if (!Number.isFinite(sigma) || sigma < 0 || sigma > 512) throw Error('Sketch progressive blur sigma must be in [0,512]')
     if (sigma === 0 || input.texture.transparentZero) return input
@@ -8024,6 +8049,78 @@ export class GpuRenderer {
     const [a, b, c, d, x, y] = node.matrix
     const preservesSharp = axisAlignedBackdrop || !clampEdges && node.sharpLinearLayer && b === 0 && c === 0 &&
       a > 0 && d > 0 && [x, y, x + a * node.size[0], y + d * node.size[1]].every(Number.isInteger)
+    const schedule = sketch_blur_radial_plate_schedule(field, sigma, clampEdges, Boolean(preservesSharp))
+    if (schedule.length >= 3) {
+      const sharpStart = schedule[0]
+      const sharpEnd = schedule[1]
+      let accum = input
+      let prev = input
+      let prevSigma = 0
+      try {
+        for (let idx = 3; idx < schedule.length; idx++) {
+          const level = schedule[idx]
+          const plateBoxes = level >= 4 ? 4 : 3
+          let current = input
+          try {
+            for (let pass = 0; pass < plateBoxes * 2; pass++) {
+              if (this.surfaceNeedsAdmission(input.rect)) await this.reclaimForSurface(input.rect)
+              this.checkFrameCurrent()
+              const next = this.run(64, input.rect, [current], params => {
+                params.set([0, 0, 0, 1, 0, 0, 0, 1], 36)
+                params.set([level, pass % 2, Number(clampEdges), 0, 0, 0], 44)
+                params[51] = Math.floor(pass / 2)
+                params.set([0, 1], 64)
+              })
+              if (current !== input) this.release(current)
+              current = next
+            }
+          } catch (error) {
+            if (current !== input) this.release(current)
+            throw error
+          }
+          if (this.surfaceNeedsAdmission(input.rect)) await this.reclaimForSurface(input.rect)
+          this.checkFrameCurrent()
+          let blended: Surface
+          try {
+            blended = this.run(64, input.rect, [accum, prev, current], params => {
+              params.set(field.subarray(0, 8), 36)
+              params.set([sigma, 0, Number(clampEdges), 0, 0, 2], 44)
+              params[52] = prevSigma
+              params[53] = level
+              params.set(field.subarray(8), 64)
+            })
+          } catch (error) {
+            if (current !== input) this.release(current)
+            throw error
+          }
+          if (accum !== input && accum !== current) this.release(accum)
+          if (prev !== input && prev !== current && prev !== accum) this.release(prev)
+          accum = blended
+          prev = current
+          prevSigma = level
+        }
+        if (prev !== input && prev !== accum) this.release(prev)
+        prev = input
+        if (sharpEnd > sharpStart) {
+          if (this.surfaceNeedsAdmission(input.rect)) await this.reclaimForSurface(input.rect)
+          this.checkFrameCurrent()
+          const sharpened = this.run(64, input.rect, [accum, input], params => {
+            params.set(field.subarray(0, 8), 36)
+            params.set([sigma, 0, Number(clampEdges), 0, 0, 3], 44)
+            params[52] = sharpStart
+            params[53] = sharpEnd
+            params.set(field.subarray(8), 64)
+          })
+          if (accum !== input) this.release(accum)
+          accum = sharpened
+        }
+        return accum
+      } catch (error) {
+        if (accum !== input) this.release(accum)
+        if (prev !== input && prev !== accum) this.release(prev)
+        throw error
+      }
+    }
     // scheduled_boxes in sketch_progressive_blur.rs. A sharp stop must not
     // keep the strong end on three boxes; the shader skips the fourth pair
     // where the local radius is still below four device pixels.
@@ -8977,8 +9074,11 @@ export class GpuRenderer {
         const cast = fx.shadowKnockout ? n.shadowPaintAlpha : undefined
         const shape = cast === undefined ? silhouette
           : this.run(63, n.rect, [silhouette], u => { u[41] = 1 / cast })
+        const spreadMesh = this.scene.shadowSpreadPaths?.[spreadPathKey(n.id, fx)]
         let alpha = shape
-        if (Math.abs(fx.spread * sc) >= 0.5 && !this.sourceShadowField(n,fx))
+        if (spreadMesh)
+          alpha = await this.spreadAlphaSurface(spreadMesh, n.rect)
+        else if (Math.abs(fx.spread * sc) >= 0.5 && !this.sourceShadowField(n,fx))
           alpha = this.morphology(
             shape,
             Math.round(Math.abs(fx.spread * sc)),

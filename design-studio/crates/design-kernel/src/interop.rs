@@ -552,6 +552,45 @@ pub(crate) fn sketch_responsive_instance(doc: &Document, node: &Node) -> bool {
     sketch_binding(doc, source, SKETCH_RESPONSIVE_INSTANCE) == Some("true")
 }
 
+/// True when a non-responsive Sketch `symbolInstance` (`instanceOf`) has resized
+/// dimensions relative to its `symbolMaster` and every descendant inside the
+/// master uses Sketch's default unpinned proportional constraint (`63`).
+pub(crate) fn sketch_unpinned_scale_instance(doc: &Document, placement: &Node, master: &Node) -> bool {
+    let source = placement
+        .instance_origin
+        .as_ref()
+        .and_then(|origin| doc.nodes.get(&origin.source))
+        .unwrap_or(placement);
+    if sketch_binding(doc, source, "instanceOf").is_none()
+        || sketch_responsive_instance(doc, placement)
+        || master.graphic
+        || master.layout.as_ref().is_some_and(|layout| layout.mode != crate::layout::Flow::None)
+        || !(master.width.is_finite() && master.height.is_finite() && master.width > 0. && master.height > 0.)
+        || !(placement.width.is_finite() && placement.height.is_finite() && placement.width > 0. && placement.height > 0.)
+    {
+        return false;
+    }
+    if (placement.width - master.width).abs() <= 1e-6 && (placement.height - master.height).abs() <= 1e-6 {
+        return false;
+    }
+    fn all_unpinned(doc: &Document, ids: &[String], depth: usize) -> bool {
+        if depth > 64 {
+            return false;
+        }
+        ids.iter().all(|id| {
+            let Some(node) = doc.nodes.get(id) else { return false };
+            if LegacyConstraintReceipt::from_node(doc, node).is_some()
+                || node.constraints.is_some()
+                || sketch_binding(doc, node, "sketchModernLayout").is_some()
+            {
+                return false;
+            }
+            all_unpinned(doc, &node.children, depth + 1)
+        })
+    }
+    all_unpinned(doc, &master.children, 0)
+}
+
 fn bool_at(v: &Value, key: &str) -> bool {
     v.get(key).and_then(Value::as_bool).unwrap_or(false)
 }
@@ -2961,7 +3000,7 @@ impl<'a> Importer<'a> {
                 }
                 if let Some(symbol_id) = layer.get("symbolID").and_then(Value::as_str) {
                     node.bindings.insert("instanceOf".into(), symbol_id.into());
-                    if layer.get("scale").and_then(Value::as_f64) == Some(1.)
+                    if layer.get("scale").is_none_or(|v| v.as_f64() == Some(1.))
                         && (self.native_archive || self.futureox_archive
                             && user_ns.get("responsiveSymbolInstance").and_then(Value::as_bool) == Some(true))
                     {

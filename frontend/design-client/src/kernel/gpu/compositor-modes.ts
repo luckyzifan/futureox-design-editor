@@ -9,6 +9,7 @@ export function compositorModes(scene: GpuScene) {
   if (scene.coherentSamples) modes.add(scene.resolve ? 24 : 23)
   else if (scene.resolve) modes.add(21)
   if (scene.presentation) { modes.add(18); modes.add(33) }
+  if (scene.shadowSpreadPaths && Object.keys(scene.shadowSpreadPaths).length > 0) modes.add(0)
   for (const n of Object.values(scene.nodes)) {
     if (n.sketchLayerGaussian) modes.add(SKETCH_LAYER_GAUSSIAN_MODE)
     if (n.tint) modes.add(67)

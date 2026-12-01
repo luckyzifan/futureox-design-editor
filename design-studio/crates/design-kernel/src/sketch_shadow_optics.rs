@@ -37,15 +37,93 @@ pub fn spread_path_key(node_id: &str, fx: &Effect) -> String {
     format!("{}:{}:{:016x}", node_id, fx.kind, fx.spread.to_bits())
 }
 
+/// Maximum miter-tip distance multiple (`<= 10.0`, matching CoreGraphics /
+/// Sketch's `miterLimit = 10`) over all sharp exterior/interior vertices of a
+/// closed non-rectangular shape. Smooth curves (circles, ellipses, smooth
+/// splines) yield `1.0`.
+fn max_miter_ratio_for_node(node: &Node) -> f64 {
+    let Ok((fill, _)) = node.paths() else {
+        return 1.;
+    };
+    if fill.commands.is_empty() {
+        return 1.;
+    }
+    let Ok(contours) = fill.flatten(Transform::default(), 0.05) else {
+        return 1.;
+    };
+    let mut best = 1f64;
+    for c in contours {
+        if !c.closed || c.points.len() < 3 {
+            continue;
+        }
+        let mut ps = c.points;
+        ps.dedup_by(|a, b| (*a - *b).length() < 1e-10);
+        if ps.len() > 1 && (ps[0] - ps[ps.len() - 1]).length() < 1e-10 {
+            ps.pop();
+        }
+        if ps.len() < 3 || ps.len() > 2500 {
+            continue;
+        }
+        for i in 0..ps.len() {
+            let p = ps[i];
+            let prev = ps[(i + ps.len() - 1) % ps.len()];
+            let next = ps[(i + 1) % ps.len()];
+            let da = p - prev;
+            let db = next - p;
+            let la = da.length();
+            let lb = db.length();
+            if la < 1e-10 || lb < 1e-10 {
+                continue;
+            }
+            let a = da * (1. / la);
+            let b = db * (1. / lb);
+            let turn = a.cross(b);
+            if turn.abs() < 1e-10 {
+                continue;
+            }
+            let sign = -turn.signum();
+            let left = p + a.normal() * sign;
+            let right = p + b.normal() * sign;
+            let t = (right - left).cross(b) / turn;
+            let m = left + a * t;
+            let ratio = (m - p).length();
+            if ratio.is_finite() && ratio <= 10.0 {
+                best = best.max(ratio);
+            }
+        }
+    }
+    best.clamp(1., 10.)
+}
+
 /// Extra axis-aligned halo beyond `|spread| * scale` needed when a rotated or
-/// sheared rectangle expands locally by `+spread` along both axes. Returns
-/// exact `0.0` for axis-aligned transforms or non-positive outer spreads so
-/// existing axis-aligned bounds and tile plans stay bit-identical.
+/// sheared rectangle expands locally by `+spread` along both axes, or when a
+/// closed non-rectangular polygon/star/vector has sharp miter joins (`miterLimit
+/// = 10` in CoreGraphics/Sketch). Returns exact `0.0` for axis-aligned
+/// rectangles, ellipses, or non-positive outer spreads so existing axis-aligned
+/// bounds and tile plans stay bit-identical.
 pub(crate) fn rotated_spread_extra_outset(node: &Node, matrix: Transform, scale: f64) -> f64 {
-    if node.kind != "rectangle" || (matrix.0[1] == 0. && matrix.0[2] == 0.) {
+    let has_positive_outer_spread = node
+        .effects
+        .iter()
+        .any(|e| e.visible && e.kind == "shadow" && e.shadow_knockout && e.spread > 0.);
+    if !has_positive_outer_spread {
         return 0.;
     }
-    let extra_factor = std::f64::consts::SQRT_2 - 1.;
+    let extra_factor = if node.kind == "rectangle" {
+        if matrix.0[1] == 0. && matrix.0[2] == 0. {
+            return 0.;
+        }
+        std::f64::consts::SQRT_2 - 1.
+    } else if matches!(node.kind.as_str(), "polygon" | "star" | "vector")
+        && node.render_children().is_empty()
+    {
+        (max_miter_ratio_for_node(node) - 1.).max(0.)
+    } else {
+        return 0.;
+    };
+    if extra_factor == 0. {
+        return 0.;
+    }
     node.effects
         .iter()
         .filter(|e| e.visible && e.kind == "shadow" && e.shadow_knockout && e.spread > 0.)
@@ -73,18 +151,46 @@ fn has_opaque_fill(node: &Node) -> bool {
     })
 }
 
-/// True when `fx` is a shadow with nonzero spread on a pure filled rectangle
-/// whose analytical local offset differs from screen-aligned integer box
-/// morphology (i.e. rounded corners, smooth corners, rotation/shear, or
-/// fractional device spread).
-pub(crate) fn is_non_trivial_rect_spread(
+fn is_exact_authored_local_rect(node: &Node) -> bool {
+    let Ok((fill, _)) = node.paths() else {
+        return false;
+    };
+    let Ok(flat) = fill.flatten(Transform::default(), 0.015625) else {
+        return false;
+    };
+    let Some([x0, y0, x1, y1]) = crate::coverage::rectangle(&flat) else {
+        return false;
+    };
+    (x0 - 0.).abs() <= 1e-6
+        && (y0 - 0.).abs() <= 1e-6
+        && (x1 - node.width).abs() <= 1e-6
+        && (y1 - node.height).abs() <= 1e-6
+}
+
+/// Compute analytical device-space shadow-spread contours for a Sketch filled
+/// shape (`rectangle`, `ellipse`, `polygon`, `star`, or closed `vector` /
+/// boolean `shapeGroup`) when its node-local parallel offset differs from
+/// screen-aligned integer box morphology.
+///
+/// - Rectangles and rounded/smooth rectangles use the exact closed-form
+///   node-local parallel offset `[-d, -d, w + 2d, h + 2d]` with corner radii
+///   `(r_i + d).max(0)` (`r_i == 0` stays sharp); axis-aligned sharp rectangles
+///   with integer device spread return `Ok(None)` so existing separable box
+///   morphology stays bit-identical.
+/// - Closed non-rectangular shapes (`ellipse`, `polygon`, `star`, `vector`, or
+///   custom-edited 4-point polygons) offset in node-local space via CoreGraphics
+///   / Sketch's miter-10 stroke band (`width = 2 * |d|`, `cap = "butt"`,
+///   `join = "miter"`, `miter_limit = 10.0`) boolean-unioned (`d > 0`) or
+///   boolean-subtracted (`d < 0`) with the filled interior, falling back cleanly
+///   (`Ok(None)`) to morphological spread on open or degenerate contours.
+pub(crate) fn spread_shape_contours(
     doc: &Document,
     node: &Node,
     fx: &Effect,
     matrix: Transform,
-) -> bool {
+) -> Result<Option<Vec<Contour>>, String> {
     if !matches!(fx.kind.as_str(), "shadow" | "inner-shadow") {
-        return false;
+        return Ok(None);
     }
     let is_sketch = fx.shadow_knockout
         || doc
@@ -95,18 +201,20 @@ pub(crate) fn is_non_trivial_rect_spread(
             .color_management
             .is_some_and(|c| c.compositing_space.is_some());
     if !is_sketch {
-        return false;
+        return Ok(None);
     }
     let scale = matrix.max_scale();
-    if !(scale.is_finite() && scale > 0. && fx.spread.is_finite()) {
-        return false;
+    if !(scale.is_finite() && scale > 0. && fx.spread.is_finite() && fx.spread.abs() <= 10_000.) {
+        return Ok(None);
     }
     let device_spread = fx.spread * scale;
     if device_spread.abs() < 0.5 {
-        return false;
+        return Ok(None);
     }
-    if node.kind != "rectangle"
-        || !node.render_children().is_empty()
+    if !matches!(
+        node.kind.as_str(),
+        "rectangle" | "ellipse" | "polygon" | "star" | "vector"
+    ) || !node.render_children().is_empty()
         || node.mask
         || node.clip
         || node.vector_brush.is_some()
@@ -114,10 +222,10 @@ pub(crate) fn is_non_trivial_rect_spread(
         || node.path_offset != 0.
         || !(node.width.is_finite() && node.height.is_finite() && node.width > 0. && node.height > 0.)
     {
-        return false;
+        return Ok(None);
     }
     if !has_opaque_fill(node) || node.strokes.iter().any(|s| s.visible && s.width > 0.) {
-        return false;
+        return Ok(None);
     }
     for earlier in &node.effects {
         if !earlier.visible {
@@ -130,39 +238,81 @@ pub(crate) fn is_non_trivial_rect_spread(
             earlier.kind.as_str(),
             "blur" | "gaussian-blur" | "motion-blur" | "zoom-blur" | "texture"
         ) {
-            return false;
+            return Ok(None);
         }
     }
-    let has_corners = node.radii.iter().any(|&r| r > 0.) || node.smoothing > 0.;
-    let rotated_or_sheared = matrix.0[1] != 0. || matrix.0[2] != 0.;
-    let fractional_spread = (device_spread - device_spread.round()).abs() > 1e-6;
-    if !has_corners && !rotated_or_sheared && !fractional_spread {
-        // Axis-aligned sharp rectangle with integer device spread: existing
-        // separable morphology produces the identical rectangle.
-        return false;
-    }
-    if !has_corners {
-        // Imported Sketch rectangles also carry a 4-point network; verify the
-        // authored outline is genuinely the `[0, 0, width, height]` rectangle
-        // rather than a custom edited polygon.
-        let Ok((fill, _)) = node.paths() else {
-            return false;
-        };
-        let Ok(flat) = fill.flatten(Transform::default(), 0.015625) else {
-            return false;
-        };
-        let Some([x0, y0, x1, y1]) = crate::coverage::rectangle(&flat) else {
-            return false;
-        };
-        if (x0 - 0.).abs() > 1e-6
-            || (y0 - 0.).abs() > 1e-6
-            || (x1 - node.width).abs() > 1e-6
-            || (y1 - node.height).abs() > 1e-6
-        {
-            return false;
+
+    if node.kind == "rectangle" {
+        let has_corners = node.radii.iter().any(|&r| r > 0.) || node.smoothing > 0.;
+        if has_corners || is_exact_authored_local_rect(node) {
+            let rotated_or_sheared = matrix.0[1] != 0. || matrix.0[2] != 0.;
+            let fractional_spread = (device_spread - device_spread.round()).abs() > 1e-6;
+            if !has_corners && !rotated_or_sheared && !fractional_spread {
+                return Ok(None);
+            }
+            return spread_rect_contours(node, fx, matrix).map(Some);
         }
     }
-    true
+
+    let Ok((fill, _)) = node.paths() else {
+        return Ok(None);
+    };
+    if fill.commands.is_empty() {
+        return Ok(None);
+    }
+    let tol = (0.02 / scale.max(1.)).clamp(0.002, 0.02);
+    let Ok(local_contours) = fill.flatten(Transform::default(), tol) else {
+        return Ok(None);
+    };
+    if local_contours.is_empty()
+        || !local_contours
+            .iter()
+            .all(|c| c.closed && c.points.len() >= 3)
+    {
+        return Ok(None);
+    }
+    let total_points: usize = local_contours.iter().map(|c| c.points.len()).sum();
+    if total_points > 2500 {
+        return Ok(None);
+    }
+    let inner = fx.kind == "inner-shadow";
+    let d = if inner { -fx.spread } else { fx.spread };
+    let Ok(band) = crate::stroke::outline_with_miter_limit(
+        &local_contours,
+        d.abs() * 2.,
+        "butt",
+        "miter",
+        10.0,
+        tol,
+    ) else {
+        return Ok(None);
+    };
+    let op = if d > 0. {
+        crate::boolean::Operation::Union
+    } else {
+        crate::boolean::Operation::Subtract
+    };
+    let Ok(offset_local) = crate::boolean::boolean_with_rules(
+        &[local_contours, band],
+        op,
+        &[node.fill_even_odd(), false],
+    ) else {
+        return Ok(None);
+    };
+    let transformed: Vec<Contour> = offset_local
+        .into_iter()
+        .map(|c| Contour {
+            closed: c.closed,
+            points: c.points.into_iter().map(|p| matrix.point(p)).collect(),
+        })
+        .collect();
+    if transformed
+        .iter()
+        .any(|c| c.points.iter().any(|p| !p.finite()))
+    {
+        return Ok(None);
+    }
+    Ok(Some(transformed))
 }
 
 /// Flatten the analytical spread-offset rectangle in device space. Returns an
@@ -188,7 +338,7 @@ pub(crate) fn spread_rect_contours(
 }
 
 /// Build the blurred shadow-alpha surface for the 4-plane coherent CPU painter
-/// when `is_non_trivial_rect_spread` applies.
+/// when `spread_shape_contours` applies.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn coherent_spread_shadow_alpha(
     doc: &Document,
@@ -200,11 +350,10 @@ pub(crate) fn coherent_spread_shadow_alpha(
     coverage_compatible: bool,
     compatible: bool,
 ) -> Result<Option<Surface>, String> {
-    if !is_non_trivial_rect_spread(doc, node, fx, matrix) {
+    let Some(contours) = spread_shape_contours(doc, node, fx, matrix)? else {
         return Ok(None);
-    }
+    };
     let rect = basis.rect;
-    let contours = spread_rect_contours(node, fx, matrix)?;
     let mut alpha = basis.new_like(rect)?;
     if !contours.is_empty() && !rect.empty() {
         let _guard = alpha.reserve_scratch::<f32>(rect.pixels())?;
@@ -250,7 +399,7 @@ pub(crate) fn coherent_spread_shadow_alpha(
 }
 
 /// Build the colored shadow surface for the single-plane analytic CPU painter
-/// when `is_non_trivial_rect_spread` applies.
+/// when `spread_shape_contours` applies.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn single_plane_spread_shadow(
     doc: &Document,
@@ -263,11 +412,10 @@ pub(crate) fn single_plane_spread_shadow(
     dx: f64,
     dy: f64,
 ) -> Result<Option<Surface>, String> {
-    if !is_non_trivial_rect_spread(doc, node, fx, matrix) {
+    let Some(contours) = spread_shape_contours(doc, node, fx, matrix)? else {
         return Ok(None);
-    }
+    };
     let rect = basis.rect;
-    let contours = spread_rect_contours(node, fx, matrix)?;
     let mut alpha = basis.new_like(rect)?;
     if !contours.is_empty() && !rect.empty() {
         let _guard = alpha.reserve_scratch::<f32>(rect.pixels())?;
