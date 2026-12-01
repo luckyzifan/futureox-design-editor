@@ -132,6 +132,10 @@ const catalog: readonly Spec[] = [
   { command: 'show-selection', zh: '显示图层', en: 'Show layers', group: 'visibility' },
   { command: 'flip-horizontal', zh: '水平翻转', en: 'Flip horizontal', group: 'transform' },
   { command: 'flip-vertical', zh: '垂直翻转', en: 'Flip vertical', group: 'transform' },
+  { command: 'rotate-180', zh: '旋转 180°', en: 'Rotate 180°', group: 'transform' },
+  { command: 'rotate-90-left', zh: '向左旋转 90°', en: 'Rotate 90° left', group: 'transform' },
+  { command: 'rotate-90-right', zh: '向右旋转 90°', en: 'Rotate 90° right', group: 'transform' },
+  { command: 'ignore-underlying-mask', layout: 'sketch', zh: '忽略底层蒙版', en: 'Ignore Underlying Mask', group: 'geometry' },
   { command: 'convert-vector', zh: '转换为矢量', en: 'Convert to vector', group: 'geometry' },
   { command: 'outline-stroke', zh: '轮廓化描边', en: 'Outline stroke', group: 'geometry' },
   { command: 'mask-selection', zh: '用作蒙版', en: 'Use as mask', group: 'geometry' },
@@ -394,6 +398,8 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     return undefined
   }
   if (command === 'mask-selection') return mutable() ?? sameParent() ?? (editor.topSelection().length < 2 ? 'Mask grouping requires at least two nodes' : undefined)
+  if (command === 'ignore-underlying-mask') return mutable() ??
+    phrase(locale, '请选择可忽略底层蒙版的普通图层', 'Select a non-mask layer outside instance content')
   if (command === 'ungroup') {
     const owned = mutable()
     if (owned) return owned
@@ -403,7 +409,8 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
   if (command === 'group' || command === 'frame-selection' || command === 'create-component' || command === 'auto-layout'
     || command === 'cut' || command === 'delete' || command === 'duplicate' || command === 'paste-to-replace' || command === 'paste-properties'
     || command === 'bring-to-front' || command === 'bring-forward' || command === 'send-backward' || command === 'send-to-back'
-    || command === 'flip-horizontal' || command === 'flip-vertical') {
+    || command === 'flip-horizontal' || command === 'flip-vertical'
+    || command === 'rotate-180' || command === 'rotate-90-left' || command === 'rotate-90-right') {
     if (command === 'group' || command === 'frame-selection' || command === 'create-component' || command === 'auto-layout') return mutable() ?? sameParent()
     return mutable()
   }
