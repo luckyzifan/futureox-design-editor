@@ -213,6 +213,7 @@ export function TextStylePanel({
     try {
       const faces = await parseImportedFontFiles(list, request, locale)
       if (!faces.length) return
+      request.assertCurrent()
       const batch = installAndApplyImportedFonts(editor, ids, faces, {
         detachSharedStyle: detachFontStyle,
         preferredWeight: style.weight,

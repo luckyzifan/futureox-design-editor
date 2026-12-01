@@ -58,8 +58,10 @@ function encodeBase64(bytes: Uint8Array): string {
   return btoa(binary)
 }
 
-async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', bytes as BufferSource)
+async function sha256Hex(bytes: Uint8Array, request?: ImportRequest): Promise<string> {
+  const digest = await (request
+    ? importStep(request, () => crypto.subtle.digest('SHA-256', bytes as BufferSource))
+    : crypto.subtle.digest('SHA-256', bytes as BufferSource))
   return Array.from(new Uint8Array(digest), (v) => v.toString(16).padStart(2, '0')).join('')
 }
 
@@ -70,16 +72,17 @@ async function sha256Hex(bytes: Uint8Array): Promise<string> {
 export async function parseFontFileBytes(
   bytes: Uint8Array,
   locale: 'zh-CN' | 'en' = 'zh-CN',
+  request?: ImportRequest,
 ): Promise<ImportedFontFace[]> {
   if (bytes.byteLength > MAX_IMPORT_FONT_BYTES) {
     throw new Error(translateProperty('字体文件超过 20 MB', locale))
   }
-  await initializeKernelModule()
+  await (request ? importStep(request, () => initializeKernelModule()) : initializeKernelModule())
   const rawFaces = JSON.parse(font_faces_json(bytes)) as RawKernelFace[]
   if (!Array.isArray(rawFaces) || rawFaces.length === 0) {
     throw new Error(translateProperty('字体文件中没有可用字形', locale))
   }
-  const digest = await sha256Hex(bytes)
+  const digest = await sha256Hex(bytes, request)
   const data = encodeBase64(bytes)
   const faces: ImportedFontFace[] = []
   for (const face of rawFaces) {
@@ -134,8 +137,8 @@ export async function parseImportedFontFiles(
   await step(() => initializeKernelModule())
   const seen = new Map<string, ImportedFontFace>()
   for (const file of list) {
-    const buffer = await step(() => file.arrayBuffer())
-    const parsed = await step(() => parseFontFileBytes(new Uint8Array(buffer), locale))
+    const buffer = await (request ? importStep(request, () => file.arrayBuffer()) : file.arrayBuffer())
+    const parsed = await parseFontFileBytes(new Uint8Array(buffer), locale, request)
     for (const face of parsed) {
       if (!seen.has(face.id)) seen.set(face.id, face)
     }
