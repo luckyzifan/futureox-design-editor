@@ -126,7 +126,8 @@ function sampleInspector() {
     componentAction: componentButton?.textContent?.replace(/\s+/g, ' ').trim() ?? '',
     exportLabel: exportPanel?.getAttribute('aria-label') ?? '',
     exportTitle: exportPanel?.querySelector('h3')?.textContent?.trim() ?? '',
-    exportAction: exportPanel?.querySelector('button')?.getAttribute('aria-label') ?? '',
+    exportAction: exportPanel?.querySelector('button[aria-label="Add layer export setting"], button[aria-label="添加图层导出设置"]')?.getAttribute('aria-label') ?? '',
+    sliceAction: exportPanel?.querySelector('.create-slice-button')?.getAttribute('aria-label') ?? '',
     position: [...document.querySelectorAll('h3')].find(element => ['位置', 'Position'].includes(element.textContent?.trim() || ''))?.textContent?.trim() ?? '',
     layout: [...document.querySelectorAll('h3')].find(element => ['布局', 'Layout'].includes(element.textContent?.trim() || ''))?.textContent?.trim() ?? '',
     fill: [...document.querySelectorAll('h3')].some(element => element.textContent?.trim() === '填充' || element.textContent?.trim() === 'Fill')
@@ -239,8 +240,8 @@ test('English home and rectangle sections follow the locale while Chinese and au
     inspectorSamples[`${mode}-zh`] = sampleInspector()
   }
   for (const mode of modes) {
-    const english = { ...englishInspector, position: mode === 'figma' ? englishInspector.position : '' }
-    const chinese = { ...chineseInspector, position: mode === 'figma' ? chineseInspector.position : '' }
+    const english = { ...englishInspector, sliceAction: mode === 'sketch' ? 'Create Slice' : '', position: mode === 'figma' ? englishInspector.position : '' }
+    const chinese = { ...chineseInspector, sliceAction: mode === 'sketch' ? '创建切片' : '', position: mode === 'figma' ? chineseInspector.position : '' }
     for (const hit of diff(inspectorSamples[`${mode}-en`], english)) mismatches.push({ surface: `${mode}-inspector-en`, ...hit })
     for (const hit of diff(inspectorSamples[`${mode}-zh`], chinese)) mismatches.push({ surface: `${mode}-inspector-zh`, ...hit })
     expect(inspectorSamples[`${mode}-en`].nodeName).toBe('Frame A')
@@ -267,7 +268,7 @@ test('English home and rectangle sections follow the locale while Chinese and au
   expect(editor!.state.doc.nodes[editor!.state.selection[0]].name).toBe('Frame A')
   await act(async () => editor!.undo())
   expect(editor!.state.doc.nodes[editor!.state.selection[0]].repeat).toBeUndefined()
-  const exportButton = document.querySelector('.node-export-panel button') as HTMLButtonElement
+  const exportButton = document.querySelector<HTMLButtonElement>('.node-export-panel button[aria-label="Add layer export setting"]')!
   await act(async () => exportButton.click())
   expect(document.querySelector('input[aria-label="Export scale 1"]')).not.toBeNull()
   expect(document.querySelector('[aria-label="Export format 1"]')).not.toBeNull()
@@ -281,6 +282,18 @@ test('English home and rectangle sections follow the locale while Chinese and au
   await act(async () => editor!.undo())
   expect(editor!.state.doc.nodes[editor!.state.selection[0]].exportSettings).toBeUndefined()
   expect(editor!.canUndo).toBe(false)
+
+  await showInspector('sketch')
+  const sourceId = editor!.state.selection[0]
+  const beforeSlice = editor!.state.doc
+  const createSlice = document.querySelector<HTMLButtonElement>('.node-export-panel button[aria-label="创建切片"]')!
+  await act(async () => createSlice.click())
+  const slice = editor!.state.doc.nodes[editor!.state.selection[0]]
+  expect(slice.kind).toBe('slice')
+  expect(slice.name).toBe(beforeSlice.nodes[sourceId].name)
+  expect(editor!.state.doc.nodes[sourceId].kind).toBe(beforeSlice.nodes[sourceId].kind)
+  await act(async () => editor!.undo())
+  expect(editor!.state.doc).toEqual(beforeSlice)
 })
 
 test('operation failure localizes only the product prefix and keeps the raw diagnostic', async () => {
@@ -384,10 +397,17 @@ test('English fill, mask, blur, component assets and sketch library chrome follo
     expect(document.querySelector('option[value="noise-image"]')?.textContent).toBe('Noise image preset')
     expect(document.querySelector('option[value="gaussian-blur"]')?.textContent).toBe(uiMode === 'sketch' ? 'Layer blur' : 'Gaussian blur')
     expect(document.querySelector('option[value="motion-blur"]')?.textContent).toBe(uiMode === 'sketch' ? 'Motion & Zoom Blur' : 'Motion blur')
-    expect(document.querySelector('option[value="zoom-blur"]')?.textContent).toBe(uiMode === 'sketch' ? undefined : 'Zoom blur')
-    expect(document.querySelector('option[value="color-controls"]')?.textContent).toBe('Color adjustments')
+    expect(document.querySelector('option[value="zoom-blur"]')?.textContent).toBe(uiMode === 'sketch' ? 'Zoom Blur' : 'Zoom blur')
+    if (uiMode === 'sketch') {
+      const adjustments = document.querySelector('section[aria-label="Color Adjust"]')
+      expect(adjustments?.querySelector<HTMLInputElement>('input[aria-label="Enable color adjust"]')?.checked).toBe(false)
+    } else {
+      expect(document.querySelector('option[value="color-controls"]')?.textContent).toBe('Color adjustments')
+    }
     expect(document.querySelector('option[value="outline"]')?.textContent).toBe('Outline')
     if (uiMode === 'sketch') {
+      const types = [...document.querySelectorAll<HTMLSelectElement>('select[aria-label="Blur type"]')]
+      expect(types.map(select => select.value)).toEqual(['zoom-blur', 'motion-blur'])
       const triggers = [...document.querySelectorAll<HTMLButtonElement>('.blur-settings-trigger')]
       expect(triggers).toHaveLength(2)
       for (const [index, label] of ['Blur', 'Angle'].entries()) {
@@ -412,6 +432,11 @@ test('English fill, mask, blur, component assets and sketch library chrome follo
     expect(document.querySelector('option[value="noise-image"]')?.textContent).toBe('噪声图片预设')
     expect(document.querySelector('option[value="outline"]')?.textContent).toBe('轮廓')
     if (uiMode === 'sketch') {
+      const types = [...document.querySelectorAll<HTMLSelectElement>('select[aria-label="模糊类型"]')]
+      expect(types.map(select => select.value)).toEqual(['zoom-blur', 'motion-blur'])
+      expect(types[0].selectedOptions[0].textContent).toBe('缩放模糊')
+      const adjustments = document.querySelector('section[aria-label="色彩调整"]')
+      expect(adjustments?.querySelector<HTMLInputElement>('input[aria-label="启用色彩调整"]')?.checked).toBe(false)
       const [zoom, motion] = document.querySelectorAll<HTMLButtonElement>('.blur-settings-trigger')
       await act(async () => zoom.click())
       expect(document.querySelector('.blur-settings-popover:not([hidden]) input[aria-label="模糊"]')).not.toBeNull()

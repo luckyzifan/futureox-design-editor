@@ -798,6 +798,19 @@ test('navigation budget errors containing real device loss still report failure'
   await vi.waitFor(() => expect(onRenderFailure).toHaveBeenCalledTimes(1))
 })
 
+test('language changes refresh the visible GPU status and compositor label on the current canvas', () => {
+  vi.stubGlobal('WebGL2RenderingContext', class {})
+  const h = harness(false)
+  for (const locale of ['en', 'zh-CN', 'en'] as const) {
+    const tree = h.render({ locale })
+    const status = tree.props.children.find((element: any) => element?.props?.role === 'status')
+    const { compositor } = surfaceParts(tree)
+    expect(compositor.props.ariaLabel).toBe(locale === 'en' ? 'GPU compositing canvas' : 'GPU 合成画布')
+    expect(status.props.title).toBe(locale === 'en' ? 'Canvas detail' : '画布高清显示')
+    expect(status.props.children).toContain(locale === 'en' ? 'Rendering' : '计算中')
+  }
+})
+
 function surfaceParts(tree: any) {
   const wrapper = tree.props.children.find((element: any) => element?.props?.className === 'kernel-tiles')
   return { wrapper, compositor: wrapper.props.children }
