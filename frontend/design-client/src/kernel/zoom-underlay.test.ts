@@ -21,6 +21,18 @@ test('moving inward refines the off-center wheel anchor without moving the exact
   expect(focusTileDuringZoom(tiles, oldView, newView, viewport)).toBeUndefined()
 })
 
+test('an inward focus at a world-tile seam gets the full bounded native crop', () => {
+  const tileAtSeam = tile('parent', 4, -1, -1, 514)
+  const previous = { x: 0, y: 0, zoom: 1 }
+  const view = { x: -127, y: -126, zoom: 2 }
+  const focus = focusTileDuringZoom([tileAtSeam], view, previous, { width: 400, height: 300 })
+  expect(focus).toMatchObject({ x: 351, y: 351, width: 162, height: 162, zoom: 4, gutter: 1 })
+  // Reuse the actual tile identity when the entire input already fits this turn.
+  const compact = tile('compact', 4, 479, 479, 34)
+  expect(focusTileDuringZoom([compact], view, previous, { width: 400, height: 300 })).toBe(compact)
+})
+
+
 test('a moving zoom can reuse the native window at the same wheel anchor', () => {
   const previous = { x: 0, y: 0, zoom: 1 }
   const view = { x: -128, y: -96, zoom: 2 }

@@ -290,9 +290,30 @@ const bytesData = (bytes: Uint8Array) => {
     binary += String.fromCharCode(...bytes.subarray(i, i + 32768))
   return btoa(binary)
 }
-function vectorBlob(bytes: Uint8Array, sx: number, sy: number, warnings: {add(message:string):unknown},record:any): Pick<DesignNode,'network'|'vectorGeometry'> & { strokeCap?: string; strokeJoin?: string } {
+type ReadGeometry = (key: string, decode: () => string) => string
+
+// A FIG blob index is file-local. Cache only short native results for this
+// import and parse them per layer to keep edits to one copy independent.
+function figGeometryReader(): ReadGeometry {
+  const recent = new Map<string, string>()
+  return (key, decode) => {
+    const cached = recent.get(key)
+    if (cached !== undefined) return cached
+    const value = decode()
+    if (key.length + value.length <= 8192) {
+      if (recent.size === 32) recent.delete(recent.keys().next().value!)
+      recent.set(key, value)
+    }
+    return value
+  }
+}
+
+function vectorBlob(bytes: Uint8Array, sx: number, sy: number, warnings: {add(message:string):unknown},record:any, readGeometry: ReadGeometry): Pick<DesignNode,'network'|'vectorGeometry'> & { strokeCap?: string; strokeJoin?: string } {
   const rounded=record.cornerRadius>0||record.vectorData?.styleOverrideTable!==undefined
-  const decoded=JSON.parse(rounded?decode_fig_rounded_network_json(bytes,sx,sy,record.cornerRadius??0,record.cornerSmoothing??0,JSON.stringify(record.vectorData?.styleOverrideTable??null)):decode_fig_network_json(bytes,sx,sy)) as Pick<DesignNode,'network'|'vectorGeometry'>&{vertexStyles:number[];regionStyles:number[];cornersApplied?:boolean;strokeCap?:string;strokeJoin?:string}
+  const encoded = rounded
+    ? decode_fig_rounded_network_json(bytes, sx, sy, record.cornerRadius ?? 0, record.cornerSmoothing ?? 0, JSON.stringify(record.vectorData?.styleOverrideTable ?? null))
+    : readGeometry(`network/${record.vectorData.vectorNetworkBlob}/${sx}/${sy}`, () => decode_fig_network_json(bytes, sx, sy))
+  const decoded=JSON.parse(encoded) as Pick<DesignNode,'network'|'vectorGeometry'>&{vertexStyles:number[];regionStyles:number[];cornersApplied?:boolean;strokeCap?:string;strokeJoin?:string}
   if(rounded&&!decoded.cornersApplied)warnings.add('FIG 矢量圆角包含尚不支持的轮廓、平滑或样式覆盖；源样式需要核对')
   if(decoded.vertexStyles.some(id=>id!==0)||decoded.regionStyles.some(id=>id!==0))warnings.add('FIG 矢量包含独立顶点或区域样式；几何与区域引用已保留，样式覆盖需要核对')
   return {
@@ -724,12 +745,12 @@ function figRegionRule(entry: any) {
   return entry.windingRule === 'ODD' || entry.windingRule === 'EVENODD' ? 'evenodd' : 'nonzero'
 }
 
-function figBakedGeometry(entries: any[], getBlob: (index: number) => Uint8Array): NonNullable<DesignNode['vectorGeometry']> {
+function figBakedGeometry(entries: any[], readCommands: (index: number) => string): NonNullable<DesignNode['vectorGeometry']> {
   const fillRule = figRegionRule(entries[0])
   const fill: NonNullable<DesignNode['vectorGeometry']>['fill'] = []
   for (const entry of entries) {
     if (figRegionRule(entry) !== fillRule) throw new Error('FIG 混合区域填充规则需要独立几何工作集')
-    const commands: typeof fill = JSON.parse(decode_fig_fill_commands_json(getBlob(entry.commandsBlob)))
+    const commands: typeof fill = JSON.parse(readCommands(entry.commandsBlob))
     if (fill.length + commands.length > 131072) throw new Error('FIG 矢量路径超出命令预算')
     for (const command of commands) fill.push(command)
   }
@@ -737,7 +758,7 @@ function figBakedGeometry(entries: any[], getBlob: (index: number) => Uint8Array
 }
 
 function figMixedVectorRegions(
-  record: any, layer: DesignNode, getBlob: (index: number) => Uint8Array,
+  record: any, layer: DesignNode, getBlob: (index: number) => Uint8Array, readCommands: (index: number) => string,
   toPaint: (source: any, note?: (message: string) => void) => Paint | undefined,
 ): DesignNode[] | undefined {
   const entries = record.fillGeometry
@@ -763,7 +784,7 @@ function figMixedVectorRegions(
   let commands = 0
   const children = entries.map((entry, index) => {
     const style = entry.styleID ?? 0
-    const geometry = figBakedGeometry([entry], getBlob)
+    const geometry = figBakedGeometry([entry], readCommands)
     if (decoded.regionStyles[index] !== style || decoded.regionWindings[index] !== geometry.fillRule)
       throw new Error('FIG 混合填充与源区域不符')
     commands += geometry.fill.length
@@ -884,6 +905,16 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     const b = blobs[index]?.bytes
     if (!(b instanceof Uint8Array)) throw new Error('FIG 缺少二进制资源')
     return b
+  }
+  const readGeometry = figGeometryReader()
+  const readCommands = (index: number) =>
+    readGeometry(`fill/${index}`, () => decode_fig_fill_commands_json(getBlob(index)))
+  const sourceGeometry = (network: NonNullable<DesignNode['network']>) => {
+    const input = JSON.stringify(network)
+    const encoded = input.length <= 8192
+      ? readGeometry('path/' + input, () => network_geometry_json(input))
+      : network_geometry_json(input)
+    return JSON.parse(encoded) as NonNullable<DesignNode['vectorGeometry']>
   }
   const imageUris = new WeakMap<Uint8Array, string>()
   const toPaint = (p: any, note?: (message: string) => void): Paint | undefined => {
@@ -1295,7 +1326,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       receipts.set(n.id, kept)
       figNote(receipts, n.id, `scrollBehavior=${r.scrollBehavior} 已保留为源元数据`)
     }
-    const mixedRegions = figMixedVectorRegions(r, n, getBlob, toPaint)
+    const mixedRegions = figMixedVectorRegions(r, n, getBlob, readCommands, toPaint)
     if (mixedRegions) {
       for (const child of mixedRegions) doc.nodes[child.id] = child
     } else if (r.vectorData?.vectorNetworkBlob !== undefined) {
@@ -1307,7 +1338,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       }
       const sx=axis(n.width,normalized?.x),sy=axis(n.height,normalized?.y)
       try{
-        const piece=vectorBlob(getBlob(r.vectorData.vectorNetworkBlob),sx,sy,warnings,r)
+        const piece=vectorBlob(getBlob(r.vectorData.vectorNetworkBlob),sx,sy,warnings,r,readGeometry)
         if(piece.strokeCap||piece.strokeJoin){
           const cap=piece.strokeCap?figStrokeCap(piece.strokeCap,warnings):undefined
           const join=piece.strokeJoin?figStrokeJoin(piece.strokeJoin):undefined
@@ -1323,8 +1354,8 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       catch(error){warnings.add(`FIG 矢量 ${n.name||n.id} 的网络几何未能解码，已保留包围盒：${error instanceof Error?error.message:error}`)}
     }
     if(!mixedRegions&&(r.type==='VECTOR'||r.type==='BRUSH')&&Array.isArray(r.fillGeometry)&&r.fillGeometry.length){
-      const outline = figBakedGeometry(r.fillGeometry, getBlob)
-      const source=n.vectorGeometry??(n.network?JSON.parse(network_geometry_json(JSON.stringify(n.network))) as NonNullable<DesignNode['vectorGeometry']>:undefined)
+      const outline = figBakedGeometry(r.fillGeometry, readCommands)
+      const source=n.vectorGeometry??(n.network ? sourceGeometry(n.network) : undefined)
       if(!source&&!r.strokeBrushGuid&&n.strokes.some(s=>s.visible&&s.width>0))throw Error('FIG 仅提供填充轮廓，缺少可精确保留描边的路径')
       // Ordinary vectors retain their separate edit/stroke path even when the
       // current file has no stroke paint yet.
@@ -1461,7 +1492,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       const entries = source.figBooleanStrokeOperands === 'true' ? record.strokeGeometry : record.fillGeometry
       if (Array.isArray(entries) && entries.length && !entries.some(item => (item.styleID ?? 0) !== 0)) {
         try {
-          const geometry = figBakedGeometry(entries, getBlob)
+          const geometry = figBakedGeometry(entries, readCommands)
           for (const cid of layer.children) {
             if (doc.nodes[cid]) doc.nodes[cid].visible = false
           }
@@ -1491,7 +1522,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     const entries = source.figBooleanStrokeOperands === 'true' ? record.strokeGeometry : record.fillGeometry
     if (!Array.isArray(entries) || !entries.length || entries.some(item => (item.styleID ?? 0) !== 0)) continue
     try {
-      const geometry = figBakedGeometry(entries, getBlob)
+      const geometry = figBakedGeometry(entries, readCommands)
       const proof = fig_boolean_outline_key_json(
         JSON.stringify({ ...layer, vectorGeometry: geometry, network: undefined }),
         JSON.stringify(layer.children.map(id => doc.nodes[id])),
@@ -1524,7 +1555,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     const entries = record.strokeGeometry
     let outline: DesignNode['vectorGeometry']
     if (Array.isArray(entries) && entries.length && entries.every(entry => (entry.styleID ?? 0) === 0)) {
-      try { outline = figBakedGeometry(entries, getBlob) }
+      try { outline = figBakedGeometry(entries, readCommands) }
       catch (error) { warnings.add(`${label}轮廓未能解码：${error instanceof Error ? error.message : error}`) }
     }
     const vectorLeaf = layer.kind === 'vector' && !layer.children.length && !record.inheritFillStyleID

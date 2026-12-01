@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import { compileSchema, decodeBinarySchema } from 'kiwi-schema'
 import { deflateSync, inflateSync } from 'fflate'
 import { figArchive, importFig } from './import-fig'
@@ -8,6 +8,7 @@ import { kernelSvgPaths, prepareDocumentForEditing } from './kernel/picking'
 import { edit_vector_corners_json, export_sketch_json, import_sketch_json, forma_decode_json, forma_encode_json, VectorEngine } from './generated/design-kernel/design_kernel'
 import { createImportedCopy } from './import-identity'
 import { Editor } from './engine'
+import * as geometryKernel from './generated/design-kernel/design_kernel'
 
 // Generated regression files use the schema from a real Figma local export.
 // They prove preservation/rejection of encoded inputs, not external image parity.
@@ -171,6 +172,56 @@ test.each([
       ])
     }
   } finally { engine.free() }
+})
+
+test('repeated FIG geometry is editable per layer and respects each normalized size', () => {
+  const network = new Uint8Array(readFileSync(new URL(
+    '../../../testing/fixtures/design/fig-card-corners.bin', import.meta.url,
+  )))
+  const commands = new Uint8Array(28)
+  const view = new DataView(commands.buffer)
+  for (const [i, point] of [[1, 1], [30, 1], [30, 20]].entries()) {
+    commands[9 * i] = i ? 2 : 1
+    view.setFloat32(9 * i + 1, point[0], true)
+    view.setFloat32(9 * i + 5, point[1], true)
+  }
+  const layer = { type: 'VECTOR', size: { x: 548, y: 409 },
+    vectorData: { normalizedSize: { x: 548, y: 409 }, vectorNetworkBlob: 0 },
+    fillGeometry: [{ commandsBlob: 1, windingRule: 'NONZERO' }] }
+  const extra = (id: number, name: string, width: number) => ({
+    ...layer, guid: guid(id), name, size: { x: width, y: 409 },
+    parentIndex: { guid: guid(2), position: String(id) },
+  })
+  const decodeNetwork = vi.spyOn(geometryKernel, 'decode_fig_network_json')
+  const decodeFill = vi.spyOn(geometryKernel, 'decode_fig_fill_commands_json')
+  const project = vi.spyOn(geometryKernel, 'network_geometry_json')
+  let imported: ReturnType<typeof importFig>
+  try {
+    imported = importFig(encoded(layer, {}, [network, commands], [
+      extra(4, 'Copy', 548), extra(5, 'Wide', 1096),
+    ]))
+    expect(decodeNetwork).toHaveBeenCalledTimes(2)
+    expect(decodeFill).toHaveBeenCalledOnce()
+    expect(project).toHaveBeenCalledTimes(2)
+  } finally {
+    decodeNetwork.mockRestore()
+    decodeFill.mockRestore()
+    project.mockRestore()
+  }
+  const find = (name: string) => Object.values(imported.document.nodes).find(n => n.name === name)!
+  const base = find('Subject'), copy = find('Copy'), wide = find('Wide')
+  const original = base.vectorGeometry!, duplicate = copy.vectorGeometry!
+  expect(duplicate).toEqual(original)
+  expect(duplicate.fill[0]).not.toBe(original.fill[0])
+  expect(original.stroke?.length).toBeGreaterThan(0)
+  expect(duplicate.stroke![0]).not.toBe(original.stroke![0])
+  const scaledStroke = original.stroke!.map(command => {
+    if (command === 'close') return command
+    const [kind, coordinates] = Object.entries(command)[0] as [string, number[]]
+    return { [kind]: coordinates.map((value, i) => i % 2 === 0 ? 2 * value : value) }
+  })
+  expect(wide.vectorGeometry!.stroke).toEqual(scaledStroke)
+  validateDocument(imported.document)
 })
 
 test('FIG brush assets and baked strokes keep the ordinary page and the visible paint order', () => {

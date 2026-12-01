@@ -52,12 +52,20 @@ export function focusTileDuringZoom(
   })
   if (!tile) return
   const side = 160
+  const gutter = tile.gutter ?? 1
+  // Global 160-pixel cells cross 512-pixel world tile edges. Slide the
+  // bounded crop inside its parent so a focus at a seam does not publish
+  // only a narrow strip while the surrounding vector edge stays stretched.
+  const start = (point: number, phase: number, origin: number, length: number) => {
+    const aligned = Math.floor((point * tile.zoom + phase) / side) * side
+    return Math.max(origin, Math.min(aligned, origin + Math.max(0, length - side)))
+  }
   const crop = clipAlignedTile(tile, {
-    x: Math.floor((x * tile.zoom + (tile.phaseX ?? 0)) / side) * side,
-    y: Math.floor((y * tile.zoom + (tile.phaseY ?? 0)) / side) * side,
+    x: start(x, tile.phaseX ?? 0, tile.x + gutter, tile.width - 2 * gutter),
+    y: start(y, tile.phaseY ?? 0, tile.y + gutter, tile.height - 2 * gutter),
     w: side, h: side,
   })
-  if (crop !== tile) return { ...crop, key: `${crop.key}/zoom-focus` }
+  return crop === tile ? tile : { ...crop, key: `${crop.key}/zoom-focus` }
 }
 
 /** UV of the next viewport inside the retained picture's device texture.
