@@ -636,7 +636,67 @@ fn apply_fields(n: &mut Node, fields: Option<&BTreeMap<String, Value>>) -> Resul
 }
 fn merge(into: &mut Overrides, from: &Overrides) {
     for (k, v) in from {
-        into.entry(k.clone()).or_default().extend(v.clone());
+        let entry = into.entry(k.clone()).or_default();
+        let mut incoming = v.clone();
+        if let Some(new_text) = incoming.get("text").and_then(Value::as_str)
+            && !incoming.contains_key("textRuns")
+            && entry.contains_key("textRuns")
+        {
+            if let (Some(old_text), Some(old_runs)) = (
+                entry.get("text").and_then(Value::as_str),
+                entry
+                    .get("textRuns")
+                    .and_then(|r| serde_json::from_value::<Vec<crate::font::TextRun>>(r.clone()).ok()),
+            ) {
+                let mut probe = crate::facet::sample_node("probe", "text");
+                probe.text = old_text.to_owned();
+                probe.text_runs = old_runs.into();
+                crate::mutation::replace_text(&mut probe, new_text.to_owned());
+                if let Ok(reconciled) = serde_json::to_value(&probe.text_runs) {
+                    entry.insert("textRuns".into(), reconciled);
+                } else {
+                    entry.remove("textRuns");
+                }
+            } else {
+                entry.remove("textRuns");
+            }
+        } else if let Some(inner_text) = entry.get("text").and_then(Value::as_str)
+            && !incoming.contains_key("text")
+            && let Some(outer_runs) = incoming
+                .get("textRuns")
+                .and_then(|r| serde_json::from_value::<Vec<crate::font::TextRun>>(r.clone()).ok())
+        {
+            use unicode_segmentation::UnicodeSegmentation;
+            let mut valid_bounds = vec![0usize];
+            let mut off = 0usize;
+            for g in inner_text.graphemes(true) {
+                off += g.encode_utf16().count();
+                valid_bounds.push(off);
+            }
+            let snap = |pos: usize| -> usize {
+                let clamped = pos.min(off);
+                match valid_bounds.binary_search(&clamped) {
+                    Ok(idx) => valid_bounds[idx],
+                    Err(idx) => valid_bounds[idx.saturating_sub(1)],
+                }
+            };
+            let mut clamped_runs: Vec<crate::font::TextRun> = Vec::new();
+            let mut prev_end = 0usize;
+            for mut r in outer_runs {
+                let s = snap(r.start).max(prev_end);
+                let e = snap(r.end);
+                if s < e {
+                    r.start = s;
+                    r.end = e;
+                    prev_end = e;
+                    clamped_runs.push(r);
+                }
+            }
+            if let Ok(val) = serde_json::to_value(&clamped_runs) {
+                incoming.insert("textRuns".into(), val);
+            }
+        }
+        entry.extend(incoming);
     }
 }
 fn bound_overrides(

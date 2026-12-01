@@ -298,3 +298,41 @@ test('nested component property assignments execute only when the target exists'
   expect(messages.some(message => message.includes('componentPropAssignments'))).toBe(true)
   expect(messages.some(message => message.includes('赋值 shown'))).toBe(true)
 })
+
+test('missing image resource inside symbolOverrides warns and preserves master fills instead of aborting', () => {
+  const doc = blank('覆盖图片缺失')
+  const main = node('frame', 0, 0, 48, 48)
+  const avatar = node('rectangle', 0, 0, 48, 48)
+  avatar.fills = [paint('#336699')]
+  const instance = node('frame', 0, 60, 48, 48)
+  main.children = [avatar.id]
+  doc.nodes = { [main.id]: main, [avatar.id]: avatar, [instance.id]: instance }
+  const records = new Map<string, any>([
+    ['sym', { type: 'SYMBOL' }],
+    ['avatar', { type: 'RECTANGLE', overrideKey: '205:2045' }],
+    ['inst', { type: 'INSTANCE', symbolData: { symbolID: 'sym', symbolOverrides: [
+      {
+        guidPath: { guids: ['205:2045'] },
+        name: 'Avatar',
+        fillPaints: [{ type: 'IMAGE', visible: true, opacity: 1, image: { hash: [1, 2, 3] } }],
+      },
+    ] } }],
+  ])
+  const ids = new Map([['sym', main.id], ['avatar', avatar.id], ['inst', instance.id]])
+  const warnings = new Set<string>()
+  importFigComponents(
+    doc,
+    records,
+    ids,
+    (p) => {
+      if (p?.type === 'IMAGE') throw new Error('FIG 缺少图片资源')
+      return paint('#000000')
+    },
+    () => [],
+    { add: (message) => warnings.add(message) },
+  )
+  const ov = doc.nodes[instance.id].instance!.overrides[avatar.id]
+  expect(ov.name).toBe('Avatar')
+  expect(ov.fills).toBeUndefined()
+  expect([...warnings].some((m) => m.includes('实例覆盖图片资源缺失'))).toBe(true)
+})

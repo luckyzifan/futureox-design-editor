@@ -18,8 +18,8 @@ pub(super) fn include_in_scene(record: &Value, records: &BTreeMap<String, Value>
     if kind == "CANVAS" {
         return true;
     }
-    // Variable definitions live in the design system, not the layer tree.
-    if matches!(kind, "VARIABLE" | "VARIABLE_SET") {
+    // Variable and Code Connect library definitions live outside the visual layer tree.
+    if matches!(kind, "VARIABLE" | "VARIABLE_SET" | "CODE_LIBRARY") {
         return false;
     }
     if bool_of(record, "internalOnly").unwrap_or(false) {
@@ -1743,7 +1743,19 @@ pub(super) fn raise_schema(doc: &Document, version: &mut u32) {
     if doc.requires_schema33() {
         *version = (*version).max(33);
     }
-    if doc.requires_schema38() {
+    if doc.requires_schema37() {
+        *version = (*version).max(37);
+    }
+    if doc.requires_schema38()
+        || doc.nodes.values().any(|n| {
+            n.layout
+                .as_ref()
+                .is_some_and(|l| l.align_content.is_some() || l.has_grid_tracks())
+                || n.sizing
+                    .as_ref()
+                    .is_some_and(crate::layout::Sizing::has_grid_placement)
+        })
+    {
         *version = (*version).max(38);
     }
 }

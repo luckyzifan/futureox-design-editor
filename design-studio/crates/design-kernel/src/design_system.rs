@@ -868,10 +868,15 @@ pub(crate) fn resolve_node(
                     resolved = Value::String(number_variable_text(number));
                 }
             } else if field == "textStyle.lineHeight"
-                && json
+                && (json
                     .get("textStyle")
                     .and_then(|st| st.get("lineHeightPixels"))
                     .is_some_and(Value::is_number)
+                    || s.variables
+                        .get(id)
+                        .and_then(|v| v.scopes.as_ref())
+                        .is_some_and(|scopes| scopes.iter().any(|sc| sc == "LINE_HEIGHT"))
+                    || resolved.as_f64().is_some_and(|v| v > 10.))
                 && let Some(pixels) = resolved
                     .as_f64()
                     .filter(|v| v.is_finite() && (0.1..=40960.).contains(v))
@@ -883,6 +888,7 @@ pub(crate) fn resolve_node(
                     .unwrap_or(16.);
                 if let Some(style_obj) = json.get_mut("textStyle").and_then(Value::as_object_mut) {
                     style_obj.insert("lineHeightPixels".into(), Value::from(pixels));
+                    style_obj.insert("lineHeightAuto".into(), Value::Bool(false));
                 }
                 resolved = Value::from((pixels / font_size).clamp(0.1, 10.));
             }
