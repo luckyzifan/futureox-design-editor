@@ -272,12 +272,14 @@ fn qualify(prefix: &str, local: &str) -> String {
         format!("{prefix}/{local}")
     }
 }
-fn template_nodes(d: &Document, root: &str) -> Result<BTreeMap<String, String>, String> {
-    fn walk(
-        d: &Document,
-        id: &str,
+type TemplateNodes<'a> = BTreeMap<&'a str, &'a str>;
+
+fn template_nodes<'a>(d: &'a Document, root: &'a str) -> Result<TemplateNodes<'a>, String> {
+    fn walk<'a>(
+        d: &'a Document,
+        id: &'a str,
         is_root: bool,
-        keys: &mut BTreeMap<String, String>,
+        keys: &mut TemplateNodes<'a>,
         depth: usize,
     ) -> Result<(), String> {
         if depth > 64 {
@@ -288,7 +290,7 @@ fn template_nodes(d: &Document, root: &str) -> Result<BTreeMap<String, String>, 
             return Err("Use an instance when nesting components".into());
         }
         let k = if is_root { "$root" } else { key(n) };
-        if !valid_key(k) || (!is_root && k == "$root") || keys.insert(k.into(), id.into()).is_some()
+        if !valid_key(k) || (!is_root && k == "$root") || keys.insert(k, id).is_some()
         {
             return Err("Duplicate or invalid component layer key".into());
         }
@@ -404,9 +406,16 @@ fn slot_owned_nodes(d: &Document) -> Result<BTreeSet<String>, String> {
     }
     Ok(owned)
 }
+type Templates<'a> = BTreeMap<&'a str, TemplateNodes<'a>>;
+
 pub fn validate(d: &Document) -> Result<(), String> {
+    validated_templates(d).map(|_| ())
+}
+
+fn validated_templates(d: &Document) -> Result<Templates<'_>, String> {
+    let mut templates = Templates::new();
     if !has_components(d) {
-        return Ok(());
+        return Ok(templates);
     }
     let _owned = slot_owned_nodes(d)?;
     let parents: BTreeMap<_, _> = d
@@ -454,11 +463,11 @@ pub fn validate(d: &Document) -> Result<(), String> {
             let mut slot_names = BTreeSet::new();
             let mut slot_targets = BTreeSet::new();
             for (id, slot) in &c.slots {
-                let target = keys.get(&slot.target_key).and_then(|id| d.nodes.get(id)).ok_or("Missing slot target")?;
+                let target = keys.get(slot.target_key.as_str()).and_then(|id| d.nodes.get(id)).ok_or("Missing slot target")?;
                 if !valid_key(id) || id.len() > 128 || !valid_key(&slot.name) || slot.name.trim().is_empty() || slot.name.len() > 128 || slot.target_key == "$root" || !slot_names.insert(&slot.name) || !slot_targets.insert(&slot.target_key) || !matches!(target.kind.as_str(), "frame" | "group" | "section") || target.instance.is_some() { return Err("Invalid content slot declaration".into()); }
             }
             for target in &slot_targets {
-                let mut parent = parents.get(keys[*target].as_str()).copied();
+                let mut parent = parents.get(keys[target.as_str()]).copied();
                 while let Some(id) = parent {
                     if slot_targets.contains(&key(&d.nodes[id]).to_string()) { return Err("Nested slot declarations are not supported".into()); }
                     parent = parents.get(id).copied();
@@ -485,7 +494,7 @@ pub fn validate(d: &Document) -> Result<(), String> {
                 let targets = std::iter::once(&p.target_key).chain(&p.also_targets);
                 for target_key in targets {
                     let target = keys
-                        .get(target_key)
+                        .get(target_key.as_str())
                         .and_then(|id| d.nodes.get(id))
                         .ok_or("Property target is missing from component")?;
                     if !bindings.insert((target_key, format!("{:?}", p.kind))) || target_key == "$root" {
@@ -498,6 +507,7 @@ pub fn validate(d: &Document) -> Result<(), String> {
                     }
                 }
             }
+            templates.insert(n.id.as_str(), keys);
         }
         if n.component_set {
             let mut combinations = BTreeSet::new();
@@ -546,6 +556,7 @@ pub fn validate(d: &Document) -> Result<(), String> {
     // References are a second graph, separate from the acyclic layer tree.
     fn visit(
         d: &Document,
+        templates: &Templates<'_>,
         id: &str,
         visiting: &mut BTreeSet<String>,
         done: &mut BTreeSet<String>,
@@ -556,15 +567,15 @@ pub fn validate(d: &Document) -> Result<(), String> {
         if visiting.len() >= 32 || !visiting.insert(id.into()) {
             return Err("Cyclic component dependency".into());
         }
-        let keys = template_nodes(d, id)?;
+        let keys = templates.get(id).ok_or("Missing component node")?;
         for node in keys.values() {
             if let Some(i) = &d.nodes[node].instance {
-                visit(d, &i.component_id, visiting, done)?
+                visit(d, templates, &i.component_id, visiting, done)?
             }
         }
         for p in d.nodes[id].component.as_ref().unwrap().properties.values() {
             if p.kind == PropertyKind::InstanceSwap {
-                visit(d, p.default_value.as_str().unwrap(), visiting, done)?
+                visit(d, templates, p.default_value.as_str().unwrap(), visiting, done)?
             }
         }
         visiting.remove(id);
@@ -573,9 +584,9 @@ pub fn validate(d: &Document) -> Result<(), String> {
     }
     let mut done = BTreeSet::new();
     for n in d.nodes.values().filter(|n| n.component.is_some()) {
-        visit(d, &n.id, &mut BTreeSet::new(), &mut done)?
+        visit(d, &templates, &n.id, &mut BTreeSet::new(), &mut done)?
     }
-    Ok(())
+    Ok(templates)
 }
 fn generated_id(owner: &str, path: &str) -> String {
     let mut hash = Sha256::new();
@@ -989,7 +1000,7 @@ pub(crate) fn resolve_roots_budgeted(doc:&mut Document, selected:Option<&BTreeSe
     if !has_components(doc) {
         return Ok(());
     }
-    validate(doc)?;
+    let templates = validated_templates(doc)?;
     let mut source = Cow::Borrowed(&*doc);
     // Definition defaults modify authored targets. Nested properties stay on their
     // nested component; a containing definition exposes a swap on the nested root.
@@ -1000,7 +1011,7 @@ pub(crate) fn resolve_roots_budgeted(doc:&mut Document, selected:Option<&BTreeSe
         .map(|n| n.id.clone())
         .collect();
     for id in definitions {
-        let keys = template_nodes(&source, &id)?;
+        let keys = &templates[id.as_str()];
         let properties = source.nodes[&id]
             .component
             .as_ref()
@@ -1011,7 +1022,7 @@ pub(crate) fn resolve_roots_budgeted(doc:&mut Document, selected:Option<&BTreeSe
             if p.unbound { continue; }
             let targets: Vec<_> = std::iter::once(&p.target_key).chain(&p.also_targets).cloned().collect();
             for target in targets {
-            let n = source.to_mut().nodes.get_mut(&keys[&target]).unwrap();
+            let n = source.to_mut().nodes.get_mut(keys[target.as_str()]).unwrap();
             match p.kind {
                 PropertyKind::Text => {
                     crate::mutation::replace_text(n, p.default_value.as_str().unwrap().into())
@@ -1025,6 +1036,7 @@ pub(crate) fn resolve_roots_budgeted(doc:&mut Document, selected:Option<&BTreeSe
             }
         }
     }
+    drop(templates);
     if matches!(source, Cow::Owned(_)) { validate(&source)?; }
     let owned = slot_owned_nodes(&source)?;
     let roots: Vec<_> = source

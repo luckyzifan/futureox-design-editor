@@ -1,5 +1,5 @@
 import type { Bounds, DesignDocument } from './model'
-import { scene, SpatialIndex, unionBounds, type SceneEntry } from './geometry'
+import { scene, sceneRootId, SpatialIndex, unionBounds, type SceneEntry } from './geometry'
 import { pickingGeometryEpoch } from './kernel/picking'
 import { documentPatch } from './document-patch'
 
@@ -46,12 +46,12 @@ class CanvasSceneSnapshot {
         ? this.changedRoots(previous) : undefined
     if (incremental && previous) {
       const rebuilt = scene(key.document,key.pageId,incremental), islands = new Map<string,SceneEntry[]>()
-      for(const entry of rebuilt){const root=entry.ancestors[0]||entry.id;const list=islands.get(root)||[];list.push(entry);islands.set(root,list)}
+      for(const entry of rebuilt){const root=sceneRootId(entry);const list=islands.get(root)||[];list.push(entry);islands.set(root,list)}
       this.sceneEntries = key.document.pages.find(p=>p.id===key.pageId)!.children.flatMap(root =>
         incremental.has(root) ? islands.get(root)||[] : previous.islands.get(root)||[])
       if(previous.spatialIndex)this.spatialIndex=new SpatialIndex(this.sceneEntries,previous.spatialIndex)
     } else this.sceneEntries = scene(key.document, key.pageId)
-    for(const entry of this.sceneEntries){const root=entry.ancestors[0]||entry.id;this.rootForId.set(entry.id,root);const list=this.islands.get(root)||[];list.push(entry);this.islands.set(root,list)}
+    for(const entry of this.sceneEntries){const root=sceneRootId(entry);this.rootForId.set(entry.id,root);const list=this.islands.get(root)||[];list.push(entry);this.islands.set(root,list)}
   }
   private changedRoots(previous:CanvasSceneSnapshot):Set<string>|undefined {
     const before=previous.key.document, after=this.key.document

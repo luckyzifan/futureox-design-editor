@@ -400,41 +400,40 @@ impl VariableCatalog {
         out
     }
 
-    fn resolve_variable(&self, value: &Value) -> Option<(String, &VariableInfo)> {
-        if let Some(s) = value.as_str() {
-            if let Some(info) = self.variables.get(s) {
-                return Some((s.to_string(), info));
+    fn resolve_variable(&self, mut value: &Value) -> Option<(String, &VariableInfo)> {
+        loop {
+            if let Some(s) = value.as_str() {
+                if let Some(info) = self.variables.get(s) {
+                    return Some((s.to_string(), info));
+                }
+                if let Some(mapped) = self.key_to_var.get(s)
+                    && let Some(info) = self.variables.get(mapped)
+                {
+                    return Some((mapped.clone(), info));
+                }
             }
-            if let Some(mapped) = self.key_to_var.get(s)
+            if let Some(key) = value
+                .get("assetRef")
+                .and_then(|a| a.get("key"))
+                .and_then(Value::as_str)
+                .filter(|k| !k.is_empty())
+                && let Some(mapped) = self.key_to_var.get(key)
                 && let Some(info) = self.variables.get(mapped)
             {
                 return Some((mapped.clone(), info));
             }
-        }
-        if let Some(key) = value
-            .get("assetRef")
-            .and_then(|a| a.get("key"))
-            .and_then(Value::as_str)
-            .filter(|k| !k.is_empty())
-            && let Some(mapped) = self.key_to_var.get(key)
-            && let Some(info) = self.variables.get(mapped)
-        {
-            return Some((mapped.clone(), info));
-        }
-        if let Some(guid) = guid_text(value) {
-            if let Some(info) = self.variables.get(&guid) {
-                return Some((guid, info));
+            if let Some(guid) = guid_text(value) {
+                if let Some(info) = self.variables.get(&guid) {
+                    return Some((guid, info));
+                }
+                if let Some(mapped) = self.key_to_var.get(&guid)
+                    && let Some(info) = self.variables.get(mapped)
+                {
+                    return Some((mapped.clone(), info));
+                }
             }
-            if let Some(mapped) = self.key_to_var.get(&guid)
-                && let Some(info) = self.variables.get(mapped)
-            {
-                return Some((mapped.clone(), info));
-            }
+            value = value.get("id")?;
         }
-        if let Some(inner) = value.get("id") {
-            return self.resolve_variable(inner);
-        }
-        None
     }
 
     fn resolve_collection(&self, set_val: Option<&Value>, set_key: Option<&str>) -> Option<String> {

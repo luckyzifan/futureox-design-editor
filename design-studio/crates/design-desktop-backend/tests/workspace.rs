@@ -50,6 +50,37 @@ async fn request(backend: Arc<Backend>, method: &str, params: Value) -> protocol
 }
 
 #[tokio::test]
+async fn history_cursor_keeps_descending_pages_and_skips_the_cursor_revision() {
+    let fixture = Fixture::new();
+    let store = WorkspaceStore::open(&fixture.db()).await.unwrap();
+    store.commit(&document(), None, "history-fixture").await.unwrap();
+    let mut connection = fixture.connection().await;
+    sqlx::query(
+        "WITH RECURSIVE sequence(revision) AS (
+           SELECT 2 UNION ALL SELECT revision + 1 FROM sequence WHERE revision < 2050
+         ) INSERT INTO revisions(document_id,revision,name,hash,snapshot,updated_at,deleted,encoding)
+         SELECT r.document_id,sequence.revision,r.name,r.hash,r.snapshot,r.updated_at,r.deleted,r.encoding
+         FROM revisions r CROSS JOIN sequence WHERE r.document_id=? AND r.revision=1",
+    ).bind(ID).execute(&mut connection).await.unwrap();
+    sqlx::query("UPDATE documents SET head_revision=2050 WHERE id=?")
+        .bind(ID).execute(&mut connection).await.unwrap();
+
+    let mut cursor = None;
+    let mut revisions = Vec::new();
+    for _ in 0..3 {
+        let result = store.revisions(ID, cursor).await.unwrap();
+        revisions.extend(result["revisions"].as_array().unwrap().iter().map(|row| row["revision"].as_i64().unwrap()));
+        cursor = result["nextBeforeRevision"].as_i64();
+        assert_eq!(result["hasMore"].as_bool(), Some(cursor.is_some()));
+        if cursor.is_none() { break; }
+    }
+    assert!(cursor.is_none());
+    assert_eq!(revisions, (1..=2050).rev().collect::<Vec<_>>());
+    let empty = store.revisions(ID, Some(1)).await.unwrap();
+    assert_eq!(empty["revisions"], json!([]));
+}
+
+#[tokio::test]
 async fn commit_restart_history_and_identical_retry_return_original_revision() {
     let f = Fixture::new();
     let store = WorkspaceStore::open(&f.db()).await.unwrap();

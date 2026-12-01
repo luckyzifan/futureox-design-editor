@@ -472,12 +472,16 @@ fn fill_sizes(
     gap: f64,
     outset: impl Fn(&str) -> f64,
 ) -> Vec<f64> {
+    let mut active = Vec::new();
     let mut sizes: Vec<_> = ids
         .iter()
-        .map(|id| {
+        .enumerate()
+        .map(|(index, id)| {
             let n = &nodes[id];
             if mode(&n.sizing_value(), axis) == SizeMode::Fill {
-                limits(n, axis, outset(id)).0
+                let (min, max) = limits(n, axis, outset(id));
+                active.push((index, max));
+                min
             } else {
                 metrics(n, outset(id))[axis + 2]
             }
@@ -485,28 +489,15 @@ fn fill_sizes(
         .collect();
     let mut remaining =
         available - gap * ids.len().saturating_sub(1) as f64 - sizes.iter().sum::<f64>();
-    let mut active: Vec<_> = ids
-        .iter()
-        .enumerate()
-        .filter(|(_, id)| mode(&nodes[*id].sizing_value(), axis) == SizeMode::Fill)
-        .map(|(i, _)| i)
-        .collect();
     while remaining > 1e-7 && !active.is_empty() {
         let share = remaining / active.len() as f64;
-        let mut next = Vec::new();
-        for i in active {
-            let max = limits(&nodes[&ids[i]], axis, outset(&ids[i])).1;
+        // Keep the original child and floating-point accumulation order.
+        active.retain(|&(i, max)| {
             let add = share.min((max - sizes[i]).max(0.));
             sizes[i] += add;
             remaining -= add;
-            if sizes[i] + 1e-7 < max {
-                next.push(i)
-            }
-        }
-        if next.is_empty() {
-            break;
-        }
-        active = next;
+            sizes[i] + 1e-7 < max
+        });
     }
     sizes
 }
@@ -773,7 +764,7 @@ fn grid_node_tracks(nodes: &mut crate::scene::DocumentNodes, id: &str, l: &Layou
         .cloned()
         .collect();
     let mut slots = Vec::new();
-    let mut occupied: Vec<Vec<bool>> = Vec::new();
+    let mut occupied: Vec<u64> = Vec::new();
     let mut cursor = 0;
     let mut work = 0;
     for child in ids {
@@ -790,20 +781,21 @@ fn grid_node_tracks(nodes: &mut crate::scene::DocumentNodes, id: &str, l: &Layou
             if row + rows > 4096 {
                 return Err("Grid row budget exceeded".into());
             }
-            while occupied.len() < row + rows {
-                occupied.push(vec![false; l.columns]);
+            if occupied.len() < row + rows {
+                occupied.resize(row + rows, 0);
             }
-            if col + span <= l.columns
-                && (row..row + rows).all(|r| (col..col + span).all(|c| !occupied[r][c]))
-            {
-                for line in &mut occupied[row..row + rows] {
-                    for cell in &mut line[col..col + span] {
-                        *cell = true;
+            // The admitted range is 1..=64 columns, including full-row spans.
+            if col + span <= l.columns {
+                let mask = (u64::MAX >> (64 - span)) << col;
+                let band = &mut occupied[row..row + rows];
+                if band.iter().all(|line| line & mask == 0) {
+                    for line in band {
+                        *line |= mask;
                     }
+                    slots.push((child, row, col, rows, span));
+                    cursor += span;
+                    break;
                 }
-                slots.push((child, row, col, rows, span));
-                cursor += span;
-                break;
             }
             cursor += 1;
         }
@@ -1205,13 +1197,14 @@ pub(crate) fn reflow_animated_stacks(doc: &mut Document, ids: &[String]) -> Resu
         }
         depth
     };
-    let mut ordered: Vec<&str> = ids
+    let mut ordered: Vec<_> = ids
         .iter()
         .map(String::as_str)
         .filter(|id| doc.nodes.contains_key(*id))
+        .map(|id| (std::cmp::Reverse(depth(id)), id))
         .collect();
-    ordered.sort_by(|a, b| depth(b).cmp(&depth(a)).then_with(|| a.cmp(b)));
-    for id in ordered {
+    ordered.sort_unstable();
+    for (_, id) in ordered {
         let Some(layout) = doc.nodes[id].layout.clone() else {
             continue;
         };
@@ -1938,6 +1931,15 @@ mod grid_tests {
         resolve(&mut doc, &Default::default()).unwrap();
         let (_, y2) = origin(&doc, "c2");
         assert!(y2 > 0., "c2 avoids the spanned area (y {y2})");
+    }
+
+    #[test]
+    fn full_width_grid_span_blocks_all_64_columns() {
+        let mut doc = grid_doc(64, 0., 8., &[(60., 60., 64, 2), (20., 20., 1, 1)]);
+        resolve(&mut doc, &Default::default()).unwrap();
+        let (x, y) = origin(&doc, "c1");
+        assert_eq!(x, 0.);
+        assert!(y > 60., "the second item must start after both occupied rows");
     }
 
     #[test]

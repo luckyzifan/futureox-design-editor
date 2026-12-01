@@ -206,6 +206,7 @@ impl Engine {
             let mut selection = RegionSelection {
                 doc,
                 selected,
+                selected_subtrees: Default::default(),
                 mask_groups,
                 found: BTreeSet::new(),
                 group_children: Vec::new(),
@@ -331,17 +332,24 @@ type ExportPlacement = (String, crate::math::Transform);
 struct RegionSelection<'a, 'id> {
     doc: &'a crate::scene::Document,
     selected: std::collections::BTreeSet<&'id str>,
+    selected_subtrees: std::collections::HashMap<&'a str, bool>,
     mask_groups: std::collections::HashSet<String>,
     found: std::collections::BTreeSet<String>,
     group_children: Vec<(String, Vec<String>)>,
     local_transforms: Vec<ExportPlacement>,
 }
 
-impl RegionSelection<'_, '_> {
-    fn contains_selected(&self, id: &str) -> bool {
-        let node = &self.doc.nodes[id];
-        self.selected.contains(node.repeat_origin.as_deref().unwrap_or(id))
-            || node.children.iter().any(|child| self.contains_selected(child))
+impl<'a> RegionSelection<'a, '_> {
+    fn contains_selected(&mut self, id: &'a str) -> bool {
+        if let Some(&contains) = self.selected_subtrees.get(id) {
+            return contains;
+        }
+        let doc = self.doc;
+        let node = &doc.nodes[id];
+        let contains = self.selected.contains(node.repeat_origin.as_deref().unwrap_or(id))
+            || node.children.iter().any(|child| self.contains_selected(child));
+        self.selected_subtrees.insert(id, contains);
+        contains
     }
 
     fn visit(&mut self, id: &str, parent: crate::math::Transform, inside: bool, roots: &mut Vec<ExportPlacement>) {

@@ -501,9 +501,31 @@ function receiptResultBound(before: DesignDocument, resolved: DesignDocument, ct
     jsonBytes(previousSelection) + CHANGE_SUMMARY_LIMITS.maxBytes + 4096
 }
 function canonicalJson(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`
-  if (value && typeof value === 'object') return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${canonicalJson((value as Record<string, unknown>)[key])}`).join(',')}}`
-  return JSON.stringify(value)
+  const chunks: string[] = []
+  const write = (item: unknown, undefinedText: string) => {
+    if (Array.isArray(item)) {
+      chunks.push('[')
+      for (let i = 0; i < item.length; i++) {
+        if (i) chunks.push(',')
+        write(item[i], '')
+      }
+      chunks.push(']')
+    } else if (item && typeof item === 'object') {
+      const keys = Object.keys(item).sort()
+      chunks.push('{')
+      for (let i = 0; i < keys.length; i++) {
+        if (i) chunks.push(',')
+        const key = keys[i]
+        chunks.push(JSON.stringify(key), ':')
+        write((item as Record<string, unknown>)[key], 'undefined')
+      }
+      chunks.push('}')
+    } else {
+      chunks.push(JSON.stringify(item) ?? undefinedText)
+    }
+  }
+  write(value, 'undefined')
+  return chunks.join('')
 }
 type MutationIdentity = Pick<CommittedEditReceipt, 'documentId' | 'session' | 'revision'>
 type MutationExecution = { result: Record<string, unknown>; identity: MutationIdentity }
