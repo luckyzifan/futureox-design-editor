@@ -16,9 +16,8 @@ try {
   const roots = new WorkspaceRoots({
     profileRoot: profile,
     dialog: { showMessageBox: async () => { facts.askedForWorkspace = true; return { response: 2 } } },
-    probe: async root => {
+    probe: async ({ recoveryDir, workspaceDb, catalogDb }) => {
       facts.step = 'launch_published_sidecar'
-      const { recoveryDir, workspaceDb, catalogDb } = roots.config(root)
       const sidecar = new Sidecar(path.join(resources, 'sidecar', 'futureox-design-desktop-backend.exe'), recoveryDir, { workspaceDb, catalogDb })
       try {
         for (const method of ['health', 'workspace.list', 'catalog.list']) {
@@ -28,6 +27,9 @@ try {
           else if (reply?.status === 'error') throw Object.assign(new Error(method), { code: reply.code })
           facts[method] = 'passed'
         }
+      } catch (error) {
+        facts.requestErrorCode = /^[A-Z_]{1,50}$/.test(error?.code) ? error.code : 'UNKNOWN'
+        throw error
       } finally { await sidecar.stop() }
     },
   })

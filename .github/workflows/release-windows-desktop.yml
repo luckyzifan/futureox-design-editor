@@ -7,6 +7,7 @@ on:
       - 'frontend/design-desktop/scripts/release-desktop-session.mjs'
       - 'frontend/design-desktop/scripts/release-windows-zip.mjs'
       - 'frontend/design-desktop/scripts/release-windows-startup-probe.mjs'
+      - 'frontend/design-desktop/scripts/release-windows-workspace-paths.mjs'
       - 'frontend/design-desktop/scripts/release-session-report.mjs'
       - 'frontend/design-desktop/scripts/release-package-resources.mjs'
       - 'frontend/design-desktop/test/release-session.test.mjs'
@@ -46,6 +47,29 @@ jobs:
           if ($hash -ne '921e1799445c31f9c521a63b825c0d2e69e0741b9e3d4d306fa2e920dcb0eaa1') { throw 'Unexpected published ZIP digest' }
           $verification = (Get-FileHash -Algorithm SHA256 (Join-Path $release release-verification.json)).Hash.ToLowerInvariant()
           if ($verification -ne 'fd7194488d35c53e7cc9911904b3ea2395dedc486e2041ba7bc0c7e572127c3e') { throw 'Unexpected published verification digest' }
+      - name: Compare workspace paths using the released native backend
+        shell: pwsh
+        timeout-minutes: 2
+        run: |
+          $release = Join-Path $env:RUNNER_TEMP published-futureox
+          $probe = Join-Path $env:RUNNER_TEMP futureox-native-paths
+          New-Item -Type Directory $probe | Out-Null
+          $entry = 'futureox-desgin-win32-x64/resources/sidecar/futureox-design-desktop-backend.exe'
+          tar -xf (Join-Path $release 'futureox-design-0.0.0.1-windows-x64.zip') -C $probe $entry
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $exe = Join-Path $probe $entry
+          $manifest = Get-Content -Raw (Join-Path $release release-verification.json) | ConvertFrom-Json
+          $expected = $manifest.packages.'win32-x64'.nativeSha256.'sidecar/futureox-design-desktop-backend.exe'
+          if ((Get-FileHash -Algorithm SHA256 $exe).Hash -ne $expected) { throw 'Published native backend digest mismatch' }
+          node frontend/design-desktop/scripts/release-windows-workspace-paths.mjs $exe $probe (Join-Path $probe native-paths.json)
+      - name: Retain the native path observations before the GUI run
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-native-workspace-paths
+          path: ${{ runner.temp }}/futureox-native-paths/native-paths.json
+          if-no-files-found: warn
+          retention-days: 7
       - name: Exercise the sandboxed Electron application
         shell: pwsh
         run: |
@@ -69,9 +93,11 @@ jobs:
           $process = [Diagnostics.Process]::Start($start)
           $stdout = $process.StandardOutput.ReadToEndAsync()
           $stderr = $process.StandardError.ReadToEndAsync()
-          $process.WaitForExit()
-          $null = $stdout.GetAwaiter().GetResult()
-          $null = $stderr.GetAwaiter().GetResult()
+          $finished = $process.WaitForExit(420000)
+          if (!$finished) { $process.Kill($true); $null = $process.WaitForExit(10000) }
+          # Detached Chromium children can inherit a pipe after their parent exits.
+          $null = $stdout.Wait(1000)
+          $null = $stderr.Wait(1000)
           $record = Join-Path $output session.json
           if (!(Test-Path $record)) { throw 'Desktop driver did not produce a session report' }
           $session = Get-Content -Raw $record | ConvertFrom-Json
@@ -107,5 +133,13 @@ jobs:
         with:
           name: windows-desktop-session
           path: ${{ runner.temp }}/futureox-windows-summary.json
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Retain the last private-profile startup checkpoint
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-desktop-startup
+          path: ${{ runner.temp }}/futureox-desktop-session/windows-progress.json
           if-no-files-found: ignore
           retention-days: 7

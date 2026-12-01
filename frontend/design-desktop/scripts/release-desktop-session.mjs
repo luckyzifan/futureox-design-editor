@@ -4,7 +4,7 @@
 import { createHash } from 'node:crypto'
 import { execFile, spawnSync } from 'node:child_process'
 import { chmod, copyFile, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
-import { existsSync, lstatSync, readdirSync, realpathSync, statSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
 import path from 'node:path'
@@ -290,10 +290,11 @@ async function isolatedWindowsWindow(electron, executable, profile, launch) {
       args: ['--core-cpu-only', '--desktop-isolated-profile'],
       env: { ...launchEnv(profile, launch), TMPDIR: temp, TMP: temp, TEMP: temp }, timeout: 25000 })
     facts.reachedMain = true
-    facts.privateProfile = await control.evaluate(({ app }, root) => {
+    let timer
+    facts.privateProfile = await Promise.race([control.evaluate(({ app }, root) => {
       const paths = process.getBuiltinModule('node:path')
       return app.getPath('userData').toLowerCase().startsWith(root.toLowerCase() + paths.sep)
-    }, temp)
+    }, temp), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Private profile probe deadline')), 5000) })]).finally(() => clearTimeout(timer))
     if (facts.privateProfile) {
       const page = await control.firstWindow({ timeout: 20000 })
       await page.waitForURL(/^design-app:/, { timeout: 15000, waitUntil: 'domcontentloaded' })
@@ -322,6 +323,7 @@ async function launchPackaged(electron, executable, profile, extraArgs, logs, la
     if (launch.windowsUserData) {
       const before = await windowsStartupFacts(app, launch.windowsUserData)
       launch.windowsFacts.before = before
+      launch.checkpoint?.()
       if (before.exactPrivateProfile === false) throw new Error('Installed Windows app did not select the requested private profile')
       if (before.exactPrivateProfile && before.browserWindowCount === 0) chooser = windowsWorkspacePrompt(app.process().pid)
     }
@@ -339,10 +341,15 @@ async function launchPackaged(electron, executable, profile, extraArgs, logs, la
     await page.waitForURL(/^design-app:/, { timeout: 90000, waitUntil: 'domcontentloaded' })
     return { app, page }
   } catch (error) {
-    if (launch.windowsUserData) launch.windowsFacts.after = await windowsStartupFacts(app, launch.windowsUserData)
+    if (launch.windowsUserData) {
+      launch.windowsFacts.after = await windowsStartupFacts(app, launch.windowsUserData)
+      if (chooser) launch.windowsFacts.chooser = await chooser
+      launch.checkpoint?.()
+    }
     await closeApp(app)
     if (launch.windowsUserData && !launch.windowsFacts.after?.browserWindowCount) {
       launch.windowsFacts.isolatedControl = await isolatedWindowsWindow(electron, executable, profile, launch)
+      launch.checkpoint?.()
     }
     throw error
   } finally {
@@ -750,6 +757,11 @@ async function main() {
     }
     if (zipInstall) {
       stage = 'probe_published_workspace_startup'
+      launchOptions.checkpoint = () => writeFileSync(path.join(output, 'windows-progress.json'), JSON.stringify({
+        phase: stage, windowsStartup: observation.windowsStartup, windowsWorkspaceProbe: observation.windowsWorkspaceProbe,
+        installedSha256: observation.install.installedSha256, sourceKind: observation.originalSource,
+      }))
+      launchOptions.checkpoint()
       const diagnosticDir = await mkdtemp(path.join(output, 'windows-root-probe-'))
       const probe = spawnSync(executable, [path.join(desktop,'scripts','release-windows-startup-probe.mjs'), resourcesRoot, diagnosticDir], {
         env: { ...launchEnv(profile, launchOptions), ELECTRON_RUN_AS_NODE: '1' }, encoding: 'utf8', timeout: 70000, windowsHide: true,
@@ -759,9 +771,10 @@ async function main() {
         const last = (probe.stdout || '').trim().split(/\r?\n/).at(-1)
         Object.assign(observation.windowsWorkspaceProbe, JSON.parse(last))
       } catch { /* The process exit code still records native execution of the probe. */ }
+      launchOptions.checkpoint()
     }
     stage = 'load_playwright'
-    launchOptions.onStage = value => { stage = value }
+    launchOptions.onStage = value => { stage = value; launchOptions.checkpoint?.() }
     const { _electron: electron } = requireClient('@playwright/test')
     let app
     let page
