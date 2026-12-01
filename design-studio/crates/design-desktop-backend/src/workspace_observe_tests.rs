@@ -345,11 +345,11 @@ async fn root_isolation_late_publication_and_failed_select_never_reuse_stale_dat
         oracle(&b, "", presence(1)).await["viewHash"],
         before["viewHash"]
     );
-    let old = a.list_entries(false).await.unwrap();
+    let old = a.list_entries(false, 10_000).await.unwrap();
     a.commit(&document("root A newer"), Some(1), "new")
         .await
         .unwrap();
-    let new = a.list_entries(false).await.unwrap();
+    let new = a.list_entries(false, 10_000).await.unwrap();
     let newer = a.observe_heads(new, "").unwrap();
     a.observe_heads(old, "").unwrap(); // Delayed old query publishes after the new one.
     assert_eq!(oracle(&a, &newer.0, presence(1)).await["changed"], false);

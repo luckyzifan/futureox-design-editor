@@ -1,0 +1,36 @@
+import { assertDocumentBytes } from './document-capacity'
+import { validateDocument } from './model'
+import type { ImportedDesign } from './import-svg'
+
+export type StructuredImportFormat = 'fd' | 'json' | 'svg' | 'svgz'
+
+/** Shared format admission for the owned import worker and the local fallback. */
+export async function importDesignBytes(bytes: Uint8Array, format: StructuredImportFormat, name: string,
+  mime: string, signal?: AbortSignal): Promise<ImportedDesign> {
+  signal?.throwIfAborted()
+  if (format === 'svg' || format === 'svgz') {
+    const compressed = format === 'svgz'
+    const expanded = compressed && bytes.length >= 18
+      ? new DataView(bytes.buffer, bytes.byteOffset + bytes.length - 4, 4).getUint32(0, true) : bytes.length
+    if (expanded > 8 * 1024 * 1024 || bytes.length > 8 * 1024 * 1024) {
+      if (!['', 'image/svg+xml', 'application/gzip', 'application/x-gzip'].includes(mime))
+        throw new Error('大型 SVG 文件 MIME 类型无效')
+      const { importSvgArtifact } = await import('./import-svg-artifact')
+      return importSvgArtifact(bytes, format, signal, name)
+    }
+    const { importSvg } = await import('./import-svg')
+    const { decodeSvgFileBytes } = await import('./export-options')
+    signal?.throwIfAborted()
+    const result = importSvg(decodeSvgFileBytes(bytes, compressed), name)
+    validateDocument(result.document)
+    return result
+  }
+  assertDocumentBytes(bytes.byteLength)
+  const binary = bytes[0] === 70 && bytes[1] === 88 && bytes[2] === 68 && bytes[3] === 75
+  let json: string
+  if (binary) {
+    const { forma_decode_json } = await import('./generated/design-kernel/design_kernel')
+    json = forma_decode_json(bytes)
+  } else json = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+  return { document: validateDocument(JSON.parse(json)), warnings: [] }
+}

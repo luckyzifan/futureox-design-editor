@@ -1,5 +1,8 @@
 import type { CanvasCamera } from './canvas-camera'
+import type { WorkspaceDocument } from './desktop'
+import { documentPreparationRuntime } from './document-preparation-identity'
 import { localRequest, localTransaction, type LocalStoredRecord } from './local-store'
+import { readStartupArtifact, writeStartupArtifact } from './startup-artifact-cache'
 
 /** One bounded, revision-checked display hint. It is never editor data or an
  * exact frame, and can be decoded before loading the WASM document codec. */
@@ -35,4 +38,23 @@ export async function writeStartupPreview(preview: StartupPreview) {
     if (id === preview.documentId && record?.revision === preview.revision)
       tx.objectStore('session').put(preview, 'startup-preview')
   })
+}
+
+function workspacePreviewKey(head: WorkspaceDocument) {
+  const runtime = documentPreparationRuntime()
+  if (!runtime || !head.cacheScope || !/^[0-9a-f]{64}$/.test(head.cacheScope) || !/^[0-9a-f]{64}$/.test(head.hash) || head.deleted) return
+  return `${head.cacheScope}/${head.id}/${runtime.build.sourceSha256}/${runtime.wasmSha256}/${runtime.fontSha256}`
+}
+
+export async function readDesktopWorkspacePreview(head: WorkspaceDocument): Promise<StartupPreview | undefined> {
+  const key = workspacePreviewKey(head)
+  if (!key) return
+  const preview = await readStartupArtifact('preview', key) as (StartupPreview & { hash: string }) | undefined
+  if (preview?.hash === head.hash && validStartupPreview(preview, head.id, head.revision)) return preview
+}
+
+export function writeDesktopWorkspacePreview(head: WorkspaceDocument, preview: StartupPreview) {
+  const key = workspacePreviewKey(head)
+  if (!key || !validStartupPreview(preview, head.id, head.revision)) return
+  return writeStartupArtifact('preview', key, { ...preview, hash: head.hash }, preview.image.size, head.revision)
 }

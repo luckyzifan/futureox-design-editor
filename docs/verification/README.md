@@ -11,6 +11,7 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
+- [2026-12-01 编辑器冷启动、文件导入和跨重启缓存](EDITOR_STARTUP_CACHE_20261201.zh-CN.md)
 - [2026-12-01 Figma 网格、项目回访、画布命中、WebGPU 瓦片与 SQLite 保存](FIGMA_EDITOR_PERFORMANCE_ROUND2_20261201.zh-CN.md)
 - [2026-12-01 可见范围准备与位姿帧复用](CANVAS_DEMAND_RETAINED_FRAMES_20261201.zh-CN.md)
 - [2026-12-01 绘制准备与文档算法复杂度优化](ALGORITHM_COMPLEXITY_OPTIMIZATIONS_20261201.zh-CN.md)

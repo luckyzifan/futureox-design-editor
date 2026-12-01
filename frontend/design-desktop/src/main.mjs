@@ -22,7 +22,7 @@ import { spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { readFile, writeFile, mkdir, realpath } from 'node:fs/promises'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   APP_URL,
   CSP,
@@ -627,8 +627,9 @@ function workspaceRevision(value, nullable = false) {
 function workspacePublic(result) {
   const { document, documentJson, ...metadata } = result
   const json = publishedDocumentJson({ document, documentJson })
-  return { status: 'ok', ...metadata, ...(json ? { documentJson: json } : {}) }
+  return { status: 'ok', ...metadata, cacheScope: workspaceCacheScope, ...(json ? { documentJson: json } : {}) }
 }
+let workspaceCacheScope
 // Selection is an opaque native capability. A complete process restart is the
 // storage boundary; no live renderer or callback ever sees a swapped backend.
 const rootAction = action => async value => {
@@ -694,9 +695,15 @@ register('live-new-window',async value=>{
   } finally { pendingPeerLaunches-- }
 })
 register('workspace-list', async (value) => {
-  const r = value === undefined ? {} : record(value, ['includeDeleted'])
+  const r = value === undefined ? {} : record(value, ['includeDeleted', 'limit'])
   if (r.includeDeleted !== undefined && typeof r.includeDeleted !== 'boolean') throw new Error('Invalid workspace filter')
+  if (r.limit !== undefined && (!Number.isSafeInteger(r.limit) || r.limit < 1 || r.limit > 10000)) throw new Error('Invalid workspace list limit')
   return { status: 'ok', ...await backend.request('workspace.list', r) }
+}, false)
+register('workspace-head', async (value) => {
+  const { id } = record(value, ['id'])
+  workspaceIdentity(id)
+  return workspacePublic(await backend.request('workspace.head', { id }))
 }, false)
 // Tab switches read an already-admitted workspace row. They must not take the
 // file-dialog/write gate, or an in-progress import/open reports BUSY and the
@@ -1343,12 +1350,17 @@ async function buildWindow() {
       const resource = await resourcePath(rendererRoot, request.url)
       const mime = MIME[path.extname(resource)]
       if (!mime) return new Response('Not found', { status: 404 })
-      return new Response(await readFile(resource), {
+      const bytes = await readFile(resource)
+      const asset = new URL(request.url)
+      const immutable = /^\/assets\/[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8,}\.(?:js|css|wasm|woff2?|ttf)$/.test(asset.pathname) ||
+        ['/kernel/design_kernel_bg.wasm', '/fonts/NotoSansSC.ttf'].includes(asset.pathname) && /^[0-9a-f]{64}$/.test(asset.searchParams.get('v') ?? '')
+      return new Response(bytes, {
         headers: {
           'Content-Type': mime,
+          'Content-Length': String(bytes.byteLength),
           'Content-Security-Policy': CSP,
           'X-Content-Type-Options': 'nosniff',
-          'Cache-Control': 'no-store',
+          'Cache-Control': immutable ? 'public, max-age=31536000, immutable' : 'no-store',
         },
       })
     } catch {
@@ -1890,26 +1902,24 @@ else {
         workspaceRoots.current = { kind: 'peer', rootPath: path.basename(workspaceRoot) === '.futureox-workspace' ? path.dirname(workspaceRoot) : workspaceRoot, storagePath: workspaceRoot }
       }
       const { recoveryDir, catalogDb, workspaceDb } = workspaceRoots.config(workspaceRoots.current)
+      workspaceCacheScope = createHash('sha256').update(workspaceDb).digest('hex')
       await mkdir(recoveryDir, { recursive: true, mode: 0o700 })
       let pluginStorageDb
       try { pluginStorageDb = path.join(await realpath(app.getPath('userData')), 'plugin-storage-v1.sqlite3') }
       catch { console.warn('Local plugin storage profile is unavailable') }
       backend = new Sidecar(executable, recoveryDir, { catalogDb, workspaceDb, pluginStorageDb, sqliteCodec })
-      let startupError
-      try {
-        const health = await backend.request('health')
+      const backendCheck = backend.request('health').then(health => {
         if (health.protocolVersion !== 1 || health.documentCapacity?.memoryBytes !== DOCUMENT_MEMORY_BYTES || health.documentTransferVersion !== 1)
           throw new Error('Backend protocol mismatch')
-      } catch (error) {
-        startupError = error
-      }
+      }).then(() => null, error => error)
       hostReady = true
-      await loadDeclaredPlugins()
       const constrainWindow = () => constrainWindowToDisplays(window, screen.getAllDisplays(), screen.getPrimaryDisplay())
       screen.on('display-removed', constrainWindow)
       screen.on('display-metrics-changed', constrainWindow)
       await createWindow()
+      if (!quitRequested) void loadDeclaredPlugins().catch(() => console.warn('Local plugin scan skipped'))
       reportPendingOverflow()
+      const startupError = await backendCheck
       if (startupError)
         await dialog.showMessageBox(window, {
           type: 'error',

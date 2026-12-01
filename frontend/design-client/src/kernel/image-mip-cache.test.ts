@@ -1,5 +1,8 @@
 import { expect, test, vi } from 'vitest'
 
+const moduleIdentity = vi.hoisted(() => vi.fn())
+vi.mock('./module', () => ({ kernelModuleResourceIdentity: moduleIdentity }))
+
 // The persistent cache module must degrade silently when storage or the wasm
 // asset is unavailable: keys turn undefined instead of keying unsafely.
 vi.stubGlobal('indexedDB', undefined)
@@ -19,12 +22,9 @@ test('readCachedImage and writeCachedImage never throw without indexedDB', async
 })
 
 test('keys bind variant and color settings distinctly', async () => {
-  // Re-import with a working fetch/crypto to exercise key construction.
-  vi.unstubAllGlobals()
-  const wasm = new Uint8Array(32)
-  vi.stubGlobal('fetch', vi.fn(() => Promise.resolve({ arrayBuffer: () => Promise.resolve(wasm.buffer) })))
-  vi.stubGlobal('crypto', { subtle: { digest: async (_a: string, b: BufferSource) => b } })
-  vi.resetModules()
+  const digest = vi.fn(async (_a: string, b: BufferSource) => b)
+  vi.stubGlobal('crypto', { subtle: { digest } })
+  moduleIdentity.mockReturnValue({ bundled: true, wasmSha256: 'a'.repeat(64) })
   const { imageCacheKey } = await import('./image-mip-cache')
   const a = await imageCacheKey('data:image/png;base64,AAA', 'byte', '')
   const b = await imageCacheKey('data:image/png;base64,AAA', 'linear', '')
@@ -32,4 +32,7 @@ test('keys bind variant and color settings distinctly', async () => {
   const d = await imageCacheKey('data:image/png;base64,BBB', 'byte', '')
   expect(a).toBeTruthy()
   expect(new Set([a, b, c, d]).size).toBe(4)
+  expect(a?.startsWith('a'.repeat(16))).toBe(true)
+  expect(fetch).not.toHaveBeenCalled()
+  expect(digest).toHaveBeenCalledTimes(3)
 })

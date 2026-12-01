@@ -42,7 +42,7 @@ import { LargeDocumentWorkspace, type SourceWorkspace } from './LargeDocumentWor
 import { SourceDocumentStatus } from './SourceDocumentStatus'
 import { SketchLibraryLocate } from './SketchLibraryLocate'
 import { sketchOpenBlock } from './sketch-library-locate'
-import { importSketchWithLibraries } from './import-file-worker'
+import { importSketchWithLibraries, preparedImportFormat } from './import-file-worker'
 import { SourcePageInspector } from './SourcePageInspector'
 import { nativeSketchCapabilities } from './native-sketch-capabilities'
 import { alignmentAvailability, alignSelection } from './alignment-availability'
@@ -158,7 +158,7 @@ import {
 } from './local-store'
 import { initializePicking } from './kernel/picking'
 import { warmFigCanvas } from './kernel/fig-canvas-warmup'
-import { figPreparationRuntime, isPreparedDocument, prepareDocument, prepareFigInWorker, type PreparedDocument } from './prepared-document'
+import { importPreparationRuntime, isPreparedDocument, prepareDesignInWorker, prepareDocument, type PreparedDocument } from './prepared-document'
 import { Canvas } from './Canvas'
 import { Layers } from './Layers'
 import { Inspector } from './Inspector'
@@ -471,15 +471,17 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         }
         return opened
       }
-      const runtime = mode === 'open' && desktopSession && /\.fig$/i.test(f.name) ? figPreparationRuntime() : undefined
-      if (runtime) {
-        const warm = showHome && !enteredCanvas.current ? warmFigCanvas(editor, request) : undefined
+      const format = mode === 'open' && desktopSession ? preparedImportFormat(f.name) : undefined
+      const runtime = format ? importPreparationRuntime() : undefined
+      if (format && runtime) {
+        const warm = format === 'fig' && showHome && !enteredCanvas.current ? warmFigCanvas(editor, request) : undefined
         let opened = false
         try {
-          const { prepared, warnings } = await importStep(request, () =>
-            prepareFigInWorker(f, runtime, request.signal, request.isCurrent, diagnostic))
+          const { prepared, warnings, saveConversion } = await importStep(request, () =>
+            prepareDesignInWorker(f, format, runtime, request.signal, request.isCurrent, diagnostic))
           warm?.bind(prepared.id)
           opened = await open(prepared, warnings)
+          if (opened && request.isLatest()) saveConversion?.()
         } finally { warm?.finish(opened) }
         return
       }
@@ -899,7 +901,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         if (!active) return
         await desktopSession.start(() => {
           if (active) setShowHome(false)
-        })
+        }, { deferLatest: true })
         if (active) setReady(true)
       }).catch((e) => {
         if (active) { setStartupError(`设计内核载入失败：${String(e)}`); const detail = String(e); editor.notify(`设计内核载入失败：${detail}`, { key: 'kernelStartupFailed', error: detail }) }
@@ -1897,7 +1899,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         } finally { request.finish(); setImporting(false) }
       }} />}
       {showHome && <LocalHome source={homeSource} ready={ready} startupError={startupError} importError={homeImportError} busy={switching || desktopStatus.busy}
-        currentName={s.doc.name} onResume={resumeEditor} onNew={() => switchDocument(blank())}
+        currentName={s.doc.name} onResume={resumeEditor}
+        onContinue={desktopSession?.canResumeLatestWorkspace ? id => desktopSession.resumeLatestWorkspace(id) : undefined}
+        onNew={() => switchDocument(blank())}
         chooseLayout={!!desktop && uiMode === 'figma'}
         onServerWorkspace={workspaceAvailable ? () => setShowCloudWorkspace(true) : undefined}
         onOpenFile={openLocalDesign} onSettings={() => {
