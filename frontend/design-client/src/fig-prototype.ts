@@ -293,6 +293,9 @@ export function assembleFigPrototype(doc: DesignDocument, records: Map<string, u
           const a = stack.pop()!
           if (a.thenActions) stack.push(...a.thenActions)
           if (a.elseActions) stack.push(...a.elseActions)
+          if (a.kind === 'media' || a.kind === 'set-visibility') {
+            schemaFloor = Math.max(schemaFloor, 38)
+          }
           if (a.kind === 'if' || a.expression !== undefined || a.thenActions !== undefined || a.elseActions !== undefined) {
             schemaFloor = Math.max(schemaFloor, 15)
           }
@@ -453,7 +456,7 @@ function playableAction(
   if (connection === 'SET_VARIABLE') return playableSetVariable(action, ctx, budget)
   if (connection === 'SET_VARIABLE_MODE') return playableSetVariableMode(action, ctx)
   if (connection === 'CONDITIONAL') return playableConditional(action, ctx, depth, budget)
-  if (connection === 'UPDATE_MEDIA_RUNTIME') return { reason: '媒体运行时动作暂不支持' }
+  if (connection === 'UPDATE_MEDIA_RUNTIME') return playableMediaRuntime(action, ctx)
   if (connection === 'OBJECT_ANIMATION' || connection === 'UPDATE_ANIMATION_TIMELINE_STATE') {
     return { reason: '时间轴动画动作暂不支持' }
   }
@@ -487,6 +490,68 @@ function playableAction(
     }
   }
   return { action: mapped }
+}
+
+function playableMediaRuntime(
+  action: Record<string, unknown>,
+  ctx: MapContext,
+): { action: PrototypeAction } | { reason: string } {
+  const rawCmd = stringOf(action.mediaAction) ?? ''
+  const mediaActionMap: Record<string, PrototypeAction['mediaAction']> = {
+    PLAY: 'play',
+    play: 'play',
+    PAUSE: 'pause',
+    pause: 'pause',
+    TOGGLE_PLAY_PAUSE: 'toggle',
+    toggle: 'toggle',
+    STOP: 'stop',
+    stop: 'stop',
+    MUTE: 'mute',
+    mute: 'mute',
+    UNMUTE: 'unmute',
+    unmute: 'unmute',
+    TOGGLE_MUTE_UNMUTE: 'toggle-mute',
+    'toggle-mute': 'toggle-mute',
+    SKIP_FORWARD: 'forward',
+    forward: 'forward',
+    SKIP_BACKWARD: 'rewind',
+    rewind: 'rewind',
+    SKIP_TO: 'seek',
+    seek: 'seek',
+  }
+  const mediaAction = rawCmd ? mediaActionMap[rawCmd] : undefined
+  if (rawCmd && !mediaAction) return { reason: '媒体运行时动作暂不支持' }
+  const destRef = action.transitionNodeID ?? action.destinationId ?? action.destinationID ?? action.targetNodeId
+  let target: string | undefined
+  if (destRef !== undefined && destRef !== null) {
+    const g = objectOf(destRef)
+    const isNullGuid = g && g.sessionID === 4294967295 && g.localID === 4294967295
+    if (!isNullGuid) {
+      target = ctx.resolve(destRef)
+      if (!target) return { reason: '目标节点不存在' }
+    }
+  }
+  const validSec = (v: unknown): number | undefined | null => {
+    if (v === undefined || v === null) return undefined
+    const n = numberOf(v)
+    if (n === undefined || n < 0 || n > 1e6) return null
+    return n
+  }
+  const mediaSkipByAmount = validSec(action.mediaSkipByAmount ?? action.amountToSkip)
+  const mediaSkipToTime = validSec(action.mediaSkipToTime ?? action.newTimestamp)
+  if (mediaSkipByAmount === null || mediaSkipToTime === null) return { reason: '媒体时间参数超出范围' }
+  if (!mediaAction && mediaSkipByAmount === undefined && mediaSkipToTime === undefined) {
+    return { reason: '媒体运行时动作暂不支持' }
+  }
+  return {
+    action: {
+      kind: 'media',
+      ...(target ? { target } : {}),
+      ...(mediaAction ? { mediaAction } : {}),
+      ...(mediaSkipByAmount !== undefined ? { mediaSkipByAmount } : {}),
+      ...(mediaSkipToTime !== undefined ? { mediaSkipToTime } : {}),
+    },
+  }
 }
 
 function playableSetVariable(

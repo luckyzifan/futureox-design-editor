@@ -1,0 +1,567 @@
+// @ts-expect-error jsdom is a test-only dependency
+import { JSDOM } from 'jsdom'
+import React, { act } from 'react'
+import { createRoot } from 'react-dom/client'
+import { expect, test, vi } from 'vitest'
+
+const bootstrap = await vi.hoisted(async () => {
+  // @ts-expect-error jsdom is a test-only dependency
+  const { JSDOM: HoistedJsdom } = await import('jsdom')
+  const dom = new HoistedJsdom('<!doctype html><html><body></body></html>')
+  for (const name of ['window', 'document', 'navigator'] as const) {
+    vi.stubGlobal(name, name === 'window' ? dom.window : dom.window[name])
+  }
+  return dom
+})
+bootstrap.window.close()
+
+vi.mock('./kernel/Surface', () => ({
+  KernelSurface(props: { document: DesignDocument; pageId: string }) {
+    return React.createElement('div', {
+      'data-testid': 'surface-boundary',
+      'data-page-id': props.pageId,
+    })
+  },
+}))
+import { Editor } from './engine'
+import {
+  blank,
+  defaultSizing,
+  formatGridTrackTemplate,
+  node,
+  paint,
+  parseGridTrackTemplate,
+  validateDocument,
+  type DesignDocument,
+} from './model'
+import { emptySystem } from './design-system'
+import {
+  endPrototypeMaintainedTrigger,
+  initialPrototype,
+  prototypeDocument,
+  prototypeEvent,
+} from './prototype'
+import { validatePrototype } from './automation/interactions'
+import { PrototypePlayer } from './PrototypePlayer'
+import { LayoutPanel } from './LayoutPanel'
+import { SketchDataDialog } from './SketchDataDialog'
+import {
+  countBoundSketchDataNodes,
+  parseJsonDataset,
+  parseTxtDataset,
+  populateSketchData,
+  registerSketchDataset,
+  refreshSketchData,
+  resetUserSketchDatasetsForTests,
+} from './sketch-data'
+import { importFig } from './import-fig'
+import { initializePicking, kernelLayout } from './kernel/picking'
+import { encodeDocumentBinary, decodeDocumentBinary } from './kernel/binfmt'
+import { export_fig_json } from './generated/design-kernel/design_kernel'
+
+function withJsdom(run: (dom: JSDOM) => Promise<void>) {
+  const dom = new JSDOM('<html><body><div id="root"></div></body></html>', { url: 'https://design.invalid' })
+  ;(dom.window as any).matchMedia = (query: string) => ({
+    matches: false,
+    media: query,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  })
+  const keys = ['window', 'document', 'navigator', 'HTMLElement', 'HTMLVideoElement', 'HTMLMediaElement', 'HTMLInputElement', 'HTMLSelectElement', 'Node', 'Event', 'KeyboardEvent', 'MouseEvent'] as const
+  for (const name of keys) {
+    vi.stubGlobal(name, name === 'window' ? dom.window : (dom.window as any)[name])
+  }
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  return run(dom).finally(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+    dom.window.close()
+  })
+}
+
+test('1. Non-uniform Grid auto-layout tracks (120px 1fr 2fr, 60px hug 1fr) and explicit cell placement resolve exact WASM geometry and edit cleanly in LayoutPanel', async () => {
+  await initializePicking()
+  expect(parseGridTrackTemplate('120px 1fr 2fr')).toEqual([
+    { mode: 'fixed', value: 120 },
+    { mode: 'flex', value: 1 },
+    { mode: 'flex', value: 2 },
+  ])
+  expect(formatGridTrackTemplate([
+    { mode: 'fixed', value: 60 },
+    { mode: 'hug' },
+    { mode: 'flex', value: 1 },
+  ])).toBe('60px hug 1fr')
+
+  const doc = blank()
+  doc.schemaVersion = 38
+  const grid = node('frame', 0, 0, 520, 320)
+  grid.name = 'Heterogeneous Grid'
+  grid.layout = {
+    mode: 'grid',
+    columns: 3,
+    gap: 10,
+    lineGap: 10,
+    padding: [10, 10, 10, 10],
+    align: 'stretch',
+    justify: 'start',
+    wrap: false,
+    fillRows: false,
+    gridColumns: parseGridTrackTemplate('120px 1fr 2fr')!,
+    gridRows: parseGridTrackTemplate('60px hug 1fr')!,
+  }
+
+  const sidebar = node('rectangle', 0, 0, 50, 50)
+  sidebar.name = 'Sidebar'
+  sidebar.sizing = { ...defaultSizing(), width: 'fill', height: 'fill', columnStart: 1, rowStart: 1, rowSpan: 3 }
+
+  const header = node('rectangle', 0, 0, 80, 44)
+  header.name = 'Header'
+  header.sizing = { ...defaultSizing(), width: 'fill', height: 'fill', columnStart: 2, rowStart: 1, columnSpan: 2 }
+
+  const hugCard = node('rectangle', 0, 0, 90, 90)
+  hugCard.name = 'Intrinsic Card'
+  hugCard.sizing = { ...defaultSizing(), width: 'fill', height: 'fixed', columnStart: 2, rowStart: 2 }
+
+  const mainPanel = node('rectangle', 0, 0, 100, 100)
+  mainPanel.name = 'Main Panel'
+  mainPanel.sizing = { ...defaultSizing(), width: 'fill', height: 'fill', columnStart: 3, rowStart: 2, rowSpan: 2 }
+
+  grid.children = [sidebar.id, header.id, hugCard.id, mainPanel.id]
+  for (const item of [grid, sidebar, header, hugCard, mainPanel]) doc.nodes[item.id] = item
+  doc.pages[0].children = [grid.id]
+
+  validateDocument(doc)
+  const resolved = kernelLayout(doc)
+  // Inner width = 520 - 20 = 500; gaps = 20 => available = 480; fixed 120 => 360 split 1:2 => [120, 120, 240]
+  // Inner height = 320 - 20 = 300; gaps = 20 => available = 280; fixed 60 + hug 90 = 150 => flex 1fr = 130 => [60, 90, 130]
+  const box = (id: string) => {
+    const n = resolved.nodes[id]
+    return { x: n.transform[4], y: n.transform[5], width: n.width, height: n.height }
+  }
+  expect(box(sidebar.id)).toEqual({ x: 10, y: 10, width: 120, height: 300 })
+  expect(box(header.id)).toEqual({ x: 140, y: 10, width: 370, height: 60 })
+  expect(box(hugCard.id)).toEqual({ x: 140, y: 80, width: 120, height: 90 })
+  expect(box(mainPanel.id)).toEqual({ x: 270, y: 80, width: 240, height: 230 })
+
+  await withJsdom(async () => {
+    const editor = new Editor(doc)
+    editor.select([grid.id])
+    const root = createRoot(document.getElementById('root')!)
+    try {
+      await act(async () => root.render(<LayoutPanel editor={editor} node={editor.state.doc.nodes[grid.id]} ids={[grid.id]} />))
+      const colInput = document.querySelector<HTMLInputElement>('input[aria-label="列轨道模板"]')!
+      expect(colInput.value).toBe('120px 1fr 2fr')
+      await act(async () => {
+        colInput.focus()
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!
+        setter.call(colInput, '100px 1fr 3fr')
+        colInput.dispatchEvent(new Event('input', { bubbles: true }))
+        colInput.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+      await act(async () => {
+        colInput.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      })
+      expect(editor.state.doc.nodes[grid.id].layout?.gridColumns).toEqual([
+        { mode: 'fixed', value: 100 },
+        { mode: 'flex', value: 1 },
+        { mode: 'flex', value: 3 },
+      ])
+      editor.undo()
+      expect(editor.state.doc.nodes[grid.id].layout?.gridColumns?.[0]).toEqual({ mode: 'fixed', value: 120 })
+      editor.redo()
+      expect(editor.state.doc.nodes[grid.id].layout?.gridColumns?.[0]).toEqual({ mode: 'fixed', value: 100 })
+    } finally {
+      await act(async () => root.unmount())
+      editor.dispose()
+    }
+  })
+})
+
+test('2. Prototype media playback, transitionResetInteractiveComponents state reset, and Sketch set-visibility actions execute in PrototypeState and PrototypePlayer', async () => {
+  await initializePicking()
+  const doc = blank()
+  doc.schemaVersion = 38
+  doc.designSystem = emptySystem()
+  doc.designSystem.collections.c = { name: 'UI', modes: ['m'], defaultMode: 'm' }
+
+  const frameA = node('frame', 0, 0, 400, 300)
+  frameA.name = 'Screen A'
+  const frameB = node('frame', 500, 0, 400, 300)
+  frameB.name = 'Screen B'
+
+  const videoLayer = node('rectangle', 20, 20, 200, 120)
+  videoLayer.name = 'Hero Video'
+  const videoPaint = paint('#000000', 'image')
+  // Minimal valid 1x1 PNG poster + valid ISO BMFF MP4 ftyp header
+  const mp4Uri = 'data:video/mp4;base64,AAAAEGZ0eXBpc29tAAAAAA=='
+  videoPaint.image = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=='
+  videoPaint.video = mp4Uri
+  videoLayer.fills = [videoPaint]
+
+  const badge = node('rectangle', 20, 160, 100, 40)
+  badge.name = 'Status Badge'
+  badge.visible = true
+
+  // Variant set + instance on Screen A to verify transitionResetInteractiveComponents
+  const variantSet = node('frame', 0, 400, 240, 80)
+  variantSet.name = 'ToggleSet'
+  variantSet.componentSet = true
+  const compDefault = node('frame', 10, 10, 80, 32)
+  compDefault.name = 'State=Default'
+  compDefault.component = { variants: { State: 'Default' }, properties: {} }
+  const compActive = node('frame', 110, 10, 80, 32)
+  compActive.name = 'State=Active'
+  compActive.component = { variants: { State: 'Active' }, properties: {} }
+  variantSet.children = [compDefault.id, compActive.id]
+
+  const inst = node('frame', 140, 160, 80, 32)
+  inst.name = 'Toggle Instance'
+  inst.children = []
+  inst.instance = { componentId: compDefault.id, overrides: {}, propertyValues: {} }
+
+  const playBtn = node('rectangle', 240, 20, 60, 32)
+  playBtn.name = 'Play Seek'
+  const visBtn = node('rectangle', 240, 64, 60, 32)
+  visBtn.name = 'Toggle Badge'
+  const hoverBtn = node('rectangle', 240, 108, 60, 32)
+  hoverBtn.name = 'Hover Hide'
+  const navResetBtn = node('rectangle', 240, 152, 60, 32)
+  navResetBtn.name = 'Go B With Reset'
+
+  frameA.children = [videoLayer.id, badge.id, inst.id, playBtn.id, visBtn.id, hoverBtn.id, navResetBtn.id]
+  for (const item of [frameA, frameB, videoLayer, badge, variantSet, compDefault, compActive, inst, playBtn, visBtn, hoverBtn, navResetBtn]) {
+    doc.nodes[item.id] = item
+  }
+  doc.pages[0].children = [frameA.id, frameB.id, variantSet.id]
+
+  doc.prototype = {
+    startNode: frameA.id,
+    interactions: {
+      [playBtn.id]: [{
+        trigger: 'click',
+        actions: [
+          { kind: 'media', target: videoLayer.id, mediaAction: 'play' },
+          { kind: 'media', target: videoLayer.id, mediaAction: 'seek', mediaSkipToTime: 12.5 },
+          { kind: 'media', target: videoLayer.id, mediaAction: 'forward', mediaSkipByAmount: 2.5 },
+        ],
+      }],
+      [inst.id]: [{
+        trigger: 'click',
+        actions: [{ kind: 'change-to', target: compActive.id, transitionStyle: 'none' }],
+      }],
+      [visBtn.id]: [{
+        trigger: 'click',
+        actions: [{ kind: 'set-visibility', target: badge.id, value: 'toggle' }],
+      }],
+      [hoverBtn.id]: [{
+        trigger: 'while-hovering',
+        actions: [{ kind: 'set-visibility', target: badge.id, value: 'hide' }],
+      }],
+      [navResetBtn.id]: [{
+        trigger: 'click',
+        actions: [{
+          kind: 'navigate',
+          target: frameB.id,
+          transitionStyle: 'dissolve',
+          transitionResetInteractiveComponents: true,
+        }],
+      }],
+    },
+  }
+
+  validateDocument(doc)
+  expect(validatePrototype(doc, doc.prototype)).toEqual(doc.prototype)
+
+  let state = initialPrototype(doc, frameA.id)
+  state = prototypeEvent(doc, state, playBtn.id, 'click')
+  expect(state.mediaRuntime?.[videoLayer.id]).toMatchObject({
+    playing: true,
+    currentTime: 15,
+    muted: false,
+  })
+
+  state = prototypeEvent(doc, state, inst.id, 'click')
+  expect(state.instanceStates?.[inst.id]).toBe(compActive.id)
+
+  // Sketch-style one-click visibility toggle
+  state = prototypeEvent(doc, state, visBtn.id, 'click')
+  expect(state.layerVisibility?.[badge.id]).toBe(false)
+  expect(prototypeDocument(doc, state).nodes[badge.id].visible).toBe(false)
+  state = prototypeEvent(doc, state, visBtn.id, 'click')
+  expect(state.layerVisibility?.[badge.id]).toBe(true)
+
+  // while-hovering auto-reverts visibility on pointer leave
+  state = prototypeEvent(doc, state, hoverBtn.id, 'while-hovering')
+  expect(state.layerVisibility?.[badge.id]).toBe(false)
+  state = endPrototypeMaintainedTrigger(doc, state, hoverBtn.id, 'while-hovering')
+  expect(state.layerVisibility?.[badge.id]).toBe(true)
+
+  // Hide badge again, then navigate with transitionResetInteractiveComponents: true
+  state = prototypeEvent(doc, state, visBtn.id, 'click')
+  expect(state.layerVisibility?.[badge.id]).toBe(false)
+  state = prototypeEvent(doc, state, navResetBtn.id, 'click')
+  expect(state.current).toBe(frameB.id)
+  expect(state.instanceStates?.[inst.id]).toBeUndefined()
+  expect(state.layerVisibility?.[badge.id]).toBeUndefined()
+  expect(state.mediaRuntime?.[videoLayer.id]).toBeUndefined()
+
+  // Verify PrototypePlayer mounts <video data-testid="prototype-video-..."> for real video layers
+  await withJsdom(async () => {
+    const playSpy = vi.fn(() => Promise.resolve())
+    const pauseSpy = vi.fn()
+    Object.defineProperty(window.HTMLMediaElement.prototype, 'play', { configurable: true, value: playSpy })
+    Object.defineProperty(window.HTMLMediaElement.prototype, 'pause', { configurable: true, value: pauseSpy })
+    const root = createRoot(document.getElementById('root')!)
+    try {
+      await act(async () => root.render(<PrototypePlayer document={doc} startNode={frameA.id} onClose={() => {}} />))
+      const videoEl = await vi.waitFor(() => {
+        const found = document.querySelector<HTMLVideoElement>(`[data-testid="prototype-video-${videoLayer.id}"]`)
+        expect(found).toBeTruthy()
+        return found!
+      })
+      expect(videoEl.getAttribute('src')).toBe(mp4Uri)
+      const hotspot = document.querySelector<HTMLButtonElement>('button[aria-label="Play Seek"]')!
+      expect(hotspot).toBeTruthy()
+      await act(async () => hotspot.click())
+      expect(playSpy).toHaveBeenCalled()
+      expect(videoEl.getAttribute('data-playing')).toBe('true')
+      expect(videoEl.getAttribute('data-current-time')).toBe('15')
+    } finally {
+      await act(async () => root.unmount())
+    }
+  })
+})
+
+test('3. Sketch Data mounts local TXT/JSON datasets offline, populates text/images/component instances sequentially & randomly, refreshes, and roundtrips .fd binary + Undo/Redo', async () => {
+  await initializePicking()
+  resetUserSketchDatasetsForTests()
+
+  const doc = blank()
+  const card = node('frame', 0, 0, 320, 200)
+  const titleA = node('text', 16, 16, 120, 24)
+  titleA.text = 'Placeholder 1'
+  const titleB = node('text', 16, 52, 120, 24)
+  titleB.text = 'Placeholder 2'
+  const avatar = node('ellipse', 180, 16, 48, 48)
+
+  const masterText = node('text', 8, 8, 120, 24)
+  masterText.text = 'Default Role'
+  masterText.componentKey = 'role-text-key'
+  const master = node('frame', 400, 0, 140, 48)
+  master.name = 'MemberBadge'
+  master.component = {
+    variants: {},
+    properties: {
+      roleLabel: {
+        name: 'Role',
+        kind: 'text',
+        targetKey: 'role-text-key',
+        defaultValue: 'Default Role',
+      },
+    },
+  }
+  master.children = [masterText.id]
+
+  const badgeInst = node('frame', 16, 96, 140, 48)
+  badgeInst.name = 'MemberBadge Instance'
+  badgeInst.children = []
+  badgeInst.instance = {
+    componentId: master.id,
+    overrides: {},
+    propertyValues: {},
+  }
+
+  card.children = [titleA.id, titleB.id, avatar.id, badgeInst.id]
+  for (const item of [card, titleA, titleB, avatar, master, masterText, badgeInst]) doc.nodes[item.id] = item
+  doc.pages[0].children = [card.id, master.id]
+
+  const editor = new Editor(doc)
+  try {
+    const customTxt = registerSketchDataset(parseTxtDataset('Product Cities', 'Hangzhou\nShanghai\nShenzhen'))
+    const customJson = registerSketchDataset(parseJsonDataset('Team JSON', JSON.stringify([
+      { member: 'Lin Wei', title: 'Kernel Architect' },
+      { member: 'Zhou Min', title: 'Design Engineer' },
+    ])))
+    expect(customJson.fields).toEqual(['member', 'title'])
+
+    const textRes = populateSketchData(editor, {
+      datasetId: customTxt.id,
+      targetIds: [titleA.id, titleB.id],
+      order: 'sequential',
+      seed: 42,
+    })
+    expect(textRes.populated).toBe(2)
+
+    const imgRes = populateSketchData(editor, {
+      datasetId: 'builtin-avatars',
+      targetIds: [avatar.id],
+      order: 'sequential',
+      seed: 42,
+    })
+    expect(imgRes.populated).toBe(1)
+
+    const instRes = populateSketchData(editor, {
+      datasetId: customJson.id,
+      targetIds: [badgeInst.id],
+      field: 'title',
+      order: 'sequential',
+      seed: 42,
+    })
+    expect(instRes.populated).toBe(1)
+
+    expect(editor.state.doc.nodes[titleA.id].text).toBe('Hangzhou')
+    expect(editor.state.doc.nodes[titleB.id].text).toBe('Shanghai')
+    const avatarImageFill = editor.state.doc.nodes[avatar.id].fills.find(f => f.kind === 'image')
+    expect(avatarImageFill?.image?.startsWith('data:image/png;base64,')).toBe(true)
+    expect(editor.state.doc.nodes[badgeInst.id].instance?.propertyValues.roleLabel).toBe('Kernel Architect')
+    expect(countBoundSketchDataNodes(editor.state.doc)).toBe(4)
+
+    // Verify .fd binary roundtrip preserves org.futureox/sketch-data bindings
+    const encodedFd = encodeDocumentBinary(editor.state.doc)
+    const decodedFd = validateDocument(decodeDocumentBinary(encodedFd))
+    expect(countBoundSketchDataNodes(decodedFd)).toBe(4)
+
+    // One-click refresh advances bound nodes
+    const refreshed = refreshSketchData(editor, undefined, 99)
+    expect(refreshed.refreshed).toBe(4)
+    expect(['Hangzhou', 'Shanghai', 'Shenzhen']).toContain(editor.state.doc.nodes[titleA.id].text)
+
+    // Atomic undo restores pre-refresh values
+    editor.undo()
+    expect(editor.state.doc.nodes[titleA.id].text).toBe('Hangzhou')
+    expect(editor.state.doc.nodes[badgeInst.id].instance?.propertyValues.roleLabel).toBe('Kernel Architect')
+  } finally {
+    editor.dispose()
+    resetUserSketchDatasetsForTests()
+  }
+
+  // Also verify SketchDataDialog mounts cleanly without network calls
+  await withJsdom(async () => {
+    const fetchSpy = vi.fn()
+    vi.stubGlobal('fetch', fetchSpy)
+    const uiEditor = new Editor(doc)
+    uiEditor.select([titleA.id])
+    const root = createRoot(document.getElementById('root')!)
+    try {
+      await act(async () => root.render(<SketchDataDialog editor={uiEditor} onClose={() => {}} />))
+      const dialog = document.querySelector('[data-testid="sketch-data-dialog"]')
+      expect(dialog).toBeTruthy()
+      expect(fetchSpy).not.toHaveBeenCalled()
+    } finally {
+      await act(async () => root.unmount())
+      uiEditor.dispose()
+    }
+  })
+})
+
+test('4. Authored Futureox document exports directly to native .fig archive via WASM export_fig_json and roundtrips cleanly through TypeScript importFig', async () => {
+  await initializePicking()
+  const doc = blank()
+  doc.name = 'Authored Native Fig Export'
+  doc.schemaVersion = 38
+  doc.designSystem = emptySystem()
+  doc.designSystem.collections.theme = { name: 'Theme', modes: ['Light', 'Dark'], defaultMode: 'Light' }
+  doc.designSystem.variables.brandBg = {
+    name: 'brand/bg',
+    collection: 'theme',
+    kind: 'color',
+    values: { Light: '#2563eb', Dark: '#1e40af' },
+  }
+
+  const gridFrame = node('frame', 40, 40, 480, 320)
+  gridFrame.name = 'Dashboard Grid'
+  gridFrame.layout = {
+    mode: 'grid',
+    columns: 2,
+    gap: 16,
+    lineGap: 16,
+    padding: [16, 16, 16, 16],
+    align: 'stretch',
+    justify: 'start',
+    wrap: false,
+    fillRows: false,
+    gridColumns: [{ mode: 'fixed', value: 140 }, { mode: 'flex', value: 1 }],
+    gridRows: [{ mode: 'fixed', value: 80 }, { mode: 'flex', value: 1 }],
+  }
+
+  const navCell = node('rectangle', 0, 0, 140, 80)
+  navCell.name = 'Nav Cell'
+  navCell.bindings = { 'fills.0.color': 'brandBg' }
+  navCell.sizing = { ...defaultSizing(), width: 'fill', height: 'fill', columnStart: 1, rowStart: 1, rowSpan: 2 }
+
+  const titleNode = node('text', 0, 0, 260, 40)
+  titleNode.name = 'Heading'
+  titleNode.text = 'Native FIG Export'
+  titleNode.sizing = { ...defaultSizing(), width: 'fill', height: 'fixed', columnStart: 2, rowStart: 1 }
+
+  const compLabel = node('text', 12, 10, 96, 24)
+  compLabel.text = 'Submit'
+  compLabel.componentKey = 'submit-label'
+  const comp = node('frame', 600, 40, 120, 44)
+  comp.name = 'PrimaryButton'
+  comp.component = { variants: {}, properties: {} }
+  comp.children = [compLabel.id]
+
+  const inst = node('frame', 0, 0, 120, 44)
+  inst.name = 'Submit Instance'
+  inst.children = []
+  inst.instance = { componentId: comp.id, overrides: {}, propertyValues: {} }
+  inst.sizing = { ...defaultSizing(), width: 'fixed', height: 'fixed', columnStart: 2, rowStart: 2 }
+
+  const secondFrame = node('frame', 40, 420, 480, 320)
+  secondFrame.name = 'Confirmation Screen'
+
+  gridFrame.children = [navCell.id, titleNode.id, inst.id]
+  for (const item of [gridFrame, navCell, titleNode, comp, compLabel, inst, secondFrame]) doc.nodes[item.id] = item
+  doc.pages[0].children = [gridFrame.id, comp.id, secondFrame.id]
+  doc.prototype = {
+    startNode: gridFrame.id,
+    flows: [{ id: 'main-flow', name: 'Checkout', startNode: gridFrame.id }],
+    interactions: {
+      [inst.id]: [{
+        trigger: 'click',
+        actions: [{
+          kind: 'navigate',
+          target: secondFrame.id,
+          transitionStyle: 'dissolve',
+          durationMs: 250,
+          transitionResetInteractiveComponents: true,
+        }],
+      }],
+    },
+  }
+
+  validateDocument(doc)
+  const figBytes = export_fig_json(JSON.stringify(doc))
+  expect(figBytes.byteLength).toBeGreaterThan(256)
+  // ZIP local file header magic PK\x03\x04
+  expect(Array.from(figBytes.slice(0, 4))).toEqual([0x50, 0x4b, 0x03, 0x04])
+
+  const reimported = importFig(figBytes, 'Roundtripped Authored Fig')
+  validateDocument(reimported.document)
+
+  const importedNodes = Object.values(reimported.document.nodes)
+  const importedGrid = importedNodes.find(item => item.name === 'Dashboard Grid')!
+  expect(importedGrid).toBeDefined()
+  expect(importedGrid.layout?.mode).toBe('grid')
+  expect(importedGrid.layout?.gridColumns).toEqual([
+    { mode: 'fixed', value: 140 },
+    { mode: 'flex', value: 1 },
+  ])
+  expect(importedGrid.layout?.gridRows).toEqual([
+    { mode: 'fixed', value: 80 },
+    { mode: 'flex', value: 1 },
+  ])
+
+  const importedInst = importedNodes.find(item => item.name === 'Submit Instance')!
+  expect(importedInst?.instance).toBeDefined()
+  expect(importedInst.sizing?.columnStart).toBe(2)
+  expect(importedInst.sizing?.rowStart).toBe(2)
+
+  const importedHeading = importedNodes.find(item => item.name === 'Heading')!
+  expect(importedHeading?.text).toBe('Native FIG Export')
+
+  expect(Object.values(reimported.document.designSystem?.variables ?? {}).some(v => v.name === 'brand/bg')).toBe(true)
+  const importedInteractions = Object.values(reimported.document.prototype?.interactions ?? {}).flat()
+  expect(importedInteractions.some(ev => ev.actions.some(a => a.kind === 'navigate' && a.transitionResetInteractiveComponents === true))).toBe(true)
+})

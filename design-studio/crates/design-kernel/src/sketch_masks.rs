@@ -138,6 +138,12 @@ fn coverage(
     node.mask = root || original.mask;
     node.mask_type = None;
     node.mask_chain = None;
+    node.boolean_operation = None;
+    node.component = None;
+    node.component_set = false;
+    node.component_key = None;
+    node.instance = None;
+    node.instance_origin = None;
     node.visible |= root;
     node.children.clear();
     for child in children {

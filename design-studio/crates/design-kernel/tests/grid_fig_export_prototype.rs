@@ -1,0 +1,653 @@
+use futureox_design_kernel::{
+    components::{Component, Instance, Property, PropertyKind},
+    facet::sample_node,
+    fig,
+    font::{FontResource, Fonts, TextCase, TextRun, TextStyle},
+    interop,
+    layout::{self, Flow, GridTrack, Layout, SizeMode, Sizing},
+    math::Transform,
+    prototype::{Action, Flow as ProtoFlow, Interaction, Prototype},
+    scene::{Document, Edge, Effect, Network, Page, Paint, Stop, Stroke, Vertex},
+};
+use serde_json::json;
+use std::collections::BTreeMap;
+
+fn base_doc() -> Document {
+    Document {
+        fd_compatibility: None,
+        reviews: Vec::new(),
+        design_system: None,
+        prototype: None,
+        schema_version: 38,
+        color_management: None,
+        raster_profile: None,
+        id: "doc-grid-fig".into(),
+        name: "Authored Export Suite".into(),
+        pages: vec![Page {
+            guides: Vec::new(),
+            id: "page-1".into(),
+            name: "Main Page".into(),
+            children: Vec::new(),
+            background: "#f8fafc".into(),
+        }],
+        nodes: Default::default(),
+        fonts: BTreeMap::<String, FontResource>::new(),
+        animations: Vec::new(),
+    }
+}
+
+#[test]
+fn heterogeneous_grid_tracks_and_explicit_cell_placement_resolve_exact_geometry() {
+    let mut doc = base_doc();
+    let mut grid = sample_node("grid-root", "frame");
+    grid.width = 620.0;
+    grid.height = 400.0;
+    grid.layout = Some(Layout {
+        mode: Flow::Grid,
+        gap: 10.0,
+        line_gap: 12.0,
+        padding: [20.0, 20.0, 20.0, 20.0],
+        columns: 3,
+        fill_rows: false,
+        // 120px 1fr 2fr -> available after padding (40) + gaps (20) = 560; fixed=120 -> rem=440 -> 1fr=440/3? Let's make width=610 -> 610-40-20=550, fixed=100 -> rem=450 -> 1fr=150, 2fr=300!
+        grid_columns: vec![
+            GridTrack::Fixed { value: 120.0 },
+            GridTrack::Flex { value: 1.0 },
+            GridTrack::Flex { value: 2.0 },
+        ],
+        grid_rows: vec![
+            GridTrack::Fixed { value: 60.0 },
+            GridTrack::Hug,
+            GridTrack::Flex { value: 1.0 },
+        ],
+        ..Layout::default()
+    });
+    // Adjust width to 640: 640 - 40 (pad) - 20 (2*10 gap) = 580; 580 - 120 = 460? Let's use 610 + 10 = 630?
+    // Wait: 120 + 150 + 300 + 20 (gaps) + 40 (pad) = 630!
+    grid.width = 630.0;
+    grid.sizing = Some(Sizing {
+        width: SizeMode::Fixed,
+        height: SizeMode::Fixed,
+        ..Sizing::default()
+    });
+
+    // Item A: explicitly placed at col 3, row 1 (top-right, 300 x 60)
+    let mut item_a = sample_node("item-a", "rectangle");
+    item_a.width = 50.0;
+    item_a.height = 30.0;
+    item_a.sizing = Some(Sizing {
+        width: SizeMode::Fill,
+        height: SizeMode::Fill,
+        column_start: Some(3),
+        row_start: Some(1),
+        ..Sizing::default()
+    });
+
+    // Item B: auto-placed! Should take (row 1, col 1..=2) because col 1 & 2 are free (span 2 => 120 + 10 + 150 = 280)
+    let mut item_b = sample_node("item-b", "rectangle");
+    item_b.width = 80.0;
+    item_b.height = 40.0;
+    item_b.sizing = Some(Sizing {
+        width: SizeMode::Fill,
+        height: SizeMode::Fill,
+        column_span: 2,
+        ..Sizing::default()
+    });
+
+    // Item C: explicitly placed at row 2, col 1 (Hug row -> sets row 2 height to 90!)
+    let mut item_c = sample_node("item-c", "rectangle");
+    item_c.width = 100.0;
+    item_c.height = 90.0;
+    item_c.sizing = Some(Sizing {
+        width: SizeMode::Fill,
+        height: SizeMode::Fixed,
+        column_start: Some(1),
+        row_start: Some(2),
+        ..Sizing::default()
+    });
+
+    // Item D: auto-placed! Row 1 is full (cols 1-2 by B, col 3 by A); Row 2 col 1 is taken by C -> lands at (row 2, col 2, span 2 => 150 + 10 + 300 = 460)!
+    let mut item_d = sample_node("item-d", "rectangle");
+    item_d.width = 40.0;
+    item_d.height = 50.0;
+    item_d.sizing = Some(Sizing {
+        width: SizeMode::Fill,
+        height: SizeMode::Fill,
+        column_span: 2,
+        ..Sizing::default()
+    });
+
+    // Item E: auto-placed -> lands at (row 3, col 1..=3)! Row 3 is Flex(1.0):
+    // Container height = 400; pad = 40; 2 row gaps = 24; row1 = 60, row2 = 90 -> rem = 400 - 40 - 24 - 60 - 90 = 186!
+    let mut item_e = sample_node("item-e", "rectangle");
+    item_e.width = 40.0;
+    item_e.height = 20.0;
+    item_e.sizing = Some(Sizing {
+        width: SizeMode::Fill,
+        height: SizeMode::Fill,
+        column_span: 3,
+        ..Sizing::default()
+    });
+
+    grid.children = vec![
+        "item-a".into(),
+        "item-b".into(),
+        "item-c".into(),
+        "item-d".into(),
+        "item-e".into(),
+    ];
+    doc.pages[0].children.push("grid-root".into());
+    doc.nodes.insert("grid-root".into(), grid);
+    doc.nodes.insert("item-a".into(), item_a);
+    doc.nodes.insert("item-b".into(), item_b);
+    doc.nodes.insert("item-c".into(), item_c);
+    doc.nodes.insert("item-d".into(), item_d);
+    doc.nodes.insert("item-e".into(), item_e);
+
+    // Schema < 38 must reject heterogeneous grid tracks / explicit cell placement
+    doc.schema_version = 37;
+    assert!(doc.validate().is_err());
+    doc.schema_version = 38;
+    doc.validate().unwrap();
+
+    layout::resolve(&mut doc, &Fonts::new()).unwrap();
+    let (cols, rows) = layout::grid_tracks(&doc, "grid-root").unwrap();
+    assert_eq!(cols, vec![120.0, 150.0, 300.0]);
+    assert_eq!(rows, vec![60.0, 90.0, 186.0]);
+
+    // Verify exact child placements & sizes
+    let a = &doc.nodes["item-a"];
+    assert_eq!((a.transform.0[4], a.transform.0[5], a.width, a.height), (20.0 + 120.0 + 10.0 + 150.0 + 10.0, 20.0, 300.0, 60.0));
+    let b = &doc.nodes["item-b"];
+    assert_eq!((b.transform.0[4], b.transform.0[5], b.width, b.height), (20.0, 20.0, 280.0, 60.0));
+    let c = &doc.nodes["item-c"];
+    assert_eq!((c.transform.0[4], c.transform.0[5], c.width, c.height), (20.0, 20.0 + 60.0 + 12.0, 120.0, 90.0));
+    let d = &doc.nodes["item-d"];
+    assert_eq!((d.transform.0[4], d.transform.0[5], d.width, d.height), (20.0 + 120.0 + 10.0, 92.0, 460.0, 90.0));
+    let e = &doc.nodes["item-e"];
+    assert_eq!((e.transform.0[4], e.transform.0[5], e.width, e.height), (20.0, 92.0 + 90.0 + 12.0, 590.0, 186.0));
+}
+
+#[test]
+fn prototype_media_and_visibility_actions_validate_and_roundtrip_binfmt() {
+    let mut doc = base_doc();
+    let mut frame = sample_node("frame-1", "frame");
+    frame.width = 400.0;
+    frame.height = 300.0;
+    let mut video_box = sample_node("video-node", "rectangle");
+    video_box.width = 200.0;
+    video_box.height = 120.0;
+    let mut badge = sample_node("badge-node", "rectangle");
+    badge.width = 80.0;
+    badge.height = 32.0;
+    frame.children = vec!["video-node".into(), "badge-node".into()];
+    doc.pages[0].children.push("frame-1".into());
+    doc.nodes.insert("frame-1".into(), frame);
+    doc.nodes.insert("video-node".into(), video_box);
+    doc.nodes.insert("badge-node".into(), badge);
+
+    doc.prototype = Some(Prototype {
+        start_node: Some("frame-1".into()),
+        flows: Some(vec![ProtoFlow {
+            id: "flow-main".into(),
+            name: "Main".into(),
+            start_node: "frame-1".into(),
+        }]),
+        interactions: BTreeMap::from([(
+            "frame-1".into(),
+            vec![Interaction {
+                trigger: "click".into(),
+                delay_ms: 0,
+                condition: None,
+                key: None,
+                end_actions: None,
+                actions: vec![
+                    Action {
+                        kind: "media".into(),
+                        target: Some("video-node".into()),
+                        media_action: Some("seek".into()),
+                        media_skip_to_time: Some(4.5),
+                        ..Action::default()
+                    },
+                    Action {
+                        kind: "set-visibility".into(),
+                        target: Some("badge-node".into()),
+                        value: Some(json!("toggle")),
+                        ..Action::default()
+                    },
+                ],
+            }],
+        )]),
+    });
+
+    doc.schema_version = 37;
+    assert!(doc.validate().is_err());
+    doc.schema_version = 38;
+    doc.validate().unwrap();
+
+    let encoded = futureox_design_kernel::binfmt::encode(&doc);
+    let reopened = futureox_design_kernel::binfmt::decode(&encoded).unwrap();
+    assert_eq!(reopened.prototype, doc.prototype);
+}
+
+#[test]
+fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
+    let mut doc = base_doc();
+
+    // 1x1 transparent PNG data URL
+    let png_data_url = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+    // Variables & DesignSystem
+    doc.design_system = Some(
+        serde_json::from_value(json!({
+            "collections": {
+                "col-theme": {
+                    "name": "Theme",
+                    "modes": ["Light", "Dark"],
+                    "defaultMode": "Light"
+                }
+            },
+            "activeModes": { "col-theme": "Light" },
+            "variables": {
+                "var-gap": {
+                    "name": "Gap",
+                    "collection": "col-theme",
+                    "kind": "number",
+                    "values": { "Light": 16.0, "Dark": 24.0 }
+                },
+                "var-brand": {
+                    "name": "Brand",
+                    "collection": "col-theme",
+                    "kind": "color",
+                    "values": { "Light": "#2563eb", "Dark": "#60a5fa" }
+                }
+            }
+        }))
+        .unwrap(),
+    );
+
+    // Main Component (`SYMBOL`) + Instance (`INSTANCE`) with text & visibility overrides
+    let mut comp = sample_node("comp-btn", "frame");
+    comp.name = "Button".into();
+    comp.width = 160.0;
+    comp.height = 48.0;
+    comp.radii = [12.0, 12.0, 12.0, 12.0];
+    comp.fills = vec![Paint {
+        transform: None,
+        id: "p1".into(),
+        kind: "solid".into(),
+        color: "#2563eb".into(),
+        opacity: 1.0,
+        visible: true,
+        angle: 0.0,
+        stops: Vec::new(),
+        image: None,
+        video: None,
+        fit: "cover".into(),
+        blend: "normal".into(),
+        adjust: None,
+        tile: None,
+    }];
+    comp.bindings.insert("fills.0.color".into(), "var-brand".into());
+    comp.component = Some(Box::new(Component {
+        slots: Default::default(),
+        variants: Default::default(),
+        properties: BTreeMap::from([(
+            "prop-label".into(),
+            Property {
+                name: "Label".into(),
+                kind: PropertyKind::Text,
+                target_key: "btn-label".into(),
+                also_targets: Vec::new(),
+                unbound: false,
+                default_value: json!("Submit"),
+            },
+        )]),
+    }));
+    let mut comp_label = sample_node("comp-label-node", "text");
+    comp_label.name = "Label".into();
+    comp_label.component_key = Some("btn-label".into());
+    comp_label.width = 100.0;
+    comp_label.height = 24.0;
+    comp_label.text = "Submit".into();
+    comp_label.font_size = 16.0;
+    comp_label.text_style = Some(Box::new(TextStyle {
+        font_id: "default".into(),
+        weight: 600.0,
+        list: "bullet".into(),
+        list_level: Some(0),
+        text_case: TextCase::Upper,
+        ..TextStyle::default()
+    }));
+    comp_label.text_runs = vec![TextRun {
+        start: 0,
+        end: 6,
+        color: Some("#ffffff".into()),
+        underline: true,
+        ..TextRun::default()
+    }]
+    .into();
+    comp.children = vec!["comp-label-node".into()];
+
+    // Hero Frame with non-uniform Grid (`120px 1fr 2fr`), image card, vector triangle, gradient rect, and button instance
+    let mut hero = sample_node("hero-frame", "frame");
+    hero.name = "Hero Grid".into();
+    hero.transform = Transform([1.0, 0.0, 0.0, 1.0, 240.0, 0.0]);
+    hero.width = 800.0;
+    hero.height = 500.0;
+    hero.clip = true;
+    hero.stroke_weights = Some(Box::new([2.0, 0.0, 4.0, 0.0]));
+    hero.strokes = vec![Stroke {
+        start_marker: Default::default(),
+        end_marker: Default::default(),
+        id: "s1".into(),
+        paint: Paint {
+            transform: None,
+            id: "sp1".into(),
+            kind: "solid".into(),
+            color: "#0f172a".into(),
+            opacity: 1.0,
+            visible: true,
+            angle: 0.0,
+            stops: Vec::new(),
+            image: None,
+            video: None,
+            fit: "cover".into(),
+            blend: "normal".into(),
+            adjust: None,
+            tile: None,
+        },
+        width: 2.0,
+        align: "inside".into(),
+        cap: "round".into(),
+        join: "round".into(),
+        miter_limit: 4.0,
+        dash: String::new(),
+        dash_offset: 0.0,
+        center_dashes: false,
+        visible: true,
+        width_profile: Vec::new(),
+    }];
+    hero.effects = vec![Effect {
+        shadow_knockout: false,
+        sketch_backdrop: false,
+        zoom_blur: None,
+        motion_angle: 0.0,
+        motion_zoom_origin: None,
+        color_controls: None,
+        id: "ef1".into(),
+        kind: "shadow".into(),
+        visible: true,
+        radius: 24.0,
+        x: 0.0,
+        y: 8.0,
+        spread: 0.0,
+        color: "#0f172a".into(),
+        opacity: 0.2,
+        blend: "normal".into(),
+        amount: 0.0,
+        glass: None,
+        texture: None,
+        noise: None,
+        gradient_blur: None,
+        inactive_gradient_blur: None,
+        show_shadow_behind_node: Some(false),
+    }];
+    hero.layout = Some(Layout {
+        mode: Flow::Grid,
+        gap: 16.0,
+        line_gap: 16.0,
+        padding: [24.0, 24.0, 24.0, 24.0],
+        columns: 3,
+        fill_rows: false,
+        grid_columns: vec![
+            GridTrack::Fixed { value: 120.0 },
+            GridTrack::Flex { value: 1.0 },
+            GridTrack::Flex { value: 2.0 },
+        ],
+        grid_rows: vec![
+            GridTrack::Fixed { value: 100.0 },
+            GridTrack::Flex { value: 1.0 },
+        ],
+        ..Layout::default()
+    });
+    hero.bindings.insert("layout.gap".into(), "var-gap".into());
+
+    let mut avatar = sample_node("avatar-card", "rectangle");
+    avatar.name = "Avatar".into();
+    avatar.width = 120.0;
+    avatar.height = 100.0;
+    avatar.radii = [8.0, 16.0, 8.0, 16.0];
+    avatar.fills = vec![Paint {
+        transform: None,
+        id: "img1".into(),
+        kind: "image".into(),
+        color: "#000000".into(),
+        opacity: 1.0,
+        visible: true,
+        angle: 0.0,
+        stops: Vec::new(),
+        image: Some(png_data_url.into()),
+        video: None,
+        fit: "cover".into(),
+        blend: "normal".into(),
+        adjust: None,
+        tile: None,
+    }];
+    avatar.sizing = Some(Sizing {
+        width: SizeMode::Fill,
+        height: SizeMode::Fill,
+        column_start: Some(1),
+        row_start: Some(1),
+        ..Sizing::default()
+    });
+
+    let mut grad_card = sample_node("grad-card", "rectangle");
+    grad_card.name = "Banner".into();
+    grad_card.width = 200.0;
+    grad_card.height = 100.0;
+    grad_card.fills = vec![Paint {
+        transform: None,
+        id: "g1".into(),
+        kind: "linear".into(),
+        color: "#000000".into(),
+        opacity: 1.0,
+        visible: true,
+        angle: 45.0,
+        stops: vec![
+            Stop { offset: 0.0, color: "#3b82f6".into() },
+            Stop { offset: 1.0, color: "#8b5cf6".into() },
+        ],
+        image: None,
+        video: None,
+        fit: "cover".into(),
+        blend: "normal".into(),
+        adjust: None,
+        tile: None,
+    }];
+    grad_card.sizing = Some(Sizing {
+        width: SizeMode::Fill,
+        height: SizeMode::Fill,
+        column_start: Some(2),
+        row_start: Some(1),
+        column_span: 2,
+        ..Sizing::default()
+    });
+
+    let mut vec_shape = sample_node("vec-triangle", "vector");
+    vec_shape.name = "Custom Vector".into();
+    vec_shape.width = 100.0;
+    vec_shape.height = 80.0;
+    vec_shape.network = Some(
+        Network {
+            vertices: vec![
+                Vertex { id: "v0".into(), x: 0.0, y: 80.0 },
+                Vertex { id: "v1".into(), x: 50.0, y: 0.0 },
+                Vertex { id: "v2".into(), x: 100.0, y: 80.0 },
+            ],
+            edges: vec![
+                Edge { id: "e0".into(), from: "v0".into(), to: "v1".into(), c1: None, c2: None },
+                Edge { id: "e1".into(), from: "v1".into(), to: "v2".into(), c1: None, c2: None },
+                Edge { id: "e2".into(), from: "v2".into(), to: "v0".into(), c1: None, c2: None },
+            ],
+            fill_rule: "evenodd".into(),
+            filled_faces: None,
+            curve_modes: None,
+        }
+        .into(),
+    );
+    vec_shape.fills = vec![Paint {
+        transform: None,
+        id: "vf1".into(),
+        kind: "solid".into(),
+        color: "#10b981".into(),
+        opacity: 1.0,
+        visible: true,
+        angle: 0.0,
+        stops: Vec::new(),
+        image: None,
+        video: None,
+        fit: "cover".into(),
+        blend: "normal".into(),
+        adjust: None,
+        tile: None,
+    }];
+
+    let mut btn_inst = sample_node("btn-inst-1", "frame");
+    btn_inst.name = "CTA Button".into();
+    btn_inst.width = 160.0;
+    btn_inst.height = 48.0;
+    btn_inst.instance = Some(Box::new(Instance {
+        component_id: "comp-btn".into(),
+        property_values: BTreeMap::from([("prop-label".into(), json!("Launch Now"))]),
+        overrides: BTreeMap::from([(
+            "btn-label".into(),
+            BTreeMap::from([("text".into(), json!("Launch Now"))]),
+        )]),
+        slot_contents: Default::default(),
+    }));
+    btn_inst.sizing = Some(Sizing {
+        column_start: Some(3),
+        row_start: Some(2),
+        ..Sizing::default()
+    });
+
+    hero.children = vec![
+        "avatar-card".into(),
+        "grad-card".into(),
+        "vec-triangle".into(),
+        "btn-inst-1".into(),
+    ];
+
+    let mut detail = sample_node("detail-frame", "frame");
+    detail.name = "Detail Screen".into();
+    detail.transform = Transform([1.0, 0.0, 0.0, 1.0, 1100.0, 0.0]);
+    detail.width = 400.0;
+    detail.height = 300.0;
+
+    doc.pages[0].children = vec!["comp-btn".into(), "hero-frame".into(), "detail-frame".into()];
+    doc.nodes.insert("comp-btn".into(), comp);
+    doc.nodes.insert("comp-label-node".into(), comp_label);
+    doc.nodes.insert("hero-frame".into(), hero);
+    doc.nodes.insert("avatar-card".into(), avatar);
+    doc.nodes.insert("grad-card".into(), grad_card);
+    doc.nodes.insert("vec-triangle".into(), vec_shape);
+    doc.nodes.insert("btn-inst-1".into(), btn_inst);
+    doc.nodes.insert("detail-frame".into(), detail);
+
+    doc.prototype = Some(Prototype {
+        start_node: Some("hero-frame".into()),
+        flows: Some(vec![ProtoFlow {
+            id: "f1".into(),
+            name: "Checkout".into(),
+            start_node: "hero-frame".into(),
+        }]),
+        interactions: BTreeMap::from([(
+            "btn-inst-1".into(),
+            vec![Interaction {
+                trigger: "click".into(),
+                delay_ms: 0,
+                condition: None,
+                key: None,
+                end_actions: None,
+                actions: vec![
+                    Action {
+                        kind: "media".into(),
+                        target: Some("avatar-card".into()),
+                        media_action: Some("toggle".into()),
+                        ..Action::default()
+                    },
+                    Action {
+                        kind: "navigate".into(),
+                        target: Some("detail-frame".into()),
+                        duration_ms: 300,
+                        easing_curve: Some("ease-in-out".into()),
+                        transition_should_smart_animate: Some(true),
+                        transition_reset_interactive_components: Some(true),
+                        ..Action::default()
+                    },
+                ],
+            }],
+        )]),
+    });
+
+    let fig_bytes = interop::export_fig(&doc).expect("export_fig succeeds");
+    assert!(fig_bytes.starts_with(b"PK\x03\x04"), "must be a valid ZIP archive");
+
+    // Roundtrip back through native .fig report importer!
+    let report = interop::import_fig_report(&fig_bytes).expect("re-import exported .fig");
+    assert_eq!(report.document.name, "Authored Export Suite");
+    report.document.validate().expect("re-imported document validates");
+
+    let by_name = |name: &str| {
+        report
+            .document
+            .nodes
+            .values()
+            .find(|n| n.name == name && n.instance_origin.is_none())
+            .unwrap_or_else(|| panic!("missing node {name}"))
+    };
+    let re_hero = by_name("Hero Grid");
+    assert_eq!(re_hero.stroke_weights.as_deref().copied(), Some([2.0, 0.0, 4.0, 0.0]));
+    let re_layout = re_hero.layout.as_ref().expect("hero grid layout");
+    assert_eq!(re_layout.mode, Flow::Grid);
+    assert_eq!(re_layout.columns, 3);
+    assert_eq!(
+        re_layout.grid_columns,
+        vec![
+            GridTrack::Fixed { value: 120.0 },
+            GridTrack::Flex { value: 1.0 },
+            GridTrack::Flex { value: 2.0 },
+        ]
+    );
+    assert_eq!(
+        re_layout.grid_rows,
+        vec![GridTrack::Fixed { value: 100.0 }, GridTrack::Flex { value: 1.0 }]
+    );
+
+    let re_grad = by_name("Banner");
+    assert_eq!(re_grad.sizing_value().column_start, Some(2));
+    assert_eq!(re_grad.sizing_value().row_start, Some(1));
+    assert_eq!(re_grad.sizing_value().column_span, 2);
+
+    let re_avatar = by_name("Avatar");
+    assert_eq!(re_avatar.fills[0].kind, "image");
+    assert!(re_avatar.fills[0].image.as_deref().unwrap().starts_with("data:image/png;base64,"));
+
+    let re_btn = by_name("CTA Button");
+    assert!(re_btn.instance.is_some());
+    assert_eq!(re_btn.sizing_value().column_start, Some(3));
+    assert_eq!(re_btn.sizing_value().row_start, Some(2));
+
+    let re_proto = report.document.prototype.as_ref().expect("prototype preserved");
+    let re_events = &re_proto.interactions[&re_btn.id];
+    assert_eq!(re_events[0].actions[0].kind, "media");
+    assert_eq!(re_events[0].actions[0].media_action.as_deref(), Some("toggle"));
+    assert_eq!(re_events[0].actions[1].kind, "navigate");
+    assert_eq!(re_events[0].actions[1].transition_reset_interactive_components, Some(true));
+
+    // Also verify byte-level rewrite_fig works on our freshly exported .fig!
+    let rewritten = fig::rewrite_fig(&fig_bytes).expect("rewrite_fig on exported .fig");
+    let report2 = interop::import_fig_report(&rewritten).expect("re-import after rewrite_fig");
+    assert_eq!(report2.document.nodes.len(), report.document.nodes.len());
+}

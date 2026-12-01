@@ -2049,6 +2049,15 @@ impl Document {
             if self.schema_version < 31 && n.layout.as_ref().is_some_and(|layout| layout.stacking_order.is_some()) {
                 return Err("Stacking order requires schema 31".into());
             }
+            if self.schema_version < 38 && n.layout.as_ref().is_some_and(|layout| layout.align_content.is_some()) {
+                return Err("Wrapped alignContent requires schema 38".into());
+            }
+            if self.schema_version < 38
+                && (n.layout.as_ref().is_some_and(crate::layout::Layout::has_grid_tracks)
+                    || n.sizing.as_ref().is_some_and(crate::layout::Sizing::has_grid_placement))
+            {
+                return Err("Heterogeneous grid tracks and explicit cell placement require schema 38".into());
+            }
             if n.sketch_template && (self.schema_version < 32 || n.kind != "frame") {
                 return Err("Sketch templates require a frame or graphic and schema 32".into());
             }

@@ -96,6 +96,9 @@ fn central_record_count(bytes: &[u8], start: u64) -> Result<usize> {
 
 pub(crate) fn read(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
     check_input_len(bytes.len())?;
+    if crate::sketch::legacy_sqlite::is_sqlite_header(bytes) {
+        return crate::sketch::legacy_sqlite::read_sqlite_sketch(bytes);
+    }
     let mut zip =
         zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| Error::Archive(e.to_string()))?;
     if central_record_count(bytes, zip.central_directory_start())? != zip.len() {

@@ -352,20 +352,31 @@ fn json_part(files: &BTreeMap<String, Vec<u8>>, name: &str) -> Result<Value> {
 // format detection
 // ---------------------------------------------------------------------------
 
-/// A `.sketch` bundle is a zip whose root holds `meta.json` + `document.json`.
+/// A `.sketch` bundle is a zip whose root holds `meta.json` + `document.json`,
+/// or a legacy `<v43` monolithic SQLite3 `.sketch` archive (`payload.main`).
 pub fn is_sketch_file(bytes: &[u8]) -> bool {
+    if crate::sketch::legacy_sqlite::is_sqlite_header(bytes) {
+        return crate::sketch::legacy_sqlite::read_sqlite_sketch(bytes).is_ok();
+    }
     matches!(read_zip(bytes), Ok(files)
         if files.contains_key("meta.json") && files.contains_key("document.json"))
 }
 
-/// A `.fig` bundle is a zip containing `canvas.fig` (Kiwi scene graph),
-/// as handled by Sketch's bundled `fig2sketch` importer.
+/// A `.fig` bundle is a zip containing `canvas.fig` (Kiwi scene graph) or a
+/// raw `fig-kiwi` stream.
 pub fn is_fig_file(bytes: &[u8]) -> bool {
-    matches!(read_zip(bytes), Ok(files) if files.contains_key("canvas.fig"))
+    bytes.starts_with(b"fig-kiwi")
+        || matches!(read_zip(bytes), Ok(files) if files.contains_key("canvas.fig"))
 }
 
 /// Detect and import either supported foreign format in one call.
 pub fn import_any(bytes: &[u8]) -> Result<Document> {
+    if crate::sketch::legacy_sqlite::is_sqlite_header(bytes) {
+        return import_sketch(bytes);
+    }
+    if bytes.starts_with(b"fig-kiwi") {
+        return import_fig(bytes);
+    }
     // Sniff once so a zip-shaped bundle that fails archive admission keeps its
     // resource-limit diagnostic instead of falling through to the generic
     // "markers not found" message that hides the real rejection reason.
@@ -2743,7 +2754,7 @@ impl<'a> Importer<'a> {
                                 style.font_id = font.clone();
                             }
                             if let Some(weight) = node.text_runs[0].weight {
-                                style.weight = weight;
+                                style.weight = weight.clamp(1., 1000.);
                             }
                             node.font_size = font_size.unwrap_or(14.);
                             // Attributed color supplies a fallback when no
@@ -2774,7 +2785,7 @@ impl<'a> Importer<'a> {
                                 if let Some(px) = line_px
                                     && px > 0. && node.font_size >= 1.
                                 {
-                                    style.line_height = px / node.font_size;
+                                    style.line_height = (px / node.font_size).clamp(0.1, 10.);
                                 }
                                 // minimum/maximumLineHeight collapse into the
                                 // kernel's single line-height ratio; a real
@@ -2791,7 +2802,8 @@ impl<'a> Importer<'a> {
                                 style.paragraph_spacing = para
                                     .get("paragraphSpacing")
                                     .and_then(Value::as_f64)
-                                    .unwrap_or(0.);
+                                    .unwrap_or(0.)
+                                    .clamp(0., 10_000.);
                                 // allowsDefaultTighteningForTruncation has no
                                 // kernel TextStyle slot; ride bindings and
                                 // report instead of silently dropping.
@@ -3336,8 +3348,16 @@ impl<'a> Importer<'a> {
                             _ => None,
                         };
                         if let Some(mode)=mode {
-                            // Hug is meaningful only for text/container contents.
-                            if mode == SizeMode::Hug && !matches!(node.kind.as_str(),"text"|"frame"|"group"|"section") {continue}
+                            // Hug is meaningful only for text or auto-layout containers.
+                            if mode == SizeMode::Hug
+                                && node.kind != "text"
+                                && node
+                                    .layout
+                                    .as_ref()
+                                    .is_none_or(|l| l.mode == crate::layout::Flow::None)
+                            {
+                                continue;
+                            }
                             let sizing=node.sizing.get_or_insert_with(Default::default);
                             if axis {
                                 sizing.height = mode;
@@ -4707,7 +4727,8 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
     // newly imported constraints/layouts/components/text styles need 4+,
     // stroke markers 8, slices 10
     let mut version = doc.schema_version.max(1);
-    if doc.nodes.values().any(|n| n.effects.iter().any(|e| e.glass.is_some())) { version=version.max(5); }
+    if doc.nodes.values().any(|n| n.effects.iter().any(|e| e.glass.is_some() || e.texture.is_some())) { version = version.max(5); }
+    if doc.nodes.values().any(|n| n.effects.iter().any(|e| e.noise.is_some())) { version = version.max(13); }
     if doc.color_management.is_some() {
         version = version.max(3);
     }
@@ -4725,8 +4746,8 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
     }) {
         version = version.max(4);
     }
-    if doc.prototype.is_some() {
-        version = version.max(4);
+    if let Some(proto) = &doc.prototype {
+        version = version.max(crate::fig_prototype::prototype_schema_floor(proto));
     }
     if crate::stroke::has_markers(&doc) || doc.nodes.values().any(|n| !n.export_settings.is_empty())
     {
@@ -4791,8 +4812,14 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
     if doc.nodes.values().any(|n| n.sketch_template) {
         version = version.max(32);
     }
-    if doc.nodes.values().any(|n| n.fixed_to_viewport.is_some()) {
+    if doc.requires_schema33() {
+        version = version.max(33);
+    }
+    if doc.nodes.values().any(|n| n.fixed_to_viewport.is_some()) || doc.requires_schema37() {
         version = version.max(37);
+    }
+    if doc.requires_schema38() || doc.nodes.values().any(|n| n.layout.as_ref().is_some_and(|l| l.align_content.is_some())) {
+        version = version.max(38);
     }
     doc.schema_version = version;
     Ok(doc)
@@ -5012,13 +5039,14 @@ fn push_override(overrides: &mut crate::components::Overrides, key: String, fiel
     Ok(())
 }
 
-fn native_override_path(document: &Document, root: &str, path: &str) -> std::result::Result<String, String> {
+fn native_override_target<'a>(document: &'a Document, root: &str, path: &str) -> std::result::Result<(String, &'a Node), String> {
     let mut scope = root.to_owned();
     let mut keys = Vec::new();
     let parts: Vec<_> = path.split('/').filter(|part| !part.is_empty()).collect();
     if parts.is_empty() {
         return Err(path.to_owned());
     }
+    let mut target_node: Option<&'a Node> = None;
     for (index, part) in parts.iter().enumerate() {
         let mut pending = vec![scope.clone()];
         let mut found = None;
@@ -5049,6 +5077,7 @@ fn native_override_path(document: &Document, root: &str, path: &str) -> std::res
             } else {
                 node.component_key.as_ref().unwrap_or(&node.id).clone()
             });
+            target_node = Some(node);
         } else if let Some(instance) = &node.instance {
             keys.push(node.component_key.as_ref().unwrap_or(&node.id).clone());
             scope = instance.component_id.clone();
@@ -5056,7 +5085,12 @@ fn native_override_path(document: &Document, root: &str, path: &str) -> std::res
             scope = node.id.clone();
         }
     }
-    Ok(keys.join("/"))
+    let target = target_node.ok_or_else(|| path.to_owned())?;
+    Ok((keys.join("/"), target))
+}
+
+fn native_override_path(document: &Document, root: &str, path: &str) -> std::result::Result<String, String> {
+    native_override_target(document, root, path).map(|(key, _)| key)
 }
 
 fn unresolved_override_message(document: &Document, full_path: &str, missing: &str, instance_name: &str, instance_id: &str, master_id: &str) -> String {
@@ -5284,7 +5318,7 @@ fn admit_sketch_symbols(document: &mut Document) -> Result<()> {
                     ))
                 })?;
                 let full_path = if path == "self" { layer.to_owned() } else { format!("{path}/{layer}") };
-                let key = native_override_path(document, &instance.component_id, &full_path).map_err(|missing| {
+                let (key, target_node) = native_override_target(document, &instance.component_id, &full_path).map_err(|missing| {
                     Error::Unsupported(unresolved_override_message(
                         document, &full_path, &missing, &node.name, &node.id, &instance.component_id,
                     ))
@@ -5297,6 +5331,11 @@ fn admit_sketch_symbols(document: &mut Document) -> Result<()> {
                         let symbol = value.as_str().ok_or_else(|| {
                             Error::Unsupported("invalid Sketch symbol override".into())
                         })?;
+                        if symbol.is_empty() {
+                            // Sketch represents "No Symbol" (hiding/clearing a nested instance) as `""`.
+                            push_override(&mut overrides, key, "visible".into(), json!(false))?;
+                            continue;
+                        }
                         let master = symbols.get(&symbol.to_ascii_uppercase()).ok_or_else(|| {
                             let repair = if library_context.contains("未展开") {
                                 "未展开的成员不算已核对，也不会被当成缺失。不会按名称猜测，也不会发明主组件。"
@@ -5315,6 +5354,26 @@ fn admit_sketch_symbols(document: &mut Document) -> Result<()> {
                     }
                     "isVisible" if value.is_boolean() => {
                         push_override(&mut overrides, key, "visible".into(), value.clone())?;
+                    }
+                    "image" if value.as_str().is_some_and(|s| s.starts_with("data:image/")) => {
+                        let uri = value.as_str().unwrap();
+                        let mut fills = target_node.fills.clone();
+                        let mut replaced = false;
+                        for fill in &mut fills {
+                            if fill.kind == "image" {
+                                fill.image = Some(uri.into());
+                                replaced = true;
+                            }
+                        }
+                        if !replaced {
+                            let mut p = blank_paint("image");
+                            p.image = Some(uri.into());
+                            p.fit = if target_node.kind == "image" { "stretch".into() } else { "cover".into() };
+                            fills.insert(0, p);
+                        }
+                        let fills_json = serde_json::to_value(fills)
+                            .map_err(|e| Error::MalformedJson(e.to_string()))?;
+                        push_override(&mut overrides, key, "fills".into(), fills_json)?;
                     }
                     "layerStyle" | "textStyle" if value.is_string() => {
                         let (field, mapped) = shared_style_override(
@@ -9797,6 +9856,10 @@ fn foreign_shared_style_ids(system: &crate::design_system::DesignSystem) -> BTre
     ids
 }
 
+pub fn export_fig(doc: &Document) -> Result<Vec<u8>> {
+    crate::fig::export_fig(doc).map_err(|e| Error::Unsupported(e.to_string()))
+}
+
 pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
     if crate::spatial::has_spatial(doc) {
         return Err(Error::Unsupported("Sketch export cannot preserve editable 3D effects".into()));
@@ -12377,6 +12440,7 @@ mod tests {
             align: crate::layout::Align::Center,
             columns: 0,
             fill_rows: false,
+            ..Default::default()
         });
         let bytes = export_sketch(&doc).unwrap();
         let files = read_zip(&bytes).unwrap();

@@ -1465,8 +1465,7 @@ fn figma_draw_constructs_and_uniform_grid_import_without_aborting() {
     assert_eq!(doc.nodes["fig-1-14"].layout.as_ref().unwrap().columns, 1);
     assert!(doc.nodes["fig-1-14"].layout.as_ref().unwrap().fill_rows);
 
-    // Non-uniform FLEX or FIXED tracks (1fr vs 2fr) preserve authored child geometry with a note
-    // instead of collapsing into equal columns or aborting the entire .fig import.
+    // Non-uniform FLEX or FIXED tracks (1fr vs 2fr) import as native heterogeneous Grid tracks.
     let mut non_uniform = input.clone();
     non_uniform["nodeChanges"][8]["gridColumns"]["entries"] = json!([
         {"id": guid(8, 1), "position": "!"},
@@ -1479,8 +1478,26 @@ fn figma_draw_constructs_and_uniform_grid_import_without_aborting() {
     let mut non_uniform_doc = fig::document_from_canvas(&non_uniform, BTreeMap::new(), Vec::new()).unwrap();
     futureox_design_kernel::design_system::resolve(&mut non_uniform_doc).unwrap();
     non_uniform_doc.validate().unwrap();
-    assert!(non_uniform_doc.nodes["fig-1-14"].layout.is_none());
-    let grid_note = non_uniform_doc.design_system.as_ref().unwrap().sketch_containers["nodeMetadata"]["fig-1-14"]["bindings"]["figUntranslated"]
+    let grid_layout = non_uniform_doc.nodes["fig-1-14"].layout.as_ref().expect("heterogeneous grid layout");
+    assert_eq!(grid_layout.columns, 2);
+    assert_eq!(
+        grid_layout.grid_columns,
+        vec![
+            futureox_design_kernel::layout::GridTrack::Flex { value: 1.0 },
+            futureox_design_kernel::layout::GridTrack::Flex { value: 2.0 },
+        ]
+    );
+    let (col_widths, _) = futureox_design_kernel::layout::grid_tracks(&non_uniform_doc, "fig-1-14").unwrap();
+    assert_eq!(col_widths.len(), 2);
+    assert!((col_widths[1] - col_widths[0] * 2.0).abs() < 1e-6, "{col_widths:?}");
+
+    // Unequal minmax(FIXED 100, FIXED 300) tracks preserve authored child geometry with an explicit note.
+    let mut minmax_grid = input.clone();
+    minmax_grid["nodeChanges"][8]["gridColumnsSizing"]["entries"] = json!([
+        {"id": guid(8, 1), "trackSize": {"minSizing": {"type": "FIXED", "value": 100.0}, "maxSizing": {"type": "FIXED", "value": 300.0}}}
+    ]);
+    let minmax_doc = fig::document_from_canvas(&minmax_grid, BTreeMap::new(), Vec::new()).unwrap();
+    let grid_note = minmax_doc.design_system.as_ref().unwrap().sketch_containers["nodeMetadata"]["fig-1-14"]["bindings"]["figUntranslated"]
         .as_str()
         .unwrap_or_default();
     assert!(grid_note.contains("stackMode=GRID(non-uniform tracks retained with authored child geometry)"), "{grid_note}");
@@ -1491,4 +1508,76 @@ fn figma_draw_constructs_and_uniform_grid_import_without_aborting() {
     let err = fig::document_from_canvas(&malformed, BTreeMap::new(), Vec::new()).unwrap_err();
     assert!(err.to_string().contains("GRID"), "{err}");
 }
+
+#[test]
+fn fig_code_library_f32_dash_wrapped_space_between_and_over64_baked_booleans_import_and_roundtrip() {
+    let guid = |s: u32, l: u32| json!({"sessionID": s, "localID": l});
+    // Baked command blob for a 20x20 rectangle: MoveTo(0,0), LineTo(20,0), LineTo(20,20), LineTo(0,20), Close.
+    let mut baked_blob = Vec::new();
+    let push_f32 = |buf: &mut Vec<u8>, v: f32| buf.extend_from_slice(&v.to_le_bytes());
+    baked_blob.push(1); push_f32(&mut baked_blob, 0.); push_f32(&mut baked_blob, 0.);
+    baked_blob.push(2); push_f32(&mut baked_blob, 20.); push_f32(&mut baked_blob, 0.);
+    baked_blob.push(2); push_f32(&mut baked_blob, 20.); push_f32(&mut baked_blob, 20.);
+    baked_blob.push(2); push_f32(&mut baked_blob, 0.); push_f32(&mut baked_blob, 20.);
+    baked_blob.push(0);
+
+    let mut changes = vec![
+        json!({"guid": guid(1, 1), "type": "DOCUMENT", "name": "Community Kit"}),
+        json!({"guid": guid(1, 2), "type": "CANVAS", "name": "Page 1", "parentIndex": {"guid": guid(1, 1), "position": "a"}}),
+        json!({"guid": guid(9, 1), "type": "CODE_LIBRARY", "name": "CodeLib", "visible": false, "parentIndex": {"guid": guid(1, 1), "position": "z"}}),
+        json!({
+            "guid": guid(1, 3), "type": "FRAME", "name": "Cards",
+            "parentIndex": {"guid": guid(1, 2), "position": "a"},
+            "size": {"x": 100., "y": 200.},
+            "stackMode": "HORIZONTAL", "stackWrap": "WRAP",
+            "stackSpacing": 10., "stackCounterSpacing": 8.,
+            "stackCounterAlignContent": "SPACE_BETWEEN"
+        }),
+        json!({"guid": guid(1, 4), "type": "RECTANGLE", "name": "Card A", "parentIndex": {"guid": guid(1, 3), "position": "a"}, "size": {"x": 60., "y": 30.}}),
+        json!({
+            "guid": guid(1, 5), "type": "RECTANGLE", "name": "Card B",
+            "parentIndex": {"guid": guid(1, 3), "position": "b"}, "size": {"x": 60., "y": 30.},
+            "strokeWeight": 1., "strokeCap": "ROUND", "strokeJoin": "ROUND",
+            "dashPattern": [1e-6_f32 as f64, 2.0],
+            "strokePaints": [{"type": "SOLID", "color": {"r": 0., "g": 0., "b": 0., "a": 1.}, "visible": true}]
+        }),
+        json!({
+            "guid": guid(1, 6), "type": "BOOLEAN_OPERATION", "name": "Exclude 65",
+            "parentIndex": {"guid": guid(1, 2), "position": "b"},
+            "booleanOperation": "XOR",
+            "size": {"x": 20., "y": 20.},
+            "fillPaints": [{"type": "SOLID", "color": {"r": 0.2, "g": 0.4, "b": 0.8, "a": 1.}, "visible": true}],
+            "fillGeometry": [{"windingRule": "EVENODD", "commandsBlob": 0, "styleID": 0}]
+        }),
+    ];
+    for idx in 0..65u32 {
+        changes.push(json!({
+            "guid": guid(2, idx + 1), "type": "RECTANGLE", "name": format!("Op {idx}"),
+            "parentIndex": {"guid": guid(1, 6), "position": format!("p{idx:03}")},
+            "size": {"x": 4., "y": 4.}
+        }));
+    }
+    let input = json!({"nodeChanges": changes});
+    let mut doc = fig::document_from_canvas(&input, BTreeMap::new(), vec![baked_blob]).unwrap();
+    assert!(!doc.nodes.contains_key("fig-9-1"), "CODE_LIBRARY stays out of visual layer map");
+    assert!(doc.schema_version >= 38);
+    doc.validate().unwrap();
+    futureox_design_kernel::design_system::resolve(&mut doc).unwrap();
+    let fonts = futureox_design_kernel::font::Fonts::new();
+    futureox_design_kernel::layout::resolve(&mut doc, &fonts).unwrap();
+    doc.validate().unwrap();
+    assert_eq!(doc.nodes["fig-1-4"].transform.0[5], 0.);
+    assert_eq!(doc.nodes["fig-1-5"].transform.0[5], 170.);
+    assert_eq!(doc.nodes["fig-1-6"].kind, "group");
+    assert!(doc.nodes["fig-1-6"].boolean_operation.is_none());
+    assert_eq!(doc.nodes["fig-1-6"].children.len(), 66);
+    assert!(doc.nodes["fig-1-6:baked-boolean"].vector_geometry.is_some());
+
+    let reopened = binfmt::decode(&binfmt::encode(&doc)).unwrap();
+    reopened.validate().unwrap();
+    let sketch_bytes = futureox_design_kernel::interop::export_sketch(&reopened).unwrap();
+    let sketch_reopened = futureox_design_kernel::interop::import_sketch_report(&sketch_bytes).unwrap();
+    sketch_reopened.document.validate().unwrap();
+}
+
 

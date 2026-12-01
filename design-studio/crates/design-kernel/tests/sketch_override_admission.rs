@@ -294,6 +294,70 @@ fn missing_style_master_and_corrupt_target_stay_distinct_and_blocked() {
 }
 
 #[test]
+fn empty_symbol_id_hides_nested_slot_and_image_override_preserves_overlay_fills() {
+    let png: [u8; 67] = [
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+        0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x62, 0xF8, 0xCF, 0xC0, 0xF0,
+        0x1F, 0x00, 0x05, 0x00, 0x01, 0xFF, 0x89, 0x99, 0x3D, 0x1D, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45,
+        0x4E, 0x44, 0xAE,
+    ];
+    let mut sub_master = layer("SUB-MASTER", "symbolMaster");
+    sub_master["symbolID"] = json!("SYM-SUB");
+    sub_master["layers"] = json!([layer("SUB-RECT", "rectangle")]);
+
+    let mut nested = layer("NESTED-INST", "symbolInstance");
+    nested["symbolID"] = json!("SYM-SUB");
+
+    let mut photo = layer("PHOTO", "rectangle");
+    photo["style"] = json!({"_class": "style", "fills": [
+        {"_class": "fill", "isEnabled": true, "fillType": 4,
+         "image": {"_class": "MSJSONFileReference", "_ref_class": "MSImageData", "_ref": "images/img1"}},
+        {"_class": "fill", "isEnabled": true, "fillType": 0,
+         "color": {"_class": "color", "red": 0.0, "green": 0.0, "blue": 0.0, "alpha": 0.3}}
+    ]});
+
+    let mut card_master = layer("CARD-MASTER", "symbolMaster");
+    card_master["symbolID"] = json!("SYM-CARD");
+    card_master["layers"] = json!([nested, photo]);
+
+    let mut card_inst = layer("CARD-INST", "symbolInstance");
+    card_inst["symbolID"] = json!("SYM-CARD");
+    card_inst["overrideValues"] = json!([
+        {"_class": "overrideValue", "overrideName": "NESTED-INST_symbolID", "value": ""},
+        {"_class": "overrideValue", "overrideName": "PHOTO_image",
+         "value": {"_class": "MSJSONFileReference", "_ref_class": "MSImageData", "_ref": "images/img2"}}
+    ]);
+
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let opt = zip::write::SimpleFileOptions::default();
+    for (name, bytes) in [
+        ("meta.json", serde_json::to_vec(&json!({"version": 144, "appVersion": "99"})).unwrap()),
+        ("document.json", serde_json::to_vec(&document_with(vec![])).unwrap()),
+        ("pages/page.json", serde_json::to_vec(&json!({
+            "_class": "page", "do_objectID": "page", "name": "Page",
+            "layers": [sub_master, card_master, card_inst]
+        })).unwrap()),
+        ("images/img1", png.to_vec()),
+        ("images/img2", png.to_vec()),
+    ] {
+        zip.start_file(name, opt).unwrap();
+        zip.write_all(&bytes).unwrap();
+    }
+    let bytes = zip.finish().unwrap().into_inner();
+    let mut doc = interop::import_sketch_report(&bytes).unwrap().document;
+    doc.validate().unwrap();
+    let ovs = &doc.nodes["CARD-INST"].instance.as_ref().unwrap().overrides;
+    assert_eq!(ovs["NESTED-INST"]["visible"], json!(false));
+    assert_eq!(ovs["PHOTO"]["fills"].as_array().unwrap().len(), 2, "overlay tint fill preserved");
+    components::resolve(&mut doc).unwrap();
+    doc.validate().unwrap();
+    let exported = interop::export_sketch(&doc).unwrap();
+    let reopened = interop::import_sketch_report(&exported).unwrap().document;
+    reopened.validate().unwrap();
+}
+
+#[test]
 fn text_style_override_uses_the_embedded_text_style() {
     let text = json!({
         "_class": "sharedStyle", "do_objectID": "TEXT-1", "name": "Body",

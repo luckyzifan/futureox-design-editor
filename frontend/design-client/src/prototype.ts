@@ -47,6 +47,16 @@ export type PrototypeMediaAction =
   | 'next'
   | 'forward'
   | 'rewind'
+  | 'seek'
+  | 'mute'
+  | 'unmute'
+  | 'toggle-mute'
+export type PrototypeMediaRuntime = {
+  playing: boolean
+  currentTime: number
+  muted: boolean
+  serial: number
+}
 export type PrototypeTransitionStyle = 'none'|'dissolve'|'slide-left'|'slide-right'|'slide-top'|'slide-bottom'
 export type PrototypeAction = {
   transitionStyle?: PrototypeTransitionStyle
@@ -56,6 +66,8 @@ export type PrototypeAction = {
     | 'swap-overlay'
     | 'change-to'
     | 'open-link'
+    | 'media'
+    | 'set-visibility'
     | 'back'
     | 'close-overlay'
     | 'scroll-to'
@@ -209,8 +221,9 @@ export function prunePrototypeReferences(before: DesignDocument, after: DesignDo
       const prune = (items: PrototypeAction[]): PrototypeAction[] => items.map(a => a.kind === 'if' ? {...a, thenActions: prune(a.thenActions || []), elseActions: prune(a.elseActions || [])} : a).filter(
         (action) =>
           !(
-            ['navigate', 'overlay', 'swap-overlay', 'change-to', 'scroll-to'].includes(action.kind) &&
-            removed.has(action.target!)
+            (['navigate', 'overlay', 'swap-overlay', 'change-to', 'scroll-to', 'set-visibility'].includes(action.kind) &&
+              removed.has(action.target!)) ||
+            (action.kind === 'media' && !!action.target && removed.has(action.target))
           ),
       )
       const actions = prune(event.actions)
@@ -245,6 +258,10 @@ export type PrototypeState = {
    * for outer instances, or `${ownerId}::${originKey}` -> `variantComponentId`
    * for nested instances. */
   instanceStates?: Record<string, string>
+  /** Runtime Sketch-style layer visibility overrides (`nodeId` -> `visible`). */
+  layerVisibility?: Record<string, boolean>
+  /** Runtime video/media playback state keyed by media target node id. */
+  mediaRuntime?: Record<string, PrototypeMediaRuntime>
   /** In-place `change-to` transition snapshot (for Smart Animate / Dissolve). */
   changeToTransition?: {
     root: string
@@ -582,8 +599,102 @@ function templateSubtreeNode(doc: DesignDocument, componentId: string, keyPath: 
   return found
 }
 
+function nodeHasPlayableVideo(node: DesignNode | undefined): boolean {
+  return !!node?.fills?.some(f => f.visible && typeof f.video === 'string' && f.video.length > 0)
+}
+
+function resolveMediaTargetNodeId(
+  doc: DesignDocument,
+  activeRoot: string,
+  hotspotId: string,
+  explicitTarget?: string,
+): string | undefined {
+  if (explicitTarget) {
+    return nodeHasPlayableVideo(doc.nodes[explicitTarget]) ? explicitTarget : undefined
+  }
+  if (nodeHasPlayableVideo(doc.nodes[hotspotId])) return hotspotId
+  const queue = [activeRoot]
+  const seen = new Set<string>()
+  while (queue.length) {
+    const cur = queue.shift()!
+    if (!cur || seen.has(cur)) continue
+    seen.add(cur)
+    const candidate = doc.nodes[cur]
+    if (!candidate) continue
+    if (candidate.visible && nodeHasPlayableVideo(candidate)) return cur
+    queue.push(...candidate.children)
+  }
+  return undefined
+}
+
+function applyPrototypeMediaCommand(
+  doc: DesignDocument,
+  state: PrototypeState,
+  hotspotId: string,
+  action: PrototypeAction,
+) {
+  const liveDoc = prototypeDocument(doc, state)
+  const activeRoot = state.overlays[state.overlays.length - 1] ?? state.current
+  const targetId = resolveMediaTargetNodeId(liveDoc, activeRoot, hotspotId, action.kind === 'media' ? action.target : undefined)
+  if (!targetId) {
+    throw new Error('当前画板没有可控制的视频媒体播放动作目标')
+  }
+  const map = (state.mediaRuntime ??= {})
+  const prev = map[targetId] ?? { playing: false, currentTime: 0, muted: false, serial: 0 }
+  let playing = prev.playing
+  let currentTime = prev.currentTime
+  let muted = prev.muted
+  switch (action.mediaAction) {
+    case 'play':
+      playing = true
+      break
+    case 'pause':
+      playing = false
+      break
+    case 'toggle':
+      playing = !playing
+      break
+    case 'stop':
+      playing = false
+      currentTime = 0
+      break
+    case 'mute':
+      muted = true
+      break
+    case 'unmute':
+      muted = false
+      break
+    case 'toggle-mute':
+      muted = !muted
+      break
+    case 'forward':
+    case 'next':
+      currentTime = Math.max(0, currentTime + (action.mediaSkipByAmount ?? 5))
+      break
+    case 'rewind':
+    case 'previous':
+      currentTime = Math.max(0, currentTime - (action.mediaSkipByAmount ?? 5))
+      break
+    case 'seek':
+      if (action.mediaSkipToTime !== undefined) currentTime = Math.max(0, action.mediaSkipToTime)
+      break
+  }
+  if (action.mediaSkipToTime !== undefined && action.mediaAction !== 'seek') {
+    currentTime = Math.max(0, action.mediaSkipToTime)
+  } else if (
+    action.mediaSkipByAmount !== undefined &&
+    !['forward', 'next', 'rewind', 'previous'].includes(action.mediaAction || '')
+  ) {
+    currentTime = Math.max(0, currentTime + action.mediaSkipByAmount)
+  }
+  map[targetId] = { playing, currentTime, muted, serial: prev.serial + 1 }
+}
+
 function resetFrameInteractiveStates(doc: DesignDocument, state: PrototypeState, roots: string[]) {
-  if (!state.instanceStates || !Object.keys(state.instanceStates).length) return
+  const hasInstances = !!state.instanceStates && Object.keys(state.instanceStates).length > 0
+  const hasVisibility = !!state.layerVisibility && Object.keys(state.layerVisibility).length > 0
+  const hasMedia = !!state.mediaRuntime && Object.keys(state.mediaRuntime).length > 0
+  if (!hasInstances && !hasVisibility && !hasMedia) return
   const descendants = new Set<string>()
   const visit = (id: string) => {
     if (!id || descendants.has(id) || !doc.nodes[id]) return
@@ -591,12 +702,26 @@ function resetFrameInteractiveStates(doc: DesignDocument, state: PrototypeState,
     for (const childId of doc.nodes[id].children) visit(childId)
   }
   for (const root of roots) visit(root)
-  for (const key of Object.keys(state.instanceStates)) {
-    const sep = key.indexOf('::')
-    const ownerId = sep === -1 ? key : key.slice(0, sep)
-    if (descendants.has(ownerId)) delete state.instanceStates[key]
+  if (state.instanceStates) {
+    for (const key of Object.keys(state.instanceStates)) {
+      const sep = key.indexOf('::')
+      const ownerId = sep === -1 ? key : key.slice(0, sep)
+      if (descendants.has(ownerId)) delete state.instanceStates[key]
+    }
+    if (!Object.keys(state.instanceStates).length) delete state.instanceStates
   }
-  if (!Object.keys(state.instanceStates).length) delete state.instanceStates
+  if (state.layerVisibility) {
+    for (const key of Object.keys(state.layerVisibility)) {
+      if (descendants.has(key)) delete state.layerVisibility[key]
+    }
+    if (!Object.keys(state.layerVisibility).length) delete state.layerVisibility
+  }
+  if (state.mediaRuntime) {
+    for (const key of Object.keys(state.mediaRuntime)) {
+      if (descendants.has(key)) delete state.mediaRuntime[key]
+    }
+    if (!Object.keys(state.mediaRuntime).length) delete state.mediaRuntime
+  }
 }
 
 function resolveChangeToTargetInstance(
@@ -698,11 +823,20 @@ export function prototypeEvent(
     const execute = (actions: PrototypeAction[]) => { for (const authored of actions) {
       tick(budget)
       const read = (id: string) => variableValue(prototypeDocument(doc, next).designSystem!, id)
-      if (authored.mediaAction || authored.mediaSkipByAmount !== undefined || authored.mediaSkipToTime !== undefined) throw new Error('当前原型画布不支持媒体播放动作，请移除媒体命令后重试')
-      if (authored.kind === 'if') { execute(evaluate(authored.expression!, read, budget) === true ? authored.thenActions! : authored.elseActions!); continue }
+      if (authored.kind === 'if') {
+        if (authored.mediaAction || authored.mediaSkipByAmount !== undefined || authored.mediaSkipToTime !== undefined) {
+          applyPrototypeMediaCommand(doc, next, id, authored)
+        }
+        execute(evaluate(authored.expression!, read, budget) === true ? authored.thenActions! : authored.elseActions!)
+        continue
+      }
       const a = authored.expression ? { ...authored, value: evaluate(authored.expression, read, budget) } : authored
-      if (a.mediaAction || a.mediaSkipByAmount !== undefined || a.mediaSkipToTime !== undefined)
-        throw new Error('当前原型画布不支持媒体播放动作，请移除媒体命令后重试')
+      if (
+        a.kind !== 'media' &&
+        (a.mediaAction || a.mediaSkipByAmount !== undefined || a.mediaSkipToTime !== undefined)
+      ) {
+        applyPrototypeMediaCommand(doc, next, id, a)
+      }
       const variable = (id: string) => {
         const system = prototypeDocument(doc, next).designSystem
         if (!system) throw new Error('过渡变量不存在')
@@ -740,9 +874,29 @@ export function prototypeEvent(
         next.navigation = { serial: (next.navigation?.serial ?? 0) + 1,
           preserveScroll: a.transitionPreserveScroll === true && a.transitionResetScrollPosition !== true }
       }
-      if (['navigate', 'overlay', 'swap-overlay', 'change-to', 'scroll-to'].includes(a.kind) && !doc.nodes[a.target || ''])
+      if (['navigate', 'overlay', 'swap-overlay', 'change-to', 'scroll-to', 'set-visibility'].includes(a.kind) && !doc.nodes[a.target || ''])
+        throw new Error('原型目标已删除')
+      if (a.kind === 'media' && a.target && !doc.nodes[a.target])
         throw new Error('原型目标已删除')
       switch (a.kind) {
+        case 'media':
+          applyPrototypeMediaCommand(doc, next, id, a)
+          break
+        case 'set-visibility': {
+          const targetId = a.target!
+          const currentVisible = next.layerVisibility?.[targetId] ?? prototypeDocument(doc, next).nodes[targetId].visible
+          const nextVisible =
+            a.value === true || a.value === 'show'
+              ? true
+              : a.value === false || a.value === 'hide'
+                ? false
+                : !currentVisible
+          ;(next.layerVisibility ??= {})[targetId] = nextVisible
+          if (!only && (trigger === 'while-hovering' || trigger === 'while-pressing') && !e.endActions?.length && nextVisible !== currentVisible) {
+            synthesizedEndActions.push({ kind: 'set-visibility', target: targetId, value: currentVisible })
+          }
+          break
+        }
         case 'navigate':
           if (next.history.length >= 256) throw new Error('Prototype navigation history budget exceeded')
           while ((next.historyTransitions ??= []).length < next.history.length) next.historyTransitions.push({duration:0})
@@ -936,7 +1090,8 @@ export function prototypeDocument(doc: DesignDocument, state: PrototypeState): D
     Object.keys(state.activeModes || {}).length > 0
   )
   const instanceEntries = Object.entries(state.instanceStates || {})
-  if (!hasVarOverrides && !instanceEntries.length) return doc
+  const visibilityEntries = Object.entries(state.layerVisibility || {})
+  if (!hasVarOverrides && !instanceEntries.length && !visibilityEntries.length) return doc
   let nodes = doc.nodes
   let designSystem = doc.designSystem
   if (hasVarOverrides && designSystem) {
@@ -1052,6 +1207,12 @@ export function prototypeDocument(doc: DesignDocument, state: PrototypeState): D
           }
         }
       }
+    }
+  }
+  if (visibilityEntries.length) {
+    if (nodes === doc.nodes) nodes = { ...doc.nodes }
+    for (const [nodeId, visible] of visibilityEntries) {
+      if (nodes[nodeId]) nodes[nodeId] = { ...nodes[nodeId], visible }
     }
   }
   return { ...doc, ...(designSystem ? { designSystem } : {}), nodes }

@@ -1,0 +1,334 @@
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { createPortal } from 'react-dom'
+import type { Editor } from './engine'
+import { useInterfacePreferences } from './interface-preference'
+import { modalKeyDown, useModalOwnership } from './modal-keyboard'
+import {
+  countBoundSketchDataNodes,
+  listSketchDatasets,
+  mountLocalDataFile,
+  mountLocalImageFiles,
+  populateSketchData,
+  refreshSketchData,
+  removeSketchDataset,
+  subscribeSketchDatasets,
+  type SketchDataOrder,
+} from './sketch-data'
+import './frame-presets.css'
+
+export function SketchDataDialog({
+  editor,
+  onClose,
+}: {
+  editor: Editor
+  onClose: () => void
+}) {
+  const { locale } = useInterfacePreferences()
+  const tx = (zh: string, en: string) => (locale === 'en' ? en : zh)
+  const s = useSyncExternalStore(editor.subscribe, editor.snapshot)
+  const datasets = useSyncExternalStore(subscribeSketchDatasets, listSketchDatasets)
+  const dialog = useRef<HTMLElement>(null)
+  const firstControl = useRef<HTMLSelectElement>(null)
+  const dataFileInput = useRef<HTMLInputElement>(null)
+  const imageFilesInput = useRef<HTMLInputElement>(null)
+  const imageDirInput = useRef<HTMLInputElement>(null)
+  useModalOwnership(dialog, firstControl)
+
+  const [datasetId, setDatasetId] = useState(() => datasets[0]?.id ?? 'builtin-names')
+  const [order, setOrder] = useState<SketchDataOrder>('sequential')
+  const [field, setField] = useState('')
+  const [status, setStatus] = useState('')
+  const [error, setError] = useState('')
+
+  const activeDataset = datasets.find(d => d.id === datasetId) ?? datasets[0]
+  useEffect(() => {
+    if (activeDataset && activeDataset.id !== datasetId) setDatasetId(activeDataset.id)
+  }, [activeDataset, datasetId])
+
+  useEffect(() => {
+    const dirEl = imageDirInput.current
+    if (dirEl) {
+      dirEl.setAttribute('webkitdirectory', '')
+      dirEl.setAttribute('directory', '')
+    }
+  }, [])
+
+  const boundInSelection = countBoundSketchDataNodes(s.doc, s.selection)
+  const boundTotal = countBoundSketchDataNodes(s.doc)
+
+  const handleMountDataFile = async (files: FileList | null) => {
+    if (!files?.length) return
+    try {
+      let lastId = datasetId
+      for (const file of Array.from(files)) {
+        const mounted = await mountLocalDataFile(file)
+        lastId = mounted.id
+      }
+      setDatasetId(lastId)
+      setField('')
+      setError('')
+      setStatus(tx('已挂载本地数据集', 'Mounted local dataset'))
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    }
+  }
+
+  const handleMountImages = async (files: FileList | null, fallbackLabel: string) => {
+    if (!files?.length) return
+    try {
+      const firstRel = (files[0] as File & { webkitRelativePath?: string }).webkitRelativePath
+      const folderName = firstRel && firstRel.includes('/') ? firstRel.split('/')[0] : fallbackLabel
+      const mounted = await mountLocalImageFiles(folderName, Array.from(files))
+      setDatasetId(mounted.id)
+      setField('')
+      setError('')
+      setStatus(tx(`已挂载 ${mounted.items.length} 张本地图片`, `Mounted ${mounted.items.length} local images`))
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    }
+  }
+
+  const handlePopulate = () => {
+    if (!activeDataset) return
+    try {
+      const res = populateSketchData(editor, {
+        datasetId: activeDataset.id,
+        order,
+        field: field || undefined,
+      })
+      setError('')
+      setStatus(
+        tx(
+          `已向 ${res.populated} 个图层填充「${res.dataset.name}」`,
+          `Populated ${res.populated} layer(s) from "${res.dataset.name}"`,
+        ),
+      )
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    }
+  }
+
+  const handleRefresh = () => {
+    try {
+      const res = refreshSketchData(editor)
+      setError('')
+      setStatus(tx(`已刷新 ${res.refreshed} 个已绑定图层的数据`, `Refreshed ${res.refreshed} bound layer(s)`))
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    }
+  }
+
+  return createPortal(
+    <div
+      className="frame-preset-backdrop"
+      onPointerDown={event => {
+        event.stopPropagation()
+        if (event.target === event.currentTarget) onClose()
+      }}
+    >
+      <section
+        ref={dialog}
+        tabIndex={-1}
+        data-testid="sketch-data-dialog"
+        className="frame-preset-panel sketch-replacement-panel"
+        role="dialog"
+        aria-modal="true"
+        aria-label={tx('Sketch Data 本地数据填充', 'Sketch Data Population')}
+        onKeyDown={event => modalKeyDown(event, onClose)}
+      >
+        <header>
+          <strong>{tx('Sketch Data 本地数据填充', 'Sketch Data Population')}</strong>
+          <button
+            type="button"
+            className="dialog-close-btn"
+            aria-label={tx('关闭', 'Close')}
+            onClick={onClose}
+          >
+            ×
+          </button>
+        </header>
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div className="dialog-row" style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <input
+              ref={dataFileInput}
+              type="file"
+              accept=".json,.txt,application/json,text/plain"
+              multiple
+              hidden
+              onChange={e => {
+                void handleMountDataFile(e.currentTarget.files)
+                e.currentTarget.value = ''
+              }}
+            />
+            <input
+              ref={imageFilesInput}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              multiple
+              hidden
+              onChange={e => {
+                void handleMountImages(e.currentTarget.files, tx('本地图片组', 'Local Images'))
+                e.currentTarget.value = ''
+              }}
+            />
+            <input
+              ref={imageDirInput}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              multiple
+              hidden
+              onChange={e => {
+                void handleMountImages(e.currentTarget.files, tx('本地图片目录', 'Image Folder'))
+                e.currentTarget.value = ''
+              }}
+            />
+            <button type="button" className="dialog-btn" onClick={() => dataFileInput.current?.click()}>
+              {tx('挂载 JSON / TXT…', 'Mount JSON / TXT…')}
+            </button>
+            <button type="button" className="dialog-btn" onClick={() => imageFilesInput.current?.click()}>
+              {tx('挂载本地图片…', 'Mount Images…')}
+            </button>
+            <button type="button" className="dialog-btn" onClick={() => imageDirInput.current?.click()}>
+              {tx('挂载图片目录…', 'Mount Image Folder…')}
+            </button>
+          </div>
+
+          <div className="dialog-grid-2">
+            <label className="dialog-field">
+              <span>{tx('数据集', 'Dataset')}</span>
+              <select
+                ref={firstControl}
+                aria-label={tx('数据集', 'Dataset')}
+                value={activeDataset?.id ?? ''}
+                onChange={e => {
+                  setDatasetId(e.target.value)
+                  setField('')
+                  setError('')
+                }}
+              >
+                {datasets.map(ds => (
+                  <option key={ds.id} value={ds.id}>
+                    {ds.name} ({ds.records ? ds.records.length : ds.items.length})
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="dialog-field">
+              <span>{tx('填充顺序', 'Order')}</span>
+              <select
+                aria-label={tx('填充顺序', 'Order')}
+                value={order}
+                onChange={e => setOrder(e.target.value as SketchDataOrder)}
+              >
+                <option value="sequential">{tx('顺序填充', 'Sequential')}</option>
+                <option value="random">{tx('随机填充（不重复洗牌）', 'Random (shuffled)')}</option>
+              </select>
+            </label>
+          </div>
+
+          {activeDataset?.fields?.length ? (
+            <label className="dialog-field">
+              <span>{tx('JSON 字段映射', 'JSON Field')}</span>
+              <select
+                aria-label={tx('JSON 字段映射', 'JSON Field')}
+                value={field}
+                onChange={e => setField(e.target.value)}
+              >
+                <option value="">{tx('按图层名称自动匹配多字段', 'Auto-match fields by layer name')}</option>
+                {activeDataset.fields.map(f => (
+                  <option key={f} value={f}>
+                    {f}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
+
+          {activeDataset && !activeDataset.builtin && (
+            <div>
+              <button
+                type="button"
+                className="dialog-btn"
+                onClick={() => {
+                  removeSketchDataset(activeDataset.id)
+                  setStatus(tx('已移除挂载数据集', 'Removed dataset'))
+                }}
+              >
+                {tx('移除当前挂载数据集', 'Remove Mounted Dataset')}
+              </button>
+            </div>
+          )}
+
+          {activeDataset && (
+            <div
+              data-testid="sketch-data-preview"
+              style={{
+                fontSize: 12,
+                padding: '6px 8px',
+                borderRadius: 6,
+                background: 'rgba(148, 163, 184, 0.12)',
+                maxHeight: 84,
+                overflowY: 'auto',
+              }}
+            >
+              {activeDataset.kind === 'images'
+                ? tx(`共 ${activeDataset.items.length} 张本地离线图片，仅保存在本地内存/文档中，不发起任何远程网络请求。`, `${activeDataset.items.length} local offline images; zero network requests.`)
+                : activeDataset.records
+                  ? activeDataset.records
+                      .slice(0, 3)
+                      .map((r, idx) => (
+                        <div key={idx}>
+                          {Object.entries(r)
+                            .filter(([, v]) => !v.startsWith('data:image/'))
+                            .map(([k, v]) => `${k}: ${v}`)
+                            .join(' · ')}
+                        </div>
+                      ))
+                  : activeDataset.items.slice(0, 6).join(' · ')}
+            </div>
+          )}
+
+          {error ? (
+            <p role="alert">{error}</p>
+          ) : status ? (
+            <p role="status" className="dialog-status-note">
+              {status}
+            </p>
+          ) : (
+            <p role="status" className="dialog-status-note">
+              {tx(
+                `当前已选 ${s.selection.length} 个图层 · 已绑定 ${boundInSelection || boundTotal} 个可刷新图层`,
+                `${s.selection.length} selected · ${boundInSelection || boundTotal} bound layer(s)`,
+              )}
+            </p>
+          )}
+
+          <div className="sketch-dialog-actions">
+            <button type="button" className="dialog-btn" onClick={onClose}>
+              {tx('关闭', 'Close')}
+            </button>
+            <button
+              type="button"
+              className="dialog-btn"
+              disabled={boundTotal === 0}
+              onClick={handleRefresh}
+            >
+              {tx('一键刷新数据', 'Refresh Data')}
+            </button>
+            <button
+              type="button"
+              className="dialog-btn primary"
+              disabled={s.selection.length === 0 || !activeDataset}
+              onClick={handlePopulate}
+            >
+              {tx('应用填充', 'Populate Selection')}
+            </button>
+          </div>
+        </div>
+      </section>
+    </div>,
+    document.body,
+  )
+}

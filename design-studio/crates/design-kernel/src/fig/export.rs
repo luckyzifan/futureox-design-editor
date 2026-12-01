@@ -1,0 +1,2941 @@
+//! Native Figma `.fig` export from authored Futureox [`Document`] models.
+//!
+//! Encodes a complete self-describing `fig-kiwi` v106 `canvas.fig` stream
+//! (embedded binary Kiwi schema + raw-deflated `Message { nodeChanges, blobs }`)
+//! packaged inside a ZIP32 `.fig` bundle alongside `meta.json` and `images/<sha1>`.
+use super::{Error, FieldDef, TypeDef, encode_canvas_message, encode_schema};
+use crate::boolean::Operation as BooleanOp;
+use crate::components::PropertyKind;
+use crate::layout::{Align, Anchor, Flow, GridTrack, SizeMode, StackingOrder};
+use crate::math::{Point, Transform};
+use crate::path::{Command, Path};
+use crate::prototype::{Action, Interaction};
+use crate::scene::{Document, Effect, Network, Node, Paint};
+use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
+use serde_json::{Map, Value, json};
+use sha1::{Digest, Sha1};
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+const FIG_KIWI_VERSION: u32 = 106;
+
+fn guid_json(pair: (u32, u32)) -> Value {
+    json!({ "sessionID": pair.0, "localID": pair.1 })
+}
+
+fn position_key(idx: usize) -> String {
+    format!("p{idx:06x}")
+}
+
+fn parse_color_rgba(doc: &Document, raw: &str) -> [f64; 4] {
+    let parsed = match doc.color_management {
+        Some(settings) => settings.parse_straight(raw),
+        None => crate::color::unmanaged_straight(raw),
+    };
+    match parsed {
+        Ok([r, g, b, a]) => [
+            (r as f64).clamp(0., 1.),
+            (g as f64).clamp(0., 1.),
+            (b as f64).clamp(0., 1.),
+            (a as f64).clamp(0., 1.),
+        ],
+        Err(_) => [0., 0., 0., 1.],
+    }
+}
+
+fn color_json(rgba: [f64; 4]) -> Value {
+    json!({ "r": rgba[0], "g": rgba[1], "b": rgba[2], "a": rgba[3] })
+}
+
+fn matrix_json(t: Transform) -> Value {
+    let [a, b, c, d, tx, ty] = t.0;
+    json!({
+        "m00": a,
+        "m01": c,
+        "m02": tx,
+        "m10": b,
+        "m11": d,
+        "m12": ty,
+    })
+}
+
+fn blend_enum(mode: &str) -> &'static str {
+    match mode {
+        "pass-through" => "PASS_THROUGH",
+        "darken" => "DARKEN",
+        "multiply" => "MULTIPLY",
+        "color-burn" => "COLOR_BURN",
+        "linear-burn" => "LINEAR_BURN",
+        "lighten" => "LIGHTEN",
+        "screen" => "SCREEN",
+        "color-dodge" => "COLOR_DODGE",
+        "linear-dodge" | "plus-lighter" => "LINEAR_DODGE",
+        "overlay" => "OVERLAY",
+        "soft-light" => "SOFT_LIGHT",
+        "hard-light" => "HARD_LIGHT",
+        "difference" => "DIFFERENCE",
+        "exclusion" => "EXCLUSION",
+        "hue" => "HUE",
+        "saturation" => "SATURATION",
+        "color" => "COLOR",
+        "luminosity" => "LUMINOSITY",
+        _ => "NORMAL",
+    }
+}
+
+fn constraint_enum(anchor: Anchor) -> &'static str {
+    match anchor {
+        Anchor::Start => "MIN",
+        Anchor::Center => "CENTER",
+        Anchor::End => "MAX",
+        Anchor::Stretch => "STRETCH",
+        Anchor::Scale => "SCALE",
+    }
+}
+
+fn stack_justify_enum(align: Align) -> &'static str {
+    match align {
+        Align::Start => "MIN",
+        Align::Center | Align::UnsafeCenter => "CENTER",
+        Align::End | Align::UnsafeEnd => "MAX",
+        Align::SpaceBetween => "SPACE_BETWEEN",
+        Align::SpaceAround => "SPACE_AROUND",
+        Align::SpaceEvenly => "SPACE_EVENLY",
+        Align::Stretch => "MIN",
+    }
+}
+
+fn stack_align_enum(align: Align) -> &'static str {
+    match align {
+        Align::Center | Align::UnsafeCenter => "CENTER",
+        Align::End | Align::UnsafeEnd => "MAX",
+        _ => "MIN",
+    }
+}
+
+fn stack_self_enum(align: Option<Align>) -> &'static str {
+    match align {
+        Some(Align::Start) => "MIN",
+        Some(Align::Center | Align::UnsafeCenter) => "CENTER",
+        Some(Align::End | Align::UnsafeEnd) => "MAX",
+        Some(Align::Stretch) => "STRETCH",
+        _ => "AUTO",
+    }
+}
+
+fn grid_child_align_enum(align: Option<Align>) -> &'static str {
+    match align {
+        Some(Align::Start) => "MIN",
+        Some(Align::Center | Align::UnsafeCenter) => "CENTER",
+        Some(Align::End | Align::UnsafeEnd) => "MAX",
+        _ => "AUTO",
+    }
+}
+
+fn size_mode_enum(mode: SizeMode) -> &'static str {
+    match mode {
+        SizeMode::Hug => "RESIZE_TO_FIT_WITH_IMPLICIT_SIZE",
+        SizeMode::Fixed | SizeMode::Fill | SizeMode::Relative => "FIXED",
+    }
+}
+
+fn stroke_cap_enum(cap: &str, marker: crate::stroke::Marker) -> &'static str {
+    use crate::stroke::Marker;
+    match marker {
+        Marker::Arrow => "ARROW_LINES",
+        Marker::Triangle => "ARROW_EQUILATERAL",
+        Marker::Diamond => "DIAMOND_FILLED",
+        Marker::Circle => "CIRCLE_FILLED",
+        Marker::Square => "SQUARE",
+        Marker::None | Marker::Bar => match cap {
+            "round" => "ROUND",
+            "square" => "SQUARE",
+            _ => "NONE",
+        },
+    }
+}
+
+fn stroke_join_enum(join: &str) -> &'static str {
+    match join {
+        "round" => "ROUND",
+        "bevel" => "BEVEL",
+        _ => "MITER",
+    }
+}
+
+fn stroke_align_enum(align: &str) -> &'static str {
+    match align {
+        "inside" => "INSIDE",
+        "outside" => "OUTSIDE",
+        _ => "CENTER",
+    }
+}
+
+fn decode_data_url_image(data_url: &str) -> Result<Vec<u8>, Error> {
+    let payload = data_url
+        .split_once(";base64,")
+        .map(|(_, b64)| b64)
+        .ok_or_else(|| Error::Unsupported("FIG image export requires a base64 image data URL".into()))?;
+    BASE64
+        .decode(payload.trim())
+        .map_err(|e| Error::Malformed(format!("invalid image base64: {e}")))
+}
+
+fn encode_network_blob(net: &Network) -> Result<Vec<u8>, Error> {
+    let mut v_index = HashMap::with_capacity(net.vertices.len());
+    for (idx, v) in net.vertices.iter().enumerate() {
+        v_index.insert(v.id.as_str(), idx as u32);
+    }
+    let mut e_index = HashMap::with_capacity(net.edges.len());
+    for (idx, e) in net.edges.iter().enumerate() {
+        e_index.insert(e.id.as_str(), idx as u32);
+    }
+
+    // Build closed region loops if any exist so fill_rule ("evenodd" vs "nonzero") roundtrips faithfully.
+    let mut region_loops: Vec<Vec<u32>> = Vec::new();
+    if let Ok(faces) = net.faces()
+        && !faces.is_empty()
+    {
+        for (face_key, _) in faces {
+            if let Some(ordered) = order_edge_loop(net, &face_key, &e_index) {
+                region_loops.push(ordered);
+            }
+        }
+    }
+
+    let nr = u32::from(!region_loops.is_empty());
+    let mut out = Vec::with_capacity(12 + net.vertices.len() * 12 + net.edges.len() * 28);
+    let push_u32 = |buf: &mut Vec<u8>, v: u32| buf.extend_from_slice(&v.to_le_bytes());
+    let push_f32 = |buf: &mut Vec<u8>, v: f64| buf.extend_from_slice(&(v as f32).to_le_bytes());
+
+    push_u32(&mut out, net.vertices.len() as u32);
+    push_u32(&mut out, net.edges.len() as u32);
+    push_u32(&mut out, nr);
+    for v in &net.vertices {
+        push_u32(&mut out, 0);
+        push_f32(&mut out, v.x);
+        push_f32(&mut out, v.y);
+    }
+    for e in &net.edges {
+        let a = *v_index
+            .get(e.from.as_str())
+            .ok_or_else(|| Error::Malformed("missing network vertex".into()))?;
+        let b = *v_index
+            .get(e.to.as_str())
+            .ok_or_else(|| Error::Malformed("missing network vertex".into()))?;
+        let va = net.vertices[a as usize].point();
+        let vb = net.vertices[b as usize].point();
+        let ta = e.c1.map_or(Point::new(0., 0.), |c| c - va);
+        let tb = e.c2.map_or(Point::new(0., 0.), |c| c - vb);
+        push_u32(&mut out, 0);
+        push_u32(&mut out, a);
+        push_f32(&mut out, ta.x);
+        push_f32(&mut out, ta.y);
+        push_u32(&mut out, b);
+        push_f32(&mut out, tb.x);
+        push_f32(&mut out, tb.y);
+    }
+    if nr > 0 {
+        let winding_bit = u32::from(net.fill_rule != "evenodd");
+        push_u32(&mut out, winding_bit);
+        push_u32(&mut out, region_loops.len() as u32);
+        for lp in &region_loops {
+            push_u32(&mut out, lp.len() as u32);
+            for &edge_idx in lp {
+                push_u32(&mut out, edge_idx);
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn order_edge_loop(
+    net: &Network,
+    edge_ids: &[String],
+    e_index: &HashMap<&str, u32>,
+) -> Option<Vec<u32>> {
+    let edges: Vec<usize> = edge_ids
+        .iter()
+        .map(|id| e_index.get(id.as_str()).map(|&i| i as usize))
+        .collect::<Option<_>>()?;
+    let &first = edges.first()?;
+    let mut incident = HashMap::<&str, Vec<usize>>::new();
+    // Reverse insertion lets pop select the same first remaining edge as the
+    // original scan. Track face positions so repeated edge IDs keep their order.
+    for (position, &index) in edges.iter().enumerate().rev() {
+        let edge = &net.edges[index];
+        incident.entry(&edge.from).or_default().push(position);
+        incident.entry(&edge.to).or_default().push(position);
+    }
+    let mut used = vec![false; edges.len()];
+    used[0] = true;
+    let mut ordered = Vec::with_capacity(edges.len());
+    ordered.push(first as u32);
+    let start = net.edges[first].from.as_str();
+    let mut cur = net.edges[first].to.as_str();
+    while ordered.len() < edges.len() {
+        let adjacent = incident.get_mut(cur)?;
+        let position = loop {
+            let position = adjacent.pop()?;
+            if !used[position] {
+                break position;
+            }
+        };
+        used[position] = true;
+        let next = edges[position];
+        let e = &net.edges[next];
+        cur = if e.from == cur { e.to.as_str() } else { e.from.as_str() };
+        ordered.push(next as u32);
+    }
+    (cur == start).then_some(ordered)
+}
+
+fn path_to_stroke_network(path: &Path) -> Network {
+    let mut vertices: Vec<crate::scene::Vertex> = Vec::new();
+    let mut edges: Vec<crate::scene::Edge> = Vec::new();
+    let mut subpath_start: Option<(usize, Point)> = None;
+    let mut cur: Option<(usize, Point)> = None;
+    let add_v = |vertices: &mut Vec<crate::scene::Vertex>, p: Point| -> usize {
+        let idx = vertices.len();
+        vertices.push(crate::scene::Vertex {
+            id: format!("v{idx}"),
+            x: p.x,
+            y: p.y,
+        });
+        idx
+    };
+    for cmd in expand_arc_commands(path) {
+        match cmd {
+            Command::Move(p) => {
+                let v = add_v(&mut vertices, p);
+                subpath_start = Some((v, p));
+                cur = Some((v, p));
+            }
+            Command::Line(p) => {
+                if let Some((from, _)) = cur {
+                    let to = add_v(&mut vertices, p);
+                    let eid = edges.len();
+                    edges.push(crate::scene::Edge {
+                        id: format!("e{eid}"),
+                        from: format!("v{from}"),
+                        to: format!("v{to}"),
+                        c1: None,
+                        c2: None,
+                    });
+                    cur = Some((to, p));
+                }
+            }
+            Command::Quad(q, p) => {
+                if let Some((from, p0)) = cur {
+                    let c1 = p0 + (q - p0) * (2. / 3.);
+                    let c2 = p + (q - p) * (2. / 3.);
+                    let to = add_v(&mut vertices, p);
+                    let eid = edges.len();
+                    edges.push(crate::scene::Edge {
+                        id: format!("e{eid}"),
+                        from: format!("v{from}"),
+                        to: format!("v{to}"),
+                        c1: Some(c1),
+                        c2: Some(c2),
+                    });
+                    cur = Some((to, p));
+                }
+            }
+            Command::Cubic(c1, c2, p) => {
+                if let Some((from, _)) = cur {
+                    let to = add_v(&mut vertices, p);
+                    let eid = edges.len();
+                    edges.push(crate::scene::Edge {
+                        id: format!("e{eid}"),
+                        from: format!("v{from}"),
+                        to: format!("v{to}"),
+                        c1: Some(c1),
+                        c2: Some(c2),
+                    });
+                    cur = Some((to, p));
+                }
+            }
+            Command::Close => {
+                if let (Some((from, p_cur)), Some((start_v, p_start))) = (cur, subpath_start) {
+                    if from != start_v {
+                        let eid = edges.len();
+                        edges.push(crate::scene::Edge {
+                            id: format!("e{eid}"),
+                            from: format!("v{from}"),
+                            to: format!("v{start_v}"),
+                            c1: None,
+                            c2: None,
+                        });
+                    } else if p_cur != p_start {
+                        let _ = p_cur;
+                    }
+                    cur = Some((start_v, p_start));
+                }
+            }
+            Command::Arc { .. } | Command::SmoothCorner(_) => {}
+        }
+    }
+    Network {
+        vertices,
+        edges,
+        fill_rule: "nonzero".into(),
+        filled_faces: None,
+        curve_modes: None,
+    }
+}
+
+fn expand_arc_commands(path: &Path) -> Vec<Command> {
+    let mut out = Vec::with_capacity(path.commands.len());
+    for cmd in &path.commands {
+        match *cmd {
+            Command::Arc {
+                center,
+                radius,
+                start,
+                sweep,
+            } => {
+                let steps = (sweep.abs() / std::f64::consts::FRAC_PI_2).ceil().max(1.) as usize;
+                for step in 0..steps {
+                    let a = start + sweep * step as f64 / steps as f64;
+                    let b = start + sweep * (step + 1) as f64 / steps as f64;
+                    let k = 4. / 3. * ((b - a) / 4.).tan();
+                    let p = |t: f64| Point::new(center.x + radius.x * t.cos(), center.y + radius.y * t.sin());
+                    let tan = |t: f64| Point::new(-radius.x * t.sin(), radius.y * t.cos());
+                    out.push(Command::Cubic(p(a) + tan(a) * k, p(b) - tan(b) * k, p(b)));
+                }
+            }
+            ref other => out.push(other.clone()),
+        }
+    }
+    out
+}
+
+fn encode_commands_blob(path: &Path) -> Vec<u8> {
+    let mut out = Vec::new();
+    let push_pt = |buf: &mut Vec<u8>, p: Point| {
+        buf.extend_from_slice(&(p.x as f32).to_le_bytes());
+        buf.extend_from_slice(&(p.y as f32).to_le_bytes());
+    };
+    let mut open = false;
+    for cmd in expand_arc_commands(path) {
+        match cmd {
+            Command::Move(p) => {
+                if open {
+                    out.push(0);
+                }
+                out.push(1);
+                push_pt(&mut out, p);
+                open = true;
+            }
+            Command::Line(p) if open => {
+                out.push(2);
+                push_pt(&mut out, p);
+            }
+            Command::Quad(c, p) if open => {
+                out.push(3);
+                push_pt(&mut out, c);
+                push_pt(&mut out, p);
+            }
+            Command::Cubic(c1, c2, p) if open => {
+                out.push(4);
+                push_pt(&mut out, c1);
+                push_pt(&mut out, c2);
+                push_pt(&mut out, p);
+            }
+            Command::Close if open => {
+                out.push(0);
+                open = false;
+            }
+            _ => {}
+        }
+    }
+    if open {
+        out.push(0);
+    }
+    out
+}
+
+struct FigExporter<'a> {
+    doc: &'a Document,
+    node_guids: HashMap<String, (u32, u32)>,
+    var_col_guids: HashMap<String, (u32, u32)>,
+    var_mode_guids: HashMap<(String, String), (u32, u32)>,
+    var_guids: HashMap<String, (u32, u32)>,
+    prop_guids: HashMap<(String, String), (u32, u32)>,
+    grid_track_guids: HashMap<(String, bool, usize), (u32, u32)>,
+    next_local: u32,
+    images: BTreeMap<String, Vec<u8>>,
+    blobs: Vec<Vec<u8>>,
+}
+
+impl<'a> FigExporter<'a> {
+    fn new(doc: &'a Document) -> Self {
+        let mut exp = Self {
+            doc,
+            node_guids: HashMap::new(),
+            var_col_guids: HashMap::new(),
+            var_mode_guids: HashMap::new(),
+            var_guids: HashMap::new(),
+            prop_guids: HashMap::new(),
+            grid_track_guids: HashMap::new(),
+            next_local: 1,
+            images: BTreeMap::new(),
+            blobs: Vec::new(),
+        };
+        let mut used: HashSet<(u32, u32)> = HashSet::from([(0, 0)]);
+        for (i, page) in doc.pages.iter().enumerate() {
+            let gid = (0, (i + 1) as u32);
+            used.insert(gid);
+            exp.node_guids.insert(page.id.clone(), gid);
+        }
+        let mut sorted_ids: Vec<&String> = doc.nodes.keys().collect();
+        sorted_ids.sort();
+        for id in sorted_ids {
+            if exp.node_guids.contains_key(id.as_str()) {
+                continue;
+            }
+            let parsed = id
+                .strip_prefix("fig-")
+                .and_then(|rest| rest.split_once('-'))
+                .and_then(|(s, l)| Some((s.parse::<u32>().ok()?, l.parse::<u32>().ok()?)))
+                .filter(|&(s, l)| !(s == 0 && l == 0) && (s != u32::MAX || l != u32::MAX));
+            let gid = if let Some(pair) = parsed.filter(|p| !used.contains(p)) {
+                pair
+            } else {
+                loop {
+                    let cand = (1, exp.next_local);
+                    exp.next_local += 1;
+                    if !used.contains(&cand) {
+                        break cand;
+                    }
+                }
+            };
+            used.insert(gid);
+            exp.node_guids.insert(id.clone(), gid);
+        }
+        if let Some(ds) = &doc.design_system {
+            let mut next_var = 1u32;
+            for (col_id, col) in &ds.collections {
+                let c_gid = (9, next_var);
+                next_var += 1;
+                exp.var_col_guids.insert(col_id.clone(), c_gid);
+                for mode in &col.modes {
+                    let m_gid = (9, next_var);
+                    next_var += 1;
+                    exp.var_mode_guids.insert((col_id.clone(), mode.clone()), m_gid);
+                }
+            }
+            for var_id in ds.variables.keys() {
+                let v_gid = (9, next_var);
+                next_var += 1;
+                exp.var_guids.insert(var_id.clone(), v_gid);
+            }
+        }
+        let mut next_prop = 1u32;
+        let mut comp_ids: Vec<&String> = doc.nodes.keys().collect();
+        comp_ids.sort();
+        for cid in comp_ids {
+            if let Some(comp) = &doc.nodes[cid].component {
+                for prop_id in comp.properties.keys() {
+                    exp.prop_guids
+                        .insert((cid.clone(), prop_id.clone()), (7, next_prop));
+                    next_prop += 1;
+                }
+            }
+            if let Some(l) = &doc.nodes[cid].layout
+                && l.mode == Flow::Grid
+            {
+                let cols = l.columns.max(1);
+                for c in 0..cols {
+                    let gid = (8, next_prop);
+                    next_prop += 1;
+                    exp.grid_track_guids.insert((cid.clone(), false, c), gid);
+                }
+                let max_row = doc.nodes[cid]
+                    .children
+                    .iter()
+                    .filter_map(|k| doc.nodes.get(k))
+                    .map(|n| {
+                        let s = n.sizing_value();
+                        s.row_start.unwrap_or(1).saturating_sub(1) + s.row_span
+                    })
+                    .max()
+                    .unwrap_or(1)
+                    .max(doc.nodes[cid].children.len().div_ceil(cols).max(1))
+                    .max(l.grid_rows.len());
+                for r in 0..max_row.min(64) {
+                    let gid = (8, next_prop);
+                    next_prop += 1;
+                    exp.grid_track_guids.insert((cid.clone(), true, r), gid);
+                }
+            }
+        }
+        exp
+    }
+
+    fn alloc_aux_guid(&mut self) -> (u32, u32) {
+        let gid = (2, self.next_local);
+        self.next_local += 1;
+        gid
+    }
+
+    fn push_blob(&mut self, bytes: Vec<u8>) -> u64 {
+        let id = self.blobs.len() as u64;
+        self.blobs.push(bytes);
+        id
+    }
+
+    fn register_image(&mut self, data_url: &str) -> Result<Vec<Value>, Error> {
+        let bytes = decode_data_url_image(data_url)?;
+        let digest = Sha1::digest(&bytes);
+        let hash20: [u8; 20] = digest.into();
+        let hex: String = hash20.iter().map(|b| format!("{b:02x}")).collect();
+        self.images.entry(hex).or_insert(bytes);
+        Ok(hash20.iter().map(|&b| Value::from(b as u64)).collect())
+    }
+
+    fn encode_paint(&mut self, p: &Paint, bound_var: Option<&str>) -> Result<Option<Value>, Error> {
+        let mut m = Map::new();
+        m.insert("visible".into(), json!(p.visible));
+        m.insert("opacity".into(), json!(p.opacity.clamp(0., 1.)));
+        m.insert("blendMode".into(), json!(blend_enum(&p.blend)));
+        match p.kind.as_str() {
+            "solid" => {
+                m.insert("type".into(), json!("SOLID"));
+                let mut rgba = parse_color_rgba(self.doc, &p.color);
+                // Figma multiplies paint.opacity and color.a; store straight RGB + alpha=1, opacity=alpha*opacity.
+                let combined_opacity = (rgba[3] * p.opacity).clamp(0., 1.);
+                rgba[3] = 1.0;
+                m.insert("color".into(), color_json(rgba));
+                m.insert("opacity".into(), json!(combined_opacity));
+                if let Some(var_id) = bound_var
+                    && let Some(&vgid) = self.var_guids.get(var_id)
+                {
+                    m.insert(
+                        "colorVar".into(),
+                        json!({
+                            "dataType": "ALIAS",
+                            "resolvedDataType": "COLOR",
+                            "value": { "alias": { "guid": guid_json(vgid) } }
+                        }),
+                    );
+                }
+            }
+            "linear" | "radial" | "angular" | "diamond" => {
+                let kind = match p.kind.as_str() {
+                    "radial" => "GRADIENT_RADIAL",
+                    "angular" => "GRADIENT_ANGULAR",
+                    "diamond" => "GRADIENT_DIAMOND",
+                    _ => "GRADIENT_LINEAR",
+                };
+                m.insert("type".into(), json!(kind));
+                let mut stops = Vec::with_capacity(p.stops.len());
+                for s in &p.stops {
+                    stops.push(json!({
+                        "position": s.offset.clamp(0., 1.),
+                        "color": color_json(parse_color_rgba(self.doc, &s.color)),
+                    }));
+                }
+                m.insert("stops".into(), Value::Array(stops));
+                let transform = if let Some(t) = p.transform {
+                    if kind == "GRADIENT_LINEAR" {
+                        t.inverse().unwrap_or_default()
+                    } else {
+                        t
+                    }
+                } else if kind == "GRADIENT_LINEAR" {
+                    let rad = p.angle.to_radians();
+                    let (sin, cos) = rad.sin_cos();
+                    let uv = Transform([
+                        cos,
+                        sin,
+                        -sin,
+                        cos,
+                        0.5 - 0.5 * cos + 0.5 * sin,
+                        0.5 - 0.5 * sin - 0.5 * cos,
+                    ]);
+                    uv.inverse().unwrap_or_default()
+                } else {
+                    Transform::default()
+                };
+                m.insert("transform".into(), matrix_json(transform));
+            }
+            "image" => {
+                let Some(src) = p.image.as_deref() else {
+                    return Ok(None);
+                };
+                let hash = self.register_image(src)?;
+                m.insert("type".into(), json!("IMAGE"));
+                m.insert("image".into(), json!({ "hash": hash }));
+                let scale_mode = if p.tile.is_some() {
+                    "TILE"
+                } else {
+                    match p.fit.as_str() {
+                        "contain" => "FIT",
+                        "fill" | "stretch" => "STRETCH",
+                        _ => "FILL",
+                    }
+                };
+                m.insert("imageScaleMode".into(), json!(scale_mode));
+                if let Some(tile) = &p.tile {
+                    m.insert("scale".into(), json!(tile.scale));
+                }
+                if let Some(adj) = &p.adjust {
+                    m.insert(
+                        "paintFilter".into(),
+                        json!({
+                            "exposure": adj.exposure,
+                            "contrast": adj.contrast,
+                            "vibrance": adj.color,
+                            "temperature": adj.temperature,
+                            "tint": adj.tint,
+                            "highlights": adj.highlights,
+                            "shadows": adj.shadows,
+                        }),
+                    );
+                }
+            }
+            _ => return Ok(None),
+        }
+        Ok(Some(Value::Object(m)))
+    }
+
+    fn encode_effect(&self, e: &Effect) -> Option<Value> {
+        let mut m = Map::new();
+        m.insert("visible".into(), json!(e.visible));
+        m.insert("radius".into(), json!(e.radius.max(0.)));
+        m.insert("blendMode".into(), json!(blend_enum(e.effective_blend())));
+        match e.kind.as_str() {
+            "shadow" | "inner-shadow" => {
+                m.insert(
+                    "type".into(),
+                    json!(if e.kind == "inner-shadow" {
+                        "INNER_SHADOW"
+                    } else {
+                        "DROP_SHADOW"
+                    }),
+                );
+                m.insert("offset".into(), json!({ "x": e.x, "y": e.y }));
+                m.insert("spread".into(), json!(e.spread));
+                m.insert(
+                    "color".into(),
+                    color_json(parse_color_rgba(self.doc, &e.color)),
+                );
+                if let Some(behind) = e.show_shadow_behind_node {
+                    m.insert("showShadowBehindNode".into(), json!(behind));
+                }
+            }
+            "blur" | "gaussian-blur" | "motion-blur" | "zoom-blur" => {
+                m.insert("type".into(), json!("FOREGROUND_BLUR"));
+            }
+            "background-blur" => {
+                m.insert("type".into(), json!("BACKGROUND_BLUR"));
+            }
+            "glass" => {
+                m.insert("type".into(), json!("GLASS"));
+                if let Some(g) = &e.glass {
+                    m.insert("refractionIntensity".into(), json!(g.refraction));
+                    m.insert("refractionRadius".into(), json!(g.depth));
+                    m.insert("chromaticAberration".into(), json!(g.dispersion));
+                    m.insert("specularAngle".into(), json!(g.light_angle));
+                    m.insert("specularIntensity".into(), json!(g.light_intensity));
+                    m.insert("bevelSize".into(), json!(g.bevel_size()));
+                }
+            }
+            "noise" => {
+                m.insert("type".into(), json!("NOISE"));
+                if let Some(n) = &e.noise {
+                    m.insert(
+                        "noiseSize".into(),
+                        json!({ "x": n.noise_size[0], "y": n.noise_size[1] }),
+                    );
+                    m.insert("density".into(), json!(n.density));
+                    m.insert("opacity".into(), json!(e.opacity));
+                    let nt = match n.mode.as_str() {
+                        "duotone" => "DUOTONE",
+                        "multitone" => "MULTITONE",
+                        _ => "MONOTONE",
+                    };
+                    m.insert("noiseType".into(), json!(nt));
+                    m.insert(
+                        "color".into(),
+                        color_json(parse_color_rgba(self.doc, &e.color)),
+                    );
+                    if let Some(sec) = &n.secondary_color {
+                        m.insert(
+                            "secondaryColor".into(),
+                            color_json(parse_color_rgba(self.doc, sec)),
+                        );
+                    }
+                }
+            }
+            "texture" => {
+                m.insert("type".into(), json!("GRAIN"));
+                if let Some(t) = &e.texture {
+                    m.insert(
+                        "noiseSize".into(),
+                        json!({ "x": t.noise_size[0], "y": t.noise_size[1] }),
+                    );
+                    m.insert("radius".into(), json!(e.radius.max(0.)));
+                    m.insert("clipToShape".into(), json!(t.clip_to_shape));
+                }
+            }
+            _ => return None,
+        }
+        Some(Value::Object(m))
+    }
+
+    fn build_variable_changes(&self, out: &mut Vec<Value>, next_root_pos: &mut usize) {
+        let Some(ds) = &self.doc.design_system else {
+            return;
+        };
+        for (col_id, col) in &ds.collections {
+            let Some(&col_gid) = self.var_col_guids.get(col_id) else {
+                continue;
+            };
+            let pos = position_key(*next_root_pos);
+            *next_root_pos += 1;
+            let modes: Vec<Value> = col
+                .modes
+                .iter()
+                .enumerate()
+                .filter_map(|(mi, mode)| {
+                    let &m_gid = self.var_mode_guids.get(&(col_id.clone(), mode.clone()))?;
+                    Some(json!({
+                        "id": guid_json(m_gid),
+                        "name": mode,
+                        "sortPosition": position_key(mi),
+                    }))
+                })
+                .collect();
+            out.push(json!({
+                "guid": guid_json(col_gid),
+                "phase": "CREATED",
+                "parentIndex": { "guid": guid_json((0, 0)), "position": pos },
+                "type": "VARIABLE_SET",
+                "key": col_id,
+                "name": col.name,
+                "variableSetModes": modes,
+            }));
+        }
+        for (var_id, var) in &ds.variables {
+            let Some(&v_gid) = self.var_guids.get(var_id) else {
+                continue;
+            };
+            let Some(&col_gid) = self.var_col_guids.get(&var.collection) else {
+                continue;
+            };
+            let Some(col) = ds.collections.get(&var.collection) else {
+                continue;
+            };
+            let resolved_type = match var.kind.as_str() {
+                "color" => "COLOR",
+                "boolean" => "BOOLEAN",
+                "string" | "easing" => "STRING",
+                _ => "FLOAT",
+            };
+            let mut entries = Vec::new();
+            for mode in &col.modes {
+                let Some(&m_gid) = self.var_mode_guids.get(&(var.collection.clone(), mode.clone())) else {
+                    continue;
+                };
+                let val = var
+                    .values
+                    .get(mode)
+                    .or_else(|| var.values.get(&col.default_mode));
+                let Some(val) = val else {
+                    continue;
+                };
+                let vdata = if let Some(alias_id) = val
+                    .as_object()
+                    .and_then(|o| o.get("alias"))
+                    .and_then(Value::as_str)
+                    .and_then(|target| self.var_guids.get(target))
+                {
+                    json!({
+                        "dataType": "ALIAS",
+                        "resolvedDataType": resolved_type,
+                        "value": { "alias": { "guid": guid_json(*alias_id) } },
+                    })
+                } else {
+                    match resolved_type {
+                        "COLOR" => json!({
+                            "dataType": "COLOR",
+                            "resolvedDataType": "COLOR",
+                            "value": { "colorValue": color_json(parse_color_rgba(self.doc, val.as_str().unwrap_or("#000000"))) },
+                        }),
+                        "BOOLEAN" => json!({
+                            "dataType": "BOOLEAN",
+                            "resolvedDataType": "BOOLEAN",
+                            "value": { "boolValue": val.as_bool().unwrap_or(false) },
+                        }),
+                        "STRING" => json!({
+                            "dataType": "STRING",
+                            "resolvedDataType": "STRING",
+                            "value": { "textValue": val.as_str().unwrap_or("") },
+                        }),
+                        _ => json!({
+                            "dataType": "FLOAT",
+                            "resolvedDataType": "FLOAT",
+                            "value": { "floatValue": val.as_f64().unwrap_or(0.) },
+                        }),
+                    }
+                };
+                entries.push(json!({
+                    "modeID": guid_json(m_gid),
+                    "variableData": vdata,
+                }));
+            }
+            let pos = position_key(*next_root_pos);
+            *next_root_pos += 1;
+            out.push(json!({
+                "guid": guid_json(v_gid),
+                "phase": "CREATED",
+                "parentIndex": { "guid": guid_json(col_gid), "position": pos },
+                "type": "VARIABLE",
+                "key": var_id,
+                "name": var.name,
+                "variableSetID": { "guid": guid_json(col_gid) },
+                "variableResolvedType": resolved_type,
+                "variableDataValues": { "entries": entries },
+            }));
+        }
+    }
+
+    fn encode_node_tree(
+        &mut self,
+        node_id: &str,
+        parent_guid: (u32, u32),
+        pos_idx: usize,
+        parent_node: Option<&Node>,
+        enclosing_component: Option<&str>,
+        out: &mut Vec<Value>,
+    ) -> Result<(), Error> {
+        let Some(n) = self.doc.nodes.get(node_id) else {
+            return Ok(());
+        };
+        if n.instance_origin.is_some() {
+            return Ok(());
+        }
+        let gid = self.node_guids[node_id];
+        let mut m = Map::new();
+        m.insert("guid".into(), guid_json(gid));
+        m.insert("phase".into(), json!("CREATED"));
+        m.insert(
+            "parentIndex".into(),
+            json!({ "guid": guid_json(parent_guid), "position": position_key(pos_idx) }),
+        );
+        if n.component_key.is_some() || enclosing_component.is_some() {
+            m.insert("overrideKey".into(), guid_json(gid));
+        }
+
+        let fig_type = if n.component.is_some() {
+            "SYMBOL"
+        } else if n.instance.is_some() {
+            "INSTANCE"
+        } else if n.boolean_operation.is_some() || n.kind == "boolean" {
+            "BOOLEAN_OPERATION"
+        } else {
+            match n.kind.as_str() {
+                "frame" => "FRAME",
+                "group" => "GROUP",
+                "section" => "SECTION",
+                "slice" => "SLICE",
+                "rectangle" => "RECTANGLE",
+                "ellipse" => "ELLIPSE",
+                "polygon" => "REGULAR_POLYGON",
+                "star" => "STAR",
+                "line" => "LINE",
+                "text" => "TEXT",
+                _ => "VECTOR",
+            }
+        };
+        m.insert("type".into(), json!(fig_type));
+        let mut exported_name = n.name.clone();
+        if let Some(comp) = &n.component
+            && parent_node.is_some_and(|p| p.component_set)
+            && !comp.variants.is_empty()
+        {
+            exported_name = comp
+                .variants
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+        }
+        m.insert("name".into(), json!(exported_name));
+        m.insert("visible".into(), json!(n.visible));
+        m.insert("locked".into(), json!(n.locked));
+        m.insert("opacity".into(), json!(n.opacity.clamp(0., 1.)));
+        m.insert("blendMode".into(), json!(blend_enum(&n.blend)));
+        m.insert(
+            "size".into(),
+            json!({
+                "x": n.width.max(0.),
+                "y": if fig_type == "LINE" { 0.0 } else { n.height.max(0.) },
+            }),
+        );
+        m.insert("transform".into(), matrix_json(n.transform));
+        if n.constrain_proportions {
+            m.insert("proportionsConstrained".into(), json!(true));
+        }
+        if matches!(fig_type, "FRAME" | "SYMBOL" | "INSTANCE" | "SECTION") {
+            m.insert("clipsContent".into(), json!(n.clip));
+        }
+        if n.component_set {
+            m.insert("isStateGroup".into(), json!(true));
+        }
+        if n.mask {
+            m.insert("mask".into(), json!(true));
+            let mt = match n.mask_type.as_deref() {
+                Some("luminance") => "LUMINANCE",
+                Some("outline") => "OUTLINE",
+                _ => "ALPHA",
+            };
+            m.insert("maskType".into(), json!(mt));
+        }
+        if let Some(overflow) = n.prototype_overflow {
+            use crate::prototype::Overflow;
+            let scroll = match overflow {
+                Overflow::None => "NONE",
+                Overflow::Horizontal => "HORIZONTAL_SCROLLING",
+                Overflow::Vertical => "VERTICAL_SCROLLING",
+                Overflow::Both => "BOTH_DIRECTIONS",
+            };
+            m.insert("scrollDirection".into(), json!(scroll));
+        }
+        if n.fixed_to_viewport == Some(true) {
+            m.insert("scrollBehavior".into(), json!("FIXED_WHEN_SCROLLING"));
+        }
+
+        // Corner radii & smoothing
+        if matches!(
+            fig_type,
+            "RECTANGLE" | "ROUNDED_RECTANGLE" | "FRAME" | "SYMBOL" | "INSTANCE" | "SECTION"
+        ) {
+            let r = n.radii;
+            let uniform = (r[0] - r[1]).abs() <= 1e-6
+                && (r[0] - r[2]).abs() <= 1e-6
+                && (r[0] - r[3]).abs() <= 1e-6;
+            if uniform {
+                if r[0] > 0. {
+                    m.insert("cornerRadius".into(), json!(r[0]));
+                }
+            } else {
+                m.insert("rectangleCornerRadiiIndependent".into(), json!(true));
+                m.insert("rectangleTopLeftCornerRadius".into(), json!(r[0]));
+                m.insert("rectangleTopRightCornerRadius".into(), json!(r[1]));
+                m.insert("rectangleBottomRightCornerRadius".into(), json!(r[2]));
+                m.insert("rectangleBottomLeftCornerRadius".into(), json!(r[3]));
+            }
+            if n.smoothing > 0. {
+                m.insert("cornerSmoothing".into(), json!(n.smoothing));
+            }
+        } else if matches!(fig_type, "STAR" | "REGULAR_POLYGON") && n.corner_radius > 0. {
+            m.insert("cornerRadius".into(), json!(n.corner_radius));
+            if n.smoothing > 0. {
+                m.insert("cornerSmoothing".into(), json!(n.smoothing));
+            }
+        }
+
+        // Shape parameters
+        if fig_type == "ELLIPSE"
+            && let Some(arc) = n.arc
+        {
+            m.insert(
+                "arcData".into(),
+                json!({
+                    "startingAngle": arc.start_angle,
+                    "endingAngle": arc.start_angle + arc.sweep_angle,
+                    "innerRadius": arc.inner_radius,
+                }),
+            );
+        }
+        if matches!(fig_type, "STAR" | "REGULAR_POLYGON") {
+            m.insert("count".into(), json!(n.points.max(3) as u64));
+            if fig_type == "STAR" {
+                m.insert("starInnerScale".into(), json!(n.inner_radius));
+            }
+        }
+        if fig_type == "BOOLEAN_OPERATION" {
+            let op = match n.boolean_operation.unwrap_or(BooleanOp::Union) {
+                BooleanOp::Union | BooleanOp::CompoundNonzero => "UNION",
+                BooleanOp::Subtract => "SUBTRACT",
+                BooleanOp::Intersect => "INTERSECT",
+                BooleanOp::Exclude | BooleanOp::CompoundEvenodd => "XOR",
+            };
+            m.insert("booleanOperation".into(), json!(op));
+        }
+
+        // Vector geometry / network blobs
+        if fig_type == "VECTOR" {
+            if let Some(net) = &n.network {
+                let blob_id = self.push_blob(encode_network_blob(net)?);
+                m.insert(
+                    "vectorData".into(),
+                    json!({
+                        "vectorNetworkBlob": blob_id,
+                        "normalizedSize": {
+                            "x": n.width.max(0.01),
+                            "y": n.height.max(0.01),
+                        },
+                    }),
+                );
+            } else if let Some(vg) = &n.vector_geometry {
+                let (fill_path, stroke_path) = vg.paths().map_err(Error::Malformed)?;
+                let net = path_to_stroke_network(&stroke_path);
+                let net_blob_id = self.push_blob(encode_network_blob(&net)?);
+                m.insert(
+                    "vectorData".into(),
+                    json!({
+                        "vectorNetworkBlob": net_blob_id,
+                        "normalizedSize": {
+                            "x": n.width.max(0.01),
+                            "y": n.height.max(0.01),
+                        },
+                    }),
+                );
+                if !fill_path.commands.is_empty() {
+                    let cmd_blob_id = self.push_blob(encode_commands_blob(&fill_path));
+                    let rule = if vg.fill_rule == "evenodd" { "ODD" } else { "NONZERO" };
+                    m.insert(
+                        "fillGeometry".into(),
+                        json!([{ "windingRule": rule, "commandsBlob": cmd_blob_id, "styleID": 0 }]),
+                    );
+                }
+            }
+        }
+
+        // Fills & Strokes
+        let mut fill_paints = Vec::new();
+        for (fi, fill) in n.fills.iter().enumerate() {
+            let bound_key = format!("fills.{fi}.color");
+            let bound = n
+                .bindings
+                .get(&bound_key)
+                .or_else(|| (fi == 0).then(|| n.bindings.get("fill")).flatten())
+                .map(String::as_str);
+            if let Some(encoded) = self.encode_paint(fill, bound)? {
+                fill_paints.push(encoded);
+            }
+        }
+        m.insert("fillPaints".into(), Value::Array(fill_paints));
+
+        if !n.strokes.is_empty() {
+            let mut stroke_paints = Vec::new();
+            for (si, st) in n.strokes.iter().enumerate() {
+                let bound_key = format!("strokes.{si}.color");
+                let bound = n
+                    .bindings
+                    .get(&bound_key)
+                    .or_else(|| (si == 0).then(|| n.bindings.get("stroke")).flatten())
+                    .map(String::as_str);
+                let mut sp = st.paint.clone();
+                sp.visible = st.visible && sp.visible;
+                if let Some(encoded) = self.encode_paint(&sp, bound)? {
+                    stroke_paints.push(encoded);
+                }
+            }
+            let first = &n.strokes[0];
+            m.insert("strokePaints".into(), Value::Array(stroke_paints));
+            m.insert("strokeWeight".into(), json!(first.width.max(0.)));
+            m.insert("strokeAlign".into(), json!(stroke_align_enum(&first.align)));
+            m.insert(
+                "strokeCap".into(),
+                json!(stroke_cap_enum(&first.cap, first.end_marker)),
+            );
+            m.insert("strokeJoin".into(), json!(stroke_join_enum(&first.join)));
+            m.insert("miterLimit".into(), json!(first.miter_limit));
+            if !first.dash.trim().is_empty() {
+                let dash_vals: Vec<f64> = first
+                    .dash
+                    .split(|c: char| c.is_ascii_whitespace() || c == ',')
+                    .filter(|s| !s.is_empty())
+                    .filter_map(|s| s.parse::<f64>().ok())
+                    .filter(|v| v.is_finite() && *v >= 0.)
+                    .collect();
+                if !dash_vals.is_empty() {
+                    m.insert("dashPattern".into(), json!(dash_vals));
+                }
+            }
+            if let Some(weights) = &n.stroke_weights {
+                m.insert("borderStrokeWeightsIndependent".into(), json!(true));
+                m.insert("borderTopWeight".into(), json!(weights[0]));
+                m.insert("borderRightWeight".into(), json!(weights[1]));
+                m.insert("borderBottomWeight".into(), json!(weights[2]));
+                m.insert("borderLeftWeight".into(), json!(weights[3]));
+            }
+        }
+
+        // Effects
+        if !n.effects.is_empty() {
+            let effects: Vec<Value> = n.effects.iter().filter_map(|e| self.encode_effect(e)).collect();
+            if !effects.is_empty() {
+                m.insert("effects".into(), Value::Array(effects));
+            }
+        }
+
+        // Layout Grids
+        let mut all_grids = Vec::new();
+        if let Some(lg) = &n.layout_grid {
+            all_grids.push((**lg).clone());
+        }
+        all_grids.extend(n.layout_grids.iter().cloned());
+        if !all_grids.is_empty() {
+            let encoded_grids: Vec<Value> = all_grids
+                .iter()
+                .map(|g| {
+                    let rgba = parse_color_rgba(self.doc, &g.color);
+                    let align = match g.alignment.as_deref() {
+                        Some("start") => "MIN",
+                        Some("center") => "CENTER",
+                        Some("end") => "MAX",
+                        _ => "STRETCH",
+                    };
+                    json!({
+                        "pattern": if g.axis == "uniform" { "GRID" } else { "STRIPES" },
+                        "axis": if g.axis == "row" { "Y" } else { "X" },
+                        "type": align,
+                        "visible": g.visible,
+                        "numSections": g.count as i64,
+                        "gutterSize": g.gutter,
+                        "offset": g.margin,
+                        "sectionSize": g.section_size.unwrap_or(8.),
+                        "color": color_json([rgba[0], rgba[1], rgba[2], (rgba[3] * g.opacity).clamp(0., 1.)]),
+                    })
+                })
+                .collect();
+            m.insert("layoutGrids".into(), Value::Array(encoded_grids));
+        }
+
+        // Export Settings
+        if !n.export_settings.is_empty() {
+            let exps: Vec<Value> = n
+                .export_settings
+                .iter()
+                .filter_map(|es| {
+                    let img_type = match es.format.to_ascii_lowercase().as_str() {
+                        "png" => "PNG",
+                        "jpg" | "jpeg" => "JPG",
+                        "svg" => "SVG",
+                        "pdf" => "PDF",
+                        _ => return None,
+                    };
+                    Some(json!({
+                        "suffix": es.suffix,
+                        "imageType": img_type,
+                        "constraint": { "type": "CONTENT_SCALE", "value": es.scale },
+                    }))
+                })
+                .collect();
+            if !exps.is_empty() {
+                m.insert("exportSettings".into(), Value::Array(exps));
+            }
+        }
+
+        // Text
+        if fig_type == "TEXT" {
+            self.encode_text_fields(n, &mut m);
+        }
+
+        // Auto-layout & child sizing/constraints
+        self.encode_layout_and_sizing(node_id, n, parent_node, &mut m);
+
+        // Component definitions & refs
+        let active_comp = if n.component.is_some() {
+            Some(node_id)
+        } else {
+            enclosing_component
+        };
+        if let Some(comp) = &n.component
+            && !comp.properties.is_empty()
+        {
+            let mut defs = Vec::new();
+            for (prop_id, prop) in &comp.properties {
+                let p_gid = self.prop_guids[&(node_id.to_string(), prop_id.clone())];
+                let (ptype, init) = match prop.kind {
+                    PropertyKind::Boolean => (
+                        "BOOL",
+                        json!({ "boolValue": prop.default_value.as_bool().unwrap_or(true) }),
+                    ),
+                    PropertyKind::Text => (
+                        "TEXT",
+                        json!({ "textValue": { "characters": prop.default_value.as_str().unwrap_or("") } }),
+                    ),
+                    PropertyKind::InstanceSwap => {
+                        let target_gid = prop
+                            .default_value
+                            .as_str()
+                            .and_then(|tid| self.node_guids.get(tid).copied())
+                            .unwrap_or((u32::MAX, u32::MAX));
+                        ("INSTANCE_SWAP", json!({ "guidValue": guid_json(target_gid) }))
+                    }
+                };
+                defs.push(json!({
+                    "id": guid_json(p_gid),
+                    "name": prop.name,
+                    "type": ptype,
+                    "initialValue": init,
+                }));
+            }
+            m.insert("componentPropDefs".into(), Value::Array(defs));
+        }
+        if let Some(comp_root_id) = enclosing_component
+            && let Some(comp_root) = self.doc.nodes.get(comp_root_id)
+            && let Some(comp) = &comp_root.component
+        {
+            let target_key = n.component_key.as_deref().unwrap_or(node_id);
+            let mut refs = Vec::new();
+            for (prop_id, prop) in &comp.properties {
+                let matches_target = !prop.unbound
+                    && (prop.target_key == target_key
+                        || prop.target_key == node_id
+                        || prop
+                            .also_targets
+                            .iter()
+                            .any(|t| t == target_key || t == node_id));
+                if matches_target
+                    && let Some(&p_gid) = self.prop_guids.get(&(comp_root_id.to_string(), prop_id.clone()))
+                {
+                    let field = match prop.kind {
+                        PropertyKind::Boolean => "VISIBLE",
+                        PropertyKind::Text => "TEXT_DATA",
+                        PropertyKind::InstanceSwap => "OVERRIDDEN_SYMBOL_ID",
+                    };
+                    refs.push(json!({
+                        "defID": guid_json(p_gid),
+                        "componentPropNodeField": field,
+                    }));
+                }
+            }
+            if !refs.is_empty() {
+                m.insert("componentPropRefs".into(), Value::Array(refs));
+            }
+        }
+
+        // Component Instance (`symbolData` + `componentPropAssignments`)
+        if let Some(inst) = &n.instance
+            && let Some(&sym_gid) = self.node_guids.get(&inst.component_id)
+        {
+            let overrides = self.encode_instance_overrides(&inst.component_id, &inst.overrides)?;
+            m.insert(
+                "symbolData".into(),
+                json!({
+                    "symbolID": guid_json(sym_gid),
+                    "symbolOverrides": overrides,
+                }),
+            );
+            if !inst.property_values.is_empty()
+                && let Some(comp_node) = self.doc.nodes.get(&inst.component_id)
+                && let Some(comp) = &comp_node.component
+            {
+                let mut assigns = Vec::new();
+                for (prop_id, val) in &inst.property_values {
+                    if let (Some(prop), Some(&p_gid)) = (
+                        comp.properties.get(prop_id),
+                        self.prop_guids.get(&(inst.component_id.clone(), prop_id.clone())),
+                    ) {
+                        let cval = match prop.kind {
+                            PropertyKind::Boolean => {
+                                json!({ "boolValue": val.as_bool().unwrap_or(false) })
+                            }
+                            PropertyKind::Text => {
+                                json!({ "textValue": { "characters": val.as_str().unwrap_or("") } })
+                            }
+                            PropertyKind::InstanceSwap => {
+                                let t_gid = val
+                                    .as_str()
+                                    .and_then(|id| self.node_guids.get(id).copied())
+                                    .unwrap_or((u32::MAX, u32::MAX));
+                                json!({ "guidValue": guid_json(t_gid) })
+                            }
+                        };
+                        assigns.push(json!({ "defID": guid_json(p_gid), "value": cval }));
+                    }
+                }
+                if !assigns.is_empty() {
+                    m.insert("componentPropAssignments".into(), Value::Array(assigns));
+                }
+            }
+        }
+
+        // Variable Consumption Map (`bindings`)
+        self.encode_variable_bindings(n, &mut m);
+
+        // Prototype Interactions
+        if let Some(proto) = &self.doc.prototype
+            && let Some(events) = proto.interactions.get(node_id)
+        {
+            let encoded_events = self.encode_prototype_interactions(events);
+            if !encoded_events.is_empty() {
+                m.insert("prototypeInteractions".into(), Value::Array(encoded_events));
+            }
+        }
+
+        out.push(Value::Object(m));
+
+        // Emit authored children (skipping materialized instance_origin children on INSTANCE nodes).
+        if n.instance.is_none() {
+            let mut kids = n.children.clone();
+            if n.layout
+                .as_ref()
+                .is_some_and(|l| l.mode != Flow::None && l.reverses_flow())
+            {
+                kids.reverse();
+            }
+            for (ci, child_id) in kids.iter().enumerate() {
+                self.encode_node_tree(child_id, gid, ci, Some(n), active_comp, out)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn encode_text_fields(&mut self, n: &Node, m: &mut Map<String, Value>) {
+        let style = n.text_style.as_deref().cloned().unwrap_or_default();
+        let font_style = if style.weight >= 600. { "Bold" } else { "Regular" };
+        fn family_name(fid: &str) -> &str {
+            if fid.is_empty() || fid == "default" {
+                "Inter"
+            } else {
+                fid
+            }
+        }
+        m.insert(
+            "fontName".into(),
+            json!({
+                "family": family_name(&style.font_id),
+                "style": font_style,
+                "postscript": "",
+            }),
+        );
+        m.insert("fontSize".into(), json!(n.font_size.max(1.)));
+        let h_align = match style.align.as_str() {
+            "center" => "CENTER",
+            "right" => "RIGHT",
+            "justify" => "JUSTIFIED",
+            _ => "LEFT",
+        };
+        let v_align = match style.vertical_align.as_str() {
+            "middle" | "center" => "CENTER",
+            "bottom" => "BOTTOM",
+            _ => "TOP",
+        };
+        m.insert("textAlignHorizontal".into(), json!(h_align));
+        m.insert("textAlignVertical".into(), json!(v_align));
+
+        let s = n.sizing_value();
+        let auto_resize = match (s.width, s.height) {
+            (SizeMode::Hug, SizeMode::Hug) => "WIDTH_AND_HEIGHT",
+            (_, SizeMode::Hug) => "HEIGHT",
+            _ => "NONE",
+        };
+        m.insert("textAutoResize".into(), json!(auto_resize));
+        if let Some(px) = style.line_height_pixels {
+            m.insert("lineHeight".into(), json!({ "units": "PIXELS", "value": px }));
+        } else {
+            m.insert(
+                "lineHeight".into(),
+                json!({ "units": "PERCENT", "value": style.line_height * 100. }),
+            );
+        }
+        m.insert(
+            "letterSpacing".into(),
+            json!({ "units": "PIXELS", "value": style.letter_spacing }),
+        );
+        if style.paragraph_spacing > 0. {
+            m.insert("paragraphSpacing".into(), json!(style.paragraph_spacing));
+        }
+        if style.paragraph_indent > 0. {
+            m.insert("paragraphIndent".into(), json!(style.paragraph_indent));
+        }
+        {
+            use crate::font::TextCase;
+            if style.text_case != TextCase::Original {
+                let fcase = match style.text_case {
+                    TextCase::Upper => "UPPER",
+                    TextCase::Lower => "LOWER",
+                    TextCase::Title => "TITLE",
+                    TextCase::SmallCaps => "SMALL_CAPS",
+                    TextCase::SmallCapsForced => "SMALL_CAPS_FORCED",
+                    TextCase::Original => "ORIGINAL",
+                };
+                m.insert("textCase".into(), json!(fcase));
+            }
+        }
+        if let Some(max_lines) = style.max_lines {
+            m.insert("maxLines".into(), json!(max_lines as i64));
+            m.insert("textTruncation".into(), json!("ENDING"));
+        }
+
+        let mut td = Map::new();
+        td.insert("characters".into(), json!(n.text));
+        let utf16_len = n.text.encode_utf16().count();
+        if !n.text_runs.is_empty() && utf16_len > 0 {
+            let mut char_ids = vec![0u64; utf16_len];
+            let mut table = Vec::new();
+            for (ri, run) in n.text_runs.iter().enumerate() {
+                let style_id = (ri + 1) as u64;
+                let start = run.start.min(utf16_len);
+                let end = run.end.min(utf16_len);
+                if start >= end {
+                    continue;
+                }
+                for slot in &mut char_ids[start..end] {
+                    *slot = style_id;
+                }
+                let mut entry = Map::new();
+                entry.insert("styleID".into(), json!(style_id));
+                if let Some(sz) = run.font_size {
+                    entry.insert("fontSize".into(), json!(sz));
+                }
+                if run.font_id.is_some() || run.weight.is_some() || run.italic {
+                    let fam = run
+                        .font_id
+                        .as_deref()
+                        .map(family_name)
+                        .unwrap_or_else(|| family_name(&style.font_id));
+                    let bold = run.weight.unwrap_or(style.weight) >= 600.;
+                    let fstyle = match (bold, run.italic) {
+                        (true, true) => "Bold Italic",
+                        (true, false) => "Bold",
+                        (false, true) => "Italic",
+                        (false, false) => "Regular",
+                    };
+                    entry.insert(
+                        "fontName".into(),
+                        json!({ "family": fam, "style": fstyle, "postscript": "" }),
+                    );
+                }
+                if let Some(col) = &run.color {
+                    let mut rgba = parse_color_rgba(self.doc, col);
+                    let op = rgba[3];
+                    rgba[3] = 1.0;
+                    entry.insert(
+                        "fillPaints".into(),
+                        json!([{
+                            "type": "SOLID",
+                            "color": color_json(rgba),
+                            "opacity": op,
+                            "visible": true,
+                            "blendMode": "NORMAL",
+                        }]),
+                    );
+                }
+                if run.underline {
+                    entry.insert("textDecoration".into(), json!("UNDERLINE"));
+                } else if run.strikethrough {
+                    entry.insert("textDecoration".into(), json!("STRIKETHROUGH"));
+                }
+                if let Some(ls) = run.letter_spacing {
+                    entry.insert("letterSpacing".into(), json!({ "units": "PIXELS", "value": ls }));
+                }
+                if let Some(lh) = run.line_height {
+                    entry.insert(
+                        "lineHeight".into(),
+                        json!({ "units": "PERCENT", "value": lh * 100. }),
+                    );
+                }
+                if let Some(tc) = &run.text_case {
+                    use crate::font::TextCase;
+                    let fcase = match tc {
+                        TextCase::Upper => "UPPER",
+                        TextCase::Lower => "LOWER",
+                        TextCase::Title => "TITLE",
+                        TextCase::SmallCaps => "SMALL_CAPS",
+                        TextCase::SmallCapsForced => "SMALL_CAPS_FORCED",
+                        TextCase::Original => "ORIGINAL",
+                    };
+                    entry.insert("textCase".into(), json!(fcase));
+                }
+                if let Some(url) = &run.link {
+                    entry.insert("hyperlink".into(), json!({ "url": url, "openInNewTab": true }));
+                }
+                table.push(Value::Object(entry));
+            }
+            if !table.is_empty() {
+                td.insert(
+                    "characterStyleIDs".into(),
+                    Value::Array(char_ids.into_iter().map(Value::from).collect()),
+                );
+                td.insert("styleOverrideTable".into(), Value::Array(table));
+            }
+        }
+        if matches!(style.list.as_str(), "bullet" | "ordered") {
+            let para_count = n.text.split('\n').count().max(1);
+            let ltype = if style.list == "ordered" {
+                "ORDERED_LIST"
+            } else {
+                "UNORDERED_LIST"
+            };
+            let indent = i64::from(style.list_level.unwrap_or(0));
+            let mut lines = Vec::with_capacity(para_count);
+            for pi in 0..para_count {
+                lines.push(json!({
+                    "lineType": ltype,
+                    "indentationLevel": indent,
+                    "isFirstLineOfList": pi == 0,
+                    "listStartOffset": 0,
+                }));
+            }
+            td.insert("lines".into(), Value::Array(lines));
+        }
+        m.insert("textData".into(), Value::Object(td));
+    }
+
+    fn encode_layout_and_sizing(
+        &mut self,
+        node_id: &str,
+        n: &Node,
+        parent: Option<&Node>,
+        m: &mut Map<String, Value>,
+    ) {
+        let s = n.sizing_value();
+        if let Some(l) = &n.layout
+            && l.mode != Flow::None
+        {
+            m.insert("stackVerticalPadding".into(), json!(l.padding[0]));
+            m.insert("stackPaddingRight".into(), json!(l.padding[1]));
+            m.insert("stackPaddingBottom".into(), json!(l.padding[2]));
+            m.insert("stackHorizontalPadding".into(), json!(l.padding[3]));
+            if l.stacking_order == Some(StackingOrder::FirstOnTop) || l.reverse_flow {
+                m.insert("stackReverseZIndex".into(), json!(true));
+            }
+            match l.mode {
+                Flow::Horizontal | Flow::Vertical => {
+                    m.insert(
+                        "stackMode".into(),
+                        json!(if l.mode == Flow::Horizontal {
+                            "HORIZONTAL"
+                        } else {
+                            "VERTICAL"
+                        }),
+                    );
+                    m.insert("stackSpacing".into(), json!(l.gap));
+                    m.insert("stackCounterSpacing".into(), json!(l.line_gap));
+                    m.insert(
+                        "stackWrap".into(),
+                        json!(if l.wrap { "WRAP" } else { "NO_WRAP" }),
+                    );
+                    m.insert(
+                        "stackPrimaryAlignItems".into(),
+                        json!(stack_justify_enum(l.justify)),
+                    );
+                    m.insert(
+                        "stackCounterAlignItems".into(),
+                        json!(stack_align_enum(l.align)),
+                    );
+                    if l.wrap && l.align_content == Some(Align::SpaceBetween) {
+                        m.insert("stackCounterAlignContent".into(), json!("SPACE_BETWEEN"));
+                    }
+                    let (primary, counter) = if l.mode == Flow::Horizontal {
+                        (s.width, s.height)
+                    } else {
+                        (s.height, s.width)
+                    };
+                    m.insert("stackPrimarySizing".into(), json!(size_mode_enum(primary)));
+                    m.insert("stackCounterSizing".into(), json!(size_mode_enum(counter)));
+                }
+                Flow::Grid => {
+                    m.insert("stackMode".into(), json!("GRID"));
+                    m.insert("gridColumnGap".into(), json!(l.gap));
+                    m.insert("gridRowGap".into(), json!(l.line_gap));
+                    let cols = l.columns.max(1);
+                    let col_tracks: Vec<GridTrack> = if l.grid_columns.is_empty() {
+                        vec![GridTrack::Flex { value: 1.0 }; cols]
+                    } else {
+                        l.grid_columns.clone()
+                    };
+                    let mut col_pos = Vec::with_capacity(cols);
+                    let mut col_sz = Vec::with_capacity(cols);
+                    for (ci, ct) in col_tracks.into_iter().enumerate() {
+                        let tgid = self
+                            .grid_track_guids
+                            .get(&(node_id.to_string(), false, ci))
+                            .copied()
+                            .unwrap_or_else(|| self.alloc_aux_guid());
+                        col_pos.push(json!({ "id": guid_json(tgid), "position": position_key(ci) }));
+                        col_sz.push(json!({ "id": guid_json(tgid), "trackSize": track_size_json(ct) }));
+                    }
+                    let row_count = if !l.grid_rows.is_empty() {
+                        l.grid_rows.len()
+                    } else {
+                        n.children
+                            .iter()
+                            .filter_map(|k| self.doc.nodes.get(k))
+                            .map(|ch| {
+                                let cs = ch.sizing_value();
+                                cs.row_start.unwrap_or(1).saturating_sub(1) + cs.row_span
+                            })
+                            .max()
+                            .unwrap_or(1)
+                            .max(n.children.len().div_ceil(cols).max(1))
+                            .min(64)
+                    };
+                    let row_tracks: Vec<GridTrack> = if !l.grid_rows.is_empty() {
+                        l.grid_rows.clone()
+                    } else if l.fill_rows {
+                        vec![GridTrack::Flex { value: 1.0 }; row_count]
+                    } else {
+                        vec![GridTrack::Hug; row_count]
+                    };
+                    let mut row_pos = Vec::with_capacity(row_tracks.len());
+                    let mut row_sz = Vec::with_capacity(row_tracks.len());
+                    for (ri, rt) in row_tracks.into_iter().enumerate() {
+                        let tgid = self
+                            .grid_track_guids
+                            .get(&(node_id.to_string(), true, ri))
+                            .copied()
+                            .unwrap_or_else(|| self.alloc_aux_guid());
+                        row_pos.push(json!({ "id": guid_json(tgid), "position": position_key(ri) }));
+                        row_sz.push(json!({ "id": guid_json(tgid), "trackSize": track_size_json(rt) }));
+                    }
+                    m.insert("gridColumns".into(), json!({ "entries": col_pos }));
+                    m.insert("gridRows".into(), json!({ "entries": row_pos }));
+                    m.insert("gridColumnsSizing".into(), json!({ "entries": col_sz }));
+                    m.insert("gridRowsSizing".into(), json!({ "entries": row_sz }));
+                }
+                Flow::None => {}
+            }
+        }
+
+        // Parent auto-layout child placement & sizing
+        if let Some(p) = parent
+            && let Some(pl) = &p.layout
+            && pl.mode != Flow::None
+        {
+            m.insert(
+                "stackPositioning".into(),
+                json!(if s.absolute { "ABSOLUTE" } else { "AUTO" }),
+            );
+            if !s.absolute {
+                match pl.mode {
+                    Flow::Horizontal => {
+                        if s.width == SizeMode::Fill {
+                            m.insert("stackChildPrimaryGrow".into(), json!(1.0));
+                        }
+                        let align_self = if s.height == SizeMode::Fill {
+                            Some(Align::Stretch)
+                        } else {
+                            s.align_self
+                        };
+                        if align_self.is_some() {
+                            m.insert(
+                                "stackChildAlignSelf".into(),
+                                json!(stack_self_enum(align_self)),
+                            );
+                        }
+                    }
+                    Flow::Vertical => {
+                        if s.height == SizeMode::Fill {
+                            m.insert("stackChildPrimaryGrow".into(), json!(1.0));
+                        }
+                        let align_self = if s.width == SizeMode::Fill {
+                            Some(Align::Stretch)
+                        } else {
+                            s.align_self
+                        };
+                        if align_self.is_some() {
+                            m.insert(
+                                "stackChildAlignSelf".into(),
+                                json!(stack_self_enum(align_self)),
+                            );
+                        }
+                    }
+                    Flow::Grid => {
+                        if s.column_span > 1 {
+                            m.insert("gridColumnSpan".into(), json!(s.column_span as u64));
+                        }
+                        if s.row_span > 1 {
+                            m.insert("gridRowSpan".into(), json!(s.row_span as u64));
+                        }
+                        if let Some(cs) = s.column_start
+                            && let Some(&cgid) =
+                                self.grid_track_guids.get(&(p.id.clone(), false, cs - 1))
+                        {
+                            m.insert("gridColumnAnchor".into(), guid_json(cgid));
+                        }
+                        if let Some(rs) = s.row_start
+                            && let Some(&rgid) =
+                                self.grid_track_guids.get(&(p.id.clone(), true, rs - 1))
+                        {
+                            m.insert("gridRowAnchor".into(), guid_json(rgid));
+                        }
+                        let h_align = if s.width == SizeMode::Fill || s.align_self == Some(Align::Stretch) {
+                            "STRETCH"
+                        } else {
+                            grid_child_align_enum(s.align_self)
+                        };
+                        let v_align = if s.height == SizeMode::Fill || s.align_self == Some(Align::Stretch) {
+                            "STRETCH"
+                        } else {
+                            grid_child_align_enum(s.align_self)
+                        };
+                        m.insert("gridChildHorizontalAlign".into(), json!(h_align));
+                        m.insert("gridChildVerticalAlign".into(), json!(v_align));
+                    }
+                    Flow::None => {}
+                }
+            }
+        }
+
+        if let Some(c) = &n.constraints {
+            m.insert(
+                "horizontalConstraint".into(),
+                json!(constraint_enum(c.horizontal)),
+            );
+            m.insert(
+                "verticalConstraint".into(),
+                json!(constraint_enum(c.vertical)),
+            );
+        }
+        if s.min_width > 0.01 || s.min_height > 0.01 {
+            m.insert(
+                "minSize".into(),
+                json!({ "value": { "x": s.min_width, "y": s.min_height } }),
+            );
+        }
+        if s.max_width < 1e7 || s.max_height < 1e7 {
+            m.insert(
+                "maxSize".into(),
+                json!({
+                    "value": {
+                        "x": if s.max_width >= 1e7 { 1e7 } else { s.max_width },
+                        "y": if s.max_height >= 1e7 { 1e7 } else { s.max_height },
+                    }
+                }),
+            );
+        }
+    }
+
+    fn encode_variable_bindings(&self, n: &Node, m: &mut Map<String, Value>) {
+        if n.bindings.is_empty() {
+            return;
+        }
+        let mut entries = Vec::new();
+        for (prop, var_id) in &n.bindings {
+            let Some(&vgid) = self.var_guids.get(var_id) else {
+                continue;
+            };
+            let vfield = match prop.as_str() {
+                "opacity" => "OPACITY",
+                "width" => "WIDTH",
+                "height" => "HEIGHT",
+                "visible" => "VISIBLE",
+                "text" => "TEXT_DATA",
+                "fontSize" => "FONT_SIZE",
+                "textStyle.lineHeight" | "textStyle.lineHeightPixels" => "LINE_HEIGHT",
+                "textStyle.letterSpacing" => "LETTER_SPACING",
+                "textStyle.paragraphSpacing" => "PARAGRAPH_SPACING",
+                "layout.gap" => "STACK_SPACING",
+                "layout.lineGap" => "STACK_COUNTER_SPACING",
+                "layout.padding.0" => "STACK_PADDING_TOP",
+                "layout.padding.1" => "STACK_PADDING_RIGHT",
+                "layout.padding.2" => "STACK_PADDING_BOTTOM",
+                "layout.padding.3" => "STACK_PADDING_LEFT",
+                "radii.0" => "RECTANGLE_TOP_LEFT_CORNER_RADIUS",
+                "radii.1" => "RECTANGLE_TOP_RIGHT_CORNER_RADIUS",
+                "radii.2" => "RECTANGLE_BOTTOM_RIGHT_CORNER_RADIUS",
+                "radii.3" => "RECTANGLE_BOTTOM_LEFT_CORNER_RADIUS",
+                "strokeWeights.0" => "BORDER_TOP_WEIGHT",
+                "strokeWeights.1" => "BORDER_RIGHT_WEIGHT",
+                "strokeWeights.2" => "BORDER_BOTTOM_WEIGHT",
+                "strokeWeights.3" => "BORDER_LEFT_WEIGHT",
+                _ => continue,
+            };
+            let resolved_type = self
+                .doc
+                .design_system
+                .as_ref()
+                .and_then(|ds| ds.variables.get(var_id))
+                .map(|v| match v.kind.as_str() {
+                    "color" => "COLOR",
+                    "boolean" => "BOOLEAN",
+                    "string" => "STRING",
+                    _ => "FLOAT",
+                })
+                .unwrap_or("FLOAT");
+            entries.push(json!({
+                "variableField": vfield,
+                "variableData": {
+                    "dataType": "ALIAS",
+                    "resolvedDataType": resolved_type,
+                    "value": { "alias": { "guid": guid_json(vgid) } },
+                },
+            }));
+        }
+        if !entries.is_empty() {
+            m.insert("variableConsumptionMap".into(), json!({ "entries": entries }));
+        }
+    }
+
+    fn resolve_override_guid_path(&self, root_comp_id: &str, key_path: &str) -> Option<Vec<Value>> {
+        if key_path == "$root" {
+            return Some(Vec::new());
+        }
+        let mut cur_comp = root_comp_id;
+        let segments: Vec<&str> = key_path.split('/').collect();
+        let mut out = Vec::with_capacity(segments.len());
+        for (idx, seg) in segments.iter().enumerate() {
+            let found = self.find_template_member(cur_comp, seg)?;
+            let gid = *self.node_guids.get(&found.id)?;
+            out.push(guid_json(gid));
+            if idx + 1 < segments.len() {
+                cur_comp = &found.instance.as_ref()?.component_id;
+            }
+        }
+        Some(out)
+    }
+
+    fn find_template_member(&self, comp_id: &str, key: &str) -> Option<&'a Node> {
+        let root = self.doc.nodes.get(comp_id)?;
+        let mut stack: Vec<&str> = root.children.iter().map(String::as_str).collect();
+        while let Some(cid) = stack.pop() {
+            let child = self.doc.nodes.get(cid)?;
+            if child.component_key.as_deref() == Some(key) || child.id == key {
+                return Some(child);
+            }
+            if child.instance.is_none() {
+                stack.extend(child.children.iter().map(String::as_str));
+            }
+        }
+        None
+    }
+
+    fn encode_instance_overrides(
+        &mut self,
+        comp_id: &str,
+        overrides: &crate::components::Overrides,
+    ) -> Result<Vec<Value>, Error> {
+        let mut out = Vec::new();
+        for (path, fields) in overrides {
+            let Some(guids) = self.resolve_override_guid_path(comp_id, path) else {
+                continue;
+            };
+            let mut ov = Map::new();
+            ov.insert("guidPath".into(), json!({ "guids": guids }));
+            if let Some(vis) = fields.get("visible").and_then(Value::as_bool) {
+                ov.insert("visible".into(), json!(vis));
+            }
+            if let Some(op) = fields.get("opacity").and_then(Value::as_f64) {
+                ov.insert("opacity".into(), json!(op.clamp(0., 1.)));
+            }
+            if let Some(txt) = fields.get("text").and_then(Value::as_str) {
+                ov.insert("textData".into(), json!({ "characters": txt }));
+            }
+            if let Some(swap) = fields
+                .get("swapComponent")
+                .and_then(Value::as_str)
+                .and_then(|id| self.node_guids.get(id).copied())
+            {
+                ov.insert("overriddenSymbolID".into(), guid_json(swap));
+            }
+            if let Some(fills_val) = fields.get("fills")
+                && let Ok(fills) = serde_json::from_value::<Vec<Paint>>(fills_val.clone())
+            {
+                let mut fps = Vec::new();
+                for f in &fills {
+                    if let Some(ep) = self.encode_paint(f, None)? {
+                        fps.push(ep);
+                    }
+                }
+                ov.insert("fillPaints".into(), Value::Array(fps));
+            }
+            if ov.len() > 1 {
+                out.push(Value::Object(ov));
+            }
+        }
+        Ok(out)
+    }
+
+    fn encode_prototype_interactions(&mut self, interactions: &[Interaction]) -> Vec<Value> {
+        let mut out = Vec::new();
+        for inter in interactions {
+            let (itype, maintained) = match inter.trigger.as_str() {
+                "click" => ("ON_CLICK", false),
+                "hover" => ("MOUSE_ENTER", false),
+                "leave" => ("MOUSE_LEAVE", false),
+                "after-delay" => ("AFTER_TIMEOUT", false),
+                "while-hovering" => ("ON_HOVER", true),
+                "while-pressing" => ("ON_PRESS", true),
+                "mouse-down" => ("MOUSE_DOWN", false),
+                "mouse-up" => ("MOUSE_UP", false),
+                "drag" => ("DRAG", false),
+                "key" => ("ON_KEY_DOWN", false),
+                _ => continue,
+            };
+            let mut event = Map::new();
+            event.insert("interactionType".into(), json!(itype));
+            if maintained {
+                event.insert("interactionMaintained".into(), json!(true));
+            }
+            if inter.trigger == "after-delay" {
+                event.insert(
+                    "transitionTimeout".into(),
+                    json!(inter.delay_ms as f64 / 1000.0),
+                );
+            }
+            let actions: Vec<Value> = inter
+                .actions
+                .iter()
+                .filter_map(|a| self.encode_prototype_action(a))
+                .collect();
+            if actions.is_empty() {
+                continue;
+            }
+            let igid = self.alloc_aux_guid();
+            out.push(json!({
+                "id": guid_json(igid),
+                "event": Value::Object(event),
+                "actions": actions,
+            }));
+        }
+        out
+    }
+
+    fn encode_prototype_action(&self, a: &Action) -> Option<Value> {
+        let mut m = Map::new();
+        match a.kind.as_str() {
+            "navigate" | "overlay" | "swap-overlay" | "change-to" | "scroll-to" => {
+                let target_gid = *self.node_guids.get(a.target.as_deref()?)?;
+                m.insert("connectionType".into(), json!("INTERNAL_NODE"));
+                let nav = match a.kind.as_str() {
+                    "overlay" => "OVERLAY",
+                    "swap-overlay" => "SWAP",
+                    "change-to" => "SWAP_STATE",
+                    "scroll-to" => "SCROLL_TO",
+                    _ => "NAVIGATE",
+                };
+                m.insert("navigationType".into(), json!(nav));
+                m.insert("transitionNodeID".into(), guid_json(target_gid));
+                self.apply_transition_fields(a, &mut m);
+                if let Some(pos) = &a.overlay_position
+                    && pos.origin == "manual"
+                {
+                    m.insert(
+                        "overlayRelativePosition".into(),
+                        json!({ "x": pos.x.unwrap_or(0.), "y": pos.y.unwrap_or(0.) }),
+                    );
+                }
+            }
+            "back" => {
+                m.insert("connectionType".into(), json!("BACK"));
+                self.apply_transition_fields(a, &mut m);
+            }
+            "close-overlay" => {
+                m.insert("connectionType".into(), json!("CLOSE"));
+            }
+            "open-link" => {
+                m.insert("connectionType".into(), json!("URL"));
+                m.insert("connectionURL".into(), json!(a.url.as_deref()?));
+                if let Some(new_tab) = a.open_in_new_tab {
+                    m.insert("openUrlInNewTab".into(), json!(new_tab));
+                }
+            }
+            "media" => {
+                m.insert("connectionType".into(), json!("UPDATE_MEDIA_RUNTIME"));
+                if let Some(t) = a.target.as_deref()
+                    && let Some(&tgid) = self.node_guids.get(t)
+                {
+                    m.insert("transitionNodeID".into(), guid_json(tgid));
+                }
+                let cmd = match a.media_action.as_deref().unwrap_or("play") {
+                    "pause" => "PAUSE",
+                    "toggle" => "TOGGLE_PLAY_PAUSE",
+                    "mute" => "MUTE",
+                    "unmute" => "UNMUTE",
+                    "toggle-mute" => "TOGGLE_MUTE_UNMUTE",
+                    "forward" => "SKIP_FORWARD",
+                    "rewind" => "SKIP_BACKWARD",
+                    "seek" => "SKIP_TO",
+                    _ => "PLAY",
+                };
+                m.insert("mediaAction".into(), json!(cmd));
+                if let Some(by) = a.media_skip_by_amount {
+                    m.insert("mediaSkipByAmount".into(), json!(by));
+                }
+                if let Some(to) = a.media_skip_to_time {
+                    m.insert("mediaSkipToTime".into(), json!(to));
+                }
+            }
+            "set-variable" => {
+                let var_id = a.target_variable.as_deref().or(a.target.as_deref());
+                if var_id.is_none()
+                    && let Some(col_id) = a
+                        .target_variable_set_id
+                        .as_deref()
+                        .or(a.target_variable_set_key.as_deref())
+                    && let Some(mode) = a.target_variable_mode_id.as_deref()
+                    && let (Some(&cgid), Some(&mgid)) = (
+                        self.var_col_guids.get(col_id),
+                        self.var_mode_guids.get(&(col_id.to_string(), mode.to_string())),
+                    )
+                {
+                    m.insert("connectionType".into(), json!("SET_VARIABLE_MODE"));
+                    m.insert("targetVariableSetID".into(), json!({ "guid": guid_json(cgid) }));
+                    m.insert("targetVariableModeID".into(), guid_json(mgid));
+                } else if let Some(vid) = var_id
+                    && let Some(&vgid) = self.var_guids.get(vid)
+                    && let Some(val) = &a.value
+                {
+                    m.insert("connectionType".into(), json!("SET_VARIABLE"));
+                    m.insert("targetVariableID".into(), guid_json(vgid));
+                    let vdata = if let Some(b) = val.as_bool() {
+                        json!({ "dataType": "BOOLEAN", "resolvedDataType": "BOOLEAN", "value": { "boolValue": b } })
+                    } else if let Some(num) = val.as_f64() {
+                        json!({ "dataType": "FLOAT", "resolvedDataType": "FLOAT", "value": { "floatValue": num } })
+                    } else {
+                        json!({ "dataType": "STRING", "resolvedDataType": "STRING", "value": { "textValue": val.as_str().unwrap_or("") } })
+                    };
+                    m.insert("targetVariableData".into(), vdata);
+                } else {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+        Some(Value::Object(m))
+    }
+
+    fn apply_transition_fields(&self, a: &Action, m: &mut Map<String, Value>) {
+        let ttype = match a.transition_style.as_deref() {
+            Some("none") => "INSTANT_TRANSITION",
+            Some("dissolve") => "DISSOLVE",
+            Some("slide-left") => "SLIDE_FROM_LEFT",
+            Some("slide-right") => "SLIDE_FROM_RIGHT",
+            Some("slide-top") => "SLIDE_FROM_TOP",
+            Some("slide-bottom") => "SLIDE_FROM_BOTTOM",
+            _ if a.duration_ms == 0 && a.transition_should_smart_animate != Some(true) => {
+                "INSTANT_TRANSITION"
+            }
+            _ => "SMART_ANIMATE",
+        };
+        m.insert("transitionType".into(), json!(ttype));
+        m.insert("transitionDuration".into(), json!(a.duration_ms as f64 / 1000.0));
+        let easing = match a.easing_curve.as_deref() {
+            Some("ease-in") => "IN_CUBIC",
+            Some("ease-out") => "OUT_CUBIC",
+            Some("ease-in-out") => "INOUT_CUBIC",
+            Some("spring") => "SPRING",
+            _ => "LINEAR",
+        };
+        m.insert("easingType".into(), json!(easing));
+        if let Some(flag) = a.transition_preserve_scroll {
+            m.insert("transitionPreserveScroll".into(), json!(flag));
+        }
+        if let Some(flag) = a.transition_reset_scroll_position {
+            m.insert("transitionResetScrollPosition".into(), json!(flag));
+        }
+        if let Some(flag) = a.transition_reset_interactive_components {
+            m.insert("transitionResetInteractiveComponents".into(), json!(flag));
+        }
+        if let Some(flag) = a.transition_should_smart_animate {
+            m.insert("transitionShouldSmartAnimate".into(), json!(flag));
+        }
+    }
+}
+
+fn track_size_json(track: GridTrack) -> Value {
+    match track {
+        GridTrack::Fixed { value } => json!({
+            "minSizing": { "type": "FIXED", "value": value },
+            "maxSizing": { "type": "FIXED", "value": value },
+        }),
+        GridTrack::Flex { value } => json!({
+            "minSizing": { "type": "FLEX", "value": value },
+            "maxSizing": { "type": "FLEX", "value": value },
+        }),
+        GridTrack::Hug => json!({
+            "minSizing": { "type": "HUG", "value": 0.0 },
+            "maxSizing": { "type": "HUG", "value": 0.0 },
+        }),
+    }
+}
+
+fn build_export_schema() -> Vec<TypeDef> {
+    let raw: Vec<(&str, u8, Vec<(&str, &str, bool)>)> = vec![
+        ("MessageType", 0, vec![("JOIN_START", "", false), ("NODE_CHANGES", "", false)]),
+        ("NodePhase", 0, vec![("CREATED", "", false), ("REMOVED", "", false)]),
+        (
+            "NodeType",
+            0,
+            vec![
+                ("NONE", "", false),
+                ("DOCUMENT", "", false),
+                ("CANVAS", "", false),
+                ("GROUP", "", false),
+                ("FRAME", "", false),
+                ("BOOLEAN_OPERATION", "", false),
+                ("VECTOR", "", false),
+                ("STAR", "", false),
+                ("LINE", "", false),
+                ("ELLIPSE", "", false),
+                ("RECTANGLE", "", false),
+                ("REGULAR_POLYGON", "", false),
+                ("ROUNDED_RECTANGLE", "", false),
+                ("TEXT", "", false),
+                ("SLICE", "", false),
+                ("SYMBOL", "", false),
+                ("INSTANCE", "", false),
+                ("SECTION", "", false),
+                ("VARIABLE", "", false),
+                ("VARIABLE_SET", "", false),
+            ],
+        ),
+        (
+            "BlendMode",
+            0,
+            vec![
+                ("PASS_THROUGH", "", false),
+                ("NORMAL", "", false),
+                ("DARKEN", "", false),
+                ("MULTIPLY", "", false),
+                ("LINEAR_BURN", "", false),
+                ("COLOR_BURN", "", false),
+                ("LIGHTEN", "", false),
+                ("SCREEN", "", false),
+                ("LINEAR_DODGE", "", false),
+                ("COLOR_DODGE", "", false),
+                ("OVERLAY", "", false),
+                ("SOFT_LIGHT", "", false),
+                ("HARD_LIGHT", "", false),
+                ("DIFFERENCE", "", false),
+                ("EXCLUSION", "", false),
+                ("HUE", "", false),
+                ("SATURATION", "", false),
+                ("COLOR", "", false),
+                ("LUMINOSITY", "", false),
+            ],
+        ),
+        (
+            "PaintType",
+            0,
+            vec![
+                ("SOLID", "", false),
+                ("GRADIENT_LINEAR", "", false),
+                ("GRADIENT_RADIAL", "", false),
+                ("GRADIENT_ANGULAR", "", false),
+                ("GRADIENT_DIAMOND", "", false),
+                ("IMAGE", "", false),
+                ("VIDEO", "", false),
+            ],
+        ),
+        (
+            "ImageScaleMode",
+            0,
+            vec![("STRETCH", "", false), ("FIT", "", false), ("FILL", "", false), ("TILE", "", false)],
+        ),
+        (
+            "EffectType",
+            0,
+            vec![
+                ("INNER_SHADOW", "", false),
+                ("DROP_SHADOW", "", false),
+                ("FOREGROUND_BLUR", "", false),
+                ("BACKGROUND_BLUR", "", false),
+                ("GRAIN", "", false),
+                ("NOISE", "", false),
+                ("GLASS", "", false),
+            ],
+        ),
+        (
+            "NoiseType",
+            0,
+            vec![("MULTITONE", "", false), ("MONOTONE", "", false), ("DUOTONE", "", false)],
+        ),
+        ("WindingRule", 0, vec![("NONZERO", "", false), ("ODD", "", false)]),
+        ("MaskType", 0, vec![("ALPHA", "", false), ("OUTLINE", "", false), ("LUMINANCE", "", false)]),
+        ("StrokeAlign", 0, vec![("CENTER", "", false), ("INSIDE", "", false), ("OUTSIDE", "", false)]),
+        (
+            "StrokeCap",
+            0,
+            vec![
+                ("NONE", "", false),
+                ("ROUND", "", false),
+                ("SQUARE", "", false),
+                ("ARROW_LINES", "", false),
+                ("ARROW_EQUILATERAL", "", false),
+                ("DIAMOND_FILLED", "", false),
+                ("TRIANGLE_FILLED", "", false),
+                ("CIRCLE_FILLED", "", false),
+            ],
+        ),
+        ("StrokeJoin", 0, vec![("MITER", "", false), ("BEVEL", "", false), ("ROUND", "", false)]),
+        (
+            "BooleanOperation",
+            0,
+            vec![("UNION", "", false), ("INTERSECT", "", false), ("SUBTRACT", "", false), ("XOR", "", false)],
+        ),
+        (
+            "ConstraintType",
+            0,
+            vec![("MIN", "", false), ("CENTER", "", false), ("MAX", "", false), ("STRETCH", "", false), ("SCALE", "", false)],
+        ),
+        ("StackMode", 0, vec![("NONE", "", false), ("HORIZONTAL", "", false), ("VERTICAL", "", false), ("GRID", "", false)]),
+        ("StackSize", 0, vec![("FIXED", "", false), ("RESIZE_TO_FIT", "", false), ("RESIZE_TO_FIT_WITH_IMPLICIT_SIZE", "", false)]),
+        (
+            "StackJustify",
+            0,
+            vec![
+                ("MIN", "", false),
+                ("CENTER", "", false),
+                ("MAX", "", false),
+                ("SPACE_EVENLY", "", false),
+                ("SPACE_BETWEEN", "", false),
+                ("SPACE_AROUND", "", false),
+            ],
+        ),
+        ("StackAlign", 0, vec![("MIN", "", false), ("CENTER", "", false), ("MAX", "", false), ("BASELINE", "", false)]),
+        ("StackCounterAlign", 0, vec![("MIN", "", false), ("CENTER", "", false), ("MAX", "", false), ("STRETCH", "", false), ("AUTO", "", false)]),
+        ("StackCounterAlignContent", 0, vec![("AUTO", "", false), ("SPACE_BETWEEN", "", false)]),
+        ("StackWrap", 0, vec![("NO_WRAP", "", false), ("WRAP", "", false)]),
+        ("StackPositioning", 0, vec![("AUTO", "", false), ("ABSOLUTE", "", false)]),
+        ("GridTrackSizingType", 0, vec![("FLEX", "", false), ("FIXED", "", false), ("HUG", "", false)]),
+        ("GridChildAlign", 0, vec![("AUTO", "", false), ("MIN", "", false), ("CENTER", "", false), ("MAX", "", false), ("STRETCH", "", false)]),
+        ("TextAlignHorizontal", 0, vec![("LEFT", "", false), ("CENTER", "", false), ("RIGHT", "", false), ("JUSTIFIED", "", false)]),
+        ("TextAlignVertical", 0, vec![("TOP", "", false), ("CENTER", "", false), ("BOTTOM", "", false)]),
+        ("TextAutoResize", 0, vec![("NONE", "", false), ("WIDTH_AND_HEIGHT", "", false), ("HEIGHT", "", false)]),
+        (
+            "TextCase",
+            0,
+            vec![
+                ("ORIGINAL", "", false),
+                ("UPPER", "", false),
+                ("LOWER", "", false),
+                ("TITLE", "", false),
+                ("SMALL_CAPS", "", false),
+                ("SMALL_CAPS_FORCED", "", false),
+            ],
+        ),
+        ("TextDecoration", 0, vec![("NONE", "", false), ("UNDERLINE", "", false), ("STRIKETHROUGH", "", false)]),
+        ("TextTruncation", 0, vec![("DISABLED", "", false), ("ENDING", "", false)]),
+        ("NumberUnits", 0, vec![("RAW", "", false), ("PIXELS", "", false), ("PERCENT", "", false)]),
+        ("LineType", 0, vec![("PLAIN", "", false), ("ORDERED_LIST", "", false), ("UNORDERED_LIST", "", false)]),
+        ("Axis", 0, vec![("X", "", false), ("Y", "", false)]),
+        ("LayoutGridType", 0, vec![("MIN", "", false), ("CENTER", "", false), ("STRETCH", "", false), ("MAX", "", false)]),
+        ("LayoutGridPattern", 0, vec![("STRIPES", "", false), ("GRID", "", false)]),
+        ("ImageType", 0, vec![("PNG", "", false), ("JPG", "", false), ("SVG", "", false), ("PDF", "", false)]),
+        ("ExportConstraintType", 0, vec![("CONTENT_SCALE", "", false), ("CONTENT_WIDTH", "", false), ("CONTENT_HEIGHT", "", false)]),
+        ("ScrollDirection", 0, vec![("NONE", "", false), ("HORIZONTAL_SCROLLING", "", false), ("VERTICAL_SCROLLING", "", false), ("BOTH_DIRECTIONS", "", false)]),
+        ("ScrollBehavior", 0, vec![("SCROLLS_WITH_PARENT", "", false), ("FIXED_WHEN_SCROLLING", "", false)]),
+        ("ComponentPropType", 0, vec![("BOOL", "", false), ("TEXT", "", false), ("INSTANCE_SWAP", "", false), ("VARIANT", "", false)]),
+        ("ComponentPropNodeField", 0, vec![("VISIBLE", "", false), ("TEXT_DATA", "", false), ("OVERRIDDEN_SYMBOL_ID", "", false)]),
+        ("VariableDataType", 0, vec![("BOOLEAN", "", false), ("FLOAT", "", false), ("STRING", "", false), ("ALIAS", "", false), ("COLOR", "", false)]),
+        ("VariableResolvedDataType", 0, vec![("BOOLEAN", "", false), ("FLOAT", "", false), ("STRING", "", false), ("COLOR", "", false)]),
+        (
+            "VariableField",
+            0,
+            vec![
+                ("MISSING", "", false),
+                ("OPACITY", "", false),
+                ("WIDTH", "", false),
+                ("HEIGHT", "", false),
+                ("VISIBLE", "", false),
+                ("TEXT_DATA", "", false),
+                ("FONT_SIZE", "", false),
+                ("LINE_HEIGHT", "", false),
+                ("LETTER_SPACING", "", false),
+                ("PARAGRAPH_SPACING", "", false),
+                ("STACK_SPACING", "", false),
+                ("STACK_COUNTER_SPACING", "", false),
+                ("STACK_PADDING_TOP", "", false),
+                ("STACK_PADDING_RIGHT", "", false),
+                ("STACK_PADDING_BOTTOM", "", false),
+                ("STACK_PADDING_LEFT", "", false),
+                ("RECTANGLE_TOP_LEFT_CORNER_RADIUS", "", false),
+                ("RECTANGLE_TOP_RIGHT_CORNER_RADIUS", "", false),
+                ("RECTANGLE_BOTTOM_RIGHT_CORNER_RADIUS", "", false),
+                ("RECTANGLE_BOTTOM_LEFT_CORNER_RADIUS", "", false),
+                ("BORDER_TOP_WEIGHT", "", false),
+                ("BORDER_RIGHT_WEIGHT", "", false),
+                ("BORDER_BOTTOM_WEIGHT", "", false),
+                ("BORDER_LEFT_WEIGHT", "", false),
+            ],
+        ),
+        (
+            "InteractionType",
+            0,
+            vec![
+                ("ON_CLICK", "", false),
+                ("AFTER_TIMEOUT", "", false),
+                ("ON_HOVER", "", false),
+                ("MOUSE_DOWN", "", false),
+                ("MOUSE_UP", "", false),
+                ("ON_PRESS", "", false),
+                ("DRAG", "", false),
+                ("ON_KEY_DOWN", "", false),
+                ("MOUSE_ENTER", "", false),
+                ("MOUSE_LEAVE", "", false),
+            ],
+        ),
+        (
+            "ConnectionType",
+            0,
+            vec![
+                ("NONE", "", false),
+                ("INTERNAL_NODE", "", false),
+                ("URL", "", false),
+                ("BACK", "", false),
+                ("CLOSE", "", false),
+                ("SET_VARIABLE", "", false),
+                ("UPDATE_MEDIA_RUNTIME", "", false),
+                ("SET_VARIABLE_MODE", "", false),
+            ],
+        ),
+        ("NavigationType", 0, vec![("NAVIGATE", "", false), ("OVERLAY", "", false), ("SWAP", "", false), ("SWAP_STATE", "", false), ("SCROLL_TO", "", false)]),
+        (
+            "TransitionType",
+            0,
+            vec![
+                ("INSTANT_TRANSITION", "", false),
+                ("DISSOLVE", "", false),
+                ("SLIDE_FROM_LEFT", "", false),
+                ("SLIDE_FROM_RIGHT", "", false),
+                ("SLIDE_FROM_TOP", "", false),
+                ("SLIDE_FROM_BOTTOM", "", false),
+                ("SMART_ANIMATE", "", false),
+            ],
+        ),
+        ("EasingType", 0, vec![("IN_CUBIC", "", false), ("OUT_CUBIC", "", false), ("INOUT_CUBIC", "", false), ("LINEAR", "", false), ("SPRING", "", false)]),
+        (
+            "MediaAction",
+            0,
+            vec![
+                ("PLAY", "", false),
+                ("PAUSE", "", false),
+                ("TOGGLE_PLAY_PAUSE", "", false),
+                ("MUTE", "", false),
+                ("UNMUTE", "", false),
+                ("TOGGLE_MUTE_UNMUTE", "", false),
+                ("SKIP_FORWARD", "", false),
+                ("SKIP_BACKWARD", "", false),
+                ("SKIP_TO", "", false),
+            ],
+        ),
+        // Structs (kind = 1)
+        ("GUID", 1, vec![("sessionID", "uint", false), ("localID", "uint", false)]),
+        ("ParentIndex", 1, vec![("guid", "GUID", false), ("position", "string", false)]),
+        ("Vector", 1, vec![("x", "float", false), ("y", "float", false)]),
+        ("Color", 1, vec![("r", "float", false), ("g", "float", false), ("b", "float", false), ("a", "float", false)]),
+        ("ColorStop", 1, vec![("color", "Color", false), ("position", "float", false)]),
+        (
+            "Matrix",
+            1,
+            vec![
+                ("m00", "float", false),
+                ("m01", "float", false),
+                ("m02", "float", false),
+                ("m10", "float", false),
+                ("m11", "float", false),
+                ("m12", "float", false),
+            ],
+        ),
+        ("Number", 1, vec![("value", "float", false), ("units", "NumberUnits", false)]),
+        ("FontName", 1, vec![("family", "string", false), ("style", "string", false), ("postscript", "string", false)]),
+        ("Blob", 1, vec![("bytes", "byte", true)]),
+        // Messages (kind = 2)
+        ("OptionalVector", 2, vec![("value", "Vector", false)]),
+        ("Image", 2, vec![("hash", "byte", true), ("name", "string", false), ("dataBlob", "uint", false)]),
+        (
+            "PaintFilterMessage",
+            2,
+            vec![
+                ("exposure", "float", false),
+                ("contrast", "float", false),
+                ("vibrance", "float", false),
+                ("temperature", "float", false),
+                ("tint", "float", false),
+                ("highlights", "float", false),
+                ("shadows", "float", false),
+            ],
+        ),
+        ("VariableID", 2, vec![("guid", "GUID", false)]),
+        ("VariableSetID", 2, vec![("guid", "GUID", false)]),
+        (
+            "VariableAnyValue",
+            2,
+            vec![
+                ("boolValue", "bool", false),
+                ("textValue", "string", false),
+                ("floatValue", "float", false),
+                ("alias", "VariableID", false),
+                ("colorValue", "Color", false),
+            ],
+        ),
+        (
+            "VariableData",
+            2,
+            vec![
+                ("value", "VariableAnyValue", false),
+                ("dataType", "VariableDataType", false),
+                ("resolvedDataType", "VariableResolvedDataType", false),
+            ],
+        ),
+        ("VariableSetMode", 2, vec![("id", "GUID", false), ("name", "string", false), ("sortPosition", "string", false)]),
+        ("VariableDataValuesEntry", 2, vec![("modeID", "GUID", false), ("variableData", "VariableData", false)]),
+        ("VariableDataValues", 2, vec![("entries", "VariableDataValuesEntry", true)]),
+        ("VariableConsumptionMapEntry", 2, vec![("variableField", "VariableField", false), ("variableData", "VariableData", false)]),
+        ("VariableConsumptionMap", 2, vec![("entries", "VariableConsumptionMapEntry", true)]),
+        (
+            "Paint",
+            2,
+            vec![
+                ("type", "PaintType", false),
+                ("color", "Color", false),
+                ("opacity", "float", false),
+                ("visible", "bool", false),
+                ("blendMode", "BlendMode", false),
+                ("stops", "ColorStop", true),
+                ("transform", "Matrix", false),
+                ("image", "Image", false),
+                ("imageScaleMode", "ImageScaleMode", false),
+                ("scale", "float", false),
+                ("paintFilter", "PaintFilterMessage", false),
+                ("colorVar", "VariableData", false),
+            ],
+        ),
+        (
+            "Effect",
+            2,
+            vec![
+                ("type", "EffectType", false),
+                ("offset", "Vector", false),
+                ("radius", "float", false),
+                ("visible", "bool", false),
+                ("blendMode", "BlendMode", false),
+                ("spread", "float", false),
+                ("showShadowBehindNode", "bool", false),
+                ("color", "Color", false),
+                ("secondaryColor", "Color", false),
+                ("noiseSize", "Vector", false),
+                ("clipToShape", "bool", false),
+                ("density", "float", false),
+                ("noiseType", "NoiseType", false),
+                ("opacity", "float", false),
+                ("refractionRadius", "float", false),
+                ("specularAngle", "float", false),
+                ("specularIntensity", "float", false),
+                ("bevelSize", "float", false),
+                ("chromaticAberration", "float", false),
+                ("refractionIntensity", "float", false),
+            ],
+        ),
+        ("ArcData", 2, vec![("startingAngle", "float", false), ("endingAngle", "float", false), ("innerRadius", "float", false)]),
+        ("Path", 2, vec![("windingRule", "WindingRule", false), ("commandsBlob", "uint", false), ("styleID", "uint", false)]),
+        ("VectorData", 2, vec![("vectorNetworkBlob", "uint", false), ("normalizedSize", "Vector", false), ("styleOverrideTable", "NodeChange", true)]),
+        ("Hyperlink", 2, vec![("url", "string", false), ("openInNewTab", "bool", false)]),
+        (
+            "TextLineData",
+            2,
+            vec![
+                ("lineType", "LineType", false),
+                ("indentationLevel", "int", false),
+                ("isFirstLineOfList", "bool", false),
+                ("listStartOffset", "int", false),
+            ],
+        ),
+        (
+            "TextData",
+            2,
+            vec![
+                ("characters", "string", false),
+                ("characterStyleIDs", "uint", true),
+                ("styleOverrideTable", "NodeChange", true),
+                ("lines", "TextLineData", true),
+            ],
+        ),
+        (
+            "LayoutGrid",
+            2,
+            vec![
+                ("type", "LayoutGridType", false),
+                ("axis", "Axis", false),
+                ("visible", "bool", false),
+                ("numSections", "int", false),
+                ("offset", "float", false),
+                ("sectionSize", "float", false),
+                ("gutterSize", "float", false),
+                ("color", "Color", false),
+                ("pattern", "LayoutGridPattern", false),
+            ],
+        ),
+        ("ExportConstraint", 2, vec![("type", "ExportConstraintType", false), ("value", "float", false)]),
+        ("ExportSettings", 2, vec![("suffix", "string", false), ("imageType", "ImageType", false), ("constraint", "ExportConstraint", false)]),
+        ("Guide", 2, vec![("axis", "Axis", false), ("offset", "float", false), ("guid", "GUID", false)]),
+        ("GUIDPositionMapEntry", 2, vec![("id", "GUID", false), ("position", "string", false)]),
+        ("GUIDPositionMap", 2, vec![("entries", "GUIDPositionMapEntry", true)]),
+        ("GridTrackSizingFunction", 2, vec![("type", "GridTrackSizingType", false), ("value", "float", false)]),
+        ("GridTrackSize", 2, vec![("minSizing", "GridTrackSizingFunction", false), ("maxSizing", "GridTrackSizingFunction", false)]),
+        ("GUIDGridTrackSizeMapEntry", 2, vec![("id", "GUID", false), ("trackSize", "GridTrackSize", false)]),
+        ("GUIDGridTrackSizeMap", 2, vec![("entries", "GUIDGridTrackSizeMapEntry", true)]),
+        ("GUIDPath", 2, vec![("guids", "GUID", true)]),
+        ("SymbolData", 2, vec![("symbolID", "GUID", false), ("symbolOverrides", "NodeChange", true)]),
+        ("ComponentPropValue", 2, vec![("boolValue", "bool", false), ("textValue", "TextData", false), ("guidValue", "GUID", false)]),
+        ("ComponentPropDef", 2, vec![("id", "GUID", false), ("name", "string", false), ("initialValue", "ComponentPropValue", false), ("type", "ComponentPropType", false)]),
+        ("ComponentPropAssignment", 2, vec![("defID", "GUID", false), ("value", "ComponentPropValue", false)]),
+        ("ComponentPropRef", 2, vec![("defID", "GUID", false), ("componentPropNodeField", "ComponentPropNodeField", false)]),
+        ("FlowStartingPoint", 2, vec![("nodeID", "GUID", false), ("name", "string", false)]),
+        ("PrototypeEvent", 2, vec![("interactionType", "InteractionType", false), ("interactionMaintained", "bool", false), ("transitionTimeout", "float", false)]),
+        (
+            "PrototypeAction",
+            2,
+            vec![
+                ("connectionType", "ConnectionType", false),
+                ("navigationType", "NavigationType", false),
+                ("transitionNodeID", "GUID", false),
+                ("transitionType", "TransitionType", false),
+                ("transitionDuration", "float", false),
+                ("easingType", "EasingType", false),
+                ("overlayRelativePosition", "Vector", false),
+                ("transitionPreserveScroll", "bool", false),
+                ("transitionResetScrollPosition", "bool", false),
+                ("transitionResetInteractiveComponents", "bool", false),
+                ("transitionShouldSmartAnimate", "bool", false),
+                ("connectionURL", "string", false),
+                ("openUrlInNewTab", "bool", false),
+                ("targetVariableID", "GUID", false),
+                ("targetVariableData", "VariableData", false),
+                ("targetVariableSetID", "VariableSetID", false),
+                ("targetVariableModeID", "GUID", false),
+                ("mediaAction", "MediaAction", false),
+                ("mediaSkipToTime", "float", false),
+                ("mediaSkipByAmount", "float", false),
+            ],
+        ),
+        ("PrototypeInteraction", 2, vec![("id", "GUID", false), ("event", "PrototypeEvent", false), ("actions", "PrototypeAction", true)]),
+        (
+            "NodeChange",
+            2,
+            vec![
+                ("guid", "GUID", false),
+                ("phase", "NodePhase", false),
+                ("parentIndex", "ParentIndex", false),
+                ("type", "NodeType", false),
+                ("name", "string", false),
+                ("visible", "bool", false),
+                ("locked", "bool", false),
+                ("opacity", "float", false),
+                ("blendMode", "BlendMode", false),
+                ("size", "Vector", false),
+                ("transform", "Matrix", false),
+                ("proportionsConstrained", "bool", false),
+                ("clipsContent", "bool", false),
+                ("isStateGroup", "bool", false),
+                ("mask", "bool", false),
+                ("maskType", "MaskType", false),
+                ("backgroundColor", "Color", false),
+                ("fillPaints", "Paint", true),
+                ("strokePaints", "Paint", true),
+                ("strokeWeight", "float", false),
+                ("strokeAlign", "StrokeAlign", false),
+                ("strokeCap", "StrokeCap", false),
+                ("strokeJoin", "StrokeJoin", false),
+                ("miterLimit", "float", false),
+                ("dashPattern", "float", true),
+                ("borderStrokeWeightsIndependent", "bool", false),
+                ("borderTopWeight", "float", false),
+                ("borderRightWeight", "float", false),
+                ("borderBottomWeight", "float", false),
+                ("borderLeftWeight", "float", false),
+                ("cornerRadius", "float", false),
+                ("cornerSmoothing", "float", false),
+                ("rectangleCornerRadiiIndependent", "bool", false),
+                ("rectangleTopLeftCornerRadius", "float", false),
+                ("rectangleTopRightCornerRadius", "float", false),
+                ("rectangleBottomRightCornerRadius", "float", false),
+                ("rectangleBottomLeftCornerRadius", "float", false),
+                ("count", "uint", false),
+                ("starInnerScale", "float", false),
+                ("arcData", "ArcData", false),
+                ("booleanOperation", "BooleanOperation", false),
+                ("vectorData", "VectorData", false),
+                ("fillGeometry", "Path", true),
+                ("effects", "Effect", true),
+                ("layoutGrids", "LayoutGrid", true),
+                ("exportSettings", "ExportSettings", true),
+                ("guides", "Guide", true),
+                ("fontName", "FontName", false),
+                ("fontSize", "float", false),
+                ("textAlignHorizontal", "TextAlignHorizontal", false),
+                ("textAlignVertical", "TextAlignVertical", false),
+                ("textAutoResize", "TextAutoResize", false),
+                ("lineHeight", "Number", false),
+                ("letterSpacing", "Number", false),
+                ("paragraphSpacing", "float", false),
+                ("paragraphIndent", "float", false),
+                ("textCase", "TextCase", false),
+                ("textDecoration", "TextDecoration", false),
+                ("maxLines", "int", false),
+                ("textTruncation", "TextTruncation", false),
+                ("hyperlink", "Hyperlink", false),
+                ("textData", "TextData", false),
+                ("styleID", "uint", false),
+                ("stackMode", "StackMode", false),
+                ("stackSpacing", "float", false),
+                ("stackCounterSpacing", "float", false),
+                ("stackHorizontalPadding", "float", false),
+                ("stackVerticalPadding", "float", false),
+                ("stackPaddingRight", "float", false),
+                ("stackPaddingBottom", "float", false),
+                ("stackWrap", "StackWrap", false),
+                ("stackPrimaryAlignItems", "StackJustify", false),
+                ("stackCounterAlignItems", "StackAlign", false),
+                ("stackCounterAlignContent", "StackCounterAlignContent", false),
+                ("stackPrimarySizing", "StackSize", false),
+                ("stackCounterSizing", "StackSize", false),
+                ("stackReverseZIndex", "bool", false),
+                ("stackPositioning", "StackPositioning", false),
+                ("stackChildPrimaryGrow", "float", false),
+                ("stackChildAlignSelf", "StackCounterAlign", false),
+                ("gridColumns", "GUIDPositionMap", false),
+                ("gridRows", "GUIDPositionMap", false),
+                ("gridColumnsSizing", "GUIDGridTrackSizeMap", false),
+                ("gridRowsSizing", "GUIDGridTrackSizeMap", false),
+                ("gridColumnGap", "float", false),
+                ("gridRowGap", "float", false),
+                ("gridColumnSpan", "uint", false),
+                ("gridRowSpan", "uint", false),
+                ("gridColumnAnchor", "GUID", false),
+                ("gridRowAnchor", "GUID", false),
+                ("gridChildHorizontalAlign", "GridChildAlign", false),
+                ("gridChildVerticalAlign", "GridChildAlign", false),
+                ("horizontalConstraint", "ConstraintType", false),
+                ("verticalConstraint", "ConstraintType", false),
+                ("minSize", "OptionalVector", false),
+                ("maxSize", "OptionalVector", false),
+                ("scrollDirection", "ScrollDirection", false),
+                ("scrollBehavior", "ScrollBehavior", false),
+                ("key", "string", false),
+                ("overrideKey", "GUID", false),
+                ("overriddenSymbolID", "GUID", false),
+                ("symbolData", "SymbolData", false),
+                ("componentPropDefs", "ComponentPropDef", true),
+                ("componentPropAssignments", "ComponentPropAssignment", true),
+                ("componentPropRefs", "ComponentPropRef", true),
+                ("variableSetModes", "VariableSetMode", true),
+                ("variableSetID", "VariableSetID", false),
+                ("variableResolvedType", "VariableResolvedDataType", false),
+                ("variableDataValues", "VariableDataValues", false),
+                ("variableConsumptionMap", "VariableConsumptionMap", false),
+                ("flowStartingPoints", "FlowStartingPoint", true),
+                ("prototypeStartNodeID", "GUID", false),
+                ("prototypeInteractions", "PrototypeInteraction", true),
+            ],
+        ),
+        (
+            "Message",
+            2,
+            vec![
+                ("type", "MessageType", false),
+                ("sessionID", "uint", false),
+                ("ackID", "uint", false),
+                ("nodeChanges", "NodeChange", true),
+                ("blobs", "Blob", true),
+            ],
+        ),
+    ];
+
+    let index: HashMap<&str, i64> = raw
+        .iter()
+        .enumerate()
+        .map(|(i, (name, _, _))| (*name, i as i64))
+        .collect();
+    let resolve_type = |t: &str| -> i64 {
+        match t {
+            "" => 0,
+            "bool" => -1,
+            "byte" => -2,
+            "int" => -3,
+            "uint" => -4,
+            "float" => -5,
+            "string" => -6,
+            "int64" => -7,
+            "uint64" => -8,
+            custom => *index
+                .get(custom)
+                .unwrap_or_else(|| panic!("missing export schema type {custom}")),
+        }
+    };
+
+    raw.into_iter()
+        .map(|(name, kind, fields)| TypeDef {
+            name: name.to_string(),
+            kind,
+            fields: fields
+                .into_iter()
+                .enumerate()
+                .map(|(fi, (fname, ftype, array))| FieldDef {
+                    name: fname.to_string(),
+                    type_id: if kind == 0 { 0 } else { resolve_type(ftype) },
+                    array,
+                    ordinal: if kind == 0 { fi as u64 } else { (fi + 1) as u64 },
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+/// Encode an authored Futureox [`Document`] into a native `.fig` ZIP archive.
+pub fn export_fig(doc: &Document) -> Result<Vec<u8>, Error> {
+    doc.validate().map_err(Error::Unsupported)?;
+    if crate::spatial::has_spatial(doc) {
+        return Err(Error::Unsupported(
+            "FIG export cannot preserve editable 3D spatial effects; keep the native FD document"
+                .into(),
+        ));
+    }
+    if let Some(node) = doc.nodes.values().find(|n| n.vector_brush.is_some()) {
+        return Err(Error::Unsupported(format!(
+            "FIG export cannot preserve editable vector brush on layer `{}`",
+            node.id
+        )));
+    }
+    if let Some(node) = doc.nodes.values().find(|n| n.repeat.is_some()) {
+        return Err(Error::Unsupported(format!(
+            "FIG export cannot preserve repeat group on layer `{}`",
+            node.id
+        )));
+    }
+
+    let mut exporter = FigExporter::new(doc);
+    let mut node_changes: Vec<Value> = Vec::new();
+    node_changes.push(json!({
+        "guid": guid_json((0, 0)),
+        "phase": "CREATED",
+        "type": "DOCUMENT",
+        "name": if doc.name.trim().is_empty() { "Untitled" } else { &doc.name },
+    }));
+
+    let mut root_pos = 0usize;
+    for page in &doc.pages {
+        let canvas_gid = exporter.node_guids[&page.id];
+        let mut canvas = Map::new();
+        canvas.insert("guid".into(), guid_json(canvas_gid));
+        canvas.insert("phase".into(), json!("CREATED"));
+        canvas.insert(
+            "parentIndex".into(),
+            json!({ "guid": guid_json((0, 0)), "position": position_key(root_pos) }),
+        );
+        root_pos += 1;
+        canvas.insert("type".into(), json!("CANVAS"));
+        canvas.insert("name".into(), json!(page.name));
+        canvas.insert(
+            "backgroundColor".into(),
+            color_json(parse_color_rgba(doc, &page.background)),
+        );
+        if !page.guides.is_empty() {
+            let guides: Vec<Value> = page
+                .guides
+                .iter()
+                .map(|g| {
+                    let ggid = exporter.alloc_aux_guid();
+                    json!({
+                        "axis": if g.axis == "y" { "Y" } else { "X" },
+                        "offset": g.position,
+                        "guid": guid_json(ggid),
+                    })
+                })
+                .collect();
+            canvas.insert("guides".into(), Value::Array(guides));
+        }
+        if let Some(proto) = &doc.prototype {
+            let page_descendants = page_frame_set(doc, page);
+            let mut flows = Vec::new();
+            if let Some(authored_flows) = &proto.flows {
+                for fl in authored_flows {
+                    if page_descendants.contains(&fl.start_node)
+                        && let Some(&fgid) = exporter.node_guids.get(&fl.start_node)
+                    {
+                        flows.push(json!({ "nodeID": guid_json(fgid), "name": fl.name }));
+                    }
+                }
+            } else if let Some(start) = &proto.start_node
+                && page_descendants.contains(start)
+                && let Some(&sgid) = exporter.node_guids.get(start)
+            {
+                flows.push(json!({ "nodeID": guid_json(sgid), "name": "Flow 1" }));
+                canvas.insert("prototypeStartNodeID".into(), guid_json(sgid));
+            }
+            if !flows.is_empty() {
+                canvas.insert("flowStartingPoints".into(), Value::Array(flows));
+            }
+        }
+        node_changes.push(Value::Object(canvas));
+        for (ci, child_id) in page.children.iter().enumerate() {
+            exporter.encode_node_tree(child_id, canvas_gid, ci, None, None, &mut node_changes)?;
+        }
+    }
+
+    exporter.build_variable_changes(&mut node_changes, &mut root_pos);
+
+    let blobs_json: Vec<Value> = exporter
+        .blobs
+        .iter()
+        .map(|b| {
+            json!({
+                "bytes": b.iter().map(|&byte| Value::from(byte as u64)).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    let message_tree = json!({
+        "type": "JOIN_START",
+        "sessionID": 1,
+        "ackID": 0,
+        "nodeChanges": node_changes,
+        "blobs": blobs_json,
+    });
+
+    let types = build_export_schema();
+    let schema_bytes = encode_schema(&types);
+    let schema_deflated = miniz_oxide::deflate::compress_to_vec(&schema_bytes, 6);
+    let msg_bytes = encode_canvas_message(&types, &message_tree)?;
+    let msg_deflated = miniz_oxide::deflate::compress_to_vec(&msg_bytes, 6);
+
+    let mut canvas_fig = Vec::with_capacity(20 + schema_deflated.len() + msg_deflated.len());
+    canvas_fig.extend_from_slice(b"fig-kiwi");
+    canvas_fig.extend_from_slice(&FIG_KIWI_VERSION.to_le_bytes());
+    canvas_fig.extend_from_slice(&(schema_deflated.len() as u32).to_le_bytes());
+    canvas_fig.extend_from_slice(&schema_deflated);
+    canvas_fig.extend_from_slice(&(msg_deflated.len() as u32).to_le_bytes());
+    canvas_fig.extend_from_slice(&msg_deflated);
+
+    let file_name = if doc.name.trim().is_empty() {
+        "Untitled"
+    } else {
+        doc.name.trim()
+    };
+    let meta_bytes = serde_json::to_vec(&json!({
+        "file_name": file_name,
+        "exported_at": "2026-12-01T00:00:00Z",
+    }))
+    .map_err(|e| Error::Io(e.to_string()))?;
+
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let opts = zip::write::SimpleFileOptions::default();
+    zip.start_file("meta.json", opts)
+        .map_err(|e| Error::Io(e.to_string()))?;
+    std::io::Write::write_all(&mut zip, &meta_bytes).map_err(|e| Error::Io(e.to_string()))?;
+    zip.start_file("canvas.fig", opts)
+        .map_err(|e| Error::Io(e.to_string()))?;
+    std::io::Write::write_all(&mut zip, &canvas_fig).map_err(|e| Error::Io(e.to_string()))?;
+    for (hash, img_bytes) in &exporter.images {
+        zip.start_file(format!("images/{hash}"), opts)
+            .map_err(|e| Error::Io(e.to_string()))?;
+        std::io::Write::write_all(&mut zip, img_bytes).map_err(|e| Error::Io(e.to_string()))?;
+    }
+    Ok(zip
+        .finish()
+        .map_err(|e| Error::Io(e.to_string()))?
+        .into_inner())
+}
+
+fn page_frame_set(doc: &Document, page: &crate::scene::Page) -> HashSet<String> {
+    let mut set = HashSet::new();
+    let mut stack = page.children.clone();
+    while let Some(id) = stack.pop() {
+        if set.insert(id.clone())
+            && let Some(n) = doc.nodes.get(&id)
+        {
+            stack.extend(n.children.clone());
+        }
+    }
+    set
+}

@@ -19,6 +19,8 @@ import {
   type ConstraintAnchor,
   defaultLayout,
   defaultSizing,
+  formatGridTrackTemplate,
+  parseGridTrackTemplate,
   LAYOUT_GAP_LIMIT,
   container,
 } from './model'
@@ -329,8 +331,57 @@ export function LayoutPanel({
                 value={layout.columns}
                 min={1}
                 max={64}
-                onChange={(columns) => updateLayout({ columns: Math.round(columns) })}
+                onChange={(columns) => {
+                  const nextCols = Math.round(columns)
+                  const existing = layout.gridColumns
+                  const resized = existing?.length
+                    ? Array.from({ length: nextCols }, (_, idx) => existing[idx] ?? { mode: 'flex' as const, value: 1 })
+                    : undefined
+                  updateLayout({ columns: nextCols, ...(resized ? { gridColumns: resized } : {}) })
+                }}
               />
+              <div className="field-grid">
+                <label className="number-field">
+                  <span title={locale === 'en' ? 'Column tracks (e.g. 120px 1fr 2fr)' : '列轨道模板（如 120px 1fr 2fr）'}>
+                    {locale === 'en' ? 'Col tracks' : '列轨道模板'}
+                  </span>
+                  <DraftInput
+                    aria-label={locale === 'en' ? 'Column tracks' : '列轨道模板'}
+                    placeholder="120px 1fr 2fr"
+                    value={formatGridTrackTemplate(layout.gridColumns)}
+                    validate={(text) => text.trim() === '' || parseGridTrackTemplate(text) !== null}
+                    onCommit={(text) => {
+                      const trimmed = text.trim()
+                      if (!trimmed) {
+                        updateLayout({ gridColumns: undefined })
+                        return
+                      }
+                      const parsed = parseGridTrackTemplate(trimmed)
+                      if (parsed) updateLayout({ columns: parsed.length, gridColumns: parsed })
+                    }}
+                  />
+                </label>
+                <label className="number-field">
+                  <span title={locale === 'en' ? 'Row tracks (e.g. 60px hug 1fr)' : '行轨道模板（如 60px hug 1fr）'}>
+                    {locale === 'en' ? 'Row tracks' : '行轨道模板'}
+                  </span>
+                  <DraftInput
+                    aria-label={locale === 'en' ? 'Row tracks' : '行轨道模板'}
+                    placeholder="hug"
+                    value={formatGridTrackTemplate(layout.gridRows)}
+                    validate={(text) => text.trim() === '' || parseGridTrackTemplate(text) !== null}
+                    onCommit={(text) => {
+                      const trimmed = text.trim()
+                      if (!trimmed) {
+                        updateLayout({ gridRows: undefined })
+                        return
+                      }
+                      const parsed = parseGridTrackTemplate(trimmed)
+                      if (parsed) updateLayout({ gridRows: parsed })
+                    }}
+                  />
+                </label>
+              </div>
               <label className="check-row">
                 <input
                   type="checkbox"
@@ -482,6 +533,32 @@ export function LayoutPanel({
               </label>
               {parent.layout?.mode === 'grid' && (
                 <div className="field-grid">
+                  <label className="number-field">
+                    <span>{locale === 'en' ? 'Col start' : '起始列'}</span>
+                    <DraftInput
+                      aria-label={locale === 'en' ? 'Column start' : '起始列'}
+                      type="number"
+                      min={1}
+                      max={64}
+                      placeholder={locale === 'en' ? 'Auto' : '自动'}
+                      value={sizing.columnStart !== undefined ? String(sizing.columnStart) : ''}
+                      validate={(text) => text.trim() === '' || (Number.isInteger(Number(text)) && Number(text) >= 1 && Number(text) <= 64)}
+                      onCommit={(text) => updateSize({ columnStart: text.trim() === '' ? undefined : Number(text) })}
+                    />
+                  </label>
+                  <label className="number-field">
+                    <span>{locale === 'en' ? 'Row start' : '起始行'}</span>
+                    <DraftInput
+                      aria-label={locale === 'en' ? 'Row start' : '起始行'}
+                      type="number"
+                      min={1}
+                      max={256}
+                      placeholder={locale === 'en' ? 'Auto' : '自动'}
+                      value={sizing.rowStart !== undefined ? String(sizing.rowStart) : ''}
+                      validate={(text) => text.trim() === '' || (Number.isInteger(Number(text)) && Number(text) >= 1 && Number(text) <= 256)}
+                      onCommit={(text) => updateSize({ rowStart: text.trim() === '' ? undefined : Number(text) })}
+                    />
+                  </label>
                   <NumberField historyLabel="跨列" diagnosticFamily={2} unit="number"
                     label={tr("跨列")}
                     value={sizing.columnSpan}

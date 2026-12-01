@@ -2382,17 +2382,31 @@ pub(super) fn import(
                         }
                     },
                     "fillPaints" => {
+                        if resolved.is_none() {
+                            unsupported.insert("fillPaints(unresolved target)".into());
+                            continue;
+                        }
                         let mut paint_notes = Vec::new();
-                        let fills: Vec<_> = value
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(|paint| importer.paint(paint, &mut paint_notes))
-                            .collect();
+                        let mut fills = Vec::new();
+                        let mut missing_image = false;
+                        for paint in value.as_array().into_iter().flatten() {
+                            if str_of(paint, "type") == Some("IMAGE")
+                                && importer.image_bytes(paint).is_err()
+                            {
+                                missing_image = true;
+                                paint_notes.push("missingImageResource".into());
+                                continue;
+                            }
+                            if let Some(mapped) = importer.paint(paint, &mut paint_notes) {
+                                fills.push(mapped);
+                            }
+                        }
                         for note in paint_notes {
                             unsupported.insert(format!("fillPaints:{note}"));
                         }
-                        fields.insert("fills".into(), serde_json::to_value(fills).unwrap());
+                        if !(missing_image && fills.is_empty()) {
+                            fields.insert("fills".into(), serde_json::to_value(fills).unwrap());
+                        }
                     }
                     "strokePaints" => {}
                     "componentPropAssignments" => {

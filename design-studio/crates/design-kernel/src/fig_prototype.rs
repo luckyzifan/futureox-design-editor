@@ -182,65 +182,79 @@ pub fn install_fig_prototype(
         }
     }
 
-    let schema_floor = if interactions.is_empty() && flows.is_empty() && start_node.is_none() {
-        1
-    } else {
-        let mut floor = 4u32;
-        if !flows.is_empty() {
-            floor = floor.max(35);
-        }
-        for events in interactions.values() {
-            for event in events {
-                if crate::prototype::extended_trigger(&event.trigger)
-                    || event.key.is_some()
-                    || event.end_actions.is_some()
-                {
-                    floor = floor.max(37);
-                }
-                let mut stack: Vec<&Action> = event
-                    .actions
-                    .iter()
-                    .chain(event.end_actions.iter().flatten())
-                    .collect();
-                while let Some(action) = stack.pop() {
-                    if let Some(branch) = &action.then_actions {
-                        stack.extend(branch);
-                    }
-                    if let Some(branch) = &action.else_actions {
-                        stack.extend(branch);
-                    }
-                    if action.kind == "if"
-                        || action.expression.is_some()
-                        || action.then_actions.is_some()
-                        || action.else_actions.is_some()
-                    {
-                        floor = floor.max(15);
-                    }
-                    if action.transition_style.is_some() {
-                        floor = floor.max(20);
-                    }
-                    if action.easing_curve.is_some()
-                        || action.overlay_position.is_some()
-                        || action.has_schema_extras()
-                    {
-                        floor = floor.max(12);
-                    }
-                }
-            }
-        }
-        floor
-    };
     if !interactions.is_empty() || !flows.is_empty() || start_node.is_some() {
-        doc.prototype = Some(Prototype {
+        let proto = Prototype {
             start_node,
             interactions,
             flows: (!flows.is_empty()).then_some(flows),
-        });
+        };
+        let schema_floor = prototype_schema_floor(&proto);
+        doc.prototype = Some(proto);
+        return FigPrototypeInstall {
+            schema_floor,
+            notes,
+        };
     }
     FigPrototypeInstall {
-        schema_floor,
+        schema_floor: 1,
         notes,
     }
+}
+
+pub(crate) fn prototype_schema_floor(proto: &Prototype) -> u32 {
+    if proto.interactions.is_empty()
+        && proto.flows.as_ref().is_none_or(Vec::is_empty)
+        && proto.start_node.is_none()
+    {
+        return 1;
+    }
+    let mut floor = 4u32;
+    if proto.flows.as_ref().is_some_and(|f| !f.is_empty()) {
+        floor = floor.max(35);
+    }
+    for events in proto.interactions.values() {
+        for event in events {
+            if crate::prototype::extended_trigger(&event.trigger)
+                || event.key.is_some()
+                || event.end_actions.is_some()
+            {
+                floor = floor.max(37);
+            }
+            let mut stack: Vec<&Action> = event
+                .actions
+                .iter()
+                .chain(event.end_actions.iter().flatten())
+                .collect();
+            while let Some(action) = stack.pop() {
+                if let Some(branch) = &action.then_actions {
+                    stack.extend(branch);
+                }
+                if let Some(branch) = &action.else_actions {
+                    stack.extend(branch);
+                }
+                if matches!(action.kind.as_str(), "media" | "set-visibility") {
+                    floor = floor.max(38);
+                }
+                if action.kind == "if"
+                    || action.expression.is_some()
+                    || action.then_actions.is_some()
+                    || action.else_actions.is_some()
+                {
+                    floor = floor.max(15);
+                }
+                if action.transition_style.is_some() {
+                    floor = floor.max(20);
+                }
+                if action.easing_curve.is_some()
+                    || action.overlay_position.is_some()
+                    || action.has_schema_extras()
+                {
+                    floor = floor.max(12);
+                }
+            }
+        }
+    }
+    floor
 }
 
 struct Start {
@@ -762,7 +776,7 @@ fn playable_action(
         "SET_VARIABLE" => return playable_set_variable(action, ctx, action_nodes),
         "SET_VARIABLE_MODE" => return playable_set_variable_mode(action, ctx),
         "CONDITIONAL" => return playable_conditional(action, ctx, depth, action_nodes),
-        "UPDATE_MEDIA_RUNTIME" => return Err("media runtime action is unsupported"),
+        "UPDATE_MEDIA_RUNTIME" => return playable_media_runtime(action, ctx),
         "OBJECT_ANIMATION" | "UPDATE_ANIMATION_TIMELINE_STATE" => {
             return Err("timeline animation action is unsupported");
         }
@@ -1299,6 +1313,78 @@ fn styled(mut action: Action, source: &Value) -> Result<Action, &'static str> {
         action.transition_reset_interactive_components = Some(flag);
     }
     Ok(action)
+}
+
+fn playable_media_runtime(
+    action: &Value,
+    ctx: &MapContext<'_>,
+) -> Result<Action, &'static str> {
+    let raw_cmd = action
+        .get("mediaAction")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let media_action = match raw_cmd {
+        "PLAY" | "play" => Some("play".to_string()),
+        "PAUSE" | "pause" => Some("pause".to_string()),
+        "TOGGLE_PLAY_PAUSE" | "toggle" => Some("toggle".to_string()),
+        "STOP" | "stop" => Some("stop".to_string()),
+        "MUTE" | "mute" => Some("mute".to_string()),
+        "UNMUTE" | "unmute" => Some("unmute".to_string()),
+        "TOGGLE_MUTE_UNMUTE" | "toggle-mute" => Some("toggle-mute".to_string()),
+        "SKIP_FORWARD" | "forward" => Some("forward".to_string()),
+        "SKIP_BACKWARD" | "rewind" => Some("rewind".to_string()),
+        "SKIP_TO" | "seek" => Some("seek".to_string()),
+        "" => None,
+        _ => return Err("media runtime action is unsupported"),
+    };
+    let dest_ref = action
+        .get("transitionNodeID")
+        .or_else(|| action.get("destinationId"))
+        .or_else(|| action.get("destinationID"))
+        .or_else(|| action.get("targetNodeId"));
+    let target = if let Some(d) = dest_ref.filter(|v| !v.is_null()) {
+        // Note: Figma encodes `{sessionID: 4294967295, localID: 4294967295}` when targeting self/none.
+        let is_null_guid = d.get("sessionID").and_then(Value::as_u64) == Some(u32::MAX as u64)
+            && d.get("localID").and_then(Value::as_u64) == Some(u32::MAX as u64);
+        if is_null_guid {
+            None
+        } else {
+            Some((ctx.resolve)(d).ok_or("unresolved destination node")?)
+        }
+    } else {
+        None
+    };
+    let valid_sec = |v: Option<&Value>| -> Result<Option<f64>, &'static str> {
+        let Some(v) = v.filter(|v| !v.is_null()) else {
+            return Ok(None);
+        };
+        let sec = v.as_f64().ok_or("invalid media time")?;
+        if !sec.is_finite() || !(0. ..=1e6).contains(&sec) {
+            return Err("invalid media time");
+        }
+        Ok(Some(sec))
+    };
+    let media_skip_by_amount = valid_sec(
+        action
+            .get("mediaSkipByAmount")
+            .or_else(|| action.get("amountToSkip")),
+    )?;
+    let media_skip_to_time = valid_sec(
+        action
+            .get("mediaSkipToTime")
+            .or_else(|| action.get("newTimestamp")),
+    )?;
+    if media_action.is_none() && media_skip_by_amount.is_none() && media_skip_to_time.is_none() {
+        return Err("media runtime action is unsupported");
+    }
+    Ok(Action {
+        kind: "media".into(),
+        target,
+        media_action,
+        media_skip_by_amount,
+        media_skip_to_time,
+        ..Action::default()
+    })
 }
 
 fn seconds_to_ms(seconds: f64) -> Option<u32> {
@@ -1864,7 +1950,7 @@ mod tests {
                 {"event": {"interactionType": "ON_CLICK"}, "actions": [{"connectionType": "URL", "connectionURL": "javascript:alert(1)"}]},
                 {"event": {"interactionType": "ON_CLICK"}, "actions": [{"connectionType": "URL", "connectionURL": "data:text/html,<script>alert(1)</script>"}]},
                 {"event": {"interactionType": "ON_CLICK"}, "actions": [{"connectionType": "URL", "connectionURL": "file:///etc/passwd"}]},
-                {"event": {"interactionType": "ON_CLICK"}, "actions": [{"connectionType": "UPDATE_MEDIA_RUNTIME", "mediaAction": "PLAY"}]},
+                {"event": {"interactionType": "ON_CLICK"}, "actions": [{"connectionType": "UPDATE_MEDIA_RUNTIME", "mediaAction": "SET_PLAYBACK_RATE", "mediaPlaybackRate": 2.0}]},
                 {"event": {"interactionType": "ON_CLICK"}, "actions": [{"navigationType": "CHANGE_TO", "transitionNodeID": {"sessionID": 1, "localID": 3}}]}
             ]
         }));

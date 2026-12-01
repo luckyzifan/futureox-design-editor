@@ -9,6 +9,7 @@ import {
   prototypeFixedViews,
   prototypeFrameView,
   type Interaction,
+  type PrototypeMediaRuntime,
 } from './prototype'
 import { animation_plan_sample_json } from './generated/design-kernel/design_kernel'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type DOMAttributes, type PointerEvent } from 'react'
@@ -117,7 +118,7 @@ export function PrototypePlayer({
     setProgress(0)
     return startTransitionClock(state.transitionMs, setProgress)
   }, [lightweight, transition, state.transitionMs, state.transitionSerial, state.transitionStyle, state.transitionFallback])
-  const valuesKey = JSON.stringify([state.values, state.modeValues, state.activeModes, state.instanceStates])
+  const valuesKey = JSON.stringify([state.values, state.modeValues, state.activeModes, state.instanceStates, state.layerVisibility])
   const settled = useMemo(() => kernelLayout(prototypeDocument(source, state)), [source, valuesKey])
   const beforeChangeDoc = useMemo(() => {
     if (!state.changeToTransition || !state.transitionMs) return undefined
@@ -542,7 +543,32 @@ export function PrototypePlayer({
                 />
               </div>
               {entries
-                .filter((e) => descendants.has(e.id) && !fixedIds.has(e.id) && effectivePrototypeInteractions(doc, e.id).length > 0)
+                .filter((e) => {
+                  if (!descendants.has(e.id) || fixedIds.has(e.id)) return false
+                  const node = doc.nodes[e.id]
+                  return !!node?.visible && node.fills.some((f) => f.visible && typeof f.video === 'string' && f.video.length > 0)
+                })
+                .map((e) => {
+                  const node = doc.nodes[e.id]
+                  const fill = node.fills.find((f) => f.visible && typeof f.video === 'string' && f.video.length > 0)!
+                  return (
+                    <PrototypeVideoLayer
+                      key={`video-${e.id}`}
+                      nodeId={e.id}
+                      src={fill.video!}
+                      poster={fill.image}
+                      fit={fill.fit}
+                      left={(e.bounds.x - frame.x) * zoom}
+                      top={(e.bounds.y - frame.y) * zoom}
+                      width={Math.max(1, e.bounds.width * zoom)}
+                      height={Math.max(1, e.bounds.height * zoom)}
+                      radii={node.radii.map(r => r * zoom) as [number, number, number, number]}
+                      runtime={state.mediaRuntime?.[e.id]}
+                    />
+                  )
+                })}
+              {entries
+                .filter((e) => descendants.has(e.id) && !fixedIds.has(e.id) && doc.nodes[e.id]?.visible !== false && effectivePrototypeInteractions(doc, e.id).length > 0)
                 .map((e) => {
                   return (
                     <button
@@ -630,6 +656,84 @@ const StillFrame = memo(function StillFrame({ document, pageId, width, height, x
 }) {
   return <KernelSurface document={document} pageId={pageId} width={width} height={height} view={{ x, y, zoom }} grid={false} />
 })
+
+function PrototypeVideoLayer({
+  nodeId,
+  src,
+  poster,
+  fit,
+  left,
+  top,
+  width,
+  height,
+  radii,
+  runtime,
+}: {
+  nodeId: string
+  src: string
+  poster?: string
+  fit?: string
+  left: number
+  top: number
+  width: number
+  height: number
+  radii: [number, number, number, number]
+  runtime?: PrototypeMediaRuntime
+}) {
+  const ref = useRef<HTMLVideoElement>(null)
+  useEffect(() => {
+    const el = ref.current
+    if (!el || !runtime) return
+    el.muted = runtime.muted
+    if (Number.isFinite(runtime.currentTime) && Math.abs((el.currentTime || 0) - runtime.currentTime) > 0.05) {
+      try {
+        el.currentTime = runtime.currentTime
+      } catch {
+        // Ignore seek errors before media metadata finishes loading in synthetic DOMs.
+      }
+    }
+    if (runtime.playing) {
+      try {
+        const result = el.play()
+        if (result && typeof result.catch === 'function') result.catch(() => {})
+      } catch {
+        // Headless test DOMs may not implement HTMLMediaElement.play.
+      }
+    } else {
+      try {
+        el.pause()
+      } catch {
+        // Headless test DOMs may not implement HTMLMediaElement.pause.
+      }
+    }
+  }, [runtime?.serial, runtime?.playing, runtime?.currentTime, runtime?.muted])
+
+  const objectFit = fit === 'contain' ? 'contain' : fit === 'stretch' ? 'fill' : 'cover'
+  return (
+    <video
+      ref={ref}
+      data-testid={`prototype-video-${nodeId}`}
+      data-playing={String(!!runtime?.playing)}
+      data-current-time={String(runtime?.currentTime ?? 0)}
+      data-muted={String(!!runtime?.muted)}
+      src={src}
+      poster={poster}
+      muted={runtime?.muted ?? false}
+      playsInline
+      style={{
+        position: 'absolute',
+        left,
+        top,
+        width,
+        height,
+        objectFit,
+        borderRadius: `${radii[0]}px ${radii[1]}px ${radii[2]}px ${radii[3]}px`,
+        pointerEvents: 'none',
+        zIndex: 1,
+      }}
+    />
+  )
+}
 
 function Overlay({
   doc,

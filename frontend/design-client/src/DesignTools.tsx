@@ -498,11 +498,14 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                     ev.target.value === 'set-variable'
                                       ? Object.keys(system.variables)[0]
                                       : n.id,
+                                  ...(ev.target.value === 'media' ? { mediaAction: 'toggle' as const } : {}),
                                   value:
                                     ev.target.value === 'set-variable' &&
                                     Object.keys(system.variables).length
                                       ? variableValue(system, Object.keys(system.variables)[0])
-                                      : undefined,
+                                      : ev.target.value === 'set-visibility'
+                                        ? 'toggle'
+                                        : undefined,
                                 }
                               })
                             }
@@ -514,6 +517,8 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                               ['close-overlay', '关闭浮层'],
                               ['scroll-to', '滚动到'],
                               ['set-variable', '设置变量'],
+                              ['set-visibility', '图层显隐'],
+                              ['media', '媒体控制'],
                             ].map(([k, label]) => (
                               <option key={k} value={k}>{tr(label)}</option>
                             ))}
@@ -539,9 +544,10 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                 : Object.values(doc.nodes)
                                     .filter(
                                       (x) =>
-                                        x.kind === 'frame' ||
-                                        x.id === n.id ||
-                                        a.kind === 'scroll-to',
+                                        !x.instanceOrigin &&
+                                        (x.kind === 'frame' ||
+                                          x.id === n.id ||
+                                          ['scroll-to', 'set-visibility', 'media'].includes(a.kind)),
                                     )
                                     .map((x) => (
                                       <option key={x.id} value={x.id}>
@@ -555,6 +561,21 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                               const host = document.querySelector('[data-testid=canvas]')
                               jumpToNode(editor, a.target!, { width: host?.clientWidth || 800, height: host?.clientHeight || 600 })
                             }}>{tr('跳转到目标')}</button>
+                          )}
+                          {a.kind === 'set-visibility' && (
+                            <select
+                              aria-label={locale === 'en' ? 'Visibility mode' : '显隐动作'}
+                              value={a.value === true || a.value === 'show' ? 'show' : a.value === false || a.value === 'hide' ? 'hide' : 'toggle'}
+                              onChange={(ev) =>
+                                interaction(i, (e) => {
+                                  e.actions[j].value = ev.target.value
+                                })
+                              }
+                            >
+                              <option value="toggle">{locale === 'en' ? 'Toggle' : '切换显隐'}</option>
+                              <option value="show">{locale === 'en' ? 'Show' : '显示'}</option>
+                              <option value="hide">{locale === 'en' ? 'Hide' : '隐藏'}</option>
+                            </select>
                           )}
                           {a.kind === 'set-variable' && a.target && system.variables[a.target] && (
                             <input
@@ -717,10 +738,14 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                   ['pause', '暂停'],
                                   ['toggle', '播放/暂停'],
                                   ['stop', '停止'],
+                                  ['seek', '跳转到秒'],
                                   ['previous', '上一个'],
                                   ['next', '下一个'],
                                   ['forward', '快进'],
                                   ['rewind', '快退'],
+                                  ['mute', '静音'],
+                                  ['unmute', '取消静音'],
+                                  ['toggle-mute', '静音切换'],
                                 ].map(([value, label]) => (
                                   <option key={value} value={value}>
                                     {tr(label)}

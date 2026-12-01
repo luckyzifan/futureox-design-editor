@@ -9,6 +9,7 @@ import type { PreparedFigResult } from './import-file-worker'
 import { uid, type DesignDocument } from './model'
 type FileJob = { name: string; format: 'fig' | 'sketch' | 'sketch-library' | 'pdf'; prepareRuntime?: DocumentPreparationRuntime } & ({ bytes: ArrayBuffer } | { file: File })
   | { document: DesignDocument; format: 'sketch-export' }
+  | { document: DesignDocument; format: 'fig-export' }
   | { name: string; format: 'sketch-with-libraries'; project: ArrayBuffer | File; libraries: Array<ArrayBuffer | File> }
 
 const SKETCH_LIBRARY_COUNT_MESSAGE = '打开前请附上 1 到 8 个本地 .sketch 库'
@@ -58,6 +59,13 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number }>)
       await initializeKernelModule()
       const { export_sketch_json } = await import('./generated/design-kernel/design_kernel')
       const bytes = new Uint8Array(export_sketch_json(JSON.stringify(event.data.document))).buffer
+      self.postMessage({ bytes }, { transfer: [bytes] })
+      return
+    }
+    if (event.data.format === 'fig-export') {
+      await initializeKernelModule()
+      const { export_fig_json } = await import('./generated/design-kernel/design_kernel')
+      const bytes = new Uint8Array(export_fig_json(JSON.stringify(event.data.document))).buffer
       self.postMessage({ bytes }, { transfer: [bytes] })
       return
     }
