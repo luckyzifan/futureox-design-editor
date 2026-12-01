@@ -125,3 +125,11 @@ node scripts/run-test.mjs -- bun run --cwd frontend/design-client test:matrix-11
 保存 JSON 时，给 ICON100 传入一个新的绝对输出文件路径。给 117 依次传入同一原始文件的绝对路径和一个新的绝对输出文件路径。脚本使用本机回环地址和独立的浏览器进程，同时记录源码提交、工作树状态、WASM 哈希和浏览器版本。
 
 ICON100 的两份 ZIP 各有 100 个图标的三档 PNG，独立 Python 像素模板复核每一项。117 脚本在同一空文档中十次调用生产导入操作，验证每份节点、资源、撤销/重做、跨副本编辑隔离及 FD 重开后的十个实际导出。
+
+同一组用例还有双后端设备丢失恢复。它需要可用的图形桌面和带 WebGPU/WebGL 2 的有窗口 Chromium。默认使用 Playwright 匹配的完整 Chromium，也可以用 `PLAYWRIGHT_CHROMIUM_CHANNEL=chrome` 选择本机 Chrome。测试使用独立临时浏览器配置，可给命令传入新的绝对 JSON 输出路径。
+
+```sh
+node scripts/run-test.mjs -- bun run --cwd frontend/design-client test:matrix-device-recovery
+```
+
+在每个后端上，先核对提交前取消、收到首块后取消，随后用既有开发测试接口执行实际 GPUDevice 销毁或 WebGL 上下文丢失。切换文档后检查替代设备、编辑、撤销、重做和 PNG 完整像素。

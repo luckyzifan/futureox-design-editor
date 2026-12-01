@@ -15,7 +15,7 @@ export function matrixBuildIdentity() {
   }
 }
 
-export async function withMatrixPage(action) {
+export async function withMatrixPage(action, { headless = true, channel } = {}) {
   const root = fileURLToPath(new URL('../', import.meta.url))
   const server = await createServer({
     root,
@@ -25,7 +25,7 @@ export async function withMatrixPage(action) {
   let browser
   try {
     await server.listen()
-    browser = await chromium.launch({ headless: true, chromiumSandbox: true })
+    browser = await chromium.launch({ headless, channel, chromiumSandbox: true })
     const page = await browser.newPage()
     await page.goto(new URL('gpu-check.html', server.resolvedUrls.local[0]).href)
     return await action(page, browser.version())
