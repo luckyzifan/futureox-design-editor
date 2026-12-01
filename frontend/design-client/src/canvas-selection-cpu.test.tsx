@@ -69,6 +69,8 @@ function harness() {
 function find(tree: any, match: (value: any) => boolean): any {
   if (!tree || typeof tree !== 'object') return
   if (match(tree)) return tree
+  // The shallow canvas harness must render the handle to reach its SVG pointer target.
+  if (tree.type?.name === 'SelectionResizeHandle') return find(tree.type(tree.props), match)
   for (const child of [tree.props?.children].flat(Infinity)) { const found = find(child, match); if (found) return found }
 }
 function fixture(size: number) {
