@@ -396,8 +396,22 @@ export function targetBounds(doc: DesignDocument, pageId: string, target: Export
 
 /** Use the PNG region for both budget checks and rendering. */
 export function rasterExportBounds(doc: DesignDocument, pageId: string, target: ExportTarget, format = 'png'): Bounds {
-  const bounds = targetBounds(doc, pageId, target)
+  return rasterExportBoundsWithCache(doc, pageId, target, format)
+}
+
+function rasterExportBoundsWithCache(doc: DesignDocument, pageId: string, target: ExportTarget, format: string,
+  sessionScenes?: WeakMap<DesignDocument, Map<string, PageSceneIndex>>): Bounds {
+  const bounds = targetBoundsWithCache(doc, pageId, target, sessionScenes)
   return format === 'png' ? sketchGroupPngBounds(doc, target, bounds) : bounds
+}
+
+/** One synchronous planning pass. An edited snapshot may have no immutable
+ * publication receipt; reuse its scene only for this page of this plan. */
+export function pageRasterExportBounds(doc: DesignDocument, pageId: string, selectionPresets: number) {
+  const scenes = selectionPresets > 1 && !immutableDocument(unwrapExportSource(doc))
+    ? new WeakMap<DesignDocument, Map<string, PageSceneIndex>>()
+    : undefined
+  return (target: ExportTarget, format: string) => rasterExportBoundsWithCache(doc, pageId, target, format, scenes)
 }
 
 function targetName(doc: DesignDocument, target: ExportTarget) {

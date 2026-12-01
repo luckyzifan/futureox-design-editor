@@ -1,4 +1,4 @@
-import { filename, rasterExportBounds } from './export'
+import { filename, pageRasterExportBounds } from './export'
 import { kernelExportPlan } from './kernel/picking'
 import { formatLayerExportStem, readSketchExportAffixMode, sliceExportTarget, type ExportAffixMode } from './export-metadata'
 import type { DesignDocument, DesignNode, ExportSetting } from './model'
@@ -54,14 +54,14 @@ export function allAssetPath(
   return `${filename(formatLayerExportStem(nodeName, setting, mode))}.${extension}`
 }
 
-function classify(doc: DesignDocument, pageId: string, node: DesignNode, setting: ExportSetting, hidden: boolean): Pick<AllAssetTask, 'executable' | 'blockReason' | 'pixelCount'> {
+function classify(doc: DesignDocument, node: DesignNode, setting: ExportSetting, hidden: boolean, getBounds: ReturnType<typeof pageRasterExportBounds>): Pick<AllAssetTask, 'executable' | 'blockReason' | 'pixelCount'> {
   if (hidden) return { executable: false, blockReason: ALL_ASSETS_HIDDEN_REASON, pixelCount: 0 }
   if (setting.format === 'eps' || setting.scale === 0) return { executable: false, blockReason: ALL_ASSETS_ROUND_TRIP_REASON, pixelCount: 0 }
   if (!Number.isFinite(setting.scale) || setting.scale < 0.001 || setting.scale > 128) return { executable: false, blockReason: '导出倍率必须在 0.001–128 之间', pixelCount: 0 }
   if (!RUNNABLE.has(setting.format)) return { executable: false, blockReason: `不支持的导出格式 ${setting.format}`, pixelCount: 0 }
   try {
     const target = node.kind === 'slice' ? sliceExportTarget(doc, node.id) : { kind: 'selection' as const, nodeIds: [node.id] }
-    const bounds = rasterExportBounds(doc, pageId, target, setting.format)
+    const bounds = getBounds(target, setting.format)
     const raster = RASTER.has(setting.format) ? kernelExportPlan(bounds, setting.scale) : undefined
     const pixelCount = raster ? raster.width * raster.height : 0
     if (!Number.isFinite(pixelCount) || pixelCount < 0) throw new Error('导出尺寸无效')
@@ -74,12 +74,23 @@ function classify(doc: DesignDocument, pageId: string, node: DesignNode, setting
 function walkPage(doc: DesignDocument, pageId: string, pageName: string, revision: number, into: AllAssetTask[], selected?: ReadonlySet<string>) {
   const page = doc.pages.find(item => item.id === pageId)
   if (!page) return
+  const layers: { node: DesignNode; settings: ExportSetting[]; hidden: boolean }[] = []
+  let selectionPresets = 0
   const visit = (id: string, hidden: boolean) => {
     const node = doc.nodes[id]
     if (!node) return
     const nextHidden = hidden || node.visible === false
-    if (!selected || selected.has(id)) node.exportSettings?.forEach((setting, index) => {
-      const classified = classify(doc, pageId, node, setting, nextHidden)
+    if (node.exportSettings?.length && (!selected || selected.has(id))) {
+      layers.push({ node, settings: node.exportSettings, hidden: nextHidden })
+      if (!nextHidden && node.kind !== 'slice') selectionPresets += node.exportSettings.length
+    }
+    for (const child of node.children) visit(child, nextHidden)
+  }
+  for (const id of page.children) visit(id, false)
+  const getBounds = pageRasterExportBounds(doc, pageId, selectionPresets)
+  for (const { node, settings, hidden } of layers) {
+    settings.forEach((setting, index) => {
+      const classified = classify(doc, node, setting, hidden, getBounds)
       into.push({
         id: `${pageId}:${node.id}:${index}:${setting.id}`,
         documentId: doc.id,
@@ -93,13 +104,11 @@ function walkPage(doc: DesignDocument, pageId: string, pageName: string, revisio
         scale: setting.scale,
         suffix: setting.suffix,
         path: allAssetPath(node.name, setting, readSketchExportAffixMode(doc, node, index)),
-        hidden: nextHidden,
+        hidden,
         ...classified,
       })
     })
-    for (const child of node.children) visit(child, nextHidden)
   }
-  for (const id of page.children) visit(id, false)
 }
 
 export function planAllAssets(doc: DesignDocument, input: {

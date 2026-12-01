@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
+import * as geometry from './geometry'
 import { ALL_ASSETS_HIDDEN_REASON, ALL_ASSETS_ROUND_TRIP_REASON, allAssetPath, planAllAssets } from './all-assets-plan'
 import { matchesAllAssetsShortcut } from './all-assets-shortcut'
 import { fileMenuText } from './file-menu-messages'
@@ -46,6 +47,23 @@ test('the issue fixture plans four preset tasks and does not change the document
   expect(plan.tasks.filter(task => task.format === 'png').every(task => task.pixelCount > 0)).toBe(true)
   expect(plan.tasks.filter(task => task.format === 'svg').every(task => task.pixelCount === 0)).toBe(true)
   expect(plan.tasks.some(task => task.nodeId === orphan.id)).toBe(false)
+})
+
+test('a mutable page builds one scene for all presets and sees the next edit when replanned', () => {
+  const { doc, rectId, pageId } = issueFixture()
+  const scenes = vi.spyOn(geometry, 'scene')
+  try {
+    const before = planAllAssets(doc, { scope: 'page', pageId, revision: 0 })
+    expect(before.tasks.map(task => task.pixelCount)).toEqual([40 * 30, 0, 20 * 16, 0])
+    expect(scenes).toHaveBeenCalledTimes(1)
+
+    doc.nodes[rectId].width = 80
+    const after = planAllAssets(doc, { scope: 'page', pageId, revision: 1 })
+    expect(after.tasks.map(task => task.pixelCount)).toEqual([80 * 30, 0, 20 * 16, 0])
+    expect(scenes).toHaveBeenCalledTimes(2)
+  } finally {
+    scenes.mockRestore()
+  }
 })
 
 test('document scope includes another page and hidden or round-trip presets stay listed but not executable', () => {
