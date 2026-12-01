@@ -101,7 +101,15 @@ export function ViewControls({
       className={`canvas-controls ${compact ? 'compact-controls' : ''}`}
       onPointerDown={(e) => e.stopPropagation()}
       onDoubleClick={(e) => e.stopPropagation()}
-      onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Escape' && menu.current?.open) { closeMenu(true); e.preventDefault() } }}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape' && menu.current?.open) {
+          e.stopPropagation(); closeMenu(true); e.preventDefault(); return
+        }
+        const target = e.target as HTMLElement | null
+        if (menu.current?.open || target?.closest('input, select, textarea, [contenteditable="true"]')) {
+          e.stopPropagation()
+        }
+      }}
     >
       {!compact && <button type="button" title={text.zoomOut} onClick={() => zoom(zoomStep(editor.effectiveView().zoom, -1))}>
         −

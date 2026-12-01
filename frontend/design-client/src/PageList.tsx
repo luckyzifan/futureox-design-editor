@@ -69,7 +69,7 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
     onKeyDown={event => {
       // Native Sketch switches pages with Fn↑/Fn↓; browsers report PageUp/PageDown.
       // Handling unmodified PageUp/PageDown here keeps the page list usable when focus is outside the canvas.
-      if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 ||
+      if (uiMode !== 'sketch' || event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 ||
           event.metaKey || event.ctrlKey || event.altKey || event.shiftKey ||
           editableOwnsKeyboard(event.target) ||
           (event.key !== 'PageUp' && event.key !== 'PageDown')) return
@@ -94,7 +94,7 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
         onClick={() => setCollapsed(value => ({ ...value, sketch: open }))}>
         {open ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
       </button>}
-      <button title={text.addPage} aria-label={text.addPage} onClick={() => { if (canMutatePages() && commitPendingEdits(editor) && canMutatePages()) { setSearch(''); editor.addPage() } }}><Plus size={15} /></button>
+      <button type="button" title={text.addPage} aria-label={text.addPage} onClick={() => { if (canMutatePages() && commitPendingEdits(editor) && canMutatePages()) { setSearch(''); editor.addPage() } }}><Plus size={15} /></button>
     </div>
     <div id={listId} className="page-list-body" hidden={!open} style={{ height: paneHeight[uiMode] }}>
     {uiMode === 'figma' && filterOpen && <label className="layer-search page-search"><Search size={13} /><input ref={filterInput}
@@ -123,17 +123,17 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
             const at = editor.state.doc.pages.findIndex(value => value.id === page.id)
             editor.reorderPage(payload.id, after ? editor.state.doc.pages[at + 1]?.id : page.id)
           }}>
-          <button className={state.page === page.id ? 'page active' : 'page'} aria-current={state.page === page.id ? 'page' : undefined}
+          <button type="button" className={state.page === page.id ? 'page active' : 'page'} aria-current={state.page === page.id ? 'page' : undefined}
             onClick={() => editor.switchPage(page.id)} onDoubleClick={() => onRename(page.id)}>
             <span className="page-name" title={page.name}>{page.name}</span>{state.page === page.id && <span className="page-dot" />}
           </button>
-          {hoverPage === page.id && <button type="button" className="page-ai" aria-label={`${locale === 'en' ? 'Edit with AI' : '用 AI 修改'} ${page.name}`} onMouseDown={event => event.stopPropagation()} onClick={event => {
+          <button type="button" className={`page-ai${hoverPage === page.id ? ' visible' : ''}`} tabIndex={hoverPage === page.id ? 0 : -1} aria-hidden={hoverPage !== page.id || undefined} aria-label={`${locale === 'en' ? 'Edit with AI' : '用 AI 修改'} ${page.name}`} onMouseDown={event => event.stopPropagation()} onClick={event => {
             event.stopPropagation()
             if (!canMutatePages() || !commitPendingEdits(editor)) return
             editor.switchPage(page.id)
             requestAgentTarget({ pageId: page.id, prompt: locale === 'en' ? `Refine: edit “${page.name}”` : `细节调整：修改「${page.name}」`, send: false })
-          }}>AI</button>}
-          <button className="page-options" aria-label={`${text.pageActions}：${page.name}`} onClick={event => {
+          }}>AI</button>
+          <button type="button" className="page-options" aria-label={`${text.pageActions}：${page.name}`} onClick={event => {
             if (!commitPendingEdits(editor)) return
             const box = event.currentTarget.getBoundingClientRect()
             const next = clampAnchoredMenu(box, { width: 180, height: 180 }, { prefer: 'below' })
@@ -166,18 +166,33 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
         resize(event.key === 'Home' ? 60 : event.key === 'End' ? maximum() : height + (event.key === 'ArrowUp' ? -16 : 16))
       }} />}
     {menu && createPortal(<div ref={menuRef} className="page-menu" role="menu" aria-label={text.pageActions} tabIndex={-1}
-      style={{ position: 'fixed', left: menu.x, top: menu.y }} onKeyDown={event => modalKeyDown(event, () => setMenu(null))}>
-      <button role="menuitem" onClick={() => action(onRename)}>{text.renamePage}</button>
-      <button role="menuitem" onClick={() => action(id => editor.duplicatePage(id), true)}>{text.duplicatePage}</button>
-      <button role="menuitem" disabled={userPages(state.doc)[0].id === menu.id} onClick={() => action(id => {
+      style={{ position: 'fixed', left: menu.x, top: menu.y }} onKeyDown={event => {
+        if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+          const items = [...(menuRef.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])]
+          if (items.length) {
+            event.preventDefault(); event.stopPropagation()
+            const index = items.indexOf(document.activeElement as HTMLButtonElement)
+            const next = event.key === 'Home' ? 0
+              : event.key === 'End' ? items.length - 1
+              : event.key === 'ArrowDown' ? (index + 1 + items.length) % items.length
+              : (index - 1 + items.length) % items.length
+            items[next]?.focus({ preventScroll: true })
+            return
+          }
+        }
+        modalKeyDown(event, () => setMenu(null))
+      }}>
+      <button type="button" role="menuitem" onClick={() => action(onRename)}>{text.renamePage}</button>
+      <button type="button" role="menuitem" onClick={() => action(id => editor.duplicatePage(id), true)}>{text.duplicatePage}</button>
+      <button type="button" role="menuitem" disabled={userPages(state.doc)[0].id === menu.id} onClick={() => action(id => {
         const visible = userPages(editor.state.doc), at = visible.findIndex(page => page.id === id)
         if (at > 0) editor.reorderPage(id, visible[at - 1].id)
       }, true)}>{text.movePageUp}</button>
-      <button role="menuitem" disabled={userPages(state.doc).at(-1)?.id === menu.id} onClick={() => action(id => {
+      <button type="button" role="menuitem" disabled={userPages(state.doc).at(-1)?.id === menu.id} onClick={() => action(id => {
         const visible = userPages(editor.state.doc), at = visible.findIndex(page => page.id === id)
         editor.reorderPage(id, visible[at + 2]?.id)
       }, true)}>{text.movePageDown}</button>
-      <button role="menuitem" disabled={userPages(state.doc).length <= 1} onClick={() => action(id => {
+      <button type="button" role="menuitem" disabled={userPages(state.doc).length <= 1} onClick={() => action(id => {
         if (confirm(text.deletePageConfirm) && valid(menu) && canMutatePages()) editor.removePage(id)
       }, true)}>{text.deletePage}</button>
     </div>, document.body)}

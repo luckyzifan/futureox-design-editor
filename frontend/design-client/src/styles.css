@@ -555,17 +555,27 @@ main {
   font-size: 10px;
 }
 .layer-row button {
+  min-width: 24px;
+  height: 24px;
   padding: 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   opacity: 0;
+  pointer-events: none;
 }
 .layer-row:hover button,
+.layer-row:focus-within button,
 .layer-row button.always {
   opacity: 1;
+  pointer-events: auto;
 }
 .layer-row .disclosure {
-  width: 10px;
-  height: 18px;
+  width: 18px;
+  min-width: 18px;
+  height: 24px;
   opacity: 1;
+  pointer-events: auto;
   padding: 0;
 }
 .hidden-layer .layer-name {
@@ -1926,7 +1936,7 @@ footer button {
   gap: 8px;
   background: var(--editor-chrome-fill);
   border-bottom: 1px solid var(--editor-chrome-divider);
-  z-index: 32;
+  z-index: 45;
 }
 /* Electron on macOS uses titleBarStyle hiddenInset, so the traffic lights
    overlay this bar. Linux and Windows keep the OS frame outside the page
@@ -1981,7 +1991,7 @@ footer button {
 .workspace-actions > summary { display: flex; align-items: center; justify-content: center; width: 28px; height: 32px; cursor: pointer; list-style: none; border-radius: 6px; }
 .workspace-actions > summary::-webkit-details-marker { display: none; }
 .workspace-actions > summary:hover { background: var(--workspace-hover); }
-.workspace-actions-menu { position: absolute; top: 38px; right: 0; width: 220px; padding: 6px; background: var(--workspace-panel); color: var(--workspace-text); border: 1px solid var(--workspace-border); border-radius: 9px; box-shadow: 0 8px 24px #0002; }
+.workspace-actions-menu { position: absolute; top: 38px; right: 0; z-index: 65; width: 220px; padding: 6px; background: var(--workspace-panel); color: var(--workspace-text); border: 1px solid var(--workspace-border); border-radius: 9px; box-shadow: 0 8px 24px #0002; }
 .workspace-actions-menu button { display: flex; width: 100%; justify-content: flex-start; min-height: 32px; font-size: 12px; }
 .workspace-actions-menu button:hover { background: var(--workspace-selected); color: var(--workspace-accent); }
 .editor-shell .properties-tabs { height: 32px; padding: 0 8px; gap: 0; justify-content: space-between; overflow: visible; }
@@ -2011,7 +2021,7 @@ footer button {
 .editor-shell.chrome-minimized .brand { display: none; }
 .editor-shell.chrome-minimized > footer { left: 12px; }
 .editor-shell.chrome-hide-inspector .canvas-workspace .canvas-controls { top: auto; right: auto; bottom: 72px; left: 12px; }
-.editor-shell.chrome-hide-inspector .canvas-workspace .view-menu-body { top: auto; bottom: calc(100% + 8px); }
+.editor-shell.chrome-hide-inspector .canvas-workspace .view-menu-body { top: auto; bottom: calc(100% + 8px); left: 0; right: auto; }
 .canvas-panel-toggles { position: absolute; inset: 0; pointer-events: none; z-index: 35; }
 .canvas-panel-toggle { position: absolute; top: 50%; transform: translateY(-50%); width: 24px; height: 44px; display: flex; align-items: center; justify-content: center; padding: 0; pointer-events: auto; color: var(--workspace-muted); background: var(--workspace-panel); border: 1px solid var(--workspace-border); box-shadow: 0 2px 6px #0000000a; }
 .canvas-panel-toggle.left { left: 0; border-left: 0; border-radius: 0 7px 7px 0; }
@@ -2293,7 +2303,8 @@ body:has(.app-shell[data-color-picking="true"]) .feature-backdrop{visibility:hid
 .panel-resize-handle[aria-disabled=true] { cursor: default; }
 /* A view menu may cross the inspector edge. Its buttons keep the pointer
    until the menu closes, then the divider resumes handling drags. */
-.editor-shell:has(.view-menu[open]) .panel-resize-handle { pointer-events: none; }
+.editor-shell:has(.view-menu[open]) .panel-resize-handle,
+.editor-shell:has(.workspace-actions[open]) .panel-resize-handle { pointer-events: none; }
 .editor-shell .floating-toolbar { border: 1px solid var(--workspace-border); border-radius: 16px; background: var(--workspace-panel); box-shadow: var(--workspace-shadow); backdrop-filter: none; max-width: calc(100% - 24px); padding: 5px 6px; }
 .editor-shell .floating-toolbar button { transition: background-color 160ms var(--workspace-ease), color 160ms var(--workspace-ease); }
 .editor-shell .floating-toolbar button:active:not(:disabled) { transform: none; background: var(--workspace-hover); }
