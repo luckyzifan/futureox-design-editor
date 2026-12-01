@@ -1,5 +1,6 @@
 import { afterEach, expect, test, vi } from 'vitest'
-import { MotionAffineQuietWindow, motionAffineEligible, type MotionAffineAdmission } from './motion-affine-preview'
+import { blank, effect, node } from '../model'
+import { affineContentRoot, MotionAffineQuietWindow, motionAffineEligible, type MotionAffineAdmission } from './motion-affine-preview'
 
 afterEach(() => vi.useRealTimers())
 
@@ -8,7 +9,7 @@ function admission(extra: Partial<MotionAffineAdmission> = {}): MotionAffineAdmi
     enabled: true,
     coversDisplay: true,
     transforms: { 'node-1': [0, 1, -1, 0, 30, 20] },
-    session: { native: true, affine: true, fixedWindow: true, stopped: false },
+    session: { native: true, affine: true, fixedWindow: true, stopped: false, affineContentRoot: 'node-1' },
     scene: {},
     ...extra,
   }
@@ -18,12 +19,32 @@ test('a single-selection full-viewport rotation pose is admitted', () => {
   expect(motionAffineEligible(admission())).toBe(true)
 })
 
-test('default-off and every exact/explicit pose keep the native path', () => {
+test('a disabled preview and every exact/explicit pose keep the native path', () => {
   expect(motionAffineEligible(admission({ enabled: false }))).toBe(false)
   // Terminal/release and quiet-window re-queues must render exact immediately.
   expect(motionAffineEligible(admission({ terminal: true }))).toBe(false)
   expect(motionAffineEligible(admission({ forceExact: true }))).toBe(false)
   expect(motionAffineEligible(admission({ coversDisplay: false }))).toBe(false)
+})
+
+test('only an isolated moving root can reproject the cached capture', () => {
+  const doc = blank(), page = doc.pages[0]
+  const board = node('frame', 0, 0, 100, 100), child = node('rectangle', 0, 0, 20, 20)
+  const sibling = node('rectangle', 10, 10, 20, 20)
+  doc.nodes = { [board.id]: board, [child.id]: child, [sibling.id]: sibling }
+  board.children = [child.id]
+  page.children = [board.id]
+  expect(affineContentRoot(doc, page.id, [board.id])).toBe(board.id)
+  expect(affineContentRoot(doc, page.id, [child.id])).toBeUndefined()
+  page.children.push(sibling.id)
+  expect(affineContentRoot(doc, page.id, [board.id])).toBeUndefined()
+  sibling.visible = false
+  child.effects = [effect('glass')]
+  expect(affineContentRoot(doc, page.id, [board.id])).toBeUndefined()
+  child.effects = [effect('background-blur')]
+  expect(affineContentRoot(doc, page.id, [board.id])).toBeUndefined()
+  expect(motionAffineEligible(admission({ transforms: { other: [1, 0, 0, 1, 0, 0] } }))).toBe(false)
+  expect(motionAffineEligible(admission({ scene: { checkerboard: true } }))).toBe(false)
 })
 
 test('resize and other non-affine or structural sessions are not covered', () => {

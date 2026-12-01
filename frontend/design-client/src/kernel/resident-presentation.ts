@@ -50,6 +50,7 @@ export class ResidentPresentation {
     if (!frame) return undefined
     const previous = this.current
     if (previous && !!previous.frame.preview === !!frame.preview && previous.frame.managed === frame.managed &&
+      previous.frame.interactionDocument === frame.interactionDocument &&
       previous.frame.gpuOverlay === frame.gpuOverlay &&
       previous.frame.gpuSelectionIdentity === frame.gpuSelectionIdentity &&
       previous.frame.gpuOverlayIdentity === frame.gpuOverlayIdentity &&
