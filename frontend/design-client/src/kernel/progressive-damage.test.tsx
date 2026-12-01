@@ -1149,6 +1149,34 @@ test('page A → B → A reuses bounded mounted pixels without another raster re
   expect(worker.clients).toHaveLength(1)
 })
 
+test('a cached page still synchronizes a new document whose local edit has not reached the worker', async () => {
+  vi.stubGlobal('WebGL2RenderingContext', class {})
+  const doc = blank('two pages')
+  const first = doc.pages[0].id
+  const shape = makeNode('rectangle', 20, 20, 100, 100)
+  doc.nodes[shape.id] = shape
+  doc.pages.push({ ...doc.pages[0], id: 'page-b', name: 'B', children: [shape.id] })
+  const h = harness(true, doc)
+  h.render()
+  await vi.waitFor(() => expect(worker.calls).toHaveLength(1))
+  worker.calls[0].resolve()
+  await new Promise<void>(resolve => setImmediate(resolve))
+  h.render()
+  h.render({ pageId: 'page-b' })
+  await vi.waitFor(() => expect(worker.calls).toHaveLength(2))
+  const edited = { ...doc, nodes: { ...doc.nodes, [shape.id]: { ...shape, opacity: .5 } } }
+  h.render({ document: edited, pageId: 'page-b' })
+  h.render({ document: edited, pageId: first })
+  worker.calls[1].resolve()
+  await vi.waitFor(() => expect(worker.calls).toHaveLength(3))
+  const sync = worker.calls[2]
+  expect(sync.document).toBe(edited)
+  expect(sync.options.pageId).toBe(first)
+  expect(sync.options.tileViewport).toEqual([])
+  expect(surfaceParts(h.render({ document: edited })).wrapper.props['data-page-cache-hits']).toBe(1)
+  sync.resolve()
+})
+
 test('inactive page pixels are discarded on an edit, including undo/font/resource replacements', async () => {
   vi.stubGlobal('WebGL2RenderingContext', class {})
   const h = harness()
