@@ -9,6 +9,7 @@ import {
   prototypeFixedViews,
   prototypeFrameView,
   type Interaction,
+  type PrototypeMediaRuntime,
 } from './prototype'
 import { animation_plan_sample_json } from './generated/design-kernel/design_kernel'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type DOMAttributes, type PointerEvent } from 'react'
@@ -117,7 +118,7 @@ export function PrototypePlayer({
     setProgress(0)
     return startTransitionClock(state.transitionMs, setProgress)
   }, [lightweight, transition, state.transitionMs, state.transitionSerial, state.transitionStyle, state.transitionFallback])
-  const valuesKey = JSON.stringify([state.values, state.modeValues, state.activeModes, state.instanceStates])
+  const valuesKey = JSON.stringify([state.values, state.modeValues, state.activeModes, state.instanceStates, state.layerVisibility])
   const settled = useMemo(() => kernelLayout(prototypeDocument(source, state)), [source, valuesKey])
   const beforeChangeDoc = useMemo(() => {
     if (!state.changeToTransition || !state.transitionMs) return undefined
@@ -188,6 +189,21 @@ export function PrototypePlayer({
     }) || doc.pages[0]
   const entries = scene(doc, page.id),
     entry = entries.find((e) => e.id === current)!
+  // An active overlay may live on another page, or become invisible through
+  // an interaction on the overlay or an ancestor.
+  const overlayScenes = new Map([[page.id, entries]])
+  const visibleOverlays = state.overlays.flatMap((id, index) => {
+    let pageId = id
+    while (parents.has(pageId)) pageId = parents.get(pageId)!
+    if (!doc.pages.some(p => p.id === pageId)) return []
+    let layers = overlayScenes.get(pageId)
+    if (!layers) {
+      layers = scene(doc, pageId)
+      overlayScenes.set(pageId, layers)
+    }
+    const layer = layers.find(e => e.id === id)
+    return layer ? [{ id, index, pageId, layers, box: layer.bounds }] : []
+  })
   const descendants = new Set<string>()
   const visit = (id: string) => {
     descendants.add(id)
@@ -269,7 +285,7 @@ export function PrototypePlayer({
     const canonical = normalizePrototypeKey(key)
     if (!canonical) return false
     const activeScope = new Set<string>()
-    const topOverlay = state.overlays[state.overlays.length - 1]
+    const topOverlay = visibleOverlays.at(-1)?.id
     if (topOverlay && doc.nodes[topOverlay]) {
       const walkOverlay = (id: string) => { activeScope.add(id); doc.nodes[id]?.children.forEach(walkOverlay) }
       walkOverlay(topOverlay)
@@ -542,7 +558,32 @@ export function PrototypePlayer({
                 />
               </div>
               {entries
-                .filter((e) => descendants.has(e.id) && !fixedIds.has(e.id) && effectivePrototypeInteractions(doc, e.id).length > 0)
+                .filter((e) => {
+                  if (!descendants.has(e.id) || fixedIds.has(e.id)) return false
+                  const node = doc.nodes[e.id]
+                  return !!node?.visible && node.fills.some((f) => f.visible && typeof f.video === 'string' && f.video.length > 0)
+                })
+                .map((e) => {
+                  const node = doc.nodes[e.id]
+                  const fill = node.fills.find((f) => f.visible && typeof f.video === 'string' && f.video.length > 0)!
+                  return (
+                    <PrototypeVideoLayer
+                      key={`video-${e.id}`}
+                      nodeId={e.id}
+                      src={fill.video!}
+                      poster={fill.image}
+                      fit={fill.fit}
+                      left={(e.bounds.x - frame.x) * zoom}
+                      top={(e.bounds.y - frame.y) * zoom}
+                      width={Math.max(1, e.bounds.width * zoom)}
+                      height={Math.max(1, e.bounds.height * zoom)}
+                      radii={node.radii.map(r => r * zoom) as [number, number, number, number]}
+                      runtime={state.mediaRuntime?.[e.id]}
+                    />
+                  )
+                })}
+              {entries
+                .filter((e) => descendants.has(e.id) && !fixedIds.has(e.id) && doc.nodes[e.id]?.visible !== false && effectivePrototypeInteractions(doc, e.id).length > 0)
                 .map((e) => {
                   return (
                     <button
@@ -558,7 +599,7 @@ export function PrototypePlayer({
                         height: Math.max(1, e.bounds.height * zoom),
                         zIndex: 2,
                       }}
-                      disabled={state.overlays.length > 0 || (!!state.transitionFrom && progress < 1)}
+                      disabled={visibleOverlays.length > 0 || (!!state.transitionFrom && progress < 1)}
                       {...hotspotEvents(e.id)}
                     />
                   )
@@ -587,14 +628,13 @@ export function PrototypePlayer({
                     pointerEvents: 'auto',
                     zIndex: 2,
                   }}
-                  disabled={state.overlays.length > 0 || (!!state.transitionFrom && progress < 1)}
+                  disabled={visibleOverlays.length > 0 || (!!state.transitionFrom && progress < 1)}
                   {...hotspotEvents(e.id)}
                 />
               ))}
           </div>}
-          {state.overlays.map((id, index) => {
+          {visibleOverlays.map(({ id, index, pageId, layers, box }, visibleIndex) => {
             const position = state.overlayPositions?.[index]
-            const box = entries.find(e => e.id === id)?.bounds || doc.nodes[id]
             const origin = position?.origin || 'center', padding = (position?.padding || 0) * zoom
             const left = origin === 'manual' ? (position?.x || 0) * zoom : origin.endsWith('left') ? padding : origin.endsWith('right')
               ? frame.width * zoom - box.width * zoom - padding : (frame.width - box.width) * zoom / 2
@@ -610,7 +650,7 @@ export function PrototypePlayer({
                 zIndex: index + 1,
               }}
             >
-              <div style={{ position: 'absolute', left, top }}><Overlay doc={doc} id={id} zoom={zoom} valuesKey={valuesKey} inactive={index < state.overlays.length - 1} dispatch={dispatch} hotspotEvents={hotspotEvents} /></div>
+              <div style={{ position: 'absolute', left, top }}><Overlay doc={doc} id={id} pageId={pageId} entries={layers} box={box} zoom={zoom} valuesKey={valuesKey} inactive={visibleIndex < visibleOverlays.length - 1} dispatch={dispatch} hotspotEvents={hotspotEvents} /></div>
             </div>
           )})}
         </div>
@@ -631,9 +671,93 @@ const StillFrame = memo(function StillFrame({ document, pageId, width, height, x
   return <KernelSurface document={document} pageId={pageId} width={width} height={height} view={{ x, y, zoom }} grid={false} />
 })
 
+function PrototypeVideoLayer({
+  nodeId,
+  src,
+  poster,
+  fit,
+  left,
+  top,
+  width,
+  height,
+  radii,
+  runtime,
+}: {
+  nodeId: string
+  src: string
+  poster?: string
+  fit?: string
+  left: number
+  top: number
+  width: number
+  height: number
+  radii: [number, number, number, number]
+  runtime?: PrototypeMediaRuntime
+}) {
+  const ref = useRef<HTMLVideoElement>(null)
+  useEffect(() => {
+    const video = ref.current!
+    video.src = src
+    return () => {
+      video.pause()
+      video.removeAttribute('src')
+      video.load()
+    }
+  }, [src])
+
+  useEffect(() => {
+    const video = ref.current!
+    const seek = () => {
+      const time = runtime?.currentTime ?? 0
+      if (Math.abs(video.currentTime - time) > 0.05) video.currentTime = time
+    }
+    if (video.readyState >= video.HAVE_METADATA) seek()
+    // Some media engines apply a pre-metadata seek only once metadata is ready.
+    video.addEventListener('loadedmetadata', seek)
+    return () => video.removeEventListener('loadedmetadata', seek)
+  }, [src, runtime?.currentTime, runtime?.seekSerial])
+
+  useEffect(() => {
+    const video = ref.current!
+    if (runtime?.playing) {
+      void video.play()?.catch(() => { /* Playback may require a user gesture. */ })
+    } else {
+      video.pause()
+    }
+  }, [src, runtime?.playing])
+
+  const objectFit = fit === 'contain' ? 'contain' : fit === 'stretch' ? 'fill' : 'cover'
+  return (
+    <video
+      ref={ref}
+      data-testid={`prototype-video-${nodeId}`}
+      data-playing={String(!!runtime?.playing)}
+      data-current-time={String(runtime?.currentTime ?? 0)}
+      data-muted={String(!!runtime?.muted)}
+      poster={poster}
+      muted={runtime?.muted ?? false}
+      playsInline
+      style={{
+        position: 'absolute',
+        left,
+        top,
+        width,
+        height,
+        objectFit,
+        borderRadius: `${radii[0]}px ${radii[1]}px ${radii[2]}px ${radii[3]}px`,
+        pointerEvents: 'none',
+        zIndex: 1,
+      }}
+    />
+  )
+}
+
 function Overlay({
   doc,
   id,
+  pageId,
+  entries,
+  box,
   zoom,
   valuesKey,
   inactive = false,
@@ -642,6 +766,9 @@ function Overlay({
 }: {
   doc: DesignDocument
   id: string
+  pageId: string
+  entries: ReturnType<typeof scene>
+  box: ReturnType<typeof scene>[number]['bounds']
   zoom: number
   valuesKey: string
   inactive?: boolean
@@ -650,11 +777,7 @@ function Overlay({
 }) {
   const { tr } = useProfessionalDialogText()
   const parents = allParents(doc)
-  let pageId = id
-  while (parents.has(pageId)) pageId = parents.get(pageId)!
-  const entries = scene(doc, pageId),
-    box = entries.find((e) => e.id === id)!.bounds,
-    nodes = { ...doc.nodes },
+  const nodes = { ...doc.nodes },
     children = new Set<string>()
   const visit = (id: string) => {
     children.add(id)

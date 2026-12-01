@@ -34,6 +34,15 @@ import {
   validateDocument,
   type DesignDocument,
 } from './model'
+import { emptySystem } from './design-system'
+import {
+  endPrototypeMaintainedTrigger,
+  initialPrototype,
+  prototypeDocument,
+  prototypeEvent,
+} from './prototype'
+import { validatePrototype } from './automation/interactions'
+import { PrototypePlayer } from './PrototypePlayer'
 import { LayoutPanel } from './LayoutPanel'
 import { initializePicking, kernelLayout } from './kernel/picking'
 
@@ -151,6 +160,201 @@ test('1. Non-uniform Grid auto-layout tracks (120px 1fr 2fr, 60px hug 1fr) and e
     } finally {
       await act(async () => root.unmount())
       editor.dispose()
+    }
+  })
+})
+
+test('2. Prototype media playback, transitionResetInteractiveComponents state reset, and Sketch set-visibility actions execute in PrototypeState and PrototypePlayer', async () => {
+  await initializePicking()
+  const doc = blank()
+  doc.schemaVersion = 38
+  doc.designSystem = emptySystem()
+  doc.designSystem.collections.c = { name: 'UI', modes: ['m'], defaultMode: 'm' }
+
+  const frameA = node('frame', 0, 0, 400, 300)
+  frameA.name = 'Screen A'
+  const frameB = node('frame', 500, 0, 400, 300)
+  frameB.name = 'Screen B'
+
+  const videoLayer = node('rectangle', 20, 20, 200, 120)
+  videoLayer.name = 'Hero Video'
+  const videoPaint = paint('#000000', 'image')
+  // Minimal valid 1x1 PNG poster + valid ISO BMFF MP4 ftyp header
+  const mp4Uri = 'data:video/mp4;base64,AAAAEGZ0eXBpc29tAAAAAA=='
+  videoPaint.image = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=='
+  videoPaint.video = mp4Uri
+  videoLayer.fills = [videoPaint]
+
+  const badge = node('rectangle', 20, 160, 100, 40)
+  badge.name = 'Status Badge'
+  badge.visible = true
+
+  // Variant set + instance on Screen A to verify transitionResetInteractiveComponents
+  const variantSet = node('frame', 0, 400, 240, 80)
+  variantSet.name = 'ToggleSet'
+  variantSet.componentSet = true
+  const compDefault = node('frame', 10, 10, 80, 32)
+  compDefault.name = 'State=Default'
+  compDefault.component = { variants: { State: 'Default' }, properties: {} }
+  const compActive = node('frame', 110, 10, 80, 32)
+  compActive.name = 'State=Active'
+  compActive.component = { variants: { State: 'Active' }, properties: {} }
+  variantSet.children = [compDefault.id, compActive.id]
+
+  const inst = node('frame', 140, 160, 80, 32)
+  inst.name = 'Toggle Instance'
+  inst.children = []
+  inst.instance = { componentId: compDefault.id, overrides: {}, propertyValues: {} }
+
+  const playBtn = node('rectangle', 240, 20, 60, 32)
+  playBtn.name = 'Play Seek'
+  const visBtn = node('rectangle', 240, 64, 60, 32)
+  visBtn.name = 'Toggle Badge'
+  const hoverBtn = node('rectangle', 240, 108, 60, 32)
+  hoverBtn.name = 'Hover Hide'
+  const navResetBtn = node('rectangle', 240, 152, 60, 32)
+  navResetBtn.name = 'Go B With Reset'
+
+  frameA.children = [videoLayer.id, badge.id, inst.id, playBtn.id, visBtn.id, hoverBtn.id, navResetBtn.id]
+  for (const item of [frameA, frameB, videoLayer, badge, variantSet, compDefault, compActive, inst, playBtn, visBtn, hoverBtn, navResetBtn]) {
+    doc.nodes[item.id] = item
+  }
+  doc.pages[0].children = [frameA.id, frameB.id, variantSet.id]
+
+  doc.prototype = {
+    startNode: frameA.id,
+    interactions: {
+      [playBtn.id]: [{
+        trigger: 'click',
+        actions: [
+          { kind: 'media', target: videoLayer.id, mediaAction: 'play' },
+          { kind: 'media', target: videoLayer.id, mediaAction: 'seek', mediaSkipToTime: 12.5 },
+          { kind: 'media', target: videoLayer.id, mediaAction: 'forward', mediaSkipByAmount: 2.5 },
+        ],
+      }],
+      [inst.id]: [{
+        trigger: 'click',
+        actions: [{ kind: 'change-to', target: compActive.id, transitionStyle: 'none' }],
+      }],
+      [visBtn.id]: [{
+        trigger: 'click',
+        actions: [{ kind: 'set-visibility', target: badge.id, value: 'toggle' }],
+      }],
+      [hoverBtn.id]: [{
+        trigger: 'while-hovering',
+        actions: [{ kind: 'set-visibility', target: badge.id, value: 'hide' }],
+      }],
+      [navResetBtn.id]: [{
+        trigger: 'click',
+        actions: [{
+          kind: 'navigate',
+          target: frameB.id,
+          transitionStyle: 'dissolve',
+          transitionResetInteractiveComponents: true,
+        }],
+      }],
+    },
+  }
+
+  validateDocument(doc)
+  expect(validatePrototype(doc, doc.prototype)).toEqual(doc.prototype)
+
+  let state = initialPrototype(doc, frameA.id)
+  state = prototypeEvent(doc, state, playBtn.id, 'click')
+  expect(state.mediaRuntime?.[videoLayer.id]).toMatchObject({
+    playing: true,
+    currentTime: 15,
+    muted: false,
+  })
+
+  state = prototypeEvent(doc, state, inst.id, 'click')
+  expect(state.instanceStates?.[inst.id]).toBe(compActive.id)
+
+  // Sketch-style one-click visibility toggle
+  state = prototypeEvent(doc, state, visBtn.id, 'click')
+  expect(state.layerVisibility?.[badge.id]).toBe(false)
+  expect(prototypeDocument(doc, state).nodes[badge.id].visible).toBe(false)
+  state = prototypeEvent(doc, state, visBtn.id, 'click')
+  expect(state.layerVisibility?.[badge.id]).toBe(true)
+
+  // while-hovering auto-reverts visibility on pointer leave
+  state = prototypeEvent(doc, state, hoverBtn.id, 'while-hovering')
+  expect(state.layerVisibility?.[badge.id]).toBe(false)
+  state = endPrototypeMaintainedTrigger(doc, state, hoverBtn.id, 'while-hovering')
+  expect(state.layerVisibility?.[badge.id]).toBe(true)
+
+  // Hide badge again, then navigate with transitionResetInteractiveComponents: true
+  state = prototypeEvent(doc, state, visBtn.id, 'click')
+  expect(state.layerVisibility?.[badge.id]).toBe(false)
+  state = prototypeEvent(doc, state, navResetBtn.id, 'click')
+  expect(state.current).toBe(frameB.id)
+  expect(state.instanceStates?.[inst.id]).toBeUndefined()
+  expect(state.layerVisibility?.[badge.id]).toBeUndefined()
+  expect(state.mediaRuntime?.[videoLayer.id]).toBeUndefined()
+
+  // Verify PrototypePlayer mounts <video data-testid="prototype-video-..."> for real video layers
+  await withJsdom(async () => {
+    const playSpy = vi.fn(() => Promise.resolve())
+    const pauseSpy = vi.fn()
+    const loadSpy = vi.fn()
+    Object.defineProperty(window.HTMLMediaElement.prototype, 'load', { configurable: true, value: loadSpy })
+    Object.defineProperty(window.HTMLMediaElement.prototype, 'play', { configurable: true, value: playSpy })
+    Object.defineProperty(window.HTMLMediaElement.prototype, 'pause', { configurable: true, value: pauseSpy })
+    const root = createRoot(document.getElementById('root')!)
+    try {
+      await act(async () => root.render(<PrototypePlayer document={doc} startNode={frameA.id} onClose={() => {}} />))
+      const videoEl = await vi.waitFor(() => {
+        const found = document.querySelector<HTMLVideoElement>(`[data-testid="prototype-video-${videoLayer.id}"]`)
+        expect(found).toBeTruthy()
+        return found!
+      })
+      expect(videoEl.getAttribute('src')).toBe(mp4Uri)
+      const hotspot = document.querySelector<HTMLButtonElement>('button[aria-label="Play Seek"]')!
+      expect(hotspot).toBeTruthy()
+      await act(async () => hotspot.click())
+      expect(playSpy).toHaveBeenCalled()
+      expect(videoEl.getAttribute('data-playing')).toBe('true')
+      expect(videoEl.getAttribute('data-current-time')).toBe('15')
+      pauseSpy.mockClear()
+    } finally {
+      await act(async () => root.unmount())
+    }
+    expect(pauseSpy).toHaveBeenCalledOnce()
+    expect(loadSpy).toHaveBeenCalledOnce()
+  })
+})
+
+test('hiding an active prototype overlay releases the modal layer and re-enables the base hotspot', async () => {
+  await initializePicking()
+  const doc = blank('Overlay')
+  doc.schemaVersion = 38
+  const frame = node('frame', 0, 0, 300, 300)
+  const overlay = node('frame', 420, 0, 120, 120)
+  const show = node('rectangle', 5, 5, 30, 30)
+  const hide = node('rectangle', 5, 5, 30, 30)
+  show.name = 'Open overlay'
+  hide.name = 'Hide overlay'
+  frame.children = [show.id]
+  overlay.children = [hide.id]
+  for (const n of [frame, overlay, show, hide]) doc.nodes[n.id] = n
+  doc.pages[0].children = [frame.id, overlay.id]
+  doc.prototype = { interactions: {
+    [show.id]: [{ trigger: 'click', actions: [{ kind: 'overlay', target: overlay.id }] }],
+    [hide.id]: [{ trigger: 'click', actions: [{ kind: 'set-visibility', target: overlay.id, value: 'hide' }] }],
+  }}
+  await withJsdom(async () => {
+    const root = createRoot(document.getElementById('root')!)
+    try {
+      await act(async () => root.render(<PrototypePlayer document={doc} startNode={frame.id} onClose={() => {}} />))
+      const open = document.querySelector<HTMLButtonElement>('button[aria-label="Open overlay"]')!
+      await act(async () => open.click())
+      const close = document.querySelector<HTMLButtonElement>('.prototype-overlay button[aria-label="Hide overlay"]')!
+      expect(close).toBeTruthy()
+      await act(async () => close.click())
+      expect(document.querySelector('.prototype-overlay')).toBeNull()
+      expect(open.disabled).toBe(false)
+    } finally {
+      await act(async () => root.unmount())
     }
   })
 })

@@ -449,7 +449,7 @@ function buildBinaryFigWithPrototype1509(): Uint8Array {
         {
           id: id(8, 14),
           event: { interactionType: 'ON_CLICK' },
-          actions: [{ connectionType: 'UPDATE_MEDIA_RUNTIME', mediaAction: 'PLAY' }],
+          actions: [{ connectionType: 'UPDATE_MEDIA_RUNTIME', mediaAction: 'SET_PLAYBACK_RATE', mediaPlaybackRate: 2 }],
         },
       ],
     },
