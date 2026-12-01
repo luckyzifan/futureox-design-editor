@@ -316,11 +316,8 @@ pub(crate) fn prepare_database_file(path: &Path) -> Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| invalid("Workspace parent is missing"))?;
-    if parent
-        .canonicalize()
+    if !crate::workspace_path::is_canonical_directory(parent)
         .map_err(|e| BackendError::io("Cannot resolve workspace parent", e))?
-        != parent
-        || !parent.is_dir()
     {
         return Err(invalid("Workspace parent must be a canonical directory"));
     }

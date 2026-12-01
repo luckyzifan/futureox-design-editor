@@ -12,6 +12,7 @@ function exactKeys(value, keys) {
 }
 
 export function preparationProtocolSource(source) {
+  source = source.replaceAll('\r\n', '\n')
   if (!source.startsWith(header)) throw Error('Invalid preparation method protocol source')
   const end = source.indexOf(footer, header.length)
   if (end < 0) throw Error('Invalid preparation method protocol source')

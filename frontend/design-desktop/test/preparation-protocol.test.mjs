@@ -29,6 +29,8 @@ const expected = [
 test('the shared preparation protocol is the host and browser allowlist', () => {
   const source = readFileSync(new URL('../src/preparation-methods-v1.ts', import.meta.url), 'utf8')
   assert.deepEqual(preparationProtocolSource(source), preparationProtocol)
+  assert.deepEqual(preparationProtocolSource(source.replace(/\r?\n/g, '\r\n')), preparationProtocol)
+  assert.throws(() => preparationProtocolSource(source.replace('} as const', '} incomplete')), /Invalid preparation method protocol source/)
   assert.deepEqual(preparationProtocol.methods.map(method => [method.name, method.dispatch, method.browser, method.host]), expected)
   assert.deepEqual(preparationProtocol.methods.map(method => method.code), expected.map((_, index) => index + 1))
   assert.deepEqual([...rendererHostMethods()].sort(), [...preparationProtocol.codecMethods, ...expected.filter(method => method[3] === 'renderer').map(method => method[0])].sort())
