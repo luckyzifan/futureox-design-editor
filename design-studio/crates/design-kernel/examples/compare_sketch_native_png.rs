@@ -12,7 +12,10 @@ use std::{env, error::Error, fs, path::Path, process::Command};
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 fn sha256(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 fn compare(native: &RgbaImage, cpu: &RgbaImage) -> Result<serde_json::Value> {
