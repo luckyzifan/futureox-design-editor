@@ -19,6 +19,7 @@ import { TextStylePanel } from './TextStylePanel'
 import { FontManagementPanel } from './FontManagementPanel'
 import { defaultTextStyle, type DesignDocument } from './model'
 import { emptySystem } from './design-system'
+import { FONT_IMPORT_ACCEPT } from './font-file-import'
 import { fontTestBytes } from './font-test-fixtures'
 import { createHash } from 'node:crypto'
 import { subscribePendingEdits, hasPendingEdits } from './pending-edits'
@@ -133,10 +134,10 @@ test('T01 nested Canvas double-click existing text enters without mutation then 
   await click(button('完成'));expect(editor.state.doc.nodes[f.text.id].text).toBe('AB中文 changed CD');expect(editor.state.version).toBe(version+1)
   expect(editor.state.doc.nodes[f.parent.id]).toEqual(before.nodes[f.parent.id]);expect(editor.state.doc.nodes[f.sibling.id]).toEqual(before.nodes[f.sibling.id]);expect(mount.querySelector('.rich-text-editor')).toBeNull();await oneHistory(before)
 })
-test('T02 actual Edit text context menu then Escape preserves exact resources and existing redo',async()=>{
+test('T02 cancelling a context-menu text edit preserves exact resources and existing redo',async()=>{
   const f=textFixture();await renderDoc(f.doc,[f.text.id]);await act(async()=>{editor.updateProperties([f.sibling.id],{name:'Redo sibling'});editor.undo()})
   const before=editor.state.doc, bytes=encodeDocumentBinary(before);const input=await openMenuText(f.text.id)
-  await type(input,'Discard this rich text');await key(input,'Escape')
+  await type(input,'Discard this rich text');await click(button('取消'))
   expect(encodeDocumentBinary(editor.state.doc)).toEqual(bytes);expect(editor.state.doc).toBe(before);expect(editor.canUndo).toBe(false);expect(editor.canRedo).toBe(true)
   expect(mount.querySelector('.rich-text-editor')).toBeNull();expect(document.activeElement).toBe(host())
   await act(async()=>editor.redo());expect(editor.state.doc.nodes[f.sibling.id].name).toBe('Redo sibling')
@@ -156,7 +157,9 @@ test('T04 mounted IME vetoes same-ID load; cancel permits replacement and stale 
   await type(input,'Dirty draft');await act(async()=>input.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true,data:'文'})))
   const replacement=structuredClone(before);replacement.nodes[f.text.id].text='Replacement text'
   await act(async()=>expect(editor.load(replacement)).toBe(false));expect(editor.sessionGeneration).toBe(generation);expect(editor.state.doc).toBe(before)
-  await act(async()=>input.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true,data:'文'})));await key(input,'Escape')
+  await act(async()=>input.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true,data:'文'})))
+  await click(button('取消'))
+  expect(editor.state.doc).toBe(before)
   await act(async()=>expect(editor.load(replacement)).toBe(true));const adopted=editor.state.doc
   await act(async()=>{input.value='Late old draft';input.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true,data:'旧'}));input.dispatchEvent(new FocusEvent('blur',{bubbles:true}))})
   expect(editor.sessionGeneration).not.toBe(generation);expect(editor.state.doc).toBe(adopted);expect(adopted.nodes[f.text.id].text).toBe('Replacement text');expect(adopted.fonts).toEqual(before.fonts);expect(editor.canUndo).toBe(false)
@@ -198,7 +201,17 @@ test('T07 actual font replacement scope/fallback/detach controls preserve locks,
 test('T08 real local-font input pending bytes meets new invalid draft across locale, blocks then corrected retry commits once',async()=>{
   const f=textFixture();const before=await renderDoc(f.doc,[f.text.id],'style'),bytes=new Uint8Array(fontTestBytes('noto-latin')), id=createHash('sha256').update(bytes).digest('hex')
   let resolve!:(value:ArrayBuffer)=>void;const pending=new Promise<ArrayBuffer>(done=>{resolve=done})
-  const file=mount.querySelector<HTMLInputElement>('input[type=file][accept=".ttf,.otf"]')!,read=vi.fn(()=>pending)
+  const file = mount.querySelector<HTMLInputElement>(`input[type="file"][multiple][accept="${FONT_IMPORT_ACCEPT}"]`)!
+  expect(file).not.toBeNull()
+  const chooser = file.previousElementSibling as HTMLButtonElement
+  expect(chooser.textContent).toBe('导入 TTF / OTF 字体')
+  const tools = chooser.closest('details')
+  if (tools && !tools.open) await click(tools.querySelector('summary')!)
+  const opened = vi.fn()
+  file.addEventListener('click', opened, { once: true })
+  await click(chooser)
+  expect(opened).toHaveBeenCalledOnce()
+  const read = vi.fn(() => pending)
   Object.defineProperty(file,'files',{configurable:true,value:[{name:'local.ttf',size:bytes.length,arrayBuffer:read}]})
   await act(async()=>file.dispatchEvent(new Event('change',{bubbles:true})));expect(read).toHaveBeenCalledTimes(1)
   const notification=vi.spyOn(editor,'notify'),fallback=field('后备字体');await type(fallback,'missing-resource');await act(async()=>interfacePreference.set({locale:'en'}))
@@ -217,8 +230,8 @@ for (const finish of ['Escape', 'Done'] as const) test(`T02 focus contract ${fin
   if(finish==='Escape')await key(input,'Escape');else await click(button('完成'))
   const active=document.activeElement!;await key(active,finish==='Escape'?'ContextMenu':'F10',finish==='Done'?{shiftKey:true}:{})
   expect(document.querySelector('[role="menu"]')).not.toBeNull();expect(button('编辑文字')).toBeTruthy()
-  if(finish==='Escape'){expect(editor.state.doc).toBe(before);expect(editor.canUndo).toBe(false)}
-  else{expect(editor.state.doc.nodes[f.text.id].text).toBe('Updated via focused route');await oneHistory(before)}
+  expect(editor.state.doc.nodes[f.text.id].text).toBe('Updated via focused route')
+  await oneHistory(before)
 })
 test('T02 external blur commits text without stealing the destination input focus',async()=>{
   const f=textFixture();const before=await renderDoc(f.doc,[f.text.id]);const input=await openDouble(f.text.id)
@@ -260,7 +273,7 @@ test('T02 same-session restoration subscriber opens a second actual text entry; 
     host().dispatchEvent(new MouseEvent('dblclick',{bubbles:true,cancelable:true,clientX:point.x,clientY:point.y}))
   })
   try{
-    await key(input,'Escape');expect(opened).toBe(1);expect(editor.sessionGeneration).toBe(generation)
+    await click(button('取消'));expect(opened).toBe(1);expect(editor.sessionGeneration).toBe(generation)
     const next=field<HTMLTextAreaElement>('画布文字编辑');expect(next).not.toBe(input);expect(next.value).toBe('Second live entry');expect(document.activeElement).toBe(next)
     expect(editor.state.selection).toEqual([second.id]);expect(editor.state.doc).toBe(before);expect(editor.canUndo).toBe(false)
     await type(next,'Second entry committed');await click(button('完成'));expect(editor.state.doc.nodes[second.id].text).toBe('Second entry committed');expect(editor.state.doc.nodes[f.text.id]).toEqual(before.nodes[f.text.id]);await oneHistory(before)

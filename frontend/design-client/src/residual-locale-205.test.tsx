@@ -126,7 +126,7 @@ function sampleInspector() {
     componentAction: componentButton?.textContent?.replace(/\s+/g, ' ').trim() ?? '',
     exportLabel: exportPanel?.getAttribute('aria-label') ?? '',
     exportTitle: exportPanel?.querySelector('h3')?.textContent?.trim() ?? '',
-    exportAction: exportPanel?.querySelector('button')?.getAttribute('aria-label') ?? '',
+    exportAction: exportPanel?.querySelector('button[aria-label="Add layer export setting"], button[aria-label="添加图层导出设置"]')?.getAttribute('aria-label') ?? '',
     position: [...document.querySelectorAll('h3')].find(element => ['位置', 'Position'].includes(element.textContent?.trim() || ''))?.textContent?.trim() ?? '',
     layout: [...document.querySelectorAll('h3')].find(element => ['布局', 'Layout'].includes(element.textContent?.trim() || ''))?.textContent?.trim() ?? '',
     fill: [...document.querySelectorAll('h3')].some(element => element.textContent?.trim() === '填充' || element.textContent?.trim() === 'Fill')
@@ -384,8 +384,13 @@ test('English fill, mask, blur, component assets and sketch library chrome follo
     expect(document.querySelector('option[value="noise-image"]')?.textContent).toBe('Noise image preset')
     expect(document.querySelector('option[value="gaussian-blur"]')?.textContent).toBe(uiMode === 'sketch' ? 'Layer blur' : 'Gaussian blur')
     expect(document.querySelector('option[value="motion-blur"]')?.textContent).toBe(uiMode === 'sketch' ? 'Motion & Zoom Blur' : 'Motion blur')
-    expect(document.querySelector('option[value="zoom-blur"]')?.textContent).toBe(uiMode === 'sketch' ? undefined : 'Zoom blur')
-    expect(document.querySelector('option[value="color-controls"]')?.textContent).toBe('Color adjustments')
+    expect(document.querySelector('option[value="zoom-blur"]')?.textContent).toBe(uiMode === 'sketch' ? 'Zoom Blur' : 'Zoom blur')
+    if (uiMode === 'sketch') {
+      expect(document.querySelector('[data-property-section="color-adjust"]')?.getAttribute('aria-label')).toBe('Color Adjust')
+      expect(document.querySelector('input[aria-label="Enable color adjust"]')).not.toBeNull()
+    } else {
+      expect(document.querySelector('option[value="color-controls"]')?.textContent).toBe('Color adjustments')
+    }
     expect(document.querySelector('option[value="outline"]')?.textContent).toBe('Outline')
     if (uiMode === 'sketch') {
       const triggers = [...document.querySelectorAll<HTMLButtonElement>('.blur-settings-trigger')]
@@ -412,6 +417,8 @@ test('English fill, mask, blur, component assets and sketch library chrome follo
     expect(document.querySelector('option[value="noise-image"]')?.textContent).toBe('噪声图片预设')
     expect(document.querySelector('option[value="outline"]')?.textContent).toBe('轮廓')
     if (uiMode === 'sketch') {
+      expect(document.querySelector('[data-property-section="color-adjust"]')?.getAttribute('aria-label')).toBe('色彩调整')
+      expect(document.querySelector('input[aria-label="启用色彩调整"]')).not.toBeNull()
       const [zoom, motion] = document.querySelectorAll<HTMLButtonElement>('.blur-settings-trigger')
       await act(async () => zoom.click())
       expect(document.querySelector('.blur-settings-popover:not([hidden]) input[aria-label="模糊"]')).not.toBeNull()
