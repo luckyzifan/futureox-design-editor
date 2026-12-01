@@ -26,6 +26,7 @@ import { figReceipt } from '../fig-document'
 import { interactionDocumentSource } from './interaction-document-source'
 import { isZoomSourceHaloAdmission } from './zoom-source-preview'
 import { sourceRenderSnapshot, type SourceRenderSnapshot } from './source-render-snapshot'
+import { createDesktopHostFontSource, resolveHostFontPayload } from './host-font-resolver'
 
 function figmaExportPngProfile(
   document: DesignDocument,
@@ -83,6 +84,8 @@ function figmaExportPngProfile(
 // The immutable preload bridge is installed before this module evaluates.
 // Neither localStorage nor a render request can relax this launch policy.
 const desktopHost = typeof window !== 'undefined' ? window.coreDesktop : undefined
+const wasmHostFontSource = () =>
+  !desktopHost?.preparation && desktopHost?.fonts ? createDesktopHostFontSource(desktopHost.fonts) : undefined
 
 /** HDR presentation is opt-in configuration, default off. Managed documents
  * retain linear computation for color correctness; this bit controls float
@@ -591,6 +594,7 @@ export class KernelClient {
       channel: 'canvas' | 'interaction'
     }
   >()
+  private readonly hostFonts = wasmHostFontSource()
   constructor() {
     activeClients.add(this)
     this.startWorker()
@@ -641,12 +645,14 @@ export class KernelClient {
       if (e.data.documentFallback === true) {
         const captured = this.synchronizationInputs.get(e.data.id)
         const serializer = this.serializeNative
+        const hostFonts = this.hostFonts
         void (async () => {
           try {
             if (!captured) throw Error('DERIVATION_CAPTURE_RETIRED')
             const document = currentPreparedDocumentJson(captured.document) ??
               (serializer ? await serializer(captured.document) : JSON.stringify(captured.document))
-            if (this.worker === worker) worker.postMessage({ command: 'document-fallback', id: e.data.id, document })
+            const localFonts = hostFonts ? await resolveHostFontPayload(document, hostFonts) : undefined
+            if (this.worker === worker) worker.postMessage({ command: 'document-fallback', id: e.data.id, document, ...(localFonts !== undefined ? { localFonts } : {}) })
           } catch (error) {
             if (this.worker === worker) worker.postMessage({ command: 'document-fallback', id: e.data.id, error: String(error) })
           }
@@ -962,6 +968,7 @@ export class KernelClient {
         // snapshot; edits/undo replace it. Revision checks prevent stale worker reads.
         const start = performance.now()
         let serialized: string | undefined
+        let localFonts: string | undefined
         let patch: string | undefined
         let bitmapRotation = false
         let deriveFrom: PreparationStateReceiptV1 | undefined
@@ -1004,6 +1011,8 @@ export class KernelClient {
             }
           } else serialized = currentPreparedDocumentJson(document) ??
             (nativeSerializer ? await nativeSerializer(document) : JSON.stringify(document))
+          if (serialized !== undefined && this.hostFonts)
+            localFonts = await resolveHostFontPayload(serialized, this.hostFonts)
           if (this.disposed || this.worker !== worker) throw new Error('渲染器已关闭')
           if (cancelled()) throw new Error('PREVIEW_CANCELLED')
           if (interaction) { this.interactionSnapshot = document; this.interactionRevision++ }
@@ -1051,6 +1060,7 @@ export class KernelClient {
         return { synchronized, result: this.request(
           {
             document: serialized,
+            ...(localFonts !== undefined ? { localFonts } : {}),
             deriveFrom,
             derivedTransforms,
             patchBaseReceipt,

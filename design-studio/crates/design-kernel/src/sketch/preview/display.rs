@@ -914,11 +914,15 @@ pub fn display_snapshot(session: &Session, page_id: &str) -> Result<DisplaySnaps
         }],
         nodes: p.nodes.into(),
         fonts: BTreeMap::new(),
-        // Encoded sRGB stays unmanaged. Explicit linearSrgbComposite keeps
-        // linear management; do not clear that request.
+        // Encoded sRGB stays unmanaged on the Sketch analytic mask profile.
+        // Explicit linearSrgbComposite keeps linear management on Figma.
         color_management: super::linear_srgb_composite(native.native_document())
             .then(ColorSettings::default),
-        raster_profile: Some(crate::fidelity::RasterProfile::Figma),
+        raster_profile: Some(if super::linear_srgb_composite(native.native_document()) {
+            crate::fidelity::RasterProfile::Figma
+        } else {
+            crate::fidelity::RasterProfile::Analytic
+        }),
         design_system: None,
         prototype: None,
         animations: vec![],

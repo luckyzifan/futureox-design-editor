@@ -910,6 +910,27 @@ impl Engine {
         self.source_compile_context = None;
         Ok(())
     }
+    pub fn install_local_fonts(&mut self, resources: &str) -> Result<usize, String> {
+        self.prepare_animation(None)?;
+        let count = self.fonts.install_local_fonts_json(resources)?;
+        if self.source_doc.is_some() {
+            self.doc = self.source_doc.clone();
+        }
+        self.text_base = None;
+        self.layout_dirty = true;
+        self.pending_camera = None;
+        self.pending_layout = None;
+        self.paths.clear();
+        self.geo_revision += 1;
+        self.pose_prefix = None;
+        self.clear_settled_cuts();
+        self.camera_prepare = None;
+        self.camera_residency.clear();
+        self.world_support = None;
+        self.source_compile_context = None;
+        self.invalidate_frame_scene_request();
+        Ok(count)
+    }
     pub fn color_settings(&self) -> Option<crate::color::ColorSettings> {
         self.doc.as_ref().and_then(|d| d.color_management)
     }
