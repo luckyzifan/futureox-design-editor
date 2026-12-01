@@ -9,10 +9,22 @@ import { attachFigmaMcp, codexMcpToml } from './figma-mcp-host.mjs'
 export const AUTOMATION_PROTOCOL_VERSION = 1
 export const MAX_AUTOMATION_FRAME_BYTES = 32 * 1024 * 1024
 export const STANDARD_AUTOMATION_FRAME_BYTES = 8 * 1024 * 1024
+export const REQUEST_TIMEOUT_MS = 15_000
+export const CAPTURE_EXPORT_TIMEOUT_MS = 60_000
 const MAX_RETAINED_REQUEST_BYTES = 48 * 1024 * 1024
 const LARGE_INPUT_METHODS = new Set(['workspace.importCopy', 'font.import', 'document.import', 'sketch.import', 'clipboard.paste', 'clipboard.pasteProperties'])
 const LARGE_OUTPUT_METHODS = new Set(['document.export', 'sketch.export', 'clipboard.export'])
-const REQUEST_TIMEOUT_MS = 15_000
+const CAPTURE_EXPORT_METHODS = new Set([
+  'preview.capture',
+  'raster.export',
+  'vector.export',
+  'vector.exportArtifact',
+  'document.export',
+  'sketch.export',
+  'clipboard.export',
+  'code.export',
+  'app.export',
+])
 const MAX_PENDING = 8
 const MAX_CONNECTIONS = 4
 const UNIX_SOCKET_PATH_CAPACITY = process.platform === 'linux' ? 108 : 104
@@ -29,6 +41,12 @@ function allowsLargeInput(request) {
     operations.every(operation => ownKeys(operation, ['method', 'params']) && operation.method !== 'batch.apply') &&
     operations.some(operation => operation.method !== 'workspace.importCopy' && LARGE_INPUT_METHODS.has(operation.method))
 }
+function usesCaptureExportTimeout(kind, request) {
+  if (kind !== 'execute') return false
+  const method = request?.method
+  if (typeof method !== 'string') return false
+  return CAPTURE_EXPORT_METHODS.has(method) || method.startsWith('export.') || method.endsWith('.export') || method.endsWith('.exportArtifact')
+}
 
 function validateEditor(value) {
   if (!ownKeys(value, ['documentId', 'session', 'name', 'methods']) || typeof value.documentId !== 'string' || !value.documentId || value.documentId.length > 256 || !Number.isSafeInteger(value.session) || value.session < 0 || typeof value.name !== 'string' || value.name.length > 256 || !Array.isArray(value.methods) || value.methods.length > 256) throw fail('INVALID_EDITOR', 'Invalid editor registration')
@@ -43,13 +61,14 @@ function validateEditor(value) {
 
 /** Ephemeral, explicitly enabled local endpoint. No TCP, discovery file, or durable credential. */
 export class LocalAutomationBridge {
-  constructor({ dispatch, workspaceHost, onChange = () => {}, onAudit = () => {}, timeoutMs = REQUEST_TIMEOUT_MS, frameBytes = MAX_AUTOMATION_FRAME_BYTES, temporaryRoot = tmpdir() }) {
+  constructor({ dispatch, workspaceHost, onChange = () => {}, onAudit = () => {}, timeoutMs, captureTimeoutMs, frameBytes = MAX_AUTOMATION_FRAME_BYTES, temporaryRoot = tmpdir() }) {
     this.dispatch = dispatch
     this.workspaceHost = workspaceHost
     this.onChange = onChange
     this.onAudit = onAudit
     this.journal = []
-    this.timeoutMs = timeoutMs
+    this.timeoutMs = timeoutMs ?? REQUEST_TIMEOUT_MS
+    this.captureTimeoutMs = captureTimeoutMs ?? (timeoutMs === undefined ? CAPTURE_EXPORT_TIMEOUT_MS : this.timeoutMs)
     this.frameBytes = frameBytes
     this.temporaryRoot = temporaryRoot
     this.editor = null
@@ -175,13 +194,14 @@ export class LocalAutomationBridge {
       if ((heavy && heavyPending >= 1) || state.pendingBytes + state.bufferedBytes + bytes > MAX_RETAINED_REQUEST_BYTES) throw fail('BUSY', 'Automation request memory budget is full')
       state.pendingBytes += bytes
       if (heavy) heavyPending++
+      const requestTimeoutMs = usesCaptureExportTimeout(kind, request) ? this.captureTimeoutMs : this.timeoutMs
       const controller = new AbortController()
-      const timer = setTimeout(() => controller.abort(fail('TIMEOUT', 'Automation request timed out; inspect the revision before retrying a write')), this.timeoutMs)
+      const timer = setTimeout(() => controller.abort(fail('TIMEOUT', 'Automation request timed out; inspect the revision before retrying a write')), requestTimeoutMs)
       pending.set(id, controller); state.pending.add(controller)
       this.onChange()
       try {
         const result = await Promise.race([
-          Promise.resolve().then(() => { if (controller.signal.aborted) throw controller.signal.reason; const payload = { kind, request, scope: state.scope, sessionId: state.sessionId, documentId: state.editor.documentId, session: state.editor.session, deadline: Date.now() + this.timeoutMs }; return kind === 'execute' && isWorkspaceAutomationMethod(request?.method) ? this.workspaceHost.execute(payload, controller.signal) : this.dispatch(payload, controller.signal) }),
+          Promise.resolve().then(() => { if (controller.signal.aborted) throw controller.signal.reason; const payload = { kind, request, scope: state.scope, sessionId: state.sessionId, documentId: state.editor.documentId, session: state.editor.session, deadline: Date.now() + requestTimeoutMs }; return kind === 'execute' && isWorkspaceAutomationMethod(request?.method) ? this.workspaceHost.execute(payload, controller.signal) : this.dispatch(payload, controller.signal) }),
           new Promise((_, reject) => controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true })),
         ])
         if (this.active !== state) throw fail('SESSION_CLOSED', 'Local automation was disabled')
@@ -295,7 +315,7 @@ export function registerAutomationBridge({ ipcMain, getWindow, assertSender, dia
     statusTimer = setTimeout(() => {
       statusTimer = undefined
       const window = getWindow()
-      if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) { try { window.webContents.send('design-desktop:automation-status', getStatus()) } catch {} }
+      if (window && !window.isDestroyed?.() && !window.webContents?.isDestroyed?.()) { try { window.webContents.send('design-desktop:automation-status', getStatus()) } catch {} }
     }, 50)
     statusTimer.unref?.()
   }
@@ -364,6 +384,8 @@ export function registerAutomationBridge({ ipcMain, getWindow, assertSender, dia
   const close = async () => {
     bridge.setEditor(null)
     await bridge.close()
+    clearTimeout(statusTimer)
+    statusTimer = undefined
     for (const pending of requests.values()) { pending.cleanup(); pending.reject(fail('SESSION_CLOSED', 'Editor session closed')) }
     requests.clear()
     let timer

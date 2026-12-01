@@ -7,18 +7,24 @@ import { randomUUID } from 'node:crypto'
 import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { closeTestElectron } from '../../../scripts/lib/test-scratch.mjs'
 import { stdioClient } from './runtime/packaged-mcp-transport.mjs'
 import { observePackagedFigmaHttp } from './runtime/packaged-http-facade.mjs'
 import { fileKeyForDocument } from '../../design-mcp/src/figma-ids.mjs'
 const require = createRequire(new URL('../../design-client/package.json', import.meta.url))
 const { _electron, expect } = require('@playwright/test')
 const executablePath = await realpath(process.argv[2])
-const temp = await mkdtemp(path.join(await realpath(tmpdir()), 'fxm-'))
+// Darwin's /private/var/folders/... TMPDIR (~56 bytes) plus v0.0.0.1's
+// design-automation-XXXXXX/bridge.sock reaches the 104-byte sun_path limit.
+const tempBase = await realpath(process.platform === 'darwin' ? '/tmp' : tmpdir())
+const temp = await mkdtemp(path.join(tempBase, 'fxm-'))
+const scratch = { remove: () => rm(temp, { recursive: true, force: true, maxRetries: 3 }) }
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(ELECTRON_RUN_AS_NODE|NODE_OPTIONS|LD_PRELOAD|DYLD_)/.test(k)))
 const clients = []
-let app
+let app, child
 try {
-  app = await _electron.launch({ executablePath, args: ['--desktop-gui-test', '--core-cpu-only'], env: { ...env, TMPDIR: temp }, chromiumSandbox: true })
+  app = await _electron.launch({ executablePath, args: ['--desktop-gui-test', '--core-cpu-only'], env: { ...env, TMPDIR: temp, TMP: temp, TEMP: temp }, chromiumSandbox: true })
+  child = app.process()
   const page = await app.firstWindow()
   await expect(page.locator('.app-shell')).toHaveAttribute('data-desktop-ready', 'true', { timeout: 45000 })
   const profile = await app.evaluate(({ app }) => app.getPath('userData'))
@@ -68,8 +74,8 @@ try {
   // regression cannot hide the packaged stdio client result.
   let liveClients = null
   if (process.argv.includes('--live-clients')) {
-    const { runLiveExternalClients } = await import('./runtime/external-mcp-live.mjs')
-    liveClients = runLiveExternalClients(config, { tempDir: temp })
+    const { runLiveExternalClientsAsync } = await import('./runtime/external-mcp-live.mjs')
+    liveClients = await runLiveExternalClientsAsync(config, { tempDir: temp })
     console.log(JSON.stringify({
       liveClients: liveClients.clients.map(client => ({
         id: client.id,
@@ -125,9 +131,9 @@ try {
   let revokedConfig = null
   let revokedCodex = null
   if (liveClients) {
-    const { verifyCodexAfterRevoke, verifyOldConfigAfterRevoke } = await import('./runtime/external-mcp-live.mjs')
-    revokedConfig = verifyOldConfigAfterRevoke(config, { tempDir: temp })
-    revokedCodex = verifyCodexAfterRevoke(config, { tempDir: temp })
+    const { verifyCodexAfterRevokeAsync, verifyOldConfigAfterRevokeAsync } = await import('./runtime/external-mcp-live.mjs')
+    revokedConfig = await verifyOldConfigAfterRevokeAsync(config, { tempDir: temp })
+    revokedCodex = await verifyCodexAfterRevokeAsync(config, { tempDir: temp })
     if (revokedConfig.status === 'accepted' || revokedCodex.status === 'accepted') throw new Error('A revoked external client config still reached the packaged editor')
     if (revokedCodex.status === 'failed') throw new Error('Codex revoke check did not return a result')
   }
@@ -167,5 +173,5 @@ try {
   console.log(printed)
 } finally {
   await Promise.allSettled(clients.map(c => c.close()))
-  try { await app?.close() } finally { await rm(temp, { recursive: true, force: true }) }
+  await closeTestElectron(scratch, app, child)
 }

@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { buildDesktopFlowReport, DESKTOP_FLOW } from '../scripts/release-desktop-flow.mjs'
-import { bundleExecutable, retainDisplayAuthority } from '../scripts/release-desktop-session.mjs'
+import { attachMacDmgReadonly, bundleExecutable, retainDisplayAuthority } from '../scripts/release-desktop-session.mjs'
 import {
   assessObservedDesktopSession,
   bindInstalledDeb,
@@ -401,4 +401,42 @@ test('linux does not invent a codesign result', () => {
   })
   assert.equal(unnotarized.status, 'signed_unnotarized')
   assert.equal(unnotarized.notarization, 'rejected')
+})
+
+test('attachMacDmgReadonly stages a verified private DMG copy when hdiutil reports the source DMG busy', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'fx-dmg-busy-'))
+  try {
+    const dmg = path.join(root, 'futureox-design-0.0.0.1-macos-arm64.dmg')
+    await writeFile(dmg, 'fake-dmg-payload-bytes')
+    const dmgSha256 = hashReadonlyFile(dmg).sha256
+    const output = path.join(root, 'out')
+    await mkdir(output, { recursive: true })
+    const calls = []
+    const handle = await attachMacDmgReadonly(dmg, output, dmgSha256, {
+      run(command, args) {
+        calls.push({ command, args })
+        if (args[0] === 'attach' && args.at(-1) === dmg) {
+          return { status: 1, stdout: '', stderr: 'hdiutil: attach failed - Resource busy\n' }
+        }
+        return { status: 0, stdout: '', stderr: '' }
+      },
+    })
+    assert.ok(handle.stagedImage && handle.stagedImage.startsWith(output + path.sep))
+    assert.notEqual(handle.stagedImage, dmg)
+    assert.equal(hashReadonlyFile(handle.stagedImage).sha256, dmgSha256)
+    await handle.detach()
+    assert.equal(calls.filter(item => item.args[0] === 'attach').length, 2)
+    assert.equal(calls.filter(item => item.args[0] === 'detach').length, 1)
+    await assert.rejects(
+      attachMacDmgReadonly(dmg, output, '0'.repeat(64), {
+        run(_command, args) {
+          if (args[0] === 'attach') return { status: 1, stdout: '', stderr: 'Resource busy' }
+          return { status: 0, stdout: '', stderr: '' }
+        },
+      }),
+      /Staged DMG copy hash does not match/,
+    )
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })
