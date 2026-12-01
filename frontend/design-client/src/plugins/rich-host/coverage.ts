@@ -98,7 +98,7 @@ export const PLUGIN_API_COVERAGE: readonly PluginApiEntry[] = [
   { api: 'FrameNode.paddingLeft', status: 'partial', notes: 'Auto-layout padding.' },
   { api: 'FrameNode.primaryAxisAlignItems', status: 'partial', notes: 'MIN, CENTER, MAX, or SPACE_BETWEEN.' },
   { api: 'FrameNode.counterAxisAlignItems', status: 'partial', notes: 'MIN, CENTER, or MAX. BASELINE throws.' },
-  { api: 'FrameNode.primaryAxisSizingMode', status: 'partial', notes: 'FIXED or AUTO after layoutMode. AUTO hugs the primary axis. layoutWrap WRAP stores that axis as FIXED, because a wrapped line needs a definite main size. https://www.figma.com/plugin-docs/api/properties/nodes-primaryaxissizingmode/' },
+  { api: 'FrameNode.primaryAxisSizingMode', status: 'partial', notes: 'FIXED or AUTO after layoutMode. AUTO preserves the authored Hug mode. Wrapped lines use the current main-axis size when laying out their children. https://www.figma.com/plugin-docs/api/properties/nodes-primaryaxissizingmode/' },
   { api: 'FrameNode.counterAxisSizingMode', status: 'partial', notes: 'FIXED or AUTO after layoutMode. AUTO hugs the counter axis.' },
   { api: 'FrameNode.layoutWrap', status: 'partial', notes: 'NONE or WRAP. Set layoutMode first. WRAP stores the primary axis as FIXED.' },
   { api: 'FrameNode.counterAxisSpacing', status: 'partial', notes: 'Wrapped-row gap. Set layoutMode first.' },
