@@ -11,6 +11,7 @@ import {
   bindInstalledDmg,
   bindInstalledZip,
   inspectHostSignature,
+  labelWindowsSidecarCandidate,
   officialPackageBlockers,
   parseCodesignDisplay,
   planReleaseLaunch,
@@ -19,6 +20,18 @@ import { describePackage, hashReadonlyFile } from '../scripts/release-package-re
 
 const HASH_A = 'a'.repeat(64)
 const SHA = 'c'.repeat(64)
+
+test('a complete sidecar candidate cannot close published release acceptance', () => {
+  const report = { packageFlow: 'closed', releaseAcceptance: 'closed', evidence: { formalRelease: true },
+    steps: DESKTOP_FLOW.map(id => ({ id, status: 'passed' })) }
+  const result = labelWindowsSidecarCandidate(report, { candidateSidecarSha256: SHA })
+  assert.equal(result.packageFlow, 'candidate_flow_complete')
+  assert.equal(result.releaseAcceptance, 'not_closed')
+  assert.equal(result.evidence.formalRelease, false)
+  assert.ok(result.steps.every(step => step.status === 'observed_on_sidecar_candidate'))
+  result.steps[0].status = 'failed'
+  assert.equal(labelWindowsSidecarCandidate(result, result.candidate).packageFlow, 'candidate_flow_incomplete')
+})
 
 test('a private home keeps the current X11 display authority outside that home', () => {
   const privateHome = '/tmp/futureox-release-home'

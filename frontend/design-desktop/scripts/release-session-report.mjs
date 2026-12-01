@@ -363,3 +363,16 @@ export function assessObservedDesktopSession(report, session = {}) {
 export function desktopFlowBaseline(options) {
   return buildDesktopFlowReport(options)
 }
+
+export function labelWindowsSidecarCandidate(report, identity) {
+  const kind = 'unpublished_windows_sidecar_candidate'
+  const complete = report.steps.length === DESKTOP_FLOW.length && report.steps.every(step => step.status === 'passed')
+  report.evidence = { ...report.evidence, kind, formalRelease: false, note: 'The published EXE, renderer and other native binaries ran with a privately built sidecar in a separate copy.' }
+  report.candidate = identity
+  report.releaseAcceptance = 'not_closed'
+  report.packageFlow = complete ? 'candidate_flow_complete' : 'candidate_flow_incomplete'
+  report.steps = report.steps.map(step => step.status === 'passed'
+    ? { ...step, status: 'observed_on_sidecar_candidate', evidenceKind: kind, reason: 'Measured in the separately hashed candidate copy.' }
+    : { ...step, evidenceKind: kind })
+  return report
+}

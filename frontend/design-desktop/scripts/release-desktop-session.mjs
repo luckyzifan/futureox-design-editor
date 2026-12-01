@@ -13,8 +13,8 @@ import { stopTestTree } from '../../../scripts/lib/test-scratch.mjs'
 import { Sidecar } from '../src/sidecar.mjs'
 import { describePackage, hashPackageIdentity, hashReadonlyFile, verifyPublishedInstallerFile } from './release-package-resources.mjs'
 import { assertProductName, bundleLaunchContract, readAsarFile, readAsarJson, resolveInstalledBundle, workspaceSelectionSeed } from './release-deb-install.mjs'
-import { assessObservedDesktopSession, bindInstalledDeb, bindInstalledDmg, bindInstalledZip, desktopFlowBaseline, inspectHostSignature, officialPackageBlockers, planReleaseLaunch } from './release-session-report.mjs'
-import { stageWindowsZip } from './release-windows-zip.mjs'
+import { assessObservedDesktopSession, bindInstalledDeb, bindInstalledDmg, bindInstalledZip, desktopFlowBaseline, inspectHostSignature, labelWindowsSidecarCandidate, officialPackageBlockers, planReleaseLaunch } from './release-session-report.mjs'
+import { stageWindowsSidecarCandidate, stageWindowsZip } from './release-windows-zip.mjs'
 
 const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const core = path.resolve(desktop, '../..')
@@ -601,6 +601,8 @@ async function main() {
   const linuxDeb = process.platform === 'linux' && packagePath.toLowerCase().endsWith('.deb')
   const macDmg = process.platform === 'darwin' && packagePath.toLowerCase().endsWith('.dmg')
   const windowsZip = process.platform === 'win32' && packagePath.toLowerCase().endsWith('.zip')
+  const candidateSidecar = option('candidate-sidecar')
+  if (candidateSidecar && !windowsZip) throw new Error('A sidecar candidate requires the published ZIP on Windows')
   report = desktopFlowBaseline({ packagePath, platform: process.platform, arch: process.arch, originalPaths: [] })
   report.blockedOfficialSteps = []
   report.signature = signature
@@ -621,9 +623,13 @@ async function main() {
     } else if (windowsZip) {
       const verification = JSON.parse(await readFile(verificationPath, 'utf8'))
       zipInstall = await stageWindowsZip(packagePath, output, verification)
-      bundlePath = flowPackage = zipInstall.directory
       observation.verification = await readVerification(verificationPath, zipInstall.resources, packagePath)
       publishedNativePaths = observation.verification.publishedNativePaths
+      if (candidateSidecar) {
+        zipInstall = await stageWindowsSidecarCandidate(zipInstall, candidateSidecar, output)
+        observation.verification.status = 'matched_published_source_before_candidate_copy'
+      }
+      bundlePath = flowPackage = zipInstall.directory
       if (!zipInstall.contract.acceptanceProfile) {
         const privateHome = await preparePrivateHome(output, zipInstall.productName)
         launchOptions = { privateHome, windowsUserData: path.join(privateHome, 'AppData', 'Roaming', zipInstall.productName),
@@ -646,7 +652,7 @@ async function main() {
     report = desktopFlowBaseline({ packagePath: bundlePath, platform: process.platform, arch: process.arch, originalPaths: [], publishedNativePaths })
     if (debInstall) report = bindInstalledDeb(report, { debPath: packagePath, debSha256: debInstall.debSha256 })
     if (dmgInstall) report = bindInstalledDmg(report, { dmgPath: packagePath, dmgSha256: dmgInstall.dmgSha256 })
-    if (zipInstall) report = bindInstalledZip(report, { zipPath: packagePath, zipSha256: zipInstall.zipSha256 })
+    if (zipInstall && !zipInstall.candidate) report = bindInstalledZip(report, { zipPath: packagePath, zipSha256: zipInstall.zipSha256 })
     report.blockedOfficialSteps = []
     report.plan = plan
     report.signature = signature
@@ -668,7 +674,7 @@ async function main() {
     } else if (dmgInstall || zipInstall) {
       const staged = dmgInstall || zipInstall
       installed = staged.directory
-      frozenSha = staged.dmgSha256 || staged.zipSha256
+      frozenSha = staged.candidate ? staged.tree.sha256 : staged.dmgSha256 || staged.zipSha256
       installedHash = staged.tree
     } else {
       const frozen = hashPackageIdentity(packagePath)
@@ -683,7 +689,7 @@ async function main() {
     const executable = bundleExecutable(installed)
     const resourcesRoot = debInstall?.resources || dmgInstall?.resources || zipInstall?.resources || path.join(installed, described.resources.installRoot || 'resources')
     observation.install = {
-      sourcePath: packagePath,
+      sourcePath: zipInstall?.candidate ? zipInstall.directory : packagePath,
       installRoot: installed,
       sourceSha256: frozenSha,
       installedSha256: installedHash.sha256,
@@ -701,7 +707,7 @@ async function main() {
       } : dmgInstall ? {
         method: 'hdiutil', installer: 'dmg', dmgSha256: dmgInstall.dmgSha256,
         payloadSha256: dmgInstall.payloadSha256,
-      } : zipInstall ? {
+      } : zipInstall && !zipInstall.candidate ? {
         method: 'system-tar', installer: 'portable_zip', zipSha256: zipInstall.zipSha256, payloadSha256: zipInstall.tree.sha256,
       } : { method: 'directory_copy' }),
     }
@@ -1008,7 +1014,7 @@ async function main() {
         session.packageSha256 = dmgInstall.dmgSha256
         session.installer = { macDmg: 'copied' }
       }
-      if (zipInstall) {
+      if (zipInstall && !zipInstall.candidate) {
         baseline = bindInstalledZip(baseline, { zipPath: packagePath, zipSha256: zipInstall.zipSha256 })
         session.packageSha256 = zipInstall.zipSha256
         session.installer = { windowsZip: 'extracted' }
@@ -1032,6 +1038,7 @@ async function main() {
     }
     // Keep completed install/sidecar observations when the GUI fails to launch.
     report.observation = observation
+    if (zipInstall?.candidate) labelWindowsSidecarCandidate(report, zipInstall.candidate)
     report.output = output
     await writeFile(path.join(output, 'host.log'), logs.join(''))
     await writeFile(path.join(output, 'session.json'), JSON.stringify(report, null, 2))

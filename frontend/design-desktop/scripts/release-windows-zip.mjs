@@ -1,7 +1,7 @@
 // Stage the published portable Windows distribution, without launching it.
 import { spawnSync } from 'node:child_process'
 import { constants } from 'node:fs'
-import { copyFile, lstat, mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { copyFile, cp, lstat, mkdir, mkdtemp, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { hashPackageIdentity, hashReadonlyFile, verifyPublishedInstallerFile } from './release-package-resources.mjs'
 import { assertProductName, bundleLaunchContract, readAsarFile, readAsarJson } from './release-deb-install.mjs'
@@ -72,4 +72,23 @@ export async function stageWindowsZip(zip, output, verification, arch = process.
   } finally {
     await rm(source, { force: true })
   }
+}
+
+export async function stageWindowsSidecarCandidate(published, replacement, output) {
+  if (!path.isAbsolute(replacement) || !(await lstat(replacement)).isFile()) throw new Error('Expected an absolute candidate sidecar file')
+  const parent = await mkdtemp(path.join(output, 'sidecar-candidate-'))
+  const directory = path.join(parent, path.basename(published.directory))
+  await cp(published.directory, directory, { recursive: true, verbatimSymlinks: true })
+  if (hashPackageIdentity(directory).sha256 !== published.tree.sha256) throw new Error('Candidate starting tree differs from the published tree')
+  const resources = path.join(directory, 'resources')
+  const binary = path.join(resources, 'sidecar', 'futureox-design-desktop-backend.exe')
+  const publishedSidecarSha256 = hashReadonlyFile(binary).sha256
+  const candidateSidecarSha256 = hashReadonlyFile(replacement).sha256
+  if (publishedSidecarSha256 === candidateSidecarSha256) throw new Error('Candidate sidecar is identical to the release')
+  await copyFile(replacement, binary)
+  if (hashReadonlyFile(binary).sha256 !== candidateSidecarSha256) throw new Error('Candidate sidecar copy failed verification')
+  const tree = hashPackageIdentity(directory)
+  return { ...published, directory, resources, executable: path.join(directory, path.basename(published.executable)), tree,
+    candidate: { publishedZipSha256: published.zipSha256, publishedTreeSha256: published.tree.sha256,
+      publishedSidecarSha256, candidateSidecarSha256, candidateTreeSha256: tree.sha256 } }
 }
