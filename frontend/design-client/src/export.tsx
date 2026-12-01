@@ -285,11 +285,17 @@ type PageSceneIndex = {
   strokeBounds: Map<string, Bounds>
 }
 
+type PageGeometry = Pick<PageSceneIndex, 'spatialDoc' | 'entries'>
+type PlanningPage = { geometry?: PageGeometry; index?: PageSceneIndex }
+
 const immutablePageScenes = new WeakMap<DesignDocument, { epoch: object; pages: Map<string, PageSceneIndex> }>()
 
-function buildPageSceneIndex(doc: DesignDocument, pageId: string): PageSceneIndex {
+function readPageGeometry(doc: DesignDocument, pageId: string): PageGeometry {
   const spatialDoc = kernelSpatialDocument(expandRepeats(doc))
-  const entries = scene(spatialDoc, pageId)
+  return { spatialDoc, entries: scene(spatialDoc, pageId) }
+}
+
+function buildPageSceneIndex({ spatialDoc, entries }: PageGeometry): PageSceneIndex {
   const bySourceId = new Map<string, SceneEntry[]>()
   for (const entry of entries) {
     const sourceId = repeatSourceId(spatialDoc, entry.id)
@@ -326,6 +332,7 @@ function targetBoundsWithCache(
   pageId: string,
   target: ExportTarget,
   sessionScenes?: WeakMap<DesignDocument, Map<string, PageSceneIndex>>,
+  planning?: PlanningPage,
 ): Bounds {
   doc = unwrapExportSource(doc)
   if (target.kind === 'page') return exportBounds(doc, pageId, target.padding ?? 40)
@@ -346,7 +353,7 @@ function targetBoundsWithCache(
     }
     index = pages.get(pageId)
     if (!index) {
-      index = buildPageSceneIndex(doc, pageId)
+      index = buildPageSceneIndex(readPageGeometry(doc, pageId))
       pages.set(pageId, index)
     }
   } else if (immutableDocument(doc)) {
@@ -358,9 +365,11 @@ function targetBoundsWithCache(
     }
     index = record.pages.get(pageId)
     if (!index) {
-      index = buildPageSceneIndex(doc, pageId)
+      index = buildPageSceneIndex(readPageGeometry(doc, pageId))
       record.pages.set(pageId, index)
     }
+  } else if (planning?.geometry) {
+    index = planning.index ??= buildPageSceneIndex(planning.geometry)
   }
   if (index) {
     const { spatialDoc, bySourceId, strokeBounds } = index
@@ -376,8 +385,10 @@ function targetBoundsWithCache(
         .map((entry) => entryStrokeExpandedBounds(spatialDoc, entry, strokeBounds)),
     )
   }
-  const spatialDoc = kernelSpatialDocument(expandRepeats(doc))
-  const entries = scene(spatialDoc, pageId).filter((entry) => ids.has(repeatSourceId(spatialDoc, entry.id)))
+  const geometry = readPageGeometry(doc, pageId)
+  if (planning) planning.geometry = geometry
+  const { spatialDoc } = geometry
+  const entries = geometry.entries.filter((entry) => ids.has(repeatSourceId(spatialDoc, entry.id)))
   if (new Set(entries.map((e) => repeatSourceId(spatialDoc, e.id))).size !== ids.size)
     throw new Error('请选择当前页面的 1–1000 个可见图层')
   return unionBounds(
@@ -396,22 +407,19 @@ export function targetBounds(doc: DesignDocument, pageId: string, target: Export
 
 /** Use the PNG region for both budget checks and rendering. */
 export function rasterExportBounds(doc: DesignDocument, pageId: string, target: ExportTarget, format = 'png'): Bounds {
-  return rasterExportBoundsWithCache(doc, pageId, target, format)
-}
-
-function rasterExportBoundsWithCache(doc: DesignDocument, pageId: string, target: ExportTarget, format: string,
-  sessionScenes?: WeakMap<DesignDocument, Map<string, PageSceneIndex>>): Bounds {
-  const bounds = targetBoundsWithCache(doc, pageId, target, sessionScenes)
+  const bounds = targetBounds(doc, pageId, target)
   return format === 'png' ? sketchGroupPngBounds(doc, target, bounds) : bounds
 }
 
-/** One synchronous planning pass. An edited snapshot may have no immutable
- * publication receipt; reuse its scene only for this page of this plan. */
-export function pageRasterExportBounds(doc: DesignDocument, pageId: string, selectionPresets: number) {
-  const scenes = selectionPresets > 1 && !immutableDocument(unwrapExportSource(doc))
-    ? new WeakMap<DesignDocument, Map<string, PageSceneIndex>>()
-    : undefined
-  return (target: ExportTarget, format: string) => rasterExportBoundsWithCache(doc, pageId, target, format, scenes)
+/** Synchronous, page-local reuse for edited snapshots without a publication
+ * receipt. One preset only needs the linear lookup; a second indexes that same scene. */
+export function mutablePageRasterExportBounds(doc: DesignDocument, pageId: string) {
+  if (immutableDocument(unwrapExportSource(doc))) return
+  const planning: PlanningPage = {}
+  return (target: ExportTarget, format: string) => {
+    const bounds = targetBoundsWithCache(doc, pageId, target, undefined, planning)
+    return format === 'png' ? sketchGroupPngBounds(doc, target, bounds) : bounds
+  }
 }
 
 function targetName(doc: DesignDocument, target: ExportTarget) {

@@ -43,11 +43,18 @@ function measure(editor: Editor, expectedTasks: number) {
 const fixtures = [
   { path: 'sketch-public-20261105/ui-design-kit/[Legacy] WFP Icons.sketch', tasks: 100 },
   { path: 'user-regression-20261109/117.sketch', tasks: 2 },
+  { path: 'sketch-public-20261105/ui-design-kit/Emergency icons.sketch', tasks: 1, singlePresetControl: true },
 ]
 const results = []
-for (const { path, tasks } of fixtures) {
+for (const { path, tasks, singlePresetControl } of fixtures) {
   const bytes = readFileSync(new URL(`../../../testing/fixtures/${path}`, import.meta.url))
   const imported: DesignDocument = JSON.parse(import_sketch_json(bytes)).document
+  if (singlePresetControl) {
+    // Keep the public small file's geometry and one of its six authored SVG presets.
+    const ids = Object.keys(imported.nodes).filter(id => imported.nodes[id].exportSettings?.length).sort()
+    assert.equal(ids.length, 6)
+    for (const id of ids.slice(1)) delete imported.nodes[id].exportSettings
+  }
   // File adoption assigns a new local document ID. Pin it for whole-plan hash comparisons.
   imported.id = '11111111-1111-4111-8111-111111111111'
   const editor = new Editor(blank())
@@ -61,7 +68,7 @@ for (const { path, tasks } of fixtures) {
     editor.update([id], { name }, '重命名图层')
     assert.equal(editor.state.doc.nodes[id].name, name)
     const renamed = measure(editor, tasks)
-    results.push({ path, sourceSha256: sha256(bytes), nodes: ids.length, opened, renamed })
+    results.push({ path, singlePresetControl, sourceSha256: sha256(bytes), nodes: ids.length, opened, renamed })
   } finally {
     editor.dispose()
   }
