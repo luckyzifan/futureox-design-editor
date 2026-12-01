@@ -29,14 +29,18 @@ export function visibleLayerBranch(doc: DesignDocument, root: string): string[] 
 export function layerTreeRows(doc: DesignDocument, pageId: string, expansion: LayerExpansion, search: string, figmaFlow = usesFigmaLayerFlow(doc)) {
   const query = search.trim().toLocaleLowerCase(), matches = new Set<string>(), included = new Set<string>()
   const roots = doc.pages.find(page => page.id === pageId)?.children || []
-  const scan = (id: string, ancestors: string[]) => {
-    const n = doc.nodes[id]; if (!n) return
-    if (n.name.toLocaleLowerCase().includes(query)) {
-      matches.add(id); included.add(id); ancestors.forEach(parent => included.add(parent))
+  const scan = (id: string): boolean => {
+    const node = doc.nodes[id]
+    if (!node) return false
+    let include = node.name.toLocaleLowerCase().includes(query)
+    if (include) matches.add(id)
+    for (const child of node.children) {
+      if (scan(child)) include = true
     }
-    for (const child of n.children) scan(child, [...ancestors, id])
+    if (include) included.add(id)
+    return include
   }
-  if (query) roots.forEach(id => scan(id, []))
+  if (query) roots.forEach(scan)
   const rows: { id: string; depth: number; context: boolean }[] = []
   const visit = (id: string, depth: number) => {
     const n = doc.nodes[id]; if (!n || (query && !included.has(id))) return

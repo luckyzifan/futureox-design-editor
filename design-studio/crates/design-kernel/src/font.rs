@@ -1451,15 +1451,12 @@ fn text_truncation_limit(node: &crate::scene::Node) -> Option<f64> {
 }
 
 fn greedy_wrap_ranges(
-    text: &str,
     entries: &[(usize, f64)],
-    breaks: &BTreeSet<usize>,
     paragraph: std::ops::Range<usize>,
     maximum: f64,
-    list_indent: f64,
-    runs: &[TextRun],
-    utf16: &[usize],
-    style: &TextStyle,
+    [list_indent, first_indent]: [f64; 2],
+    measure: impl Fn(usize) -> (bool, f64),
+    can_break: impl Fn(usize) -> bool,
 ) -> Vec<std::ops::Range<usize>> {
     let mut ranges = Vec::new();
     let mut begin = 0;
@@ -1472,18 +1469,13 @@ fn greedy_wrap_ranges(
             // exact-fit Hug width can round down. A space that itself
             // overflows hangs on this line. Breaking there rewinds to the
             // previous legal break and drops the word that already fit.
-            let byte = entries[end].0;
-            let hanging = text[byte..]
-                .chars()
-                .next()
-                .is_some_and(|ch| matches!(ch, ' ' | '\t'));
-            let tracking = cluster_tracking(runs, utf16[byte], style);
+            let (hanging, tracking) = measure(end);
             if end > begin
                 && !hanging
                 && advance + entries[end].1 - tracking
                     + list_indent
                     + if begin == 0 {
-                        style.paragraph_indent.max(0.)
+                        first_indent
                     } else {
                         0.
                     }
@@ -1493,8 +1485,7 @@ fn greedy_wrap_ranges(
             }
             advance += entries[end].1;
             end += 1;
-            let byte = entries.get(end).map_or(paragraph.end, |entry| entry.0);
-            if breaks.contains(&byte) {
+            if can_break(end) {
                 legal = Some(end);
             }
         }
@@ -1517,16 +1508,10 @@ fn greedy_wrap_ranges(
 /// Figma Balance result: the same number of lines, with the longest one as
 /// short as the legal breaks allow.
 fn balanced_wrap_width(
-    text: &str,
     entries: &[(usize, f64)],
-    breaks: &BTreeSet<usize>,
-    paragraph: std::ops::Range<usize>,
     maximum: f64,
-    list_indent: f64,
-    runs: &[TextRun],
-    utf16: &[usize],
-    style: &TextStyle,
     target_lines: usize,
+    lines_at: impl Fn(f64) -> usize,
 ) -> f64 {
     if target_lines < 2 || entries.is_empty() {
         return maximum;
@@ -1540,20 +1525,6 @@ fn balanced_wrap_width(
     if low >= high - 1e-4 {
         return maximum;
     }
-    let lines_at = |width: f64| {
-        greedy_wrap_ranges(
-            text,
-            entries,
-            breaks,
-            paragraph.clone(),
-            width,
-            list_indent,
-            runs,
-            utf16,
-            style,
-        )
-        .len()
-    };
     if lines_at(low) <= target_lines {
         return low;
     }
@@ -3736,47 +3707,45 @@ impl Fonts {
                     .map(|(p, _)| paragraph.start + p)
                     .collect();
                 let entries: Vec<_> = clusters.into_iter().collect();
+                let insets = [list_indent, style.paragraph_indent.max(0.)];
+                let measure = |index: usize| {
+                    let byte = entries[index].0;
+                    let hanging = text[byte..].chars().next().is_some_and(|ch| matches!(ch, ' ' | '\t'));
+                    (hanging, cluster_tracking(runs, utf16[byte], style))
+                };
+                let can_break = |index| {
+                    let byte = entries.get(index).map_or(paragraph.end, |entry: &(usize, f64)| entry.0);
+                    breaks.contains(&byte)
+                };
                 let greedy = greedy_wrap_ranges(
-                    text,
                     &entries,
-                    &breaks,
                     paragraph.clone(),
                     maximum,
-                    list_indent,
-                    runs,
-                    &utf16,
-                    style,
+                    insets,
+                    &measure,
+                    &can_break,
                 );
                 ranges = if style.wrap_style == "balance"
                     && style.writing_mode != "vertical"
                     && greedy.len() > 1
                 {
-                    let balanced = balanced_wrap_width(
-                        text,
+                    // Width probes revisit the same clusters, styles and break
+                    // positions. Only the floating-point width comparison varies.
+                    let measurements: Vec<_> = (0..entries.len()).map(measure).collect();
+                    let break_positions: Vec<_> = (0..=entries.len()).map(can_break).collect();
+                    let wrap_at = |width| greedy_wrap_ranges(
                         &entries,
-                        &breaks,
                         paragraph.clone(),
-                        maximum,
-                        list_indent,
-                        runs,
-                        &utf16,
-                        style,
-                        greedy.len(),
+                        width,
+                        insets,
+                        |index| measurements[index],
+                        |index| break_positions[index],
                     );
+                    let balanced = balanced_wrap_width(&entries, maximum, greedy.len(), |width| wrap_at(width).len());
                     let balanced_ranges = if (balanced - maximum).abs() <= 1e-4 {
                         greedy.clone()
                     } else {
-                        greedy_wrap_ranges(
-                            text,
-                            &entries,
-                            &breaks,
-                            paragraph.clone(),
-                            balanced,
-                            list_indent,
-                            runs,
-                            &utf16,
-                            style,
-                        )
+                        wrap_at(balanced)
                     };
                     if balanced_ranges.len() > greedy.len() {
                         greedy

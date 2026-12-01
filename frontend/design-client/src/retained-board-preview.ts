@@ -1,5 +1,5 @@
 import type { Bounds, DesignDocument, Matrix } from './model'
-import { intersects, scene, unionBounds } from './geometry'
+import { intersects, scene, sceneRootId, unionBounds } from './geometry'
 import type { CanvasSceneBorrow } from './canvas-scene-snapshots'
 
 /** Only isolated page roots may be lifted out of a completed frame. A crop
@@ -16,7 +16,7 @@ export function retainedBoardPlan(document: DesignDocument, pageId: string, sele
   const rootBounds = new Map<string, Bounds>()
   for (const e of entries) {
     const n = document.nodes[e.id]
-    const rootId = e.ancestors[0] || e.id
+    const rootId = sceneRootId(e)
     const scale = Math.max(Math.hypot(e.matrix[0], e.matrix[1]), Math.hypot(e.matrix[2], e.matrix[3]))
     let maxPad = 0
     for (const s of n.strokes) if (s.visible && s.width * 4 > maxPad) maxPad = s.width * 4

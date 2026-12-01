@@ -4,6 +4,7 @@ import { createDesignAutomation } from './core'
 import { describe, expect, it } from 'vitest'
 import { blank, node, paint, defaultLayout } from '../model'
 import { emptySystem } from '../design-system'
+import { captureImmutable } from '../immutable-document'
 import { componentFixture } from '../component-fixtures'
 import { getDesignContext, checkDesign, contextEntries, safeWebUrl, referenceHash, contextExtensions } from './context'
 
@@ -14,6 +15,20 @@ function fixture() {
   return { document, frame, text }
 }
 describe('bounded design context', () => {
+  it('reads the current page when a snapshot with the same document ID replaces topology', () => {
+    const { document, frame, text } = fixture()
+    const first = captureImmutable(document)!
+    expect(contextEntries(first).entries.map(entry => entry.node.id)).toEqual([frame.id, text.id])
+    expect(contextEntries(first, { nodeIds: [text.id] }).entries[0].parentId).toBe(frame.id)
+
+    frame.children = []
+    document.pages[0].children = [text.id, frame.id]
+    const second = captureImmutable(document)!
+    expect(contextEntries(second).entries.map(entry => entry.node.id)).toEqual([text.id, frame.id])
+    expect(contextEntries(second, { nodeIds: [text.id] }).entries[0].parentId).toBeNull()
+    expect(contextEntries(first, { nodeIds: [text.id] }).entries[0].parentId).toBe(frame.id)
+  })
+
   it('returns real authored layout, text, token aliases and image material references without binary content', () => {
     const { document, frame, text } = fixture()
     document.schemaVersion = 4; document.designSystem = emptySystem()

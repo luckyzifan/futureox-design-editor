@@ -280,15 +280,23 @@ export type SceneEntry = {
   hitBounds?: Bounds
   depth: number
   ancestors: string[]
+  rootId?: string
   locked: boolean
   hidden?: boolean
 }
+
+type SceneLineage = { id: string; parent: SceneLineage | undefined; depth: number; rootId: string }
+
+export function sceneRootId(entry: SceneEntry): string {
+  return entry.rootId ?? entry.ancestors[0] ?? entry.id
+}
+
 export function scene(d: DesignDocument, pageId: string, roots?: ReadonlySet<string>, includeHidden = false): SceneEntry[] {
   d = kernelSpatialDocument(d)
   const result: SceneEntry[] = []
   const page = d.pages.find((p) => p.id === pageId)
   if (!page) return result
-  const visit = (id: string, parent: string, m: Matrix, ancestors: string[], locked: boolean, ancestorHidden = false) => {
+  const visit = (id: string, parent: string, m: Matrix, lineage: SceneLineage | undefined, locked: boolean, ancestorHidden = false) => {
     const n = d.nodes[id]
     if (!n || !n.visible && !includeHidden) return
     const hidden = includeHidden && (ancestorHidden || !n.visible)
@@ -305,6 +313,9 @@ export function scene(d: DesignDocument, pageId: string, roots?: ReadonlySet<str
       ? (n.strokes.some((s) => s.visible) ? Math.max(0, ...n.strokeWeights) : 0)
       : Math.max(0, ...n.strokes.filter((s) => s.visible).map(maximumStrokeWidth))
     const padding = maxStroke * 4 * Math.hypot(wm[0], wm[1], wm[2], wm[3])
+    const depth = lineage?.depth ?? 0
+    const rootId = lineage?.rootId ?? id
+    let ancestorIds: string[] | undefined
     const entry: SceneEntry = {
       hitBounds: {
         x: b.x - padding,
@@ -316,23 +327,33 @@ export function scene(d: DesignDocument, pageId: string, roots?: ReadonlySet<str
       parent,
       matrix: wm,
       bounds: b,
-      depth: ancestors.length,
-      ancestors,
+      depth,
+      rootId,
+      get ancestors() {
+        if (!ancestorIds) {
+          ancestorIds = new Array<string>(depth)
+          let index = depth
+          for (let link = lineage; link; link = link.parent) ancestorIds[--index] = link.id
+        }
+        return ancestorIds
+      },
       locked: locked || n.locked,
       ...(hidden && { hidden: true }),
     }
     result.push(entry)
+    if (!n.children.length) return
+    const childLineage = { id, parent: lineage, depth: depth + 1, rootId }
     const childBounds: Bounds[] = []
     n.children.forEach((c) => {
       const start = result.length
-      visit(c, id, wm, [...ancestors, id], locked || n.locked, hidden)
+      visit(c, id, wm, childLineage, locked || n.locked, hidden)
       if (result.length > start) childBounds.push(result[start].bounds)
     })
-    if (n.kind === 'group' && n.children.length && !hasSketchSmartLayout(d, n)) {
+    if (n.kind === 'group' && !hasSketchSmartLayout(d, n)) {
       if (childBounds.length) entry.bounds = unionBounds(childBounds)
     }
   }
-  page.children.forEach((id) => { if (!roots || roots.has(id)) visit(id, page.id, identity(), [], false) })
+  page.children.forEach((id) => { if (!roots || roots.has(id)) visit(id, page.id, identity(), undefined, false) })
   return result
 }
 /** Read-only topology shared within an immutable snapshot or one operation.
@@ -372,12 +393,20 @@ export function allParents(d: DesignDocument): Map<string, string> {
   return buildParents(d)
 }
 export function worldMatrix(d: DesignDocument, id: string, parents: ParentMap = allParents(d)): Matrix {
-  const n = d.nodes[id]
-  if (!n) return identity()
-  const parent = parents.get(id)
-  return parent && d.nodes[parent]
-    ? multiply(worldMatrix(d, parent, parents), n.transform)
-    : n.transform
+  let node = d.nodes[id]
+  if (!node) return identity()
+  let parent = parents.get(id)
+  if (!parent || !d.nodes[parent]) return node.transform
+  const path: Matrix[] = []
+  while (parent && d.nodes[parent]) {
+    if (path.length === 64) throw new Error('Node hierarchy exceeds maximum depth')
+    path.push(node.transform)
+    node = d.nodes[parent]
+    parent = parents.get(parent)
+  }
+  let world = node.transform
+  for (let i = path.length - 1; i >= 0; i--) world = multiply(world, path[i])
+  return world
 }
 export function preciseHit(n: DesignNode, p: Point, tolerance: number): boolean {
   if (n.vectorGeometry || (n.kind === 'rectangle' && !n.network && Array.isArray(n.strokeWeights))) return kernelHit(n, p, tolerance)
@@ -431,22 +460,39 @@ export class SpatialIndex<T extends Pick<SceneEntry, 'id'|'bounds'|'hitBounds'> 
   constructor(public entries: T[], previous?: SpatialIndex<T>) {
     if (previous) {
       this.cells = new Map(previous.cells)
-      this.large = previous.large.slice()
       const next = new Map(entries.map((entry,i) => { this.ranks.set(entry.id,i); return [entry.id,entry] }))
-      const touched = new Set<string>()
-      const update = (entry:T, add:boolean) => {
-        const range = boundedCellRange(entry.hitBounds || entry.bounds,256)
-        if (!range) { if (add) this.large.push(entry); else this.large = this.large.filter(e => e !== entry); return }
-        for(let x=0;x<range.width;x++)for(let y=0;y<range.height;y++) {
-          const key = `${range.x+x},${range.y+y}`
-          if (!touched.has(key)) { this.cells.set(key,(this.cells.get(key)||[]).slice()); touched.add(key) }
-          const cell = this.cells.get(key)!
-          if(add)cell.push(entry);else {const index=cell.indexOf(entry);if(index>=0)cell.splice(index,1)}
+      const touched = new Map<string, { removed: Set<T>; added: T[] }>()
+      const large = { removed: new Set<T>(), added: [] as T[] }
+      const update = (entry: T, add: boolean) => {
+        const range = boundedCellRange(entry.hitBounds || entry.bounds, 256)
+        if (!range) {
+          if (add) large.added.push(entry)
+          else large.removed.add(entry)
+          return
+        }
+        for (let x = 0; x < range.width; x++) {
+          for (let y = 0; y < range.height; y++) {
+            const key = `${range.x + x},${range.y + y}`
+            let change = touched.get(key)
+            if (!change) {
+              change = { removed: new Set(), added: [] }
+              touched.set(key, change)
+            }
+            if (add) change.added.push(entry)
+            else change.removed.add(entry)
+          }
         }
       }
-      for(const entry of previous.entries)if(next.get(entry.id)!==entry)update(entry,false)
-      for(const entry of entries)if(previous.entries[previous.ranks.get(entry.id)??-1]!==entry)update(entry,true)
-      for(const key of touched)if(!this.cells.get(key)!.length)this.cells.delete(key)
+      for (const entry of previous.entries) if (next.get(entry.id) !== entry) update(entry, false)
+      for (const entry of entries) if (previous.entries[previous.ranks.get(entry.id) ?? -1] !== entry) update(entry, true)
+      for (const [key, { removed, added }] of touched) {
+        const cell = (previous.cells.get(key) || []).filter(entry => !removed.has(entry)).concat(added)
+        if (cell.length) this.cells.set(key, cell)
+        else this.cells.delete(key)
+      }
+      this.large = large.removed.size || large.added.length
+        ? previous.large.filter(entry => !large.removed.has(entry)).concat(large.added)
+        : previous.large
       return
     }
     entries.forEach((e, i) => {

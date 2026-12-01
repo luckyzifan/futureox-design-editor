@@ -70,6 +70,24 @@ function verify(e: Editor, store: CanvasSceneSnapshots, displayed = e.state.doc)
   exact(store.refineOverview(e.state.doc,e.state.page),current.overview)
 }
 
+test('dense incremental spatial buckets match a full rebuild and preserve the old paint order', () => {
+  const entries = Array.from({ length: 1500 }, (_, index) => ({
+    id: String(index),
+    bounds: { x: index % 2, y: 0, width: index % 3 ? 5 : 80_000, height: 5 },
+  }))
+  const previous = new SpatialIndex(entries)
+  const moved = entries.map((entry, index) => index % 5 ? {
+    ...entry, bounds: { ...entry.bounds, x: 256 * (index % 3 + 1) },
+  } : entry).reverse()
+  const updated = new SpatialIndex(moved, previous)
+  const rebuilt = new SpatialIndex(moved)
+  for (const x of [0, 256, 512, 768, 900]) {
+    const area = { x, y: 2, width: 2, height: 2 }
+    expect(updated.query(area)).toEqual(rebuilt.query(area))
+  }
+  expect(previous.query({ x: 1, y: 0, width: 1, height: 1 })).toEqual(entries)
+})
+
 test('same current/displayed/refine snapshot shares one scene and one lazy index', () => {
   const e = makeEditor(fixture().doc), store = new CanvasSceneSnapshots(); store.begin(e,0,e.state.page,true)
   const a = store.currentScene(e.state.doc,e.state.page)
