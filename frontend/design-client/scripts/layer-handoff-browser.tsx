@@ -7,6 +7,7 @@ import { importFig } from '../src/import-fig'
 import { interfacePreference } from '../src/interface-preference'
 import { initializePicking } from '../src/kernel/picking'
 import { Layers } from '../src/Layers'
+import { blank } from '../src/model'
 
 export async function measureLayers() {
   await initializePicking()
@@ -30,7 +31,8 @@ export async function measureLayers() {
   if (marked.size !== 24) throw Error('Fixture requires 24 handoff frames')
   doc.schemaVersion = Math.max(doc.schemaVersion, 37)
   Array.from(marked).forEach((id, i) => { doc.nodes[id].devStatus = i % 2 ? 'completed' : 'ready' })
-  const editor = new Editor(doc)
+  const editor = new Editor(blank())
+  if (!editor.load(doc)) throw Error('Could not open the handoff document')
   const current = pages.find(page => page.children.filter(id => doc.nodes[id].visible).length >= 2)
   if (!current) throw Error('Fixture requires a page with two visible roots')
   if (current.id !== editor.state.page && !editor.switchPage(current.id)) throw Error('Page switch failed')
@@ -66,6 +68,6 @@ export async function measureLayers() {
       }
       modes.push({ devMode, samplesMs })
     }
-    return { nodes: Object.keys(doc.nodes).length, pages: pages.length, marked: marked.size, rows: expected, modes }
+    return { nodes: Object.keys(editor.state.doc.nodes).length, pages: pages.length, marked: marked.size, rows: expected, modes }
   } finally { flushSync(() => root.unmount()); editor.dispose() }
 }
