@@ -38,6 +38,15 @@ node scripts/inventory-publication-assets.mjs
 node --test scripts/opensource-prep.test.mjs
 ```
 
+## 2026-12-01 brush reference review
+
+PR #1521 added six Figma Draw brush reference PNGs, their case list and their
+provenance record. The committed inventory held 393 entries. The scan found
+401. All eight added entries are marked `withhold`. The six image hashes
+match the reference records. The scan with all seven LFS inputs materialized
+found 315 content hash matches and zero mismatches. The three synthetic I/O
+images are the full proposed public set.
+
 ## 2026-11-10 review
 
 The scan on this checkout reports 385 files. `public/fidelity` is still 349

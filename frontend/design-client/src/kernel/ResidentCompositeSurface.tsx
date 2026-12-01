@@ -373,8 +373,11 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
         deferredPanBacking.current = false
         if (clearSignature) lastFrameSignature.current = ''
       }
+      const interactionDocument = moved && moving === interaction.current
+        ? interaction.current?.displayedDocument
+        : undefined
       let presentationId: string | undefined
-      try { presentationId = presentation.current.stage(p.presentation ? { ...p.presentation, gpuOverlay: !!overlay, gpuOverlayIdentity: overlay ? scopedOverlay?.uiIdentity : undefined,
+      try { presentationId = presentation.current.stage(p.presentation ? { ...p.presentation, ...(interactionDocument ? { interactionDocument } : {}), gpuOverlay: !!overlay, gpuOverlayIdentity: overlay ? scopedOverlay?.uiIdentity : undefined,
         gpuSelectionIdentity: overlay?.selection ? scopedOverlay?.selectionIdentity : undefined,
         gpuOverlayCapture: overlay ? capturedOverlay?.cohort : undefined } : null) }
       catch (error) { p.onFailure(String(error)); return }

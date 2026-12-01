@@ -55,6 +55,8 @@ export type PresentedFrame = ExactPresentation & {
   gpuOverlayIdentity?: string
   gpuOverlayCapture?: OverlayCaptureCohort
   document: DesignDocument
+  /** Live interaction capture document currently composited over the base frame. */
+  interactionDocument?: DesignDocument
   managed: boolean
   computeBackend?: BackendPreference
   /** Same-contract camera reprojection or partial refinement; never a

@@ -72,7 +72,7 @@ import { FrozenResidentOverlayPoses, resolveResidentOverlayFrame, stickyPresente
 import { ClippedPhaseReplay } from './gpu/clipped-phase-replay'
 import { expandBitmapRotationPatch, interactionPatchTransforms, isBitmapPoseLayer, isBitmapTranslationPatch, isInnerShadowFill, isInnerShadowPosePatch, isProgressiveBlurEditPatch } from './interaction-patch-transforms'
 import { capturePoseOrigins, residentPoseShift } from './gpu/resident-pose-origin'
-import { MotionAffineQuietWindow, motionAffineEligible } from './motion-affine-preview'
+import { affineContentRoot, MotionAffineQuietWindow, motionAffineEligible } from './motion-affine-preview'
 import { tilePrepareViewport, localDisplayPrepareScope, tileLocalPrepareViewport } from './tile-prepare-viewport'
 import { compiledFilterColumnSupport, FilterTileOrder, validTileFillPriorities } from './filter-tile-order'
 import { GPU_PRIORITY_BURST, RenderWorkQueue } from './render-work-queue'
@@ -423,7 +423,7 @@ type PoseSession={pageId:string;retainedBoardStandby?:boolean;capturedRelease?:C
   /** Transforms of the last motion-affine-preview pose. While set, incoming
    * main-thread display frames are reprojected with the same content affine so
    * a React repaint cannot snap the cached texture back to its base pose. */
-  affinePreview?:Record<string,Matrix>}
+  affineContentRoot?:string;affinePreview?:Record<string,Matrix>}
 let poseSession:PoseSession|undefined,pendingPose:ResidentPose|undefined,poseQueued=false
 let recentClippedPhases: {
   phase: ClippedPhaseReplay; document: DesignDocument; pageId: string; contract: string;
@@ -3382,6 +3382,8 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                   renderOptions.rasterProfile === 'analytic' && interactionNative === true &&
                   !interactionAffine && !interactionLocalFootprint && interactionSelection?.length === 1
                 poseSession={pageId:renderOptions.pageId,canvasOwner,controller:new AbortController(),slot,document:laneState.interactionDocument,baseDocument:laneState.interactionDocument,origins,clippedBoard,
+                affineContentRoot: MOTION_AFFINE_PREVIEW && interactionNative && interactionAffine
+                  ? affineContentRoot(laneState.interactionDocument, renderOptions.pageId, interactionSelection ?? []) : undefined,
                 retainedBoardStandby:interactionRetainedBoardStandby === true,
                 baseFill:interactionBaseFill,softEffectPreview,scene:scene!,native:interactionNative===true,affine:interactionAffine===true,window:interactionWindow,fixedWindow:interactionWindowFixed===true,options,terminalOptions,stopped:false,
                 patch:interactionNative||import.meta.env.VITE_DESIGN_POSE_PATCHES!=='0'?TranslationPatchSession.create(scene!,laneState.interactionDocument,interactionSelection||[],interactionNative===true)||undefined:undefined}
