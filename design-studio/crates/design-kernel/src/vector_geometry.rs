@@ -367,31 +367,45 @@ impl VectorGeometry {
     /// No command is flattened or rounded. Independent fill/stroke topology must
     /// remain in its original representation instead of fabricating editable faces.
     pub fn network(&self, limit: usize) -> Result<Network, String> {
+        self.shared_network(limit)?
+            .ok_or_else(|| "Independent fill geometry requires its own source editing session".into())
+    }
+
+    pub(crate) fn shared_network(&self, limit: usize) -> Result<Option<Network>, String> {
         self.validate()?;
         let curves = self.stroke.as_ref().unwrap_or(&self.fill);
         let (network, closed) = Self::curves_to_network(curves, &self.fill_rule, limit)?;
-        if self.fill != closed {
-            return Err("Independent fill geometry requires its own source editing session".into());
+        Ok((self.fill == closed).then_some(network))
+    }
+
+    /// Project onto the primary authored contours for formats with one path.
+    /// A caller with separate painted fills and strokes must preserve both.
+    pub fn export_network(&self, limit: usize) -> Result<Network, String> {
+        if let Some(network) = self.shared_network(limit)? {
+            return Ok(network);
+        }
+        self.sketch_contour_network(self.fill.is_empty(), limit)
+    }
+
+    /// Sketch uses one native shape path per painted contour set. The caller
+    /// selects the corresponding authored curves when exporting FIG artwork.
+    pub(crate) fn sketch_contour_network(&self, stroke: bool, limit: usize) -> Result<Network, String> {
+        let curves = if stroke {
+            self.stroke.as_ref().unwrap_or(&self.fill)
+        } else {
+            &self.fill
+        };
+        let (mut network, _) = Self::curves_to_network(curves, &self.fill_rule, limit)?;
+        if !stroke {
+            // FIG fill outlines can close with two identical straight lines
+            // back to their starting vertex. The self-edge encloses no area.
+            network.edges.retain(|edge| {
+                edge.from != edge.to || edge.c1.is_some() || edge.c2.is_some()
+            });
         }
         Ok(network)
     }
 
-    /// Compatibility format export (e.g. `.fig` → `.sketch`): uses exact `network()`
-    /// when fill/stroke share one topology, and falls back to the primary authored
-    /// fill (or stroke) contours when a Figma vector carries independent fill geometry.
-    pub fn export_network(&self, limit: usize) -> Result<Network, String> {
-        self.validate()?;
-        if let Ok(network) = self.network(limit) {
-            return Ok(network);
-        }
-        let curves = if !self.fill.is_empty() {
-            &self.fill
-        } else {
-            self.stroke.as_deref().unwrap_or(&self.fill)
-        };
-        let (network, _) = Self::curves_to_network(curves, &self.fill_rule, limit)?;
-        Ok(network)
-    }
 }
 
 /// Exact immutable geometry identity. Hashing is only an index; comparison

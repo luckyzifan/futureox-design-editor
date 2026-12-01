@@ -109,3 +109,64 @@ fn baked_export_propagates_container_scale_losslessly(){
  assert!((holder.transform.0[4]-100.).abs()<1e-6,"holder x {}",holder.transform.0[4]);
  assert!((holder.transform.0[5]-50.).abs()<1e-6,"holder y {}",holder.transform.0[5]);
 }
+
+#[test]
+fn fig_compatible_export_keeps_a_separate_painted_stroke_on_its_own_path() {
+    use futureox_design_kernel::{Engine, RenderOptions, scene::Document};
+    let mut doc: Document = serde_json::from_value(json!({
+        "schemaVersion":16, "id":"path-test", "name":"Independent paths",
+        "pages":[{"id":"p","name":"Page","children":["r"],"background":"#ffffff"}],
+        "nodes":{"r":{"id":"r","name":"Stroked","kind":"vector","transform":[1,0,0,1,4,4],"width":40,"height":40,
+            "fills":[{"id":"f","kind":"solid","color":"#00ff00"}],
+            "strokes":[{"id":"s","width":4,"align":"center","paint":{"id":"sp","kind":"solid","color":"#ff0000"}}],
+            "vectorGeometry":{"fillRule":"nonzero","fill":[{"move":[0,0]},{"line":[40,0]},{"line":[40,40]},{"line":[0,40]},"close"],
+                "stroke":[{"move":[5,20]},{"line":[35,20]}]}}}
+    })).unwrap();
+    let draw = |doc: &Document| {
+        let options: RenderOptions = serde_json::from_value(json!({
+            "pageId":doc.pages[0].id,"width":48,"height":48,"view":{"x":0,"y":0,"zoom":1}
+        })).unwrap();
+        let mut engine = Engine::new();
+        engine.load_document(&serde_json::to_string(doc).unwrap()).unwrap();
+        engine.render(&options).unwrap()
+    };
+    assert!(interop::export_sketch(&doc).is_err());
+    doc.design_system.get_or_insert_with(Default::default).sketch_containers
+        .insert("figDocument".into(), json!({"source":"figma"}));
+    let before = draw(&doc);
+    let exported = interop::export_sketch(&doc).unwrap();
+    let reopened = interop::import_sketch_report(&exported).unwrap().document;
+    let after = draw(&reopened);
+    for (x, y, expected) in [(24, 24, [255,0,0,255]), (24, 5, [0,255,0,255])] {
+        let at = 4 * (y * 48 + x);
+        assert_eq!(&before[at..at+4], &expected);
+        assert_eq!(&after[at..at+4], &expected);
+    }
+    assert_eq!(after, before);
+
+    // Group opacity applies after the two paths composite, as on the vector.
+    doc.nodes.get_mut("r").unwrap().opacity = 0.25;
+    let exported = interop::export_sketch(&doc).unwrap();
+    let reopened = interop::import_sketch_report(&exported).unwrap().document;
+    assert_eq!(draw(&doc), draw(&reopened));
+
+    // An inside border is clipped to the original fill, not the independent
+    // centerline's own closed area. Outside alignment requires an inverse mask.
+    doc.nodes.get_mut("r").unwrap().strokes[0].align = "inside".into();
+    let exported = interop::export_sketch(&doc).unwrap();
+    let reopened = interop::import_sketch_report(&exported).unwrap().document;
+    assert_eq!(draw(&doc), draw(&reopened));
+    doc.nodes.get_mut("r").unwrap().strokes[0].align = "outside".into();
+    assert!(interop::export_sketch(&doc).is_err());
+    doc.nodes.get_mut("r").unwrap().strokes[0].align = "center".into();
+
+    // A stroke-only FIG layer must choose the stroke contour even when the
+    // source also carries an unpainted closed fill contour.
+    doc.nodes.get_mut("r").unwrap().fills.clear();
+    for alignment in ["center", "inside"] {
+        doc.nodes.get_mut("r").unwrap().strokes[0].align = alignment.into();
+        let exported = interop::export_sketch(&doc).unwrap();
+        let reopened = interop::import_sketch_report(&exported).unwrap().document;
+        assert_eq!(draw(&doc), draw(&reopened));
+    }
+}
