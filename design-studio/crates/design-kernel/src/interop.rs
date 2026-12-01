@@ -7570,6 +7570,13 @@ fn sketch_placement(node: &Node) -> Option<([f64; 4], f64, [bool; 2])> {
     crate::sketch::geometry::frame_placement(node.transform, node.width, node.height)
 }
 
+fn required_sketch_placement(node: &Node) -> Result<([f64; 4], f64, [bool; 2])> {
+    sketch_placement(node).ok_or_else(|| Error::Unsupported(format!(
+        "Sketch export cannot represent scaled or sheared affine placement on layer `{}` without changing editable geometry; use the native document format",
+        node.id
+    )))
+}
+
 fn export_layer(doc: &Document, id: &str, images: &mut ExportedImages) -> Result<Value> {
     export_layer_impl(doc, id, images, true)
 }
@@ -7742,19 +7749,12 @@ fn export_layer_impl(
         if n.fixed_to_viewport == Some(true) {
             layer.insert("isFixedToViewport".into(), json!(true));
         }
-        layer.insert("rotation".into(), json!(0));
+        let (frame, rotation, flip) = required_sketch_placement(n)?;
+        layer.insert("frame".into(), json!({"_class":"rect", "x":frame[0], "y":frame[1], "width":frame[2], "height":frame[3]}));
+        layer.insert("rotation".into(), json!(rotation));
+        layer.insert("isFlippedHorizontal".into(), json!(flip[0]));
+        layer.insert("isFlippedVertical".into(), json!(flip[1]));
         let t = n.transform.0;
-        layer.insert(
-            "frame".into(),
-            json!({"_class": "rect", "x": t[4], "y": t[5],
-                    "width": n.width, "height": n.height}),
-        );
-        if let Some((frame, rotation, flip)) = sketch_placement(n) {
-            layer.insert("frame".into(), json!({"_class":"rect", "x":frame[0], "y":frame[1], "width":frame[2], "height":frame[3]}));
-            layer.insert("rotation".into(), json!(rotation));
-            layer.insert("isFlippedHorizontal".into(), json!(flip[0]));
-            layer.insert("isFlippedVertical".into(), json!(flip[1]));
-        }
         if let Some(source) = n
             .bindings
             .get("sketchSourceTransform")
@@ -9065,12 +9065,24 @@ fn export_layer_impl(
                 pending_user_prototype = Some(serde_json::to_value(events).unwrap_or(Value::Null));
             }
         }
-        // A resolved responsive instance displays derived children from the
-        // master. The native instance record references that master by ID.
+        // A native symbol record cannot recreate separately authored slot
+        // content from its master and overrides. A userInfo ID alone is not
+        // the slot subtree, even when every assigned layer has a rigid pose.
+        if descendants && n.instance.as_ref().is_some_and(|instance| !instance.slot_contents.is_empty()) {
+            return Err(Error::Unsupported(format!(
+                "Sketch export cannot preserve assigned component slots on instance `{}`; save the native FD document",
+                n.id
+            )));
+        }
+        // Sketch reconstructs a symbol's generated layers from its master and
+        // overrides, including the scale used to display a resized instance.
+        let references_native_master = n.instance.as_ref().is_some_and(|instance| instance.slot_contents.is_empty())
+            && sketch_binding(doc, n, "instanceOf").is_some();
         let mut children: Vec<Value> = n
             .children
             .iter()
-            .filter(|_| descendants && !responsive_sketch_instance)
+            .filter(|id| descendants && !responsive_sketch_instance && !(references_native_master
+                && doc.nodes.get(id).is_some_and(|child| child.instance_origin.is_some())))
             .map(|c| export_layer(doc, c, images))
             .collect::<Result<Vec<_>>>()?;
         if class == "shapeGroup"
@@ -9962,13 +9974,10 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
         )));
     }
     settings.validate().map_err(Error::InvalidDocument)?;
-    for node in doc.nodes.values() {
-        if sketch_placement(node).is_none() {
-            return Err(Error::Unsupported(format!(
-                "Sketch export cannot represent scaled or sheared affine placement on layer `{}` without changing editable geometry; use the native document format",
-                node.id
-            )));
-        }
+    // A symbol can omit generated display children. Authored placements,
+    // including content assigned to a slot inside a symbol, keep their guard.
+    for node in doc.nodes.values().filter(|node| node.instance_origin.is_none()) {
+        required_sketch_placement(node)?;
     }
     let mut images = ExportedImages {
         font_weight_axes: BTreeMap::new(),
