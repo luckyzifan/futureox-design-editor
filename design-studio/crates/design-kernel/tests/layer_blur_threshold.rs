@@ -138,13 +138,13 @@ fn issue_282_frozen_layer_blur_references_do_not_regress() {
         (
             "frontend/design-client/public/fidelity/blur-threshold-2026-10-08/cases.json",
             "BlurThreshold-0p333-2x",
-            174,
-            2,
+            169,
+            1,
         ),
         (
             "frontend/design-client/public/fidelity/blur-threshold-2026-10-08/cases.json",
             "BlurThreshold-0p499-2x",
-            318,
+            316,
             1,
         ),
         (
@@ -162,13 +162,13 @@ fn issue_282_frozen_layer_blur_references_do_not_regress() {
         (
             "frontend/design-client/public/fidelity/blur-threshold-2026-10-08/cases.json",
             "BlurThreshold-0p249-4x",
-            529,
+            483,
             1,
         ),
         (
             "frontend/design-client/public/fidelity/blur-threshold-2026-10-08/cases.json",
             "BlurThreshold-0p25-4x",
-            749,
+            705,
             1,
         ),
         (

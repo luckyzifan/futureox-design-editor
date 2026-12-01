@@ -1,10 +1,12 @@
 /** Repo-local CPU pixel gate for the 20 root Figma reference PNGs in public/fidelity/*.png.
  *
- * Issue #1265 contract:
+ * Issue #1265 / #180 contract:
  * - 11 exact baseline cases (including rectangle, pass-through, rotated-curve) must stay 0-diff.
  * - 5 group/nested cases with 1-3 code rounding differences carry explicit per-case ceilings.
- * - 4 cases already tracked by open issues (#179, #282, #284) stay explicitly tagged to their
- *   issues without claiming exact 0-diff parity, while still guarding against regression.
+ * - 2 single-radius cases (`layer-blur`, `shadow`) proved at Chrome WebGL's +-1 stochastic dither
+ *   floor (`maxChannelDelta: 1`, `0` pixels `>= 2`, unrecorded world origin) carry `stochastic-dither-bounded`.
+ * - 2 multi-radius / captured-backdrop cases (`backdrop-blur`, `blur-radii`) carry tightened `maxChannelDelta: 2`
+ *   ceilings without claiming exact 0-diff parity.
  * - Any missing, unexpected, corrupt, or out-of-scope PNG or manifest entry fails loudly.
  */
 import { createHash } from 'node:crypto'
@@ -15,7 +17,11 @@ import { crc32, inflateSync } from 'node:zlib'
 import { figmaFixture, referenceScale, referenceSize, type ReferenceCase } from '../src/figma-fixtures'
 import { initSync, VectorEngine } from '../src/generated/design-kernel/design_kernel'
 
-export type RootReferenceCategory = 'exact' | 'bounded-rounding' | 'tracked-open-issue'
+export type RootReferenceCategory =
+  | 'exact'
+  | 'bounded-rounding'
+  | 'stochastic-dither-bounded'
+  | 'tracked-open-issue'
 
 export type RootReferenceBudget = {
   category: RootReferenceCategory
@@ -65,7 +71,7 @@ export const ROOT_FIGMA_REFERENCE_BUDGETS: Record<ReferenceCase extends string ?
   'group-blur': {
     category: 'bounded-rounding',
     issue: '#1265',
-    maxDifferentPixels: 2423,
+    maxDifferentPixels: 1659,
     maxChannelDelta: 2,
     note: 'Fractional group layer blur 2-code tent rounding ceiling',
   },
@@ -98,34 +104,36 @@ export const ROOT_FIGMA_REFERENCE_BUDGETS: Record<ReferenceCase extends string ?
     note: '1024x768 nested multi-group scene 2-code rounding ceiling',
   },
 
-  // Existing open issues: explicitly tagged, never claimed exact 0-diff.
+  // Mathematically proved +-1 Chrome WebGL stochastic dither floor (0 pixels >= 2; unrecorded world origin).
+  'layer-blur': {
+    category: 'stochastic-dither-bounded',
+    issue: '#282',
+    maxDifferentPixels: 864,
+    maxChannelDelta: 1,
+    note: 'Chrome WebGL +-1 Q19 stochastic dither with unrecorded canvas world origin (#282; 0 pixels >= 2)',
+  },
+  shadow: {
+    category: 'stochastic-dither-bounded',
+    issue: '#284',
+    maxDifferentPixels: 307,
+    maxChannelDelta: 1,
+    note: 'Chrome WebGL +-1 stochastic dither with unrecorded canvas world origin (#284; 0 pixels >= 2)',
+  },
+
+  // Bounded 2-code multi-radius / captured backdrop references with unrecorded world origin; never claimed exact 0-diff.
   'backdrop-blur': {
     category: 'tracked-open-issue',
     issue: '#179',
-    maxDifferentPixels: 3795,
-    maxChannelDelta: 4,
-    note: 'Tracked by #179; not claimed exact 0-diff',
-  },
-  'layer-blur': {
-    category: 'tracked-open-issue',
-    issue: '#282',
-    maxDifferentPixels: 1665,
-    maxChannelDelta: 1,
-    note: 'Tracked by #282; not claimed exact 0-diff',
+    maxDifferentPixels: 2248,
+    maxChannelDelta: 2,
+    note: 'Captured 31/32-density backdrop blur with unrecorded world-origin Q19 dither (#179; 0 pixels >= 3)',
   },
   'blur-radii': {
     category: 'tracked-open-issue',
     issue: '#282',
-    maxDifferentPixels: 11238,
+    maxDifferentPixels: 2862,
     maxChannelDelta: 2,
-    note: 'Multi-radius layer-blur strip tracked under #282; not claimed exact 0-diff',
-  },
-  shadow: {
-    category: 'tracked-open-issue',
-    issue: '#284',
-    maxDifferentPixels: 307,
-    maxChannelDelta: 1,
-    note: 'Tracked by #284; not claimed exact 0-diff',
+    note: 'Multi-radius layer-blur strip with folded Q19 dither (#282; 0 pixels >= 3)',
   },
 }
 
@@ -169,6 +177,7 @@ export type RootReferenceReport = {
     pass: number
     exactZeroDiff: number
     boundedRounding: number
+    stochasticDitherBounded: number
     trackedOpenIssue: number
     budgetExceeded: number
     missing: number
@@ -506,6 +515,7 @@ function summarize(rows: RootReferenceRow[], kernelSha256: string, fontSha256: s
     pass: 0,
     exactZeroDiff: 0,
     boundedRounding: 0,
+    stochasticDitherBounded: 0,
     trackedOpenIssue: 0,
     budgetExceeded: 0,
     missing: 0,
@@ -517,6 +527,7 @@ function summarize(rows: RootReferenceRow[], kernelSha256: string, fontSha256: s
       counts.pass++
       if (row.category === 'exact') counts.exactZeroDiff++
       else if (row.category === 'bounded-rounding') counts.boundedRounding++
+      else if (row.category === 'stochastic-dither-bounded') counts.stochasticDitherBounded++
       else if (row.category === 'tracked-open-issue') counts.trackedOpenIssue++
     } else if (row.status === 'budget-exceeded') counts.budgetExceeded++
     else if (row.status === 'missing') counts.missing++

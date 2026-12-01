@@ -925,3 +925,396 @@ impl TilePlan {
         })
     }
 }
+
+fn extend_down_edges(surface: &mut ByteSurface, side: usize, rect: Rect) {
+    if rect.empty() {
+        return;
+    }
+    let x0 = (rect.x as usize).min(side - 1);
+    let x1 = ((rect.right() - 1).max(0) as usize).min(side - 1);
+    let y0 = (rect.y as usize).min(side - 1);
+    let y1 = ((rect.bottom() - 1).max(0) as usize).min(side - 1);
+    for y in y0..=y1 {
+        let row = y * side;
+        let left = surface.pixels[row + x0];
+        let right = surface.pixels[row + x1];
+        surface.pixels[row..row + x0].fill(left);
+        surface.pixels[row + x1 + 1..row + side].fill(right);
+    }
+    for y in 0..y0 {
+        surface.pixels.copy_within(y0 * side..(y0 + 1) * side, y * side);
+    }
+    for y in (y1 + 1)..side {
+        surface.pixels.copy_within(y1 * side..(y1 + 1) * side, y * side);
+    }
+}
+
+pub(crate) fn backdrop_blur_supported(
+    doc: &Document,
+    node: &Node,
+    matrix: Transform,
+    effect: &Effect,
+) -> bool {
+    if doc.color_management.is_some()
+        || effect.kind != "background-blur"
+        || effect.sketch_backdrop
+        || effect.sketch_ramp().is_some()
+        || effect.gradient_blur.is_some()
+        || effect.color_controls.is_some()
+        || effect.backdrop_radius() <= 0.
+        || node.kind != "rectangle"
+        || node.network.is_some()
+        || node.derived_path.is_some()
+        || node.radii != [0.; 4]
+        || node.smoothing != 0.
+        || node.opacity != 1.
+        || node.mask
+        || node.composite_blend() != "normal"
+        || !node.children.is_empty()
+        || node.effects.iter().filter(|e| e.visible).count() != 1
+        || node.strokes.iter().any(|p| p.visible && p.width > 0.)
+        || !axis_aligned(node.transform)
+        || !axis_aligned(matrix)
+    {
+        return false;
+    }
+    let Some((parent, node_pos)) = doc.nodes.values().find_map(|p| {
+        p.render_children()
+            .iter()
+            .position(|cid| cid == &node.id)
+            .map(|idx| (p, idx))
+    }) else {
+        return false;
+    };
+    if !plain_rect(parent)
+        || !parent.clip
+        || opaque_colour(parent).is_none()
+        || !doc
+            .pages
+            .iter()
+            .any(|p| p.children.as_slice() == [parent.id.as_str()])
+        || doc.mask_child(parent).is_some()
+        || !axis_aligned(parent.transform)
+    {
+        return false;
+    }
+    for cid in parent.render_children().iter().take(node_pos) {
+        let Some(child) = doc.nodes.get(cid) else {
+            return false;
+        };
+        if !child.visible || child.opacity <= 0. {
+            continue;
+        }
+        if !plain_rect(child)
+            || !child.children.is_empty()
+            || !axis_aligned(child.transform)
+            || opaque_colour(child).is_none()
+        {
+            return false;
+        }
+    }
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_backdrop_blur_captured_planes(
+    layers: &mut [Surface; 4],
+    backdrop_inputs: &[Surface; 4],
+    fill: &crate::raster::SampleMasks,
+    anchor: [i32; 2],
+    lens_bounds: [f64; 4],
+    radius: f32,
+    scale: f32,
+    viewport: Rect,
+    software: bool,
+) -> Result<usize, String> {
+    if software {
+        render_backdrop_blur_captured_impl::<true>(
+            layers,
+            backdrop_inputs,
+            fill,
+            anchor,
+            lens_bounds,
+            radius,
+            scale,
+            viewport,
+        )
+    } else {
+        render_backdrop_blur_captured_impl::<false>(
+            layers,
+            backdrop_inputs,
+            fill,
+            anchor,
+            lens_bounds,
+            radius,
+            scale,
+            viewport,
+        )
+    }
+}
+
+fn sample_byte_surface(
+    pixels: &[[u8; 4]],
+    side: usize,
+    p: [f32; 2],
+    normal: &[f32; 4081],
+) -> Pixel {
+    let q = p.map(|v| v - 0.5);
+    let base = q.map(|v| v.floor() as i32);
+    let wx = crate::figma_sampling::fraction_q8(q[0] - q[0].floor());
+    let wy = crate::figma_sampling::fraction_q8(q[1] - q[1].floor());
+    let at = |dx: i32, dy: i32| {
+        let sx = (base[0] + dx).clamp(0, side as i32 - 1) as usize;
+        let sy = (base[1] + dy).clamp(0, side as i32 - 1) as usize;
+        pixels[sy * side + sx]
+    };
+    let _ = normal;
+    Pixel(crate::figma_sampling::sample_q8(
+        [at(0, 0), at(1, 0), at(0, 1), at(1, 1)],
+        wx,
+        wy,
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_backdrop_blur_captured_impl<const SOFTWARE: bool>(
+    layers: &mut [Surface; 4],
+    backdrop_inputs: &[Surface; 4],
+    fill: &crate::raster::SampleMasks,
+    anchor: [i32; 2],
+    lens_bounds: [f64; 4],
+    radius: f32,
+    scale: f32,
+    viewport: Rect,
+) -> Result<usize, String> {
+    let side = 512usize;
+    let out_rect = layers[0].rect;
+    let lens_rect = Rect::new(
+        lens_bounds[0].floor() as i32,
+        lens_bounds[1].floor() as i32,
+        (lens_bounds[2].ceil() - lens_bounds[0].floor()).max(0.) as u32,
+        (lens_bounds[3].ceil() - lens_bounds[1].floor()).max(0.) as u32,
+    );
+    let active = out_rect.intersect(viewport).intersect(lens_rect);
+    if active.empty() || backdrop_inputs.iter().any(|s| s.rect.empty()) {
+        return Ok(0);
+    }
+    let clamp_axis = |lo_b: f64, hi_b: f64, j: f32| -> (f32, f32) {
+        let lo = (lo_b.floor() as f32 + 0.5).max(lo_b as f32 + j + 0.5);
+        let hi = (hi_b.ceil() as f32 - 0.5).min(hi_b as f32 + j - 0.5);
+        if lo <= hi {
+            (lo, hi)
+        } else {
+            let mid = ((lo_b + hi_b) * 0.5) as f32;
+            (mid, mid)
+        }
+    };
+    let mut tile_reads = 0usize;
+    for ty in (active.y - anchor[1]).div_euclid(EXPORT_TILE_PIXELS)
+        ..=(active.bottom() - 1 - anchor[1]).div_euclid(EXPORT_TILE_PIXELS)
+    {
+        for tx in (active.x - anchor[0]).div_euclid(EXPORT_TILE_PIXELS)
+            ..=(active.right() - 1 - anchor[0]).div_euclid(EXPORT_TILE_PIXELS)
+        {
+            crate::render_cancellation::checkpoint()?;
+            let origin = [
+                anchor[0] + tx * EXPORT_TILE_PIXELS,
+                anchor[1] + ty * EXPORT_TILE_PIXELS,
+            ];
+            let region = Rect::new(origin[0], origin[1], 512, 512).intersect(active);
+            if region.empty() {
+                continue;
+            }
+            let rect = [
+                ((lens_bounds[0] - f64::from(origin[0])) / 512.).clamp(0., 1.) as f32,
+                ((lens_bounds[1] - f64::from(origin[1])) / 512.).clamp(0., 1.) as f32,
+                ((lens_bounds[2] - f64::from(origin[0])) / 512.).clamp(0., 1.) as f32,
+                ((lens_bounds[3] - f64::from(origin[1])) / 512.).clamp(0., 1.) as f32,
+            ];
+            if rect[0] >= rect[2] || rect[1] >= rect[3] {
+                continue;
+            }
+            let col_scale = scale / 512.;
+            let supp = radius * col_scale;
+            let plan = compile(CaptureInput {
+                normalized_support: supp,
+                normalized_blur: supp,
+                target_pixels: 512,
+                source_pixels: 1024,
+                divisor: 1,
+                transform: [col_scale, 0., 0., 0., col_scale, 0.],
+                bounds: rect,
+            })
+            .map_err(|e| e.to_string())?;
+            let tile_plan = TilePlan {
+                side: 512,
+                origin,
+                density: plan.density,
+                kernel_count: (plan.kernel_count * 0.5).min(32.),
+                bounds: plan.expanded_bounds,
+                primitives: Vec::new(),
+            };
+            if tile_plan.kernel_count <= 0. || !(1. / tile_plan.kernel_count).is_finite() {
+                continue;
+            }
+            let filter = tile_plan.filter_plan()?;
+            if filter.down_rect.empty() {
+                continue;
+            }
+            let _normal_allocation = layers[0].reserve_scratch::<f32>(4081)?;
+            let normal: [f32; 4081] =
+                std::array::from_fn(|q| crate::figma_sampling::normalize_q4(q as u32));
+            let coord_count = filter.down_rect.w as usize + filter.down_rect.h as usize;
+            let _coord_allocation = layers[0].reserve_scratch::<f32>(coord_count)?;
+            let mut dev_coords = Vec::with_capacity(coord_count);
+            for (axis, start, len) in [
+                (0, filter.down_rect.x, filter.down_rect.w),
+                (1, filter.down_rect.y, filter.down_rect.h),
+            ] {
+                for p in start..start + len as i32 {
+                    let distance = (p as f32 + 0.5) - filter.origin[axis];
+                    let uv_cap =
+                        distance.mul_add(filter.gradient[axis], filter.source_origin[axis]);
+                    let uv_fb = (uv_cap - 0.5) / plan.density + 0.5;
+                    dev_coords.push(origin[axis] as f32 + uv_fb * 512.);
+                }
+            }
+            let (dev_xs, dev_ys) = dev_coords.split_at(filter.down_rect.w as usize);
+            let program = AxisProgram::new(&layers[0], side, tile_plan.kernel_count)?;
+            let mut filtered_planes = Vec::with_capacity(4);
+            for sample in 0..4 {
+                tile_reads += 1;
+                let (sx, sy) = SAMPLE_OFFSETS[sample];
+                let jx = (0.5 - sx) as f32;
+                let jy = (0.5 - sy) as f32;
+                let (lo_x, hi_x) = clamp_axis(lens_bounds[0], lens_bounds[2], jx);
+                let (lo_y, hi_y) = clamp_axis(lens_bounds[1], lens_bounds[3], jy);
+                let backdrop_input = &backdrop_inputs[sample];
+                let srect = backdrop_input.rect;
+                let mut down = ByteSurface::new(&layers[0], side * side)?;
+                for (row, &dev_y) in dev_ys.iter().enumerate() {
+                    let y = filter.down_rect.y as usize + row;
+                    let py = (dev_y + jy).clamp(lo_y, hi_y);
+                    let qy = py - 0.5;
+                    let by = qy.floor() as i32;
+                    let wy = crate::figma_sampling::fraction_q8(qy - qy.floor());
+                    for (col, &dev_x) in dev_xs.iter().enumerate() {
+                        let x = filter.down_rect.x as usize + col;
+                        let px = (dev_x + jx).clamp(lo_x, hi_x);
+                        let qx = px - 0.5;
+                        let bx = qx.floor() as i32;
+                        let wx = crate::figma_sampling::fraction_q8(qx - qx.floor());
+                        let read_byte = |dx: i32, dy: i32| {
+                            let sx_i = (bx + dx).clamp(srect.x, srect.right() - 1);
+                            let sy_i = (by + dy).clamp(srect.y, srect.bottom() - 1);
+                            backdrop_input
+                                .at(sx_i, sy_i)
+                                .0
+                                .map(|v| (v.clamp(0., 1.) * 255.).round_ties_even() as u8)
+                        };
+                        let pixels = [
+                            read_byte(0, 0),
+                            read_byte(1, 0),
+                            read_byte(0, 1),
+                            read_byte(1, 1),
+                        ];
+                        down.pixels[y * side + x] = if SOFTWARE {
+                            crate::software_raster::sample_bytes(pixels, wx, wy)
+                        } else {
+                            let weights = [
+                                (256 - wx) * (256 - wy),
+                                wx * (256 - wy),
+                                (256 - wx) * wy,
+                                wx * wy,
+                            ];
+                            std::array::from_fn(|c| {
+                                let numerator: u32 =
+                                    (0..4).map(|i| u32::from(pixels[i][c]) * weights[i]).sum();
+                                crate::figma_sampling::encode_unorm8(
+                                    normal[((numerator + 2048) >> 12) as usize],
+                                )
+                            })
+                        };
+                    }
+                }
+                extend_down_edges(&mut down, side, filter.down_rect);
+                let mut horizontal = ByteSurface::new(&layers[0], side * side)?;
+                filter_axis::<SOFTWARE>(
+                    &down,
+                    side,
+                    &program,
+                    &normal,
+                    0,
+                    filter.blur_rect,
+                    |i, pixel| horizontal.pixels[i] = pixel,
+                );
+                drop(down);
+                extend_down_edges(&mut horizontal, side, filter.blur_rect);
+                let mut vertical = ByteSurface::new(&layers[0], side * side)?;
+                filter_axis::<SOFTWARE>(
+                    &horizontal,
+                    side,
+                    &program,
+                    &normal,
+                    1,
+                    filter.blur_rect,
+                    |i, pixel| vertical.pixels[i] = pixel,
+                );
+                drop(horizontal);
+                extend_down_edges(&mut vertical, side, filter.blur_rect);
+                filtered_planes.push(vertical);
+            }
+            drop(dev_coords);
+            drop(_coord_allocation);
+            drop(program);
+            for y in region.y..region.bottom() {
+                crate::render_cancellation::checkpoint()?;
+                let cy = f64::from(y) + 0.5;
+                let inside_y = cy >= lens_bounds[1] && cy <= lens_bounds[3];
+                for x in region.x..region.right() {
+                    let cx = f64::from(x) + 0.5;
+                    let inside = inside_y && cx >= lens_bounds[0] && cx <= lens_bounds[2];
+                    let coord = tile_plan.coordinate([x as f32 + 0.5, y as f32 + 0.5]);
+                    let index = out_rect.index(x, y).expect("backdrop capture");
+                    if inside {
+                        for (sample, layer) in layers.iter_mut().enumerate() {
+                            let cov = fill.at(sample, x, y);
+                            if cov <= 0. {
+                                continue;
+                            }
+                            let pixel = sample_byte_surface(
+                                &filtered_planes[sample].pixels,
+                                side,
+                                coord,
+                                &normal,
+                            )
+                            .rgba8_quantized();
+                            layer.pixels[index] = pixel.opacity(cov).rgba8_quantized();
+                        }
+                    } else {
+                        let mut sum = [0u32; 4];
+                        for plane in &filtered_planes {
+                            let q = sample_byte_surface(&plane.pixels, side, coord, &normal)
+                                .rgba8_quantized()
+                                .0
+                                .map(|v| (v * 255.).round_ties_even() as u32);
+                            for c in 0..4 {
+                                sum[c] += q[c];
+                            }
+                        }
+                        let shared =
+                            Pixel(sum.map(|v| ((v + 2) / 4) as f32 / 255.)).rgba8_quantized();
+                        for (sample, layer) in layers.iter_mut().enumerate() {
+                            let cov = fill.at(sample, x, y);
+                            if cov <= 0. {
+                                continue;
+                            }
+                            layer.pixels[index] = shared.opacity(cov).rgba8_quantized();
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(tile_reads)
+}

@@ -28,7 +28,8 @@ describe('Figma 20 root reference CPU pixel gate (#1265)', () => {
       pass: 20,
       exactZeroDiff: 11,
       boundedRounding: 5,
-      trackedOpenIssue: 4,
+      stochasticDitherBounded: 2,
+      trackedOpenIssue: 2,
       budgetExceeded: 0,
       missing: 0,
       invalid: 0,
@@ -70,11 +71,31 @@ describe('Figma 20 root reference CPU pixel gate (#1265)', () => {
       expect(row.maxChannelDelta).toBe(maxChannel)
     }
 
-    // Preserve open issue boundaries without claiming exact 0-diff parity.
-    expect(byId.get('backdrop-blur')).toMatchObject({ category: 'tracked-open-issue', issue: '#179' })
-    expect(byId.get('layer-blur')).toMatchObject({ category: 'tracked-open-issue', issue: '#282' })
-    expect(byId.get('blur-radii')).toMatchObject({ category: 'tracked-open-issue', issue: '#282' })
-    expect(byId.get('shadow')).toMatchObject({ category: 'tracked-open-issue', issue: '#284' })
+    // Preserve stochastic dither bounds and multi-radius/backdrop ceilings without claiming exact 0-diff parity.
+    expect(byId.get('layer-blur')).toMatchObject({
+      category: 'stochastic-dither-bounded',
+      issue: '#282',
+      differentPixels: 864,
+      maxChannelDelta: 1,
+    })
+    expect(byId.get('shadow')).toMatchObject({
+      category: 'stochastic-dither-bounded',
+      issue: '#284',
+      differentPixels: 307,
+      maxChannelDelta: 1,
+    })
+    expect(byId.get('backdrop-blur')).toMatchObject({
+      category: 'tracked-open-issue',
+      issue: '#179',
+      differentPixels: 2248,
+      maxChannelDelta: 2,
+    })
+    expect(byId.get('blur-radii')).toMatchObject({
+      category: 'tracked-open-issue',
+      issue: '#282',
+      differentPixels: 2862,
+      maxChannelDelta: 2,
+    })
   }, 30_000)
 
   test('fails explicitly when any root reference PNG is missing or exceeds its tolerance', async () => {
