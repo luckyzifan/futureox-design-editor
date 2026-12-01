@@ -1419,8 +1419,9 @@ export class Editor {
   undo(source: EditorEditEvent['source'] = 'user') {
     if(this.mutationRestriction){this.notify(this.mutationRestriction);return}
     this.repeatedDuplicate = null
-    // First Undo only cancels the owned draft, not the preceding authored edit.
+    // First Undo only cancels the owned draft or active drag transaction, not the preceding authored edit.
     if (this.propertyPreview) { this.cancelProperty(this.propertyPreview.lease); return }
+    if (this.transaction) { this.cancel(); return }
     const action = beginEditorAction(this, CanvasAction.undo, ActionSource.unknown, 228)
     try {
     this.cancel()

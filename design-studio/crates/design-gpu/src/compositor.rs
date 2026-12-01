@@ -3288,9 +3288,8 @@ impl Compositor<'_, '_, '_> {
             }
             // Filter each shadow from the shape at the start of its chain.
             // Compose the resulting shadow with the current stack of planes.
-            let basis = shadow_basis.as_deref().unwrap_or(&planes);
-            let resolved = self.frame.run(23., n.rect, basis, |_| {})?;
             if matches!(fx.kind.as_str(),"gaussian-blur"|"motion-blur"|"zoom-blur") {
+                let resolved = self.frame.run(23., n.rect, &planes, |_| {})?;
                 let filtered=self.spatial_blur(resolved,n,fx,false)?;
                 self.frame.release(&planes);if filtered.id!=resolved.id {self.frame.release(&[resolved]);}
                 planes=vec![filtered;4];
@@ -3300,6 +3299,7 @@ impl Compositor<'_, '_, '_> {
                     self.frame.release(old);if filtered.id!=mask.id {self.frame.release(&[mask]);}*old=vec![filtered;4];
                 }
             } else if fx.kind == "blur" {
+                let resolved = self.frame.run(23., n.rect, &planes, |_| {})?;
                 let full = self.blur(resolved, fx.blur_radius() * sc, false)?;
                 let blurred = self.gradient_blur(resolved, full, n, fx)?;
                 if blurred.id != full.id && full.id != resolved.id {
@@ -3324,6 +3324,8 @@ impl Compositor<'_, '_, '_> {
                     *old = vec![filtered; 4];
                 }
             } else if shadow_effect {
+                let basis = shadow_basis.as_deref().unwrap_or(&planes);
+                let resolved = self.frame.run(23., n.rect, basis, |_| {})?;
                 let inner = fx.kind == "inner-shadow";
                 let m = n.matrix.0;
                 let dx = m[0] * fx.x + m[2] * fx.y;
@@ -3455,7 +3457,6 @@ impl Compositor<'_, '_, '_> {
                     outputs.push(next);
                 }
                 self.frame.release(&planes);
-                self.frame.release(&[resolved]);
                 planes = outputs;
             } else {
                 return Err(format!("Unsupported coherent sample effect: {}", fx.kind));

@@ -263,7 +263,7 @@ test('Inspector quick actions (◇, ◐, ◫) and MultiSelectionInspector locali
 
     const booleanTrigger = mount.querySelector<HTMLButtonElement>('[data-testid="figma-quick-boolean"]')!
     await act(async () => booleanTrigger.click())
-    const unionItem = [...mount.querySelectorAll<HTMLButtonElement>('.multi-boolean-menu [role="menuitem"]')].find(el => el.textContent === '联集')!
+    const unionItem = [...document.querySelectorAll<HTMLButtonElement>('.multi-boolean-menu [role="menuitem"]')].find(el => el.textContent === '联集')!
     expect(unionItem).toBeDefined()
     await act(async () => unionItem.click())
     for (let i = 0; i < 10; i++) await Promise.resolve()
@@ -540,7 +540,7 @@ test('Figma UI3 compact Inspector eliminates duplicate constraints, flattens Fil
     await act(async () => {
       mount.querySelector<HTMLButtonElement>('[data-testid="figma-quick-boolean"]')!.click()
     })
-    const menuBtn = mount.querySelector<HTMLButtonElement>('.multi-boolean-menu button')!
+    const menuBtn = document.querySelector<HTMLButtonElement>('.multi-boolean-menu button')!
     expect(getComputedStyle(menuBtn).fontSize).toBe('11px')
   } finally {
     editor.dispose()

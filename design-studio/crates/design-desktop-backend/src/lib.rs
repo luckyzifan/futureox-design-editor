@@ -434,6 +434,30 @@ pub(crate) fn document_bytes(value: &Value) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Same canonical JSON digest as document_bytes without retaining a second
+/// copy of the serialized author snapshot.
+pub(crate) fn document_digest(value: &Value) -> Result<String> {
+    struct Writer { digest: Sha256, remaining: usize, exceeded: bool }
+    impl Write for Writer {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            let Some(remaining) = self.remaining.checked_sub(bytes.len()) else {
+                self.exceeded = true;
+                return Err(std::io::Error::other("JSON byte limit exceeded"));
+            };
+            self.remaining = remaining;
+            self.digest.update(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+    }
+    let mut writer = Writer { digest: Sha256::new(), remaining: document_byte_limit(), exceeded: false };
+    serde_json::to_writer(&mut writer, value).map_err(|error| BackendError::new(
+        if writer.exceeded { "DOCUMENT_TOO_LARGE" } else { "INVALID_DOCUMENT" }, error.to_string(),
+    ))?;
+    validate_document(value)?;
+    Ok(digest_hex(writer.digest.finalize().as_slice()))
+}
+
 pub(crate) fn bounded_json(
     value: &impl Serialize,
     limit: usize,

@@ -5,7 +5,7 @@ import { equalValue } from '../document-patch'
 import {regionalGaussianDisplay,regionalGaussianAllocationFailure} from './regional-gaussian-display'
 import {MATERIAL_BAND,sourceBandDefersWholePresent} from './source-display-band'
 import { ResidentPoseReuse, samePoseTransforms, newerPoseDisposition, terminalPoseDisposition } from './resident-pose-reuse'
-import { MAX_CANVAS_RASTER_SCALE, MAX_CANVAS_ZOOM } from '../canvas-camera'
+import { MAX_CANVAS_RASTER_SCALE } from '../canvas-camera'
 import { documentCapacity, pinDocumentCapacity } from '../document-capacity'
 import { initializeKernelModule } from './module'
 import { createTileCostDiagnostics } from './tile-cost-diagnostics'
@@ -1688,6 +1688,23 @@ if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask
     }
     return
   }
+  if (request.command === 'retire-interaction-document') {
+    poseSession?.controller.abort()
+    void queue.run(async () => {
+      const retired = lanes.retireInteraction()
+      if (activeLane === 'interaction') laneState = lanes.get('interaction')
+      synchronizedAuthored.delete('interaction')
+      tileCaches.owner('interaction').clear()
+      for (const key of regionAdmissions.keys()) if (key.startsWith('"interaction"/')) regionAdmissions.delete(key)
+      const kernel = await retired?.enginePromise?.catch(() => undefined)
+      if (kernel) {
+        if (renderingImages?.kernel === kernel) renderingImages = undefined
+        kernel.dispose()
+      }
+      if (retired?.enginePromise) await preparation?.request('interaction', 'reset_interaction_document')
+    }, 1).catch(error => console.error('[render-worker] Interaction document retirement failed', error))
+    return
+  }
   if (request.command === 'cancel-tile-fill') {
     tileFillGeneration++
     for (const wait of packetWaits) if (wait.channel === 'canvas' && wait.tiled) wait.controller.abort()
@@ -2838,11 +2855,11 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                   [(sourceBand || commitBand) && Math.max(tile.width,tile.height) > TILE_SIDE+2 ? 'captureViewport' : 'gpuViewport']:{x:tile.x+Math.floor(renderOptions.view.x),y:tile.y+Math.floor(renderOptions.view.y),w:tile.width,h:tile.height},
                   ...(prepareViewport ? {prepareViewport:prepareForTile(tile)} : {})}
                 const signal = tilePreparation?.controller.signal ?? packetWait?.controller.signal
-                // Adjacent visible tiles at the full endpoint density share
-                // immutable curve programs. Reuse the receiver's acknowledged
-                // programs while keeping the same exact crop and sample lattice.
-                const reuseTileCurves = !!tilePreparation && !tile.prefetch && executionPolicy?.desktopDisplay &&
-                  displayFrame?.view.zoom === MAX_CANVAS_ZOOM && tile.zoom === displayFrame.view.zoom * displayFrame.dpr
+                // Foreground neighboring crops can share the receiver's
+                // acknowledged curve blocks on the same preparation scope.
+                const reuseTileCurves = kernel.canPrepareConcurrently && !tile.prefetch && tileViewport.length > 1 &&
+                  channel === 'canvas' && backend === 'webgpu' && executionPolicy?.desktopDisplay &&
+                  !request.readback && !request.png && !request.referenceGpu && !exportFormat && !renderOptions.exportRegion
                 const ordinary = () => {
                   const serialized = JSON.stringify(options)
                   if (reuseUnusedPacket && !tile.prefetch && tile.zoom <= LOW_ZOOM_SAMPLING_LIMIT && serialized.length <= 65536) {

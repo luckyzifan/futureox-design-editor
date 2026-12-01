@@ -84,7 +84,7 @@ export class NativePreparation {
     if(!reply.error){
      this.sourceLanes??=new Set()
      if(sourceSnapshot||request.method==='derive_document_v1'&&this.sourceLanes.has('canvas'))this.sourceLanes.add(request.lane)
-     else if(request.method==='load_document'||request.method==='derive_document_v1')this.sourceLanes.delete(request.lane)
+     else if(request.method==='load_document'||request.method==='derive_document_v1'||request.method==='reset_interaction_document')this.sourceLanes.delete(request.lane)
     }
     resolve(reply)
    }

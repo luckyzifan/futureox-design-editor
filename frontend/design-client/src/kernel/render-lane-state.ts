@@ -30,6 +30,11 @@ export class RenderLaneState {
 }
 export class RenderLaneStates {
   private lanes = new Map<RenderLaneName, RenderLaneState>()
+  retireInteraction() {
+    const retired = this.lanes.get('interaction')
+    this.lanes.delete('interaction')
+    return retired
+  }
   get(name: RenderLaneName): RenderLaneState {
     let lane = this.lanes.get(name)
     if (!lane) { lane = new RenderLaneState(name); this.lanes.set(name, lane) }

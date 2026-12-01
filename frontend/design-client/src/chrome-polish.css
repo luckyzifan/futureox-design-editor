@@ -769,3 +769,32 @@ html[data-reduced-motion="true"] .prototype-hotspot { transition: none; }
   font-size: 11px;
 }
 .prototype-flow-badge span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+
+/* Stable scrollbar gutters prevent horizontal panel jitter when content crosses overflow. */
+.inspector-scroll,
+.layer-list,
+.pages,
+.workspace-tool-list,
+.dev-inspector,
+.all-assets-list {
+  scrollbar-gutter: stable;
+}
+
+/* Keep page-row AI button mounted without shifting page title layout on hover. */
+.page-row .page-ai {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 100ms ease;
+}
+.page-row:hover .page-ai,
+.page-row:focus-within .page-ai,
+.page-row .page-ai.visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* Ensure native <select> option popups remain legible across light/dark headers. */
+select option {
+  background: var(--workspace-panel, #ffffff);
+  color: var(--workspace-text, #1e1e1e);
+}

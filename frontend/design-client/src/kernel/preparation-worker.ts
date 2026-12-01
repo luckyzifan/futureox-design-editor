@@ -47,6 +47,14 @@ self.onmessage = event => {
         if (method === 'preparation_capabilities_v1') {
           port.postMessage({ id, value: { protocol: 1, emptyDeltaDerivation: true, guardedPatchReceiptV1: true } }); return
         }
+        if (method === 'reset_interaction_document') {
+          if (lane !== 'interaction' || args.length) throw Error('Invalid interaction reset')
+          states.revoke(lane); snapshots.invalidate(lane)
+          const retired = engines.get(lane)
+          engines.delete(lane)
+          retired?.free()
+          port.postMessage({ id, stateReceipt: null }); return
+        }
         if (method === 'derive_document_v1') {
           const request = states.validateDerive(lane, args)
           if (snapshots.imageMips('canvas') !== snapshots.imageMips('interaction')) throw Error('RESOURCE_POLICY_MISMATCH')

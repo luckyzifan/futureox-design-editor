@@ -63,7 +63,7 @@ import { closeLayerFind, layerFindSnapshot, requestLayerFind } from './layer-fin
 import { dispatchEditorShortcut, shortcutTargetOwnsKeyboard } from './editor-shortcuts'
 import { createPortal, flushSync } from 'react-dom'
 import { scheduleCanvasView } from './canvas-view-schedule'
-import { gridOverlayRectangles, layoutGridRectangles } from './grid-overlay'
+import { gridOverlayCells, gridOverlayPlan, layoutGridRectangles } from './grid-overlay'
 import { canvasDropFrame, insideParentFrame } from './canvas-drop'
 import { clearSketchRoundedRectangleMode, dispatchEditorCommand, fitEditorCamera, isSketchRoundedRectangleMode } from './editor-commands'
 import { commitPendingEdits, pendingOperationEpoch, registerPendingEdit, pendingEditsChanged } from './pending-edits'
@@ -613,16 +613,26 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     if (gestureFollow.current && host.current)
       gestureFollow.current.reconceal(host.current)
   })
-  useEffect(() => editor.subscribe(() => {
-    if (!editor.interactionActive) {
-      if (fallbackMove.current) {
-        fallbackMove.current.document = editor.state.doc
-        syncFallbackMove()
-      } else clearFallbackMove()
-      retainedMove.current?.restore(); gpuMove.current?.end(editor.state.doc); restoreGpuOverlays(); pendingBoardMove.current = null
-      if (!gestureFollow.current?.holding) dropGestureFollow()
-    }
-  }), [editor])
+  useEffect(() => {
+    let wasActive = editor.interactionActive
+    return editor.subscribe(() => {
+      const nowActive = editor.interactionActive
+      if (!nowActive) {
+        if (wasActive && drag.current && drag.current.kind !== 'pan' && drag.current.kind !== 'marquee' && drag.current.kind !== 'zoom') {
+          cancelQueuedMove()
+          clearMouseCaptureRecovery()
+          drag.current = null
+        }
+        if (fallbackMove.current) {
+          fallbackMove.current.document = editor.state.doc
+          syncFallbackMove()
+        } else clearFallbackMove()
+        retainedMove.current?.restore(); gpuMove.current?.end(editor.state.doc); restoreGpuOverlays(); pendingBoardMove.current = null
+        if (!gestureFollow.current?.holding) dropGestureFollow()
+      }
+      wasActive = nowActive
+    })
+  }, [editor])
   useEffect(() => {
     if (!import.meta.env.DEV || !host.current) return
     const element = host.current
@@ -665,9 +675,10 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   // but an edit, navigation or replacement immediately ends that exception.
   const startupOwner = useRef({ document: state.doc, pageId: state.page, session: editor.sessionGeneration })
   const startupDocument = useRef<{ document: import('./model').DesignDocument; session: number; preview: StartupPixels } | undefined>(undefined)
-  const [startupConsumed, setStartupConsumed] = useState(false)
+  const [startupConsumed, setStartupConsumed] = useState<StartupPixels>()
   const sameStartup = startupPreview?.documentId === state.doc.id && startupPreview.pageId === state.page
-  if (sameStartup && !startupDocument.current) startupDocument.current = {
+  if (!sameStartup) startupDocument.current = undefined
+  if (sameStartup && startupDocument.current?.preview !== startupPreview) startupDocument.current = {
     document: state.doc, session: editor.sessionGeneration, preview: startupPreview!,
   }
   const exactCurrent = presentationScopeMatches && presented.document === state.doc && !presented.preview && !editPreviewVisible
@@ -699,10 +710,10 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     timer = setTimeout(warm, 200)
     return () => { cancelled = true; clearTimeout(timer) }
   }, [exactCurrent, loading, !!nativeSource, !!openingSource, state.doc, editor, editor.sessionGeneration])
-  useEffect(() => { if (sameStartup && exactCurrent) setStartupConsumed(true) }, [sameStartup, exactCurrent])
+  useEffect(() => { if (sameStartup && exactCurrent) setStartupConsumed(startupPreview) }, [sameStartup, exactCurrent, startupPreview])
   const untouchedStartup = state.doc === startupOwner.current.document && state.page === startupOwner.current.pageId &&
     editor.sessionGeneration === startupOwner.current.session
-  const showStartup = !!startupPreview && !startupConsumed &&
+  const showStartup = !!startupPreview && startupConsumed !== startupPreview &&
     (loading && untouchedStartup || sameStartup && startupDocument.current?.document === state.doc &&
       startupDocument.current.session === editor.sessionGeneration && startupDocument.current.preview === startupPreview)
   useEffect(() => {
@@ -922,7 +933,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     // tools accumulate samples and must continue receiving every input event.
     // Rotate is applied in this event. A frame queue left the right-hand angle
     // on an older sample, then pointer-up snapped it to the pointer.
-    const latestOnly = active && (['move','resize','scale','parameter','handle','width','crop','marquee','zoom'].includes(active.kind) ||
+    const latestOnly = active && (['move','pan','resize','scale','parameter','handle','width','crop','marquee','zoom'].includes(active.kind) ||
       active.kind === 'vertex' && !!active.node)
     if (!hover && !latestOnly) { moveCallback.current(event); return }
     if (active && event.pointerId !== active.pointerId) return
@@ -1213,9 +1224,13 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   }, [figmaPrototype, sketchInteraction, state.doc, state.page, entries])
   const gridFrameId = state.selection.length === 1 && state.doc.nodes[state.selection[0]]?.kind === 'frame' &&
     state.doc.nodes[state.selection[0]].layout?.mode === 'grid' ? state.selection[0] : undefined
-  // This publication also changes when the picking/font geometry epoch changes.
-  const solvedGridRectangles = useMemo(() => gridFrameId ? gridOverlayRectangles(state.doc, gridFrameId) : [],
-    [state.doc, gridFrameId, currentScene])
+  const solvedGrid = useMemo(() => gridFrameId ? gridOverlayPlan(state.doc, gridFrameId) : undefined,
+    [state.doc, gridFrameId])
+  const solvedGridRectangles = useMemo(() => {
+    const { x, y, zoom } = displayView
+    return gridOverlayCells(solvedGrid, { x: (-x - 1) / zoom, y: (-y - 1) / zoom,
+      width: (size.width + 2) / zoom, height: (size.height + 2) / zoom })
+  }, [solvedGrid, displayView.x, displayView.y, displayView.zoom, size.width, size.height])
   const interactionScene = useMemo(() => snapshots.borrowCurrentScene(state.doc, state.page, editor.sessionGeneration),
     [snapshots, currentScene, state.doc, state.page, editor, editor.sessionGeneration, geometryReady])
   useLayoutEffect(() => editor.bindPublishedScene(interactionScene), [editor, interactionScene])
@@ -1368,10 +1383,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   const selection = useMemo(() => new Set(state.selection), [state.selection])
   const selectionFeedback = useMemo(() => canvasLayerFeedback(state.doc, state.page, state.selection, editor.parentMap(state.doc)),
     [editor, state.doc, state.version, state.page, state.selection])
-  const selected = useMemo(() => {
-    const ids = new Set(selectionFeedback.ids)
-    return entries.filter(e => ids.has(e.id))
-  }, [entries, selectionFeedback])
+  const selected = useMemo(() => currentScene.selected(selectionFeedback.ids), [currentScene, selectionFeedback.ids])
   const looseSelectionBox = useMemo(() => unionBounds(selected.map(e => e.bounds)), [selected])
   const zoom = displayView.zoom
   const resizeNode = selected.length === 1 ? state.doc.nodes[selected[0].id] : null
@@ -1584,15 +1596,29 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     recordCanvasGrid(editor, {gridKind: 3, gridVisible: Number(cells > 0), gridCount: cells, gridRedrawReason: 0})
     recordCanvasGrid(editor, {gridKind: 4, gridVisible: Number(bands > 0), gridCount: bands, gridRedrawReason: 0})
   }, [editor, actionTrace.enabled, pixelGridPath, gpuOverlay, displayView, state.view, state.doc, state.selection])
+  const hostRect = useRef<DOMRect | null>(null)
   useEffect(() => {
-    const observer = new ResizeObserver(([e]) =>
-      setSize({ width: e.contentRect.width, height: e.contentRect.height }),
-    )
+    const invalidateRect = () => { hostRect.current = null }
+    const observer = new ResizeObserver(([e]) => {
+      hostRect.current = null
+      const width = e.contentRect.width, height = e.contentRect.height
+      setSize(prev => (prev.width === width && prev.height === height ? prev : { width, height }))
+    })
     observer.observe(host.current!)
-    return () => observer.disconnect()
+    window.addEventListener('resize', invalidateRect, { passive: true })
+    window.addEventListener('scroll', invalidateRect, { passive: true, capture: true })
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', invalidateRect)
+      window.removeEventListener('scroll', invalidateRect, true)
+    }
   }, [])
   const screenPoint = (e: { clientX: number; clientY: number }) => {
-    const b = host.current!.getBoundingClientRect()
+    let b = drag.current ? hostRect.current : null
+    if (!b || b.width === 0 || b.height === 0) {
+      b = host.current!.getBoundingClientRect()
+      if (drag.current && b.width > 0 && b.height > 0) hostRect.current = b
+    }
     return { x: e.clientX - b.left, y: e.clientY - b.top }
   }
   const world = (e: { clientX: number; clientY: number }) => {
@@ -3608,7 +3634,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     if (!d.cropFrame && d.kind === 'move' && !(geometryReady && !gpuPreviewAvailable && vectorPreviewSupported)) awaitFallbackMove()
     else clearFallbackMove()
     restoreGpuOverlays()
-    if (host.current) host.current.dataset.inputTiming = JSON.stringify(editor.lastPreviewTiming)
+    if (host.current && (import.meta.env.DEV || actionTrace.enabled)) host.current.dataset.inputTiming = JSON.stringify(editor.lastPreviewTiming)
   }
   moveCallback.current = move
   endCallback.current = end
@@ -4699,7 +4725,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
             hover !== measurementTarget &&
             !drag.current &&
             (() => {
-              const e = entries.find((v) => v.id === hover)
+              const e = currentScene.entry(hover)
               if (!e || !state.doc.nodes[hover]) return null
               const points = selectionMemberCorners(state.doc, hover, e.matrix)
               if (!points) return null
