@@ -215,6 +215,7 @@ async function hostFacts(app, installRoot) {
 }
 
 async function launchPackaged(electron, executable, profile, extraArgs, logs, launch = {}) {
+  launch.onStage?.('launch_electron')
   const app = await electron.launch({
     executablePath: executable,
     args: ['--core-cpu-only', ...(launch.windowsUserData ? ['--user-data-dir=' + launch.windowsUserData] : []), ...extraArgs],
@@ -223,6 +224,7 @@ async function launchPackaged(electron, executable, profile, extraArgs, logs, la
     chromiumSandbox: true,
     timeout: 90000,
   })
+  launch.onStage?.('wait_for_electron_window')
   app.process().stdout?.on('data', chunk => logs.push(String(chunk)))
   app.process().stderr?.on('data', chunk => logs.push(String(chunk)))
   try {
@@ -473,6 +475,7 @@ async function main() {
   const errors = {}
   const observation = { install: {}, runtime: {}, open: {}, navigate: {}, edit: {}, undo: {}, autosave: {}, closeReopen: {}, nativeExport: {}, originals: {} }
   let exitCode = 1
+  let stage = 'verify_package', failureCode = null
   let report
   let plan = { canLaunch: false, blockers: ['missing_package'] }
   let launched = false
@@ -515,15 +518,17 @@ async function main() {
         launchOptions = { privateHome, windowsUserData: path.join(privateHome, 'AppData', 'Roaming', zipInstall.productName) }
       }
     }
+    stage = 'inspect_signature'
     const signaturePath = process.platform === 'darwin' && !bundlePath.endsWith('.app') && lstatSync(bundlePath, { throwIfNoEntry: false })?.isDirectory()
       ? path.resolve(path.dirname(bundleExecutable(bundlePath)), '../..')
       : bundlePath
     signature = inspectHostSignature({ platform: process.platform, packagePath: signaturePath, windowsExecutable: zipInstall?.executable,
       run(command, args) {
-        const result = spawnSync(command, args, { encoding: 'utf8', timeout: 15000 })
+        const result = spawnSync(command, args, { encoding: 'utf8', timeout: process.platform === 'win32' ? 60000 : 15000 })
         return { status: result.status, stdout: (result.stdout || '') + (result.stderr || '') }
       },
     })
+    stage = 'validate_payload'
     const described = describePackage(bundlePath, { platform: process.platform, arch: process.arch, publishedNativePaths })
     plan = planReleaseLaunch(described, { platform: process.platform, arch: process.arch })
     report = desktopFlowBaseline({ packagePath: bundlePath, platform: process.platform, arch: process.arch, originalPaths: [], publishedNativePaths })
@@ -565,6 +570,29 @@ async function main() {
     }
     const executable = bundleExecutable(installed)
     const resourcesRoot = debInstall?.resources || dmgInstall?.resources || zipInstall?.resources || path.join(installed, described.resources.installRoot || 'resources')
+    observation.install = {
+      sourcePath: packagePath,
+      installRoot: installed,
+      sourceSha256: frozenSha,
+      installedSha256: installedHash.sha256,
+      afterSha256: null,
+      executable,
+      executableWithinInstall: realpathSync(executable).startsWith(realpathSync(installed) + path.sep),
+      resourcesWithinInstall: realpathSync(resourcesRoot).startsWith(realpathSync(installed) + path.sep),
+      launchedFromInstall: false,
+      ...(debInstall ? {
+        method: 'dpkg',
+        installer: 'deb',
+        debSha256: debInstall.debSha256,
+        dpkgRoot: debInstall.root,
+        payloadSha256: debInstall.tree.sha256,
+      } : dmgInstall ? {
+        method: 'hdiutil', installer: 'dmg', dmgSha256: dmgInstall.dmgSha256,
+        payloadSha256: dmgInstall.payloadSha256,
+      } : zipInstall ? {
+        method: 'system-tar', installer: 'portable_zip', zipSha256: zipInstall.zipSha256, payloadSha256: zipInstall.tree.sha256,
+      } : { method: 'directory_copy' }),
+    }
     const sidecarBinary = path.join(resourcesRoot, 'sidecar', `futureox-design-desktop-backend${process.platform === 'win32' ? '.exe' : ''}`)
     if (!debInstall && process.platform !== 'darwin') await chmod(executable, 0o755)
     if (!existsSync(verificationPath)) throw Object.assign(new Error('package-verification.json is missing; run verify-package for this bundle first'), { code: 'VERIFICATION_MISSING' })
@@ -579,6 +607,7 @@ async function main() {
         launchOptions = { privateHome: await preparePrivateHome(output, pkg.productName || pkg.name) }
       }
     }
+    stage = 'prepare_test_profile'
     const profile = await mkdtemp(path.join(output, 'profile-'))
     await chmod(profile, 0o700)
     const originalSource = option('original')
@@ -587,6 +616,7 @@ async function main() {
     if (!path.isAbsolute(originalSource) || !existsSync(originalSource)) throw new Error('original design file is missing')
     const sourceHashBefore = hashReadonlyFile(originalSource).sha256
     const originalPath = await prepareOriginal(originalSource, path.join(output, 'originals', 'original.fd'))
+    stage = 'open_source_with_packaged_sidecar'
     const recovery = await mkdtemp(path.join(output, 'sidecar-'))
     let originalOpened
     try {
@@ -613,29 +643,8 @@ async function main() {
       unchanged: null,
       directoryUnchanged: null,
     }
-    observation.install = {
-      sourcePath: packagePath,
-      installRoot: installed,
-      sourceSha256: frozenSha,
-      installedSha256: installedHash.sha256,
-      afterSha256: null,
-      executable,
-      executableWithinInstall: realpathSync(executable).startsWith(realpathSync(installed) + path.sep),
-      resourcesWithinInstall: realpathSync(resourcesRoot).startsWith(realpathSync(installed) + path.sep),
-      launchedFromInstall: true,
-      ...(debInstall ? {
-        method: 'dpkg',
-        installer: 'deb',
-        debSha256: debInstall.debSha256,
-        dpkgRoot: debInstall.root,
-        payloadSha256: debInstall.tree.sha256,
-      } : dmgInstall ? {
-        method: 'hdiutil', installer: 'dmg', dmgSha256: dmgInstall.dmgSha256,
-        payloadSha256: dmgInstall.payloadSha256,
-      } : zipInstall ? {
-        method: 'system-tar', installer: 'portable_zip', zipSha256: zipInstall.zipSha256, payloadSha256: zipInstall.tree.sha256,
-      } : { method: 'directory_copy' }),
-    }
+    stage = 'load_playwright'
+    launchOptions.onStage = value => { stage = value }
     const { _electron: electron } = requireClient('@playwright/test')
     let app
     let page
@@ -645,6 +654,8 @@ async function main() {
       const openOnArgv = process.platform !== 'darwin' && (contract?.argvFiles ?? true)
       ;({ app, page } = await launchPackaged(electron, executable, profile, openOnArgv ? [originalPath] : [], logs, launchOptions))
       launched = true
+      stage = 'measure_packaged_runtime'
+      observation.install.launchedFromInstall = true
       reached.open = true
       const runtime = await hostFacts(app, profile)
       const profileReal = realpathSync(profile)
@@ -833,6 +844,7 @@ async function main() {
     reached.original_design_sha_unchanged = true
     reached.distinguish_dev_package_from_release = true
   } catch (error) {
+    failureCode = typeof error.code === 'string' ? error.code : null
     errors[Object.keys(reached).at(-1) || 'launch'] = error.message
     report.error = error.message
     if (error.code === 'VERIFICATION_MISSING' || error.code === 'INSTALL_MISMATCH') exitCode = 2
@@ -880,6 +892,12 @@ async function main() {
       report.blockedOfficialSteps = officialPackageBlockers(process.platform, signature, dmgInstall ? { macDmg: 'copied' } : null)
       if (failure) report.failure = failure
     }
+    if (failure) {
+      report.failureStage = stage
+      report.failureCode = failureCode
+    }
+    // Keep completed install/sidecar observations when the GUI fails to launch.
+    report.observation = observation
     report.output = output
     await writeFile(path.join(output, 'host.log'), logs.join(''))
     await writeFile(path.join(output, 'session.json'), JSON.stringify(report, null, 2))

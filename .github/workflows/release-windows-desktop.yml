@@ -75,15 +75,25 @@ jobs:
           if (!(Test-Path $record)) { throw 'Desktop driver did not produce a session report' }
           $session = Get-Content -Raw $record | ConvertFrom-Json
           $steps = @($session.steps | Select-Object id,status)
+          $message = [string]($session.error ?? $session.failure)
+          $message = (($message -split '\r?\n')[0] -replace '(?i)(bearer|token|cookie|password|api.?key)\s*[:=]?.*','[redacted]')
+          $message = $message -replace '(?i)https?://[^\s]+','[URL]' -replace '(?i)[a-z]:[\\/][^\s]+','[path]'
+          if ($message.Length -gt 350) { $message = $message.Substring(0,350) }
+
           $summary = [ordered]@{
             release = 'v0.0.0.1'; runnerImage = $env:ImageOS; platform = $session.platform; arch = $session.arch
             packageSha256 = $session.package.sha256; installedSha256 = $session.observation.install.installedSha256
             packageFlow = $session.packageFlow; releaseAcceptance = $session.releaseAcceptance
+            failureStage = $session.failureStage; failureCode = $session.failureCode; diagnostic = $message
+            runtimeLaunched = [bool]$session.observation.install.launchedFromInstall
+            verifiedAppAsar = $session.observation.verification.appAsar; sourceKind = $session.observation.originalSource
             signature = $session.signature | Select-Object status,tool,executableStatus,verifyStatus
             versions = $session.observation.runtime.versions | Select-Object electron,chrome,node
             sourceUnchanged = $session.observation.originals.sourceUnchanged; steps = $steps; driverExitCode = $process.ExitCode
           }
           $summary | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 (Join-Path $env:RUNNER_TEMP futureox-windows-summary.json)
+          Write-Host "Desktop status: $($session.packageFlow), stage=$($session.failureStage), code=$($session.failureCode), reason=$message"
+          @('| Desktop step | Status |','| --- | --- |') | Out-File -Append $env:GITHUB_STEP_SUMMARY
           $steps | ForEach-Object { "| $($_.id) | $($_.status) |" } | Out-File -Append $env:GITHUB_STEP_SUMMARY
           if ($process.ExitCode -ne 0 -or $steps.Count -ne 12 -or @($steps | Where-Object status -ne 'passed').Count -gt 0) { throw 'Published Windows desktop flow did not finish all twelve steps' }
       - name: Retain the credential-free measurements
