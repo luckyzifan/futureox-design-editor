@@ -290,6 +290,27 @@ node frontend/design-desktop/scripts/release-component-inventory.mjs \
 
 包内 `freetype` 0.7.1 的 `COPYRIGHT` 是 `ec82b96487e9e778ee610c7ab245162464782cfa1f555c2299333f8dbe5c036a`，与 crate 压缩包里的文件一致。八个 macOS crate 的 `LICENSE.md` 都在包内 notice 目录，SHA-256 是 `7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54`。它们仍没有链进这个 Linux 二进制。这个目录仍然不是正式发布验收。
 
+## 核对已发布的三平台组件与补充 NOTICE
+`release-component-inventory.mjs` 从实际 JS/CSS 输出引用的包内 source map 读取生成代码覆盖的源码，只把出现映射段的 npm 包列入对应 bundle。仅提供 WASM 的依赖使用实际载荷的 SHA-256 与锁定来源相认。组件行的 `packagePath` 和 `sha256` 指向分发载体，`notices` 保存许可文本的位置及哈希。源码静态查询使用项目 Vite 的 TSX 解析器；审计端没有安装解析器时，`importBasis` 标记仅有 manifest 声明。
+
+历史发布的安装器可以另外生成补充目录。在独立工作树检出 `release-verification.json` 记录的源提交，按锁文件安装前端依赖并准备 Rust 元数据。把官方安装器、发布记录和已解包的三个应用放入各自目录，执行以下命令。
+
+```sh
+node frontend/design-desktop/scripts/release-notice-companion.mjs \
+  --source-root=/path/to/release-source \
+  --release-verification=/path/to/release-verification.json \
+  --installers-dir=/path/to/installers \
+  --release-dir=/path/to/macos/futureox-desgin.app \
+  --release-dir=/path/to/linux/opt/futureox-desgin \
+  --release-dir=/path/to/windows/futureox-desgin-win32-x64 \
+  --electron-zip-dir=/path/to/official-electron-zip-cache \
+  --output=/path/to/new-notice-directory
+node frontend/design-desktop/scripts/release-notice-companion.mjs \
+  --verify-output=/path/to/new-notice-directory
+```
+
+目录中的 `index.json` 绑定发布提交、Git 树、验证记录和各平台安装器的哈希。每个组件列出载体及包内许可。需要补充时，`supplemental` 记录独立文本及其确切上游或 Git 来源，文本按 SHA-256 去重。原始安装包中的缺口继续保存在 `embeddedGaps`。新版原生包仍应通过 `--require-package` 的包内校验。补充索引的 `complete` 表示该次归因核对的覆盖范围，签名、公证和真实启动按各自的验收记录判定。[三平台实测](verification/PUBLISHED_COMPONENT_TRACE_20261202.zh-CN.md)
+
 ## 随包资源标识（#264）
 
 打包入口在 staging 内写入 `resource-list.json`，`verify-package.mjs` 核对包内实际字节。组件清单的 `packageResources` 同时记录 JS/WASM/native 的路径和hash。`formalRelease` 仍为 false，签名仍为 `not_run`；目录哈希、资源列表和已安装应用会话属于不同的证据。
@@ -361,25 +382,3 @@ Linux deb 用 `release-desktop-session.mjs` 做了 `dpkg --root` 安装并跑完
 在 Ubuntu 24.04 x64 上再次核对三个安装包的 `SHA256SUMS.txt`，并用 `release-desktop-session.mjs` 对 Linux deb 复跑桌面流程。退出码 0，`packageFlow` 是 `executed_unsigned_release`，`releaseAcceptance` 仍是 `not_closed`。macOS DMG 和 Windows ZIP 的安装与启动是 `NOT_RUN`。签名、公证和 Authenticode 是 `NOT_RUN`。
 
 已安装可执行文件上的外部客户端结果见 [2026-11-30 安装包验收](verification/RELEASE_ACCEPTANCE_20261130.zh-CN.md)。Claude Code 只完成握手。Codex 和 Kimi CLI 完成握手、读取和编辑，截图失败。Kimi Code CLI 和 DeepSeek Harness 的六步是 `NOT_RUN`。没有重新生成组件清单。安装树里仍然没有 `project-license`、`profiling` 或 `spirv` 许可路径。
-
-## 核对已发布的三平台组件与补充 NOTICE
-
-`release-component-inventory.mjs` 从实际 JS/CSS 输出引用的包内 source map 读取生成代码覆盖的源码，只把出现映射段的 npm 包列入对应 bundle。仅提供 WASM 的依赖使用实际载荷的 SHA-256 与锁定来源相认。组件行的 `packagePath` 和 `sha256` 指向分发载体，`notices` 保存许可文本的位置及哈希。源码静态查询使用项目 Vite 的 TSX 解析器；审计端没有安装解析器时，`importBasis` 标记仅有 manifest 声明。
-
-历史发布的安装器可以另外生成补充目录。在独立工作树检出 `release-verification.json` 记录的源提交，按锁文件安装前端依赖并准备 Rust 元数据。把官方安装器、发布记录和已解包的三个应用放入各自目录，执行以下命令。
-
-```sh
-node frontend/design-desktop/scripts/release-notice-companion.mjs \
-  --source-root=/path/to/release-source \
-  --release-verification=/path/to/release-verification.json \
-  --installers-dir=/path/to/installers \
-  --release-dir=/path/to/macos/futureox-desgin.app \
-  --release-dir=/path/to/linux/opt/futureox-desgin \
-  --release-dir=/path/to/windows/futureox-desgin-win32-x64 \
-  --electron-zip-dir=/path/to/official-electron-zip-cache \
-  --output=/path/to/new-notice-directory
-node frontend/design-desktop/scripts/release-notice-companion.mjs \
-  --verify-output=/path/to/new-notice-directory
-```
-
-目录中的 `index.json` 绑定发布提交、Git 树、验证记录和各平台安装器的哈希。每个组件列出载体及包内许可。需要补充时，`supplemental` 记录独立文本及其确切上游或 Git 来源，文本按 SHA-256 去重。原始安装包中的缺口继续保存在 `embeddedGaps`。新版原生包仍应通过 `--require-package` 的包内校验。补充索引的 `complete` 表示该次归因核对的覆盖范围，签名、公证和真实启动按各自的验收记录判定。[三平台实测](verification/PUBLISHED_COMPONENT_TRACE_20261202.zh-CN.md)
