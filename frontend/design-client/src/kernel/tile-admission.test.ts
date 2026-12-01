@@ -10,12 +10,15 @@ import { NativeNavigationHandoff } from './native-navigation-handoff'
 import { navigationHasCoverage } from './navigation-coverage'
 import { viewportPreviewKey, type ViewportPreviewIdentity } from './viewport-preview-cache'
 import { estimatedTileResidencyBytes } from './page-memory-policy'
+import { rafTileFrameDriver } from './tile-scheduler'
 import { isTileAdmissionBudgetError, planTileAdmission, retireRejectedTile, HandledTileDeliveryError,
   replacementTileBudget, tileAdmissionDiagnostic } from './tile-admission'
 
 // Run the production receiving closure, not a copied commit implementation.
 // Controlled transport/readiness do not establish GPU or browser performance.
 const surface = readFileSync(new URL('./ProgressiveSurface.tsx', import.meta.url), 'utf8')
+const publishStart = surface.indexOf('  const publishTileDeliveries =')
+const publishSource = surface.slice(publishStart, surface.indexOf('  useEffect(', publishStart))
 const receiveSource = surface.slice(surface.indexOf('    const receive = (tile:'), surface.indexOf('    const previewIdentity ='))
 const bindings = ['sameContent', 'recordRenderDiagnostic', 'view', 'dpr', 'renderScale', 'rasterTrace', 'doc', 'contract', 'hdrCompositing',
   'serial', 'overviewKeys', 'navigationTiming', 'setStats', 'compositeCacheFrame', 'displayed', 'displayBudget',
@@ -24,8 +27,9 @@ const bindings = ['sameContent', 'recordRenderDiagnostic', 'view', 'dpr', 'rende
   'planTileAdmission', 'retireRejectedTile', 'HandledTileDeliveryError', 'estimatedTileResidencyBytes',
   'current', 'desired', 'width', 'height', 'residentDisplay', 'replacementTileBudget', 'tileAdmissionDiagnostic', 'cacheAdmission',
   'nativeNavigation', 'nativeNavigationHandoff', 'viewportPreviewKey', 'latestContext',
-  'coverageFlight', 'coverageGeneration', 'navigationHasCoverage', 'nativePageBacking']
+  'coverageFlight', 'coverageGeneration', 'navigationHasCoverage', 'nativePageBacking', 'deliveries', 'pageId', 'rafTileFrameDriver']
 const receiveFactory = new Function('context', `const {${bindings.join(',')}} = context;
+  ${stripTypeScriptTypes(publishSource)}
   ${stripTypeScriptTypes(receiveSource.replaceAll('import.meta.env.DEV', 'false'))}; return receive`)
 function tile(key: string, gpuTile: number, side = 2) {
   return { key, gpuTile, x: 0, y: 0, width: side, height: side, zoom: 1,
@@ -42,6 +46,7 @@ function harness() {
   const inactive = tile('inactive', 40); pageResidency.store('other', [inactive], 16)
   const c = { releasePresented: vi.fn() }, setTiles = vi.fn()
   const context = { sameContent: () => true, recordRenderDiagnostic: vi.fn(), view: { x: 0, y: 0, zoom: 1 },
+    deliveries: { current: { rendered: 0, viewport: 0, hits: 0 } }, pageId: doc.pages[0].id, rafTileFrameDriver,
     dpr: 1, renderScale: 1, hdrCompositing: false, rasterTrace: { current: [] }, doc, contract: { revision: 1 }, serial: { current: 3 },
     overviewKeys: { current: new Set() }, nativePageBacking: { current: null }, navigationTiming: { current: { firstDetailMs: 0 } }, setStats: vi.fn(),
     compositeCacheFrame: { current: null }, displayed: null, displayBudget: 48, residencyBudget: 64,
