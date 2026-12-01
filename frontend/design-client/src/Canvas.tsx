@@ -331,6 +331,7 @@ class PresentedSignal {
       previous.view.y === frame.view.y &&
       previous.view.zoom === frame.view.zoom &&
       previous.document === frame.document &&
+      previous.interactionDocument === frame.interactionDocument &&
       previous.pageId === frame.pageId &&
       previous.epoch === frame.epoch &&
       previous.gpuOverlay === frame.gpuOverlay &&
@@ -372,7 +373,7 @@ function SelectionResizeHandle({ handle, zoom, figma, opacity, onPointerDown }: 
       shapeRendering={figma || onPointerDown ? 'crispEdges' : undefined}
       pointerEvents={onPointerDown ? 'all' : 'none'} style={onPointerDown ? { cursor: handle.resizeCursor } : undefined}
       onPointerDown={onPointerDown} />
-    {figma && <polygon points={points(handle.resizeInsetPoints)} fill="white" shapeRendering="crispEdges" pointerEvents="none" />}
+    {figma && <polygon data-selection-resize-inset={handle.index} points={points(handle.resizeInsetPoints)} fill="white" shapeRendering="crispEdges" pointerEvents="none" />}
   </g>
 }
 
@@ -497,9 +498,24 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   const [gpuReadyRevision, gpuReadyChanged] = useState(0)
   const interactionReady = useMemo(() => () => gpuReadyChanged(value => value + 1), [])
   const gpuMovedOverlays = useRef(new Map<SVGElement, string>())
+  const gpuMovedBaseDoc = useRef<typeof state.doc | null>(null)
+  const shownPixelDocumentRef = useRef<typeof state.doc | null>(null)
+  const heldGpuRelease = useRef<{ epoch: number; pageId: string; ids: string[]; target: typeof state.doc } | null>(null)
   const restoreGpuOverlays = () => {
+    heldGpuRelease.current = null
+    gpuMovedBaseDoc.current = null
     for (const [element, transform] of gpuMovedOverlays.current) element.style.transform = transform
     gpuMovedOverlays.current.clear()
+  }
+  const syncHeldGpuRelease = (frame: PresentedFrame | null = presentedSignal.getSnapshot().frame) => {
+    const held = heldGpuRelease.current
+    if (!held) return
+    const shownDoc = frame ? (frame.interactionDocument ?? frame.document) : null
+    if (held.epoch !== editor.sessionGeneration || held.pageId !== editor.state.page ||
+        held.ids.length !== editor.state.selection.length || held.ids.some((id, index) => id !== editor.state.selection[index]) ||
+        (frame && frame.epoch === held.epoch && frame.pageId === held.pageId && shownDoc === held.target)) {
+      restoreGpuOverlays()
+    }
   }
   const fallbackMove = useRef<{ document: typeof state.doc; epoch: number; pageId: string; ids: string[] } | null>(null)
   const fallbackHiddenOverlays = useRef(new Map<SVGElement, string>())
@@ -532,6 +548,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     editor.observeCanvasPresentation(frame)
     presentedSignal.set(frame)
     syncFallbackMove(frame)
+    syncHeldGpuRelease(frame)
     gestureFollow.current?.releaseIfPresented(frame)
   }, [editor, presentedSignal])
   const presented = useSyncExternalStore(presentedSignal.subscribe, presentedSignal.getSnapshot).frame
@@ -627,7 +644,10 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
           fallbackMove.current.document = editor.state.doc
           syncFallbackMove()
         } else clearFallbackMove()
-        retainedMove.current?.restore(); gpuMove.current?.end(editor.state.doc); restoreGpuOverlays(); pendingBoardMove.current = null
+        retainedMove.current?.restore(); gpuMove.current?.end(editor.state.doc)
+        if (!heldGpuRelease.current) restoreGpuOverlays()
+        else syncHeldGpuRelease()
+        pendingBoardMove.current = null
         if (!gestureFollow.current?.holding) dropGestureFollow()
       }
       wasActive = nowActive
@@ -1251,7 +1271,15 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       if (!pendingBoardMove.current || !gesture || !['move', 'rotate', 'scale'].includes(gesture.kind) ||
           pose.epoch !== editor.sessionGeneration || pose.document !== editor.state.doc ||
           pose.control && pose.control !== gpuMove.current) return
-      if (!gestureFollow.current && host.current) moveCanvasFeedback(host.current, gesture.ids, pose.offset, gpuMovedOverlays.current)
+      if (!gestureFollow.current && host.current) {
+        const shownDoc = shownPixelDocumentRef.current
+        if (!shownDoc || shownDoc === pose.document) {
+          gpuMovedBaseDoc.current = pose.document
+          moveCanvasFeedback(host.current, gesture.ids, pose.offset, gpuMovedOverlays.current)
+        } else if (!heldGpuRelease.current && gpuMovedOverlays.current.size > 0) {
+          restoreGpuOverlays()
+        }
+      }
       const guides = guidePoses.current.get(pose.sequence)
       showMoveGuides(guides?.drag === gesture && guides.document === pose.document && guides.control === gpuMove.current ? guides.guides : {})
       for (const sequence of guidePoses.current.keys()) if (sequence <= pose.sequence) guidePoses.current.delete(sequence)
@@ -1473,23 +1501,80 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   const transformHandles = useMemo(() => selectionHandles(selectionCorners, zoom), [selectionCorners, zoom])
   const ownedDrag = drag.current?.session === editor.sessionGeneration && drag.current.page === state.page
     ? drag.current : null
+  const shownPixelDocument = presentationScopeMatches ? (presented.interactionDocument ?? presented.document) : null
+  shownPixelDocumentRef.current = shownPixelDocument
+  useLayoutEffect(() => {
+    if (!heldGpuRelease.current && gpuMovedOverlays.current.size > 0 &&
+        shownPixelDocument && gpuMovedBaseDoc.current && shownPixelDocument !== gpuMovedBaseDoc.current) {
+      restoreGpuOverlays()
+    }
+  }, [shownPixelDocument])
+  const domPreviewShowsLiveDoc =
+    (editPreviewVisible && !gpuPreviewAvailable &&
+      (vectorPreviewSupported || (!exactRotation && !!retainedMove.current?.covers(state.doc, state.selection, state.view)))) ||
+    (!!gestureFollow.current && !gestureFollow.current.holding)
+  const chromeDocument = !domPreviewShowsLiveDoc && shownPixelDocument !== null && shownPixelDocument !== state.doc &&
+    shownPixelDocument.pages.some(page => page.id === state.page) &&
+    selectionFeedback.ids.every(id => !!shownPixelDocument.nodes[id])
+    ? shownPixelDocument
+    : state.doc
+  const chromeEntries = useMemo(() => chromeDocument === state.doc
+    ? entries
+    : (snapshots.displayedScene(chromeDocument, state.page)?.entries ?? scene(chromeDocument, state.page)),
+    [chromeDocument, state.doc, state.page, entries, snapshots])
+  const chromeSelected = useMemo(() => {
+    if (chromeDocument === state.doc) return selected
+    const ids = new Set(selectionFeedback.ids)
+    return chromeEntries.filter(e => ids.has(e.id))
+  }, [chromeDocument, state.doc, selected, chromeEntries, selectionFeedback])
+  const chromeLooseSelectionBox = useMemo(() => chromeDocument === state.doc
+    ? looseSelectionBox : unionBounds(chromeSelected.map(e => e.bounds)),
+    [chromeDocument, state.doc, looseSelectionBox, chromeSelected])
+  const chromeResizeNode = chromeSelected.length === 1 ? chromeDocument.nodes[chromeSelected[0].id] : null
+  const chromeCanOrient = !!chromeResizeNode && !hasSpatialSelection
+  const chromeLocalSelection = useMemo(() => chromeDocument === state.doc
+    ? localSelection : (chromeCanOrient ? selectionLocalBounds(chromeDocument, chromeResizeNode!.id) : null),
+    [chromeDocument, state.doc, localSelection, chromeCanOrient, chromeResizeNode?.id, geometryReady])
+  const chromeSharedOutline = useMemo(() => {
+    if (chromeDocument === state.doc) return sharedOutline
+    if (hasSpatialSelection || chromeSelected.length < 2) return null
+    const members: { matrix: Matrix; corners: Point[] }[] = []
+    for (const entry of chromeSelected) {
+      const corners = selectionMemberCorners(chromeDocument, entry.id, entry.matrix)
+      if (!corners) return null
+      members.push({ matrix: entry.matrix, corners })
+    }
+    return sharedRotationFrame(members)
+  }, [chromeDocument, state.doc, sharedOutline, chromeSelected, hasSpatialSelection])
+  const chromeSelectionCorners = useMemo(() => {
+    if (chromeDocument === state.doc) return selectionCorners
+    return chromeLocalSelection
+      ? boxPoints(chromeLocalSelection).map((p) => apply(chromeSelected[0].matrix, p))
+      : chromeSharedOutline?.corners ?? boxPoints(chromeLooseSelectionBox)
+  }, [chromeDocument, state.doc, selectionCorners, chromeLocalSelection, chromeSelected, chromeSharedOutline, chromeLooseSelectionBox])
+  const chromeSelectionBox = useMemo(() => chromeDocument === state.doc
+    ? selectionBox : bounds(chromeSelectionCorners),
+    [chromeDocument, state.doc, selectionBox, chromeSelectionCorners])
+  const chromeTransformHandles = useMemo(() => chromeDocument === state.doc
+    ? transformHandles : selectionHandles(chromeSelectionCorners, zoom),
+    [chromeDocument, state.doc, transformHandles, chromeSelectionCorners, zoom])
   const holdRotationChrome = rotationChromeHeldToTexture({
     kind: ownedDrag?.kind,
     liveDocument: state.doc,
-    presentedDocument: presented?.document,
+    presentedDocument: shownPixelDocument ?? presented?.document,
     gestureFollow: !!gestureFollow.current && !gestureFollow.current.holding,
   })
-  const heldRotationMembers = holdRotationChrome && ownedDrag
-    ? rotationStartMemberCorners(selected.map(entry => {
+  const heldRotationMembers = holdRotationChrome && ownedDrag && chromeDocument === state.doc
+    ? rotationStartMemberCorners(chromeSelected.map(entry => {
       const source = ownedDrag.sourceDocument || state.doc
       const node = source.nodes[entry.id]
       return { id: entry.id, bounds: node ? selectionLocalBounds(source, entry.id) : { x: Number.NaN, y: Number.NaN, width: Number.NaN, height: Number.NaN } }
     }), ownedDrag.matrices)
     : null
   const drawnCorners = heldRotationMembers
-    ? rotationStartOutline(heldRotationMembers, selected.map(entry => ownedDrag?.matrices[entry.id]))
-    : selectionCorners
-  const drawnHandles = heldRotationMembers ? selectionHandles(drawnCorners, zoom) : transformHandles
+    ? rotationStartOutline(heldRotationMembers, chromeSelected.map(entry => ownedDrag?.matrices[entry.id]))
+    : chromeSelectionCorners
+  const drawnHandles = heldRotationMembers ? selectionHandles(drawnCorners, zoom) : chromeTransformHandles
   const capturedTransform = !!ownedDrag && ['move', 'resize', 'scale', 'rotate', 'pivot', 'parameter'].includes(ownedDrag.kind)
   // New controls must describe the displayed document. Keep the existing
   // control DOM through its owned preview transaction so capture survives.
@@ -2562,6 +2647,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     // Handles stop propagation and bypass the host's pointerdown handler.
     // Retire the hover frame before its ownership is replaced by this drag.
     cancelQueuedMove()
+    if (heldGpuRelease.current) restoreGpuOverlays()
     host.current!.setPointerCapture(e.pointerId)
     actionTrace.event(CanvasAction.grab, ActionSource.pointer, ActionOutcome.observed, ActionReason.none, { modifiers: modifierBits(e), lockedCount: actionTrace.enabled ? editor.state.selection.filter(id => editor.state.doc.nodes[id]?.locked).length : 0 })
     const capturedView = { ...displayViewRef.current }
@@ -3606,7 +3692,10 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
           guidePoses.current.set(sequence, { drag:d, document:editor.state.doc, control:gpuMove.current, guides:moveGuides })
           while (guidePoses.current.size > 128) guidePoses.current.delete(guidePoses.current.keys().next().value!)
         } else { guidePoses.current.clear(); showMoveGuides(moveGuides) }
-        if (!gestureFollow.current && !gpuMove.current?.feedbackPending?.() && host.current) moveCanvasFeedback(host.current, d.ids, offset, gpuMovedOverlays.current)
+        if (!gestureFollow.current && !gpuMove.current?.feedbackPending?.() && host.current) {
+          gpuMovedBaseDoc.current = editor.state.doc
+          moveCanvasFeedback(host.current, d.ids, offset, gpuMovedOverlays.current)
+        }
         if (d.actionToken) actionTrace.sample(d.actionToken, { renderRouteCode: 1, poseSubmittedSequence: gpuMove.current?.inputSequence?.() || 0 })
         pendingBoardMove.current = [patches, placement]
         // The compositor may follow later. The angle field and blue border read
@@ -3762,8 +3851,17 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         gpuMove.current?.prioritizeClippedRelease?.()
       const pending = pendingBoardMove.current
       if (pending) {
+        const holdPoseUntilTarget = gpuMovedOverlays.current.size > 0
         pendingBoardMove.current = null; retainedMove.current?.restore()
         editor.preview(pending[0], pending[1], uiMode === 'figma' && d.kind === 'move')
+        if (holdPoseUntilTarget) {
+          heldGpuRelease.current = {
+            epoch: editor.sessionGeneration,
+            pageId: editor.state.page,
+            ids: [...editor.state.selection],
+            target: editor.state.doc,
+          }
+        }
       }
     })
     if (d.actionToken && d.actionBefore) d.actionResolved = actionGeometry(editor.state.doc, d.ids)
@@ -3890,6 +3988,14 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       // Keep the pointer preview up across the commit notification. Exact
       // pixels of this document replace it; cancel paths are not holding.
       gestureFollow.current?.holdForCommit()
+      if (gpuMovedOverlays.current.size > 0 && !heldGpuRelease.current) {
+        heldGpuRelease.current = {
+          epoch: editor.sessionGeneration,
+          pageId: editor.state.page,
+          ids: [...editor.state.selection],
+          target: editor.state.doc,
+        }
+      }
       if(d.kind==='move'||d.kind==='rotate')gpuMove.current?.releaseInput?.(d.kind)
       const releaseWorld = screenToWorld(d.view, release)
       if (d.kind === 'move' && d.duplicating) editor.finishMoveDuplication(releaseWorld)
@@ -3898,6 +4004,14 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         uiMode === 'figma' && !d.duplicating) : undefined
       const commitResult = editor.commit()
       gestureFollow.current?.waitFor(editor.state.doc)
+      if (heldGpuRelease.current) {
+        heldGpuRelease.current = {
+          epoch: editor.sessionGeneration,
+          pageId: editor.state.page,
+          ids: [...editor.state.selection],
+          target: editor.state.doc,
+        }
+      }
       if (uiMode === 'sketch' && d.parameter === 'gradientStop' && d.node && d.materialFill !== undefined && d.materialStop !== undefined) {
         const paint = editor.state.doc.nodes[d.node.id]?.fills[d.materialFill]
         if (paint?.stops[d.materialStop]) setGradientKeyboardTarget({ nodeId: d.node.id, paintId: paint.id,
@@ -3909,7 +4023,10 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         editor.rememberDuplication(commitResult, d.ids, new Map(d.ids.map(id => [id, d.matrices[id]])))
     }
     gpuMove.current?.end(editor.state.doc)
-    restoreGpuOverlays()
+    if (heldGpuRelease.current && !['pan', 'zoom', 'pivot', 'marquee', 'crop', 'create'].includes(d.kind) && !(d.kind === 'move' && !d.moved))
+      syncHeldGpuRelease()
+    else
+      restoreGpuOverlays()
     finishDragTrace(d, ['pan','zoom','pivot','marquee'].includes(d.kind) ? ActionOutcome.observed : d.kind === 'crop' ? ActionOutcome.unsupported : undefined, d.kind === 'crop' ? ActionReason.unobserved : ActionReason.none)
     const previousTap = handleTap.current
     handleTap.current = null
@@ -4687,8 +4804,9 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
             const label = frameTitleLabels.get(entry.id)
             if (!label) return null
             const shown = gpuOverlay ? 0 : 1
+            const chromeEntry = chromeDocument === state.doc ? entry : (chromeEntries.find(item => item.id === entry.id) ?? entry)
             return (
-              <g key={entry.id} data-frame-title-owner={entry.id} transform={matrixString(entry.matrix)}>
+              <g key={entry.id} data-frame-title-owner={entry.id} transform={matrixString(chromeEntry.matrix)}>
                 {label.chip && <rect data-section-chip={entry.id} opacity={shown} pointerEvents="none"
                   x={(label.offset.x - 6) / zoom} y={(label.offset.y - 14) / zoom}
                   width={(Math.max(label.text.length, 1) * 11 + 12) / zoom} height={18 / zoom} rx={4 / zoom} fill={label.chip} />}
@@ -4748,20 +4866,21 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         <g transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`}>
           <ArrangementPreview editor={editor} entries={entries} zoom={zoom} enabled={uiMode === 'sketch' && !hidePanChrome && !ownedDrag} />
           {selectionChromeOn && (
-            <g className="selection" data-selection-readonly={selectionFeedback.readOnly} data-selection-count={selected.length}>
-              {selected.length > 1 && selected.map((entry, index) => {
-                const geometric = heldRotationMembers?.[index] ?? selectionMemberCorners(state.doc, entry.id, entry.matrix)
+            <g className="selection" data-selection-readonly={selectionFeedback.readOnly} data-selection-count={chromeSelected.length}>
+              {chromeSelected.length > 1 && chromeSelected.map((entry, index) => {
+                const geometric = heldRotationMembers?.[index] ?? selectionMemberCorners(chromeDocument, entry.id, entry.matrix)
                 if (!geometric?.length) return null
                 const reference = uiMode === 'sketch' && state.alignmentReference === entry.id
                 const points = geometric.map(point => `${point.x},${point.y}`).join(' ')
                 return <polygon key={entry.id} data-testid="canvas-selection-member" data-node-id={entry.id} points={points}
+                  opacity={documentChromeOpacity}
                   data-alignment-reference={reference || undefined} fill="none" stroke={SELECTION_BLUE}
                   strokeWidth={reference ? 2 * SELECTION_MEMBER_STROKE_PX : SELECTION_MEMBER_STROKE_PX}
                   vectorEffect="non-scaling-stroke" shapeRendering={uiMode === 'figma' ? 'crispEdges' : undefined} pointerEvents="none" />
               })}
               {showSelectionChrome && <polygon
                 data-testid="canvas-selection-outline"
-                data-selection-role={selected.length > 1 ? 'union' : 'object'}
+                data-selection-role={chromeSelected.length > 1 ? 'union' : 'object'}
                 data-selection-held={heldRotationMembers ? 'texture' : undefined}
                 opacity={cropFrame ? 1 : documentChromeOpacity}
                 points={(spatialOutline ?? drawnCorners).map((p) => `${p.x},${p.y}`).join(' ')}
@@ -4797,8 +4916,8 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                 <circle r={10} fill="transparent" pointerEvents="all"/><circle r={5} fill="white" stroke={SELECTION_BLUE} strokeWidth={1}/>
                 <path d="M-9 0H9 M0 -9V9" fill="none" stroke={SELECTION_BLUE} strokeWidth={1}/><title>{chromeCopy.rotateOrigin}</title>
               </g>})()}
-              {showTransformHandles && state.tool !== 'scale' && selected.length === 1 && ['ellipse', 'polygon', 'star'].includes(state.doc.nodes[selected[0].id].kind) && !state.doc.nodes[selected[0].id].network && (() => {
-                const n = state.doc.nodes[selected[0].id]
+              {showTransformHandles && state.tool !== 'scale' && chromeSelected.length === 1 && ['ellipse', 'polygon', 'star'].includes(chromeDocument.nodes[chromeSelected[0].id].kind) && !chromeDocument.nodes[chromeSelected[0].id].network && (() => {
+                const n = chromeDocument.nodes[chromeSelected[0].id]
                 const angle = Math.PI / n.points - Math.PI / 2
                 const arc = n.arc ?? { startAngle: 0, sweepAngle: Math.PI * 2, innerRadius: 0 }
                 const onEllipse = (angle: number, radius: number) => ({ x: n.width / 2 + Math.cos(angle) * n.width / 2 * radius, y: n.height / 2 + Math.sin(angle) * n.height / 2 * radius })
@@ -4814,7 +4933,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                     history: '拖动调整星形内半径', title: chromeCopy.starInner }] : []),
                 ]
                 return handles.map(({ field, point, history, title }) => {
-                  const p = apply(selected[0].matrix, point)
+                  const p = apply(chromeSelected[0].matrix, point)
                   return <circle key={field} data-testid={`shape-${field}-handle`} data-node-id={n.id} cx={p.x} cy={p.y} r={5 / zoom}
                     fill="white" stroke="#0d99ff" strokeWidth={1 / zoom} style={{ cursor: field === 'points' ? 'ns-resize' : 'crosshair' }}
                     onPointerDown={e => {
@@ -4823,10 +4942,10 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                     }}><title>{title}</title></circle>
                 })
               })()}
-              {canTransform && state.tool !== 'scale' && selected.length === 1 && (() => {
-                const n = state.doc.nodes[selected[0].id]
+              {canTransform && state.tool !== 'scale' && chromeSelected.length === 1 && (() => {
+                const n = chromeDocument.nodes[chromeSelected[0].id]
                 if (!n) return null
-                const worldPoint = (local: { x: number; y: number }) => apply(selected[0].matrix, local)
+                const worldPoint = (local: { x: number; y: number }) => apply(chromeSelected[0].matrix, local)
                 const beginMaterial = (event: React.PointerEvent, parameter: NonNullable<Drag['parameter']>, handle: number | undefined, history: string, fill?: number, stop?: number) => {
                   event.stopPropagation()
                   start(event, 'parameter', handle, n.id)
@@ -4958,9 +5077,9 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                 return marks.length ? <g data-testid="material-handles">{marks}</g> : null
               })()}
               {showSelectionChrome && <SelectionChromeChip testId="canvas-selection-size" opacity={gpuOverlay ? 0 : 1} centered tone="accent"
-                x={selectionBox.x + selectionBox.width / 2}
-                y={selectionBox.y + selectionBox.height + 21 / zoom}
-                text={selectionSizeLabel(sharedOutline?.box ?? localSelection, selectionBox, sharedOutline?.basis ?? selected[0]?.matrix)}
+                x={chromeSelectionBox.x + chromeSelectionBox.width / 2}
+                y={chromeSelectionBox.y + chromeSelectionBox.height + 21 / zoom}
+                text={selectionSizeLabel(chromeSharedOutline?.box ?? chromeLocalSelection, chromeSelectionBox, chromeSharedOutline?.basis ?? chromeSelected[0]?.matrix)}
                 size={10} zoom={zoom} fill={SIZE_PILL_TEXT} />}
               {(overlay.commands.labels ?? []).filter(label => label.kind === 'selection-name').map(label => (
                 <SelectionChromeChip key="selection-name" testId="canvas-selection-name" opacity={gpuOverlay ? 0 : 1}
