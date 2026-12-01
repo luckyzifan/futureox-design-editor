@@ -57,7 +57,7 @@ jobs:
       - name: Check out the published Windows acceptance driver
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: 014a6767cb1846ff4e9f6199f5f6ac7604ce4c1e
+          ref: 0fd02bdfa28de9187545d22320093e37a330b5c4
           path: acceptance-driver
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
@@ -113,6 +113,12 @@ jobs:
             $result.packageFlow = $session.packageFlow
             $result.releaseAcceptance = $session.releaseAcceptance
             $result.failureStage = $session.failureStage
+            $result.confirmedRuntimeFault = $session.confirmedRuntimeFault
+            $result.blockers = @($session.plan.blockers | Where-Object { $_ -match '^[a-z_]+$' })
+            $diagnostic = (([string]($session.error ?? $session.failure)) -split '\r?\n')[0]
+            $diagnostic = $diagnostic -replace '(?i)(bearer|token|cookie|password|api.?key)\s*[:=]?.*','[redacted]' -replace '(?i)https?://[^\s]+','[URL]' -replace '(?i)[a-z]:[\\/][^\s]+','[path]'
+            $result.diagnostic = $diagnostic.Substring(0, [Math]::Min(300, $diagnostic.Length))
+            $result.runtime = $session.observation.runtime | Select-Object isPackaged,sandbox,nodeIntegration,contextIsolation,profileSource
             $result.steps = @($session.steps | Select-Object id,status)
             $result.originalUnchanged = $session.observation.originals.sourceUnchanged
           }
