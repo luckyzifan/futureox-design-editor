@@ -302,6 +302,10 @@
 .figma-properties-actions .prototype-preview-button:hover:not(:disabled) {
   background: var(--workspace-selected);
 }
+.editor-shell[data-ui-mode="figma"] .workspace-export {
+  --chrome-action: #0768cf;
+  --chrome-action-hover: var(--chrome-action);
+}
 .figma-properties-actions .workspace-export {
   display: inline-flex;
   align-items: center;
