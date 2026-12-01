@@ -204,15 +204,20 @@ impl Walk<'_> {
         }
         bounds = bounds.intersect(domain);
         if bounds.empty() { return Some(None); }
-        if let [effect] = visible.as_slice() && effect.kind == "background-blur" {
-            if effect.gradient_blur.is_some() || effect.color_controls.is_some() { return None; }
-            let output = output.intersect(bounds);
-            if output.empty() { return Some(None); }
-            let backdrop = box_region(radii(effect, scale)?, domain, output, domain)?;
-            return Some(Some(NodeRegion { input: output, output, effects: Vec::new(), backdrop: Some(backdrop), omit_shadow: false }));
+        let mut captures = visible.iter().copied().filter(|effect| effect.kind == "background-blur");
+        let background = captures.next();
+        if let Some(effect) = background {
+            if captures.next().is_some() || effect.gradient_blur.is_some() || effect.color_controls.is_some() { return None; }
+            // Blended shadows and multiple shadow silhouettes have their own
+            // compositing routes. The mixed plan below proves normal isolated
+            // foreground stages applied to one constant-radius capture.
+            if visible.len() > 1 && (effect.sketch_backdrop || visible.iter().any(|e| e.effective_blend() != "normal") ||
+                visible.iter().filter(|e| matches!(e.kind.as_str(), "shadow" | "inner-shadow")).count() > 1) {
+                return None;
+            }
         }
         let mut stages = Vec::new();
-        for effect in visible.into_iter().filter(|_| !omit_shadow) {
+        for effect in visible.into_iter().filter(|e| !omit_shadow && e.kind != "background-blur") {
             if effect.gradient_blur.is_some() || effect.spread != 0. || !bounded_color(&effect.color)
                 || !matches!(effect.kind.as_str(), "blur" | "gaussian-blur" | "shadow" | "inner-shadow") { return None; }
             let sigma = effect.radius * scale;
@@ -249,7 +254,15 @@ impl Walk<'_> {
         }
         if need.empty() { return Some(None); }
         effects.reverse();
-        bounded(need).then_some(Some(NodeRegion { input: need, output, effects, backdrop: None, omit_shadow }))
+        if !bounded(need) { return None; }
+        // The renderer masks the filtered backdrop into the sharp layer
+        // before foreground effects. Earlier siblings must supply the whole
+        // capture used by those stages, including pixels outside the tile.
+        let backdrop = match background {
+            Some(effect) => Some(box_region(radii(effect, scale)?, domain, need, domain)?),
+            None => None,
+        };
+        Some(Some(NodeRegion { input: need, output, effects, backdrop, omit_shadow }))
     }
 }
 
@@ -327,6 +340,61 @@ mod tests {
         }
         for p in points(output) {
             assert_eq!(full[&p], crop.get(&p).copied().unwrap_or(0));
+        }
+    }
+
+    #[test]
+    fn mixed_backdrop_and_foreground_effects_propagate_the_capture_to_earlier_painters() {
+        let background = json!({"kind":"background-blur","radius":12,"color":"#000000"});
+        let blur = json!({"kind":"blur","radius":16,"color":"#000000"});
+        let shadow = json!({"kind":"shadow","radius":4,"x":1.25,"y":2.125,"color":"#741934"});
+        let mut doc = json!({"schemaVersion":20,"id":"d","name":"mixed effects",
+            "pages":[{"id":"p","name":"p","background":"#231b39","children":["pattern","frost"]}],
+            "nodes":{
+                "pattern":{"id":"pattern","kind":"rectangle","width":72,"height":66,
+                    "transform":[1,0,0,1,-10,-9],"fills":[{"kind":"linear","color":"#ffffff","stops":[
+                        {"offset":0,"color":"#2461b9"},{"offset":1,"color":"#a21393"}]}]},
+                "frost":{"id":"frost","kind":"ellipse","width":36,"height":28,"opacity":0.84,
+                    "transform":[1,0,0,1,0.375,-0.125],
+                    "fills":[{"kind":"solid","color":"#48b372","opacity":0.38}]}
+            }});
+        let mut engine = crate::Engine::new();
+        let viewport = Rect::new(425,400,514,514);
+        let mut request = json!({"pageId":"p","width":514,"height":514,
+            "view":{"x":0,"y":0,"zoom":32},"rasterProfile":"analytic","gpuViewport":viewport});
+
+        for (effects, stages) in [(json!([background,blur]),1),
+            (json!([shadow,background,blur]),2), (json!([blur,background,shadow]),2)] {
+            doc["nodes"]["frost"]["effects"] = effects;
+            engine.load_document(&doc.to_string()).unwrap();
+            request["gpuAnalyticRegions"] = json!(false);
+            assert_eq!(engine.compile_gpu_request(&request.to_string()).err().as_deref(), Some("GPU surface budget exceeded"));
+            request["gpuAnalyticRegions"] = json!(true);
+            let scene = engine.compile_gpu_request(&request.to_string()).unwrap();
+            assert_eq!(scene.output, Some(viewport));
+            let frost = scene.nodes["frost"].analytic_region.as_ref().unwrap();
+            let capture = frost.backdrop.as_ref().unwrap();
+            assert_eq!(frost.effects.len(), stages);
+            assert_eq!(capture.axes.len(), 6);
+            assert_eq!(capture.output, frost.input);
+            assert!(capture.output.pixels() > frost.output.pixels());
+            assert!(capture.input.pixels() > capture.output.pixels());
+            assert_eq!(scene.extent.intersect(capture.input), capture.input);
+            let pattern = &scene.nodes["pattern"];
+            let painted_capture = capture.input.intersect(pattern.fill.rect);
+            assert_eq!(pattern.rect.intersect(painted_capture), painted_capture);
+            assert!(painted_capture.pixels() > viewport.pixels());
+            assert!(bounded(scene.extent));
+            for pass in capture.axes.iter().chain(frost.effects.iter().flat_map(|fx| &fx.filter.axes)) {
+                assert!(bounded(pass.output));
+            }
+        }
+
+        for effects in [json!([background,background,blur]),json!([shadow,shadow,background,blur]),
+            json!([background,{"kind":"shadow","radius":12,"color":"#000000","blend":"multiply"},blur])] {
+            doc["nodes"]["frost"]["effects"] = effects;
+            engine.load_document(&doc.to_string()).unwrap();
+            assert_eq!(engine.compile_gpu_request(&request.to_string()).err().as_deref(), Some("GPU surface budget exceeded"));
         }
     }
 
