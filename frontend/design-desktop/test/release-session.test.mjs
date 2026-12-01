@@ -9,6 +9,7 @@ import {
   assessObservedDesktopSession,
   bindInstalledDeb,
   bindInstalledDmg,
+  bindInstalledZip,
   inspectHostSignature,
   officialPackageBlockers,
   parseCodesignDisplay,
@@ -325,6 +326,54 @@ test('a mounted DMG keeps the installer digest and the copied app digest distinc
   } finally {
     await rm(release.root, { recursive: true, force: true })
   }
+})
+
+test('portable Windows ZIP reports bind the published digest, the private extracted tree and the runtime profile', async () => {
+  const release = await bundle('release')
+  try {
+    const baseline = bindInstalledZip(buildDesktopFlowReport({ packagePath: release.directory }), {
+      zipPath: '/downloads/release.zip', zipSha256: SHA,
+    })
+    baseline.platform = 'win32'
+    const session = measuredSession(baseline)
+    const payload = baseline.package.payloadSha256
+    const runtime = session.observation.runtime
+    Object.assign(session.observation.install, {
+      method: 'system-tar', installer: 'portable_zip', zipSha256: SHA, sourceSha256: SHA,
+      payloadSha256: payload, installedSha256: payload, afterSha256: payload,
+    })
+    Object.assign(runtime, {
+      acceptanceHook: false, profileSource: 'windows-private-profile', privateHome: '/private-test-root',
+      userData: '/private-test-root/AppData/Roaming/editor', requestedUserData: '/private-test-root/AppData/Roaming/editor',
+      explicitUserDataSwitch: true,
+    })
+    const step = id => assessObservedDesktopSession(baseline, session).steps.find(entry => entry.id === id).status
+    assert.equal(step('install'), 'passed')
+    assert.equal(step('open'), 'passed')
+    runtime.explicitUserDataSwitch = false
+    assert.notEqual(step('open'), 'passed')
+    runtime.explicitUserDataSwitch = true
+    session.observation.install.afterSha256 = SHA
+    assert.notEqual(step('install'), 'passed')
+  } finally {
+    await rm(release.root, { recursive: true, force: true })
+  }
+})
+
+test('Windows Authenticode reports the actual executable signer independently from a portable ZIP', () => {
+  const target = "C:\\private test\\owner's app\\futureox-desgin.exe"
+  const inspect = status => inspectHostSignature({
+    platform: 'win32', windowsExecutable: target,
+    run(command, args) {
+      assert.ok(command.endsWith('powershell.exe'))
+      const encoded = Buffer.from(args.at(-1), 'base64').toString('utf16le')
+      assert.ok(encoded.includes("Get-AuthenticodeSignature -LiteralPath 'C:\\private test\\owner''s app\\futureox-desgin.exe'"))
+      return { status: 0, stdout: JSON.stringify({ status, thumbprint: 'a'.repeat(40) }) }
+    },
+  })
+  assert.equal(inspect('NotSigned').status, 'unsigned_windows_executable')
+  assert.equal(inspect('Valid').status, 'verified_windows_executable')
+  assert.equal(inspect('NotTrusted').status, 'failed')
 })
 
 test('a historical published app verifies each declared file with its recorded native set', async () => {

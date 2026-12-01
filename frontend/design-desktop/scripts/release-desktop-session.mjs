@@ -13,7 +13,8 @@ import { stopTestTree } from '../../../scripts/lib/test-scratch.mjs'
 import { Sidecar } from '../src/sidecar.mjs'
 import { describePackage, hashPackageIdentity, hashReadonlyFile, verifyPublishedInstallerFile } from './release-package-resources.mjs'
 import { assertProductName, bundleLaunchContract, readAsarFile, readAsarJson, resolveInstalledBundle, workspaceSelectionSeed } from './release-deb-install.mjs'
-import { assessObservedDesktopSession, bindInstalledDeb, bindInstalledDmg, desktopFlowBaseline, inspectHostSignature, officialPackageBlockers, planReleaseLaunch } from './release-session-report.mjs'
+import { assessObservedDesktopSession, bindInstalledDeb, bindInstalledDmg, bindInstalledZip, desktopFlowBaseline, inspectHostSignature, officialPackageBlockers, planReleaseLaunch } from './release-session-report.mjs'
+import { stageWindowsZip } from './release-windows-zip.mjs'
 
 const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const core = path.resolve(desktop, '../..')
@@ -78,6 +79,11 @@ export function retainDisplayAuthority(env, privateHome, authorityFile, platform
   if (platform === 'darwin') {
     next.CFFIXED_USER_HOME = privateHome
     return next
+  }
+  if (platform === 'win32') {
+    next.USERPROFILE = privateHome
+    next.APPDATA = path.join(privateHome, 'AppData', 'Roaming')
+    next.LOCALAPPDATA = path.join(privateHome, 'AppData', 'Local')
   }
   next.HOME = privateHome
   next.XDG_CONFIG_HOME = path.join(privateHome, '.config')
@@ -211,7 +217,7 @@ async function hostFacts(app, installRoot) {
 async function launchPackaged(electron, executable, profile, extraArgs, logs, launch = {}) {
   const app = await electron.launch({
     executablePath: executable,
-    args: ['--core-cpu-only', ...extraArgs],
+    args: ['--core-cpu-only', ...(launch.windowsUserData ? ['--user-data-dir=' + launch.windowsUserData] : []), ...extraArgs],
     cwd: path.dirname(executable),
     env: launchEnv(profile, launch),
     chromiumSandbox: true,
@@ -445,7 +451,7 @@ async function preparePrivateHome(output, productName) {
   const directory = insideHome && process.platform === 'darwin' ? await realpath(tmpdir()) : outputPath
   const home = await mkdtemp(path.join(directory, 'futureox-release-home-'))
   await chmod(home, 0o700)
-  const appData = process.platform === 'darwin' ? 'Library/Application Support' : '.config'
+  const appData = process.platform === 'darwin' ? 'Library/Application Support' : process.platform === 'win32' ? 'AppData/Roaming' : '.config'
   const config = path.join(home, appData, assertProductName(productName))
   await mkdir(config, { recursive: true, mode: 0o700 })
   await writeFile(path.join(config, 'workspace-selection-v1.json'), workspaceSelectionSeed(), { mode: 0o600 })
@@ -472,6 +478,7 @@ async function main() {
   let launched = false
   let debInstall = null
   let dmgInstall = null
+  let zipInstall = null
   let publishedNativePaths
   let launchOptions = {}
   let flowPackage = packagePath
@@ -479,6 +486,7 @@ async function main() {
   const verificationPath = option('verification') || path.join(path.dirname(packagePath), 'package-verification.json')
   const linuxDeb = process.platform === 'linux' && packagePath.toLowerCase().endsWith('.deb')
   const macDmg = process.platform === 'darwin' && packagePath.toLowerCase().endsWith('.dmg')
+  const windowsZip = process.platform === 'win32' && packagePath.toLowerCase().endsWith('.zip')
   report = desktopFlowBaseline({ packagePath, platform: process.platform, arch: process.arch, originalPaths: [] })
   report.blockedOfficialSteps = []
   report.signature = signature
@@ -496,11 +504,21 @@ async function main() {
       bundlePath = flowPackage = dmgInstall.directory
       observation.verification = await readVerification(verificationPath, dmgInstall.resources, packagePath)
       publishedNativePaths = observation.verification.publishedNativePaths
+    } else if (windowsZip) {
+      const verification = JSON.parse(await readFile(verificationPath, 'utf8'))
+      zipInstall = await stageWindowsZip(packagePath, output, verification)
+      bundlePath = flowPackage = zipInstall.directory
+      observation.verification = await readVerification(verificationPath, zipInstall.resources, packagePath)
+      publishedNativePaths = observation.verification.publishedNativePaths
+      if (!zipInstall.contract.acceptanceProfile) {
+        const privateHome = await preparePrivateHome(output, zipInstall.productName)
+        launchOptions = { privateHome, windowsUserData: path.join(privateHome, 'AppData', 'Roaming', zipInstall.productName) }
+      }
     }
     const signaturePath = process.platform === 'darwin' && !bundlePath.endsWith('.app') && lstatSync(bundlePath, { throwIfNoEntry: false })?.isDirectory()
       ? path.resolve(path.dirname(bundleExecutable(bundlePath)), '../..')
       : bundlePath
-    signature = inspectHostSignature({ platform: process.platform, packagePath: signaturePath,
+    signature = inspectHostSignature({ platform: process.platform, packagePath: signaturePath, windowsExecutable: zipInstall?.executable,
       run(command, args) {
         const result = spawnSync(command, args, { encoding: 'utf8', timeout: 15000 })
         return { status: result.status, stdout: (result.stdout || '') + (result.stderr || '') }
@@ -511,6 +529,7 @@ async function main() {
     report = desktopFlowBaseline({ packagePath: bundlePath, platform: process.platform, arch: process.arch, originalPaths: [], publishedNativePaths })
     if (debInstall) report = bindInstalledDeb(report, { debPath: packagePath, debSha256: debInstall.debSha256 })
     if (dmgInstall) report = bindInstalledDmg(report, { dmgPath: packagePath, dmgSha256: dmgInstall.dmgSha256 })
+    if (zipInstall) report = bindInstalledZip(report, { zipPath: packagePath, zipSha256: zipInstall.zipSha256 })
     report.blockedOfficialSteps = []
     report.plan = plan
     report.signature = signature
@@ -529,10 +548,11 @@ async function main() {
       installed = debInstall.directory
       frozenSha = debInstall.debSha256
       installedHash = debInstall.tree
-    } else if (dmgInstall) {
-      installed = dmgInstall.directory
-      frozenSha = dmgInstall.dmgSha256
-      installedHash = dmgInstall.tree
+    } else if (dmgInstall || zipInstall) {
+      const staged = dmgInstall || zipInstall
+      installed = staged.directory
+      frozenSha = staged.dmgSha256 || staged.zipSha256
+      installedHash = staged.tree
     } else {
       const frozen = hashPackageIdentity(packagePath)
       const installParent = await mkdtemp(path.join(output, 'install-'))
@@ -544,13 +564,13 @@ async function main() {
       if (installedHash.sha256 !== frozenSha) throw Object.assign(new Error('Installed copy hash does not match the frozen package'), { code: 'INSTALL_MISMATCH' })
     }
     const executable = bundleExecutable(installed)
-    const resourcesRoot = debInstall?.resources || dmgInstall?.resources || path.join(installed, described.resources.installRoot || 'resources')
+    const resourcesRoot = debInstall?.resources || dmgInstall?.resources || zipInstall?.resources || path.join(installed, described.resources.installRoot || 'resources')
     const sidecarBinary = path.join(resourcesRoot, 'sidecar', `futureox-design-desktop-backend${process.platform === 'win32' ? '.exe' : ''}`)
     if (!debInstall && process.platform !== 'darwin') await chmod(executable, 0o755)
     if (!existsSync(verificationPath)) throw Object.assign(new Error('package-verification.json is missing; run verify-package for this bundle first'), { code: 'VERIFICATION_MISSING' })
     observation.verification ??= await readVerification(verificationPath, resourcesRoot, debInstall ? packagePath : null)
     observation.expectedSidecarSha256 = hashReadonlyFile(sidecarBinary).sha256
-    let contract = debInstall?.contract
+    let contract = debInstall?.contract || zipInstall?.contract
     if (process.platform === 'darwin') {
       const archive = path.join(resourcesRoot, 'app.asar')
       const pkg = readAsarJson(archive, 'package.json')
@@ -612,6 +632,8 @@ async function main() {
       } : dmgInstall ? {
         method: 'hdiutil', installer: 'dmg', dmgSha256: dmgInstall.dmgSha256,
         payloadSha256: dmgInstall.payloadSha256,
+      } : zipInstall ? {
+        method: 'system-tar', installer: 'portable_zip', zipSha256: zipInstall.zipSha256, payloadSha256: zipInstall.tree.sha256,
       } : { method: 'directory_copy' }),
     }
     const { _electron: electron } = requireClient('@playwright/test')
@@ -659,7 +681,12 @@ async function main() {
         if (!runtime.userData.startsWith(privateHome + path.sep)) {
           throw new Error(`Packaged process userData ${runtime.userData} is outside the private home ${privateHome}`)
         }
-        if (runtime.userData === realHome || runtime.userData.startsWith(realHome + path.sep)) {
+        if (launchOptions.windowsUserData) {
+          const requested = realpathSync(launchOptions.windowsUserData)
+          const explicit = runtime.argv.includes('--user-data-dir=' + launchOptions.windowsUserData)
+          if (realpathSync(runtime.userData) !== requested || !explicit) throw new Error('Windows user-data-dir did not bind the isolated profile')
+          Object.assign(observation.runtime, { profileSource: 'windows-private-profile', userData: requested, requestedUserData: requested, explicitUserDataSwitch: true })
+        } else if (runtime.userData === realHome || runtime.userData.startsWith(realHome + path.sep)) {
           throw new Error(`Packaged process userData ${runtime.userData} is inside the real home`)
         }
       }
@@ -838,6 +865,11 @@ async function main() {
         baseline = bindInstalledDmg(baseline, { dmgPath: packagePath, dmgSha256: dmgInstall.dmgSha256 })
         session.packageSha256 = dmgInstall.dmgSha256
         session.installer = { macDmg: 'copied' }
+      }
+      if (zipInstall) {
+        baseline = bindInstalledZip(baseline, { zipPath: packagePath, zipSha256: zipInstall.zipSha256 })
+        session.packageSha256 = zipInstall.zipSha256
+        session.installer = { windowsZip: 'extracted' }
       }
       report = assessObservedDesktopSession(baseline, session)
       if (failure) report.error = failure
