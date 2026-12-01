@@ -104,9 +104,18 @@ export async function renderPreviewRegions(
     }
     tiles++
   }
+  const centerX = width / 2, centerY = height / 2
+  const regions: PreviewTile[] = []
   for (let y = 0; y < height; y += side)
     for (let x = 0; x < width; x += side)
-      await draw({ x, y, width: Math.min(side, width - x), height: Math.min(side, height - y) })
+      regions.push({ x, y, width: Math.min(side, width - x), height: Math.min(side, height - y) })
+  regions.sort((a, b) => {
+    const da = Math.hypot(a.x + a.width / 2 - centerX, a.y + a.height / 2 - centerY)
+    const db = Math.hypot(b.x + b.width / 2 - centerX, b.y + b.height / 2 - centerY)
+    if (Math.abs(da - db) > 1e-6) return da - db
+    return a.y - b.y || a.x - b.x
+  })
+  for (const region of regions) await draw(region)
   return { tiles }
 }
 
