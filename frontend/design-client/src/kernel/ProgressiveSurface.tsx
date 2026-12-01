@@ -2144,6 +2144,7 @@ focus?: SurfaceProps['overview'],
         const restoredCoversViewport = restoredExactTiles.length > 0 &&
           (tilesCoverBounds(restoredExactTiles, viewport, renderScale * 0.999) ||
             (!!restoredEdgeBounds && tilesCoverBounds(restoredExactTiles, restoredEdgeBounds, renderScale * 0.999)))
+        let coldOverview: (() => Promise<void>) | undefined
         // The first ready frame can immediately be followed by a wheel burst.
         // Seed bounded local coverage before capture/viewport-cache early returns,
         // including the latest zoom-out target. Edits retain the settle lane and
@@ -2160,10 +2161,12 @@ focus?: SurfaceProps['overview'],
             !displayed && !navigationZoom.active && !props.interaction?.selection.length && !cameraDependent &&
             baseOverview && baseOverview.tiles.length > 2 && baseOverview.tiles.length <= 16 &&
             allowsReducedSampling(baseOverview.view.zoom / dpr)
-          try {
+          const seed = async () => {
             primedFit = !!primePage && await primeFitViewport()
             if (!primedFit && current()) await fillOverview(true)
           }
+          if (!displayed && !navigationZoom.active && !cameraMoving) coldOverview = seed
+          else try { await seed() }
           catch (error) { if (String(error).includes('PREVIEW_CANCELLED')) return }
           if (!current()) return
         }
@@ -2766,7 +2769,7 @@ focus?: SurfaceProps['overview'],
         const hasCoverage = currentCoverage() || gestureCoverage
         const warmOverview = () => {
           if (baseOverview && baseOverview.tiles.some(tile=>!ready.current.has(tile.key))) {
-            cancelOverview = scheduleRasterMaintenance([baseOverview],()=>fillOverview(),
+            cancelOverview = scheduleRasterMaintenance([baseOverview],coldOverview ?? (()=>fillOverview()),
               () => current() && plan.every(tile => ready.current.has(tile.key)),
               error => console.debug('[overview] optional maintenance dropped',error))
           }
@@ -2833,7 +2836,7 @@ focus?: SurfaceProps['overview'],
           }
         }
         if (!current()) return
-        const bootstrap = !restoredCoversViewport && !primedFit && !sharpNavigation && !nativeVisibleTiles && !displayed && residentDisplay && !cameraDependent &&
+        const bootstrap = !coldOverview && !restoredCoversViewport && !primedFit && !sharpNavigation && !nativeVisibleTiles && !displayed && residentDisplay && !cameraDependent &&
           baseOverview && !pageFitsView && !props.interaction?.active && coverageBootstrap.current !== contract.revision ? async () => {
             try {
               await fillOverview()

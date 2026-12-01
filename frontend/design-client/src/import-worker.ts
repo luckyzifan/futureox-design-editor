@@ -1,13 +1,15 @@
 import { assertImportInputBytes } from './import-input-policy'
-import { pinDocumentCapacity } from './document-capacity'
+import { assertDocumentBytes, pinDocumentCapacity } from './document-capacity'
 import { importFig, retainFigTextBoxes } from './import-fig'
 import { finalizeFigWarnings } from './import-warnings'
 import { abeezeeLineBreakDiagnostic, fontDigestDiagnostic, fontDownloadFor, matchBundledImportFonts, retainedFontWarnings } from './bundled-import-fonts'
-import { initializeKernelModule } from './kernel/module'
+import { initializeKernelModule, validateKernelDocument } from './kernel/module'
 import type { DocumentPreparationRuntime } from './document-preparation-identity'
-import type { PreparedFigResult } from './import-file-worker'
-import { uid, type DesignDocument } from './model'
-type FileJob = { name: string; format: 'fig' | 'sketch' | 'sketch-library' | 'pdf'; prepareRuntime?: DocumentPreparationRuntime } & ({ bytes: ArrayBuffer } | { file: File })
+import type { PreparedImportFormat, PreparedImportResult } from './import-file-worker'
+import type { ImportedDesign } from './import-svg'
+import { figConversionKey, readFigConversion } from './fig-conversion-cache'
+import { uid, validateDocument, type DesignDocument } from './model'
+type FileJob = { name: string; format: PreparedImportFormat | 'sketch-library'; prepareRuntime?: DocumentPreparationRuntime } & ({ bytes: ArrayBuffer } | { file: File })
   | { document: DesignDocument; format: 'sketch-export' }
   | { name: string; format: 'sketch-with-libraries'; project: ArrayBuffer | File; libraries: Array<ArrayBuffer | File> }
 
@@ -62,10 +64,12 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number }>)
       return
     }
     let source: ArrayBuffer
+    const { format, name, prepareRuntime } = event.data
     if ('file' in event.data) {
       // Recheck in this realm before allocating. File/Blob is not transferable;
       // only the eventual ArrayBuffer exists as a JS-owned buffer in this worker.
       assertImportInputBytes(event.data.file.size)
+      if (format === 'fd' || format === 'json') assertDocumentBytes(event.data.file.size)
       importStage = 231 // read
       self.postMessage({ kind: 'import-stage', importStage })
       source = await event.data.file.arrayBuffer()
@@ -74,15 +78,16 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number }>)
     } else source = event.data.bytes
     assertImportInputBytes(source.byteLength)
     const bytes = new Uint8Array(source)
-    if (event.data.format === 'sketch' || event.data.format === 'sketch-library') {
+    let result: ImportedDesign
+    let cacheKey: string | undefined
+    if (format === 'sketch' || format === 'sketch-library') {
       await initializeKernelModule()
       const { import_sketch_json } = await import('./generated/design-kernel/design_kernel')
       importStage = 233 // decode
-      const result = JSON.parse(import_sketch_json(bytes))
-      if (event.data.format !== 'sketch-library') result.document.id = uid()
-      result.document.name = event.data.name || result.document.name
-      self.postMessage({ result })
-    } else if (event.data.format === 'pdf') {
+      result = JSON.parse(import_sketch_json(bytes))
+      if (format !== 'sketch-library') result.document.id = uid()
+      result.document.name = name || result.document.name
+    } else if (format === 'pdf') {
       await initializeKernelModule()
       const { import_pdf_report_json } = await import('./generated/design-kernel/design_kernel')
       importStage = 233 // decode
@@ -105,12 +110,23 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number }>)
           Object.entries(containers.nodeMetadata).map(([id, metadata]) => [ids.get(id)!, metadata]),
         )
       }
-      document.name = event.data.name || document.name
-      self.postMessage({ result: { document, warnings } })
-    } else if (event.data.format === 'fig') {
-      await initializeKernelModule()
+      document.name = name || document.name
+      result = { document, warnings }
+    } else if (format === 'fig') {
+      const [key] = await Promise.all([prepareRuntime ? figConversionKey(bytes, name, prepareRuntime) : undefined, initializeKernelModule()])
+      cacheKey = key
       importStage = 233 // decode
-      const { instanceTextLayouts, ...result } = importFig(bytes,event.data.name)
+      const cached = key ? await readFigConversion(key) : undefined
+      if (cached) {
+        try {
+          result = { document: JSON.parse(cached.json), warnings: cached.warnings, droppedOccurrences: cached.droppedOccurrences }
+          const prepared = await prepareResult(result, prepareRuntime!, true)
+          self.postMessage({ prepared: { ...prepared, figCacheHit: true } satisfies PreparedImportResult })
+          return
+        } catch { /* A stale or damaged cache falls through to the source. */ }
+      }
+      const { instanceTextLayouts, ...fig } = importFig(bytes,name)
+      result = fig
       const fonts=await matchBundledImportFonts(result.document, undefined, instanceTextLayouts)
       if (fonts.changed) retainFigTextBoxes(result.document)
       const warnings=retainedFontWarnings(result.warnings, fonts)
@@ -133,23 +149,41 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number }>)
       result.warnings=report.warnings
       if(report.droppedOccurrences) result.droppedOccurrences=report.droppedOccurrences
       else delete result.droppedOccurrences
-      if (event.data.prepareRuntime) {
-        const requested = event.data.prepareRuntime
-        const { documentPreparationBuild, documentPreparationRuntime, sameDocumentPreparationBuild,
-          sameDocumentPreparationRuntime } = await import('./document-preparation-identity')
-        if (!sameDocumentPreparationBuild(documentPreparationBuild(), requested.build)) throw new Error('FIG 文档准备构建身份不匹配')
-        const { initializePicking, prepareDocumentForEditing } = await import('./kernel/picking')
-        await initializePicking()
-        const runtime = documentPreparationRuntime()
-        if (!runtime || !sameDocumentPreparationRuntime(runtime, requested)) throw new Error('FIG 文档准备内核资源身份不匹配')
-        const { createImportedCopy } = await import('./import-identity')
-        let validatedJson: string | undefined
-        const document = prepareDocumentForEditing(createImportedCopy(result.document), json => { validatedJson = json })
-        if (validatedJson === undefined) throw new Error('FIG 文档准备缺少校验证书')
-        self.postMessage({ prepared: { ...result, document, validatedJson, runtime } satisfies PreparedFigResult })
-      } else self.postMessage({ result })
+    } else if (format === 'fd' || format === 'json' || format === 'svg' || format === 'svgz') {
+      await initializeKernelModule()
+      importStage = 233 // decode
+      const { importDesignBytes } = await import('./import-design-bytes')
+      result = await importDesignBytes(bytes, format, name, 'file' in event.data ? event.data.file.type : '')
     } else throw new Error('不支持的导入格式')
+    if (prepareRuntime) {
+      const prepared = await prepareResult(result, prepareRuntime)
+      self.postMessage({ prepared: { ...prepared, ...(cacheKey ? { figCacheKey: cacheKey, figCacheHit: false } : {}) } satisfies PreparedImportResult })
+    } else self.postMessage({ result })
   } catch (error) {
     self.postMessage({ importStage, error: error instanceof Error ? error.message : String(error) })
   }
+}
+
+async function prepareResult(result: ImportedDesign, requested: DocumentPreparationRuntime, discArtifact = false): Promise<PreparedImportResult> {
+  const { documentPreparationBuild, documentPreparationRuntime, sameDocumentPreparationBuild,
+    sameDocumentPreparationRuntime } = await import('./document-preparation-identity')
+  if (!sameDocumentPreparationBuild(documentPreparationBuild(), requested.build)) throw new Error('文档准备构建身份不匹配')
+  const { initializePicking, prepareDocumentForEditing } = await import('./kernel/picking')
+  await initializePicking()
+  const runtime = documentPreparationRuntime()
+  if (!runtime || !sameDocumentPreparationRuntime(runtime, requested)) throw new Error('文档准备内核资源身份不匹配')
+  const { createImportedCopy } = await import('./import-identity')
+  const copy = createImportedCopy(result.document)
+  if (discArtifact) {
+    // The cache contains the exact post-layout JSON from this producer.
+    // A new document ID still requires fresh TS and kernel admission.
+    validateDocument(copy)
+    const validatedJson = JSON.stringify(copy)
+    validateKernelDocument(validatedJson)
+    return { ...result, document: copy, validatedJson, runtime }
+  }
+  let validatedJson: string | undefined
+  const document = prepareDocumentForEditing(copy, json => { validatedJson = json })
+  if (validatedJson === undefined) throw new Error('文档准备缺少校验证书')
+  return { ...result, document, validatedJson, runtime }
 }

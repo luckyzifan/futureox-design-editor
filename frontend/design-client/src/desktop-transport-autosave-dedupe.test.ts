@@ -140,6 +140,17 @@ function createWorkspaceHarness() {
 }
 
 describe('workspace open double-read elimination', () => {
+  test('desktop Home starts without hydrating any recent document until Continue', async () => {
+    const h = createWorkspaceHarness()
+    await h.session.start(undefined, { deferLatest: true })
+    expect(h.store.list).not.toHaveBeenCalled()
+    expect(h.store.open).not.toHaveBeenCalled()
+    expect(h.session.canResumeLatestWorkspace).toBe(true)
+    expect(await h.session.resumeLatestWorkspace(h.alpha.id)).toBe(true)
+    expect(h.store.open).toHaveBeenCalledExactlyOnceWith({ id: h.alpha.id })
+    expect(h.editor.state.doc.id).toBe(h.alpha.id)
+    expect(h.session.canResumeLatestWorkspace).toBe(false)
+  })
   test('a matching native head reuses the admitted document across new editor sessions', async () => {
     const h = createWorkspaceHarness()
     const alpha = h.rows.get(h.alpha.id)!

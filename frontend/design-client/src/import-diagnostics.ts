@@ -2,7 +2,7 @@ import { importInputStatus } from './import-input-policy'
 import { createRenderDiagnostics, PREFIX } from '../../design-desktop/src/render-terminal-diagnostics.mjs'
 /** Import request stages, separate from render/load phases. No file names, paths,
  * exception text, stacks, authored bytes or image data enter diagnostics. */
-export const ImportStage = { admission: 230, read: 231, worker: 232, decode: 233, validate: 234, copy: 235, commit: 236, open: 237, initialize: 238 } as const
+export const ImportStage = { admission: 230, read: 231, worker: 232, decode: 233, validate: 234, copy: 235, commit: 236, open: 237, initialize: 238, conversionCache: 239 } as const
 export const ImportFailure = { unknown: 0, cancelled: 1, unsupportedFormat: 2, size: 3, read: 4, syntax: 5, validation: 6, worker: 7, timeout: 8, decode: 9 } as const
 export function importFailureCode(error: unknown, stage: number): number {
   // Read own data properties only: do not invoke user-controlled getters.

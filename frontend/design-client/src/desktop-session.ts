@@ -14,7 +14,7 @@ import { cancelPendingOperations, commitPendingEdits, hasPendingEdits, subscribe
 import type { Editor } from './engine'
 import type { WorkspaceAutomationGuard } from './automation/workspace-bridge'
 import { prepareDocument, prepareDocumentJson, prepareDocumentJsonInWorker, takePreparedDocument, forkPreparedDocument, ensurePreparedDocument, preparedDocumentAdoptionOwner, preparedDocumentEncoding, retainPreparedDocument, type PreparedDocument } from './prepared-document'
-import { validStartupPreview, type PreviewPixels, type StartupPreview } from './startup-preview'
+import { readDesktopWorkspacePreview, validStartupPreview, writeDesktopWorkspacePreview, type PreviewPixels, type StartupPreview } from './startup-preview'
 import { workspaceSaveDelta } from './workspace-save-delta'
 import { documentStage, documentStageAsync, DocumentStage } from './document-lifecycle-diagnostics'
 import { nativeDesignJson } from './native-design-json'
@@ -75,6 +75,7 @@ export class DesktopSession {
   private tabsValue: WorkspaceTab[] = []
   private readonly workspaceCache = new Map<string, WorkspaceCacheEntry>()
   private readonly workspacePreviews = new Map<string, StartupPreview>()
+  private previewHead?: WorkspaceDocument
   private visitPreview?: { document: DesignDocument; pixels: StartupPreview }
   private workspaceCacheBytes = 0
   private tabRequest?: TabRequest
@@ -157,7 +158,7 @@ export class DesktopSession {
       // Existing offline edits stay available as earlier SQLite revisions.
       let revision = expected ? this.workspaceHeads.get(next.id) : undefined
       if (!expected) {
-        const head = await store.open({ id: next.id })
+        const head = await (store.head ? store.head({ id: next.id }) : store.open({ id: next.id }))
         if (!current()) return false
         if (head.status === 'ok' && !head.deleted) revision = head.revision
         else if (head.status !== 'error' || head.code !== 'WORKSPACE_NOT_FOUND')
@@ -182,9 +183,9 @@ export class DesktopSession {
     return applied || undefined
   }
 
-  listWorkspace(includeDeleted = false) {
+  listWorkspace(includeDeleted = false, limit?: number) {
     if (!this.bridge.workspace) throw new Error('本机文档库不可用')
-    return this.bridge.workspace.list({ includeDeleted })
+    return this.bridge.workspace.list(limit === undefined ? { includeDeleted } : { includeDeleted, limit })
   }
   listRevisions(id: string, beforeRevision?: number) {
     if (!this.bridge.workspace) throw new Error('本机文档库不可用')
@@ -277,9 +278,14 @@ export class DesktopSession {
         // The confirmed cached text also witnesses the first edit's delta base.
         return this.adoptWorkspace(warm.prepared.restore(), { ...result, documentJson: warm.snapshot.read().json })
       }
-      const document = await this.parse(documentJson)
+      const [document, diskPreview] = await Promise.all([
+        this.parse(documentJson),
+        this.workspacePreviews.get(result.id)?.revision === result.revision ? undefined : readDesktopWorkspacePreview(result),
+      ])
       this.assertWorkspace(document, result, request.id)
-      return this.tabRequest === request && this.authorized(approved) && this.adoptWorkspace(document, { ...result, documentJson })
+      if (this.tabRequest !== request || !this.authorized(approved)) return false
+      if (diskPreview) this.rememberWorkspacePreview(diskPreview)
+      return this.adoptWorkspace(document, { ...result, documentJson })
     })
   }
   restoreWorkspace(id: string, revision: number, expectedRevision: number): Promise<false | { document: DesignDocument; revision: number }> {
@@ -388,6 +394,7 @@ export class DesktopSession {
     prepared?: ReturnType<typeof retainPreparedDocument>) {
     this.forgetWorkspaceSnapshot(opened.id)
     if (opened.deleted) return
+    if (opened.id === this.currentDocument.id) this.previewHead = opened
     const snapshot = retainDocumentText(encoding)
     if (!snapshot.bytes || snapshot.bytes > WORKSPACE_CACHE_BYTES) return
     if (snapshot.bytes + (prepared?.bytes || 0) > WORKSPACE_CACHE_BYTES) prepared = undefined
@@ -409,8 +416,13 @@ export class DesktopSession {
         version !== this.editor.state.version || this.dirty || this.disposed) return
     const preview = { ...pixels, documentId: document.id, revision }
     if (!validStartupPreview(preview, document.id, revision)) return
-    this.workspacePreviews.delete(document.id)
-    this.workspacePreviews.set(document.id, preview)
+    this.rememberWorkspacePreview(preview)
+    const head = this.previewHead
+    if (head?.id === document.id && head.revision === revision) void writeDesktopWorkspacePreview(head, preview)
+  }
+  private rememberWorkspacePreview(preview: StartupPreview) {
+    this.workspacePreviews.delete(preview.documentId)
+    this.workspacePreviews.set(preview.documentId, preview)
     while (this.workspacePreviews.size > 2) this.workspacePreviews.delete(this.workspacePreviews.keys().next().value!)
   }
   workspaceVisitPreview(document: DesignDocument) {
@@ -467,10 +479,12 @@ export class DesktopSession {
     if (cache) this.rememberWorkspaceEncoding(result, { json: result.documentJson },
       prepared?.document === this.currentDocument ? prepared : undefined)
     this.workspaceHeads.set(result.id, result.revision)
+    this.previewHead = result
     if (encoding?.json === result.documentJson && encoding?.adopted(this.currentDocument) && !this.dirty)
       this.workspaceDeltaBase = { document: this.currentDocument, revision: result.revision }
     const pixels = cache ? this.workspacePreviews.get(result.id) : undefined
-    if (pixels && validStartupPreview(pixels, result.id, result.revision) && !this.dirty)
+    if (pixels && validStartupPreview(pixels, result.id, result.revision) && !this.dirty &&
+        this.currentDocument.pages.some(page => page.id === pixels.pageId))
       this.visitPreview = { document: this.currentDocument, pixels: { ...pixels } }
     this.publish()
     if (announce) this.editor.notify(`已打开本机设计 · 版本 ${result.revision}`)
@@ -650,7 +664,20 @@ export class DesktopSession {
   }
 
   /** Called only after the existing Rust/WASM editing kernel has initialized. */
-  async start(onPendingOpened?: () => void) {
+  get canResumeLatestWorkspace() {
+    return !!this.bridge.workspace && this.generation === 0 && this.isDefaultBlank(this.currentDocument)
+  }
+
+  async resumeLatestWorkspace(recentId?: string) {
+    if (!this.canResumeLatestWorkspace) return true
+    const listed = recentId ? undefined : await this.bridge.workspace!.list({ limit: 1 })
+    if (!this.canResumeLatestWorkspace || this.disposed) return false
+    if (listed && listed.status !== 'ok') return listed.status === 'cancelled' ? false : this.failed(listed)
+    const id = recentId ?? listed?.documents[0]?.id
+    return id ? this.openWorkspace(id) : true
+  }
+
+  async start(onPendingOpened?: () => void, { deferLatest = false } = {}) {
     this.publish()
     const result = await this.run('recover', async () => {
       if(this.bridge.live){
@@ -660,7 +687,7 @@ export class DesktopSession {
       }
       const recovery = await this.bridge.readRecovery()
       if (recovery.status === 'cancelled') {
-        if (this.bridge.workspace && this.generation === 0 && this.isDefaultBlank(this.currentDocument)) {
+        if (!deferLatest && this.bridge.workspace && this.generation === 0 && this.isDefaultBlank(this.currentDocument)) {
           const listed = await this.bridge.workspace.list()
           if (listed.status !== 'ok') return listed.status === 'cancelled' ? true : this.failed(listed)
           const latest = listed.documents.filter((d) => !d.deleted).sort((a, b) => b.updatedAt - a.updatedAt)[0]
@@ -861,7 +888,8 @@ export class DesktopSession {
       if (!this.authorized(approved)) return false
       let importedCopy = false
       if (this.bridge.workspace) {
-        const existing = await this.bridge.workspace.open({ id: document.id })
+        const store = this.bridge.workspace
+        const existing = await (store.head ? store.head({ id: document.id }) : store.open({ id: document.id }))
         if (!this.authorized(approved)) return false
         if (existing.status === 'ok') {
           // Opening a portable file is an import. Never replace an existing
@@ -1132,6 +1160,7 @@ export class DesktopSession {
 
   private load(document: DesignDocument | PreparedDocument, persisted: boolean, handle?: string, name?: string,preserveView=false) {
     this.visitPreview = undefined
+    this.previewHead = undefined
     this.workspaceDeltaBase = undefined
     // Plain-object callers (including saveCopy) need the same private owner
     // proof as pre-prepared paths. Editor.load consumes this token without a
@@ -1268,6 +1297,7 @@ export class DesktopSession {
       this.workspaceHeads.set(document.id, result.revision)
       this.forgetWorkspaceSnapshot(document.id)
       if (!this.disposed && this.currentDocument.id === document.id) {
+        this.previewHead = result
         this.workspaceDeltaBase = { document, revision: result.revision }
         this.baselineGeneration = generation
         this.baselineDocument = undefined

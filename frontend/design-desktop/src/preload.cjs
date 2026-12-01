@@ -131,6 +131,7 @@ contextBridge.exposeInMainWorld(
     }),
     workspace: Object.freeze({
       list: (value) => invoke('workspace-list', value),
+      head: (value) => invoke('workspace-head', value),
       open: (value) => invoke('workspace-open', value),
       openCurrent: (value) => invoke('workspace-open-current', value),
       commit: (value) => invoke('workspace-commit', value),

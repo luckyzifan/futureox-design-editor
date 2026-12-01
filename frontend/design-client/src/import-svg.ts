@@ -1,3 +1,4 @@
+import { DOMParser as WorkerXmlParser } from '@xmldom/xmldom'
 import { readSvgEmbeddedFonts, EMBEDDED_FONT_WARNING } from './svg-font-embedding'
 import { readEditableSvgText, EDITABLE_TEXT_WARNING } from './svg-editable-text'
 import {
@@ -76,9 +77,11 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
   if (!Number.isSafeInteger(budget.sourceChars) || budget.sourceChars < 1 || budget.sourceChars > 48 * 1024 * 1024 || !Number.isSafeInteger(budget.fontBytes) || budget.fontBytes < 1 || budget.fontBytes > 24 * 1024 * 1024 || (budget.sourceChars > 16 * 1024 * 1024 || budget.fontBytes > 4 * 1024 * 1024) && !budget.strictTree) throw new Error('Invalid SVG import budget')
   if (source.length > budget.sourceChars || /<!DOCTYPE|<!ENTITY/i.test(source))
     throw new Error('SVG 大小或声明不受支持')
-  const xml = new DOMParser().parseFromString(source, 'image/svg+xml'),
+  const xml = (typeof DOMParser === 'undefined'
+    ? new WorkerXmlParser({ onError() { throw new Error('SVG XML 无效') } }).parseFromString(source, 'image/svg+xml') as unknown as Document
+    : new DOMParser().parseFromString(source, 'image/svg+xml')),
     root = xml.documentElement
-  if (root.localName !== 'svg' || xml.querySelector('parsererror')) throw new Error('SVG XML 无效')
+  if (!root || root.localName !== 'svg' || xml.getElementsByTagNameNS('*', 'parsererror').length) throw new Error('SVG XML 无效')
   if (Array.from(root.attributes).some((attribute) => /^on/i.test(attribute.name)))
     throw new Error('SVG 事件脚本不能导入')
   if (budget.strictTree) {
@@ -100,7 +103,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
     }
   }
   // Definitions are not painted during traversal, but must not conceal scripts.
-  for (const element of Array.from(root.querySelectorAll('*'))) {
+  for (const element of Array.from(root.getElementsByTagName('*'))) {
     if (['script','foreignObject','animate','animateTransform','set'].includes(element.localName) || Array.from(element.attributes).some(a => /^on/i.test(a.name))) throw new Error('SVG 动态或活动内容不能导入')
   }
   const rootPresentation = svgRootPresentation(root)
@@ -108,7 +111,8 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
     warnings = new Set<string>()
   fonts = readSvgEmbeddedFonts(root, fonts, budget.fontBytes)
   doc.fonts = fonts
-  const editableFontWarning = root.querySelector('style[data-svg-font="1"]') ? EMBEDDED_FONT_WARNING : EDITABLE_TEXT_WARNING
+  const editableFontWarning = Array.from(root.getElementsByTagNameNS('*', 'style')).some(style => style.getAttribute('data-svg-font') === '1')
+    ? EMBEDDED_FONT_WARNING : EDITABLE_TEXT_WARNING
   let editableText = false
   let count = 0
   const admitElement = (depth: number) => {
@@ -191,7 +195,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
     for (const source of definition.children) {
       const child = source.cloneNode(true) as Element
       if (clipValue)
-        for (const shape of [child, ...child.querySelectorAll('*')]) {
+        for (const shape of [child, ...child.getElementsByTagName('*')]) {
           shape.setAttribute('fill', '#ffffff')
           shape.setAttribute('stroke', 'none')
           shape.removeAttribute('style')

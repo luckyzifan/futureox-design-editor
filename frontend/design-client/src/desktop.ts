@@ -34,6 +34,7 @@ export type CatalogProject = { id: string; name: string; updatedAt: number }
 export type CatalogDirectory = { id: string; projectId: string; displayName: string; updatedAt: number; directoryHandle?: string; requiresReselection: boolean }
 export type CatalogFile = { id: string; directoryId: string; relativePath: string; size: number; modifiedAt: number; indexedAt: number }
 export type WorkspaceDocument = {
+  cacheScope?: string
   id: string; name: string; revision: number; hash: string; updatedAt: number; deleted: boolean
 }
 export type WorkspaceOpened = WorkspaceDocument & { documentJson: string }
@@ -64,7 +65,8 @@ export interface WorkspaceRootBridge {
   activate(request: { selectionId: string }): Promise<DesktopResult<{ restarting: boolean }>>
 }
 export interface WorkspaceBridge {
-  list(request?: { includeDeleted?: boolean }): Promise<DesktopResult<{ documents: WorkspaceDocument[] }>>
+  list(request?: { includeDeleted?: boolean; limit?: number }): Promise<DesktopResult<{ documents: WorkspaceDocument[] }>>
+  head?(request: { id: string }): Promise<DesktopResult<WorkspaceDocument>>
   open(request: { id: string; revision?: number }): Promise<DesktopResult<WorkspaceOpened>>
   openCurrent?(request: { id: string; revision: number; hash: string }): Promise<DesktopResult<WorkspaceDocument & { documentJson?: string }>>
   commit(request: { documentJson: string; expectedRevision: number | null; mutationId: string }): Promise<DesktopResult<WorkspaceDocument>>

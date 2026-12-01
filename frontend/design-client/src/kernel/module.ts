@@ -30,12 +30,12 @@ export function initializeKernelModule(wasm?: Uint8Array, memoryBytes?: number):
   const capacity = documentCapacity()
   return initialization.run(async (lease) => {
     if (wasm && wasm.byteLength > MAX_WASM_BYTES) throw new Error('内核资源超过大小限制')
-    const bytes = wasm ? wasm.slice() : await readKernelAsset('/kernel/design_kernel_bg.wasm', MAX_WASM_BYTES, lease.signal)
+    const bytes = wasm ? new Uint8Array(wasm) : await readKernelAsset('/kernel/design_kernel_bg.wasm', MAX_WASM_BYTES, lease.signal)
     lease.assertCurrent()
     // A fresh typed array owns an ArrayBuffer even when the caller supplied a
     // SharedArrayBuffer-backed view; compilation never reads caller-owned bytes.
     const [module, wasmSha256] = await Promise.all([
-      WebAssembly.compile(new Uint8Array(bytes).buffer), kernelResourceSha256(bytes),
+      WebAssembly.compile(bytes.buffer as ArrayBuffer), kernelResourceSha256(bytes),
     ])
     lease.assertCurrent()
     // Chromium disallows synchronous WebAssembly.Instance on the main thread

@@ -1,4 +1,11 @@
 import { webPath } from '../web-path'
+import { producerIdentityFields } from '../../../design-desktop/src/render-diagnostic-identity.mjs'
+
+export function kernelAssetPath(path: '/kernel/design_kernel_bg.wasm' | `/fonts/${string}`) {
+  const build = producerIdentityFields()
+  const version = path.endsWith('.wasm') ? build.producerWasmInputSha256 : build.producerSourceSha256
+  return webPath(build.producerIdentityStatus === 2 && version ? `${path}?v=${version}` : path)
+}
 export type InitializationLease = { signal: AbortSignal; assertCurrent(): void; commit(publish: () => void): void }
 type Clock = {
   now(): number
@@ -69,7 +76,7 @@ export async function readKernelAsset(
   limit: number,
   signal: AbortSignal,
 ): Promise<Uint8Array> {
-  const response = await fetch(webPath(path), { signal, mode: 'same-origin', redirect: 'error' })
+  const response = await fetch(kernelAssetPath(path), { signal, mode: 'same-origin', redirect: 'error' })
   if (!response.ok) throw new Error(`无法载入内核资源：HTTP ${response.status}`)
   if (Number(response.headers.get('Content-Length')) > limit)
     throw new Error('内核资源超过大小限制')

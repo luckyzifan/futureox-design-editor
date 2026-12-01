@@ -74,6 +74,14 @@
       "source": "frontend/design-client/node_modules/svg-pathdata/LICENSE"
     },
     {
+      "package": "@xmldom/xmldom",
+      "version": "0.9.12",
+      "license": "MIT",
+      "file": "xmldom-LICENSE.txt",
+      "sha256": "4da724fc305d81606b245b324d4d2586916b9d248b23d82183df753ace0fdf71",
+      "source": "frontend/design-client/node_modules/@xmldom/xmldom/LICENSE"
+    },
+    {
       "package": "quickjs-emscripten",
       "version": "0.32.0",
       "license": "MIT",

@@ -1,4 +1,4 @@
-import { webPath } from '../web-path'
+import { kernelModuleResourceIdentity } from './module'
 /** Persistent decoded-image cache (Sketch's MSImageDataMipMap disk cache
  * equivalent). Level-0 decodes are frozen kernel
  * outputs — residency only, never a different value — so this store may
@@ -104,26 +104,31 @@ async function modifyCache(run: (images: IDBObjectStore, metadata: IDBObjectStor
   })
 }
 
-/** One-time kernel-build digest: cached decodes are only valid for the exact
- * wasm binary that produced them. When the asset is unreadable (tests,
- * stripped hosts) persistence is disabled rather than keyed unsafely. */
-let kernelDigest: Promise<string | undefined> | undefined
-function kernelBuildKey(): Promise<string | undefined> {
-  kernelDigest ??= (async () => {
-    try {
-      const bytes = new Uint8Array(await (await fetch(webPath('/kernel/design_kernel_bg.wasm'))).arrayBuffer())
-      const digest = await crypto.subtle.digest('SHA-256', bytes)
-      return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('')
-    } catch {
-      return undefined
-    }
-  })()
-  return kernelDigest
-}
-
 async function digestHex(value: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+const assetDigests = new Map<string, Promise<string>>()
+const ASSET_KEY_UNITS = 512 * 1024
+let assetKeyUnits = 0
+
+function assetDigest(uri: string) {
+  const cached = assetDigests.get(uri)
+  if (cached) return cached
+  const digest = digestHex(uri)
+  if (uri.length > ASSET_KEY_UNITS / 4) return digest
+  while (assetDigests.size >= 64 || assetKeyUnits + uri.length > ASSET_KEY_UNITS) {
+    const oldest = assetDigests.keys().next().value!
+    assetDigests.delete(oldest)
+    assetKeyUnits -= oldest.length
+  }
+  assetDigests.set(uri, digest)
+  assetKeyUnits += uri.length
+  void digest.catch(() => {
+    if (assetDigests.get(uri) === digest && assetDigests.delete(uri)) assetKeyUnits -= uri.length
+  })
+  return digest
 }
 
 export async function imageCacheKey(
@@ -131,11 +136,12 @@ export async function imageCacheKey(
   variant: 'byte' | 'linear',
   colorSettings: string,
 ): Promise<string | undefined> {
-  const build = await kernelBuildKey()
-  if (!build) return undefined
-  const asset = await digestHex(uri)
+  // Use the module that actually decoded this asset, including on a cache hit.
+  const build = kernelModuleResourceIdentity()
+  if (!build?.bundled) return undefined
+  const asset = await assetDigest(uri)
   const settings = colorSettings === '' ? 'sdr' : await digestHex(colorSettings)
-  return `${build.slice(0, 16)}/${asset}/${variant}/${settings.slice(0, 16)}`
+  return `${build.wasmSha256.slice(0, 16)}/${asset}/${variant}/${settings.slice(0, 16)}`
 }
 
 /** Best-effort read; any failure is a miss and the deterministic kernel path

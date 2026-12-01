@@ -22,6 +22,7 @@ versions and notice hashes. Keep these texts with distributed copies.
 - react-dom 19.3.1: MIT; `licenses/react-dom-LICENSE.txt`.
 - scheduler 0.28.0: MIT; `licenses/scheduler-LICENSE.txt`.
 - svg-pathdata 9.0.0: MIT; `licenses/svg-pathdata-LICENSE.txt`.
+- `@xmldom/xmldom` 0.9.12: MIT; `licenses/xmldom-LICENSE.txt`.
 - quickjs-emscripten 0.32.0, quickjs-emscripten-core 0.32.0, and `@jitl/quickjs-ffi-types` 0.32.0: MIT; `licenses/quickjs-emscripten-LICENSE.txt`.
 - `@jitl/quickjs-wasmfile-debug-asyncify`, `@jitl/quickjs-wasmfile-debug-sync`, `@jitl/quickjs-wasmfile-release-asyncify`, and `@jitl/quickjs-wasmfile-release-sync`, all 0.32.0: MIT, including the QuickJS terms in the npm `LICENSE`; `licenses/quickjs-wasmfile-LICENSE.txt`.
 

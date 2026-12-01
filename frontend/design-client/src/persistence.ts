@@ -1,10 +1,11 @@
 import { assertImportInputBytes } from './import-input-policy'
 import { ImportStage, type ImportDiagnostic } from './import-diagnostics'
 import { assertDocumentBytes } from './document-capacity'
-import { forma_encode_json, forma_decode_json } from './generated/design-kernel/design_kernel'
+import { forma_encode_json } from './generated/design-kernel/design_kernel'
 import { initializeKernelModule } from './kernel/module'
 import type { DesktopCloudBridge } from './desktop'
 import { importFileInWorker } from './import-file-worker'
+import { importDesignBytes, type StructuredImportFormat } from './import-design-bytes'
 import { type DesignDocument, validateDocument } from './model'
 import { immutableDocument } from './immutable-document'
 import { readWorkspacePatch, type WorkspacePatch } from './workspace-patch'
@@ -38,27 +39,12 @@ export async function readDesignFile(file:File, signal?:AbortSignal, diagnostic?
     return importFileInWorker(file, file.name.replace(/\.(fig|sketch|pdf)$/i, ''), format, signal, diagnostic)
   }
   if (!/\.(fd|json|svg|svgz)$/i.test(file.name)) throw new Error('请选择 .fd、Sketch、JSON、SVG、FIG 或 PDF 文件')
-  if(/\.svgz?$/i.test(file.name)) {
-    diagnostic?.stage(ImportStage.decode)
-    const {importSvg}=await import('./import-svg')
-    const { decodeSvgFileBytes } = await import('./export-options')
-    const bytes = new Uint8Array(await (diagnostic ? diagnostic.wait(ImportStage.read, () => file.arrayBuffer()) : file.arrayBuffer())); signal?.throwIfAborted()
-    const compressed=/\.svgz$/i.test(file.name)
-    const expanded=compressed && bytes.length>=18 ? new DataView(bytes.buffer,bytes.byteOffset+bytes.length-4,4).getUint32(0,true) : bytes.length
-    if (expanded>8*1024*1024 || bytes.length>8*1024*1024) {
-      if (!['','image/svg+xml','application/gzip','application/x-gzip'].includes(file.type)) throw new Error('大型 SVG 文件 MIME 类型无效')
-      const {importSvgArtifact}=await import('./import-svg-artifact'); signal?.throwIfAborted()
-      return importSvgArtifact(bytes,compressed?'svgz':'svg',signal,file.name.replace(/\.svgz?$/i,''))
-    }
-    diagnostic?.stage(ImportStage.decode)
-    const result=importSvg(decodeSvgFileBytes(bytes, compressed),file.name.replace(/\.svgz?$/i,''));validateDocument(result.document);return result
-  }
   const bytes=new Uint8Array(await (diagnostic ? diagnostic.wait(ImportStage.read, () => file.arrayBuffer()) : file.arrayBuffer()))
   diagnostic?.stage(ImportStage.decode)
-  const binary=bytes[0]===70 && bytes[1]===88 && bytes[2]===68 && bytes[3]===75
-  const decoded = JSON.parse(binary ? forma_decode_json(bytes) : new TextDecoder('utf-8',{fatal:true}).decode(bytes))
+  const format = file.name.slice(file.name.lastIndexOf('.') + 1).toLowerCase() as StructuredImportFormat
+  const result = await importDesignBytes(bytes, format, file.name.replace(/\.[^.]+$/, ''), file.type, signal)
   diagnostic?.stage(ImportStage.validate)
-  return {document:validateDocument(decoded),warnings:[]}
+  return result
 }
 export { imageData } from './image-import'
 export type RemoteDocument = {
