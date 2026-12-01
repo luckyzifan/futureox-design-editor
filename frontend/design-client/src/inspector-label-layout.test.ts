@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { expect, test } from 'vitest'
+import { list } from 'postcss'
 
 const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
 // This deliberately bounded cascade model covers the ordinary selectors used by
@@ -14,7 +15,7 @@ function effective(source: string, target: Element, property: string) {
   for (const match of clean.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
     const declarations = match[2].split(';').map(item => item.trim()).filter(item => item.startsWith(property + ':'))
     if (!declarations.length) continue
-    for (const selector of match[1].trim().split(',')) {
+    for (const selector of list.comma(match[1].trim())) {
       const trimmed = selector.trim()
       if (!target.matches(trimmed)) continue
       const before = clean.slice(0, match.index)
@@ -49,6 +50,7 @@ test('final inspector cascade shrinks long labels rather than editable values', 
   expect(effective(css, input, 'text-overflow')).not.toBe('ellipsis')
 })
 test('cascade contract detects later overrides and respects selector specificity', () => {
+  expect(effective('.workspace :not(.tab, .tab-new), .number-field input { min-width: 49px; }', input, 'min-width')).toBe('49px')
   expect(effective(css + '.number-field input { min-width: 1px; }', input, 'min-width')).toBe('48px')
   expect(effective(css + '.properties-content .number-field input { min-width: 1px; }', input, 'min-width')).toBe('1px')
   expect(effective('.editor-shell .properties-content .number-field input { min-width: 2px; }' + css, input, 'min-width')).toBe('2px')
