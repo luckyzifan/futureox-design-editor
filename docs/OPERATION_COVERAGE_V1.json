@@ -14103,7 +14103,7 @@
           "advertised": true
         }
       ],
-      "limitation": "Shared exact-geometry alignment and non-overlapping equal edge gaps; two-node distribution is unchanged. Overlap, unproven derived batch geometry and smart-selection drag/reorder remain unsupported."
+      "limitation": "Shared exact-geometry alignment and equal signed edge gaps for disjoint, overlapping or contained intervals. Two-node distribution leaves both nodes in place. Unproven derived batch geometry and smart-selection drag/reorder remain unsupported."
     },
     {
       "action": "scrollbar",
