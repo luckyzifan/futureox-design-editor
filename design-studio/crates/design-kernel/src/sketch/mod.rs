@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 pub(crate) mod archive;
 pub(crate) mod archived_text;
+pub(crate) mod legacy_sqlite;
 mod curve;
 pub mod geometry;
 mod model;

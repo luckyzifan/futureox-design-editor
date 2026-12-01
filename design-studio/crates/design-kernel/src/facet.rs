@@ -577,6 +577,7 @@ fn solid_default() -> crate::scene::Paint {
         blend: "normal".into(),
         adjust: None,
         tile: None,
+        mesh: None,
     }
 }
 
@@ -648,6 +649,7 @@ pub fn sample_node(id: &str, kind: &str) -> Node {
         instance: None,
         instance_origin: None,
         dev_status: None,
+        sketch_data: None,
         derived_path: None,
         derived_text_paint: false,
     }

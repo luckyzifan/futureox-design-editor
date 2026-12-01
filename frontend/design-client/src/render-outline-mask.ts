@@ -48,7 +48,7 @@ export function sketchMaskScene(doc: DesignDocument): DesignDocument {
     if (op.op === 'page') { pages[op.index] = {...pages[op.index], children:op.children}; continue }
     if (op.op === 'coverage') {
       const shape = outlineMaskForRendering({...nodes[op.source], mask:true, maskType:'shape'})
-      nodes[op.id] = {...shape, id:op.id, visible:op.visible, children:op.children, mask:op.mask, maskType:undefined, maskChain:undefined}
+      nodes[op.id] = {...shape, id:op.id, visible:op.visible, children:op.children, booleanOperation:undefined, component:undefined, componentSet:undefined, componentKey:undefined, instance:undefined, instanceOrigin:undefined, mask:op.mask, maskType:undefined, maskChain:undefined}
     } else if (op.op === 'group') {
       nodes[op.id] = {...node('group', 0, 0, 100, 60), id:op.id, children:op.children, blend:'pass-through'}
     } else if (op.op === 'children') {

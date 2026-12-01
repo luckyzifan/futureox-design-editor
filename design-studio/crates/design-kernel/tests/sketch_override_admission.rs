@@ -294,6 +294,70 @@ fn missing_style_master_and_corrupt_target_stay_distinct_and_blocked() {
 }
 
 #[test]
+fn empty_symbol_id_hides_nested_slot_and_image_override_preserves_overlay_fills() {
+    let png: [u8; 67] = [
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+        0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x62, 0xF8, 0xCF, 0xC0, 0xF0,
+        0x1F, 0x00, 0x05, 0x00, 0x01, 0xFF, 0x89, 0x99, 0x3D, 0x1D, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45,
+        0x4E, 0x44, 0xAE,
+    ];
+    let mut sub_master = layer("SUB-MASTER", "symbolMaster");
+    sub_master["symbolID"] = json!("SYM-SUB");
+    sub_master["layers"] = json!([layer("SUB-RECT", "rectangle")]);
+
+    let mut nested = layer("NESTED-INST", "symbolInstance");
+    nested["symbolID"] = json!("SYM-SUB");
+
+    let mut photo = layer("PHOTO", "rectangle");
+    photo["style"] = json!({"_class": "style", "fills": [
+        {"_class": "fill", "isEnabled": true, "fillType": 4,
+         "image": {"_class": "MSJSONFileReference", "_ref_class": "MSImageData", "_ref": "images/img1"}},
+        {"_class": "fill", "isEnabled": true, "fillType": 0,
+         "color": {"_class": "color", "red": 0.0, "green": 0.0, "blue": 0.0, "alpha": 0.3}}
+    ]});
+
+    let mut card_master = layer("CARD-MASTER", "symbolMaster");
+    card_master["symbolID"] = json!("SYM-CARD");
+    card_master["layers"] = json!([nested, photo]);
+
+    let mut card_inst = layer("CARD-INST", "symbolInstance");
+    card_inst["symbolID"] = json!("SYM-CARD");
+    card_inst["overrideValues"] = json!([
+        {"_class": "overrideValue", "overrideName": "NESTED-INST_symbolID", "value": ""},
+        {"_class": "overrideValue", "overrideName": "PHOTO_image",
+         "value": {"_class": "MSJSONFileReference", "_ref_class": "MSImageData", "_ref": "images/img2"}}
+    ]);
+
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let opt = zip::write::SimpleFileOptions::default();
+    for (name, bytes) in [
+        ("meta.json", serde_json::to_vec(&json!({"version": 144, "appVersion": "99"})).unwrap()),
+        ("document.json", serde_json::to_vec(&document_with(vec![])).unwrap()),
+        ("pages/page.json", serde_json::to_vec(&json!({
+            "_class": "page", "do_objectID": "page", "name": "Page",
+            "layers": [sub_master, card_master, card_inst]
+        })).unwrap()),
+        ("images/img1", png.to_vec()),
+        ("images/img2", png.to_vec()),
+    ] {
+        zip.start_file(name, opt).unwrap();
+        zip.write_all(&bytes).unwrap();
+    }
+    let bytes = zip.finish().unwrap().into_inner();
+    let mut doc = interop::import_sketch_report(&bytes).unwrap().document;
+    doc.validate().unwrap();
+    let ovs = &doc.nodes["CARD-INST"].instance.as_ref().unwrap().overrides;
+    assert_eq!(ovs["NESTED-INST"]["visible"], json!(false));
+    assert_eq!(ovs["PHOTO"]["fills"].as_array().unwrap().len(), 2, "overlay tint fill preserved");
+    components::resolve(&mut doc).unwrap();
+    doc.validate().unwrap();
+    let exported = interop::export_sketch(&doc).unwrap();
+    let reopened = interop::import_sketch_report(&exported).unwrap().document;
+    reopened.validate().unwrap();
+}
+
+#[test]
 fn text_style_override_uses_the_embedded_text_style() {
     let text = json!({
         "_class": "sharedStyle", "do_objectID": "TEXT-1", "name": "Body",
@@ -410,53 +474,22 @@ fn official_uswds_and_carbon_override_admission_matches_the_real_archives() {
 }
 
 fn carbon_color_window(bytes: &[u8]) -> Vec<u8> {
-    let files = interop::read_zip_public(bytes).unwrap();
-    let meta: Value = serde_json::from_slice(&files["meta.json"]).unwrap();
-    let document: Value = serde_json::from_slice(&files["document.json"]).unwrap();
-    let mut pages = Vec::new();
-    for (name, bytes) in &files {
-        if name.starts_with("pages/") && name.ends_with(".json") {
-            pages.push(serde_json::from_slice::<Value>(bytes).unwrap());
-        }
-    }
-    let color_id = meta["pagesAndArtboards"].as_object().unwrap().iter().find(|(_, page)| page["name"] == "Color").unwrap().0.clone();
-    let color = pages.iter().find(|page| page["do_objectID"] == color_id).unwrap();
-    let mut masters = std::collections::BTreeMap::new();
-    fn walk(layers: &Value, masters: &mut std::collections::BTreeMap<String, Value>) {
-        for layer in layers.as_array().into_iter().flatten() {
-            if layer["_class"] == "symbolMaster" && let Some(id) = layer["symbolID"].as_str() {
-                masters.insert(id.to_ascii_uppercase(), layer.clone());
-            }
-            walk(&layer["layers"], masters);
-        }
-    }
-    for page in &pages {
-        walk(&page["layers"], &mut masters);
-    }
-    let mut needed = Vec::new();
-    fn instances(layer: &Value, needed: &mut Vec<String>) {
-        if layer["_class"] == "symbolInstance" && let Some(id) = layer["symbolID"].as_str() {
-            needed.push(id.to_ascii_uppercase());
-        }
-        for child in layer["layers"].as_array().into_iter().flatten() {
-            instances(child, needed);
-        }
-    }
-    for layer in color["layers"].as_array().unwrap() {
-        instances(layer, &mut needed);
-    }
-    let mut selected = Vec::new();
-    let mut seen = std::collections::BTreeSet::new();
-    while let Some(id) = needed.pop() {
-        if !seen.insert(id.clone()) { continue; }
-        if let Some(master) = masters.get(&id) {
-            instances(master, &mut needed);
-            selected.push(master.clone());
-        }
-    }
-    let mut layers = color["layers"].as_array().unwrap().clone();
-    layers.extend(selected);
-    let mut document = document;
+    // The Color page uses the foreign symbols in document.json. Other pages in
+    // the official archive are up to 200 MB and outside this override test.
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut part = |name: &str| -> Value {
+        use std::io::Read;
+        let file = zip.by_name(name).unwrap();
+        const CONTROL_PART_BYTES: u64 = 16 * 1024 * 1024;
+        assert!(file.size() <= CONTROL_PART_BYTES, "unexpected size of Carbon fixture member {name}");
+        serde_json::from_reader(file.take(CONTROL_PART_BYTES + 1)).unwrap()
+    };
+    let meta = part("meta.json");
+    let mut document = part("document.json");
+    let color_id = meta["pagesAndArtboards"].as_object().unwrap().iter()
+        .find(|(_, page)| page["name"] == "Color").map(|(id, _)| id).unwrap();
+    let mut color = part(&format!("pages/{color_id}.json"));
+    let layers = color["layers"].take().as_array().unwrap().clone();
     document["pages"] = json!([{"_class":"MSJSONFileReference","_ref":"pages/page"}]);
     archive(document, layers)
 }

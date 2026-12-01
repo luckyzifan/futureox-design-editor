@@ -1,5 +1,5 @@
 import type { Editor } from './engine'
-import { allParents } from './geometry'
+import { allParents, type ParentMap } from './geometry'
 import type { DesignDocument, DesignNode } from './model'
 
 export type DevStatus = 'ready' | 'completed'
@@ -35,8 +35,7 @@ export function readyForDevelopment(document: DesignDocument): DesignNode[] {
     .sort((a, b) => (order.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (order.get(b.id) ?? Number.MAX_SAFE_INTEGER) || a.id.localeCompare(b.id))
 }
 
-export function pageOfNode(document: DesignDocument, id: string): string | undefined {
-  const parents = allParents(document)
+export function pageOfNode(document: DesignDocument, id: string, parents: ParentMap = allParents(document)): string | undefined {
   let current = id
   while (parents.has(current)) current = parents.get(current)!
   return document.pages.some(page => page.id === current) ? current : undefined

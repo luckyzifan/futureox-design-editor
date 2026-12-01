@@ -452,7 +452,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           <div className="dialog-footer-start">
             {desktop?.plugins ? <button type="button" disabled={running} onClick={() => void loadFolder()}>{text.load}</button> : null}
             <button type="button" disabled={running} onClick={() => archive.current?.click()}>{text.archive}</button>
-            <input ref={archive} hidden type="file" accept=".zip,.figma,application/zip" data-testid="plugin-archive" onChange={event => {
+            <input ref={archive} hidden type="file" accept=".zip,.figma,.sketchplugin,application/zip" data-testid="plugin-archive" onChange={event => {
               const file = event.target.files?.[0]
               event.target.value = ''
               if (file) void loadArchive(file)

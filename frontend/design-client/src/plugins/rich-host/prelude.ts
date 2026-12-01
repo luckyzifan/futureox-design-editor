@@ -13,7 +13,7 @@ function unsupported(api) {
 function host(op, payload) {
   const reading = {
     readNode: 1, readVectorNetwork: 1, isVectorNode: 1, readDocument: 1, children: 1, fonts: 1, log: 1, logClear: 1, notify: 1, postMessage: 1,
-    timerSchedule: 1, timerCancel: 1, textSegments: 1,
+    timerSchedule: 1, timerCancel: 1, textSegments: 1, textRangeRead: 1,
     showUI: 1, uiResize: 1, uiShow: 1, uiHide: 1, uiClose: 1, loadFont: 1, meta: 1, listen: 1,
     viewportRead: 1, clientStorageGet: 1, clientStorageKeys: 1,
     pluginDataGet: 1, pluginDataKeys: 1, sharedPluginDataGet: 1, sharedPluginDataKeys: 1, relaunchDataGet: 1,
@@ -196,6 +196,66 @@ function wrap(id) {
       }
       if (prop === 'getStyledTextSegments' && read(nodeId).type === 'TEXT') return function (fields, start, end) {
         return host('textSegments', { id: nodeId, fields: fields, start: start, end: end })
+      }
+      if ((prop === 'insertCharacters' || prop === 'deleteCharacters') && read(nodeId).type === 'TEXT') {
+        if (prop === 'insertCharacters') return function (start, characters, useStyle) {
+          host('textEdit', { id: nodeId, mode: 'insert', start: start, value: characters, useStyle: useStyle })
+        }
+        return function (start, end) {
+          host('textEdit', { id: nodeId, mode: 'delete', start: start, end: end })
+        }
+      }
+      if (
+        (prop === 'getRangeFontSize' ||
+          prop === 'getRangeFontName' ||
+          prop === 'getRangeFills' ||
+          prop === 'getRangeTextDecoration' ||
+          prop === 'getRangeTextCase' ||
+          prop === 'getRangeLetterSpacing' ||
+          prop === 'getRangeLineHeight' ||
+          prop === 'getRangeHyperlink') &&
+        read(nodeId).type === 'TEXT'
+      ) {
+        const rangeField = {
+          getRangeFontSize: 'fontSize',
+          getRangeFontName: 'fontName',
+          getRangeFills: 'fills',
+          getRangeTextDecoration: 'textDecoration',
+          getRangeTextCase: 'textCase',
+          getRangeLetterSpacing: 'letterSpacing',
+          getRangeLineHeight: 'lineHeight',
+          getRangeHyperlink: 'hyperlink',
+        }[prop]
+        return function (start, end) {
+          const res = host('textRangeRead', { id: nodeId, field: rangeField, start: start, end: end })
+          return res && res.mixed ? figma.mixed : res.value
+        }
+      }
+      if (
+        (prop === 'setRangeFontSize' ||
+          prop === 'setRangeFontName' ||
+          prop === 'setRangeFills' ||
+          prop === 'setRangeTextDecoration' ||
+          prop === 'setRangeTextCase' ||
+          prop === 'setRangeLetterSpacing' ||
+          prop === 'setRangeLineHeight' ||
+          prop === 'setRangeHyperlink') &&
+        read(nodeId).type === 'TEXT'
+      ) {
+        const rangeField = {
+          setRangeFontSize: 'fontSize',
+          setRangeFontName: 'fontName',
+          setRangeFills: 'fills',
+          setRangeTextDecoration: 'textDecoration',
+          setRangeTextCase: 'textCase',
+          setRangeLetterSpacing: 'letterSpacing',
+          setRangeLineHeight: 'lineHeight',
+          setRangeHyperlink: 'hyperlink',
+        }[prop]
+        return function (start, end, value) {
+          if (value === figma.mixed) unsupported('figma.mixed')
+          host('textRangeWrite', { id: nodeId, field: rangeField, start: start, end: end, value: value })
+        }
       }
       if (prop === 'setVectorNetworkAsync') {
         if (!host('isVectorNode', { id: nodeId })) return undefined

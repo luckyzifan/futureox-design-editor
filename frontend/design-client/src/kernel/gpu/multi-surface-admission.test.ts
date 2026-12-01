@@ -35,7 +35,7 @@ test.each([false,true])('one oldest matching pool surface survives admission for
   const first=f.renderer.acquire(f.r),second=f.renderer.acquire(f.r)
   expect(first.texture).toBe(f.reusable);expect(second.texture).not.toBe(first.texture)
   expect(f.driver.destroy).toHaveBeenCalledExactlyOnceWith(f.other)
-  expect(f.driver.create).toHaveBeenCalledExactlyOnceWith(2048,2048)
+  expect(f.driver.create).toHaveBeenCalledExactlyOnceWith(2048,2048,undefined)
   expect(f.renderer.bytes).toBe(144*MiB);expect(f.renderer.frameBudget).toBe(144*MiB)
   expect(f.renderer.admissionPins.size).toBe(0);expect(f.renderer.busy.has(f.active)).toBe(true)
 })

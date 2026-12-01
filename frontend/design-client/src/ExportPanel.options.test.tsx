@@ -41,3 +41,47 @@ test('UI SVG controls generate real bounded SVGZ with selected precision and sca
     expect(JSON.stringify(rows)).not.toContain(shape.text)
   } finally { await act(async () => root.unmount()); editor.dispose(); vi.restoreAllMocks(); vi.unstubAllGlobals(); dom.window.close() }
 })
+
+
+test('editable FIG page export downloads only the active page', async () => {
+  const dom = new JSDOM('<html><body><div id="root"></div></body></html>', { url: 'https://design.invalid' })
+  for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'Node', 'Event', 'KeyboardEvent']) {
+    vi.stubGlobal(name, name === 'window' ? dom.window : dom.window[name])
+  }
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const [worker, persistence, kernel, picking] = await Promise.all([
+    import('./import-file-worker'), import('./persistence'), import('./generated/design-kernel/design_kernel'), import('./kernel/picking'),
+  ])
+  await picking.initializePicking()
+  vi.spyOn(worker, 'exportFigInWorker').mockImplementation(async (doc, _signal, page) =>
+    kernel.export_fig_json(JSON.stringify(doc), page))
+  const download = vi.spyOn(persistence, 'download').mockImplementation(() => {})
+  const doc = blank('Two pages')
+  const rectangle = node('rectangle', 0, 0, 50, 40)
+  doc.nodes[rectangle.id] = rectangle
+  doc.pages.push({ id: 'second', name: 'Other page', children: [rectangle.id], background: '#ffffff' })
+  const editor = new Editor(doc)
+  editor.switchPage('second')
+  const root = createRoot(document.getElementById('root')!)
+  try {
+    await act(async () => root.render(<ExportPanel editor={editor} onClose={() => {}} />))
+    const select = document.querySelector<HTMLSelectElement>('[aria-label="导出图像格式"]')!
+    await act(async () => {
+      select.value = 'fig'
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await act(async () => [...document.querySelectorAll('button')].find(b => b.textContent === '导出为原生 .fig…')!.click())
+    await act(async () => { await vi.waitFor(() => expect(download).toHaveBeenCalledOnce()) })
+    const [filename, blob] = download.mock.calls[0]
+    expect(filename).toBe('Other page.fig')
+    const { importFig } = await import('./import-fig')
+    const reopened = importFig(new Uint8Array(await blob.arrayBuffer()), 'Reopened')
+    expect(reopened.document.pages.map(page => page.name)).toEqual(['Other page'])
+  } finally {
+    await act(async () => root.unmount())
+    editor.dispose()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+    dom.window.close()
+  }
+})

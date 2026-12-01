@@ -397,21 +397,27 @@ test('miss admission rejection cannot collect retired tables or certify completi
   f.fences[0].resolve(); await tick()
 })
 
-test('older pool completion still cannot bypass current required-admission wait in the baseline policy', async () => {
+test('insufficient completed pool bytes cannot bypass the current admission fence', async () => {
   const f = fixture(), MiB = 1024 * 1024
   f.driver.resourceEpoch = 2; f.driver.completedResourceEpoch = 1
   f.renderer.frameBudget = 64 * MiB; f.renderer.bytes = 60 * MiB
-  const destroy = vi.fn(), texture = { width: 2048, height: 512, bytes: 16 * MiB, resource: { destroy } } as unknown as Texture
-  f.raw.textures.add(texture); f.renderer.free.set('2048:512', [texture])
-  f.renderer.poolReleaseEpoch.set(texture, 1)
+  const completedDestroy = vi.fn(), pendingDestroy = vi.fn()
+  const completed = { width: 256, height: 512, bytes: 2 * MiB, resource: { destroy: completedDestroy } } as unknown as Texture
+  const pending = { width: 1792, height: 512, bytes: 14 * MiB, resource: { destroy: pendingDestroy } } as unknown as Texture
+  f.raw.textures.add(completed); f.renderer.free.set('256:512', [completed])
+  f.raw.textures.add(pending); f.renderer.free.set('1792:512', [pending])
+  f.renderer.poolReleaseEpoch.set(completed, 1)
+  f.renderer.poolReleaseEpoch.set(pending, 2)
   f.raw.submitCommands = () => f.raw.submitQueue({})
   let returned = false
   const reclaim = f.renderer.reclaimScratch(8 * MiB).then(() => { returned = true })
   await tick()
   expect(returned).toBe(false); expect(f.fences).toHaveLength(1)
-  expect(destroy).not.toHaveBeenCalled(); expect(f.renderer.bytes).toBe(60 * MiB)
+  expect(completedDestroy).not.toHaveBeenCalled(); expect(pendingDestroy).not.toHaveBeenCalled()
+  expect(f.renderer.bytes).toBe(60 * MiB)
   f.fences[0].resolve(); await reclaim
-  expect(destroy).toHaveBeenCalledOnce(); expect(f.renderer.bytes).toBe(44 * MiB)
+  expect(completedDestroy).toHaveBeenCalledOnce(); expect(pendingDestroy).toHaveBeenCalledOnce()
+  expect(f.renderer.bytes).toBe(44 * MiB)
   expect(f.driver.completedResourceEpoch).toBe(1); expect(f.renderer.frameBudget).toBe(64 * MiB)
 })
 

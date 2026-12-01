@@ -828,6 +828,39 @@ fn real_wireframe_kit_button_and_modal_symbol_instances_reflow_to_placed_boxes()
 }
 
 #[test]
+fn semantic_ui_resolved_symbol_exports_its_master_and_rebuilds_scaled_children() {
+    const INSTANCE: &str = "936C05AD-C494-43F1-A141-2716BBE8186E";
+    let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let fixture = project.join(
+        "testing/fixtures/sketch-public-20261105/semantic-ui-kit-for-sketch/semantic-ui-kit.sketch",
+    );
+    let mut doc = import_sketch_report(&std::fs::read(fixture).unwrap()).unwrap().document;
+    components::resolve(&mut doc).unwrap();
+    let child = &doc.nodes[&doc.nodes[INSTANCE].children[0]];
+    let transform = child.transform;
+    let source = child.instance_origin.as_ref().unwrap().source.clone();
+    assert!((transform.0[3] - 0.9732620320855617).abs() < 1e-9);
+    let exported = export_sketch(&doc).expect("export the resolved native symbol");
+    let files = read_zip_public(&exported).unwrap();
+    let instance = files.iter().filter(|(name, _)| name.starts_with("pages/")).find_map(|(_, bytes)| {
+        let page: Value = serde_json::from_slice(bytes).unwrap();
+        find_source_layer(&page, INSTANCE).cloned()
+    }).unwrap();
+    assert_eq!(instance["_class"], "symbolInstance");
+    assert!(instance["symbolID"].is_string());
+    assert!(instance.get("layers").is_none());
+    let mut reopened = import_sketch_report(&exported).unwrap().document;
+    components::resolve(&mut reopened).unwrap();
+    let regenerated = &reopened.nodes[&reopened.nodes[INSTANCE].children[0]];
+    assert_eq!(regenerated.instance_origin.as_ref().unwrap().source, source);
+    assert_eq!(regenerated.transform, transform);
+
+    doc.nodes.get_mut(&source).unwrap().transform.0[2] += 0.25;
+    let error = export_sketch(&doc).expect_err("an authored shear still needs a lossless representation");
+    assert!(error.to_string().contains(&source), "{error}");
+}
+
+#[test]
 fn page_island_without_design_system_solves_injected_sketch_pin_receipts() {
     let fonts = Fonts::new();
     for (mask, expected) in [

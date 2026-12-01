@@ -4,6 +4,7 @@ import {
   assertPluginSource, missingPluginSource, parsePluginManifest, pluginBundleFromSources, pluginEntryFlavor,
   pluginEntrySourcePaths, pluginSourceUnsupported, pluginUiPaths, pluginUiSourcePaths, type PluginBundle,
 } from './manifest'
+import { buildSketchPluginBundle, isSketchPluginManifest } from './sketch-plugin'
 
 export type PluginFile = {
   name: string
@@ -30,8 +31,24 @@ export async function pluginBundleFromFiles(files: Iterable<PluginFile>, compile
   const manifestFile = manifests[0]
   if (manifestFile.size > PLUGIN_LIMITS.manifestBytes)
     throw new PluginApiError('plugin_too_large', 'manifest.json is too large')
-  const manifest = parsePluginManifest(JSON.parse(await manifestFile.text()))
-  const root = relativePath(manifestFile).slice(0, -'manifest.json'.length)
+  const manifestRelPath = relativePath(manifestFile)
+  const rawManifest = JSON.parse(await manifestFile.text())
+  const root = manifestRelPath.slice(0, -'manifest.json'.length)
+  if (isSketchPluginManifest(rawManifest, manifestRelPath)) {
+    const sketchFiles = new Map<string, string>()
+    let remaining = PLUGIN_LIMITS.mainBytes
+    for (const file of list) {
+      const full = relativePath(file)
+      if (!full.startsWith(root) || full === manifestRelPath) continue
+      const rel = full.slice(root.length)
+      if (!/\.(?:m?js|cocoascript|json)$/i.test(rel)) continue
+      if (file.size > remaining) throw new PluginApiError('plugin_too_large', `${rel} exceeds the remaining script budget`)
+      remaining -= file.size
+      sketchFiles.set(rel, await file.text())
+    }
+    return buildSketchPluginBundle(rawManifest, sketchFiles)
+  }
+  const manifest = parsePluginManifest(rawManifest)
   const read = async (path: string, limit: number) => {
     const full = `${root}${path}`
     const file = list.find(item => relativePath(item) === full)

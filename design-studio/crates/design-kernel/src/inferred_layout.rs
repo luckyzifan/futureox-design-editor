@@ -195,6 +195,228 @@ pub fn infer(doc: &Document, frame_id: &str) -> InferredLayout {
     out
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum InferredNode {
+    Leaf {
+        id: String,
+    },
+    Stack {
+        direction: InferredDirection,
+        gap: f64,
+        padding: [f64; 4],
+        bounds: [f64; 4],
+        children: Vec<InferredNode>,
+    },
+}
+
+#[derive(Clone)]
+struct BoxItem {
+    id: String,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+fn projection_bands(items: &[BoxItem], vertical_cut: bool) -> Option<(Vec<Vec<BoxItem>>, Vec<f64>)> {
+    if items.len() < 2 {
+        return None;
+    }
+    let mut sorted = items.to_vec();
+    if vertical_cut {
+        sorted.sort_by(|a, b| a.x.total_cmp(&b.x).then_with(|| a.y.total_cmp(&b.y)));
+    } else {
+        sorted.sort_by(|a, b| a.y.total_cmp(&b.y).then_with(|| a.x.total_cmp(&b.x)));
+    }
+    let pos = |it: &BoxItem| if vertical_cut { it.x } else { it.y };
+    let end = |it: &BoxItem| if vertical_cut { it.x + it.w } else { it.y + it.h };
+
+    let mut groups: Vec<Vec<BoxItem>> = Vec::new();
+    let mut group_ends: Vec<f64> = Vec::new();
+    let mut gaps: Vec<f64> = Vec::new();
+
+    for item in sorted {
+        let p = pos(&item);
+        let e = end(&item);
+        if let Some(&cur_end) = group_ends.last() {
+            if p >= cur_end - 1e-3 {
+                let gap = (p - cur_end).max(0.0);
+                if gap > LOOSE_SPACING * 2.5 {
+                    return None;
+                }
+                gaps.push(gap);
+                groups.push(vec![item]);
+                group_ends.push(e);
+            } else {
+                groups.last_mut().unwrap().push(item);
+                let last_end = group_ends.last_mut().unwrap();
+                *last_end = last_end.max(e);
+            }
+        } else {
+            groups.push(vec![item]);
+            group_ends.push(e);
+        }
+    }
+
+    if groups.len() < 2 {
+        return None;
+    }
+    Some((groups, gaps))
+}
+
+fn gap_score(gaps: &[f64]) -> (f64, f64) {
+    if gaps.is_empty() {
+        return (0.0, 0.0);
+    }
+    let mean = gaps.iter().sum::<f64>() / (gaps.len() as f64);
+    let max_dev = gaps
+        .iter()
+        .map(|g| (g - mean).abs())
+        .fold(0.0_f64, f64::max);
+    (max_dev, mean)
+}
+
+fn partition_recursive(items: &[BoxItem], depth: usize) -> Option<InferredNode> {
+    if items.is_empty() || depth > 6 {
+        return None;
+    }
+    if items.len() == 1 {
+        return Some(InferredNode::Leaf {
+            id: items[0].id.clone(),
+        });
+    }
+    let x0 = items.iter().map(|b| b.x).fold(f64::INFINITY, f64::min);
+    let y0 = items.iter().map(|b| b.y).fold(f64::INFINITY, f64::min);
+    let x1 = items.iter().map(|b| b.x + b.w).fold(f64::NEG_INFINITY, f64::max);
+    let y1 = items.iter().map(|b| b.y + b.h).fold(f64::NEG_INFINITY, f64::max);
+    let bounds = [x0, y0, (x1 - x0).max(1.0), (y1 - y0).max(1.0)];
+
+    let h_bands = projection_bands(items, false); // horizontal bands => Vertical stack
+    let v_cols = projection_bands(items, true); // vertical columns => Horizontal stack
+
+    let use_vertical_stack = match (&h_bands, &v_cols) {
+        (Some(_), None) => true,
+        (None, Some(_)) => false,
+        (Some((_, hgaps)), Some((_, vgaps))) => {
+            let (h_dev, h_mean) = gap_score(hgaps);
+            let (v_dev, v_mean) = gap_score(vgaps);
+            // Prefer Vertical outer stack (rows of columns) unless Horizontal columns have markedly tighter uniformity.
+            if v_dev + 4.0 < h_dev {
+                false
+            } else if h_dev + 4.0 < v_dev {
+                true
+            } else {
+                h_mean <= v_mean * 1.5
+            }
+        }
+        (None, None) => return None,
+    };
+
+    let (groups, gaps, direction) = if use_vertical_stack {
+        let (g, gp) = h_bands?;
+        (g, gp, InferredDirection::Vertical)
+    } else {
+        let (g, gp) = v_cols?;
+        (g, gp, InferredDirection::Horizontal)
+    };
+
+    let mut children = Vec::with_capacity(groups.len());
+    for group in &groups {
+        children.push(partition_recursive(group, depth + 1)?);
+    }
+    let mean_gap = if gaps.is_empty() {
+        0.0
+    } else {
+        (gaps.iter().sum::<f64>() / (gaps.len() as f64)).round().max(0.0)
+    };
+    Some(InferredNode::Stack {
+        direction,
+        gap: mean_gap,
+        padding: [0.0; 4],
+        bounds,
+        children,
+    })
+}
+
+/// Recursively infer multi-level nested Horizontal/Vertical Auto-Layout stacks
+/// from 2+ scattered sibling node IDs (or children of a static 2D container).
+pub fn infer_hierarchy(
+    doc: &Document,
+    ids: &[String],
+    container_size: Option<[f64; 2]>,
+) -> Option<InferredNode> {
+    if ids.len() < 2 || ids.len() > 256 {
+        return None;
+    }
+    let mut items = Vec::with_capacity(ids.len());
+    let mut seen = std::collections::HashSet::with_capacity(ids.len());
+    for id in ids {
+        if !seen.insert(id.as_str()) {
+            continue;
+        }
+        let Some(node) = doc.nodes.get(id) else {
+            continue;
+        };
+        if !node.visible || node.sizing_value().absolute || node.kind == "slice" {
+            continue;
+        }
+        let (x, y, w, h) = metrics(node);
+        if !x.is_finite() || !y.is_finite() || w <= 0.0 || h <= 0.0 {
+            continue;
+        }
+        items.push(BoxItem {
+            id: node.id.clone(),
+            x,
+            y,
+            w,
+            h,
+        });
+    }
+    if items.len() < 2 {
+        return None;
+    }
+    // Reject genuinely 2D-overlapping layers so overlapping artwork isn't pulled apart.
+    for i in 0..items.len() {
+        for j in (i + 1)..items.len() {
+            let a = &items[i];
+            let b = &items[j];
+            let ox = (a.x + a.w).min(b.x + b.w) - a.x.max(b.x);
+            let oy = (a.y + a.h).min(b.y + b.h) - a.y.max(b.y);
+            if ox > 1.0 && oy > 1.0 {
+                return None;
+            }
+        }
+    }
+    let mut root = partition_recursive(&items, 0)?;
+    if let (
+        Some([fw, fh]),
+        InferredNode::Stack {
+            direction,
+            padding,
+            bounds,
+            ..
+        },
+    ) = (container_size, &mut root)
+    {
+        let cap = padding_cap(if *direction == InferredDirection::Vertical {
+            fw
+        } else {
+            fh
+        });
+        let [x0, y0, bw, bh] = *bounds;
+        let x1 = x0 + bw;
+        let y1 = y0 + bh;
+        *padding = [
+            y0.clamp(0.0, cap).round(),
+            (fw - x1).clamp(0.0, cap).round(),
+            (fh - y1).clamp(0.0, cap).round(),
+            x0.clamp(0.0, cap).round(),
+        ];
+    }
+    Some(root)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

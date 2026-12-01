@@ -273,6 +273,8 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
       {(['fills', 'strokes', 'effects'] as const).map(field => <MultiStylePanel key={field} editor={editor} nodes={nodes} field={field} readUnits={readUnits}/>)}
       <section><h3>{tr("布局与组件")}</h3><div className="selection-actions">
         {sketch && <button type="button" onClick={() => editor.autoLayout()}>{tr("添加自动布局")}</button>}
+        <button type="button" data-testid="suggest-nested-auto-layout" onClick={() => editor.autoLayout()}>{tr("建议自动布局")}</button>
+        {nodes.some(n => n.repeat !== undefined) && <button type="button" onClick={() => editor.bakeSelectionRepeats()}>{tr("烘焙重复变换")}</button>}
         <button type="button" onClick={() => editor.group()}>{tr("编组")}</button>
         <button type="button" onClick={() => editor.createComponent()}>{tr("创建组件")}</button>
         {nodes.every((node) => node.component) && <button type="button" onClick={() => editor.combineVariants()}>{tr("组合为变体")}</button>}

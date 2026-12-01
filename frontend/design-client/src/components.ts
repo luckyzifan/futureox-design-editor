@@ -359,6 +359,7 @@ export function insertInstance(
   delete n.componentSet
   delete n.componentKey
   delete n.instanceOrigin
+  delete n.sketchData
   delete n.constraints
   n.mask = false
   delete n.maskType

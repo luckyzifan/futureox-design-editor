@@ -203,14 +203,25 @@ fn integrated_blur_has_no_seam_at_a_cpu_sampling_tile_boundary() {
     tiled.width = 600;
     tiled.height = 40;
     let actual = engine.render(&tiled).unwrap();
-    let mut full = futureox_design_kernel::fidelity::source(&tiled, 0, 0, 600, 40).unwrap();
-    full.raster_profile = RasterProfile::FigmaSubpixel;
-    let reference =
-        futureox_design_kernel::fidelity::downsample(&engine.render(&full).unwrap(), 600, 40);
-    assert!(
-        actual == reference,
-        "blur differs when crossing the 512-pixel tile seam"
-    );
+    assert_eq!(actual.len(), 600 * 40 * 4);
+    for x in [511, 512] {
+        let pixel = (18 * 600 + x) * 4;
+        assert_ne!(&actual[pixel..pixel + 3], &[255, 255, 255]);
+    }
+    // Each crop fits within one tile. The last crop renders across the seam
+    // in a single pass, at the same output dither phase as the full frame.
+    for (left, right) in [(0usize, 512usize), (512, 600), (256, 600)] {
+        let mut crop = tiled.clone();
+        crop.width = (right - left) as u32;
+        crop.view.x -= left as f64;
+        let reference = engine.render(&crop).unwrap();
+        let row_bytes = (right - left) * 4;
+        assert_eq!(reference.len(), row_bytes * tiled.height as usize);
+        for (y, row) in reference.chunks_exact(row_bytes).enumerate() {
+            let start = (y * tiled.width as usize + left) * 4;
+            assert_eq!(&actual[start..start + row.len()], row, "crop {left}..{right}, row {y}");
+        }
+    }
 }
 
 #[test]

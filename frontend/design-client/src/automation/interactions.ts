@@ -3,7 +3,7 @@ import { current, isDraft, type Draft } from 'immer'
 import { createClip, promoteLayoutSpacingSchema, recordKeyframe, type AnimationClip, type Easing } from '../animation'
 import { hasExtendedPrototypeTriggers, PROTOTYPE_FLOW_SCHEMA, PROTOTYPE_TRIGGER_SCHEMA, uid, validatePrototypeFlows, type DesignDocument, type LocalReview } from '../model'
 import { isPrototypeTrigger, normalizePrototypeKey } from '../prototype-triggers'
-import { type Prototype, isPrototypeEasing, hasSchemaExtras } from '../prototype'
+import { type Prototype, isPrototypeEasing, isSafePrototypeUrl, hasSchemaExtras } from '../prototype'
 import { hasLogic, validateLogicActions } from '../prototype-logic'
 import type { AutomationExtension } from './types'
 
@@ -85,11 +85,15 @@ export function validatePrototype(d:DesignDocument, value:unknown): Prototype {
       while(pending.length){
         const rawAction=pending.pop()!
         const a=obj(rawAction)
-        const keys=['transitionStyle','expression','thenActions','elseActions','kind','target','value','durationMs','easingCurve','overlayPosition','targetVariable','targetVariableModeId','targetVariableSetId','targetVariableSetKey','targetVariableData','mediaAction','mediaSkipByAmount','mediaSkipToTime','transitionShouldSmartAnimate','transitionOverridesEnabled','transitionPreserveScroll','transitionResetScrollPosition','transitionResetInteractiveComponents','transitionDurationVar','transitionEasingVar']
+        const keys=['url','openInNewTab','transitionStyle','expression','thenActions','elseActions','kind','target','value','durationMs','easingCurve','overlayPosition','targetVariable','targetVariableModeId','targetVariableSetId','targetVariableSetKey','targetVariableData','mediaAction','mediaSkipByAmount','mediaSkipToTime','transitionShouldSmartAnimate','transitionOverridesEnabled','transitionPreserveScroll','transitionResetScrollPosition','transitionResetInteractiveComponents','transitionDurationVar','transitionEasingVar']
         if(Object.keys(a).some(k=>!keys.includes(k)))throw new Error('Unknown prototype action field')
-        if(!['if','navigate','overlay','back','close-overlay','scroll-to','set-variable'].includes(String(a.kind)))throw new Error('Unsupported prototype action')
-        if(['navigate','overlay','scroll-to'].includes(String(a.kind))&&!d.nodes[String(a.target)])throw new Error('Action target not found')
-        if(a.transitionStyle!==undefined && (!['none','dissolve','slide-left','slide-right','slide-top','slide-bottom'].includes(String(a.transitionStyle)) || !['navigate','back'].includes(String(a.kind)))) throw new Error('Invalid directional transition')
+        if(!['if','navigate','overlay','swap-overlay','change-to','open-link','media','set-visibility','back','close-overlay','scroll-to','set-variable'].includes(String(a.kind)))throw new Error('Unsupported prototype action')
+        if(['navigate','overlay','swap-overlay','change-to','scroll-to','set-visibility'].includes(String(a.kind))&&!d.nodes[String(a.target)])throw new Error('Action target not found')
+        if(a.kind==='open-link' && (!isSafePrototypeUrl(a.url) || a.openInNewTab!==undefined && typeof a.openInNewTab!=='boolean'))throw new Error('Invalid external prototype URL or target')
+        if(a.kind!=='open-link' && (a.url!==undefined || a.openInNewTab!==undefined))throw new Error('URL fields require an open-link action')
+        if(a.kind==='media'&&a.target!==undefined&&!d.nodes[String(a.target)])throw new Error('Action target not found')
+        if(a.kind==='set-visibility'&&a.value!==undefined&&typeof a.value!=='boolean'&&!['show','hide','toggle'].includes(String(a.value)))throw new Error('Invalid visibility mode')
+        if(a.transitionStyle!==undefined && (!['none','dissolve','slide-left','slide-right','slide-top','slide-bottom'].includes(String(a.transitionStyle)) || !['navigate','back','change-to','swap-overlay'].includes(String(a.kind)))) throw new Error('Invalid directional transition')
         if(a.kind==='set-variable'&&!d.designSystem?.variables?.[String(a.targetVariable||(a.targetVariableData as {id?:string}|undefined)?.id||a.target)])throw new Error('Action variable not found')
         if(a.kind==='if')pending.push(...a.thenActions as unknown[],...a.elseActions as unknown[])
         if(a.durationMs!==undefined)num(a.durationMs,'durationMs',0,1e6)
@@ -99,6 +103,10 @@ export function validatePrototype(d:DesignDocument, value:unknown): Prototype {
   }
   return copy(p as unknown as Prototype)
 }
+function hasMediaOrVisibility(actions: import('../prototype').PrototypeAction[]): boolean {
+  return actions.some(a => a.kind === 'media' || a.kind === 'set-visibility'
+    || hasMediaOrVisibility(a.thenActions ?? []) || hasMediaOrVisibility(a.elseActions ?? []))
+}
 export const interactionExtensions: AutomationExtension[] = [
   tool('prototype.get','Read authored prototype actions; does not execute navigation.',false,{},[],d=>copy(d.prototype??{interactions:{}})),
   tool('prototype.set','Replace authored prototype graph atomically; validates targets. Does not launch URLs or execute actions.',true,{prototype:{type:'object'}},['prototype'],(d,p)=>{
@@ -106,7 +114,8 @@ export const interactionExtensions: AutomationExtension[] = [
     const events=Object.values(d.prototype.interactions)
     const extended=events.some(events=>events.some(e=>e.actions.some(a=>a.easingCurve!==undefined||a.overlayPosition!==undefined||hasSchemaExtras(a))))
     const logic=events.some(list=>list.some(e=>hasLogic(e.actions)||(e.endActions?hasLogic(e.endActions):false)))
-    const required=d.prototype.flows!==undefined?PROTOTYPE_FLOW_SCHEMA:hasExtendedPrototypeTriggers(d)?PROTOTYPE_TRIGGER_SCHEMA:logic?15:extended?12:4
+    const has38=events.some(list=>list.some(e=>hasMediaOrVisibility([...e.actions,...(e.endActions??[])])))
+    const required=has38?38:d.prototype.flows!==undefined?PROTOTYPE_FLOW_SCHEMA:hasExtendedPrototypeTriggers(d)?PROTOTYPE_TRIGGER_SCHEMA:logic?15:extended?12:4
     d.schemaVersion=Math.max(d.schemaVersion,required) as DesignDocument['schemaVersion']
     return copy(d.prototype)
   }),
@@ -118,7 +127,8 @@ export const interactionExtensions: AutomationExtension[] = [
     events[index]=copy(p.interaction as import('../prototype').Interaction)
     d.prototype=validatePrototype(d,next)
     const saved=events[index]
-    const floor=saved.trigger==='drag'||saved.trigger==='key'||saved.trigger==='mouse-down'||saved.trigger==='mouse-up'||saved.trigger==='while-hovering'||saved.trigger==='while-pressing'||saved.key||saved.endActions?PROTOTYPE_TRIGGER_SCHEMA:hasLogic(saved.actions)||(saved.endActions?hasLogic(saved.endActions):false)?15:12
+    const saved38=hasMediaOrVisibility([...saved.actions,...(saved.endActions??[])])
+    const floor=saved38?38:saved.trigger==='drag'||saved.trigger==='key'||saved.trigger==='mouse-down'||saved.trigger==='mouse-up'||saved.trigger==='while-hovering'||saved.trigger==='while-pressing'||saved.key||saved.endActions?PROTOTYPE_TRIGGER_SCHEMA:hasLogic(saved.actions)||(saved.endActions?hasLogic(saved.endActions):false)?15:12
     d.schemaVersion=Math.max(d.schemaVersion,floor) as DesignDocument['schemaVersion']
     return copy(events[index])
   }),

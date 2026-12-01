@@ -1548,10 +1548,10 @@ mod tests {
             .unwrap(),
         );
         before.nodes.get_mut("stack").unwrap().layout =
-            Some(crate::layout::Layout {
+            Some(Box::new(crate::layout::Layout {
                 mode: crate::layout::Flow::Vertical,
                 ..Default::default()
-            });
+            }));
         before.pages[0].children.push("stack".into());
         let mut after = before.clone();
         after.nodes.get_mut("a").unwrap().transform.0[4] += 24.;
@@ -1611,10 +1611,10 @@ mod tests {
             .unwrap(),
         );
         before.nodes.get_mut("stack").unwrap().layout =
-            Some(crate::layout::Layout {
+            Some(Box::new(crate::layout::Layout {
                 mode: crate::layout::Flow::Vertical,
                 ..Default::default()
-            });
+            }));
         before.pages[0].children.push("stack".into());
         // Resizing a child reflows the stack's siblings and possibly the
         // frame itself: bounded subtree damage cannot express that.
@@ -1646,10 +1646,10 @@ mod tests {
             .unwrap(),
         );
         before.nodes.get_mut("stack").unwrap().layout =
-            Some(crate::layout::Layout {
+            Some(Box::new(crate::layout::Layout {
                 mode: crate::layout::Flow::Vertical,
                 ..Default::default()
-            });
+            }));
         before.pages[0].children.push("stack".into());
         let mut after = before.clone();
         after.nodes.get_mut("a").unwrap().fills[0].color = "#cc4488".into();
