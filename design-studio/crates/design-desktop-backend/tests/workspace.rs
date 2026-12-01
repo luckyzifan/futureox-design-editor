@@ -37,6 +37,23 @@ impl Drop for Fixture {
     }
 }
 const ID: &str = "10000000-0000-0000-0000-000000000001";
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_drive_workspace_reopens_the_same_sqlite_document() {
+    let f = Fixture::new();
+    let ordinary = std::env::temp_dir().join(f.0.file_name().unwrap()).join("workspace.sqlite3");
+    assert_ne!(ordinary.parent().unwrap(), f.0);
+    let store = WorkspaceStore::open(&ordinary).await.unwrap();
+    let saved = store.commit(&document(), None, "ordinary-drive").await.unwrap();
+    store.close().await;
+    for path in [f.db(), ordinary] {
+        let reopened = WorkspaceStore::open(&path).await.unwrap();
+        assert_eq!(reopened.read(ID, None).await.unwrap().entry, saved);
+        assert_eq!(reopened.read(ID, None).await.unwrap().document, document());
+        reopened.close().await;
+    }
+}
+
 fn document() -> Value {
     json!({"schemaVersion":6,"id":ID,"name":"本地设计 – 雪 ❄",
         "pages":[{"id":"10000000-0000-0000-0000-000000000002","name":"Page","background":"#ffffff","children":[]}],"nodes":{},

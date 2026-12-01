@@ -31,6 +31,7 @@ mod sketch_save;
 mod sketch_session;
 mod storage;
 pub mod workspace;
+mod workspace_path;
 mod workspace_snapshot;
 mod large_document;
 
