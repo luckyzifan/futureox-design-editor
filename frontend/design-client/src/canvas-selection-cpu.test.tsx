@@ -67,6 +67,10 @@ function harness() {
 function find(tree: any, match: (value: any) => boolean): any {
   if (!tree || typeof tree !== 'object') return
   if (match(tree)) return tree
+  // The handle is a stateless SVG child. Follow its rendered polygon so
+  // these CPU checks dispatch the same pointer handler as the mounted canvas.
+  if (typeof tree.type === 'function' && tree.type.name === 'SelectionResizeHandle')
+    return find(tree.type(tree.props), match)
   for (const child of [tree.props?.children].flat(Infinity)) { const found = find(child, match); if (found) return found }
 }
 function fixture(size: number) {
