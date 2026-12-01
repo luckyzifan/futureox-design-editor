@@ -13,7 +13,7 @@ import { stopTestTree } from '../../../scripts/lib/test-scratch.mjs'
 import { Sidecar } from '../src/sidecar.mjs'
 import { describePackage, hashPackageIdentity, hashReadonlyFile, verifyPublishedInstallerFile } from './release-package-resources.mjs'
 import { assertProductName, bundleLaunchContract, readAsarFile, readAsarJson, resolveInstalledBundle, workspaceSelectionSeed } from './release-deb-install.mjs'
-import { assessObservedDesktopSession, bindInstalledDeb, bindInstalledDmg, bindInstalledZip, desktopFlowBaseline, inspectHostSignature, labelWindowsSidecarCandidate, officialPackageBlockers, planReleaseLaunch } from './release-session-report.mjs'
+import { assessObservedDesktopSession, bindInstalledDeb, bindInstalledDmg, bindInstalledZip, desktopFlowBaseline, inspectHostSignature, labelWindowsSidecarCandidate, officialPackageBlockers, planReleaseLaunch, windowsWorkspaceStartupFailed } from './release-session-report.mjs'
 import { stageWindowsSidecarCandidate, stageWindowsZip } from './release-windows-zip.mjs'
 
 const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -1024,7 +1024,7 @@ async function main() {
     } else {
       report.packageFlow = 'not_launched'
       report.releaseAcceptance = 'not_closed'
-      report.confirmedRuntimeFault = false
+      report.confirmedRuntimeFault = process.platform === 'win32' && windowsWorkspaceStartupFailed(observation)
       report.blockedOfficialSteps = officialPackageBlockers(process.platform, signature, dmgInstall ? { macDmg: 'copied' } : null)
       if (failure) report.failure = failure
     }

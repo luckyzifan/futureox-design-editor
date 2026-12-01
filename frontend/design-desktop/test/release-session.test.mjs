@@ -15,11 +15,23 @@ import {
   officialPackageBlockers,
   parseCodesignDisplay,
   planReleaseLaunch,
+  windowsWorkspaceStartupFailed,
 } from '../scripts/release-session-report.mjs'
 import { describePackage, hashReadonlyFile } from '../scripts/release-package-resources.mjs'
 
 const HASH_A = 'a'.repeat(64)
 const SHA = 'c'.repeat(64)
+
+test('a pre-window fault requires a prepared private profile, working catalog and rejected native workspace', () => {
+  const evidence = { windowsWorkspaceProbe: { savedDefault: true, prepared: true, health: 'passed', step: 'workspace.list',
+    requestErrorCode: 'WORKSPACE_UNAVAILABLE', askedForWorkspace: true },
+    windowsStartup: { after: { packageMainActive: true, mainReady: true, exactPrivateProfile: true, selectionSeedExists: true,
+      catalogExists: true, workspaceExists: false, browserWindowCount: 0, designRendererCount: 0 } } }
+  assert.equal(windowsWorkspaceStartupFailed({}), false)
+  assert.equal(windowsWorkspaceStartupFailed(evidence), true)
+  evidence.windowsWorkspaceProbe.requestErrorCode = 'BACKEND_UNAVAILABLE'
+  assert.equal(windowsWorkspaceStartupFailed(evidence), false)
+})
 
 test('a complete sidecar candidate cannot close published release acceptance', () => {
   const report = { packageFlow: 'closed', releaseAcceptance: 'closed', evidence: { formalRelease: true },

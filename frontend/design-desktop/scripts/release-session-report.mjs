@@ -364,6 +364,16 @@ export function desktopFlowBaseline(options) {
   return buildDesktopFlowReport(options)
 }
 
+export function windowsWorkspaceStartupFailed(observation) {
+  const probe = observation?.windowsWorkspaceProbe
+  const main = observation?.windowsStartup?.after
+  return probe?.savedDefault === true && probe.prepared === true && probe.health === 'passed'
+    && probe.step === 'workspace.list' && probe.requestErrorCode === 'WORKSPACE_UNAVAILABLE' && probe.askedForWorkspace === true
+    && main?.packageMainActive === true && main.mainReady === true && main.exactPrivateProfile === true
+    && main.selectionSeedExists === true && main.catalogExists === true && main.workspaceExists === false
+    && main.browserWindowCount === 0 && main.designRendererCount === 0
+}
+
 export function labelWindowsSidecarCandidate(report, identity) {
   const kind = 'unpublished_windows_sidecar_candidate'
   const complete = report.steps.length === DESKTOP_FLOW.length && report.steps.every(step => step.status === 'passed')

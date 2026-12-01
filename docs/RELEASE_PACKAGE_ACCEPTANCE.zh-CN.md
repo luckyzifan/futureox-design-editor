@@ -4,6 +4,14 @@
 
 性能上的 5% 端到端时间门不适用于本清单。下面的数字是包身份和资源字节对照，不是画布耗时、绘制次数或内存收益。
 
+## 2026-12-02 · v0.0.0.1 的 Windows x64 与 macOS arm64
+
+Windows Server 2025 上校验并解开了公开 ZIP `921e1799445c31f9c521a63b825c0d2e69e0741b9e3d4d306fa2e920dcb0eaa1`。555 个文件的安装目录 SHA-256 为 `8033aec7d9be90f41357c53b4c6078bb127f04337a56ebda67414cf3d173e8cf`。发布的后端成功打开只读设计副本。Electron 主进程持有单实例锁，使用测试的私有配置，建立了 catalog 数据库。正常启动没有建立工作区数据库，也没有创建首个窗口，十二项操作未完成。Authenticode 返回 `NotSigned`。[Windows 原包执行记录](https://github.com/luckyzifan/futureox-design-editor/actions/runs/46704962395)
+
+对同一个真实目录连续使用普通路径、扩展路径、普通路径重开。三次 `health` 和 `catalog.list` 都成功。`workspace.list` 依次返回 `WORKSPACE_UNAVAILABLE`、成功、`WORKSPACE_UNAVAILABLE`。原包的工作区选择逻辑读取了保存的默认目录，在同一个调用处失败后再次请求选择。独立的临时配置入口能显示设计页。冻结 ZIP 的 `releaseAcceptance` 保持 `not_closed`。[原包后端与 GUI 的同次对照](https://github.com/luckyzifan/futureox-design-editor/actions/runs/46704962395)
+
+同一发布的 macOS arm64 DMG `730207741e9edcfa73716d1a04c327423414d37afffeaf06001864fa0ecb5aec` 已在两个私有安装会话跑完十二步，包括编辑、撤销、自动保存、关闭重开和独立导出。只读原件前后 SHA-256 同为 `19c5306e4eb304e20288eb13d6caba11be4e63dc6e24f0d084da93d82bdbf66d`。宿主确认该包使用 ad hoc 签名，Gatekeeper 评估退出码 3。功能记录为 `executed_unsigned_release`，正式签名验收保持 `not_closed`。
+
 ## 桌面流程
 
 准备清单只哈希和列资源，不启动应用。它把打开、导航、编辑、撤销、自动保存、关闭重开和原生导出保持为 `not_run`：

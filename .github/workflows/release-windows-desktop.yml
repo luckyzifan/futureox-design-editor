@@ -112,7 +112,7 @@ jobs:
           $summary = [ordered]@{
             release = 'v0.0.0.1'; runnerImage = $env:ImageOS; platform = $session.platform; arch = $session.arch
             packageSha256 = $session.package.sha256; installedSha256 = $session.observation.install.installedSha256
-            packageFlow = $session.packageFlow; releaseAcceptance = $session.releaseAcceptance
+            packageFlow = $session.packageFlow; releaseAcceptance = $session.releaseAcceptance; confirmedRuntimeFault = $session.confirmedRuntimeFault
             failureStage = $session.failureStage; failureCode = $session.failureCode; diagnostic = $message
             runtimeLaunched = [bool]$session.observation.install.launchedFromInstall
             windowsStartup = $session.observation.windowsStartup; windowsWorkspaceProbe = $session.observation.windowsWorkspaceProbe
