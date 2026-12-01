@@ -23,6 +23,8 @@ pub const SCHEMA_VERSION: i64 = 6;
 pub const MAX_DOCUMENTS: i64 = 10_000;
 const MAX_REVISION: i64 = 9_007_199_254_740_991;
 const HISTORY_PAGE: i64 = 1000;
+const FIRST_REVISIONS: &str = "SELECT document_id,revision,name,hash,updated_at,deleted FROM revisions WHERE document_id=? ORDER BY revision DESC LIMIT ?";
+const EARLIER_REVISIONS: &str = "SELECT document_id,revision,name,hash,updated_at,deleted FROM revisions WHERE document_id=? AND revision<? ORDER BY revision DESC LIMIT ?";
 // Optional, store-local metadata only. Never retain document snapshot BLOBs.
 const MAX_HEADS_CACHE_BYTES: usize = 4 * 1024 * 1024;
 
@@ -1142,8 +1144,15 @@ impl WorkspaceStore {
         {
             return Err(not_found());
         }
-        let rows = sqlx::query("SELECT document_id,revision,name,hash,updated_at,deleted FROM revisions WHERE document_id=? AND (? IS NULL OR revision<?) ORDER BY revision DESC LIMIT ?")
-            .bind(id).bind(before_revision).bind(before_revision).bind(HISTORY_PAGE + 1).fetch_all(&self.sqlite().await).await.map_err(db)?;
+        let query = match before_revision {
+            Some(revision) => sqlx::query(EARLIER_REVISIONS).bind(id).bind(revision),
+            None => sqlx::query(FIRST_REVISIONS).bind(id),
+        };
+        let rows = query
+            .bind(HISTORY_PAGE + 1)
+            .fetch_all(&self.sqlite().await)
+            .await
+            .map_err(db)?;
         let has_more = rows.len() > HISTORY_PAGE as usize;
         let entries = rows
             .iter()

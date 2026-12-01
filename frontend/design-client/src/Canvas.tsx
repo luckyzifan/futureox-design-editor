@@ -613,16 +613,26 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     if (gestureFollow.current && host.current)
       gestureFollow.current.reconceal(host.current)
   })
-  useEffect(() => editor.subscribe(() => {
-    if (!editor.interactionActive) {
-      if (fallbackMove.current) {
-        fallbackMove.current.document = editor.state.doc
-        syncFallbackMove()
-      } else clearFallbackMove()
-      retainedMove.current?.restore(); gpuMove.current?.end(editor.state.doc); restoreGpuOverlays(); pendingBoardMove.current = null
-      if (!gestureFollow.current?.holding) dropGestureFollow()
-    }
-  }), [editor])
+  useEffect(() => {
+    let wasActive = editor.interactionActive
+    return editor.subscribe(() => {
+      const nowActive = editor.interactionActive
+      if (!nowActive) {
+        if (wasActive && drag.current && drag.current.kind !== 'pan' && drag.current.kind !== 'marquee' && drag.current.kind !== 'zoom') {
+          cancelQueuedMove()
+          clearMouseCaptureRecovery()
+          drag.current = null
+        }
+        if (fallbackMove.current) {
+          fallbackMove.current.document = editor.state.doc
+          syncFallbackMove()
+        } else clearFallbackMove()
+        retainedMove.current?.restore(); gpuMove.current?.end(editor.state.doc); restoreGpuOverlays(); pendingBoardMove.current = null
+        if (!gestureFollow.current?.holding) dropGestureFollow()
+      }
+      wasActive = nowActive
+    })
+  }, [editor])
   useEffect(() => {
     if (!import.meta.env.DEV || !host.current) return
     const element = host.current
@@ -923,7 +933,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     // tools accumulate samples and must continue receiving every input event.
     // Rotate is applied in this event. A frame queue left the right-hand angle
     // on an older sample, then pointer-up snapped it to the pointer.
-    const latestOnly = active && (['move','resize','scale','parameter','handle','width','crop','marquee','zoom'].includes(active.kind) ||
+    const latestOnly = active && (['move','pan','resize','scale','parameter','handle','width','crop','marquee','zoom'].includes(active.kind) ||
       active.kind === 'vertex' && !!active.node)
     if (!hover && !latestOnly) { moveCallback.current(event); return }
     if (active && event.pointerId !== active.pointerId) return
@@ -1586,15 +1596,29 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     recordCanvasGrid(editor, {gridKind: 3, gridVisible: Number(cells > 0), gridCount: cells, gridRedrawReason: 0})
     recordCanvasGrid(editor, {gridKind: 4, gridVisible: Number(bands > 0), gridCount: bands, gridRedrawReason: 0})
   }, [editor, actionTrace.enabled, pixelGridPath, gpuOverlay, displayView, state.view, state.doc, state.selection])
+  const hostRect = useRef<DOMRect | null>(null)
   useEffect(() => {
-    const observer = new ResizeObserver(([e]) =>
-      setSize({ width: e.contentRect.width, height: e.contentRect.height }),
-    )
+    const invalidateRect = () => { hostRect.current = null }
+    const observer = new ResizeObserver(([e]) => {
+      hostRect.current = null
+      const width = e.contentRect.width, height = e.contentRect.height
+      setSize(prev => (prev.width === width && prev.height === height ? prev : { width, height }))
+    })
     observer.observe(host.current!)
-    return () => observer.disconnect()
+    window.addEventListener('resize', invalidateRect, { passive: true })
+    window.addEventListener('scroll', invalidateRect, { passive: true, capture: true })
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', invalidateRect)
+      window.removeEventListener('scroll', invalidateRect, true)
+    }
   }, [])
   const screenPoint = (e: { clientX: number; clientY: number }) => {
-    const b = host.current!.getBoundingClientRect()
+    let b = drag.current ? hostRect.current : null
+    if (!b || b.width === 0 || b.height === 0) {
+      b = host.current!.getBoundingClientRect()
+      if (drag.current && b.width > 0 && b.height > 0) hostRect.current = b
+    }
     return { x: e.clientX - b.left, y: e.clientY - b.top }
   }
   const world = (e: { clientX: number; clientY: number }) => {
@@ -3610,7 +3634,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     if (!d.cropFrame && d.kind === 'move' && !(geometryReady && !gpuPreviewAvailable && vectorPreviewSupported)) awaitFallbackMove()
     else clearFallbackMove()
     restoreGpuOverlays()
-    if (host.current) host.current.dataset.inputTiming = JSON.stringify(editor.lastPreviewTiming)
+    if (host.current && (import.meta.env.DEV || actionTrace.enabled)) host.current.dataset.inputTiming = JSON.stringify(editor.lastPreviewTiming)
   }
   moveCallback.current = move
   endCallback.current = end

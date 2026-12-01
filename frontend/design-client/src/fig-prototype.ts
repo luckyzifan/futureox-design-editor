@@ -84,28 +84,36 @@ class VariableCatalog {
   }
 
   resolveVariable(value: unknown): { id: string; info: VariableInfo } | undefined {
-    if (typeof value === 'string' && value) {
-      const direct = this.variables.get(value)
-      if (direct) return { id: value, info: direct }
-      const mapped = this.keyToVar.get(value)
-      if (mapped && this.variables.get(mapped)) return { id: mapped, info: this.variables.get(mapped)! }
+    let seen: Set<object> | undefined
+    for (;;) {
+      if (typeof value === 'string' && value) {
+        const direct = this.variables.get(value)
+        if (direct) return { id: value, info: direct }
+        const mapped = this.keyToVar.get(value)
+        const info = mapped && this.variables.get(mapped)
+        if (mapped && info) return { id: mapped, info }
+      }
+      const obj = objectOf(value)
+      if (!obj || seen?.has(obj)) return undefined
+      const assetKey = stringOf(objectOf(obj.assetRef)?.key)
+      if (assetKey) {
+        const mapped = this.keyToVar.get(assetKey)
+        const info = mapped && this.variables.get(mapped)
+        if (mapped && info) return { id: mapped, info }
+      }
+      const guid = sourceKey(obj)
+      if (guid) {
+        const direct = this.variables.get(guid)
+        if (direct) return { id: guid, info: direct }
+        const mapped = this.keyToVar.get(guid)
+        const info = mapped && this.variables.get(mapped)
+        if (mapped && info) return { id: mapped, info }
+      }
+      if (obj.id === undefined) return undefined
+      seen ??= new Set()
+      seen.add(obj)
+      value = obj.id
     }
-    const obj = objectOf(value)
-    if (!obj) return undefined
-    const assetKey = stringOf(objectOf(obj.assetRef)?.key)
-    if (assetKey) {
-      const mapped = this.keyToVar.get(assetKey)
-      if (mapped && this.variables.get(mapped)) return { id: mapped, info: this.variables.get(mapped)! }
-    }
-    const guid = sourceKey(obj)
-    if (guid) {
-      const direct = this.variables.get(guid)
-      if (direct) return { id: guid, info: direct }
-      const mapped = this.keyToVar.get(guid)
-      if (mapped && this.variables.get(mapped)) return { id: mapped, info: this.variables.get(mapped)! }
-    }
-    if (obj.id !== undefined) return this.resolveVariable(obj.id)
-    return undefined
   }
 
   resolveCollection(setVal: unknown, setKey: string | undefined): string | undefined {
@@ -873,9 +881,15 @@ function receiptAction(trigger: string, raw: unknown, resolve: Resolve): Record<
 }
 
 function sourceKey(value: unknown): string {
-  const item = objectOf(value)
+  let item = objectOf(value)
+  let seen: Set<object> | undefined
+  while (item?.guid) {
+    if (seen?.has(item)) return ''
+    seen ??= new Set()
+    seen.add(item)
+    item = objectOf(item.guid)
+  }
   if (!item) return ''
-  if (item.guid) return sourceKey(item.guid)
   if (item.sessionID === undefined || item.localID === undefined) return ''
   return `${item.sessionID}:${item.localID}`
 }

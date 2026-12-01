@@ -744,8 +744,8 @@ export class WebGlDriver implements Driver {
       this.destroy(t)
     }
     if (present) {
-    this.canvas.width = width
-    this.canvas.height = height
+    if (this.canvas.width !== width) this.canvas.width = width
+    if (this.canvas.height !== height) this.canvas.height = height
     gl.bindFramebuffer(gl.FRAMEBUFFER, null)
     gl.viewport(0, 0, width, height)
     gl.bindVertexArray(this.quadVao)

@@ -1,5 +1,5 @@
 import type { Bounds, DesignDocument } from './model'
-import { scene, SpatialIndex, unionBounds, type SceneEntry } from './geometry'
+import { scene, sceneRootId, SpatialIndex, unionBounds, type SceneEntry } from './geometry'
 import { pickingGeometryEpoch } from './kernel/picking'
 import { documentPatch } from './document-patch'
 
@@ -48,7 +48,7 @@ class CanvasSceneSnapshot {
     const group = (entries: Iterable<SceneEntry>) => {
       const islands = new Map<string, Map<string, SceneEntry>>()
       for (const entry of entries) {
-        const root = entry.ancestors[0] || entry.id
+        const root = sceneRootId(entry)
         let island = islands.get(root)
         if (!island) islands.set(root, island = new Map())
         island.set(entry.id, entry)
@@ -87,7 +87,7 @@ class CanvasSceneSnapshot {
       this.sceneEntries = scene(key.document, key.pageId)
       this.islands = group(this.sceneEntries)
     }
-    this.rootForId = new Map(this.entries.map(e => [e.id, e.ancestors[0] || e.id]))
+    this.rootForId = new Map(this.entries.map(e => [e.id, sceneRootId(e)]))
     this.ranks = new Map(this.entries.map((e, index) => [e.id, index]))
   }
   private changedRoots(previous:CanvasSceneSnapshot):Set<string>|undefined {

@@ -15,8 +15,8 @@ impl Parents {
         let ids:Vec<Arc<str>>=document.nodes.keys().map(|id|Arc::from(id.as_str())).collect();
         let ordinals:HashMap<_,_>=ids.iter().enumerate().map(|(index,id)|(id.clone(),index)).collect();
         let mut parent=vec![ROOT;ids.len()].into_boxed_slice();
-        for (index,id) in ids.iter().enumerate() {
-            for child in &document.nodes[id.as_ref()].children {
+        for (index, node) in document.nodes.values().enumerate() {
+            for child in &node.children {
                 if let Some(&child)=ordinals.get(child.as_str()) {parent[child]=index;}
             }
         }

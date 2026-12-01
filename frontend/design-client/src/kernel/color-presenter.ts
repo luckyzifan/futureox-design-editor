@@ -95,8 +95,8 @@ export class ColorPresenter {
       this.hdr = hdr
       this.configure()
     }
-    this.canvas.width = width
-    this.canvas.height = height
+    if (this.canvas.width !== width) this.canvas.width = width
+    if (this.canvas.height !== height) this.canvas.height = height
     this.canvas.dataset.colorSpace = this.space
     this.canvas.dataset.dynamicRange = this.hdr ? 'extended' : 'standard'
     this.canvas.dataset.workingSpace = 'srgb-linear'

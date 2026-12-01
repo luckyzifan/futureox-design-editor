@@ -188,15 +188,17 @@ export function variableValue(
   modes = s.activeModes,
   seen = new Set<string>(),
 ): string | number | boolean {
-  if (seen.has(id) || seen.size >= 64) throw new Error('变量别名循环或超过 64 层')
-  seen.add(id)
-  const v = s.variables[id],
-    c = v && s.collections[v.collection]
-  if (!v || !c) throw new Error('变量或集合不存在')
-  const value = v.values[modes[v.collection] ?? c.defaultMode]
-  if (value === undefined) throw new Error('变量缺少模式值')
-  if (typeof value === 'object') return variableValue(s, value.alias, modes, seen)
-  return value
+  for (;;) {
+    if (seen.has(id) || seen.size >= 64) throw new Error('变量别名循环或超过 64 层')
+    seen.add(id)
+    const v = s.variables[id],
+      c = v && s.collections[v.collection]
+    if (!v || !c) throw new Error('变量或集合不存在')
+    const value = v.values[modes[v.collection] ?? c.defaultMode]
+    if (value === undefined) throw new Error('变量缺少模式值')
+    if (typeof value !== 'object') return value
+    id = value.alias
+  }
 }
 export function setVariableMode(doc: DesignDocument, collection: string, mode: string) {
   const s = doc.designSystem

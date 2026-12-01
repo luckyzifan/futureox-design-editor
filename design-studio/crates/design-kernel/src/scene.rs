@@ -1351,8 +1351,12 @@ impl Network {
             let tangent = c.filter(|p| (*p - a).length() > 1e-10).unwrap_or(b) - a;
             tangent.y.atan2(tangent.x)
         };
+        let mut half_edge_positions = vec![[0; 2]; self.edges.len()];
         for es in incident.values_mut() {
             es.sort_by(|a, b| direction(a.0, a.1).total_cmp(&direction(b.0, b.1)));
+            for (position, &(index, reverse)) in es.iter().enumerate() {
+                half_edge_positions[index][usize::from(reverse)] = position;
+            }
         }
         let emit = |path: &mut Path, index: usize, reverse: bool, mov: bool| {
             let e = &self.edges[index];
@@ -1407,10 +1411,7 @@ impl Network {
                     let e = &self.edges[current.0];
                     let end = if current.1 { &e.from } else { &e.to };
                     let es = &incident[end.as_str()];
-                    let at = es
-                        .iter()
-                        .position(|v| *v == (current.0, !current.1))
-                        .ok_or("Broken incidence")?;
+                    let at = half_edge_positions[current.0][usize::from(!current.1)];
                     current = es[(at + es.len() - 1) % es.len()];
                 }
                 if closed {
@@ -2388,7 +2389,11 @@ impl Document {
         for page in &self.pages {
             crate::color::pixel(self.color_management, &page.background, 1.)?;
         }
-        self.validate_nodes(self.nodes.iter().filter(|(id,_)|changed.is_none_or(|ids|ids.contains(*id))))?;
+        if let Some(ids) = changed {
+            self.validate_nodes(ids.iter().filter_map(|id| self.nodes.get(id).map(|node| (id, node))))?;
+        } else {
+            self.validate_nodes(self.nodes.iter())?;
+        }
         fn visit<'a>(
             d: &'a Document,
             id: &'a str,

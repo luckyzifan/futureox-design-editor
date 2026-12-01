@@ -954,7 +954,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         await localSelect(snapshot.id)
         selectedId = snapshot.id
       }
-    }, error => { recordLocalError('workspace', error, 'STORAGE_ERROR'); editor.notify(String(error)) })
+    }, error => { recordLocalError('workspace', error, 'STORAGE_ERROR'); editor.notify(String(error)) }, () => !editing())
     const activity = () => {
       const current = editing()
       if (wasEditing && !current && saver.dirty) buffer.schedule()

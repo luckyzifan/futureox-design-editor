@@ -57,6 +57,7 @@ struct Unit {
     nodes: Vec<String>,
     dependencies: BTreeSet<usize>,
     backdrop: bool,
+    root_rank: Option<usize>,
 }
 
 /// Built against one immutable source and one resolved font/layout state.
@@ -316,6 +317,7 @@ impl Catalog {
                 nodes: ids,
                 dependencies: BTreeSet::new(),
                 backdrop: false,
+                root_rank: None,
             });
         }
         owners.insert(stage.to_owned(), units.len());
@@ -323,6 +325,7 @@ impl Catalog {
             nodes: vec![stage.to_owned()],
             dependencies: BTreeSet::new(),
             backdrop: false,
+            root_rank: None,
         });
         if owners.len() != document.nodes.len() {
             return Err("Unreachable source dependency cycle".into());
@@ -360,7 +363,12 @@ impl Catalog {
         let roots = root
             .children
             .iter()
-            .map(|id| (id.clone(), owners[id]))
+            .enumerate()
+            .map(|(rank, id)| {
+                let unit = owners[id];
+                units[unit].root_rank = Some(rank);
+                (id.clone(), unit)
+            })
             .collect();
         // Animation/global interaction references are not a partial scene
         // contract. Preserve complete acquisition until separately planned.
@@ -407,6 +415,15 @@ impl Catalog {
         viewport: Rect,
         cancel: &AtomicBool,
     ) -> Result<Demand, String> {
+        self.plan(self.visible_in_viewport(camera, viewport, cancel)?, cancel, true)
+    }
+
+    fn visible_in_viewport(
+        &self,
+        camera: Transform,
+        viewport: Rect,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<String>, String> {
         check(cancel)?;
         let m = camera.0;
         if m.iter().any(|v| !v.is_finite())
@@ -427,13 +444,12 @@ impl Catalog {
         {
             return Err("Invalid source demand viewport".into());
         }
-        let visible = self
+        Ok(self
             .roots
             .iter()
             .filter(|(id, _)| self.complete_only || !self.support.culls(id, camera, viewport))
             .map(|(id, _)| id.clone())
-            .collect::<Vec<_>>();
-        self.plan(visible, cancel, true)
+            .collect())
     }
     /// Explicit navigation/inspection acquires whole owning units, including
     /// hidden masters, parent layout/mode context and dependency subtrees.
@@ -472,13 +488,12 @@ impl Catalog {
                 continue;
             }
             pending.extend(self.units[unit].dependencies.iter().copied());
-            if painter_prefix && self.units[unit].backdrop {
-                if let Some(rank) = self.roots.iter().position(|(_, u)| *u == unit) {
-                    if rank > prefix_roots {
-                        pending.extend(self.roots[prefix_roots..rank].iter().map(|(_, u)| *u));
-                        prefix_roots = rank;
-                    }
-                }
+            if painter_prefix && self.units[unit].backdrop
+                && let Some(rank) = self.units[unit].root_rank
+                && rank > prefix_roots
+            {
+                pending.extend(self.roots[prefix_roots..rank].iter().map(|(_, unit)| *unit));
+                prefix_roots = rank;
             }
         }
         Ok(Demand {
@@ -504,7 +519,7 @@ impl Catalog {
         // extent. The packet gate re-queries that complete extent before any
         // resource IDs are published. Every intersecting producer, regardless
         // of painter position, and every unknown-output root is included.
-        let visible = self.viewport(camera, guard, cancel)?.visible;
+        let visible = self.visible_in_viewport(camera, guard, cancel)?;
         let mut demand = self.plan(visible, cancel, false)?;
         // Roots that are not contained in the neutral stage can still paint
         // into it. Unknown bounds stay in the closure. A root whose support

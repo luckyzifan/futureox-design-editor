@@ -2839,6 +2839,44 @@ impl<'a> Importer<'a> {
                             }
                         }
                     }
+                    // Normalize imported Sketch attributedString runs onto valid,
+                    // non-overlapping UTF-16 grapheme boundaries so real-world Sketch
+                    // files with zero-length runs, trailing overflow, or mid-cluster
+                    // NSString ranges admit cleanly.
+                    if !node.text_runs.is_empty() {
+                        use unicode_segmentation::UnicodeSegmentation;
+                        let mut boundaries = vec![0usize];
+                        let mut utf16 = 0usize;
+                        for g in node.text.graphemes(true) {
+                            utf16 += g.encode_utf16().count();
+                            boundaries.push(utf16);
+                        }
+                        let snap_start = |pos: usize| -> usize {
+                            match boundaries.binary_search(&pos) {
+                                Ok(i) => boundaries[i],
+                                Err(i) => boundaries[i.saturating_sub(1)],
+                            }
+                        };
+                        let snap_end = |pos: usize| -> usize {
+                            match boundaries.binary_search(&pos) {
+                                Ok(i) => boundaries[i],
+                                Err(i) => boundaries[i.min(boundaries.len() - 1)],
+                            }
+                        };
+                        let mut normalized = Vec::with_capacity(node.text_runs.len());
+                        let mut prev_end = 0usize;
+                        for mut run in std::mem::take(&mut node.text_runs) {
+                            let s = snap_start(run.start.min(utf16)).max(prev_end);
+                            let e = snap_end(run.end.min(utf16));
+                            if s < e {
+                                run.start = s;
+                                run.end = e;
+                                prev_end = e;
+                                normalized.push(run);
+                            }
+                        }
+                        node.text_runs = normalized.into();
+                    }
                 }
                 // Equivalent unconstrained paragraphs need no new schema facet.
                 if node.text_runs.iter().all(|r|r.paragraph.as_ref().is_none_or(|p|p.minimum_line_height==0. && p.maximum_line_height==0. && p.align==style.align && p.spacing==style.paragraph_spacing && p.indent==style.paragraph_indent)) {
@@ -3336,8 +3374,13 @@ impl<'a> Importer<'a> {
                             _ => None,
                         };
                         if let Some(mode)=mode {
-                            // Hug is meaningful only for text/container contents.
-                            if mode == SizeMode::Hug && !matches!(node.kind.as_str(),"text"|"frame"|"group"|"section") {continue}
+                            // Hug is meaningful only for text or auto-layout containers.
+                            if mode == SizeMode::Hug
+                                && node.kind != "text"
+                                && !node.layout.as_ref().is_some_and(|l| l.mode != crate::layout::Flow::None)
+                            {
+                                continue;
+                            }
                             let sizing=node.sizing.get_or_insert_with(Default::default);
                             if axis {
                                 sizing.height = mode;
@@ -3526,6 +3569,14 @@ impl<'a> Importer<'a> {
             if !plugin.is_empty() {node.bindings.insert("sketchPluginUserInfo".into(),json!(plugin).to_string());}
         }
         store_sketch_layer_flags(&mut node, layer);
+        if node.kind == "slice" {
+            node.fills.clear();
+            node.strokes.clear();
+            node.effects.clear();
+            node.children.clear();
+            node.network = None;
+            node.mask = false;
+        }
         adaptable_capture(&mut node);
         self.nodes.insert(id.clone(), node);
         id
@@ -7463,7 +7514,7 @@ fn export_layer_impl(
             if let Some(geometry) = node.vector_geometry.take() {
                 node.network = Some((
                     geometry
-                        .network(crate::vector_geometry::MAX_COMMANDS)
+                        .export_network(crate::vector_geometry::MAX_COMMANDS)
                         .map_err(Error::InvalidDocument)?
                 ).into());
             }

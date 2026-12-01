@@ -1,13 +1,40 @@
 //! Bounded local-space stroke geometry. Camera translation never enters this
 //! key. Scale-sensitive tessellation tolerances remain bit-exact; the caller
 //! applies the original binary64 device transform in its original order.
-use crate::{math::Transform,path::Contour,scene::Stroke};
+use crate::{
+    math::Transform,
+    path::{Command, Contour, SharedPaths},
+    scene::Stroke,
+};
 use std::{collections::{HashMap,VecDeque},sync::Arc};
 
 #[derive(Clone,Hash,PartialEq,Eq)]
-struct Key { owner:usize, flat:u64, expansion:u64, style:Arc<[u8]> }
+enum Geometry {
+    Owned(usize),
+    Rectangle { width: u64, height: u64 },
+}
+
+impl Geometry {
+    fn of(paths: &SharedPaths, zero_seam: bool) -> Self {
+        if !zero_seam
+            && let [Command::Move(a), Command::Line(b), Command::Line(c), Command::Line(d), Command::Close] =
+                paths.pair().1.commands.as_slice()
+            && [a.x, a.y, b.y, d.x].into_iter().all(|value| value.to_bits() == 0)
+            && b.x.to_bits() == c.x.to_bits()
+            && d.y.to_bits() == c.y.to_bits()
+        {
+            // These coordinates and this winding fully determine the local
+            // stroke flatten. Compare the bit patterns, including signed zero.
+            return Self::Rectangle { width: c.x.to_bits(), height: c.y.to_bits() };
+        }
+        Self::Owned(Arc::as_ptr(paths) as usize)
+    }
+}
+
+#[derive(Clone,Hash,PartialEq,Eq)]
+struct Key { geometry:Geometry, flat:u64, expansion:u64, style:Arc<[u8]> }
 #[derive(Clone)]
-struct Entry { _owner:crate::path::SharedPaths, key:Key, contours:Arc<Vec<Contour>>, bytes:usize, stamp:u64 }
+struct Entry { _owner:Option<SharedPaths>, key:Key, contours:Arc<Vec<Contour>>, bytes:usize, stamp:u64 }
 #[derive(Clone,Default)]
 pub(crate) struct ResidentStrokes {
     entries:HashMap<Key,Entry>, order:VecDeque<(Key,u64)>, stamp:u64,
@@ -30,7 +57,7 @@ impl ResidentStrokes {
             serde_json::to_vec(&(zero_seam,width.to_bits(),align,cap,join,miter_limit.to_bits(),dash,dash_offset.to_bits(),center_dashes,start_marker,end_marker,
                 width_profile.iter().map(|p|[p.position.to_bits(),p.left.to_bits(),p.right.to_bits()]).collect::<Vec<_>>())).map_err(|e|e.to_string())?
         };
-        let key=Key{owner:Arc::as_ptr(paths) as usize,flat:flat.to_bits(),expansion:expansion.to_bits(),style:style.into()};
+        let key=Key{geometry:Geometry::of(paths, zero_seam),flat:flat.to_bits(),expansion:expansion.to_bits(),style:style.into()};
         if self.stamp==u64::MAX {self.clear();self.stamp=0;} self.stamp+=1;
         if let Some(entry)=self.entries.get_mut(&key){
             self.hits+=1;entry.stamp=self.stamp;let value=entry.contours.clone();
@@ -51,17 +78,19 @@ impl ResidentStrokes {
                 Arc::new(crate::stroke::expand(&local,stroke,expansion,0.)?)
             }
         };
+        let owner = matches!(key.geometry, Geometry::Owned(_)).then(|| paths.clone());
+        let path_bytes = owner.as_ref().map_or(0, |paths|
+            (paths.pair().0.commands.capacity() + paths.pair().1.commands.capacity()) * std::mem::size_of::<Command>());
         let bytes=contours.capacity()*std::mem::size_of::<Contour>()+
             contours.iter().map(|c|c.points.capacity()*std::mem::size_of::<crate::math::Point>()).sum::<usize>()+
-            (paths.pair().0.commands.capacity()+paths.pair().1.commands.capacity())*std::mem::size_of::<crate::path::Command>()+
-            key.style.len()+512;
+            path_bytes+key.style.len()+512;
         if bytes>Self::LIMIT{return Ok(contours);}
         while self.bytes+bytes>Self::LIMIT || self.entries.len()>=4096 {
             let Some((old,stamp))=self.order.pop_front() else {break;};
             if self.entries.get(&old).is_some_and(|e|e.stamp==stamp){self.bytes-=self.entries.remove(&old).unwrap().bytes;}
         }
         self.bytes+=bytes;self.order.push_back((key.clone(),self.stamp));
-        self.entries.insert(key.clone(),Entry{_owner:paths.clone(),key,contours:contours.clone(),bytes,stamp:self.stamp});
+        self.entries.insert(key.clone(),Entry{_owner:owner,key,contours:contours.clone(),bytes,stamp:self.stamp});
         self.compact_order();Ok(contours)
     }
     fn compact_order(&mut self){
@@ -103,5 +132,34 @@ mod tests {
         }
         let other=Arc::new(crate::path::LocalPaths::Owned((owner.pair().0.clone(),owner.pair().1.clone())));
         cache.get(&other,&s,0.0625,0.0625).unwrap();assert_eq!(cache.builds,6);
+    }
+
+    #[test]
+    fn exact_rectangles_share_outlines_across_owners() {
+        let rectangle = |w, h| {
+            let path = Path::rectangle(w, h, [0.; 4], 0.);
+            Arc::new(crate::path::LocalPaths::Owned((path.clone(), path)))
+        };
+        let stroke: Stroke = serde_json::from_value(serde_json::json!({
+            "paint": {"kind":"solid","color":"#113355"}, "width": 3., "dash": "4 2"
+        })).unwrap();
+        let mut cache = ResidentStrokes::default();
+        let first = rectangle(80., 48.);
+        let reference = crate::stroke::expand(
+            &first.pair().1.flatten(Transform::default(), 0.125).unwrap(),
+            &stroke, 0.125, 0.,
+        ).unwrap();
+        let contour = cache.get(&first, &stroke, 0.125, 0.125).unwrap();
+        assert_eq!(words(&contour), words(&reference));
+
+        for _ in 0..5_000 {
+            let owner = rectangle(80., 48.);
+            assert!(Arc::ptr_eq(&contour, &cache.get(&owner, &stroke, 0.125, 0.125).unwrap()));
+        }
+        assert_eq!((cache.entries.len(), cache.builds, cache.hits), (1, 1, 5_000));
+        assert!(cache.entries.values().all(|entry| entry._owner.is_none()));
+        let different = rectangle(80., f64::from_bits(48f64.to_bits() + 1));
+        assert!(!Arc::ptr_eq(&contour, &cache.get(&different, &stroke, 0.125, 0.125).unwrap()));
+        assert!(!Arc::ptr_eq(&contour, &cache.get(&first, &stroke, 0.25, 0.25).unwrap()));
     }
 }

@@ -1,3 +1,4 @@
+import { immutableDocument } from '../immutable-document'
 import { kernelLayout, kernelTextLayout } from '../kernel/picking'
 import { validateDocument } from '../model'
 import type { DesignDocument, DesignNode, Paint } from '../model'
@@ -104,33 +105,46 @@ export function assetReference(source: string, nodeId: string, paintId: string, 
     nodeIds: [nodeId], paintIds: [paintId],
   }
 }
-/** Select in authored child order, with iterative traversal even for deep graphs.
- * The scan is bounded; malformed cycles/duplicate ownership never recurse. */
-export function contextEntries(document: DesignDocument, input: ContextOptions = {}) {
-  const options = contextOptions(input as Record<string, unknown>)
-  const page = document.pages.find(item => item.id === (options.pageId ?? document.pages[0]?.id))
-  if (!page) throw new AutomationError('invalid_params', 'Page does not exist')
-  const reachable = new Map<string, ContextEntry>()
-  const stack = [...page.children].reverse().map(id => ({ id, parentId: null as string | null, depth: 0 }))
+let contextPage: { document: WeakRef<DesignDocument>; pageId: string; reachable: Map<string, string | null> } | undefined
+
+/** Cache only topology for the last immutable page. Node content is read from
+ * the current snapshot and the index does not pin authored resources. */
+function reachableOnPage(document: DesignDocument, page: DesignDocument['pages'][number]) {
+  const cacheable = immutableDocument(document)
+  if (cacheable && contextPage?.document.deref() === document && contextPage.pageId === page.id) {
+    return contextPage.reachable
+  }
+  const reachable = new Map<string, string | null>()
+  const stack = [...page.children].reverse().map(id => ({ id, parentId: null as string | null }))
   while (stack.length) {
     const item = stack.pop()!
     if (reachable.has(item.id)) throw new AutomationError('invalid_params', `Graph has cyclic or duplicate ownership: ${item.id}`)
     const node = document.nodes[item.id]
     if (!node) throw new AutomationError('invalid_params', `Graph references missing node: ${item.id}`)
     if (reachable.size >= CONTEXT_LIMITS.graph) throw new AutomationError('invalid_params', 'Context graph exceeds 100000 nodes; use a smaller document')
-    reachable.set(item.id, { node, parentId: item.parentId, depth: item.depth })
-    for (let i = node.children.length - 1; i >= 0; i--) stack.push({ id: node.children[i], parentId: node.id, depth: item.depth + 1 })
+    reachable.set(item.id, item.parentId)
+    for (let i = node.children.length - 1; i >= 0; i--) stack.push({ id: node.children[i], parentId: node.id })
   }
+  if (cacheable) contextPage = { document: new WeakRef(document), pageId: page.id, reachable }
+  return reachable
+}
+
+/** Select in authored child order using the page's validated ownership walk. */
+export function contextEntries(document: DesignDocument, input: ContextOptions = {}) {
+  const options = contextOptions(input as Record<string, unknown>)
+  const page = document.pages.find(item => item.id === (options.pageId ?? document.pages[0]?.id))
+  if (!page) throw new AutomationError('invalid_params', 'Page does not exist')
+  const reachable = reachableOnPage(document, page)
   const requested = options.nodeIds === undefined ? page.children : [...new Set(options.nodeIds)]
   if (!requested.length && options.nodeIds !== undefined) throw new AutomationError('invalid_params', 'nodeIds must not be empty')
   const selected = new Set(requested)
   for (const id of requested) if (!reachable.has(id)) throw new AutomationError('invalid_params', `Node is not on the selected page: ${id}`)
   // Ancestor selections subsume descendants, independently of request order.
   const roots = requested.filter(id => {
-    let parent = reachable.get(id)!.parentId
+    let parent = reachable.get(id) ?? null
     while (parent) {
       if (selected.has(parent)) return false
-      parent = reachable.get(parent)?.parentId ?? null
+      parent = reachable.get(parent) ?? null
     }
     return true
   })
@@ -138,10 +152,10 @@ export function contextEntries(document: DesignDocument, input: ContextOptions =
   const pending = [...roots].reverse().map(id => ({ id, depth: 0 }))
   let omittedByDepth = 0
   while (pending.length) {
-    const item = pending.pop()!, entry = reachable.get(item.id)!
-    entries.push({ ...entry, depth: item.depth })
-    if (item.depth === options.maxDepth) { omittedByDepth += entry.node.children.length; continue }
-    for (let i = entry.node.children.length - 1; i >= 0; i--) pending.push({ id: entry.node.children[i], depth: item.depth + 1 })
+    const item = pending.pop()!, node = document.nodes[item.id]
+    entries.push({ node, parentId: reachable.get(item.id) ?? null, depth: item.depth })
+    if (item.depth === options.maxDepth) { omittedByDepth += node.children.length; continue }
+    for (let i = node.children.length - 1; i >= 0; i--) pending.push({ id: node.children[i], depth: item.depth + 1 })
   }
   const signature = referenceHash(JSON.stringify([document.id, page.id, roots, options.maxDepth, entries.map(e => [e.node.id, e.parentId])]))
   return { page, roots, entries, omittedByDepth, signature, options }

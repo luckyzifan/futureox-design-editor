@@ -165,34 +165,29 @@ pub fn value(
 ) -> Result<Value, String> {
     value_in(system, id, modes)
 }
-fn value_in(system: &DesignSystem, id: &str, modes: &impl ModeSelection) -> Result<Value, String> {
-    fn walk(
-        s: &DesignSystem,
-        id: &str,
-        modes: &impl ModeSelection,
-        seen: &mut BTreeSet<String>,
-    ) -> Result<Value, String> {
-        if seen.len() >= 64 || !seen.insert(id.into()) {
+fn value_in<'a>(system: &'a DesignSystem, mut id: &'a str, modes: &impl ModeSelection) -> Result<Value, String> {
+    let mut seen = BTreeSet::new();
+    loop {
+        if seen.len() >= 64 || !seen.insert(id) {
             return Err("Variable alias cycle or depth exceeded".into());
         }
-        let v = s.variables.get(id).ok_or("Missing variable")?;
-        let c = s
+        let v = system.variables.get(id).ok_or("Missing variable")?;
+        let c = system
             .collections
             .get(&v.collection)
             .ok_or("Missing variable collection")?;
         let mode = modes.mode(&v.collection).unwrap_or(&c.default_mode);
         let x = v.values.get(mode).ok_or("Missing variable mode value")?;
         if let Some(alias) = x.get("alias").and_then(Value::as_str) {
-            let target = s.variables.get(alias).ok_or("Missing variable alias")?;
+            let target = system.variables.get(alias).ok_or("Missing variable alias")?;
             if target.kind != v.kind {
                 return Err("Variable alias type mismatch".into());
             }
-            walk(s, alias, modes, seen)
+            id = alias;
         } else {
-            Ok(x.clone())
+            return Ok(x.clone());
         }
     }
-    walk(system, id, modes, &mut BTreeSet::new())
 }
 pub(crate) fn binding_kind(path: &str) -> Option<&'static str> {
     if valid_property(path) {

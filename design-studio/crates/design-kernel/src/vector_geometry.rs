@@ -267,16 +267,11 @@ impl VectorGeometry {
         geometry.validate()?;
         Ok(geometry)
     }
-    /// Materialize only for explicit point editing or a bounded format encoder.
-    /// No command is flattened or rounded. Independent fill/stroke topology must
-    /// remain in its original representation instead of fabricating editable faces.
-    pub fn network(&self, limit: usize) -> Result<Network, String> {
-        self.validate()?;
-        let curves = self.stroke.as_ref().unwrap_or(&self.fill);
+    fn curves_to_network(curves: &[Curve], fill_rule: &str, limit: usize) -> Result<(Network, Vec<Curve>), String> {
         let mut network = Network {
             vertices: Vec::new(),
             edges: Vec::new(),
-            fill_rule: self.fill_rule.clone(),
+            fill_rule: fill_rule.to_string(),
             filled_faces: None,
             curve_modes: None,
         };
@@ -365,9 +360,36 @@ impl VectorGeometry {
         if network.vertices.len() > limit || network.edges.len() > limit * 2 {
             return Err("Point editing working set exceeded".into());
         }
+        Ok((network, closed))
+    }
+
+    /// Materialize only for explicit point editing or a bounded format encoder.
+    /// No command is flattened or rounded. Independent fill/stroke topology must
+    /// remain in its original representation instead of fabricating editable faces.
+    pub fn network(&self, limit: usize) -> Result<Network, String> {
+        self.validate()?;
+        let curves = self.stroke.as_ref().unwrap_or(&self.fill);
+        let (network, closed) = Self::curves_to_network(curves, &self.fill_rule, limit)?;
         if self.fill != closed {
             return Err("Independent fill geometry requires its own source editing session".into());
         }
+        Ok(network)
+    }
+
+    /// Compatibility format export (e.g. `.fig` → `.sketch`): uses exact `network()`
+    /// when fill/stroke share one topology, and falls back to the primary authored
+    /// fill (or stroke) contours when a Figma vector carries independent fill geometry.
+    pub fn export_network(&self, limit: usize) -> Result<Network, String> {
+        self.validate()?;
+        if let Ok(network) = self.network(limit) {
+            return Ok(network);
+        }
+        let curves = if !self.fill.is_empty() {
+            &self.fill
+        } else {
+            self.stroke.as_deref().unwrap_or(&self.fill)
+        };
+        let (network, _) = Self::curves_to_network(curves, &self.fill_rule, limit)?;
         Ok(network)
     }
 }

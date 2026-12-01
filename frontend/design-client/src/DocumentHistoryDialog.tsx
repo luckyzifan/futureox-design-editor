@@ -160,7 +160,7 @@ export function DocumentHistoryDialog({
                 })}
               >{tr('与上一版本比较')}</button>
               <button
-                disabled={busy || entry.revision === headRevision}
+                disabled={busy || (entry.revision === headRevision && !unsaved)}
                 aria-label={revisionActionLabel('恢复版本', entry.revision, locale)}
                 onClick={() => requestRestore(entry.revision)}
               >

@@ -214,12 +214,12 @@ const Tile = memo(function Tile({
   // into the frame's CSS space by that ratio (identity when they match).
   const frameRatio = frame ? (frame.view.zoom * frame.dpr) / tile.zoom : 1
   const [ready, setReady] = useState<'sdr' | 'hdr' | null>(null)
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!underlay) return
     const canvas = under.current
     if (!canvas) return
-    canvas.width = tile.width
-    canvas.height = tile.height
+    if (canvas.width !== tile.width) canvas.width = tile.width
+    if (canvas.height !== tile.height) canvas.height = tile.height
     const context = canvas.getContext('2d', { alpha: true, colorSpace: 'srgb' })
     if (!context) return
     context.imageSmoothingEnabled = false
@@ -249,8 +249,8 @@ const Tile = memo(function Tile({
         if (!alive) return
         if (!managed) {
           const canvas = sdr.current!
-          canvas.width = tile.width
-          canvas.height = tile.height
+          if (canvas.width !== tile.width) canvas.width = tile.width
+          if (canvas.height !== tile.height) canvas.height = tile.height
           const context = canvas.getContext('2d', { alpha: true, colorSpace: 'srgb' })
           if (!context) throw new Error('无法创建瓦片表面')
           // Worker-decoded bitmaps keep the main thread to a GPU blit; the

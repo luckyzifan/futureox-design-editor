@@ -20,6 +20,11 @@ export function encodeDocumentBinary(document: DesignDocument): Uint8Array {
   return forma_encode_json(JSON.stringify(document))
 }
 
+export function encodeDocumentJsonBinary(json: string): Uint8Array {
+  if (!kernelModuleReady()) throw new Error('二进制文档内核尚未就绪')
+  return forma_encode_json(json)
+}
+
 /** Preserve the authored value tree; callers admit it without model-normalizing
  * optional nulls, unknown extension fields, or floating-point values. */
 export function decodeDocumentBinary(bytes: Uint8Array): unknown {

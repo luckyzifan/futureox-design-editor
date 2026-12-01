@@ -27,6 +27,16 @@ export function AlignmentControls({ editor, compact = false }: { editor: Editor;
   const showLabels = !sketch && figmaPropertyLabels
   const [optionHeld, setOptionHeld] = useState(false)
   const hovered = useRef<{ axis: 'x' | 'y'; mode: 'start' | 'center' | 'end' | 'distribute' } | null>(null)
+  const moreRef = useRef<HTMLDetailsElement>(null)
+  useEffect(() => {
+    const dismiss = (event: PointerEvent) => {
+      if (moreRef.current?.open && !moreRef.current.contains(event.target as Node)) moreRef.current.open = false
+    }
+    const blur = () => { if (moreRef.current?.open) moreRef.current.open = false }
+    document.addEventListener('pointerdown', dismiss, true)
+    window.addEventListener('blur', blur)
+    return () => { document.removeEventListener('pointerdown', dismiss, true); window.removeEventListener('blur', blur) }
+  }, [])
   const clear = () => {
     hovered.current = null
     editor.setLiveArrangement(null)
@@ -81,7 +91,7 @@ export function AlignmentControls({ editor, compact = false }: { editor: Editor;
       {showLabels && <span className="property-control-caption" aria-hidden="true">{tr(title)}</span>}</button>)
   return <div className={`alignment-controls${compact ? ' compact-alignment' : ''}`} role="group" data-property-labels={showLabels || undefined} aria-label={tr(compact ? "对齐" : "对齐与翻转")}>
     {buttons(compact && !sketch ? positions.slice(0, 6) : positions)}
-    {compact && !sketch && <details className="alignment-more" onKeyDown={event => {
+    {compact && !sketch && <details ref={moreRef} className="alignment-more" onKeyDown={event => {
       if (event.key !== 'Escape' || !event.currentTarget.open) return
       clearPreview?.()
       event.stopPropagation(); event.currentTarget.open = false; event.currentTarget.querySelector('summary')?.focus()
