@@ -142,9 +142,13 @@ impl LazyRuntime {
                 let roots = directory.selected_roots(&selection);
                 let ids = directory.record_ids(&selection);
                 let authored: BTreeSet<_> = ids.iter().cloned().collect();
-                document.nodes = reader
-                    .read_demand(ids, &cancel)
-                    .map_err(|e| e.to_string())?.into();
+                let mut records = reader.read_demand(ids, &cancel).map_err(|e| e.to_string())?;
+                // The render metadata projection omits offline datasets. The
+                // painted text/image is already present on the authored node.
+                for node in records.values_mut() {
+                    node.sketch_data = None;
+                }
+                document.nodes = records.into();
                 let stage = document
                     .nodes
                     .get_mut(directory.stage())

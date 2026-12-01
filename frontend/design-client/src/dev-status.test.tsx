@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, useSyncExternalStore } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, test } from 'vitest'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { createDesignAutomation } from './automation/core'
 import { DevInspector } from './DevInspector'
 import { devStatusApplies, readyForDevelopment, setDevStatus } from './dev-status'
@@ -80,6 +80,31 @@ function handoffFrame() {
 }
 const toggle = () => document.querySelector<HTMLInputElement>('[data-testid="dev-status-toggle"]')
 const readyList = () => document.querySelector<HTMLElement>('[data-testid="ready-for-development"]')
+
+test('hover and selection reuse the handoff list while edits refresh its labels', async () => {
+  const fixture = handoffFrame()
+  fixture.doc.schemaVersion = 37
+  fixture.section.devStatus = 'ready'
+  setFigmaDevMode(true)
+  const current = new Editor(fixture.doc)
+  const scan = vi.spyOn(await import('./dev-status'), 'readyForDevelopment')
+  try {
+    mount(current)
+    const entry = () => readyList()!.querySelector('button')!
+    expect(entry().textContent).toContain(fixture.section.name)
+    expect(scan).toHaveBeenCalled()
+    scan.mockClear()
+    act(() => current.hoverLayer(fixture.section.id, 'layers'))
+    expect(document.querySelector('[data-hovered="true"]')?.getAttribute('data-layer-id')).toBe(fixture.section.id)
+    act(() => current.select([fixture.section.id]))
+    expect(entry().getAttribute('aria-current')).toBe('true')
+    expect(scan).not.toHaveBeenCalled()
+    act(() => { current.change('重命名分区', document => { document.nodes[fixture.section.id].name = '已改名' }) })
+    expect(entry().textContent).toContain('已改名')
+    act(() => { current.undo() })
+    expect(entry().textContent).toContain(fixture.section.name)
+  } finally { scan.mockRestore() }
+})
 
 test('Dev Mode toggles delivery status, lists it, saves, reopens, and undoes it', async () => {
   const fixture = handoffFrame()

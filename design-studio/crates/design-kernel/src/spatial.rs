@@ -524,7 +524,7 @@ fn apply_projection(doc: &mut Document, patches: BTreeMap<String, Projection>) -
                 transform:None,id:String::new(),kind:"solid".into(),
                 color:format!("#{:02x}{:02x}{:02x}",cell.rgb[0],cell.rgb[1],cell.rgb[2]),
                 opacity:f64::from(cell.alpha)/255.,visible:true,angle:0.,stops:Vec::new(),image:None,video:None,
-                fit:"cover".into(),blend:"normal".into(),adjust:None,tile:None,
+                fit:"cover".into(),blend:"normal".into(),adjust:None,tile:None,mesh:None,
             });
             children.push(cell_id.clone());
             doc.nodes.insert(cell_id,node);

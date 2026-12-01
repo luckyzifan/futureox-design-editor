@@ -2,6 +2,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { completeFilterAxisSupport } from './opaque-filter'
 import { GpuRenderer, type Surface } from './renderer'
 import { WebGpuDriver } from './webgpu'
+import { RenderBundleCache } from './render-bundle-cache'
 import { parameters, type Driver, type GpuNode, type Rect, type Texture } from './types'
 import { SOLID_INSTANCE_FLOATS } from './solid-batch'
 
@@ -93,6 +94,7 @@ function writerFixture() {
   const pass = { setPipeline() {}, setBindGroup() {}, setScissorRect() {}, draw: draws, end: ends }
   const driver = Object.assign(Object.create(WebGpuDriver.prototype), {
     managed: true, displayMath: false, displayFilters: false, drawCalls: 0, triangles: 0, closeOver() {},
+    renderBundles: new RenderBundleCache(),
     textures: new Set([target, input]), replayParameterTextures: new Set([target]), bindingCache: { view: () => ({}) },
     device: { queue: { writeTexture: writes } }, encoder: { beginRenderPass: () => pass, copyTextureToTexture: copies },
     bind: () => ({ group: {}, offsets: [] }), modePipelines: new Map([[12, {}]]), areaPipeline: {},

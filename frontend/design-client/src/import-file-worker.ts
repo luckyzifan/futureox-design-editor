@@ -107,6 +107,15 @@ export function exportSketchInWorker(document: DesignDocument, signal?: AbortSig
   }, signal)
 }
 
+/** Native `.fig` archive export shares the same WASM codec in both application hosts. */
+export function exportFigInWorker(document: DesignDocument, signal?: AbortSignal, pageId?: string): Promise<Uint8Array> {
+  return runFileWorker({ format: 'fig-export', document, pageId }, [], 'FIG 导出', (message) => {
+    if (!(message.bytes instanceof ArrayBuffer) || message.bytes.byteLength > 64 * 1024 * 1024)
+      throw new Error('FIG 导出结果无效或超过 64 MB')
+    return new Uint8Array(message.bytes)
+  }, signal)
+}
+
 function runFileWorker<T>(
   payload: unknown,
   transfer: Transferable[],

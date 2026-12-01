@@ -51,7 +51,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       : { x: 0, y: 0, width: 24, height: 24 }
     return { x: String(b.x), y: String(b.y), width: String(b.width), height: String(b.height) }
   })
-  const [format, setFormat] = useState<'png'|'jpeg'|'webp'|'tiff'|'heic'|'pdf'|'pdf-vector'|'svg'|'sketch'>('png')
+  const [format, setFormat] = useState<'png'|'jpeg'|'webp'|'tiff'|'heic'|'pdf'|'pdf-vector'|'svg'|'sketch'|'fig'>('png')
   const [gamut, setGamut] = useState<'srgb' | 'display-p3'>('srgb')
   const [svgScale, setSvgScale] = useState('1')
   const [embedFonts, setEmbedFonts] = useState(false)
@@ -157,6 +157,32 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     release()
     setAssets([])
     try {
+      if(format==='fig'){
+        const [{selectedSketchDocument},{exportFigInWorker},{download},{filename}]=await Promise.all([
+          import('./sketch-selection-export'),import('./import-file-worker'),import('./persistence'),import('./export')
+        ])
+        let exportDoc: DesignDocument
+        let label: string
+        if(kind==='selection'){
+          const selection=[...committed.selection]
+          if(!selection.length)throw Error(tx('请选择图层或画板','Select a layer or frame'))
+          label=selection.length===1?(committed.doc.nodes[selection[0]]?.name||tx('选区','Selection')):tx('选区','Selection')
+          exportDoc=selectedSketchDocument(committed.doc,selection,label)
+        }else{
+          const page = committed.doc.pages.find(candidate => candidate.id === committed.page)
+          if (!page) throw Error(tx('页面已不存在', 'Page no longer exists'))
+          label = page.name
+          exportDoc=typeof snapshotExportDocument==='function'?snapshotExportDocument(committed.doc):structuredClone(committed.doc)
+        }
+        const bytes=await exportFigInWorker(exportDoc,controller.signal,kind === 'page' ? committed.page : undefined)
+        if(controller.signal.aborted||request.current!==controller)return
+        const name=filename(label)+'.fig'
+        download(name,new Blob([new Uint8Array(bytes).buffer],{type:'application/zip'}))
+        setStatus(tx(`已导出 ${name}`,`Exported ${name}`))
+        trace.result(ActionOutcome.observed)
+        desktopPet.event('export')
+        return
+      }
       if(format==='sketch'){
         const selection=[...committed.selection]
         if(!selection.length)throw Error(tx('请选择图层或画板','Select a layer or frame'))
@@ -413,7 +439,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                 <input
                   type="radio"
                   name="export-target"
-                  disabled={format==='sketch'} checked={kind === 'slice'}
+                  disabled={format==='sketch' || format==='fig'} checked={kind === 'slice'}
                   onChange={() => setKind('slice')}
                 />
                 {tx('自定义区域', 'Custom region')}
@@ -422,14 +448,14 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                 <input
                   type="radio"
                   name="export-target"
-                  disabled={format==='sketch'}
+                  disabled={format==='sketch' || format==='fig'}
                   checked={kind === 'assets'}
                   onChange={() => { setKind('assets'); release(); setAssets([]); setStatus('') }}
                 />
                 {selectionPresets ? tx('选区预设', 'Selection presets') : tx('全部图层预设', 'All layer presets')}
               </label>
             </div>
-            {kind === 'page' && (
+            {kind === 'page' && format !== 'fig' && (
               <div className="dialog-row" style={{ marginTop: 4 }}>
                 <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%', gap: 12 }}>
                   <span>{tx('页面留白', 'Page padding')}</span>
@@ -477,7 +503,8 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
               <div className="dialog-grid-2">
                 <label className="dialog-field">
                   <span>{tx('格式', 'Format')}</span>
-                  <select aria-label={tx('导出图像格式', 'Export image format')} value={format} disabled={busy} onChange={e=>{const next=e.target.value as typeof format;setFormat(next);if(next==='sketch')setKind('selection');setStatus('');release();setAssets([])}}>
+                  <select aria-label={tx('导出图像格式', 'Export image format')} value={format} disabled={busy} onChange={e=>{const next=e.target.value as typeof format;setFormat(next);if(next==='sketch')setKind('selection');else if(next==='fig' && kind==='slice')setKind('page');setStatus('');release();setAssets([])}}>
+                    <option value="fig">{tx('Figma（原生 .fig）','Figma (native .fig)')}</option>
                     <option value="sketch" disabled={!s.selection.length}>{tx('Sketch（可编辑）','Sketch (editable)')}</option>
                     <option value="svg">{tx('SVG / SVGZ（矢量）', 'SVG / SVGZ (vector)')}</option>
                     <option value="png">PNG</option>
@@ -515,7 +542,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
             {textMode === 'editable' && !embedFonts && <p className="dialog-status-note">{tx('字体不会嵌入；缺失字体、回退和浏览器排版可能改变外观。高级文字样式需使用轮廓模式。', 'Fonts are not embedded. Missing fonts, fallback and browser layout can change the appearance. Advanced text styles need outline mode.')}</p>}
           </fieldset>}
 
-          {kind !== 'assets' && format!=='sketch' && format !== 'pdf-vector' && format !== 'svg' && <fieldset className="dialog-card" disabled={busy}>
+          {kind !== 'assets' && format!=='sketch' && format !== 'fig' && format !== 'pdf-vector' && format !== 'svg' && <fieldset className="dialog-card" disabled={busy}>
             <legend>{tx('倍率', 'Scale')}</legend>
             <div className="dialog-pill-group">
               {[...new Set([1, 2, 3, ...scales])].sort((a, b) => a - b).map((scale) => (
@@ -579,7 +606,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                 : kind === 'slice'
                   ? tx('按页面坐标裁切，保留该区域的整页合成效果。', 'Crops in page coordinates and keeps the composited page in that region.')
                   : tx('包含可见内容和效果，页面留白可设为 0。', 'Includes visible content and effects. Page padding can be 0.')}</p>
-              {format !== 'sketch' && <p className="export-color-note">{tx(
+              {format !== 'sketch' && format !== 'fig' && <p className="export-color-note">{tx(
                 '默认是 sRGB：8 位 PNG 写入 sRGB 色彩块和 sRGB ICC。选择 Display P3 时，同一套 sRGB 像素会换算成 Display P3 并写入 ICC 与 cICP；JPEG、WebP、TIFF、HEIC 和位图 PDF 带上同一份描述文件。这不改画布合成，也不是默认 PNG。其他色彩空间仍用 PNG。SVG 的 gzip 导出是 .svgz。桌面版在安装了打包的 FFmpeg 时，可以把当前页的动画烘焙成帧，再由 Rust 调用该二进制编成 MP4 或 WebM，不走系统 PATH。没有这个二进制时（含网页版）仍只导出静帧。',
                 'The default is sRGB: 8-bit PNG writes an sRGB chunk and an sRGB ICC profile. Display P3 converts those sRGB samples and writes an ICC profile plus cICP. JPEG, WebP, TIFF, HEIC and bitmap PDF carry the same profile. This does not change canvas compositing, and it is not the default PNG. Other color spaces still use PNG. Gzip SVG export is .svgz. On the desktop, when the bundled FFmpeg is installed, the current page animation can be baked to frames and encoded to MP4 or WebM by Rust invoking that binary, not a PATH lookup. Without that binary, including on the web, export stays a still image.',
               )}</p>}
@@ -616,8 +643,8 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                 {tx('取消导出', 'Cancel export')}
               </button>
             )}
-            <button type="button" className="dialog-btn primary" disabled={busy || (format==='sketch' ? !s.selection.length : format !== 'pdf-vector' && format !== 'svg' && !scales.length)} onClick={() => void generate()}>
-              {format==='sketch'?tx('导出选区为 Sketch…','Export selection as Sketch…'):tx(`生成 ${format === 'pdf-vector' ? 'PDF（矢量）' : format.toUpperCase()}`, `Export ${format === 'pdf-vector' ? 'vector PDF' : format.toUpperCase()}`)}
+            <button type="button" className="dialog-btn primary" disabled={busy || (format==='sketch' ? !s.selection.length : format==='fig' ? kind==='selection' && !s.selection.length : format !== 'pdf-vector' && format !== 'svg' && !scales.length)} onClick={() => void generate()}>
+              {format==='sketch'?tx('导出选区为 Sketch…','Export selection as Sketch…'):format==='fig'?tx('导出为原生 .fig…','Export as native .fig…'):tx(`生成 ${format === 'pdf-vector' ? 'PDF（矢量）' : format.toUpperCase()}`, `Export ${format === 'pdf-vector' ? 'vector PDF' : format.toUpperCase()}`)}
             </button>
           </div>
         </footer>}

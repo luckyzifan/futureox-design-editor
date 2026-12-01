@@ -1,4 +1,5 @@
-import type { DesignDocument, DesignNode, Matrix, Point } from './model'
+import { cloneValue } from './draft'
+import { node as createSceneNode, uid, type DesignDocument, type DesignNode, type Matrix, type Point } from './model'
 /** Total appearances includes the source. Transform = (T(delta) T(pivot)
  * R(radians) S(scale) T(-pivot))^i × source transform, in parent coordinates. */
 export type RepeatTransform = { count: number; translation: Point; pivot: Point; rotation: number; scale: Point }
@@ -65,3 +66,121 @@ export function expandRepeats(d:DesignDocument):DesignDocument {
  return result
 }
 export function defaultRepeat(n:DesignNode):RepeatTransform {return {count:3,translation:{x:n.width+16,y:0},pivot:{x:n.transform[4],y:n.transform[5]},rotation:0,scale:{x:1,y:1}}}
+
+function subtreeHasRepeat(d: DesignDocument, id: string, seen = new Set<string>()): boolean {
+  if (seen.has(id)) return false
+  seen.add(id)
+  const n = d.nodes[id]
+  if (!n) return false
+  if (n.repeat !== undefined) return true
+  return n.children.some(childId => subtreeHasRepeat(d, childId, seen))
+}
+
+function collectSubtreeSnap(d: DesignDocument, id: string, out: Record<string, DesignNode>) {
+  if (out[id]) return
+  const n = d.nodes[id]
+  if (!n) return
+  out[id] = cloneValue(n)
+  for (const childId of n.children) collectSubtreeSnap(d, childId, out)
+}
+
+/** Freeze non-destructive `repeat` transforms on `targetIds` (and any nested repeats)
+ * into real, independently editable `DesignNode` layers inside a group at the original z-index. */
+export function bakeRepeatsInDocument(
+  d: DesignDocument,
+  targetIds: readonly string[],
+  makeId: () => string = uid,
+): string[] {
+  validateRepeatDocument(d)
+  const parentChildren = new Map<string, string[]>()
+  for (const page of d.pages) {
+    for (const cid of page.children) parentChildren.set(cid, page.children)
+  }
+  for (const n of Object.values(d.nodes)) {
+    for (const cid of n.children) parentChildren.set(cid, n.children)
+  }
+
+  const bakedSelection: string[] = []
+  const uniqueTargets = [...new Set(targetIds)].filter(id => {
+    const n = d.nodes[id]
+    return !!n && !n.locked && parentChildren.has(id) && subtreeHasRepeat(d, id)
+  })
+
+  for (const rootId of uniqueTargets) {
+    const siblings = parentChildren.get(rootId)
+    if (!siblings) continue
+    const at = siblings.indexOf(rootId)
+    if (at < 0) continue
+
+    const snap: Record<string, DesignNode> = {}
+    collectSubtreeSnap(d, rootId, snap)
+    for (const oldId of Object.keys(snap)) delete d.nodes[oldId]
+
+    const expandNode = (srcId: string, keepOriginalId: boolean): string[] => {
+      const source = snap[srcId]
+      if (!source) return []
+      const count = source.repeat?.count ?? 1
+      const step = source.repeat ? repeatStep(source.repeat) : identity()
+      let power = identity()
+      const produced: string[] = []
+      for (let i = 0; i < count; i++) {
+        const useOrig = keepOriginalId && i === 0
+        let newId = useOrig ? srcId : makeId()
+        while (!useOrig && (d.nodes[newId] || snap[newId])) newId = makeId()
+        const transform = mul(power, source.transform)
+        checkTransform(transform)
+        const children = source.children.flatMap(cid => expandNode(cid, useOrig))
+        const copy = cloneValue(source)
+        copy.id = newId
+        copy.transform = transform
+        copy.children = children
+        delete copy.repeat
+        if (!useOrig) {
+          copy.name = `${source.name || '图层'} ${i + 1}`
+          delete copy.component
+          delete copy.componentKey
+          delete copy.componentSet
+          delete copy.instanceOrigin
+        }
+        d.nodes[newId] = copy
+        for (const cid of children) parentChildren.set(cid, copy.children)
+        produced.push(newId)
+        power = mul(step, power)
+      }
+      return produced
+    }
+
+    const rootSource = snap[rootId]
+    const expandedRoots = expandNode(rootId, true)
+    if (expandedRoots.length > 1) {
+      let groupId = makeId()
+      while (d.nodes[groupId] || snap[groupId]) groupId = makeId()
+      const grp = createSceneNode(
+        'group',
+        0,
+        0,
+        Math.max(1, rootSource.width),
+        Math.max(1, rootSource.height),
+      )
+      grp.id = groupId
+      grp.name = `${rootSource.name || '图层'} (重复烘焙)`
+      grp.fills = []
+      grp.strokes = []
+      grp.effects = []
+      grp.blend = 'pass-through'
+      grp.transform = [1, 0, 0, 1, 0, 0]
+      grp.children = expandedRoots
+      d.nodes[groupId] = grp
+      for (const cid of expandedRoots) parentChildren.set(cid, grp.children)
+      siblings.splice(at, 1, groupId)
+      parentChildren.set(groupId, siblings)
+      bakedSelection.push(groupId)
+    } else if (expandedRoots.length === 1) {
+      siblings.splice(at, 1, expandedRoots[0])
+      parentChildren.set(expandedRoots[0], siblings)
+      bakedSelection.push(expandedRoots[0])
+    }
+  }
+
+  return bakedSelection
+}

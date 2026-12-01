@@ -1,5 +1,9 @@
 import { expect, test } from 'vitest'
-import { blank, node } from './model'
+import { blank, node, type DesignDocument } from './model'
+import { Editor } from './engine'
+import { emptySystem } from './design-system'
+import { decodeDocumentBinary, encodeDocumentBinary } from './kernel/binfmt'
+import { export_sketch_json } from './generated/design-kernel/design_kernel'
 import { declareSlot, assignSlot } from './component-slots'
 import { captureOverrides, remapInstance } from './components'
 function fixture() {
@@ -37,4 +41,38 @@ test('variant remap preserves slot identity, rejects dropped assignment', () => 
   expect(remapInstance(d, instance.instance!, variant.id).slotContents).toEqual({ body: [content.id] })
   variant.component!.slots = {}
   expect(() => remapInstance(d, instance.instance!, variant.id)).toThrow(/matching content slot/)
+})
+
+test.each([false, true].flatMap(responsive => [
+  { responsive, pose: 'rigid', shear: 0, scale: 1 },
+  { responsive, pose: 'scaled', shear: 0, scale: 0.75 },
+  { responsive, pose: 'sheared', shear: 0.25, scale: 1 },
+]))('Sketch export checks the $pose authored slot layer (responsive $responsive)', ({ responsive, shear, scale }) => {
+  const { d, main, instance, content } = fixture()
+  assignSlot(d, instance.id, 'body', [content.id])
+  d.schemaVersion = 38
+  d.designSystem = emptySystem()
+  d.designSystem.sketchContainers = {
+    nodeMetadata: { [instance.id]: { bindings: { instanceOf: main.id, sketchResponsiveSymbolInstance: String(responsive) } } },
+  }
+  content.transform = [1, 0, shear, scale, 0, 0]
+  const editor = new Editor(d)
+  try {
+    const resolved = editor.state.doc
+    expect(resolved.nodes[content.id].instanceOrigin).toBeUndefined()
+    expect(resolved.nodes[content.id].transform).toEqual(content.transform)
+    expect(resolved.nodes[instance.id].instance?.slotContents?.body).toEqual([content.id])
+    const reopened = decodeDocumentBinary(encodeDocumentBinary(resolved)) as DesignDocument
+    expect(reopened.nodes[content.id].transform).toEqual(content.transform)
+    expect(reopened.nodes[content.id].children).toEqual(content.children)
+    expect(reopened.nodes[instance.id].instance?.slotContents).toEqual(resolved.nodes[instance.id].instance?.slotContents)
+    const exportNative = () => export_sketch_json(JSON.stringify(resolved))
+    if (shear || scale !== 1) {
+      expect(exportNative).toThrow(new RegExp('scaled or sheared.*' + content.id))
+    } else {
+      expect(exportNative).toThrow(new RegExp('assigned component slot.*' + instance.id))
+    }
+  } finally {
+    editor.dispose()
+  }
 })

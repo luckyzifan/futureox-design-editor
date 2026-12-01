@@ -13,6 +13,7 @@ import { pluginApiCoverage } from './coverage'
 import { PluginApiError } from './errors'
 import { clientStorageSet, memoryPluginStorage } from './client-storage'
 import { imageContentId } from './images'
+import { PLUGIN_LIMITS } from './limits'
 import { pluginBundleFromFiles } from './load-folder'
 import { pluginBundleFromZip } from './load-zip'
 import { parsePluginManifest, type PluginBundle } from './manifest'
@@ -678,6 +679,17 @@ describe('Figma plugin host', () => {
     run.close()
   })
 
+  it('checks the remaining Sketch script budget before reading another folder entry', async () => {
+    const manifest = JSON.stringify({ name: 'Local', commands: [{ script: 'main.js' }] })
+    const extra = vi.fn(async () => '')
+    await expect(pluginBundleFromFiles([
+      { name: 'manifest.json', size: manifest.length, text: async () => manifest },
+      { name: 'main.js', size: PLUGIN_LIMITS.mainBytes, text: async () => 'function onRun() {}' },
+      { name: 'helper.js', size: 1, text: extra },
+    ])).rejects.toMatchObject({ code: 'plugin_too_large' })
+    expect(extra).not.toHaveBeenCalled()
+  })
+
   it('runs a zipped plugin: selection, paints, command, and one close', async () => {
     const bytes = zipSync({
       'Demo/manifest.json': strToU8(JSON.stringify({
@@ -1188,12 +1200,20 @@ describe('Figma plugin host', () => {
         hug.counterAxisSizingMode = 'FIXED'
         const wrapped = figma.createFrame()
         wrapped.name = 'Wrap'
+        wrapped.resize(100, 80)
         wrapped.layoutMode = 'HORIZONTAL'
         wrapped.layoutWrap = 'WRAP'
         wrapped.primaryAxisSizingMode = 'AUTO'
         wrapped.counterAxisSizingMode = 'FIXED'
         wrapped.counterAxisSpacing = 8
         wrapped.itemSpacing = 4
+        wrapped.paddingLeft = 0
+        wrapped.paddingTop = 0
+        for (let i = 0; i < 2; i++) {
+          const child = figma.createRectangle()
+          child.resize(60, 20)
+          wrapped.appendChild(child)
+        }
         const text = figma.createText()
         text.characters = 'Hello'
         text.textAutoResize = 'HEIGHT'
@@ -1206,7 +1226,8 @@ describe('Figma plugin host', () => {
         if (texts.length < 1) throw new Error('criteria')
         figma.on('documentchange', function (event) {
           if (!event || !event.documentChanges) throw new Error('event')
-          figma.notify('doc-changed')
+          const saved = figma.getNodeById(wrapped.id)
+          figma.notify('doc-changed ' + saved.primaryAxisSizingMode + '/' + saved.counterAxisSizingMode)
         })
         figma.showUI('<p>community</p>', { width: 120, height: 40 })
       `))
@@ -1219,8 +1240,10 @@ describe('Figma plugin host', () => {
       expect(wrap?.layout?.wrap).toBe(true)
       expect(wrap?.layout?.lineGap).toBe(8)
       expect(wrap?.layout?.gap).toBe(4)
-      expect(wrap?.sizing?.width).toBe('fixed')
+      expect(wrap?.sizing?.width).toBe('hug')
       expect(wrap?.sizing?.height).toBe('fixed')
+      expect([wrap?.width, wrap?.height]).toEqual([100, 80])
+      expect(wrap?.children.map(id => current.state.doc.nodes[id].transform.slice(4))).toEqual([[0, 0], [0, 28]])
       const text = nodes(current).find(node => node.kind === 'text' && node.text === 'Hello')
       expect(text?.textStyle?.textCase).toBe('upper')
       expect(text?.textStyle?.wrap).toBe(true)
@@ -1228,7 +1251,7 @@ describe('Figma plugin host', () => {
       expect(text?.textStyle?.paragraphSpacing).toBe(4)
       expect(text?.textRuns?.[0]?.underline).toBe(true)
       run.emit('documentchange')
-      expect(run.notifications).toContain('doc-changed')
+      expect(run.notifications).toContain('doc-changed AUTO/FIXED')
       run.close()
     } finally { vi.unstubAllGlobals(); dom.window.close() }
   })

@@ -555,7 +555,7 @@ impl Compiler<'_> {
                         opacity,
                         paint: paint
                             .map(|paint| {
-                                GpuPaint::new(paint, inverse, [n.width, n.height], l.input, false)
+                                GpuPaint::new(paint, inverse, [n.width, n.height], l.input, false, self.doc.color_management)
                             })
                             .transpose()?,
                     });

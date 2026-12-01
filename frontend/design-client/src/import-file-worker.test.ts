@@ -1,7 +1,7 @@
 import { documentCapacity } from './document-capacity'
 import { afterEach, expect, test, vi } from 'vitest'
 import { blank } from './model'
-import { exportSketchInWorker, importFileInWorker, importPreparedDesignInWorker, importSketchWithLibraries } from './import-file-worker'
+import { exportFigInWorker, exportSketchInWorker, importFileInWorker, importPreparedDesignInWorker, importSketchWithLibraries } from './import-file-worker'
 import { readDesignFile } from './persistence'
 import { beginImportDiagnostic, ImportFailure, ImportStage } from './import-diagnostics'
 
@@ -167,6 +167,17 @@ test('Sketch compatibility export reclaims the worker and returns owned archive 
   worker.reply({ bytes: new Uint8Array([80, 75, 3, 4]).buffer })
   expect(await result).toEqual(new Uint8Array([80, 75, 3, 4]))
   expect(worker.terminate).toHaveBeenCalledOnce()
+})
+
+test('passes the selected FIG page to the owned export worker', async () => {
+  installWorker()
+  const document = blank()
+  const pageId = document.pages[0].id
+  const result = exportFigInWorker(document, undefined, pageId)
+  const worker = ImportWorker.instances[0]
+  expect(worker.postMessage.mock.calls[0][0]).toMatchObject({ format: 'fig-export', pageId })
+  worker.reply({ bytes: new Uint8Array([80, 75, 3, 4]).buffer })
+  expect(await result).toHaveLength(4)
 })
 
 test.each(['cancel', 'timeout'] as const)('late FIG response after %s is not decoded', async reason => {

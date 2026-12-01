@@ -9,6 +9,8 @@ import { DraftInput } from './DraftInput'
 const previous = '__previous_frame__'
 const navigationIndex = (event: Interaction | undefined) =>
   event?.actions.findIndex(action => action.kind === 'navigate' || action.kind === 'overlay' || action.kind === 'back') ?? -1
+const visibilityIndex = (event: Interaction | undefined) =>
+  event?.actions.findIndex(action => action.kind === 'set-visibility') ?? -1
 
 function primaryInteraction(events: Interaction[] | undefined) {
   return events?.find(event => !event.condition && event.trigger === 'click') ??
@@ -92,12 +94,15 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
   const removeLabel = english ? 'Remove interaction' : '移除交互'
   const event = primaryInteraction(doc.prototype?.interactions[layer.id])
   const action = navigationAction(event)
+  const visIdx = visibilityIndex(event)
+  const visAction = visIdx >= 0 ? event!.actions[visIdx] : undefined
   const target = action?.kind === 'back' ? previous : action?.target ?? ''
   const trigger = event?.trigger ?? 'click'
   const animation = action && action.kind !== 'overlay' ? action.transitionStyle ?? 'smart' : 'none'
   const durationDisabled = !action || animation === 'none'
   const expanded = !inline || !!event || !!hotspot
   const frames = Object.values(doc.nodes).filter(node => node.kind === 'frame')
+  const toggleableLayers = Object.values(doc.nodes).filter(node => node.kind !== 'slice')
   const update = (label: string, change: (draft: DesignDocument, event: Interaction | undefined) => void) =>
     editor.change(label, draft => {
       if (!draft.nodes[layer.id]) return
@@ -226,7 +231,54 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
       <option value="navigate">{english ? 'Screen' : '屏幕'}</option>
       <option value="overlay">{english ? 'Overlay' : '覆盖层'}</option>
     </select></label>
-    <label>{triggerLabel}<select aria-label={triggerLabel} disabled={!action}
+    <label>{english ? 'Toggle layer visibility' : '图层显隐动作'}<select aria-label={english ? 'Toggle layer visibility' : '图层显隐动作'}
+      value={visAction?.target ?? ''}
+      onChange={change => {
+        const selected = change.currentTarget.value
+        update('修改图层显隐动作', (draft, event) => {
+          const interactions = (draft.prototype ??= { interactions: {} }).interactions
+          const list = interactions[layer.id] ??= []
+          let current = event
+          if (!selected) {
+            if (!current) return
+            const idx = visibilityIndex(current)
+            if (idx >= 0) current.actions.splice(idx, 1)
+            if (!current.actions.length) {
+              list.splice(list.indexOf(current), 1)
+              if (!list.length) delete interactions[layer.id]
+            }
+            return
+          }
+          if (!draft.nodes[selected]) return
+          if (!current) {
+            current = { trigger: 'click', actions: [] }
+            list.push(current)
+          }
+          const idx = visibilityIndex(current)
+          const old = idx >= 0 ? current.actions[idx] : undefined
+          const oldMode = old?.value === 'show' || old?.value === 'hide' || old?.value === 'toggle' ? old.value : 'toggle'
+          const next: PrototypeAction = { kind: 'set-visibility', target: selected, value: oldMode }
+          if (idx >= 0) current.actions[idx] = next
+          else current.actions.push(next)
+        })
+      }}>
+      <option value="">{english ? 'None' : '无'}</option>
+      {toggleableLayers.map(item => <option key={item.id} value={item.id}>{item.name || item.id}</option>)}
+    </select></label>
+    {visAction && <label>{english ? 'Visibility mode' : '显隐方式'}<select aria-label={english ? 'Visibility mode' : '显隐方式'}
+      value={visAction.value === 'show' || visAction.value === true ? 'show' : visAction.value === 'hide' || visAction.value === false ? 'hide' : 'toggle'}
+      onChange={change => {
+        const mode = change.currentTarget.value as 'toggle' | 'show' | 'hide'
+        update('修改显隐方式', (_draft, event) => {
+          const idx = visibilityIndex(event)
+          if (idx >= 0) event!.actions[idx].value = mode
+        })
+      }}>
+      <option value="toggle">{english ? 'Toggle' : '切换显隐'}</option>
+      <option value="show">{english ? 'Show' : '显示'}</option>
+      <option value="hide">{english ? 'Hide' : '隐藏'}</option>
+    </select></label>}
+    <label>{triggerLabel}<select aria-label={triggerLabel} disabled={!action && !visAction}
       value={trigger}
       onChange={change => {
         const next = change.currentTarget.value as Interaction['trigger']

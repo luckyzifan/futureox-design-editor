@@ -33,7 +33,7 @@ export interface AdvancedBatchGroup {
 
 /** 材质指纹 */
 export interface MaterialFingerprint {
-  type: 'solid' | 'linear' | 'radial' | 'angular' | 'diamond' | 'image'
+  type: 'solid' | 'linear' | 'radial' | 'angular' | 'diamond' | 'image' | 'mesh'
 
   // 纯色
   color?: string

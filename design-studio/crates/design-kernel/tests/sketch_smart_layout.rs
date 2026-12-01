@@ -513,10 +513,10 @@ fn middle_and_end_anchors_respect_min_size_and_keep_archived_group_layout_when_f
         );
         let mut doc = import_sketch_report(&archive).unwrap().document;
         // Explicit Flow::None (e.g. normalized layout object) still reflows and re-exports.
-        doc.nodes.get_mut("g").unwrap().layout = Some(layout::Layout {
+        doc.nodes.get_mut("g").unwrap().layout = Some(Box::new(layout::Layout {
             mode: layout::Flow::None,
             ..layout::Layout::default()
-        });
+        }));
         layout::resolve(&mut doc, &fonts).unwrap();
         assert_eq!(box_at(&doc, "g"), [0., 0., 200., 40.], "anchor {anchor} pristine");
 

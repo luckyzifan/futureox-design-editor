@@ -1896,7 +1896,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       const nextArea = gesture.anchor && createBox(gesture.anchor, gesture.point, false)
       if (nextArea) editor.select(canvasMarqueeSelection(doc, page, [], index.query(nextArea), nextArea, {
         deep: false, contained: false, additive: false, toggle: false,
-      }))
+      }, editor.parentMap(doc)))
       setKeyboardMark({ point: gesture.point, area: nextArea })
       reveal(nextArea ?? { ...gesture.point, width: 0, height: 0 })
     } else if (event.key === 'Enter' && !event.altKey && !event.metaKey && !event.ctrlKey) {
@@ -3542,10 +3542,11 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
               multiselect: d.creationTool === 'multiselect', startedAdditive: !!d.additive,
               passedThreshold: true,
             })
-            const ids = plan.apply ? canvasMarqueeSelection(editor.state.doc, editor.state.page, d.originSelection,
+            const { doc, page } = editor.state
+            const ids = plan.apply ? canvasMarqueeSelection(doc, page, d.originSelection,
               (d.pickIndex || index).query(box), box, { deep: plan.deep, contained: plan.contained,
                 additive: plan.additive, toggle: plan.toggle, ignoreId: d.marqueeIgnoreId,
-                matching: marqueeUsesMatchingSelection({ sketch: !!d.sketchMarquee, deep: plan.deep, shift: e.shiftKey, startedWithShift: !!d.shiftMarquee }) }) : []
+                matching: marqueeUsesMatchingSelection({ sketch: !!d.sketchMarquee, deep: plan.deep, shift: e.shiftKey, startedWithShift: !!d.shiftMarquee }) }, editor.parentMap(doc)) : []
             setMarqueePreview(previous => previous && previous.length === ids.length && previous.every((id, i) => id === ids[i]) ? previous : ids)
           }
         }
@@ -3953,10 +3954,11 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         // React's rubber-band state may still describe the previous move. The
         // committed selection uses the owner's actual final coordinates.
         const area = createBox(d.start, screenToWorld(d.view, release), false)
-        editor.select(canvasMarqueeSelection(editor.state.doc, editor.state.page, d.originSelection,
+        const { doc, page } = editor.state
+        editor.select(canvasMarqueeSelection(doc, page, d.originSelection,
           (d.pickIndex || index).query(area), area, { deep: plan.deep, contained: plan.contained,
             additive: plan.additive, toggle: plan.toggle, ignoreId: d.marqueeIgnoreId,
-            matching: marqueeUsesMatchingSelection({ sketch: !!d.sketchMarquee, deep: plan.deep, shift: e.shiftKey, startedWithShift: !!d.shiftMarquee }) }))
+            matching: marqueeUsesMatchingSelection({ sketch: !!d.sketchMarquee, deep: plan.deep, shift: e.shiftKey, startedWithShift: !!d.shiftMarquee }) }, editor.parentMap(doc)))
       }
     } else if(d.kind==='pivot') {
       // The origin is an editing handle, not document geometry or undo state.

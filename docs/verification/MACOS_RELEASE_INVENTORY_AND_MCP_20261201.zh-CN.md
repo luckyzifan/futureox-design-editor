@@ -208,3 +208,16 @@
 | Windows Authenticode 签名及 `.msi` / `.exe` / `.pkg` / `.rpm` 系统安装器启动 | `NOT_RUN` |
 | 新签名 Release Tag 下的 Linux / macOS / Windows 三平台同步随包清单归档 | `NOT_RUN` |
 | 打包验收脚本内的硬件 Metal GPU 渲染门禁（G0–G9） | `NOT_APPLICABLE` / `NOT_RUN`（脚本固定 `--core-cpu-only`） |
+
+## 同日晚间按已发布的 DMG 复测
+
+重新下载 GitHub Release `v0.0.0.1` 的 arm64 DMG，SHA-256 为 `730207741e9edcfa73716d1a04c327423414d37afffeaf06001864fa0ecb5aec`，与 Release 资产摘要相同。用 `release-desktop-session.mjs` 安装至隔离目录，随后向 `packaged-local-mcp.mjs --live-clients --clients` 提供这份安装实际生成的可执行文件。两个脚本均以 0 退出。
+
+| 议题 | 本轮观测 | 剩余验收 |
+| --- | --- | --- |
+| #84 外部客户端 | `codex-cli 0.171.0-alpha.13.2` 与 Kimi CLI 完成握手、读取、新建、PNG 截图、撤销。停用后各自的旧配置都被拒绝。Claude Code 握手成功。 | Claude Code 的读写、截图、撤销和撤权，以及 DSH 等客户端的完整会话。旧 DMG 的 HTTP 初始化仍未提供会话 ID。 |
+| #85 桌面流程 | 12/12 项通过，含打开、编辑、撤销、自动保存、重开、原生导出与原件摘要核验。 | 安装包签名核验返回 `failed`，Windows 安装和签名验收仍缺。 |
+| #88 随包许可 | 核对已发布三平台的逐组件清单。macOS 包有 `block2` 等许可文本缺口，Linux 和 Windows 包均有 `profiling`、`spirv` 许可文本缺口。 | 需用实际分发字节验证补齐后的许可文本。 |
+| #91 分项索引 | GitHub 正文已按 33 个子 issue 的实时状态更新。#89 的清单补丁合入后，29 项已关闭。 | #59、#84、#85、#88 继续开放。 |
+
+桌面报告 SHA-256 为 `2d12e17b321821a7b4e710b054830c69ab6bf2886f566ddc9b7a9c33737feda9`。外部客户端运行输出 SHA-256 为 `d45bac3a30661416e293dc89c83d652eca7f3b2858474fd381a770014945fd0b`。

@@ -12,15 +12,17 @@ import { assertNativeZoomFrame, waitForNativeZoomFrame } from './lib/high-zoom-c
 const desktop = fileURLToPath(new URL('..', import.meta.url))
 const args = process.argv.slice(2)
 if (args.includes('--help')) {
-  console.log('node scripts/check-real-canvas-regression.mjs --fixture=/absolute/design.fig [--application=/absolute/desktop] [--output=/new/directory] [--layer=exact-root-name] [--material=exact-source-material-name] [--open-only] [--workspace-cycle-fixture=/absolute/second.fig]')
+  console.log('node scripts/check-real-canvas-regression.mjs --fixture=/absolute/design.fig [--application=/absolute/desktop] [--output=/new/directory] [--layer=exact-root-name] [--material=exact-source-material-name] [--open-only] [--workspace-cycle-fixture=/absolute/second.fig] [--wfp-export]')
   process.exit(0)
 }
-for (const arg of args) assert.match(arg, /^(?:--open-only|--(?:fixture|application|output|layer|material|workspace-cycle-fixture)=.+)$/)
+for (const arg of args) assert.match(arg, /^(?:--open-only|--wfp-export|--(?:fixture|application|output|layer|material|workspace-cycle-fixture)=.+)$/)
 const option = name => args.find(arg => arg.startsWith(`--${name}=`))?.slice(name.length + 3)
 const fixture = option('fixture'), application = option('application') ?? desktop
 const requestedOutput = option('output')
 const openOnly = args.includes('--open-only')
 const secondFixture = option('workspace-cycle-fixture')
+const wfpExport = args.includes('--wfp-export')
+if (wfpExport) assert.ok(openOnly && !secondFixture && !option('material'), 'Run the WFP export with --open-only')
 assert.ok(fixture && path.isAbsolute(fixture) && /\.(fig|sketch)$/i.test(fixture), 'Supply a real, absolute .fig or .sketch file')
 assert.ok(path.isAbsolute(application) && (!requestedOutput || path.isAbsolute(requestedOutput)))
 assert.ok(!secondFixture || (openOnly && !option('material') && path.isAbsolute(secondFixture) && /\.fig$/i.test(secondFixture)))
@@ -45,6 +47,7 @@ let app, page, canvas, child, stage = 'startup'
 try {
   const input = await stat(fixture)
   result.input = { bytes: input.size, sha256: await hash(fixture) }
+  if (wfpExport) assert.equal(result.input.sha256, '1285e22d5f77b244d8f3185778086bd3ba21baac1910443afc6c7eaa8171ed93')
   const build = path.join(application, 'dist')
   const assets = path.join(build, 'renderer/assets')
   const worker = (await readdir(assets)).find(file => /^render-worker-.*\.js$/.test(file))
@@ -139,6 +142,66 @@ try {
     const opened = await authored()
     assert.ok(opened.nodeCount > 0 && opened.pageCount > 0, 'The importer did not publish a document')
     await record('open', { nodes: opened.nodeCount, pages: opened.pageCount, ...await ready(), pixelHash: await shot('open') })
+    if (wfpExport) {
+      stage = 'export edited WFP icon library'
+      const board = page.locator('.layer-row').filter({ has: page.locator('.layer-name[title="WFP Humanitarian Icon"]') })
+      await board.press('F2')
+      const rename = page.locator('.layer-rename input')
+      await rename.fill('WFP handoff')
+      await rename.press('Enter')
+      const renamed = page.locator('.layer-name[title="WFP handoff"]')
+      await expect(renamed).toBeVisible()
+      await renamed.click()
+      const boardId = opened.roots.find(node => node.name === 'WFP Humanitarian Icon').id
+      await page.getByLabel('缩放与视图设置').click()
+      await page.getByRole('button', { name: /适合选择/ }).click()
+      await ready()
+      const outline = await page.getByTestId('canvas-selection-outline').boundingBox()
+      const viewport = await canvas.boundingBox()
+      const x = outline.x, y = outline.y + outline.height / 2
+      assert.ok(x - 14 > viewport.x && y > viewport.y + 14 && y + 14 < viewport.y + viewport.height)
+      const revision = (await authored()).version
+      await canvas.focus()
+      await page.keyboard.press('Escape')
+      await expect.poll(async () => (await authored()).selection).toEqual([])
+      await page.mouse.move(x - 14, y - 8)
+      await page.mouse.down()
+      await page.mouse.move(x + 14, y + 8, { steps: 12 })
+      await page.mouse.up()
+      await expect.poll(async () => (await authored()).selection).toEqual([boardId])
+      assert.equal((await authored()).version, revision)
+      await record('marquee-after-rename', { boardId, revision })
+      await canvas.focus()
+      await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Shift+e' : 'Control+Shift+e')
+      const assets = page.locator('.all-assets-export')
+      await assets.locator('label').filter({ hasText: /^(整个文档|Entire document)$/ }).click()
+      await expect(assets.getByRole('radio', { name: /^(整个文档|Entire document)$/ })).toBeChecked()
+      await expect(assets.locator('.all-assets-task')).toHaveCount(100)
+      await assets.getByRole('button', { name: /^(导出所选预设|Export selected presets)$/ }).click()
+      const results = assets.locator('.all-assets-results li')
+      await expect(results).toHaveCount(100, { timeout: 120000 })
+      await expect(results.locator('[download]')).toHaveCount(96)
+      const zipPath = path.join(scratch.root, 'icons.zip')
+      // Automate the chooser only. The renderer, host validation and disk write are the product paths.
+      await app.evaluate(({ dialog }, filePath) => {
+        dialog.showSaveDialog = async () => ({ canceled: false, filePath })
+      }, zipPath)
+      await assets.getByRole('button', { name: /^(保存 ZIP|Save ZIP)/ }).click()
+      await expect.poll(() => stat(zipPath).then(s => s.size, () => 0), { timeout: 30000 }).toBeGreaterThan(0)
+      const { unzipSync } = createRequire(path.join(application, '../design-client/package.json'))('fflate')
+      const files = unzipSync(await readFile(zipPath))
+      const manifest = JSON.parse(new TextDecoder().decode(files['manifest.json']))
+      assert.deepEqual(manifest.counts, { selected: 100, delivered: 96, conflict: 4, failed: 0, cancelled: 0, blocked: 0 })
+      assert.equal(Object.keys(files).length, 97)
+      const conflicts = manifest.items.filter(item => item.status === 'conflict').map(item => item.path).sort()
+      assert.deepEqual(conflicts, ['wfp-hum--aids-neg.svg', 'wfp-hum--aids-neg.svg', 'wfp-hum--aids-pos.svg', 'wfp-hum--aids-pos.svg'])
+      for (const item of manifest.items.filter(item => item.status === 'delivered')) {
+        assert.match(new TextDecoder().decode(files[item.path]), /<svg\b/)
+        assert.equal(createHash('sha256').update(files[item.path]).digest('hex'), item.sha256, item.path)
+      }
+      const ordered = manifest.items.map(item => [item.path, item.status, item.sha256])
+      await record('export-zip', { counts: manifest.counts, orderedFilesSha256: createHash('sha256').update(JSON.stringify(ordered)).digest('hex') })
+    }
     if (secondFixture) {
       stage = 'two-project workspace cycle'
       const originalHash = await hash(secondFixture)

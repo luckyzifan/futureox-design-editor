@@ -441,6 +441,42 @@ test('inverted bounds are not silently accepted', () => {
   ).toThrow('minSize/maxSize')
 })
 
+test('wrapped stackCounterAlignContent=SPACE_BETWEEN maps to alignContent space-between and distributes wrapped rows', () => {
+  const bytes = fixture(
+    {
+      size: { x: 100, y: 200 },
+      stackMode: 'HORIZONTAL',
+      stackWrap: 'WRAP',
+      stackSpacing: 10,
+      stackCounterSpacing: 8,
+      stackCounterAlignContent: 'SPACE_BETWEEN',
+    },
+    { size: { x: 60, y: 30 } },
+    [
+      {
+        guid: guid(4),
+        type: 'RECTANGLE',
+        name: 'Child2',
+        parentIndex: { guid: guid(2), position: 'b' },
+        size: { x: 60, y: 30 },
+      },
+    ],
+  )
+  const { document } = importFig(bytes)
+  expect(document.schemaVersion).toBeGreaterThanOrEqual(38)
+  const cards = required(
+    Object.values(document.nodes).find((n) => n.name === 'Layout'),
+    'Layout',
+  )
+  expect(cards.layout?.wrap).toBe(true)
+  expect(cards.layout?.alignContent).toBe('space-between')
+  expect(() => validateDocument(document)).not.toThrow()
+  const solved = kernelLayout(document)
+  const [a, b] = cards.children.map((id) => solved.nodes[id])
+  expect(a.transform[5]).toBe(0)
+  expect(b.transform[5]).toBe(170)
+})
+
 test('the actual native material export remains importable after layout preservation', () => {
   const { document } = importFig(nativeFile)
   expect(Object.keys(document.nodes).length).toBeGreaterThan(0)

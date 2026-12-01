@@ -3,7 +3,26 @@ use serde_json::json;
 fn network(points:&[(f64,f64)],closed:bool)->Network{
     serde_json::from_value(json!({"vertices":points.iter().enumerate().map(|(i,(x,y))|json!({"id":i.to_string(),"x":x,"y":y})).collect::<Vec<_>>(),"edges":(0..points.len()-usize::from(!closed)).map(|i|json!({"id":format!("e{i}"),"from":i.to_string(),"to":((i+1)%points.len()).to_string()})).collect::<Vec<_>>(),"fillRule":"nonzero"})).unwrap()
 }
-fn brush()->VectorBrush{VectorBrush{source:network(&[(-2.,-1.),(2.,-1.),(2.,1.),(-2.,1.)],true),mode:"scatter".into(),direction:None,width:4.,spacing:10.,seed:0,rotation:0.,rotation_variance:0.,scale_variance:0.,scatter:0.,follow_tangent:true}}
+fn brush() -> VectorBrush {
+    VectorBrush {
+        source: network(&[(-2., -1.), (2., -1.), (2., 1.), (-2., 1.)], true),
+        mode: "scatter".into(),
+        direction: None,
+        width: 4.,
+        spacing: 10.,
+        seed: 0,
+        rotation: 0.,
+        rotation_variance: 0.,
+        scale_variance: 0.,
+        scatter: 0.,
+        follow_tangent: true,
+        source_bounds: None,
+        layers: vec![],
+        tilt_angle: 0.,
+        tilt_scale: 0.,
+        tilt_samples: vec![],
+    }
+}
 fn fixture(b:VectorBrush,g:Network)->Document{serde_json::from_value(json!({"schemaVersion":15,"id":"d","name":"Brush","pages":[{"id":"p","name":"P","background":"#ffffff","children":["n"]}],"nodes":{"n":{"id":"n","kind":"vector","width":40,"height":20,"transform":[1,0,0,1,16,24],"fills":[{"kind":"solid","color":"#426bdf"}],"network":g,"vectorBrush":b}}})).unwrap()}
 #[test]
 fn straight_stretch_is_affine_and_preserves_source_cubics(){

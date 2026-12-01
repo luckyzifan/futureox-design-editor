@@ -67,6 +67,7 @@ test('an existing exact-size capture pool does not add an admission wait', async
 test('the generic backdrop capture waits as well, while replay does not request a nonexistent capture allocation', async () => {
   for (const replay of [false, true]) {
     const f = pressureFixture(), n = { ...f.n, opacity: 1, blend: 'normal', fills: [], strokes: [], children: [],
+      fill: { rect: f.n.rect, first: 0, count: 0, rule: 'nonzero' },
       effects: [{ kind: 'glass', radius: 1, visible: true, glass: { refraction: 1 } }], captureReplay: replay, glassShape: {} } as unknown as GpuNode
     f.driver.managed = false
     f.renderer.scene.nodes = { backdrop: n }; f.renderer.scene.roots = ['backdrop']

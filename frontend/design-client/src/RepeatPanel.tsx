@@ -27,6 +27,7 @@ export function RepeatPanel({editor,node}:{editor:Editor;node:DesignNode}) {
    <NumberField label={tr('枢轴 Y（父坐标）')} value={r.pivot.y} onChange={v=>axis('pivot','y',v)}/>
    <small>{tr('副本由源实时派生，选中副本会编辑源。先缩放、绕枢轴旋转，再位移；每步相对父坐标。最多 256 次，展开不超过 16384 节点 / 16 MiB。')}</small>
    <button onClick={()=>replace()}>{tr('移除重复（保留源）')}</button>
+   <button onClick={()=>editor.bakeSelectionRepeats([node.id])} data-testid="bake-repeat-button">{tr('烘焙为独立图层')}</button>
   </>}
  </section>
 }

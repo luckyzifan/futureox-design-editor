@@ -412,6 +412,25 @@ fn write_fill(
             )?;
             solid(pdf, &gs, rgb, evenodd, ops)
         }
+        "mesh" => {
+            let uri = crate::mesh_gradient::rasterize_mesh_png_data_uri(paint, settings, 192, 192)?;
+            let mut baked = paint.clone();
+            baked.kind = "image".into();
+            baked.fit = "stretch".into();
+            baked.transform = None;
+            baked.image = Some(uri.into());
+            baked.mesh = None;
+            let (name, width, height) = pdf.image(baked.image.as_deref().unwrap())?;
+            let place = image_placement(&baked, node.width, node.height, width, height)
+                .concat(Transform([1., 0., 0., -1., 0., 1.]));
+            emit_gs(&mut pdf.content, &gs);
+            pdf.content.push_str("q\n");
+            ops(&mut pdf.content)?;
+            let _ = write!(pdf.content, "{clip}");
+            write_transform(&mut pdf.content, place)?;
+            let _ = write!(pdf.content, "{name} Do\nQ\n");
+            Ok(())
+        }
         "image" => {
             let Some(uri) = paint.image.as_deref() else {
                 return Ok(());

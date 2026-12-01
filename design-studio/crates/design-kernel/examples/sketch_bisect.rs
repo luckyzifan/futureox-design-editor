@@ -71,6 +71,7 @@ fn main() {
             blend: "normal".into(),
             adjust: None,
             tile: None,
+            mesh: None,
         });
     }
     let doc = if std::env::var("NEST").is_ok() {

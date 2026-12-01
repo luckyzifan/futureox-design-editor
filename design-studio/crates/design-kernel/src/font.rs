@@ -1378,6 +1378,7 @@ pub fn expand_rich_text(doc: &mut crate::scene::Document, fonts: &Fonts) -> Resu
                     blend: "normal".into(),
                     adjust: None,
                     tile: None,
+                    mesh: None,
                     transform: None,
                 }];
             }
