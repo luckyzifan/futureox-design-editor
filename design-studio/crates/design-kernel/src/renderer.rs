@@ -5788,8 +5788,8 @@ impl Painter<'_> {
                 continue;
             }
             let shadow_effect = matches!(fx.kind.as_str(), "shadow" | "inner-shadow");
-            let resolved = self.resolve_effect_planes(if shadow_effect { &shadow_basis } else { &planes })?;
             if matches!(fx.kind.as_str(), "gaussian-blur" | "motion-blur" | "zoom-blur") {
+                let resolved = self.resolve_effect_planes(&planes)?;
                 let kernel = if fx.kind == "motion-blur" {
                     Some(crate::spatial_blur::MotionFilter::for_effect(self.doc, n, fx, m, !self.compatible)?)
                 } else { None };
@@ -5818,6 +5818,7 @@ impl Painter<'_> {
                 shadow_basis = planes.clone();
                 if let Some(mask)=coverage {let value=Arc::new(filter(&self.resolve_effect_planes(mask)?,true)?);*mask=std::array::from_fn(|_|value.clone());}
             } else if fx.kind == "blur" {
+                let resolved = self.resolve_effect_planes(&planes)?;
                 let authored_radius = fx.blur_radius() * scale;
                 let figma_layer_blur = fx.gradient_blur.is_none()
                     && self.compatible
@@ -5900,7 +5901,8 @@ impl Painter<'_> {
 
                     *mask = std::array::from_fn(|_| filtered.clone());
                 }
-            } else if fx.kind == "shadow" || fx.kind == "inner-shadow" {
+            } else if shadow_effect {
+                let resolved = self.resolve_effect_planes(&shadow_basis)?;
                 let inner = fx.kind == "inner-shadow";
                 let knock_out = n.knock_out_outer_shadow(fx);
                 let paint_alpha = if knock_out {

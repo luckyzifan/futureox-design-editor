@@ -301,14 +301,13 @@ export function scene(d: DesignDocument, pageId: string, roots?: ReadonlySet<str
     if (!n || !n.visible && !includeHidden) return
     const hidden = includeHidden && (ancestorHidden || !n.visible)
     const wm = multiply(m, n.transform)
-    const localPoints = n.network
-      ? [
-          ...n.network.vertices,
-          ...n.network.edges.flatMap((e) => [e.c1, e.c2].filter((p): p is Point => !!p)),
-        ]
-      : boxPoints({ x: 0, y: 0, width: n.width, height: n.height })
-    const b =
-      ((n.network||n.vectorGeometry||n.textPath||n.pathOffset) ? kernelBounds(n, wm) : null) || bounds((localPoints.length ? localPoints : [{x:0,y:0}]).map((p) => apply(wm, p)))
+    let b = (n.network || n.vectorGeometry || n.textPath || n.pathOffset) ? kernelBounds(n, wm) : null
+    if (!b) {
+      const localPoints = n.network
+        ? [...n.network.vertices, ...n.network.edges.flatMap(e => [e.c1, e.c2].filter((p): p is Point => !!p))]
+        : boxPoints({ x: 0, y: 0, width: n.width, height: n.height })
+      b = bounds((localPoints.length ? localPoints : [{ x: 0, y: 0 }]).map(p => apply(wm, p)))
+    }
     const maxStroke = Array.isArray(n.strokeWeights) && supportsIndividualStrokes(n)
       ? (n.strokes.some((s) => s.visible) ? Math.max(0, ...n.strokeWeights) : 0)
       : Math.max(0, ...n.strokes.filter((s) => s.visible).map(maximumStrokeWidth))
@@ -457,10 +456,9 @@ export class SpatialIndex<T extends Pick<SceneEntry, 'id'|'bounds'|'hitBounds'> 
   private cells = new Map<string, T[]>()
   private large: T[] = []
   private ranks = new Map<string, number>()
-  constructor(public entries: T[], previous?: SpatialIndex<T>) {
+  constructor(public entries: T[], previous?: SpatialIndex<T>, unchangedOrder?: { removed: readonly T[]; added: readonly T[] }) {
     if (previous) {
       this.cells = new Map(previous.cells)
-      const next = new Map(entries.map((entry,i) => { this.ranks.set(entry.id,i); return [entry.id,entry] }))
       const touched = new Map<string, { removed: Set<T>; added: T[] }>()
       const large = { removed: new Set<T>(), added: [] as T[] }
       const update = (entry: T, add: boolean) => {
@@ -483,8 +481,15 @@ export class SpatialIndex<T extends Pick<SceneEntry, 'id'|'bounds'|'hitBounds'> 
           }
         }
       }
-      for (const entry of previous.entries) if (next.get(entry.id) !== entry) update(entry, false)
-      for (const entry of entries) if (previous.entries[previous.ranks.get(entry.id) ?? -1] !== entry) update(entry, true)
+      if (unchangedOrder) {
+        this.ranks = previous.ranks
+        for (const entry of unchangedOrder.removed) update(entry, false)
+        for (const entry of unchangedOrder.added) update(entry, true)
+      } else {
+        const next = new Map(entries.map((entry, i) => { this.ranks.set(entry.id, i); return [entry.id, entry] }))
+        for (const entry of previous.entries) if (next.get(entry.id) !== entry) update(entry, false)
+        for (const entry of entries) if (previous.entries[previous.ranks.get(entry.id) ?? -1] !== entry) update(entry, true)
+      }
       for (const [key, { removed, added }] of touched) {
         const cell = (previous.cells.get(key) || []).filter(entry => !removed.has(entry)).concat(added)
         if (cell.length) this.cells.set(key, cell)

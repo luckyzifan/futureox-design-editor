@@ -207,7 +207,7 @@ export function figArchive(bytes: Uint8Array, budget = figArchiveBudget()): Reco
   for (const entry of entries) {
     const retain = !entry.directory && (entry.name === 'canvas.fig' || entry.name.startsWith('images/') ||
       (entry.name === 'meta.json' && entry.expanded <= (budget.metaBytes ?? FIG_META_JSON_LIMIT)))
-    const chunks: Uint8Array[] = []
+    const content = retain && entry.method !== 0 ? new Uint8Array(entry.expanded) : undefined
     let size = 0, crc = 0xffffffff
     const consume = (chunk: Uint8Array) => {
       size += chunk.length
@@ -216,18 +216,13 @@ export function figArchive(bytes: Uint8Array, budget = figArchiveBudget()): Reco
       if (total > budget.total) fail(`展开超过 ${budgetLabel(budget.total)}`)
       if (size > SMALL_ENTRY && size > entry.compressed * RATIO_LIMIT) fail('实际展开比例超过 200')
       crc = crcUpdate(crc, chunk)
-      if (retain) chunks.push(chunk.slice())
+      content?.set(chunk, size - chunk.length)
     }
     const data = bytes.subarray(entry.start, entry.start + entry.compressed)
     if (entry.method === 0) consume(data)
     else inflateFigDeflate(data, entry.expanded, consume)
     if (size !== entry.expanded || ((crc ^ 0xffffffff) >>> 0) !== entry.crc) fail('实际长度或 CRC 校验失败')
-    if (retain) {
-      const content = new Uint8Array(size)
-      let offset = 0
-      for (const chunk of chunks) { content.set(chunk, offset); offset += chunk.length }
-      files[entry.name] = content
-    }
+    if (retain) files[entry.name] = content ?? data.slice()
   }
   if (!files['canvas.fig']) fail('缺少 canvas.fig')
   return files

@@ -18,7 +18,7 @@ export class PreparationChannel {
   private receipts = new Map<string, PreparationStateReceiptV1>()
   private capability?: Promise<{ emptyDeltaDerivation: boolean; guardedPatchReceiptV1: boolean; nativeSourceSnapshot: boolean; bitmapRotationPatch: boolean }>
   private static mutates(method: PreparationMethod) {
-    return ['initialize', 'load_document', 'load_source_snapshot', 'apply_document_patch_with_damage', 'apply_interaction_transforms', 'derive_document_v1'].includes(method)
+    return ['initialize', 'load_document', 'load_source_snapshot', 'apply_document_patch_with_damage', 'apply_interaction_transforms', 'derive_document_v1', 'reset_interaction_document'].includes(method)
   }
   get idle(){return !this.closed&&!this.active&&!this.queued.length}
   currentReceipt(lane: string): PreparationStateReceiptV1 | undefined {

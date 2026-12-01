@@ -47,6 +47,7 @@ import { isolatedSrgbBoard } from './page-translation'
 import { clippedBoardPrefetch, clippedBoardSource, clippedCommitTiles, tileOnBoardLattice } from './clipped-board-drag'
 import { PresentationOwnership } from './presentation-ownership'
 import { PageResidencyCache, pageResidencyScope, prioritizePageResidents } from './page-residency-cache'
+import { pageEditScope } from '../page-edit-scope'
 import { BitmapRetirement } from './bitmap-retirement'
 import { estimatedTileResidencyBytes, TileResidencyLedger, PAGE_MEMORY_POLICIES, pageResidencyBudget } from './page-memory-policy'
 import { useRenderMemoryTier } from '../page-memory-preference'
@@ -482,6 +483,20 @@ export function ProgressiveSurfaceImpl(
     complete: false,
     completeKey: '',
   })
+  const deliveries = useRef<{ cancel?: () => void; backend?: TileResult['backend']; rendered: number; viewport: number; hits: number }>({
+    rendered: 0, viewport: 0, hits: 0,
+  })
+  const publishTileDeliveries = () => {
+    const batch = deliveries.current
+    batch.cancel?.()
+    deliveries.current = { rendered: 0, viewport: 0, hits: 0 }
+    if (batch.backend) setStats(previous => ({
+      ...previous, actualBackend: batch.backend!, rendered: previous.rendered + batch.rendered,
+      viewportRendered: previous.viewportRendered + batch.viewport, hits: previous.hits + batch.hits,
+    }))
+    setTiles(tileRef.current)
+  }
+  useEffect(() => () => deliveries.current.cancel?.(), [])
   const [failure, setFailure] = useState('')
   const cacheAdmission = useRef({ reserveBytes: 0, admissionBudget: 0, activeHighWater: 0, totalHighWater: 0 })
   const [displayRetry, setDisplayRetry] = useState(0)
@@ -1014,11 +1029,20 @@ export function ProgressiveSurfaceImpl(
     props.paused, props.visible, nativeNavigation, navigationIntentOwner, nativeNavigationHandoff])
   useLayoutEffect(() => {
     const old = pageOwner.current
-    const invalidated = pageResidency.synchronize(doc, pageScope)
+    const local = pageResidency.size && old.scope === pageScope && old.document !== doc && old.document.pages === doc.pages
+      ? pageEditScope(old.document, doc) : undefined
+    const invalidated = pageResidency.synchronize(doc, pageScope, local?.pageId)
+    if (local) for (const tile of pageResidency.values()) {
+      // Only the inactive, proved-unchanged page owners are rebound. Any
+      // whole-viewport cache receipt belongs to the original rendering request.
+      tile.document = doc
+      tile.viewportCache = undefined
+      tile.previewSource = undefined
+    }
     if (lastIdentity.current !== identity) {
       // Take the destination first: admitting the outgoing page must not evict
-      // the very page being revisited. No content edit or resource replacement
-      // can reuse old pixels, even when document/page IDs are unchanged.
+      // the very page being revisited. A local edit only preserves pages
+      // certified independent of its modified nodes and resources.
       const restored = pageResidency.take(pageId)
       const candidates = !invalidated && old.document === doc && old.scope === pageScope && syncedDoc.current === doc
         ? [...tileRef.current.values()].filter(tile => ready.current.has(tile.key) && tile.document === doc) : []
@@ -1069,7 +1093,7 @@ export function ProgressiveSurfaceImpl(
       ready.current = new Set(map.keys())
       activePlan.current = null
       acknowledged.current = undefined
-      syncedDoc.current = restored?.length ? doc : null
+      if (!restored?.length || syncedDoc.current !== doc) syncedDoc.current = null
       setTiles(map)
       setDisplayed(null)
       lastIdentity.current = identity
@@ -1281,7 +1305,14 @@ export function ProgressiveSurfaceImpl(
       const flight = coverageFlight.current
       if (flight?.contract === contract && flight.generation === generation) flight.cancelForNative()
     }
-    const render = (...args: Parameters<KernelClient['render']>) => mailbox.run(current, () => c.render(...args))
+    const render = (...args: Parameters<KernelClient['render']>) => mailbox.run(current, async () => {
+      try { return await c.render(...args) }
+      finally {
+        // Complete the publication of an acknowledged batch before callers
+        // examine readiness or queue optional rim work.
+        if (sameContent() && deliveries.current.cancel) publishTileDeliveries()
+      }
+    })
     const receive = (tile: TileResult & { viewportCache?: ViewportPreviewCacheEntry; nativeNavigationDevice?: string; previewSource?: PaintedTile['previewSource'] }) => {
       if (!sameContent()) {
         try { retireRejectedTile(tile, [...tileRef.current.values(), ...pageResidency.values(),
@@ -1313,13 +1344,6 @@ export function ProgressiveSurfaceImpl(
       }
       if (!tile.viewportPreview && !tile.prefetch && tile.zoom === renderScale && navigationTiming.current.firstDetailMs === undefined)
         navigationTiming.current.firstDetailMs = performance.now() - navigationTiming.current.started
-      setStats((s) => ({
-        ...s,
-        actualBackend: tile.backend,
-        rendered: s.rendered + (tile.cached ? 0 : 1),
-        viewportRendered: s.viewportRendered + (tile.cached || tile.prefetch || entry.lod ? 0 : 1),
-        hits: s.hits + (tile.cached ? 1 : 0),
-      }))
       const cacheContext = compositeCacheFrame.current
       const cacheDisplayed = cacheContext?.displayed ?? displayed
       const cacheBudget = cacheContext?.displayBudget ?? displayBudget
@@ -1385,19 +1409,38 @@ export function ProgressiveSurfaceImpl(
       const completionErrors: unknown[] = []
       // Inactive pages are lower priority than the active viewport. Their
       // estimates share a bounded surface ceiling, separate from the active planner.
-      try { pageResidency.trim(pageResidency.limit, inactive =>
-        estimatedTileResidencyBytes([...map.values(), ...held, ...inactive]) > cacheResidencyBudget) }
+      let totalBytes = admission.bytes
+      try {
+        pageResidency.trim(pageResidency.limit, inactive => {
+          totalBytes = estimatedTileResidencyBytes([...map.values(), ...held, ...inactive])
+          return totalBytes > cacheResidencyBudget
+        })
+        if (!pageResidency.size) totalBytes = admission.bytes
+      }
       catch (error) { completionErrors.push(error) }
-      const totalBytes = estimatedTileResidencyBytes([...map.values(), ...held, ...pageResidency.values()])
       cacheAdmission.current.activeHighWater = Math.max(cacheAdmission.current.activeHighWater, admission.bytes)
       cacheAdmission.current.totalHighWater = Math.max(cacheAdmission.current.totalHighWater, totalBytes)
       reportAdmission(admission.diagnostic, false, totalBytes)
-      try { bitmapRetirement.retire(retired, [...map.values(), ...pageResidency.values(),
-        ...(heldDisplay.current?.residents.values() || [])]) }
+      try {
+        if ([...retired].some(tile => tile.bitmap)) bitmapRetirement.retire(retired, [...map.values(), ...pageResidency.values(),
+          ...(heldDisplay.current?.residents.values() || [])])
+      }
       catch (error) { completionErrors.push(error) }
       // Retirement failure cannot leave React on the old map or authorize the
       // transport to destroy an incoming handle the surface now owns.
-      try { setTiles(map) }
+      const delivery = deliveries.current
+      delivery.backend = tile.backend
+      delivery.rendered += Number(!tile.cached)
+      delivery.viewport += Number(!tile.cached && !tile.prefetch && !entry.lod)
+      delivery.hits += Number(!!tile.cached)
+      try {
+        // Visible tiles and terminal captures can close a presentation
+        // fence. Only speculative rim work joins the frame-cadence batch.
+        const backing = heldDisplay.current
+        if (!tile.prefetch || tile.viewportPreview || tile.committedViewport || !backing || backing.preview ||
+            backing.document !== doc || backing.pageId !== pageId) publishTileDeliveries()
+        else delivery.cancel ??= rafTileFrameDriver.scheduleFrame(publishTileDeliveries)
+      }
       catch (error) { completionErrors.push(error) }
       if (completionErrors.length) throw new HandledTileDeliveryError(completionErrors[0],
         completionErrors.length > 1 ? new AggregateError(completionErrors.slice(1), 'Additional tile retirement failures') : undefined)
@@ -3414,7 +3457,7 @@ navigationInputOwner={props.navigationInputOwner}
           terminalQuality={complete ? { qualitySequence: terminalQualityState.current.sequence,
             qualityRevision: contract.revision, pageToken: diagnosticPage.current.token } : undefined}
           overlay={props.overlay}
-          sourceDocument={doc} contentRevision={contract.revision} translationItems={visible.filter(tile=>syncedDoc.current===doc&&ready.current.has(tile.key)&&
+          sourceDocument={doc} presentationEpoch={props.presentationEpoch} contentRevision={contract.revision} translationItems={visible.filter(tile=>syncedDoc.current===doc&&ready.current.has(tile.key)&&
             partialFrame(tile, tile.zoom===detailLevel)&&
             (!fullPlanReady||props.interaction?.active||!plan||plan.ids.has(tile.key)))
             .map(tile=>({tile,active:true,layer:0}))} clippedTranslationItems={clippedTranslationItems}

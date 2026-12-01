@@ -223,6 +223,22 @@ async fn dispatch_sqlite(backend: &Backend, method: &str, params: Value) -> Resu
                     .await?,
             )
         }
+        "workspace.openCurrent" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct OpenCurrent {
+                id: String,
+                revision: i64,
+                hash: String,
+            }
+            let request = parse_params::<OpenCurrent>(params)?;
+            let workspace = backend.workspace()?;
+            if let Some(entry) = workspace.unchanged_head(&request.id, request.revision, &request.hash).await? {
+                output(entry)
+            } else {
+                output(workspace.read(&request.id, None).await?)
+            }
+        }
         "workspace.mutationRevision" => {
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -233,6 +249,20 @@ async fn dispatch_sqlite(backend: &Backend, method: &str, params: Value) -> Resu
             let request = parse_params::<Mutation>(params)?;
             let revision = backend.workspace()?.mutation_revision(&request.id, &request.mutation_id).await?;
             Ok(json!({"revision": revision}))
+        }
+        "workspace.commitDelta" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase", deny_unknown_fields)]
+            struct CommitDelta {
+                id: String,
+                expected_revision: i64,
+                mutation_id: String,
+                delta: crate::workspace::WorkspaceDelta,
+            }
+            let request = parse_params::<CommitDelta>(params)?;
+            output(backend.workspace()?.commit_delta(
+                &request.id, request.expected_revision, &request.mutation_id, request.delta,
+            ).await?)
         }
         "workspace.commit" => {
             #[derive(Deserialize)]

@@ -189,6 +189,16 @@ impl Preparation {
                 "bitmapRotationPatch":true,"nativeSourceSnapshot":cfg!(not(target_arch="wasm32"))}}), bytes: Vec::new() });
         }
         if method == "derive_document_v1" { return self.derive(index, args); }
+        if method == "reset_interaction_document" {
+            if index != 1 || !args.is_empty() { return Err("Invalid interaction reset".into()); }
+            let lane = &mut self.lanes[index];
+            let mut fonts = lane.engine.fonts.with_resources(&Default::default())?;
+            fonts.install_local_fonts_json("[]")?;
+            let mut engine = Engine::with_fonts(fonts);
+            engine.set_image_mips(lane.engine.image_mips());
+            *lane = Lane { engine, ..Lane::default() };
+            return Ok(Reply { metadata: json!({"stateReceipt":null}), bytes: Vec::new() });
+        }
         let mut bitmap_rotation = false;
         if method == "apply_document_patch_with_damage" && args.len() > 1 {
             let options = args[1].as_object().ok_or("PATCH_GUARD_SCHEMA")?;

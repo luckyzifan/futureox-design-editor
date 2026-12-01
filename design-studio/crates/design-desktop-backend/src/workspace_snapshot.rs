@@ -197,11 +197,14 @@ fn resource_paths(document: &Value) -> BTreeMap<String, Kind> {
     paths
 }
 pub fn encode(document: &Value) -> Result<Encoded> {
-    let paths = resource_paths(document);
+    encode_owned(document.clone())
+}
+pub fn encode_owned(document: Value) -> Result<Encoded> {
+    let paths = resource_paths(&document);
     let mut envelope = Envelope {
         format: "forma-workspace-snapshot".into(),
         version: 2,
-        document: document.clone(),
+        document,
         resources: Vec::new(),
     };
     let mut assets = BTreeMap::new();
@@ -215,15 +218,16 @@ pub fn encode(document: &Value) -> Result<Encoded> {
             continue;
         }
         let digest = asset_hash(kind, value.as_bytes());
+        let slot = envelope.document.pointer_mut(&pointer)
+            .ok_or_else(|| corrupt("Resource path disappeared during encoding"))?;
+        let Value::String(value) = std::mem::take(slot) else {
+            return Err(corrupt("Resource target changed during encoding"));
+        };
         assets.entry(digest.clone()).or_insert_with(|| Asset {
             hash: digest.clone(),
             kind,
-            value: value.into(),
+            value,
         });
-        *envelope
-            .document
-            .pointer_mut(&pointer)
-            .ok_or_else(|| corrupt("Resource path disappeared during encoding"))? = Value::Null;
         envelope.resources.push(Reference {
             pointer,
             hash: digest,

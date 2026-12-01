@@ -578,6 +578,7 @@ export class KernelClient {
   private documentSnapshot?: DesignDocument
   private documentRevision = 0
   private interactionSnapshot?: DesignDocument
+  private interactionScope = 0
   private interactionRevision = 0
   private pending = new Map<
     number,
@@ -948,9 +949,10 @@ export class KernelClient {
     backend = effectiveBackend(renderExecutionPolicy, backend, png)
     const diagnosticOperation = operationCorrelation(document)
     const channel = options.interactionChannel ? 'interaction' : 'canvas'
-    const previewEpoch = this.previewEpochs[channel], tileEpoch = this.tileFillEpoch
+    const previewEpoch = this.previewEpochs[channel], tileEpoch = this.tileFillEpoch, interactionScope = this.interactionScope
     const cancelled = () => signal?.aborted || ((!!options.tileViewport || options.livePreview === true) && this.previewEpochs[channel] !== previewEpoch) ||
-      (channel === 'canvas' && !!options.tileViewport && this.tileFillEpoch !== tileEpoch)
+      (channel === 'canvas' && !!options.tileViewport && this.tileFillEpoch !== tileEpoch) ||
+      (channel === 'interaction' && this.interactionScope !== interactionScope)
     // A GPU-capable request may initialize a worker-held device; wait for a
     // page GPU slot first. CPU-only requests never queue, and the
     // immediately-granted path stays synchronous so message order (and thus
@@ -1190,6 +1192,12 @@ export class KernelClient {
       pending.reject(new Error('PREVIEW_CANCELLED'))
     }
     this.worker?.postMessage({ command: 'cancel-preview', channel, executionPolicy: renderExecutionPolicy })
+  }
+  retireInteractionDocument() {
+    this.interactionScope++
+    this.interactionSnapshot = undefined
+    this.cancelPreview('interaction')
+    this.worker?.postMessage({ command: 'retire-interaction-document' })
   }
   private request(payload: object, progress?: (tile: TileResult) => void, transfer:Transferable[]=[], signal?: AbortSignal, synchronize?: { document: DesignDocument; acknowledge?: (receipt?: PreparationStateReceiptV1 | null) => void; settled?: () => void }, diagnosticOperation?: Record<string, number>, rejectSubmission?: () => void): Promise<KernelResult> {
     if (this.disposed) { rejectSubmission?.(); synchronize?.settled?.(); return Promise.reject(new Error('渲染器已关闭')) }

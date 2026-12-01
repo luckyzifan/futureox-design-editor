@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import { compileSchema, decodeBinarySchema } from 'kiwi-schema'
 import { deflateSync, inflateSync, strToU8 } from 'fflate'
 import { assertFigSourceLayerCount } from './import-fig-limits'
@@ -134,6 +134,28 @@ test('synthetic >64 MiB image-bearing .fig archive imports cleanly with embedded
   const imgA = Object.values(prepared.nodes).find(n => n.name === 'Image A')!
   expect(imgA.fills[0].adjust?.highlightShadowThreshold).toBe(0.5)
 }, 60_000)
+
+test('one FIG image entry is Base64-encoded once for repeated fill references', async () => {
+  await initializePicking()
+  const guid = (localID: number) => ({ sessionID: 1, localID })
+  const hash = new Array(20).fill(0x11)
+  const canvas = buildCanvas([
+    { guid: guid(1), type: 'DOCUMENT' },
+    { guid: guid(2), type: 'CANVAS', parentIndex: { guid: guid(1), position: 'a' } },
+    ...[3, 4, 5].map(id => ({ guid: guid(id), type: 'RECTANGLE', name: `Image ${id}`,
+      parentIndex: { guid: guid(2), position: String(id) }, size: { x: 30, y: 30 },
+      fillPaints: [{ type: 'IMAGE', visible: true, opacity: 1, image: { hash } }],
+    })),
+  ])
+  const data = Uint8Array.of(137, 80, 78, 71)
+  const base64 = vi.spyOn(globalThis, 'btoa')
+  try {
+    const { document } = importFig(buildStoredZip([{ name: 'canvas.fig', data: canvas },
+      { name: `images/${'11'.repeat(20)}`, data }]))
+    expect(Object.values(document.nodes).map(node => node.fills[0].image)).toEqual(Array(3).fill('data:image/png;base64,iVBORw=='))
+    expect(base64).toHaveBeenCalledTimes(1)
+  } finally { base64.mockRestore() }
+})
 
 test('synthetic two-page 23,000-vector .fig imports, edits, undoes, and round-trips .fd (#1339)', async () => {
   await initializePicking()

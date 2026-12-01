@@ -172,6 +172,18 @@ export function documentEncodedByteHint(text: DocumentText): number {
   return hasMaterializedDocumentJson(text) ? text.json.length : (text.documentDeflate?.byteLength ?? 0)
 }
 
+/** An inactive workspace entry keeps one representation. Inflating a read
+ * never attaches the expanded text to the retained compressed bytes. */
+export function retainDocumentText(text: DocumentText) {
+  const state = lazyStates.get(text)
+  if (state) {
+    const bytes = state.documentDeflate
+    return { bytes: bytes.buffer.byteLength, read: () => createDeflateDocumentText(bytes) }
+  }
+  const plain = { json: text.json }
+  return { bytes: plain.json.length * 2, read: () => plain }
+}
+
 export async function materializeDocumentJson(text: DocumentText): Promise<string> {
   const state = lazyStates.get(text)
   if (!state) return text.json

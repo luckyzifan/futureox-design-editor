@@ -36,7 +36,7 @@ import {
 } from './security.mjs'
 import { Sidecar } from './sidecar.mjs'
 import { createWorkspaceSqliteCodec, SQLITE_OFFTHREAD_BYTES } from './workspace-sqlite-worker-host.mjs'
-import { DOCUMENT_BYTE_LIMIT, DOCUMENT_MEMORY_BYTES, STARTUP_MEMORY } from './document-capacity.mjs'
+import { DOCUMENT_BYTE_LIMIT, DOCUMENT_MEMORY_BYTES, STARTUP_MEMORY, assertDocumentSerialization } from './document-capacity.mjs'
 import {
   ASSET_ZIP_BYTE_LIMIT,
   FD_EXPORT_BYTE_LIMIT,
@@ -707,6 +707,13 @@ register('workspace-open', async (value) => {
   if (r.revision !== undefined) workspaceRevision(r.revision)
   return workspacePublic(await backend.request('workspace.open', r))
 }, false)
+register('workspace-open-current', async (value) => {
+  const r = record(value, ['id', 'revision', 'hash'])
+  workspaceIdentity(r.id)
+  workspaceRevision(r.revision)
+  if (typeof r.hash !== 'string' || !/^[0-9a-f]{64}$/.test(r.hash)) throw new Error('Invalid workspace digest')
+  return workspacePublic(await backend.request('workspace.openCurrent', r))
+}, false)
 // Large document writes share the same off-thread validation and framing.
 async function requestDocumentWrite(method, { documentJson, documentDeflate }, params) {
   if (documentDeflate === undefined) {
@@ -730,6 +737,12 @@ register('workspace-commit', async (value) => {
   return workspacePublic(await requestDocumentWrite('workspace.commit', r, {
     expectedRevision: r.expectedRevision, mutationId: r.mutationId,
   }))
+})
+register('workspace-commit-delta', async (value) => {
+  const r = record(value, ['id', 'expectedRevision', 'mutationId', 'delta'])
+  workspaceIdentity(r.id); workspaceRevision(r.expectedRevision); workspaceIdentity(r.mutationId)
+  assertDocumentSerialization(r.delta, 32 * 1024)
+  return workspacePublic(await backend.request('workspace.commitDelta', r))
 })
 register('workspace-trash', async (value) => {
   const r = record(value, ['id', 'expectedRevision', 'mutationId', 'deleted'])
