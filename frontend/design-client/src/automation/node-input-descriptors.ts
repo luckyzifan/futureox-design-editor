@@ -64,6 +64,19 @@ for (const key of ['glass', 'texture', 'noise', 'gradientBlur', 'inactiveGradien
 }
 const network = describe(obj({ vertices: array(obj({ id: str(), x: num(), y: num() }, ['id', 'x', 'y']), 10000), edges: array(obj({ id: str(), from: str(), to: str(), c1: nullable(point), c2: nullable(point) }, ['id', 'from', 'to']), 20000), fillRule: en('evenodd', 'nonzero'), filledFaces: array(array(str(), 10000), 10000) }, ['vertices', 'edges']), 'Vertex and edge IDs must be unique; edges reference existing vertices and filledFaces reference existing edges.')
 const align = en('start', 'center', 'end', 'stretch')
+const gridTracksInput = array({ anyOf: [
+  obj({ mode: en('fixed'), value: num(0, 1e5) }, ['mode', 'value']),
+  obj({ mode: en('flex'), value: num(0.01, 1e5) }, ['mode', 'value']),
+  obj({ mode: en('hug') }, ['mode']),
+] }, 64)
+export const gridLayoutInputs = {
+  gridColumns: gridTracksInput, gridRows: gridTracksInput, alignContent: en('space-between'),
+  bordersAffectLayout: bool, stackingOrder: en('first-on-top', 'last-on-top'),
+}
+export const gridSizingInputs = {
+  columnStart: integer(1, 64), rowStart: integer(1, 256),
+  widthRatio: unit, heightRatio: unit,
+}
 const curve:Schema={anyOf:[en('close'),...Object.entries({move:2,line:2,quad:4,cubic:6}).map(([key,length])=>obj({[key]:tuple(num(),length)},[key]))]}
 const cornerSource = obj({network, radii:array(num(0),10000,3), smoothing:unit, scale:tuple(num(Number.MIN_VALUE,1e7),2)},['network','radii','smoothing','scale'])
 const vectorGeometry=describe(obj({fillRule:en('evenodd','nonzero'),fill:array(curve,131072),stroke:array(curve,131072),cornerSource},['fillRule','fill']), 'Schema 16 f64 render curves, at most 131072 commands in total. Fill contours close explicitly. Optional corner source preserves a straight network for explicit radius editing.')
@@ -107,8 +120,8 @@ const fields = {
   points: describe(num(0, 128), 'Polygon/star require at least 3; other kinds allow 0.'), innerRadius: describe(unit, 'Ratio of inner to outer radius for a star.'), network,
   text: str(100000), fontSize: num(1, 4096), textStyle,
   textRuns: describe(array(obj({ start: integer(0, 100000), end: integer(0, 100000), fontId: id, fontSize: num(1, 4096), weight: num(1, 1000), italic: bool, paragraph: textParagraph, color, underline: bool, strikethrough: bool, link: describe(str(4096), 'http://, https:// or mailto: URL.'), textCase, letterSpacing: describe(num(-1000, 1000), 'Extra design pixels after each cluster in this run. Requires schema 21.'), lineHeight: describe(num(0.1, 10), 'Line-box multiplier of this run font size. Requires schema 21.') }, ['start', 'end']), 4096), 'Ordered nonoverlapping [start,end) UTF-16 intervals on complete grapheme boundaries of the node text; start must be less than end. letterSpacing and lineHeight require schema 21.'),
-  layout: describe(obj({ mode: en('none', 'horizontal', 'vertical', 'grid'), gap: num(-LAYOUT_GAP_LIMIT, LAYOUT_GAP_LIMIT), lineGap: num(-LAYOUT_GAP_LIMIT, LAYOUT_GAP_LIMIT), padding: tuple(num(0, 1e5), 4), wrap: bool, reverseFlow: bool, justify: en('start', 'center', 'end', 'stretch', 'space-between', 'space-around', 'space-evenly', 'unsafe-center', 'unsafe-end'), align: en('start','center','end','stretch','unsafe-center','unsafe-end'), columns: integer(1, 64), fillRows: bool }), 'Containers only. Omitted fields use native defaults.'),
-  sizing: describe(obj({ width: en('fixed', 'hug', 'fill'), height: en('fixed', 'hug', 'fill'), minWidth: num(0.01), minHeight: num(0.01), maxWidth: num(0.01), maxHeight: num(0.01), absolute: bool, alignSelf: nullable(align), columnSpan: integer(1, 64), rowSpan: integer(1, 64) }), 'Maxima must be >= minima. Hug requires text or active auto-layout. Omitted fields use native defaults.'),
+  layout: describe(obj({ ...gridLayoutInputs, mode: en('none', 'horizontal', 'vertical', 'grid'), gap: num(-LAYOUT_GAP_LIMIT, LAYOUT_GAP_LIMIT), lineGap: num(-LAYOUT_GAP_LIMIT, LAYOUT_GAP_LIMIT), padding: tuple(num(0, 1e5), 4), wrap: bool, reverseFlow: bool, justify: en('start', 'center', 'end', 'stretch', 'space-between', 'space-around', 'space-evenly', 'unsafe-center', 'unsafe-end'), align: en('start','center','end','stretch','unsafe-center','unsafe-end'), columns: integer(1, 64), fillRows: bool }), 'Containers only. Omitted fields use native defaults.'),
+  sizing: describe(obj({ ...gridSizingInputs, width: en('fixed', 'hug', 'fill', 'relative'), height: en('fixed', 'hug', 'fill', 'relative'), minWidth: num(0.01), minHeight: num(0.01), maxWidth: num(0.01), maxHeight: num(0.01), absolute: bool, alignSelf: nullable(align), columnSpan: integer(1, 64), rowSpan: integer(1, 64) }), 'Maxima must be >= minima. Hug requires text or active auto-layout. Omitted fields use native defaults.'),
   constraints: obj({ horizontal: en('start', 'center', 'end', 'stretch', 'scale'), vertical: en('start', 'center', 'end', 'stretch', 'scale'), referenceWidth: nullable(num(0.01)), referenceHeight: nullable(num(0.01)) }),
   layoutGrid: describe(layoutGrid, 'Single frame grid. Count 0 uses Auto with a fixed section size.'),
   layoutGrids: describe(array(layoutGrid, 16), 'Ordered frame guides. Replaces the whole list and is mutually exclusive with a single layoutGrid.'),

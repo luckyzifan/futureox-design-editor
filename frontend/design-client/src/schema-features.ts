@@ -37,6 +37,11 @@ export function hasSchema38Features(d: DesignDocument): boolean {
       n.fills?.some(paintHasMesh) ||
       n.strokes?.some(s => paintHasMesh(s?.paint)) ||
       brushHas38(n.vectorBrush) ||
+      n.layout?.alignContent !== undefined ||
+      (n.layout?.gridColumns?.length ?? 0) > 0 ||
+      (n.layout?.gridRows?.length ?? 0) > 0 ||
+      n.sizing?.columnStart !== undefined ||
+      n.sizing?.rowStart !== undefined ||
       hasBinding(n.bindings)
     ) return true
     if (n.instance?.overrides) {
@@ -44,11 +49,18 @@ export function hasSchema38Features(d: DesignDocument): boolean {
         if (ov && typeof ov === 'object') {
           const ovFills = (ov as { fills?: unknown[] }).fills
           const ovStrokes = (ov as { strokes?: { paint?: unknown }[] }).strokes
+          const ovLayout = (ov as { layout?: { alignContent?: unknown; gridColumns?: unknown[]; gridRows?: unknown[] } }).layout
+          const ovSizing = (ov as { sizing?: { columnStart?: unknown; rowStart?: unknown } }).sizing
           if (
             Object.hasOwn(ov, 'strokeWeights') ||
             (Array.isArray(ovFills) && ovFills.some(paintHasMesh)) ||
             (Array.isArray(ovStrokes) && ovStrokes.some(s => paintHasMesh(s?.paint))) ||
             brushHas38((ov as { vectorBrush?: unknown }).vectorBrush) ||
+            ovLayout?.alignContent !== undefined ||
+            (ovLayout?.gridColumns?.length ?? 0) > 0 ||
+            (ovLayout?.gridRows?.length ?? 0) > 0 ||
+            ovSizing?.columnStart !== undefined ||
+            ovSizing?.rowStart !== undefined ||
             hasBinding((ov as { bindings?: unknown }).bindings)
           ) return true
         }

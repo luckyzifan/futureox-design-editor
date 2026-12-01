@@ -317,6 +317,62 @@ export const LAYOUT_GAP_LIMIT = 1e5
 /** Keyframed auto-layout item spacing. Older documents omit the field. */
 export const LAYOUT_SPACING_SCHEMA = 37 as const
 export type StackingOrder = 'first-on-top' | 'last-on-top'
+export type GridTrack =
+  | { mode: 'fixed'; value: number }
+  | { mode: 'flex'; value: number }
+  | { mode: 'hug' }
+
+export function validGridTrack(track: unknown): track is GridTrack {
+  if (!track || typeof track !== 'object' || Array.isArray(track)) return false
+  const t = track as Record<string, unknown>
+  const keys = Object.keys(t)
+  if (t.mode === 'hug') return keys.length === 1
+  if (t.mode === 'fixed') {
+    return keys.length === 2 && typeof t.value === 'number' && Number.isFinite(t.value) && t.value >= 0 && t.value <= 1e5
+  }
+  if (t.mode === 'flex') {
+    return keys.length === 2 && typeof t.value === 'number' && Number.isFinite(t.value) && t.value >= 0.01 && t.value <= 1e5
+  }
+  return false
+}
+
+/** Parse CSS-like heterogeneous grid track templates such as `120px 1fr 2fr` or `60px hug 1fr`. */
+export function parseGridTrackTemplate(raw: string): GridTrack[] | null {
+  const tokens = raw.trim().split(/[\s,]+/).filter(Boolean)
+  if (!tokens.length || tokens.length > 64) return null
+  const out: GridTrack[] = []
+  for (const rawToken of tokens) {
+    const token = rawToken.toLowerCase()
+    if (token === 'hug' || token === 'auto' || token === 'min-content' || token === 'max-content') {
+      out.push({ mode: 'hug' })
+      continue
+    }
+    const frMatch = /^([+-]?(?:\d+\.?\d*|\.\d+))fr$/.exec(token)
+    if (frMatch) {
+      const value = Number(frMatch[1])
+      if (!Number.isFinite(value) || value < 0.01 || value > 1e5) return null
+      out.push({ mode: 'flex', value })
+      continue
+    }
+    const pxMatch = /^([+-]?(?:\d+\.?\d*|\.\d+))(?:px)?$/.exec(token)
+    if (pxMatch) {
+      const value = Number(pxMatch[1])
+      if (!Number.isFinite(value) || value < 0 || value > 1e5) return null
+      out.push({ mode: 'fixed', value })
+      continue
+    }
+    return null
+  }
+  return out
+}
+
+export function formatGridTrackTemplate(tracks: GridTrack[] | undefined): string {
+  if (!tracks?.length) return ''
+  return tracks
+    .map(track => track.mode === 'hug' ? 'hug' : track.mode === 'flex' ? `${track.value}fr` : `${track.value}px`)
+    .join(' ')
+}
+
 export type AutoLayout = {
   mode: 'none' | 'horizontal' | 'vertical' | 'grid'
   gap: number
@@ -326,10 +382,13 @@ export type AutoLayout = {
   reverseFlow?: boolean
   bordersAffectLayout?: boolean
   stackingOrder?: StackingOrder
+  alignContent?: 'space-between'
   justify: LayoutAlign
   align: LayoutAlign
   columns: number
   fillRows: boolean
+  gridColumns?: GridTrack[]
+  gridRows?: GridTrack[]
 }
 export type Sizing = {
   width: 'fixed' | 'hug' | 'fill' | 'relative'
@@ -344,6 +403,8 @@ export type Sizing = {
   alignSelf: LayoutAlign | null
   columnSpan: number
   rowSpan: number
+  columnStart?: number
+  rowStart?: number
 }
 export type ConstraintAnchor = 'start' | 'center' | 'end' | 'stretch' | 'scale'
 export type Constraints = {
@@ -1438,6 +1499,14 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
       if (l.bordersAffectLayout === true && d.schemaVersion < 30) throw new Error('边框计入布局需要设计文件版本 30')
       if (l.stackingOrder !== undefined && (d.schemaVersion < 31 || !['first-on-top', 'last-on-top'].includes(l.stackingOrder)))
         throw new Error('重叠顺序需要设计文件版本 31 和有效的叠放方向')
+      if (l.alignContent !== undefined && (d.schemaVersion < 38 || !l.wrap || l.alignContent !== 'space-between'))
+        throw new Error('换行多行分布需要设计文件版本 38 且开启换行')
+      if ((l.gridColumns !== undefined || l.gridRows !== undefined) && (
+        (l.gridColumns !== undefined && (!Array.isArray(l.gridColumns) || l.gridColumns.length > 64 || (l.gridColumns.length > 0 && l.gridColumns.length !== l.columns) || !l.gridColumns.every(validGridTrack))) ||
+        (l.gridRows !== undefined && (!Array.isArray(l.gridRows) || l.gridRows.length > 64 || !l.gridRows.every(validGridTrack))) ||
+        (((l.gridColumns?.length ?? 0) > 0 || (l.gridRows?.length ?? 0) > 0) && d.schemaVersion < 38)
+      ))
+        throw new Error('异构网格轨道需要设计文件版本 38 且列数一致')
       if (
         !['none', 'horizontal', 'vertical', 'grid'].includes(l.mode) ||
         !finite(l.gap, -LAYOUT_GAP_LIMIT, LAYOUT_GAP_LIMIT) ||
@@ -1476,7 +1545,9 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
         !finite(z.maxHeight, z.minHeight) ||
         typeof z.absolute !== 'boolean' ||
         (z.alignSelf !== null && !['start', 'center', 'end', 'stretch'].includes(z.alignSelf)) ||
-        ![z.rowSpan, z.columnSpan].every((v) => Number.isInteger(v) && finite(v, 1, 64))
+        ![z.rowSpan, z.columnSpan].every((v) => Number.isInteger(v) && finite(v, 1, 64)) ||
+        (z.columnStart !== undefined && (d.schemaVersion < 38 || !Number.isInteger(z.columnStart) || !finite(z.columnStart, 1, 64))) ||
+        (z.rowStart !== undefined && (d.schemaVersion < 38 || !Number.isInteger(z.rowStart) || !finite(z.rowStart, 1, 256)))
       )
         throw new Error('响应式尺寸参数无效')
       for (const [mode, ratio] of [[z.width, z.widthRatio], [z.height, z.heightRatio]] as const) {
