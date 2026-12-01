@@ -7587,24 +7587,149 @@ fn export_layer_impl(
     images: &mut ExportedImages,
     descendants: bool,
 ) -> Result<Value> {
+    let mut node = doc.nodes.get(id).cloned();
+    if let Some(n) = &mut node
+        && let Some(geometry) = n.vector_geometry.take()
+    {
+        let limit = crate::vector_geometry::MAX_COMMANDS;
+        let network = match geometry.shared_network(limit).map_err(Error::InvalidDocument)? {
+            Some(network) => network,
+            None => {
+                let fig_source = doc.design_system.as_ref()
+                    .and_then(|system| system.sketch_containers.get("figDocument"))
+                    .and_then(|source| source.get("source"))
+                    .and_then(Value::as_str) == Some("figma");
+                if !fig_source {
+                    return Err(Error::Unsupported(format!(
+                        "Sketch cannot preserve independent fill and stroke paths on layer `{}`; retain the FD document or explicitly bake the geometry",
+                        n.id
+                    )));
+                }
+                // Outline masks are defined by fill geometry. Sketch ignores
+                // their paint while using the layer as a clipping path.
+                let outline = n.mask && matches!(n.mask_type.as_deref(), Some("shape" | "outline"));
+                let painted_fill = n.fills.iter().any(|paint| paint.visible && paint.opacity > 0.);
+                let painted_stroke = n.strokes.iter().any(|stroke| stroke.visible && stroke.width > 0.
+                    && stroke.paint.visible && stroke.paint.opacity > 0.);
+                // Non-centered strokes also depend on the fill silhouette
+                // when that silhouette has no visible paint.
+                let aligned_stroke = n.strokes.iter().any(|stroke| stroke.align != "center");
+                if !outline && painted_stroke && (painted_fill || aligned_stroke) {
+                    if !descendants {
+                        return Err(Error::Unsupported("Independent FIG paths require a complete Sketch layer export".into()));
+                    }
+                    return export_independent_fig_paths(doc, n, &geometry, images);
+                }
+                let stroke = !outline && (painted_stroke || geometry.fill.is_empty());
+                geometry.sketch_contour_network(stroke, limit).map_err(Error::InvalidDocument)?
+            }
+        };
+        n.network = Some(network.into());
+    }
+    export_prepared_layer(doc, id, node, images, descendants)
+}
+
+/// A native shapePath has one path for both its fills and borders. Layer
+/// opacity, transforms and masks belong to the enclosing group so they are
+/// applied only once to the two independently editable paths.
+fn export_independent_fig_paths(
+    doc: &Document, source: &Node, geometry: &crate::vector_geometry::VectorGeometry,
+    images: &mut ExportedImages,
+) -> Result<Value> {
+    if source.kind != "vector" || !source.children.is_empty() || source.boolean_operation.is_some()
+        || source.instance.is_some() || source.dynamic_stroke.is_some() || source.path_offset != 0.
+        || !source.style_refs.is_empty() || !source.effects.is_empty() || source.clip
+    {
+        return Err(Error::Unsupported(format!(
+            "Sketch cannot preserve independent fill and stroke paths on layer `{}` with these layer properties; retain the FD document or explicitly bake the geometry",
+            source.id
+        )));
+    }
+    let mut group = source.clone();
+    group.kind = "group".into();
+    group.network = None;
+    group.fills.clear();
+    group.strokes.clear();
+    group.radii = [0.; 4];
+    group.smoothing = 0.;
+    let mut wrapper = export_prepared_layer(doc, &source.id, Some(group), images, false)?;
+    let new_part = |role: &str, kind: &str| -> Result<Node> {
+        let id = sketch_id(&format!("{}/fig-independent-{role}", source.id));
+        if doc.nodes.contains_key(&id) {
+            return Err(Error::Unsupported("Sketch contour layer identifier already exists".into()));
+        }
+        let mut part = crate::facet::sample_node(&id, kind);
+        part.name = format!("{} {role}", source.name);
+        part.width = source.width;
+        part.height = source.height;
+        Ok(part)
+    };
+    let contour = |stroke: bool| {
+        let role = if stroke { "Stroke" } else { "Fill" };
+        let mut part = new_part(role, "vector")?;
+        let network = geometry.sketch_contour_network(stroke, crate::vector_geometry::MAX_COMMANDS)
+            .map_err(Error::InvalidDocument)?;
+        if !sequential_contour(&network, false) && !sequential_contour(&network, true) {
+            return Err(Error::Unsupported(format!(
+                "Sketch cannot preserve a compound independent {role} path on layer `{}`; retain the FD document or explicitly bake the geometry",
+                source.id
+            )));
+        }
+        part.network = Some(network.into());
+        Ok(part)
+    };
+    let mut fill = contour(false)?;
+    fill.fills = source.fills.clone();
+    let mut stroke = contour(true)?;
+    stroke.strokes = source.strokes.clone();
+    let inside = stroke.strokes.iter().all(|s| s.align == "inside");
+    let can_double_width = stroke.strokes.iter().all(|s| {
+        s.width_profile.is_empty() && s.start_marker.is_none() && s.end_marker.is_none()
+    });
+    if inside && !can_double_width || !inside && stroke.strokes.iter().any(|s| s.align != "center") {
+        return Err(Error::Unsupported(format!(
+            "Sketch cannot preserve independently aligned strokes on layer `{}`; retain the FD document or explicitly bake the geometry",
+            source.id
+        )));
+    }
+    let mut emit = |part: Node| {
+        let id = part.id.clone();
+        export_prepared_layer(doc, &id, Some(part), images, false)
+    };
+    let stroke_layer = if inside {
+        // Figma clips inside borders against the fill outline even when the
+        // stroke centerline follows a different path. An opaque fill mask
+        // clips the doubled centered border to the same geometry in Sketch.
+        let mut mask = new_part("Stroke mask", "vector")?;
+        mask.network = fill.network.clone();
+        mask.mask = true;
+        mask.mask_type = Some("alpha".into());
+        mask.fills.push(blank_paint("solid"));
+        for border in &mut stroke.strokes {
+            border.align = "center".into();
+            border.width *= 2.;
+        }
+        let mut clipped = emit(new_part("Clipped stroke", "group")?)?;
+        clipped["layers"] = Value::Array(vec![emit(mask)?, emit(stroke)?]);
+        clipped
+    } else {
+        emit(stroke)?
+    };
+    wrapper["layers"] = Value::Array(vec![emit(fill)?, stroke_layer]);
+    Ok(wrapper)
+}
+
+fn export_prepared_layer(
+    doc: &Document, id: &str, node: Option<Node>, images: &mut ExportedImages, descendants: bool,
+) -> Result<Value> {
     let mut source_text_frame_restored = false;
     let mut preserved_source_faces = Map::new();
-    let restored_node = doc
-        .nodes
-        .get(id)
-        .map(|node| -> Result<crate::scene::Node> {
-            let mut node = node.clone();
+    let restored_node = node
+        .map(|mut node| -> Result<Node> {
             if node.kind == "line" && node.network.is_none() && node.vector_geometry.is_none() {
                 node.kind="vector".into();
                 node.bindings.insert("sketchOpenPath".into(),"true".into());
                 node.network=Some(serde_json::from_value(json!({"vertices":[{"id":"a","x":0.,"y":0.},{"id":"b","x":node.width,"y":node.height}],"edges":[{"id":"ab","from":"a","to":"b"}],"fillRule":"nonzero"})).unwrap());
-            }
-            if let Some(geometry) = node.vector_geometry.take() {
-                node.network = Some((
-                    geometry
-                        .export_network(crate::vector_geometry::MAX_COMMANDS)
-                        .map_err(Error::InvalidDocument)?
-                ).into());
             }
             let metadata = doc
                 .design_system
