@@ -28,7 +28,7 @@ half = "2.7.1"
 flo_curves = "0.8.1"
 moxcms = { version = "0.9", features = ["extended_range"] }
 base64 = "0.23"
-ttf-parser = "0.25.1"
+ttf-parser = { version = "0.25.1", features = ["gvar-alloc"] }
 rustybuzz = "0.20.1"
 unicode-bidi = "0.3.18"
 unicode-linebreak = "0.1.5"

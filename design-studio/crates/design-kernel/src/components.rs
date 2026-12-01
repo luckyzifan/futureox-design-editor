@@ -735,6 +735,8 @@ impl Builder<'_> {
             .ok_or("Missing main component")?;
         let responsive_sketch = crate::interop::sketch_responsive_instance(self.source, placement)
             && !template.graphic && template.layout.as_ref().is_none_or(|layout| layout.mode == layout::Flow::None);
+        let unpinned_scaled_sketch = !responsive_sketch
+            && crate::interop::sketch_unpinned_scale_instance(self.source, placement, template);
         let component = template
             .component
             .as_ref()
@@ -824,10 +826,12 @@ impl Builder<'_> {
             .unwrap_or(if responsive_sketch { &placement.name } else { &template.name })
             .into();
         n.transform = placement.transform;
-        if responsive_sketch {
+        if responsive_sketch || unpinned_scaled_sketch {
             n.width = placement.width;
             n.height = placement.height;
-            n.sizing = placement.sizing.clone();
+            if responsive_sketch {
+                n.sizing = placement.sizing.clone();
+            }
             n.constrain_proportions = placement.constrain_proportions;
         }
         let mut visible_placement = placement.clone();
@@ -876,6 +880,20 @@ impl Builder<'_> {
                 });
                 constraints.reference_width.get_or_insert(template.width);
                 constraints.reference_height.get_or_insert(template.height);
+            } else if unpinned_scaled_sketch
+                && let Some(node) = self.output.get_mut(&child)
+            {
+                let scale = crate::math::Transform([
+                    placement.width / template.width,
+                    0.,
+                    0.,
+                    placement.height / template.height,
+                    0.,
+                    0.,
+                ]);
+                node.transform = scale.concat(node.transform);
+                node.width *= placement.width / template.width;
+                node.height *= placement.height / template.height;
             }
             n.children.push(child);
         }

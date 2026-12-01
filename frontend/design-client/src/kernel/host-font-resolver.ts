@@ -137,7 +137,7 @@ function desktopFaceRank(font: DesktopFont, wantedKey: string): number | undefin
   return undefined
 }
 
-function toLocalFontPayloadItem(read: DesktopFontData) {
+function toLocalFontPayloadItem(read: DesktopFontData, sketchSystemFallback = false) {
   if (!Number.isSafeInteger(read.index) || read.index < 0 || (read.extracted && read.index !== 0)) return undefined
   if (typeof read.data !== 'string' || read.data.length === 0) return undefined
   const estimatedBytes = Math.floor((read.data.length * 3) / 4)
@@ -146,10 +146,14 @@ function toLocalFontPayloadItem(read: DesktopFontData) {
   const postscript = (read.font?.postscript || '').trim().slice(0, 128)
   if (!family) return undefined
   return {
-    family,
-    ...(postscript ? { postscript } : {}),
-    data: read.data,
-    index: read.index,
+    estimatedBytes,
+    entry: {
+      family,
+      ...(postscript ? { postscript } : {}),
+      data: read.data,
+      index: read.index,
+      ...(sketchSystemFallback ? { sketchSystemFallback: true as const } : {}),
+    },
   }
 }
 
@@ -212,10 +216,14 @@ export function createDesktopHostFontSource(bridge: FontBridge): HostFontSource 
 
     const selectedIds: string[] = []
     const seenIds = new Set<string>()
+    const fallbackIds = new Set<string>()
+    let unresolvedCount = 0
     for (const rawName of names) {
-      if (selectedIds.length >= MAX_HOST_FONTS) break
       const wanted = compactHostFontName(rawName)
-      if ([...wanted].length < 4) continue
+      if ([...wanted].length < 4) {
+        unresolvedCount++
+        continue
+      }
       let best: { font: DesktopFont; rank: number } | undefined
       for (const candidate of catalog) {
         const rank = desktopFaceRank(candidate, wanted)
@@ -225,15 +233,51 @@ export function createDesktopHostFontSource(bridge: FontBridge): HostFontSource 
           if (rank === 0) break
         }
       }
-      if (best && typeof best.font.id === 'string' && best.font.id && !seenIds.has(best.font.id)) {
-        seenIds.add(best.font.id)
-        selectedIds.push(best.font.id)
+      if (best && typeof best.font.id === 'string' && best.font.id) {
+        if (selectedIds.length < MAX_HOST_FONTS && !seenIds.has(best.font.id)) {
+          seenIds.add(best.font.id)
+          selectedIds.push(best.font.id)
+        }
+      } else {
+        unresolvedCount++
       }
     }
+
+    if (unresolvedCount > 0) {
+      const findCatalogFont = (predicate: (font: DesktopFont) => boolean) =>
+        catalog.find(
+          font => typeof font.id === 'string' && font.id.length > 0 && predicate(font),
+        )
+      const latinFallback =
+        findCatalogFont(f => compactHostFontName(f.postscript || '') === '.sfnsregular') ??
+        findCatalogFont(f => {
+          const ps = compactHostFontName(f.postscript || '')
+          const fam = compactHostFontName(f.family || '')
+          const st = compactHostFontName(f.style || '')
+          return ps === 'helvetica' || (fam === 'helvetica' && st === 'regular')
+        })
+      const cjkFallback = findCatalogFont(
+        f => compactHostFontName(f.postscript || '') === 'pingfangscregular',
+      )
+      for (const fallback of [latinFallback, cjkFallback]) {
+        if (!fallback || selectedIds.length >= MAX_HOST_FONTS || seenIds.has(fallback.id)) continue
+        seenIds.add(fallback.id)
+        fallbackIds.add(fallback.id)
+        selectedIds.push(fallback.id)
+      }
+    }
+
     if (!selectedIds.length) return '[]'
 
-    const items: Array<{ family: string; postscript?: string; data: string; index: number }> = []
-    let payloadBytes = 2
+    const items: Array<{
+      family: string
+      postscript?: string
+      data: string
+      index: number
+      sketchSystemFallback?: true
+    }> = []
+    let decodedBytes = 0
+    let wireBytes = 2
     for (const id of selectedIds) {
       let reply: Awaited<ReturnType<FontBridge['read']>>
       try {
@@ -242,13 +286,15 @@ export function createDesktopHostFontSource(bridge: FontBridge): HostFontSource 
         continue
       }
       if (reply.status !== 'ok') continue
-      const item = toLocalFontPayloadItem(reply)
-      if (!item) continue
-      const serialized = JSON.stringify(item)
-      const nextBytes = payloadBytes + (items.length > 0 ? 1 : 0) + serialized.length
-      if (nextBytes > MAX_HOST_FONT_PAYLOAD_BYTES) break
-      payloadBytes = nextBytes
-      items.push(item)
+      const parsed = toLocalFontPayloadItem(reply, fallbackIds.has(id))
+      if (!parsed) continue
+      const serialized = JSON.stringify(parsed.entry)
+      const nextDecoded = decodedBytes + parsed.estimatedBytes
+      const nextWire = wireBytes + (items.length > 0 ? 1 : 0) + serialized.length
+      if (nextDecoded > MAX_HOST_FONT_PAYLOAD_BYTES || nextWire > MAX_WIRE_HOST_FONT_BYTES) break
+      decodedBytes = nextDecoded
+      wireBytes = nextWire
+      items.push(parsed.entry)
     }
     return JSON.stringify(items)
   }

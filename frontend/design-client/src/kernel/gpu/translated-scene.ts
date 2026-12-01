@@ -54,7 +54,7 @@ export function previewTranslationDelta(scene: GpuScene, id: string, transform: 
  * Clipped geometry, replay recipes, derived mutations and camera changes also
  * retain ordinary kernel compilation. */
 export function translatePreviewScene(scene: GpuScene, before: DesignDocument, after: DesignDocument): GpuScene | null {
-  if (scene.softwareRaster || scene.rootInputBox || before.animations?.length || after.id !== before.id ||
+  if (scene.softwareRaster || scene.rootInputBox || (scene.shadowSpreadPaths && Object.keys(scene.shadowSpreadPaths).length > 0) || before.animations?.length || after.id !== before.id ||
       Object.keys(before).length !== Object.keys(after).length ||
       Object.keys(before.nodes).length !== Object.keys(after.nodes).length ||
       Object.keys(after).some(k => k !== 'nodes' && !equalValue(after[k as keyof DesignDocument], before[k as keyof DesignDocument])) ||
@@ -110,7 +110,7 @@ export function translatePreviewOffsets(scene: GpuScene, offsets: Map<string, [n
   affectedParents: Set<string>, nested: Set<string>, targetNodes?: GpuScene['nodes']): GpuScene | null {
   // Moving one prefix can change a stationary downstream backdrop's consumed
   // region. Only a fresh native compile can reissue its painter certificate.
-  if (scene.rootInputBox || Object.values(scene.nodes).some(node => node.backdropOutputBox || node.shadowOutputBox || node.childrenInputBox || node.postCompositeBox)) return null
+  if (scene.rootInputBox || (scene.shadowSpreadPaths && Object.keys(scene.shadowSpreadPaths).length > 0) || Object.values(scene.nodes).some(node => node.backdropOutputBox || node.shadowOutputBox || node.childrenInputBox || node.postCompositeBox)) return null
   // Validate the whole batch before writing a reusable node table. Do not
   // round a fractional pointer delta: the fallback recompiles its real pose.
   // Also reject a fractional phase inherited from an older preview source.

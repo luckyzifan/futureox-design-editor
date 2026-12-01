@@ -3052,6 +3052,33 @@ mod wasm {
             .map_err(|error| JsValue::from_str(&error))
     }
 
+    /// Schedule constant-radius Gaussian plates for steep radial progressive
+    /// blurs on WebGPU (`[sharp_start, sharp_end, 0.0, ...levels]`), or an
+    /// empty vector when single-chain box passes suffice.
+    #[wasm_bindgen]
+    pub fn sketch_blur_radial_plate_schedule(
+        field: &[f32],
+        sigma: f32,
+        clamp_edges: bool,
+        preserves_sharp: bool,
+    ) -> Vec<f32> {
+        match sketch_shadow_optics::gpu_radial_plate_schedule(
+            field,
+            sigma,
+            clamp_edges,
+            preserves_sharp,
+        ) {
+            Some((levels, [sharp_start, sharp_end])) => {
+                let mut out = Vec::with_capacity(2 + levels.len());
+                out.push(sharp_start);
+                out.push(sharp_end);
+                out.extend(levels);
+                out
+            }
+            None => Vec::new(),
+        }
+    }
+
     /// Gradient-blur single-pixel evaluation: strength + blend weights +
     /// composite of blurred/sharp samples at one point.
     #[wasm_bindgen]

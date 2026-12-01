@@ -2669,19 +2669,18 @@ impl Compiler<'_> {
             },
         );
         for (fx_idx, fx) in n.effects.iter().enumerate().filter(|(_, e)| e.visible) {
-            if crate::sketch_shadow_optics::is_non_trivial_rect_spread(self.doc, n, fx, matrix) {
-                let key = crate::sketch_shadow_optics::spread_path_key(id, fx);
-                if !self.shadow_spread_paths.contains_key(&key) {
-                    let contours =
-                        crate::sketch_shadow_optics::spread_rect_contours(n, fx, matrix)?;
-                    let mut spread_path =
-                        self.area_path(&contours, (id, 4096 + fx_idx), rect, false, None, None)?;
-                    if self.profile != crate::fidelity::RasterProfile::Analytic {
-                        spread_path.analytic_rect = None;
-                        spread_path.sample_count = Some(4);
-                    }
-                    self.shadow_spread_paths.insert(key, spread_path);
+            let key = crate::sketch_shadow_optics::spread_path_key(id, fx);
+            if !self.shadow_spread_paths.contains_key(&key)
+                && let Some(contours) =
+                    crate::sketch_shadow_optics::spread_shape_contours(self.doc, n, fx, matrix)?
+            {
+                let mut spread_path =
+                    self.area_path(&contours, (id, 4096 + fx_idx), rect, false, None, None)?;
+                if self.profile != crate::fidelity::RasterProfile::Analytic {
+                    spread_path.analytic_rect = None;
+                    spread_path.sample_count = Some(4);
                 }
+                self.shadow_spread_paths.insert(key, spread_path);
             }
         }
         Ok(rect)

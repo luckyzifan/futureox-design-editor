@@ -253,6 +253,59 @@ async fn sketch_18_class_shadow_matrix_and_spread_metal_cpu_parity() {
         ("circ12-spread-neg", vec![srect("c19", 80., 96., 96., 64., 12., 0., 1., fill, None, vec![sshadow("shadow", 4., 6., 8., -6., b50)], vec![])]),
         ("inner-circ12-spread-pos", vec![srect("c20", 80., 96., 96., 64., 12., 0., 1., fill, None, vec![], vec![sshadow("innerShadow", 4., 4., 6., 8., b50)])]),
         ("rot37-spread-pos", vec![srect("c21", 80., 88., 96., 64., 0., -37., 1., fill, None, vec![sshadow("shadow", 4., 6., 8., 8., b50)], vec![])]),
+        ("oval-spread-pos", vec![{
+            let k = 0.2761423749153966;
+            json!({
+                "_class": "oval", "do_objectID": "c22", "name": "c22", "isVisible": true, "rotation": 0.0,
+                "frame": {"_class": "rect", "x": 80, "y": 80, "width": 96, "height": 96},
+                "points": [
+                    {"_class": "curvePoint", "cornerRadius": 0, "curveMode": 2, "hasCurveFrom": true, "hasCurveTo": true, "point": "{0.5, 0}", "curveFrom": format!("{{{}, 0}}", 0.5 + k), "curveTo": format!("{{{}, 0}}", 0.5 - k), "pointRadiusBehaviour": 1},
+                    {"_class": "curvePoint", "cornerRadius": 0, "curveMode": 2, "hasCurveFrom": true, "hasCurveTo": true, "point": "{1, 0.5}", "curveFrom": format!("{{1, {}}}", 0.5 + k), "curveTo": format!("{{1, {}}}", 0.5 - k), "pointRadiusBehaviour": 1},
+                    {"_class": "curvePoint", "cornerRadius": 0, "curveMode": 2, "hasCurveFrom": true, "hasCurveTo": true, "point": "{0.5, 1}", "curveFrom": format!("{{{}, 1}}", 0.5 - k), "curveTo": format!("{{{}, 1}}", 0.5 + k), "pointRadiusBehaviour": 1},
+                    {"_class": "curvePoint", "cornerRadius": 0, "curveMode": 2, "hasCurveFrom": true, "hasCurveTo": true, "point": "{0, 0.5}", "curveFrom": format!("{{0, {}}}", 0.5 - k), "curveTo": format!("{{0, {}}}", 0.5 + k), "pointRadiusBehaviour": 1}
+                ],
+                "isClosed": true, "booleanOperation": -1,
+                "style": {
+                    "_class": "style",
+                    "contextSettings": {"_class": "graphicsContextSettings", "blendMode": 0, "opacity": 1},
+                    "fills": [{"_class": "fill", "isEnabled": true, "fillType": 0, "color": scolor(0.2, 0.4, 0.6, 1.0)}],
+                    "shadows": [sshadow("shadow", 4., 6., 8., 12., b50)]
+                }
+            })
+        }]),
+        ("tri-miter-spread-pos", vec![json!({
+            "_class": "shapePath", "do_objectID": "c23", "name": "c23", "isVisible": true, "rotation": 0.0,
+            "frame": {"_class": "rect", "x": 80, "y": 80, "width": 96, "height": 96},
+            "points": [
+                {"_class": "curvePoint", "cornerRadius": 0, "curveMode": 1, "hasCurveFrom": false, "hasCurveTo": false, "point": "{0.5, 0}", "curveFrom": "{0.5, 0}", "curveTo": "{0.5, 0}", "pointRadiusBehaviour": 1},
+                {"_class": "curvePoint", "cornerRadius": 0, "curveMode": 1, "hasCurveFrom": false, "hasCurveTo": false, "point": "{1, 1}", "curveFrom": "{1, 1}", "curveTo": "{1, 1}", "pointRadiusBehaviour": 1},
+                {"_class": "curvePoint", "cornerRadius": 0, "curveMode": 1, "hasCurveFrom": false, "hasCurveTo": false, "point": "{0, 1}", "curveFrom": "{0, 1}", "curveTo": "{0, 1}", "pointRadiusBehaviour": 1}
+            ],
+            "isClosed": true, "booleanOperation": -1,
+            "style": {
+                "_class": "style",
+                "contextSettings": {"_class": "graphicsContextSettings", "blendMode": 0, "opacity": 1},
+                "fills": [{"_class": "fill", "isEnabled": true, "fillType": 0, "color": scolor(0.2, 0.4, 0.6, 1.0)}],
+                "shadows": [sshadow("shadow", 4., 0., 0., 12., b50)]
+            }
+        })]),
+        ("bezier-blob-spread-pos", vec![json!({
+            "_class": "shapePath", "do_objectID": "c24", "name": "c24", "isVisible": true, "rotation": 0.0,
+            "frame": {"_class": "rect", "x": 76, "y": 76, "width": 104, "height": 104},
+            "points": [
+                {"_class": "curvePoint", "cornerRadius": 0, "curveMode": 4, "hasCurveFrom": true, "hasCurveTo": true, "point": "{0.45, 0.05}", "curveFrom": "{0.82, 0.02}", "curveTo": "{0.12, 0.08}", "pointRadiusBehaviour": 1},
+                {"_class": "curvePoint", "cornerRadius": 0, "curveMode": 4, "hasCurveFrom": true, "hasCurveTo": true, "point": "{0.95, 0.48}", "curveFrom": "{0.98, 0.85}", "curveTo": "{0.92, 0.18}", "pointRadiusBehaviour": 1},
+                {"_class": "curvePoint", "cornerRadius": 0, "curveMode": 4, "hasCurveFrom": true, "hasCurveTo": true, "point": "{0.52, 0.94}", "curveFrom": "{0.18, 0.96}", "curveTo": "{0.86, 0.92}", "pointRadiusBehaviour": 1},
+                {"_class": "curvePoint", "cornerRadius": 0, "curveMode": 4, "hasCurveFrom": true, "hasCurveTo": true, "point": "{0.08, 0.55}", "curveFrom": "{0.04, 0.22}", "curveTo": "{0.12, 0.88}", "pointRadiusBehaviour": 1}
+            ],
+            "isClosed": true, "booleanOperation": -1,
+            "style": {
+                "_class": "style",
+                "contextSettings": {"_class": "graphicsContextSettings", "blendMode": 0, "opacity": 1},
+                "fills": [{"_class": "fill", "isEnabled": true, "fillType": 0, "color": scolor(0.2, 0.4, 0.6, 1.0)}],
+                "shadows": [sshadow("shadow", 6., 4., 6., 10., b50)]
+            }
+        })]),
     ];
 
     for cs in [1u32, 2u32] {
@@ -469,9 +522,15 @@ async fn sketch_progressive_radial_plates_metal_optical_accuracy() {
                 metal.draw_calls
             );
 
-            // Interior region (away from the 4px top/bottom border where legacy CPU downsample_average
-            // on unmerged main still has a bilinear boundary offset until PR #1534 merges):
-            // CPU and Metal constant-radius plates must agree tightly (`0% > 16`, `max_diff <= 6`)!
+            // Full-frame AND interior comparison now that PR #1534 + #1539 are merged on main!
+            let (mut full_changed, mut full_gt1, mut full_gt16, mut full_max) = (0usize, 0usize, 0usize, 0u8);
+            for (a, b) in cpu.chunks_exact(4).zip(metal.rgba.chunks_exact(4)) {
+                let d = (0..4).map(|c| a[c].abs_diff(b[c])).max().unwrap_or(0);
+                full_max = full_max.max(d);
+                if d > 0 { full_changed += 1; }
+                if d > 1 { full_gt1 += 1; }
+                if d > 16 { full_gt16 += 1; }
+            }
             let mut over16 = 0usize;
             let mut max_interior = 0u8;
             let margin = (6. * scale) as u32;
@@ -488,6 +547,14 @@ async fn sketch_progressive_radial_plates_metal_optical_accuracy() {
                     }
                 }
             }
+            eprintln!(
+                "PROGRESSIVE_CPU_METAL {name} {scale}x full_changed={full_changed} full_gt1={full_gt1} full_gt16={full_gt16} full_max={full_max} interior_gt16={over16} interior_max={max_interior} draw_calls={} peak_tex_bytes={}",
+                metal.draw_calls, metal.peak_texture_bytes
+            );
+            assert_eq!(
+                full_gt16, 0,
+                "{name} {scale}x full-frame full_gt16={full_gt16} full_max={full_max} (PR #1534 + #1539 combined must have 0 boundary >16 drift!)"
+            );
             assert_eq!(
                 over16, 0,
                 "{name} {scale}x interior over16={over16} max_interior={max_interior}"

@@ -1435,7 +1435,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       const field=n.sourceFilterField
       const filterMasks=field?[field,...(field.additional??[])].flatMap(f=>f.masks.map(m=>m.path)):[]
       return [n.fill,...n.strokes.map(s=>s.path),...filterMasks]
-    })
+    }).concat(Object.values(scene.shadowSpreadPaths ?? {}))
     this.variableFilterRequested = displayOnly && hasVariableFilter && !this.hdr && !this.displayMath &&
       !scene.softwareRaster && import.meta.env.VITE_DESIGN_VARIABLE_FILTER_CACHE !== '0'
     // A masked bitmap can enter the exact small box pipeline on its first
@@ -3568,6 +3568,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
   private encodeVariableFilter(target: Texture, u: Float32Array, inputs: Texture[]) {
     const program = this.variableFilter, source = inputs[0], mode = u[16]
     if (!program || !this.variableFilterMode(mode) || !target.variableFilterStorage || !source ||
+        inputs.length > 2 || (mode === 64 && u[49] > 1.5) ||
         !this.textures.has(target) || inputs.some(input =>
           !this.textures.has(input) || input.resource === target.resource || input.uniformColor ||
           input.transparentZero || input.binaryCoverage || input.scalarCoverage))

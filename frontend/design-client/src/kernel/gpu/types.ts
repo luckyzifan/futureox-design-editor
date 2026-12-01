@@ -226,6 +226,7 @@ export type GpuScene = {
   floatCompositing?: boolean
   colorManagement?: ColorSettings
   colors?: Record<string, [number, number, number, number]>
+  shadowSpreadPaths?: Record<string, PathMesh>
   backdropSamples?: boolean
   coherentSamples?: boolean
   integratedBlur?: boolean

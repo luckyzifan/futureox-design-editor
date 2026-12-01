@@ -342,6 +342,10 @@ struct LocalFonts {
     faces: BTreeMap<String, FontData>,
     /// Compacted PostScript/family/style name to internal face id.
     names: BTreeMap<String, String>,
+    /// Ordered host system fallback faces (e.g. `.SFNS-Regular`,
+    /// `PingFangSC-Regular` on macOS) used only for unresolved
+    /// `sketchSourceFonts` entries without mutating authored font names.
+    sketch_system_fallbacks: Vec<String>,
     total_bytes: usize,
 }
 
@@ -671,6 +675,8 @@ struct LocalFontInput {
     data: String,
     #[serde(default)]
     index: u32,
+    #[serde(default)]
+    sketch_system_fallback: bool,
 }
 
 // Internal shaping IDs cannot be stored as document font resources. The
@@ -734,6 +740,193 @@ fn system_sketch_ui_face(id: &str) -> Option<&'static FontData> {
 
 #[cfg(not(target_os = "macos"))]
 fn system_sketch_ui_face(_: &str) -> Option<&'static FontData> { None }
+
+#[cfg(any(test, all(target_os = "macos", not(target_arch = "wasm32"))))]
+fn sfnt_checksum(bytes: &[u8]) -> u32 {
+    bytes.chunks(4).fold(0u32, |sum, chunk| {
+        let mut word = [0u8; 4];
+        word[..chunk.len()].copy_from_slice(chunk);
+        sum.wrapping_add(u32::from_be_bytes(word))
+    })
+}
+
+/// Relocate one TTC/OTC face into a standalone `sfnt` binary within the 20 MiB
+/// host-font budget, updating `head.checkSumAdjustment` so both native and
+/// WASM `ttf-parser`/`rustybuzz` lanes consume identical single-face bytes.
+#[cfg(any(test, all(target_os = "macos", not(target_arch = "wasm32"))))]
+fn extract_ttc_face_sfnt(bytes: &[u8], index: u32) -> Option<Vec<u8>> {
+    const MAX_COLLECTION_SOURCE_BYTES: usize = 128 * 1024 * 1024;
+    if !bytes.starts_with(b"ttcf") || bytes.len() > MAX_COLLECTION_SOURCE_BYTES || bytes.len() < 12 {
+        return None;
+    }
+    let u32_be = |at: usize| -> Option<u32> {
+        Some(u32::from_be_bytes(bytes.get(at..at.checked_add(4)?)?.try_into().ok()?))
+    };
+    let version = u32_be(4)?;
+    if !matches!(version, 0x0001_0000 | 0x0002_0000) {
+        return None;
+    }
+    let face_count = u32_be(8)?;
+    if !(1..=64).contains(&face_count) || index >= face_count {
+        return None;
+    }
+    let offsets_end = 12usize.checked_add((face_count as usize).checked_mul(4)?)?;
+    let header_end = if version == 0x0002_0000 {
+        let dsig_end = offsets_end.checked_add(12)?;
+        bytes.get(offsets_end..dsig_end)?;
+        if [offsets_end, offsets_end + 4, offsets_end + 8]
+            .into_iter()
+            .any(|at| u32_be(at).is_some_and(|v| v != 0))
+        {
+            return None;
+        }
+        dsig_end
+    } else {
+        bytes.get(..offsets_end)?;
+        offsets_end
+    };
+    let dir_offset = u32_be(12 + index as usize * 4)? as usize;
+    if dir_offset < header_end || !dir_offset.is_multiple_of(4) {
+        return None;
+    }
+    let sfnt_version = u32_be(dir_offset)?;
+    if !matches!(sfnt_version, 0x0001_0000 | 0x4f54_544f | 0x7472_7565) {
+        return None;
+    }
+    let table_count = usize::from(read_be_u16(bytes, dir_offset + 4)?);
+    if table_count == 0 || table_count > 256 {
+        return None;
+    }
+    let dir_end = dir_offset.checked_add(12 + table_count * 16)?;
+    bytes.get(dir_offset..dir_end)?;
+    let mut out_len = 12 + table_count * 16;
+    let mut tables: Vec<([u8; 4], std::ops::Range<usize>)> = Vec::with_capacity(table_count);
+    let mut has_head = false;
+    for i in 0..table_count {
+        let rec = dir_offset + 12 + i * 16;
+        let tag: [u8; 4] = bytes.get(rec..rec + 4)?.try_into().ok()?;
+        if tag == *b"DSIG" {
+            return None;
+        }
+        let src_off = u32_be(rec + 8)? as usize;
+        let src_len = u32_be(rec + 12)? as usize;
+        let src_end = src_off.checked_add(src_len)?;
+        if !src_off.is_multiple_of(4) || src_off < header_end || src_end > bytes.len() {
+            return None;
+        }
+        if src_off < dir_end && dir_offset < src_end {
+            return None;
+        }
+        if tag == *b"head" {
+            if src_len < 54 {
+                return None;
+            }
+            has_head = true;
+        }
+        out_len = out_len.checked_add(src_len.checked_add(3)? & !3)?;
+        if out_len > MAX_HOST_FONT_BYTES {
+            return None;
+        }
+        tables.push((tag, src_off..src_end));
+    }
+    tables.sort_by_key(|(tag, _)| *tag);
+    if !has_head || tables.windows(2).any(|w| w[0].0 == w[1].0) {
+        return None;
+    }
+    let mut out = vec![0u8; out_len];
+    out[..4].copy_from_slice(&sfnt_version.to_be_bytes());
+    out[4..6].copy_from_slice(&(table_count as u16).to_be_bytes());
+    let selector = (usize::BITS - 1 - table_count.leading_zeros()) as u16;
+    let search_range = (1u16 << selector) * 16;
+    out[6..8].copy_from_slice(&search_range.to_be_bytes());
+    out[8..10].copy_from_slice(&selector.to_be_bytes());
+    out[10..12].copy_from_slice(&((table_count as u16) * 16 - search_range).to_be_bytes());
+    let mut dst = 12 + table_count * 16;
+    let mut head_at = None;
+    for (i, (tag, src)) in tables.into_iter().enumerate() {
+        let len = src.len();
+        out[dst..dst + len].copy_from_slice(&bytes[src]);
+        if tag == *b"head" {
+            out[dst + 8..dst + 12].fill(0);
+            head_at = Some(dst);
+        }
+        let sum = sfnt_checksum(&out[dst..dst + len]);
+        let rec = 12 + i * 16;
+        out[rec..rec + 4].copy_from_slice(&tag);
+        out[rec + 4..rec + 8].copy_from_slice(&sum.to_be_bytes());
+        out[rec + 8..rec + 12].copy_from_slice(&(dst as u32).to_be_bytes());
+        out[rec + 12..rec + 16].copy_from_slice(&(len as u32).to_be_bytes());
+        dst += (len + 3) & !3;
+    }
+    let adjustment = 0xb1b0_afbau32.wrapping_sub(sfnt_checksum(&out));
+    let head = head_at?;
+    out[head + 8..head + 12].copy_from_slice(&adjustment.to_be_bytes());
+    ttf_parser::Face::parse(&out, 0).ok()?;
+    Some(out)
+}
+
+#[cfg(all(target_os = "macos", not(target_arch = "wasm32")))]
+fn macos_sketch_system_fallback_faces() -> &'static [(Arc<Vec<u8>>, u32)] {
+    static FACES: std::sync::OnceLock<Vec<(Arc<Vec<u8>>, u32)>> = std::sync::OnceLock::new();
+    FACES.get_or_init(|| {
+        let mut out = Vec::new();
+        let sfns = std::path::Path::new("/System/Library/Fonts/SFNS.ttf");
+        if let Ok(bytes) = std::fs::read(sfns)
+            && bytes.len() <= MAX_HOST_FONT_BYTES
+            && ttf_parser::Face::parse(&bytes, 0).is_ok()
+        {
+            out.push((Arc::new(bytes), 0));
+        } else if let Ok(bytes) = std::fs::read("/System/Library/Fonts/Helvetica.ttc")
+            && let Some(extracted) = extract_ttc_face_sfnt(&bytes, 0)
+        {
+            out.push((Arc::new(extracted), 0));
+        }
+
+        let mut pingfang_paths = vec![std::path::PathBuf::from("/System/Library/Fonts/PingFang.ttc")];
+        for asset_root in [
+            "/System/Library/AssetsV2/com_apple_MobileAsset_Font8",
+            "/System/Library/AssetsV2/com_apple_MobileAsset_Font7",
+        ] {
+            if let Ok(entries) = std::fs::read_dir(asset_root) {
+                let mut candidates: Vec<std::path::PathBuf> = entries
+                    .flatten()
+                    .map(|entry| entry.path().join("AssetData/PingFang.ttc"))
+                    .filter(|path| path.is_file())
+                    .collect();
+                candidates.sort();
+                pingfang_paths.extend(candidates);
+            }
+        }
+        for path in pingfang_paths {
+            let Ok(meta) = std::fs::metadata(&path) else { continue };
+            if !meta.is_file() || meta.len() > 128 * 1024 * 1024 {
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(&path) else { continue };
+            let count = ttf_parser::fonts_in_collection(&bytes).unwrap_or(1).min(64);
+            let Some(face_index) = (0..count).find(|&idx| {
+                ttf_parser::Face::parse(&bytes, idx).is_ok_and(|face| {
+                    face_name_value(&face, &[ttf_parser::name_id::POST_SCRIPT_NAME]).as_deref()
+                        == Some("PingFangSC-Regular")
+                })
+            }) else {
+                continue;
+            };
+            let resolved = if bytes.starts_with(b"ttcf") {
+                extract_ttc_face_sfnt(&bytes, face_index)
+            } else if bytes.len() <= MAX_HOST_FONT_BYTES {
+                Some(bytes)
+            } else {
+                None
+            };
+            if let Some(sfnt) = resolved {
+                out.push((Arc::new(sfnt), 0));
+                break;
+            }
+        }
+        out
+    })
+}
 // Each resident face owns its immutable bytes through a safe self-borrowing
 // container. Arc clones share the parsed GSUB/GPOS tables instead of rebuilding
 // their coverage digests for every glyph ascent, shaping run, or outline miss.
@@ -860,6 +1053,7 @@ pub(crate) struct FontSourceStamp {
     default: [u8; 32],
     named: BTreeMap<String, ([u8; 32], u32)>,
     local: BTreeMap<String, ([u8; 32], u32)>,
+    sketch_system_fallbacks: Vec<String>,
     quantized: bool,
     local_sketch_ui: bool,
     local_source_fonts: bool,
@@ -1597,6 +1791,113 @@ fn is_noto_sans_sc(face: &ttf_parser::Face<'_>) -> bool {
             && name.to_string().is_some_and(|name| name.starts_with("NotoSansSC-"))
     })
 }
+
+fn is_pingfang_sc(face: &ttf_parser::Face<'_>) -> bool {
+    face_name_value(face, &[ttf_parser::name_id::POST_SCRIPT_NAME])
+        .is_some_and(|name| name.starts_with("PingFangSC-"))
+}
+
+/// Evaluate Apple's AAT `trak` horizontal tracking table at `track == 0.0`
+/// (in font design units `1 / units_per_em`) so `.SFNS-Regular` matches
+/// CoreText `NSFont.systemFont(ofSize:)` glyph advances at every point size.
+fn aat_zero_track_units(face: &ttf_parser::Face<'_>, size_pt: f64) -> Option<f64> {
+    if !size_pt.is_finite() || size_pt <= 0. {
+        return None;
+    }
+    let table = face.raw_face().table(ttf_parser::Tag::from_bytes(b"trak"))?;
+    if table.len() < 12 {
+        return None;
+    }
+    let u32_be = |at: usize| -> Option<u32> {
+        Some(u32::from_be_bytes(table.get(at..at.checked_add(4)?)?.try_into().ok()?))
+    };
+    let i32_be = |at: usize| -> Option<i32> {
+        Some(i32::from_be_bytes(table.get(at..at.checked_add(4)?)?.try_into().ok()?))
+    };
+    let i16_be = |at: usize| -> Option<i16> {
+        Some(i16::from_be_bytes(table.get(at..at.checked_add(2)?)?.try_into().ok()?))
+    };
+    if u32_be(0)? != 0x0001_0000 || read_be_u16(table, 4)? != 0 {
+        return None;
+    }
+    let horiz = usize::from(read_be_u16(table, 6)?);
+    if horiz < 12 || horiz + 8 > table.len() {
+        return None;
+    }
+    let n_tracks = usize::from(read_be_u16(table, horiz)?);
+    let n_sizes = usize::from(read_be_u16(table, horiz + 2)?);
+    if n_tracks == 0 || n_tracks > 64 || n_sizes == 0 || n_sizes > 64 {
+        return None;
+    }
+    let size_off = u32_be(horiz + 4)? as usize;
+    table.get(size_off..size_off.checked_add(n_sizes * 4)?)?;
+    table.get(horiz + 8..(horiz + 8).checked_add(n_tracks * 8)?)?;
+    let mut zero_val_off = None;
+    for i in 0..n_tracks {
+        let entry = horiz + 8 + i * 8;
+        if i32_be(entry)? == 0 {
+            zero_val_off = Some(usize::from(read_be_u16(table, entry + 6)?));
+            break;
+        }
+    }
+    let val_off = zero_val_off?;
+    table.get(val_off..val_off.checked_add(n_sizes * 2)?)?;
+    let mut prev_pt = f64::from(i32_be(size_off)?) / 65536.;
+    let mut prev_val = f64::from(i16_be(val_off)?);
+    if size_pt <= prev_pt || n_sizes == 1 {
+        return Some(prev_val);
+    }
+    for j in 1..n_sizes {
+        let cur_pt = f64::from(i32_be(size_off + j * 4)?) / 65536.;
+        let cur_val = f64::from(i16_be(val_off + j * 2)?);
+        if size_pt <= cur_pt {
+            let span = cur_pt - prev_pt;
+            if span <= 1e-9 {
+                return Some(cur_val);
+            }
+            let t = ((size_pt - prev_pt) / span).clamp(0., 1.);
+            return Some(prev_val + t * (cur_val - prev_val));
+        }
+        prev_pt = cur_pt;
+        prev_val = cur_val;
+    }
+    Some(prev_val)
+}
+
+/// CoreText UI optical units-per-em and per-cluster tracking units when
+/// `PingFangSC-Regular` (`1000` upem) stands in for `.PingFangUITextSC`
+/// (`< 20pt`, `1028` upem) or `.PingFangUIDisplaySC` (`>= 20pt`, `1064` upem).
+fn pingfang_ui_track_units(size_pt: f64) -> (f64, f64) {
+    fn interp(knots: &[(f64, f64)], x: f64) -> f64 {
+        if x <= knots[0].0 {
+            return knots[0].1;
+        }
+        for pair in knots.windows(2) {
+            let (x0, y0) = pair[0];
+            let (x1, y1) = pair[1];
+            if x <= x1 {
+                let span = x1 - x0;
+                return if span <= 1e-9 { y1 } else { y0 + ((x - x0) / span) * (y1 - y0) };
+            }
+        }
+        knots[knots.len() - 1].1
+    }
+    if size_pt < 20. {
+        const TEXT_KNOTS: [(f64, f64); 4] = [(12., 21.), (14., 20.), (16., 20.), (18., 19.)];
+        (1028., interp(&TEXT_KNOTS, size_pt))
+    } else {
+        const DISPLAY_KNOTS: [(f64, f64); 7] = [
+            (20., 19.),
+            (22., 13.),
+            (28., 13.),
+            (32., 9.),
+            (36., 8.),
+            (40., 6.),
+            (46., 5.),
+        ];
+        (1064., interp(&DISPLAY_KNOTS, size_pt))
+    }
+}
 fn cluster_line_height(runs: &[TextRun], cluster: usize, size: f64, style: &TextStyle) -> f64 {
     run_covering(runs, cluster)
         .and_then(|run| run.line_height)
@@ -1662,6 +1963,7 @@ impl Fonts {
     pub(crate) fn source_stamp(&self) -> FontSourceStamp {
         FontSourceStamp { default:self.data_digest, quantized:self.quantize_glyph_origins, local_sketch_ui: self.local_sketch_ui,
             local_source_fonts: self.local_source_fonts,
+            sketch_system_fallbacks: self.local.sketch_system_fallbacks.clone(),
             local:self.local.faces.iter().map(|(id,font)|(id.clone(),(font.digest,font.index))).collect(),
             named:self.named.iter().map(|(id,font)|(id.clone(),(font.digest,font.index))).collect() }
     }
@@ -1727,7 +2029,7 @@ impl Fonts {
                     keys.insert(key);
                 }
             }
-            prepared.push((Arc::new(bytes), input.index, keys));
+            prepared.push((Arc::new(bytes), input.index, keys, input.sketch_system_fallback));
         }
         self.local = LocalFonts::default();
         self.text_paths = Default::default();
@@ -1735,10 +2037,45 @@ impl Fonts {
             return Ok(0);
         }
         self.local_source_fonts = true;
-        for (bytes, index, keys) in prepared {
-            self.install_local_face(bytes, index, keys)?;
+        for (bytes, index, keys, system_fallback) in prepared {
+            if system_fallback {
+                self.install_sketch_system_fallback_face(bytes, index)?;
+            } else {
+                self.install_local_face(bytes, index, keys)?;
+            }
         }
         Ok(self.local.faces.len())
+    }
+    fn install_sketch_system_fallback_face(
+        &mut self,
+        bytes: Arc<Vec<u8>>,
+        index: u32,
+    ) -> Result<String, String> {
+        ttf_parser::Face::parse(&bytes, index)
+            .map_err(|_| format!("Font face {index} missing from host font"))?;
+        self.local_source_fonts = true;
+        let digest: [u8; 32] = Sha256::digest(bytes.as_slice()).into();
+        let id = host_font_id(digest, index);
+        if !self.local.faces.contains_key(&id) {
+            if self.local.faces.len() >= MAX_HOST_FONTS {
+                return Err(format!("At most {MAX_HOST_FONTS} host fonts are supported"));
+            }
+            let total = self
+                .local
+                .total_bytes
+                .checked_add(bytes.len())
+                .ok_or_else(|| "Host font budget overflow".to_string())?;
+            if total > MAX_HOST_FONT_TOTAL_BYTES {
+                return Err("Host fonts exceed their total byte budget".into());
+            }
+            self.local.total_bytes = total;
+            self.local.faces.insert(id.clone(), FontData { bytes, digest, index });
+        }
+        if !self.local.sketch_system_fallbacks.iter().any(|existing| existing == &id) {
+            self.local.sketch_system_fallbacks.push(id.clone());
+        }
+        self.text_paths = Default::default();
+        Ok(id)
     }
     fn install_local_face(
         &mut self,
@@ -1818,7 +2155,14 @@ impl Fonts {
         if names.is_empty() {
             return 0;
         }
-        self.install_indexed_names(local_sources::system(), &names)
+        let installed = self.install_indexed_names(local_sources::system(), &names);
+        #[cfg(target_os = "macos")]
+        if !self.retained_source_font_names().is_empty() {
+            for (bytes, index) in macos_sketch_system_fallback_faces() {
+                let _ = self.install_sketch_system_fallback_face(Arc::clone(bytes), *index);
+            }
+        }
+        installed
     }
     /// Faces already resolved for the current document. The payload matches
     /// `load_local_fonts` so a WASM renderer installs the same runtime faces
@@ -1867,6 +2211,37 @@ impl Fonts {
             total += face.bytes.len();
             entries.push(serde_json::Value::Object(entry));
         }
+        if !self.retained_source_font_names().is_empty() {
+            for id in &self.local.sketch_system_fallbacks {
+                if entries.len() >= MAX_HOST_FONTS || !seen.insert(id.clone()) {
+                    continue;
+                }
+                let Some(face) = self.local.faces.get(id) else { continue };
+                if total + face.bytes.len() > MAX_PAYLOAD_BYTES {
+                    continue;
+                }
+                let Ok(parsed) = ttf_parser::Face::parse(&face.bytes, face.index) else { continue };
+                let family = face_name_value(
+                    &parsed,
+                    &[ttf_parser::name_id::TYPOGRAPHIC_FAMILY, ttf_parser::name_id::FAMILY],
+                )
+                .unwrap_or_else(|| "System Font".into());
+                let postscript = face_name_value(&parsed, &[ttf_parser::name_id::POST_SCRIPT_NAME]);
+                let mut entry = serde_json::Map::new();
+                entry.insert("family".into(), serde_json::json!(family));
+                if let Some(postscript) = postscript {
+                    entry.insert("postscript".into(), serde_json::json!(postscript));
+                }
+                entry.insert(
+                    "data".into(),
+                    serde_json::json!(base64::engine::general_purpose::STANDARD.encode(face.bytes.as_slice())),
+                );
+                entry.insert("index".into(), serde_json::json!(face.index));
+                entry.insert("sketchSystemFallback".into(), serde_json::json!(true));
+                total += face.bytes.len();
+                entries.push(serde_json::Value::Object(entry));
+            }
+        }
         serde_json::to_string(&entries).unwrap_or_else(|_| "[]".into())
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -1874,6 +2249,17 @@ impl Fonts {
     pub(crate) fn resolve_sketch_source_fonts_from_dirs(&mut self, dirs: &[std::path::PathBuf]) -> usize {
         if !self.local_source_fonts {
             return 0;
+        }
+        if !self.local.sketch_system_fallbacks.is_empty() {
+            let referenced: BTreeSet<String> = self.local.names.values().cloned().collect();
+            for id in std::mem::take(&mut self.local.sketch_system_fallbacks) {
+                if !referenced.contains(&id)
+                    && let Some(removed) = self.local.faces.remove(&id)
+                {
+                    self.local.total_bytes = self.local.total_bytes.saturating_sub(removed.bytes.len());
+                }
+            }
+            self.text_paths = Default::default();
         }
         let names = self.retained_source_font_names();
         if names.is_empty() {
@@ -2383,11 +2769,19 @@ impl Fonts {
             .or_else(|| SketchSourceNames::from_node(node))?;
         let mut styled = style.clone();
         let mut changed = false;
+        let mut had_unresolved = false;
         if style.font_id == "default"
-            && let Some(id) = source.style.as_deref().and_then(|name| self.local_face_id(name))
+            && let Some(name) = source.style.as_deref()
         {
-            styled.font_id = id.to_owned();
-            changed = true;
+            if let Some(id) = self.local_face_id(name) {
+                styled.font_id = id.to_owned();
+                changed = true;
+            } else if let Some(primary) = self.local.sketch_system_fallbacks.first() {
+                styled.font_id = primary.clone();
+                styled.weight = 400.;
+                had_unresolved = true;
+                changed = true;
+            }
         }
         for name in &source.fallbacks {
             if styled.fallbacks.len() >= 16 {
@@ -2407,10 +2801,28 @@ impl Fonts {
             if run.font_id.as_deref().unwrap_or("default") != "default" {
                 continue;
             }
-            let Some(id) = self.local_face_id(name) else { continue };
-            let runs = resolved_runs.get_or_insert_with(|| runs.to_vec());
-            runs[index].font_id = Some(id.to_owned());
-            changed = true;
+            if let Some(id) = self.local_face_id(name) {
+                let runs = resolved_runs.get_or_insert_with(|| runs.to_vec());
+                runs[index].font_id = Some(id.to_owned());
+                changed = true;
+            } else if let Some(primary) = self.local.sketch_system_fallbacks.first() {
+                let runs = resolved_runs.get_or_insert_with(|| runs.to_vec());
+                runs[index].font_id = Some(primary.clone());
+                runs[index].weight = Some(400.);
+                had_unresolved = true;
+                changed = true;
+            }
+        }
+        if had_unresolved {
+            for fb in &self.local.sketch_system_fallbacks {
+                if styled.fallbacks.len() >= 16 {
+                    break;
+                }
+                if styled.font_id != *fb && !styled.fallbacks.iter().any(|font| font == fb) {
+                    styled.fallbacks.push(fb.clone());
+                    changed = true;
+                }
+            }
         }
         changed.then(|| (styled, resolved_runs.unwrap_or_else(|| runs.to_vec())))
     }
@@ -2421,12 +2833,24 @@ impl Fonts {
         let Some(source) = self.source_names.get(&node.id).cloned().or_else(|| SketchSourceNames::from_node(node)) else {
             return String::new();
         };
+        let fallback_tag = if self.local.sketch_system_fallbacks.is_empty() {
+            String::new()
+        } else {
+            format!("sys:{}", self.local.sketch_system_fallbacks.join(","))
+        };
         let mut parts = Vec::new();
         if let Some(name) = source.style.as_deref() {
-            parts.push(self.local_face_id(name).unwrap_or("").to_owned());
+            parts.push(
+                self.local_face_id(name)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| fallback_tag.clone()),
+            );
         }
         for (index, name) in &source.runs {
-            parts.push(format!("{index}:{}", self.local_face_id(name).unwrap_or("")));
+            let token = self
+                .local_face_id(name)
+                .unwrap_or(fallback_tag.as_str());
+            parts.push(format!("{index}:{token}"));
         }
         parts.join("\u{1}")
     }
@@ -2845,7 +3269,28 @@ impl Fonts {
                     }),
                     _ => &features,
                 };
-                let face = self.face_with(&id, weight, &variations)?;
+                let is_system_fallback =
+                    self.local.sketch_system_fallbacks.iter().any(|fb| fb == &id);
+                let mut system_variations: Option<Vec<rustybuzz::Variation>> = None;
+                if is_system_fallback
+                    && !variations.iter().any(|v| v.tag == ttf_parser::Tag::from_bytes(b"opsz"))
+                    && let Ok(base_face) = self.face(&id, weight)
+                    && let Some(opsz_axis) = base_face
+                        .borrow_face()
+                        .variation_axes()
+                        .into_iter()
+                        .find(|axis| axis.tag == ttf_parser::Tag::from_bytes(b"opsz"))
+                {
+                    let mut v = variations.clone();
+                    v.push(rustybuzz::Variation {
+                        tag: ttf_parser::Tag::from_bytes(b"opsz"),
+                        value: (size as f32).clamp(opsz_axis.min_value, opsz_axis.max_value),
+                    });
+                    system_variations = Some(v);
+                }
+                let active_variations: &[rustybuzz::Variation] =
+                    system_variations.as_deref().unwrap_or(&variations);
+                let face = self.face_with(&id, weight, active_variations)?;
                 let em = f64::from(face.borrow_face().units_per_em());
                 let scale = size / em;
                 let mut buffer = rustybuzz::UnicodeBuffer::new();
@@ -2860,6 +3305,17 @@ impl Fonts {
                     && face.borrow_face().is_variable();
                 let figma_grid = |value: f64| (value * 1024. / em).round_ties_even();
                 let shaped = self.shape_run(&face, &text[start..end], features, buffer)?;
+                let system_pingfang_ui = is_system_fallback
+                    && sketch_quartz_advances(style)
+                    && is_pingfang_sc(face.borrow_face());
+                let system_aat_track_units = if is_system_fallback
+                    && !system_pingfang_ui
+                    && sketch_quartz_advances(style)
+                {
+                    aat_zero_track_units(face.borrow_face(), size)
+                } else {
+                    None
+                };
                 for (index, (glyph, p)) in shaped.infos.iter().zip(&shaped.positions).enumerate() {
                     let last_in_cluster = shaped
                         .infos
@@ -2884,11 +3340,30 @@ impl Fonts {
                         advance * scale
                     };
                     if self.local_sketch_ui && matches!(id.as_str(), SKETCH_UI_TEXT_ID | SKETCH_UI_DISPLAY_ID) {
-                        if let Some(advance) = self.outline_for_id(&id, glyph.glyph_id as u16, weight, &variations)?.local_advance {
+                        if let Some(advance) = self.outline_for_id(&id, glyph.glyph_id as u16, weight, active_variations)?.local_advance {
                             raw_advance = advance * scale;
                         }
                     }
-                    let (width_scale, height_scale, ink_offset, advance) = if sketch_display_fallback && id == "default" {
+                    let (width_scale, height_scale, ink_offset, advance) = if system_pingfang_ui {
+                        let (ui_upem, track_units) = pingfang_ui_track_units(size);
+                        let ui_scale = 1000. / ui_upem;
+                        let track_px = if last_in_cluster && p.x_advance > 0 {
+                            (track_units / ui_upem) * size
+                        } else {
+                            0.
+                        };
+                        let adj = (raw_advance * ui_scale + track_px).max(0.);
+                        raw_advance = adj;
+                        (ui_scale, ui_scale, Point::default(), adj)
+                    } else if let Some(track_units) = system_aat_track_units {
+                        let adj = if last_in_cluster && p.x_advance > 0 {
+                            (raw_advance + track_units * scale).max(0.)
+                        } else {
+                            raw_advance
+                        };
+                        raw_advance = adj;
+                        (1., 1., Point::default(), adj)
+                    } else if sketch_display_fallback && id == "default" {
                         let character = text[byte..].chars().next().unwrap_or_default();
                         if is_sketch_han(character) {
                             let (width, height) = sketch_han_scale(size);
@@ -2902,7 +3377,7 @@ impl Fonts {
                             };
                             (width, height, Point::new(0., size * drop), raw_advance * width)
                         } else if p.x_advance > 0
-                            && style.features.is_empty() && variations.is_empty()
+                            && style.features.is_empty() && active_variations.is_empty()
                             && face.borrow_face().glyph_index(character) == Some(ttf_parser::GlyphId(glyph.glyph_id as u16))
                             && let Some((target, width, height, left)) = sketch_latin_metrics(character, size, weight, face.borrow_face(), ttf_parser::GlyphId(glyph.glyph_id as u16))
                         {
@@ -2935,7 +3410,7 @@ impl Fonts {
                         height_scale,
                         ink_offset,
                         wrap_advance: raw_advance,
-                        vars: variations.clone(),
+                        vars: active_variations.to_vec(),
                     });
                 }
             }
@@ -3435,7 +3910,12 @@ impl Fonts {
                 } else {
                     &shaped
                 };
-                let mut ascent = if figma_auto || metrics.is_empty() || attributes.is_some() {
+                let mut ascent = if figma_auto
+                    || metrics.is_empty()
+                    || attributes.is_some()
+                    || (sketch_quartz_advances(style)
+                        && self.local.sketch_system_fallbacks.iter().any(|fb| fb == &style.font_id))
+                {
                     0.
                 } else {
                     // Seed the line box with the style font's ascent floor; a
@@ -3462,19 +3942,32 @@ impl Fonts {
                 // line box. Its Auto line advance also includes the font gap.
                 let explicit_figma_box = style.line_box_baseline == "figma-pixel-leading"
                     && attributes.is_none() && !font_line_box;
+                let line_uses_system_fallback = !self.local.sketch_system_fallbacks.is_empty()
+                    && (self.local.sketch_system_fallbacks.iter().any(|fb| fb == &style.font_id)
+                        || metrics
+                            .iter()
+                            .any(|g| self.local.sketch_system_fallbacks.iter().any(|fb| fb == &g.font_id)));
                 let use_sketch_ascender = (style.line_box_baseline == "sketch-font-leading"
-                    || uniform_sketch_line_height)
+                    || (uniform_sketch_line_height && !line_uses_system_fallback))
                     && attributes.and_then(TextParagraph::fixed_line_height).is_some();
                 let use_sketch_leading = style.line_box_baseline == "sketch-font-leading"
                     && use_sketch_ascender;
                 let mut leading = 0f64;
+                let sketch_line_metrics = sketch_quartz_advances(style);
                 for glyph in metrics {
                     let face = self.face(&glyph.font_id, glyph.weight)?;
                     let face = face.borrow_face();
-                    if use_sketch_leading {
+                    let system_pingfang_ui = sketch_line_metrics
+                        && self.local.sketch_system_fallbacks.iter().any(|fb| fb == &glyph.font_id)
+                        && is_pingfang_sc(face);
+                    if use_sketch_leading && !system_pingfang_ui {
                         leading = leading.max(f64::from(face.line_gap()) * glyph.size / f64::from(face.units_per_em()));
                     }
-                    let natural_ascent = f64::from(face.ascender()) * glyph.size / f64::from(face.units_per_em());
+                    let natural_ascent = if system_pingfang_ui {
+                        glyph.size * if glyph.size < 20. { SKETCH_SYSTEM_TEXT_ASCENT } else { SKETCH_HAN_DISPLAY_ASCENT }
+                    } else {
+                        f64::from(face.ascender()) * glyph.size / f64::from(face.units_per_em())
+                    };
                     let character = text[glyph.byte..].chars().next();
                     let fallback_ascent = if use_sketch_ascender && sketch_display_fallback && matches!(glyph.font_id.as_str(), "default" | SKETCH_UI_TEXT_ID | SKETCH_UI_DISPLAY_ID) {
                         character.and_then(|ch| {
@@ -3490,11 +3983,14 @@ impl Fonts {
                     };
                     height = height.max(glyph_height);
                     let font_gap = if explicit_figma_box { 0. } else { f64::from(face.line_gap()) };
-                    natural = natural.max(
+                    let glyph_natural = if system_pingfang_ui {
+                        glyph.size * if glyph.size < 20. { (15.46875 + 3.375) / 16. } else { 1. }
+                    } else {
                         (f64::from(face.ascender()) - f64::from(face.descender()) + font_gap)
                             * glyph.size
-                            / f64::from(face.units_per_em()),
-                    );
+                            / f64::from(face.units_per_em())
+                    };
+                    natural = natural.max(glyph_natural);
                 }
                 if let Some(p) = attributes {
                     if ascent == 0. && use_sketch_ascender && sketch_display_fallback {
@@ -3535,7 +4031,9 @@ impl Fonts {
                         ascent += (height - natural) / 2.;
                         if let Some((_, baseline)) = sketch_baseline.filter(|(count, _)| paragraph_index < *count) {
                             ascent = baseline;
-                        } else if nearest_point && (p.fixed_line_height().is_some() || sketch_baseline.is_some()) {
+                        } else if (nearest_point || uniform_sketch_line_height)
+                            && (p.fixed_line_height().is_some() || sketch_baseline.is_some())
+                        {
                             ascent = ascent.round_ties_even();
                         }
                     }

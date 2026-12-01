@@ -1,4 +1,7 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { expect, test } from 'vitest'
 import { VectorEngine } from '../generated/design-kernel/design_kernel'
 import { blank, defaultTextStyle, node } from '../model'
@@ -321,4 +324,188 @@ test('WASM preparation channel forwards resolved localFonts on load_document and
     notoRef.free()
   }
 })
+
+test('createDesktopHostFontSource appends sketchSystemFallback faces for unresolved Sketch source fonts without replacing authored fontId', async () => {
+  const doc = sketchHostFontDoc('unresolved-youshe', 'YouSheBiaoTiHei')
+  doc.nodes.t.textStyle = { ...doc.nodes.t.textStyle!, weight: 700 }
+
+  const fonts: DesktopFont[] = [
+    {
+      id: 'sys-sfns',
+      family: 'System Font',
+      style: 'Regular',
+      postscript: '.SFNS-Regular',
+      index: 0,
+      sourceIndex: 0,
+    },
+    {
+      id: 'sys-pf',
+      family: 'PingFang SC',
+      style: 'Regular',
+      postscript: 'PingFangSC-Regular',
+      index: 0,
+      sourceIndex: 3,
+    },
+  ]
+  const dataById: Record<string, DesktopFontData> = {
+    'sys-sfns': {
+      font: fonts[0],
+      data: ABEEZEE_REGULAR_B64,
+      index: 0,
+      sourceIndex: 0,
+      extracted: false,
+    },
+    'sys-pf': {
+      font: fonts[1],
+      data: ABEEZEE_ITALIC_B64,
+      index: 0,
+      sourceIndex: 3,
+      extracted: true,
+    },
+  }
+  const bridge: NonNullable<DesktopBridge['fonts']> = {
+    async list() {
+      return { status: 'ok', fonts, truncated: false, skippedCollections: 0 }
+    },
+    async read({ id }) {
+      const hit = dataById[id]
+      return hit
+        ? { status: 'ok', ...hit }
+        : { status: 'error', code: 'FONT_NOT_FOUND', message: 'missing' }
+    },
+  }
+
+  const source = createDesktopHostFontSource(bridge)
+  const payload = await source(JSON.stringify(doc))
+  expect(typeof payload).toBe('string')
+  const parsed = JSON.parse(payload as string) as Array<{
+    family: string
+    postscript?: string
+    sketchSystemFallback?: boolean
+  }>
+  expect(parsed).toHaveLength(2)
+  expect(parsed.map(p => p.postscript)).toEqual(['.SFNS-Regular', 'PingFangSC-Regular'])
+  expect(parsed.every(p => p.sketchSystemFallback === true)).toBe(true)
+
+  const portable = new VectorEngine()
+  const wasmEngine = new VectorEngine()
+  const kernel = new RenderKernel(wasmEngine, 'canvas', undefined, source)
+  try {
+    portable.load_font(NOTO_BYTES)
+    portable.load_document(JSON.stringify(doc))
+    const notoPng = portable.render_png(RENDER_OPTS(doc.pages[0].id))
+
+    await kernel.initialize(false, NOTO_BYTES)
+    await kernel.load_document(JSON.stringify(doc))
+    const fallbackPng = await kernel.render_png(RENDER_OPTS(doc.pages[0].id))
+    expect(fallbackPng).not.toEqual(notoPng)
+    expect(doc.nodes.t.textStyle?.fontId).toBe('default')
+  } finally {
+    portable.free()
+    wasmEngine.free()
+  }
+})
+
+const MACOS_BACKEND_EXE = ['release', 'desktop-dev', 'debug']
+  .map(profile =>
+    fileURLToPath(
+      new URL(`../../../../design-studio/target/${profile}/futureox-design-desktop-backend`, import.meta.url),
+    ),
+  )
+  .find(candidate => existsSync(candidate))
+
+test.skipIf(process.platform !== 'darwin' || !MACOS_BACKEND_EXE)(
+  'real macOS design-desktop Sidecar fonts IPC resolves .SFNS-Regular + PingFangSC-Regular into WASM RenderKernel',
+  async () => {
+    const sidecarHref = new URL('../../../design-desktop/src/sidecar.mjs', import.meta.url).href
+    const { Sidecar } = (await import(/* @vite-ignore */ sidecarHref)) as {
+      Sidecar: new (
+        exe: string,
+        recoveryDir: string,
+        opts?: { timeoutMs?: number },
+      ) => {
+        request(method: string, params?: Record<string, unknown>): Promise<Record<string, unknown>>
+        stop(): Promise<boolean>
+      }
+    }
+    const recoveryDir = mkdtempSync(join(tmpdir(), 'futureox-fonts-ipc-1263-'))
+    const sidecar = new Sidecar(MACOS_BACKEND_EXE!, recoveryDir, { timeoutMs: 90_000 })
+    const bridge: NonNullable<DesktopBridge['fonts']> = {
+      async list() {
+        const res = await sidecar.request('fonts.list')
+        return {
+          status: 'ok',
+          fonts: res.fonts as DesktopFont[],
+          truncated: Boolean(res.truncated),
+          skippedCollections: Number(res.skippedCollections ?? 0),
+        }
+      },
+      async read({ id }) {
+        const res = await sidecar.request('fonts.read', { id })
+        return {
+          status: 'ok',
+          font: res.font as DesktopFont,
+          data: res.data as string,
+          index: Number(res.index),
+          sourceIndex: Number(res.sourceIndex),
+          extracted: Boolean(res.extracted),
+        }
+      },
+    }
+
+    const doc = sketchHostFontDoc('real-macos-1263', 'YouSheBiaoTiHei')
+    doc.nodes.t.text = '87,859 系统名称'
+    doc.nodes.t.width = 300
+    doc.nodes.t.fontSize = 40
+    doc.nodes.t.textStyle = { ...doc.nodes.t.textStyle!, weight: 700, lineHeight: 1.288 }
+
+    const portable = new VectorEngine()
+    const wasmEngine = new VectorEngine()
+    const source = createDesktopHostFontSource(bridge)
+    const kernel = new RenderKernel(wasmEngine, 'canvas', undefined, source)
+
+    try {
+      const payload = await source(JSON.stringify(doc))
+      expect(typeof payload).toBe('string')
+      const faces = JSON.parse(payload as string) as Array<{
+        family: string
+        postscript?: string
+        sketchSystemFallback?: boolean
+        index?: number
+      }>
+      expect(faces.map(f => f.postscript)).toEqual(['.SFNS-Regular', 'PingFangSC-Regular'])
+      expect(faces.every(f => f.sketchSystemFallback === true && f.index === 0)).toBe(true)
+
+      const renderOpts = JSON.stringify({
+        pageId: doc.pages[0].id,
+        width: 320,
+        height: 80,
+        view: { x: 0, y: 0, zoom: 1 },
+        transparent: false,
+        rasterProfile: 'analytic',
+      })
+
+      portable.load_font(NOTO_BYTES)
+      portable.load_document(JSON.stringify(doc))
+      const notoPng = portable.render_png(renderOpts)
+
+      await kernel.initialize(false, NOTO_BYTES)
+      await kernel.load_document(JSON.stringify(doc))
+      const hostPng = await kernel.render_png(renderOpts)
+      const gpuPacket = await kernel.compile_gpu_packet(renderOpts)
+
+      expect(hostPng).not.toEqual(notoPng)
+      expect(gpuPacket.byteLength).toBeGreaterThan(0)
+      expect(doc.nodes.t.textStyle?.fontId).toBe('default')
+    } finally {
+      portable.free()
+      wasmEngine.free()
+      await sidecar.stop()
+      rmSync(recoveryDir, { recursive: true, force: true })
+    }
+  },
+  120_000,
+)
+
+
 
