@@ -6,6 +6,7 @@ on:
       - '.github/workflows/release-windows-desktop.yml'
       - 'frontend/design-desktop/scripts/release-desktop-session.mjs'
       - 'frontend/design-desktop/scripts/release-windows-zip.mjs'
+      - 'frontend/design-desktop/scripts/release-windows-startup-probe.mjs'
       - 'frontend/design-desktop/scripts/release-session-report.mjs'
       - 'frontend/design-desktop/scripts/release-package-resources.mjs'
       - 'frontend/design-desktop/test/release-session.test.mjs'
@@ -88,7 +89,8 @@ jobs:
             packageFlow = $session.packageFlow; releaseAcceptance = $session.releaseAcceptance
             failureStage = $session.failureStage; failureCode = $session.failureCode; diagnostic = $message
             runtimeLaunched = [bool]$session.observation.install.launchedFromInstall
-            windowsStartup = $session.observation.windowsStartup; hostDiagnostic = PublicDiagnostic ([string]$session.hostFailureHint)
+            windowsStartup = $session.observation.windowsStartup; windowsWorkspaceProbe = $session.observation.windowsWorkspaceProbe
+            interactiveHost = [Environment]::UserInteractive; hostDiagnostic = PublicDiagnostic ([string]$session.hostFailureHint)
             verifiedAppAsar = $session.observation.verification.appAsar; sourceKind = $session.observation.originalSource
             signature = $session.signature | Select-Object status,tool,executableStatus,verifyStatus
             versions = $session.observation.runtime.versions | Select-Object electron,chrome,node

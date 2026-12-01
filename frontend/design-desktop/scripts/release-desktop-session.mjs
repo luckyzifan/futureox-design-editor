@@ -227,6 +227,12 @@ async function windowsStartupFacts(app, requested) {
       return { mainReady: app.isReady(), exactPrivateProfile: same(actual, expected),
         userDataSwitchMatches: same(app.commandLine.getSwitchValue('user-data-dir'), expected),
         selectionSeedExists: fs.existsSync(paths.join(actual, 'workspace-selection-v1.json')),
+        packageMainActive: app.isPackaged && app.getAppPath().replaceAll('\\','/').endsWith('/resources/app.asar'),
+        holdsSingleInstanceLock: app.hasSingleInstanceLock(),
+        secondInstanceListeners: app.listenerCount('second-instance'), beforeQuitListeners: app.listenerCount('before-quit'),
+        recoveryExists: fs.existsSync(paths.join(actual, 'recovery-v1')),
+        catalogExists: fs.existsSync(paths.join(actual, 'catalog-v1.sqlite3')),
+        workspaceExists: fs.existsSync(paths.join(actual, 'workspace-v1.sqlite3')),
         browserWindowCount: windows.length, visibleWindowCount: windows.filter(window => window.isVisible()).length,
         designRendererCount: webContents.getAllWebContents().filter(contents => !contents.isDestroyed() && contents.getURL().startsWith('design-app:')).length }
     }, requested), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Main probe deadline')), 5000) })]).finally(() => clearTimeout(timer))
@@ -240,12 +246,16 @@ function windowsWorkspacePrompt(pid) {
   // Only operate on the exact released chooser owned by this launch.
   const script = `
 $ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'
+[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false)
+try {
+Add-Type -AssemblyName UIAutomationTypes
 Add-Type -AssemblyName UIAutomationClient
 $own=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty,${pid})
 $expires=(Get-Date).AddSeconds(16)
 while((Get-Date) -lt $expires) {
   $windows=[Windows.Automation.AutomationElement]::RootElement.FindAll([Windows.Automation.TreeScope]::Children,$own)
   foreach($win in $windows) {
+    if ($win.Current.Name -match 'JavaScript Error|^Error$|应用程序错误|应用错误') { 'native_startup_error_dialog'; exit 0 }
     if ($win.Current.Name -eq '工作区未打开') { 'workspace_error_dialog'; exit 0 }
     if ($win.Current.Name -ne '选择本地工作区') { continue }
     $named=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'打开原默认工作区')
@@ -257,13 +267,41 @@ while((Get-Date) -lt $expires) {
   }
   Start-Sleep -Milliseconds 300
 }
-'no_workspace_chooser'`
+'no_workspace_chooser'
+} catch { 'uia_' + $_.Exception.GetType().Name }`
   const command = path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
   return new Promise(resolve => execFile(command, ['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],
-    { timeout: 22000, windowsHide: true }, (error, output) => {
+    { timeout: 35000, windowsHide: true }, (error, output) => {
       const status = output.trim()
-      resolve(!error && ['selected_private_default','workspace_error_dialog','no_workspace_chooser'].includes(status) ? status : 'uia_unavailable')
+      resolve(!error && /^(?:selected_private_default|workspace_error_dialog|native_startup_error_dialog|no_workspace_chooser|uia_[A-Za-z]+)$/.test(status)
+        ? status : error?.killed ? 'uia_deadline' : 'uia_unavailable')
     }))
+}
+
+async function isolatedWindowsWindow(electron, executable, profile, launch) {
+  // The released manual-validation entry starts the same packaged application
+  // with a new private profile and no first-run chooser. Its result is a
+  // diagnostic control, never substituted for the original twelve-step flow.
+  const temp = await mkdtemp(path.join(launch.privateHome, 'isolated-control-'))
+  let control
+  const facts = { reachedMain: false, privateProfile: false, designPage: false }
+  try {
+    control = await electron.launch({ executablePath: executable, cwd: path.dirname(executable), chromiumSandbox: true,
+      args: ['--core-cpu-only', '--desktop-isolated-profile'],
+      env: { ...launchEnv(profile, launch), TMPDIR: temp, TMP: temp, TEMP: temp }, timeout: 25000 })
+    facts.reachedMain = true
+    facts.privateProfile = await control.evaluate(({ app }, root) => {
+      const paths = process.getBuiltinModule('node:path')
+      return app.getPath('userData').toLowerCase().startsWith(root.toLowerCase() + paths.sep)
+    }, temp)
+    if (facts.privateProfile) {
+      const page = await control.firstWindow({ timeout: 20000 })
+      await page.waitForURL(/^design-app:/, { timeout: 15000, waitUntil: 'domcontentloaded' })
+      facts.designPage = true
+    }
+  } catch { /* Preserve the individually completed native control observations. */ }
+  finally { if (control) await closeApp(control) }
+  return facts
 }
 
 async function launchPackaged(electron, executable, profile, extraArgs, logs, launch = {}) {
@@ -303,6 +341,9 @@ async function launchPackaged(electron, executable, profile, extraArgs, logs, la
   } catch (error) {
     if (launch.windowsUserData) launch.windowsFacts.after = await windowsStartupFacts(app, launch.windowsUserData)
     await closeApp(app)
+    if (launch.windowsUserData && !launch.windowsFacts.after?.browserWindowCount) {
+      launch.windowsFacts.isolatedControl = await isolatedWindowsWindow(electron, executable, profile, launch)
+    }
     throw error
   } finally {
     if (chooser) launch.windowsFacts.chooser = await chooser
@@ -706,6 +747,18 @@ async function main() {
       namesBefore,
       unchanged: null,
       directoryUnchanged: null,
+    }
+    if (zipInstall) {
+      stage = 'probe_published_workspace_startup'
+      const diagnosticDir = await mkdtemp(path.join(output, 'windows-root-probe-'))
+      const probe = spawnSync(executable, [path.join(desktop,'scripts','release-windows-startup-probe.mjs'), resourcesRoot, diagnosticDir], {
+        env: { ...launchEnv(profile, launchOptions), ELECTRON_RUN_AS_NODE: '1' }, encoding: 'utf8', timeout: 70000, windowsHide: true,
+      })
+      observation.windowsWorkspaceProbe = { exitCode: probe.status, completed: false }
+      try {
+        const last = (probe.stdout || '').trim().split(/\r?\n/).at(-1)
+        Object.assign(observation.windowsWorkspaceProbe, JSON.parse(last))
+      } catch { /* The process exit code still records native execution of the probe. */ }
     }
     stage = 'load_playwright'
     launchOptions.onStage = value => { stage = value }
