@@ -3,12 +3,13 @@
 // A Linux DEB uses dpkg. A macOS DMG supplies a verified app from a read-only mount.
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { chmod, cp, mkdir, mkdtemp, readFile, readdir, realpath, writeFile } from 'node:fs/promises'
+import { chmod, copyFile, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { existsSync, lstatSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { stopTestTree } from '../../../scripts/lib/test-scratch.mjs'
 import { Sidecar } from '../src/sidecar.mjs'
 import { describePackage, hashPackageIdentity, hashReadonlyFile, verifyPublishedInstallerFile } from './release-package-resources.mjs'
 import { assertProductName, bundleLaunchContract, readAsarFile, readAsarJson, resolveInstalledBundle, workspaceSelectionSeed } from './release-deb-install.mjs'
@@ -125,11 +126,7 @@ async function closeApp(app) {
     ])
   } finally {
     clearTimeout(timer)
-    if (child && child.exitCode === null && child.signalCode === null) {
-      child.kill('SIGTERM')
-      await new Promise(resolve => setTimeout(resolve, 1500))
-      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
-    }
+    await stopTestTree(child).catch(() => {})
   }
 }
 
@@ -375,10 +372,52 @@ async function installLinuxDeb(debPath, output, verifiedSha256) {
   }
 }
 
-async function installMacDmg(dmgPath, output, dmgSha256) {
+export async function attachMacDmgReadonly(dmgPath, output, dmgSha256, { run = runCommand } = {}) {
   const mount = await mkdtemp(path.join(output, 'dmg-mount-'))
-  const attached = runCommand('/usr/bin/hdiutil', ['attach', '-readonly', '-nobrowse', '-noautoopen', '-mountpoint', mount, dmgPath])
-  if (attached.status !== 0) throw new Error(`Could not mount the DMG read-only: ${attached.stderr}`)
+  const attachArgs = image => ['attach', '-readonly', '-nobrowse', '-noautoopen', '-mountpoint', mount, image]
+  let attached = run('/usr/bin/hdiutil', attachArgs(dmgPath))
+  let stagedDir = null
+  let stagedImage = null
+  const removeStage = async () => {
+    if (!stagedDir) return
+    if (stagedImage) await chmod(stagedImage, 0o600).catch(() => {})
+    await rm(stagedDir, { recursive: true, force: true })
+  }
+  if (attached.status !== 0) {
+    // macOS DiskImages rejects a second -mountpoint attach of an already-mounted
+    // DMG with EBUSY ("Resource busy" / "资源忙"). Stage a verified read-only
+    // private copy inside output rather than detaching another session's mount.
+    stagedDir = await mkdtemp(path.join(output, 'dmg-image-'))
+    stagedImage = path.join(stagedDir, path.basename(dmgPath))
+    await copyFile(dmgPath, stagedImage)
+    await chmod(stagedImage, 0o444)
+    if (hashReadonlyFile(stagedImage).sha256 !== dmgSha256) {
+      await removeStage()
+      throw new Error('Staged DMG copy hash does not match the verified installer')
+    }
+    attached = run('/usr/bin/hdiutil', attachArgs(stagedImage))
+    if (attached.status !== 0) {
+      await removeStage()
+      throw new Error(`Could not mount the DMG read-only: ${attached.stderr}`)
+    }
+  }
+  return {
+    mount,
+    stagedImage,
+    async detach() {
+      try {
+        const detached = run('/usr/bin/hdiutil', ['detach', mount])
+        if (detached.status !== 0) throw new Error(`Could not unmount the acceptance disk image: ${detached.stderr}`)
+      } finally {
+        await removeStage()
+      }
+    },
+  }
+}
+
+async function installMacDmg(dmgPath, output, dmgSha256) {
+  const handle = await attachMacDmgReadonly(dmgPath, output, dmgSha256)
+  const { mount } = handle
   try {
     const apps = (await readdir(mount, { withFileTypes: true })).filter(entry => entry.isDirectory() && entry.name.endsWith('.app'))
     if (apps.length !== 1) throw new Error('The DMG must contain one application bundle')
@@ -395,8 +434,7 @@ async function installMacDmg(dmgPath, output, dmgSha256) {
     if (hashReadonlyFile(dmgPath).sha256 !== dmgSha256) throw new Error('The source DMG changed during installation')
     return { directory, resources: path.join(directory, 'Contents/Resources'), tree, dmgSha256, payloadSha256: payload.sha256 }
   } finally {
-    const detached = runCommand('/usr/bin/hdiutil', ['detach', mount])
-    if (detached.status !== 0) throw new Error(`Could not unmount the acceptance disk image: ${detached.stderr}`)
+    await handle.detach()
   }
 }
 

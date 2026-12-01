@@ -11,8 +11,11 @@ import {
   parseClaudeConnection,
   parseKimiToolCount,
   runLiveExternalClients,
+  runLiveExternalClientsAsync,
   verifyCodexAfterRevoke,
+  verifyCodexAfterRevokeAsync,
   verifyOldConfigAfterRevoke,
+  verifyOldConfigAfterRevokeAsync,
 } from './runtime/external-mcp-live.mjs'
 
 const token = 'secret-token-value'
@@ -233,6 +236,65 @@ test('a revoked Codex config that still reads the document is reported as accept
       spawnSync: () => ({ status: 1, stdout: '', stderr: 'boom' }),
     })
     assert.equal(failed.status, 'failed')
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
+
+test('async live client runner keeps the Node event loop unblocked during child tool calls', async () => {
+  const { EventEmitter } = await import('node:events')
+  const directory = mkdtempSync(path.join(tmpdir(), 'fx-live-async-'))
+  try {
+    const launcher = fakeLauncher(directory)
+    let timerTicks = 0
+    const interval = setInterval(() => { timerTicks += 1 }, 5)
+    const spawn = (_command, args) => {
+      const child = new EventEmitter()
+      child.stdout = new EventEmitter()
+      child.stdout.setEncoding = () => {}
+      child.stderr = new EventEmitter()
+      child.stderr.setEncoding = () => {}
+      child.kill = () => {}
+      setTimeout(() => {
+        if (args[0] === 'mcp' && args[1] === 'get') child.stdout.emit('data', 'Status: ✔ Connected\n')
+        else if (args[0] === 'mcp' && args[1] === 'test') child.stdout.emit('data', 'Available tools: 148\n')
+        else if (args[0]?.endsWith('kimi_mcp_actions.py')) child.stdout.emit('data', '{"read":true,"edit":true,"screenshot":true,"undo":true}\n')
+        child.emit('close', 0)
+      }, 25)
+      return child
+    }
+    const report = await runLiveExternalClientsAsync(config, {
+      tempDir: directory,
+      env: { PATH: directory },
+      lookup: command => command === 'claude' ? '/usr/bin/claude' : command === 'kimi-cli' ? launcher : null,
+      spawn,
+    })
+    clearInterval(interval)
+    assert.ok(timerTicks >= 2, `expected event loop ticks during child execution, got ${timerTicks}`)
+    const kimi = report.clients.find(client => client.id === 'kimi-cli-1')
+    assert.equal(kimi.status, 'tools_passed')
+    for (const id of ['handshake', 'read', 'edit', 'screenshot', 'undo']) {
+      assert.equal(kimi.steps.find(item => item.id === id).status, 'passed', id)
+    }
+    const revoked = await verifyOldConfigAfterRevokeAsync(config, {
+      tempDir: directory,
+      env: { PATH: directory },
+      lookup: () => launcher,
+      spawn: () => {
+        const child = new EventEmitter()
+        child.stdout = new EventEmitter(); child.stdout.setEncoding = () => {}
+        child.stderr = new EventEmitter(); child.stderr.setEncoding = () => {}
+        setTimeout(() => { child.stderr.emit('data', 'Design backend unavailable\n'); child.emit('close', 1) }, 5)
+        return child
+      },
+    })
+    assert.equal(revoked.status, 'rejected')
+    const codexRevoked = await verifyCodexAfterRevokeAsync(config, {
+      tempDir: directory,
+      env: { PATH: directory },
+      lookup: () => null,
+    })
+    assert.equal(codexRevoked.status, 'missing_environment')
   } finally {
     rmSync(directory, { recursive: true, force: true })
   }

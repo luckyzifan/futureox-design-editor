@@ -3,7 +3,7 @@
 // running packaged editor. This is not a model conversation: read, edit,
 // screenshot and undo use only the client transport (Claude reports the
 // connection health check; Kimi's bundled fastmcp client calls the tools).
-import { spawnSync as defaultSpawnSync } from 'node:child_process'
+import { spawn as defaultSpawn, spawnSync as defaultSpawnSync } from 'node:child_process'
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -81,17 +81,52 @@ function run(spawnSync, command, args, options) {
   })
 }
 
-function claudeReport({ spawnSync, lookup, config, tempDir, env, token }) {
-  const command = lookup('claude', env)
-  if (!command) {
-    return { id: 'claude-code', title: 'Claude Code', status: 'missing_environment', evidence: 'command not on PATH', steps: LIVE_STEPS.map(id => step(id, 'not_run', 'client is not installed')) }
-  }
-  const directory = path.join(tempDir, 'live-claude-code')
-  const configPath = path.join(directory, '.claude.json')
-  writePrivateJson(configPath, claudeConfig(config))
-  const result = run(spawnSync, command, ['mcp', 'get', 'futureox_design'], {
-    env: { ...env, CLAUDE_CONFIG_DIR: directory },
+// Asynchronous child runner for Playwright-hosted Electron sessions. Blocking
+// the Playwright event loop with spawnSync prevents Target.attachedToTarget
+// from unpausing newly spawned renderer Web Workers during preview.capture.
+function runAsync(spawn, command, args, options = {}) {
+  const timeout = options.timeout ?? 120000
+  const maxBuffer = options.maxBuffer ?? 8 * 1024 * 1024
+  return new Promise(resolve => {
+    let stdout = '', stderr = '', stdoutBytes = 0, stderrBytes = 0, settled = false
+    const finish = result => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(result)
+    }
+    let child
+    try {
+      child = spawn(command, args, {
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        ...(options.env ? { env: options.env } : {}),
+        ...(options.cwd ? { cwd: options.cwd } : {}),
+      })
+    } catch (error) {
+      finish({ status: 1, stdout: '', stderr: error?.message || String(error) })
+      return
+    }
+    const timer = setTimeout(() => {
+      try { child.kill('SIGKILL') } catch {}
+      finish({ status: null, stdout, stderr: `${stderr}\ntimed out after ${timeout}ms` })
+    }, timeout)
+    child.stdout?.setEncoding('utf8')
+    child.stderr?.setEncoding('utf8')
+    child.stdout?.on('data', chunk => {
+      stdoutBytes += Buffer.byteLength(chunk)
+      if (stdoutBytes <= maxBuffer) stdout += chunk
+    })
+    child.stderr?.on('data', chunk => {
+      stderrBytes += Buffer.byteLength(chunk)
+      if (stderrBytes <= maxBuffer) stderr += chunk
+    })
+    child.on('error', error => finish({ status: 1, stdout, stderr: `${stderr}${error?.message || String(error)}` }))
+    child.on('close', status => finish({ status, stdout, stderr }))
   })
+}
+
+function formatClaudeResult(result, token) {
   const output = `${result.stdout ?? ''}${result.stderr ?? ''}`
   const connected = result.status === 0 && parseClaudeConnection(output)
   return {
@@ -104,6 +139,63 @@ function claudeReport({ spawnSync, lookup, config, tempDir, env, token }) {
     steps: [
       step('handshake', connected ? 'passed' : 'failed'),
       ...LIVE_STEPS.slice(1).map(id => step(id, 'not_run', 'Claude Code health check does not expose a model-free tool call; the packaged stdio adapter actions are recorded by the GUI harness')),
+    ],
+  }
+}
+
+function claudeReport({ spawnSync, lookup, config, tempDir, env, token }) {
+  const command = lookup('claude', env)
+  if (!command) {
+    return { id: 'claude-code', title: 'Claude Code', status: 'missing_environment', evidence: 'command not on PATH', steps: LIVE_STEPS.map(id => step(id, 'not_run', 'client is not installed')) }
+  }
+  const directory = path.join(tempDir, 'live-claude-code')
+  const configPath = path.join(directory, '.claude.json')
+  writePrivateJson(configPath, claudeConfig(config))
+  const result = run(spawnSync, command, ['mcp', 'get', 'futureox_design'], {
+    env: { ...env, CLAUDE_CONFIG_DIR: directory },
+  })
+  return formatClaudeResult(result, token)
+}
+
+async function claudeReportAsync({ spawn, lookup, config, tempDir, env, token }) {
+  const command = lookup('claude', env)
+  if (!command) {
+    return { id: 'claude-code', title: 'Claude Code', status: 'missing_environment', evidence: 'command not on PATH', steps: LIVE_STEPS.map(id => step(id, 'not_run', 'client is not installed')) }
+  }
+  const directory = path.join(tempDir, 'live-claude-code')
+  const configPath = path.join(directory, '.claude.json')
+  writePrivateJson(configPath, claudeConfig(config))
+  const result = await runAsync(spawn, command, ['mcp', 'get', 'futureox_design'], {
+    env: { ...env, CLAUDE_CONFIG_DIR: directory },
+  })
+  return formatClaudeResult(result, token)
+}
+
+function formatKimiActions(tools, actions, token) {
+  let summary = null
+  try { summary = JSON.parse(String(actions.stdout ?? '').trim().split('\n').at(-1)) } catch { summary = null }
+  const actionOutput = cleanOutput(String(actions.stderr || actions.stdout || '').trim().split('\n').slice(-12).join('\n'), token)
+  const actionSteps = ['read', 'edit', 'screenshot', 'undo'].map(id => {
+    const value = summary?.[id]
+    const status = value === true ? 'passed' : value === false ? 'failed' : (summary ? 'not_run' : 'failed')
+    return step(
+      id,
+      status,
+      status === 'passed' ? 'called through the Kimi CLI bundled fastmcp client' : status === 'failed' ? actionOutput : 'not reached',
+    )
+  })
+  return {
+    id: 'kimi-cli-1',
+    title: 'Kimi CLI 1.x',
+    status: actionSteps.every(item => item.status === 'passed') ? 'tools_passed' : 'transport_passed',
+    evidence: summary
+      ? `kimi mcp test listed ${tools} tools`
+      : 'kimi mcp test listed tools, but the bundled fastmcp client actions did not report a summary',
+    tools,
+    steps: [
+      step('handshake', 'passed', `kimi mcp test listed ${tools} tools`),
+      ...actionSteps,
+      step('revoke_rejects_old_resource', 'not_run', 'requires a client session held across revocation; the packaged GUI session records the resource check'),
     ],
   }
 }
@@ -132,32 +224,34 @@ function kimiReport({ spawnSync, lookup, config, tempDir, env, token }) {
   const actions = python
     ? run(spawnSync, python, [actionsFixture, configPath], { env })
     : { status: 1, stdout: '', stderr: 'could not resolve the Kimi CLI Python interpreter' }
-  let summary = null
-  try { summary = JSON.parse(String(actions.stdout ?? '').trim().split('\n').at(-1)) } catch { summary = null }
-  const actionOutput = cleanOutput(String(actions.stderr || actions.stdout || '').trim().split('\n').slice(-12).join('\n'), token)
-  const actionSteps = ['read', 'edit', 'screenshot', 'undo'].map(id => {
-    const value = summary?.[id]
-    const status = value === true ? 'passed' : value === false ? 'failed' : (summary ? 'not_run' : 'failed')
-    return step(
-      id,
-      status,
-      status === 'passed' ? 'called through the Kimi CLI bundled fastmcp client' : status === 'failed' ? actionOutput : 'not reached',
-    )
-  })
-  return {
-    id: 'kimi-cli-1',
-    title: 'Kimi CLI 1.x',
-    status: actionSteps.every(item => item.status === 'passed') ? 'tools_passed' : 'transport_passed',
-    evidence: summary
-      ? `kimi mcp test listed ${tools} tools`
-      : 'kimi mcp test listed tools, but the bundled fastmcp client actions did not report a summary',
-    tools,
-    steps: [
-      step('handshake', 'passed', `kimi mcp test listed ${tools} tools`),
-      ...actionSteps,
-      step('revoke_rejects_old_resource', 'not_run', 'requires a client session held across revocation; the packaged GUI session records the resource check'),
-    ],
+  return formatKimiActions(tools, actions, token)
+}
+
+async function kimiReportAsync({ spawn, lookup, config, tempDir, env, token }) {
+  const command = lookup('kimi-cli', env) ?? lookup('kimi', env)
+  if (!command) {
+    return { id: 'kimi-cli-1', title: 'Kimi CLI 1.x', status: 'missing_environment', evidence: 'command not on PATH', steps: LIVE_STEPS.map(id => step(id, 'not_run', 'client is not installed')) }
   }
+  const share = path.join(tempDir, 'live-kimi-cli')
+  const configPath = path.join(share, 'mcp.json')
+  writePrivateJson(configPath, kimiConfig(config))
+  const result = await runAsync(spawn, command, ['mcp', 'test', 'futureox_design'], { env: { ...env, KIMI_SHARE_DIR: share } })
+  const output = `${result.stdout ?? ''}${result.stderr ?? ''}`
+  const tools = result.status === 0 ? parseKimiToolCount(output) : null
+  if (tools === null) {
+    return {
+      id: 'kimi-cli-1',
+      title: 'Kimi CLI 1.x',
+      status: 'failed',
+      evidence: cleanOutput(output, token).trim().split('\n').slice(0, 4).join('\n') || `exit ${result.status}`,
+      steps: LIVE_STEPS.map((id, index) => step(id, index === 0 ? 'failed' : 'not_run', 'kimi mcp test did not list tools')),
+    }
+  }
+  const python = interpreterFromLauncher(command)
+  const actions = python
+    ? await runAsync(spawn, python, [actionsFixture, configPath], { env })
+    : { status: 1, stdout: '', stderr: 'could not resolve the Kimi CLI Python interpreter' }
+  return formatKimiActions(tools, actions, token)
 }
 
 function tomlBasic(value) {
@@ -203,18 +297,7 @@ function parseCodexHelper(stdout) {
   try { return JSON.parse(line) } catch { return null }
 }
 
-function codexReport({ spawnSync, lookup, config, tempDir, env, token }) {
-  const command = lookup('codex', env)
-  if (!command) {
-    return { id: 'codex', title: 'Codex', status: 'missing_environment', evidence: 'command not on PATH', steps: LIVE_STEPS.map(id => step(id, 'not_run', 'client is not installed')) }
-  }
-  const home = path.join(tempDir, 'live-codex')
-  mkdirSync(home, { recursive: true, mode: 0o700 })
-  writeFileSync(path.join(home, 'config.toml'), codexConfigToml(config), { mode: 0o600 })
-  const result = run(spawnSync, process.execPath, [codexHelper, '--home', home, '--codex', command], {
-    env: codexChildEnv(env, home),
-    timeout: 180000,
-  })
+function formatCodexResult(result, token) {
   const summary = result.status === 0 ? parseCodexHelper(result.stdout) : null
   const output = cleanOutput(`${result.stdout ?? ''}${result.stderr ?? ''}`, token)
   if (!summary?.connected) {
@@ -249,6 +332,36 @@ function codexReport({ spawnSync, lookup, config, tempDir, env, token }) {
   }
 }
 
+function codexReport({ spawnSync, lookup, config, tempDir, env, token }) {
+  const command = lookup('codex', env)
+  if (!command) {
+    return { id: 'codex', title: 'Codex', status: 'missing_environment', evidence: 'command not on PATH', steps: LIVE_STEPS.map(id => step(id, 'not_run', 'client is not installed')) }
+  }
+  const home = path.join(tempDir, 'live-codex')
+  mkdirSync(home, { recursive: true, mode: 0o700 })
+  writeFileSync(path.join(home, 'config.toml'), codexConfigToml(config), { mode: 0o600 })
+  const result = run(spawnSync, process.execPath, [codexHelper, '--home', home, '--codex', command], {
+    env: codexChildEnv(env, home),
+    timeout: 180000,
+  })
+  return formatCodexResult(result, token)
+}
+
+async function codexReportAsync({ spawn, lookup, config, tempDir, env, token }) {
+  const command = lookup('codex', env)
+  if (!command) {
+    return { id: 'codex', title: 'Codex', status: 'missing_environment', evidence: 'command not on PATH', steps: LIVE_STEPS.map(id => step(id, 'not_run', 'client is not installed')) }
+  }
+  const home = path.join(tempDir, 'live-codex')
+  mkdirSync(home, { recursive: true, mode: 0o700 })
+  writeFileSync(path.join(home, 'config.toml'), codexConfigToml(config), { mode: 0o600 })
+  const result = await runAsync(spawn, process.execPath, [codexHelper, '--home', home, '--codex', command], {
+    env: codexChildEnv(env, home),
+    timeout: 180000,
+  })
+  return formatCodexResult(result, token)
+}
+
 export function runLiveExternalClients(config, { tempDir, env = process.env, spawnSync = defaultSpawnSync, lookup = commandPath, token } = {}) {
   if (!config?.command || !Array.isArray(config.args)) throw new Error('A packaged stdio config is required')
   if (!tempDir) throw new Error('A private temporary directory is required')
@@ -264,6 +377,30 @@ export function runLiveExternalClients(config, { tempDir, env = process.env, spa
   return { clients }
 }
 
+export async function runLiveExternalClientsAsync(config, { tempDir, env = process.env, spawn = defaultSpawn, lookup = commandPath, token } = {}) {
+  if (!config?.command || !Array.isArray(config.args)) throw new Error('A packaged stdio config is required')
+  if (!tempDir) throw new Error('A private temporary directory is required')
+  const secret = token ?? config.env?.FUTUREOX_DESIGN_BRIDGE_TOKEN
+  const clients = [
+    await claudeReportAsync({ spawn, lookup, config, tempDir, env, token: secret }),
+    await kimiReportAsync({ spawn, lookup, config, tempDir, env, token: secret }),
+    await codexReportAsync({ spawn, lookup, config, tempDir, env, token: secret }),
+  ]
+  if (JSON.stringify(clients).includes('FUTUREOX_DESIGN_BRIDGE_TOKEN') || (secret && JSON.stringify(clients).includes(secret))) {
+    throw new Error('Live client report included a credential')
+  }
+  return { clients }
+}
+
+function formatOldConfigAfterRevoke(result, secret) {
+  const output = cleanOutput(`${result.stdout ?? ''}${result.stderr ?? ''}`, secret)
+  const accepted = result.status === 0 && parseKimiToolCount(output) !== null
+  return {
+    status: accepted ? 'accepted' : 'rejected',
+    evidence: accepted ? 'the revoked config still listed tools' : output.trim().split('\n').slice(0, 4).join('\n') || `exit ${result.status}`,
+  }
+}
+
 export function verifyOldConfigAfterRevoke(config, { tempDir, env = process.env, spawnSync = defaultSpawnSync, lookup = commandPath, token } = {}) {
   const secret = token ?? config.env?.FUTUREOX_DESIGN_BRIDGE_TOKEN
   const command = lookup('kimi-cli', env) ?? lookup('kimi', env)
@@ -271,11 +408,28 @@ export function verifyOldConfigAfterRevoke(config, { tempDir, env = process.env,
   const share = path.join(tempDir, 'revoked-kimi-cli')
   writePrivateJson(path.join(share, 'mcp.json'), kimiConfig(config))
   const result = run(spawnSync, command, ['mcp', 'test', 'futureox_design'], { env: { ...env, KIMI_SHARE_DIR: share } })
+  return formatOldConfigAfterRevoke(result, secret)
+}
+
+export async function verifyOldConfigAfterRevokeAsync(config, { tempDir, env = process.env, spawn = defaultSpawn, lookup = commandPath, token } = {}) {
+  const secret = token ?? config.env?.FUTUREOX_DESIGN_BRIDGE_TOKEN
+  const command = lookup('kimi-cli', env) ?? lookup('kimi', env)
+  if (!command) return { status: 'missing_environment', evidence: 'Kimi CLI is not installed' }
+  const share = path.join(tempDir, 'revoked-kimi-cli')
+  writePrivateJson(path.join(share, 'mcp.json'), kimiConfig(config))
+  const result = await runAsync(spawn, command, ['mcp', 'test', 'futureox_design'], { env: { ...env, KIMI_SHARE_DIR: share } })
+  return formatOldConfigAfterRevoke(result, secret)
+}
+
+function formatCodexAfterRevoke(result, secret) {
+  const summary = parseCodexHelper(result.stdout)
   const output = cleanOutput(`${result.stdout ?? ''}${result.stderr ?? ''}`, secret)
-  const accepted = result.status === 0 && parseKimiToolCount(output) !== null
+  if (!summary || typeof summary.accepted !== 'boolean') {
+    return { status: 'failed', evidence: output.trim().split('\n').slice(0, 4).join('\n') || `exit ${result.status}` }
+  }
   return {
-    status: accepted ? 'accepted' : 'rejected',
-    evidence: accepted ? 'the revoked config still listed tools' : output.trim().split('\n').slice(0, 4).join('\n') || `exit ${result.status}`,
+    status: summary.accepted ? 'accepted' : 'rejected',
+    evidence: summary.evidence || (summary.accepted ? 'the revoked config still read the document' : 'the revoked config was rejected'),
   }
 }
 
@@ -290,13 +444,19 @@ export function verifyCodexAfterRevoke(config, { tempDir, env = process.env, spa
     env: codexChildEnv(env, home),
     timeout: 180000,
   })
-  const summary = parseCodexHelper(result.stdout)
-  const output = cleanOutput(`${result.stdout ?? ''}${result.stderr ?? ''}`, secret)
-  if (!summary || typeof summary.accepted !== 'boolean') {
-    return { status: 'failed', evidence: output.trim().split('\n').slice(0, 4).join('\n') || `exit ${result.status}` }
-  }
-  return {
-    status: summary.accepted ? 'accepted' : 'rejected',
-    evidence: summary.evidence || (summary.accepted ? 'the revoked config still read the document' : 'the revoked config was rejected'),
-  }
+  return formatCodexAfterRevoke(result, secret)
+}
+
+export async function verifyCodexAfterRevokeAsync(config, { tempDir, env = process.env, spawn = defaultSpawn, lookup = commandPath, token } = {}) {
+  const secret = token ?? config.env?.FUTUREOX_DESIGN_BRIDGE_TOKEN
+  const command = lookup('codex', env)
+  if (!command) return { status: 'missing_environment', evidence: 'Codex is not installed' }
+  const home = path.join(tempDir, 'revoked-codex')
+  mkdirSync(home, { recursive: true, mode: 0o700 })
+  writeFileSync(path.join(home, 'config.toml'), codexConfigToml(config), { mode: 0o600 })
+  const result = await runAsync(spawn, process.execPath, [codexHelper, '--home', home, '--codex', command, '--revoke-check'], {
+    env: codexChildEnv(env, home),
+    timeout: 180000,
+  })
+  return formatCodexAfterRevoke(result, secret)
 }

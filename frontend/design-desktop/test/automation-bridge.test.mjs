@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { randomUUID } from 'node:crypto'
-import { LocalAutomationBridge, registerAutomationBridge } from '../src/automation-bridge.mjs'
+import { CAPTURE_EXPORT_TIMEOUT_MS, LocalAutomationBridge, REQUEST_TIMEOUT_MS, registerAutomationBridge } from '../src/automation-bridge.mjs'
 import { APP_URL, assertSender } from '../src/security.mjs'
 
 // Parser/security tests deliberately use an in-memory byte stream. Real socket
@@ -237,4 +237,51 @@ test('large importCopy is standalone workspace-granted input only; it does not e
   assert.equal(batch.error.code, 'FRAME_TOO_LARGE'); assert.equal(imports, 1)
   f.state.grants = { workspace: 'read' }
   assert.equal((await f.send('execute', { ...request(), method: 'workspace.importCopy', expectedRevision: 7, params: {} })).error.code, 'PERMISSION_DENIED')
+})
+
+test('capture and export requests receive an extended 60s timeout while ordinary queries stay fast and bounded', async t => {
+  assert.equal(REQUEST_TIMEOUT_MS, 15_000)
+  assert.equal(CAPTURE_EXPORT_TIMEOUT_MS, 60_000)
+  const defaults = fixture(t)
+  defaults.state.editor.methods.push(
+    { name: 'preview.capture', description: 'Preview', inputSchema: {}, mutates: false },
+    { name: 'raster.export', description: 'Raster', inputSchema: {}, mutates: false },
+    { name: 'vector.exportArtifact', description: 'Vector', inputSchema: {}, mutates: false },
+  )
+  await defaults.auth()
+  const t0 = Date.now()
+  assert.equal((await defaults.send('execute', request('document.get'))).result.ok, true)
+  const ordinaryBudget = defaults.calls.at(-1).deadline - t0
+  assert.ok(ordinaryBudget >= 14_000 && ordinaryBudget <= 20_000, `ordinary budget=${ordinaryBudget}`)
+  for (const method of ['preview.capture', 'raster.export', 'vector.exportArtifact']) {
+    const started = Date.now()
+    assert.equal((await defaults.send('execute', { ...request(), method })).result.ok, true)
+    const captureBudget = defaults.calls.at(-1).deadline - started
+    assert.ok(captureBudget >= 59_000 && captureBudget <= 65_000, `${method} budget=${captureBudget}`)
+  }
+
+  const timed = fixture(t, {
+    timeoutMs: 25,
+    captureTimeoutMs: 140,
+    dispatch: async (payload, signal) => {
+      if (payload.kind === 'capabilities') return caps
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(resolve, 60)
+        signal.addEventListener('abort', () => { clearTimeout(timer); reject(signal.reason) }, { once: true })
+      })
+      return { ok: true, result: { method: payload.request.method } }
+    },
+  })
+  timed.state.editor.methods.push(
+    { name: 'preview.capture', description: 'Preview', inputSchema: {}, mutates: false },
+    { name: 'document.export', description: 'Export', inputSchema: {}, mutates: false },
+  )
+  await timed.auth()
+  assert.equal((await timed.send('execute', request('document.get'))).error.code, 'TIMEOUT')
+  const captured = await timed.send('execute', { ...request(), method: 'preview.capture' })
+  assert.equal(captured.result.ok, true)
+  assert.equal(captured.result.result.method, 'preview.capture')
+  const exported = await timed.send('execute', { ...request(), method: 'document.export' })
+  assert.equal(exported.result.ok, true)
+  assert.equal(exported.result.result.method, 'document.export')
 })
