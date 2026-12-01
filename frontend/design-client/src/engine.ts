@@ -559,7 +559,7 @@ export class Editor {
   }
   /** Only accepted commit publications opt into this notification-error channel.
    * Public set and all failures before the listener loop retain throwing behavior. */
-  private setState(patch: Partial<EditorState>, onSubscriberError?: (error: unknown) => void) {
+  private setState(patch: Partial<EditorState>, onSubscriberError?: (error: unknown) => void, cameraCommand = false) {
     let propertyNavigationCurrent: (() => boolean) | undefined
     if (this.propertyPreview && !this.propertyPreviewWrite) {
       if (patch.doc && patch.doc !== this.state.doc) {
@@ -669,6 +669,7 @@ export class Editor {
     if (next.doc !== this.state.doc || next.version !== this.state.version)
       forgetPreparedDocumentEncoding(this.state.doc)
     this.state = next
+    if (patch.view !== undefined) this.commandView = cameraCommand ? next.view : undefined
     const nextScope = this.currentPageViewsScope(next.doc.id)
     if (nextScope !== this.pageViewsScope) {
       this.pageViews.clear()
@@ -715,6 +716,16 @@ export class Editor {
   // silently rolled back. That is why the pending state lives on the editor
   // instead of one component.
   private pendingView: EditorState['view'] | null = null
+  private commandView?: EditorState['view']
+
+  /** Fit, typed zoom and zoom shortcuts publish a complete camera target. */
+  setViewFromCommand(view: EditorState['view']) {
+    this.setState({ view }, undefined, true)
+  }
+
+  isCommandView(view: EditorState['view']) {
+    return this.commandView === view
+  }
   private pendingFrame: number | null = null
   private temporaryZoom: { view: View; session: number } | null = null
   beginTemporaryZoom(anchor: Point) {

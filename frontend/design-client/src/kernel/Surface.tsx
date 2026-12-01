@@ -64,6 +64,8 @@ export type PresentedFrame = ExactPresentation & {
 export type SurfaceProps = {
   /** Opaque Canvas identity for opt-in numeric input diagnostics only. */
   navigationInputOwner?: object
+  /** An explicit zoom or Fit command already supplies the final target. */
+  commandCamera?: boolean
   /** Explicit hand/space/middle-button pan ownership; never object editing. */
   panGestureActive?: boolean
   livePanCamera?: Pick<import('../engine').Editor, 'effectiveView' | 'subscribeCamera'>

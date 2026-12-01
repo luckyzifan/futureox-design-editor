@@ -514,6 +514,21 @@ export function ProgressiveSurfaceImpl(
         (previewDevice.current.client !== frame.client || previewDevice.current.key !== frame.deviceKey)) return new Set<PaintedTile>()
     return visibleCompositeContributors(frame, frame, tileRef.current, ready.current)
   }).current
+  const trimTileHistory = useRef((budget: number, document: SurfaceProps['document'], pinned: ReadonlySet<string>) => {
+    if (estimatedTileResidencyBytes(tileRef.current.values()) <= budget) return
+    const used = compositeCacheUse()
+    if (used.size) tileRef.current = touchCompositeContributors(tileRef.current, used)
+    const ledger = new TileResidencyLedger(tileRef.current.values())
+    const evicted = new Set<string>()
+    for (const [key, tile] of tileRef.current) {
+      if (ledger.bytes <= budget) break
+      if (pinned.has(key) || coverageRetention.current.has(key) || used.has(tile)) continue
+      if (tile.overview && tile.document === document) continue
+      evicted.add(key)
+      ledger.remove(tile)
+    }
+    if (evicted.size) dropTiles(key => evicted.has(key))
+  }).current
   /** Active viewport-distance/frame-budget fill scheduler (tile-scheduler).
    * Replaced per render request; cancelled when the plan is superseded. */
   const activeFill = useRef<TileFillScheduler | null>(null)
@@ -575,18 +590,7 @@ export function ProgressiveSurfaceImpl(
           progressiveNativeRepair && filteredContent && !cameraDependent && !props.animation)
           ? { view: plan.view, width: plan.width, height: plan.height, dpr: plan.dpr } : undefined,
       }, budget)
-      const used = estimatedTileResidencyBytes(tileRef.current.values()) > budget ? compositeCacheUse() : new Set<PaintedTile>()
-      if (used.size) tileRef.current = touchCompositeContributors(tileRef.current, used)
-      const ledger = new TileResidencyLedger(tileRef.current.values())
-      const evicted = new Set<string>()
-      for (const [key, tile] of tileRef.current) {
-        if (ledger.bytes <= budget) break
-        if (plan.ids.has(key) || coverageRetention.current.has(key) || used.has(tile)) continue
-        if (tile.overview && tile.document === doc) continue
-        evicted.add(key)
-        ledger.remove(tile)
-      }
-      if (evicted.size) dropTiles(key => evicted.has(key))
+      trimTileHistory(budget, doc, plan.ids)
     }
   }
   const incompleteFillRetry = useRef<string | undefined>(undefined)
@@ -650,7 +654,8 @@ export function ProgressiveSurfaceImpl(
   const navigationEnabled = singleCanvas && !props.paused && props.visible !== false &&
     !sharpNavigation && !gestureHeadroom && !nativeVisibleTiles && !props.interaction?.active && !props.grid && !props.checkerboard && !props.pixelPreview && !hdrCompositing
   const settleAtMaximumZoom = navigationEnabled && residentDisplay && progressiveNativeRepair && filteredContent && !cameraDependent
-  const navigationGesture = useNavigationZoom(view, identity, navigationEnabled,
+  const commandCamera = props.commandCamera && !props.panGestureActive && !props.paused
+  const navigationGesture = useNavigationZoom(view, identity, navigationEnabled && !commandCamera,
     residentDisplay && filteredContent, props.panGestureActive === true, nativeNavigation,
     {
       adaptiveQuiet: import.meta.env.VITE_DESIGN_NAVIGATION_ADAPTIVE_QUIET!=='0' && residentDisplay &&
@@ -661,10 +666,10 @@ export function ProgressiveSurfaceImpl(
   // activity signals must not restart its exact fill after it has begun.
   const settledMaximum = settleAtMaximumZoom && view.zoom === MAX_CANVAS_ZOOM &&
     !navigationGesture.active && !navigationGesture.suspended && !props.panGestureActive
-  const frameZooming=useZoomActivity(view.zoom,identity) && !settledMaximum
+  const frameZooming=useZoomActivity(view.zoom,identity) && !settledMaximum && !commandCamera
   const sharpZooming=useSharpZoomActivity(sharpNavigation?view.zoom:1,sharpNavigation?identity:'sharp-disabled')
-  const zooming=sharpNavigation?sharpZooming:frameZooming
-  const cameraMoving = useCameraActivity(view, identity) && !settledMaximum
+  const zooming=sharpNavigation?sharpZooming&&!commandCamera:frameZooming
+  const cameraMoving = useCameraActivity(view, identity) && !settledMaximum && !commandCamera
   const motionPreview=!sharpNavigation&&!gestureHeadroom&&!nativeVisibleTiles&&residentDisplay&&zooming&&!props.interaction?.active&&!props.grid&&!props.checkerboard&&!props.pixelPreview&&
     import.meta.env.VITE_DESIGN_VIEWPORT_PREVIEW!=='0'
   const lastIdentity = useRef(identity)
@@ -723,7 +728,8 @@ export function ProgressiveSurfaceImpl(
   const navigationZoom = nativeReturnReady ? { ...navigationGesture, active: false, sample: undefined } : navigationGesture
   const latestNavigationZoom = useRef(navigationZoom)
   latestNavigationZoom.current = navigationZoom
-  const stableDensity = useRasterDensity(detailLevel, identity)
+  const debouncedDensity = useRasterDensity(detailLevel, identity)
+  const stableDensity = commandCamera ? detailLevel : debouncedDensity
   // Camera motion starts useful raster work now. During zoom, a small density
   // headroom keeps completed work sharp across adjacent input frames. The
   // exact requested density replaces it once the camera settles.
@@ -2953,6 +2959,24 @@ focus?: SurfaceProps['overview'],
     props.progressiveBlurRepair,
     props.progressiveBlurWarm,
   ])
+  useEffect(() => {
+    if (!residentDisplay || !complete || !displayed || hdrCompositing || navigationZoom.suspended ||
+        cameraMoving || props.panGestureActive || props.interaction?.active || props.interactionPreview ||
+        props.animation || props.paused || props.visible === false) return
+    const token = navigation.current
+    const timer = setTimeout(() => {
+      const current = latestContext.current
+      if (navigation.current !== token || heldDisplay.current !== displayed || current.document !== doc ||
+          current.panGestureActive || current.interaction?.active || current.interactionPreview ||
+          current.animation || current.paused || current.visible === false) return
+      // Leave room for a replacement frame and for the cached wide view.
+      // Standby history can use the rest of the steady budget during input.
+      trimTileHistory(Math.floor(displayBudget / 2), doc, new Set([...displayed.ids, ...protectedKeys.current]))
+    }, 1000)
+    return () => clearTimeout(timer)
+  }, [residentDisplay, complete, displayed, hdrCompositing, navigationZoom.suspended, cameraMoving,
+    props.panGestureActive, props.interaction?.active, props.interactionPreview, props.animation, props.paused, props.visible,
+    tiles, displayBudget, doc, trimTileHistory])
   // Cached canvases stay mounted offscreen, so a revisit does not repaint pixels.
   const activeResidents = [...new Set([...tiles.values(), ...(displayed?.residents.values() || [])])]
   const inactiveResidents = pageOwner.current.document === doc && pageOwner.current.scope === pageScope
@@ -3628,6 +3652,7 @@ export const ProgressiveSurface = memo(ProgressiveSurfaceImpl, (prev, next) =>
   prev.onFallback === next.onFallback &&
   prev.onRenderFailure === next.onRenderFailure &&
   prev.navigationInputOwner === next.navigationInputOwner &&
+  prev.commandCamera === next.commandCamera &&
   prev.panGestureActive === next.panGestureActive &&
   prev.livePanCamera === next.livePanCamera &&
   (prev.requestedView || prev.view).x === (next.requestedView || next.view).x &&

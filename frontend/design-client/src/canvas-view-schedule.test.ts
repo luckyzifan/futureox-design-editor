@@ -42,6 +42,22 @@ function slide(projection: CameraReprojection, backing: { view: CanvasCamera; wi
   for (const camera of cameras) projection.update(backing as never, camera, 100, 80, true, bounds)
 }
 
+test('a final command camera supersedes queued wheel input and expires on the next gesture', () => {
+  const { editor, frames } = harness()
+  editor.setViewCoalesced({ x: 20, y: 0, zoom: .5 })
+  editor.setViewFromCommand({ x: 40, y: 50, zoom: 32 })
+  const command = editor.state.view
+  expect(editor.isCommandView(command)).toBe(true)
+  expect(frames.size).toBe(0)
+  editor.set({ message: 'Ready' })
+  expect(editor.isCommandView(editor.state.view)).toBe(true)
+  editor.setViewCoalesced({ x: 25, y: 30, zoom: 8 })
+  editor.flushPendingView()
+  expect(editor.isCommandView(editor.state.view)).toBe(false)
+  expect(editor.state.view.zoom).toBe(8)
+  editor.dispose()
+})
+
 test('folding a pan into a parked shrink leaves the retained picture fixed', () => {
   const { editor, canvas, projection, backing, bounds } = harness()
   const shrunk = { x: 25, y: 20, zoom: 0.5 }

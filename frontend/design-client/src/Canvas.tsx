@@ -4447,6 +4447,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         if(complete||nativeSource?.materialKeys&&frame.ids.length&&(!frame.preview||frame.previewGaps))onSourcePresented?.(frame.view)
       }}/>:<KernelSurface
         navigationInputOwner={editor}
+        commandCamera={editor.isCommandView(state.view)}
         panGestureActive={panning}
         livePanCamera={import.meta.env.VITE_DESIGN_LIVE_RESIDENT_PAN === '1' ? editor : undefined}
         overlay={overlay}
