@@ -13,22 +13,27 @@ import { blank, type DesignDocument } from '../src/model'
 const sha256 = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex')
 const wasm = readFileSync(new URL('../public/kernel/design_kernel_bg.wasm', import.meta.url))
 await initializePicking({ wasm, font: readFileSync(new URL('../public/fonts/NotoSansSC.ttf', import.meta.url)) })
+const batchControls = process.argv.includes('--batch-controls')
 
 function measure(editor: Editor, expectedTasks: number) {
   const { doc, page, version } = editor.snapshot()
   const input = { scope: 'document' as const, pageId: page, revision: version }
-  function run() {
+  const batchSize = batchControls && (immutableDocument(doc) || expectedTasks === 1) ? 128 : 1
+  const warmups = batchSize === 1 ? 3 : batchSize
+  const sampleCount = batchSize === 1 ? 15 : 33
+  function run(repeats = 1) {
     const start = performance.now()
-    const plan = planAllAssets(doc, input)
-    return { ms: performance.now() - start, plan }
+    let plan = planAllAssets(doc, input)
+    for (let i = 1; i < repeats; i++) plan = planAllAssets(doc, input)
+    return { ms: (performance.now() - start) / repeats, plan }
   }
   const first = run()
   assert.equal(first.plan.tasks.length, expectedTasks)
   const hash = sha256(JSON.stringify(first.plan))
-  for (let i = 0; i < 3; i++) run()
+  run(warmups)
   const samples = []
-  for (let i = 0; i < 15; i++) {
-    const { ms, plan } = run()
+  for (let i = 0; i < sampleCount; i++) {
+    const { ms, plan } = run(batchSize)
     assert.equal(sha256(JSON.stringify(plan)), hash)
     samples.push(ms)
   }
@@ -36,7 +41,8 @@ function measure(editor: Editor, expectedTasks: number) {
   return {
     tasks: expectedTasks, executable: first.plan.tasks.filter(task => task.executable).length,
     planSha256: hash, immutable: immutableDocument(doc), firstMs: first.ms,
-    p50Ms: samples[7], p95Ms: samples[14],
+    warmups, samples: sampleCount, batchSize, p50Ms: samples[Math.floor(sampleCount / 2)],
+    p95Ms: samples[Math.ceil(sampleCount * 0.95) - 1],
   }
 }
 
@@ -73,4 +79,4 @@ for (const { path, tasks, singlePresetControl } of fixtures) {
     editor.dispose()
   }
 }
-console.log(JSON.stringify({ wasmSha256: sha256(wasm), warmups: 3, samples: 15, results }, null, 2))
+console.log(JSON.stringify({ wasmSha256: sha256(wasm), results }, null, 2))
