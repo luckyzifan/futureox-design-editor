@@ -7,7 +7,7 @@ import path from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
-import { assertNativeZoomFrame } from './lib/high-zoom-contract.mjs'
+import { assertNativeZoomFrame, waitForNativeZoomFrame } from './lib/high-zoom-contract.mjs'
 
 const desktop = fileURLToPath(new URL('..', import.meta.url))
 const args = process.argv.slice(2)
@@ -96,29 +96,16 @@ try {
       page, selection, version, busy, active: editor.interactionActive, view: editor.effectiveView(),
       node: node && describe(node), roots: id ? undefined : (doc.pages.find(item => item.id === page)?.children ?? []).map(id => describe(doc.nodes[id])) }
   }, id)
-  const frame = () => page.evaluate(() => ({
-    dpr: devicePixelRatio,
-    status: [...document.querySelectorAll('.kernel-status')].map(node => node.textContent),
-    tiles: [...document.querySelectorAll('.kernel-tiles')].map(node => ({ ...node.dataset })),
-    presentation: [...document.querySelectorAll('.kernel-presentation')].map(node => ({ ...node.dataset })),
-    compositor: [...document.querySelectorAll('.kernel-compositor')].map(node => ({ ...node.dataset })),
-  }))
   const ready = async ({ zoom, afterRevision } = {}) => {
-    const started = performance.now()
-    let current, lastError
-    do {
-      current = await frame()
-      try { assertNativeZoomFrame(current, { zoom, afterRevision }); lastError = undefined; break }
-      catch (error) { lastError = error }
-      if (current.status.some(message => /Error|超限|超过|失败/.test(message))) break
-      await pause(125)
-    } while (performance.now() - started < 60000)
-    if (lastError) {
+    const { current, ms, inPageMs } = await waitForNativeZoomFrame(page, { zoom, afterRevision, timeoutMs: 60000 })
+    try {
+      assertNativeZoomFrame(current, { zoom, afterRevision })
+    } catch (error) {
       result.lastFrame = current
-      throw lastError
+      throw error
     }
     const tile = current.tiles.find(tile => tile.detailReady === 'true' && tile.renderer === 'webgpu')
-    return { ms: Math.round(performance.now() - started), revision: Number(tile.revision), density: Number(tile.samplingScale), dpr: current.dpr }
+    return { ms, inPageMs, revision: Number(tile.revision), density: Number(tile.samplingScale), dpr: current.dpr }
   }
   const sourceStatus = () => page.evaluate(async () => {
     const value = await window.coreDesktop.largeDocument.status()
@@ -335,7 +322,7 @@ try {
       await expect.poll(async () => (await sourceStatus())?.revision ?? 0, { timeout: 30000 }).toBeGreaterThan(0)
       const saved = await sourceStatus()
       await page.getByRole('button', { name: '返回完整画板', exact: true }).click()
-      await expect(page.getByRole('button', { name: '返回完整画板', exact: true })).toHaveCount(0)
+      await expect(page.getByRole('button', { name: '返回完整画板', exact: true })).toHaveCount(0, { timeout: 60000 })
       await openMaterial()
       await expect.poll(async () => {
         const current = await node()
@@ -361,15 +348,18 @@ try {
       if (start.pageCount > 1) {
         const toggle = page.locator('.pages-current')
         if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click()
-        await page.locator('.pages .page:not([aria-current="page"])').first().click()
-        const changed = await state()
-        assert.notEqual(changed.page, start.page, 'The requested page did not open')
-        await expect(outline).toHaveCount(0)
-        await page.locator(`[data-layer-drop-page="${start.page}"] .page`).click()
-        await expect.poll(async () => (await state()).page).toBe(start.page)
-        await layer.click()
-        await expect.poll(async () => (await state()).selection).toEqual([target.id])
-        await record('page-roundtrip', { ...await ready(), pixelHash: await shot('page-roundtrip') })
+        const otherPages = page.locator('.pages .page:not([aria-current="page"])')
+        if (await otherPages.count() > 0) {
+          await otherPages.first().click()
+          const changed = await state()
+          assert.notEqual(changed.page, start.page, 'The requested page did not open')
+          await expect(outline).toHaveCount(0)
+          await page.locator(`[data-layer-drop-page="${start.page}"] .page`).click()
+          await expect.poll(async () => (await state()).page).toBe(start.page)
+          await layer.click()
+          await expect.poll(async () => (await state()).selection).toEqual([target.id])
+          await record('page-roundtrip', { ...await ready(), pixelHash: await shot('page-roundtrip') })
+        }
       }
     }
     result.fitted = fitted

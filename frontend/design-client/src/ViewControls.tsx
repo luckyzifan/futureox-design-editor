@@ -9,7 +9,7 @@ import { zoomAt, zoomStep, MIN_CANVAS_ZOOM, MAX_CANVAS_ZOOM } from './canvas-cam
 import { NumberField } from './fields'
 import { PendingEditContext } from './pending-edit-context'
 import { Check, ChevronRight } from 'lucide-react'
-import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { memo, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 export function ViewControls({
   editor,
   size,
@@ -24,7 +24,8 @@ export function ViewControls({
   fit: (selection?: boolean) => void
 }) {
   const text = useInterfaceText()
-  const s = editor.state
+  const readPanel = editor.panelSnapshot ?? (() => editor.state)
+  const s = useSyncExternalStore(editor.subscribe, readPanel, readPanel)
   const { locale, uiMode, figmaPropertyLabels } = useInterfacePreferences()
   const profile = useShortcutProfile()
   const shortcut = { profile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode }
@@ -278,3 +279,11 @@ export function ViewControls({
     </div>
   )
 }
+export const MemoizedViewControls = memo(ViewControls, (prev, next) =>
+  prev.editor === next.editor &&
+  prev.compact === next.compact &&
+  prev.outlineAvailable === next.outlineAvailable &&
+  prev.fit === next.fit &&
+  prev.size.width === next.size.width &&
+  prev.size.height === next.size.height
+)

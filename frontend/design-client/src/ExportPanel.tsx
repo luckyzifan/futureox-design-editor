@@ -35,7 +35,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
   editor: Editor; onClose: () => void; exportSelectedSketch?:()=>Promise<string|undefined>
   initialTarget?: 'assets' | 'selection-presets'
 }) {
-  const s = useSyncExternalStore(editor.subscribe, editor.snapshot)
+  const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot ?? editor.snapshot)
   const { locale } = useInterfacePreferences()
   const tx = (zh: string, en: string) => locale === 'en' ? en : zh
   const selectionPresets = initialTarget === 'selection-presets'

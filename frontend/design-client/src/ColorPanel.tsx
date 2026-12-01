@@ -21,7 +21,7 @@ export function ColorPanel({
   exports: ExportOwner
 }) {
   const { tr, locale } = useProfessionalDialogText()
-  const s = useSyncExternalStore(editor.subscribe, editor.snapshot),
+  const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot ?? editor.snapshot),
     settings = s.doc.colorManagement
   const selected = s.selection.length === 1 ? s.doc.nodes[s.selection[0]] : undefined
   const paint = selected?.fills[0]

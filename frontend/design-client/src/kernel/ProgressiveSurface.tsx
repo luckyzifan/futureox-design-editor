@@ -900,7 +900,7 @@ export function ProgressiveSurfaceImpl(
     const capture = nativeNavigationHandoff.current
     if (capture?.state === 'delivered' && viewportPreviewKey(capture.identity) === id)
       nativeNavigationHandoff.finish(capture, false)
-    if (desired.current.includes(id)) setStats((s) => ({ ...s, complete: false }))
+    if (desired.current.includes(id)) setStats((s) => (s.complete ? { ...s, complete: false } : s))
   }).current
   const publishLod = useRef((revision: number, key: string, canvas: HTMLCanvasElement) => {
     lodSnapshots.publish(revision, key, canvas)
@@ -1139,7 +1139,7 @@ export function ProgressiveSurfaceImpl(
     previewAdmission.current.active = navigationZoom.active
     desired.current = []
     if (!navigationZoom.active) activePlan.current = null
-    setStats((s) => ({ ...s, complete: false }))
+    setStats((s) => (s.complete ? { ...s, complete: false } : s))
     // Complete independently retained pixels already own this gesture. Stop
     // the previous commit's CPU preparation/upload, not merely its next tile.
     // Releasing the gesture changes this dependency and resumes exact repair.

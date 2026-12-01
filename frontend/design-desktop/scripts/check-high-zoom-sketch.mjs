@@ -6,7 +6,7 @@ import { mkdtemp, mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { assertNativeZoomFrame, zoomReplayTargets } from './lib/high-zoom-contract.mjs'
+import { assertNativeZoomFrame, waitForNativeZoomFrame, zoomReplayTargets } from './lib/high-zoom-contract.mjs'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
 
 const requireClient = createRequire(new URL('../../design-client/package.json', import.meta.url))
@@ -60,15 +60,8 @@ try {
     compositor: [...document.querySelectorAll('.kernel-compositor')].map(node => ({ ...node.dataset })),
   }))
   const settle = async (label, zoom, afterRevision) => {
-    const started = Date.now()
-    let current
-    do {
-      current = await state()
-      if (current.status.some(text => /Error|超限|超过|失败/.test(text))) break
-      try { assertNativeZoomFrame(current, { zoom, afterRevision }); break } catch { /* Wait, then fail with the same contract below. */ }
-      await new Promise(resolve => setTimeout(resolve, 100))
-    } while (Date.now() - started < 60000)
-    const step = { label, milliseconds: Date.now() - started, state: current }
+    const { current, ms } = await waitForNativeZoomFrame(page, { zoom, afterRevision, timeoutMs: 60000 })
+    const step = { label, milliseconds: ms, state: current }
     report.steps.push(step)
     await page.screenshot({ path: path.join(output, `${label}.png`) })
     await save()
