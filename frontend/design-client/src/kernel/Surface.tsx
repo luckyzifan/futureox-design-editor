@@ -609,7 +609,7 @@ export function ReferenceSurface(
 }
 
 export function KernelSurface(props: SurfaceProps) {
-  const { tr } = useProfessionalDialogText()
+  const { locale, tr } = useProfessionalDialogText()
   // Screen density and the file's export supersampling are separate contracts.
   const [backend] = useState<BackendPreference>(backendPreference)
   const [fallback, setFallback] = useState<{
@@ -763,6 +763,7 @@ export function KernelSurface(props: SurfaceProps) {
         const held = holdGpu && presented?.computeBackend === source
         return <ProgressiveSurface key={`gpu:${source}`}
           {...(held ? heldProps : renderProps)}
+          locale={locale}
           // The retained source is appended last and covers the replacement.
           // Keep the replacement GPU canvas drawable during the handoff.
           backend={source} paused={held} visible={true}

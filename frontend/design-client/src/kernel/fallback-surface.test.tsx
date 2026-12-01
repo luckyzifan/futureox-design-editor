@@ -1,6 +1,7 @@
 import React from 'react'
 import { afterEach, expect, test, vi } from 'vitest'
 import { blank } from '../model'
+import { interfacePreference } from '../interface-preference'
 import { KernelSurface, ReferenceSurface, type PresentedFrame, type SurfaceProps } from './Surface'
 import { ProgressiveSurface } from './ProgressiveSurface'
 
@@ -27,6 +28,26 @@ function child(tree: any, type: unknown) {
   return [tree.props.children].flat(Infinity).find((value: any) => value?.type === type)
 }
 afterEach(() => vi.unstubAllGlobals())
+
+test('changing the interface language updates the mounted progressive canvas without changing its owner', () => {
+  vi.stubGlobal('window', { devicePixelRatio: 1 })
+  const document = blank(), render = harness()
+  const props: SurfaceProps = { document, pageId: document.pages[0].id, width: 900, height: 650, view: { x: 0, y: 0, zoom: 1 }, grid: false }
+  const previous = interfacePreference.getSnapshot().locale
+  try {
+    interfacePreference.set({ locale: 'zh-CN' })
+    const chinese = child(render(props), ProgressiveSurface)
+    interfacePreference.set({ locale: 'en' })
+    const english = child(render(props), ProgressiveSurface)
+    expect(chinese.props.locale).toBe('zh-CN')
+    expect(english.props.locale).toBe('en')
+    expect(english.key).toBe(chinese.key)
+    const memoComparison = Reflect.get(ProgressiveSurface, 'compare')
+    expect(memoComparison(chinese.props, { ...chinese.props, locale: 'en' })).toBe(false)
+  } finally {
+    interfacePreference.set({ locale: previous })
+  }
+})
 
 test('pending fallback retains GPU across pixel-preview and playback switches until exact CPU commit', () => {
   vi.stubGlobal('window', { devicePixelRatio: 2 })
