@@ -2,8 +2,8 @@ import { assertDocumentJson } from './document-capacity'
 import {
   ResidentDocumentEncoder,
   documentEncodedByteHint,
-  hasMaterializedDocumentJson,
   materializeDocumentJson,
+  retainDocumentText,
   sameDocumentText,
   type DocumentText,
 } from './resident-document-encoder'
@@ -50,7 +50,9 @@ const rejectedWorkspaceWrite = (result: DesktopResult<unknown>) => result.status
 
 /** Disk acknowledgements are scoped to immutable snapshots, never to the latest edit. */
 export type WorkspaceTab = { id: string; name: string; persisted: boolean }
-type WorkspaceCacheEntry = { revision: number; name: string; hash: string; updatedAt: number; encoding: DocumentText; readonly documentJson: string }
+type WorkspaceCacheEntry = { revision: number; name: string; hash: string; updatedAt: number; snapshot: ReturnType<typeof retainDocumentText> }
+type TabRequest = { id: string }
+const WORKSPACE_CACHE_BYTES = 32 * 1024 * 1024
 type WorkspaceCopy = { document: DesignDocument; documentJson: string; mutationId: string }
 
 /** Tab switches during an open/import must not surface the host file lock as
@@ -66,7 +68,10 @@ export class DesktopSession {
   private readonly tabListeners = new Set<() => void>()
   private tabsValue: WorkspaceTab[] = []
   private readonly workspaceCache = new Map<string, WorkspaceCacheEntry>()
-  private pendingTabId?: string
+  private workspaceCacheBytes = 0
+  private tabRequest?: TabRequest
+  private pendingTab?: TabRequest
+  private tabRetry?: ReturnType<typeof setTimeout>
   private tabWaitAttempts = 0
   private tabWaitNotified = false
   subscribeTabs = (listener: () => void) => { this.tabListeners.add(listener); return () => { this.tabListeners.delete(listener) } }
@@ -74,15 +79,18 @@ export class DesktopSession {
   /** Switches tabs immediately, or queues one switch when a file operation still owns the editor. */
   requestWorkspaceTab(id: string) {
     if (this.disposed || this.closeSnapshot !== undefined) return Promise.resolve(false)
+    const request = this.beginTabRequest(id)
     if (id === this.currentDocument.id) return Promise.resolve(true)
-    if (this.active) { this.pendingTabId = id; return Promise.resolve(false) }
-    return this.openWorkspace(id)
+    if (this.active) { this.pendingTab = request; return Promise.resolve(false) }
+    return this.openWorkspaceRequest(request)
   }
   async closeWorkspaceTab(id: string) {
     if (id === this.currentDocument.id) {
       const next = this.tabsValue.find(t => t.id !== id && t.persisted)
       if (!(await (next ? this.openWorkspace(next.id) : this.replace(blank())))) return false
     }
+    if (this.tabRequest?.id === id) this.cancelTabRequest()
+    this.forgetWorkspaceSnapshot(id)
     this.tabsValue = this.tabsValue.filter(t => t.id !== id)
     this.tabListeners.forEach(listener => listener())
     return true
@@ -231,41 +239,26 @@ export class DesktopSession {
     })
   }
   openWorkspace(id: string) {
+    if (this.disposed || this.closeSnapshot !== undefined || this.active) return Promise.resolve(false)
+    return this.openWorkspaceRequest(this.beginTabRequest(id))
+  }
+  private openWorkspaceRequest(request: TabRequest) {
     return this.run('open', async () => {
-      if (!this.bridge.workspace) return false
-      const canSkipFreshRead = () =>
-        (!this.dirty || (this.started && this.pristineBlankGeneration === this.generation)) &&
-        !this.workspacePending && !this.editor.propertyPreviewActive &&
-        !this.editor.interactionActive && !hasPendingEdits(this.editor)
-      const generationBeforeRead = this.generation
-      const cleanBeforeRead = canSkipFreshRead()
-      const result = { ...await documentStageAsync(DocumentStage.read, () => this.bridge.workspace!.open({ id })) }
-      if (result.status !== 'ok') return result.status === 'cancelled' ? false : this.workspaceReadBusy(result) ? this.openCachedWorkspace(id) : this.failed(result)
-      this.rememberWorkspace(result)
-      const prepared = await this.parse(result.documentJson)
-      this.assertWorkspace(prepared, result, id)
-      const cleanBeforeLeave = cleanBeforeRead && this.generation === generationBeforeRead && canSkipFreshRead()
+      const store = this.bridge.workspace
+      if (!store || this.tabRequest !== request) return false
       const approved = await documentStageAsync(DocumentStage.leave, () => this.leave('open'))
-      if (!this.authorized(approved)) return false
-      if (cleanBeforeLeave && approved === generationBeforeRead && canSkipFreshRead()) {
-        return this.adoptWorkspace(prepared, result)
+      if (this.tabRequest !== request || !this.authorized(approved)) return false
+      // Flush the outgoing head before opening the target. This also covers
+      // reopening the very document whose revision the flush just advanced.
+      const result = await documentStageAsync(DocumentStage.read, () => store.open({ id: request.id }))
+      if (this.tabRequest !== request || !this.authorized(approved)) return false
+      if (result.status !== 'ok') {
+        if (result.status === 'cancelled') return false
+        return this.workspaceReadBusy(result) ? this.openCachedWorkspace(request, approved) : this.failed(result)
       }
-      // A Save decision can advance this very document while the first read
-      // waits for the leave dialog. Adopt a fresh immutable head, never that stale read.
-      const latest = { ...await documentStageAsync(DocumentStage.freshRead, () => this.bridge.workspace!.open({ id })) }
-      if (!this.authorized(approved)) return false
-      if (latest.status !== 'ok') {
-        if (latest.status === 'cancelled') return false
-        if (this.workspaceReadBusy(latest)) return this.adoptBusyWorkspace(id, approved, prepared, result.documentJson)
-        return this.failed(latest)
-      }
-      // Revision/hash labels alone are not proof. Exact immutable source bytes
-      // retain schema/admission ownership across the leave/save await.
-      const document = latest.documentJson === result.documentJson
-        ? documentStage(DocumentStage.reuse, () => prepared, latest.documentJson.length)
-        : await this.parse(latest.documentJson)
-      this.assertWorkspace(document, latest, id)
-      return this.authorized(approved) && this.adoptWorkspace(document, latest)
+      const document = await this.parse(result.documentJson)
+      this.assertWorkspace(document, result, request.id)
+      return this.tabRequest === request && this.authorized(approved) && this.adoptWorkspace(document, result)
     })
   }
   restoreWorkspace(id: string, revision: number, expectedRevision: number): Promise<false | { document: DesignDocument; revision: number }> {
@@ -329,47 +322,62 @@ export class DesktopSession {
       : '文件操作仍在进行，此标签将在结束后打开。'
   }
   private clearTabWait() { this.tabWaitAttempts = 0; this.tabWaitNotified = false }
-  private armTabWait(id: string): false {
+  private beginTabRequest(id: string) {
+    this.cancelTabRequest()
+    return this.tabRequest = { id }
+  }
+  private cancelTabRequest() {
+    clearTimeout(this.tabRetry)
+    this.tabRetry = undefined
+    this.pendingTab = this.tabRequest = undefined
+    this.clearTabWait()
+  }
+  private scheduleTabRetry() {
+    const request = this.pendingTab
+    if (!request || this.tabRetry !== undefined || this.disposed || this.operation !== 'idle') return
+    const delay = Math.min(2000, 200 * Math.max(1, this.tabWaitAttempts))
+    this.tabRetry = setTimeout(() => {
+      this.tabRetry = undefined
+      if (this.tabRequest !== request || this.pendingTab !== request ||
+          this.disposed || this.active || this.closeSnapshot !== undefined) return
+      this.pendingTab = undefined
+      void this.openWorkspaceRequest(request)
+    }, delay)
+  }
+  private armTabWait(request: TabRequest): false {
     this.tabWaitAttempts += 1
     // A long import can hold the file lock well past a second. Keep the one
     // requested tab queued. Do not surface the host BUSY sentence, and do not
     // give up after a handful of immediate retries.
     if (this.tabWaitAttempts > 120) {
-      this.pendingTabId = undefined
+      this.pendingTab = undefined
       this.clearTabWait()
       this.editor.notify(this.tabMessage('stopped'))
       return false
     }
-    this.pendingTabId = id
+    this.pendingTab = request
     if (!this.tabWaitNotified) { this.tabWaitNotified = true; this.editor.notify(this.tabMessage('waiting')) }
     return false
   }
+  private forgetWorkspaceSnapshot(id: string) {
+    const entry = this.workspaceCache.get(id)
+    if (entry && this.workspaceCache.delete(id)) this.workspaceCacheBytes -= entry.snapshot.bytes
+  }
   private rememberWorkspaceEncoding(opened: WorkspaceDocument, encoding: DocumentText) {
-    if (opened.deleted) { this.workspaceCache.delete(opened.id); return }
-    if (hasMaterializedDocumentJson(encoding) && !encoding.json) { this.workspaceCache.delete(opened.id); return }
-    this.workspaceCache.delete(opened.id)
+    this.forgetWorkspaceSnapshot(opened.id)
+    if (opened.deleted) return
+    const snapshot = retainDocumentText(encoding)
+    if (!snapshot.bytes || snapshot.bytes > WORKSPACE_CACHE_BYTES) return
+    while (this.workspaceCache.size >= 8 || this.workspaceCacheBytes + snapshot.bytes > WORKSPACE_CACHE_BYTES)
+      this.forgetWorkspaceSnapshot(this.workspaceCache.keys().next().value!)
     this.workspaceCache.set(opened.id, {
       revision: opened.revision,
       name: opened.name,
       hash: opened.hash,
       updatedAt: opened.updatedAt,
-      encoding,
-      get documentJson() { return encoding.json },
+      snapshot,
     })
-    while (this.workspaceCache.size > 8) {
-      const victim = [...this.workspaceCache.keys()].find(key => key !== opened.id && key !== this.currentDocument.id)
-      if (!victim) break
-      this.workspaceCache.delete(victim)
-    }
-  }
-  private rememberWorkspace(opened: WorkspaceOpened) {
-    let documentJson = opened.documentJson
-    if (typeof documentJson !== 'string') {
-      try { documentJson = nativeDesignJson(documentJson) }
-      catch { this.workspaceCache.delete(opened.id); return }
-    }
-    if (opened.deleted || !documentJson) { this.workspaceCache.delete(opened.id); return }
-    this.rememberWorkspaceEncoding(opened, { json: documentJson })
+    this.workspaceCacheBytes += snapshot.bytes
   }
   private compatibleCache(id: string) {
     const cached = this.workspaceCache.get(id)
@@ -378,74 +386,46 @@ export class DesktopSession {
     if (head !== undefined && head !== cached.revision) return undefined
     return cached
   }
-  private openedFromCache(id: string, cached: WorkspaceCacheEntry, documentJson = cached.documentJson): WorkspaceOpened {
-    return { id, name: cached.name, revision: cached.revision, hash: cached.hash, updatedAt: cached.updatedAt, deleted: false, documentJson }
-  }
-  private async openCachedWorkspace(id: string) {
+  private async openCachedWorkspace(request: TabRequest, approved: number) {
+    const { id } = request
     const cached = this.compatibleCache(id)
-    if (!cached) return this.armTabWait(id)
-    const cachedJson = await materializeDocumentJson(cached.encoding)
-    const prepared = await this.parse(cachedJson)
-    const approved = await this.leave('open')
-    if (!this.authorized(approved)) return false
-    const latest = { ...await this.bridge.workspace!.open({ id }) }
-    if (latest.status === 'ok') {
-      this.rememberWorkspace(latest)
-      const document = latest.documentJson === cachedJson ? prepared : await this.parse(latest.documentJson)
-      this.assertWorkspace(document, latest, id)
-      const adopted = this.authorized(approved) && this.adoptWorkspace(document, latest)
-      if (adopted) this.clearTabWait()
-      return adopted
-    }
-    if (latest.status === 'cancelled') return false
-    if (!this.workspaceReadBusy(latest)) return this.failed(latest)
-    return this.adoptCacheSnapshot(id, approved, prepared, cached, cachedJson)
-  }
-  private async adoptBusyWorkspace(id: string, approved: number, prepared: DesignDocument | PreparedDocument, firstJson: string) {
-    const cached = this.compatibleCache(id)
-    if (!cached) return this.armTabWait(id)
-    const cachedJson = await materializeDocumentJson(cached.encoding)
-    if (cachedJson !== firstJson) {
-      const document = await this.parse(cachedJson)
-      const opened = this.openedFromCache(id, cached, cachedJson)
-      this.assertWorkspace(document, opened, id)
-      const adopted = this.authorized(approved) && this.adoptWorkspace(document, opened)
-      if (adopted) { this.clearTabWait(); this.editor.notify(this.tabMessage('cached')); this.scheduleCacheRefresh(id, cached.revision) }
-      return adopted
-    }
-    return this.adoptCacheSnapshot(id, approved, prepared, cached, cachedJson)
-  }
-  private adoptCacheSnapshot(id: string, approved: number, prepared: DesignDocument | PreparedDocument, cached: WorkspaceCacheEntry, cachedJson = cached.documentJson) {
-    const opened = this.openedFromCache(id, cached, cachedJson)
+    if (!cached) return this.armTabWait(request)
+    const documentJson = await materializeDocumentJson(cached.snapshot.read())
+    if (this.tabRequest !== request || !this.authorized(approved)) return false
+    const prepared = await this.parse(documentJson)
+    const opened = { id, name: cached.name, revision: cached.revision, hash: cached.hash, updatedAt: cached.updatedAt, deleted: false, documentJson }
     this.assertWorkspace(prepared, opened, id)
-    const adopted = this.authorized(approved) && this.adoptWorkspace(prepared, opened)
-    if (!adopted) return false
-    this.clearTabWait()
+    if (this.tabRequest !== request || !this.authorized(approved) || !this.adoptWorkspace(prepared, opened, false, false, false)) return false
     this.editor.notify(this.tabMessage('cached'))
-    this.scheduleCacheRefresh(id, cached.revision)
+    const generation = this.generation, revision = cached.revision
+    setTimeout(() => { void this.refreshCachedTab(request, revision, generation) }, 400)
     return true
   }
-  private scheduleCacheRefresh(id: string, revision: number) {
-    setTimeout(() => { void this.refreshCachedTab(id, revision) }, 400)
-  }
-  private async refreshCachedTab(id: string, revision: number) {
+  private async refreshCachedTab(request: TabRequest, revision: number, generation: number) {
+    const { id } = request
+    const current = () => this.tabRequest === request && this.generation === generation &&
+      this.currentDocument.id === id && !this.disposed && !this.active && this.operation === 'idle' &&
+      this.closeSnapshot === undefined && !this.dirty && !this.editor.interactionActive &&
+      !this.editor.propertyPreviewActive && !this.editor.state.busy && !hasPendingEdits(this.editor)
     try {
-      if (!this.bridge.workspace || this.disposed || this.active || this.operation !== 'idle' || this.closeSnapshot !== undefined) return
-      if (this.currentDocument.id !== id || this.dirty || (this.editor.interactionActive || this.editor.state.busy) || hasPendingEdits(this.editor)) return
+      if (!this.bridge.workspace || !current()) return
       const result = await this.bridge.workspace.open({ id })
-      if (this.disposed || this.currentDocument.id !== id || this.dirty || this.operation !== 'idle') return
-      const cachedEntry = this.workspaceCache.get(id)
-      if (result.status !== 'ok' || (result.revision === revision && cachedEntry && await sameDocumentText({ json: result.documentJson }, cachedEntry.encoding))) return
+      if (!current() || result.status !== 'ok' || result.revision < revision) return
+      const cachedEntry = this.compatibleCache(id)
+      if (result.revision === revision && cachedEntry &&
+          await sameDocumentText({ json: result.documentJson }, cachedEntry.snapshot.read())) return
+      if (!current()) return
       const document = await this.parse(result.documentJson)
-      if (this.disposed || this.currentDocument.id !== id || this.dirty || this.operation !== 'idle' || (this.editor.interactionActive || this.editor.state.busy) || hasPendingEdits(this.editor)) return
-      this.rememberWorkspace(result)
-      this.adoptWorkspace(document, result, true, false)
+      if (current()) {
+        this.assertWorkspace(document, result, id)
+        this.adoptWorkspace(document, result, true, false)
+      }
     } catch { /* A late refresh must not surface a file-lock error over the cached tab. */ }
   }
-  private adoptWorkspace(document: DesignDocument | PreparedDocument, result: WorkspaceOpened, preserveView = false, announce = true) {
+  private adoptWorkspace(document: DesignDocument | PreparedDocument, result: WorkspaceOpened, preserveView = false, announce = true, cache = true) {
     this.assertWorkspace(document, result)
-    if (typeof result.documentJson === 'string') this.rememberWorkspace(result)
     if (!this.load(document, true, undefined, result.name,preserveView)) return false
+    if (cache && typeof result.documentJson === 'string') this.rememberWorkspaceEncoding(result, { json: result.documentJson })
     this.workspaceHeads.set(result.id, result.revision)
     this.publish()
     if (announce) this.editor.notify(`已打开本机设计 · 版本 ${result.revision}`)
@@ -931,8 +911,9 @@ export class DesktopSession {
   dispose() {
     this.disposed = true
     this.workspaceCopyPending = undefined
-    this.pendingTabId = undefined
-    this.clearTabWait()
+    this.cancelTabRequest()
+    this.workspaceCache.clear()
+    this.workspaceCacheBytes = 0
     for (const controller of this.documentPreparations) controller.abort()
     this.documentPreparations.clear()
     cancelPendingOperations(this.editor)
@@ -1011,12 +992,7 @@ export class DesktopSession {
       this.active = null
       this.operation = operation === 'close' && completed ? 'close' : 'idle'
       this.publish()
-      const queued = this.pendingTabId
-      this.pendingTabId = undefined
-      if (queued && this.operation === 'idle' && !this.disposed && this.closeSnapshot === undefined) {
-        const delay = Math.min(2000, 200 * Math.max(1, this.tabWaitAttempts))
-        setTimeout(() => { if (!this.disposed && !this.active && this.closeSnapshot === undefined) void this.openWorkspace(queued) }, delay)
-      }
+      this.scheduleTabRetry()
       // Cancelled dialogs and failed saves still need the latest recovery snapshot.
       if (this.started && this.dirty && !(operation === 'close' && completed)) this.scheduleRecovery()
     })

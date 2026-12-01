@@ -18,7 +18,7 @@ export function WorkspaceTabs({ session, activeId, sidebar = false, onOpenNewTab
   async function open(work: () => Promise<boolean>) { if (busy) return; setBusy(true); try { await work() } finally { setBusy(false) } }
   const newDocument = () => void open(() => session.replace(blank()))
   const activateDocument = (id: string) => {
-    if (id === activeId) { onActivateDocument?.(); return }
+    if (id === activeId) { void session.requestWorkspaceTab(id); onActivateDocument?.(); return }
     void open(async () => {
       const switched = await session.requestWorkspaceTab(id)
       if (switched) onActivateDocument?.()

@@ -64,6 +64,14 @@ export class RenderKernel {
     } finally { this.pendingMutations-- }
   }
   get canPrepareConcurrently() { return !!this.preparation }
+  /** The render queue has drained this lane. A sibling may still own its
+   * shared decoder, so free WASM only after releasing the last lease. */
+  dispose() {
+    this.contentOwner = {}
+    this.pendingPackets.clear()
+    this.resources.clear()
+    if (--this.assetLease.users === 0) this.assets.free()
+  }
   get frameResourceHits() { return this.resources.hits }
   get frameResourceBytes() { return this.resources.bytes }
   private localFontsInstalled = false
@@ -122,7 +130,7 @@ export class RenderKernel {
     if (this.preparation) await this.call('initialize', [mips])
     else if (font) this.assets.load_font(font)
   }
-  private async call<T>(method: Exclude<PreparationMethod, 'warm_resources'>, args: unknown[] = [], signal?: AbortSignal): Promise<T> {
+  private async call<T>(method: Exclude<PreparationMethod, 'warm_resources' | 'reset_interaction_document'>, args: unknown[] = [], signal?: AbortSignal): Promise<T> {
     try {
     if (this.preparation) {
       const reply = await this.preparation.request(this.lane, method, args, signal)

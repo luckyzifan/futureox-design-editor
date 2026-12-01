@@ -1688,6 +1688,23 @@ if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask
     }
     return
   }
+  if (request.command === 'retire-interaction-document') {
+    poseSession?.controller.abort()
+    void queue.run(async () => {
+      const retired = lanes.retireInteraction()
+      if (activeLane === 'interaction') laneState = lanes.get('interaction')
+      synchronizedAuthored.delete('interaction')
+      tileCaches.owner('interaction').clear()
+      for (const key of regionAdmissions.keys()) if (key.startsWith('"interaction"/')) regionAdmissions.delete(key)
+      const kernel = await retired?.enginePromise?.catch(() => undefined)
+      if (kernel) {
+        if (renderingImages?.kernel === kernel) renderingImages = undefined
+        kernel.dispose()
+      }
+      if (retired?.enginePromise) await preparation?.request('interaction', 'reset_interaction_document')
+    }, 1).catch(error => console.error('[render-worker] Interaction document retirement failed', error))
+    return
+  }
   if (request.command === 'cancel-tile-fill') {
     tileFillGeneration++
     for (const wait of packetWaits) if (wait.channel === 'canvas' && wait.tiled) wait.controller.abort()

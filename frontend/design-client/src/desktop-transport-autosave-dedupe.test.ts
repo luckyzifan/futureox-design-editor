@@ -162,12 +162,49 @@ describe('workspace open double-read elimination', () => {
     expect(h.store.open).toHaveBeenCalledTimes(1)
     expect(h.editor.state.doc.id).toBe(h.alpha.id)
 
-    // Dirty switch flushes Alpha first and performs freshRead on the target.
+    // Dirty switch flushes Alpha before reading the target once.
     vi.mocked(h.store.open).mockClear()
     h.editor.change('edit', d => { d.name = 'Alpha edited' })
     expect(await h.session.openWorkspace(h.beta.id)).toBe(true)
     expect(h.deflateCommits).toHaveLength(1)
-    expect(h.store.open).toHaveBeenCalledTimes(2)
+    expect(h.store.open).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(h.store.commitDeflate!).mock.invocationCallOrder.at(-1)!)
+      .toBeLessThan(vi.mocked(h.store.open).mock.invocationCallOrder[0])
+    expect(JSON.parse(h.rows.get(h.alpha.id)!.documentJson).name).toBe('Alpha edited')
+  })
+
+  test('closing a tab removes its cached snapshot and a newer switch revokes a busy retry', async () => {
+    vi.useFakeTimers()
+    const h = createWorkspaceHarness()
+    await h.session.start()
+    await h.session.openWorkspace(h.alpha.id)
+    await h.session.openWorkspace(h.beta.id)
+    expect(await h.session.closeWorkspaceTab(h.alpha.id)).toBe(true)
+
+    vi.mocked(h.store.open).mockClear().mockResolvedValueOnce({ status: 'error', code: 'WORKSPACE_BUSY', message: 'busy' })
+    expect(await h.session.requestWorkspaceTab(h.alpha.id)).toBe(false)
+    expect(h.editor.state.doc.id).toBe(h.beta.id)
+    expect(await h.session.requestWorkspaceTab(h.beta.id)).toBe(true)
+    await vi.advanceTimersByTimeAsync(2_500)
+    expect(h.store.open).toHaveBeenCalledTimes(1)
+    expect(h.editor.state.doc.id).toBe(h.beta.id)
+  })
+
+  test('the byte budget evicts older workspace snapshots before storing another large one', () => {
+    const h = createWorkspaceHarness()
+    const cache = h.session as unknown as {
+      rememberWorkspaceEncoding(row: WorkspaceDocument, text: { json: string }): void
+      workspaceCache: ReadonlyMap<string, unknown>
+      workspaceCacheBytes: number
+    }
+    const json = 'a'.repeat(9 * 1024 * 1024)
+    cache.rememberWorkspaceEncoding(h.rows.get(h.alpha.id)!, { json })
+    expect(cache.workspaceCache.has(h.alpha.id)).toBe(true)
+    cache.rememberWorkspaceEncoding(h.rows.get(h.beta.id)!, { json })
+    expect([...cache.workspaceCache.keys()]).toEqual([h.beta.id])
+    expect(cache.workspaceCacheBytes).toBe(json.length * 2)
+    h.session.dispose()
+    expect(cache.workspaceCacheBytes).toBe(0)
   })
 })
 

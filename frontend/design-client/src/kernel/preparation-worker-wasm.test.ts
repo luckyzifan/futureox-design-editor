@@ -45,6 +45,12 @@ test('real WASM empty derivation matches fresh packet and PNG after source repla
   const target = await client.request('interaction','load_document',[json])
   await expect(client.request('interaction','derive_document_v1',[{...request,operationId:3,baseReceipt:animation.stateReceipt,expectedTarget:target.stateReceipt}])).rejects.toThrow('UNSUPPORTED_STATE')
   expect((await client.request('interaction','render_png',[options])).value).toEqual(pixels)
+  await client.request('interaction','reset_interaction_document')
+  expect(client.currentReceipt('interaction')).toBeUndefined()
+  await expect(client.request('interaction','render_png',[options])).rejects.toThrow()
+  expect(client.currentReceipt('canvas')).toEqual(animation.stateReceipt)
+  await client.request('interaction','load_document',[json])
+  expect((await client.request('interaction','render_png',[options])).value).toEqual(pixels)
 })
 
 test('real WASM owner, resource, retry, failed load and ABA receipts are fenced', async () => {
