@@ -63,8 +63,7 @@ function matchingMarqueeSelection(document: DesignDocument, page: string,
  * pixels, clipping, or effect bounds for the editor's picking policy. */
 export function canvasMarqueeSelection(document: DesignDocument, page: string,
   origin: readonly string[], entries: readonly SceneEntry[], area: Bounds,
-  options: MarqueeSelectionOptions): string[] {
-  const parents = allParents(document)
+  options: MarqueeSelectionOptions, parents: ParentMap = allParents(document)): string[] {
   if (options.matching && !options.deep) {
     const matched = matchingMarqueeSelection(document, page, origin, entries, area, options, parents)
     if (matched !== null) return matched
