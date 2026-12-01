@@ -1,10 +1,12 @@
-import { documentCapacity } from '../document-capacity'
+import { pinDocumentCapacity } from '../document-capacity'
 import { expect, test } from 'vitest'
 import { PreparationSnapshots } from './preparation-snapshot'
 import { VectorEngine } from '../generated/design-kernel/design_kernel'
 import { blank, node, paint } from '../model'
 import { readFileSync } from 'node:fs'
 import { createClip } from '../animation'
+// The real font fixture fits while the oversized input remains cheap to construct.
+const capacity = pinDocumentCapacity(256 * 1024 * 1024, 'test-host')
 test('only complete equal content and resource policy admit a static lane fork', () => {
   const snapshots = new PreparationSnapshots(), json = '{"id":"same","nodes":{}}'
   snapshots.loaded('canvas', json)
@@ -125,7 +127,7 @@ test('bounded journal coalesces only existing replacements and preserves structu
 test('source size and unknown lanes cannot create unbounded certificates', () => {
   const snapshots = new PreparationSnapshots()
   snapshots.initialize('canvas', false); snapshots.initialize('interaction', false)
-  const oversized = ' '.repeat(documentCapacity().documentBytes + 1)
+  const oversized = ' '.repeat(capacity.documentBytes + 1)
   snapshots.loaded('canvas', oversized)
   expect(snapshots.canFork('interaction', oversized)).toBe(false)
   snapshots.loaded('other', '{}'); snapshots.initialize('other', false)
