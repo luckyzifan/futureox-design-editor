@@ -74,15 +74,30 @@ impl crate::Engine {
     pub(crate) fn allows_software_color_coverage(&self, options: &RenderOptions) -> bool {
         use crate::scene::{Document, Paint};
         fn solid(paint: &Paint) -> bool {
-            !paint.visible || paint.kind == "solid" && paint.opacity == 1. && paint.blend == "normal"
+            !paint.visible
+                || (paint.kind == "solid"
+                    && paint.opacity == 1.
+                    && matches!(paint.blend.as_str(), "normal" | "pass-through")
+                    && crate::color::unmanaged_straight(&paint.color)
+                        .is_ok_and(|channels| channels[3] == 1.))
         }
         fn visit(doc: &Document, id: &str) -> bool {
             doc.nodes.get(id).is_some_and(|node| {
                 !node.mask && (!node.visible || node.opacity == 0. || {
                     node.opacity == 1.
-                        && node.blend == "normal"
-                        && node.instance.is_none()
-                        && matches!(node.kind.as_str(), "frame" | "group" | "rectangle" | "ellipse" | "polygon" | "star" | "line" | "vector")
+                        && matches!(node.blend.as_str(), "normal" | "pass-through")
+                        && matches!(
+                            node.kind.as_str(),
+                            "frame"
+                                | "group"
+                                | "section"
+                                | "rectangle"
+                                | "ellipse"
+                                | "polygon"
+                                | "star"
+                                | "line"
+                                | "vector"
+                        )
                         && node.effects.iter().all(|effect| !effect.visible)
                         && node.fills.iter().all(solid)
                         && node.strokes.iter().all(|stroke| !stroke.visible || solid(&stroke.paint))

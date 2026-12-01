@@ -465,25 +465,71 @@ fn region_correlated_samples(doc: &crate::scene::Document, page_index: usize, pr
     // A transparent circular corner uses the same ordered byte accumulation
     // in the software region renderer as in a full PNG. Other software
     // single-paint exports keep their existing resolve.
-    let correlated_single = count == 1 && (profile == RasterProfile::Figma
-        || profile == RasterProfile::FigmaSoftware
-            && matches!(roots.as_slice(), [id] if opaque_rounded_rectangle(&doc.nodes[id])));
+    let correlated_single = count == 1
+        && (profile == RasterProfile::Figma
+            || profile == RasterProfile::FigmaSoftware
+                && single_opaque_rounded_rectangle(doc, roots));
     progressive_backdrop || supported && (backdrop || count > 1 || correlated_single)
 }
 
+fn single_opaque_rounded_rectangle(doc: &crate::scene::Document, ids: &[String]) -> bool {
+    let mut found = None;
+    for id in ids {
+        let Some(node) = doc.nodes.get(id) else {
+            return false;
+        };
+        if !node.visible || node.opacity <= 0. {
+            continue;
+        }
+        if found.is_some() {
+            return false;
+        }
+        found = Some(node);
+    }
+    let Some(node) = found else {
+        return false;
+    };
+    if opaque_rounded_rectangle(node) {
+        return true;
+    }
+    // Unclipped transparent container (such as a FIG `SYMBOL` component,
+    // `INSTANCE`, `GROUP`, or `SECTION` with `PASS_THROUGH` / `NORMAL` blend)
+    // wrapping one opaque rounded rectangle.
+    matches!(node.kind.as_str(), "frame" | "group" | "section")
+        && !node.clip
+        && !node.mask
+        && node.mask_chain.is_none()
+        && node.opacity == 1.
+        && matches!(node.blend.as_str(), "normal" | "pass-through")
+        && node.effects.iter().all(|effect| !effect.visible)
+        && node.fills.iter().all(|fill| !fill.visible || fill.opacity <= 0.)
+        && node.strokes.iter().all(|stroke| !stroke.visible || stroke.width <= 0.)
+        && single_opaque_rounded_rectangle(doc, &node.children)
+}
+
 fn opaque_rounded_rectangle(node: &crate::scene::Node) -> bool {
-    if node.kind != "rectangle" || node.mask || node.mask_chain.is_some() || !node.children.is_empty()
-        || node.opacity != 1. || node.blend != "normal" || node.smoothing != 0.
+    if !matches!(node.kind.as_str(), "rectangle" | "frame")
+        || node.mask
+        || node.mask_chain.is_some()
+        || !node.children.is_empty()
+        || node.opacity != 1.
+        || !matches!(node.blend.as_str(), "normal" | "pass-through")
+        || node.smoothing != 0.
         || !node.radii.iter().any(|&radius| radius > 0.)
         || node.effects.iter().any(|effect| effect.visible)
         || crate::individual_stroke::node_has_visible_stroke(node)
     {
         return false;
     }
-    node.fills.iter().find(|fill| fill.visible && fill.opacity > 0.).is_some_and(|fill| {
-        fill.kind == "solid" && fill.opacity == 1. && fill.blend == "normal"
-            && crate::color::unmanaged_straight(&fill.color).is_ok_and(|rgba| rgba[3] == 1.)
-    })
+    node.fills
+        .iter()
+        .find(|fill| fill.visible && fill.opacity > 0.)
+        .is_some_and(|fill| {
+            fill.kind == "solid"
+                && fill.opacity == 1.
+                && matches!(fill.blend.as_str(), "normal" | "pass-through")
+                && crate::color::unmanaged_straight(&fill.color).is_ok_and(|rgba| rgba[3] == 1.)
+        })
 }
 
 #[derive(serde::Serialize)]

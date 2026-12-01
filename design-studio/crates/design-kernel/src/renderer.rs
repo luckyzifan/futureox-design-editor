@@ -5735,24 +5735,24 @@ impl Painter<'_> {
                 if let Some(mask)=coverage {let value=Arc::new(filter(&self.resolve_effect_planes(mask)?,true)?);*mask=std::array::from_fn(|_|value.clone());}
             } else if fx.kind == "blur" {
                 let authored_radius = fx.blur_radius() * scale;
+                let figma_layer_blur = fx.gradient_blur.is_none()
+                    && self.compatible
+                    && self.profile == crate::fidelity::RasterProfile::Figma;
+                let figma_uniform_dither =
+                    figma_layer_blur && n.blend != "pass-through" && n.opacity == 1.;
+                let figma_rect_export_blur =
+                    figma_layer_blur && n.kind == "rectangle" && authored_radius >= 4.;
                 // Group and pass-through blurs keep the authored radius. The
                 // shorter tent moves those frozen exports the wrong way.
-                let tent_radius = if n.kind == "rectangle"
-                    && fx.gradient_blur.is_none()
-                    && self.compatible
-                    && self.profile == crate::fidelity::RasterProfile::Figma
-                {
+                let tent_radius = if n.kind == "rectangle" && figma_layer_blur {
                     effects::figma_export_tent_radius(authored_radius)
                 } else {
                     authored_radius
                 };
                 let blur_filter = self.blur_filter(tent_radius);
                 let compatible = self.compatible;
-                let correct_export_ties = fx.gradient_blur.is_none()
-                    && self.compatible
-                    && self.profile == crate::fidelity::RasterProfile::Figma
-                    && authored_radius == 1.;
-                let filter = |mut source: Surface| -> Result<Surface, String> {
+                let correct_export_ties = figma_layer_blur && authored_radius == 1.;
+                let filter = |mut source: Surface, is_mask: bool| -> Result<Surface, String> {
                     if let Some(g) = &fx.gradient_blur {
                         let blurred = blur_filter.apply(&source)?;
                         let inverse = m.inverse_composed(source.rect)?;
@@ -5766,12 +5766,24 @@ impl Painter<'_> {
                             source.quantize_rgba8();
                         }
                         Ok(source)
+                    } else if is_mask {
+                        blur_filter.apply(&source)
                     } else if correct_export_ties {
                         // Correct half-code ties on the layer before later
                         // siblings and clips composite with the device samples.
                         effects::figma_portable_layer_blur(source)
+                    } else if figma_rect_export_blur {
+                        effects::figma_dithered_tent_blur(source, tent_radius)
                     } else {
-                        blur_filter.apply(&source)
+                        let mut blurred = blur_filter.apply(&source)?;
+                        if figma_uniform_dither {
+                            effects::apply_figma_uniform_opaque_dither(
+                                &source,
+                                &mut blurred,
+                                tent_radius,
+                            )?;
+                        }
+                        Ok(blurred)
                     }
                 };
                 // This blur replaces all four source planes and the shadow
@@ -5783,15 +5795,14 @@ impl Painter<'_> {
                 // record a 2×2 whose byte average is a false half. The means
                 // are read from the sharp layer before the byte blur allocates.
                 let means = if !correct_export_ties
-                    && fx.gradient_blur.is_none()
-                    && compatible
-                    && self.profile == crate::fidelity::RasterProfile::Figma
+                    && !figma_rect_export_blur
+                    && figma_layer_blur
                 {
                     effects::figma_false_half_means(&resolved, tent_radius)
                 } else {
                     Vec::new()
                 };
-                let output = Arc::new(filter(resolved)?);
+                let output = Arc::new(filter(resolved, false)?);
                 if !means.is_empty() {
                     self.false_half_fixes
                         .extend(effects::figma_false_half_fixes(&means, output.as_ref()));
@@ -5801,7 +5812,7 @@ impl Painter<'_> {
                 shadow_basis = planes.clone();
                 if let Some(mask) = coverage {
                     let resolved_mask = self.resolve_effect_planes(mask)?;
-                    let filtered = Arc::new(filter(resolved_mask)?);
+                    let filtered = Arc::new(filter(resolved_mask, true)?);
 
                     *mask = std::array::from_fn(|_| filtered.clone());
                 }
@@ -6034,6 +6045,10 @@ impl Painter<'_> {
                 * scale;
             pad.is_finite().then_some(pad.ceil() as i32)
         };
+        let single_gaussian = shadows.len() == 1
+            && ((!self.compatible && self.doc.color_management.is_none())
+                || (n.knock_out_outer_shadow(shadows[0])
+                    && n.effective_shadow_paint_alpha(self.doc.color_management) < 1.));
         let read = if shadows.len() > 1 {
             let mut read = last_pad(shadows[shadows.len() - 1])?;
             if analytic_chain {
@@ -6042,7 +6057,7 @@ impl Painter<'_> {
                 }
             }
             read
-        } else if analytic_single || self.png_frame.is_some() {
+        } else if single_gaussian || self.png_frame.is_some() {
             box_support(shadows[0])?
         } else {
             0
@@ -6052,16 +6067,19 @@ impl Painter<'_> {
         let full = prepared.bounds.intersect(self.extent);
         let mut needed = content.union(self.viewport.expand(read));
         if self.png_frame.is_none()
+            && !single_gaussian
             && let [effect] = shadows.as_slice()
-            && self.uses_figma_shadow_output_grid(
-                effect.blur_radius() * scale, effect.spread * scale, effect.kind == "inner-shadow",
-            )
         {
+            let spread_pad = (effect.spread.abs() * scale).round() as i32;
+            if spread_pad > 0 {
+                needed = needed.union(content.expand(spread_pad).intersect(full));
+            }
             let offset = prepared.matrix.point(Point::new(effect.x, effect.y))
                 - prepared.matrix.point(Point::default());
             if offset.x != 0. || offset.y != 0. {
-                // The color pass reads this filtered mask before applying the
-                // offset. Retain its bilinear neighbors and complete 2× pairs.
+                // Every single-pass tent and output-grid shadow samples the
+                // filtered mask at `-offset` before compositing. Retain its
+                // bilinear neighbors and complete 2× pairs across all profiles.
                 let view = self.viewport;
                 let start = Point::new(f64::from(view.x), f64::from(view.y)) - offset;
                 let end = Point::new(f64::from(view.right()), f64::from(view.bottom())) - offset;

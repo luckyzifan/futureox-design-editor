@@ -410,6 +410,25 @@ pub fn portable_tent_blur_edge(
     portable_tent_blur_with_trailing_samples(surface.try_clone()?, radius, clamp_edges, [None; 2])
 }
 
+/// Portable 2× device-grid separable tent blur with Figma's Pass-2 Q19 folded
+/// dither (`|v + noise|`, clamped to `[0, 1]`, opaque alpha preserved) applied
+/// immediately before Pass-2 UNORM8 quantization.
+pub(crate) fn figma_dithered_tent_blur(
+    surface: Surface,
+    radius: f64,
+) -> Result<Surface, String> {
+    let radius = f64::from(radius as f32);
+    tent_blur_impl_core(
+        surface,
+        radius,
+        false,
+        radius > 0. && radius <= 512. && radius.fract() != 0.,
+        false,
+        true,
+        [None; 2],
+    )
+}
+
 /// The first tap across a flush frame edge may sample backing coverage.
 /// Taps farther away retain the usual cropped-capture extension.
 pub(crate) fn portable_tent_blur_with_trailing_samples(
@@ -443,11 +462,30 @@ pub(crate) fn linear_tent_blur_owned(
     crate::rational_filter::blur_owned(surface, radius, clamp_edges)
 }
 fn tent_blur_impl(
+    current: Surface,
+    radius: f64,
+    clamp_edges: bool,
+    portable: bool,
+    linear: bool,
+    trailing_samples: [Option<&[Pixel]>; 2],
+) -> Result<Surface, String> {
+    tent_blur_impl_core(
+        current,
+        radius,
+        clamp_edges,
+        portable,
+        linear,
+        false,
+        trailing_samples,
+    )
+}
+fn tent_blur_impl_core(
     mut current: Surface,
     radius: f64,
     clamp_edges: bool,
     portable: bool,
     linear: bool,
+    dither_pass2: bool,
     trailing_samples: [Option<&[Pixel]>; 2],
 ) -> Result<Surface, String> {
     if radius <= 0. {
@@ -661,12 +699,23 @@ fn tent_blur_impl(
                             exact[c] += (a[c] as u32 + b[c] as u32) * weight;
                         }
                     }
-                    // sum(weights) == 2^24; max total == 255*2^24 < u32::MAX.
-                    current.pixels[index] = Pixel(exact.map(|n| {
-                        let q = n >> 24;
-                        let r = n & 0xffffff;
-                        (q + u32::from(r > 0x800000 || (r == 0x800000 && q % 2 == 1))) as f32 / 255.
-                    }));
+                    if dither_pass2 && !horizontal {
+                        let scale = 255. * f64::from(TENT_WEIGHT_SCALE);
+                        let unit = exact.map(|n| (f64::from(n) / scale) as f32);
+                        current.pixels[index] =
+                            dither_figma_layer_pixel(Pixel(unit), rect.x + line, rect.y + at)?;
+                    } else {
+                        // sum(weights) == 2^24; max total == 255*2^24 < u32::MAX.
+                        current.pixels[index] = Pixel(exact.map(|n| {
+                            let q = n >> 24;
+                            let r = n & 0xffffff;
+                            (q + u32::from(r > 0x800000 || (r == 0x800000 && q % 2 == 1))) as f32 / 255.
+                        }));
+                    }
+                } else if dither_pass2 && !horizontal {
+                    let unit = bytes.map(|b| (b / 255.) as f32);
+                    current.pixels[index] =
+                        dither_figma_layer_pixel(Pixel(unit), rect.x + line, rect.y + at)?;
                 } else {
                     current.pixels[index] = Pixel(bytes.map(|b| b.round_ties_even() as f32 / 255.));
                 }
@@ -674,6 +723,87 @@ fn tent_blur_impl(
         }
     }
     Ok(current)
+}
+
+fn dither_figma_layer_pixel(pixel: Pixel, px: i32, py: i32) -> Result<Pixel, String> {
+    let alpha = pixel.0[3];
+    if !(alpha > 0.) {
+        return Ok(Pixel::default());
+    }
+    let phase = [px.rem_euclid(512) as u32, py.rem_euclid(512) as u32];
+    let noise = crate::figma_gradient::dither_offset(phase).map_err(|error| error.to_string())?;
+    let mut rgba = pixel.0.map(|value| (value.clamp(0., 1.) + noise).abs().min(1.));
+    if alpha >= 1. {
+        rgba[3] = 1.;
+    }
+    let mut codes = rgba.map(crate::figma_sampling::encode_unorm8);
+    let alpha_code = codes[3];
+    for color in &mut codes[..3] {
+        *color = (*color).min(alpha_code);
+    }
+    Ok(Pixel(codes.map(|code| f32::from(code) / 255.)))
+}
+
+/// Apply Figma's 2× device-lattice folded Q19 dither to complete 2×2 export
+/// pairs whose entire `(2*reach + 2) × (2*reach + 2)` tent support in `source`
+/// is opaque (`alpha == 1`) and constant. Runs in `O(width * height)` time.
+pub(crate) fn apply_figma_uniform_opaque_dither(
+    source: &Surface,
+    target: &mut Surface,
+    radius: f64,
+) -> Result<(), String> {
+    let rect = source.rect;
+    debug_assert_eq!(rect, target.rect);
+    let reach = (radius as f32).ceil().max(0.) as i32;
+    let span = (2 * reach + 2) as usize;
+    let w = rect.w.max(0) as usize;
+    let h = rect.h.max(0) as usize;
+    if w < span || h < span {
+        return Ok(());
+    }
+    let _scratch = source.reserve_scratch::<(u32, [f32; 4])>(w)?;
+    let mut v_run = vec![0_u32; w];
+    let mut prev_color = vec![[0_f32; 4]; w];
+    for ry in 0..h {
+        crate::render_cancellation::checkpoint()?;
+        let row = &source.pixels[ry * w..(ry + 1) * w];
+        let mut h_run = 0_usize;
+        for rx in 0..w {
+            let p = row[rx].0;
+            if p[3] == 1. {
+                h_run = if rx > 0 && p == row[rx - 1].0 { h_run + 1 } else { 1 };
+            } else {
+                h_run = 0;
+            }
+            if rx + 1 < span {
+                continue;
+            }
+            let start_rx = rx + 1 - span;
+            if h_run >= span {
+                v_run[start_rx] = if ry > 0 && v_run[start_rx] > 0 && prev_color[start_rx] == p {
+                    v_run[start_rx] + 1
+                } else {
+                    1
+                };
+                prev_color[start_rx] = p;
+            } else {
+                v_run[start_rx] = 0;
+            }
+            if ry + 1 >= span && v_run[start_rx] as usize >= span {
+                let start_ry = ry + 1 - span;
+                let px0 = rect.x + (start_rx + reach as usize) as i32;
+                let py0 = rect.y + (start_ry + reach as usize) as i32;
+                if px0.rem_euclid(2) == 0 && py0.rem_euclid(2) == 0 {
+                    let base = Pixel(p);
+                    for (px, py) in [(px0, py0), (px0 + 1, py0), (px0, py0 + 1), (px0 + 1, py0 + 1)] {
+                        let index = rect.index(px, py).expect("complete export pair");
+                        target.pixels[index] = dither_figma_layer_pixel(base, px, py)?;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Frozen Figma exports of an opaque rectangle at device radius 4 and above
@@ -717,18 +847,13 @@ pub(crate) fn figma_portable_layer_blur(source: Surface) -> Result<Surface, Stri
             let taps = [-1, 0, 1, 2].map(|dy| [-1, 0, 1, 2].map(|dx| source.at(x + dx, y + dy)));
             // A uniform neighborhood stays at its exact byte in both tent passes.
             if taps.iter().flatten().all(|p| p.0 == taps[0][0].0) {
-                if taps[0][0].0 == [1.; 4] {
-                    // The measured saturated white footprint still has RGB dither
-                    // on the export device lattice. Apply it to the layer texels
-                    // so later paint can replace them normally. Alpha stays opaque.
+                if taps[0][0].0[3] == 1. {
+                    // Opaque uniform footprints retain folded Q19 RGB dither on
+                    // the 2× export device lattice while keeping opaque alpha.
+                    let base = taps[0][0];
                     for (px, py) in [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)] {
-                        let phase = [px.rem_euclid(512) as u32, py.rem_euclid(512) as u32];
-                        let noise = crate::figma_gradient::dither_offset(phase)
-                            .map_err(|error| error.to_string())?;
-                        let gray = crate::figma_sampling::encode_unorm8((1. + noise).clamp(0., 1.));
                         let index = rect.index(px, py).expect("complete export pair");
-                        let gray = f32::from(gray) / 255.;
-                        quantized.pixels[index] = Pixel::rgba(gray, gray, gray, 1.);
+                        quantized.pixels[index] = dither_figma_layer_pixel(base, px, py)?;
                     }
                 }
                 continue;
