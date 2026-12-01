@@ -2,9 +2,9 @@
 // A source tree, desktop-dev profile, or hashed-but-unopened installer cannot pass.
 // A Linux DEB uses dpkg. A macOS DMG supplies a verified app from a read-only mount.
 import { createHash } from 'node:crypto'
-import { spawnSync } from 'node:child_process'
+import { execFile, spawnSync } from 'node:child_process'
 import { chmod, copyFile, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
-import { existsSync, lstatSync, readdirSync, realpathSync, statSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
 import path from 'node:path'
@@ -13,7 +13,8 @@ import { stopTestTree } from '../../../scripts/lib/test-scratch.mjs'
 import { Sidecar } from '../src/sidecar.mjs'
 import { describePackage, hashPackageIdentity, hashReadonlyFile, verifyPublishedInstallerFile } from './release-package-resources.mjs'
 import { assertProductName, bundleLaunchContract, readAsarFile, readAsarJson, resolveInstalledBundle, workspaceSelectionSeed } from './release-deb-install.mjs'
-import { assessObservedDesktopSession, bindInstalledDeb, bindInstalledDmg, desktopFlowBaseline, inspectHostSignature, officialPackageBlockers, planReleaseLaunch } from './release-session-report.mjs'
+import { assessObservedDesktopSession, bindInstalledDeb, bindInstalledDmg, bindInstalledZip, desktopFlowBaseline, inspectHostSignature, labelWindowsSidecarCandidate, officialPackageBlockers, planReleaseLaunch, windowsWorkspaceStartupFailed } from './release-session-report.mjs'
+import { stageWindowsSidecarCandidate, stageWindowsZip } from './release-windows-zip.mjs'
 
 const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const core = path.resolve(desktop, '../..')
@@ -78,6 +79,11 @@ export function retainDisplayAuthority(env, privateHome, authorityFile, platform
   if (platform === 'darwin') {
     next.CFFIXED_USER_HOME = privateHome
     return next
+  }
+  if (platform === 'win32') {
+    next.USERPROFILE = privateHome
+    next.APPDATA = path.join(privateHome, 'AppData', 'Roaming')
+    next.LOCALAPPDATA = path.join(privateHome, 'AppData', 'Local')
   }
   next.HOME = privateHome
   next.XDG_CONFIG_HOME = path.join(privateHome, '.config')
@@ -208,19 +214,121 @@ async function hostFacts(app, installRoot) {
   }
 }
 
+async function windowsStartupFacts(app, requested) {
+  try {
+    let timer
+    const main = await Promise.race([app.evaluate(({ app, BrowserWindow, webContents }, expected) => {
+      const fs = process.getBuiltinModule('node:fs'), paths = process.getBuiltinModule('node:path')
+      const actual = app.getPath('userData')
+      const same = (left, right) => {
+        try { return fs.realpathSync(left).toLowerCase() === fs.realpathSync(right).toLowerCase() } catch { return false }
+      }
+      const windows = BrowserWindow.getAllWindows().filter(window => !window.isDestroyed())
+      return { mainReady: app.isReady(), exactPrivateProfile: same(actual, expected),
+        userDataSwitchMatches: same(app.commandLine.getSwitchValue('user-data-dir'), expected),
+        selectionSeedExists: fs.existsSync(paths.join(actual, 'workspace-selection-v1.json')),
+        packageMainActive: app.isPackaged && app.getAppPath().replaceAll('\\','/').endsWith('/resources/app.asar'),
+        holdsSingleInstanceLock: app.hasSingleInstanceLock(),
+        secondInstanceListeners: app.listenerCount('second-instance'), beforeQuitListeners: app.listenerCount('before-quit'),
+        recoveryExists: fs.existsSync(paths.join(actual, 'recovery-v1')),
+        catalogExists: fs.existsSync(paths.join(actual, 'catalog-v1.sqlite3')),
+        workspaceExists: fs.existsSync(paths.join(actual, 'workspace-v1.sqlite3')),
+        browserWindowCount: windows.length, visibleWindowCount: windows.filter(window => window.isVisible()).length,
+        designRendererCount: webContents.getAllWebContents().filter(contents => !contents.isDestroyed() && contents.getURL().startsWith('design-app:')).length }
+    }, requested), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Main probe deadline')), 5000) })]).finally(() => clearTimeout(timer))
+    return { ...main, playwrightWindowCount: app.windows().length, cdpPageCount: app.context().pages().length }
+  } catch { return { mainProbeAvailable: false } }
+}
+
+function windowsWorkspacePrompt(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error('Missing test Electron process ID')
+  // v0.0.0.1 can ask for its workspace before creating an Electron window.
+  // Only operate on the exact released chooser owned by this launch.
+  const script = `
+$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'
+[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false)
+try {
+Add-Type -AssemblyName UIAutomationTypes
+Add-Type -AssemblyName UIAutomationClient
+$own=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty,${pid})
+$expires=(Get-Date).AddSeconds(16)
+while((Get-Date) -lt $expires) {
+  $windows=[Windows.Automation.AutomationElement]::RootElement.FindAll([Windows.Automation.TreeScope]::Children,$own)
+  foreach($win in $windows) {
+    if ($win.Current.Name -match 'JavaScript Error|^Error$|应用程序错误|应用错误') { 'native_startup_error_dialog'; exit 0 }
+    if ($win.Current.Name -eq '工作区未打开') { 'workspace_error_dialog'; exit 0 }
+    if ($win.Current.Name -ne '选择本地工作区') { continue }
+    $named=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'打开原默认工作区')
+    $button=$win.FindFirst([Windows.Automation.TreeScope]::Descendants,$named)
+    if ($null -ne $button -and $button.Current.IsEnabled) {
+      $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+      'selected_private_default'; exit 0
+    }
+  }
+  Start-Sleep -Milliseconds 300
+}
+'no_workspace_chooser'
+} catch { 'uia_' + $_.Exception.GetType().Name }`
+  const command = path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+  return new Promise(resolve => execFile(command, ['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],
+    { timeout: 35000, windowsHide: true }, (error, output) => {
+      const status = output.trim()
+      resolve(!error && /^(?:selected_private_default|workspace_error_dialog|native_startup_error_dialog|no_workspace_chooser|uia_[A-Za-z]+)$/.test(status)
+        ? status : error?.killed ? 'uia_deadline' : 'uia_unavailable')
+    }))
+}
+
+async function isolatedWindowsWindow(electron, executable, profile, launch) {
+  // The released manual-validation entry starts the same packaged application
+  // with a new private profile and no first-run chooser. Its result is a
+  // diagnostic control, never substituted for the original twelve-step flow.
+  const temp = await mkdtemp(path.join(launch.privateHome, 'isolated-control-'))
+  let control
+  const facts = { reachedMain: false, privateProfile: false, designPage: false }
+  try {
+    control = await electron.launch({ executablePath: executable, cwd: path.dirname(executable), chromiumSandbox: true,
+      args: ['--core-cpu-only', '--desktop-isolated-profile'],
+      env: { ...launchEnv(profile, launch), TMPDIR: temp, TMP: temp, TEMP: temp }, timeout: 25000 })
+    facts.reachedMain = true
+    let timer
+    facts.privateProfile = await Promise.race([control.evaluate(({ app }, root) => {
+      const paths = process.getBuiltinModule('node:path')
+      return app.getPath('userData').toLowerCase().startsWith(root.toLowerCase() + paths.sep)
+    }, temp), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Private profile probe deadline')), 5000) })]).finally(() => clearTimeout(timer))
+    if (facts.privateProfile) {
+      const page = await control.firstWindow({ timeout: 20000 })
+      await page.waitForURL(/^design-app:/, { timeout: 15000, waitUntil: 'domcontentloaded' })
+      facts.designPage = true
+    }
+  } catch { /* Preserve the individually completed native control observations. */ }
+  finally { if (control) await closeApp(control) }
+  return facts
+}
+
 async function launchPackaged(electron, executable, profile, extraArgs, logs, launch = {}) {
+  launch.onStage?.('launch_electron')
   const app = await electron.launch({
     executablePath: executable,
-    args: ['--core-cpu-only', ...extraArgs],
+    args: ['--core-cpu-only', ...(launch.windowsUserData ? ['--user-data-dir=' + launch.windowsUserData] : []), ...extraArgs],
     cwd: path.dirname(executable),
     env: launchEnv(profile, launch),
     chromiumSandbox: true,
     timeout: 90000,
   })
+  launch.onStage?.('wait_for_electron_window')
   app.process().stdout?.on('data', chunk => logs.push(String(chunk)))
   app.process().stderr?.on('data', chunk => logs.push(String(chunk)))
+  let chooser
   try {
-    const page = await app.firstWindow({ timeout: 90000 })
+    if (launch.windowsUserData) {
+      const before = await windowsStartupFacts(app, launch.windowsUserData)
+      launch.windowsFacts.before = before
+      launch.checkpoint?.()
+      if (before.exactPrivateProfile === false) throw new Error('Installed Windows app did not select the requested private profile')
+      if (before.exactPrivateProfile && before.browserWindowCount === 0) chooser = windowsWorkspacePrompt(app.process().pid)
+    }
+    const existing = launch.windowsUserData && app.context().pages().find(candidate => candidate.url().startsWith('design-app:'))
+    const page = existing || await app.firstWindow({ timeout: 90000 })
     if (process.platform === 'darwin') await app.evaluate(({ BrowserWindow }) => {
       const window = BrowserWindow.getAllWindows()[0]
       window.setFocusable(false)
@@ -233,8 +341,19 @@ async function launchPackaged(electron, executable, profile, extraArgs, logs, la
     await page.waitForURL(/^design-app:/, { timeout: 90000, waitUntil: 'domcontentloaded' })
     return { app, page }
   } catch (error) {
+    if (launch.windowsUserData) {
+      launch.windowsFacts.after = await windowsStartupFacts(app, launch.windowsUserData)
+      if (chooser) launch.windowsFacts.chooser = await chooser
+      launch.checkpoint?.()
+    }
     await closeApp(app)
+    if (launch.windowsUserData && !launch.windowsFacts.after?.browserWindowCount) {
+      launch.windowsFacts.isolatedControl = await isolatedWindowsWindow(electron, executable, profile, launch)
+      launch.checkpoint?.()
+    }
     throw error
+  } finally {
+    if (chooser) launch.windowsFacts.chooser = await chooser
   }
 }
 
@@ -445,7 +564,7 @@ async function preparePrivateHome(output, productName) {
   const directory = insideHome && process.platform === 'darwin' ? await realpath(tmpdir()) : outputPath
   const home = await mkdtemp(path.join(directory, 'futureox-release-home-'))
   await chmod(home, 0o700)
-  const appData = process.platform === 'darwin' ? 'Library/Application Support' : '.config'
+  const appData = process.platform === 'darwin' ? 'Library/Application Support' : process.platform === 'win32' ? 'AppData/Roaming' : '.config'
   const config = path.join(home, appData, assertProductName(productName))
   await mkdir(config, { recursive: true, mode: 0o700 })
   await writeFile(path.join(config, 'workspace-selection-v1.json'), workspaceSelectionSeed(), { mode: 0o600 })
@@ -467,11 +586,13 @@ async function main() {
   const errors = {}
   const observation = { install: {}, runtime: {}, open: {}, navigate: {}, edit: {}, undo: {}, autosave: {}, closeReopen: {}, nativeExport: {}, originals: {} }
   let exitCode = 1
+  let stage = 'verify_package', failureCode = null
   let report
   let plan = { canLaunch: false, blockers: ['missing_package'] }
   let launched = false
   let debInstall = null
   let dmgInstall = null
+  let zipInstall = null
   let publishedNativePaths
   let launchOptions = {}
   let flowPackage = packagePath
@@ -479,6 +600,9 @@ async function main() {
   const verificationPath = option('verification') || path.join(path.dirname(packagePath), 'package-verification.json')
   const linuxDeb = process.platform === 'linux' && packagePath.toLowerCase().endsWith('.deb')
   const macDmg = process.platform === 'darwin' && packagePath.toLowerCase().endsWith('.dmg')
+  const windowsZip = process.platform === 'win32' && packagePath.toLowerCase().endsWith('.zip')
+  const candidateSidecar = option('candidate-sidecar')
+  if (candidateSidecar && !windowsZip) throw new Error('A sidecar candidate requires the published ZIP on Windows')
   report = desktopFlowBaseline({ packagePath, platform: process.platform, arch: process.arch, originalPaths: [] })
   report.blockedOfficialSteps = []
   report.signature = signature
@@ -496,21 +620,42 @@ async function main() {
       bundlePath = flowPackage = dmgInstall.directory
       observation.verification = await readVerification(verificationPath, dmgInstall.resources, packagePath)
       publishedNativePaths = observation.verification.publishedNativePaths
+    } else if (windowsZip) {
+      const verification = JSON.parse(await readFile(verificationPath, 'utf8'))
+      zipInstall = await stageWindowsZip(packagePath, output, verification)
+      observation.verification = await readVerification(verificationPath, zipInstall.resources, packagePath)
+      publishedNativePaths = observation.verification.publishedNativePaths
+      if (candidateSidecar) {
+        const original = describePackage(zipInstall.directory, { publishedNativePaths })
+        if (!planReleaseLaunch(original, { platform: process.platform, arch: process.arch }).canLaunch) throw new Error('Published resource inventory failed before candidate staging')
+        zipInstall = await stageWindowsSidecarCandidate(zipInstall, candidateSidecar, output)
+        observation.verification.status = 'matched_published_source_before_candidate_copy'
+      }
+      bundlePath = flowPackage = zipInstall.directory
+      if (!zipInstall.contract.acceptanceProfile) {
+        const privateHome = await preparePrivateHome(output, zipInstall.productName)
+        launchOptions = { privateHome, windowsUserData: path.join(privateHome, 'AppData', 'Roaming', zipInstall.productName),
+          windowsFacts: observation.windowsStartup = {} }
+      }
     }
+    stage = 'inspect_signature'
     const signaturePath = process.platform === 'darwin' && !bundlePath.endsWith('.app') && lstatSync(bundlePath, { throwIfNoEntry: false })?.isDirectory()
       ? path.resolve(path.dirname(bundleExecutable(bundlePath)), '../..')
       : bundlePath
-    signature = inspectHostSignature({ platform: process.platform, packagePath: signaturePath,
+    signature = inspectHostSignature({ platform: process.platform, packagePath: signaturePath, windowsExecutable: zipInstall?.executable,
       run(command, args) {
-        const result = spawnSync(command, args, { encoding: 'utf8', timeout: 15000 })
-        return { status: result.status, stdout: (result.stdout || '') + (result.stderr || '') }
+        const result = spawnSync(command, args, { encoding: 'utf8', timeout: process.platform === 'win32' ? 60000 : 15000 })
+        return { status: result.status, stdout: process.platform === 'win32' ? result.stdout || '' : (result.stdout || '') + (result.stderr || '') }
       },
     })
-    const described = describePackage(bundlePath, { platform: process.platform, arch: process.arch, publishedNativePaths })
+    stage = 'validate_payload'
+    const windowsSidecarCandidate = zipInstall?.candidate
+    const described = describePackage(bundlePath, { platform: process.platform, arch: process.arch, publishedNativePaths, windowsSidecarCandidate })
     plan = planReleaseLaunch(described, { platform: process.platform, arch: process.arch })
-    report = desktopFlowBaseline({ packagePath: bundlePath, platform: process.platform, arch: process.arch, originalPaths: [], publishedNativePaths })
+    report = desktopFlowBaseline({ packagePath: bundlePath, platform: process.platform, arch: process.arch, originalPaths: [], publishedNativePaths, windowsSidecarCandidate })
     if (debInstall) report = bindInstalledDeb(report, { debPath: packagePath, debSha256: debInstall.debSha256 })
     if (dmgInstall) report = bindInstalledDmg(report, { dmgPath: packagePath, dmgSha256: dmgInstall.dmgSha256 })
+    if (zipInstall && !zipInstall.candidate) report = bindInstalledZip(report, { zipPath: packagePath, zipSha256: zipInstall.zipSha256 })
     report.blockedOfficialSteps = []
     report.plan = plan
     report.signature = signature
@@ -529,10 +674,11 @@ async function main() {
       installed = debInstall.directory
       frozenSha = debInstall.debSha256
       installedHash = debInstall.tree
-    } else if (dmgInstall) {
-      installed = dmgInstall.directory
-      frozenSha = dmgInstall.dmgSha256
-      installedHash = dmgInstall.tree
+    } else if (dmgInstall || zipInstall) {
+      const staged = dmgInstall || zipInstall
+      installed = staged.directory
+      frozenSha = staged.candidate ? staged.tree.sha256 : staged.dmgSha256 || staged.zipSha256
+      installedHash = staged.tree
     } else {
       const frozen = hashPackageIdentity(packagePath)
       const installParent = await mkdtemp(path.join(output, 'install-'))
@@ -544,13 +690,36 @@ async function main() {
       if (installedHash.sha256 !== frozenSha) throw Object.assign(new Error('Installed copy hash does not match the frozen package'), { code: 'INSTALL_MISMATCH' })
     }
     const executable = bundleExecutable(installed)
-    const resourcesRoot = debInstall?.resources || dmgInstall?.resources || path.join(installed, described.resources.installRoot || 'resources')
+    const resourcesRoot = debInstall?.resources || dmgInstall?.resources || zipInstall?.resources || path.join(installed, described.resources.installRoot || 'resources')
+    observation.install = {
+      sourcePath: zipInstall?.candidate ? zipInstall.directory : packagePath,
+      installRoot: installed,
+      sourceSha256: frozenSha,
+      installedSha256: installedHash.sha256,
+      afterSha256: null,
+      executable,
+      executableWithinInstall: realpathSync(executable).startsWith(realpathSync(installed) + path.sep),
+      resourcesWithinInstall: realpathSync(resourcesRoot).startsWith(realpathSync(installed) + path.sep),
+      launchedFromInstall: false,
+      ...(debInstall ? {
+        method: 'dpkg',
+        installer: 'deb',
+        debSha256: debInstall.debSha256,
+        dpkgRoot: debInstall.root,
+        payloadSha256: debInstall.tree.sha256,
+      } : dmgInstall ? {
+        method: 'hdiutil', installer: 'dmg', dmgSha256: dmgInstall.dmgSha256,
+        payloadSha256: dmgInstall.payloadSha256,
+      } : zipInstall && !zipInstall.candidate ? {
+        method: 'system-tar', installer: 'portable_zip', zipSha256: zipInstall.zipSha256, payloadSha256: zipInstall.tree.sha256,
+      } : { method: 'directory_copy' }),
+    }
     const sidecarBinary = path.join(resourcesRoot, 'sidecar', `futureox-design-desktop-backend${process.platform === 'win32' ? '.exe' : ''}`)
     if (!debInstall && process.platform !== 'darwin') await chmod(executable, 0o755)
     if (!existsSync(verificationPath)) throw Object.assign(new Error('package-verification.json is missing; run verify-package for this bundle first'), { code: 'VERIFICATION_MISSING' })
     observation.verification ??= await readVerification(verificationPath, resourcesRoot, debInstall ? packagePath : null)
     observation.expectedSidecarSha256 = hashReadonlyFile(sidecarBinary).sha256
-    let contract = debInstall?.contract
+    let contract = debInstall?.contract || zipInstall?.contract
     if (process.platform === 'darwin') {
       const archive = path.join(resourcesRoot, 'app.asar')
       const pkg = readAsarJson(archive, 'package.json')
@@ -559,6 +728,7 @@ async function main() {
         launchOptions = { privateHome: await preparePrivateHome(output, pkg.productName || pkg.name) }
       }
     }
+    stage = 'prepare_test_profile'
     const profile = await mkdtemp(path.join(output, 'profile-'))
     await chmod(profile, 0o700)
     const originalSource = option('original')
@@ -567,6 +737,7 @@ async function main() {
     if (!path.isAbsolute(originalSource) || !existsSync(originalSource)) throw new Error('original design file is missing')
     const sourceHashBefore = hashReadonlyFile(originalSource).sha256
     const originalPath = await prepareOriginal(originalSource, path.join(output, 'originals', 'original.fd'))
+    stage = 'open_source_with_packaged_sidecar'
     const recovery = await mkdtemp(path.join(output, 'sidecar-'))
     let originalOpened
     try {
@@ -593,27 +764,27 @@ async function main() {
       unchanged: null,
       directoryUnchanged: null,
     }
-    observation.install = {
-      sourcePath: packagePath,
-      installRoot: installed,
-      sourceSha256: frozenSha,
-      installedSha256: installedHash.sha256,
-      afterSha256: null,
-      executable,
-      executableWithinInstall: realpathSync(executable).startsWith(realpathSync(installed) + path.sep),
-      resourcesWithinInstall: realpathSync(resourcesRoot).startsWith(realpathSync(installed) + path.sep),
-      launchedFromInstall: true,
-      ...(debInstall ? {
-        method: 'dpkg',
-        installer: 'deb',
-        debSha256: debInstall.debSha256,
-        dpkgRoot: debInstall.root,
-        payloadSha256: debInstall.tree.sha256,
-      } : dmgInstall ? {
-        method: 'hdiutil', installer: 'dmg', dmgSha256: dmgInstall.dmgSha256,
-        payloadSha256: dmgInstall.payloadSha256,
-      } : { method: 'directory_copy' }),
+    if (zipInstall) {
+      stage = 'probe_published_workspace_startup'
+      launchOptions.checkpoint = () => writeFileSync(path.join(output, 'windows-progress.json'), JSON.stringify({
+        phase: stage, windowsStartup: observation.windowsStartup, windowsWorkspaceProbe: observation.windowsWorkspaceProbe,
+        installedSha256: observation.install.installedSha256, sourceKind: observation.originalSource,
+        completedActions: ['open', 'navigate', 'edit', 'undo', 'autosave', 'closeReopen', 'nativeExport'].filter(key => Object.keys(observation[key]).length),
+      }))
+      launchOptions.checkpoint()
+      const diagnosticDir = await mkdtemp(path.join(output, 'windows-root-probe-'))
+      const probe = spawnSync(executable, [path.join(desktop,'scripts','release-windows-startup-probe.mjs'), resourcesRoot, diagnosticDir], {
+        env: { ...launchEnv(profile, launchOptions), ELECTRON_RUN_AS_NODE: '1' }, encoding: 'utf8', timeout: 70000, windowsHide: true,
+      })
+      observation.windowsWorkspaceProbe = { exitCode: probe.status, completed: false }
+      try {
+        const last = (probe.stdout || '').trim().split(/\r?\n/).at(-1)
+        Object.assign(observation.windowsWorkspaceProbe, JSON.parse(last))
+      } catch { /* The process exit code still records native execution of the probe. */ }
+      launchOptions.checkpoint()
     }
+    stage = 'load_playwright'
+    launchOptions.onStage = value => { stage = value; launchOptions.checkpoint?.() }
     const { _electron: electron } = requireClient('@playwright/test')
     let app
     let page
@@ -623,6 +794,8 @@ async function main() {
       const openOnArgv = process.platform !== 'darwin' && (contract?.argvFiles ?? true)
       ;({ app, page } = await launchPackaged(electron, executable, profile, openOnArgv ? [originalPath] : [], logs, launchOptions))
       launched = true
+      launchOptions.onStage('measure_packaged_runtime')
+      observation.install.launchedFromInstall = true
       reached.open = true
       const runtime = await hostFacts(app, profile)
       const profileReal = realpathSync(profile)
@@ -659,10 +832,16 @@ async function main() {
         if (!runtime.userData.startsWith(privateHome + path.sep)) {
           throw new Error(`Packaged process userData ${runtime.userData} is outside the private home ${privateHome}`)
         }
-        if (runtime.userData === realHome || runtime.userData.startsWith(realHome + path.sep)) {
+        if (launchOptions.windowsUserData) {
+          const requested = realpathSync(launchOptions.windowsUserData)
+          const explicit = runtime.argv.includes('--user-data-dir=' + launchOptions.windowsUserData)
+          if (realpathSync(runtime.userData) !== requested || !explicit) throw new Error('Windows user-data-dir did not bind the isolated profile')
+          Object.assign(observation.runtime, { profileSource: 'windows-private-profile', userData: requested, requestedUserData: requested, explicitUserDataSwitch: true })
+        } else if (runtime.userData === realHome || runtime.userData.startsWith(realHome + path.sep)) {
           throw new Error(`Packaged process userData ${runtime.userData} is inside the real home`)
         }
       }
+      launchOptions.onStage('open_design')
       if (process.platform === 'darwin') {
         await page.locator('.app-shell[data-desktop-ready="true"]').waitFor({ timeout: 60000 })
         await app.evaluate(({ app }, file) => app.emit('open-file', { preventDefault() {} }, file), originalPath)
@@ -685,6 +864,7 @@ async function main() {
       await enterCanvas(page)
       observation.open = { ready: opened.ready, documentName: opened.name, renderer: (await readCanvas(page)).renderer }
       reached.navigate = true
+      launchOptions.onStage('navigate')
       await page.locator('[data-testid="canvas"]').click()
       const zoomReady = await waitFor(
         async () => readCanvas(page),
@@ -705,6 +885,7 @@ async function main() {
       const beforeEdit = await readCanvas(page)
       const editedName = `${beforeEdit.name} acceptance`
       reached.edit = true
+      launchOptions.onStage('edit')
       const title = page.getByLabel('文档名称', { exact: true })
       await title.fill(editedName)
       await title.press('Enter')
@@ -718,6 +899,7 @@ async function main() {
         nodeKeyAfter: nodeKey(afterEdit.ids),
       }
       reached.undo = true
+      launchOptions.onStage('undo')
       const canvas = page.locator('[data-testid="canvas"]')
       await canvas.focus()
       await page.keyboard.press(`${modifier}+z`)
@@ -729,6 +911,7 @@ async function main() {
       )
       observation.undo = { nodeCount: undone.ids.length, nodeKey: nodeKey(undone.ids), name: undone.name }
       reached.autosave = true
+      launchOptions.onStage('autosave')
       const saved = await waitFor(
         async () => readCanvas(page),
         value => value.save.includes('已自动保存') && !value.save.includes('失败') && nodeKey(value.ids) === observation.undo.nodeKey,
@@ -740,6 +923,7 @@ async function main() {
       app = undefined
       ;({ app, page } = await launchPackaged(electron, executable, profile, [], logs, launchOptions))
       reached.close_reopen = true
+      launchOptions.onStage('close_reopen')
       const reopened = await waitFor(
         async () => readCanvas(page),
         value => value.ready && value.name === observation.open.documentName && nodeKey(value.ids) === observation.undo.nodeKey,
@@ -749,6 +933,7 @@ async function main() {
       observation.closeReopen = { name: reopened.name, nodeCount: reopened.ids.length, nodeKey: nodeKey(reopened.ids) }
       await enterCanvas(page)
       const exportPath = path.join(output, 'export', 'acceptance-export.fd')
+      launchOptions.onStage('native_export')
       await mkdir(path.dirname(exportPath), { recursive: true, mode: 0o700 })
       reached.native_export = true
       await installSaveDialog(app, [originalPath, exportPath])
@@ -806,6 +991,7 @@ async function main() {
     reached.original_design_sha_unchanged = true
     reached.distinguish_dev_package_from_release = true
   } catch (error) {
+    failureCode = typeof error.code === 'string' ? error.code : null
     errors[Object.keys(reached).at(-1) || 'launch'] = error.message
     report.error = error.message
     if (error.code === 'VERIFICATION_MISSING' || error.code === 'INSTALL_MISMATCH') exitCode = 2
@@ -828,6 +1014,7 @@ async function main() {
         arch: process.arch,
         originalPaths: observation.originals.paths || [],
         publishedNativePaths,
+        windowsSidecarCandidate: zipInstall?.candidate,
       })
       if (debInstall) {
         baseline = bindInstalledDeb(baseline, { debPath: packagePath, debSha256: debInstall.debSha256 })
@@ -839,15 +1026,31 @@ async function main() {
         session.packageSha256 = dmgInstall.dmgSha256
         session.installer = { macDmg: 'copied' }
       }
+      if (zipInstall && !zipInstall.candidate) {
+        baseline = bindInstalledZip(baseline, { zipPath: packagePath, zipSha256: zipInstall.zipSha256 })
+        session.packageSha256 = zipInstall.zipSha256
+        session.installer = { windowsZip: 'extracted' }
+      }
       report = assessObservedDesktopSession(baseline, session)
       if (failure) report.error = failure
     } else {
       report.packageFlow = 'not_launched'
       report.releaseAcceptance = 'not_closed'
-      report.confirmedRuntimeFault = false
+      report.confirmedRuntimeFault = process.platform === 'win32' && windowsWorkspaceStartupFailed(observation)
       report.blockedOfficialSteps = officialPackageBlockers(process.platform, signature, dmgInstall ? { macDmg: 'copied' } : null)
       if (failure) report.failure = failure
     }
+    if (failure) {
+      report.failureStage = stage
+      report.failureCode = failureCode
+      if (process.platform === 'win32') {
+        const firstHostFailure = logs.flatMap(chunk => chunk.split(/\r?\n/)).find(line => /Desktop startup failed|uncaught exception|error:|fatal:/i.test(line))
+        if (firstHostFailure) report.hostFailureHint = firstHostFailure.slice(0, 400)
+      }
+    }
+    // Keep completed install/sidecar observations when the GUI fails to launch.
+    report.observation = observation
+    if (zipInstall?.candidate) labelWindowsSidecarCandidate(report, zipInstall.candidate)
     report.output = output
     await writeFile(path.join(output, 'host.log'), logs.join(''))
     await writeFile(path.join(output, 'session.json'), JSON.stringify(report, null, 2))

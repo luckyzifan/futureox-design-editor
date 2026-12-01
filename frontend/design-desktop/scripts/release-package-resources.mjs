@@ -514,6 +514,19 @@ function diffDeclared(declared, actual) {
     : { status: 'match', mismatches: [] }
 }
 
+export function checkWindowsCandidateResourceDelta(comparison, treeSha256, candidate) {
+  if (!candidate) return comparison
+  const [delta] = comparison.mismatches
+  if (comparison.status !== 'mismatch' || comparison.mismatches.length !== 1
+    || treeSha256 !== candidate.candidateTreeSha256 || !/^[a-f0-9]{64}$/.test(candidate.candidateSidecarSha256)
+    || candidate.publishedSidecarSha256 === candidate.candidateSidecarSha256
+    || delta.installPath !== 'sidecar/futureox-design-desktop-backend.exe'
+    || delta.declaredSha256 !== candidate.publishedSidecarSha256 || delta.actualSha256 !== candidate.candidateSidecarSha256) {
+    throw new Error('Candidate resource changes do not match the single recorded sidecar replacement')
+  }
+  return { ...comparison, status: 'verified_candidate_substitution' }
+}
+
 function listResources(layout, meta, publishedNativePaths) {
   const archive = path.join(layout.resourcesRoot, 'app.asar')
   let entries = []
@@ -540,7 +553,7 @@ function listResources(layout, meta, publishedNativePaths) {
   return entries
 }
 
-export function describePackage(packagePath, { runtimeRoot, platform = process.platform, arch = process.arch, publishedNativePaths } = {}) {
+export function describePackage(packagePath, { runtimeRoot, platform = process.platform, arch = process.arch, publishedNativePaths, windowsSidecarCandidate } = {}) {
   const identity = hashPackageIdentity(packagePath)
   const base = {
     identity,
@@ -610,7 +623,7 @@ export function describePackage(packagePath, { runtimeRoot, platform = process.p
     const evidence = { ...evidenceFor(layout.kind, meta.profile), profile: meta.profile, packagePlatform: meta.packagePlatform, packageArch: meta.packageArch }
     if (meta.packagePlatform && meta.packagePlatform !== platform) evidence.note += ` Host ${platform}/${arch} is not the recorded package platform ${meta.packagePlatform}/${meta.packageArch ?? 'unknown'}; the app was not launched.`
     const entries = listResources(layout, meta, publishedNativePaths)
-    const declaredVersusBytes = diffDeclared(meta.declared, entries)
+    const declaredVersusBytes = checkWindowsCandidateResourceDelta(diffDeclared(meta.declared, entries), identity.sha256, windowsSidecarCandidate)
     let comparison = emptyComparison('not_run', 'no runtime tree supplied')
     if (runtimeRoot) {
       let runtimeInfo

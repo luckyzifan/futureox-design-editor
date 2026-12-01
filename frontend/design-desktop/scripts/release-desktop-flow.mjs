@@ -47,8 +47,9 @@ export function buildDesktopFlowReport({
   runtimeRoot = process.env.FUTUREOX_RELEASE_RUNTIME,
   originalPaths = splitOriginals(process.env.FUTUREOX_RELEASE_ORIGINALS),
   publishedNativePaths,
+  windowsSidecarCandidate,
 } = {}) {
-  const described = describePackage(packagePath, { runtimeRoot, platform, arch, publishedNativePaths })
+  const described = describePackage(packagePath, { runtimeRoot, platform, arch, publishedNativePaths, windowsSidecarCandidate })
   const originals = recordReadonlyOriginals(originalPaths)
   const reason = stepReason(described)
   const report = {

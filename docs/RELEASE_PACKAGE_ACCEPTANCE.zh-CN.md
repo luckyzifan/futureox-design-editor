@@ -361,3 +361,28 @@ Linux deb 用 `release-desktop-session.mjs` 做了 `dpkg --root` 安装并跑完
 在 Ubuntu 24.04 x64 上再次核对三个安装包的 `SHA256SUMS.txt`，并用 `release-desktop-session.mjs` 对 Linux deb 复跑桌面流程。退出码 0，`packageFlow` 是 `executed_unsigned_release`，`releaseAcceptance` 仍是 `not_closed`。macOS DMG 和 Windows ZIP 的安装与启动是 `NOT_RUN`。签名、公证和 Authenticode 是 `NOT_RUN`。
 
 已安装可执行文件上的外部客户端结果见 [2026-11-30 安装包验收](verification/RELEASE_ACCEPTANCE_20261130.zh-CN.md)。Claude Code 只完成握手。Codex 和 Kimi CLI 完成握手、读取和编辑，截图失败。Kimi Code CLI 和 DeepSeek Harness 的六步是 `NOT_RUN`。没有重新生成组件清单。安装树里仍然没有 `project-license`、`profiling` 或 `spirv` 许可路径。
+
+## 2026-12-02 发布包桌面会话
+
+使用 GitHub Release `v0.0.0.1` 的原始 macOS arm64 DMG 与 Windows x64 portable ZIP 验证 #85。发布记录绑定源码 `58f0d7542fb7e7bfcc4ab48fecf82b96727b7ea0`。发布附件的 SHA-256 用来确认制品身份。平台签名另行记录。
+
+| 平台与制品 | 实测结果 |
+| --- | --- |
+| macOS arm64 DMG，`730207741e9edcfa73716d1a04c327423414d37afffeaf06001864fa0ecb5aec` | 在只读挂载的 DMG 中复制应用至私有目录，12/12 步通过。Electron 44.7.0，Chromium 152.0.7977.130。缩放从 1 到 1.25，编辑和撤销后自动保存，关闭重开后原生导出。原件与导出文件 SHA-256 均为 `19c5306e4eb304e20288eb13d6caba11be4e63dc6e24f0d084da93d82bdbf66d`。 |
+| macOS 签名 | `codesign` 完整性检查退出 0，发布者 Developer ID 检查失败，`spctl` 返回 3。公证状态未验证。 |
+| Windows x64 ZIP，`921e1799445c31f9c521a63b825c0d2e69e0741b9e3d4d306fa2e920dcb0eaa1` | 在 macOS 上用系统 tar 从经核验的私有副本解压 1,058 项，得到 555 个普通文件。应用归档与 sidecar 符合发布清单，EXE 的 PE 头为 x64，证书表长度为 0。Windows Server 2025 运行了该 ZIP，系统 Authenticode 状态为 `NotSigned`。 |
+
+Windows Server 2025 上校验并解开了公开 ZIP `921e1799445c31f9c521a63b825c0d2e69e0741b9e3d4d306fa2e920dcb0eaa1`。555 个文件的安装目录 SHA-256 为 `8033aec7d9be90f41357c53b4c6078bb127f04337a56ebda67414cf3d173e8cf`。发布的后端成功打开只读设计副本。Electron 主进程持有单实例锁，使用测试的私有配置，建立了 catalog 数据库。正常启动没有建立工作区数据库，也没有创建首个窗口，十二项操作未完成。Authenticode 返回 `NotSigned`。[Windows 原包执行记录](https://github.com/luckyzifan/futureox-design-editor/actions/runs/46704962395)
+
+对同一个真实目录连续使用普通路径、扩展路径、普通路径重开。三次 `health` 和 `catalog.list` 都成功。`workspace.list` 依次返回 `WORKSPACE_UNAVAILABLE`、成功、`WORKSPACE_UNAVAILABLE`。原包的工作区选择逻辑读取了保存的默认目录，在同一个调用处失败后再次请求选择。独立的临时配置入口能显示设计页。冻结 ZIP 的 `releaseAcceptance` 保持 `not_closed`。[原包后端与 GUI 的同次对照](https://github.com/luckyzifan/futureox-design-editor/actions/runs/46704962395)
+
+Windows 原生运行使用系统 `tar.exe` 和 `Get-AuthenticodeSignature`。驱动把 ZIP 与已解压的目录分别做哈希，在私有 profile 内运行已安装的 EXE，检查打开、导航、编辑、撤销、自动保存、重开和原生导出。PowerShell 中可执行：
+
+```powershell
+node frontend/design-desktop/scripts/release-desktop-session.mjs `
+  --package=C:\acceptance\futureox-design-0.0.0.1-windows-x64.zip `
+  --verification=C:\acceptance\release-verification.json `
+  --output=C:\acceptance\desktop-session
+```
+
+Windows 工作区修复的独立候选副本只替换了 sidecar。发布 EXE、应用归档与其他资源均通过原清单核对。新 sidecar SHA-256 为 `af72080e83c2e730c05799c83556a336381754a2e477ca7407d20d85301f94e8`，候选目录 SHA-256 为 `1e47157ef2a17f5ed1ff0c09689ad3ad58e5220f2c48088ff4a0b04f42ac7bed`。普通路径的工作区与 catalog 均打开成功，隔离配置下的 Electron 沙箱会话完成 12/12 步，原始设计文件校验未变。记录为 `candidate_flow_complete`，正式发布签名与新发布包复验仍在 #85 跟踪。[Windows 候选会话](https://github.com/luckyzifan/futureox-design-editor/actions/runs/46708787812)

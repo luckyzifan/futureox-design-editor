@@ -1,0 +1,145 @@
+name: Published Windows desktop session
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/release-windows-desktop.yml'
+      - 'frontend/design-desktop/scripts/release-desktop-session.mjs'
+      - 'frontend/design-desktop/scripts/release-windows-zip.mjs'
+      - 'frontend/design-desktop/scripts/release-windows-startup-probe.mjs'
+      - 'frontend/design-desktop/scripts/release-windows-workspace-paths.mjs'
+      - 'frontend/design-desktop/scripts/release-session-report.mjs'
+      - 'frontend/design-desktop/scripts/release-package-resources.mjs'
+      - 'frontend/design-desktop/test/release-session.test.mjs'
+      - 'frontend/design-desktop/test/release-windows-zip.test.mjs'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  published-zip:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    env:
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Install the locked Playwright dependency
+        shell: pwsh
+        run: npm exec --yes --package=bun@1.4.0 -- bun install --cwd frontend/design-client --frozen-lockfile
+      - name: Fetch and verify the published artifacts
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $release = Join-Path $env:RUNNER_TEMP published-futureox
+          New-Item -Type Directory $release | Out-Null
+          $zip = 'futureox-design-0.0.0.1-windows-x64.zip'
+          gh release download v0.0.0.1 --repo luckyzifan/futureox-design-editor --dir $release --pattern $zip --pattern release-verification.json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $hash = (Get-FileHash -Algorithm SHA256 (Join-Path $release $zip)).Hash.ToLowerInvariant()
+          if ($hash -ne '921e1799445c31f9c521a63b825c0d2e69e0741b9e3d4d306fa2e920dcb0eaa1') { throw 'Unexpected published ZIP digest' }
+          $verification = (Get-FileHash -Algorithm SHA256 (Join-Path $release release-verification.json)).Hash.ToLowerInvariant()
+          if ($verification -ne 'fd7194488d35c53e7cc9911904b3ea2395dedc486e2041ba7bc0c7e572127c3e') { throw 'Unexpected published verification digest' }
+      - name: Compare workspace paths using the released native backend
+        shell: pwsh
+        timeout-minutes: 2
+        run: |
+          $release = Join-Path $env:RUNNER_TEMP published-futureox
+          $probe = Join-Path $env:RUNNER_TEMP futureox-native-paths
+          New-Item -Type Directory $probe | Out-Null
+          $entry = 'futureox-desgin-win32-x64/resources/sidecar/futureox-design-desktop-backend.exe'
+          tar -xf (Join-Path $release 'futureox-design-0.0.0.1-windows-x64.zip') -C $probe $entry
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $exe = Join-Path $probe $entry
+          $manifest = Get-Content -Raw (Join-Path $release release-verification.json) | ConvertFrom-Json
+          $expected = $manifest.packages.'win32-x64'.nativeSha256.'sidecar/futureox-design-desktop-backend.exe'
+          if ((Get-FileHash -Algorithm SHA256 $exe).Hash -ne $expected) { throw 'Published native backend digest mismatch' }
+          node frontend/design-desktop/scripts/release-windows-workspace-paths.mjs $exe $probe (Join-Path $probe native-paths.json)
+      - name: Retain the native path observations before the GUI run
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-native-workspace-paths
+          path: ${{ runner.temp }}/futureox-native-paths/native-paths.json
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Exercise the sandboxed Electron application
+        shell: pwsh
+        run: |
+          $release = Join-Path $env:RUNNER_TEMP published-futureox
+          $output = Join-Path $env:RUNNER_TEMP futureox-desktop-session
+          $start = [Diagnostics.ProcessStartInfo]::new((Get-Command node).Source)
+          $start.WorkingDirectory = $env:GITHUB_WORKSPACE
+          $start.UseShellExecute = $false
+          $start.RedirectStandardOutput = $true
+          $start.RedirectStandardError = $true
+          $start.Environment.Clear()
+          foreach ($name in 'PATH','SystemRoot','windir','ComSpec','PATHEXT','TEMP','TMP','USERPROFILE','USERNAME','APPDATA','LOCALAPPDATA','HOMEDRIVE','HOMEPATH','ProgramData','ProgramFiles','ProgramFiles(x86)','PROCESSOR_ARCHITECTURE','NUMBER_OF_PROCESSORS','OS') {
+            $value = [Environment]::GetEnvironmentVariable($name)
+            if ($value) { $start.Environment[$name] = $value }
+          }
+          foreach ($argument in @('scripts/run-test.mjs','--',(Get-Command node).Source,'frontend/design-desktop/scripts/release-desktop-session.mjs',
+            ('--package=' + (Join-Path $release 'futureox-design-0.0.0.1-windows-x64.zip')),
+            ('--verification=' + (Join-Path $release 'release-verification.json')),('--output=' + $output))) {
+            $start.ArgumentList.Add($argument)
+          }
+          $process = [Diagnostics.Process]::Start($start)
+          $stdout = $process.StandardOutput.ReadToEndAsync()
+          $stderr = $process.StandardError.ReadToEndAsync()
+          $finished = $process.WaitForExit(420000)
+          if (!$finished) { $process.Kill($true); $null = $process.WaitForExit(10000) }
+          # Detached Chromium children can inherit a pipe after their parent exits.
+          $null = $stdout.Wait(1000)
+          $null = $stderr.Wait(1000)
+          $record = Join-Path $output session.json
+          if (!(Test-Path $record)) { throw 'Desktop driver did not produce a session report' }
+          $session = Get-Content -Raw $record | ConvertFrom-Json
+          $steps = @($session.steps | Select-Object id,status)
+          function PublicDiagnostic([string] $text) {
+            $line = (($text -split '\r?\n')[0] -replace '(?i)(bearer|token|cookie|password|api.?key)\s*[:=]?.*','[redacted]')
+            $line = $line -replace '(?i)https?://[^\s]+','[URL]' -replace '(?i)[a-z]:[\\/][^\s]+','[path]'
+            return $line.Substring(0, [Math]::Min(350, $line.Length))
+          }
+          $message = PublicDiagnostic ([string]($session.error ?? $session.failure))
+
+          $summary = [ordered]@{
+            release = 'v0.0.0.1'; runnerImage = $env:ImageOS; platform = $session.platform; arch = $session.arch
+            packageSha256 = $session.package.sha256; installedSha256 = $session.observation.install.installedSha256
+            packageFlow = $session.packageFlow; releaseAcceptance = $session.releaseAcceptance; confirmedRuntimeFault = $session.confirmedRuntimeFault
+            failureStage = $session.failureStage; failureCode = $session.failureCode; diagnostic = $message
+            runtimeLaunched = [bool]$session.observation.install.launchedFromInstall
+            windowsStartup = $session.observation.windowsStartup; windowsWorkspaceProbe = $session.observation.windowsWorkspaceProbe
+            interactiveHost = [Environment]::UserInteractive; hostDiagnostic = PublicDiagnostic ([string]$session.hostFailureHint)
+            verifiedAppAsar = $session.observation.verification.appAsar; sourceKind = $session.observation.originalSource
+            signature = $session.signature | Select-Object status,tool,executableStatus,verifyStatus
+            versions = $session.observation.runtime.versions | Select-Object electron,chrome,node
+            sourceUnchanged = $session.observation.originals.sourceUnchanged; steps = $steps; driverExitCode = $process.ExitCode
+          }
+          $summary | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8 (Join-Path $env:RUNNER_TEMP futureox-windows-summary.json)
+          Write-Host "Desktop status: $($session.packageFlow), stage=$($session.failureStage), code=$($session.failureCode), reason=$message"
+          @('| Desktop step | Status |','| --- | --- |') | Out-File -Append $env:GITHUB_STEP_SUMMARY
+          $steps | ForEach-Object { "| $($_.id) | $($_.status) |" } | Out-File -Append $env:GITHUB_STEP_SUMMARY
+          if ($process.ExitCode -ne 0 -or $steps.Count -ne 12 -or @($steps | Where-Object status -ne 'passed').Count -gt 0) { throw 'Published Windows desktop flow did not finish all twelve steps' }
+      - name: Retain the credential-free measurements
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-desktop-session
+          path: ${{ runner.temp }}/futureox-windows-summary.json
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Retain the last private-profile startup checkpoint
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-desktop-startup
+          path: ${{ runner.temp }}/futureox-desktop-session/windows-progress.json
+          if-no-files-found: ignore
+          retention-days: 7

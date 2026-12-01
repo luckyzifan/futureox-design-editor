@@ -14,7 +14,25 @@ export function parseCodesignDisplay(stdout) {
   return { identifier, authority, team }
 }
 
-export function inspectHostSignature({ platform, packagePath, run } = {}) {
+export function inspectHostSignature({ platform, packagePath, windowsExecutable, run } = {}) {
+  if (platform === 'win32' && windowsExecutable) {
+    // A portable ZIP can carry a signed executable. Verify that file and keep
+    // this observation separate from a signature on an installer.
+    const target = windowsExecutable.replaceAll("'", "''")
+    const check = "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); $s=Get-AuthenticodeSignature -LiteralPath '" + target +
+      "'; [pscustomobject]@{status=[string]$s.Status; thumbprint=[string]$s.SignerCertificate.Thumbprint} | ConvertTo-Json -Compress"
+    const command = path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+    const result = run(command, ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(check, 'utf16le').toString('base64')])
+    let certificate
+    try { certificate = JSON.parse(result.stdout.trim().split(/\r?\n/).find(line => line.trimStart().startsWith('{'))) } catch { /* The exit status and missing record are reported below. */ }
+    const valid = result.status === 0 && certificate?.status === 'Valid' && /^[0-9a-f]{40}$/i.test(certificate.thumbprint)
+    return {
+      status: valid ? 'verified_windows_executable' : certificate?.status === 'NotSigned' ? 'unsigned_windows_executable' : 'failed',
+      tool: 'Get-AuthenticodeSignature', notarization: 'not_run', verifyStatus: result.status, assessStatus: null,
+      executableStatus: certificate?.status || 'unavailable', ...(valid ? { signerThumbprint: certificate.thumbprint } : {}),
+      reason: valid ? 'Authenticode verified the extracted executable.' : 'Windows did not verify an Authenticode signer on the extracted executable.',
+    }
+  }
   if (platform !== 'darwin') {
     return {
       status: 'not_run',
@@ -82,8 +100,8 @@ export function officialPackageBlockers(platform, signature = { status: 'not_run
     },
     {
       id: 'windows_authenticode_package',
-      status: platform === 'win32' ? 'not_run' : 'blocked',
-      reason: 'Windows Authenticode signing was not executed.',
+      status: platform !== 'win32' ? 'blocked' : signature.tool === 'Get-AuthenticodeSignature' ? signature.status : 'not_run',
+      reason: platform === 'win32' && signature.tool === 'Get-AuthenticodeSignature' ? signature.reason : 'Windows Authenticode has not been assessed on this host.',
     },
     {
       id: 'disk_image_or_system_installer',
@@ -92,7 +110,9 @@ export function officialPackageBlockers(platform, signature = { status: 'not_run
         ? 'dpkg installed and launched the linux .deb. .dmg, .pkg, .msi, .exe, and .rpm were not mounted. The package is still unsigned.'
         : macDmg
           ? 'The DMG was mounted read-only and its app was copied to an isolated install prefix.'
-          : 'No .dmg, .pkg, .msi, .exe installer, .deb, or .rpm was mounted. Copying an electron-packager directory into an install prefix is not a signed installer.',
+          : installer?.windowsZip === 'extracted'
+            ? 'The Windows portable ZIP was extracted into a private prefix. An MSI or EXE installer was not run.'
+            : 'No .dmg, .pkg, .msi, .exe installer, .deb, or .rpm was mounted. Copying an electron-packager directory into an install prefix is not a signed installer.',
     },
   ]
 }
@@ -118,6 +138,10 @@ export function bindInstalledDeb(report, { debPath, debSha256 } = {}) {
 
 export function bindInstalledDmg(report, { dmgPath, dmgSha256 } = {}) {
   return bindInstalledPackage(report, 'dmg', dmgPath, dmgSha256)
+}
+
+export function bindInstalledZip(report, { zipPath, zipSha256 } = {}) {
+  return bindInstalledPackage(report, 'zip', zipPath, zipSha256)
 }
 
 export function planReleaseLaunch(described, { platform, arch } = {}) {
@@ -202,7 +226,10 @@ function checks(report, session) {
     && inside(runtime.privateHome, runtime.userData)
     && typeof runtime.realHome === 'string'
     && !inside(runtime.realHome, runtime.privateHome)
-  const profileOk = runtime.acceptanceHook === false ? privateHome : acceptanceProfile
+  const windowsProfile = session.platform === 'win32' && runtime.profileSource === 'windows-private-profile'
+    && runtime.acceptanceHook === false && inside(runtime.privateHome, runtime.userData)
+    && runtime.requestedUserData === runtime.userData && runtime.explicitUserDataSwitch === true
+  const profileOk = runtime.acceptanceHook === false ? privateHome || windowsProfile : acceptanceProfile
   const packagedRuntime = runtime.isPackaged === true
     && runtime.sandbox === true
     && runtime.contextIsolation === true
@@ -213,7 +240,7 @@ function checks(report, session) {
     && inside(install.installRoot, runtime.resourcesPath)
     && hex(runtime.sidecarSha256)
     && runtime.sidecarSha256 === observation.expectedSidecarSha256
-  const directoryInstall = install.method !== 'dpkg' && install.method !== 'hdiutil'
+  const directoryInstall = install.method !== 'dpkg' && install.method !== 'hdiutil' && install.method !== 'system-tar'
     && install.installedSha256 === install.sourceSha256 && install.afterSha256 === install.sourceSha256
     && install.sourceSha256 === report.package.sha256
   const debInstall = install.method === 'dpkg'
@@ -224,14 +251,13 @@ function checks(report, session) {
     && install.afterSha256 === install.installedSha256
     && install.installedSha256 !== install.debSha256
     && install.sourceSha256 === report.package.sha256
-  const dmgInstall = install.method === 'hdiutil'
-    && install.installer === 'dmg'
-    && hex(install.dmgSha256)
-    && install.dmgSha256 === report.package.sha256
-    && install.sourceSha256 === install.dmgSha256
+  const archiveHash = install.method === 'hdiutil' && install.installer === 'dmg' ? install.dmgSha256
+    : install.method === 'system-tar' && install.installer === 'portable_zip' && session.platform === 'win32' ? install.zipSha256 : null
+  const archiveInstall = hex(archiveHash)
+    && archiveHash === report.package.sha256 && install.sourceSha256 === archiveHash
     && hex(install.payloadSha256)
     && install.payloadSha256 === report.package.payloadSha256
-    && install.payloadSha256 !== install.dmgSha256
+    && install.payloadSha256 !== archiveHash
     && install.installedSha256 === install.payloadSha256
     && install.afterSha256 === install.installedSha256
   return {
@@ -240,7 +266,7 @@ function checks(report, session) {
     packagedRuntime,
     freeze_release_package: samePackage && sameHost && install.sourceSha256 === report.package.sha256 && hex(install.sourceSha256),
     record_package_hash_and_platform: samePackage && sameHost && typeof report.platform === 'string' && typeof report.arch === 'string',
-    install: samePackage && (debInstall || dmgInstall || directoryInstall)
+    install: samePackage && (debInstall || archiveInstall || directoryInstall)
       && install.executableWithinInstall === true && install.resourcesWithinInstall === true && install.launchedFromInstall === true
       && inside(install.installRoot, install.executable),
     open: packagedRuntime && open.ready === true && typeof open.documentName === 'string' && open.documentName.length > 0,
@@ -336,4 +362,27 @@ export function assessObservedDesktopSession(report, session = {}) {
 
 export function desktopFlowBaseline(options) {
   return buildDesktopFlowReport(options)
+}
+
+export function windowsWorkspaceStartupFailed(observation) {
+  const probe = observation?.windowsWorkspaceProbe
+  const main = observation?.windowsStartup?.after
+  return probe?.savedDefault === true && probe.prepared === true && probe.health === 'passed'
+    && probe.step === 'workspace.list' && probe.requestErrorCode === 'WORKSPACE_UNAVAILABLE' && probe.askedForWorkspace === true
+    && main?.packageMainActive === true && main.mainReady === true && main.exactPrivateProfile === true
+    && main.selectionSeedExists === true && main.catalogExists === true && main.workspaceExists === false
+    && main.browserWindowCount === 0 && main.designRendererCount === 0
+}
+
+export function labelWindowsSidecarCandidate(report, identity) {
+  const kind = 'unpublished_windows_sidecar_candidate'
+  const complete = report.steps.length === DESKTOP_FLOW.length && report.steps.every(step => step.status === 'passed')
+  report.evidence = { ...report.evidence, kind, formalRelease: false, note: 'The published EXE, renderer and other native binaries ran with a privately built sidecar in a separate copy.' }
+  report.candidate = identity
+  report.releaseAcceptance = 'not_closed'
+  report.packageFlow = complete ? 'candidate_flow_complete' : 'candidate_flow_incomplete'
+  report.steps = report.steps.map(step => step.status === 'passed'
+    ? { ...step, status: 'observed_on_sidecar_candidate', evidenceKind: kind, reason: 'Measured in the separately hashed candidate copy.' }
+    : { ...step, evidenceKind: kind })
+  return report
 }

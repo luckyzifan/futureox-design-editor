@@ -9,15 +9,41 @@ import {
   assessObservedDesktopSession,
   bindInstalledDeb,
   bindInstalledDmg,
+  bindInstalledZip,
   inspectHostSignature,
+  labelWindowsSidecarCandidate,
   officialPackageBlockers,
   parseCodesignDisplay,
   planReleaseLaunch,
+  windowsWorkspaceStartupFailed,
 } from '../scripts/release-session-report.mjs'
 import { describePackage, hashReadonlyFile } from '../scripts/release-package-resources.mjs'
 
 const HASH_A = 'a'.repeat(64)
 const SHA = 'c'.repeat(64)
+
+test('a pre-window fault requires a prepared private profile, working catalog and rejected native workspace', () => {
+  const evidence = { windowsWorkspaceProbe: { savedDefault: true, prepared: true, health: 'passed', step: 'workspace.list',
+    requestErrorCode: 'WORKSPACE_UNAVAILABLE', askedForWorkspace: true },
+    windowsStartup: { after: { packageMainActive: true, mainReady: true, exactPrivateProfile: true, selectionSeedExists: true,
+      catalogExists: true, workspaceExists: false, browserWindowCount: 0, designRendererCount: 0 } } }
+  assert.equal(windowsWorkspaceStartupFailed({}), false)
+  assert.equal(windowsWorkspaceStartupFailed(evidence), true)
+  evidence.windowsWorkspaceProbe.requestErrorCode = 'BACKEND_UNAVAILABLE'
+  assert.equal(windowsWorkspaceStartupFailed(evidence), false)
+})
+
+test('a complete sidecar candidate cannot close published release acceptance', () => {
+  const report = { packageFlow: 'closed', releaseAcceptance: 'closed', evidence: { formalRelease: true },
+    steps: DESKTOP_FLOW.map(id => ({ id, status: 'passed' })) }
+  const result = labelWindowsSidecarCandidate(report, { candidateSidecarSha256: SHA })
+  assert.equal(result.packageFlow, 'candidate_flow_complete')
+  assert.equal(result.releaseAcceptance, 'not_closed')
+  assert.equal(result.evidence.formalRelease, false)
+  assert.ok(result.steps.every(step => step.status === 'observed_on_sidecar_candidate'))
+  result.steps[0].status = 'failed'
+  assert.equal(labelWindowsSidecarCandidate(result, result.candidate).packageFlow, 'candidate_flow_incomplete')
+})
 
 test('a private home keeps the current X11 display authority outside that home', () => {
   const privateHome = '/tmp/futureox-release-home'
@@ -325,6 +351,54 @@ test('a mounted DMG keeps the installer digest and the copied app digest distinc
   } finally {
     await rm(release.root, { recursive: true, force: true })
   }
+})
+
+test('portable Windows ZIP reports bind the published digest, the private extracted tree and the runtime profile', async () => {
+  const release = await bundle('release')
+  try {
+    const baseline = bindInstalledZip(buildDesktopFlowReport({ packagePath: release.directory }), {
+      zipPath: '/downloads/release.zip', zipSha256: SHA,
+    })
+    baseline.platform = 'win32'
+    const session = measuredSession(baseline)
+    const payload = baseline.package.payloadSha256
+    const runtime = session.observation.runtime
+    Object.assign(session.observation.install, {
+      method: 'system-tar', installer: 'portable_zip', zipSha256: SHA, sourceSha256: SHA,
+      payloadSha256: payload, installedSha256: payload, afterSha256: payload,
+    })
+    Object.assign(runtime, {
+      acceptanceHook: false, profileSource: 'windows-private-profile', privateHome: '/private-test-root',
+      userData: '/private-test-root/AppData/Roaming/editor', requestedUserData: '/private-test-root/AppData/Roaming/editor',
+      explicitUserDataSwitch: true,
+    })
+    const step = id => assessObservedDesktopSession(baseline, session).steps.find(entry => entry.id === id).status
+    assert.equal(step('install'), 'passed')
+    assert.equal(step('open'), 'passed')
+    runtime.explicitUserDataSwitch = false
+    assert.notEqual(step('open'), 'passed')
+    runtime.explicitUserDataSwitch = true
+    session.observation.install.afterSha256 = SHA
+    assert.notEqual(step('install'), 'passed')
+  } finally {
+    await rm(release.root, { recursive: true, force: true })
+  }
+})
+
+test('Windows Authenticode reports the actual executable signer independently from a portable ZIP', () => {
+  const target = "C:\\private test\\owner's app\\futureox-desgin.exe"
+  const inspect = status => inspectHostSignature({
+    platform: 'win32', windowsExecutable: target,
+    run(command, args) {
+      assert.ok(command.endsWith('powershell.exe'))
+      const encoded = Buffer.from(args.at(-1), 'base64').toString('utf16le')
+      assert.ok(encoded.includes("Get-AuthenticodeSignature -LiteralPath 'C:\\private test\\owner''s app\\futureox-desgin.exe'"))
+      return { status: 0, stdout: JSON.stringify({ status, thumbprint: 'a'.repeat(40) }) }
+    },
+  })
+  assert.equal(inspect('NotSigned').status, 'unsigned_windows_executable')
+  assert.equal(inspect('Valid').status, 'verified_windows_executable')
+  assert.equal(inspect('NotTrusted').status, 'failed')
 })
 
 test('a historical published app verifies each declared file with its recorded native set', async () => {
