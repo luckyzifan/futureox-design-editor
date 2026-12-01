@@ -385,4 +385,4 @@ node frontend/design-desktop/scripts/release-desktop-session.mjs `
   --output=C:\acceptance\desktop-session
 ```
 
-正式发布签名及修复后新发布包的完整 Windows 桌面操作仍在 #85 跟踪。
+Windows 工作区修复的独立候选副本只替换了 sidecar。发布 EXE、应用归档与其他资源均通过原清单核对。新 sidecar SHA-256 为 `af72080e83c2e730c05799c83556a336381754a2e477ca7407d20d85301f94e8`，候选目录 SHA-256 为 `1e47157ef2a17f5ed1ff0c09689ad3ad58e5220f2c48088ff4a0b04f42ac7bed`。普通路径的工作区与 catalog 均打开成功，隔离配置下的 Electron 沙箱会话完成 12/12 步，原始设计文件校验未变。记录为 `candidate_flow_complete`，正式发布签名与新发布包复验仍在 #85 跟踪。[Windows 候选会话](https://github.com/luckyzifan/futureox-design-editor/actions/runs/46708787812)
