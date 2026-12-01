@@ -41,6 +41,7 @@ export type ProjectedPageOverview = {
 }
 
 export function ResidentCompositeSurface(props: {
+  ariaLabel?: string
   client: KernelClient
   items: CompositeItem[]
   view: CanvasCamera
@@ -490,7 +491,6 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     el.className = 'kernel-compositor'
     el.dataset.compositor = 'webgpu-resident'
     el.dataset.frameVisible = 'true'
-    el.setAttribute('aria-label', 'GPU 合成画布')
     Object.assign(el.style, {
       position: 'absolute',
       left: '0',
@@ -703,6 +703,9 @@ if (p.overviewPresentation) p.overviewPresentation.current = undefined
       if (canvas.current === el) canvas.current = null
     }
   }, [props.client, props.livePanCamera])
+  useLayoutEffect(() => {
+    canvas.current?.setAttribute('aria-label', props.ariaLabel ?? 'GPU 合成画布')
+  }, [props.ariaLabel, props.client, props.livePanCamera])
   useLayoutEffect(() => {
     const p = latest.current
     const prior = interactionOwner.current

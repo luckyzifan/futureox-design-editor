@@ -11,9 +11,9 @@ import type { PresentedFrame } from './Surface'
 import { presentationMatches } from './presentation'
 import { allowIncompletePanPreview, suppressCameraPreviewForZoom, type PanPreviewBacking } from './pan-preview'
 
-export function TileCompositeSurface({ items, view, width, height, dpr, onReady, onGone, onError, onFailure,
+export function TileCompositeSurface({ items, view, width, height, dpr, onReady, onGone, onError, onFailure, ariaLabel = 'GPU 合成画布',
   interaction, pageId, rasterProfile, backend, settledDocument, presentation, onComposited, sourceDocument, contentRevision, allowPanPreview, panBacking, retainedZoom }:
-  { items: CompositeItem[]; view: CanvasCamera; width: number; height: number; dpr: number;
+  { items: CompositeItem[]; view: CanvasCamera; width: number; height: number; dpr: number; ariaLabel?: string;
     interaction?: InteractionProps; pageId: string; rasterProfile: KernelOptions['rasterProfile']; backend: BackendPreference;
     settledDocument?: DesignDocument;
     sourceDocument?: DesignDocument; contentRevision?: number; allowPanPreview?: boolean; panBacking?: PanPreviewBacking;
@@ -133,6 +133,6 @@ export function TileCompositeSurface({ items, view, width, height, dpr, onReady,
     repaint.current()
   }, [items, view, width, height, dpr, interaction, pageId, rasterProfile, backend, settledDocument])
   return <canvas ref={canvas} className="kernel-compositor" data-compositor="webgl2"
-    aria-label="GPU 合成画布" data-frame-visible="true"
+    aria-label={ariaLabel} data-frame-visible="true"
     style={{ position: 'absolute', left: 0, top: 0, width, height, pointerEvents: 'none' }}/>
 }

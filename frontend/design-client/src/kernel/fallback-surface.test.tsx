@@ -1,12 +1,13 @@
 import React from 'react'
 import { afterEach, expect, test, vi } from 'vitest'
 import { blank } from '../model'
+import { interfacePreference } from '../interface-preference'
 import { KernelSurface, ReferenceSurface, type PresentedFrame, type SurfaceProps } from './Surface'
 import { ProgressiveSurface } from './ProgressiveSurface'
 
 // Component transition boundary only. Children, workers, browser canvases and GPU
 // are not executed; the separate fault-injection browser gate covers pixels.
-function harness() {
+function harness(component = KernelSurface) {
   const slots: any[] = []
   let cursor = 0
   const hooks = {
@@ -15,18 +16,63 @@ function harness() {
     useMemo(fn: any, deps: any[]) { const i = cursor++; const old = slots[i]; if (!old || deps.some((v, index) => !Object.is(v, old.deps[index]))) slots[i] = { deps, value: fn() }; return slots[i].value },
     useCallback(fn: any) { const i = cursor++; return slots[i] ??= fn },
     useSyncExternalStore(_: any, snapshot: () => any) { cursor++; return snapshot() },
+    useEffect() { cursor++ },
     useLayoutEffect() { cursor++ },
   }
   const internals = (React as any).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE
   return (props: SurfaceProps) => {
     cursor = 0; const previous = internals.H; internals.H = hooks
-    try { return KernelSurface(props) } finally { internals.H = previous }
+    try { return component(props) } finally { internals.H = previous }
   }
 }
 function child(tree: any, type: unknown) {
   return [tree.props.children].flat(Infinity).find((value: any) => value?.type === type)
 }
 afterEach(() => vi.unstubAllGlobals())
+
+test('changing the interface language updates the mounted progressive canvas without changing its owner', () => {
+  vi.stubGlobal('window', { devicePixelRatio: 1 })
+  const document = blank(), render = harness()
+  const props: SurfaceProps = { document, pageId: document.pages[0].id, width: 900, height: 650, view: { x: 0, y: 0, zoom: 1 }, grid: false }
+  const previous = interfacePreference.getSnapshot().locale
+  try {
+    interfacePreference.set({ locale: 'zh-CN' })
+    const chinese = child(render(props), ProgressiveSurface)
+    interfacePreference.set({ locale: 'en' })
+    const english = child(render(props), ProgressiveSurface)
+    expect(chinese.props.locale).toBe('zh-CN')
+    expect(english.props.locale).toBe('en')
+    expect(english.key).toBe(chinese.key)
+    const memoComparison = Reflect.get(ProgressiveSurface, 'compare')
+    expect(memoComparison(chinese.props, { ...chinese.props, locale: 'en' })).toBe(false)
+  } finally {
+    interfacePreference.set({ locale: previous })
+  }
+})
+
+test.each(['figma', 'sketch'] as const)('%s CPU fallback updates its accessible output labels and status in place', uiMode => {
+  vi.stubGlobal('window', { devicePixelRatio: 1 })
+  const document = blank(), render = harness(props => ReferenceSurface({ ...props, backend: 'cpu' }))
+  const props: SurfaceProps = { document, pageId: document.pages[0].id, width: 300, height: 200,
+    view: { x: 0, y: 0, zoom: 1 }, grid: false }
+  const previous = interfacePreference.getSnapshot()
+  try {
+    for (const locale of ['en', 'zh-CN', 'en'] as const) {
+      interfacePreference.set({ uiMode, locale })
+      const children = [render(props).props.children].flat(Infinity)
+      const canvases = children.filter(element => element?.type === 'canvas')
+      const english = locale === 'en'
+      expect(canvases.map(c => c.key)).toEqual(['0:false', '0:true', '1:false', '1:true'])
+      expect(new Set(canvases.map(c => c.props['aria-label']))).toEqual(new Set(english
+        ? ['Vector renderer output', 'Wide-gamut HDR output']
+        : ['自研矢量渲染输出', '广色域 HDR 显示输出']))
+      const status = children.find(element => element?.props?.role === 'status')
+      expect(status.props.children).toBe(english ? 'Starting the rendering kernel…' : '正在初始化自研渲染内核…')
+    }
+  } finally {
+    interfacePreference.set(previous)
+  }
+})
 
 test('pending fallback retains GPU across pixel-preview and playback switches until exact CPU commit', () => {
   vi.stubGlobal('window', { devicePixelRatio: 2 })
