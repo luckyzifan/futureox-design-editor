@@ -1,0 +1,361 @@
+// @ts-expect-error jsdom is a test-only runtime dependency.
+import { JSDOM } from 'jsdom'
+import { readFileSync } from 'node:fs'
+import React, { act, useSyncExternalStore } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import type { DesktopFontData } from './desktop'
+import { Editor } from './engine'
+import { interfacePreference } from './interface-preference'
+import { blank, defaultTextStyle, node } from './model'
+import { CanvasTextEditor } from './TextEditor'
+import { TextStylePanel } from './TextStylePanel'
+
+const bootstrap = await vi.hoisted(async () => {
+  // @ts-expect-error jsdom is a test-only runtime dependency.
+  const { JSDOM } = await import('jsdom')
+  const dom = new JSDOM('<!doctype html><html><body></body></html>')
+  for (const name of ['window', 'document', 'navigator']) {
+    vi.stubGlobal(name, name === 'window' ? dom.window : dom.window[name])
+  }
+  return dom
+})
+bootstrap.window.close()
+
+const poppinsRegularBytes = new Uint8Array(
+  readFileSync(new URL('../public/fonts/poppins/Poppins-Regular.ttf', import.meta.url)),
+)
+const poppinsMediumBytes = new Uint8Array(
+  readFileSync(new URL('../public/fonts/poppins/Poppins-Medium.ttf', import.meta.url)),
+)
+const poppinsBoldBytes = new Uint8Array(
+  readFileSync(new URL('../public/fonts/poppins/Poppins-Bold.ttf', import.meta.url)),
+)
+const interRegularBytes = new Uint8Array(
+  readFileSync(new URL('../public/fonts/inter/Inter-Regular.ttf', import.meta.url)),
+)
+
+function distinctBytes(base: Uint8Array, tag: number): Uint8Array {
+  const out = new Uint8Array(base.byteLength + 4)
+  out.set(base)
+  new DataView(out.buffer).setUint32(base.byteLength, tag)
+  return out
+}
+
+function makeFile(name: string, bytes: Uint8Array): File {
+  return {
+    name,
+    size: bytes.byteLength,
+    type: 'font/ttf',
+    arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+  } as unknown as File
+}
+
+let dom: any
+let root: Root
+let mount: HTMLDivElement
+const editors: Editor[] = []
+
+beforeEach(() => {
+  dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://design.invalid/' })
+  for (const name of [
+    'window',
+    'document',
+    'navigator',
+    'HTMLElement',
+    'HTMLButtonElement',
+    'HTMLInputElement',
+    'HTMLSelectElement',
+    'HTMLTextAreaElement',
+    'Node',
+    'Event',
+    'MouseEvent',
+    'PointerEvent',
+    'KeyboardEvent',
+    'CompositionEvent',
+    'localStorage',
+  ]) {
+    vi.stubGlobal(name, name === 'window' ? dom.window : dom.window[name] ?? dom.window.MouseEvent)
+  }
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const css = document.createElement('style')
+  css.textContent =
+    readFileSync(new URL('./styles.css', import.meta.url), 'utf8') +
+    '\n' +
+    readFileSync(new URL('./figma-editor-workspace.css', import.meta.url), 'utf8') +
+    '\n' +
+    readFileSync(new URL('./modal-system.css', import.meta.url), 'utf8')
+  document.head.append(css)
+  interfacePreference.reset()
+  interfacePreference.set({ uiMode: 'figma', locale: 'zh-CN' })
+  mount = document.createElement('div')
+  document.body.append(mount)
+  root = createRoot(mount)
+})
+
+afterEach(async () => {
+  await act(async () => root.unmount())
+  editors.splice(0).forEach((e) => e.dispose())
+  interfacePreference.reset()
+  dom.window.close()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+async function settle(check: () => boolean) {
+  for (let i = 0; i < 80 && !check(); i++) {
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 5))
+    })
+  }
+  expect(check()).toBe(true)
+}
+
+function typeInput(input: HTMLInputElement, value: string) {
+  act(() => {
+    input.focus()
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(input, value)
+    input.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
+  })
+}
+
+test('Unified Figma font picker integrates built-in + document + Electron local fonts, searches CJK aliases, previews font stacks, and links family + weight styles', async () => {
+  const list = vi.fn(async () => ({
+    status: 'ok' as const,
+    truncated: false,
+    skippedCollections: 0,
+    fonts: [
+      { id: 'pf-light', family: 'PingFang SC', style: 'Light', postscript: 'PingFangSC-Light', index: 0, weight: 300, italic: false },
+      { id: 'pf-regular', family: 'PingFang SC', style: 'Regular', postscript: 'PingFangSC-Regular', index: 1, weight: 400, italic: false },
+      { id: 'pf-semibold', family: 'PingFang SC', style: 'Semibold', postscript: 'PingFangSC-Semibold', index: 2, weight: 600, italic: false },
+    ],
+  }))
+  const read = vi.fn(async ({ id }: { id: string }) => {
+    const map: Record<string, { style: string; ps: string; bytes: Uint8Array }> = {
+      'pf-light': { style: 'Light', ps: 'PingFangSC-Light', bytes: distinctBytes(interRegularBytes, 1) },
+      'pf-regular': { style: 'Regular', ps: 'PingFangSC-Regular', bytes: distinctBytes(poppinsRegularBytes, 2) },
+      'pf-semibold': { style: 'Semibold', ps: 'PingFangSC-Semibold', bytes: distinctBytes(poppinsBoldBytes, 3) },
+    }
+    const item = map[id]!
+    const payload: DesktopFontData = {
+      font: { id, family: 'PingFang SC', style: item.style, postscript: item.ps, index: 0 },
+      data: Buffer.from(item.bytes).toString('base64'),
+      index: 0,
+      sourceIndex: 1,
+      extracted: true,
+    }
+    return { status: 'ok' as const, ...payload }
+  })
+  Object.defineProperty(window, 'coreDesktop', {
+    configurable: true,
+    value: { version: 1, fonts: { list, read } },
+  })
+
+  const doc = blank('Unified Font Picker')
+  const t = node('text', 20, 20, 200, 40)
+  t.text = 'Hello 苹方 Typography'
+  t.textStyle = { ...defaultTextStyle(), fontId: 'default', weight: 400 }
+  doc.nodes[t.id] = t
+  doc.pages[0].children = [t.id]
+  const editor = new Editor(doc)
+  editor.select([t.id])
+  editors.push(editor)
+
+  function LiveInspector() {
+    const snap = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
+    return <TextStylePanel editor={editor} ids={[t.id]} node={snap.doc.nodes[t.id]} fontSizeField={<input aria-label="字号" defaultValue="16" />} />
+  }
+
+  await act(async () => root.render(<LiveInspector />))
+
+  const trigger = mount.querySelector<HTMLButtonElement>('[data-testid="figma-font-picker-trigger"]')!
+  expect(trigger.textContent).toContain('Noto Sans SC')
+
+  // Open unified popover -> automatically fetches Electron system fonts once
+  await act(async () => trigger.click())
+  await settle(() => list.mock.calls.length === 1 && !!document.querySelector('[data-testid="figma-font-popover"]'))
+
+  const popover = document.querySelector<HTMLElement>('[data-testid="figma-font-popover"]')!
+  const search = popover.querySelector<HTMLInputElement>('input[aria-label="搜索字体"]')!
+
+  // Search by Chinese alias "苹方" -> finds PingFang SC grouped as 1 family with 3 styles
+  typeInput(search, '苹方')
+  const items = [...popover.querySelectorAll<HTMLButtonElement>('.figma-font-item')]
+  expect(items).toHaveLength(1)
+  expect(items[0].textContent).toContain('PingFang SC')
+  expect(items[0].textContent).toContain('3 款')
+  const nameSpan = items[0].querySelector<HTMLElement>('.figma-font-item-name')!
+  expect(nameSpan.style.fontFamily).toContain('PingFang SC')
+
+  // Click PingFang SC -> reads Regular (400) and closes popover
+  await act(async () => items[0].click())
+  await settle(() => !document.querySelector('[data-testid="figma-font-popover"]') && read.mock.calls.length === 1)
+  expect(read).toHaveBeenCalledWith({ id: 'pf-regular' })
+  expect(trigger.textContent).toContain('PingFang SC')
+
+  // Secondary Style / Weight select now shows Light, Regular, Semibold for PingFang SC!
+  const styleSelect = mount.querySelector<HTMLSelectElement>('[data-testid="figma-font-style-select"]')!
+  const styleLabels = [...styleSelect.querySelectorAll('option')].map((o) => o.textContent)
+  expect(styleLabels).toEqual(['Light', 'Regular', 'Semibold'])
+
+  const semiboldOption = [...styleSelect.querySelectorAll('option')].find((o) => o.textContent === 'Semibold')!
+  await act(async () => {
+    styleSelect.value = semiboldOption.value
+    styleSelect.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+  })
+  await settle(() => editor.state.doc.nodes[t.id].textStyle?.weight === 600)
+  expect(read).toHaveBeenCalledWith({ id: 'pf-semibold' })
+  expect(Object.keys(editor.state.doc.fonts ?? {})).toHaveLength(2)
+})
+
+test('Multi-file batch font import (.ttf / .otf / .ttc) installs all weights in one atomic undoable transaction', async () => {
+  const doc = blank('Batch Font Import')
+  const t = node('text', 20, 20, 200, 40)
+  t.text = 'Batch Import Weights'
+  doc.nodes[t.id] = t
+  doc.pages[0].children = [t.id]
+  const editor = new Editor(doc)
+  editor.select([t.id])
+  editors.push(editor)
+
+  function LiveInspector() {
+    const snap = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
+    return <TextStylePanel editor={editor} ids={[t.id]} node={snap.doc.nodes[t.id]} />
+  }
+
+  await act(async () => root.render(<LiveInspector />))
+  const beforeDoc = editor.state.doc
+
+  // Open Figma font picker and inspect the multi-file input
+  const trigger = mount.querySelector<HTMLButtonElement>('[data-testid="figma-font-picker-trigger"]')!
+  await act(async () => trigger.click())
+  const batchInput = document.querySelector<HTMLInputElement>('[data-testid="figma-font-batch-file-input"]')!
+  expect(batchInput.multiple).toBe(true)
+  expect(batchInput.accept).toContain('.ttc')
+
+  // Batch-select 3 distinct font files at once (Regular 400, Medium 500, Bold 700)
+  const files = [
+    makeFile('Poppins-Bold.ttf', poppinsBoldBytes),
+    makeFile('Poppins-Regular.ttf', poppinsRegularBytes),
+    makeFile('Poppins-Medium.ttf', poppinsMediumBytes),
+  ]
+  Object.defineProperty(batchInput, 'files', { configurable: true, value: files })
+  await act(async () => {
+    batchInput.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+  })
+  await settle(() => Object.keys(editor.state.doc.fonts ?? {}).length === 3)
+
+  // All 3 faces are installed in doc.fonts, and Regular (400) was chosen for the layer
+  const installedFamilies = Object.values(editor.state.doc.fonts!).map((f) => f.family).sort()
+  expect(installedFamilies).toEqual(['Poppins Bold', 'Poppins Medium', 'Poppins Regular'])
+  const activeId = editor.state.doc.nodes[t.id].textStyle!.fontId
+  expect(editor.state.doc.fonts![activeId].family).toBe('Poppins Regular')
+
+  // Single undo reverts all 3 batch-imported font resources and restores original document
+  act(() => editor.undo())
+  expect(editor.state.doc).toEqual(beforeDoc)
+  expect(editor.state.doc.fonts).toBeUndefined()
+})
+
+test('CanvasTextEditor rich-text floating toolbar opens unified font picker without blurring, applies range font, and cancels cleanly', async () => {
+  const list = vi.fn(async () => ({
+    status: 'ok' as const,
+    truncated: false,
+    skippedCollections: 0,
+    fonts: [{ id: 'sys-inter', family: 'CustomSys', style: 'Regular', postscript: 'CustomSys-Regular', index: 0, weight: 400, italic: false }],
+  }))
+  const read = vi.fn(async () => ({
+    status: 'ok' as const,
+    font: { id: 'sys-inter', family: 'CustomSys', style: 'Regular', postscript: 'CustomSys-Regular', index: 0 },
+    data: Buffer.from(interRegularBytes).toString('base64'),
+    index: 0,
+    sourceIndex: 0,
+    extracted: false,
+  }))
+  Object.defineProperty(window, 'coreDesktop', {
+    configurable: true,
+    value: { version: 1, fonts: { list, read } },
+  })
+
+  const doc = blank('Rich Text Toolbar Picker')
+  const t = node('text', 0, 0, 240, 48)
+  t.text = 'Hello World'
+  doc.nodes[t.id] = t
+  doc.pages[0].children = [t.id]
+  const editor = new Editor(doc)
+  editors.push(editor)
+  const onClose = vi.fn()
+  const onPreview = vi.fn()
+
+  await act(async () => {
+    root.render(
+      <CanvasTextEditor
+        node={editor.state.doc.nodes[t.id]}
+        document={editor.state.doc}
+        editor={editor}
+        matrix={[1, 0, 0, 1, 0, 0]}
+        viewport={{ width: 1000, height: 700 }}
+        onClose={onClose}
+        onPreview={onPreview}
+      />,
+    )
+  })
+
+  const textarea = mount.querySelector<HTMLTextAreaElement>('textarea')!
+  await act(async () => {
+    textarea.setSelectionRange(0, 5)
+    textarea.dispatchEvent(new dom.window.Event('select', { bubbles: true }))
+  })
+
+  const trigger = mount.querySelector<HTMLButtonElement>('[data-testid="rich-text-font-picker-trigger"]')!
+  expect(trigger.textContent).toContain('跟随文本样式')
+
+  await act(async () => trigger.click())
+  await settle(() => list.mock.calls.length === 1 && !!mount.querySelector('[data-testid="figma-font-popover"]'))
+  expect(onClose).not.toHaveBeenCalled()
+
+  // Typing in search input inside popover does NOT close CanvasTextEditor!
+  const search = mount.querySelector<HTMLInputElement>('input[aria-label="搜索字体"]')!
+  typeInput(search, 'CustomSys')
+  expect(onClose).not.toHaveBeenCalled()
+
+  const option = mount.querySelector<HTMLButtonElement>('.figma-font-item')!
+  await act(async () => option.click())
+  await settle(() => read.mock.calls.length === 1 && !mount.querySelector('[data-testid="figma-font-popover"]'))
+
+  // Focus returns to textarea with [0, 5] range intact, and doc is untouched until Done
+  expect(document.activeElement).toBe(textarea)
+  expect([textarea.selectionStart, textarea.selectionEnd]).toEqual([0, 5])
+  expect(editor.state.doc.fonts).toBeUndefined()
+
+  const doneBtn = [...mount.querySelectorAll<HTMLButtonElement>('[role="toolbar"] button')].find(
+    (b) => b.textContent === '完成',
+  )!
+  await act(async () => doneBtn.click())
+  expect(onClose).toHaveBeenCalledTimes(1)
+  expect(editor.state.doc.nodes[t.id].textRuns).toHaveLength(1)
+  expect(editor.state.doc.nodes[t.id].textRuns![0]).toMatchObject({ start: 0, end: 5, weight: 400 })
+  const runFontId = editor.state.doc.nodes[t.id].textRuns![0].fontId!
+  expect(editor.state.doc.fonts?.[runFontId]?.postscript).toBe('CustomSys-Regular')
+
+  // English locale renders zero Chinese characters in the unified font picker
+  interfacePreference.set({ uiMode: 'figma', locale: 'en' })
+  await act(async () => {
+    root.render(<TextStylePanel editor={editor} ids={[t.id]} node={editor.state.doc.nodes[t.id]} />)
+  })
+  const enTrigger = mount.querySelector<HTMLButtonElement>('[data-testid="figma-font-picker-trigger"]')!
+  await act(async () => enTrigger.click())
+  const enPopover = document.querySelector<HTMLElement>('[data-testid="figma-font-popover"]')!
+  expect(enPopover.textContent).not.toMatch(/[\u4e00-\u9fff]/)
+
+  // macOS hiddenInset traffic-light clearance (80px) is preserved in Figma UI3 mode
+  const shell = document.createElement('div')
+  shell.className = 'editor-shell'
+  shell.setAttribute('data-ui-mode', 'figma')
+  shell.setAttribute('data-window-controls', 'inset')
+  const header = document.createElement('header')
+  header.className = 'editor-header'
+  shell.append(header)
+  document.body.append(shell)
+  expect(dom.window.getComputedStyle(header).paddingLeft).toBe('80px')
+})

@@ -101,21 +101,16 @@ export function DocumentHistoryDialog({
   }
 
   return (
-    <div ref={backdrop} className="modal-backdrop" onKeyDown={event => modalKeyDown(event, dismiss)}>
-      <section className="remote-modal" role="dialog" aria-modal="true" aria-label={tr('历史版本')} tabIndex={-1}>
-        <h2>
-          {tr('历史版本')}
-          <button ref={closeButton} type="button" aria-label={tr('关闭历史版本')} disabled={busy} onClick={onClose}>
-            ×
-          </button>
-        </h2>
-        <p>
-          {historyStorageIntro(documentName, desktop, locale)}
-        </p>
-        {!desktop && <p>{tr('浏览器本地保留最近 50 个已保存版本。')}</p>}
-        {error && <p role="alert">{tr(error)}</p>}
-        <div className="remote-actions">
+    <div ref={backdrop} className="modal-backdrop" onPointerDown={e => { if (e.target === e.currentTarget) dismiss() }} onKeyDown={event => modalKeyDown(event, dismiss)}>
+      <section className="remote-modal dialog-structured workspace-library" role="dialog" aria-modal="true" aria-label={tr('历史版本')} tabIndex={-1}>
+        <header className="dialog-header">
+          <div className="dialog-header-title">
+            <h2>{tr('历史版本')}</h2>
+            <span className="dialog-badge">{documentName}</span>
+          </div>
           <button
+            type="button"
+            className="dialog-btn"
             disabled={busy}
             onClick={() =>
               void guarded(async () => {
@@ -129,94 +124,120 @@ export function DocumentHistoryDialog({
           >
             {tr('刷新')}
           </button>
-        </div>
-        <section className="remote-list" aria-label={tr('历史版本列表')}>
-          {page?.entries.map((entry, index) => (
-            <div className="local-file-row" key={entry.revision}>
-              <span>
-                {historyVersionLine(entry.revision, entry.summary, new Date(entry.createdAt).toLocaleString(), locale)}
-              </span>
+          <button ref={closeButton} type="button" className="dialog-close-btn" aria-label={tr('关闭历史版本')} disabled={busy} onClick={onClose}>
+            ×
+          </button>
+        </header>
+        <div className="dialog-body">
+          <p className="dialog-status-note">
+            {historyStorageIntro(documentName, desktop, locale)}
+            {!desktop ? ` ${tr('浏览器本地保留最近 50 个已保存版本。')}` : ''}
+          </p>
+          {error && <p role="alert">{tr(error)}</p>}
+          {pending !== null && (
+            <div className="dialog-card" role="alertdialog" aria-label={tr('确认恢复历史版本')}>
+              <p>{confirmRestoreBody(pending, locale)}</p>
+              <div className="remote-actions">
+                <button type="button" className="dialog-btn" disabled={busy} onClick={() => setPending(null)}>{tr('保留修改，取消恢复')}</button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  className="dialog-btn primary"
+                  onClick={() => {
+                    const revision = pending
+                    setPending(null)
+                    void guarded(() => performRestore(revision))
+                  }}
+                >
+                  {tr('丢弃修改并恢复')}
+                </button>
+              </div>
+            </div>
+          )}
+          <section className={page?.entries.length ? 'dialog-list remote-list' : 'remote-list'} aria-label={tr('历史版本列表')}>
+            {page?.entries.map((entry, index) => (
+              <div className="local-file-row" key={entry.revision}>
+                <span style={{ flex: 1, minWidth: 0, fontWeight: entry.revision === headRevision ? 600 : 400 }}>
+                  {historyVersionLine(entry.revision, entry.summary, new Date(entry.createdAt).toLocaleString(), locale)}
+                </span>
+                <button
+                  type="button"
+                  className="dialog-btn"
+                  disabled={busy}
+                  aria-label={revisionActionLabel('预览版本', entry.revision, locale)}
+                  onClick={() =>
+                    void guarded(async () => {
+                      const snapshot = await history.load(documentId, entry.revision)
+                      if (!snapshot) throw new Error(`历史版本 r${entry.revision} 已不存在，请刷新列表`)
+                      setPreview({ document: snapshot.document, revision: entry.revision })
+                    })
+                  }
+                >
+                  {tr('预览')}
+                </button>
+                <button
+                  type="button"
+                  className="dialog-btn"
+                  disabled={busy || !page.entries[index + 1]}
+                  aria-label={revisionActionLabel('比较版本', entry.revision, locale)}
+                  onClick={() => void guarded(async () => {
+                    const previous = page.entries[index + 1]
+                    const [before, after] = await Promise.all([history.load(documentId, previous.revision), history.load(documentId, entry.revision)])
+                    if (!before || !after) throw new Error('版本已不存在，请刷新列表')
+                    setDiff({ from: before.revision, to: after.revision, changes: diffDocuments(before.document, after.document) })
+                  })}
+                >{tr('与上一版本比较')}</button>
+                <button
+                  type="button"
+                  className="dialog-btn primary"
+                  disabled={busy || (entry.revision === headRevision && !unsaved)}
+                  aria-label={revisionActionLabel('恢复版本', entry.revision, locale)}
+                  onClick={() => requestRestore(entry.revision)}
+                >
+                  {tr('恢复此版本')}
+                </button>
+              </div>
+            ))}
+            {page && !page.entries.length && <div className="library-empty"><p>{tr('此设计还没有保存过历史版本；保存后会自动记录。')}</p></div>}
+          </section>
+          {page?.hasMore && page.nextBeforeRevision !== undefined && (
+            <div>
               <button
+                type="button"
+                className="dialog-btn"
                 disabled={busy}
-                aria-label={revisionActionLabel('预览版本', entry.revision, locale)}
                 onClick={() =>
                   void guarded(async () => {
-                    const snapshot = await history.load(documentId, entry.revision)
-                    if (!snapshot) throw new Error(`历史版本 r${entry.revision} 已不存在，请刷新列表`)
-                    setPreview({ document: snapshot.document, revision: entry.revision })
+                    const older = await history.list(documentId, page.nextBeforeRevision)
+                    setPage({
+                      entries: [...page.entries, ...older.entries],
+                      hasMore: older.hasMore,
+                      nextBeforeRevision: older.hasMore ? older.nextBeforeRevision : undefined,
+                    })
                   })
                 }
               >
-                {tr('预览')}
-              </button>
-              <button
-                disabled={busy || !page.entries[index + 1]}
-                aria-label={revisionActionLabel('比较版本', entry.revision, locale)}
-                onClick={() => void guarded(async () => {
-                  const previous = page.entries[index + 1]
-                  const [before, after] = await Promise.all([history.load(documentId, previous.revision), history.load(documentId, entry.revision)])
-                  if (!before || !after) throw new Error('版本已不存在，请刷新列表')
-                  setDiff({ from: before.revision, to: after.revision, changes: diffDocuments(before.document, after.document) })
-                })}
-              >{tr('与上一版本比较')}</button>
-              <button
-                disabled={busy || (entry.revision === headRevision && !unsaved)}
-                aria-label={revisionActionLabel('恢复版本', entry.revision, locale)}
-                onClick={() => requestRestore(entry.revision)}
-              >
-                {tr('恢复此版本')}
+                {tr('加载更早版本')}
               </button>
             </div>
-          ))}
-          {page && !page.entries.length && <p>{tr('此设计还没有保存过历史版本；保存后会自动记录。')}</p>}
-          {page?.hasMore && page.nextBeforeRevision !== undefined && (
-            <button
-              disabled={busy}
-              onClick={() =>
-                void guarded(async () => {
-                  const older = await history.list(documentId, page.nextBeforeRevision)
-                  setPage({
-                    entries: [...page.entries, ...older.entries],
-                    hasMore: older.hasMore,
-                    nextBeforeRevision: older.hasMore ? older.nextBeforeRevision : undefined,
-                  })
-                })
-              }
-            >
-              {tr('加载更早版本')}
-            </button>
           )}
-        </section>
-        {diff && <section aria-label={tr('版本差异')} style={{ maxHeight: 320, overflow: 'auto' }}>
-          <h3>{diffHeading(diff.from, diff.to, diff.changes.length, locale)}</h3>
-          <p>{tr('按稳定图层 ID 比较已保存快照；资源内容不展开。恢复与撤销编辑独立，会建立新的保存版本。')}</p>
-          {!diff.changes.length && <p>{tr('没有内容变化')}</p>}
-          <ul>{diff.changes.slice(0, 500).map((change, index) => <li key={index}>
-            {translateChangeKind(changeLabels[change.kind], locale)} · {change.name} · {translateDiffField(change.field, locale)} <small>({change.id})</small>
-            {change.before !== undefined && <>：{translateGeneratedDiffValue(change.field, change.before, locale)} → {translateGeneratedDiffValue(change.field, change.after, locale)}</>}
-          </li>)}</ul>
-          {diff.changes.length > 500 && <p>{tr('仅显示前 500 项变化，请分版本查看。')}</p>}
-          <button onClick={() => setDiff(null)}>{tr('关闭差异')}</button>
-        </section>}
-        {pending !== null && (
-          <div role="alertdialog" aria-label={tr('确认恢复历史版本')}>
-            <p>{confirmRestoreBody(pending, locale)}</p>
-            <div className="remote-actions">
-              <button
-                disabled={busy}
-                className="primary"
-                onClick={() => {
-                  const revision = pending
-                  setPending(null)
-                  void guarded(() => performRestore(revision))
-                }}
-              >
-                {tr('丢弃修改并恢复')}
-              </button>
-              <button disabled={busy} onClick={() => setPending(null)}>{tr('保留修改，取消恢复')}</button>
+          {diff && <section className="dialog-card" aria-label={tr('版本差异')}>
+            <div className="dialog-row">
+              <strong className="dialog-card-title">{diffHeading(diff.from, diff.to, diff.changes.length, locale)}</strong>
+              <button type="button" className="dialog-btn" onClick={() => setDiff(null)}>{tr('关闭差异')}</button>
             </div>
-          </div>
-        )}
+            {!diff.changes.length ? <p className="dialog-status-note">{tr('没有内容变化')}</p> : (
+              <ul style={{ margin: 0, padding: '6px 10px 6px 22px', maxHeight: 200, overflow: 'auto', background: 'var(--workspace-field)', borderRadius: 6, fontSize: 11 }}>
+                {diff.changes.slice(0, 500).map((change, index) => <li key={index} style={{ paddingBlock: 2 }}>
+                  <strong>{translateChangeKind(changeLabels[change.kind], locale)}</strong> · {change.name} · {translateDiffField(change.field, locale)}
+                  {change.before !== undefined && <>：{translateGeneratedDiffValue(change.field, change.before, locale)} → {translateGeneratedDiffValue(change.field, change.after, locale)}</>}
+                </li>)}
+              </ul>
+            )}
+            {diff.changes.length > 500 && <p className="dialog-status-note">{tr('仅显示前 500 项变化，请分版本查看。')}</p>}
+            <p className="dialog-status-note">{tr('按稳定图层 ID 比较已保存快照；资源内容不展开。恢复与撤销编辑独立，会建立新的保存版本。')}</p>
+          </section>}
+        </div>
       </section>
       {preview && (
         <RevisionPreview

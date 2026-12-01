@@ -1,0 +1,521 @@
+import { bundledImportFonts, digestSourceFonts, isBundledTypeface } from './bundled-import-fonts'
+import { BUNDLED_NOTO_SANS_SC, catalogEntryFor, FONT_CATALOG, parseFontStyle, recognizedFontStyle } from './font-catalog'
+import type { FontResource } from './font-matching'
+import type { DesignDocument } from './model'
+
+export type FontFilterTab = 'all' | 'document' | 'builtin' | 'local'
+
+export type BrowserLocalFont = {
+  family: string
+  style: string
+  postscriptName: string
+  blob(): Promise<Blob>
+}
+
+export type LocalFontItem = {
+  id: string
+  family: string
+  style: string
+  postscript: string
+  index: number
+  weight?: number
+  italic?: boolean
+  variable?: boolean
+  axes?: ReadonlyArray<{ tag: string; min: number; max: number; default?: number }>
+  browserFont?: BrowserLocalFont
+}
+
+export type UnifiedFontStyleOption = {
+  key: string
+  label: string
+  weight: number
+  italic: boolean
+  source: 'builtin' | 'document' | 'local'
+  fontId?: string
+  localFont?: LocalFontItem
+  postscript?: string
+  variable?: boolean
+}
+
+export type UnifiedFontFamily = {
+  key: string
+  family: string
+  aliases: string[]
+  sources: { builtin: boolean; document: boolean; local: boolean }
+  variable: boolean
+  samplePostscript?: string
+  previewCssName?: string
+  styles: UnifiedFontStyleOption[]
+}
+
+const VARIABLE_WEIGHT_PRESETS: ReadonlyArray<readonly [string, number]> = [
+  ['Thin', 100],
+  ['ExtraLight', 200],
+  ['Light', 300],
+  ['Regular', 400],
+  ['Medium', 500],
+  ['SemiBold', 600],
+  ['Bold', 700],
+  ['ExtraBold', 800],
+  ['Black', 900],
+]
+
+export function normalizeFamilyKey(value: string): string {
+  return value.normalize('NFKC').replace(/[\s_-]+/g, '').toLowerCase()
+}
+
+const STYLE_TRAILING_TOKENS = [
+  'ExtraBlack Italic', 'UltraBlack Italic', 'ExtraBold Italic', 'UltraBold Italic',
+  'SemiBold Italic', 'DemiBold Italic', 'ExtraLight Italic', 'UltraLight Italic',
+  'Medium Italic', 'Light Italic', 'Thin Italic', 'Hairline Italic', 'Bold Italic', 'Black Italic', 'Heavy Italic',
+  'Regular Italic', 'Book Italic',
+  'ExtraBlack Oblique', 'UltraBlack Oblique', 'ExtraBold Oblique', 'UltraBold Oblique',
+  'SemiBold Oblique', 'DemiBold Oblique', 'ExtraLight Oblique', 'UltraLight Oblique',
+  'Medium Oblique', 'Light Oblique', 'Thin Oblique', 'Bold Oblique', 'Black Oblique',
+  'ExtraBlack', 'UltraBlack', 'ExtraBold', 'UltraBold', 'SemiBold', 'DemiBold',
+  'ExtraLight', 'UltraLight', 'Hairline', 'Medium', 'Regular', 'Normal', 'Roman',
+  'Book', 'Black', 'Heavy', 'Bold', 'Light', 'Thin', 'Italic', 'Oblique',
+]
+
+/**
+ * Splits a combined display string (such as `"Poppins SemiBold Italic"` or `"Custom Sans Bold"`)
+ * into `{ family, style, weight, italic }`.
+ */
+export function splitFamilyAndStyle(
+  rawFamily: string,
+  postscript?: string,
+): { family: string; style: string; weight: number; italic: boolean } {
+  const trimmed = rawFamily.trim()
+  if (!trimmed) {
+    return { family: 'Sans', style: 'Regular', weight: 400, italic: false }
+  }
+  const catalog = catalogEntryFor(trimmed)
+  if (catalog && recognizedFontStyle(catalog.style)) {
+    const styleLabel = catalog.style.trim() || 'Regular'
+    const parsed = parseFontStyle(styleLabel)
+    return {
+      family: catalog.entry.family,
+      style: styleLabel,
+      weight: parsed.weight ?? 400,
+      italic: parsed.italic,
+    }
+  }
+  for (const suffix of STYLE_TRAILING_TOKENS) {
+    if (trimmed.length > suffix.length + 1 && trimmed.toLowerCase().endsWith(` ${suffix.toLowerCase()}`)) {
+      const baseFamily = trimmed.slice(0, trimmed.length - suffix.length - 1).trim()
+      if (baseFamily) {
+        const parsed = parseFontStyle(suffix)
+        return {
+          family: baseFamily,
+          style: suffix,
+          weight: parsed.weight ?? 400,
+          italic: parsed.italic,
+        }
+      }
+    }
+  }
+  if (postscript && postscript.includes('-')) {
+    const dash = postscript.lastIndexOf('-')
+    const psTail = postscript.slice(dash + 1)
+    if (psTail && recognizedFontStyle(psTail)) {
+      const parsed = parseFontStyle(psTail)
+      if (trimmed.toLowerCase().endsWith(` ${psTail.toLowerCase()}`)) {
+        const baseFamily = trimmed.slice(0, trimmed.length - psTail.length - 1).trim()
+        if (baseFamily) {
+          return { family: baseFamily, style: psTail, weight: parsed.weight ?? 400, italic: parsed.italic }
+        }
+      }
+      return { family: trimmed, style: psTail, weight: parsed.weight ?? 400, italic: parsed.italic }
+    }
+  }
+  return { family: trimmed, style: 'Regular', weight: 400, italic: false }
+}
+
+function aliasesForFamily(family: string): string[] {
+  const key = normalizeFamilyKey(family)
+  const hit = FONT_CATALOG.find(
+    (entry) => normalizeFamilyKey(entry.family) === key || entry.aliases.some((alias) => normalizeFamilyKey(alias) === key),
+  )
+  if (!hit) return []
+  return [...new Set([hit.family, ...hit.aliases].filter((item) => normalizeFamilyKey(item) !== key))]
+}
+
+function sortStyles(styles: UnifiedFontStyleOption[]): UnifiedFontStyleOption[] {
+  return [...styles].sort((a, b) => {
+    if (a.weight !== b.weight) return a.weight - b.weight
+    if (a.italic !== b.italic) return Number(a.italic) - Number(b.italic)
+    const sourceRank = (s: UnifiedFontStyleOption['source']) => (s === 'document' ? 0 : s === 'builtin' ? 1 : 2)
+    if (sourceRank(a.source) !== sourceRank(b.source)) return sourceRank(a.source) - sourceRank(b.source)
+    return a.label.localeCompare(b.label)
+  })
+}
+
+export function buildUnifiedFontFamilies(params: {
+  docFonts?: DesignDocument['fonts']
+  draftFonts?: Record<string, FontResource>
+  localFonts?: readonly LocalFontItem[]
+  activeFontId?: string
+}): UnifiedFontFamily[] {
+  const mergedDocFonts: Record<string, { family: string; data: string; index?: number; postscript?: string }> = {
+    ...(params.docFonts ?? {}),
+    ...(params.draftFonts ?? {}),
+  }
+  const map = new Map<string, UnifiedFontFamily>()
+
+  const ensureGroup = (familyName: string): UnifiedFontFamily => {
+    const catalog = catalogEntryFor(familyName)
+    const canonical = catalog && !catalog.style ? catalog.entry.family : familyName.trim()
+    const key = normalizeFamilyKey(canonical)
+    let group = map.get(key)
+    if (!group) {
+      group = {
+        key,
+        family: canonical,
+        aliases: aliasesForFamily(canonical),
+        sources: { builtin: false, document: false, local: false },
+        variable: false,
+        styles: [],
+      }
+      map.set(key, group)
+    }
+    return group
+  }
+
+  // 1. Built-in default: Noto Sans SC (Variable 100..900)
+  {
+    const noto = ensureGroup(BUNDLED_NOTO_SANS_SC.family)
+    noto.sources.builtin = true
+    noto.variable = true
+    for (const [label, weight] of VARIABLE_WEIGHT_PRESETS) {
+      noto.styles.push({
+        key: `builtin:default:${weight}`,
+        label,
+        weight,
+        italic: false,
+        source: 'builtin',
+        fontId: 'default',
+        variable: true,
+      })
+    }
+  }
+
+  // 2. Bundled OFL faces (Poppins, Inter, ABeeZee, DejaVu Sans)
+  for (const face of bundledImportFonts) {
+    const id = `${face.sha}-0`
+    const inDoc = Object.hasOwn(mergedDocFonts, id)
+    const group = ensureGroup(face.family)
+    group.sources.builtin = true
+    if (inDoc) group.sources.document = true
+    group.samplePostscript ??= face.postscript
+    const parsed = parseFontStyle(face.style)
+    group.styles.push({
+      key: `builtin:${id}`,
+      label: face.style,
+      weight: parsed.weight ?? 400,
+      italic: parsed.italic,
+      source: inDoc ? 'document' : 'builtin',
+      fontId: id,
+      postscript: face.postscript,
+    })
+  }
+
+  // Include Inter Variable (v3.19) extra weights (Thin/ExtraLight/Light/ExtraBold/Black) in Inter family,
+  // and preserve digestSourceFonts if currently active or present in document.
+  for (const face of digestSourceFonts) {
+    const id = `${face.sha}-0`
+    const inDoc = Object.hasOwn(mergedDocFonts, id)
+    const isActive = params.activeFontId === id
+    const group = ensureGroup(face.family)
+    group.sources.builtin = true
+    if (inDoc) group.sources.document = true
+    if (face.file === 'inter/v3.19/Inter.ttf') {
+      group.variable = true
+      for (const [label, weight] of VARIABLE_WEIGHT_PRESETS) {
+        const coveredStatic = group.styles.some((s) => !s.italic && s.weight === weight)
+        if (!coveredStatic || isActive) {
+          group.styles.push({
+            key: `builtin:${id}:${weight}`,
+            label: coveredStatic ? `${label} (Variable)` : label,
+            weight,
+            italic: false,
+            source: inDoc ? 'document' : 'builtin',
+            fontId: id,
+            postscript: face.postscript,
+            variable: true,
+          })
+        }
+      }
+    } else if (inDoc || isActive) {
+      const parsed = parseFontStyle(face.style)
+      group.styles.push({
+        key: `builtin:${id}`,
+        label: `${face.style} (v2.000)`,
+        weight: parsed.weight ?? 400,
+        italic: parsed.italic,
+        source: inDoc ? 'document' : 'builtin',
+        fontId: id,
+        postscript: face.postscript,
+      })
+    }
+  }
+
+  // 3. Document-embedded fonts (imported .ttf/.otf/.ttc or previously chosen system fonts)
+  for (const [id, font] of Object.entries(mergedDocFonts)) {
+    const split = splitFamilyAndStyle(font.family, font.postscript)
+    if (isBundledTypeface(id)) {
+      const existingGroup = map.get(normalizeFamilyKey(split.family))
+      if (existingGroup?.styles.some((s) => s.fontId === id)) continue
+    }
+    const group = ensureGroup(split.family)
+    group.sources.document = true
+    group.samplePostscript ??= font.postscript
+    if (!font.index || font.index === 0) {
+      const isRegularUpright = !split.italic && split.weight === 400
+      if (!group.previewCssName || isRegularUpright) {
+        group.previewCssName = previewCssFamilyForId(id)
+      }
+    }
+    const existingIdx = group.styles.findIndex(
+      (s) => s.fontId === id || (normalizeFamilyKey(s.label) === normalizeFamilyKey(split.style) && s.italic === split.italic),
+    )
+    const styleOption: UnifiedFontStyleOption = {
+      key: `doc:${id}`,
+      label: split.style || 'Regular',
+      weight: split.weight,
+      italic: split.italic,
+      source: 'document',
+      fontId: id,
+      postscript: font.postscript,
+    }
+    if (existingIdx >= 0) {
+      group.styles[existingIdx] = styleOption
+    } else {
+      group.styles.push(styleOption)
+    }
+  }
+
+  // 4. Local / System fonts (Electron fonts.list or Web queryLocalFonts)
+  for (const local of params.localFonts ?? []) {
+    if (!local.family.trim()) continue
+    const group = ensureGroup(local.family)
+    group.sources.local = true
+    group.samplePostscript ??= local.postscript
+    if (local.variable) group.variable = true
+    const parsed = parseFontStyle(local.style || '')
+    const weight = local.weight ?? parsed.weight ?? 400
+    const italic = local.italic ?? parsed.italic
+    const styleLabel = (local.style || '').trim() || 'Regular'
+
+    // If an identical style is already loaded in document or builtin, keep that zero-read option primary
+    const duplicate = group.styles.some(
+      (s) =>
+        (s.postscript && local.postscript && s.postscript === local.postscript) ||
+        (normalizeFamilyKey(s.label) === normalizeFamilyKey(styleLabel) && s.italic === italic),
+    )
+    if (!duplicate) {
+      group.styles.push({
+        key: `local:${local.id}`,
+        label: styleLabel,
+        weight,
+        italic,
+        source: 'local',
+        localFont: local,
+        postscript: local.postscript,
+        variable: local.variable,
+      })
+    }
+
+    // If this local face is variable with a wght axis and only provided 1 style, add standard named weights
+    const wghtAxis = local.axes?.find((a) => a.tag === 'wght')
+    if (local.variable && wghtAxis) {
+      for (const [presetName, presetWeight] of VARIABLE_WEIGHT_PRESETS) {
+        if (presetWeight < wghtAxis.min || presetWeight > wghtAxis.max) continue
+        const exists = group.styles.some((s) => s.italic === italic && s.weight === presetWeight)
+        if (!exists) {
+          group.styles.push({
+            key: `local:${local.id}:w${presetWeight}`,
+            label: italic ? `${presetName} Italic` : presetName,
+            weight: presetWeight,
+            italic,
+            source: 'local',
+            localFont: local,
+            postscript: local.postscript,
+            variable: true,
+          })
+        }
+      }
+    }
+  }
+
+  const families = [...map.values()]
+  for (const group of families) {
+    group.styles = sortStyles(group.styles)
+  }
+
+  families.sort((a, b) => {
+    const rank = (g: UnifiedFontFamily) => (g.sources.document ? 0 : g.sources.builtin ? 1 : 2)
+    if (rank(a) !== rank(b)) return rank(a) - rank(b)
+    if (a.key === 'notosanssc') return -1
+    if (b.key === 'notosanssc') return 1
+    return a.family.localeCompare(b.family, 'en')
+  })
+  return families
+}
+
+export function filterUnifiedFontFamilies(
+  families: readonly UnifiedFontFamily[],
+  query: string,
+  tab: FontFilterTab = 'all',
+): UnifiedFontFamily[] {
+  const byTab = families.filter((family) => {
+    if (tab === 'document') return family.sources.document
+    if (tab === 'builtin') return family.sources.builtin
+    if (tab === 'local') return family.sources.local
+    return true
+  })
+  const trimmed = query.normalize('NFKC').toLocaleLowerCase().trim()
+  if (!trimmed) return byTab
+  const tokens = trimmed.split(/\s+/).filter(Boolean)
+  const compactQuery = normalizeFamilyKey(trimmed)
+
+  const matched = byTab.filter((family) => {
+    const haystack = [
+      family.family,
+      ...family.aliases,
+      family.samplePostscript ?? '',
+      ...family.styles.map((s) => `${s.label} ${s.postscript ?? ''}`),
+    ]
+      .join(' ')
+      .normalize('NFKC')
+      .toLocaleLowerCase()
+    return tokens.every((token) => haystack.includes(token))
+  })
+
+  matched.sort((a, b) => {
+    const exactA = a.key === compactQuery || a.aliases.some((al) => normalizeFamilyKey(al) === compactQuery) ? 0 : 1
+    const exactB = b.key === compactQuery || b.aliases.some((al) => normalizeFamilyKey(al) === compactQuery) ? 0 : 1
+    if (exactA !== exactB) return exactA - exactB
+    const prefixA = a.key.startsWith(compactQuery) ? 0 : 1
+    const prefixB = b.key.startsWith(compactQuery) ? 0 : 1
+    if (prefixA !== prefixB) return prefixA - prefixB
+    return a.family.localeCompare(b.family, 'en')
+  })
+  return matched
+}
+
+export function pickBestStyleInFamily(
+  family: UnifiedFontFamily,
+  preferredWeight = 400,
+  preferredItalic = false,
+): UnifiedFontStyleOption | undefined {
+  if (family.styles.length === 0) return undefined
+  const ranked = [...family.styles].sort((a, b) => {
+    const italicDiffA = a.italic === preferredItalic ? 0 : 1
+    const italicDiffB = b.italic === preferredItalic ? 0 : 1
+    if (italicDiffA !== italicDiffB) return italicDiffA - italicDiffB
+    const weightDiffA = Math.abs(a.weight - preferredWeight)
+    const weightDiffB = Math.abs(b.weight - preferredWeight)
+    if (weightDiffA !== weightDiffB) return weightDiffA - weightDiffB
+    const sourceRank = (s: UnifiedFontStyleOption['source']) => (s === 'document' ? 0 : s === 'builtin' ? 1 : 2)
+    return sourceRank(a.source) - sourceRank(b.source)
+  })
+  return ranked[0]
+}
+
+export function resolveActiveFamilyAndStyle(
+  families: readonly UnifiedFontFamily[],
+  fontId: string,
+  weight = 400,
+  italic = false,
+): { family: UnifiedFontFamily | undefined; style: UnifiedFontStyleOption | undefined } {
+  const effectiveId = fontId || 'default'
+  for (const family of families) {
+    const matchingId = family.styles.filter((s) => s.fontId === effectiveId)
+    if (matchingId.length > 0) {
+      const best = [...matchingId].sort((a, b) => {
+        const italicDiffA = a.italic === italic ? 0 : 1
+        const italicDiffB = b.italic === italic ? 0 : 1
+        if (italicDiffA !== italicDiffB) return italicDiffA - italicDiffB
+        return Math.abs(a.weight - weight) - Math.abs(b.weight - weight)
+      })[0]
+      return { family, style: best }
+    }
+  }
+  return { family: families[0], style: families[0]?.styles[0] }
+}
+
+// --- Live Font Preview Registration (Browser & Electron Chromium) ---
+
+const registeredPreviewIds = new Set<string>()
+let bundledPreviewRegistered = false
+
+export function previewCssFamilyForId(id: string): string {
+  const safe = id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48)
+  return `__fd_preview_${safe}`
+}
+
+function canRegisterBrowserFontFaces(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof document !== 'undefined' &&
+    typeof FontFace === 'function' &&
+    !!document.fonts &&
+    typeof document.fonts.add === 'function'
+  )
+}
+
+const BUNDLED_PREVIEW_URLS: ReadonlyArray<readonly [string, string]> = [
+  ['Noto Sans SC', './fonts/NotoSansSC.ttf'],
+  ['Inter', './fonts/inter/Inter-Regular.ttf'],
+  ['Poppins', './fonts/poppins/Poppins-Regular.ttf'],
+  ['ABeeZee', './fonts/abeezee/ABeeZee-Regular.ttf'],
+  ['DejaVu Sans', './fonts/dejavu/DejaVuSans.ttf'],
+]
+
+export function ensureLiveFontPreviews(
+  docFonts?: DesignDocument['fonts'],
+  draftFonts?: Record<string, FontResource>,
+): void {
+  if (!canRegisterBrowserFontFaces()) return
+  if (!bundledPreviewRegistered) {
+    bundledPreviewRegistered = true
+    for (const [family, url] of BUNDLED_PREVIEW_URLS) {
+      try {
+        const face = new FontFace(family, `url("${url}")`)
+        void face.load().then((loaded) => document.fonts.add(loaded)).catch(() => {})
+      } catch {
+        // Ignore preview-only load failures in restricted sandboxes
+      }
+    }
+  }
+  const merged = { ...(docFonts ?? {}), ...(draftFonts ?? {}) }
+  for (const [id, resource] of Object.entries(merged)) {
+    if (registeredPreviewIds.has(id) || (resource.index && resource.index > 0)) continue
+    if (registeredPreviewIds.size >= 96) break
+    registeredPreviewIds.add(id)
+    try {
+      const binary = atob(resource.data)
+      const bytes = new Uint8Array(binary.length)
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+      const cssName = previewCssFamilyForId(id)
+      const face = new FontFace(cssName, bytes.buffer)
+      void face.load().then((loaded) => document.fonts.add(loaded)).catch(() => {})
+    } catch {
+      // Malformed test bytes or collection containers simply fall back to OS / sans-serif
+    }
+  }
+}
+
+function quoteCssFont(name: string): string {
+  return `"${name.replace(/["\\]/g, '\\$&')}"`
+}
+
+export function familyPreviewCssStack(family: UnifiedFontFamily | undefined): string {
+  if (!family) return 'inherit'
+  const parts: string[] = []
+  if (family.previewCssName) parts.push(quoteCssFont(family.previewCssName))
+  parts.push(quoteCssFont(family.family))
+  if (family.samplePostscript) parts.push(quoteCssFont(family.samplePostscript))
+  parts.push('"Noto Sans SC"', 'sans-serif')
+  return parts.join(', ')
+}

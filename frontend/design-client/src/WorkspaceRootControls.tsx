@@ -22,14 +22,19 @@ export function WorkspaceRootControls({ bridge, busy, onChoose }: {
     return () => { active = false }
   }, [bridge, refresh])
   const workspaceLabel = !state.label ? tr('正在读取工作区…') : state.label === '工作区不可用' ? tr(state.label) : state.label
-  return <section aria-label={tr('本地工作区')}>
-    <p>{tr('当前工作区：')}{workspaceLabel}</p>
+  return <section className="settings-card" aria-label={tr('本地工作区')}>
+    <div className="dialog-row">
+      <h3>{tr('本地工作区')}</h3>
+      <span className="dialog-badge is-active">{workspaceLabel}</span>
+    </div>
     {state.error && <p role="alert">{tr(state.error)}</p>}
-    <p>{tr('每个工作区保存多个设计文件，每个设计文件包含多个页面。切换前会检查未保存修改，然后重新打开应用。')}</p>
-    {!state.canSwitch && !state.error && state.label && state.label !== '正在读取工作区…' && <p>{tr('请先关闭此应用的其他本地窗口，再切换工作区。')}</p>}
-    <button type="button" disabled={busy || checking || !state.canSwitch} onClick={() => onChoose(false)}>{tr('切换本地工作区…')}</button>
-    <button type="button" disabled={busy || checking || !state.canSwitch || state.isDefault} onClick={() => onChoose(true)}>{tr('打开原默认工作区')}</button>
-    <button type="button" disabled={busy || checking} onClick={() => setRefresh(value => value + 1)}>{tr('重新检查窗口')}</button>
+    <p className="settings-help">{tr('每个工作区保存多个设计文件，每个设计文件包含多个页面。切换前会检查未保存修改，然后重新打开应用。')}</p>
+    {!state.canSwitch && !state.error && state.label && state.label !== '正在读取工作区…' && <p className="settings-help">{tr('请先关闭此应用的其他本地窗口，再切换工作区。')}</p>}
+    <div className="settings-btn-row">
+      <button type="button" disabled={busy || checking || !state.canSwitch} onClick={() => onChoose(false)}>{tr('切换本地工作区…')}</button>
+      <button type="button" disabled={busy || checking || !state.canSwitch || state.isDefault} onClick={() => onChoose(true)}>{tr('打开原默认工作区')}</button>
+      <button type="button" disabled={busy || checking} onClick={() => setRefresh(value => value + 1)}>{tr('重新检查窗口')}</button>
+    </div>
   </section>
 }
 

@@ -1,11 +1,23 @@
-.frame-preset-backdrop{position:fixed;inset:0;z-index:1000;background:#1c191752;backdrop-filter:blur(10px);display:grid;place-items:center;padding:16px}
-.frame-preset-panel{background:var(--workspace-panel,#fffcf9);color:var(--workspace-text,#1c1917);border:1px solid var(--workspace-border,#e6dfd4);border-radius:18px;padding:16px;width:min(540px,100%);max-height:90vh;overflow:auto;box-sizing:border-box;box-shadow:0 24px 64px #1c191724}
-.frame-preset-panel header,.frame-preset-list button{display:flex;justify-content:space-between;align-items:center;gap:12px}
-.frame-preset-panel>input,.frame-preset-panel>select{margin:8px 8px 8px 0;max-width:100%}
-.frame-preset-panel p{font-size:12px;line-height:1.5}
-.frame-preset-list{max-height:38vh;overflow:auto;margin:12px 0;border-block:1px solid var(--border,#ddd)}
-.frame-preset-list button{width:100%;padding:9px;text-align:left;background:transparent;border:0;color:inherit;cursor:pointer}
-.frame-preset-list button:hover,.frame-preset-list button:focus-visible{background:var(--workspace-selection,#e4f2ff)}
-.frame-preset-panel form{display:flex;flex-wrap:wrap;gap:8px}.frame-preset-panel form label{display:flex;gap:5px;align-items:center}.frame-preset-panel input[type=number]{width:90px}
-.sketch-replacement-panel form{display:grid;gap:8px;margin-top:8px}
-.sketch-replacement-panel button[type=submit]{justify-self:end}
+.frame-preset-backdrop { position: fixed; inset: 0; z-index: 1200; background: rgba(15, 23, 42, 0.28); backdrop-filter: blur(6px); display: grid; place-items: center; padding: 20px; }
+.frame-preset-panel { background: var(--workspace-panel, #ffffff); color: var(--workspace-text, #1e1e1e); border: 1px solid var(--workspace-border, #e6e6e6); border-radius: 12px; padding: 0; width: min(480px, 100%); max-height: min(620px, calc(100dvh - 40px)); display: flex; flex-direction: column; overflow: hidden; box-sizing: border-box; box-shadow: var(--workspace-shadow); font-size: 12px; }
+.frame-preset-panel > header, .frame-preset-list button { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.frame-preset-panel > header { padding: 10px 16px; min-height: 44px; border-bottom: 1px solid var(--workspace-border, #e6e6e6); flex: none; }
+.frame-preset-body { padding: 12px 16px; display: flex; flex-direction: column; gap: 10px; flex: 1 1 auto; min-height: 0; overflow: auto; }
+.frame-preset-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+.frame-preset-subbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--workspace-muted); }
+.frame-preset-subbar label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; color: var(--workspace-text); }
+.frame-preset-panel p { margin: 0; font-size: 12px; line-height: 1.45; color: var(--workspace-muted); }
+.frame-preset-list { max-height: 260px; overflow: auto; border: 1px solid var(--workspace-border, #e6e6e6); border-radius: 8px; padding: 4px; background: var(--workspace-panel, #ffffff); }
+.frame-preset-list button { width: 100%; padding: 7px 10px; text-align: left; background: transparent; border: 0; border-radius: 6px; color: inherit; font-size: 12px; cursor: pointer; }
+.frame-preset-list button span:last-child { color: var(--workspace-muted); font-variant-numeric: tabular-nums; font-size: 11px; }
+.frame-preset-list button:hover, .frame-preset-list button:focus-visible { background: var(--workspace-selected, #e5f4ff); outline: none; }
+.frame-preset-custom { display: grid; grid-template-columns: minmax(0, 1.3fr) 76px 76px auto; gap: 8px; align-items: end; padding-top: 10px; border-top: 1px solid var(--workspace-border, #e6e6e6); }
+.frame-preset-custom label { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--workspace-muted); min-width: 0; }
+.frame-preset-custom input { width: 100%; min-width: 0; }
+.sketch-replacement-panel { width: min(380px, 100%); }
+.sketch-replacement-panel form { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; margin: 0; }
+.sketch-replacement-panel form label:not(.dialog-field) { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12px; }
+.sketch-replacement-panel form label.sketch-check-row { justify-content: flex-start; gap: 8px; }
+.sketch-replacement-panel form input[type="number"] { width: 110px; text-align: right; font-variant-numeric: tabular-nums; }
+.sketch-dialog-actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; padding-top: 6px; border-top: 1px solid var(--workspace-border, #e6e6e6); margin-top: 2px; }
+@media (max-width: 520px) { .frame-preset-custom { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

@@ -85,7 +85,7 @@ function RenamePreview({ editor, session }: { editor: Editor; session: BatchRena
           </div>}</fieldset>
           <h3>{tr('预览')}</h3>
           {preview.plan && <div className="batch-rename-preview"><table><thead><tr><th scope="col">{tr('原名称')}</th><th scope="col">{tr('新名称')}</th></tr></thead>
-            <tbody>{preview.plan.entries.slice(0, 200).map(entry => <tr key={entry.id} data-node-id={entry.id}><td>{entry.from}</td><td>{entry.to}</td></tr>)}</tbody></table>
+            <tbody>{preview.plan.entries.slice(0, 200).map(entry => <tr key={entry.id} data-node-id={entry.id} className={entry.from !== entry.to ? 'is-changed' : undefined}><td>{entry.from}</td><td>{entry.to}</td></tr>)}</tbody></table>
             {preview.plan.entries.length > 200 && <p>{batchRenameOverflow(preview.plan.entries.length, locale)}</p>}</div>}
         </div>
         <footer><p role={error ? 'alert' : 'status'} aria-live="polite">{shownError || batchRenameStatus(preview.changed, locale)}</p>

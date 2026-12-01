@@ -41,12 +41,15 @@ export function NativeSketchDialog({ bridge, mode, onClose, onImportCompatibilit
   }, [returnFocus, suspended])
   return createPortal(<div ref={container} hidden={suspended}>
     {Dialog ? <Dialog bridge={bridge} mode={mode} onClose={onClose} onImportCompatibility={onImportCompatibility} /> :
-      <div className="modal-backdrop" data-desktop-dialog="true"><section className="remote-modal" role="dialog" aria-modal="true" aria-label={tr('原生 Sketch')} tabIndex={-1}
+      <div className="modal-backdrop" data-desktop-dialog="true"><section className="remote-modal dialog-compact-alert" role="dialog" aria-modal="true" aria-label={tr('原生 Sketch')} tabIndex={-1}
         onKeyDown={event => modalKeyDown(event, onClose)}>
         <h2>{mode === 'inspect' ? tr('预览原生 Sketch（只读）') : tr('编辑原生 Sketch（有限支持）')}</h2>
-        {error ? <><p role="alert">{tr(`面板载入失败：${error}`)}</p><button type="button" onClick={() => { loadingClose.current?.focus(); setError(''); setAttempt(value => value + 1) }}>{tr('重试')}</button></> :
+        {error ? <p role="alert">{tr(`面板载入失败：${error}`)}</p> :
           <p role="status" aria-live="polite">{tr('正在载入原生 Sketch 面板…')}</p>}
-        <button ref={loadingClose} autoFocus type="button" onClick={onClose}>{tr('取消')}</button>
+        <div className="remote-actions">
+          {error && <button type="button" className="dialog-btn primary" onClick={() => { loadingClose.current?.focus(); setError(''); setAttempt(value => value + 1) }}>{tr('重试')}</button>}
+          <button ref={loadingClose} autoFocus type="button" className="dialog-btn" onClick={onClose}>{tr('取消')}</button>
+        </div>
       </section></div>}
   </div>, document.body)
 }

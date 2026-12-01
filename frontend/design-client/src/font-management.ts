@@ -19,7 +19,14 @@ export function documentFontChoices(doc: DesignDocument, locale: 'zh-CN' | 'en' 
     ...Object.entries(doc.fonts || {}).map(([id, font]) => ({ id, family: font.family, postscript: font.postscript }))]
 }
 export type FontScope = { kind: 'selection'; ids: readonly string[] } | { kind: 'document' }
-export type FontEditOptions = { detachSharedStyle?: boolean; includeFallbacks?: boolean; matchSourceFonts?: boolean }
+export type FontEditOptions = {
+  detachSharedStyle?: boolean
+  includeFallbacks?: boolean
+  matchSourceFonts?: boolean
+  weight?: number
+  extraResources?: ReadonlyArray<{ id: string; resource: FontResource }>
+  extraSourceMatches?: Map<string, { id: string; resource: FontResource }>
+}
 type Target = { id: string; style: boolean; runs: boolean }
 export type FontTargets = { targets: Target[]; skippedLocked: number; skippedLinked: number; inherited: number; visitedNodes: number }
 
@@ -128,19 +135,34 @@ export function applySelectionFont(editor: Editor, ids: readonly string[], fontI
   if (!targets.targets.length) return emptyResult('请选择文字图层')
   let changedNodes = 0, changedReferences = 0, visitedRuns = 0
   const change = editor.change('应用所选文字字体', doc => {
+    if (options.extraResources) {
+      for (const item of options.extraResources) {
+        doc.fonts = withFontResource(doc.fonts, item.id, item.resource)
+      }
+    }
     if (resource) doc.fonts = withFontResource(doc.fonts, fontId, resource)
     assertFont(doc, fontId)
-    if (options.matchSourceFonts && resource?.postscript) matchSourceFontsInDocument(doc, new Map([[resource.postscript, { id: fontId, resource }]]))
+    if (options.extraSourceMatches?.size) matchSourceFontsInDocument(doc, options.extraSourceMatches)
+    else if (options.matchSourceFonts && resource?.postscript) matchSourceFontsInDocument(doc, new Map([[resource.postscript, { id: fontId, resource }]]))
     for (const { id } of targets.targets) {
       const n = doc.nodes[id]
       visitedRuns += n.textRuns?.length || 0
       const resolvedSource = fontId === 'default' && resolveWholeLayerSourceFonts(doc, n) > 0
-      if (!resolvedSource && (n.textStyle?.fontId ?? 'default') === fontId && !n.textRuns?.some(run => run.fontId !== undefined) && !(options.detachSharedStyle && n.styleRefs?.textStyle)) continue
+      const nextWeight = options.weight
+      const weightChanged = nextWeight !== undefined && ((n.textStyle?.weight ?? 400) !== nextWeight || !!n.textRuns?.some(run => run.weight !== undefined))
+      if (!resolvedSource && !weightChanged && (n.textStyle?.fontId ?? 'default') === fontId && !n.textRuns?.some(run => run.fontId !== undefined) && !(options.detachSharedStyle && n.styleRefs?.textStyle)) continue
       changedNodes++; changedReferences++
       if (options.detachSharedStyle) detachStyle(n)
-      if (n.textStyle) n.textStyle.fontId = fontId
-      else n.textStyle = { ...defaultTextStyle(), fontId }
-      for (const run of n.textRuns || []) delete run.fontId
+      if (n.textStyle) {
+        n.textStyle.fontId = fontId
+        if (nextWeight !== undefined) n.textStyle.weight = nextWeight
+      } else {
+        n.textStyle = { ...defaultTextStyle(), fontId, ...(nextWeight !== undefined ? { weight: nextWeight } : {}) }
+      }
+      for (const run of n.textRuns || []) {
+        delete run.fontId
+        if (nextWeight !== undefined) delete run.weight
+      }
     }
   }, undefined, targets.targets.map(target => target.id))
   return { ...targets, status: change?.status === 'rejected' ? 'rejected' : change?.status === 'committed' ? 'committed' : 'unchanged', changedNodes, changedReferences, visitedRuns,

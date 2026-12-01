@@ -43,21 +43,36 @@ export function FramePresetPanel({editor,onClose,intent='create'}:{editor:Editor
   const presets = filterFramePresets(query,category)
   return createPortal(<div className="frame-preset-backdrop" ref={backdrop} onPointerDown={e => {e.stopPropagation(); if(e.target===e.currentTarget) onClose()}} onWheel={e => e.stopPropagation()}>
     <section role="dialog" aria-modal="true" aria-label={tr(title)} className="frame-preset-panel" ref={dialog} onKeyDown={e => modalKeyDown(e,onClose)}>
-      <header><strong>{tr(title)}</strong><button type="button" onClick={onClose}>{tr('关闭')}</button></header>
-      <p>{tr(intent === 'apply'
-        ? '将所选画板改为该逻辑尺寸。名称、位置和裁剪不变；直接子图层按已有约束调整，自动布局按现有规则重排。不会新建画板，也不模拟设备硬件。'
-        : '逻辑设计尺寸，不模拟设备硬件。新画板放在当前页面最右侧，不嵌入选中图层。')}</p>
-      <input ref={search} aria-label={tr('搜索画板预设')} placeholder={tr('搜索名称或尺寸')} value={query} onChange={e=>setQuery(e.target.value)}/>
-      <select aria-label={tr('预设分类')} value={category} onChange={e=>setCategory(e.target.value as FrameCategory|'all')}><option value="all">{tr('全部分类')}</option>{Object.entries(frameCategories).map(([id,label])=><option key={id} value={id}>{tr(label)}</option>)}</select>
-      <label><input type="checkbox" checked={swap} onChange={e=>setSwap(e.target.checked)}/>{tr('交换宽高（横竖方向）')}</label>
-      <div className="frame-preset-list" aria-label={tr('画板尺寸预设')}>{presets.map(p=><button type="button" key={p.id} onClick={()=>commit(p)}><span>{p.name}</span><span>{swap?p.height:p.width} × {swap?p.width:p.height}</span></button>)}{!presets.length&&<p>{tr('没有匹配的预设')}</p>}</div>
-      {intent === 'create' && <form onSubmit={e=>{e.preventDefault();commit({name,width:Number(width),height:Number(height)})}}>
-        <label>{tr('名称')}<input aria-label={tr('自定义画板名称')} maxLength={200} value={name} onChange={e=>setName(e.target.value)}/></label>
-        <label>{tr('宽')}<input aria-label={tr('自定义画板宽')} type="number" min="1" max="100000" step="1" value={width} onChange={e=>setWidth(e.target.value)}/></label>
-        <label>{tr('高')}<input aria-label={tr('自定义画板高')} type="number" min="1" max="100000" step="1" value={height} onChange={e=>setHeight(e.target.value)}/></label>
-        <button type="submit" disabled={!validFrameSize(Number(width),Number(height))}>{tr('创建自定义画板')}</button>
-      </form>}
-      {error&&<p role="alert">{tr(error)}</p>}
+      <header>
+        <strong>{tr(title)}</strong>
+        <button type="button" className="dialog-close-btn" onClick={onClose}>{tr('关闭')}</button>
+      </header>
+      <div className="frame-preset-body">
+        <div className="frame-preset-toolbar">
+          <input ref={search} aria-label={tr('搜索画板预设')} placeholder={tr('搜索名称或尺寸')} value={query} onChange={e=>setQuery(e.target.value)}/>
+          <select aria-label={tr('预设分类')} value={category} onChange={e=>setCategory(e.target.value as FrameCategory|'all')}><option value="all">{tr('全部分类')}</option>{Object.entries(frameCategories).map(([id,label])=><option key={id} value={id}>{tr(label)}</option>)}</select>
+        </div>
+        <div className="frame-preset-subbar">
+          <label><input type="checkbox" checked={swap} onChange={e=>setSwap(e.target.checked)}/>{tr('交换宽高（横竖方向）')}</label>
+          <span className="dialog-badge">{presets.length}</span>
+        </div>
+        <div className="frame-preset-list" aria-label={tr('画板尺寸预设')}>{presets.map(p=><button type="button" key={p.id} onClick={()=>commit(p)}><span>{p.name}</span><span>{swap?p.height:p.width} × {swap?p.width:p.height}</span></button>)}{!presets.length&&<p style={{ padding: 12, textAlign: 'center' }}>{tr('没有匹配的预设')}</p>}</div>
+        {error&&<p role="alert">{tr(error)}</p>}
+        <details className="dialog-details">
+          <summary>{tr('预设尺寸说明')}</summary>
+          <div className="dialog-details-body">
+            <p>{tr(intent === 'apply'
+              ? '将所选画板改为该逻辑尺寸。名称、位置和裁剪不变；直接子图层按已有约束调整，自动布局按现有规则重排。不会新建画板，也不模拟设备硬件。'
+              : '逻辑设计尺寸，不模拟设备硬件。新画板放在当前页面最右侧，不嵌入选中图层。')}</p>
+          </div>
+        </details>
+        {intent === 'create' && <form className="frame-preset-custom" onSubmit={e=>{e.preventDefault();commit({name,width:Number(width),height:Number(height)})}}>
+          <label>{tr('名称')}<input aria-label={tr('自定义画板名称')} maxLength={200} value={name} onChange={e=>setName(e.target.value)}/></label>
+          <label>{tr('宽')}<input aria-label={tr('自定义画板宽')} type="number" min="1" max="100000" step="1" value={width} onChange={e=>setWidth(e.target.value)}/></label>
+          <label>{tr('高')}<input aria-label={tr('自定义画板高')} type="number" min="1" max="100000" step="1" value={height} onChange={e=>setHeight(e.target.value)}/></label>
+          <button type="submit" className="dialog-btn primary" disabled={!validFrameSize(Number(width),Number(height))}>{tr('创建自定义画板')}</button>
+        </form>}
+      </div>
     </section>
   </div>,document.body)
 }

@@ -2373,7 +2373,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           return opened
         }} onClose={() => { fileImports.invalidate(); setShowCatalog(false) }} />}
       {localFiles && (
-        <div className="modal-backdrop">
+        <div className="modal-backdrop" onPointerDown={e => { if (e.target === e.currentTarget) { fileImports.invalidate(); setLocalFiles(null); focusCanvas() } }}>
           <section className="remote-modal workspace-library" role="dialog" aria-modal="true" aria-label={translateProfessional('本机文件', locale)}
             onKeyDown={event => {
               if (event.key === 'Escape') {
@@ -2388,32 +2388,39 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             <h2>
               {translateProfessional('本机文件', locale)}<button autoFocus aria-label={translateProfessional('关闭本机文件', locale)} onClick={() => { fileImports.invalidate(); setLocalFiles(null); focusCanvas() }}>×</button>
             </h2>
-            {!localFiles.length && <p>{translateProfessional('编辑后的作品会自动保存在这里。', locale)}</p>}
-            {localFiles.map((entry) => (
-              <div className="local-file-row" key={entry.id}>
-                <button
-                  disabled={entry.deleted}
-                  onClick={() => {
-                    const request = fileImports.begin(editor)
-                    void importStep(request, () => localOpen(entry.id))
-                      .then((record) => record && switchDocument(record.document, record, true, request))
-                      .catch((e) => { recordLocalError('workspace', e, 'STORAGE_ERROR'); if (request.isCurrent()) editor.notify(String(e)) })
-                  }}
-                >
-                  {entry.name}
-                  {entry.deleted ? translateProfessional('（回收站）', locale) : ''}
-                </button>
-                <span>{translateProfessional('版本', locale)} {entry.revision}</span>
-                <button
-                  disabled={entry.id === s.doc.id}
-                  onClick={() =>
-                    void trashLocalFile(entry.id, !entry.deleted)
-                  }
-                >
-                  {translateProfessional(entry.deleted ? '恢复' : '移入回收站', locale)}
-                </button>
+            {!localFiles.length ? <div className="library-empty"><p>{translateProfessional('编辑后的作品会自动保存在这里。', locale)}</p></div> : (
+              <div className="dialog-list">
+                {localFiles.map((entry) => (
+                  <div className="local-file-row" key={entry.id}>
+                    <button
+                      type="button"
+                      style={{ flex: 1, textAlign: 'left', border: 0, background: 'transparent', fontWeight: 500, cursor: 'pointer' }}
+                      disabled={entry.deleted}
+                      onClick={() => {
+                        const request = fileImports.begin(editor)
+                        void importStep(request, () => localOpen(entry.id))
+                          .then((record) => record && switchDocument(record.document, record, true, request))
+                          .catch((e) => { recordLocalError('workspace', e, 'STORAGE_ERROR'); if (request.isCurrent()) editor.notify(String(e)) })
+                      }}
+                    >
+                      {entry.name}
+                      {entry.deleted ? translateProfessional('（回收站）', locale) : ''}
+                    </button>
+                    <span className="dialog-badge">{translateProfessional('版本', locale)} {entry.revision}</span>
+                    <button
+                      type="button"
+                      className="dialog-btn"
+                      disabled={entry.id === s.doc.id}
+                      onClick={() =>
+                        void trashLocalFile(entry.id, !entry.deleted)
+                      }
+                    >
+                      {translateProfessional(entry.deleted ? '恢复' : '移入回收站', locale)}
+                    </button>
+                  </div>
+                ))}
               </div>
-            ))}
+            )}
           </section>
         </div>
       )}
@@ -2439,24 +2446,28 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         </div>}
       </footer>
       {exportAsset && (
-        <div className="modal-backdrop">
+        <div className="modal-backdrop" onPointerDown={e => { if (e.target === e.currentTarget) exports.close() }}>
           <section className="remote-modal">
             <h2>
-              导出预览<button onClick={() => exports.close()}>×</button>
+              {translateProfessional('导出预览', locale)}<button type="button" onClick={() => exports.close()}>×</button>
             </h2>
-            <img
-              src={exportAsset.url}
-              alt="设计导出预览"
-              style={{ width: '100%', maxHeight: '50vh', objectFit: 'contain', margin: '20px 0' }}
-            />
-            <a
-              className="primary"
-              style={{ display: 'inline-flex', textDecoration: 'none', borderRadius: 6 }}
-              href={exportAsset.url}
-              download={exportAsset.name}
-            >
-              下载 {exportAsset.name}
-            </a>
+            <div className="dialog-card" style={{ padding: 8, marginBottom: 12, background: 'repeating-conic-gradient(#eceff3 0% 25%, #ffffff 0% 50%) 0 / 12px 12px' }}>
+              <img
+                src={exportAsset.url}
+                alt={translateProfessional('设计导出预览', locale)}
+                style={{ width: '100%', maxHeight: '46vh', objectFit: 'contain', display: 'block' }}
+              />
+            </div>
+            <div className="dialog-footer-end">
+              <a
+                className="primary dialog-btn"
+                style={{ textDecoration: 'none' }}
+                href={exportAsset.url}
+                download={exportAsset.name}
+              >
+                {translateProfessional('下载', locale)} {exportAsset.name}
+              </a>
+            </div>
           </section>
         </div>
       )}

@@ -1,0 +1,834 @@
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type DragEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from 'react'
+import { createPortal } from 'react-dom'
+import { isBundledTypeface, loadBundledTypeface } from './bundled-import-fonts'
+import { desktopBridge } from './desktop'
+import type { Editor } from './engine'
+import {
+  buildUnifiedFontFamilies,
+  ensureLiveFontPreviews,
+  familyPreviewCssStack,
+  filterUnifiedFontFamilies,
+  pickBestStyleInFamily,
+  resolveActiveFamilyAndStyle,
+  type BrowserLocalFont,
+  type FontFilterTab,
+  type LocalFontItem,
+  type UnifiedFontFamily,
+  type UnifiedFontStyleOption,
+} from './font-family-groups'
+import { FONT_IMPORT_ACCEPT, type FontUploadFile } from './font-file-import'
+import type { FontResource } from './font-matching'
+import { importStep, ImportOwner, type ImportRequest } from './import-ownership'
+import type { DesignDocument } from './model'
+import { commitPendingEdits } from './pending-edits'
+import { propertyStatusText, usePropertyText, type PropertyStatus } from './property-interface-messages'
+import { browserFontResource, nativeFontResource } from './SystemFontPicker'
+
+const queryLocalFontsFn = () =>
+  (typeof window !== 'undefined'
+    ? (window as unknown as { queryLocalFonts?: () => Promise<BrowserLocalFont[]> }).queryLocalFonts
+    : undefined)
+
+// Cache native system font listings per DesktopFonts object instance so real Electron
+// stays 0ms instant after the first open while per-test mock objects never leak across tests.
+const nativeCatalogCache = new WeakMap<object, LocalFontItem[]>()
+let webCatalogCache: LocalFontItem[] | undefined
+let catalogEpoch = 0
+const catalogListeners = new Set<() => void>()
+
+function bumpCatalogEpoch() {
+  catalogEpoch++
+  catalogListeners.forEach((listener) => listener())
+}
+
+function subscribeCatalog(listener: () => void) {
+  catalogListeners.add(listener)
+  return () => {
+    catalogListeners.delete(listener)
+  }
+}
+
+function readCachedLocalFonts(nativeObj: object | undefined): LocalFontItem[] {
+  if (nativeObj) return nativeCatalogCache.get(nativeObj) ?? []
+  return webCatalogCache ?? []
+}
+
+async function computeResourceDigestId(resource: FontResource): Promise<string> {
+  const bytes = Uint8Array.from(atob(resource.data), (c) => c.charCodeAt(0))
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
+  const hex = Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('')
+  return `${hex}-${resource.index || 0}`
+}
+
+function localErrorStatus(error: unknown): PropertyStatus {
+  if (error && typeof error === 'object' && 'name' in error && error.name === 'NotAllowedError') {
+    return '本机字体访问未获授权；可重新授权或导入 TTF / OTF 字体'
+  }
+  return String(error)
+}
+
+export async function resolveFontStyleResource(
+  option: UnifiedFontStyleOption,
+  request: ImportRequest | undefined,
+  mergedDocFonts?: Record<string, FontResource>,
+): Promise<{ fontId: string; weight: number; italic: boolean; resource?: FontResource }> {
+  const step = <T,>(work: () => Promise<T>) => (request ? importStep(request, work) : work())
+
+  if (option.fontId === 'default') {
+    return { fontId: 'default', weight: option.weight, italic: option.italic }
+  }
+
+  if (option.fontId && mergedDocFonts && Object.hasOwn(mergedDocFonts, option.fontId)) {
+    return { fontId: option.fontId, weight: option.weight, italic: option.italic }
+  }
+
+  if (option.fontId && isBundledTypeface(option.fontId)) {
+    const signal = request?.signal ?? new AbortController().signal
+    const resource = await step(() => loadBundledTypeface(option.fontId!, signal))
+    return { fontId: option.fontId, weight: option.weight, italic: option.italic, resource }
+  }
+
+  if (option.localFont) {
+    const local = option.localFont
+    let resource: FontResource
+    if (local.browserFont) {
+      resource = await step(() => browserFontResource(local.browserFont!))
+    } else {
+      const native = desktopBridge()?.fonts
+      if (!native) throw new Error('本机字体访问已不可用')
+      const result = await step(() => native.read({ id: local.id }))
+      if (result.status !== 'ok') {
+        throw new Error(result.status === 'cancelled' ? '已取消' : result.message)
+      }
+      if (result.data.length > Math.ceil((20 * 1024 * 1024) / 3) * 4) {
+        throw new Error('字体资源超过 20 MiB')
+      }
+      resource = nativeFontResource(result)
+    }
+    const id = await step(() => computeResourceDigestId(resource))
+    return { fontId: id, weight: option.weight, italic: option.italic, resource }
+  }
+
+  return { fontId: option.fontId || 'default', weight: option.weight, italic: option.italic }
+}
+
+export function useUnifiedFontCatalog(params: {
+  docFonts?: DesignDocument['fonts']
+  draftFonts?: Record<string, FontResource>
+  activeFontId: string
+  activeWeight: number
+  activeItalic?: boolean
+}) {
+  const native = desktopBridge()?.fonts
+  const epoch = useSyncExternalStore(subscribeCatalog, () => catalogEpoch, () => 0)
+  const localFonts = useMemo(() => {
+    void epoch
+    return readCachedLocalFonts(native)
+  }, [native, epoch])
+
+  useEffect(() => {
+    ensureLiveFontPreviews(params.docFonts, params.draftFonts)
+  }, [params.docFonts, params.draftFonts])
+
+  const families = useMemo(
+    () =>
+      buildUnifiedFontFamilies({
+        docFonts: params.docFonts,
+        draftFonts: params.draftFonts,
+        localFonts,
+        activeFontId: params.activeFontId,
+      }),
+    [params.docFonts, params.draftFonts, localFonts, params.activeFontId],
+  )
+
+  const active = useMemo(
+    () =>
+      resolveActiveFamilyAndStyle(
+        families,
+        params.activeFontId,
+        params.activeWeight,
+        params.activeItalic ?? false,
+      ),
+    [families, params.activeFontId, params.activeWeight, params.activeItalic],
+  )
+
+  return {
+    families,
+    localFonts,
+    hasLocalSupport: !!native || !!queryLocalFontsFn(),
+    isElectronFonts: !!native,
+    activeFamily: active.family,
+    activeStyle: active.style,
+  }
+}
+
+export type ResolvedFontSelection = {
+  fontId: string
+  weight: number
+  italic: boolean
+  resource?: FontResource
+}
+
+const INITIAL_RENDER_COUNT = 80
+const RENDER_STEP_COUNT = 80
+
+export function FigmaFontPicker({
+  editor,
+  docFonts,
+  draftFonts,
+  activeFontId,
+  activeWeight,
+  activeItalic = false,
+  allowInherit = false,
+  isInherited = false,
+  variant = 'inspector',
+  inlinePopover = false,
+  portalContainer,
+  onSelectResolved,
+  onSelectInherit,
+  onImportFiles,
+  onBeforeOpen,
+  onRestoreFocus,
+  openSignal,
+}: {
+  editor: Editor
+  docFonts?: DesignDocument['fonts']
+  draftFonts?: Record<string, FontResource>
+  activeFontId: string
+  activeWeight: number
+  activeItalic?: boolean
+  allowInherit?: boolean
+  isInherited?: boolean
+  variant?: 'inspector' | 'toolbar'
+  inlinePopover?: boolean
+  portalContainer?: HTMLElement | null
+  onSelectResolved: (selection: ResolvedFontSelection) => void | Promise<void>
+  onSelectInherit?: () => void
+  onImportFiles: (files: FileList | File[]) => void | Promise<void>
+  onBeforeOpen?: () => void
+  onRestoreFocus?: () => void
+  openSignal?: number
+}) {
+  const { locale, tr } = usePropertyText()
+  const native = desktopBridge()?.fonts
+  const {
+    families,
+    localFonts,
+    hasLocalSupport,
+    isElectronFonts,
+    activeFamily,
+  } = useUnifiedFontCatalog({
+    docFonts,
+    draftFonts,
+    activeFontId,
+    activeWeight,
+    activeItalic,
+  })
+
+  const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const [tab, setTab] = useState<FontFilterTab>('all')
+  const [busy, setBusy] = useState(false)
+  const [status, setStatus] = useState<PropertyStatus>('')
+  const [highlightIndex, setHighlightIndex] = useState(0)
+  const [visibleLimit, setVisibleLimit] = useState(INITIAL_RENDER_COUNT)
+  const [draggingFiles, setDraggingFiles] = useState(false)
+  const [popoverCoords, setPopoverCoords] = useState<{ left: number; top: number }>({ left: 16, top: 64 })
+
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const popoverRef = useRef<HTMLDivElement>(null)
+  const searchInputRef = useRef<HTMLInputElement>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
+  const [owner] = useState(() => new ImportOwner())
+
+  useEffect(() => {
+    owner.activate()
+    return () => owner.dispose()
+  }, [owner])
+
+  const session = useSyncExternalStore(editor.subscribe, () => editor.sessionGeneration)
+  useEffect(() => {
+    owner.invalidate()
+    setBusy(false)
+  }, [owner, editor, session])
+
+  const mergedFonts = useMemo(
+    () => ({ ...(docFonts ?? {}), ...(draftFonts ?? {}) }),
+    [docFonts, draftFonts],
+  )
+
+  const filtered = useMemo(
+    () => filterUnifiedFontFamilies(families, query, tab),
+    [families, query, tab],
+  )
+  const visibleFamilies = useMemo(
+    () => filtered.slice(0, visibleLimit),
+    [filtered, visibleLimit],
+  )
+
+  const loadLocalCatalog = useCallback(
+    async (forceRefresh = false) => {
+      if (!hasLocalSupport) return
+      if (!forceRefresh && localFonts.length > 0) return
+      const request = owner.begin(editor)
+      setBusy(true)
+      setStatus('正在读取本机字体…')
+      try {
+        if (native) {
+          const result = await importStep(request, () => native.list())
+          if (result.status !== 'ok') {
+            throw new Error(result.status === 'cancelled' ? '已取消' : result.message)
+          }
+          nativeCatalogCache.set(native, result.fonts)
+          bumpCatalogEpoch()
+          const zhExtra = `${result.truncated ? '；已达到本机返回上限' : ''}${result.skippedCollections ? `；跳过 ${result.skippedCollections} 个不可读取合集` : ''}`
+          const enExtra = `${result.truncated ? '; native limit reached' : ''}${result.skippedCollections ? `; skipped ${result.skippedCollections} collections` : ''}`
+          setStatus({
+            zh: `已就绪 ${result.fonts.length} 款本机字体${zhExtra}`,
+            en: `${result.fonts.length} local fonts ready${enExtra}`,
+          })
+        } else {
+          const queryFn = queryLocalFontsFn()
+          if (!queryFn) return
+          const raw = await importStep(request, () => queryFn.call(window))
+          webCatalogCache = raw.map((f) => ({
+            id: f.postscriptName,
+            family: f.family,
+            style: f.style,
+            postscript: f.postscriptName,
+            index: 0,
+            browserFont: f,
+          }))
+          bumpCatalogEpoch()
+          setStatus({
+            zh: `已授权 ${webCatalogCache.length} 款本机字体`,
+            en: `${webCatalogCache.length} local fonts authorized`,
+          })
+        }
+      } catch (err) {
+        if (request.isCurrent()) setStatus(localErrorStatus(err))
+      } finally {
+        if (request.isCurrent()) setBusy(false)
+        request.finish()
+      }
+    },
+    [editor, hasLocalSupport, localFonts.length, native, owner],
+  )
+
+  const updatePopoverPosition = useCallback(() => {
+    const btn = triggerRef.current
+    if (!btn || typeof window === 'undefined') return
+    const rect = btn.getBoundingClientRect()
+    const popoverWidth = 300
+    const popoverHeight = 420
+    const vw = window.innerWidth || 1280
+    const vh = window.innerHeight || 800
+
+    let left = rect.left
+    let top = rect.bottom + 6
+
+    if (variant === 'inspector' && rect.left > popoverWidth + 20) {
+      // Anchor beside the right inspector like Figma UI3 when space permits, or align under trigger
+      left = Math.max(8, Math.min(vw - popoverWidth - 8, rect.right - popoverWidth))
+    } else {
+      left = Math.max(8, Math.min(vw - popoverWidth - 8, rect.left))
+    }
+    if (top + popoverHeight > vh - 8) {
+      const above = rect.top - popoverHeight - 6
+      top = above >= 8 ? above : Math.max(8, vh - popoverHeight - 8)
+    }
+    setPopoverCoords({ left: Math.round(left), top: Math.round(top) })
+  }, [variant])
+
+  const openPopover = useCallback(() => {
+    if (variant === 'inspector' && !commitPendingEdits(editor)) return
+    onBeforeOpen?.()
+    setQuery('')
+    setVisibleLimit(INITIAL_RENDER_COUNT)
+    setOpen(true)
+    // Auto-enumerate Electron local fonts on first open (no OS permission popup needed in Electron)
+    if (isElectronFonts && localFonts.length === 0) {
+      void loadLocalCatalog(false)
+    }
+  }, [editor, isElectronFonts, loadLocalCatalog, localFonts.length, variant])
+
+  const closePopover = useCallback(
+    (restore = true) => {
+      owner.invalidate()
+      setBusy(false)
+      setDraggingFiles(false)
+      setOpen(false)
+      if (restore) {
+        if (onRestoreFocus) onRestoreFocus()
+        else triggerRef.current?.focus({ preventScroll: true })
+      }
+    },
+    [onRestoreFocus, owner],
+  )
+
+  const lastSignal = useRef(openSignal)
+  useEffect(() => {
+    if (openSignal !== undefined && openSignal !== lastSignal.current) {
+      lastSignal.current = openSignal
+      openPopover()
+    }
+  }, [openPopover, openSignal])
+
+  useLayoutEffect(() => {
+    if (!open) return
+    updatePopoverPosition()
+    const activeIdx = filtered.findIndex((f) => f.key === activeFamily?.key)
+    setHighlightIndex(activeIdx >= 0 ? activeIdx : 0)
+    queueMicrotask(() => {
+      searchInputRef.current?.focus({ preventScroll: true })
+      searchInputRef.current?.select()
+    })
+  }, [open, updatePopoverPosition])
+
+  useEffect(() => {
+    if (!open) return
+    const onResize = () => updatePopoverPosition()
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null
+      if (!target) return
+      if (popoverRef.current?.contains(target) || triggerRef.current?.contains(target)) return
+      closePopover(false)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.isComposing) {
+        event.preventDefault()
+        event.stopPropagation()
+        closePopover(true)
+      }
+    }
+    window.addEventListener('resize', onResize)
+    document.addEventListener('pointerdown', onPointerDown, true)
+    document.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      window.removeEventListener('resize', onResize)
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      document.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [closePopover, open, updatePopoverPosition])
+
+  const selectFamily = async (family: UnifiedFontFamily) => {
+    const chosenStyle = pickBestStyleInFamily(family, activeWeight, activeItalic)
+    if (!chosenStyle) return
+    const request = owner.begin(editor)
+    setBusy(true)
+    try {
+      const resolved = await resolveFontStyleResource(chosenStyle, request, mergedFonts)
+      request.assertCurrent()
+      await onSelectResolved(resolved)
+      closePopover(true)
+    } catch (err) {
+      if (request.isCurrent()) setStatus(localErrorStatus(err))
+    } finally {
+      if (request.isCurrent()) setBusy(false)
+      request.finish()
+    }
+  }
+
+  const handleListKeyDown = (event: ReactKeyboardEvent) => {
+    if (event.nativeEvent.isComposing) return
+    if (event.key === 'ArrowDown') {
+      event.preventDefault()
+      setHighlightIndex((prev) => {
+        const next = Math.min(filtered.length - 1, prev + 1)
+        if (next >= visibleLimit - 4) setVisibleLimit((limit) => limit + RENDER_STEP_COUNT)
+        return Math.max(0, next)
+      })
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault()
+      setHighlightIndex((prev) => Math.max(0, prev - 1))
+    } else if (event.key === 'Enter') {
+      const target = filtered[highlightIndex]
+      if (target) {
+        event.preventDefault()
+        void selectFamily(target)
+      }
+    } else if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      closePopover(true)
+    }
+  }
+
+  const handleDrop = async (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault()
+    event.stopPropagation()
+    setDraggingFiles(false)
+    const dropped = Array.from(event.dataTransfer?.files ?? []).filter((f) =>
+      /\.(ttf|otf|ttc|otc)$/i.test(f.name),
+    )
+    if (dropped.length === 0) {
+      setStatus({
+        zh: '请拖入 .ttf、.otf 或 .ttc 字体文件',
+        en: 'Drop .ttf, .otf, or .ttc font files',
+      })
+      return
+    }
+    setBusy(true)
+    try {
+      await onImportFiles(dropped)
+      closePopover(true)
+    } catch (err) {
+      setStatus(String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const triggerLabel = isInherited
+    ? tr('跟随文本样式')
+    : activeFamily?.family || 'Noto Sans SC'
+
+  const popoverNode = open ? (
+    <div
+      ref={popoverRef}
+      role="dialog"
+      aria-modal="false"
+      aria-label={tr('字体选择器')}
+      data-testid="figma-font-popover"
+      className={`figma-font-popover${draggingFiles ? ' is-dragging-files' : ''}`}
+      style={{ left: popoverCoords.left, top: popoverCoords.top }}
+      onPointerDown={(e) => e.stopPropagation()}
+      onKeyDown={(e) => e.stopPropagation()}
+      onDragOver={(e) => {
+        e.preventDefault()
+        e.stopPropagation()
+        if (!draggingFiles) setDraggingFiles(true)
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setDraggingFiles(false)
+        }
+      }}
+      onDrop={(e) => void handleDrop(e)}
+    >
+      <div className="figma-font-popover-header">
+        <div className="figma-font-search">
+          <span className="figma-font-glyph-icon" aria-hidden="true">⌕</span>
+          <input
+            ref={searchInputRef}
+            type="text"
+            aria-label={tr('搜索字体')}
+            placeholder={tr('搜索字体、拼音别名或字重…')}
+            value={query}
+            onChange={(e) => {
+              setQuery(e.currentTarget.value)
+              setHighlightIndex(0)
+              setVisibleLimit(INITIAL_RENDER_COUNT)
+            }}
+            onKeyDown={handleListKeyDown}
+          />
+          {query && (
+            <button
+              type="button"
+              className="figma-font-icon-btn"
+              aria-label={tr('清除搜索')}
+              onClick={() => {
+                setQuery('')
+                setHighlightIndex(0)
+                searchInputRef.current?.focus()
+              }}
+            >
+              ×
+            </button>
+          )}
+        </div>
+        <button
+          type="button"
+          className="figma-font-icon-btn"
+          aria-label={tr('关闭字体选择器')}
+          onClick={() => closePopover(true)}
+        >
+          ✕
+        </button>
+      </div>
+
+      <div className="figma-font-tabs" role="tablist" aria-label={tr('字体来源筛选')}>
+        {(
+          [
+            ['all', '全部'],
+            ['document', '文档'],
+            ['builtin', '内置'],
+            ...(hasLocalSupport ? ([['local', '本机']] as const) : []),
+          ] as const
+        ).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            role="tab"
+            aria-selected={tab === key}
+            className={`figma-font-tab${tab === key ? ' is-active' : ''}`}
+            onClick={() => {
+              setTab(key)
+              setHighlightIndex(0)
+              setVisibleLimit(INITIAL_RENDER_COUNT)
+              if (key === 'local' && localFonts.length === 0) {
+                void loadLocalCatalog(false)
+              }
+            }}
+          >
+            {tr(label)}
+          </button>
+        ))}
+        {hasLocalSupport && (
+          <button
+            type="button"
+            className="figma-font-icon-btn figma-font-refresh-btn"
+            title={localFonts.length > 0 ? tr('刷新本机字体') : tr('读取本机字体')}
+            aria-label={localFonts.length > 0 ? tr('刷新本机字体') : tr('读取本机字体')}
+            disabled={busy}
+            onClick={() => void loadLocalCatalog(true)}
+          >
+            ↻
+          </button>
+        )}
+      </div>
+
+      {hasLocalSupport && !isElectronFonts && localFonts.length === 0 && (
+        <div className="figma-font-local-banner">
+          <span>{tr('授权读取电脑已安装字体')}</span>
+          <button type="button" disabled={busy} onClick={() => void loadLocalCatalog(true)}>
+            {tr('读取本机字体')}
+          </button>
+        </div>
+      )}
+
+      <div
+        ref={listRef}
+        className="figma-font-list"
+        role="listbox"
+        aria-label={tr('字体家族列表')}
+        onScroll={(e) => {
+          const el = e.currentTarget
+          if (el.scrollTop + el.clientHeight >= el.scrollHeight - 80 && visibleLimit < filtered.length) {
+            setVisibleLimit((prev) => Math.min(filtered.length, prev + RENDER_STEP_COUNT))
+          }
+        }}
+      >
+        {allowInherit && !query && tab === 'all' && onSelectInherit && (
+          <button
+            type="button"
+            role="option"
+            aria-selected={isInherited}
+            className={`figma-font-item${isInherited ? ' is-selected' : ''}`}
+            onClick={() => {
+              onSelectInherit()
+              closePopover(true)
+            }}
+          >
+            <span className="figma-font-check">{isInherited ? '✓' : ''}</span>
+            <span className="figma-font-item-name">{tr('跟随文本样式')}</span>
+            <span className="figma-font-item-meta">{tr('默认')}</span>
+          </button>
+        )}
+
+        {visibleFamilies.map((family, index) => {
+          const isSelected = !isInherited && family.key === activeFamily?.key
+          const isHighlighted = index === highlightIndex
+          const styleCount = family.styles.length
+          return (
+            <button
+              key={family.key}
+              type="button"
+              role="option"
+              aria-selected={isSelected}
+              data-family-key={family.key}
+              disabled={busy}
+              className={`figma-font-item${isSelected ? ' is-selected' : ''}${isHighlighted ? ' is-highlighted' : ''}`}
+              onMouseEnter={() => setHighlightIndex(index)}
+              onClick={() => void selectFamily(family)}
+            >
+              <span className="figma-font-check">{isSelected ? '✓' : ''}</span>
+              <span
+                className="figma-font-item-name"
+                style={{ fontFamily: familyPreviewCssStack(family) }}
+              >
+                {family.family}
+              </span>
+              <span className="figma-font-item-meta">
+                {family.variable && <em className="figma-font-badge">VF</em>}
+                {styleCount > 1
+                  ? locale === 'en'
+                    ? `${styleCount} styles`
+                    : `${styleCount} 款`
+                  : family.styles[0]?.label || 'Regular'}
+              </span>
+            </button>
+          )
+        })}
+
+        {filtered.length === 0 && (
+          <div className="figma-font-empty">
+            {tr('没有匹配的字体，可尝试搜索其他名称或直接导入字体文件')}
+          </div>
+        )}
+      </div>
+
+      <div className="figma-font-popover-footer">
+        <button
+          type="button"
+          className="figma-font-import-btn"
+          data-testid="figma-font-batch-import-btn"
+          disabled={busy}
+          onClick={() => fileInputRef.current?.click()}
+        >
+          <span aria-hidden="true">＋</span>
+          <span>{tr('导入字体文件 (.ttf / .otf / .ttc，可多选)')}</span>
+        </button>
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          accept={FONT_IMPORT_ACCEPT}
+          hidden
+          data-testid="figma-font-batch-file-input"
+          onChange={async (e) => {
+            const files = e.currentTarget.files ? Array.from(e.currentTarget.files) : []
+            e.currentTarget.value = ''
+            if (files.length === 0) return
+            setBusy(true)
+            try {
+              await onImportFiles(files)
+              closePopover(true)
+            } catch (err) {
+              setStatus(String(err))
+            } finally {
+              setBusy(false)
+            }
+          }}
+        />
+        {status && (
+          <p className="figma-font-status" role="status">
+            {propertyStatusText(status, locale)}
+          </p>
+        )}
+      </div>
+    </div>
+  ) : null
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        data-testid={variant === 'toolbar' ? 'rich-text-font-picker-trigger' : 'figma-font-picker-trigger'}
+        aria-label={variant === 'toolbar' ? tr('选择选中文字字体家族') : tr('选择字体家族')}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        className={`figma-font-trigger figma-font-trigger-${variant}`}
+        onMouseDown={(e) => {
+          if (variant === 'toolbar') e.preventDefault()
+        }}
+        onPointerDown={(e) => {
+          if (variant === 'toolbar') e.preventDefault()
+        }}
+        onClick={() => (open ? closePopover(true) : openPopover())}
+      >
+        <span
+          className="figma-font-trigger-label"
+          style={isInherited ? undefined : { fontFamily: familyPreviewCssStack(activeFamily) }}
+        >
+          {triggerLabel}
+        </span>
+        <span aria-hidden="true" className="figma-font-trigger-chevron">▾</span>
+      </button>
+      {popoverNode &&
+        (inlinePopover || typeof document === 'undefined'
+          ? popoverNode
+          : createPortal(popoverNode, portalContainer ?? document.body))}
+    </>
+  )
+}
+
+export function FigmaFontStyleSelect({
+  editor,
+  docFonts,
+  draftFonts,
+  activeFontId,
+  activeWeight,
+  activeItalic = false,
+  disabled = false,
+  variant = 'inspector',
+  onSelectResolved,
+}: {
+  editor: Editor
+  docFonts?: DesignDocument['fonts']
+  draftFonts?: Record<string, FontResource>
+  activeFontId: string
+  activeWeight: number
+  activeItalic?: boolean
+  disabled?: boolean
+  variant?: 'inspector' | 'toolbar'
+  onSelectResolved: (selection: ResolvedFontSelection) => void | Promise<void>
+}) {
+  const { tr } = usePropertyText()
+  const { activeFamily, activeStyle } = useUnifiedFontCatalog({
+    docFonts,
+    draftFonts,
+    activeFontId,
+    activeWeight,
+    activeItalic,
+  })
+  const [owner] = useState(() => new ImportOwner())
+  useEffect(() => {
+    owner.activate()
+    return () => owner.dispose()
+  }, [owner])
+
+  const mergedFonts = useMemo(
+    () => ({ ...(docFonts ?? {}), ...(draftFonts ?? {}) }),
+    [docFonts, draftFonts],
+  )
+
+  const styles = activeFamily?.styles ?? []
+  const selectedKey = activeStyle?.key ?? styles[0]?.key ?? ''
+
+  return (
+    <select
+      aria-label={variant === 'toolbar' ? tr('选中文字字重样式') : tr('字体样式')}
+      data-testid={variant === 'toolbar' ? 'rich-text-font-style-select' : 'figma-font-style-select'}
+      className={`figma-font-style-select figma-font-style-select-${variant}`}
+      disabled={disabled || styles.length === 0}
+      value={selectedKey}
+      onChange={async (e) => {
+        const nextKey = e.currentTarget.value
+        const option = styles.find((item) => item.key === nextKey)
+        if (!option) return
+        if (variant === 'inspector' && !commitPendingEdits(editor)) return
+        const request = owner.begin(editor)
+        try {
+          const resolved = await resolveFontStyleResource(option, request, mergedFonts)
+          request.assertCurrent()
+          await onSelectResolved(resolved)
+        } catch (err) {
+          if (request.isCurrent()) editor.notify(String(err))
+        } finally {
+          request.finish()
+        }
+      }}
+    >
+      {styles.map((styleOption) => (
+        <option key={styleOption.key} value={styleOption.key}>
+          {styleOption.label}
+        </option>
+      ))}
+    </select>
+  )
+}
+
+export type { FontUploadFile }

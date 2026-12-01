@@ -89,7 +89,16 @@ const english: Readonly<Record<string, string>> = Object.freeze({
   "移除全部横向参考线": "Remove all horizontal guides",
   "移除全部纵向参考线": "Remove all vertical guides",
   "横向标尺操作": "Horizontal ruler actions",
-  "纵向标尺操作": "Vertical ruler actions"
+  "纵向标尺操作": "Vertical ruler actions",
+  "隐私与保留说明": "Privacy and retention",
+  "会话与限制说明": "Session and limits",
+  "坐标与更新说明": "Coordinate and update notes",
+  "容器尺寸说明": "Container resize notes",
+  "文本覆盖说明": "Text override notes",
+  "色彩与格式说明": "Color and format details",
+  "预设尺寸说明": "Preset sizing notes",
+  "色彩与 HDR 说明": "Color and HDR notes",
+  "文档色彩空间": "Document color space"
 })
 function catalogValue(source: string): string | undefined {
   if (Object.prototype.hasOwnProperty.call(english, source)) return english[source]
