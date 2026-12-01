@@ -383,17 +383,24 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     <div ref={backdrop} className="plugin-panel-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose() }}>
       <section className="plugin-panel" role="dialog" aria-modal="true" aria-labelledby="plugin-panel-title" tabIndex={-1} onKeyDown={event => modalKeyDown(event, onClose)}>
         <header>
-          <h2 id="plugin-panel-title">{text.title}</h2>
-          <button ref={closeButton} type="button" onClick={onClose}>{text.close}</button>
+          <div className="dialog-header-title">
+            <h2 id="plugin-panel-title">{text.title}</h2>
+            {mode === 'inspect' && <span className="dialog-badge is-active">Dev</span>}
+          </div>
+          <button ref={closeButton} type="button" className="dialog-close-btn" onClick={onClose}>{text.close}</button>
         </header>
         <section>
-          <p>{text.intro}</p>
-          <p>{text.path}</p>
-          {pending && <div className="plugin-command-list">
+          {error ? <p role="alert">{error}</p> : null}
+          {status ? (
+            <div className="plugin-running-bar">
+              <p role="status">{status}</p>
+            </div>
+          ) : null}
+          {pending && <div className="dialog-card plugin-command-list">
             <h3>{text.commands}</h3>
             <ul className="plugin-local-list" aria-label={text.commands}>
               {pending.bundle.manifest.commands.map((item, index) => <li key={`${index}:${item.command}`}>
-                <button type="button" disabled={running} onClick={() => void runBundle(pending.bundle, warnings, pending.source, item.command, pending.launch)}>{item.name}</button>
+                <button type="button" style={{ width: '100%', textAlign: 'left', justifyContent: 'flex-start' }} disabled={running} onClick={() => void runBundle(pending.bundle, warnings, pending.source, item.command, pending.launch)}>{item.name}</button>
               </li>)}
             </ul>
           </div>}
@@ -404,48 +411,57 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
                 {visible.map(plugin => (
                   <li key={plugin.grant}>
                     <span>{plugin.name}</span>
-                    <button type="button" disabled={running} onClick={() => void runListed(plugin)}>{text.run}</button>
-                    {mode !== 'default' && plugin.capabilities.includes('codegen')
-                      ? <button type="button" disabled={running} onClick={() => void runListed(plugin, 'codegen')}>{text.generate}</button>
-                      : null}
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <button type="button" disabled={running} onClick={() => void runListed(plugin)}>{text.run}</button>
+                      {mode !== 'default' && plugin.capabilities.includes('codegen')
+                        ? <button type="button" disabled={running} onClick={() => void runListed(plugin, 'codegen')}>{text.generate}</button>
+                        : null}
+                    </div>
                   </li>
                 ))}
               </ul>
             </div>
-          ) : visible ? <p>{text.none}</p> : null}
+          ) : visible ? <div className="dialog-card"><p>{text.none}</p></div> : null}
           {warnings.map(warning => <p key={warning}>{warning}</p>)}
-          {codegen.length ? <section className="plugin-codegen" aria-label={text.codegen}>
+          {codegen.length ? <section className="dialog-card plugin-codegen" aria-label={text.codegen}>
             <h3>{text.codegen}</h3>
             {codegen.map((output, index) => <div key={index}>
               {output.error ? <p role="alert">{output.error}</p> : null}
               {output.sections.map((section, sectionIndex) => <div key={sectionIndex}>
                 <strong>{section.title || section.language}</strong>
-                <pre><code>{section.code}</code></pre>
+                <pre style={{ margin: '4px 0 0', padding: 8, borderRadius: 6, background: 'var(--workspace-field)', overflow: 'auto' }}><code>{section.code}</code></pre>
               </div>)}
             </div>)}
             {codegen.every(output => !output.error && !output.sections.length) ? <p>{text.codegenEmpty}</p> : null}
           </section> : null}
-          {status ? <p role="status">{status}</p> : null}
-          {error ? <p role="alert">{error}</p> : null}
-          <details>
+          <details className="dialog-details">
             <summary>{text.matrix}: {counts.supported} supported, {counts.partial} partial, {counts.unsupported} unsupported</summary>
-            <table>
-              <tbody>
-                {PLUGIN_API_COVERAGE.map(entry => <tr key={entry.api}><td><code>{entry.api}</code></td><td>{entry.status}</td><td>{entry.notes}</td></tr>)}
-              </tbody>
-            </table>
+            <div className="dialog-details-body">
+              <p>{text.intro}</p>
+              <div style={{ maxHeight: 180, overflow: 'auto' }}>
+                <table>
+                  <tbody>
+                    {PLUGIN_API_COVERAGE.map(entry => <tr key={entry.api}><td><code>{entry.api}</code></td><td>{entry.status}</td><td>{entry.notes}</td></tr>)}
+                  </tbody>
+                </table>
+              </div>
+            </div>
           </details>
         </section>
         <footer>
-          <button type="button" className="plugin-panel-primary" disabled={running || mode === 'inspect'} onClick={() => void runSample()}>{text.sample}</button>
-          {desktop?.plugins ? <button type="button" disabled={running} onClick={() => void loadFolder()}>{text.load}</button> : null}
-          <button type="button" disabled={running} onClick={() => archive.current?.click()}>{text.archive}</button>
-          <input ref={archive} hidden type="file" accept=".zip,.figma,application/zip" data-testid="plugin-archive" onChange={event => {
-            const file = event.target.files?.[0]
-            event.target.value = ''
-            if (file) void loadArchive(file)
-          }} />
-          <button type="button" disabled={!running} onClick={stop}>{text.stop}</button>
+          <div className="dialog-footer-start">
+            {desktop?.plugins ? <button type="button" disabled={running} onClick={() => void loadFolder()}>{text.load}</button> : null}
+            <button type="button" disabled={running} onClick={() => archive.current?.click()}>{text.archive}</button>
+            <input ref={archive} hidden type="file" accept=".zip,.figma,application/zip" data-testid="plugin-archive" onChange={event => {
+              const file = event.target.files?.[0]
+              event.target.value = ''
+              if (file) void loadArchive(file)
+            }} />
+          </div>
+          <div className="dialog-footer-end">
+            <button type="button" disabled={!running} onClick={stop}>{text.stop}</button>
+            <button type="button" className="plugin-panel-primary" disabled={running || mode === 'inspect'} onClick={() => void runSample()}>{text.sample}</button>
+          </div>
         </footer>
       </section>
     </div>

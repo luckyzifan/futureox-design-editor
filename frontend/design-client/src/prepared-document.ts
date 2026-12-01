@@ -3,8 +3,9 @@ import type { DesignDocument } from './model'
 import { requestDocumentPreparation, type DocumentPreparationIdentity } from './document-preparation-worker-client'
 import { documentPreparationRuntime, sameDocumentPreparationRuntime, type DocumentPreparationRuntime } from './document-preparation-identity'
 import {freezeOwnedDocument,freezeOwnedDocumentInTasks,immutableDocument} from './immutable-document'
-import { importPreparedFigInWorker } from './import-file-worker'
-import type { ImportDiagnostic } from './import-diagnostics'
+import { importPreparedDesignInWorker, type PreparedImportFormat } from './import-file-worker'
+import { ImportStage, type ImportDiagnostic } from './import-diagnostics'
+import { writeFigConversion } from './fig-conversion-cache'
 
 const owned = new WeakMap<object, { document?: DesignDocument; validatedJson?: string }>()
 const currentEncodings = new WeakMap<DesignDocument, { json: string; current: () => boolean }>()
@@ -49,22 +50,33 @@ export async function prepareDocumentJsonInWorker(source: string, identity: Docu
   return ownDocument(result.document, result.validatedJson)
 }
 
-export function figPreparationRuntime() {
+export function importPreparationRuntime() {
   if (typeof Worker === 'undefined' || 'toJSON' in Object.prototype || 'toJSON' in Array.prototype ||
       Object.getPrototypeOf(Array.prototype) !== Object.prototype) return
   return documentPreparationRuntime()
 }
 
-/** Adopt only the result of the owned, resource-matched FIG worker. */
-export async function prepareFigInWorker(file: File, runtime: DocumentPreparationRuntime,
+/** Adopt only the result of the owned, resource-matched import worker. */
+export async function prepareDesignInWorker(file: File, format: PreparedImportFormat, runtime: DocumentPreparationRuntime,
   signal: AbortSignal, isCurrent: () => boolean, diagnostic?: ImportDiagnostic) {
-  const current = () => !signal.aborted && isCurrent() && sameDocumentPreparationRuntime(runtime, figPreparationRuntime())
-  if (!current()) throw new DOMException('FIG 文档准备已过期', 'AbortError')
-  const result = await importPreparedFigInWorker(file, runtime, signal, diagnostic)
-  if (!current()) throw new DOMException('FIG 文档准备已过期', 'AbortError')
+  const current = () => !signal.aborted && isCurrent() && sameDocumentPreparationRuntime(runtime, importPreparationRuntime())
+  if (!current()) throw new DOMException('文档准备已过期', 'AbortError')
+  const result = await importPreparedDesignInWorker(file, format, runtime, signal, diagnostic)
+  if (!current()) throw new DOMException('文档准备已过期', 'AbortError')
   await freezeOwnedDocumentInTasks(result.document, current)
-  if (!current()) throw new DOMException('FIG 文档准备已过期', 'AbortError')
-  return { prepared: ownDocument(result.document, result.validatedJson), warnings: result.warnings }
+  if (!current()) throw new DOMException('文档准备已过期', 'AbortError')
+  if (result.figCacheHit !== undefined) {
+    diagnostic?.stage(ImportStage.conversionCache)
+    diagnostic?.result(result.figCacheHit ? 1 : 0, 1)
+  }
+  const key = result.figCacheKey
+  const saveConversion = key && !result.figCacheHit ? () => {
+    const write = () => void writeFigConversion(key, { json: result.validatedJson, warnings: result.warnings,
+      droppedOccurrences: result.droppedOccurrences })
+    if (typeof requestIdleCallback === 'function') requestIdleCallback(write, { timeout: 3000 })
+    else setTimeout(write, 500)
+  } : undefined
+  return { prepared: ownDocument(result.document, result.validatedJson), warnings: result.warnings, saveConversion }
 }
 
 /** Normalize every adoption path through the private ownership boundary.

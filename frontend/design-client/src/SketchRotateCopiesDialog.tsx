@@ -40,7 +40,10 @@ function RotateCopies({ editor, target, onClose }: { editor: Editor; target: Ske
   }}>
     <section ref={dialog} tabIndex={-1} className="frame-preset-panel sketch-replacement-panel" role="dialog"
       aria-modal="true" aria-label={title} onKeyDown={event => modalKeyDown(event, onClose)}>
-      <header><strong>{title}</strong><button type="button" onClick={onClose}>{text('取消', 'Cancel')}</button></header>
+      <header>
+        <strong>{title}</strong>
+        <button type="button" className="dialog-close-btn" aria-label={text('关闭', 'Close')} onClick={onClose}>×</button>
+      </header>
       <form noValidate onSubmit={event => {
         event.preventDefault()
         if (!current || !valid) return
@@ -48,14 +51,17 @@ function RotateCopies({ editor, target, onClose }: { editor: Editor; target: Ske
         if (result?.status === 'committed' || result?.status === 'unchanged') onClose()
         else setFailure(result?.status === 'rejected' ? result.message : text('无法旋转副本。', 'Could not rotate copies.'))
       }}>
-        <p>{text('创建要围绕中心点拷贝的图层数量。', 'Create copies of the layer rotated around its center point.')}</p>
+        <p className="dialog-status-note">{text('创建要围绕中心点拷贝的图层数量。', 'Create copies of the layer rotated around its center point.')}</p>
         <label>{text('副本数量：', 'Copies:')}
           <input ref={first} type="number" min={1} max={MAX_ROTATE_COPIES} step={1} aria-label={text('副本数量', 'Copies')}
             value={raw} disabled={!current} onChange={event => { setRaw(event.target.value); setFailure('') }} />
         </label>
         {validation ? <p role="alert">{validation}</p>
-          : <p role="status">{text(`将生成共 ${copies + 1} 个图层。`, `This creates ${copies + 1} layers in total.`)}</p>}
-        <button type="submit" disabled={!valid}>{text('旋转', 'Rotate')}</button>
+          : <p role="status" className="dialog-status-note">{text(`将生成共 ${copies + 1} 个图层。`, `This creates ${copies + 1} layers in total.`)}</p>}
+        <div className="sketch-dialog-actions">
+          <button type="button" className="dialog-btn" onClick={onClose}>{text('取消', 'Cancel')}</button>
+          <button type="submit" className="dialog-btn primary" disabled={!valid}>{text('旋转', 'Rotate')}</button>
+        </div>
       </form>
     </section>
   </div>, document.body)

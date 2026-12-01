@@ -86,13 +86,22 @@ export function LayoutGuidePanel({ editor, frame, ids, compact = false }: {
       if (hasCanvasColorPicker(editor) && target.closest('[data-testid="canvas"]')) return
       if (commitPendingEdits(editor)) setActive(null)
     }
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return
+      if (document.querySelector('[aria-modal="true"]')) return
+      event.preventDefault()
+      event.stopPropagation()
+      close(true)
+    }
     place()
     panel.focus({ preventScroll: true })
     document.addEventListener('pointerdown', outside, true)
+    document.addEventListener('keydown', escape)
     window.addEventListener('resize', place)
     window.addEventListener('scroll', place, true)
     return () => {
       document.removeEventListener('pointerdown', outside, true)
+      document.removeEventListener('keydown', escape)
       window.removeEventListener('resize', place)
       window.removeEventListener('scroll', place, true)
       if (panel.hidePopover && panel.matches(':popover-open')) panel.hidePopover()

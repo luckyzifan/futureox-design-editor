@@ -204,9 +204,23 @@ async fn dispatch_sqlite(backend: &Backend, method: &str, params: Value) -> Resu
             struct List {
                 #[serde(default)]
                 include_deleted: bool,
+                limit: Option<i64>,
             }
             let request = parse_params::<List>(params)?;
-            backend.workspace()?.list(request.include_deleted).await
+            let workspace = backend.workspace()?;
+            if request.limit.is_some() {
+                workspace.list_limited(request.include_deleted, request.limit).await
+            } else {
+                workspace.list(request.include_deleted).await
+            }
+        }
+        "workspace.head" => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Head { id: String }
+            let request = parse_params::<Head>(params)?;
+            output(backend.workspace()?.head_metadata(&request.id).await?
+                .ok_or_else(|| BackendError::new("WORKSPACE_NOT_FOUND", "Local document not found"))?)
         }
         "workspace.open" => {
             #[derive(Deserialize)]

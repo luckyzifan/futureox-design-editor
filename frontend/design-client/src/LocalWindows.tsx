@@ -121,6 +121,28 @@ export function LocalWindowControl({
     [error, setError] = useState('')
   const trigger = useRef<HTMLButtonElement>(null)
   const bridge = desktopBridge()?.live
+  useEffect(() => {
+    if (!open) return
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target
+      if (!(target instanceof Element)) return
+      if (trigger.current?.contains(target) || target.closest('.local-window-popover')) return
+      setOpen(false)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || document.querySelector('[aria-modal="true"]')) return
+      event.preventDefault()
+      event.stopPropagation()
+      setOpen(false)
+      trigger.current?.focus({ preventScroll: true })
+    }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [open])
   if (!bridge) return null
   async function newWindow() {
     if (editor.interactionActive || busy) return
@@ -144,9 +166,14 @@ export function LocalWindowControl({
       </button>
       {open && createPortal(
         <AnchoredMenu anchor={trigger.current} className="local-window-popover" prefer="below" role="dialog" label={tr('本机多窗口')}>
-          <strong>{tr('本机窗口')}</strong>
+          <div className="local-window-popover-header">
+            <strong>{tr('本机窗口')}</strong>
+            <button type="button" className="dialog-close-btn" style={{ width: 22, height: 22, minWidth: 22, fontSize: 14 }} aria-label={tr('关闭')} onClick={() => setOpen(false)}>×</button>
+          </div>
           <button
             type="button"
+            className="dialog-btn primary"
+            style={{ width: '100%', justifyContent: 'center' }}
             disabled={busy || session.status.busy || editor.interactionActive}
             onClick={() => void newWindow()}
           >
@@ -155,6 +182,8 @@ export function LocalWindowControl({
           {live.peers.map((p) => (
             <button
               type="button"
+              className="dialog-btn"
+              style={{ width: '100%', justifyContent: 'space-between' }}
               key={p.id}
               aria-pressed={live.following === p.id}
               onClick={() => live.setFollowing(live.following === p.id ? null : p.id)}
@@ -162,10 +191,7 @@ export function LocalWindowControl({
               {followLabel(p.name, live.following === p.id, locale)}
             </button>
           ))}
-          <p>{tr('共用本机文档库。未保存的编辑保留在各自窗口，版本冲突时可保存副本。')}</p>
-          <button type="button" onClick={() => setOpen(false)}>
-            {tr('关闭')}
-          </button>
+          <p className="dialog-status-note" style={{ margin: '2px 0 0' }}>{tr('共用本机文档库。未保存的编辑保留在各自窗口，版本冲突时可保存副本。')}</p>
         </AnchoredMenu>,
         document.body,
       )}

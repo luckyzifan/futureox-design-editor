@@ -1,0 +1,1592 @@
+/* Unified Figma UI3 & Sketch 2025 Modal / Dialog Design System.
+   Applies consistent human-first hierarchy, compact controls, and clean spacing
+   across all Electron and shared editor dialogs, including body-portaled modals. */
+
+body:has(.editor-shell[data-ui-mode="figma"]) :is(
+  .modal-backdrop,
+  .settings-backdrop,
+  .feature-backdrop,
+  .plugin-panel-backdrop,
+  .frame-preset-backdrop,
+  .batch-rename-backdrop,
+  .shape-builder-backdrop,
+  .local-window-popover
+) {
+  --workspace-panel: #ffffff;
+  --workspace-text: #1e1e1e;
+  --workspace-muted: #666666;
+  --workspace-border: #e6e6e6;
+  --workspace-hover: #f5f5f5;
+  --workspace-field: #f5f5f5;
+  --workspace-accent: #0d99ff;
+  --workspace-accent-hover: #007be5;
+  --workspace-selected: #e5f4ff;
+  --workspace-selected-ink: #1e1e1e;
+  --workspace-danger: #d92d20;
+  --workspace-shadow: 0 12px 32px rgba(15, 23, 42, 0.14), 0 1px 3px rgba(15, 23, 42, 0.08);
+}
+
+body:has(.editor-shell[data-ui-mode="sketch"]) :is(
+  .modal-backdrop,
+  .settings-backdrop,
+  .feature-backdrop,
+  .plugin-panel-backdrop,
+  .frame-preset-backdrop,
+  .batch-rename-backdrop,
+  .shape-builder-backdrop,
+  .local-window-popover
+) {
+  --workspace-panel: #ffffff;
+  --workspace-text: #1c212b;
+  --workspace-muted: #5d6673;
+  --workspace-border: #dfe3eb;
+  --workspace-hover: #f2f4f8;
+  --workspace-field: #f3f5f8;
+  --workspace-accent: #0063cc;
+  --workspace-accent-hover: #0052ab;
+  --workspace-selected: #e6f0ff;
+  --workspace-selected-ink: #004c9e;
+  --workspace-danger: #c92a2a;
+  --workspace-shadow: 0 14px 36px rgba(15, 23, 42, 0.16), 0 1px 3px rgba(15, 23, 42, 0.08);
+}
+
+/* Unified calm backdrop & strict modal z-index tier (1200+) */
+:is(
+  .modal-backdrop,
+  .settings-backdrop,
+  .feature-backdrop,
+  .animation-modal,
+  .plugin-panel-backdrop,
+  .frame-preset-backdrop,
+  .batch-rename-backdrop,
+  .shape-builder-backdrop
+) {
+  z-index: 1200;
+  padding: 20px;
+  background: rgba(15, 23, 42, 0.28);
+  backdrop-filter: blur(6px);
+}
+
+/* Nested history read-only preview sits cleanly above DocumentHistoryDialog */
+.feature-backdrop:has([data-history-preview]) {
+  z-index: 1250;
+}
+
+/* Command Search / Quick Actions sits at 1300; Unsaved Leave Alert sits at 1400
+   so OS window close prompts are never trapped behind another open modal */
+.modal-backdrop[data-desktop-dialog]:has([role="alertdialog"]) {
+  z-index: 1400;
+}
+
+/* Workspace / Header / Canvas / Menu / Popover deterministic z-index hierarchy:
+   - Canvas region picker (45) > canvas panel toggles & help trigger (35) > floating toolbar (20)
+   - Editor header (48) > panel resize handles (40) > inspector (36) & layers (35),
+     preventing header dropdowns (.workspace-actions-menu, zoom menu) from clipping under sidebars
+   - Shortcut reference (70, bottom: 62px) clears the 40px Figma floating toolbar
+   - Menus & Inspector popovers (800–960) sit above all workspace chrome and below modals (1200+) */
+.export-region-picker {
+  z-index: 45;
+}
+
+.editor-shell > .editor-header {
+  z-index: 48;
+}
+
+/* Preserve 80px left clearance for macOS hiddenInset traffic-light buttons (x: 12..68, y: 12..24)
+   across both Figma UI3 and Sketch modes so the brand mark and "本机设计" button never collide
+   with Close / Minimize / Zoom window controls. */
+.editor-shell[data-window-controls="inset"] > .editor-header,
+.editor-shell[data-ui-mode="figma"][data-window-controls="inset"] > .editor-header,
+.editor-shell[data-ui-mode="sketch"][data-window-controls="inset"] > .editor-header {
+  padding-left: 80px;
+  padding-inline-start: 80px;
+  -webkit-app-region: drag;
+}
+
+body:has(.editor-shell[data-window-controls="inset"]) :is(.modal-backdrop, .settings-backdrop, .feature-backdrop) {
+  padding-top: 42px;
+}
+
+.shortcut-reference {
+  z-index: 70;
+  bottom: 62px;
+  border-radius: 12px;
+  box-shadow: var(--workspace-shadow, 0 12px 32px rgba(15, 23, 42, 0.14));
+}
+
+.sketch-library-locate {
+  z-index: 85;
+}
+
+.menu-scrim {
+  z-index: 800;
+}
+
+.file-menu {
+  z-index: 810;
+}
+
+.local-window-popover,
+.page-ai-pop {
+  z-index: 820;
+}
+
+.tool-popover-content {
+  z-index: 850;
+}
+
+.toolbar-tooltip {
+  z-index: 880;
+}
+
+.page-menu {
+  z-index: 950;
+}
+
+.property-color-popover {
+  z-index: 960;
+}
+
+/* Prevent HTML5 Top-Layer [popover] panels inside the editor shell from visually
+   bleeding above modal dialogs when a modal is triggered via keyboard shortcut */
+body:has(:is(
+  .modal-backdrop,
+  .settings-backdrop,
+  .feature-backdrop,
+  .animation-modal,
+  .plugin-panel-backdrop,
+  .frame-preset-backdrop,
+  .batch-rename-backdrop,
+  .shape-builder-backdrop,
+  .command-search-backdrop
+)) .editor-shell [popover]:popover-open {
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+/* Unified dialog shell */
+:is(
+  .remote-modal,
+  .design-tools:not(.embedded-design-tools .design-tools),
+  .plugin-panel,
+  .frame-preset-panel,
+  .batch-rename-dialog,
+  .shape-builder-dialog
+) {
+  border: 1px solid var(--workspace-border, #e3e6ee);
+  border-radius: 12px;
+  background: var(--workspace-panel, #ffffff);
+  color: var(--workspace-text, #1e1e1e);
+  box-shadow: var(--workspace-shadow, 0 12px 32px rgba(26, 36, 51, 0.12), 0 1px 2px rgba(26, 36, 51, 0.06));
+  font-size: 12px;
+  line-height: 1.45;
+  box-sizing: border-box;
+}
+
+/* Compact Sketch/Figma dialog headers (override global bare `header { height: 58px }` in styles.css) */
+.remote-modal > h2,
+.remote-modal > .dialog-header,
+.design-tools:not(.embedded-design-tools .design-tools) > header,
+.plugin-panel > header,
+.frame-preset-panel > header,
+.batch-rename-dialog header,
+.shape-builder-dialog > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  height: auto;
+  min-height: 44px;
+  margin: 0;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--workspace-border, #e3e6ee);
+  background: var(--workspace-panel, #ffffff);
+  box-sizing: border-box;
+}
+
+.remote-modal:not(.sketch-open-dialog):not(.dialog-structured) {
+  padding: 16px;
+}
+
+.remote-modal:not(.sketch-open-dialog):not(.dialog-structured) > h2 {
+  margin: -16px -16px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.remote-modal.dialog-structured {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+}
+
+.dialog-header-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.dialog-header-title h2,
+.dialog-header-title strong,
+.design-tools:not(.embedded-design-tools .design-tools) > header > strong,
+.plugin-panel > header h2,
+.frame-preset-panel > header > strong,
+.batch-rename-dialog header h2,
+.shape-builder-dialog > header h2 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--workspace-text, #1e1e1e);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dialog-subtitle {
+  margin: 2px 0 0;
+  font-size: 11px;
+  color: var(--workspace-muted, #666666);
+  line-height: 1.4;
+}
+
+/* Unified close button (supports both icon × and text Close/关闭) */
+.dialog-close-btn,
+.remote-modal > h2 > button,
+.design-tools:not(.embedded-design-tools .design-tools) > header > button:last-child,
+.plugin-panel > header > button:last-child,
+.frame-preset-panel > header > button:last-child,
+.batch-rename-dialog header > button,
+.shape-builder-dialog > header > button:last-child {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--workspace-muted, #666666);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.dialog-close-btn:hover:not(:disabled),
+.remote-modal > h2 > button:hover:not(:disabled),
+.design-tools:not(.embedded-design-tools .design-tools) > header > button:last-child:hover:not(:disabled),
+.plugin-panel > header > button:last-child:hover:not(:disabled),
+.frame-preset-panel > header > button:last-child:hover:not(:disabled),
+.batch-rename-dialog header > button:hover:not(:disabled),
+.shape-builder-dialog > header > button:last-child:hover:not(:disabled) {
+  background: var(--workspace-hover, #f5f5f5);
+  color: var(--workspace-text, #1e1e1e);
+}
+
+/* Scrollable modal body & sticky footer */
+.dialog-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overscroll-behavior: contain;
+}
+
+/* Sticky modal footers (override global bare `footer { height: 29px; font-size: 9px }` in styles.css) */
+.dialog-footer,
+.plugin-panel > footer,
+.batch-rename-dialog footer,
+.shape-builder-dialog > footer {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  height: auto;
+  min-height: 48px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--workspace-border, #e3e6ee);
+  background: var(--workspace-panel, #ffffff);
+  font-size: 12px;
+  color: var(--workspace-text, #1e1e1e);
+  box-sizing: border-box;
+}
+
+.dialog-footer-end {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-left: auto;
+  flex-wrap: wrap;
+}
+
+.dialog-footer-start {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+/* Status pills & badges */
+.dialog-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--workspace-field, #f5f5f5);
+  border: 1px solid var(--workspace-border, #e3e6ee);
+  color: var(--workspace-muted, #666666);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.dialog-badge.is-active {
+  background: var(--workspace-selected, #e5f4ff);
+  border-color: color-mix(in srgb, var(--workspace-accent, #0d99ff) 32%, transparent);
+  color: var(--workspace-accent, #0d99ff);
+}
+
+.dialog-badge.is-success {
+  background: #ecfdf3;
+  border-color: #abefc6;
+  color: #067647;
+}
+
+.dialog-badge-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+/* Segmented control (Figma UI3 / Sketch style) */
+.dialog-segmented {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--workspace-field, #f3f5f8);
+  border: 1px solid var(--workspace-border, #e3e6ee);
+}
+
+.dialog-segmented > button,
+.dialog-segmented > label {
+  flex: 1 1 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 26px;
+  margin: 0 !important;
+  padding: 2px 10px;
+  border: 0 !important;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--workspace-muted, #666666);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  user-select: none;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.dialog-segmented > label > input[type="radio"] {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  pointer-events: none;
+}
+
+.dialog-segmented > button:hover:not(:disabled),
+.dialog-segmented > label:hover:not(:has(input:disabled)) {
+  color: var(--workspace-text, #1e1e1e);
+}
+
+.dialog-segmented > button[aria-selected="true"],
+.dialog-segmented > button[aria-pressed="true"],
+.dialog-segmented > label:has(input:checked) {
+  background: var(--workspace-panel, #ffffff);
+  color: var(--workspace-text, #1e1e1e);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08), 0 0 0 1px rgba(15, 23, 42, 0.04);
+}
+
+.dialog-segmented > label:has(input:disabled),
+.dialog-segmented > button:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.dialog-segmented > label:has(input:focus-visible) {
+  outline: 2px solid var(--workspace-accent, #0d99ff);
+  outline-offset: 1px;
+}
+
+/* Grouped cards replacing raw browser fieldsets */
+.dialog-card,
+fieldset.dialog-card {
+  min-width: 0;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--workspace-border, #e3e6ee);
+  border-radius: 8px;
+  background: var(--workspace-panel, #ffffff);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+fieldset.dialog-card > legend,
+.dialog-card-title {
+  padding: 0;
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--workspace-text, #1e1e1e);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}
+
+fieldset.dialog-card > legend {
+  float: left;
+  margin-bottom: 2px;
+}
+fieldset.dialog-card > legend + * {
+  clear: both;
+}
+
+/* Clean Inspector-grade property rows & grids */
+.dialog-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 30px;
+}
+
+.dialog-row > label:only-child {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  margin: 0;
+  color: var(--workspace-text, #1e1e1e);
+  font-size: 12px;
+}
+
+.dialog-row-label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  color: var(--workspace-text, #1e1e1e);
+  font-size: 12px;
+}
+
+.dialog-row-label small {
+  color: var(--workspace-muted, #666666);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.dialog-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 10px;
+}
+
+.dialog-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.dialog-grid-4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.dialog-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--workspace-muted, #666666);
+}
+
+.dialog-field > span {
+  font-weight: 500;
+}
+
+.dialog-field > :is(input, select, textarea) {
+  width: 100%;
+  max-width: none !important;
+}
+
+/* Crisp uniform inputs & selects inside modals */
+:is(
+  .remote-modal,
+  .design-tools:not(.embedded-design-tools .design-tools),
+  .plugin-panel,
+  .frame-preset-panel,
+  .batch-rename-dialog,
+  .shape-builder-dialog
+) :is(
+  input[type="text"],
+  input[type="search"],
+  input[type="url"],
+  input[type="password"],
+  input[type="number"],
+  input:not([type]),
+  select,
+  textarea
+):not(.library-search input):not(.number-field input) {
+  min-height: 30px;
+  padding: 4px 8px;
+  border: 1px solid var(--workspace-border, #e3e6ee);
+  border-radius: 6px;
+  background: var(--workspace-field, #f5f5f5);
+  color: var(--workspace-text, #1e1e1e);
+  font: inherit;
+  font-size: 12px;
+  box-sizing: border-box;
+  margin: 0;
+}
+
+:is(
+  .remote-modal,
+  .design-tools:not(.embedded-design-tools .design-tools),
+  .plugin-panel,
+  .frame-preset-panel,
+  .batch-rename-dialog,
+  .shape-builder-dialog
+) :is(
+  input[type="text"],
+  input[type="search"],
+  input[type="url"],
+  input[type="password"],
+  input[type="number"],
+  input:not([type]),
+  select,
+  textarea
+):focus-visible {
+  outline: none;
+  border-color: var(--workspace-accent, #0d99ff);
+  background: var(--workspace-panel, #ffffff);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--workspace-accent, #0d99ff) 18%, transparent);
+}
+
+.library-search:focus-within {
+  border-color: var(--workspace-accent, #0d99ff);
+  background: var(--workspace-panel, #ffffff);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--workspace-accent, #0d99ff) 18%, transparent);
+}
+
+.library-search input:focus-visible {
+  outline: none;
+  border-color: transparent;
+  box-shadow: none;
+  background: transparent;
+}
+
+/* Crisp uniform buttons inside modals */
+:is(
+  .remote-modal,
+  .design-tools:not(.embedded-design-tools .design-tools),
+  .plugin-panel,
+  .frame-preset-panel,
+  .batch-rename-dialog,
+  .shape-builder-dialog
+) :is(
+  .dialog-btn,
+  .dialog-footer button,
+  .remote-actions > button,
+  .plugin-panel > footer button,
+  .batch-rename-dialog footer button,
+  .shape-builder-dialog > footer button
+) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 5px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--workspace-border, #e3e6ee);
+  background: var(--workspace-panel, #ffffff);
+  color: var(--workspace-text, #1e1e1e);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+:is(
+  .remote-modal,
+  .design-tools:not(.embedded-design-tools .design-tools),
+  .plugin-panel,
+  .frame-preset-panel,
+  .batch-rename-dialog,
+  .shape-builder-dialog
+) :is(
+  .dialog-btn:hover:not(:disabled),
+  .dialog-footer button:hover:not(:disabled),
+  .remote-actions > button:hover:not(:disabled),
+  .plugin-panel > footer button:hover:not(:disabled),
+  .batch-rename-dialog footer button:hover:not(:disabled),
+  .shape-builder-dialog > footer button:hover:not(:disabled)
+) {
+  background: var(--workspace-hover, #f5f5f5);
+}
+
+:is(
+  .remote-modal,
+  .design-tools:not(.embedded-design-tools .design-tools),
+  .plugin-panel,
+  .frame-preset-panel,
+  .batch-rename-dialog,
+  .shape-builder-dialog
+) :is(
+  button.primary,
+  button.plugin-panel-primary,
+  button[data-primary="true"],
+  .batch-rename-dialog footer button[type="submit"],
+  .sketch-replacement-panel button[type="submit"]
+) {
+  background: var(--workspace-accent, #0d99ff);
+  border-color: var(--workspace-accent, #0d99ff);
+  color: #ffffff;
+  font-weight: 550;
+}
+
+:is(
+  .remote-modal,
+  .design-tools:not(.embedded-design-tools .design-tools),
+  .plugin-panel,
+  .frame-preset-panel,
+  .batch-rename-dialog,
+  .shape-builder-dialog
+) :is(
+  button.primary:hover:not(:disabled),
+  button.plugin-panel-primary:hover:not(:disabled),
+  button[data-primary="true"]:hover:not(:disabled),
+  .batch-rename-dialog footer button[type="submit"]:hover:not(:disabled),
+  .sketch-replacement-panel button[type="submit"]:hover:not(:disabled)
+) {
+  background: var(--workspace-accent-hover, #007be5);
+  border-color: var(--workspace-accent-hover, #007be5);
+  color: #ffffff;
+}
+
+:is(
+  .remote-modal,
+  .design-tools:not(.embedded-design-tools .design-tools),
+  .plugin-panel,
+  .frame-preset-panel,
+  .batch-rename-dialog,
+  .shape-builder-dialog
+) button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Progressive disclosure for technical/engineering notes */
+.dialog-details {
+  border: 1px solid var(--workspace-border, #e3e6ee);
+  border-radius: 8px;
+  background: var(--workspace-field, #f8f9fb);
+  overflow: hidden;
+}
+
+.dialog-details > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--workspace-muted, #666666);
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+}
+
+.dialog-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.dialog-details > summary::after {
+  content: '▸';
+  font-size: 11px;
+  transition: transform 140ms ease;
+}
+
+.dialog-details[open] > summary {
+  color: var(--workspace-text, #1e1e1e);
+  border-bottom: 1px solid var(--workspace-border, #e3e6ee);
+}
+
+.dialog-details[open] > summary::after {
+  transform: rotate(90deg);
+}
+
+.dialog-details-body {
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--workspace-muted, #666666);
+  background: var(--workspace-panel, #ffffff);
+}
+
+.dialog-details-body p {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+/* Pill checkboxes (e.g., Export scales 1x / 2x / 3x) */
+.dialog-pill-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.dialog-pill-check {
+  display: inline-flex !important;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  margin: 0 !important;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--workspace-border, #e3e6ee);
+  background: var(--workspace-field, #f5f5f5);
+  color: var(--workspace-text, #1e1e1e) !important;
+  font-size: 12px !important;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  user-select: none;
+}
+
+.dialog-pill-check:has(input:checked) {
+  background: var(--workspace-selected, #e5f4ff);
+  border-color: var(--workspace-accent, #0d99ff);
+  color: var(--workspace-accent, #0d99ff) !important;
+}
+
+.dialog-pill-check input {
+  width: 13px !important;
+  height: 13px !important;
+  margin: 0 !important;
+  accent-color: var(--workspace-accent, #0d99ff);
+}
+
+/* Toolbar & list rows for Library / Catalog / History / Picker */
+.dialog-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dialog-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--workspace-border, #e3e6ee);
+  border-radius: 8px;
+  overflow: auto;
+  background: var(--workspace-panel, #ffffff);
+  max-height: 40dvh;
+}
+
+.dialog-list .local-file-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--workspace-border, #e3e6ee);
+}
+
+.dialog-list .local-file-row:last-child {
+  border-bottom: 0;
+}
+
+.dialog-list .local-file-row:hover {
+  background: var(--workspace-hover, #f5f5f5);
+}
+
+/* Compact alert & status banners */
+:is(.remote-modal, .design-tools, .plugin-panel, .frame-preset-panel, .batch-rename-dialog, .shape-builder-dialog) [role="alert"] {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: #fef3f2;
+  border: 1px solid #fecdca;
+  color: var(--workspace-danger, #b42318);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.dialog-status-note {
+  margin: 0;
+  font-size: 11px;
+  color: var(--workspace-muted, #666666);
+  line-height: 1.4;
+}
+
+/* Compact alert confirmation sheet (DesktopLeaveDialog, SketchDistributionDialog) */
+.remote-modal.dialog-compact-alert {
+  width: min(400px, calc(100vw - 32px));
+  padding: 18px 20px;
+}
+
+.remote-modal.dialog-compact-alert > h2 {
+  margin: 0 0 8px;
+  padding: 0;
+  min-height: 0;
+  border: 0;
+  font-size: 14px;
+}
+
+.remote-modal.dialog-compact-alert > p {
+  margin: 0 0 16px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--workspace-muted, #666666);
+}
+
+.remote-modal.dialog-compact-alert > .remote-actions {
+  margin: 0;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* Automation / MCP modal layout */
+.remote-modal.automation-dialog {
+  width: min(680px, calc(100vw - 32px));
+  max-height: min(760px, calc(100dvh - 40px));
+}
+
+.automation-action-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.automation-action-grid > button,
+.automation-copy-bar > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--workspace-border, #e3e6ee);
+  background: var(--workspace-panel, #ffffff);
+  color: var(--workspace-text, #1e1e1e);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.automation-action-grid > button:hover:not(:disabled),
+.automation-copy-bar > button:hover:not(:disabled) {
+  background: var(--workspace-hover, #f5f5f5);
+}
+
+.automation-copy-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--workspace-border, #e3e6ee);
+}
+
+.automation-audit-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+}
+
+.automation-audit-table th,
+.automation-audit-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--workspace-border, #e3e6ee);
+  text-align: left;
+  vertical-align: top;
+}
+
+.automation-audit-table th {
+  color: var(--workspace-muted, #666666);
+  font-weight: 600;
+  background: var(--workspace-field, #f5f5f5);
+}
+
+/* Native Sketch Edit session two-column workspace */
+.remote-modal.sketch-edit-workspace {
+  width: min(1040px, calc(100vw - 32px));
+  max-height: min(780px, calc(100dvh - 32px));
+}
+
+.sketch-edit-split {
+  display: grid;
+  grid-template-columns: 310px minmax(0, 1fr);
+  gap: 14px;
+  min-height: 0;
+  align-items: start;
+}
+
+.sketch-edit-sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.sketch-edit-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+@media (max-width: 820px) {
+  .sketch-edit-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Export modal two-zone layout */
+.design-tools.export-panel {
+  width: min(620px, calc(100vw - 32px));
+  padding: 0;
+}
+
+.export-panel-body {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.export-assets-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
+  gap: 10px;
+}
+
+.export-assets-grid figure {
+  margin: 0;
+  padding: 8px;
+  border: 1px solid var(--workspace-border, #e3e6ee);
+  border-radius: 8px;
+  background: var(--workspace-field, #f8f9fb);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.export-assets-grid img {
+  width: 100%;
+  height: 112px;
+  object-fit: contain;
+  border-radius: 4px;
+  background: repeating-conic-gradient(#eceff3 0% 25%, #ffffff 0% 50%) 0 / 12px 12px;
+}
+
+.export-assets-grid figcaption {
+  margin: 0;
+  font-size: 11px;
+  color: var(--workspace-muted, #666666);
+  font-variant-numeric: tabular-nums;
+}
+
+.export-assets-grid a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 26px;
+  padding: 3px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--workspace-border, #e3e6ee);
+  background: var(--workspace-panel, #ffffff);
+  color: var(--workspace-text, #1e1e1e);
+  text-decoration: none;
+  font-size: 11px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.export-assets-grid a:hover {
+  background: var(--workspace-hover, #f5f5f5);
+}
+
+/* Compact Sketch popovers/sheets (Create Symbol, Make Grid, Rotate Copies, Asset Picker) */
+.frame-preset-panel.sketch-compact-dialog,
+.frame-preset-panel.sketch-replacement-panel {
+  width: min(380px, calc(100vw - 32px));
+  padding: 0;
+  overflow: hidden;
+}
+
+.sketch-replacement-panel select[size] {
+  width: 100%;
+  min-height: 112px;
+  padding: 4px;
+  background: var(--workspace-panel, #ffffff);
+  border: 1px solid var(--workspace-border, #e3e6ee);
+  border-radius: 6px;
+}
+
+.sketch-replacement-panel select[size] option {
+  padding: 5px 8px;
+  border-radius: 4px;
+  font-size: 12px;
+}
+
+/* Color & HDR dialog clean overrides */
+.remote-modal.color-modal {
+  width: min(480px, calc(100vw - 32px));
+  max-height: min(680px, calc(100dvh - 40px));
+}
+
+.remote-modal.color-modal .number-field {
+  height: 30px;
+  margin: 0;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: var(--workspace-field, #f5f5f5);
+  border: 1px solid var(--workspace-border, #e3e6ee);
+}
+
+.remote-modal.color-modal .number-field span {
+  min-width: 0;
+  font-size: 11px;
+  color: var(--workspace-muted, #666666);
+}
+
+.remote-modal.color-modal .number-field input {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Design System & Prototype modal clean layout */
+.design-tools:not(.embedded-design-tools .design-tools):not(.export-panel) {
+  width: min(860px, calc(100vw - 32px));
+  padding: 0;
+}
+
+.design-tools:not(.embedded-design-tools .design-tools) .design-tools-tabs {
+  margin: 12px 16px 0;
+}
+
+.design-tools:not(.embedded-design-tools .design-tools):not(.export-panel) > section,
+.design-tools:not(.embedded-design-tools .design-tools):not(.export-panel) > .variables-panel {
+  border-top: 0;
+  padding: 14px 16px 16px;
+}
+
+.design-tools-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sketch-picker-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 240px;
+  overflow: auto;
+  border: 1px solid var(--workspace-border, #e3e6ee);
+  border-radius: 6px;
+  background: var(--workspace-panel, #ffffff);
+  padding: 3px;
+}
+
+.sketch-picker-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--workspace-text, #1e1e1e);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sketch-picker-option:hover {
+  background: var(--workspace-hover, #f5f5f5);
+}
+
+.sketch-picker-option[aria-selected="true"] {
+  background: var(--workspace-selected, #e5f4ff);
+  color: var(--workspace-accent, #0d99ff);
+  font-weight: 600;
+}
+
+/* Local Windows clean popover */
+.local-window-popover {
+  width: 248px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: var(--workspace-panel, #ffffff);
+  border: 1px solid var(--workspace-border, #e3e6ee);
+  border-radius: 10px;
+  box-shadow: var(--workspace-shadow);
+}
+
+.local-window-popover-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--workspace-border, #e3e6ee);
+  font-size: 12px;
+}
+
+/* Prototype Player & Animation Player clean modal surfaces */
+.prototype-player,
+.animation-player {
+  border: 1px solid var(--workspace-border, #e3e6ee);
+  border-radius: 12px;
+  background: var(--workspace-panel, #ffffff);
+  color: var(--workspace-text, #1e1e1e);
+  box-shadow: var(--workspace-shadow, 0 12px 32px rgba(15, 23, 42, 0.14));
+}
+
+.prototype-player > header {
+  padding-bottom: 10px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--workspace-border, #e3e6ee);
+}
+
+.prototype-player > header button,
+.animation-player button,
+.animation-player a {
+  min-height: 28px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--workspace-border, #e3e6ee);
+  background: var(--workspace-panel, #ffffff);
+  color: var(--workspace-text, #1e1e1e);
+  font-size: 12px;
+  font-weight: 500;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.prototype-player > header button:hover:not(:disabled),
+.animation-player button:hover:not(:disabled),
+.animation-player a:hover {
+  background: var(--workspace-hover, #f5f5f5);
+}
+
+/* =========================================================================
+   Figma UI3 Unified Searchable Font Picker & Secondary Style Selector
+   ========================================================================= */
+
+.sr-only-typeface-select {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  padding: 0 !important;
+  margin: -1px !important;
+  overflow: hidden !important;
+  clip: rect(0, 0, 0, 0) !important;
+  white-space: nowrap !important;
+  border: 0 !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+.figma-font-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  height: 28px;
+  min-height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--workspace-border, #e6e6e6);
+  border-radius: 6px;
+  background: var(--workspace-field, #f5f5f5);
+  color: var(--workspace-text, #1e1e1e);
+  font-size: 12px;
+  line-height: 1.2;
+  text-align: left;
+  cursor: pointer;
+  box-sizing: border-box;
+}
+
+.figma-font-trigger:hover:not(:disabled) {
+  border-color: #d0d5dd;
+  background: #efefef;
+}
+
+.figma-font-trigger:focus-visible,
+.figma-font-trigger[aria-expanded="true"] {
+  outline: none;
+  border-color: var(--workspace-accent, #0d99ff);
+  background: var(--workspace-panel, #ffffff);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--workspace-accent, #0d99ff) 18%, transparent);
+}
+
+.figma-font-trigger-toolbar {
+  width: auto;
+  min-width: 118px;
+  max-width: 152px;
+  height: 26px;
+  min-height: 26px;
+  padding: 0 7px;
+  background: var(--workspace-panel, #ffffff);
+}
+
+.figma-font-trigger-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.figma-font-trigger-chevron {
+  flex-shrink: 0;
+  color: var(--workspace-muted, #666666);
+}
+
+.figma-font-style-select {
+  width: 100%;
+  min-width: 0;
+  height: 28px;
+  padding: 0 6px;
+  border: 1px solid var(--workspace-border, #e6e6e6);
+  border-radius: 6px;
+  background: var(--workspace-field, #f5f5f5);
+  color: var(--workspace-text, #1e1e1e);
+  font-size: 11.5px;
+  box-sizing: border-box;
+}
+
+.figma-font-style-select-toolbar {
+  width: auto;
+  max-width: 98px;
+  height: 26px;
+  font-size: 11px;
+  background: var(--workspace-panel, #ffffff);
+}
+
+.figma-font-popover {
+  position: fixed;
+  z-index: 1210;
+  width: 300px;
+  max-width: calc(100vw - 16px);
+  max-height: min(430px, calc(100vh - 16px));
+  display: flex;
+  flex-direction: column;
+  background: var(--workspace-panel, #ffffff);
+  color: var(--workspace-text, #1e1e1e);
+  border: 1px solid var(--workspace-border, #e3e6ee);
+  border-radius: 10px;
+  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.18), 0 2px 8px rgba(15, 23, 42, 0.08);
+  overflow: hidden;
+  pointer-events: auto;
+  font-size: 12px;
+}
+
+.figma-font-popover.is-dragging-files {
+  border-color: var(--workspace-accent, #0d99ff);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--workspace-accent, #0d99ff) 24%, transparent),
+    0 14px 36px rgba(15, 23, 42, 0.18);
+}
+
+.figma-font-popover-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 8px 6px;
+  border-bottom: 1px solid var(--workspace-border, #e6e6e6);
+}
+
+.figma-font-search {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--workspace-border, #e6e6e6);
+  border-radius: 6px;
+  background: var(--workspace-field, #f5f5f5);
+  color: var(--workspace-muted, #666666);
+}
+
+.figma-font-search:focus-within {
+  border-color: var(--workspace-accent, #0d99ff);
+  background: var(--workspace-panel, #ffffff);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--workspace-accent, #0d99ff) 16%, transparent);
+}
+
+.figma-font-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0 !important;
+  outline: none !important;
+  box-shadow: none !important;
+  background: transparent !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  font-size: 12px;
+  color: var(--workspace-text, #1e1e1e);
+}
+
+.figma-font-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 5px;
+  background: transparent !important;
+  color: var(--workspace-muted, #666666);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.figma-font-icon-btn:hover:not(:disabled) {
+  background: var(--workspace-hover, #f0f0f0) !important;
+  color: var(--workspace-text, #1e1e1e);
+}
+
+.figma-font-tabs {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--workspace-border, #e6e6e6);
+  background: var(--workspace-panel, #ffffff);
+}
+
+.figma-font-tab {
+  padding: 3px 8px !important;
+  border: 0 !important;
+  border-radius: 5px !important;
+  background: transparent !important;
+  color: var(--workspace-muted, #666666);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.figma-font-tab:hover {
+  background: var(--workspace-hover, #f3f4f6) !important;
+  color: var(--workspace-text, #1e1e1e);
+}
+
+.figma-font-tab.is-active {
+  background: color-mix(in srgb, var(--workspace-accent, #0d99ff) 12%, transparent) !important;
+  color: var(--workspace-accent, #0d99ff);
+  font-weight: 600;
+}
+
+.figma-font-refresh-btn {
+  margin-left: auto;
+}
+
+.figma-font-local-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  background: #f8fafc;
+  border-bottom: 1px solid var(--workspace-border, #e6e6e6);
+  font-size: 11px;
+  color: var(--workspace-muted, #666666);
+}
+
+.figma-font-local-banner button {
+  padding: 3px 8px !important;
+  border-radius: 5px;
+  border: 1px solid var(--workspace-border, #e3e6ee);
+  background: var(--workspace-panel, #ffffff);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.figma-font-list {
+  flex: 1;
+  min-height: 140px;
+  max-height: 276px;
+  overflow-y: auto;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.figma-font-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 8px !important;
+  border: 0 !important;
+  border-radius: 6px !important;
+  background: transparent !important;
+  color: var(--workspace-text, #1e1e1e);
+  text-align: left;
+  cursor: pointer;
+  box-sizing: border-box;
+}
+
+.figma-font-item:hover:not(:disabled),
+.figma-font-item.is-highlighted:not(:disabled) {
+  background: var(--workspace-hover, #f3f4f6) !important;
+}
+
+.figma-font-item.is-selected {
+  background: color-mix(in srgb, var(--workspace-accent, #0d99ff) 10%, transparent) !important;
+  color: var(--workspace-text, #1e1e1e);
+}
+
+.figma-font-check {
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--workspace-accent, #0d99ff);
+}
+
+.figma-font-item-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  line-height: 1.3;
+}
+
+.figma-font-item-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  font-size: 10.5px;
+  color: var(--workspace-muted, #666666);
+}
+
+.figma-font-badge {
+  font-style: normal;
+  font-size: 9.5px;
+  font-weight: 600;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: #eef2ff;
+  color: #4338ca;
+}
+
+.figma-font-empty {
+  padding: 20px 12px;
+  text-align: center;
+  color: var(--workspace-muted, #666666);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.figma-font-popover-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border-top: 1px solid var(--workspace-border, #e6e6e6);
+  background: #fafafa;
+}
+
+.figma-font-import-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 8px !important;
+  border: 1px solid var(--workspace-border, #e3e6ee) !important;
+  border-radius: 6px !important;
+  background: var(--workspace-panel, #ffffff) !important;
+  color: var(--workspace-text, #1e1e1e);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.figma-font-import-btn:hover:not(:disabled) {
+  border-color: var(--workspace-accent, #0d99ff) !important;
+  color: var(--workspace-accent, #0d99ff);
+}
+
+.figma-font-status {
+  margin: 0;
+  font-size: 10.5px;
+  color: var(--workspace-muted, #666666);
+  line-height: 1.35;
+}
+
+.sketch-font-quick-bar {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.sketch-font-quick-bar > select {
+  flex: 1;
+  min-width: 0;
+}
+

@@ -809,6 +809,8 @@ const phrases: Record<string, string> = {
   "变量代码名无效": "The variable code name is invalid",
   "别名目标不存在": "The alias target does not exist",
   "绑定变量": "Bind variable",
+  "批量导入字体资源": "Batch import font resources",
+  "字体资源超过 32 项": "A document supports at most 32 font resources",
 }
 
 const patterns: ReadonlyArray<{ pattern: RegExp; format: (groups: string[]) => string }> = [
@@ -859,6 +861,8 @@ const patterns: ReadonlyArray<{ pattern: RegExp; format: (groups: string[]) => s
   { pattern: /^内容 (\d+)–(\d+) \/ (\d+)$/, format: ([start, end, total]) => `Items ${start}–${end} / ${total}` },
   { pattern: /^所选图层中 (\d+)\/(\d+) 层：([\s\S]+)$/, format: ([affected, total, detail]) => `${affected} of ${total} selected layers: ${presentChrome(detail, 'en', 1)}` },
   { pattern: /^其余排队、通信与准备：(.+) ms。$/, format: ([ms]) => `Remaining queue, communication and preparation: ${ms} ms.` },
+  { pattern: /^已批量导入 (\d+) 款字体切面（(.+)）$/, format: ([count, names]) => `Imported ${count} font faces (${names})` },
+  { pattern: /^已批量导入 (\d+) 款字体切面（(.+)）；超出 32 项上限已跳过 (\d+) 款$/, format: ([count, names, skipped]) => `Imported ${count} font faces (${names}); skipped ${skipped} over the 32-font limit` },
 ]
 
 export function presentChrome(source: string, locale: InterfaceLocale = 'zh-CN', depth = 0): string {

@@ -96,42 +96,53 @@ export function PluginDialog({ editor, onClose }: { editor: Editor; onClose: () 
     }
   }
 
-  return <div className="modal-backdrop"><section className="remote-modal" role="dialog" aria-modal="true" aria-label="插件容器"
-    style={{ width: 'min(760px,95vw)', maxHeight: '90vh', overflow: 'auto', display: 'flex', flexDirection: 'column' }}
-    onKeyDown={event => modalKeyDown(event, onClose)}>
-    <h2>插件容器 <button autoFocus aria-label="关闭插件面板" onClick={() => { stop(); onClose() }}>关闭</button></h2>
-    <p>加载 Figma 插件（manifest v1/v2）在隔离沙箱中运行：main 代码无网络无 DOM，UI 独立 iframe；所有文档操作走共享编辑 API（可撤销）。P0 为最小 API 面，未覆盖的调用会在日志中列出。</p>
-    <fieldset disabled={loading}>
-      <legend>加载插件</legend>
-      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-        <input style={{ flex: 1, minWidth: 240 }} value={originInput} onChange={event => setOriginInput(event.target.value)}
-          placeholder="GitHub 仓库地址（figma/plugin-samples/tree/main/post-message）或 .zip 直链" aria-label="插件仓库地址" />
-        <button onClick={() => void loadFromInput('github')}>从 GitHub 载入</button>
+  return <div className="modal-backdrop" onPointerDown={e => { if (e.target === e.currentTarget) { stop(); onClose() } }}>
+    <section className="remote-modal dialog-structured" role="dialog" aria-modal="true" aria-label="插件容器"
+      style={{ width: 'min(580px, 95vw)', maxHeight: 'min(680px, 90vh)' }}
+      onKeyDown={event => modalKeyDown(event, () => { stop(); onClose() })}>
+      <header className="dialog-header">
+        <div className="dialog-header-title">
+          <h2>插件容器</h2>
+          {running && <span className="dialog-badge is-active" role="status">运行中</span>}
+        </div>
+        <button autoFocus type="button" className="dialog-close-btn" aria-label="关闭插件面板" onClick={() => { stop(); onClose() }}>×</button>
+      </header>
+      <div className="dialog-body">
+        {error && <p role="alert">{error}</p>}
+        <fieldset className="dialog-card" disabled={loading}>
+          <legend>加载插件</legend>
+          <div className="dialog-row">
+            <input style={{ flex: 1, minWidth: 0 }} value={originInput} onChange={event => setOriginInput(event.target.value)}
+              placeholder="GitHub 仓库地址或 .zip 直链" aria-label="插件仓库地址" />
+            <button type="button" className="dialog-btn" onClick={() => void loadFromInput('github')}>从 GitHub 载入</button>
+          </div>
+          <div className="dialog-grid-2">
+            <label className="dialog-field"><span>插件压缩包 (.zip)</span><input type="file" accept=".zip" disabled={loading} onChange={event => { void loadFromInput('zip', event.currentTarget.files); event.currentTarget.value = '' }} /></label>
+            <label className="dialog-field"><span>插件目录</span><input type="file" disabled={loading}
+              {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
+              multiple onChange={event => { void loadFromInput('folder', event.currentTarget.files); event.currentTarget.value = '' }} /></label>
+          </div>
+        </fieldset>
+        {bundle && <fieldset className="dialog-card">
+          <legend>{bundle.manifest.name}{bundle.manifest.version ? ` · ${bundle.manifest.version}` : ''}</legend>
+          <div className="dialog-row">
+            <span className="dialog-status-note">manifest v{bundle.manifest.manifestVersion} · {bundle.manifest.ui ? '带界面' : '无界面'}</span>
+            {!running ? <button type="button" className="dialog-btn primary" onClick={run}>运行插件</button> : <button type="button" className="dialog-btn" onClick={stop}>停止插件</button>}
+          </div>
+          <div ref={uiAreaRef} style={{ marginTop: 6, display: running && uiSpec ? 'block' : 'none' }} aria-label="插件界面区域" />
+        </fieldset>}
+        <details className="dialog-details" open={logs.length > 0}>
+          <summary>插件日志 ({logs.length})</summary>
+          <div className="dialog-details-body">
+            {logs.length === 0 ? <p role="status">暂无日志</p> : <div style={{ maxHeight: 160, overflow: 'auto', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 11 }}>
+              {logs.map((entry, index) => <p key={index} style={{
+                margin: 0, whiteSpace: 'pre-wrap',
+                color: entry.level === 'error' ? '#b91c1c' : entry.level === 'warn' ? '#92400e' : 'inherit',
+              }}>{new Date(entry.at).toLocaleTimeString()} [{entry.level}] {entry.message}</p>)}
+            </div>}
+          </div>
+        </details>
       </div>
-      <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-        <label>插件 zip<input type="file" accept=".zip" disabled={loading} onChange={event => { void loadFromInput('zip', event.currentTarget.files); event.currentTarget.value = '' }} /></label>
-        <label>插件目录<input type="file" disabled={loading}
-          {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
-          multiple onChange={event => { void loadFromInput('folder', event.currentTarget.files); event.currentTarget.value = '' }} /></label>
-      </div>
-    </fieldset>
-    {error && <p role="alert">{error}</p>}
-    {bundle && <fieldset>
-      <legend>{bundle.manifest.name}{bundle.manifest.version ? ` · ${bundle.manifest.version}` : ''}</legend>
-      <p>main：{bundle.manifest.main}{bundle.manifest.ui ? ` · ui：${bundle.manifest.ui}` : ' · 无 UI'} · manifest v{bundle.manifest.manifestVersion} · 来源 {bundle.origin}</p>
-      <div style={{ display: 'flex', gap: 8 }}>
-        {!running ? <button onClick={run}>运行插件</button> : <button onClick={stop}>停止插件</button>}
-        {running && <span role="status" style={{ alignSelf: 'center' }}>运行中</span>}
-      </div>
-      <div ref={uiAreaRef} style={{ marginTop: 10, display: running && uiSpec ? 'block' : 'none' }} aria-label="插件界面区域" />
-    </fieldset>}
-    <fieldset style={{ minHeight: 120 }}><legend>插件日志{running ? '（运行中）' : ''}</legend>
-      {logs.length === 0 ? <p role="status">暂无日志</p> : <div style={{ maxHeight: 200, overflow: 'auto', fontFamily: 'monospace', fontSize: 12 }}>
-        {logs.map((entry, index) => <p key={index} style={{
-          margin: 0, whiteSpace: 'pre-wrap',
-          color: entry.level === 'error' ? '#b91c1c' : entry.level === 'warn' ? '#92400e' : 'inherit',
-        }}>{new Date(entry.at).toLocaleTimeString()} [{entry.level}] {entry.message}</p>)}
-      </div>}
-    </fieldset>
-  </section></div>
+    </section>
+  </div>
 }

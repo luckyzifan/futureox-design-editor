@@ -740,7 +740,30 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "PDF · 精确位图": "PDF · exact bitmap",
   "滤镜效果": "filter effects",
   "蒙版": "a mask",
-  "角向/菱形渐变": "an angular or diamond gradient"
+  "角向/菱形渐变": "an angular or diamond gradient",
+  "字体选择器": "Font picker",
+  "选择字体家族": "Choose font family",
+  "选择选中文字字体家族": "Choose selected text font family",
+  "字体样式": "Font style",
+  "选中文字字重样式": "Selected text font style",
+  "搜索字体": "Search fonts",
+  "搜索字体、拼音别名或字重…": "Search fonts, aliases, or weights…",
+  "清除搜索": "Clear search",
+  "关闭字体选择器": "Close font picker",
+  "字体来源筛选": "Filter font sources",
+  "文档": "Document",
+  "内置": "Built-in",
+  "本机": "Local",
+  "默认": "Default",
+  "刷新本机字体": "Refresh local fonts",
+  "读取本机字体": "Load local fonts",
+  "授权读取电脑已安装字体": "Grant access to installed system fonts",
+  "字体家族列表": "Font family list",
+  "没有匹配的字体，可尝试搜索其他名称或直接导入字体文件": "No matching fonts. Try another query or import font files directly.",
+  "导入字体文件 (.ttf / .otf / .ttc，可多选)": "Import font files (.ttf / .otf / .ttc, multi-select)",
+  "导入 TTF / OTF / TTC 字体（可多选）": "Import TTF / OTF / TTC fonts (multi-select)",
+  "字体资源超过 32 项": "A document supports at most 32 font resources",
+  "跟随文本样式": "Inherit layer style"
 })
 export function translateProperty(source: string, locale: InterfaceLocale = 'zh-CN'): string {
   if (locale === 'en' && Object.prototype.hasOwnProperty.call(propertyEnglish, source)) return propertyEnglish[source]

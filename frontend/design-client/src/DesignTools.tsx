@@ -103,11 +103,11 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
         <div ref={dialog} className="design-tools" {...accessibility} tabIndex={-1} onKeyDown={embedded ? undefined : (event) => modalKeyDown(event, close)}>
           {!embedded && <header>
             <strong>{tr('设计系统与交互')}</strong>
-            <button type="button" onClick={close}>
+            <button type="button" className="dialog-close-btn" onClick={close}>
               {tr('关闭')}
             </button>
           </header>}
-          {!embedded && <nav>
+          {!embedded && <nav className="dialog-segmented design-tools-tabs">
             {[
               ['variables', '变量与主题'],
               ['styles', '共享样式'],
@@ -122,129 +122,143 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
           {error && <p role="alert">{tr(error)}</p>}
           {tab === 'variables' && <VariablesPanel key={`${doc.id}:${editor.sessionGeneration}`} editor={editor} />}
           {tab === 'styles' && (
-            <section>
-              <input
-                aria-label={tr('样式名称')}
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder={tr('样式名称')}
-              />
-              {(['paint', 'text', 'effect'] as const).map((kind) => (
-                <button
-                  type="button"
-                  key={kind}
-                  disabled={!n}
-                  onClick={() =>
-                    change('保存共享样式', (s) => {
-                      s.styles[uid()] = {
-                        name: name || `${n.name} ${kind}`,
-                        kind,
-                        // Paint styles archive the node's strokes/effects
-                        // too (full Sketch layer style, schema 12).
-                        ...(kind === 'paint' && (n.strokes.length || n.effects.length)
-                          ? {
-                              strokes: structuredClone(n.strokes),
-                              effects: structuredClone(n.effects),
-                            }
-                          : {}),
-                        value: structuredClone(
-                          kind === 'paint'
-                            ? n.fills
-                            : kind === 'effect'
-                              ? n.effects
-                              : { ...(n.textStyle || defaultTextStyle()), fontSize: n.fontSize },
-                        ),
-                      }
-                    })
-                  }
-                >
-                  {saveStyleButton(kind, locale)}
-                </button>
-              ))}
-              {Object.entries(system.styles).map(([id, s]) => (
-                <div className="feature-row" key={id}>
-                  <strong>{s.name}</strong>
-                  <small>{s.kind}</small>
+            <section className="design-tools-section">
+              <div className="dialog-toolbar">
+                <input
+                  aria-label={tr('样式名称')}
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder={tr('样式名称')}
+                />
+                {(['paint', 'text', 'effect'] as const).map((kind) => (
                   <button
                     type="button"
+                    className="dialog-btn"
+                    key={kind}
                     disabled={!n}
                     onClick={() =>
-                      editor.update(
-                        selection,
-                        (n) => {
-                          n.styleRefs = {
-                            ...n.styleRefs,
-                            [s.kind === 'paint'
-                              ? 'fills'
-                              : s.kind === 'effect'
-                                ? 'effects'
-                                : 'textStyle']: id,
-                          }
-                          if (s.kind === 'paint') delete n.sketchLayerStyleOverridden
-                        },
-                        '应用共享样式',
-                      )
-                    }
-                  >
-                    {tr('应用')}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!n}
-                    onClick={() =>
-                      change('更新共享样式', (sys) => {
-                        sys.styles[id].value = structuredClone(
-                          s.kind === 'paint'
-                            ? n.fills
-                            : s.kind === 'effect'
-                              ? n.effects
-                              : n.textStyle || defaultTextStyle(),
-                        )
-                        if (s.kind === 'paint') {
-                          sys.styles[id].strokes = structuredClone(n.strokes)
-                          sys.styles[id].effects = structuredClone(n.effects)
+                      change('保存共享样式', (s) => {
+                        s.styles[uid()] = {
+                          name: name || `${n.name} ${kind}`,
+                          kind,
+                          // Paint styles archive the node's strokes/effects
+                          // too (full Sketch layer style, schema 12).
+                          ...(kind === 'paint' && (n.strokes.length || n.effects.length)
+                            ? {
+                                strokes: structuredClone(n.strokes),
+                                effects: structuredClone(n.effects),
+                              }
+                            : {}),
+                          value: structuredClone(
+                            kind === 'paint'
+                              ? n.fills
+                              : kind === 'effect'
+                                ? n.effects
+                                : { ...(n.textStyle || defaultTextStyle()), fontSize: n.fontSize },
+                          ),
                         }
                       })
                     }
                   >
-                    {tr('用选中图层更新')}
+                    {saveStyleButton(kind, locale)}
                   </button>
+                ))}
+              </div>
+              {Object.entries(system.styles).length > 0 && (
+                <div className="dialog-list">
+                  {Object.entries(system.styles).map(([id, s]) => (
+                    <div className="feature-row local-file-row" key={id}>
+                      <strong style={{ flex: 1, minWidth: 0 }}>{s.name}</strong>
+                      <span className="dialog-badge">{s.kind}</span>
+                      <button
+                        type="button"
+                        className="dialog-btn"
+                        disabled={!n}
+                        onClick={() =>
+                          editor.update(
+                            selection,
+                            (n) => {
+                              n.styleRefs = {
+                                ...n.styleRefs,
+                                [s.kind === 'paint'
+                                  ? 'fills'
+                                  : s.kind === 'effect'
+                                    ? 'effects'
+                                    : 'textStyle']: id,
+                              }
+                              if (s.kind === 'paint') delete n.sketchLayerStyleOverridden
+                            },
+                            '应用共享样式',
+                          )
+                        }
+                      >
+                        {tr('应用')}
+                      </button>
+                      <button
+                        type="button"
+                        className="dialog-btn"
+                        disabled={!n}
+                        onClick={() =>
+                          change('更新共享样式', (sys) => {
+                            sys.styles[id].value = structuredClone(
+                              s.kind === 'paint'
+                                ? n.fills
+                                : s.kind === 'effect'
+                                  ? n.effects
+                                  : n.textStyle || defaultTextStyle(),
+                            )
+                            if (s.kind === 'paint') {
+                              sys.styles[id].strokes = structuredClone(n.strokes)
+                              sys.styles[id].effects = structuredClone(n.effects)
+                            }
+                          })
+                        }
+                      >
+                        {tr('用选中图层更新')}
+                      </button>
+                    </div>
+                  ))}
                 </div>
-              ))}
+              )}
             </section>
           )}
           {tab === 'libraries' && (
-            <section>
-              <p>
-                {tr('发布当前文档的组件为带版本与摘要的组件库；在其他文件导入，同一组件库的更新保留实例覆盖。')}
-              </p>
-              <input
-                aria-label={tr('组件库版本')}
-                type="number"
-                min={1}
-                value={version}
-                onChange={(e) => setVersion(Number(e.target.value))}
-              />
-              <button
-                type="button"
-                onClick={async () => {
-                  try {
-                    const p = await publishLibrary(doc, version)
-                    download(
-                      `${p.name}-v${version}.fdlib`,
-                      new Blob([JSON.stringify(p)], { type: 'application/json' }),
-                    )
-                    setError('')
-                  } catch (e) {
-                    setError(String(e))
-                  }
-                }}
-              >
-                {tr('发布组件库文件')}
-              </button>
-              <button type="button" onClick={() => { imports.invalidate(); file.current?.click() }}>
-                {tr('导入 / 更新组件库')}
-              </button>
+            <section className="design-tools-section">
+              <div className="dialog-card">
+                <p className="dialog-status-note">
+                  {tr('发布当前文档的组件为带版本与摘要的组件库；在其他文件导入，同一组件库的更新保留实例覆盖。')}
+                </p>
+                <div className="dialog-toolbar">
+                  <input
+                    aria-label={tr('组件库版本')}
+                    type="number"
+                    min={1}
+                    value={version}
+                    onChange={(e) => setVersion(Number(e.target.value))}
+                  />
+                  <button
+                    type="button"
+                    className="dialog-btn primary"
+                    onClick={async () => {
+                      try {
+                        const p = await publishLibrary(doc, version)
+                        download(
+                          `${p.name}-v${version}.fdlib`,
+                          new Blob([JSON.stringify(p)], { type: 'application/json' }),
+                        )
+                        setError('')
+                      } catch (e) {
+                        setError(String(e))
+                      }
+                    }}
+                  >
+                    {tr('发布组件库文件')}
+                  </button>
+                  <button type="button" className="dialog-btn" onClick={() => { imports.invalidate(); file.current?.click() }}>
+                    {tr('导入 / 更新组件库')}
+                  </button>
+                </div>
+              </div>
               <input
                 ref={file}
                 hidden
@@ -277,11 +291,15 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                   }
                 }}
               />
-              {Object.values(system.libraries).map((l) => (
-                <p key={l.digest}>
-                  {libraryPublishedLine(l.name, l.version, l.componentIds.length, locale)}
-                </p>
-              ))}
+              {Object.values(system.libraries).length > 0 && (
+                <div className="dialog-list">
+                  {Object.values(system.libraries).map((l) => (
+                    <p className="local-file-row" style={{ margin: 0 }} key={l.digest}>
+                      {libraryPublishedLine(l.name, l.version, l.componentIds.length, locale)}
+                    </p>
+                  ))}
+                </div>
+              )}
             </section>
           )}
           {tab === 'prototype' && (
@@ -717,10 +735,14 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                   ['pause', '暂停'],
                                   ['toggle', '播放/暂停'],
                                   ['stop', '停止'],
-                                  ['previous', '上一个'],
-                                  ['next', '下一个'],
+                                  ['seek', '跳转到时间'],
                                   ['forward', '快进'],
                                   ['rewind', '快退'],
+                                  ['mute', '静音'],
+                                  ['unmute', '取消静音'],
+                                  ['toggle-mute', '切换静音'],
+                                  ['previous', '上一个'],
+                                  ['next', '下一个'],
                                 ].map(([value, label]) => (
                                   <option key={value} value={value}>
                                     {tr(label)}

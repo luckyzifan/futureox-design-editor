@@ -154,106 +154,112 @@ export function ShapeBuilderDialog({ editor, onClose }: { editor: Editor; onClos
       >
         <header>
           <h2 id="shape-builder-title">{tr('形状构建器')}</h2>
-          <button aria-label={tr('关闭形状构建器')} onClick={onClose}>
+          <button type="button" className="dialog-close-btn" aria-label={tr('关闭形状构建器')} onClick={onClose}>
             ×
           </button>
         </header>
-        <p>{tr('拖过要合并的区域，或按住 Alt / Option 拖选要删除的区域。应用时可一次撤销。')}</p>
-        {!!preview.value?.warnings.length && (
-          <ul className="shape-builder-notes" data-testid="shape-builder-warnings">
-            {preview.value.warnings.map((w) => (
-              <li key={w}>{tr(w)}</li>
-            ))}
-          </ul>
-        )}
-        <svg
-          ref={svg}
-          role="group"
-          aria-label={tr('可选择的形状区域')}
-          viewBox={`${regionBounds.x - padding} ${regionBounds.y - padding} ${regionBounds.width + 2 * padding} ${regionBounds.height + 2 * padding}`}
-          onPointerDown={(e) => {
-            if (e.button !== 0) return
-            e.preventDefault()
-            dragging.current = true
-            lastPointer.current = null
-            setMode(e.altKey ? 'erase' : 'merge')
-            svg.current?.setPointerCapture?.(e.pointerId)
-            sweep(e)
-          }}
-          onPointerMove={(e) => {
-            if (dragging.current) {
-              const samples = e.nativeEvent.getCoalescedEvents?.() || []
-              for (const sample of samples) sweep(sample)
-              if (dragging.current) sweep(e)
-            }
-          }}
-          onPointerUp={(e) => {
-            if (dragging.current) sweep(e)
-            finish()
-            if (svg.current?.hasPointerCapture?.(e.pointerId)) {
-              svg.current.releasePointerCapture(e.pointerId)
-            }
-          }}
-          onPointerCancel={finish}
-          onLostPointerCapture={finish}
-          onPointerLeave={() => setHover(null)}
-        >
-          {preview.value?.regions.map((r) => (
-            <path
-              key={r.id}
-              data-region-id={r.id}
-              role="button"
-              tabIndex={0}
-              aria-label={shapeRegionLabel(r.id, locale)}
-              aria-pressed={selected.includes(r.id)}
-              d={networkD(r.network)}
-              fillRule="evenodd"
-              fill={
-                selected.includes(r.id)
-                  ? mode === 'erase'
-                    ? '#fda4af'
-                    : '#93c5fd'
-                  : hover === r.id
-                    ? '#c4b5fd'
-                    : '#e2e8f0'
+        <div className="shape-builder-body">
+          <p>{tr('拖过要合并的区域，或按住 Alt / Option 拖选要删除的区域。应用时可一次撤销。')}</p>
+          {!!preview.value?.warnings.length && (
+            <ul className="shape-builder-notes" data-testid="shape-builder-warnings">
+              {preview.value.warnings.map((w) => (
+                <li key={w}>{tr(w)}</li>
+              ))}
+            </ul>
+          )}
+          <svg
+            ref={svg}
+            role="group"
+            aria-label={tr('可选择的形状区域')}
+            viewBox={`${regionBounds.x - padding} ${regionBounds.y - padding} ${regionBounds.width + 2 * padding} ${regionBounds.height + 2 * padding}`}
+            onPointerDown={(e) => {
+              if (e.button !== 0) return
+              e.preventDefault()
+              dragging.current = true
+              lastPointer.current = null
+              setMode(e.altKey ? 'erase' : 'merge')
+              svg.current?.setPointerCapture?.(e.pointerId)
+              sweep(e)
+            }}
+            onPointerMove={(e) => {
+              if (dragging.current) {
+                const samples = e.nativeEvent.getCoalescedEvents?.() || []
+                for (const sample of samples) sweep(sample)
+                if (dragging.current) sweep(e)
               }
-              stroke="#475569"
-              strokeWidth={1}
-              vectorEffect="non-scaling-stroke"
-              onPointerEnter={() => setHover(r.id)}
-              onFocus={() => setHover(r.id)}
-              onKeyDown={(e) => {
-                if (e.key === ' ' || e.key === 'Enter') {
-                  e.preventDefault()
-                  e.stopPropagation()
-                  setSelected((ids) =>
-                    ids.includes(r.id) ? ids.filter((id) => id !== r.id) : [...ids, r.id],
-                  )
+            }}
+            onPointerUp={(e) => {
+              if (dragging.current) sweep(e)
+              finish()
+              if (svg.current?.hasPointerCapture?.(e.pointerId)) {
+                svg.current.releasePointerCapture(e.pointerId)
+              }
+            }}
+            onPointerCancel={finish}
+            onLostPointerCapture={finish}
+            onPointerLeave={() => setHover(null)}
+          >
+            {preview.value?.regions.map((r) => (
+              <path
+                key={r.id}
+                data-region-id={r.id}
+                role="button"
+                tabIndex={0}
+                aria-label={shapeRegionLabel(r.id, locale)}
+                aria-pressed={selected.includes(r.id)}
+                d={networkD(r.network)}
+                fillRule="evenodd"
+                fill={
+                  selected.includes(r.id)
+                    ? mode === 'erase'
+                      ? '#fda4af'
+                      : '#93c5fd'
+                    : hover === r.id
+                      ? '#c4b5fd'
+                      : '#e2e8f0'
                 }
-              }}
-            />
-          ))}
-        </svg>
-        <p role="status">
-          {shapeSelectionSummary(selected.length, preview.value?.regions.length || 0, locale)}
-        </p>
-        {(preview.error || error) && <p role="alert">{tr(preview.error || error)}</p>}
+                stroke="#475569"
+                strokeWidth={1}
+                vectorEffect="non-scaling-stroke"
+                onPointerEnter={() => setHover(r.id)}
+                onFocus={() => setHover(r.id)}
+                onKeyDown={(e) => {
+                  if (e.key === ' ' || e.key === 'Enter') {
+                    e.preventDefault()
+                    e.stopPropagation()
+                    setSelected((ids) =>
+                      ids.includes(r.id) ? ids.filter((id) => id !== r.id) : [...ids, r.id],
+                    )
+                  }
+                }}
+              />
+            ))}
+          </svg>
+          <p role="status">
+            {shapeSelectionSummary(selected.length, preview.value?.regions.length || 0, locale)}
+          </p>
+          {(preview.error || error) && <p role="alert">{tr(preview.error || error)}</p>}
+        </div>
         <footer>
-          <button onClick={() => setSelected([])}>{tr('清除选择')}</button>
-          <label>
-            {tr('操作')}{' '}
-            <select
-              value={mode}
-              onChange={(e) => setMode(e.target.value as ShapeBuilderMode)}
-            >
-              <option value="merge">{tr('合并所选区域')}</option>
-              <option value="erase">{tr('删除所选区域')}</option>
-            </select>
-          </label>
-          <button onClick={onClose}>{tr('取消')}</button>
-          <button disabled={!selected.length || !preview.value} onClick={commit}>
-            {tr('应用')}
-          </button>
+          <div className="dialog-footer-start">
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <span>{tr('操作')}</span>
+              <select
+                value={mode}
+                onChange={(e) => setMode(e.target.value as ShapeBuilderMode)}
+              >
+                <option value="merge">{tr('合并所选区域')}</option>
+                <option value="erase">{tr('删除所选区域')}</option>
+              </select>
+            </label>
+            <button type="button" onClick={() => setSelected([])}>{tr('清除选择')}</button>
+          </div>
+          <div className="dialog-footer-end">
+            <button type="button" onClick={onClose}>{tr('取消')}</button>
+            <button type="button" className="primary" disabled={!selected.length || !preview.value} onClick={commit}>
+              {tr('应用')}
+            </button>
+          </div>
         </footer>
       </section>
     </div>,

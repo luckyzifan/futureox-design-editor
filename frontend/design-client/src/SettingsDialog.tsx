@@ -163,57 +163,75 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
         </div>
         <div className="settings-content">
           <section role="tabpanel" id={`${id}-panel-input`} aria-labelledby={`${id}-tab-input`} hidden={section !== 'input'}>
-            <h3>{text.keyboard}</h3>
-            <KeyboardProfileSettings key={keyboardReset} />
+            <div className="settings-card">
+              <h3>{text.keyboard}</h3>
+              <KeyboardProfileSettings key={keyboardReset} />
+            </div>
             <NudgeSettings key={`nudge-${keyboardReset}`} />
-            <h3>{text.canvasNavigation}</h3>
-            <label className="settings-toggle"><input type="checkbox" checked={state.scrollWheelZoom} aria-describedby={`${id}-wheel-help`}
-              onChange={event => { setMessage(''); setWheel(event.target.checked) }} /><span>{text.wheelZoom}</span></label>
-            <p className="settings-help" id={`${id}-wheel-help`}>{text.wheelHelp}</p>
+            <div className="settings-card">
+              <h3>{text.canvasNavigation}</h3>
+              <label className="settings-toggle"><input type="checkbox" checked={state.scrollWheelZoom} aria-describedby={`${id}-wheel-help`}
+                onChange={event => { setMessage(''); setWheel(event.target.checked) }} /><span>{text.wheelZoom}</span></label>
+              <p className="settings-help" id={`${id}-wheel-help`}>{text.wheelHelp}</p>
+            </div>
           </section>
           <section role="tabpanel" id={`${id}-panel-canvas`} aria-labelledby={`${id}-tab-canvas`} hidden={section !== 'canvas'}>
             <InterfaceSettings />
-            <h3>{text.pageRetention}</h3>
-            <label htmlFor={`${id}-memory-tier`}>{text.cacheMemory}</label>
-            <select id={`${id}-memory-tier`} value={memoryTier} aria-describedby={`${id}-memory-help`}
-              onChange={event => { if (validRenderMemoryTier(event.target.value)) {
-                const saved = pageMemoryPreference.set(event.target.value)
-                setMessage(saved ? 'cacheSaved' : 'cacheTemporary')
-              } }}>
-              <option value="conservative">{text.cacheConservative}</option>
-              <option value="balanced">{text.cacheBalanced}</option>
-              <option value="expanded">{text.cacheExpanded}</option>
-            </select>
-            <p id={`${id}-memory-help`} className="settings-help">{text.cacheHelp}</p>
-            {memoryPersistence === 'session-only' && <p role="status">{text.cacheTemporary}</p>}
-            <h3>{text.displaySnapping}</h3>
-            <p className="settings-help">{text.displaySnappingHelp}</p>
-            {canvasControls.map(({ key, label, detail }) => <div className="settings-control" key={key}>
-              <label className="settings-toggle"><input type="checkbox" checked={!!state[key]} aria-describedby={`${id}-${key}-help`}
-                onChange={event => { setMessage(''); editor.set({ [key]: event.target.checked }) }} /><span>{text[label]}</span></label>
-              <p id={`${id}-${key}-help`} className="settings-help">{text[detail]}</p>
-            </div>)}
+            <div className="settings-card">
+              <div className="settings-select-row">
+                <label htmlFor={`${id}-memory-tier`}>{text.cacheMemory}</label>
+                <select id={`${id}-memory-tier`} value={memoryTier} aria-describedby={`${id}-memory-help`}
+                  onChange={event => { if (validRenderMemoryTier(event.target.value)) {
+                    const saved = pageMemoryPreference.set(event.target.value)
+                    setMessage(saved ? 'cacheSaved' : 'cacheTemporary')
+                  } }}>
+                  <option value="conservative">{text.cacheConservative}</option>
+                  <option value="balanced">{text.cacheBalanced}</option>
+                  <option value="expanded">{text.cacheExpanded}</option>
+                </select>
+              </div>
+              {memoryPersistence === 'session-only' && <p role="status">{text.cacheTemporary}</p>}
+              <details className="dialog-details">
+                <summary>{text.pageRetention}</summary>
+                <div className="dialog-details-body"><p id={`${id}-memory-help`} className="settings-help">{text.cacheHelp}</p></div>
+              </details>
+            </div>
+            <div className="settings-card">
+              <h3>{text.displaySnapping}</h3>
+              {canvasControls.map(({ key, label, detail }) => <div className="settings-control" key={key}>
+                <label className="settings-toggle"><input type="checkbox" checked={!!state[key]} aria-describedby={`${id}-${key}-help`}
+                  onChange={event => { setMessage(''); editor.set({ [key]: event.target.checked }) }} /><span>{text[label]}</span></label>
+                <p id={`${id}-${key}-help`} className="settings-help">{text[detail]}</p>
+              </div>)}
+            </div>
           </section>
           <section role="tabpanel" id={`${id}-panel-saving`} aria-labelledby={`${id}-tab-saving`} hidden={section !== 'saving'}>
             {workspaceControls}
             {cloudControls}
-            <h3>{text.savingMode}</h3>
-            {desktop ? <p>{text.savingDesktop}</p>
-              : <p>{text.savingWeb}</p>}
-            <p className="settings-help">{text.savingHelp}</p>
-            <h3>{text.preferencesDocuments}</h3>
-            <p>{text.preferencesScope}{desktop ? text.preferencesDesktop : text.preferencesWeb}{text.documentsScope}</p>
-            <p className="settings-help">{text.resetScope}</p>
+            <div className="settings-card">
+              <h3>{text.savingMode}</h3>
+              {desktop ? <p>{text.savingDesktop}</p> : <p>{text.savingWeb}</p>}
+              <details className="dialog-details">
+                <summary>{text.preferencesDocuments}</summary>
+                <div className="dialog-details-body">
+                  <p className="settings-help">{text.savingHelp}</p>
+                  <p>{text.preferencesScope}{desktop ? text.preferencesDesktop : text.preferencesWeb}{text.documentsScope}</p>
+                  <p className="settings-help">{text.resetScope}</p>
+                </div>
+              </details>
+            </div>
           </section>
           <section role="tabpanel" id={`${id}-panel-companion`} aria-labelledby={`${id}-tab-companion`} hidden={section !== 'companion'}>
-            <h3>{text.companionTitle}</h3>
-            {desktop ? <>
-              <p role="status">{text.companionUnavailable}</p>
-              <p className="settings-help">{text.companionHelp}</p>
-              {petMode !== 'off' && <button type="button" onClick={() => {
-                const saved = desktopPet.configure('off'); setMessage(saved ? 'companionDisabled' : 'companionTemporary')
-              }}>{text.disableCompanion}</button>}
-            </> : <p>{text.companionDesktopOnly}</p>}
+            <div className="settings-card">
+              <h3>{text.companionTitle}</h3>
+              {desktop ? <>
+                <p role="status">{text.companionUnavailable}</p>
+                <p className="settings-help">{text.companionHelp}</p>
+                {petMode !== 'off' && <div className="settings-btn-row"><button type="button" onClick={() => {
+                  const saved = desktopPet.configure('off'); setMessage(saved ? 'companionDisabled' : 'companionTemporary')
+                }}>{text.disableCompanion}</button></div>}
+              </> : <p>{text.companionDesktopOnly}</p>}
+            </div>
           </section>
           <section role="tabpanel" id={`${id}-panel-agent`} aria-labelledby={`${id}-tab-agent`} hidden={section !== 'agent'}>
             {section === 'agent' && <AgentSettings />}

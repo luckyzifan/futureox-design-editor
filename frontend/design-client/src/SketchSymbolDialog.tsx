@@ -32,7 +32,10 @@ export function SketchSymbolDialog({ editor, target, onClose }: {
     }}>
       <section ref={dialog} tabIndex={-1} className="frame-preset-panel sketch-replacement-panel"
         role="dialog" aria-modal="true" aria-label={title} onKeyDown={event => modalKeyDown(event, onClose)}>
-        <header><strong>{title}</strong><button type="button" onClick={onClose}>{en ? 'Cancel' : '取消'}</button></header>
+        <header>
+          <strong>{title}</strong>
+          <button type="button" className="dialog-close-btn" aria-label={en ? 'Close' : '关闭'} onClick={onClose}>×</button>
+        </header>
         <form onSubmit={event => {
           event.preventDefault()
           const label = name.trim()
@@ -52,14 +55,20 @@ export function SketchSymbolDialog({ editor, target, onClose }: {
           editor.select([instanceId])
           onClose()
         }}>
-          <input ref={input} aria-label={en ? 'Symbol name' : '控件名称'} value={name}
-            onFocus={event => event.currentTarget.select()} onChange={event => { setName(event.target.value); setError('') }} />
-          <label><input type="checkbox" checked={send} onChange={event => setSend(event.target.checked)} />
+          <div className="dialog-field">
+            <span>{en ? 'Symbol name' : '控件名称'}</span>
+            <input ref={input} aria-label={en ? 'Symbol name' : '控件名称'} value={name}
+              onFocus={event => event.currentTarget.select()} onChange={event => { setName(event.target.value); setError('') }} />
+          </div>
+          <label className="sketch-check-row"><input type="checkbox" checked={send} onChange={event => setSend(event.target.checked)} />
             {en ? 'Send source to Symbols page' : '将源移到 Symbols 页'}
           </label>
-          <button type="submit" disabled={!name.trim()}>{en ? 'Create' : '创建'}</button>
+          {error && <p role="alert">{error}</p>}
+          <div className="sketch-dialog-actions">
+            <button type="button" className="dialog-btn" onClick={onClose}>{en ? 'Cancel' : '取消'}</button>
+            <button type="submit" className="dialog-btn primary" disabled={!name.trim()}>{en ? 'Create' : '创建'}</button>
+          </div>
         </form>
-        {error && <p role="alert">{error}</p>}
       </section>
     </div>,
     document.body,

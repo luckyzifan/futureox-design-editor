@@ -11,11 +11,13 @@ import { registerPendingEdit, pendingEditsChanged } from './pending-edits'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 import { sourceFonts, storeRemappedSourceFonts, type FontResource, type FontSourceRecord } from './font-matching'
 import { isBundledTypeface, loadBundledTypeface } from './bundled-import-fonts'
+import { FigmaFontPicker, FigmaFontStyleSelect, type ResolvedFontSelection } from './FigmaFontPicker'
+import { boundedBatchFacesForDocument, parseImportedFontFiles, pickPrimaryImportedFace } from './font-file-import'
 import { FontFaceOptions } from './FontFaceOptions'
 import { withFontResource } from './font-management'
 import { ImportOwner, importStep, type ImportRequest } from './import-ownership'
 import { equalValue } from './document-patch'
-import { interfacePreference } from './interface-preference'
+import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import { matchesTypefaceShortcut, openTypefaceSelect } from './typeface-shortcut'
 import { resolveShortcut, shortcutPlatform, shortcutProfileForUiMode } from './shortcut-profiles'
 import { commitFigmaTextCommand, commitListIndent, figmaTextCommandRepeats, isFigmaTextCommand, textSelectionIsList } from './figma-text-shortcuts'
@@ -197,12 +199,14 @@ export function CanvasTextEditor({
   isCurrent?: () => boolean
 }) {
   const { tr } = useProfessionalDialogText()
+  const { uiMode, locale } = useInterfacePreferences()
   const diagnostic = useMemo(() => createInputDiagnostics(editor, InputFamily.richText, ActionSource.keyboard), [editor])
   useEffect(() => () => diagnostic.dispose(), [diagnostic])
   const [draft, setDraft] = useState(() => structuredClone(node)),
     [selection, setSelection] = useState<[number, number]>([0, node.text.length]),
     [error, setError] = useState(''),
-    [toolbarSize, setToolbarSize] = useState({ width: 760, height: 44 })
+    [toolbarSize, setToolbarSize] = useState({ width: 760, height: 44 }),
+    [draftFontsRevision, setDraftFontsRevision] = useState(0)
   const input = useRef<HTMLTextAreaElement>(null),
     root = useRef<HTMLDivElement>(null),
     toolbar = useRef<HTMLDivElement>(null),
@@ -222,10 +226,15 @@ export function CanvasTextEditor({
   const pendingFont = useRef<ImportRequest | undefined>(undefined)
   const finishAfterFont = useRef(false)
   const draftFonts = useRef<DesignDocument['fonts']>(undefined)
+  const batchImportedIds = useRef<Set<string>>(new Set())
   const stagedFonts = draftFonts.current
-  const previewFonts = useMemo(() => stagedFonts && { ...document.fonts, ...stagedFonts }, [document.fonts, stagedFonts])
+  const previewFonts = useMemo(() => {
+    void draftFontsRevision
+    return stagedFonts && { ...document.fonts, ...stagedFonts }
+  }, [document.fonts, stagedFonts, draftFontsRevision])
   useEffect(() => { fontRequests.activate(); return () => fontRequests.dispose() }, [fontRequests])
-  const draftChanged = () => latest.current.text !== original.current.text ||
+  const draftChanged = () => batchImportedIds.current.size > 0 ||
+    latest.current.text !== original.current.text ||
     latest.current.fontSize !== original.current.fontSize ||
     !equalValue(latest.current.textStyle, original.current.textStyle) ||
     JSON.stringify(latest.current.textRuns) !== JSON.stringify(original.current.textRuns) ||
@@ -304,7 +313,11 @@ export function CanvasTextEditor({
       editor.update(
         [node.id],
         (n, doc) => {
-          for (const id of new Set(latest.current.textRuns?.map(run => run.fontId))) {
+          const idsToCommit = new Set([
+            ...(latest.current.textRuns?.map(run => run.fontId) ?? []),
+            ...batchImportedIds.current,
+          ])
+          for (const id of idsToCommit) {
             const resource = id && draftFonts.current?.[id]
             if (resource) doc.fonts = withFontResource(doc.fonts, id, resource)
           }
@@ -433,6 +446,97 @@ export function CanvasTextEditor({
       }
     }
   }
+  const stageDraftResource = (id: string, resource?: FontResource) => {
+    if (!id || id === 'default' || !resource) return
+    const current = { ...editor.state.doc.fonts, ...draftFonts.current }
+    if (withFontResource(current, id, resource) !== current) {
+      draftFonts.current = { ...draftFonts.current, [id]: resource }
+      setDraftFontsRevision((r) => r + 1)
+    }
+  }
+  const applyToolbarFont = (resolved: ResolvedFontSelection) => {
+    fontRequests.invalidate()
+    pendingFont.current = undefined
+    finishAfterFont.current = false
+    const range = selection
+    if (range[0] < range[1]) {
+      style({ fontId: resolved.fontId, weight: resolved.weight }, range, resolved.resource)
+      pendingEditsChanged(editor)
+      return
+    }
+    stageDraftResource(resolved.fontId, resolved.resource)
+    const existingPending = typingStyle.current?.offset === range[0] ? typingStyle.current.patch : {}
+    typingStyle.current = {
+      offset: range[0],
+      patch: { ...existingPending, fontId: resolved.fontId, weight: resolved.weight },
+    }
+    pendingEditsChanged(editor)
+    if (!blurred.current) select(...range)
+  }
+  const clearToolbarFont = () => {
+    fontRequests.invalidate()
+    pendingFont.current = undefined
+    finishAfterFont.current = false
+    const range = selection
+    if (range[0] < range[1]) {
+      style({ fontId: undefined }, range)
+    } else if (typingStyle.current?.offset === range[0]) {
+      const nextPatch = { ...typingStyle.current.patch }
+      delete nextPatch.fontId
+      typingStyle.current = Object.keys(nextPatch).length ? { offset: range[0], patch: nextPatch } : null
+    }
+    pendingEditsChanged(editor)
+    if (!blurred.current) select(...range)
+  }
+  const importToolbarFonts = async (selectedFiles: FileList | File[]) => {
+    const list = Array.from(selectedFiles)
+    if (!list.length) return
+    const request = fontRequests.begin(editor)
+    const range = selection
+    pendingFont.current = request
+    pendingEditsChanged(editor)
+    try {
+      const faces = await parseImportedFontFiles(list, request, locale)
+      if (!faces.length) return
+      const currentWeight =
+        draft.textRuns?.find((r) => r.start <= range[0] && range[0] < Math.max(r.end, r.start + 1))?.weight ??
+        draft.textStyle?.weight ??
+        400
+      const primaryCandidate = pickPrimaryImportedFace(faces, currentWeight, false)!
+      const existingMerged = { ...editor.state.doc.fonts, ...draftFonts.current }
+      const { accepted } = boundedBatchFacesForDocument(existingMerged, faces, primaryCandidate.id)
+      if (accepted.length === 0) throw new Error('字体资源超过 32 项')
+      let nextDraftFonts = { ...(draftFonts.current ?? {}) }
+      for (const face of accepted) {
+        const check = { ...editor.state.doc.fonts, ...nextDraftFonts }
+        if (withFontResource(check, face.id, face.resource) !== check) {
+          nextDraftFonts = { ...nextDraftFonts, [face.id]: face.resource }
+        }
+        batchImportedIds.current.add(face.id)
+      }
+      draftFonts.current = nextDraftFonts
+      setDraftFontsRevision((r) => r + 1)
+      const primary = accepted.find((f) => f.id === primaryCandidate.id) ?? accepted[0]!
+      if (range[0] < range[1]) {
+        style({ fontId: primary.id, weight: primary.weight }, range, primary.resource)
+      } else {
+        const existingPending = typingStyle.current?.offset === range[0] ? typingStyle.current.patch : {}
+        typingStyle.current = {
+          offset: range[0],
+          patch: { ...existingPending, fontId: primary.id, weight: primary.weight },
+        }
+        if (!blurred.current) select(...range)
+      }
+    } catch (err) {
+      if (request.isCurrent()) setError(String(err))
+    } finally {
+      request.finish()
+      if (pendingFont.current === request) {
+        pendingFont.current = undefined
+        pendingEditsChanged(editor)
+      }
+    }
+  }
   const formatShortcut = (letter: string, field: HTMLTextAreaElement) => {
     const start = field.selectionStart, end = field.selectionEnd, node = latest.current
     const run = node.textRuns?.find(run => run.start <= start && (start < run.end || start === node.text.length && run.end === start))
@@ -556,8 +660,13 @@ export function CanvasTextEditor({
   const activeRun = draft.textRuns?.find(
     (r) => r.start <= selection[0] && selection[0] < Math.max(r.end, r.start + 1),
   )
-  const runFontId = activeRun?.fontId ?? '',
-    runWeight = activeRun?.weight ?? draft.textStyle?.weight ?? 400
+  const pendingAtCaret = selection[0] === selection[1] && typingStyle.current?.offset === selection[0]
+    ? typingStyle.current.patch
+    : undefined
+  const runFontId = pendingAtCaret?.fontId ?? activeRun?.fontId ?? '',
+    effectiveRunFontId = runFontId || draft.textStyle?.fontId || 'default',
+    runWeight = pendingAtCaret?.weight ?? activeRun?.weight ?? draft.textStyle?.weight ?? 400,
+    runItalic = !!(pendingAtCaret?.italic ?? activeRun?.italic)
   // Matrix maps document coordinates into canvas CSS pixels. Only the anchor
   // uses it: controls remain outside the transformed text surface.
   const selectionPoint = point(selection[0])
@@ -623,9 +732,42 @@ export function CanvasTextEditor({
             if (e.target.value) style({ fontSize: Number(e.target.value) / propertyUnits(editor.state.doc, node.id).style })
           }}
         />
+        {uiMode === 'figma' && (
+          <>
+            <FigmaFontPicker
+              variant="toolbar"
+              portalContainer={root.current}
+              editor={editor}
+              docFonts={document.fonts}
+              draftFonts={stagedFonts}
+              activeFontId={effectiveRunFontId}
+              activeWeight={runWeight}
+              activeItalic={runItalic}
+              allowInherit
+              isInherited={runFontId === ''}
+              onSelectResolved={applyToolbarFont}
+              onSelectInherit={clearToolbarFont}
+              onImportFiles={importToolbarFonts}
+              onBeforeOpen={sync}
+              onRestoreFocus={() => select(...selection)}
+            />
+            <FigmaFontStyleSelect
+              variant="toolbar"
+              editor={editor}
+              docFonts={document.fonts}
+              draftFonts={stagedFonts}
+              activeFontId={effectiveRunFontId}
+              activeWeight={runWeight}
+              activeItalic={runItalic}
+              onSelectResolved={applyToolbarFont}
+            />
+          </>
+        )}
         <select
           ref={typeface}
           aria-label={tr('选中文字字体')}
+          tabIndex={uiMode === 'figma' ? -1 : undefined}
+          className={uiMode === 'figma' ? 'sr-only-typeface-select' : undefined}
           value={runFontId}
           onChange={(e) => void chooseFont(e.target.value)}
           onKeyDown={e => {
@@ -636,7 +778,7 @@ export function CanvasTextEditor({
           }}
         >
           <option value="">{tr('跟随文本样式')}</option>
-          <FontFaceOptions fonts={document.fonts} />
+          <FontFaceOptions fonts={previewFonts ?? document.fonts} />
         </select>
         <input
           aria-label={tr('选中文字字重')}
@@ -776,10 +918,15 @@ export function CanvasTextEditor({
             if (editor.sessionGeneration !== session.current || editor.state.doc.nodes[node.id] !== original.current) return false
             const version = editor.state.version
             editor.update([node.id], (n, doc) => {
-              for (const id of new Set(latest.current.textRuns?.map(run => run.fontId))) {
+              const idsToCommit = new Set([
+                ...(latest.current.textRuns?.map(run => run.fontId) ?? []),
+                ...batchImportedIds.current,
+              ])
+              for (const id of idsToCommit) {
                 const resource = id && draftFonts.current?.[id]
                 if (resource) doc.fonts = withFontResource(doc.fonts, id, resource)
               }
+              batchImportedIds.current.clear()
               updateTextLayerTitle(n, latest.current.text)
               n.text = latest.current.text
               n.fontSize = latest.current.fontSize

@@ -1,13 +1,19 @@
 import { assertImportInputBytes } from './import-input-policy'
 import { ImportStage, type ImportDiagnostic } from './import-diagnostics'
-import { documentCapacity } from './document-capacity'
+import { assertDocumentBytes, documentCapacity } from './document-capacity'
 import { FIG_WARNING_LIMITS, FIG_WARNINGS_TRUNCATED } from './import-warnings'
 import type { ImportedDesign } from './import-svg'
 import { validateDocument, type DesignDocument } from './model'
 import { sameDocumentPreparationRuntime, type DocumentPreparationRuntime } from './document-preparation-identity'
+import type { StructuredImportFormat } from './import-design-bytes'
 
 export type WorkerImportFormat = 'fig' | 'sketch' | 'sketch-library' | 'pdf'
-export type PreparedFigResult = ImportedDesign & { validatedJson: string; runtime: DocumentPreparationRuntime }
+export type PreparedImportFormat = Exclude<WorkerImportFormat, 'sketch-library'> | StructuredImportFormat
+export type PreparedImportResult = ImportedDesign & { validatedJson: string; runtime: DocumentPreparationRuntime; figCacheKey?: string; figCacheHit?: boolean }
+
+export function preparedImportFormat(name: string): PreparedImportFormat | undefined {
+  return /\.(fig|sketch|pdf|fd|json|svg|svgz)$/i.exec(name)?.[1].toLowerCase() as PreparedImportFormat | undefined
+}
 
 function checkImportWarnings(result: ImportedDesign, fig: boolean) {
   if (!Array.isArray(result.warnings) || result.warnings.some((warning) => typeof warning !== 'string'))
@@ -48,22 +54,24 @@ export function importFileInWorker(
   }, signal, diagnostic)
 }
 
-/** The same owned worker imports and prepares the complete FIG. Only the
+/** The same owned worker imports and prepares the complete design. Only the
  * final graph and its canonical validated JSON cross into the UI realm. */
-export function importPreparedFigInWorker(file: File, runtime: DocumentPreparationRuntime, signal: AbortSignal,
-  diagnostic?: ImportDiagnostic): Promise<PreparedFigResult> {
+export function importPreparedDesignInWorker(file: File, format: PreparedImportFormat, runtime: DocumentPreparationRuntime, signal: AbortSignal,
+  diagnostic?: ImportDiagnostic): Promise<PreparedImportResult> {
   diagnostic?.stage(ImportStage.admission)
   assertImportInputBytes(file.size)
-  return runFileWorker({ file, name: file.name.replace(/\.fig$/i, ''), format: 'fig', prepareRuntime: runtime },
-    [], 'FIG', message => {
+  if (format === 'fd' || format === 'json') assertDocumentBytes(file.size)
+  return runFileWorker({ file, name: file.name.replace(/\.[^.]+$/, ''), format, prepareRuntime: runtime },
+    [], format.toUpperCase(), message => {
       diagnostic?.stage(ImportStage.validate)
-      const result = message.prepared as PreparedFigResult | undefined
+      const result = message.prepared as PreparedImportResult | undefined
       if (!result?.document || typeof result.document.id !== 'string' || typeof result.validatedJson !== 'string' ||
-          !sameDocumentPreparationRuntime(runtime, result.runtime))
-        throw new Error('FIG 文档准备响应无效')
-      checkImportWarnings(result, true)
+          !sameDocumentPreparationRuntime(runtime, result.runtime) ||
+          (result.figCacheKey !== undefined && (format !== 'fig' || !/^[0-9a-f]{64}$/.test(result.figCacheKey))))
+        throw new Error(`${format.toUpperCase()} 文档准备响应无效`)
+      checkImportWarnings(result, format === 'fig')
       return result
-    }, signal, diagnostic, 120_000)
+    }, signal, diagnostic, format === 'fig' ? 120_000 : 30_000)
 }
 
 export const SKETCH_LIBRARY_COUNT_MESSAGE = '打开前请附上 1 到 8 个本地 .sketch 库'

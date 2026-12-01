@@ -593,12 +593,13 @@ test('a covered sRGB board follows fractional pointer poses on device pixels unt
   const items = [{ tile, active: true, layer: 0 }]
   const release = vi.fn()
   const movement = new PageTranslation(vi.fn(), native, undefined, undefined, release, true)
-  const ordinaryNative = vi.fn()
-  const ordinary = new PageTranslation(vi.fn(), ordinaryNative)
-  expect(ordinary.prepare(props, page.id, doc, items, doc, true, false, camera)).toBe(true)
+  const ordinaryRelease = vi.fn()
+  const ordinary = new PageTranslation(vi.fn(), undefined, undefined, undefined, ordinaryRelease)
+  expect(ordinary.prepare({ ...props, onPosePresented: undefined }, page.id, doc, items, doc, true, false, camera)).toBe(true)
   expect(ordinary.ownsExactBoardPreparation(doc, page.id, camera)).toBe(false)
-  ordinary.control.apply(doc, { [board.id]: { transform: [1, 0, 0, 1, 12.1, 12.29] } })
-  expect(ordinaryNative).toHaveBeenCalledOnce()
+  expect(ordinary.control.apply(doc, { [board.id]: { transform: [1, 0, 0, 1, 12.1, 12.29] } })).not.toBeNull()
+  ordinary.control.releaseInput?.('move')
+  expect(ordinaryRelease).not.toHaveBeenCalled()
   expect(movement.prepare(props, page.id, doc, items, doc, true, false, camera)).toBe(true)
 
   for (const x of [12.1, 13.15, 14.37]) {

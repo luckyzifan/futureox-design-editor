@@ -108,7 +108,7 @@ private tracking = false
   }
   ownsExactBoardPreparation(document: DesignDocument, pageId: string, camera: BoardViewport) {
     const board = this.srgbBoard, plan = this.plan
-    return !!board?.snapMotion && !this.phaseRevoked && plan?.pageId === pageId &&
+    return this.enableRetainedBoardPreparation && !!board?.snapMotion && !this.phaseRevoked && plan?.pageId === pageId &&
       sameBoardViewport(board.camera, camera) &&
       (plan.document === document || !!this.delta(document))
   }
@@ -183,7 +183,7 @@ private requestBoardFill() {
     if (!this.srgbBoard) return
     const { camera, clipped } = this.srgbBoard
     const { dpr, view } = camera
-    this.srgbBoard.snapMotion = this.enableRetainedBoardPreparation && !clipped && !!this.board && !!dpr &&
+    this.srgbBoard.snapMotion = !clipped && !!this.board && !!dpr &&
       this.residents.every(tile => !!tile.gpuTile && tileHasNativePhase(tile, view, dpr)) &&
       tilesCoverBounds(this.residents, this.board)
   }
@@ -267,7 +267,8 @@ if (this.clippedInputClosed) return null
         this.releaseCamera = this.srgbBoard?.camera
         const plan = this.plan, pending = this.pendingPose
         const id = plan?.ids[0], transform = id && pending?.patches[id]?.transform
-        if (!released && this.srgbBoard?.snapMotion && plan && id && transform && pending?.document === plan.document)
+        if (this.enableRetainedBoardPreparation && !released && this.srgbBoard?.snapMotion &&
+            plan && id && transform && pending?.document === plan.document)
           this.releasePreparedBoard?.(plan.document, id, transform)
       }
     },

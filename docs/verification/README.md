@@ -11,8 +11,11 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
-- [2026-12-01 可见范围准备与位姿帧复用](CANVAS_DEMAND_RETAINED_FRAMES_20261201.zh-CN.md)
+- [2026-12-01 Electron Metal WebGPU 连续滚轮缩放 ABBA 对拍、无量化回归等待器与 #131 续测](ELECTRON_METAL_ZOOM_ABBA_AND_131_20261201.zh-CN.md)
+- [2026-12-01 画布缩放命令即时提交、驻留画板拖拽与空闲离屏瓦片回收](CANVAS_COMMAND_DRAG_IDLE_TILES_20261201.zh-CN.md)
+- [2026-12-01 编辑器冷启动、文件导入和跨重启缓存](EDITOR_STARTUP_CACHE_20261201.zh-CN.md)
 - [2026-12-01 Figma 网格、项目回访、画布命中、WebGPU 瓦片与 SQLite 保存](FIGMA_EDITOR_PERFORMANCE_ROUND2_20261201.zh-CN.md)
+- [2026-12-01 可见范围准备与位姿帧复用](CANVAS_DEMAND_RETAINED_FRAMES_20261201.zh-CN.md)
 - [2026-12-01 绘制准备与文档算法复杂度优化](ALGORITHM_COMPLEXITY_OPTIMIZATIONS_20261201.zh-CN.md)
 - [2026-12-01 Figma 33 项严格参考收口：31/32 密度背景模糊、双通道假半值修复与随机抖动上界证明](FIGMA_STRICT_PARITY_180_20261201.zh-CN.md)
 - [2026-12-01 Figma 文档切换、导入和渲染开销](FIGMA_WORKSPACE_RENDER_PERFORMANCE_20261201.zh-CN.md)

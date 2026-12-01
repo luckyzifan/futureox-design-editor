@@ -22,8 +22,11 @@ export function DesktopCloudSettings({ status, locale, configure }: {
     catch (error) { setError(error instanceof Error ? error.message : String(error)); if (!enabled) setEnabled(true) }
     finally { setBusy(false) }
   }
-  return <div className="settings-control">
-    <h3>{english ? 'Cloud collaboration' : '云端协作'}</h3>
+  return <div className="settings-card">
+    <div className="dialog-row">
+      <h3>{english ? 'Cloud collaboration' : '云端协作'}</h3>
+      {status?.handle && <span className="dialog-badge is-success" role="status">{english ? 'Cloud collaboration enabled' : '云端协作已开启'}</span>}
+    </div>
     <label className="settings-toggle">
       <input type="checkbox" checked={enabled} disabled={busy} aria-describedby={id}
         onChange={event => {
@@ -46,7 +49,6 @@ export function DesktopCloudSettings({ status, locale, configure }: {
             ? english ? 'Use stored token' : '使用已保存的令牌' : undefined} disabled={busy} />
       </label>
       <button type="submit" className="secondary" disabled={busy}>{english ? 'Connect to cloud' : '连接云端'}</button>
-      {status?.handle && <p role="status">{english ? 'Cloud collaboration enabled' : '云端协作已开启'}</p>}
       {status?.enabled && !status.handle && <p role="status">{english ? 'Enter a token to reconnect' : '请填写令牌以重新连接'}</p>}
     </form>}
     {error && <p role="alert">{error}</p>}

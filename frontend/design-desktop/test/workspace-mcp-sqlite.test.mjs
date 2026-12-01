@@ -22,6 +22,10 @@ test('native workspace confirms warm heads and commits exact, idempotent edit de
   document.futureTestField = { text: '未展开雪', nullable: null }
   const id = document.id, node = Object.keys(document.nodes)[0]
   const old = await sidecar.request('workspace.commit', { document, expectedRevision: null, mutationId: randomUUID() })
+  assert.deepEqual(await sidecar.request('workspace.head', { id }), old)
+  const first = await sidecar.request('workspace.list', { limit: 1 })
+  assert.deepEqual(first.documents, [old])
+  await assert.rejects(sidecar.request('workspace.list', { limit: 0 }), error => error.code === 'INVALID_REQUEST')
   const known = { id, revision: old.revision, hash: old.hash }
   const warm = await sidecar.request('workspace.openCurrent', known)
   assert.equal(warm.document, undefined)

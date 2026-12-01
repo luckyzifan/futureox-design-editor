@@ -1035,11 +1035,17 @@ impl WorkspaceStore {
         }
     }
     pub async fn list(&self, include_deleted: bool) -> Result<Value> {
-        Ok(json!({"documents":self.list_entries(include_deleted).await?}))
+        self.list_limited(include_deleted, None).await
     }
-    async fn list_entries(&self, include_deleted: bool) -> Result<Vec<Entry>> {
-        let rows = sqlx::query("SELECT r.document_id,r.revision,r.name,r.hash,r.updated_at,r.deleted FROM documents d JOIN revisions r ON r.document_id=d.id AND r.revision=d.head_revision WHERE (? OR r.deleted=0) ORDER BY r.updated_at DESC,d.id LIMIT 10000")
-            .bind(include_deleted).fetch_all(&self.sqlite().await).await.map_err(db)?;
+
+    pub(crate) async fn list_limited(&self, include_deleted: bool, limit: Option<i64>) -> Result<Value> {
+        let limit = limit.unwrap_or(10_000);
+        if !(1..=10_000).contains(&limit) { return Err(invalid("Invalid workspace list limit")); }
+        Ok(json!({"documents":self.list_entries(include_deleted, limit).await?}))
+    }
+    async fn list_entries(&self, include_deleted: bool, limit: i64) -> Result<Vec<Entry>> {
+        let rows = sqlx::query("SELECT r.document_id,r.revision,r.name,r.hash,r.updated_at,r.deleted FROM documents d JOIN revisions r ON r.document_id=d.id AND r.revision=d.head_revision WHERE (? OR r.deleted=0) ORDER BY r.updated_at DESC,d.id LIMIT ?")
+            .bind(include_deleted).bind(limit).fetch_all(&self.sqlite().await).await.map_err(db)?;
         rows.iter().map(entry).collect()
     }
     fn observe_heads(
@@ -1116,19 +1122,22 @@ impl WorkspaceStore {
         opened(&mut connection, &row).await
     }
 
+    pub async fn head_metadata(&self, id: &str) -> Result<Option<Entry>> {
+        validate_id(id)?;
+        let row = sqlx::query("SELECT r.document_id,r.revision,r.name,r.hash,r.updated_at,r.deleted
+            FROM documents d JOIN revisions r ON r.document_id=d.id AND r.revision=d.head_revision WHERE d.id=?")
+            .bind(id).fetch_optional(&self.sqlite().await).await.map_err(db)?;
+        row.as_ref().map(entry).transpose()
+    }
+
     /// Confirm an already admitted, immutable head without reading its blob.
     pub async fn unchanged_head(&self, id: &str, revision: i64, digest: &str) -> Result<Option<Entry>> {
-        validate_id(id)?;
         validate_revision(revision)?;
         if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(invalid("Invalid workspace digest"));
         }
-        let row = sqlx::query("SELECT r.document_id,r.revision,r.name,r.hash,r.updated_at,r.deleted
-            FROM documents d JOIN revisions r ON r.document_id=d.id AND r.revision=d.head_revision
-            WHERE d.id=? AND r.revision=? AND r.hash=? AND r.deleted=0")
-            .bind(id).bind(revision).bind(digest)
-            .fetch_optional(&self.sqlite().await).await.map_err(db)?;
-        row.as_ref().map(entry).transpose()
+        Ok(self.head_metadata(id).await?.filter(|entry|
+            entry.revision == revision && entry.hash == digest && !entry.deleted))
     }
     pub async fn revisions(&self, id: &str, before_revision: Option<i64>) -> Result<Value> {
         validate_id(id)?;
@@ -1561,7 +1570,7 @@ impl WorkspaceStore {
         } else {
             Vec::new()
         };
-        let entries = self.list_entries(false).await?;
+        let entries = self.list_entries(false, 10_000).await?;
         #[cfg(test)]
         if let Ok(mut cache) = self.heads_cache.lock() {
             cache.work.list_queries += 1;

@@ -10,6 +10,8 @@ import { commitPendingEdits, pendingEditsChanged, registerPendingEdit } from './
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ImportOwner, importStep } from './import-ownership'
 import { isBundledTypeface, loadBundledTypeface } from './bundled-import-fonts'
+import { FigmaFontPicker, FigmaFontStyleSelect, type ResolvedFontSelection } from './FigmaFontPicker'
+import { FONT_IMPORT_ACCEPT, installAndApplyImportedFonts, parseImportedFontFiles } from './font-file-import'
 import { FontFaceOptions } from './FontFaceOptions'
 import { defaultTextStyle, defaultSizing, type DesignNode, type TextStyle, type TextParagraph } from './model'
 import type { Editor } from './engine'
@@ -25,8 +27,6 @@ export function parseCommaList(text: string) {
 
 export { unmatchedSourceFonts as unmatchedSketchFonts } from './font-matching'
 import { unmatchedSourceFonts as unmatchedSketchFonts } from './font-matching'
-import { font_faces_json } from './generated/design-kernel/design_kernel'
-import { initializeKernelModule } from './kernel/module'
 /** Kernel limits: at most 16 toggles, each at most 32 characters. */
 export function featuresIssue(items: string[], locale: 'zh-CN' | 'en' = 'zh-CN') {
   if (items.length > 16) return translateProperty('特性最多 16 项', locale)
@@ -195,47 +195,62 @@ export function TextStylePanel({
       if (request.isCurrent()) editor.notify(String(error))
     } finally { request.finish() }
   }
+  const applyResolvedFont = (selection: ResolvedFontSelection) => {
+    imports.invalidate()
+    const result = applySelectionFont(
+      editor,
+      ids,
+      selection.fontId,
+      { detachSharedStyle: detachFontStyle, weight: selection.weight },
+      selection.resource,
+    )
+    if (result.status === 'blocked' || result.status === 'rejected') editor.notify(result.message)
+  }
+  const importFontFiles = async (selectedFiles: FileList | File[]) => {
+    const list = Array.from(selectedFiles)
+    if (!list.length || !commitPendingEdits(editor)) return
+    const request = imports.begin(editor)
+    try {
+      const faces = await parseImportedFontFiles(list, request, locale)
+      if (!faces.length) return
+      request.assertCurrent()
+      const batch = installAndApplyImportedFonts(editor, ids, faces, {
+        detachSharedStyle: detachFontStyle,
+        preferredWeight: style.weight,
+      })
+      if (batch.editResult && (batch.editResult.status === 'blocked' || batch.editResult.status === 'rejected')) {
+        editor.notify(batch.editResult.message)
+      } else if (batch.installedCount > 1) {
+        const names = batch.families.join('、')
+        editor.notify(
+          batch.skippedCap > 0
+            ? `已批量导入 ${batch.installedCount} 款字体切面（${names}）；超出 32 项上限已跳过 ${batch.skippedCap} 款`
+            : `已批量导入 ${batch.installedCount} 款字体切面（${names}）`,
+        )
+      }
+    } catch (error) {
+      if (request.isCurrent()) editor.notify(String(error))
+    } finally {
+      request.finish()
+    }
+  }
   const hint = (text: string) =>
     text ? <p role="alert" style={{ color: '#bf3d34', margin: 0 }}>{text}</p> : null
   const fontToolsControls = <>
       <SystemFontPicker editor={editor} ids={ids} detachSharedStyle={detachFontStyle} />
       <details><summary>{tr("字体管理与批量替换")}</summary><FontManagementPanel editor={editor} ids={ids} includeNative={false} detachSharedStyle={detachFontStyle} onDetachSharedStyleChange={setDetachFontStyle} /></details>
-      <button type="button" onClick={() => { if (commitPendingEdits(editor)) { imports.invalidate(); file.current?.click() } }}>{tr("导入 TTF / OTF 字体")}</button>
+      <button type="button" title={tr("导入 TTF / OTF / TTC 字体（可多选）")} onClick={() => { if (commitPendingEdits(editor)) { imports.invalidate(); file.current?.click() } }}>{tr("导入 TTF / OTF 字体")}</button>
       <input
         ref={file}
         type="file"
-        accept=".ttf,.otf"
+        multiple
+        accept={FONT_IMPORT_ACCEPT}
         hidden
         onChange={async (e) => {
-          const selected = e.currentTarget.files?.[0]
+          const selected = e.currentTarget.files ? Array.from(e.currentTarget.files) : []
           e.currentTarget.value = ''
-          if (!selected || !commitPendingEdits(editor)) return
-          const request = imports.begin(editor)
-          try {
-            if (selected.size > 20 * 1024 * 1024) throw new Error(tr('字体文件超过 20 MB'))
-            const bytes = new Uint8Array(await importStep(request, () => selected.arrayBuffer()))
-            await importStep(request, () => initializeKernelModule())
-            const face = (JSON.parse(font_faces_json(bytes)) as Array<{ family: string; style: string; postscript: string; index: number; typographicFamily?: string; typographicStyle?: string }>)[0]
-            if (!face) throw new Error(tr('字体文件中没有可用字形'))
-            const familyName = (face.typographicFamily || '').trim() || (face.family || '').trim()
-            const styleName = (face.typographicStyle || '').trim() || (face.style || '').trim()
-            const id = Array.from(
-              new Uint8Array(await importStep(request, () => crypto.subtle.digest('SHA-256', bytes))),
-              (v) => v.toString(16).padStart(2, '0'),
-            ).join('')
-            let binary = ''
-            for (let i = 0; i < bytes.length; i += 32768)
-              binary += String.fromCharCode(...bytes.subarray(i, i + 32768))
-            request.assertCurrent()
-            const resource = {
-              family: `${familyName} ${styleName}`.trim().slice(0, 200),
-              postscript: face.postscript, index: face.index, data: btoa(binary),
-            }
-            const result = applySelectionFont(editor, ids, id, { matchSourceFonts: true, detachSharedStyle: detachFontStyle }, resource)
-            if (result.status === 'blocked' || result.status === 'rejected') editor.notify(result.message)
-          } catch (error) {
-            if (request.isCurrent()) editor.notify(String(error))
-          } finally { request.finish() }
+          if (!selected.length) return
+          await importFontFiles(selected)
         }}
       />
   </>
@@ -261,29 +276,72 @@ export function TextStylePanel({
   )
   return (
     <div className="text-style-panel" onCompositionStartCapture={() => { composing.current = true; pendingEditsChanged(editor) }} onCompositionEndCapture={() => { composing.current = false; pendingEditsChanged(editor) }}>
-      <label className={uiMode === 'figma' ? 'figma-typeface-row' : undefined}>
-        {uiMode !== 'figma' && tr("字体")}
-        <select
-          aria-label={tr("文字字体")}
-          data-layer-typeface
-          value={style.fontId}
-          onChange={(e) => selectFont(e.target.value)}
-          onKeyDown={event => {
-            if (event.key !== 'Escape' || event.nativeEvent.isComposing || interfacePreference.getSnapshot().uiMode !== 'sketch') return
-            event.preventDefault()
-            event.stopPropagation()
-            document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
-          }}
-        >
-          <FontFaceOptions fonts={doc.fonts} />
-        </select>
-      </label>
+      {uiMode === 'figma' ? (
+        <div className="figma-typeface-row">
+          <FigmaFontPicker
+            editor={editor}
+            docFonts={doc.fonts}
+            activeFontId={style.fontId}
+            activeWeight={style.weight}
+            onSelectResolved={applyResolvedFont}
+            onImportFiles={importFontFiles}
+          />
+          <select
+            aria-label={tr("文字字体")}
+            data-layer-typeface
+            tabIndex={-1}
+            className="sr-only-typeface-select"
+            value={style.fontId}
+            onChange={(e) => selectFont(e.target.value)}
+          >
+            <FontFaceOptions fonts={doc.fonts} />
+          </select>
+        </div>
+      ) : (
+        <label>
+          {tr("字体")}
+          <select
+            aria-label={tr("文字字体")}
+            data-layer-typeface
+            value={style.fontId}
+            onChange={(e) => selectFont(e.target.value)}
+            onKeyDown={event => {
+              if (event.key !== 'Escape' || event.nativeEvent.isComposing || interfacePreference.getSnapshot().uiMode !== 'sketch') return
+              event.preventDefault()
+              event.stopPropagation()
+              document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
+            }}
+          >
+            <FontFaceOptions fonts={doc.fonts} />
+          </select>
+        </label>
+      )}
       {unmatchedFonts.length > 0 && <p role="status" aria-label={tr("原字体匹配状态")}>{tr("原字体未匹配：")}{unmatchedFonts.join('、')}{tr("。当前使用回退字体，可选择本机字体或导入字体替换。")}</p>}
       {uiMode !== 'figma' && fontToolsControls}
       {uiMode === 'figma' && fontSizeField ? (
-        <div className="field-grid figma-type-weight-size">
+        <>
+          <div className="field-grid figma-type-weight-size">
+            <FigmaFontStyleSelect
+              editor={editor}
+              docFonts={doc.fonts}
+              activeFontId={style.fontId}
+              activeWeight={style.weight}
+              onSelectResolved={applyResolvedFont}
+            />
+            {fontSizeField}
+          </div>
           {weightField}
-          {fontSizeField}
+        </>
+      ) : uiMode === 'figma' ? (
+        <div className="field-grid figma-type-weight-size">
+          <FigmaFontStyleSelect
+            editor={editor}
+            docFonts={doc.fonts}
+            activeFontId={style.fontId}
+            activeWeight={style.weight}
+            onSelectResolved={applyResolvedFont}
+          />
+          {weightField}
         </div>
       ) : weightField}
       {uiMode === 'figma' ? (
