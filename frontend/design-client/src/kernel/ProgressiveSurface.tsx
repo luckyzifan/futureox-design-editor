@@ -27,6 +27,7 @@ import { viewportPreviewRole } from './frame-handoff'
 import { acceptFrameClarity } from './frame-acceptance'
 import { MAX_PREVIEW_SCALE_RATIO, previewCameraScaleWithinLimit, tileHasNativePhase, tileIntersectsView, tilePlacementAtView, tilePreviewContractMatches } from './tile-preview'
 import { canvasStatusLabel } from '../canvas-status-label'
+import { interfacePreference } from '../interface-preference'
 import { fitBounds, MAX_CANVAS_ZOOM, type CanvasCamera } from '../canvas-camera'
 import { boundsContain, intersectBounds } from './page-translation'
 import { useRasterDensity } from './use-raster-density'
@@ -3581,8 +3582,16 @@ navigationInputOwner={props.navigationInputOwner}
           zIndex: 4,
         }}
       >
-        {failure ? canvasStatusLabel(failure) :
-          `${stats.actualBackend === 'webgl2' ? 'WebGL 2' : 'WebGPU'} · ${props.interaction?.active ? '编辑预览' : complete && previewCameraOk ? '清晰' : '计算中'}${stats.managed ? ' · 浮点' : ''}`}
+        {failure ? canvasStatusLabel(failure) : (() => {
+          const en = interfacePreference.getSnapshot().locale === 'en'
+          const backend = stats.actualBackend === 'webgl2' ? 'WebGL 2' : 'WebGPU'
+          const phase = props.interaction?.active
+            ? (en ? 'Preview' : '编辑预览')
+            : complete && previewCameraOk
+              ? (en ? 'Sharp' : '清晰')
+              : (en ? 'Rendering' : '计算中')
+          return `${backend} · ${phase}${stats.managed ? (en ? ' · Float' : ' · 浮点') : ''}`
+        })()}
 
       </div>}
     </>

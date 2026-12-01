@@ -465,7 +465,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
       {documents}
       {showPages && uiMode === 'figma' && <div className="layers-document-title" title={s.doc.name}>{documentTitle || s.doc.name}</div>}
       {showPages && <PageList editor={editor} onRename={renameIntendedPage} layerDropPage={layerDropPage}
-        hidden={railNavigation && tab === 'assets'} />}
+        hidden={railNavigation && tab === 'assets'} defaultExpanded={railNavigation} />}
       <div className="layer-heading">
         {railNavigation || uiMode === 'sketch' ? <h2>{tab === 'layers' ? text.layerTree : (locale === 'en' ? 'Assets' : '资源')}</h2>
           : <div role="tablist" aria-label={text.sidebarContent} className="layer-tabs">

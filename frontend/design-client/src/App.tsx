@@ -10,7 +10,7 @@ import { SketchMakeGridDialog } from './SketchMakeGridDialog'
 import { SketchRotateCopiesDialog } from './SketchRotateCopiesDialog'
 import { SketchDistributionDialog } from './SketchDistributionDialog'
 import { ShortcutReference } from './ShortcutReference'
-import { closeShortcutReference } from './shortcut-reference-session'
+import { closeShortcutReference, requestShortcutReference, shortcutReferenceOpen, subscribeShortcutReference } from './shortcut-reference-session'
 import { bindSketchSymbolDialog, sketchSymbolSelection } from './sketch-symbol'
 import { keyboardPlacementPoint } from './keyboard-placement'
 import { defaultLayerExportSetting } from './export-metadata'
@@ -220,6 +220,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const commandSearchLabels = commandSearchCopy(uiMode, locale)
   const shortcutProfile = useShortcutProfile()
   const commandSearchOpen = useSyncExternalStore(subscribeCommandSearch, commandSearchSnapshot, () => 0) !== 0
+  const shortcutRefOpen = useSyncExternalStore(subscribeShortcutReference, shortcutReferenceOpen, () => false)
   const figmaDraw = useFigmaDrawMode()
   useEffect(() => () => setFigmaDrawMode(false), [])
   const shortcutContext = useMemo(() => ({ profile: shortcutProfile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode, figmaDraw: uiMode === 'figma' && figmaDraw }), [shortcutProfile, uiMode, figmaDraw])
@@ -1299,6 +1300,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       if (largeDocument || source) return
       if (name === 'settings') { openSettings(); return }
       if (name === 'command-search') { setMenu(false); requestCommandSearch(document.activeElement); return }
+      if (name === 'shortcut-reference') {
+        setMenu(false)
+        if (uiMode === 'figma' && !showHome) {
+          if (shortcutReferenceOpen()) closeShortcutReference()
+          else requestShortcutReference(document.activeElement)
+        }
+        return
+      }
       if (name === 'preview-prototype') {
         setMenu(false)
         if (uiMode === 'sketch') {
@@ -1571,6 +1580,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               })
             }
           />
+  const uiCollapseButton = <button type="button" className="ui-collapse-toggle"
+            aria-label={uiMinimized ? menuText.expandUi : menuText.collapseUi}
+            title={`${menuText.collapseUi} / ${menuText.expandUi} (${formatShortcutCombo(uiMode === 'sketch' ? 'Mod+.' : germanFigmaKeyboard ? 'Mod+Shift+^' : 'Mod+Shift+\\', shortcutContext.platform)})`}
+            aria-pressed={uiMinimized} onClick={toggleUi}>
+            {uiMinimized ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
+          </button>
   const canPreviewPrototype = uiMode === 'figma' && prototypePlaybackReady(s.doc, s.page)
   const previewPrototype = uiMode === 'figma' && <button type="button" className="prototype-preview-button" aria-label={locale === 'en' ? 'Preview prototype' : '预览原型'} title={locale === 'en' ? 'Preview prototype' : '预览原型'}
             disabled={!canPreviewPrototype} onClick={() => setShowPrototype({ kind: 'inline' })}><Play size={16} /><span>{locale === 'en' ? 'Preview' : '预览'}</span></button>
@@ -1734,6 +1749,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
                 <button type="button" role="menuitem" tabIndex={-1} disabled={commandDisabled('group')} onClick={() => { void dispatchEditorCommand(editor, 'group'); setShowCommands(false) }}>{toolbarText.group} <kbd>{shortcutLabel('group', shortcutContext)}</kbd></button>
                 <button type="button" role="menuitem" tabIndex={-1} disabled={commandDisabled('ungroup')} onClick={() => { void dispatchEditorCommand(editor, 'ungroup'); setShowCommands(false) }}>{toolbarText.ungroup} <kbd>{shortcutLabel('ungroup', shortcutContext)}</kbd></button>
                 <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setShowTools('variables'); setShowCommands(false) }}>{toolbarText.designSystems}</button>
+                <button type="button" role="menuitem" tabIndex={-1} aria-pressed={showAnimation} onClick={() => {
+                  setShowCommands(false)
+                  if (commitPendingEdits(editor)) setShowAnimation(value => !value)
+                }}>{locale === 'en' ? 'Motion' : '动效'}</button>
                 <button type="button" role="menuitem" tabIndex={-1} onClick={() => {
                   setShowCommands(false)
                   requestCommandSearch(document.querySelector('[data-testid="canvas"]'), 'components')
@@ -1745,7 +1764,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
                 <Search size={18} />
               </button>
             </div>
-            <div className="tool-group">
+            <div className="tool-group figma-mode-cluster">
               <FigmaToolbeltMode draw={figmaDraw} onChange={next => {
                 if (toolbarDisabled || !commitPendingEdits(editor) || editor.interactionActive) return false
                 openToolbarMenu('drawing', false)
@@ -1756,10 +1775,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
                 setFigmaDrawMode(next)
                 return true
               }} />
-              <button type="button" aria-label={locale === 'en' ? 'Motion' : '动效'} data-tooltip={locale === 'en' ? 'Motion' : '动效'}
-                aria-pressed={showAnimation} onClick={() => { if (commitPendingEdits(editor)) setShowAnimation(value => !value) }}>
-                <Clapperboard size={17} aria-hidden="true" />
-              </button>
               <FigmaDevModeToggle editor={editor} disabled={toolbarDisabled} />
             </div>
             {figmaViewsFloat && <div className="figma-view-tools" data-testid="figma-view-tools" role="group"
@@ -1906,11 +1921,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           <b>/</b>
           {!figmaNameInSidebar && documentNameField}
           <span className="draft-badge">{panelText.localBadge}</span>
-          <button type="button" aria-label={uiMinimized ? menuText.expandUi : menuText.collapseUi}
-            title={`${menuText.collapseUi} / ${menuText.expandUi} (${formatShortcutCombo(uiMode === 'sketch' ? 'Mod+.' : germanFigmaKeyboard ? 'Mod+Shift+^' : 'Mod+Shift+\\', shortcutContext.platform)})`}
-            aria-pressed={uiMinimized} onClick={toggleUi}>
-            {uiMinimized ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
-          </button>
+          {!figmaNameInSidebar && uiCollapseButton}
 
         </div>
         {!documentChooserActive && figmaTabs}
@@ -1987,7 +1998,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             onClick={openSettings}>
             <SettingsIcon size={16} /><span>{panelText.settingsTitle}</span>
           </button>
-          <span className="avatar">{translateProfessional('我', locale)}</span>
+          {!figmaInspectorDocked && <span className="avatar">{translateProfessional('我', locale)}</span>}
         </div>
       </header>
       {documentChooserActive && figmaTabs}
@@ -2250,7 +2261,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           navigation={<>{source && !source.showLayers && sketchDocuments}{source?.navigation}</>}
           resize={<PanelResizeHandle side="left" blocked={editor.interactionActive || hasPendingEdits(editor)} canResize={() => !editor.interactionActive && !hasPendingEdits(editor)} />}>
           {uiMode === 'figma' && showToolPanel ? <WorkspaceTools
-            title={figmaNameInSidebar && <div className="layers-document-title">{documentNameField}</div>}
+            title={figmaNameInSidebar && <div className="layers-document-title">{documentNameField}{uiCollapseButton}</div>}
             groups={toolGroups} onClose={() => {
               setShowToolPanel(false)
               toolsRailTrigger.current?.focus({ preventScroll: true })
@@ -2258,7 +2269,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             documents={sketchDocuments} drawThumbnails={uiMode === 'figma' && figmaDraw}
             railNavigation={uiMode === 'figma' && !source}
             onOpenLibraries={uiMode === 'figma' && !source ? () => setShowTools('libraries') : undefined}
-            documentTitle={figmaNameInSidebar ? documentNameField : undefined} />}
+            documentTitle={figmaNameInSidebar ? <>{documentNameField}{uiCollapseButton}</> : undefined} />}
         </WorkspaceLayers>
         <div className="canvas-workspace" ref={source?.canvas} inert={variablesExpanded}>
           {!showHome&&!uiMinimized&&!figmaChromeHidden&&<div className="canvas-panel-toggles" onKeyDown={event=>event.stopPropagation()}>
@@ -2283,12 +2294,28 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             zoomControlsTarget={uiMode === 'sketch' ? sketchZoomHost : figmaZoomHost} /></HomeCanvasGate>
           {!showHome && ready && canvasEmpty && !switching && !desktopStatus.busy && !importing && <EmptyCanvas title={activityText[locale].emptyTitle} body={activityText[locale].emptyBody} />}
           {uiMode === 'sketch' ? null : designToolbar}
+          {uiMode === 'figma' && !showHome && !figmaChromeHidden && (
+            <button
+              type="button"
+              className="figma-help-trigger"
+              data-testid="figma-help-trigger"
+              aria-label={locale === 'en' ? 'Keyboard shortcuts' : '键盘快捷键'}
+              title={`${locale === 'en' ? 'Keyboard shortcuts' : '键盘快捷键'} (${formatShortcutCombo('Control+Shift+/', shortcutContext.platform)})`}
+              aria-pressed={shortcutRefOpen}
+              onClick={event => {
+                if (shortcutReferenceOpen()) closeShortcutReference()
+                else requestShortcutReference(event.currentTarget)
+              }}
+            >
+              <HelpCircle size={15} aria-hidden="true" />
+            </button>
+          )}
         </div>
         {uiMode === 'figma'
           ? <FigmaPropertiesWorkspace {...propertyHost} inactive={variablesExpanded} tab={propertiesTab} onTab={setPropertiesTab}
               titles={panelText} inspect={figmaDev ? (locale === 'en' ? 'Inspect' : '检查') : undefined}
               zoom={figmaZoomDocked && figmaZoom}
-              actions={figmaInspectorDocked && <>{previewPrototype}{presentationChoices}{workspaceExport}</>}>
+              actions={figmaInspectorDocked && <><span className="avatar figma-local-avatar" aria-hidden="true">{translateProfessional('我', locale)}</span>{previewPrototype}{presentationChoices}{workspaceExport}</>}>
               {inspectorContent}
             </FigmaPropertiesWorkspace>
           : <SketchPropertiesWorkspace {...propertyHost} tab={activeProperties} onTab={switchSketchProperties} titles={panelText}>
@@ -2382,7 +2409,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         </div>
       )}
       {showAutomation && desktop?.automation && !source && !largeDocument && <NativeAutomationDialog editor={editor} desktop={desktop} onDismiss={()=>setShowAutomation(false)} onHistory={()=>setShowHistory(true)} />}
-      <footer hidden={uiMode === 'figma' && !s.busy && (!s.message || s.message === '就绪' || s.message === '设计已打开')}>
+      <footer hidden={uiMode === 'figma' && !s.busy && (!s.message || ['就绪', '设计已打开', '已打开示例画布', '已加载示例设计', '示例设计已加载'].includes(s.message))}>
         <span>
           {s.busy ? <span className="spinner" /> : <span className="footer-dot" />}
           {translateProfessional(canvasStatusLabel(operationStatusText(s.message, s.messagePresentation, locale)), locale)}

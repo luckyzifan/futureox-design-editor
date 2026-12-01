@@ -185,7 +185,8 @@ export function LayoutPanel({
       </div>
   const sizingControls = !parent?.graphic && <>
       {(n.kind !== 'text' || (!!geometry && flow)) && <>
-      <h4>{tr("响应式尺寸")}</h4>
+      {uiMode !== 'figma' && <h4>{tr("响应式尺寸")}</h4>}
+      <div className={uiMode === 'figma' ? 'field-grid figma-sizing-modes' : undefined}>
       {(['width', 'height'] as const).map(axis => {
         const ratioKey = axis === 'width' ? 'widthRatio' : 'heightRatio'
         const modeLabel = axis === 'width' ? '宽度模式' : '高度模式'
@@ -194,7 +195,7 @@ export function LayoutPanel({
         const relativeDisabled = !relativeItem || (frameRelativeItem && sizing[axis] !== 'relative'
           && !(frameRatio >= 0 && frameRatio <= 1))
         return <Fragment key={axis}>
-          <label className="labeled-select">{tr(modeLabel)}
+          <label className="labeled-select"><span>{uiMode === 'figma' ? (axis === 'width' ? 'W' : 'H') : tr(modeLabel)}</span>
             <select aria-label={tr(modeLabel)} value={sizing[axis]} onChange={e => {
               const mode = e.currentTarget.value as Sizing['width']
               if (mode === 'relative' && frameRelativeItem) useFrameRelativeSize(axis)
@@ -209,16 +210,19 @@ export function LayoutPanel({
           </label>
           {relativeItem && sizing[axis] === 'relative' &&
             <NumberField historyLabel={ratioLabel} unit="percent" diagnosticFamily={axis === 'width' ? 3 : 4}
-              label={tr(ratioLabel)} value={(sizing[ratioKey] ?? 1) * 100} min={0} max={100}
+              label={tr(ratioLabel)} caption={uiMode === 'figma' ? (axis === 'width' ? 'W%' : 'H%') : undefined}
+              value={(sizing[ratioKey] ?? 1) * 100} min={0} max={100}
               onChange={value => updateSize({ [ratioKey]: value / 100 })} />}
         </Fragment>
       })}
+      </div>
       </>}
-      <details>
+      <details className="figma-minmax-disclosure">
         <summary>{tr("最小 / 最大尺寸")}</summary>
         <div className="field-grid">
           <UnitNumberField historyLabel="最小宽度" diagnosticFamily={2} unit="length" unitScale={units.x}
             label={tr("最小宽度")}
+            caption={uiMode === 'figma' ? (locale === 'en' ? 'Min W' : '最小宽') : undefined}
             value={sizing.minWidth}
             min={0.01}
             max={sizing.maxWidth}
@@ -226,6 +230,7 @@ export function LayoutPanel({
           />
           <UnitNumberField historyLabel="最小高度" diagnosticFamily={2} unit="length" unitScale={units.y}
             label={tr("最小高度")}
+            caption={uiMode === 'figma' ? (locale === 'en' ? 'Min H' : '最小高') : undefined}
             value={sizing.minHeight}
             min={0.01}
             max={sizing.maxHeight}
@@ -233,7 +238,7 @@ export function LayoutPanel({
           />
           {(['maxWidth', 'maxHeight'] as const).map((key, i) => (
             <label className="number-field" key={key}>
-              <span>{i ? tr("最大高度") : tr("最大宽度")}</span>
+              <span title={tr(i ? '最大高度' : '最大宽度')}>{uiMode === 'figma' ? (locale === 'en' ? (i ? 'Max H' : 'Max W') : (i ? '最大高' : '最大宽')) : tr(i ? '最大高度' : '最大宽度')}</span>
               <DraftInput aria-label={tr(i ? '最大高度' : '最大宽度')} type="number"
                 value={sizing[key] >= 1e7 ? '' : String(sizing[key] * (i ? units.y : units.x))} placeholder={tr("不限")}
                 min={(i ? sizing.minHeight : sizing.minWidth) * (i ? units.y : units.x)} max={1e7 * (i ? units.y : units.x)}
@@ -260,7 +265,7 @@ export function LayoutPanel({
           </button>
         )}
       </Heading>}
-      {!compact && suggestions}
+      {!compact && uiMode !== 'figma' && suggestions}
       {suggestionError && <p role="alert">{layoutSuggestionError(suggestionError, locale)}</p>}
       {compact && <div className="layout-field-label">{tr('流向')}</div>}
       {legacySmartLayout && <div className="layout-field-label" data-testid="sketch-legacy-smart-layout">
@@ -278,54 +283,49 @@ export function LayoutPanel({
       </div>}
       {compact && <div className="layout-field-label">{tr('尺寸')}</div>}
       {geometry}
-      {active && (layout.mode === 'horizontal' || layout.mode === 'vertical') && <div className="align-pad" role="group" aria-label={tr("对齐")}>
-        {packed.flatMap(row => packed.map(col => {
-          const justify = layout.mode === 'vertical' ? row : col
-          const align = layout.mode === 'vertical' ? col : row
-          const horizontal = layout.mode === 'vertical' ? align : justify
-          const vertical = layout.mode === 'vertical' ? justify : align
-          return <button key={`${row}-${col}`} type="button" aria-pressed={justifyValue === justify && alignValue === align}
-            aria-label={`${tr(horizontal === 'start' ? '左侧' : horizontal === 'end' ? '右侧' : '居中')} ${tr(vertical === 'start' ? '顶部' : vertical === 'end' ? '底部' : '居中')}`}
-            onClick={() => updateLayout({ justify, align })} />
-        }))}
-      </div>}
       {active && (
         <>
           {existingGridInSketch && <p>{tr("Sketch 兼容导出时，网格以当前位置导出。")}</p>}
-          {!existingGridInSketch && <label className="labeled-select">{tr("排列方式")}<select
-              aria-label={tr("排列方式")}
-              value={layout.mode}
-              onChange={(e) => setLayoutMode(e.target.value as AutoLayout['mode'])}
-            >
-              <option value="horizontal">{tr("横向")}</option>
-              <option value="vertical">{tr("纵向")}</option>
-              {allowsGrid && <option value="grid">{tr("网格")}</option>}
-            </select>
-          </label>}
-          <div className="field-grid">
-            <UnitNumberField historyLabel={layout.mode === 'grid' ? '列间距' : '项目间距'} unit="length" diagnosticFamily={2} unitScale={layout.mode === 'vertical' ? units.y : units.x}
-              label={tr(layout.mode === 'grid' ? '列间距' : '项目间距')}
-              caption={uiMode === 'figma' && layout.mode !== 'grid' ? tr('间距') : undefined}
-              value={layout.gap}
-              min={gapMin}
-              max={LAYOUT_GAP_LIMIT}
-              clampMinimum={gapMin === 0}
-              onChange={(gap) => updateLayout({ gap })}
-            />
-            <UnitNumberField historyLabel={layout.mode === 'grid' ? '行间距' : '换行间距'} unit="length" diagnosticFamily={2} unitScale={layout.mode === 'vertical' ? units.x : units.y}
-              label={tr(layout.mode === 'grid' ? '行间距' : '换行间距')}
-              caption={uiMode === 'figma' && layout.mode !== 'grid' ? (locale === 'en' ? 'Wrap gap' : '换行间距') : undefined}
-              value={layout.lineGap}
-              min={lineGapMin}
-              max={LAYOUT_GAP_LIMIT}
-              clampMinimum={lineGapMin === 0}
-              onChange={(lineGap) => updateLayout({ lineGap })}
-            />
+          <div className={uiMode === 'figma' && (layout.mode === 'horizontal' || layout.mode === 'vertical') ? 'figma-autolayout-align-gap' : undefined}>
+            {(layout.mode === 'horizontal' || layout.mode === 'vertical') && <div className="align-pad" role="group" aria-label={tr("对齐")}>
+              {packed.flatMap(row => packed.map(col => {
+                const justify = layout.mode === 'vertical' ? row : col
+                const align = layout.mode === 'vertical' ? col : row
+                const horizontal = layout.mode === 'vertical' ? align : justify
+                const vertical = layout.mode === 'vertical' ? justify : align
+                return <button key={`${row}-${col}`} type="button" aria-pressed={justifyValue === justify && alignValue === align}
+                  aria-label={`${tr(horizontal === 'start' ? '左侧' : horizontal === 'end' ? '右侧' : '居中')} ${tr(vertical === 'start' ? '顶部' : vertical === 'end' ? '底部' : '居中')}`}
+                  onClick={() => updateLayout({ justify, align })} />
+              }))}
+            </div>}
+            <div className={uiMode === 'figma' && (layout.mode === 'horizontal' || layout.mode === 'vertical') ? 'figma-autolayout-gaps' : 'field-grid'}>
+              <UnitNumberField historyLabel={layout.mode === 'grid' ? '列间距' : '项目间距'} unit="length" diagnosticFamily={2} unitScale={layout.mode === 'vertical' ? units.y : units.x}
+                label={tr(layout.mode === 'grid' ? '列间距' : '项目间距')}
+                caption={uiMode === 'figma' ? (layout.mode === 'grid' ? (locale === 'en' ? 'Col' : '列距') : '⇳') : undefined}
+                value={layout.gap}
+                min={gapMin}
+                max={LAYOUT_GAP_LIMIT}
+                clampMinimum={gapMin === 0}
+                onChange={(gap) => updateLayout({ gap })}
+              />
+              {(uiMode !== 'figma' || layout.mode === 'grid' || layout.wrap) && (
+                <UnitNumberField historyLabel={layout.mode === 'grid' ? '行间距' : '换行间距'} unit="length" diagnosticFamily={2} unitScale={layout.mode === 'vertical' ? units.x : units.y}
+                  label={tr(layout.mode === 'grid' ? '行间距' : '换行间距')}
+                  caption={uiMode === 'figma' ? (layout.mode === 'grid' ? (locale === 'en' ? 'Row' : '行距') : '↵') : undefined}
+                  value={layout.lineGap}
+                  min={lineGapMin}
+                  max={LAYOUT_GAP_LIMIT}
+                  clampMinimum={lineGapMin === 0}
+                  onChange={(lineGap) => updateLayout({ lineGap })}
+                />
+              )}
+            </div>
           </div>
           {layout.mode === 'grid' ? (
             <>
               <NumberField historyLabel="列数" diagnosticFamily={2} unit="number"
                 label={tr("列数")}
+                caption={uiMode === 'figma' ? (locale === 'en' ? 'Cols' : '列数') : undefined}
                 value={layout.columns}
                 min={1}
                 max={64}
@@ -346,20 +346,6 @@ export function LayoutPanel({
                 onChange={(e) => updateLayout({ wrap: e.target.checked })}
               />{tr("自动换行")}</label>
           )}
-          {(layout.mode === 'horizontal' || layout.mode === 'vertical') &&
-            (uiMode === 'sketch' || layout.bordersAffectLayout) && <label className="check-row">
-              <input type="checkbox" checked={!!layout.bordersAffectLayout}
-                onChange={e => updateLayout({ bordersAffectLayout: e.currentTarget.checked || undefined })} />
-              {tr('边框计入布局')}
-            </label>}
-          {(layout.mode === 'horizontal' || layout.mode === 'vertical') &&
-            <label className="labeled-select">{tr('重叠顺序')}
-              <select aria-label={tr('重叠顺序')} value={stackOrder(layout)}
-                onChange={event => updateStackOrder(event.currentTarget.value as StackingOrder)}>
-                <option value="first-on-top">{tr('首项在上')}</option>
-                <option value="last-on-top">{tr('末项在上')}</option>
-              </select>
-            </label>}
           <AutoLayoutPaddingFields
             key={n.id}
             layout={layout}
@@ -369,44 +355,98 @@ export function LayoutPanel({
             tr={tr}
             updateLayout={updateLayout}
           />
-          {layout.mode !== 'grid' && (
-            <label className="labeled-select">{tr("主轴分布")}<select
-                aria-label={tr("主轴分布")}
-                value={justifyValue}
-                onChange={(e) => updateLayout({ justify: e.target.value as AutoLayout['justify'] })}
-              >
-                <option value="start">{tr("起点")}</option>
-                <option value="center">{tr("居中")}</option>
-                <option value="end">{tr("终点")}</option>
-                {!sketchMode && <option value="unsafe-center">{tr("居中（允许溢出）")}</option>}
-                {!sketchMode && <option value="unsafe-end">{tr("终点（允许溢出）")}</option>}
-                <option value="space-between">{tr("两端对齐")}</option>
-                <option value="space-around">{tr("环绕等距")}</option>
-                <option value="space-evenly">{tr("全部等距")}</option>
-              </select>
-            </label>
-          )}
-          <label className="labeled-select">{tr("交叉轴对齐")}<select
-              aria-label={tr("交叉轴对齐")}
-              value={alignValue}
-              onChange={(e) => updateLayout({ align: e.target.value as AutoLayout['align'] })}
-            >
-              {!sketchMode && <option value="unsafe-center">{tr("居中（允许溢出）")}</option>}
-              {!sketchMode && <option value="unsafe-end">{tr("终点（允许溢出）")}</option>}
-              {alignments.map(([value, label]) => (
-                <option key={value} value={value}>
-                  {tr(label)}
-                </option>
-              ))}
-            </select>
-          </label>
+          {(() => {
+            const advancedControls = <>
+              {!existingGridInSketch && <label className="labeled-select">{tr("排列方式")}<select
+                  aria-label={tr("排列方式")}
+                  value={layout.mode}
+                  onChange={(e) => setLayoutMode(e.target.value as AutoLayout['mode'])}
+                >
+                  <option value="horizontal">{tr("横向")}</option>
+                  <option value="vertical">{tr("纵向")}</option>
+                  {allowsGrid && <option value="grid">{tr("网格")}</option>}
+                </select>
+              </label>}
+              {uiMode === 'figma' && layout.mode !== 'grid' && !layout.wrap && (
+                <UnitNumberField historyLabel="换行间距" unit="length" diagnosticFamily={2} unitScale={layout.mode === 'vertical' ? units.x : units.y}
+                  label={tr('换行间距')}
+                  caption="↵"
+                  value={layout.lineGap}
+                  min={lineGapMin}
+                  max={LAYOUT_GAP_LIMIT}
+                  clampMinimum={lineGapMin === 0}
+                  onChange={(lineGap) => updateLayout({ lineGap })}
+                />
+              )}
+              {(layout.mode === 'horizontal' || layout.mode === 'vertical') &&
+                (uiMode === 'sketch' || layout.bordersAffectLayout || uiMode === 'figma') && <label className="check-row">
+                  <input type="checkbox" checked={!!layout.bordersAffectLayout}
+                    onChange={e => updateLayout({ bordersAffectLayout: e.currentTarget.checked || undefined })} />
+                  {tr('边框计入布局')}
+                </label>}
+              {(layout.mode === 'horizontal' || layout.mode === 'vertical') &&
+                <label className="labeled-select">{tr('重叠顺序')}
+                  <select aria-label={tr('重叠顺序')} value={stackOrder(layout)}
+                    onChange={event => updateStackOrder(event.currentTarget.value as StackingOrder)}>
+                    <option value="first-on-top">{tr('首项在上')}</option>
+                    <option value="last-on-top">{tr('末项在上')}</option>
+                  </select>
+                </label>}
+              {layout.mode !== 'grid' && (
+                <label className="labeled-select">{tr("主轴分布")}<select
+                    aria-label={tr("主轴分布")}
+                    value={justifyValue}
+                    onChange={(e) => updateLayout({ justify: e.target.value as AutoLayout['justify'] })}
+                  >
+                    <option value="start">{tr("起点")}</option>
+                    <option value="center">{tr("居中")}</option>
+                    <option value="end">{tr("终点")}</option>
+                    {!sketchMode && <option value="unsafe-center">{tr("居中（允许溢出）")}</option>}
+                    {!sketchMode && <option value="unsafe-end">{tr("终点（允许溢出）")}</option>}
+                    <option value="space-between">{tr("两端对齐")}</option>
+                    <option value="space-around">{tr("环绕等距")}</option>
+                    <option value="space-evenly">{tr("全部等距")}</option>
+                  </select>
+                </label>
+              )}
+              <label className="labeled-select">{tr("交叉轴对齐")}<select
+                  aria-label={tr("交叉轴对齐")}
+                  value={alignValue}
+                  onChange={(e) => updateLayout({ align: e.target.value as AutoLayout['align'] })}
+                >
+                  {!sketchMode && <option value="unsafe-center">{tr("居中（允许溢出）")}</option>}
+                  {!sketchMode && <option value="unsafe-end">{tr("终点（允许溢出）")}</option>}
+                  {alignments.map(([value, label]) => (
+                    <option key={value} value={value}>
+                      {tr(label)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </>
+            return uiMode === 'figma' ? (
+              <details className="layout-options figma-autolayout-advanced">
+                <summary>{locale === 'en' ? 'Advanced layout' : '高级布局选项'}</summary>
+                {advancedControls}
+                {suggestions}
+              </details>
+            ) : advancedControls
+          })()}
         </>
       )}
       {sizingDisclosure ? <details className="layout-options" key={n.id}>
         <summary>{tr('布局选项')}</summary>
         {sizingControls}
-        {compact && suggestions}
-      </details> : sizingControls}
+        {(compact || uiMode === 'figma') && suggestions}
+      </details> : <>
+        {sizingControls}
+        {uiMode === 'figma' && !active && suggestions && (
+          <details className="layout-options figma-suggest-disclosure">
+            <summary>{locale === 'en' ? 'Auto layout suggestions' : '智能布局建议'}</summary>
+            {suggestions}
+          </details>
+        )}
+      </>}
       {flow && (
         <>
           <label className="check-row">
@@ -462,7 +502,7 @@ export function LayoutPanel({
           )}
         </>
       )}
-      {parent && !parent.graphic && (parent.kind === 'frame' || parent.kind === 'section') && (!flow || sizing.absolute) && (
+      {!(uiMode === 'figma' && embedded) && parent && !parent.graphic && (parent.kind === 'frame' || parent.kind === 'section') && (!flow || sizing.absolute) && (
         <>
           <h4>{tr("父画板尺寸约束")}</h4>
           {(['horizontal', 'vertical'] as const).map((axis, i) => (
@@ -504,6 +544,7 @@ function AutoLayoutPaddingFields({ layout, units, uiMode, locale, tr, updateLayo
   const toggleLabel = locale === 'en' ? 'Individual padding' : '独立内边距'
   const horizLabel = locale === 'en' ? 'Horizontal padding' : '水平内边距'
   const vertLabel = locale === 'en' ? 'Vertical padding' : '垂直内边距'
+  const sideShort = locale === 'en' ? ['T', 'R', 'B', 'L'] : ['上', '右', '下', '左']
   return (
     <>
       <div className="layout-padding-heading">
@@ -541,6 +582,7 @@ function AutoLayoutPaddingFields({ layout, units, uiMode, locale, tr, updateLayo
               unitScale={i % 2 ? units.x : units.y}
               key={i}
               label={tr(['上内边距', '右内边距', '下内边距', '左内边距'][i])}
+              caption={uiMode === 'figma' ? sideShort[i] : undefined}
               value={v}
               min={0}
               max={1e5}
