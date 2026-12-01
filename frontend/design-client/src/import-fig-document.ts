@@ -12,7 +12,7 @@ export function includeFigRecord(record: FigRecord | undefined, records?: Map<st
   if (!record) return false
   if (record.type === 'DOCUMENT') return false
   if (record.type === 'CANVAS') return true
-  if (record.type === 'VARIABLE' || record.type === 'VARIABLE_SET') return false
+  if (record.type === 'VARIABLE' || record.type === 'VARIABLE_SET' || record.type === 'CODE_LIBRARY') return false
   if (record.internalOnly === true) return false
   // Style definitions parented to the document, or to nothing, are library entries.
   if (STYLE_TYPES.has(record.styleType)) {

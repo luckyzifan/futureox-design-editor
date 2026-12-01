@@ -1,9 +1,13 @@
 use futureox_design_kernel::{
+    components::{Component, Instance, Property, PropertyKind},
     facet::sample_node,
-    font::{FontResource, Fonts},
+    fig,
+    font::{FontResource, Fonts, TextCase, TextRun, TextStyle},
+    interop,
     layout::{self, Flow, GridTrack, Layout, SizeMode, Sizing},
-    scene::{Document, Page},
+    math::Transform,
     prototype::{Action, Flow as ProtoFlow, Interaction, Prototype},
+    scene::{Document, Edge, Effect, Network, Page, Paint, Stop, Stroke, Vertex},
 };
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -224,4 +228,495 @@ fn prototype_media_and_visibility_actions_validate_and_roundtrip_binfmt() {
     let encoded = futureox_design_kernel::binfmt::encode(&doc);
     let reopened = futureox_design_kernel::binfmt::decode(&encoded).unwrap();
     assert_eq!(reopened.prototype, doc.prototype);
+}
+
+#[test]
+fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
+    let mut doc = base_doc();
+
+    // 1x1 transparent PNG data URL
+    let png_data_url = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+    // Variables & DesignSystem
+    doc.design_system = Some(
+        serde_json::from_value(json!({
+            "collections": {
+                "col-theme": {
+                    "name": "Theme",
+                    "modes": ["Light", "Dark"],
+                    "defaultMode": "Light"
+                }
+            },
+            "activeModes": { "col-theme": "Light" },
+            "variables": {
+                "var-gap": {
+                    "name": "Gap",
+                    "collection": "col-theme",
+                    "kind": "number",
+                    "values": { "Light": 16.0, "Dark": 24.0 }
+                },
+                "var-brand": {
+                    "name": "Brand",
+                    "collection": "col-theme",
+                    "kind": "color",
+                    "values": { "Light": "#2563eb", "Dark": "#60a5fa" }
+                }
+            }
+        }))
+        .unwrap(),
+    );
+
+    // Main Component (`SYMBOL`) + Instance (`INSTANCE`) with text & visibility overrides
+    let mut comp = sample_node("comp-btn", "frame");
+    comp.name = "Button".into();
+    comp.width = 160.0;
+    comp.height = 48.0;
+    comp.radii = [12.0, 12.0, 12.0, 12.0];
+    comp.fills = vec![Paint {
+        transform: None,
+        id: "p1".into(),
+        kind: "solid".into(),
+        color: "#2563eb".into(),
+        opacity: 1.0,
+        visible: true,
+        angle: 0.0,
+        stops: Vec::new(),
+        image: None,
+        video: None,
+        fit: "cover".into(),
+        blend: "normal".into(),
+        adjust: None,
+        tile: None,
+        mesh: None,
+    }];
+    comp.bindings.insert("fills.0.color".into(), "var-brand".into());
+    comp.component = Some(Box::new(Component {
+        slots: Default::default(),
+        variants: Default::default(),
+        properties: BTreeMap::from([(
+            "prop-label".into(),
+            Property {
+                name: "Label".into(),
+                kind: PropertyKind::Text,
+                target_key: "btn-label".into(),
+                also_targets: Vec::new(),
+                unbound: false,
+                default_value: json!("Submit"),
+            },
+        )]),
+    }));
+    let mut comp_label = sample_node("comp-label-node", "text");
+    comp_label.name = "Label".into();
+    comp_label.component_key = Some("btn-label".into());
+    comp_label.width = 100.0;
+    comp_label.height = 24.0;
+    comp_label.text = "Submit".into();
+    comp_label.font_size = 16.0;
+    comp_label.text_style = Some(Box::new(TextStyle {
+        font_id: "default".into(),
+        weight: 600.0,
+        list: "bullet".into(),
+        list_level: Some(0),
+        text_case: TextCase::Upper,
+        ..TextStyle::default()
+    }));
+    comp_label.text_runs = vec![TextRun {
+        start: 0,
+        end: 6,
+        color: Some("#ffffff".into()),
+        underline: true,
+        ..TextRun::default()
+    }]
+    .into();
+    comp.children = vec!["comp-label-node".into()];
+
+    // Hero Frame with non-uniform Grid (`120px 1fr 2fr`), image card, vector triangle, gradient rect, and button instance
+    let mut hero = sample_node("hero-frame", "frame");
+    hero.name = "Hero Grid".into();
+    hero.transform = Transform([1.0, 0.0, 0.0, 1.0, 240.0, 0.0]);
+    hero.width = 800.0;
+    hero.height = 500.0;
+    hero.clip = true;
+    hero.stroke_weights = Some(Box::new([2.0, 0.0, 4.0, 0.0]));
+    hero.strokes = vec![Stroke {
+        start_marker: Default::default(),
+        end_marker: Default::default(),
+        id: "s1".into(),
+        paint: Paint {
+            transform: None,
+            id: "sp1".into(),
+            kind: "solid".into(),
+            color: "#0f172a".into(),
+            opacity: 1.0,
+            visible: true,
+            angle: 0.0,
+            stops: Vec::new(),
+            image: None,
+            video: None,
+            fit: "cover".into(),
+            blend: "normal".into(),
+            adjust: None,
+            tile: None,
+            mesh: None,
+        },
+        width: 2.0,
+        align: "inside".into(),
+        cap: "round".into(),
+        join: "round".into(),
+        miter_limit: 4.0,
+        dash: String::new(),
+        dash_offset: 0.0,
+        center_dashes: false,
+        visible: true,
+        width_profile: Vec::new(),
+    }];
+    hero.effects = vec![Effect {
+        shadow_knockout: false,
+        sketch_backdrop: false,
+        zoom_blur: None,
+        motion_angle: 0.0,
+        motion_zoom_origin: None,
+        color_controls: None,
+        id: "ef1".into(),
+        kind: "shadow".into(),
+        visible: true,
+        radius: 24.0,
+        x: 0.0,
+        y: 8.0,
+        spread: 0.0,
+        color: "#0f172a".into(),
+        opacity: 0.2,
+        blend: "normal".into(),
+        amount: 0.0,
+        glass: None,
+        texture: None,
+        noise: None,
+        gradient_blur: None,
+        inactive_gradient_blur: None,
+        show_shadow_behind_node: Some(false),
+    }];
+    hero.layout = Some(Box::new(Layout {
+        mode: Flow::Grid,
+        gap: 16.0,
+        line_gap: 16.0,
+        padding: [24.0, 24.0, 24.0, 24.0],
+        columns: 3,
+        fill_rows: false,
+        grid_columns: vec![
+            GridTrack::Fixed { value: 120.0 },
+            GridTrack::Flex { value: 1.0 },
+            GridTrack::Flex { value: 2.0 },
+        ],
+        grid_rows: vec![
+            GridTrack::Fixed { value: 100.0 },
+            GridTrack::Flex { value: 1.0 },
+        ],
+        ..Layout::default()
+    }));
+    hero.bindings.insert("layout.gap".into(), "var-gap".into());
+
+    let mut avatar = sample_node("avatar-card", "rectangle");
+    avatar.name = "Avatar".into();
+    avatar.width = 120.0;
+    avatar.height = 100.0;
+    avatar.radii = [8.0, 16.0, 8.0, 16.0];
+    avatar.fills = vec![Paint {
+        transform: Some(Transform([0.5, 0., 0., 0.5, 8., 2.])),
+        id: "img1".into(),
+        kind: "image".into(),
+        color: "#000000".into(),
+        opacity: 1.0,
+        visible: true,
+        angle: 0.0,
+        stops: Vec::new(),
+        image: Some(png_data_url.into()),
+        video: None,
+        fit: "stretch".into(),
+        blend: "normal".into(),
+        adjust: None,
+        tile: None,
+        mesh: None,
+    }];
+    avatar.sizing = Some(Sizing {
+        width: SizeMode::Fill,
+        height: SizeMode::Fill,
+        column_start: Some(1),
+        row_start: Some(1),
+        ..Sizing::default()
+    });
+
+    let mut grad_card = sample_node("grad-card", "rectangle");
+    grad_card.name = "Banner".into();
+    grad_card.width = 200.0;
+    grad_card.height = 100.0;
+    grad_card.fills = vec![Paint {
+        transform: None,
+        id: "g1".into(),
+        kind: "linear".into(),
+        color: "#000000".into(),
+        opacity: 1.0,
+        visible: true,
+        angle: 45.0,
+        stops: vec![
+            Stop { offset: 0.0, color: "#3b82f6".into() },
+            Stop { offset: 1.0, color: "#8b5cf6".into() },
+        ],
+        image: None,
+        video: None,
+        fit: "cover".into(),
+        blend: "normal".into(),
+        adjust: None,
+        tile: None,
+        mesh: None,
+    }];
+    grad_card.sizing = Some(Sizing {
+        width: SizeMode::Fill,
+        height: SizeMode::Fill,
+        column_start: Some(2),
+        row_start: Some(1),
+        column_span: 2,
+        ..Sizing::default()
+    });
+
+    let mut vec_shape = sample_node("vec-triangle", "vector");
+    vec_shape.name = "Custom Vector".into();
+    vec_shape.width = 100.0;
+    vec_shape.height = 80.0;
+    vec_shape.network = Some(
+        Network {
+            vertices: vec![
+                Vertex { id: "v0".into(), x: 0.0, y: 80.0 },
+                Vertex { id: "v1".into(), x: 50.0, y: 0.0 },
+                Vertex { id: "v2".into(), x: 100.0, y: 80.0 },
+            ],
+            edges: vec![
+                Edge { id: "e0".into(), from: "v0".into(), to: "v1".into(), c1: None, c2: None },
+                Edge { id: "e1".into(), from: "v1".into(), to: "v2".into(), c1: None, c2: None },
+                Edge { id: "e2".into(), from: "v2".into(), to: "v0".into(), c1: None, c2: None },
+            ],
+            fill_rule: "evenodd".into(),
+            filled_faces: None,
+            curve_modes: None,
+        }
+        .into(),
+    );
+    vec_shape.fills = vec![Paint {
+        transform: None,
+        id: "vf1".into(),
+        kind: "solid".into(),
+        color: "#10b981".into(),
+        opacity: 1.0,
+        visible: true,
+        angle: 0.0,
+        stops: Vec::new(),
+        image: None,
+        video: None,
+        fit: "cover".into(),
+        blend: "normal".into(),
+        adjust: None,
+        tile: None,
+        mesh: None,
+    }];
+
+    let mut btn_inst = sample_node("btn-inst-1", "frame");
+    btn_inst.name = "CTA Button".into();
+    btn_inst.width = 160.0;
+    btn_inst.height = 48.0;
+    btn_inst.instance = Some(Box::new(Instance {
+        component_id: "comp-btn".into(),
+        property_values: BTreeMap::from([("prop-label".into(), json!("Launch Now"))]),
+        overrides: BTreeMap::from([(
+            "btn-label".into(),
+            BTreeMap::from([("text".into(), json!("Launch Now"))]),
+        )]),
+        slot_contents: Default::default(),
+    }));
+    btn_inst.sizing = Some(Sizing {
+        column_start: Some(3),
+        row_start: Some(2),
+        ..Sizing::default()
+    });
+
+    hero.children = vec![
+        "avatar-card".into(),
+        "grad-card".into(),
+        "vec-triangle".into(),
+        "btn-inst-1".into(),
+    ];
+
+    let mut detail = sample_node("detail-frame", "frame");
+    detail.name = "Detail Screen".into();
+    detail.transform = Transform([1.0, 0.0, 0.0, 1.0, 1100.0, 0.0]);
+    detail.width = 400.0;
+    detail.height = 300.0;
+
+    doc.pages[0].children = vec!["comp-btn".into(), "hero-frame".into(), "detail-frame".into()];
+    doc.nodes.insert("comp-btn".into(), comp);
+    doc.nodes.insert("comp-label-node".into(), comp_label);
+    doc.nodes.insert("hero-frame".into(), hero);
+    doc.nodes.insert("avatar-card".into(), avatar);
+    doc.nodes.insert("grad-card".into(), grad_card);
+    doc.nodes.insert("vec-triangle".into(), vec_shape);
+    doc.nodes.insert("btn-inst-1".into(), btn_inst);
+    doc.nodes.insert("detail-frame".into(), detail);
+
+    doc.prototype = Some(Prototype {
+        start_node: Some("hero-frame".into()),
+        flows: Some(vec![ProtoFlow {
+            id: "f1".into(),
+            name: "Checkout".into(),
+            start_node: "hero-frame".into(),
+        }]),
+        interactions: BTreeMap::from([(
+            "btn-inst-1".into(),
+            vec![Interaction {
+                trigger: "click".into(),
+                delay_ms: 0,
+                condition: None,
+                key: None,
+                end_actions: None,
+                actions: vec![
+                    Action {
+                        kind: "media".into(),
+                        target: Some("avatar-card".into()),
+                        media_action: Some("stop".into()),
+                        ..Action::default()
+                    },
+                    Action {
+                        kind: "navigate".into(),
+                        target: Some("detail-frame".into()),
+                        duration_ms: 300,
+                        easing_curve: Some("ease-in-out".into()),
+                        transition_should_smart_animate: Some(true),
+                        transition_reset_interactive_components: Some(true),
+                        ..Action::default()
+                    },
+                ],
+            }],
+        )]),
+    });
+
+    let fig_bytes = interop::export_fig(&doc).expect("export_fig succeeds");
+    assert!(fig_bytes.starts_with(b"PK\x03\x04"), "must be a valid ZIP archive");
+
+    // Roundtrip back through native .fig report importer!
+    let report = interop::import_fig_report(&fig_bytes).expect("re-import exported .fig");
+    assert_eq!(report.document.name, "Authored Export Suite");
+    report.document.validate().expect("re-imported document validates");
+
+    let by_name = |name: &str| {
+        report
+            .document
+            .nodes
+            .values()
+            .find(|n| n.name == name && n.instance_origin.is_none())
+            .unwrap_or_else(|| panic!("missing node {name}"))
+    };
+    let re_hero = by_name("Hero Grid");
+    assert_eq!(re_hero.stroke_weights.as_deref().copied(), Some([2.0, 0.0, 4.0, 0.0]));
+    assert!((re_hero.effects[0].opacity - 0.2).abs() < 1e-6);
+    let re_layout = re_hero.layout.as_ref().expect("hero grid layout");
+    assert_eq!(re_layout.mode, Flow::Grid);
+    assert_eq!(re_layout.columns, 3);
+    assert_eq!(
+        re_layout.grid_columns,
+        vec![
+            GridTrack::Fixed { value: 120.0 },
+            GridTrack::Flex { value: 1.0 },
+            GridTrack::Flex { value: 2.0 },
+        ]
+    );
+    assert_eq!(
+        re_layout.grid_rows,
+        vec![GridTrack::Fixed { value: 100.0 }, GridTrack::Flex { value: 1.0 }]
+    );
+
+    let re_grad = by_name("Banner");
+    assert_eq!(re_grad.sizing_value().column_start, Some(2));
+    assert_eq!(re_grad.sizing_value().row_start, Some(1));
+    assert_eq!(re_grad.sizing_value().column_span, 2);
+
+    let re_avatar = by_name("Avatar");
+    assert_eq!(re_avatar.fills[0].kind, "image");
+    assert_eq!(re_avatar.fills[0].transform, Some(Transform([0.5, 0., 0., 0.5, 8., 2.])));
+    assert!(re_avatar.fills[0].image.as_deref().unwrap().starts_with("data:image/png;base64,"));
+
+    let re_btn = by_name("CTA Button");
+    let instance = re_btn.instance.as_ref().expect("button instance");
+    let label = by_name("Label");
+    let label_key = label.component_key.as_deref().unwrap_or(&label.id);
+    assert_eq!(instance.overrides[label_key]["text"], "Launch Now");
+    assert!(!instance.overrides.contains_key("$root"));
+    assert_eq!(re_btn.sizing_value().column_start, Some(3));
+    assert_eq!(re_btn.sizing_value().row_start, Some(2));
+
+    let re_proto = report.document.prototype.as_ref().expect("prototype preserved");
+    let re_events = &re_proto.interactions[&re_btn.id];
+    assert_eq!(re_events[0].actions[0].kind, "media");
+    assert_eq!(re_events[0].actions[0].media_action.as_deref(), Some("stop"));
+    assert_eq!(re_events[0].actions[1].kind, "navigate");
+    assert_eq!(re_events[0].actions[1].transition_reset_interactive_components, Some(true));
+
+    // Also verify byte-level rewrite_fig works on our freshly exported .fig!
+    let rewritten = fig::rewrite_fig(&fig_bytes).expect("rewrite_fig on exported .fig");
+    let report2 = interop::import_fig_report(&rewritten).expect("re-import after rewrite_fig");
+    assert_eq!(report2.document.nodes.len(), report.document.nodes.len());
+}
+
+#[test]
+fn fig_page_export_limits_canvas_scope_and_rejects_missing_dependencies() {
+    let mut doc = base_doc();
+    for (id, name, page) in [("first", "First layer", "page-1"), ("second", "Second layer", "page-2")] {
+        let mut node = sample_node(id, "frame");
+        node.name = name.into();
+        if page == "page-2" {
+            doc.pages.push(Page { id: page.into(), name: "Other".into(), children: vec![], background: "#ffffff".into(), guides: vec![] });
+        }
+        doc.pages.last_mut().unwrap().children.push(id.into());
+        doc.nodes.insert(id.into(), node);
+    }
+    let bytes = fig::export_fig_page(doc.clone(), "page-2").unwrap();
+    let reopened = interop::import_fig_report(&bytes).unwrap().document;
+    assert_eq!(reopened.pages.len(), 1);
+    assert_eq!(reopened.pages[0].name, "Other");
+    assert_eq!(reopened.nodes.len(), 1);
+    assert_eq!(reopened.nodes.values().next().unwrap().name, "Second layer");
+    assert!(fig::export_fig_page(doc.clone(), "missing").is_err());
+
+    doc.prototype = Some(Prototype {
+        interactions: BTreeMap::from([("second".into(), vec![Interaction {
+            trigger: "click".into(), delay_ms: 0, condition: None, key: None, end_actions: None,
+            actions: vec![Action { kind: "navigate".into(), target: Some("first".into()), ..Action::default() }]
+        }])]), ..Prototype::default()
+    });
+    doc.validate().unwrap();
+    assert!(fig::export_fig_page(doc, "page-2").unwrap_err().to_string().contains("outside its scope"));
+}
+
+#[test]
+fn fig_export_reports_unrepresentable_paints_prototype_and_stroke_geometry() {
+    let mut doc = base_doc();
+    let mut node = sample_node("node", "frame");
+    let stroke = serde_json::from_value::<Stroke>(json!({
+        "id":"s1","width":1,"paint":{"id":"p1","kind":"solid","color":"#000000"}
+    })).unwrap();
+    node.strokes = vec![stroke.clone(), Stroke { id: "s2".into(), width: 3., ..stroke }];
+    doc.pages[0].children.push(node.id.clone());
+    doc.nodes.insert(node.id.clone(), node);
+    assert!(fig::export_fig(&doc).unwrap_err().to_string().contains("stroke geometry"));
+    let node = doc.nodes.get_mut("node").unwrap();
+    node.strokes.clear();
+    node.fills = vec![serde_json::from_value(json!({
+        "kind":"image","color":"#000000","image":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+        "video":"data:video/webm;base64,GkXfo4EBAQEB"
+    })).unwrap()];
+    assert!(fig::export_fig(&doc).unwrap_err().to_string().contains("video or pattern"));
+    doc.nodes.get_mut("node").unwrap().fills.clear();
+    doc.prototype = Some(Prototype {
+        interactions: BTreeMap::from([("node".into(), vec![Interaction {
+            trigger:"click".into(), delay_ms:0, condition:None, key:None, end_actions:None,
+            actions: vec![Action { kind:"set-visibility".into(), target:Some("node".into()), value:Some(json!("hide")), ..Action::default() }]
+        }])]), ..Prototype::default()
+    });
+    assert!(fig::export_fig(&doc).unwrap_err().to_string().contains("set-visibility"));
 }

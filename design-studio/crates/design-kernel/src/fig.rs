@@ -19,8 +19,10 @@
 //! - arrays: uvarint count then items
 mod components;
 mod document;
+mod export;
 mod properties;
 mod singular;
+pub use export::{export_fig, export_fig_page};
 #[cfg(target_arch = "wasm32")]
 pub(crate) use singular::{singular_container_decision, SingularRequest};
 
@@ -141,18 +143,18 @@ impl<'a> Reader<'a> {
 }
 
 #[derive(Clone, Debug)]
-struct FieldDef {
-    name: String,
-    type_id: i64,
-    array: bool,
-    ordinal: u64,
+pub struct FieldDef {
+    pub(super) name: String,
+    pub(super) type_id: i64,
+    pub(super) array: bool,
+    pub(super) ordinal: u64,
 }
 
 #[derive(Clone, Debug)]
-struct TypeDef {
-    name: String,
-    kind: u8, // 0 enum, 1 struct, 2 message
-    fields: Vec<FieldDef>,
+pub struct TypeDef {
+    pub(super) name: String,
+    pub(super) kind: u8, // 0 enum, 1 struct, 2 message
+    pub(super) fields: Vec<FieldDef>,
 }
 
 fn parse_schema(data: &[u8]) -> Result<Vec<TypeDef>, Error> {
@@ -552,6 +554,7 @@ fn encode_value(
     type_id: i64,
     array: bool,
     v: &Value,
+    strict_fields: bool,
 ) -> Result<(), Error> {
     if array {
         let items = v
@@ -559,7 +562,7 @@ fn encode_value(
             .ok_or_else(|| Error::Malformed("expected array".into()))?;
         w.uint(items.len() as u64);
         for item in items {
-            encode_value(w, types, type_id, false, item)?;
+            encode_value(w, types, type_id, false, item, strict_fields)?;
         }
         return Ok(());
     }
@@ -580,6 +583,12 @@ fn encode_value(
     let ty = types
         .get(type_id as usize)
         .ok_or_else(|| Error::Malformed(format!("type {type_id} out of range")))?;
+    if strict_fields && ty.kind != 0 {
+        let fields = v.as_object().ok_or_else(|| Error::Malformed(format!("expected {}", ty.name)))?;
+        if let Some(key) = fields.keys().find(|key| !ty.fields.iter().any(|f| &f.name == *key)) {
+            return Err(Error::Unsupported(format!("FIG schema cannot encode {}.{key}", ty.name)));
+        }
+    }
     let mut ordered: Vec<&FieldDef> = ty.fields.iter().collect();
     ordered.sort_by_key(|f| f.ordinal);
     match ty.kind {
@@ -597,20 +606,37 @@ fn encode_value(
                 let value = v
                     .get(&f.name)
                     .ok_or_else(|| Error::Malformed(format!("struct field {} missing in {}", f.name, ty.name)))?;
-                encode_value(w, types, f.type_id, f.array, value)?;
+                encode_value(w, types, f.type_id, f.array, value, strict_fields)?;
             }
         }
         _ => {
             for f in ordered {
                 if let Some(value) = v.get(&f.name) {
                     w.uint(f.ordinal);
-                    encode_value(w, types, f.type_id, f.array, value)?;
+                    encode_value(w, types, f.type_id, f.array, value, strict_fields)?;
                 }
             }
             w.uint(0);
         }
     }
     Ok(())
+}
+
+pub(super) fn encode_schema(types: &[TypeDef]) -> Vec<u8> {
+    let mut w = Writer(Vec::new());
+    w.uint(types.len() as u64);
+    for ty in types {
+        w.string(&ty.name);
+        w.byte(ty.kind);
+        w.uint(ty.fields.len() as u64);
+        for f in &ty.fields {
+            w.string(&f.name);
+            w.int(if ty.kind == 0 { 0 } else { f.type_id });
+            w.byte(u8::from(f.array));
+            w.uint(f.ordinal);
+        }
+    }
+    w.0
 }
 
 /// Encode a decoded canvas tree back into the kiwi message body.
@@ -620,7 +646,7 @@ pub fn encode_canvas_message(types: &[TypeDef], tree: &Value) -> Result<Vec<u8>,
         .position(|t| t.name == "Message")
         .unwrap_or(0) as i64;
     let mut w = Writer(Vec::new());
-    encode_value(&mut w, types, root_id, false, tree)?;
+    encode_value(&mut w, types, root_id, false, tree, false)?;
     Ok(w.0)
 }
 
@@ -753,7 +779,9 @@ fn parse_fig_archive(bytes: &[u8]) -> Result<FigArchive, Error> {
 // canvas.fig (fig-kiwi v48/v106). Semantic reference:
 // frontend/design-client/src/import-fig.ts.
 
-use crate::layout::{Align, Anchor, Constraints, Flow, Layout, SizeMode, Sizing, StackingOrder};
+use crate::layout::{
+    Align, Anchor, Constraints, Flow, GridTrack, Layout, SizeMode, Sizing, StackingOrder,
+};
 
 fn f64_of(v: Option<&Value>, key: &str) -> f64 {
     v.and_then(|v| v.get(key)).and_then(f64_value).unwrap_or(0.)
@@ -1367,7 +1395,7 @@ pub(crate) const STROKE_CAPS: &[(&str, &str, Marker)] = &[
 ];
 
 impl FigImporter {
-    fn image_bytes<'a>(&'a self, paint: &Value) -> Result<&'a [u8], Error> {
+    pub(super) fn image_bytes<'a>(&'a self, paint: &Value) -> Result<&'a [u8], Error> {
         let image = &paint["image"];
         let hash = image.get("hash").and_then(Value::as_array).map(|xs| {
             xs.iter().map(|v| v.as_u64().filter(|v| *v <= 255).map(|v| format!("{v:02x}")))
@@ -1384,12 +1412,12 @@ impl FigImporter {
 
     // Inspect nested paints/overrides as well as node fields before publishing.
     fn validate_record(&self, value: &Value) -> Result<(), Error> {
-        self.validate_record_value(value)
+        self.validate_record_value(value, false)
     }
 
-    fn validate_record_value(&self, value: &Value) -> Result<(), Error> {
+    fn validate_record_value(&self, value: &Value, in_symbol_data: bool) -> Result<(), Error> {
         match value {
-            Value::Array(xs) => for x in xs { self.validate_record_value(x)?; },
+            Value::Array(xs) => for x in xs { self.validate_record_value(x, in_symbol_data)?; },
             Value::Object(fields) => {
                 if let Some(space) = str_of(value, "interpolationColorSpace") {
                     if space != "DEFAULT" { return Err(Error::Unsupported(format!("interpolationColorSpace={space}"))); }
@@ -1419,7 +1447,9 @@ impl FigImporter {
                             return Err(Error::Unsupported(format!("paintType={kind}")));
                         }
                         if kind == "IMAGE" {
-                            self.image_bytes(paint)?;
+                            if !in_symbol_data {
+                                self.image_bytes(paint)?;
+                            }
                             reject_unrepresentable_tile(paint)?;
                         }
                         if let Some(filter)=paint.get("paintFilter").or_else(||paint.get("filterColorAdjust")) {
@@ -1443,7 +1473,9 @@ impl FigImporter {
                         return Err(Error::Unsupported(format!("effectType={kind}")));
                     }
                 }
-                for field in fields.values() { self.validate_record_value(field)?; }
+                for (k, field) in fields {
+                    self.validate_record_value(field, in_symbol_data || k == "symbolData")?;
+                }
             },
             _ => {},
         }
@@ -1881,11 +1913,22 @@ impl FigImporter {
                 .get("dashPattern")
                 .and_then(Value::as_array)
                 .map(|xs| {
-                    xs.iter()
+                    let vals: Vec<f64> = xs
+                        .iter()
                         .filter_map(|v| v.as_f64())
-                        .map(|v| format!("{v}"))
-                        .collect::<Vec<_>>()
-                        .join(" ")
+                        .map(|v| {
+                            if v > 0. && v < 1e-6 {
+                                if v >= 5e-7 { 1e-6 } else { 0. }
+                            } else {
+                                v
+                            }
+                        })
+                        .collect();
+                    if vals.iter().all(|&v| v == 0.) {
+                        String::new()
+                    } else {
+                        vals.into_iter().map(|v| format!("{v}")).collect::<Vec<_>>().join(" ")
+                    }
                 })
                 .unwrap_or_default();
             for p in paints {
@@ -2348,7 +2391,14 @@ impl FigImporter {
                 .get(blob_id as usize)
                 .ok_or_else(|| Error::Malformed("FIG vector blob is missing".into()))?;
             let mut decoded = crate::fig_geometry::decode_network(blob, scale.0, scale.1)
-                .map_err(Error::Malformed)?;
+                .or_else(|err| {
+                    if change["fillGeometry"].as_array().is_none_or(Vec::is_empty) {
+                        return Err(err);
+                    }
+                    let stroke = crate::fig_geometry::decode_network_stroke(blob, scale.0, scale.1)?;
+                    untranslated.push(format!("using baked fill contours for vector network: {err}"));
+                    Ok(stroke)
+                }).map_err(Error::Malformed)?;
             if scalar_radius>0.||vd.get("styleOverrideTable").is_some(){
                 if !crate::fig_geometry::round_network(&mut decoded,scalar_radius,node.smoothing,
                     vd.get("styleOverrideTable").unwrap_or(&Value::Null)).map_err(Error::Malformed)? {
@@ -2505,13 +2555,17 @@ impl FigImporter {
                         && link["localID"].as_u64() == Some(u64::from(u32::MAX))) {
                     return Err(Error::Unsupported("Mixed FIG regions with inherited paint styles are not supported".into()));
                 }
-                let source_paints = definition["fillPaints"].as_array()
-                    .ok_or_else(|| Error::Unsupported("Mixed FIG region has no literal fill paints".into()))?;
-                let paints: Vec<_> = source_paints.iter().filter_map(|paint| self.paint(paint, notes)).collect();
-                if paints.len() != source_paints.len() {
-                    return Err(Error::Unsupported("Mixed FIG region fill cannot be represented".into()));
+                if let Some(raw_paints) = definition.get("fillPaints") {
+                    let source_paints = raw_paints.as_array()
+                        .ok_or_else(|| Error::Unsupported("Mixed FIG region has no literal fill paints".into()))?;
+                    let paints: Vec<_> = source_paints.iter().filter_map(|paint| self.paint(paint, notes)).collect();
+                    if paints.len() != source_paints.len() {
+                        return Err(Error::Unsupported("Mixed FIG region fill cannot be represented".into()));
+                    }
+                    paints
+                } else {
+                    layer.fills.clone()
                 }
-                paints
             };
             let mut fill = crate::facet::sample_node(&format!("{}:region:{index}", layer.id), "vector");
             fill.name = format!("Fill region {}", index + 1);
@@ -3501,9 +3555,10 @@ pub(crate) fn styled_text_runs(
     let mut runs = Vec::new();
     let mut dropped: Vec<String> = Vec::new();
     let mut utf16 = 0usize;
-    let mut chars = characters.chars().peekable();
-    while let Some(c) = chars.next() {
-        let len = c.len_utf16();
+    use unicode_segmentation::UnicodeSegmentation;
+    let mut graphemes = characters.graphemes(true).peekable();
+    while let Some(g) = graphemes.next() {
+        let len: usize = g.encode_utf16().count();
         let entry = style_ids.get(utf16).and_then(entry_of);
         if entry.is_none() {
             utf16 += len;
@@ -3511,14 +3566,14 @@ pub(crate) fn styled_text_runs(
         }
         let start = utf16;
         let mut end = utf16 + len;
-        // extend the run while subsequent characters share the same style id
-        while let Some(next) = chars.peek() {
-            let next_len = next.len_utf16();
+        // extend the run while subsequent graphemes share the same style id
+        while let Some(next) = graphemes.peek() {
+            let next_len: usize = next.encode_utf16().count();
             let next_id = style_ids.get(end);
             let cur_id = style_ids.get(start);
             if next_id.is_some() && next_id == cur_id {
                 end += next_len;
-                chars.next();
+                graphemes.next();
             } else {
                 break;
             }
@@ -3948,7 +4003,35 @@ pub(crate) fn apply_fig_text_lists(
     }
 }
 
-fn classify_fig_grid_tracks(record: &Value) -> Result<Option<(usize, bool)>, Error> {
+struct ParsedFigGridTracks {
+    columns: usize,
+    fill_rows: bool,
+    has_flex_row: bool,
+    grid_columns: Vec<GridTrack>,
+    grid_rows: Vec<GridTrack>,
+    col_ids: Vec<(u64, u64)>,
+    row_ids: Vec<(u64, u64)>,
+}
+
+fn guid_pair_of(v: Option<&Value>) -> Option<(u64, u64)> {
+    let v = v?;
+    Some((
+        v.get("sessionID")?.as_u64()?,
+        v.get("localID")?.as_u64()?,
+    ))
+}
+
+fn sorted_fig_entries(entries: &[Value]) -> Vec<&Value> {
+    let mut ordered: Vec<(usize, &Value)> = entries.iter().enumerate().collect();
+    ordered.sort_by(|(ia, a), (ib, b)| {
+        let pa = str_of(a, "position").unwrap_or("");
+        let pb = str_of(b, "position").unwrap_or("");
+        pa.cmp(pb).then_with(|| ia.cmp(ib))
+    });
+    ordered.into_iter().map(|(_, v)| v).collect()
+}
+
+fn parse_fig_grid_tracks(record: &Value) -> Result<Option<ParsedFigGridTracks>, Error> {
     let col_entries = record
         .get("gridColumns")
         .and_then(|v| v.get("entries"))
@@ -3986,11 +4069,11 @@ fn classify_fig_grid_tracks(record: &Value) -> Result<Option<(usize, bool)>, Err
             Some("FLEX") => bound
                 .get("value")
                 .and_then(Value::as_f64)
-                .is_some_and(|v| v.is_finite() && v > 0.),
+                .is_some_and(|v| v.is_finite() && (0.01..=1e5).contains(&v)),
             Some("FIXED") => bound
                 .get("value")
                 .and_then(Value::as_f64)
-                .is_some_and(|v| v.is_finite() && v >= 0.),
+                .is_some_and(|v| v.is_finite() && (0. ..=1e5).contains(&v)),
             _ => false,
         }
     };
@@ -4004,42 +4087,68 @@ fn classify_fig_grid_tracks(record: &Value) -> Result<Option<(usize, bool)>, Err
     if !valid_tracks(col_sz) || !valid_tracks(row_sz) {
         return Err(layout_unsupported("stackMode", "GRID"));
     }
-    let uniform_flex = |entries: &[Value]| -> bool {
-        let Some(first) = entries
-            .first()
-            .and_then(|e| e.get("trackSize"))
-            .and_then(|t| t.get("minSizing"))
-            .and_then(|s| s.get("value"))
-            .and_then(Value::as_f64)
-            .filter(|v| v.is_finite() && *v > 0.)
-        else {
+    let decode_axis = |entries: &[Value], sizing: &[Value]| -> Option<(Vec<GridTrack>, Vec<(u64, u64)>)> {
+        let ordered = sorted_fig_entries(entries);
+        let mut tracks = Vec::with_capacity(ordered.len());
+        let mut ids = Vec::with_capacity(ordered.len());
+        for (idx, entry) in ordered.into_iter().enumerate() {
+            let gid = guid_pair_of(entry.get("id"));
+            ids.push(gid.unwrap_or((u64::MAX, idx as u64)));
+            let sz_entry = gid
+                .and_then(|target| {
+                    sizing
+                        .iter()
+                        .find(|s| guid_pair_of(s.get("id")) == Some(target))
+                })
+                .or_else(|| sizing.get(idx))?;
+            let min_s = sz_entry.get("trackSize")?.get("minSizing")?;
+            let max_s = sz_entry.get("trackSize")?.get("maxSizing")?;
+            let min_t = str_of(min_s, "type")?;
+            let max_t = str_of(max_s, "type")?;
+            let min_v = min_s.get("value").and_then(Value::as_f64).unwrap_or(0.);
+            let max_v = max_s.get("value").and_then(Value::as_f64).unwrap_or(0.);
+            let track = match (min_t, max_t) {
+                ("HUG", "HUG") => GridTrack::Hug,
+                ("FIXED", "FIXED") if (min_v - max_v).abs() <= 1e-4 => GridTrack::Fixed { value: max_v },
+                ("FLEX", "FLEX") if (min_v - max_v).abs() <= 1e-4 => GridTrack::Flex { value: max_v },
+                ("HUG", "FLEX") => GridTrack::Flex { value: max_v },
+                ("FIXED", "FLEX") if min_v == 0. => GridTrack::Flex { value: max_v },
+                _ => return None,
+            };
+            if !track.is_valid() {
+                return None;
+            }
+            tracks.push(track);
+        }
+        Some((tracks, ids))
+    };
+    let Some((col_tracks, col_ids)) = decode_axis(cols, col_sz) else {
+        return Ok(None);
+    };
+    let Some((row_tracks, row_ids)) = decode_axis(rows, row_sz) else {
+        return Ok(None);
+    };
+    let is_uniform_flex = |tracks: &[GridTrack]| -> bool {
+        let Some(GridTrack::Flex { value: first }) = tracks.first().copied() else {
             return false;
         };
-        entries.iter().all(|entry| {
-            let min_s = entry.get("trackSize").and_then(|t| t.get("minSizing"));
-            let max_s = entry.get("trackSize").and_then(|t| t.get("maxSizing"));
-            min_s.and_then(|s| str_of(s, "type")) == Some("FLEX")
-                && max_s.and_then(|s| str_of(s, "type")) == Some("FLEX")
-                && min_s.and_then(|s| s.get("value")).and_then(Value::as_f64) == Some(first)
-                && max_s.and_then(|s| s.get("value")).and_then(Value::as_f64) == Some(first)
-        })
+        tracks
+            .iter()
+            .all(|t| matches!(t, GridTrack::Flex { value } if (*value - first).abs() <= 1e-6))
     };
-    let uniform_hug = |entries: &[Value]| -> bool {
-        entries.iter().all(|entry| {
-            let min_s = entry.get("trackSize").and_then(|t| t.get("minSizing"));
-            let max_s = entry.get("trackSize").and_then(|t| t.get("maxSizing"));
-            min_s.and_then(|s| str_of(s, "type")) == Some("HUG")
-                && max_s.and_then(|s| str_of(s, "type")) == Some("HUG")
-        })
-    };
-    if !uniform_flex(col_sz) {
-        return Ok(None);
-    }
-    let fill_rows = uniform_flex(row_sz);
-    if !fill_rows && !uniform_hug(row_sz) {
-        return Ok(None);
-    }
-    Ok(Some((cols.len(), fill_rows)))
+    let cols_uniform_flex = is_uniform_flex(&col_tracks);
+    let rows_uniform_flex = is_uniform_flex(&row_tracks);
+    let rows_uniform_hug = row_tracks.iter().all(|t| matches!(t, GridTrack::Hug));
+    let has_flex_row = row_tracks.iter().any(|t| matches!(t, GridTrack::Flex { .. }));
+    Ok(Some(ParsedFigGridTracks {
+        columns: col_tracks.len(),
+        fill_rows: rows_uniform_flex,
+        has_flex_row,
+        grid_columns: if cols_uniform_flex { Vec::new() } else { col_tracks },
+        grid_rows: if rows_uniform_flex || rows_uniform_hug { Vec::new() } else { row_tracks },
+        col_ids,
+        row_ids,
+    }))
 }
 
 impl FigImporter {
@@ -4060,7 +4169,7 @@ impl FigImporter {
             Some(other) => return Err(layout_unsupported("stackMode", other)),
         };
         let mut has_layout = mode != Flow::None;
-        let mut grid_fill_rows = false;
+        let mut grid_fixed_height = false;
         if has_layout {
             if !matches!(node.kind.as_str(), "frame" | "group" | "section") {
                 return Err(layout_unsupported("stackMode", node.kind.as_str()));
@@ -4093,7 +4202,9 @@ impl FigImporter {
                     matches!(
                         str_of(record, "stackCounterAlignContent"),
                         None | Some("AUTO")
-                    ),
+                    ) || (mode != Flow::Grid
+                        && enum_str(record, "stackWrap") == Some("WRAP")
+                        && str_of(record, "stackCounterAlignContent") == Some("SPACE_BETWEEN")),
                 ),
                 (
                     "stackPadding",
@@ -4140,15 +4251,22 @@ impl FigImporter {
             if mode == Flow::Grid {
                 let gap = spacing(record, "gridColumnGap")?;
                 let line_gap = spacing(record, "gridRowGap")?;
-                if let Some((columns, fill_rows)) = classify_fig_grid_tracks(record)? {
-                    grid_fill_rows = fill_rows;
+                if let Some(parsed) = parse_fig_grid_tracks(record)? {
+                    grid_fixed_height = parsed.has_flex_row
+                        || (!parsed.grid_rows.is_empty()
+                            && parsed
+                                .grid_rows
+                                .iter()
+                                .all(|t| matches!(t, GridTrack::Fixed { .. })));
                     node.layout = Some(Box::new(Layout {
                         mode: Flow::Grid,
                         gap,
                         line_gap,
                         padding,
-                        columns,
-                        fill_rows: grid_fill_rows,
+                        columns: parsed.columns,
+                        fill_rows: parsed.fill_rows,
+                        grid_columns: parsed.grid_columns,
+                        grid_rows: parsed.grid_rows,
                         stacking_order: first_on_top.then_some(StackingOrder::FirstOnTop),
                         ..Layout::default()
                     }));
@@ -4176,6 +4294,9 @@ impl FigImporter {
                 if baseline {
                     untranslated.push("stackCounterAlignItems=BASELINE".into());
                 }
+                let align_content = (wrap
+                    && str_of(record, "stackCounterAlignContent") == Some("SPACE_BETWEEN"))
+                .then_some(Align::SpaceBetween);
                 let gap = spacing(record, "stackSpacing")?;
                 node.layout = Some(Box::new(Layout {
                     mode,
@@ -4186,6 +4307,7 @@ impl FigImporter {
                     wrap,
                     justify,
                     align,
+                    align_content,
                     stacking_order: first_on_top.then_some(StackingOrder::FirstOnTop),
                     ..Layout::default()
                 }));
@@ -4217,7 +4339,7 @@ impl FigImporter {
         if has_layout {
             if mode == Flow::Grid {
                 sizing.width = SizeMode::Fixed;
-                sizing.height = if grid_fill_rows {
+                sizing.height = if grid_fixed_height {
                     SizeMode::Fixed
                 } else {
                     SizeMode::Hug
@@ -4247,8 +4369,12 @@ impl FigImporter {
         }
         let parent_mode = parent.and_then(|p| enum_str(p, "stackMode"));
         let parent_has_layout = matches!(parent_mode, Some("HORIZONTAL") | Some("VERTICAL"));
-        let parent_is_grid = parent_mode == Some("GRID")
-            && parent.is_some_and(|p| matches!(classify_fig_grid_tracks(p), Ok(Some(_))));
+        let parent_grid_tracks = if parent_mode == Some("GRID") {
+            parent.and_then(|p| parse_fig_grid_tracks(p).ok().flatten())
+        } else {
+            None
+        };
+        let parent_is_grid = parent_grid_tracks.is_some();
         if (parent_has_layout || parent_is_grid) && record.get("stackPositioning").is_some() {
             sizing.absolute = match enum_str(record, "stackPositioning") {
                 Some("AUTO") => false,
@@ -4319,6 +4445,36 @@ impl FigImporter {
             if row_span != 1 {
                 sizing.row_span = row_span;
                 has_sizing = true;
+            }
+            if let Some(ref pg) = parent_grid_tracks {
+                let col_anchor = guid_pair_of(record.get("gridColumnAnchor"))
+                    .and_then(|gid| pg.col_ids.iter().position(|&id| id == gid).map(|i| i + 1))
+                    .or_else(|| {
+                        record
+                            .get("gridColumnAnchorIndex")
+                            .and_then(Value::as_u64)
+                            .and_then(|n| usize::try_from(n).ok())
+                            .map(|i| i + 1)
+                            .filter(|c| (1..=64).contains(c))
+                    });
+                if let Some(cs) = col_anchor {
+                    sizing.column_start = Some(cs);
+                    has_sizing = true;
+                }
+                let row_anchor = guid_pair_of(record.get("gridRowAnchor"))
+                    .and_then(|gid| pg.row_ids.iter().position(|&id| id == gid).map(|i| i + 1))
+                    .or_else(|| {
+                        record
+                            .get("gridRowAnchorIndex")
+                            .and_then(Value::as_u64)
+                            .and_then(|n| usize::try_from(n).ok())
+                            .map(|i| i + 1)
+                            .filter(|r| (1..=256).contains(r))
+                    });
+                if let Some(rs) = row_anchor {
+                    sizing.row_start = Some(rs);
+                    has_sizing = true;
+                }
             }
             let grid_align = |field: &str| -> Result<Align, Error> {
                 match enum_str(record, field) {
@@ -4891,6 +5047,44 @@ pub fn document_from_canvas(
                 .or_default()
                 .push(format!("booleanOperation={op:?}(empty)"));
             node.boolean_operation = None;
+        }
+        if let Some(op) = node.boolean_operation
+            && node.children.len() > 64
+        {
+            let field = if node.bindings.get("figBooleanStrokeOperands").map(String::as_str) == Some("true") {
+                "strokeGeometry"
+            } else {
+                "fillGeometry"
+            };
+            if let Some(items) = record
+                .get(field)
+                .and_then(Value::as_array)
+                .filter(|items| !items.is_empty() && items.iter().all(|item| item.get("styleID").and_then(Value::as_u64).unwrap_or(0) == 0))
+                && let Ok((fill, rule)) = importer.baked_geometry(items)
+                && let Ok(geometry) = crate::vector_geometry::VectorGeometry::from_paths(&fill, &fill, rule)
+            {
+                for cid in &node.children {
+                    if let Some(cnode) = nodes.get_mut(cid) {
+                        cnode.visible = false;
+                    }
+                }
+                let baked_id = format!("{id}:baked-boolean");
+                let mut baked = crate::facet::sample_node(&baked_id, "vector");
+                baked.name = "Baked boolean outline".into();
+                baked.width = node.width;
+                baked.height = node.height;
+                baked.fills = std::mem::take(&mut node.fills);
+                baked.strokes = std::mem::take(&mut node.strokes);
+                baked.vector_geometry = Some(geometry.into());
+                nodes.insert(baked_id.clone(), baked);
+                node.children.push(baked_id);
+                node.kind = "group".into();
+                node.boolean_operation = None;
+                untranslated_by_id
+                    .entry(id.clone())
+                    .or_default()
+                    .push(format!("booleanOperation={op:?}(>64 operands baked)"));
+            }
         }
         if node.boolean_operation.is_some() && (node.strokes.is_empty() || node.strokes.iter().all(|s| !s.paint.visible)) {
             let field = if node.bindings.get("figBooleanStrokeOperands").map(String::as_str) == Some("true") {
@@ -6133,6 +6327,16 @@ mod tests {
             let schema = test_schema(Vec::new());
             let canvas = canvas_with(&schema, &json!({"nodeChanges": changes}));
             import_canvas(&canvas)
+        }
+
+        #[test]
+        fn malformed_vector_payload_rejects_the_import() {
+            let mut changes = canvas_only();
+            let mut vector = base_change("VECTOR", 1, 2);
+            vector["vectorData"] = json!({"vectorNetworkBlob": 0});
+            changes.push(vector);
+            let result = document_from_canvas(&json!({"nodeChanges": changes}), BTreeMap::new(), vec![Vec::new()]);
+            assert!(matches!(result, Err(Error::Malformed(_))));
         }
 
         fn canvas_only() -> Vec<Value> {

@@ -2824,6 +2824,18 @@ mod wasm {
         interop::export_sketch(&document).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
+    /// Native `.fig` archive export from an authored Futureox document.
+    #[wasm_bindgen]
+    pub fn export_fig_json(json: &str, page_id: Option<String>) -> Result<Vec<u8>, JsValue> {
+        capacity::check_document_bytes(json.len()).map_err(|e| JsValue::from_str(&e))?;
+        let document: scene::Document = serde_json::from_str(json)
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        match page_id {
+            Some(id) => fig::export_fig_page(document, &id),
+            None => fig::export_fig(&document),
+        }.map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
     #[wasm_bindgen]
     pub fn import_pdf_json(bytes: &[u8]) -> Result<String, JsValue> {
         crate::pdf_import::import_pdf(bytes)

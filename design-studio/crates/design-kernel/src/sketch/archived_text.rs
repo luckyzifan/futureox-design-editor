@@ -86,7 +86,12 @@ impl<'a> Archive<'a> {
         }
         let object = value.as_dictionary()?;
         if matches!(self.class(object)?, "NSString" | "NSMutableString") {
-            return self.get(object.get("NS.string")?)?.as_string();
+            if let Some(s) = object.get("NS.string").and_then(|v| self.get(v))?.as_string() {
+                return Some(s);
+            }
+            if let Some(bytes) = object.get("NS.bytes").and_then(|v| self.data(v)) {
+                return std::str::from_utf8(bytes).ok();
+            }
         }
         None
     }
@@ -98,7 +103,12 @@ impl<'a> Archive<'a> {
         }
         let object = value.as_dictionary()?;
         if matches!(self.class(object)?, "NSData" | "NSMutableData") {
-            return self.get(object.get("NS.data")?)?.as_data();
+            if let Some(d) = object.get("NS.data").and_then(|v| self.get(v)).and_then(Plist::as_data) {
+                return Some(d);
+            }
+            if let Some(d) = object.get("NS.bytes").and_then(|v| self.get(v)).and_then(Plist::as_data) {
+                return Some(d);
+            }
         }
         None
     }
@@ -111,15 +121,30 @@ impl<'a> Archive<'a> {
         ) {
             return None;
         }
-        let keys = dictionary.get("NS.keys")?.as_array()?;
-        let values = dictionary.get("NS.objects")?.as_array()?;
-        if keys.len() != values.len() || keys.len() > 256 {
-            return None;
+        if let (Some(keys), Some(values)) = (
+            dictionary.get("NS.keys").and_then(Plist::as_array),
+            dictionary.get("NS.objects").and_then(Plist::as_array),
+        ) {
+            if keys.len() != values.len() || keys.len() > 256 {
+                return None;
+            }
+            return keys
+                .iter()
+                .zip(values)
+                .map(|(key, value)| Some((self.string(key)?, self.get(value)?)))
+                .collect();
         }
-        keys.iter()
-            .zip(values)
-            .map(|(key, value)| Some((self.string(key)?, self.get(value)?)))
-            .collect()
+        let mut out = Vec::new();
+        for i in 0..256 {
+            let k_name = format!("NS.key.{i}");
+            let v_name = format!("NS.object.{i}");
+            let Some(k) = dictionary.get(&k_name) else {
+                break;
+            };
+            let v = dictionary.get(&v_name)?;
+            out.push((self.string(k)?, self.get(v)?));
+        }
+        Some(out)
     }
 
     fn font(&self, value: &'a Plist) -> Option<Value> {
@@ -284,11 +309,22 @@ impl<'a> Archive<'a> {
     }
 
     fn ranges(&self, text: &str, sets: &'a Plist, info: &'a Plist) -> Option<(Vec<Value>, bool)> {
-        let sets = self.get(sets)?.as_dictionary()?;
-        if !matches!(self.class(sets)?, "NSArray" | "NSMutableArray") {
+        let sets_dict = self.get(sets)?.as_dictionary()?;
+        if !matches!(self.class(sets_dict)?, "NSArray" | "NSMutableArray") {
             return None;
         }
-        let sets = sets.get("NS.objects")?.as_array()?;
+        let sets: Vec<&'a Plist> = if let Some(arr) = sets_dict.get("NS.objects").and_then(Plist::as_array) {
+            arr.iter().collect()
+        } else {
+            let mut out = Vec::new();
+            for i in 0..=MAX_RUNS {
+                let Some(item) = sets_dict.get(&format!("NS.object.{i}")) else {
+                    break;
+                };
+                out.push(item);
+            }
+            out
+        };
         if sets.len() > MAX_RUNS {
             return None;
         }
@@ -313,7 +349,7 @@ impl<'a> Archive<'a> {
             }
             let slot = cached.get_mut(index)?;
             if slot.is_none() {
-                *slot = Some(self.attributes(sets.get(index)?)?);
+                *slot = Some(self.attributes(*sets.get(index)?)?);
             }
             let (attributes, partial) = slot.as_ref()?;
             unsupported |= partial;
@@ -346,6 +382,46 @@ fn number(value: &Plist) -> Option<f64> {
         .filter(|v| v.is_finite())
 }
 
+/// Decode an in-memory `NSAttributedString` / `NSTextStorage` object inside an
+/// already-opened Sketch `<v43` `NSKeyedArchiver` `$objects` table.
+pub(crate) fn decode_in_objects(objects: &[Plist], root: &Dictionary) -> Option<Value> {
+    let archive = Archive { objects };
+    if !matches!(
+        archive.class(root),
+        Some("NSAttributedString" | "NSMutableAttributedString" | "NSTextStorage")
+    ) {
+        return None;
+    }
+    let text = archive.string(root.get("NSString")?)?;
+    let (attributes, unsupported) = match (root.get("NSAttributes"), root.get("NSAttributeInfo")) {
+        (Some(sets), Some(info)) => archive.ranges(text, sets, info).unwrap_or((vec![], true)),
+        (Some(value), None) => {
+            let Some((attributes, partial)) = archive.attributes(value) else {
+                return Some(
+                    json!({"_class":"attributedString","string":text,"attributes":[],"unsupportedArchiveAttributes":true}),
+                );
+            };
+            let ranges = if text.is_empty() || attributes.is_empty() {
+                vec![]
+            } else {
+                vec![
+                    json!({"_class":"stringAttribute","location":0,"length":text.encode_utf16().count(),"attributes":attributes}),
+                ]
+            };
+            (ranges, partial)
+        }
+        (None, info) => (vec![], info.is_some()),
+    };
+    Some(json!({"_class":"attributedString","string":text,"attributes":attributes,"unsupportedArchiveAttributes":unsupported}))
+}
+
+/// Project an archived `NSDictionary` of AppKit text attributes onto Sketch's
+/// `textStyle.encodedAttributes` map.
+pub(crate) fn decode_style_attributes(objects: &[Plist], value: &Plist) -> Option<Map<String, Value>> {
+    let archive = Archive { objects };
+    archive.attributes(value).map(|(attrs, _)| attrs)
+}
+
 /// Return modern-shaped attributes for keyed text archives. Unknown layouts
 /// preserve the string and are diagnosed by callers.
 pub(crate) fn decode(encoded: &str) -> Result<Value, &'static str> {
@@ -354,12 +430,11 @@ pub(crate) fn decode(encoded: &str) -> Result<Value, &'static str> {
     if dictionary.get("$archiver").and_then(Plist::as_string) != Some("NSKeyedArchiver") {
         return Err(INVALID);
     }
-    let archive = Archive {
-        objects: dictionary
-            .get("$objects")
-            .and_then(Plist::as_array)
-            .ok_or(INVALID)?,
-    };
+    let objects = dictionary
+        .get("$objects")
+        .and_then(Plist::as_array)
+        .ok_or(INVALID)?;
+    let archive = Archive { objects };
     let top = dictionary
         .get("$top")
         .and_then(Plist::as_dictionary)
@@ -368,33 +443,5 @@ pub(crate) fn decode(encoded: &str) -> Result<Value, &'static str> {
         .get(top.get("root").ok_or(INVALID)?)
         .and_then(Plist::as_dictionary)
         .ok_or(INVALID)?;
-    if !matches!(
-        archive.class(root),
-        Some("NSAttributedString" | "NSMutableAttributedString")
-    ) {
-        return Err(INVALID);
-    }
-    let text = archive
-        .string(root.get("NSString").ok_or(INVALID)?)
-        .ok_or(INVALID)?;
-    let (attributes, unsupported) = match (root.get("NSAttributes"), root.get("NSAttributeInfo")) {
-        (Some(sets), Some(info)) => archive.ranges(text, sets, info).unwrap_or((vec![], true)),
-        (Some(value), None) => {
-            let Some((attributes, partial)) = archive.attributes(value) else {
-                return Ok(
-                    json!({"string":text,"attributes":[],"unsupportedArchiveAttributes":true}),
-                );
-            };
-            let ranges = if text.is_empty() || attributes.is_empty() {
-                vec![]
-            } else {
-                vec![
-                    json!({"location":0,"length":text.encode_utf16().count(),"attributes":attributes}),
-                ]
-            };
-            (ranges, partial)
-        }
-        (None, info) => (vec![], info.is_some()),
-    };
-    Ok(json!({"string":text,"attributes":attributes,"unsupportedArchiveAttributes":unsupported}))
+    decode_in_objects(objects, root).ok_or(INVALID)
 }
