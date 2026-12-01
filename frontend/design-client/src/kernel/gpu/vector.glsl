@@ -1057,6 +1057,18 @@ vec4 zoomBlurPixel(vec2 p){
 }
 vec2 sketchBlurStop(int index){vec4 pair=u[16+index/2];return index%2==0?pair.xy:pair.zw;}
 vec4 sketchBlurBox(vec2 p){
+ if(u[12].y==4.0){
+  vec4 bounds=u[1];vec2 axis=u[11].y<0.5?vec2(1.,0.):vec2(0.,1.);
+  vec4 sum=at(sourceA,p,bounds)*u[13].x;
+  for(int i=1;i<=int(u[13].y);i++){
+   vec2 l=p-axis*float(i),r=p+axis*float(i);
+   if(u[11].z>0.5){l=clamp(l,bounds.xy+0.5,bounds.xy+bounds.zw-0.5);r=clamp(r,bounds.xy+0.5,bounds.xy+bounds.zw-0.5);}
+   int k=i-1,slot=k<8?36+k:48+k;float w=u[slot/4][slot%4];
+   sum+=(at(sourceA,l,bounds)+at(sourceA,r,bounds))*w;
+  }
+  return sum;
+ }
+
  vec4 a=u[9],b=u[10],settings=u[11];
  vec2 q=p+vec2(settings.w,u[12].x);
  float x=fmaRN(a.x,q.x,fmaRN(a.y,q.y,a.z)),y=fmaRN(b.x,q.x,fmaRN(b.y,q.y,b.z));
@@ -1076,11 +1088,12 @@ vec4 sketchBlurBox(vec2 p){
   vec4 keep=at(sourceA,p,u[1]);
   float lo=u[13].x,hi=u[13].y;
   if(u[12].y<2.5){
-   if(sigma>lo&&sigma<=hi+1e-4){
-    float t=hi<=lo?1.:clamp((sigma-lo)/(hi-lo),0.,1.);
-    return mix(at(sourceB,p,u[2]),at(sourceC,p,u[3]),t);
-   }
-   return keep;
+   if(sigma<=lo)return keep;
+   vec4 upper=at(sourceB,p,u[2]);
+   if(sigma>=hi)return upper;
+   float lower=lo>0.?lo:hi*0.5;
+   float t=clamp(log2(sigma/lower)/log2(hi/lower),0.,1.);
+   return mix(keep,upper,t);
   }
   if(sigma<hi){
    float w=max((sigma-lo)/(hi-lo),0.);
@@ -1327,7 +1340,7 @@ vec4 shade(vec2 p){
   if(mode==23)return meanFourRN(at(sourceA,p,u[1]),at(sourceB,p,u[2]),at(sourceC,p,u[3]),at(sourceD,p,u[1]));
   if(mode==26)return meanFourRN(smp(sourceA,p,u[1]),smp(sourceB,p,u[2]),smp(sourceC,p,u[3]),smp(sourceD,p,u[1]));
   if(mode==24){vec2 q=(p-u[9].xy)/u[9].z-.5;vec4 sum=vec4(0);sum=resolveFour(sum,sourceA,q,u[1]);sum=resolveFour(sum,sourceB,q,u[2]);sum=resolveFour(sum,sourceC,q,u[3]);return resolveFour(sum,sourceD,q,u[1]);}
-  if(mode==25){float opacity=u[4].z;if(u[4].w>.5)opacity=mulRN(opacity,at(sourceC,p,u[3]).a);vec4 src=mulRN4(a,vec4(opacity)),dst=smp(sourceB,p,u[2]);float coverage=mulRN(at(sourceD,p,u[47]).a,opacity);float extra=max(0.,addRN(coverage,-src.a));return addRN4(over(dst,src,int(u[4].y)),-mulRN4(dst,vec4(extra)));}
+  if(mode==25){float opacity=u[4].z;if(u[4].w>.5)opacity=mulRN(opacity,at(sourceC,p,u[3]).a);vec4 src=mulRN4(a,vec4(opacity)),dst=smp(sourceB,p,u[2]);float coverage=mulRN(at(sourceD,p,u[47]).a,opacity);float extra=max(0.,addRN(coverage,-src.a));vec4 value=addRN4(over(dst,src,int(u[4].y)),-mulRN4(dst,vec4(extra)));if(dst.a==1.&&u[9].a==1.)return addRN4(value,mulRN4(u[9],vec4(extra)));return value;}
   if(mode==22){vec2 axis=u[9].y<.5?vec2(1,0):vec2(0,1);return rationalBlur(p,axis);}
   if(mode==21){vec2 q=(p-u[9].xy)/u[9].z-.5;return (at(sourceA,q,u[1])+at(sourceA,q+vec2(1,0),u[1])+at(sourceA,q+vec2(0,1),u[1])+at(sourceA,q+vec2(1,1),u[1]))*.25;}
   if(mode==27)return smp(sourceA,clamp(p,u[1].xy+.5,u[1].xy+u[1].zw-.5),u[1]);
@@ -1347,7 +1360,7 @@ vec4 shade(vec2 p){
  if(mode==27){return roundEven(smpBytes(sourceA,clamp(p,u[1].xy+.5,u[1].xy+u[1].zw-.5),u[1]))/255.;}
  if(mode==29){uvec4 dst=uvec4(roundEven(smp(sourceB,p,u[2])*255.)),src=uvec4(roundEven(a*255.));float opacity=u[4].z;if(u[4].w>.5)opacity*=at(sourceC,p,u[3]).a;uint weight=uint(roundEven(clamp(opacity,0.,1.)*65535.)),denominator=16711425u;uvec4 numerator=dst*(denominator-src.a*weight)+src*(255u*weight),q=numerator/denominator,rem=numerator-q*denominator;return vec4(q+uvec4(greaterThan(rem*2u,uvec4(denominator))))/255.;}
  if(mode==28){vec4 dst=smp(sourceB,p,u[2]);if(any(lessThan(p,u[1].xy))||any(greaterThanEqual(p,u[1].xy+u[1].zw))){return dst;}float opacity=u[4].z;if(u[4].w>.5)opacity*=at(sourceC,p,u[3]).a;if(u[4].y>.5)return roundEven(roundEven(dst*255.)*(1.-opacity)+roundEven(a*255.)*opacity)/255.;return dst*(1.-opacity)+a*opacity;}
- if(mode==25){float opacity=u[4].z;if(u[4].w>.5)opacity*=at(sourceC,p,u[3]).a;vec4 src=a*opacity,dst=smp(sourceB,p,u[2]);float coverage=at(sourceD,p,u[47]).a*opacity;return roundEven(clamp(over(dst,src,int(u[4].y))-dst*max(0.,coverage-src.a),0.,1.)*255.)/255.;}
+ if(mode==25){float opacity=u[4].z;if(u[4].w>.5)opacity*=at(sourceC,p,u[3]).a;vec4 src=a*opacity,dst=smp(sourceB,p,u[2]);float coverage=at(sourceD,p,u[47]).a*opacity;float extra=max(0.,coverage-src.a);vec4 base=dst.a==1.&&u[9].a==1.?u[9]:vec4(0.);return roundEven(clamp(over(dst,src,int(u[4].y))-(dst-base)*extra,0.,1.)*255.)/255.;}
  if(BYTE_SURFACE&&mode==24){vec2 q=(p-u[9].xy)/u[9].z-.5;return figmaSpatialResolve(q);}
  if(mode==23){vec4 total=roundEven(at(sourceA,p,u[1])*255.)+roundEven(at(sourceB,p,u[2])*255.)+roundEven(at(sourceC,p,u[3])*255.)+roundEven(at(sourceD,p,u[1])*255.);return floor((total+2.)*.25)/255.;}
  if(mode==21){vec2 q=(p-u[9].xy)/u[9].z-.5;

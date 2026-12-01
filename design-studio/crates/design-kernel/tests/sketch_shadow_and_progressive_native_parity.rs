@@ -976,17 +976,16 @@ fn gpu_radial_plate_schedule_triggers_only_for_steep_radial_ramps() {
         sketch_shadow_optics::gpu_radial_plate_schedule(&rad_field, 12.73, true, true)
             .expect("steep elliptical radial ramp must schedule constant-radius plates");
     assert_eq!(levels[0], 0.0);
-    assert!((levels.last().copied().unwrap() - 12.73).abs() < 1e-3);
+    assert!((levels.last().copied().unwrap() * std::f32::consts::SQRT_2 - 24.).abs() < 1e-4);
     assert!(levels.len() >= 4, "levels={levels:?}");
-    assert!(sharp[1] > sharp[0] && sharp[0] > 0.7);
+    assert_eq!(sharp, [0., 0.], "the first octave already includes the sharp image");
 
     let lin_node = report.document.nodes.values().find(|n| n.name == "LensLin").unwrap();
     let lin_ramp = lin_node.effects[0].gradient_blur.as_ref().unwrap();
     let lin_field =
         sketch_progressive_blur::uniforms(lin_ramp, lin_node.transform, rect.expand(1)).unwrap();
-    assert!(
-        sketch_shadow_optics::gpu_radial_plate_schedule(&lin_field, 12.73, true, true).is_none()
-    );
+    let (linear_levels, _) = sketch_shadow_optics::gpu_radial_plate_schedule(&lin_field, 12.73, true, true).unwrap();
+    assert_eq!(linear_levels, levels, "the optical pyramid also applies to linear masks");
 }
 
 #[test]

@@ -1575,6 +1575,7 @@ impl Compositor<'_, '_, '_> {
         let b = blend(&n.blend)?;
         self.frame.run(25., dst.rect, &[src, dst, clip.unwrap_or(coverage), coverage], |u| {
             u[16..20].copy_from_slice(&[25., b, n.opacity as f32, f32::from(clip.is_some())]);
+            if let Some(base) = n.sketch_backdrop_base { u[36..40].copy_from_slice(&base); }
             u[188..192].copy_from_slice(&[
                 coverage.rect.x as f32, coverage.rect.y as f32,
                 coverage.rect.w as f32, coverage.rect.h as f32,
@@ -2837,7 +2838,7 @@ impl Compositor<'_, '_, '_> {
         let axis_aligned_backdrop = clamp_edges && node.matrix.0[1] == 0. && node.matrix.0[2] == 0.;
         let preserves_sharp = axis_aligned_backdrop || !clamp_edges && node.sharp_linear_layer &&
             futureox_design_kernel::sketch_progressive_blur::layer_edges_on_pixels(node.size, node.matrix);
-        if let Some((levels, [sharp_start, sharp_end])) =
+        if let Some((levels, _)) =
             futureox_design_kernel::sketch_shadow_optics::gpu_radial_plate_schedule(
                 &field,
                 sigma as f32,
@@ -2846,24 +2847,29 @@ impl Compositor<'_, '_, '_> {
             )
         {
             let mut accum = input;
-            let mut prev = input;
             let mut prev_sigma = 0f32;
             for &level in levels.iter().skip(1) {
-                let plate_boxes = if level >= 4. { 4 } else { 3 };
+                let kernel = futureox_design_kernel::sketch_progressive_blur::plate_filter(level, clamp_edges);
+                let weights = &kernel[2..];
+                let axes = if weights.is_empty() { 2 * kernel[1] as usize } else { 2 };
                 let mut current = input;
-                for pass in 0..2 * plate_boxes {
+                for pass in 0..axes {
                     let next = self.frame.run(64., input.rect, &[current], |u| {
                         u[36..44].copy_from_slice(&[0., 0., 0., 1., 0., 0., 0., 1.]);
-                        u[44..50].copy_from_slice(&[
-                            level,
-                            (pass % 2) as f32,
-                            f32::from(clamp_edges),
-                            0.,
-                            0.,
-                            0.,
-                        ]);
-                        u[51] = (pass / 2) as f32;
-                        u[64..66].copy_from_slice(&[0., 1.]);
+                        u[44..50].copy_from_slice(&[kernel[0], (pass % 2) as f32, f32::from(clamp_edges), 0., 0., 0.]);
+                        if weights.is_empty() {
+                            u[51] = ((pass / 2) % 4) as f32;
+                            u[64..66].copy_from_slice(&[0., 1.]);
+                        } else {
+                            u[49] = 4.;
+                            u[52] = weights[0];
+                            u[53] = (weights.len() - 1) as f32;
+                            // u[240..] contains the frame flags. These two
+                            // ranges carry all 192 positive taps without overlap.
+                            let head = (weights.len() - 1).min(8);
+                            u[36..36 + head].copy_from_slice(&weights[1..1 + head]);
+                            u[56..55 + weights.len() - head].copy_from_slice(&weights[1 + head..]);
+                        }
                     });
                     if current.id != input.id {
                         self.frame.release(&[current]);
@@ -2871,12 +2877,12 @@ impl Compositor<'_, '_, '_> {
                     current = match next {
                         Ok(s) => s,
                         Err(e) => {
-                            self.release_except([accum, prev], &[input]);
+                            self.release_except([accum], &[input]);
                             return Err(e);
                         }
                     };
                 }
-                let blended = self.frame.run(64., input.rect, &[accum, prev, current], |u| {
+                let blended = self.frame.run(64., input.rect, &[accum, current], |u| {
                     u[36..44].copy_from_slice(&field[..8]);
                     u[44..50].copy_from_slice(&[
                         sigma as f32,
@@ -2889,36 +2895,9 @@ impl Compositor<'_, '_, '_> {
                     u[52..54].copy_from_slice(&[prev_sigma, level]);
                     u[64..64 + field.len() - 8].copy_from_slice(&field[8..]);
                 });
-                self.release_except([accum, prev], &[input, current]);
-                accum = match blended {
-                    Ok(s) => s,
-                    Err(e) => {
-                        self.release_except([current], &[input]);
-                        return Err(e);
-                    }
-                };
-                prev = current;
+                self.release_except([accum, current], &[input]);
+                accum = blended?;
                 prev_sigma = level;
-            }
-            self.release_except([prev], &[input, accum]);
-            if sharp_end > sharp_start {
-                let sharpened = self.frame.run(64., input.rect, &[accum, input], |u| {
-                    u[36..44].copy_from_slice(&field[..8]);
-                    u[44..50].copy_from_slice(&[
-                        sigma as f32,
-                        0.,
-                        f32::from(clamp_edges),
-                        origin[0] as f32,
-                        origin[1] as f32,
-                        3.,
-                    ]);
-                    u[52..54].copy_from_slice(&[sharp_start, sharp_end]);
-                    u[64..64 + field.len() - 8].copy_from_slice(&field[8..]);
-                });
-                if accum.id != input.id {
-                    self.frame.release(&[accum]);
-                }
-                accum = sharpened?;
             }
             return Ok(accum);
         }

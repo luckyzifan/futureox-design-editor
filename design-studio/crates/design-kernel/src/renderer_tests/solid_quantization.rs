@@ -56,6 +56,7 @@ impl Fixture {
             crate::fidelity::RasterProfile::Analytic
         };
         Painter {
+            parents: None,
             concealed_glass: &self.concealed_glass,
             doc: &self.doc,
             prepared: &self.prepared,

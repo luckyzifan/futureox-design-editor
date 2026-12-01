@@ -1,5 +1,4 @@
-//! Native Sketch shadow spread geometry and steep radial progressive blur GPU
-//! plate scheduling.
+//! Native Sketch shadow spread geometry and progressive blur GPU scheduling.
 //!
 //! 1. **Analytical rectangle/rounded-rectangle shadow spread**:
 //!    Separable screen-aligned morphology (`morphology_alpha` / GPU mode 5)
@@ -13,23 +12,18 @@
 //!    `d = -spread` for inner shadows), keeping sharp corners sharp (`r_i == 0`
 //!    stays `0`) and offsetting nonzero corner radii to `(r_i + d).max(0)`.
 //!
-//! 2. **Steep radial progressive blur GPU plate schedule**:
-//!    Computes the intrinsic radial sigma slope and constant-radius plate
-//!    levels from compiled progressive-blur uniforms so hardware GPU backends
-//!    (`design-gpu`) execute the same multi-plate gather as the CPU kernel
-//!    without duplicating slope/level logic across crates.
+//! 2. **Progressive blur scheduling**: native and WebGPU consume the shared
+//!    optical plate levels, including the sharp source and fractional octave.
 
 use crate::{
     blend::{Pixel, Surface},
     effects::{self, BlurFilter},
-    math::{Point, Transform},
+    math::Transform,
     path::{Contour, Path},
     raster::{Coverage, RasterWorkspace},
     scene::{Document, Effect, Node},
 };
 
-const SHARP_BACKDROP_SIGMA: f32 = 0.7 * std::f32::consts::SQRT_2 * 0.75;
-const FULL_BACKDROP_SIGMA: f32 = 1.5 * std::f32::consts::SQRT_2 * 0.75;
 
 /// Deterministic scene key for precompiled GPU shadow-spread paths. Two shadows
 /// on the same node with the same kind and spread share one compiled `GpuPath`.
@@ -434,79 +428,18 @@ pub(crate) fn single_plane_spread_shadow(
     effects::color_shadow_linear_owned_impl(basis, blurred, painted, dx, dy, inner, true).map(Some)
 }
 
-/// Schedule constant-radius Gaussian plates for steep radial progressive blurs
-/// on GPU (`design-gpu`). `field` is the uniform slice returned by
-/// `sketch_progressive_blur::uniforms`:
-/// `[along.x, along.y, along.z, radial, across.x, across.y, across.z, stop_count, s0_pos, s0_str, ...]`.
+/// Native Sketch progressive masks select the same stationary blur levels
+/// for linear, radial and elliptical fields. The legacy function name and
+/// four arguments are kept for the existing WASM entry point.
 pub fn gpu_radial_plate_schedule(
-    field: &[f32],
-    sigma: f32,
-    clamp_edges: bool,
-    preserves_sharp: bool,
+    field: &[f32], sigma: f32, clamp_edges: bool, _preserves_sharp: bool,
 ) -> Option<(Vec<f32>, [f32; 2])> {
-    if field.len() < 12 || field[3] <= 0.5 || !(sigma.is_finite() && sigma > 0.) {
+    if field.len() < 12 || !(sigma.is_finite() && (0. ..=512.).contains(&sigma)) {
         return None;
     }
-    let stop_count = field[7] as usize;
-    if stop_count < 2 || field.len() < 8 + stop_count * 2 {
-        return None;
-    }
-    let mut strongest = 0f32;
-    let mut max_stop_slope = 0f32;
-    for i in 0..stop_count {
-        let pos = field[8 + i * 2];
-        let val = field[8 + i * 2 + 1];
-        strongest = strongest.max(val);
-        if i > 0 {
-            let prev_pos = field[8 + (i - 1) * 2];
-            let prev_val = field[8 + (i - 1) * 2 + 1];
-            let span = pos - prev_pos;
-            if span > 1e-6 {
-                max_stop_slope = max_stop_slope.max(((val - prev_val) / span).abs());
-            }
-        }
-    }
-    let sigma_max = sigma * strongest;
-    if sigma_max < 4. || max_stop_slope == 0. {
-        return None;
-    }
-    let [a0, a1] = [f64::from(field[0]), f64::from(field[1])];
-    let [b0, b1] = [f64::from(field[4]), f64::from(field[5])];
-    let s1 = a0 * a0 + a1 * a1 + b0 * b0 + b1 * b1;
-    let det = a0 * b1 - a1 * b0;
-    let disc = (s1 * s1 - 4. * det * det).max(0.).sqrt();
-    let max_singular = (0.5 * (s1 + disc)).sqrt() as f32;
-    let intrinsic_slope = sigma * max_stop_slope * max_singular;
-    if !(intrinsic_slope > 0.35) {
-        return None;
-    }
-    let mut levels = vec![0.];
-    if sigma_max < 2. {
-        levels.push(sigma_max);
-    } else {
-        let mut value = 2f32;
-        loop {
-            if value >= sigma_max - 1e-3 {
-                break;
-            }
-            levels.push(value);
-            let next = value * 2.;
-            if next >= sigma_max - 1e-3 {
-                break;
-            }
-            value = next;
-        }
-        levels.push(sigma_max);
-    }
-    let sharp = if preserves_sharp {
-        if clamp_edges {
-            [SHARP_BACKDROP_SIGMA, FULL_BACKDROP_SIGMA]
-        } else {
-            [0.7, 1.5]
-        }
-    } else {
-        [0., 0.]
-    };
-    let _ = Point::default();
-    Some((levels, sharp))
+    let count = field[7] as usize;
+    if !(2..=32).contains(&count) || field.len() < 8 + 2 * count { return None; }
+    let strongest = field[8..8 + 2 * count].chunks_exact(2).map(|s| s[1]).fold(0., f32::max);
+    let levels = crate::sketch_progressive_blur::plate_sigmas(sigma * strongest, clamp_edges);
+    Some((levels, [0.; 2]))
 }

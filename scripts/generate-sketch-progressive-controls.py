@@ -107,6 +107,43 @@ def cases():
     yield scene("uniform-control", "backdrop", 16, PEAK, ellipse=.65, mode="uniform")
 
 
+def calibration_cases():
+    """Native step responses and equivalent authored stop-coordinate controls."""
+    for kind in ("layer", "backdrop"):
+        for radius, strength in [(3, 1), (4, 1), (6, 1), (12, 0.5), (12, 1)]:
+            name = f"step-{kind}-r{radius}-s{strength}"
+            board = scene(name, kind, radius, [(0, strength), (1, strength)], opacity=.05)
+            board["frame"].update(width=384, height=192)
+            sharp = [rectangle("black", 0, 0, 192, 192, (0, 0, 0, 1)),
+                     rectangle("white", 192, 0, 192, 192, (1, 1, 1, 1))]
+            effect = board["layers"][-1]
+            effect["frame"].update(x=0, y=0, width=384, height=192)
+            if kind == "layer":
+                effect["layers"] = sharp
+                board["layers"] = [effect]
+            else:
+                board["layers"] = [*sharp, effect]
+            yield board
+
+    for mode in ("progressive", "clear"):
+        board = scene(f"small-{mode}", "backdrop", 1.2, [(0,.5),(1,.5)], opacity=.1, mode=mode)
+        board["frame"].update(width=96, height=64)
+        lens = board["layers"][-1]
+        lens["frame"].update(x=16, y=16, width=64, height=32)
+        board["layers"] = [rectangle("black", 0, 0, 96, 64, (0,0,0,1)),
+                           rectangle("white", 48, 0, 48, 64, (1,1,1,1)), lens]
+        yield board
+
+    for shape, ellipse in [("linear", 0), ("radial", .55)]:
+        for count, stops in [(2, [(.2,.03),(.8,.35)]), (3, [(.2,.03),(.5,1),(.8,.35)])]:
+            for canonical in (False, True):
+                start, end = ((.27,.49),(.63,.61)) if canonical else ((.15,.45),(.75,.65))
+                placed = [(0,stops[0][1]), *stops, (1,stops[-1][1])] if canonical else stops
+                name = f"stops-{shape}-{count}-{'canonical' if canonical else 'authored'}"
+                yield scene(name, "layer", 12, placed, ellipse=ellipse,
+                            start="{%s, %s}" % start, end="{%s, %s}" % end)
+
+
 def write_archive(board, directory):
     page = layer("page", "page", 0, 0, 0, 0)
     page["layers"] = [board]
@@ -137,7 +174,10 @@ def write_archive(board, directory):
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("new_directory", type=Path)
-    output = cli.parse_args().new_directory
+    cli.add_argument("--calibration", action="store_true",
+                     help="Generate independent step and equivalent stop-placement controls.")
+    args = cli.parse_args()
+    output = args.new_directory
     output.mkdir()
-    for board in cases():
+    for board in calibration_cases() if args.calibration else cases():
         write_archive(board, output)

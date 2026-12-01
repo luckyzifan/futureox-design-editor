@@ -68,14 +68,26 @@ fn sketch_progressive_backdrop_preserves_small_edges_at_device_scale() {
         })).unwrap();
         engine.render(&options).unwrap()
     };
-    let progressive = draw(&document, 1);
-    let progressive_2x = draw(&document, 2);
+    // Independent Sketch 2026.3.1 (234013) exports of this exact 96×64
+    // step retain a narrow transition at 1× and widen it at 2×. The clear
+    // control remains [26, 255] at the edge on both scales.
+    let expected = [[27u8,29,34,47,234,247,252,254], [35,45,67,111,170,214,236,246]];
+    for (i, scale) in [1u32,2].into_iter().enumerate() {
+        let progressive = draw(&document, scale);
+        let width = 96 * scale;
+        for (dx, target) in expected[i].iter().enumerate() {
+            let x = 48 * scale - 4 + dx as u32;
+            let index = (32 * scale * width + x) as usize * 4;
+            assert!(progressive[index].abs_diff(*target) <= 8,
+                "{scale}x x={x}: {} vs Sketch {target}", progressive[index]);
+        }
+    }
     document["nodes"]["lens"]["effects"][0]["visible"] = json!(false);
-    assert_eq!(progressive, draw(&document, 1));
-    let sharp_2x = draw(&document, 2);
-    let edge = (64 * 192 + 95) * 4;
-    assert!(progressive_2x[edge] > sharp_2x[edge]);
-    assert!(progressive_2x[edge + 4] < sharp_2x[edge + 4]);
+    for scale in [1u32,2] {
+        let sharp = draw(&document, scale);
+        let edge = (32 * scale * (96 * scale) + 48 * scale - 1) as usize * 4;
+        assert_eq!([sharp[edge], sharp[edge+4]], [26,255]);
+    }
 }
 
 #[test]

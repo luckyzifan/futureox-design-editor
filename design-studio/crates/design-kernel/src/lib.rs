@@ -3123,7 +3123,12 @@ mod wasm {
             .map_err(|error| JsValue::from_str(&error))
     }
 
-    /// Schedule constant-radius Gaussian plates for steep radial progressive
+    #[wasm_bindgen]
+    pub fn sketch_blur_plate_filter(level: f32, backdrop: bool) -> Vec<f32> {
+        sketch_progressive_blur::plate_filter(level, backdrop)
+    }
+
+    /// Schedule fixed optical plates for Sketch progressive
     /// blurs on WebGPU (`[sharp_start, sharp_end, 0.0, ...levels]`), or an
     /// empty vector when single-chain box passes suffice.
     #[wasm_bindgen]
