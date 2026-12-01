@@ -291,6 +291,7 @@ node frontend/design-desktop/scripts/release-component-inventory.mjs \
 包内 `freetype` 0.7.1 的 `COPYRIGHT` 是 `ec82b96487e9e778ee610c7ab245162464782cfa1f555c2299333f8dbe5c036a`，与 crate 压缩包里的文件一致。八个 macOS crate 的 `LICENSE.md` 都在包内 notice 目录，SHA-256 是 `7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54`。它们仍没有链进这个 Linux 二进制。这个目录仍然不是正式发布验收。
 
 ## 核对已发布的三平台组件与补充 NOTICE
+
 `release-component-inventory.mjs` 从实际 JS/CSS 输出引用的包内 source map 读取生成代码覆盖的源码，只把出现映射段的 npm 包列入对应 bundle。仅提供 WASM 的依赖使用实际载荷的 SHA-256 与锁定来源相认。组件行的 `packagePath` 和 `sha256` 指向分发载体，`notices` 保存许可文本的位置及哈希。源码静态查询使用项目 Vite 的 TSX 解析器；审计端没有安装解析器时，`importBasis` 标记仅有 manifest 声明。
 
 历史发布的安装器可以另外生成补充目录。在独立工作树检出 `release-verification.json` 记录的源提交，按锁文件安装前端依赖并准备 Rust 元数据。把官方安装器、发布记录和已解包的三个应用放入各自目录，执行以下命令。
