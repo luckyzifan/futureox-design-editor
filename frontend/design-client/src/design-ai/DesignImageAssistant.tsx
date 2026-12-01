@@ -12,7 +12,7 @@ export function designAiAnchor(editor: Editor) {
 
 export function DesignImageAssistant({ editor, bridge }: { editor: Editor; bridge?: DesignAiBridge }) {
   const { locale, tr } = useProfessionalDialogText()
-  useSyncExternalStore(editor.subscribe, () => editor.state)
+  useSyncExternalStore(editor.subscribe, editor.panelSnapshot ?? (() => editor.state))
   const [configured, setConfigured] = useState(false), [key, setKey] = useState(''), [savingKey, setSavingKey] = useState(false)
   const [mode, setMode] = useState<'generate' | 'decompose' | 'edit'>('generate')
   const [model, setModel] = useState<DesignAiModel>('pro'), [size, setSize] = useState<'1K' | '1.5K' | '2K'>('2K')

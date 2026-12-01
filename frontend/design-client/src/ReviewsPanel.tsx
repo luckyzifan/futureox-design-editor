@@ -11,7 +11,7 @@ export function reviewPoint(editor: Editor, review: LocalReview): Point {
 }
 export function ReviewsPanel({ editor }: { editor: Editor }) {
   const { tr } = useProfessionalDialogText()
-  const s = useSyncExternalStore(editor.subscribe, editor.snapshot),
+  const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot ?? editor.snapshot),
     [text, setText] = useState(''),
     [resolved, setResolved] = useState(false)
   const dirty = useRef(''),

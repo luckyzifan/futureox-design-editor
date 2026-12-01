@@ -1,5 +1,5 @@
 import { utilityAction, CanvasAction, ActionReason, type UtilityAction } from './canvas-utility-action'
-import {useEffect,useMemo,useRef,useState} from 'react'
+import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { unionBounds, type SceneEntry } from './geometry'
 import { useInterfacePreferences } from './interface-preference'
 import type {Editor} from './engine'
@@ -10,19 +10,21 @@ import {smartSelection,smartSelectionForLayer,smartSpacing,smartReorder,type Sma
 
 const gapHandleSize = 12
 
-export function CanvasSmartSelection({editor,view,size,entries,visible}:{editor:Editor;view:CanvasCamera;size:CanvasSize;entries?:readonly SceneEntry[];visible:boolean}){
+function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Editor;view:CanvasCamera;size:CanvasSize;entries?:readonly SceneEntry[];visible:boolean}){
   const { uiMode } = useInterfacePreferences()
+  const readPanel = editor.panelSnapshot ?? (() => editor.state)
+  const panel = useSyncExternalStore(editor.subscribe, readPanel, readPanel)
   const host=useRef<HTMLDivElement>(null),[marked,setMarked]=useState<string[]>([]),[label,setLabel]=useState<{point:Point;text:string}|null>(null)
   const active=useRef<{action:UtilityAction;pointer:number;session:number;page:string;doc:DesignDocument;model:SmartSelection;view:CanvasCamera;start:Point;axis?:'x'|'y';marked:string[];moved:boolean}|null>(null)
-  const selectionKey=editor.state.selection.join('\n'),page=editor.state.page,session=editor.sessionGeneration
+  const selectionKey=panel.selection.join('\n'),page=panel.page,session=editor.sessionGeneration
   const cancel=()=>{const a=active.current;active.current=null;setLabel(null);if(a?.session===editor.sessionGeneration&&a.page===editor.state.page)editor.cancel();a?.action.cancel()}
-  useEffect(()=>{cancel();setMarked([])},[session,page,selectionKey,editor.state.tool])
+  useEffect(()=>{cancel();setMarked([])},[session,page,selectionKey,panel.tool])
   useEffect(()=>{
     const key=(e:KeyboardEvent)=>{if(e.key==='Escape'&&active.current){e.preventDefault();e.stopImmediatePropagation();cancel()}}
     window.addEventListener('keydown',key,true);window.addEventListener('blur',cancel)
     return()=>{window.removeEventListener('keydown',key,true);window.removeEventListener('blur',cancel)}
   },[editor])
-  const {doc,selection} = editor.state
+  const {doc,selection} = panel
   const selectionModel = useMemo(() => {
     if (selection.length > 1) {
       const candidate = smartSelection(doc, page, editor.topSelection(), entries, uiMode === 'sketch')
@@ -32,7 +34,7 @@ export function CanvasSmartSelection({editor,view,size,entries,visible}:{editor:
       ? smartSelectionForLayer(doc, page, selection[0], entries) : null
   }, [editor, doc, page, selection, entries, uiMode])
   const model = selectionModel || active.current?.model
-  if(!model||editor.state.tool!=='select')return null
+  if(!model||panel.tool!=='select')return null
   if (uiMode === 'sketch' && !active.current) {
     const { width, height } = unionBounds(model.ids.map(id => model.boxes[id]))
     if (Math.max(width, height) * view.zoom < gapHandleSize) return null
@@ -80,3 +82,13 @@ export function CanvasSmartSelection({editor,view,size,entries,visible}:{editor:
     </svg>
   </div>
 }
+export const CanvasSmartSelection = memo(CanvasSmartSelectionImpl, (prev, next) =>
+  prev.editor === next.editor &&
+  prev.entries === next.entries &&
+  prev.visible === next.visible &&
+  prev.view.x === next.view.x &&
+  prev.view.y === next.view.y &&
+  prev.view.zoom === next.view.zoom &&
+  prev.size.width === next.size.width &&
+  prev.size.height === next.size.height
+)

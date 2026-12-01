@@ -1,5 +1,5 @@
 import { utilityAction, CanvasAction, ActionReason, ActionSource, type UtilityAction } from './canvas-utility-action'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import type { Editor } from './engine'
 import type { SceneEntry } from './geometry'
 import { unionBounds } from './geometry'
@@ -7,7 +7,7 @@ import type { CanvasCamera, CanvasSize } from './canvas-camera'
 import { canvasScrollAxis, scrollbarCamera } from './canvas-scrollbars'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 
-export function CanvasScrollbars({ editor, entries, view, size, onPanGestureChange, contentBounds }: { editor: Editor; entries: readonly SceneEntry[]; view: CanvasCamera; size: CanvasSize; onPanGestureChange?: (active: boolean) => void;contentBounds?:import('./model').Bounds }) {
+function CanvasScrollbarsImpl({ editor, entries, view, size, onPanGestureChange, contentBounds }: { editor: Editor; entries: readonly SceneEntry[]; view: CanvasCamera; size: CanvasSize; onPanGestureChange?: (active: boolean) => void;contentBounds?:import('./model').Bounds }) {
   const { tr } = useProfessionalDialogText()
   const bounds = useMemo(() => contentBounds??unionBounds(entries.filter(e => e.depth === 0).map(e => e.bounds)), [entries,contentBounds])
   const drag = useRef<{ action: UtilityAction; pointer: number; key: 'x' | 'y'; start: number; axis: ReturnType<typeof canvasScrollAxis>; view: CanvasCamera; session: number; page: string } | null>(null)
@@ -91,3 +91,14 @@ export function CanvasScrollbars({ editor, entries, view, size, onPanGestureChan
     })}
   </div>
 }
+export const CanvasScrollbars = memo(CanvasScrollbarsImpl, (prev, next) =>
+  prev.editor === next.editor &&
+  prev.entries === next.entries &&
+  prev.contentBounds === next.contentBounds &&
+  prev.onPanGestureChange === next.onPanGestureChange &&
+  prev.view.x === next.view.x &&
+  prev.view.y === next.view.y &&
+  prev.view.zoom === next.view.zoom &&
+  prev.size.width === next.size.width &&
+  prev.size.height === next.size.height
+)

@@ -634,32 +634,15 @@ export function KernelSurface(props: SurfaceProps) {
   const contract = useMemo(() => ({}), [props.document, props.pageId, props.width, props.height,
     props.grid, props.checkerboard, props.pixelPreview, props.rasterProfile, props.presentationEpoch,
     props.animation, backend, target, dpr, displayCapability])
-  const [navigation, setNavigation] = useState({ contract, view: props.view })
-  const renderView = navigation.contract === contract ? navigation.view : props.view
-  const failedNavigation = useRef<{ contract: object; view: SurfaceProps['view'] } | null>(null)
+  const renderView = props.view
   const [failedPresentation, setFailedPresentation] = useState<{ contract: object; view: SurfaceProps['view'] } | null>(null)
   const latest = useRef({ props, backend, fallback, dpr, target, displayCapability, contract, renderView })
   latest.current = { props, backend, fallback, dpr, target, displayCapability, contract, renderView }
-  const advanceCamera = useCallback(() => {
-    const { contract, props } = latest.current
-    setNavigation(old => old.contract === contract && old.view.x === props.view.x &&
-      old.view.y === props.view.y && old.view.zoom === props.view.zoom ? old : { contract, view: props.view })
-  }, [])
   const onRenderFailure = useCallback(() => {
     const current = latest.current
-    failedNavigation.current = { contract: current.contract, view: current.renderView }
-    setFailedPresentation(failedNavigation.current)
+    setFailedPresentation({ contract: current.contract, view: current.renderView })
     current.props.onRenderFailure?.()
-    advanceCamera()
-  }, [advanceCamera])
-  useLayoutEffect(() => {
-    const rendered = { ...props, view: renderView, epoch: props.presentationEpoch || 0,
-      pixelRatio: dpr, displayCapability }
-    if (renderView.x !== props.view.x || renderView.y !== props.view.y || renderView.zoom !== props.view.zoom ||
-        navigation.contract !== contract || presentationMatches(presented?.frame || null, rendered) ||
-        (failedNavigation.current?.contract === contract && failedNavigation.current.view === renderView))
-      advanceCamera()
-  }, [props.view, contract, navigation.contract, presented, renderView, advanceCamera])
+  }, [])
   const onFallback = useCallback((reason: string) => {
     const current = latest.current
     setFallback((old) => old || { reason, from: current.backend, committed: false })
@@ -687,7 +670,6 @@ export function KernelSurface(props: SurfaceProps) {
       setPresented({ frame, backend: 'gpu', computeBackend: current.backend })
       setPreviewed(null)
       setFailedPresentation(null)
-      advanceCamera()
     } else if (frame && presentationContentMatches(frame, requested)) {
       // A late native frame still owns the displayed coordinates, but only
       // the in-flight exact camera may advance the completed-frame baseline.
@@ -715,7 +697,6 @@ export function KernelSurface(props: SurfaceProps) {
       setPresented({ frame, backend: 'cpu', computeBackend: transition ? 'cpu' : latest.current.backend })
       setPreviewed(null)
       setFailedPresentation(null)
-      advanceCamera()
     }
   }, [])
   const requested = { ...props, epoch: props.presentationEpoch || 0, pixelRatio: dpr, displayCapability }

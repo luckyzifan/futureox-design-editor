@@ -1,5 +1,5 @@
 import { utilityAction, runUtilityAction, ActionSource, CanvasAction, ActionReason, type UtilityAction } from './canvas-utility-action'
-import {useEffect,useMemo,useRef,useState} from 'react'
+import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {segmentDistance,type SceneEntry} from './geometry'
 import type {Editor} from './engine'
 import type {CanvasCamera,CanvasSize} from './canvas-camera'
@@ -29,20 +29,25 @@ function guideMeasureHit(guide: WorldGuide, at: Point): GuideMeasureHit {
     position: axis?.position ?? guide.guide.position, label: guide.guide.position, at,
     from: guide.from, to: guide.to }
 }
-export function CanvasGuides({editor,view,size,entries,intercept,guidesHidden=false,onGuideMeasure}:{editor:Editor;view:CanvasCamera;size:CanvasSize;entries?:readonly SceneEntry[];intercept:(e:React.PointerEvent)=>boolean;guidesHidden?:boolean;onGuideMeasure?:(state:GuideMeasureState)=>void}){
+function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false,onGuideMeasure}:{editor:Editor;view:CanvasCamera;size:CanvasSize;entries?:readonly SceneEntry[];intercept:(e:React.PointerEvent)=>boolean;guidesHidden?:boolean;onGuideMeasure?:(state:GuideMeasureState)=>void}){
   const {tr}=useProfessionalDialogText()
   const {uiMode}=useInterfacePreferences()
+  const readPanel = editor.panelSnapshot ?? (() => editor.state)
+  const panel = useSyncExternalStore(editor.subscribe, readPanel, readPanel)
   const host=useRef<HTMLDivElement>(null),[selected,setSelected]=useState<GuideRef|null>(null)
   const [rulerMenu,setRulerMenu]=useState<{axis:'x'|'y';x:number;y:number;page:string;session:number}|null>(null)
   const [hoverGuide,setHoverGuide]=useState<(GuideRef & { screen: Point })|null>(null)
   const active=useRef<{action:UtilityAction;pointer:number;session:number;page:string;owner:string;id:string;axis:'x'|'y';view:CanvasCamera;created:boolean;start:{x:number;y:number};moved:boolean}|null>(null)
-  const doc=editor.state.doc,page=editor.state.page,shown=!!editor.state.rulers
+  const doc=panel.doc,page=panel.page,shown=!!panel.rulers
   const guides = useMemo(() => shown && !guidesHidden ? worldGuides(doc,page,entries) : [], [shown,guidesHidden,doc,page,entries])
   const selectedGuide=selected&&guideOwner(doc,selected.owner)?.guides?.find(g=>g.id===selected.id)
   const cancel=()=>{const d=active.current;active.current=null;if(d?.session===editor.sessionGeneration&&d.page===editor.state.page)editor.cancel();d?.action.cancel()}
   useEffect(()=>{cancel();setSelected(null);setHoverGuide(null)},[editor.sessionGeneration,page,shown])
   useEffect(()=>setRulerMenu(null),[editor.sessionGeneration,page,shown,guidesHidden,uiMode])
   useEffect(()=>{if(guidesHidden)setHoverGuide(null)},[guidesHidden])
+  const hoverViewX = hoverGuide ? view.x : 0
+  const hoverViewY = hoverGuide ? view.y : 0
+  const hoverViewZoom = hoverGuide ? view.zoom : 1
   useEffect(()=>{
     if(!onGuideMeasure)return
     const current=(ref:GuideRef|null)=>ref&&guides.find(g=>g.owner===ref.owner&&g.guide.id===ref.id)
@@ -50,14 +55,14 @@ export function CanvasGuides({editor,view,size,entries,intercept,guidesHidden=fa
     const hoverWorld=current(hoverGuide)
     let hover:GuideMeasureHit|null=null
     if(hoverWorld&&hoverGuide){
-      const at=screenToWorld(view,hoverGuide.screen)
+      const at=screenToWorld({x:hoverViewX,y:hoverViewY,zoom:hoverViewZoom},hoverGuide.screen)
       const distance=hoverWorld.page
         ?Math.abs(at[hoverWorld.guide.axis]-hoverWorld.guide.position)
         :segmentDistance(at,hoverWorld.from,hoverWorld.to)
-      if(distance*view.zoom<=GUIDE_HIT_WIDTH/2)hover=guideMeasureHit(hoverWorld,at)
+      if(distance*hoverViewZoom<=GUIDE_HIT_WIDTH/2)hover=guideMeasureHit(hoverWorld,at)
     }
     onGuideMeasure({selected:selectedWorld?guideMeasureHit(selectedWorld,{x:0,y:0}):null,hover})
-  },[onGuideMeasure,selected,hoverGuide,guides,view])
+  },[onGuideMeasure,selected,hoverGuide,guides,hoverViewX,hoverViewY,hoverViewZoom])
   useEffect(()=>{
     const down=(e:PointerEvent)=>{if(!host.current?.contains(e.target as Node))setSelected(null)}
     const key=(e:KeyboardEvent)=>{
@@ -160,3 +165,15 @@ export function CanvasGuides({editor,view,size,entries,intercept,guidesHidden=fa
     </div>}
   </div>
 }
+export const CanvasGuides = memo(CanvasGuidesImpl, (prev, next) =>
+  prev.editor === next.editor &&
+  prev.entries === next.entries &&
+  prev.guidesHidden === next.guidesHidden &&
+  prev.onGuideMeasure === next.onGuideMeasure &&
+  prev.intercept === next.intercept &&
+  prev.view.x === next.view.x &&
+  prev.view.y === next.view.y &&
+  prev.view.zoom === next.view.zoom &&
+  prev.size.width === next.size.width &&
+  prev.size.height === next.size.height
+)

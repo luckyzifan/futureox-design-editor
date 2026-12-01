@@ -767,7 +767,7 @@ export function AnimationPreview({
 
 export function AnimationPanel({ editor, onClose }: { editor: Editor; onClose: () => void }) {
   const { tr } = useProfessionalDialogText()
-  const s = useSyncExternalStore(editor.subscribe, editor.snapshot),
+  const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot ?? editor.snapshot),
     clips = s.doc.animations?.filter((c) => c.pageId === s.page) || []
   const [selected, setSelected] = useState(''),
     [includeDescendants, setIncludeDescendants] = useState(false),
