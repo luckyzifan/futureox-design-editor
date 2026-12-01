@@ -482,6 +482,10 @@ fn render_cpu_frame(
 #[path="../tests/support/frame_scene.rs"]
 mod frame_scene;
 #[cfg(test)]
+#[path = "preparation_protocol_source.rs"]
+mod preparation_protocol_source;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1025,11 +1029,11 @@ mod tests {
     #[test]
     fn shared_protocol_dispatches_known_methods_and_rejects_unknown_names() {
         let source = include_str!("../../../../frontend/design-desktop/src/preparation-methods-v1.ts");
-        let header = "export const preparationProtocol = ";
-        let footer = "\n} as const\n";
-        assert!(source.starts_with(header));
-        let end = source.find(footer).expect("preparation protocol footer");
-        let value: Value = serde_json::from_str(&source[header.len()..end + 2]).unwrap();
+        let normalized = source.replace("\r\n", "\n");
+        let parse = super::preparation_protocol_source::protocol_json;
+        let json = parse(&normalized);
+        assert_eq!(parse(&normalized.replace('\n', "\r\n")), json);
+        let value: Value = serde_json::from_str(&json).unwrap();
         let listed: Vec<_> = value["methods"].as_array().unwrap().iter().map(|method| method["name"].as_str().unwrap()).collect();
         assert_eq!(listed, super::preparation_protocol::PREPARATION_METHODS);
         let mut session = Preparation { lanes: [Lane::default(), Lane::default()], owner: session_owner(), sequence: 0, operation: 0 };

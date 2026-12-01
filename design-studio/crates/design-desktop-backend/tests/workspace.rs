@@ -41,7 +41,8 @@ const ID: &str = "10000000-0000-0000-0000-000000000001";
 #[tokio::test]
 async fn windows_drive_workspace_reopens_the_same_sqlite_document() {
     let f = Fixture::new();
-    let ordinary = std::env::temp_dir().join(f.0.file_name().unwrap()).join("workspace.sqlite3");
+    let directory = f.0.to_str().unwrap().strip_prefix(r"\\?\").unwrap();
+    let ordinary = PathBuf::from(directory).join("workspace.sqlite3");
     assert_ne!(ordinary.parent().unwrap(), f.0);
     let store = WorkspaceStore::open(&ordinary).await.unwrap();
     let saved = store.commit(&document(), None, "ordinary-drive").await.unwrap();

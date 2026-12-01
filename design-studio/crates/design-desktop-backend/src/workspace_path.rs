@@ -80,11 +80,30 @@ mod tests {
         let target = root.join("target");
         fs::create_dir(&target).unwrap();
         let resolved = target.canonicalize().unwrap();
+        let ordinary = Path::new(resolved.to_str().unwrap().strip_prefix(r"\\?\").unwrap());
+        // Electron realpaths the selected folder before passing its ordinary
+        // drive path. GetTempPath may itself contain a short 8.3 directory.
+        for (index, (from_env, physical)) in
+            target.components().zip(ordinary.components()).enumerate()
+        {
+            if from_env == physical {
+                continue;
+            }
+            let spelling = from_env.as_os_str().to_string_lossy();
+            let kind = if spelling.contains('~') {
+                "short-name"
+            } else if spelling.eq_ignore_ascii_case(&physical.as_os_str().to_string_lossy()) {
+                "case-only"
+            } else {
+                "different-component"
+            };
+            println!("temporary directory spelling differs at component {index}: {kind}");
+        }
         assert_ne!(
-            resolved, target,
+            resolved, ordinary,
             "the previous literal comparison rejected this directory"
         );
-        assert!(is_canonical_directory(&target).unwrap());
+        assert!(is_canonical_directory(ordinary).unwrap());
         assert!(is_canonical_directory(&resolved).unwrap());
         let mklink = Command::new("cmd")
             .current_dir(&root)

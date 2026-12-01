@@ -1,4 +1,6 @@
 use std::path::Path;
+#[path = "src/preparation_protocol_source.rs"]
+mod preparation_protocol_source;
 
 fn main() {
     generate_preparation_methods();
@@ -19,14 +21,6 @@ fn main() {
     );
 }
 
-fn protocol_json(source: &str) -> String {
-    let header = "export const preparationProtocol = ";
-    let footer = "\n} as const\n";
-    assert!(source.starts_with(header), "preparation protocol header");
-    let end = source.find(footer).expect("preparation protocol footer");
-    source[header.len()..end + 2].to_string()
-}
-
 fn method_name(name: &str) -> bool {
     let mut bytes = name.bytes();
     matches!(bytes.next(), Some(b'a'..=b'z'))
@@ -40,7 +34,7 @@ fn generate_preparation_methods() {
     let text = std::fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("preparation protocol {}: {error}", path.display()));
     let value: serde_json::Value =
-        serde_json::from_str(&protocol_json(&text)).expect("preparation protocol json");
+        serde_json::from_str(&preparation_protocol_source::protocol_json(&text)).expect("preparation protocol json");
     let root = value.as_object().expect("preparation protocol object");
     let keys: Vec<_> = root.keys().cloned().collect();
     assert!(
