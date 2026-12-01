@@ -253,9 +253,9 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `figma.getStyleById` | partial | Returns a local style or null. Import by key is not available. |
 | `figma.base64Encode` | supported | Encodes up to 256 KiB. |
 | `figma.base64Decode` | supported | Decodes base64 text to bytes. |
-| `FrameNode.primaryAxisSizingMode` | partial | FIXED or AUTO after layoutMode. AUTO hugs the primary axis. layoutWrap WRAP stores that axis as FIXED. |
+| `FrameNode.primaryAxisSizingMode` | partial | FIXED or AUTO after layoutMode. AUTO preserves the authored Hug mode. Wrapped lines use the current main-axis size when laying out their children. |
 | `FrameNode.counterAxisSizingMode` | partial | FIXED or AUTO after layoutMode. AUTO hugs the counter axis. |
-| `FrameNode.layoutWrap` | partial | NONE or WRAP. Set layoutMode first. WRAP stores the primary axis as FIXED. |
+| `FrameNode.layoutWrap` | partial | NONE or WRAP after layoutMode. Wrapped lines use the current main-axis size and preserve the authored sizing mode. |
 | `FrameNode.counterAxisSpacing` | partial | Wrapped-row gap. Set layoutMode first. |
 | `SceneNode.layoutPositioning` | partial | AUTO or ABSOLUTE. ABSOLUTE sets sizing.absolute. |
 | `SceneNode.minWidth` | partial | minWidth, maxWidth, minHeight, and maxHeight write sizing limits. null resets the default bound. |
@@ -267,3 +267,15 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `SceneNode.fillStyleId` | partial | Local paint style id, or null. No team-library styles. |
 | `SceneNode.textStyleId` | partial | Local text style id on text nodes, or null. |
 | `SceneNode.effectStyleId` | partial | Local effect style id, or null. |
+| `TextNode.insertCharacters` | supported | Inserts UTF-16 characters on grapheme boundaries with optional `BEFORE` / `AFTER` style inheritance. |
+| `TextNode.deleteCharacters` | supported | Deletes UTF-16 characters on grapheme boundaries while shifting subsequent `TextRun` offsets. |
+| `TextNode.setRangeFontSize` | supported | Writes `fontSize` (1–4096) on `[start, end)` and `getRangeFontSize` reads it back (or `figma.mixed`). |
+| `TextNode.setRangeFontName` | partial | Writes loaded family/weight on `[start, end)` and `getRangeFontName` reads it back (or `figma.mixed`). |
+| `TextNode.setRangeFills` | partial | Writes `SOLID` fill color on `[start, end)` and `getRangeFills` reads it back (or `figma.mixed`). |
+| `TextNode.setRangeTextDecoration` | supported | Writes `NONE`, `UNDERLINE`, or `STRIKETHROUGH` on `[start, end)` and `getRangeTextDecoration` reads it back. |
+| `TextNode.setRangeTextCase` | supported | Writes `ORIGINAL`, `UPPER`, `LOWER`, or `TITLE` on `[start, end)` and `getRangeTextCase` reads it back. |
+| `TextNode.setRangeLetterSpacing` | supported | Writes `PIXELS` or `PERCENT` `letterSpacing` on `[start, end)` and `getRangeLetterSpacing` reads it back. |
+| `TextNode.setRangeLineHeight` | supported | Writes `AUTO`, `PERCENT`, or `PIXELS` `lineHeight` on `[start, end)` and `getRangeLineHeight` reads it back. |
+| `TextNode.setRangeHyperlink` | partial | Writes `http://`, `https://`, or `mailto:` URL targets (or `null`) on `[start, end)` and `getRangeHyperlink` reads it back. |
+
+Local `.sketchplugin` bundles (`Contents/Sketch/manifest.json` + command scripts) are also accepted by the archive and folder loaders and execute inside the same offline QuickJS sandbox through a built-in `sketch` / `sketch/dom` / `sketch/ui` / `sketch/settings` compatibility shim.

@@ -25,7 +25,7 @@ import { rememberDocumentEditor } from './sketch-document-editor'
 
 type Menu = 'insert' | 'shapes' | 'group' | 'tools' | 'combine'
 
-export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextStyle, onInsertSymbol, onReplaceTemplate, onImages, onSystems, onShapeBuilder, onSection, onEditText, onPreview, previewDisabled = false }: {
+export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextStyle, onInsertSymbol, onReplaceTemplate, onImages, onSystems, onShapeBuilder, onSection, onEditText, onPreview, previewDisabled = false, onDataPopulate, onDataRefresh }: {
   editor: Editor
   disabled: boolean
   onPresets: () => void
@@ -39,6 +39,8 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
   onEditText: (id: string) => void
   onPreview?: () => void
   previewDisabled?: boolean
+  onDataPopulate?: () => void
+  onDataRefresh?: () => void
 }) {
   const { locale } = useInterfacePreferences(), text = canvasText[locale]
   const [open, setOpen] = useState<Menu | null>(null)
@@ -152,6 +154,8 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
         {onInsertSymbol && <button type="button" role="menuitem" tabIndex={-1}
           onClick={() => { setOpen(null); onInsertSymbol() }}>{label('控件…', 'Symbol…')}</button>}
         <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(null); imageInput.current?.click() }}>{label('图片…', 'Image…')}</button>
+        {onDataPopulate && <button type="button" role="menuitem" tabIndex={-1}
+          onClick={() => { setOpen(null); onDataPopulate() }}>{label('数据填充…', 'Data…')}</button>}
         <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(null); onPresets() }}>{text.devicePresets}</button>
       </>, true, 'sketch-insert-tool')}
       <input ref={imageInput} type="file" accept={RASTER_FILE_ACCEPT} multiple hidden onChange={event => {
@@ -202,6 +206,8 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
         <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(null); onSection('assets') }}>{label('显示组件', 'Show components')}</button>
         <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(null); requestCommandSearch() }}>{commandSearchText[locale].label}</button>
         <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(null); onSystems() }}>{label('变量 · 组件库', 'Variables · Libraries')}</button>
+        {onDataPopulate && <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(null); onDataPopulate() }}>{label('数据填充…', 'Data Populate…')}</button>}
+        {onDataRefresh && <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setOpen(null); onDataRefresh() }}>{label('刷新填充数据', 'Refresh Populated Data')}</button>}
       </>)}
       {menu('combine', label('结合', 'Combine'), <Shapes size={17} />, <>
         {([['boolean-add', label('添加形状', 'Add Shapes')], ['boolean-union', text.union], ['boolean-subtract', text.subtract],

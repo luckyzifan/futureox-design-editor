@@ -1067,6 +1067,7 @@ fn blank_paint(kind: &str) -> Paint {
         blend: "normal".into(),
         adjust: None,
         tile: None,
+        mesh: None,
     }
 }
 
@@ -2353,7 +2354,7 @@ impl<'a> Importer<'a> {
             // Sketch stacks keep overflowing lines on the leading edge for
             // both wrapped and unwrapped center/end. Allow-overflow is a
             // Figma alignment; a saved hint must not place children outside.
-            node.layout = Some(crate::layout::Layout {
+            node.layout = Some(Box::new(crate::layout::Layout {
                 mode,
                 gap: f64_at(group_layout, "allGuttersGap"),
                 line_gap: f64_at(group_layout, "crossAxisGutterGap"),
@@ -2372,7 +2373,7 @@ impl<'a> Importer<'a> {
                 justify: justify(f64_at(group_layout, "justifyContent") as i64),
                 align,
                 ..crate::layout::Layout::default()
-            });
+            }));
         } else if let Some(group_layout) = layer.get("groupLayout")
             && matches!(
                 group_layout.get("_class").and_then(Value::as_str),
@@ -6237,7 +6238,7 @@ fn finish_sketch_report(mut document: Document) -> Result<SketchImportReport> {
 
 struct ExportedImages {
     font_weight_axes: BTreeMap<String, bool>,
-    color_settings: ColorSettings,
+    color_settings: Option<ColorSettings>,
     entries: Vec<(String, Vec<u8>)>,
     seen: std::collections::HashSet<String>,
 }
@@ -6358,7 +6359,7 @@ fn export_paint(
     Ok(match paint.kind.as_str() {
         "solid" if !paint.color.is_empty() => Some(json!({
             "_class": "fill", "isEnabled": paint.visible, "fillType": 0,
-            "color": hex_to_rgba(&paint.color, paint.opacity, images.color_settings)?,
+            "color": hex_to_rgba(&paint.color, paint.opacity, images.color_settings.unwrap_or_default())?,
             "noiseIndex": 0, "noiseIntensity": 0., "noiseFillType": 0,
             "patternFillType": 1, "patternTileScale": 1.,
             "contextSettings": {"_class": "graphicsContextSettings",
@@ -6421,7 +6422,7 @@ fn export_paint(
                 .map(|s| -> Result<Value> {
                     Ok(json!({
                         "_class": "gradientStop", "position": s.offset,
-                        "color": hex_to_rgba(&s.color, 1.0, images.color_settings)?
+                        "color": hex_to_rgba(&s.color, 1.0, images.color_settings.unwrap_or_default())?
                     }))
                 })
                 .collect::<Result<Vec<_>>>()?;
@@ -6438,6 +6439,32 @@ fn export_paint(
                 "contextSettings": {"_class": "graphicsContextSettings",
                                      "blendMode": blend_code(&paint.blend), "opacity": paint.opacity.clamp(0., 1.),
                                      "isProgressive": false}
+            }))
+        }
+        "mesh" => {
+            for point in &paint.mesh.as_deref().ok_or_else(|| Error::Unsupported("Missing mesh points".into()))?.points {
+                hex_to_rgba(&point.color, point.opacity, images.color_settings.unwrap_or_default())?;
+            }
+            let uri = crate::mesh_gradient::rasterize_mesh_png_data_uri(
+                paint,
+                images.color_settings,
+                192,
+                192,
+            )
+            .map_err(Error::Unsupported)?;
+            let (_, bytes) = data_uri_bytes(&uri)
+                .ok_or_else(|| Error::Unsupported("Invalid baked mesh PNG".into()))?;
+            let name = sha1_hex(&bytes);
+            if images.seen.insert(name.clone()) {
+                images.entries.push((format!("images/{name}"), bytes));
+            }
+            Some(json!({
+                "_class": "fill", "isEnabled": paint.visible, "fillType": 4,
+                "color": hex_to_rgba("#000000", 1., images.color_settings.unwrap_or_default())?,
+                "image": {"_class": "MSJSONFileReference", "_ref_class": "MSImageData", "_ref": format!("images/{name}")},
+                "noiseIndex": 0, "noiseIntensity": 0., "noiseFillType": 0,
+                "patternFillType": 2, "patternTileScale": 1.,
+                "contextSettings": {"_class": "graphicsContextSettings", "blendMode": blend_code(&paint.blend), "opacity": paint.opacity.clamp(0., 1.), "isProgressive": false}
             }))
         }
         "image" => {
@@ -6474,7 +6501,7 @@ fn export_paint(
             };
             Some(json!({
                 "_class": "fill", "isEnabled": paint.visible, "fillType": 4,
-                "color": hex_to_rgba("#000000", 1., images.color_settings)?,
+                "color": hex_to_rgba("#000000", 1., images.color_settings.unwrap_or_default())?,
                 "image": {"_class": "MSJSONFileReference", "_ref_class": "MSImageData", "_ref": format!("images/{name}")},
                 "noiseIndex": 0, "noiseIntensity": 0., "noiseFillType": 0,
                 "patternFillType": pattern_fill_type, "patternTileScale": pattern_scale,
@@ -6582,7 +6609,7 @@ fn export_style_parts(
     size: [f64; 2],
     writes_modern_blurs: bool,
 ) -> Result<SketchStyleParts> {
-    let settings = images.color_settings;
+    let settings = images.color_settings.unwrap_or_default();
     // Native gradients share the fill encoding, including strict HDR/gamut
     // admission. Unsupported border carriers still reject instead of falling
     // back to an unrelated solid color, including when the stroke is hidden.
@@ -7112,7 +7139,7 @@ fn sketch_override_value_to_native(
     if value.get("_class").is_some() {
         return Ok(Some(value.clone()));
     }
-    if let converted @ Some(_) = override_object_to_sketch(value, images.color_settings)? {
+    if let converted @ Some(_) = override_object_to_sketch(value, images.color_settings.unwrap_or_default())? {
         return Ok(converted);
     }
     if value.get("kind").and_then(Value::as_str) == Some("image")
@@ -8177,7 +8204,7 @@ fn export_layer_impl(
                 );
                 layer.insert(
                     "backgroundColor".into(),
-                    hex_to_rgba("#ffffff", 0., images.color_settings)?,
+                    hex_to_rgba("#ffffff", 0., images.color_settings.unwrap_or_default())?,
                 );
                 layer.insert(
                     "isFlowHome".into(),
@@ -8246,7 +8273,7 @@ fn export_layer_impl(
                         layer.insert("hasBackgroundColor".into(), json!(paint.visible));
                         layer.insert(
                             "backgroundColor".into(),
-                            hex_to_rgba(&paint.color, paint.opacity, images.color_settings)?,
+                            hex_to_rgba(&paint.color, paint.opacity, images.color_settings.unwrap_or_default())?,
                         );
                     }
                     // P1-12: restore the archived canOverride inventory
@@ -8579,7 +8606,7 @@ fn export_layer_impl(
                     if let Some(c) = color {
                         attrs.insert(
                             "MSAttributedStringColorAttribute".into(),
-                            hex_to_rgba(c, 1., images.color_settings)?,
+                            hex_to_rgba(c, 1., images.color_settings.unwrap_or_default())?,
                         );
                     }
                     if letter_spacing != 0. || kerning != 0. {
@@ -9335,7 +9362,7 @@ pub fn export_sketch_layer_fields(doc: &Document, id: &str) -> Result<Value> {
     }
     let mut images = ExportedImages {
         font_weight_axes: BTreeMap::new(),
-        color_settings: settings,
+        color_settings: doc.color_management,
         entries: Vec::new(),
         seen: Default::default(),
     };
@@ -9887,7 +9914,7 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
     }
     let mut images = ExportedImages {
         font_weight_axes: BTreeMap::new(),
-        color_settings: settings,
+        color_settings: doc.color_management,
         entries: Vec::new(),
         seen: Default::default(),
     };
@@ -12415,7 +12442,7 @@ mod tests {
         // 21 号 P1-8: FlexGroupLayout + four-way padding.
         let mut doc = sample_document();
         let frame = doc.nodes.get_mut("n1").unwrap();
-        frame.layout = Some(crate::layout::Layout {
+        frame.layout = Some(Box::new(crate::layout::Layout {
             mode: crate::layout::Flow::Vertical,
             gap: 12.,
             line_gap: 0.,
@@ -12428,7 +12455,8 @@ mod tests {
             align: crate::layout::Align::Center,
             columns: 0,
             fill_rows: false,
-        });
+            ..Default::default()
+        }));
         let bytes = export_sketch(&doc).unwrap();
         let files = read_zip(&bytes).unwrap();
         let name = files

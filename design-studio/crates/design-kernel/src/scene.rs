@@ -243,6 +243,8 @@ pub enum MaskChain { Start, Break }
 #[serde(rename_all = "camelCase")]
 pub struct Node {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sketch_data: Option<Box<crate::sketch_data::Binding>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spatial: Option<Box<crate::spatial::SpatialEffects>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repeat: Option<Box<crate::repeat::Repeat>>,
@@ -369,7 +371,7 @@ pub struct Node {
     #[serde(default, skip_serializing_if = "cold_node_vec_is_empty")]
     pub text_runs: ColdNodeVec<crate::font::TextRun>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub layout: Option<crate::layout::Layout>,
+    pub layout: Option<Box<crate::layout::Layout>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sizing: Option<crate::layout::Sizing>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -442,6 +444,9 @@ pub struct Paint {
     /// single-placement image semantics of pre-schema-14 documents.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tile: Option<crate::pattern_fill::PatternTile>,
+    /// Freeform 2D mesh gradient control lattice (schema 38+).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesh: Option<Box<crate::mesh_gradient::MeshGradient>>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Stop {
@@ -977,7 +982,7 @@ impl Node {
     }
     pub(crate) fn mask_geometry(&self, shape: bool) -> Node {
         let white=Paint {id:String::new(),kind:"solid".into(),color:"#ffffff".into(),opacity:1.,visible:true,
-            angle:0.,stops:Vec::new(),image:None,video:None,fit:"cover".into(),blend:"normal".into(),transform:None,adjust:None,tile:None};
+            angle:0.,stops:Vec::new(),image:None,video:None,fit:"cover".into(),blend:"normal".into(),transform:None,adjust:None,tile:None,mesh:None};
         let mut node=self.clone();
         node.fills=if shape || self.fills.iter().any(|p|p.visible&&p.opacity>0.) {vec![white.clone()]} else {Vec::new()};
         if shape {
@@ -1981,7 +1986,7 @@ impl Document {
                     || paint.angle.abs() > 1e7
                     || !matches!(
                         paint.kind.as_str(),
-                        "solid" | "linear" | "radial" | "angular" | "diamond" | "image"
+                        "solid" | "linear" | "radial" | "angular" | "diamond" | "image" | "mesh"
                     )
                     || paint.transform.is_some_and(|t| {
                         t.0.iter().any(|v| !v.is_finite() || v.abs() > 1e7) || t.inverse().is_err()
@@ -1997,6 +2002,7 @@ impl Document {
                         paint.transform.is_none_or(|t| t.inverse().is_ok())
                     ));
                 }
+                crate::mesh_gradient::validate_paint_mesh(paint, self.color_management)?;
                 if paint.adjust.is_some()
                     && (paint.kind != "image"
                         || self.schema_version < 13
@@ -2050,6 +2056,15 @@ impl Document {
             if self.schema_version < 31 && n.layout.as_ref().is_some_and(|layout| layout.stacking_order.is_some()) {
                 return Err("Stacking order requires schema 31".into());
             }
+            if self.schema_version < 38 && n.layout.as_ref().is_some_and(|layout| layout.align_content.is_some()) {
+                return Err("Wrapped alignContent requires schema 38".into());
+            }
+            if self.schema_version < 38
+                && (n.layout.as_deref().is_some_and(crate::layout::Layout::has_grid_tracks)
+                    || n.sizing.as_ref().is_some_and(crate::layout::Sizing::has_grid_placement))
+            {
+                return Err("Heterogeneous grid tracks and explicit cell placement require schema 38".into());
+            }
             if n.sketch_template && (self.schema_version < 32 || n.kind != "frame") {
                 return Err("Sketch templates require a frame or graphic and schema 32".into());
             }
@@ -2063,6 +2078,9 @@ impl Document {
                     || !matches!(n.dev_status.as_deref(), Some("ready" | "completed")))
             {
                 return Err("Dev status requires schema 37 on an authored frame or section".into());
+            }
+            if let Some(binding) = &n.sketch_data {
+                binding.validate(self.schema_version, self.design_system.as_ref().map(|s| &s.sketch_datasets))?;
             }
             n.validate_layout()?;
             n.validate_strokes()?;
@@ -2134,6 +2152,8 @@ impl Document {
     }
     pub fn requires_schema38(&self) -> bool {
         crate::individual_stroke::requires_schema38(self)
+            || crate::mesh_gradient::requires_schema38(self)
+            || crate::vector_brush::requires_schema38(self)
     }
     pub fn requires_schema37(&self) -> bool {
         let marked = |style: &crate::font::TextStyle| {
@@ -2276,7 +2296,12 @@ impl Document {
         changed
     }
     fn validate_edit_scope(&self, changed:Option<&std::collections::BTreeSet<String>>) -> Result<(),String> {
-        if self.schema_version<38 && self.requires_schema38() {return Err("Individual stroke weights require document schema 38".into());}
+        if self.schema_version<38 && self.requires_schema38() {
+            if crate::individual_stroke::requires_schema38(self) {
+                return Err("Individual stroke weights require document schema 38".into());
+            }
+            return Err("Mesh gradients and compound vector brushes require document schema 38".into());
+        }
         if self.schema_version<21 && self.requires_schema21() {return Err("Per-run letter spacing and line height require schema 21".into());}
         if self.schema_version<33 && self.requires_schema33() {return Err("Text lists require schema 33".into());}
         if self.schema_version<37 && self.requires_schema37() {return Err("Balanced wrapping and ending truncation require schema 37".into());}

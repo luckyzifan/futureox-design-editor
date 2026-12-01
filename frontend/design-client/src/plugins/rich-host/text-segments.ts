@@ -1,38 +1,129 @@
-import type { DesignNode, TextRun } from '../../model'
+import { replaceTextRange, styleTextRange } from '../../text'
+import type { DesignNode, TextCase, TextRun } from '../../model'
 import { PluginApiError } from './errors'
 
-export function styledTextSegments(node: DesignNode, requested: unknown, rawStart: unknown, rawEnd: unknown) {
-  if (node.kind !== 'text') throw new PluginApiError('invalid_kind', 'Styled segments require a text node')
-  if (!Array.isArray(requested)) throw new PluginApiError('invalid_value', 'Styled segment fields must be an array')
-  if (rawStart !== undefined && rawEnd === undefined) throw new PluginApiError('invalid_value', 'A styled segment start requires an end')
-  const start = rawStart === undefined ? 0 : rawStart
-  const end = rawEnd === undefined ? node.text.length : rawEnd
-  if (typeof start !== 'number' || typeof end !== 'number' || !Number.isInteger(start) || !Number.isInteger(end) ||
-    start < 0 || end < start || end > node.text.length) {
-    throw new PluginApiError('invalid_value', 'Styled segment offsets must be inside the text')
-  }
+export type TextSegmentHelpers = {
+  familyOf?: (fontId: string) => string
+  styleNameOf?: (weight: number) => string
+  hexToFigmaSolid?: (hex: string, opacity?: number) => unknown
+  nodeFills?: () => unknown[]
+}
 
+const DEFAULT_WEIGHT_NAMES: readonly [number, string][] = [
+  [100, 'Thin'],
+  [200, 'ExtraLight'],
+  [300, 'Light'],
+  [400, 'Regular'],
+  [500, 'Medium'],
+  [600, 'SemiBold'],
+  [700, 'Bold'],
+  [800, 'ExtraBold'],
+  [900, 'Black'],
+]
+
+function defaultStyleName(weight: number): string {
+  let best = DEFAULT_WEIGHT_NAMES[3]
+  for (const entry of DEFAULT_WEIGHT_NAMES) {
+    if (Math.abs(entry[0] - weight) < Math.abs(best[0] - weight)) best = entry
+  }
+  return best[1]
+}
+
+function defaultSolidFromHex(hex: string, opacity = 1) {
+  const clean = hex.trim().replace(/^#/, '')
+  const full = clean.length === 3 ? clean.split('').map(c => c + c).join('') : clean.slice(0, 6)
+  const num = Number.parseInt(full || '000000', 16)
+  const alpha = clean.length === 8 ? Number.parseInt(clean.slice(6, 8), 16) / 255 : 1
+  return {
+    type: 'SOLID',
+    visible: true,
+    opacity: Math.min(1, opacity * alpha),
+    blendMode: 'NORMAL',
+    color: {
+      r: ((num >> 16) & 255) / 255,
+      g: ((num >> 8) & 255) / 255,
+      b: (num & 255) / 255,
+    },
+  }
+}
+
+function makeReaders(node: DesignNode, helpers?: TextSegmentHelpers) {
   const style = node.textStyle
-  const readers = {
+  const familyOf = helpers?.familyOf ?? (id => (id === 'default' ? 'Noto Sans SC' : id))
+  const styleNameOf = helpers?.styleNameOf ?? defaultStyleName
+  const solidOf = helpers?.hexToFigmaSolid ?? defaultSolidFromHex
+  const baseFills = () =>
+    helpers?.nodeFills
+      ? helpers.nodeFills()
+      : node.fills.length
+        ? node.fills.map(f => solidOf(f.color, f.opacity))
+        : [solidOf('#000000', 1)]
+
+  return {
     fontSize: (run?: TextRun) => run?.fontSize ?? node.fontSize,
     fontWeight: (run?: TextRun) => run?.weight ?? style?.weight ?? 400,
-    fontStyle: (run?: TextRun) => run?.italic ? 'ITALIC' : 'REGULAR',
-    textDecoration: (run?: TextRun) => run?.strikethrough ? 'STRIKETHROUGH' : run?.underline ? 'UNDERLINE' : 'NONE',
+    fontStyle: (run?: TextRun) => (run?.italic ? 'ITALIC' : 'REGULAR'),
+    fontName: (run?: TextRun) => {
+      const fontId = run?.fontId ?? style?.fontId ?? 'default'
+      const weight = run?.weight ?? style?.weight ?? 400
+      return {
+        family: familyOf(fontId),
+        style: run?.italic ? `${styleNameOf(weight)} Italic` : styleNameOf(weight),
+      }
+    },
+    fills: (run?: TextRun) => (run?.color ? [solidOf(run.color, 1)] : baseFills()),
+    hyperlink: (run?: TextRun) => (run?.link ? { type: 'URL', value: run.link } : null),
+    textDecoration: (run?: TextRun) =>
+      run?.strikethrough ? 'STRIKETHROUGH' : run?.underline ? 'UNDERLINE' : 'NONE',
     textCase: (run?: TextRun) => {
       const value = run?.textCase ?? style?.textCase
       return value === 'upper' ? 'UPPER' : value === 'lower' ? 'LOWER' : value === 'title' ? 'TITLE' : 'ORIGINAL'
     },
-    lineHeight: (run?: TextRun) => run?.lineHeight === undefined && style?.lineHeightAuto
-      ? { unit: 'AUTO' }
-      : { unit: 'PERCENT', value: Math.round((run?.lineHeight ?? style?.lineHeight ?? 1.35) * 1000) / 10 },
-    letterSpacing: (run?: TextRun) => ({ unit: 'PIXELS', value: run?.letterSpacing ?? style?.letterSpacing ?? 0 }),
+    lineHeight: (run?: TextRun) =>
+      run?.lineHeight === undefined && style?.lineHeightAuto
+        ? { unit: 'AUTO' }
+        : { unit: 'PERCENT', value: Math.round((run?.lineHeight ?? style?.lineHeight ?? 1.35) * 1000) / 10 },
+    letterSpacing: (run?: TextRun) => ({
+      unit: 'PIXELS',
+      value: run?.letterSpacing ?? style?.letterSpacing ?? 0,
+    }),
     paragraphSpacing: (run?: TextRun) => run?.paragraph?.spacing ?? style?.paragraphSpacing ?? 0,
     paragraphIndent: (run?: TextRun) => run?.paragraph?.indent ?? style?.paragraphIndent ?? 0,
   }
+}
+
+export function styledTextSegments(
+  node: DesignNode,
+  requested: unknown,
+  rawStart: unknown,
+  rawEnd: unknown,
+  helpers?: TextSegmentHelpers,
+) {
+  if (node.kind !== 'text') throw new PluginApiError('invalid_kind', 'Styled segments require a text node')
+  if (!Array.isArray(requested)) throw new PluginApiError('invalid_value', 'Styled segment fields must be an array')
+  if (rawStart !== undefined && rawEnd === undefined) {
+    throw new PluginApiError('invalid_value', 'A styled segment start requires an end')
+  }
+  const start = rawStart === undefined ? 0 : rawStart
+  const end = rawEnd === undefined ? node.text.length : rawEnd
+  if (
+    typeof start !== 'number' ||
+    typeof end !== 'number' ||
+    !Number.isInteger(start) ||
+    !Number.isInteger(end) ||
+    start < 0 ||
+    end < start ||
+    end > node.text.length
+  ) {
+    throw new PluginApiError('invalid_value', 'Styled segment offsets must be inside the text')
+  }
+
+  const readers = makeReaders(node, helpers)
   const fields: (keyof typeof readers)[] = []
   for (const field of new Set(requested)) {
-    if (typeof field !== 'string' || !Object.hasOwn(readers, field))
+    if (typeof field !== 'string' || !Object.hasOwn(readers, field)) {
       throw new PluginApiError('unsupported_api', `Styled segment field ${String(field)} is not available`)
+    }
     fields.push(field as keyof typeof readers)
   }
 
@@ -54,5 +145,198 @@ export function styledTextSegments(node: DesignNode, requested: unknown, rawStar
     append(Math.max(run.start, start), cursor, run)
   }
   append(cursor, end)
-  return segments.map(({ start, end, values }) => ({ start, end, characters: node.text.slice(start, end), ...values }))
+  return segments.map(({ start, end, values }) => ({
+    start,
+    end,
+    characters: node.text.slice(start, end),
+    ...values,
+  }))
+}
+
+export type RangeReadField =
+  | 'fontSize'
+  | 'fontName'
+  | 'fills'
+  | 'textDecoration'
+  | 'textCase'
+  | 'letterSpacing'
+  | 'lineHeight'
+  | 'hyperlink'
+
+export function readTextRangeProperty(
+  node: DesignNode,
+  field: unknown,
+  rawStart: unknown,
+  rawEnd: unknown,
+  helpers?: TextSegmentHelpers,
+): { mixed: true } | { mixed: false; value: unknown } {
+  if (node.kind !== 'text') throw new PluginApiError('invalid_kind', 'Text range methods require a text node')
+  if (
+    typeof rawStart !== 'number' ||
+    typeof rawEnd !== 'number' ||
+    !Number.isInteger(rawStart) ||
+    !Number.isInteger(rawEnd) ||
+    rawStart < 0 ||
+    rawEnd < rawStart ||
+    rawEnd > node.text.length
+  ) {
+    throw new PluginApiError('invalid_value', 'Text range offsets must be integers inside [0, characters.length]')
+  }
+  const readers = makeReaders(node, helpers)
+  if (typeof field !== 'string' || !Object.hasOwn(readers, field)) {
+    throw new PluginApiError('unsupported_api', `Text range property ${String(field)} is not available`)
+  }
+  const key = field as keyof typeof readers
+  if (rawStart === rawEnd) {
+    const run = (node.textRuns ?? []).find(r =>
+      rawStart === node.text.length && rawStart > 0 ? r.end === rawStart : r.start <= rawStart && rawStart < r.end,
+    )
+    return { mixed: false, value: readers[key](run) }
+  }
+  const segs = styledTextSegments(node, [key], rawStart, rawEnd, helpers)
+  if (segs.length <= 1) {
+    const single = segs[0] as Record<string, unknown> | undefined
+    return { mixed: false, value: single ? single[key] : readers[key](undefined) }
+  }
+  return { mixed: true }
+}
+
+export function validateRangeOffsets(textLength: number, rawStart: unknown, rawEnd: unknown): [number, number] {
+  if (
+    typeof rawStart !== 'number' ||
+    typeof rawEnd !== 'number' ||
+    !Number.isInteger(rawStart) ||
+    !Number.isInteger(rawEnd) ||
+    rawStart < 0 ||
+    rawEnd < rawStart ||
+    rawEnd > textLength
+  ) {
+    throw new PluginApiError('invalid_value', 'Text range offsets must be integers inside [0, characters.length]')
+  }
+  return [rawStart, rawEnd]
+}
+
+export function applyPluginTextRangeStyle(
+  node: DesignNode,
+  rawStart: unknown,
+  rawEnd: unknown,
+  patch: Partial<Omit<TextRun, 'start' | 'end'>>,
+) {
+  if (node.kind !== 'text') throw new PluginApiError('invalid_kind', 'Text range methods require a text node')
+  const [start, end] = validateRangeOffsets(node.text.length, rawStart, rawEnd)
+  if (start === end) return
+  try {
+    styleTextRange(node, start, end, patch)
+    // Clean up any undefined keys so JSON serialization stays canonical.
+    if (node.textRuns) {
+      node.textRuns = node.textRuns.map(run => {
+        const cleaned = { ...run }
+        for (const [k, v] of Object.entries(cleaned)) {
+          if (v === undefined) delete (cleaned as Record<string, unknown>)[k]
+        }
+        return cleaned
+      })
+    }
+  } catch (error) {
+    throw new PluginApiError('invalid_value', error instanceof Error ? error.message : String(error))
+  }
+}
+
+export function applyPluginTextEdit(
+  node: DesignNode,
+  mode: 'insert' | 'delete',
+  rawStart: unknown,
+  secondArg: unknown,
+  useStyle?: unknown,
+) {
+  if (node.kind !== 'text') throw new PluginApiError('invalid_kind', 'Text edit methods require a text node')
+  if (mode === 'delete') {
+    const [start, end] = validateRangeOffsets(node.text.length, rawStart, secondArg)
+    if (start === end) return
+    try {
+      replaceTextRange(node, start, end, '')
+    } catch (error) {
+      throw new PluginApiError('invalid_value', error instanceof Error ? error.message : String(error))
+    }
+    return
+  }
+
+  if (typeof rawStart !== 'number' || !Number.isInteger(rawStart) || rawStart < 0 || rawStart > node.text.length) {
+    throw new PluginApiError('invalid_value', 'insertCharacters offset must be inside [0, characters.length]')
+  }
+  if (typeof secondArg !== 'string') {
+    throw new PluginApiError('invalid_value', 'insertCharacters requires a string')
+  }
+  if (useStyle !== undefined && useStyle !== 'BEFORE' && useStyle !== 'AFTER') {
+    throw new PluginApiError('invalid_value', 'insertCharacters useStyle must be BEFORE or AFTER')
+  }
+  if (!secondArg.length) return
+  const beforeRun =
+    useStyle === 'BEFORE' && rawStart > 0
+      ? (node.textRuns ?? []).find(r => r.end === rawStart)
+      : undefined
+  const afterRun =
+    useStyle === 'BEFORE' && rawStart > 0 && !beforeRun
+      ? undefined
+      : undefined
+  void afterRun
+  try {
+    replaceTextRange(node, rawStart, rawStart, secondArg)
+    if (useStyle === 'BEFORE' && rawStart > 0) {
+      if (beforeRun) {
+        const { start: _s, end: _e, ...rest } = beforeRun
+        styleTextRange(node, rawStart, rawStart + secondArg.length, rest)
+      } else {
+        // Preceding character had default style; clear any inherited right-hand run attributes.
+        styleTextRange(node, rawStart, rawStart + secondArg.length, {
+          fontId: undefined,
+          fontSize: undefined,
+          weight: undefined,
+          italic: undefined,
+          color: undefined,
+          underline: undefined,
+          strikethrough: undefined,
+          link: undefined,
+          textCase: undefined,
+          letterSpacing: undefined,
+          lineHeight: undefined,
+        })
+      }
+      if (node.textRuns) {
+        node.textRuns = node.textRuns.map(run => {
+          const cleaned = { ...run }
+          for (const [k, v] of Object.entries(cleaned)) {
+            if (v === undefined) delete (cleaned as Record<string, unknown>)[k]
+          }
+          return cleaned
+        })
+      }
+    }
+  } catch (error) {
+    throw new PluginApiError('invalid_value', error instanceof Error ? error.message : String(error))
+  }
+}
+
+export function parseFigmaRangeTextCase(value: unknown): TextCase | undefined {
+  if (value === 'ORIGINAL') return undefined
+  if (value === 'UPPER') return 'upper'
+  if (value === 'LOWER') return 'lower'
+  if (value === 'TITLE') return 'title'
+  throw new PluginApiError('unsupported_api', `Range textCase ${String(value)} is not available`)
+}
+
+export function parseFigmaHyperlink(value: unknown): string | undefined {
+  if (value === null) return undefined
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new PluginApiError('invalid_value', 'HyperlinkTarget must be null or { type: "URL", value: string }')
+  }
+  const rec = value as Record<string, unknown>
+  if (rec.type !== 'URL' || typeof rec.value !== 'string') {
+    throw new PluginApiError('unsupported_api', 'Only URL hyperlinks are supported on local text ranges')
+  }
+  const url = rec.value.trim()
+  if (!url || url.length > 4096 || !/^(?:https?:\/\/|mailto:)/i.test(url)) {
+    throw new PluginApiError('invalid_value', 'Hyperlink URL must use http://, https://, or mailto:')
+  }
+  return url
 }

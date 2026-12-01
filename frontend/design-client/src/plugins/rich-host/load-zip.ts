@@ -5,6 +5,7 @@ import {
   assertPluginSource, missingPluginSource, parsePluginManifest, pluginBundleFromSources, pluginEntryFlavor,
   pluginEntrySourcePaths, pluginSourceUnsupported, pluginUiPaths, pluginUiSourcePaths, type PluginBundle,
 } from './manifest'
+import { buildSketchPluginBundle, isSketchPluginManifest } from './sketch-plugin'
 
 function safeZipPath(name: string): string | null {
   const path = name.replaceAll('\\', '/').replace(/^\.\//, '')
@@ -83,18 +84,30 @@ function decodeArchive(bytes: Uint8Array, compile?: CompileTypeScript): PluginBu
   if (manifestBytes.byteLength > PLUGIN_LIMITS.manifestBytes)
     throw new PluginApiError('plugin_too_large', 'manifest.json is too large')
   const root = manifestPath.slice(0, -'manifest.json'.length)
+  let rawManifest: unknown
+  try {
+    rawManifest = JSON.parse(textFile(manifestBytes, 'manifest.json'))
+  } catch (error) {
+    if (error instanceof PluginApiError) throw error
+    throw new PluginApiError('invalid_manifest', 'manifest.json is not valid JSON')
+  }
+  if (isSketchPluginManifest(rawManifest, manifestPath)) {
+    const sketchFiles = new Map<string, string>()
+    for (const [fullPath, data] of files) {
+      if (!fullPath.startsWith(root) || fullPath === manifestPath) continue
+      const rel = fullPath.slice(root.length)
+      if (!/\.(?:m?js|cocoascript|json)$/i.test(rel)) continue
+      sketchFiles.set(rel, textFile(data, rel))
+    }
+    return buildSketchPluginBundle(rawManifest, sketchFiles)
+  }
   const read = (relative: string, limit: number) => {
     const data = files.get(`${root}${relative}`)
     if (!data) throw missingPluginSource(manifest, relative)
     if (data.byteLength > limit) throw new PluginApiError('plugin_too_large', `${relative} is too large`)
     return textFile(data, relative)
   }
-  let manifest: ReturnType<typeof parsePluginManifest>
-  try { manifest = parsePluginManifest(JSON.parse(textFile(manifestBytes, 'manifest.json'))) }
-  catch (error) {
-    if (error instanceof PluginApiError) throw error
-    throw new PluginApiError('invalid_manifest', 'manifest.json is not valid JSON')
-  }
+  const manifest = parsePluginManifest(rawManifest)
   const built = files.has(root + manifest.main)
   const entryPath = built ? manifest.main : pluginEntrySourcePaths(manifest.main).find(path => files.has(root + path))
   if (!entryPath) throw missingPluginSource(manifest, manifest.main)

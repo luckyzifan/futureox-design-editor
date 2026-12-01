@@ -1174,6 +1174,7 @@ fn solid_paint(color: [f64; 3], opacity: f64) -> Paint {
         blend: "normal".into(),
         adjust: None,
         tile: None,
+        mesh: None,
     }
 }
 
@@ -2183,6 +2184,7 @@ impl<'a, 'f> Runner<'a, 'f> {
             blend: "normal".into(),
             adjust: None,
             tile: None,
+            mesh: None,
         });
         self.builder.nodes.insert(id.clone(), node);
         self.children.push(id);

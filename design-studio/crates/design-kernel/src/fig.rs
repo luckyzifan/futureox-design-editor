@@ -1162,6 +1162,7 @@ fn blank_paint(kind: &str) -> Paint {
         blend: "normal".into(),
         adjust: None,
         tile: None,
+        mesh: None,
     }
 }
 
@@ -3026,6 +3027,11 @@ impl FigImporter {
                 scale_variance: 0.,
                 scatter: 0.,
                 follow_tangent: true,
+                source_bounds: None,
+                layers: Vec::new(),
+                tilt_angle: 0.,
+                tilt_scale: 0.,
+                tilt_samples: Vec::new(),
             }
         } else {
             let settings = change
@@ -3055,6 +3061,11 @@ impl FigImporter {
                 scale_variance,
                 scatter,
                 follow_tangent: true,
+                source_bounds: None,
+                layers: Vec::new(),
+                tilt_angle: 0.,
+                tilt_scale: 0.,
+                tilt_samples: Vec::new(),
             }
         };
         if brush.validate().is_err()
@@ -4131,7 +4142,7 @@ impl FigImporter {
                 let line_gap = spacing(record, "gridRowGap")?;
                 if let Some((columns, fill_rows)) = classify_fig_grid_tracks(record)? {
                     grid_fill_rows = fill_rows;
-                    node.layout = Some(Layout {
+                    node.layout = Some(Box::new(Layout {
                         mode: Flow::Grid,
                         gap,
                         line_gap,
@@ -4140,7 +4151,7 @@ impl FigImporter {
                         fill_rows: grid_fill_rows,
                         stacking_order: first_on_top.then_some(StackingOrder::FirstOnTop),
                         ..Layout::default()
-                    });
+                    }));
                 } else {
                     has_layout = false;
                     push_note(
@@ -4166,7 +4177,7 @@ impl FigImporter {
                     untranslated.push("stackCounterAlignItems=BASELINE".into());
                 }
                 let gap = spacing(record, "stackSpacing")?;
-                node.layout = Some(Layout {
+                node.layout = Some(Box::new(Layout {
                     mode,
                     gap,
                     line_gap: if record.get("stackCounterSpacing") == Some(&Value::Null) { gap }
@@ -4177,7 +4188,7 @@ impl FigImporter {
                     align,
                     stacking_order: first_on_top.then_some(StackingOrder::FirstOnTop),
                     ..Layout::default()
-                });
+                }));
             }
             if has_layout && first_on_top {
                 // Tree assembly mirrors painter slots. The modeled stack

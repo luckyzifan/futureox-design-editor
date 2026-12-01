@@ -7,6 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct DesignSystem {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sketch_datasets: crate::sketch_data::Catalog,
     /// Imported font identities awaiting a real document font resource. These
     /// are provenance, never executable font references or variable bindings.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -486,7 +488,7 @@ fn validate_style_parts(doc: &Document, style: &SharedStyle) -> Result<(), Strin
             || paint.angle.abs() > 1e7
             || !matches!(
                 paint.kind.as_str(),
-                "solid" | "linear" | "radial" | "angular" | "diamond" | "image"
+                "solid" | "linear" | "radial" | "angular" | "diamond" | "image" | "mesh"
             )
             || paint.transform.is_some_and(|t| {
                 t.0.iter().any(|v| !v.is_finite() || v.abs() > 1e7) || t.inverse().is_err()
@@ -580,6 +582,7 @@ pub fn validate(doc: &Document) -> Result<(), String> {
         }
         return Ok(());
     };
+    crate::sketch_data::validate_catalog(doc.schema_version, &s.sketch_datasets)?;
     if s.variables.len() > 4096
         || s.styles.len() > 4096
         || s.collections.len() > 128
@@ -684,6 +687,7 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                     serde_json::from_value(style.value.clone()).map_err(|e| e.to_string())?;
                 for paint in paints.iter().chain(style.strokes.iter().map(|stroke| &stroke.paint)) {
                     paint.validate_video_fill(doc.schema_version)?;
+                    crate::mesh_gradient::validate_paint_mesh(paint, doc.color_management)?;
                 }
                 if !style.strokes.is_empty() || !style.effects.is_empty() {
                     if doc.schema_version < 12 {

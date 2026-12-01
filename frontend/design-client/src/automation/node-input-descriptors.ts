@@ -22,7 +22,7 @@ const color = describe(str(), 'Native color string; validated against document c
 export const nodeTransformSchema = describe(tuple(num(), 6), 'Parent-local affine matrix [a,b,c,d,tx,ty]: x′=a*x+c*y+tx, y′=b*x+d*y+ty. Negative coordinates, reflection and negative scales are allowed. Absolute determinant |a*d-b*c| must be at least 1e-9; singular matrices are rejected by model validation.')
 const paintTransform = describe(tuple(num(), 6), 'Paint affine matrix [a,b,c,d,tx,ty]; absolute determinant must be at least 1e-12.')
 const paint = obj({
-  id: str(), kind: en('solid', 'linear', 'radial', 'image', 'angular', 'diamond'), color, opacity: unit,
+  id: str(), kind: en('solid', 'linear', 'radial', 'image', 'angular', 'diamond', 'mesh'), color, opacity: unit,
   visible: bool, angle: num(), stops: describe(array(obj({ offset: unit, color }, ['offset', 'color']), MAX_GRADIENT_STOPS), 'Gradient kinds require at least two stops.'),
   image: describe(nullable(str()), 'PNG/JPEG/WebP base64 data URL; subject to request byte budget.'), fit: en('cover', 'contain', 'stretch'), blend: en(...blendModes), transform: nullable(paintTransform),
   adjust: describe(obj({ exposure: num(-1, 1), contrast: num(-1, 1), temperature: num(-1, 1), tint: num(-1, 1), highlights: num(-1, 1), shadows: num(-1, 1), color: num(-1, 1), highlightShadowThreshold: unit }), 'Image paints only; missing adjustments use identity defaults.'),
@@ -30,6 +30,11 @@ const paint = obj({
     mode: en('none', 'grid', 'stagger_horizontal', 'stagger_vertical'), size: tuple(num(0), 2), offset: tuple(num(), 2),
     alignment: tuple(en('start', 'center', 'end'), 2), scale: num(Number.MIN_VALUE, 1e6), rotation: num(-1e6, 1e6), spacing: tuple(num(0, 1e7), 2),
   }, ['mode', 'size', 'offset']), 'Image paints only. Zero size uses the native image extent; scale multiplies that extent and does not rescale an explicit size. Rotation is degrees about the alignment pin. Spacing is the transparent gap after the image. Alignment pins the scaled image to the fill: start, center, or end.'),
+  mesh: describe(obj({
+    rows: integer(2, 8),
+    columns: integer(2, 8),
+    points: array(obj({ x: num(-2, 3), y: num(-2, 3), color, opacity: unit }, ['x', 'y', 'color']), 64, 4),
+  }, ['rows', 'columns', 'points']), 'Mesh paints only (schema 38+). Control lattice of rows*columns vertices.'),
 }, ['kind', 'color', 'opacity', 'angle', 'stops'])
 const marker = en('none', 'arrow', 'triangle', 'circle', 'diamond', 'square', 'bar')
 const stroke = obj({ id: str(), paint, width: num(0, 10000), align: en('inside', 'center', 'outside'), cap: en('butt', 'round', 'square'), join: en('miter', 'round', 'bevel'), miterLimit: describe(num(1, 1000), 'FIG/Sketch/SVG miter limit. Omitted means 4, the historical renderer cap. Sketch reads style.miterLimit; its usual authored value is 10.'), dash: describe(str(1000), 'Comma/space-separated nonnegative dash lengths; nonzero values must be at least 1e-6 and at most 1e7.'), dashOffset: num(), centerDashes: describe(bool, 'Sketch borderOptions.centerDashes. When true, gaps are adjusted so each sharp corner falls on a dash center. Authored dash lengths stay unchanged.'), visible: bool, startMarker: marker, endMarker: marker,
@@ -59,21 +64,52 @@ for (const key of ['glass', 'texture', 'noise', 'gradientBlur', 'inactiveGradien
 }
 const network = describe(obj({ vertices: array(obj({ id: str(), x: num(), y: num() }, ['id', 'x', 'y']), 10000), edges: array(obj({ id: str(), from: str(), to: str(), c1: nullable(point), c2: nullable(point) }, ['id', 'from', 'to']), 20000), fillRule: en('evenodd', 'nonzero'), filledFaces: array(array(str(), 10000), 10000) }, ['vertices', 'edges']), 'Vertex and edge IDs must be unique; edges reference existing vertices and filledFaces reference existing edges.')
 const align = en('start', 'center', 'end', 'stretch')
+const gridTracksInput = array({ anyOf: [
+  obj({ mode: en('fixed'), value: num(0, 1e5) }, ['mode', 'value']),
+  obj({ mode: en('flex'), value: num(0.01, 1e5) }, ['mode', 'value']),
+  obj({ mode: en('hug') }, ['mode']),
+] }, 64)
+export const gridLayoutInputs = {
+  gridColumns: gridTracksInput, gridRows: gridTracksInput, alignContent: en('space-between'),
+  bordersAffectLayout: bool, stackingOrder: en('first-on-top', 'last-on-top'),
+}
+export const gridSizingInputs = {
+  columnStart: integer(1, 64), rowStart: integer(1, 256),
+  widthRatio: unit, heightRatio: unit,
+}
 const curve:Schema={anyOf:[en('close'),...Object.entries({move:2,line:2,quad:4,cubic:6}).map(([key,length])=>obj({[key]:tuple(num(),length)},[key]))]}
 const cornerSource = obj({network, radii:array(num(0),10000,3), smoothing:unit, scale:tuple(num(Number.MIN_VALUE,1e7),2)},['network','radii','smoothing','scale'])
 const vectorGeometry=describe(obj({fillRule:en('evenodd','nonzero'),fill:array(curve,131072),stroke:array(curve,131072),cornerSource},['fillRule','fill']), 'Schema 16 f64 render curves, at most 131072 commands in total. Fill contours close explicitly. Optional corner source preserves a straight network for explicit radius editing.')
-const textCase = en('original', 'upper', 'lower')
+const textCase = en('original', 'upper', 'lower', 'title')
 const textParagraph = obj({ align: en('start','center','end','justify'), minimumLineHeight: num(0,10000), maximumLineHeight: num(0,10000), spacing: num(0,10000), indent: num(-10000,10000) }, ['align','minimumLineHeight','maximumLineHeight','spacing','indent'])
 const textStyle = obj({ verticalAlign: en('top','center','bottom'), fontId: describe(id, 'default or an existing document font ID.'), fallbacks: array(id, 16), weight: num(1, 1000), lineHeight: num(0.1, 10), letterSpacing: num(-1000, 1000), wrap: bool, wrapStyle: en('auto', 'balance'), truncation: en('none', 'ending'), maxLines: integer(1, 10000), align: en('start', 'center', 'end', 'justify'), direction: en('auto', 'ltr', 'rtl'), paragraphSpacing: num(0, 10000), paragraphIndent: num(-10000, 10000), textCase, writingMode: en('horizontal', 'vertical'), features: describe(array(str(32), 16), 'Valid HarfBuzz/OpenType feature syntax, e.g. -liga or kern.'), variations: array(obj({ tag: describe({ type: 'string', minLength: 4, maxLength: 4 }, 'Four ASCII alphanumeric characters; wght is reserved, use weight instead.'), value: num(-10000, 10000) }, ['tag', 'value']), 16) })
 const endpoint = obj({ point, nodeId: nullable(id), anchor: nullable(obj({ x: unit, y: unit }, ['x', 'y'])) }, ['point'])
 /** Null on these top-level fields removes the property, preserving patchNode semantics. */
-export const OPTIONAL_NODE_FIELDS = new Set<string>(['vectorGeometry','vectorBrush', 'dynamicStroke', 'repeat', 'network', 'textStyle', 'textRuns', 'layout', 'sizing', 'constraints', 'layoutGrid', 'layoutGrids', 'prototypeOverflow', 'fixedToViewport', 'guides', 'arc', 'cornerRadius', 'constrainProportions', 'booleanOperation', 'exportSettings', 'textPath', 'pathOffset', 'connector', 'board', 'maskType', 'devStatus', 'strokeWeights'])
+export const OPTIONAL_NODE_FIELDS = new Set<string>(['sketchData', 'vectorGeometry','vectorBrush', 'dynamicStroke', 'repeat', 'network', 'textStyle', 'textRuns', 'layout', 'sizing', 'constraints', 'layoutGrid', 'layoutGrids', 'prototypeOverflow', 'fixedToViewport', 'guides', 'arc', 'cornerRadius', 'constrainProportions', 'booleanOperation', 'exportSettings', 'textPath', 'pathOffset', 'connector', 'board', 'maskType', 'devStatus', 'strokeWeights'])
 const layoutGrid = obj({ axis: en('column', 'row', 'uniform'), count: integer(0, 64),
   gutter: num(0), margin: num(0), color, visible: bool, opacity: unit,
   alignment: en('start','center','end','stretch'), sectionSize: num(0.01) }, ['axis','count','color'])
 const fields = {
+  sketchData: obj({ datasetId: str(256), order: en('sequential', 'random'), cursor: integer(0, 5000), field: str(256) }, ['datasetId', 'order', 'cursor']),
   vectorGeometry,
-  vectorBrush: describe(obj({source: network, mode: en('stretch','scatter'), direction: en('forward','backward'), width: num(.001,10000), spacing: num(.001,1e7), seed: integer(0,4294967295), rotation: num(-Math.PI*2,Math.PI*2), rotationVariance: num(0,Math.PI*2), scaleVariance: num(0,.99), scatter: num(0,10000), followTangent: bool}, ['source','mode','width','spacing','seed','rotation','rotationVariance','scaleVariance','scatter','followTangent']), 'Editable embedded closed nonzero/evenodd brush source (including multi-contour/hole artwork) and multi-contour vector guides; optional direction reverses orientation along the guide.'),
+  vectorBrush: describe(obj({
+    source: network,
+    mode: en('stretch','scatter'),
+    direction: en('forward','backward'),
+    width: num(.001,10000),
+    spacing: num(.001,1e7),
+    seed: integer(0,4294967295),
+    rotation: num(-Math.PI*2,Math.PI*2),
+    rotationVariance: num(0,Math.PI*2),
+    scaleVariance: num(0,.99),
+    scatter: num(0,10000),
+    followTangent: bool,
+    sourceBounds: tuple(num(-1e7, 1e7), 4),
+    layers: array(obj({ source: network, color, opacity: unit }, ['source', 'color']), 16),
+    tiltAngle: num(-Math.PI * 2, Math.PI * 2),
+    tiltScale: num(-0.95, 2),
+    tiltSamples: array(obj({ position: unit, tiltX: num(-90, 90), tiltY: num(-90, 90) }, ['position', 'tiltX', 'tiltY']), 512),
+  }, ['source','mode','width','spacing','seed','rotation','rotationVariance','scaleVariance','scatter','followTangent']), 'Editable embedded closed nonzero/evenodd brush source (including multi-contour/hole artwork, multi-color layers, and stylus tilt modulation) and multi-contour vector guides; optional direction reverses orientation along the guide.'),
   dynamicStroke: describe(obj({ frequency: num(0, 100), wiggle: num(0, 100), smoothen: unit, seed: integer(0, 4294967295) }, ['frequency', 'wiggle', 'smoothen']), 'Deterministic Figma Draw Dynamic Stroke guide perturbation and Catmull-Rom smoothing (schema 15).'),
   repeat: describe(obj({ count: integer(1, 256), translation: point, pivot: point, rotation: num(-Math.PI*200, Math.PI*200), scale: obj({ x: num(0.01,100), y: num(0.01,100) }, ['x','y']) }, ['count','translation','pivot','rotation','scale']), 'Non-destructive total count including source; translation and pivot in parent coordinates, rotation in radians, positive per-step scales. Bounded derived scene: 16384 nodes / 16 MiB.'),
   name: str(), transform: nodeTransformSchema,
@@ -84,9 +120,9 @@ const fields = {
   effects: array(effect, 16), radii: tuple(num(0), 4), smoothing: unit, clip: bool, mask: bool, maskType: en('alpha', 'luminance', 'outline', 'shape'),
   points: describe(num(0, 128), 'Polygon/star require at least 3; other kinds allow 0.'), innerRadius: describe(unit, 'Ratio of inner to outer radius for a star.'), network,
   text: str(100000), fontSize: num(1, 4096), textStyle,
-  textRuns: describe(array(obj({ start: integer(0, 100000), end: integer(0, 100000), fontId: id, fontSize: num(1, 4096), weight: num(1, 1000), paragraph: textParagraph, color, underline: bool, strikethrough: bool, link: describe(str(4096), 'http://, https:// or mailto: URL.'), textCase, letterSpacing: describe(num(-1000, 1000), 'Extra design pixels after each cluster in this run. Requires schema 21.'), lineHeight: describe(num(0.1, 10), 'Line-box multiplier of this run font size. Requires schema 21.') }, ['start', 'end']), 4096), 'Ordered nonoverlapping [start,end) UTF-16 intervals on complete grapheme boundaries of the node text; start must be less than end. letterSpacing and lineHeight require schema 21.'),
-  layout: describe(obj({ mode: en('none', 'horizontal', 'vertical', 'grid'), gap: num(-LAYOUT_GAP_LIMIT, LAYOUT_GAP_LIMIT), lineGap: num(-LAYOUT_GAP_LIMIT, LAYOUT_GAP_LIMIT), padding: tuple(num(0, 1e5), 4), wrap: bool, reverseFlow: bool, justify: en('start', 'center', 'end', 'stretch', 'space-between', 'space-around', 'space-evenly', 'unsafe-center', 'unsafe-end'), align: en('start','center','end','stretch','unsafe-center','unsafe-end'), columns: integer(1, 64), fillRows: bool }), 'Containers only. Omitted fields use native defaults.'),
-  sizing: describe(obj({ width: en('fixed', 'hug', 'fill'), height: en('fixed', 'hug', 'fill'), minWidth: num(0.01), minHeight: num(0.01), maxWidth: num(0.01), maxHeight: num(0.01), absolute: bool, alignSelf: nullable(align), columnSpan: integer(1, 64), rowSpan: integer(1, 64) }), 'Maxima must be >= minima. Hug requires text or active auto-layout. Omitted fields use native defaults.'),
+  textRuns: describe(array(obj({ start: integer(0, 100000), end: integer(0, 100000), fontId: id, fontSize: num(1, 4096), weight: num(1, 1000), italic: bool, paragraph: textParagraph, color, underline: bool, strikethrough: bool, link: describe(str(4096), 'http://, https:// or mailto: URL.'), textCase, letterSpacing: describe(num(-1000, 1000), 'Extra design pixels after each cluster in this run. Requires schema 21.'), lineHeight: describe(num(0.1, 10), 'Line-box multiplier of this run font size. Requires schema 21.') }, ['start', 'end']), 4096), 'Ordered nonoverlapping [start,end) UTF-16 intervals on complete grapheme boundaries of the node text; start must be less than end. letterSpacing and lineHeight require schema 21.'),
+  layout: describe(obj({ ...gridLayoutInputs, mode: en('none', 'horizontal', 'vertical', 'grid'), gap: num(-LAYOUT_GAP_LIMIT, LAYOUT_GAP_LIMIT), lineGap: num(-LAYOUT_GAP_LIMIT, LAYOUT_GAP_LIMIT), padding: tuple(num(0, 1e5), 4), wrap: bool, reverseFlow: bool, justify: en('start', 'center', 'end', 'stretch', 'space-between', 'space-around', 'space-evenly', 'unsafe-center', 'unsafe-end'), align: en('start','center','end','stretch','unsafe-center','unsafe-end'), columns: integer(1, 64), fillRows: bool }), 'Containers only. Omitted fields use native defaults.'),
+  sizing: describe(obj({ ...gridSizingInputs, width: en('fixed', 'hug', 'fill', 'relative'), height: en('fixed', 'hug', 'fill', 'relative'), minWidth: num(0.01), minHeight: num(0.01), maxWidth: num(0.01), maxHeight: num(0.01), absolute: bool, alignSelf: nullable(align), columnSpan: integer(1, 64), rowSpan: integer(1, 64) }), 'Maxima must be >= minima. Hug requires text or active auto-layout. Omitted fields use native defaults.'),
   constraints: obj({ horizontal: en('start', 'center', 'end', 'stretch', 'scale'), vertical: en('start', 'center', 'end', 'stretch', 'scale'), referenceWidth: nullable(num(0.01)), referenceHeight: nullable(num(0.01)) }),
   layoutGrid: describe(layoutGrid, 'Single frame grid. Count 0 uses Auto with a fixed section size.'),
   layoutGrids: describe(array(layoutGrid, 16), 'Ordered frame guides. Replaces the whole list and is mutually exclusive with a single layoutGrid.'),

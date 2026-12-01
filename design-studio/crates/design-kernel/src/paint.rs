@@ -1669,6 +1669,7 @@ pub struct Sampler {
     image: Option<SampleImage>,
     opacity: f32,
     gradient_coordinates: Option<GradientCoordinates>,
+    mesh_sampler: Option<crate::mesh_gradient::MeshSampler>,
     /// Authored image adjustments; `None` covers absent and identity. The
     /// storage domain flag (managed = linear working space, else sRGB bytes)
     /// selects the image-adjust bookend variant — captured before
@@ -1918,11 +1919,24 @@ impl Sampler {
             } else {
                 None
             };
+        let mesh_sampler = if p.kind == "mesh" {
+            Some(crate::mesh_gradient::MeshSampler::new(
+                p,
+                images.settings,
+                [n.width, n.height],
+                m,
+                samples,
+                n.copied_paint_projection(),
+            )?)
+        } else {
+            None
+        };
         // Preserve validation even for constant paints without coordinate fields.
         m.inverse_composed(samples)?;
         p.transform.map(|m| m.inverse()).transpose()?;
         Ok(Self {
             gradient_coordinates,
+            mesh_sampler,
             image_coordinates,
             sketch_cover_fill_footprint: false,
             sketch_png_footprint,
@@ -2100,6 +2114,10 @@ impl Sampler {
     }
     pub fn at_rgba8(&self, device: Point) -> Pixel {
         let Some(image) = &self.image else {
+            if self.kind == "mesh" {
+                let sampled = self.at(device);
+                return Pixel(sampled.0.map(|v| (v * 255.).round_ties_even() / 255.));
+            }
             if self.stops.is_empty()
                 || !matches!(
                     self.kind.as_str(),
@@ -2254,6 +2272,8 @@ impl Sampler {
                     }
                 }
             }
+        } else if let Some(mesh) = &self.mesh_sampler {
+            mesh.at_device(device)
         } else {
             self.base
         };

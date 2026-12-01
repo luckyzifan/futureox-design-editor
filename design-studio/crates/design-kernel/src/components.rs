@@ -832,6 +832,8 @@ impl Builder<'_> {
         // Delivery status belongs to the authored placement, not the main component.
         // Generated copies inside an instance do not inherit or publish it.
         n.dev_status = if origin.is_none() { placement.dev_status.clone() } else { None };
+        // Refresh targets the selected instance, independently of its master.
+        n.sketch_data = if origin.is_none() { placement.sketch_data.clone() } else { None };
         // Sibling mask-chain boundaries belong to each instance's own parent list,
         // never to the main component definition's page siblings.
         n.mask_chain = placement.mask_chain;
@@ -974,6 +976,7 @@ impl Builder<'_> {
         n.component_key = None;
         n.instance_origin = Some((origin).into());
         n.dev_status = None;
+        n.sketch_data = None;
         n.children.clear();
         if let Some(roots) = self.slots.get(&path).cloned() {
             for child in roots { n.children.push(self.authored(&child, depth + 1, &modes)?); }
