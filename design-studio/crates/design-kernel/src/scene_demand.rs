@@ -11,7 +11,7 @@ use crate::{
     world_support::WorldSupport,
 };
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet},
     path::Path,
     sync::{
         Arc,
@@ -143,15 +143,18 @@ impl LoadedDemand {
     }
 }
 
+fn insert_if_node(id: &str, nodes: &crate::scene::DocumentNodes, out: &mut BTreeSet<String>) {
+    if nodes.contains_key(id) {
+        out.insert(id.to_owned());
+    }
+}
 fn references(
     value: &serde_json::Value,
     nodes: &crate::scene::DocumentNodes,
     out: &mut BTreeSet<String>,
 ) {
     match value {
-        serde_json::Value::String(s) if nodes.contains_key(s) => {
-            out.insert(s.clone());
-        }
+        serde_json::Value::String(s) => insert_if_node(s, nodes, out),
         serde_json::Value::Array(a) => {
             for v in a {
                 references(v, nodes, out);
@@ -159,9 +162,7 @@ fn references(
         }
         serde_json::Value::Object(o) => {
             for (k, v) in o {
-                if nodes.contains_key(k) {
-                    out.insert(k.clone());
-                }
+                insert_if_node(k, nodes, out);
                 references(v, nodes, out);
             }
         }
@@ -170,23 +171,52 @@ fn references(
 }
 fn node_references(node: &Node, document: &Document) -> Result<BTreeSet<String>, String> {
     let mut refs = BTreeSet::new();
+    let nodes = &document.nodes;
     if let Some(instance) = &node.instance {
         refs.insert(instance.component_id.clone());
-        refs.extend(instance.slot_contents.values().flatten().cloned());
+        for (slot_key, ids) in &instance.slot_contents {
+            insert_if_node(slot_key, nodes, &mut refs);
+            refs.extend(ids.iter().cloned());
+        }
         // Includes component swaps in nested overrides/property values. Only
         // these small semantic fields are visited, never image/path payloads.
-        references(
-            &serde_json::to_value(instance).map_err(|e| e.to_string())?,
-            &document.nodes,
-            &mut refs,
-        );
+        for (target_key, fields) in &instance.overrides {
+            insert_if_node(target_key, nodes, &mut refs);
+            for (field_key, val) in fields {
+                insert_if_node(field_key, nodes, &mut refs);
+                references(val, nodes, &mut refs);
+            }
+        }
+        for (prop_key, val) in &instance.property_values {
+            insert_if_node(prop_key, nodes, &mut refs);
+            references(val, nodes, &mut refs);
+        }
     }
     if let Some(component) = &node.component {
-        references(
-            &serde_json::to_value(component).map_err(|e| e.to_string())?,
-            &document.nodes,
-            &mut refs,
-        );
+        for (slot_id, slot) in &component.slots {
+            insert_if_node(slot_id, nodes, &mut refs);
+            insert_if_node(&slot.name, nodes, &mut refs);
+            insert_if_node(&slot.target_key, nodes, &mut refs);
+        }
+        for (var_k, var_v) in &component.variants {
+            insert_if_node(var_k, nodes, &mut refs);
+            insert_if_node(var_v, nodes, &mut refs);
+        }
+        for (prop_id, prop) in &component.properties {
+            insert_if_node(prop_id, nodes, &mut refs);
+            insert_if_node(&prop.name, nodes, &mut refs);
+            let kind_str = match prop.kind {
+                crate::components::PropertyKind::Text => "text",
+                crate::components::PropertyKind::Boolean => "boolean",
+                crate::components::PropertyKind::InstanceSwap => "instance-swap",
+            };
+            insert_if_node(kind_str, nodes, &mut refs);
+            insert_if_node(&prop.target_key, nodes, &mut refs);
+            for target in &prop.also_targets {
+                insert_if_node(target, nodes, &mut refs);
+            }
+            references(&prop.default_value, nodes, &mut refs);
+        }
     }
     if let Some(connector) = &node.connector {
         refs.extend(
@@ -196,13 +226,11 @@ fn node_references(node: &Node, document: &Document) -> Result<BTreeSet<String>,
         );
     }
     if let Some(origin) = &node.instance_origin {
-        references(
-            &serde_json::to_value(origin).map_err(|e| e.to_string())?,
-            &document.nodes,
-            &mut refs,
-        );
+        insert_if_node(&origin.owner, nodes, &mut refs);
+        insert_if_node(&origin.key, nodes, &mut refs);
+        insert_if_node(&origin.source, nodes, &mut refs);
     }
-    if refs.iter().any(|id| !document.nodes.contains_key(id)) {
+    if refs.iter().any(|id| !nodes.contains_key(id)) {
         return Err("Missing scene demand dependency".into());
     }
     Ok(refs)
@@ -280,12 +308,10 @@ impl Catalog {
         let mut support = WorldSupport::build_output(resolved, &[stage.to_owned()], fonts, budget)?
             .unwrap_or_else(WorldSupport::disabled);
         support.retain_roots(&root.children);
-        let mut parents = HashMap::new();
+        let mut has_parent = std::collections::HashSet::with_capacity(document.nodes.len());
         for n in document.nodes.values() {
             for id in &n.children {
-                if !document.nodes.contains_key(id)
-                    || parents.insert(id.clone(), n.id.clone()).is_some()
-                {
+                if !document.nodes.contains_key(id) || !has_parent.insert(id.as_str()) {
                     return Err("Invalid source dependency tree".into());
                 }
             }
@@ -295,7 +321,7 @@ impl Catalog {
             document
                 .nodes
                 .keys()
-                .filter(|id| id.as_str() != stage && !parents.contains_key(*id))
+                .filter(|id| id.as_str() != stage && !has_parent.contains(id.as_str()))
                 .cloned(),
         );
         let mut units = Vec::new();
@@ -360,7 +386,7 @@ impl Catalog {
                 stack.extend(n.render_children().iter().map(String::as_str));
             }
         }
-        let roots = root
+        let roots: Vec<(String, usize)> = root
             .children
             .iter()
             .enumerate()

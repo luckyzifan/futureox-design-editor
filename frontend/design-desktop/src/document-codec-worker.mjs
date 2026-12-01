@@ -5,6 +5,10 @@ import { DOCUMENT_BYTE_LIMIT as LIMIT, assertDocumentSerialization } from './doc
 import { ResidentDocumentCodec } from './resident-document-codec.mjs'
 const resident = new ResidentDocumentCodec()
 const COMPRESS_REPLY_CHARS = 1024 * 1024
+const toTransferableUint8Array = buffer =>
+ buffer.byteOffset === 0 && buffer.byteLength === buffer.buffer.byteLength
+  ? new Uint8Array(buffer.buffer)
+  : new Uint8Array(buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength))
 parentPort.on('message',message=>{
  if(message.stop){parentPort.close();return}
  try{
@@ -22,7 +26,7 @@ parentPort.on('message',message=>{
     // ConsString tree before zlib compression.
     const compressed=deflateSync(encoded.utf8,{level:1})
     if(compressed.byteLength<=encoded.utf8.byteLength/2){
-     const documentDeflate=Uint8Array.from(compressed)
+     const documentDeflate=toTransferableUint8Array(compressed)
      parentPort.postMessage({id:message.id,reply:{id:message.id,value:{owner,sequence,documentDeflate}}},[documentDeflate.buffer])
      return
     }
@@ -30,7 +34,7 @@ parentPort.on('message',message=>{
    }else if(encoded.json.length>=COMPRESS_REPLY_CHARS){
     const compressed=deflateSync(encoded.json,{level:1})
     if(compressed.byteLength<=encoded.json.length/2){
-     const documentDeflate=Uint8Array.from(compressed)
+     const documentDeflate=toTransferableUint8Array(compressed)
      parentPort.postMessage({id:message.id,reply:{id:message.id,value:{owner,sequence,documentDeflate}}},[documentDeflate.buffer])
      return
     }

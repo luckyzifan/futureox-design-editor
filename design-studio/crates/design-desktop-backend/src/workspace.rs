@@ -1,6 +1,7 @@
 //! The desktop's durable document store. Editing remains in Rust/WASM; one
 //! SQLite transaction publishes a validated snapshot, revision and retry receipt.
-use crate::{BackendError, MAX_PATH_BYTES, Result, document_digest, hash};
+use crate::{BackendError, MAX_PATH_BYTES, Result, document_digest, document_hash, hash};
+use crate::workspace_snapshot::Kind as AssetKind;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{
@@ -8,7 +9,7 @@ use sqlx::{
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -265,6 +266,13 @@ async fn opened(
     connection: &mut sqlx::SqliteConnection,
     row: &sqlx::sqlite::SqliteRow,
 ) -> Result<Opened> {
+    opened_with_assets(connection, row).await.map(|(o, _)| o)
+}
+
+async fn opened_with_assets(
+    connection: &mut sqlx::SqliteConnection,
+    row: &sqlx::sqlite::SqliteRow,
+) -> Result<(Opened, BTreeSet<(String, AssetKind)>)> {
     let entry = entry(row)?;
     let bytes: Option<Vec<u8>> = row.try_get("snapshot").map_err(db)?;
     let bytes = bytes.ok_or_else(|| {
@@ -274,12 +282,17 @@ async fn opened(
         )
     })?;
     let encoding: i64 = row.try_get("encoding").map_err(db)?;
-    let document =
-        crate::workspace_snapshot::decode(connection, &bytes, encoding, &entry.id, entry.revision)
-            .await?;
-    let restored = document_digest(&document)
+    let (document, verified_assets) = crate::workspace_snapshot::decode_with_verified_assets(
+        connection,
+        &bytes,
+        encoding,
+        &entry.id,
+        entry.revision,
+    )
+    .await?;
+    let restored_hash = document_hash(&document, "WORKSPACE_CORRUPT")
         .map_err(|_| corrupt("Document snapshot failed validation; stored bytes retained"))?;
-    if restored != entry.hash {
+    if restored_hash != entry.hash {
         return Err(corrupt(
             "Document snapshot hash/size mismatch; stored bytes retained",
         ));
@@ -291,7 +304,7 @@ async fn opened(
             "Document snapshot metadata mismatch; stored bytes retained",
         ));
     }
-    Ok(Opened { entry, document })
+    Ok((Opened { entry, document }, verified_assets))
 }
 
 pub(crate) fn prepare_database_file(path: &Path) -> Result<()> {
@@ -1189,20 +1202,23 @@ impl WorkspaceStore {
             None => Ok(None),
         }
     }
-    async fn head(
+    async fn head_with_assets(
         tx: &mut Transaction<'_, Sqlite>,
         id: &str,
         expected: Option<i64>,
-    ) -> Result<Option<Opened>> {
+    ) -> Result<(Option<Opened>, BTreeSet<(String, AssetKind)>)> {
         let row = sqlx::query("SELECT r.document_id,r.revision,r.name,r.hash,r.updated_at,r.deleted,r.encoding,CASE WHEN length(r.snapshot)<=? THEN r.snapshot ELSE NULL END AS snapshot FROM documents d JOIN revisions r ON r.document_id=d.id AND r.revision=d.head_revision WHERE d.id=?").bind(crate::workspace_snapshot::snapshot_byte_limit() as i64).bind(id).fetch_optional(&mut **tx).await.map_err(db)?;
-        let result = match row {
-            Some(row) => Some(opened(tx, &row).await?),
-            None => None,
+        let (result, verified) = match row {
+            Some(row) => {
+                let (opened_doc, verified) = opened_with_assets(tx, &row).await?;
+                (Some(opened_doc), verified)
+            }
+            None => (None, BTreeSet::new()),
         };
         if result.as_ref().map(|r| r.entry.revision) != expected {
             return Err(conflict());
         }
-        Ok(result)
+        Ok((result, verified))
     }
     async fn write_revision(
         tx: &mut Transaction<'_, Sqlite>,
@@ -1211,6 +1227,7 @@ impl WorkspaceStore {
         deleted: bool,
         mutation: &str,
         request_hash: &str,
+        verified_assets: &BTreeSet<(String, AssetKind)>,
     ) -> Result<Entry> {
         let StagedRevision { id, name, digest, snapshot: encoded } = staged;
         let (id, name) = (id.as_str(), name.as_str());
@@ -1263,7 +1280,7 @@ impl WorkspaceStore {
         for asset in encoded.assets.values() {
             let inserted = sqlx::query("INSERT INTO assets(hash,kind,value,byte_length) VALUES(?,?,?,?) ON CONFLICT(hash) DO NOTHING")
                 .bind(&asset.hash).bind(asset.kind.label()).bind(asset.value.as_bytes()).bind(asset.value.len() as i64).execute(&mut **tx).await.map_err(db)?.rows_affected();
-            if inserted == 0 {
+            if inserted == 0 && !verified_assets.contains(&(asset.hash.clone(), asset.kind)) {
                 crate::workspace_snapshot::checked_asset(tx, &asset.hash, asset.kind).await?;
             }
         }
@@ -1330,7 +1347,7 @@ impl WorkspaceStore {
             tx.commit().await.map_err(db)?;
             return Ok(replayed.entry);
         }
-        let old = Self::head(&mut tx, id, expected).await?;
+        let (old, verified_assets) = Self::head_with_assets(&mut tx, id, expected).await?;
         #[cfg(test)]
         let old = lifetime_tests::TrackedHead::new(old);
         if old.as_ref().is_some_and(|r| r.entry.deleted) {
@@ -1345,7 +1362,7 @@ impl WorkspaceStore {
         // Expensive snapshot preparation runs after releasing the read
         // transaction. Publication rechecks the admitted head under the writer.
         let staged = StagedRevision::new(document, digest)?;
-        self.publish_staged(staged, head, expected, mutation, &request_hash).await
+        self.publish_staged(staged, head, expected, mutation, &request_hash, &verified_assets).await
     }
 
     pub async fn commit_delta(&self, id: &str, expected: i64, mutation: &str, delta: WorkspaceDelta) -> Result<Entry> {
@@ -1360,7 +1377,8 @@ impl WorkspaceStore {
             tx.commit().await.map_err(db)?;
             return Ok(replayed.entry);
         }
-        let mut base = Self::head(&mut tx, id, Some(expected)).await?.ok_or_else(not_found)?;
+        let (base, verified_assets) = Self::head_with_assets(&mut tx, id, Some(expected)).await?;
+        let mut base = base.ok_or_else(not_found)?;
         if base.entry.deleted {
             return Err(BackendError::new("WORKSPACE_DELETED", "Restore this deleted document before editing it"));
         }
@@ -1368,11 +1386,18 @@ impl WorkspaceStore {
         delta.apply(&mut base.document)?;
         let digest = document_digest(&base.document)?;
         let staged = StagedRevision::from_owned(base.document, digest)?;
-        self.publish_staged(staged, Some(base.entry), Some(expected), mutation, &request_hash).await
+        self.publish_staged(staged, Some(base.entry), Some(expected), mutation, &request_hash, &verified_assets).await
     }
 
-    async fn publish_staged(&self, staged: StagedRevision, admitted: Option<Entry>, expected: Option<i64>,
-        mutation: &str, request_hash: &str) -> Result<Entry> {
+    async fn publish_staged(
+        &self,
+        staged: StagedRevision,
+        admitted: Option<Entry>,
+        expected: Option<i64>,
+        mutation: &str,
+        request_hash: &str,
+        verified_assets: &BTreeSet<(String, AssetKind)>,
+    ) -> Result<Entry> {
         let mut tx = self.begin_immediate().await?;
         if let Some(replayed) = Self::replay(&mut tx, mutation, request_hash).await? {
             tx.commit().await.map_err(db)?;
@@ -1382,7 +1407,7 @@ impl WorkspaceStore {
             FROM documents d JOIN revisions r ON r.document_id=d.id AND r.revision=d.head_revision WHERE d.id=?")
             .bind(&staged.id).fetch_optional(&mut *tx).await.map_err(db)?;
         if current.as_ref().map(entry).transpose()? != admitted { return Err(conflict()); }
-        let entry = Self::write_revision(&mut tx, staged, expected, false, mutation, request_hash).await?;
+        let entry = Self::write_revision(&mut tx, staged, expected, false, mutation, request_hash, verified_assets).await?;
         tx.commit().await.map_err(db)?;
         let _ = self.fold_wal().await;
         Ok(entry)
@@ -1408,10 +1433,9 @@ impl WorkspaceStore {
             tx.commit().await.map_err(db)?;
             return Ok(replayed.entry);
         }
-        let old = Self::head(&mut tx, id, Some(expected))
-            .await?
-            .ok_or_else(not_found)?;
-        let staged = StagedRevision::new(&old.document, old.entry.hash)?;
+        let (old, verified_assets) = Self::head_with_assets(&mut tx, id, Some(expected)).await?;
+        let old = old.ok_or_else(not_found)?;
+        let staged = StagedRevision::from_owned(old.document, old.entry.hash)?;
         let entry = Self::write_revision(
             &mut tx,
             staged,
@@ -1419,6 +1443,7 @@ impl WorkspaceStore {
             deleted,
             mutation,
             &request_hash,
+            &verified_assets,
         )
         .await?;
         tx.commit().await.map_err(db)?;
@@ -1447,9 +1472,9 @@ impl WorkspaceStore {
             tx.commit().await.map_err(db)?;
             return Ok(replayed);
         }
-        Self::head(&mut tx, id, Some(expected))
-            .await?
-            .ok_or_else(not_found)?;
+        let (head_doc, mut verified_assets) =
+            Self::head_with_assets(&mut tx, id, Some(expected)).await?;
+        head_doc.ok_or_else(not_found)?;
         let row = sqlx::query("SELECT document_id,revision,name,hash,updated_at,deleted,encoding,CASE WHEN length(snapshot)<=? THEN snapshot ELSE NULL END AS snapshot FROM revisions WHERE document_id=? AND revision=?")
             .bind(crate::workspace_snapshot::snapshot_byte_limit() as i64).bind(id)
             .bind(revision)
@@ -1457,7 +1482,8 @@ impl WorkspaceStore {
             .await
             .map_err(db)?
             .ok_or_else(not_found)?;
-        let source = opened(&mut tx, &row).await?;
+        let (source, source_assets) = opened_with_assets(&mut tx, &row).await?;
+        verified_assets.extend(source_assets);
         let staged = StagedRevision::new(&source.document, source.entry.hash)?;
         let entry = Self::write_revision(
             &mut tx,
@@ -1466,6 +1492,7 @@ impl WorkspaceStore {
             false,
             mutation,
             &request_hash,
+            &verified_assets,
         )
         .await?;
         tx.commit().await.map_err(db)?;

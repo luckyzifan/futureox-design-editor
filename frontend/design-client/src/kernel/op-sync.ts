@@ -21,6 +21,7 @@
  */
 import type { Op } from './graph'
 import { documentPatch, equalValue } from '../document-patch'
+import { immutableDocument } from '../immutable-document'
 import { localEditProof } from '../local-edit-proof'
 import { snapshotParent } from '../page-edit-scope'
 import { poseDocumentSource } from '../pose-document'
@@ -80,15 +81,71 @@ function augment(document: DesignDocument): Augmented {
   for (const page of document.pages) {
     entries.set(page.id, pseudoNode(page.id, page.name, [...page.children]))
     parentOf.set(page.id, PAGES_ROOT_ID)
+    for (const child of page.children) if (!parentOf.has(child)) parentOf.set(child, page.id)
   }
-  for (const [id, node] of Object.entries(document.nodes)) entries.set(id, node)
-  const adopt = (id: string, parent: string) => {
-    if (!parentOf.has(id)) parentOf.set(id, parent)
+  const nodes = document.nodes
+  for (const id of Object.keys(nodes)) {
+    const node = nodes[id]
+    entries.set(id, node)
+    const children = node.children
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i]
+      if (!parentOf.has(child)) parentOf.set(child, id)
+    }
   }
-  for (const page of document.pages) for (const child of page.children) adopt(child, page.id)
-  for (const [id, node] of Object.entries(document.nodes))
-    for (const child of node.children) adopt(child, id)
   return { entries, parentOf }
+}
+
+const immutableNodeEntryJson = new WeakMap<DesignNode, string>()
+function cachedAugmentedNodesPayload(document: DesignDocument): string | undefined {
+  const nodes = document.nodes
+  const ids = Object.keys(nodes)
+  if (ids.length < 64) return
+  if (Object.hasOwn(nodes, PAGES_ROOT_ID) || document.pages.some(page => Object.hasOwn(nodes, page.id))) return
+  const chunks: string[] = []
+  let group: string[] = []
+  for (let i = 0; i < ids.length; i++) {
+    const id = ids[i]
+    const node = nodes[id]
+    if (!node || typeof node !== 'object') return
+    let entry: string | undefined
+    const canCache = id === node.id && immutableDocument(node)
+    if (canCache) entry = immutableNodeEntryJson.get(node)
+    if (entry === undefined) {
+      entry = `${JSON.stringify(id)}:${JSON.stringify(node)}`
+      if (canCache) immutableNodeEntryJson.set(node, entry)
+    }
+    group.push(entry)
+    if (group.length === 256) {
+      chunks.push(group.join(','))
+      group = []
+    }
+  }
+  if (group.length) chunks.push(group.join(','))
+  chunks.push(pageProjectionEntries(document))
+  return chunks.join(',')
+}
+function spliceEmptyNodesShell(shell: string, payload: string): string | undefined {
+  if (!shell.startsWith('{')) return
+  let index = 1
+  while (index < shell.length) {
+    while (shell[index] === ' ' || shell[index] === '\n') index++
+    if (shell[index] === '}' || shell[index] !== '"') return
+    const keyEnd = skipJsonValue(shell, index)
+    if (keyEnd < 0) return
+    const key = shell.slice(index, keyEnd)
+    index = keyEnd
+    if (shell[index] !== ':') return
+    index++
+    if (key === '"nodes"') {
+      if (shell[index] !== '{' || shell[index + 1] !== '}') return
+      return shell.slice(0, index + 1) + payload + shell.slice(index + 1)
+    }
+    const next = skipJsonValue(shell, index)
+    if (next < 0) return
+    index = next
+    if (shell[index] === ',') index++
+  }
 }
 
 /** Page pseudo-nodes appended to an already-stringified document. The certified
@@ -177,6 +234,12 @@ export function augmentedDocumentJson(document: DesignDocument, certifiedJson?: 
     const spliced = spliceAugmentedNodes(certifiedJson, document)
     if (spliced) return spliced
   }
+  const cachedPayload = cachedAugmentedNodesPayload(document)
+  if (cachedPayload !== undefined) {
+    const shell = JSON.stringify({ ...document, nodes: {} })
+    const spliced = spliceEmptyNodesShell(shell, cachedPayload)
+    if (spliced) return spliced
+  }
   const nodes: Record<string, unknown> = { ...document.nodes }
   for (const page of document.pages)
     nodes[page.id] = pseudoNode(page.id, page.name, [...page.children])
@@ -189,8 +252,13 @@ export function augmentedDocumentJson(document: DesignDocument, certifiedJson?: 
  * verify the batch reproduces the after-structure before it is applied. */
 class StructureSim {
   private readonly children = new Map<string, string[]>()
+  private readonly parentOf = new Map<string, string>()
   constructor(entries: Map<string, DesignNode>) {
-    for (const [id, node] of entries) this.children.set(id, [...node.children])
+    for (const [id, node] of entries) {
+      const copy = [...node.children]
+      this.children.set(id, copy)
+      for (const child of copy) this.parentOf.set(child, id)
+    }
   }
   has(id: string) {
     return this.children.has(id)
@@ -201,18 +269,33 @@ class StructureSim {
   snapshot(): [string, string[]][] {
     return [...this.children.entries()]
   }
-  insert(parent: string, index: number, node: DesignNode) {
+  insert(parent: string, index: number, node: DesignNode): number {
     if (this.children.has(node.id)) throw new Error(`op-sync: node ${node.id} already present`)
     const target = this.children.get(parent)
     if (!target) throw new Error(`op-sync: insert parent ${parent} missing`)
-    this.children.set(node.id, [...node.children])
-    target.splice(Math.min(index, target.length), 0, node.id)
+    const copy = [...node.children]
+    this.children.set(node.id, copy)
+    for (const child of copy) this.parentOf.set(child, node.id)
+    const at = Math.min(index, target.length)
+    target.splice(at, 0, node.id)
+    this.parentOf.set(node.id, parent)
+    return at
   }
   remove(id: string) {
-    if (!this.children.delete(id)) throw new Error(`op-sync: removed node ${id} missing`)
-    for (const list of this.children.values()) {
-      const at = list.indexOf(id)
-      if (at >= 0) list.splice(at, 1)
+    const ownChildren = this.children.get(id)
+    if (!ownChildren) throw new Error(`op-sync: removed node ${id} missing`)
+    this.children.delete(id)
+    for (const child of ownChildren) {
+      if (this.parentOf.get(child) === id) this.parentOf.delete(child)
+    }
+    const parent = this.parentOf.get(id)
+    if (parent !== undefined) {
+      this.parentOf.delete(id)
+      const list = this.children.get(parent)
+      if (list) {
+        const at = list.indexOf(id)
+        if (at >= 0) list.splice(at, 1)
+      }
     }
   }
   reorder(parent: string, from: number, to: number) {
@@ -224,10 +307,13 @@ class StructureSim {
 }
 
 /** Position maintaining final relative order against a subsequence list. */
-function insertIndex(current: readonly string[], final: readonly string[], id: string): number {
-  const before = new Set(final.slice(0, final.indexOf(id)))
+function insertIndexRanked(current: readonly string[], finalRanks: ReadonlyMap<string, number>, id: string): number {
+  const targetRank = finalRanks.get(id) ?? -1
   let index = 0
-  for (const member of current) if (before.has(member)) index++
+  for (let i = 0; i < current.length; i++) {
+    const rank = finalRanks.get(current[i])
+    if (rank !== undefined && rank < targetRank) index++
+  }
   return index
 }
 
@@ -362,7 +448,7 @@ function sparseTransformOps(before: DesignDocument['nodes'], after: DesignDocume
     if (!Object.hasOwn(after, id)) return
     const a = before[id], b = after[id]
     if (a === b) continue
-    if (ops.length >= 16 || a.id !== id || b.id !== id || a.transform === b.transform) return
+    if (ops.length >= 256 || a.id !== id || b.id !== id || a.transform === b.transform) return
     const change = scalarOps(id, a, b)
     if (change?.length !== 1 || change[0].type !== 'setTransform') return
     ops.push(change[0])
@@ -511,30 +597,50 @@ function compile(before: DesignDocument, after: DesignDocument): CompiledEdit {
   // Inserts in dependency order; each carries only children already present,
   // later inserts splice themselves in at order-preserving positions.
   const insertOps: Op[] = []
-  const pending = [...to.entries.keys()].filter((id) => !from.entries.has(id) || paired.has(id))
+  let pending = [...to.entries.keys()].filter((id) => !from.entries.has(id) || paired.has(id))
+  const pendingSet = new Set(pending)
+  const finalRanksByParent = new Map<string, Map<string, number>>()
+  const getFinalRanks = (parent: string): ReadonlyMap<string, number> => {
+    let ranks = finalRanksByParent.get(parent)
+    if (!ranks) {
+      ranks = new Map()
+      const finalChildren = to.entries.get(parent)!.children
+      for (let i = 0; i < finalChildren.length; i++) {
+        if (!ranks.has(finalChildren[i])) ranks.set(finalChildren[i], i)
+      }
+      finalRanksByParent.set(parent, ranks)
+    }
+    return ranks
+  }
   let progress = true
   while (pending.length && progress) {
     progress = false
-    for (let i = 0; i < pending.length; ) {
+    const deferred: string[] = []
+    for (let i = 0; i < pending.length; i++) {
       const id = pending[i]
       const parent = to.parentOf.get(id)!
-      if (parent !== PAGES_ROOT_ID && pending.includes(parent)) {
-        i++
+      if (parent !== PAGES_ROOT_ID && pendingSet.has(parent)) {
+        deferred.push(id)
         continue
       }
       const node = to.entries.get(id)!
       const children = node.children.filter((child) => sim.has(child))
       const payload = { ...node, children }
-      sim.insert(parent, insertIndex(sim.list(parent), to.entries.get(parent)!.children, id), payload)
+      const insertedAt = sim.insert(
+        parent,
+        insertIndexRanked(sim.list(parent), getFinalRanks(parent), id),
+        payload,
+      )
       insertOps.push({
         type: 'insertNode',
         parent,
-        index: sim.list(parent).indexOf(id),
+        index: insertedAt,
         node: payload,
       })
-      pending.splice(i, 1)
+      pendingSet.delete(id)
       progress = true
     }
+    pending = deferred
   }
   if (pending.length) return replacement('unresolved insert parents')
 
@@ -542,7 +648,7 @@ function compile(before: DesignDocument, after: DesignDocument): CompiledEdit {
   // insert has spliced into place.
   const reorderSweep: Op[] = []
   for (const [id, node] of to.entries) {
-    if (equalValue(sim.list(id), node.children)) continue
+    if (sameChildren(sim.list(id), node.children)) continue
     const ops = reorderOps(id, sim.list(id), node.children)
     if (!ops) return replacement(`structure mismatch at ${id}`)
     for (const op of ops) {
@@ -553,7 +659,7 @@ function compile(before: DesignDocument, after: DesignDocument): CompiledEdit {
 
   for (const id of to.entries.keys()) if (!sim.has(id)) return replacement(`missing ${id}`)
   for (const [id, list] of sim.snapshot())
-    if (!to.entries.has(id) || !equalValue(list, to.entries.get(id)!.children))
+    if (!to.entries.has(id) || !sameChildren(list, to.entries.get(id)!.children))
       return replacement(`structure mismatch at ${id}`)
   for (const op of scalar)
     if (op.type !== 'reorderChild' && op.type !== 'insertNode' && !sim.has(op.id))

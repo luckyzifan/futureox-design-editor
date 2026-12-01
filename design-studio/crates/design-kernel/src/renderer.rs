@@ -1458,7 +1458,7 @@ impl Engine {
     /// Local old/new support for a pose that has not been applied yet.
     /// `None` means the dependency proof did not close; callers keep a full redraw.
     pub fn interaction_pose_damage(&self, transforms: &std::collections::BTreeMap<String, Transform>) -> Result<Option<crate::dirty_region::PatchDamage>, String> {
-        if transforms.is_empty() || transforms.len() > 16 { return Err("Invalid interaction transform count".into()); }
+        if transforms.is_empty() || transforms.len() > 256 { return Err("Invalid interaction transform count".into()); }
         for transform in transforms.values() {
             if !transform.0.iter().all(|value| value.is_finite()) { return Err("Non-finite interaction transform".into()); }
         }
@@ -1466,7 +1466,7 @@ impl Engine {
         Ok(crate::dirty_region::resolved_leaf_pose_damage(doc, &index.parents, transforms, &self.fonts))
     }
     pub fn apply_interaction_transforms(&mut self, transforms: &std::collections::BTreeMap<String, Transform>) -> Result<bool, String> {
-        if transforms.is_empty() || transforms.len() > 16 { return Err("Invalid interaction transform count".into()); }
+        if transforms.is_empty() || transforms.len() > 256 { return Err("Invalid interaction transform count".into()); }
         let source = self.source_doc.as_ref().ok_or("Load document before interaction")?;
         let affine = transforms.iter().any(|(id, transform)| {
             source.nodes.get(id).map(|old| old.transform.0[..4] != transform.0[..4]).unwrap_or(true)

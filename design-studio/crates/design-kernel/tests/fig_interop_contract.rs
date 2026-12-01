@@ -839,7 +839,7 @@ fn parametric_fig_stretch_and_scatter_brushes_import_direction_profile_and_dynam
     assert!(!stretch.strokes[0].visible);
     assert_eq!(stretch.strokes[0].width_profile.len(), 3);
     assert!((stretch.strokes[0].width_profile[1].left - 2.0).abs() < 1e-9);
-    let ds = stretch.dynamic_stroke.expect("dynamicStroke imported");
+    let ds = stretch.dynamic_stroke.as_deref().copied().expect("dynamicStroke imported");
     assert!((ds.frequency - 1.5).abs() < 1e-9);
     assert!((ds.wiggle - 0.8).abs() < 1e-9);
     assert!((ds.smoothen - 0.5).abs() < 1e-9);
@@ -864,7 +864,7 @@ fn parametric_fig_stretch_and_scatter_brushes_import_direction_profile_and_dynam
     )
     .unwrap();
     doc2.validate().unwrap();
-    let ds2 = doc2.nodes["fig-1-3"].dynamic_stroke.expect("complexStrokeProperties DYNAMIC");
+    let ds2 = doc2.nodes["fig-1-3"].dynamic_stroke.as_deref().copied().expect("complexStrokeProperties DYNAMIC");
     assert!((ds2.frequency - 2.2).abs() < 1e-6);
     assert!((ds2.wiggle - 1.1).abs() < 1e-6);
     assert!((ds2.smoothen - 0.75).abs() < 1e-6);

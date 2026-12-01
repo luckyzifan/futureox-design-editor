@@ -1775,7 +1775,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       if (!id || (id === gesture.pick && next.length === 1)) return
       gesture.pick = id
       setKeyboardMark({ point: gesture.point, pick: id })
-      const entry = entries.find(item => item.id === id)
+      const entry = currentScene.entry(id)
       if (entry) reveal(entry.bounds)
     }
     const optionChord = event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey
@@ -1835,7 +1835,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       const next = at < 0 ? event.shiftKey ? children.length - 1 : 0 :
         (at + (event.shiftKey ? children.length - 1 : 1)) % children.length
       editor.select([children[next]])
-      const entry = entries.find(item => item.id === children[next])
+      const entry = currentScene.entry(children[next])
       if (entry) reveal(entry.bounds)
     } else if (!['Shift', 'Alt', 'Meta', 'Control'].includes(event.key)) {
       event.preventDefault()
@@ -2565,8 +2565,8 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     host.current!.setPointerCapture(e.pointerId)
     actionTrace.event(CanvasAction.grab, ActionSource.pointer, ActionOutcome.observed, ActionReason.none, { modifiers: modifierBits(e), lockedCount: actionTrace.enabled ? editor.state.selection.filter(id => editor.state.doc.nodes[id]?.locked).length : 0 })
     const capturedView = { ...displayViewRef.current }
-    const p = screenToWorld(capturedView, screenPoint(e)),
-      screen = screenPoint(e),
+    const screen = screenPoint(e),
+      p = screenToWorld(capturedView, screen),
       s = editor.state
     if (navigation) {
       // Navigation needs no selection bounds, hierarchy walk or editable
@@ -2784,7 +2784,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       const intent = groupIntent || selectionPointerDown(s.selection, gap?null:clickHit, e.shiftKey || s.tool==='multiselect',!!gap)
       const selectionChanged = actionTrace.enabled && (s.selection.length !== intent.selection.length || s.selection.some((id, i) => id !== intent.selection[i]))
       if (actionTrace.enabled) actionTrace.event(CanvasAction.hitTest, ActionSource.pointer, ActionOutcome.observed, ActionReason.none, {
-        hitCount: hit ? 1 : 0, hitDepth: hit ? entries.find(entry => entry.id === hit)?.ancestors.length || 0 : 0,
+        hitCount: hit ? 1 : 0, hitDepth: hit ? currentScene.entry(hit)?.ancestors.length || 0 : 0,
         modifiers: modifierBits(e), lockedCount: hit && s.doc.nodes[hit]?.locked ? 1 : 0,
       })
       editor.select(intent.selection)
@@ -2807,14 +2807,15 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     const sourceDocument=editor.state.doc,sourceParents=editor.parentMap(sourceDocument)
     const sourceEntries=sourceDocument===state.doc?entries:scene(sourceDocument,s.page)
     const matrices = Object.fromEntries(ids.map((id) => [id, worldMatrix(sourceDocument, id,sourceParents)]))
-    const selectedIds = new Set(ids)
-    const currentBox = unionBounds(
-      sourceEntries
-        .filter((v) => selectedIds.has(v.id))
-        .map((v) => v.bounds),
-    )
+    const currentBox = ids.length === 0 ? emptyBox
+      : sourceEntries === entries && ids.length <= 64
+        ? unionBounds(ids.map(id => currentScene.entry(id)?.bounds).filter((b): b is Bounds => !!b))
+        : (() => {
+            const selectedIds = new Set(ids)
+            return unionBounds(sourceEntries.filter((v) => selectedIds.has(v.id)).map((v) => v.bounds))
+          })()
     const hotspotTarget = dragKind === 'create' && s.tool === 'hotspot' ? displayedHit(p, true) : null
-    const hotspotBounds = hotspotTarget ? entries.find(entry => entry.id === hotspotTarget)?.bounds : undefined
+    const hotspotBounds = hotspotTarget ? currentScene.entry(hotspotTarget)?.bounds : undefined
     const explicitCrop = s.frameCrop && ids.length === 1 && ids[0] === s.frameCrop &&
       (dragKind === 'resize' || dragKind === 'move')
     const commandCrop = dragKind === 'resize' && uiMode === 'sketch' && shortcutPlatform() === 'mac' &&
@@ -3211,9 +3212,11 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       (!host.current?.contains(e.target) || e.target.closest(canvasChromeSelector))) {
       hoverPoint.current = null; editor.pointerLocation = null; editor.pointerScreen = null; editor.hoverLayer(null, 'canvas'); return
     }
-    editor.pointerScreen=screenPoint(e)
-    editor.pointerLocation=world(e)
-    if ('nativeEvent' in e && utility.move(e,world(e))) return
+    const pointerScreen = screenPoint(e)
+    const pointerWorld = screenToWorld(displayViewRef.current, pointerScreen)
+    editor.pointerScreen=pointerScreen
+    editor.pointerLocation=pointerWorld
+    if ('nativeEvent' in e && utility.move(e,pointerWorld)) return
     if (pencil.current) {
       const draft = pencil.current
       if (e.pointerId !== draft.input.pointerId) return
@@ -3231,7 +3234,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     }
     if (drag.current && drag.current.pointerId !== e.pointerId) return
     if (drag.current && (drag.current.session !== editor.sessionGeneration || drag.current.page !== editor.state.page)) return
-    const p = drag.current && drag.current.kind !== 'pan' ? screenToWorld(drag.current.view, screenPoint(e)) : world(e)
+    const p = drag.current && drag.current.kind !== 'pan' ? screenToWorld(drag.current.view, pointerScreen) : pointerWorld
     hoverPoint.current = { x: e.clientX, y: e.clientY }
     cursorPoint.current = p
     // Plain hover is represented by the editor's stable hit id. Only tools
@@ -3247,7 +3250,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       const text = e.altKey && e.ctrlKey && !e.getModifierState('AltGraph')
       setMeasureKeys(previous=>previous.alt===e.altKey&&previous.deep===deep&&previous.text===text?previous:{alt:e.altKey,deep,text})
       if (frameHoverActive() && performance.now() >= navigationUntil.current) {
-        editor.hoverLayer(frameHover(p, screenPoint(e)), 'canvas')
+        editor.hoverLayer(frameHover(p, pointerScreen), 'canvas')
         return
       }
       editor.hoverLayer(performance.now() >= navigationUntil.current && !textEdit && !space.current && ['select', 'multiselect', 'scale', 'vector', 'width'].includes(editor.state.tool)
@@ -3257,7 +3260,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       return
     }
     d.lastInput = e
-    d.lastScreen = screenPoint(e)
+    d.lastScreen = pointerScreen
     d.lastModifiers = { shift: e.shiftKey, alt: e.altKey, ctrl: e.ctrlKey, meta: e.metaKey }
     d.sampledMovement ||= d.lastScreen.x !== d.screen.x || d.lastScreen.y !== d.screen.y
     if (d.actionToken) actionTrace.sample(d.actionToken, { inputSamples: d.actionSamples = (d.actionSamples || 0) + 1, motionObserved: !!d.sampledMovement, modifiers: modifierBits(e) })
@@ -3298,7 +3301,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         editor.preview({ [d.node.id]: { arc } }); return
       }
       if (d.parameter === 'cornerRadius') {
-        editor.preview({ [d.node.id]: { cornerRadius: Math.max(0, (d.node.cornerRadius ?? 0) + (d.screen.y - screenPoint(e).y) / d.view.zoom) } }); return
+        editor.preview({ [d.node.id]: { cornerRadius: Math.max(0, (d.node.cornerRadius ?? 0) + (d.screen.y - pointerScreen.y) / d.view.zoom) } }); return
       }
       if (d.parameter === 'rectangleCorner' && d.handle !== undefined) {
         const local = apply(inverse(d.matrices[d.node.id]), p)
@@ -3365,7 +3368,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         editor.preview({ [d.node.id]: { fills } }); return
       }
       if (d.parameter === 'points') {
-        editor.preview({ [d.node.id]: { points: creationPointCount(d.node.points, Math.round((d.screen.y - screenPoint(e).y) / 12)) } })
+        editor.preview({ [d.node.id]: { points: creationPointCount(d.node.points, Math.round((d.screen.y - pointerScreen.y) / 12)) } })
       } else {
         const local = apply(inverse(d.matrices[d.node.id]), p)
         const dx = (local.x - d.node.width / 2) / (d.node.width / 2)
@@ -3417,7 +3420,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       return
     }
     if (d.kind === 'pan') {
-      const now = screenPoint(e)
+      const now = pointerScreen
       if(d.sourceTap && distance(now,d.screen)>3)d.sourceTap=false
       // Subtract screen positions first. Adding an absolute pointer coordinate
       // to a fractional camera can discard the sampling phase of a whole-pixel pan.
@@ -3437,13 +3440,13 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     if (d.kind === 'create' || d.kind === 'marquee' || d.kind==='zoom') {
       if (d.kind === 'create') {
         creationPointer(d, p)
-        d.screenDistance = Math.max(d.screenDistance || 0, distance(screenPoint(e), d.screen))
+        d.screenDistance = Math.max(d.screenDistance || 0, distance(pointerScreen, d.screen))
         updateCreation(d, { shift: e.shiftKey, alt: e.altKey })
       } else {
         const box = createBox(d.start, p, false)
         setRubber(box)
         if (d.kind === 'marquee') {
-          const passed = dragThresholdPassed(d.screen, screenPoint(e), !!d.moved)
+          const passed = dragThresholdPassed(d.screen, pointerScreen, !!d.moved)
           if (passed) d.moved = true
           if (!passed) setMarqueePreview(null)
           else {
@@ -3465,7 +3468,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     }
     if (d.kind === 'vertex' || d.kind === 'handle') {
       if (!d.node?.network) return
-      const screen = screenPoint(e)
+      const screen = pointerScreen
       if (screen.x === d.screen.x && screen.y === d.screen.y) {
         const originalNetwork = d.sizes?.[d.node.id]?.network
         if (editor.state.doc.nodes[d.node.id].network !== originalNetwork)
@@ -3499,7 +3502,6 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       editor.preview({ [n.id]: { network, vectorGeometry: undefined, kind: 'vector', arc: undefined, cornerRadius: undefined } })
       return
     }
-    const pointerScreen = screenPoint(e)
     const duplicateMove = d.kind === 'move' && !d.moveFromAnywhere && e.altKey
     let transform: Matrix = translate(p.x - d.start.x, p.y - d.start.y)
     let moveGuides: MoveGuides = {}
@@ -3779,8 +3781,8 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       return
     }
     if (d.kind === 'create') {
-      creationPointer(d, screenToWorld(d.view, screenPoint(e)))
-      d.screenDistance = Math.max(d.screenDistance || 0, distance(screenPoint(e), d.screen))
+      creationPointer(d, screenToWorld(d.view, release))
+      d.screenDistance = Math.max(d.screenDistance || 0, distance(release, d.screen))
       const n = updateCreation(d, { shift: e.shiftKey, alt: e.altKey })!
       editor.cancel()
       if (d.session !== editor.sessionGeneration || d.page !== editor.state.page) {
@@ -4278,7 +4280,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       }}
     >
       {ownsFrameTitleEdit(frameTitleEdit) && (() => {
-        const entry = entries.find(item => item.id === frameTitleEdit.id)
+        const entry = currentScene.entry(frameTitleEdit.id)
         const label = frameTitleLabels.get(frameTitleEdit.id)
         const anchor = worldToScreen(displayView, apply(entry?.matrix ?? worldMatrix(state.doc, frameTitleEdit.id), { x: 0, y: 0 }))
         const left = anchor.x + (label?.offset.x ?? 0)
@@ -4391,7 +4393,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
             <circle data-testid="keyboard-selection-cursor" cx={screen.x} cy={screen.y} r={5}
               fill={SELECTION_BLUE} stroke="#fff" strokeWidth={1.5} />
             {keyboardMark.pick && (() => {
-              const entry = entries.find(item => item.id === keyboardMark.pick)
+              const entry = currentScene.entry(keyboardMark.pick)
               const corners = entry && selectionMemberCorners(state.doc, entry.id, entry.matrix)
               if (!corners) return null
               const points = corners.map(point => worldToScreen(displayView, point))
@@ -4610,7 +4612,16 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         )}
         <g transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`}
           visibility={exactOverlayMatches || ownedDrag?.kind === 'width' ? 'visible' : 'hidden'}>
-          {sliceEntries.map(e=><g key={e.id} pointerEvents="none" transform={matrixString(e.matrix)}>
+          {(size.width > 0 && size.height > 0 && sliceEntries.length > 64
+            ? sliceEntries.filter(e => {
+                if (selection.has(e.id) || hover === e.id) return true
+                const minX = (-256 - displayView.x) / zoom, maxX = (size.width + 256 - displayView.x) / zoom
+                const minY = (-256 - displayView.y) / zoom, maxY = (size.height + 256 - displayView.y) / zoom
+                return e.bounds.x + e.bounds.width >= minX && e.bounds.x <= maxX &&
+                  e.bounds.y + e.bounds.height >= minY && e.bounds.y <= maxY
+              })
+            : sliceEntries
+          ).map(e=><g key={e.id} pointerEvents="none" transform={matrixString(e.matrix)}>
             <rect x={0} y={0} width={state.doc.nodes[e.id].width} height={state.doc.nodes[e.id].height} fill="none" stroke="#f09625" strokeWidth={1/zoom} strokeDasharray={`${4/zoom} ${4/zoom}`} />
             <text x={0} y={-5/zoom} fontSize={11/zoom} fill="#c56e00">{state.doc.nodes[e.id].name}</text>
           </g>)}
@@ -4619,7 +4630,10 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
             <circle data-testid="eraser-brush" cx={cursor.x} cy={cursor.y} r={ERASER_SCREEN_PX / zoom} fill="#0d99ff18" stroke={PEN_BLUE} strokeWidth={1 / zoom} pointerEvents="none" />
           )}
           {utility.pins}
-          {peers.filter(p=>p.documentId===state.doc.id&&p.pageId===state.page).flatMap(p=>entries.filter(e=>p.selection.includes(e.id)).map(e=><rect key={`${p.id}:${e.id}`} data-peer-selection={e.id} x={e.bounds.x} y={e.bounds.y} width={e.bounds.width} height={e.bounds.height} fill="none" stroke="#a355e8" strokeWidth={1.5/zoom} pointerEvents="none"/>))}
+          {peers.filter(p=>p.documentId===state.doc.id&&p.pageId===state.page&&p.selection.length>0).flatMap(p=>{
+            const peerEntries = currentScene.selected(p.selection)
+            return peerEntries.map(e=><rect key={`${p.id}:${e.id}`} data-peer-selection={e.id} x={e.bounds.x} y={e.bounds.y} width={e.bounds.width} height={e.bounds.height} fill="none" stroke="#a355e8" strokeWidth={1.5/zoom} pointerEvents="none"/>)
+          })}
           {peers.filter(p=>p.documentId===state.doc.id&&p.pageId===state.page&&p.cursor).map(p=><g key={p.id} data-peer-id={p.id} pointerEvents="none" transform={`translate(${p.cursor![0]} ${p.cursor![1]}) scale(${1/zoom})`}><path d="M0 0 L0 16 L5 11 L10 21 L14 19 L9 9 L16 8 Z" fill="#a355e8" stroke="white"/><text x={16} y={24} fontSize={11} fill="#8b3ccd">{p.name}</text></g>)}
           {!hidePanChrome && widthNode &&
             widthHandles.map((h) => {
@@ -4683,7 +4697,16 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                 </g>
               )
             })}
-          {frameTitles.map(entry => {
+          {(size.width > 0 && size.height > 0 && frameTitles.length > 64
+            ? frameTitles.filter(entry => {
+                if (selection.has(entry.id) || hover === entry.id || frameTitleEdit?.id === entry.id) return true
+                const minX = (-256 - displayView.x) / zoom, maxX = (size.width + 256 - displayView.x) / zoom
+                const minY = (-256 - displayView.y) / zoom, maxY = (size.height + 256 - displayView.y) / zoom
+                return entry.bounds.x + entry.bounds.width >= minX && entry.bounds.x <= maxX &&
+                  entry.bounds.y + entry.bounds.height >= minY && entry.bounds.y <= maxY
+              })
+            : frameTitles
+          ).map(entry => {
             const label = frameTitleLabels.get(entry.id)
             if (!label) return null
             const shown = gpuOverlay ? 0 : 1

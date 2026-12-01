@@ -69,11 +69,30 @@ fn bounded_paint<'a>(kind:&str,color:&str,opacity:f64,blend:&str,stops:impl Iter
         (0.0..=1.0).contains(&opacity) && blend=="normal" &&
         stops.into_iter().all(|(color,offset)|opaque_hex(color)&&(0.0..=1.0).contains(&offset))
 }
+fn canonical_u32(id: &str) -> Option<u32> {
+    let bytes = id.as_bytes();
+    if bytes.is_empty() || bytes.len() > 10 || (bytes.len() > 1 && bytes[0] == b'0') {
+        return None;
+    }
+    let mut acc = 0u64;
+    for &b in bytes {
+        if !b.is_ascii_digit() {
+            return None;
+        }
+        acc = acc * 10 + u64::from(b - b'0');
+    }
+    (acc < u64::from(u32::MAX)).then_some(acc as u32)
+}
 fn images<'a>(fills: impl Iterator<Item = (&'a str, Option<&'a str>)>, strokes: impl Iterator<Item = (&'a str, Option<&'a str>)>) -> Vec<(u8,usize)> {
     let mut uses = Vec::new();
-    for (kind, paints) in [fills.collect::<Vec<_>>(), strokes.collect::<Vec<_>>()].into_iter().enumerate() {
-        for (i,(paint,image)) in paints.into_iter().enumerate() {
-            if paint == "image" && image.is_some_and(|s|!s.is_empty()) { uses.push((kind as u8,i)); }
+    for (i, (paint, image)) in fills.enumerate() {
+        if paint == "image" && image.is_some_and(|s| !s.is_empty()) {
+            uses.push((0, i));
+        }
+    }
+    for (i, (paint, image)) in strokes.enumerate() {
+        if paint == "image" && image.is_some_and(|s| !s.is_empty()) {
+            uses.push((1, i));
         }
     }
     // Existing residency only loads authored fills/strokes. Replay is bound by
@@ -105,8 +124,7 @@ fn build(roots: &[String], nodes: BTreeMap<&str, NodePlan<'_>>) -> ScenePlan {
     let mut parents = BTreeMap::new(); let mut features = 0;
     let mut unknown = BTreeSet::new(); let mut uses = Vec::new();
     let mut order=nodes.keys().copied().collect::<Vec<_>>();
-    let ordinal=|id:&str|id.parse::<u32>().ok().filter(|n|*n<u32::MAX&&n.to_string()==id);
-    order.sort_by(|a,b|match (ordinal(a),ordinal(b)) { (Some(a),Some(b))=>a.cmp(&b), (Some(_),None)=>std::cmp::Ordering::Less,
+    order.sort_unstable_by(|a,b|match (canonical_u32(a),canonical_u32(b)) { (Some(a),Some(b))=>a.cmp(&b), (Some(_),None)=>std::cmp::Ordering::Less,
         (None,Some(_))=>std::cmp::Ordering::Greater,(None,None)=>a.cmp(b) });
     for &id in &order { let n=&nodes[id];
         for child in n.children { parents.insert(child.clone(), id.to_owned()); }
@@ -136,6 +154,7 @@ fn build(roots: &[String], nodes: BTreeMap<&str, NodePlan<'_>>) -> ScenePlan {
     }}
     let mut opaque_solid_groups=Vec::new();
     for (&id,parent) in &nodes {
+        if parent.children.len()<8{continue;}
         let children=parent.children.iter().filter_map(|id|nodes.get(id.as_str())).collect::<Vec<_>>();
         if children.len()<8{continue;}
         if let Some(color)=children[0].opaque_solid {
@@ -145,9 +164,11 @@ fn build(roots: &[String], nodes: BTreeMap<&str, NodePlan<'_>>) -> ScenePlan {
     let mut opaque_solid_runs=Vec::new();
     let mut bounded_paint_groups=Vec::new();
     for (&id,parent) in &nodes {
-        if !parent.children.is_empty() && parent.children.iter().all(|id|nodes.get(id.as_str()).is_some_and(|n|n.bounded_paint)) {
+        if parent.children.is_empty(){continue;}
+        if parent.children.iter().all(|id|nodes.get(id.as_str()).is_some_and(|n|n.bounded_paint)) {
             bounded_paint_groups.push(id.to_owned());
         }
+        if parent.children.len()<8{continue;}
         let colors=parent.children.iter().map(|id|nodes.get(id.as_str()).and_then(|n|n.opaque_solid)).collect::<Vec<_>>();
         let mut start=0;
         while start<colors.len(){

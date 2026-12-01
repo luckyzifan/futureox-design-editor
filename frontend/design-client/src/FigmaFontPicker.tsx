@@ -14,6 +14,7 @@ import { isBundledTypeface, loadBundledTypeface } from './bundled-import-fonts'
 import { desktopBridge } from './desktop'
 import type { Editor } from './engine'
 import {
+  activeDigestSourceFontKey,
   buildUnifiedFontFamilies,
   ensureLiveFontPreviews,
   familyPreviewCssStack,
@@ -140,15 +141,16 @@ export function useUnifiedFontCatalog(params: {
     ensureLiveFontPreviews(params.docFonts, params.draftFonts)
   }, [params.docFonts, params.draftFonts])
 
+  const digestActiveKey = activeDigestSourceFontKey(params.activeFontId)
   const families = useMemo(
     () =>
       buildUnifiedFontFamilies({
         docFonts: params.docFonts,
         draftFonts: params.draftFonts,
         localFonts,
-        activeFontId: params.activeFontId,
+        activeFontId: digestActiveKey || undefined,
       }),
-    [params.docFonts, params.draftFonts, localFonts, params.activeFontId],
+    [params.docFonts, params.draftFonts, localFonts, digestActiveKey],
   )
 
   const active = useMemo(

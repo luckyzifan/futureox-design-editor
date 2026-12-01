@@ -2579,7 +2579,7 @@ impl FigImporter {
             untranslated.push("dynamicStrokeSettings requires a non-boolean vector or shape".into());
             return;
         }
-        node.dynamic_stroke = Some(dyn_stroke);
+        node.dynamic_stroke = Some(Box::new(dyn_stroke));
     }
 
     fn import_variable_width_points(node: &mut Node, change: &Value, untranslated: &mut Vec<String>) {
@@ -3062,7 +3062,7 @@ impl FigImporter {
                 &guide,
                 &brush,
                 &stroke.width_profile,
-                node.dynamic_stroke.as_ref(),
+                node.dynamic_stroke.as_deref(),
                 stroke.width,
             )
             .is_err()

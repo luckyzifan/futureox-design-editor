@@ -70,13 +70,11 @@ export function managedSceneImageLoader(cache: DecodedImageCache, context: () =>
     uri=sourceBitmapPayload(uri)
     const { kernel, scope, settings } = next
     cache.begin(scope)
-    const key = `${byte ? 'b' : 'f'}:${uri}`
-    if (level === 0) {
-      const hit = cache.get(scope, key)
-      if (hit) return byte
-        ? { width: hit.width, height: hit.height, pixels: new Float32Array(0), bytes: hit.data as Uint8Array }
-        : { width: hit.width, height: hit.height, pixels: hit.data as Float32Array }
-    }
+    const key = level > 0 ? `${byte ? 'b' : 'f'}:L${level}:${uri}` : `${byte ? 'b' : 'f'}:${uri}`
+    const hit = cache.get(scope, key)
+    if (hit) return byte
+      ? { width: hit.width, height: hit.height, pixels: new Float32Array(0), bytes: hit.data as Uint8Array }
+      : { width: hit.width, height: hit.height, pixels: hit.data as Float32Array }
     const rows = (reason:1|2=1) => {
       // Keep native-resolution rows transient. They must not become an empty
       // full-image cache entry or a persistent decoded-pixel receipt.
@@ -101,9 +99,9 @@ export function managedSceneImageLoader(cache: DecodedImageCache, context: () =>
         /^Decoded image budget exceeded(?:: [0-9]{1,10}x[0-9]{1,10} source pixels cannot fit without loss; automatic downsampling is disabled)?$/.test(message))return rows(2)
       throw error
     }
+    const image = { width, height, data }
+    cache.set(scope, key, image)
     if (level === 0) {
-      const image = { width, height, data }
-      cache.set(scope, key, image)
       // The captured settings and immutable pixels still certify a persistent
       // write after a lane change; it must never mutate the new lane's residency.
       void persistence.key(uri, byte ? 'byte' : 'linear', settings).then(key => {
