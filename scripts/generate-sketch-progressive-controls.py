@@ -1,5 +1,6 @@
 """Generate the #473 optical controls solely from numeric geometry and solid colors."""
 import argparse
+from copy import deepcopy
 import json
 from pathlib import Path
 from zipfile import ZIP_STORED, ZipFile, ZipInfo
@@ -144,6 +145,39 @@ def calibration_cases():
                             start="{%s, %s}" % start, end="{%s, %s}" % end)
 
 
+def residual_cases():
+    """Separate low-alpha PNG encoding, rotated coverage, source phase and tint."""
+    primary = {board["name"][:3]: board for board in cases()}
+    for suffix, background in [("transparent", None), ("black", (0,0,0)), ("white", (1,1,1))]:
+        board = deepcopy(primary["b17"])
+        board["name"] = board["do_objectID"] = f"alpha-{suffix}"
+        if background is not None:
+            board["hasBackgroundColor"] = board["includeBackgroundColorInExport"] = True
+            board["backgroundColor"] = color(*background)
+        yield board
+    for case in ("b15", "b16"):
+        for variant in ("color", "color-shift", "color-clear", "coverage", "coverage-clear",
+                        "tint-black", "tint-white", "flat"):
+            board = deepcopy(primary[case])
+            board["name"] = board["do_objectID"] = f"{case}-{variant}"
+            lens = board["layers"][-1]
+            if variant == "color-shift":
+                lens["frame"]["x"] += .375
+                lens["frame"]["y"] += .625
+            if variant in ("color-clear", "coverage-clear"):
+                lens["style"]["blur"]["isEnabled"] = False
+            if variant in ("coverage", "coverage-clear", "flat"):
+                shade = (.15,.35,.56) if variant == "flat" else (0,0,0)
+                board["backgroundColor"] = color(*shade)
+                board["layers"] = [rectangle("constant", -96, -72, 384, 288, (*shade,1)), lens]
+                if variant != "flat":
+                    lens["style"]["fills"][0]["color"] = color(1,1,1)
+            if variant in ("tint-black", "tint-white"):
+                value = int(variant == "tint-white")
+                lens["style"]["fills"][0]["color"] = color(value,value,value,.5)
+            yield board
+
+
 def write_archive(board, directory):
     page = layer("page", "page", 0, 0, 0, 0)
     page["layers"] = [board]
@@ -174,10 +208,14 @@ def write_archive(board, directory):
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("new_directory", type=Path)
-    cli.add_argument("--calibration", action="store_true",
-                     help="Generate independent step and equivalent stop-placement controls.")
+    mode = cli.add_mutually_exclusive_group()
+    mode.add_argument("--calibration", dest="generate", action="store_const", const=calibration_cases,
+                      help="Generate independent step and equivalent stop-placement controls.")
+    mode.add_argument("--residual", dest="generate", action="store_const", const=residual_cases,
+                      help="Generate independent sampling-phase and premultiplied-alpha controls.")
+    cli.set_defaults(generate=cases)
     args = cli.parse_args()
     output = args.new_directory
     output.mkdir()
-    for board in calibration_cases() if args.calibration else cases():
+    for board in args.generate():
         write_archive(board, output)
