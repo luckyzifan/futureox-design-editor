@@ -253,9 +253,9 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `figma.getStyleById` | partial | Returns a local style or null. Import by key is not available. |
 | `figma.base64Encode` | supported | Encodes up to 256 KiB. |
 | `figma.base64Decode` | supported | Decodes base64 text to bytes. |
-| `FrameNode.primaryAxisSizingMode` | partial | FIXED or AUTO after layoutMode. AUTO hugs the primary axis. layoutWrap WRAP stores that axis as FIXED. |
+| `FrameNode.primaryAxisSizingMode` | partial | FIXED or AUTO after layoutMode. AUTO preserves the authored Hug mode. Wrapped lines use the current main-axis size when laying out their children. |
 | `FrameNode.counterAxisSizingMode` | partial | FIXED or AUTO after layoutMode. AUTO hugs the counter axis. |
-| `FrameNode.layoutWrap` | partial | NONE or WRAP. Set layoutMode first. WRAP stores the primary axis as FIXED. |
+| `FrameNode.layoutWrap` | partial | NONE or WRAP after layoutMode. Wrapped lines use the current main-axis size and preserve the authored sizing mode. |
 | `FrameNode.counterAxisSpacing` | partial | Wrapped-row gap. Set layoutMode first. |
 | `SceneNode.layoutPositioning` | partial | AUTO or ABSOLUTE. ABSOLUTE sets sizing.absolute. |
 | `SceneNode.minWidth` | partial | minWidth, maxWidth, minHeight, and maxHeight write sizing limits. null resets the default bound. |

@@ -830,22 +830,15 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (!mode) throw new PluginApiError('unsupported_api', `${key} ${String(value)} is not available`)
       const horizontal = working.layout.mode === 'horizontal'
       const widthAxis = key === 'primaryAxisSizingMode' ? horizontal : !horizontal
-      const effectiveMode = key === 'primaryAxisSizingMode' && working.layout.wrap ? 'fixed' : mode
       working.sizing = { ...(working.sizing ?? defaultSizing()) }
-      if (widthAxis) working.sizing.width = effectiveMode
-      else working.sizing.height = effectiveMode
+      if (widthAxis) working.sizing.width = mode
+      else working.sizing.height = mode
       patch.sizing = { ...working.sizing }
     } else if (key === 'layoutWrap' || key === 'counterAxisSpacing') {
       if (!working.layout || working.layout.mode === 'none') throw new PluginApiError('invalid_value', 'Set layoutMode before wrap or counter-axis spacing')
       if (key === 'layoutWrap') {
         if (value !== 'NONE' && value !== 'WRAP') throw new PluginApiError('unsupported_api', `layoutWrap ${String(value)} is not available`)
         working.layout.wrap = value === 'WRAP'
-        if (working.layout.wrap) {
-          working.sizing = { ...(working.sizing ?? defaultSizing()) }
-          if (working.layout.mode === 'horizontal') working.sizing.width = 'fixed'
-          else if (working.layout.mode === 'vertical') working.sizing.height = 'fixed'
-          patch.sizing = { ...working.sizing }
-        }
       } else working.layout.lineGap = finite(value, 'counterAxisSpacing', 0, 1e5)
       patch.layout = { ...working.layout, padding: [...working.layout.padding] as AutoLayout['padding'] }
     } else if (key === 'layoutPositioning') {

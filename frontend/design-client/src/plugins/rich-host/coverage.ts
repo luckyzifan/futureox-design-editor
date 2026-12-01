@@ -100,7 +100,7 @@ export const PLUGIN_API_COVERAGE: readonly PluginApiEntry[] = [
   { api: 'FrameNode.counterAxisAlignItems', status: 'partial', notes: 'MIN, CENTER, or MAX. BASELINE throws.' },
   { api: 'FrameNode.primaryAxisSizingMode', status: 'partial', notes: 'FIXED or AUTO after layoutMode. AUTO preserves the authored Hug mode. Wrapped lines use the current main-axis size when laying out their children. https://www.figma.com/plugin-docs/api/properties/nodes-primaryaxissizingmode/' },
   { api: 'FrameNode.counterAxisSizingMode', status: 'partial', notes: 'FIXED or AUTO after layoutMode. AUTO hugs the counter axis.' },
-  { api: 'FrameNode.layoutWrap', status: 'partial', notes: 'NONE or WRAP. Set layoutMode first. WRAP stores the primary axis as FIXED.' },
+  { api: 'FrameNode.layoutWrap', status: 'partial', notes: 'NONE or WRAP after layoutMode. Wrapped lines use the current main-axis size and preserve the authored sizing mode.' },
   { api: 'FrameNode.counterAxisSpacing', status: 'partial', notes: 'Wrapped-row gap. Set layoutMode first.' },
   { api: 'SceneNode.layoutPositioning', status: 'partial', notes: 'AUTO or ABSOLUTE. ABSOLUTE sets sizing.absolute.' },
   { api: 'SceneNode.minWidth', status: 'partial', notes: 'minWidth, maxWidth, minHeight, and maxHeight write sizing limits. null resets the default bound.' },
