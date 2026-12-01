@@ -2343,6 +2343,8 @@ if retain_translated_roots {
             crate::render_cancellation::checkpoint()?;
             if let Some(bytes) = self.recall_exact_viewport(options) {
                 crate::render_cancellation::checkpoint()?;
+                // Replaying RGBA bytes does no painter work for this frame.
+                self.stats = Stats::default();
                 return Ok(bytes);
             }
             if let Ok(Some(bytes)) = self.shift_exact_pan(options) {
