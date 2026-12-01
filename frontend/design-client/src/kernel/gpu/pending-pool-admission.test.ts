@@ -151,7 +151,7 @@ test('two-axis filter preserves one matching reusable slot while admitting only 
   f.complete();await pending
   expect(f.driver.destroy.mock.calls.map(([texture])=>texture)).not.toContain(reusable)
   expect(f.driver.pass.mock.calls[0][0]).toBe(reusable)
-  expect(f.driver.create).toHaveBeenCalledExactlyOnceWith(2125,1368)
+  expect(f.driver.create).toHaveBeenCalledExactlyOnceWith(2125,1368,undefined)
 })
 test('genuinely excessive live allocation still rejects once without a replay or a raised budget',async()=>{
   const f=fixture(),path=pathFor(20000,20000)

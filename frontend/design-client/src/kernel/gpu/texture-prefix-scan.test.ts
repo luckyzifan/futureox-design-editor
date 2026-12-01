@@ -7,9 +7,10 @@ const wrap=(value:bigint)=>value&mask128
 // Execute the production WGSL scan statements, yielding every invocation at
 // each real workgroup barrier. Only WGSL scalar syntax is translated; the scan
 // schedule and shared-memory accesses are not reimplemented in this test.
-const begin=shader.indexOf('  scanSums[lane]=value;')
-const end=shader.indexOf('  let total=PrefixPair(',begin)
-if(begin<0||end<begin)throw Error('Production prefix scan block not found')
+const pairedScan = shader.indexOf('fn prefixScan(')
+const begin = shader.indexOf('  scanSums[lane]=value;', pairedScan)
+const end = shader.indexOf('  let total=PrefixPair(', begin)
+if (pairedScan < 0 || begin < pairedScan || end < begin) throw Error('Production prefix scan block not found')
 const source=shader.slice(begin,end)
   .replace(/\b(\d+)u\b/g,'$1')
   .replace(/\bvar\b/g,'let')
