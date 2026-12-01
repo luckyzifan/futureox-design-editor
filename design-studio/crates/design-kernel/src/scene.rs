@@ -243,6 +243,8 @@ pub enum MaskChain { Start, Break }
 #[serde(rename_all = "camelCase")]
 pub struct Node {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sketch_data: Option<Box<crate::sketch_data::Binding>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spatial: Option<Box<crate::spatial::SpatialEffects>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repeat: Option<Box<crate::repeat::Repeat>>,
@@ -2076,6 +2078,9 @@ impl Document {
                     || !matches!(n.dev_status.as_deref(), Some("ready" | "completed")))
             {
                 return Err("Dev status requires schema 37 on an authored frame or section".into());
+            }
+            if let Some(binding) = &n.sketch_data {
+                binding.validate(self.schema_version, self.design_system.as_ref().map(|s| &s.sketch_datasets))?;
             }
             n.validate_layout()?;
             n.validate_strokes()?;

@@ -4227,6 +4227,45 @@
           "patch": {
             "type": "object",
             "properties": {
+              "sketchData": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "datasetId": {
+                        "type": "string",
+                        "maxLength": 256
+                      },
+                      "order": {
+                        "type": "string",
+                        "enum": [
+                          "sequential",
+                          "random"
+                        ]
+                      },
+                      "cursor": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 5000
+                      },
+                      "field": {
+                        "type": "string",
+                        "maxLength": 256
+                      }
+                    },
+                    "required": [
+                      "datasetId",
+                      "order",
+                      "cursor"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Null removes this optional property. "
+              },
               "vectorGeometry": {
                 "anyOf": [
                   {
@@ -11169,6 +11208,45 @@
           "patch": {
             "type": "object",
             "properties": {
+              "sketchData": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "datasetId": {
+                        "type": "string",
+                        "maxLength": 256
+                      },
+                      "order": {
+                        "type": "string",
+                        "enum": [
+                          "sequential",
+                          "random"
+                        ]
+                      },
+                      "cursor": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 5000
+                      },
+                      "field": {
+                        "type": "string",
+                        "maxLength": 256
+                      }
+                    },
+                    "required": [
+                      "datasetId",
+                      "order",
+                      "cursor"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Null removes this optional property. "
+              },
               "vectorGeometry": {
                 "anyOf": [
                   {
@@ -19038,6 +19116,7 @@
     "radii",
     "repeat",
     "sizing",
+    "sketchData",
     "smoothing",
     "strokeWeights",
     "strokes",

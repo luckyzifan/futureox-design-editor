@@ -19,6 +19,7 @@ export function hasSchema15Features(d: DesignDocument): boolean {
 }
 
 export function hasSchema38Features(d: DesignDocument): boolean {
+  if (Object.keys(d.designSystem?.sketchDatasets ?? {}).length) return true
   const hasBinding = (bindings: unknown) =>
     !!bindings && typeof bindings === 'object' && Object.keys(bindings as Record<string, unknown>).some(k => k.startsWith('strokeWeights.'))
   const paintHasMesh = (p: unknown) =>
@@ -33,6 +34,7 @@ export function hasSchema38Features(d: DesignDocument): boolean {
     )
   for (const n of Object.values(d.nodes)) {
     if (
+      n.sketchData !== undefined ||
       n.strokeWeights !== undefined ||
       n.fills?.some(paintHasMesh) ||
       n.strokes?.some(s => paintHasMesh(s?.paint)) ||

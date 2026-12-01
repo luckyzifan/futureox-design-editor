@@ -85,11 +85,12 @@ const textParagraph = obj({ align: en('start','center','end','justify'), minimum
 const textStyle = obj({ verticalAlign: en('top','center','bottom'), fontId: describe(id, 'default or an existing document font ID.'), fallbacks: array(id, 16), weight: num(1, 1000), lineHeight: num(0.1, 10), letterSpacing: num(-1000, 1000), wrap: bool, wrapStyle: en('auto', 'balance'), truncation: en('none', 'ending'), maxLines: integer(1, 10000), align: en('start', 'center', 'end', 'justify'), direction: en('auto', 'ltr', 'rtl'), paragraphSpacing: num(0, 10000), paragraphIndent: num(-10000, 10000), textCase, writingMode: en('horizontal', 'vertical'), features: describe(array(str(32), 16), 'Valid HarfBuzz/OpenType feature syntax, e.g. -liga or kern.'), variations: array(obj({ tag: describe({ type: 'string', minLength: 4, maxLength: 4 }, 'Four ASCII alphanumeric characters; wght is reserved, use weight instead.'), value: num(-10000, 10000) }, ['tag', 'value']), 16) })
 const endpoint = obj({ point, nodeId: nullable(id), anchor: nullable(obj({ x: unit, y: unit }, ['x', 'y'])) }, ['point'])
 /** Null on these top-level fields removes the property, preserving patchNode semantics. */
-export const OPTIONAL_NODE_FIELDS = new Set<string>(['vectorGeometry','vectorBrush', 'dynamicStroke', 'repeat', 'network', 'textStyle', 'textRuns', 'layout', 'sizing', 'constraints', 'layoutGrid', 'layoutGrids', 'prototypeOverflow', 'fixedToViewport', 'guides', 'arc', 'cornerRadius', 'constrainProportions', 'booleanOperation', 'exportSettings', 'textPath', 'pathOffset', 'connector', 'board', 'maskType', 'devStatus', 'strokeWeights'])
+export const OPTIONAL_NODE_FIELDS = new Set<string>(['sketchData', 'vectorGeometry','vectorBrush', 'dynamicStroke', 'repeat', 'network', 'textStyle', 'textRuns', 'layout', 'sizing', 'constraints', 'layoutGrid', 'layoutGrids', 'prototypeOverflow', 'fixedToViewport', 'guides', 'arc', 'cornerRadius', 'constrainProportions', 'booleanOperation', 'exportSettings', 'textPath', 'pathOffset', 'connector', 'board', 'maskType', 'devStatus', 'strokeWeights'])
 const layoutGrid = obj({ axis: en('column', 'row', 'uniform'), count: integer(0, 64),
   gutter: num(0), margin: num(0), color, visible: bool, opacity: unit,
   alignment: en('start','center','end','stretch'), sectionSize: num(0.01) }, ['axis','count','color'])
 const fields = {
+  sketchData: obj({ datasetId: str(256), order: en('sequential', 'random'), cursor: integer(0, 5000), field: str(256) }, ['datasetId', 'order', 'cursor']),
   vectorGeometry,
   vectorBrush: describe(obj({
     source: network,

@@ -166,6 +166,8 @@ import { AnimationPanel } from './AnimationPanel'
 import { ColorPanel } from './ColorPanel'
 import { matchesAllAssetsShortcut } from './all-assets-shortcut'
 import { ExportPanel } from './ExportPanel'
+import { SketchDataDialog } from './SketchDataDialog'
+import { refreshSketchData } from './sketch-data'
 import { download, exportDocument, readDesignFile } from './persistence'
 import { createImportedCopy } from './import-identity'
 import { exportSketchInWorker } from './import-file-worker'
@@ -303,6 +305,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [showColor, setShowColor] = useState(false)
   const [showExport, setShowExport] = useState(false)
   const [exportEntry, setExportEntry] = useState<'merged' | 'assets' | 'selection-presets'>('merged')
+  const [showSketchData, setShowSketchData] = useState(false)
   const [showAnimation, setShowAnimation] = useState(false)
   const adaptivePanels = useAdaptivePanels()
   const showLayers = adaptivePanels.leftOpen
@@ -440,6 +443,20 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     } catch (error) { trace.result(ActionOutcome.rejected, ActionReason.validation); if (request.isCurrent()) { desktopPet.event('error'); editor.notify(String(error)) } }
     finally { exports.finish(request) }
     } finally { trace.finish() }
+  }
+  function handleRefreshSketchData() {
+    if (!commitPendingEdits(editor)) return
+    try {
+      const { refreshed } = refreshSketchData(
+        editor,
+        editor.state.selection.length ? editor.state.selection : undefined,
+      )
+      editor.notify(refreshed > 0
+        ? (locale === 'en' ? `Refreshed ${refreshed} bound layers.` : `已刷新 ${refreshed} 个绑定图层的数据`)
+        : (locale === 'en' ? 'No bound Data layers found in scope.' : '当前范围内没有已绑定数据集的图层'))
+    } catch (error) {
+      editor.notify(error instanceof Error ? error.message : String(error))
+    }
   }
   const [fileImports] = useState(() => new ImportOwner())
   const importMode = useRef<'open' | 'append'>('open')
@@ -1771,6 +1788,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
                   setShowCommands(false)
                   requestCommandSearch(document.querySelector('[data-testid="canvas"]'), 'components')
                 }}>{locale === 'en' ? 'Quick insert' : '快速插入组件'} <kbd>Shift+I</kbd></button>
+                <button type="button" role="menuitem" tabIndex={-1} onClick={() => {
+                  setShowCommands(false)
+                  if (commitPendingEdits(editor)) setShowSketchData(true)
+                }}>{menuText.sketchData}</button>
+                <button type="button" role="menuitem" tabIndex={-1} onClick={() => {
+                  setShowCommands(false)
+                  handleRefreshSketchData()
+                }}>{menuText.sketchDataRefresh}</button>
               </ToolPopover>
               <button type="button" className="command-search-trigger" aria-label={commandSearchLabels.label} aria-haspopup="dialog" aria-expanded={commandSearchOpen}
                 title={`${commandSearchLabels.label} (${shortcutLabels('open-command-search', shortcutContext)})`}
@@ -1950,6 +1975,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           onReplaceTemplate={replaceSketchTemplate}
           onPreview={() => setShowSketchPreview(true)}
           previewDisabled={!s.doc.pages.some((page) => page.children.length)}
+          onDataPopulate={() => { if (commitPendingEdits(editor)) setShowSketchData(true) }}
+          onDataRefresh={handleRefreshSketchData}
           onSystems={() => setShowTools('variables')} onShapeBuilder={() => setShowShapeBuilder(true)} />}
         <div className="header-right">
           <details ref={workspaceActions} className="workspace-actions" onKeyDown={event => {
@@ -2146,6 +2173,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             >
               {menuText.openSample}
             </button>
+            <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => {
+              if (!commitPendingEdits(editor)) return
+              setMenu(false)
+              setShowSketchData(true)
+            }}>{menuText.sketchData}</button>
             {uiMode === 'sketch' ? <>
               <button type="button" disabled={!ready || exportAsset !== null}
                 title={menuText.exportSketchTitle}
@@ -2227,6 +2259,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       {sketchReplacement && <SketchReplacementDialog editor={editor} target={sketchReplacement} onClose={() => setSketchReplacement(null)} />}
       {sketchInsertion && <SketchInsertionDialog editor={editor} anchor={sketchInsertion} onClose={() => setSketchInsertion(null)} />}
       {sketchSymbol && <SketchSymbolDialog editor={editor} target={sketchSymbol} onClose={() => setSketchSymbol(null)} />}
+      {showSketchData && <SketchDataDialog editor={editor} onClose={() => setShowSketchData(false)} />}
       {showHistory && !source && (
         <DocumentHistoryDialog
           key={s.doc.id}

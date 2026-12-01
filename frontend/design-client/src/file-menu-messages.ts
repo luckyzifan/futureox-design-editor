@@ -44,6 +44,8 @@ const phrases = {
   exportVisualSvg: ['导出 SVG（保留视觉效果，可包含位图）', 'Export SVG (keep appearance, may include bitmaps)'],
   exportSketch: ['导出 Sketch（兼容格式）', 'Export Sketch (compatibility)'],
   exportSketchTitle: ['用于 Sketch 交换，部分效果可能降级；完整编辑信息保存在 .fd 文件', 'For Sketch interchange. Some effects may be downgraded. Full editing data stays in the .fd file.'],
+  sketchData: ['数据填充…', 'Data Populate…'],
+  sketchDataRefresh: ['刷新填充数据', 'Refresh Populated Data'],
   exportImages: ['导出图像 · 1x / 2x / 3x', 'Export images · 1x / 2x / 3x'],
   exportSelectedLayers: ['导出所选图层…', 'Export Selected Layers…'],
   exportAllAssets: ['导出全部资产…', 'Export All Assets…'],

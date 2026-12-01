@@ -7,6 +7,7 @@ import {
   type TextStyle,
 } from './model'
 import { cloneValue } from './draft'
+import { equalValue } from './document-patch'
 import { importFonts } from './text'
 import { remapReferences } from './components'
 export type VariableValue = string | number | boolean | { alias: string }
@@ -15,6 +16,7 @@ export const MOTION_VARIABLE_SCHEMA = 36
 export type VariableKind = 'color' | 'number' | 'boolean' | 'string' | 'timing' | 'easing'
 export const isMotionVariable = (kind: unknown) => kind === 'timing' || kind === 'easing'
 export type DesignSystem = {
+  sketchDatasets?: Record<string, import('./sketch-data').SketchDataset>
   fontSources?: Record<string, { style?: string; runs?: Record<string, string>; resolved?: string[]; digest?: string; runDigests?: Record<string, string> }>
   /** Format metadata is preserved separately from executable variable bindings. */
   sketchContainers?: Record<string, unknown>
@@ -63,6 +65,7 @@ export const emptySystem = (): DesignSystem => ({
   libraries: {},
 })
 export type DesignDependencyMap = {
+  sketchDatasets?: Map<string, string>
   collections: Map<string, string>
   variables: Map<string, string>
   styles: Map<string, string>
@@ -89,6 +92,21 @@ export function importDesignDependencies(
     result: DesignDependencyMap = {
       collections: new Map(), variables: new Map(), styles: new Map(),
     }
+  const boundDatasets = new Set(nodes.flatMap(n => n.sketchData ? [n.sketchData.datasetId] : []))
+  if (boundDatasets.size) target.schemaVersion = 38
+  for (const id of boundDatasets) {
+    if (id.startsWith('builtin-')) continue
+    const dataset = source.designSystem?.sketchDatasets?.[id]
+    if (!dataset) throw new Error('剪贴板缺少绑定的数据集')
+    const system = target.designSystem ??= emptySystem()
+    const catalog = system.sketchDatasets ??= {}
+    if (target === source || equalValue(catalog[id], dataset)) continue
+    // Another document, including a copy with the same document ID, can
+    // legitimately carry a different resource with the same authored ID.
+    const local = Object.hasOwn(catalog, id) ? uid() : id
+    catalog[local] = { ...cloneValue(dataset), id: local }
+    ;(result.sketchDatasets ??= new Map()).set(id, local)
+  }
   const needsModes = hasLocalVariableModes({ nodes: Object.fromEntries(nodes.map((n) => [n.id, n])) })
   if (!variables.size && !styles.size && !collections.size) {
     if (needsModes) {
@@ -167,6 +185,7 @@ export function importDesignDependencies(
   return result
 }
 export function remapDesignDependencies(n: DesignNode, ids: DesignDependencyMap) {
+  if (n.sketchData) n.sketchData.datasetId = ids.sketchDatasets?.get(n.sketchData.datasetId) ?? n.sketchData.datasetId
   for (const references of designReferences(n)) {
     if (references.variableModes)
       references.variableModes = Object.fromEntries(
