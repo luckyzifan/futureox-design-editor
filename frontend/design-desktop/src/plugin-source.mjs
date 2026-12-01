@@ -5,6 +5,18 @@ import { isMainThread, parentPort, Worker, workerData } from 'node:worker_thread
 export const PLUGIN_SOURCE_BYTES = 256 * 1024
 const PURPOSE = 'futureox-plugin-typescript'
 
+function transformPluginSource(source) {
+  try {
+    return nodeModule.stripTypeScriptTypes(source, { mode: 'transform' })
+  } catch (error) {
+    // Standalone Node 26 only exposes strip mode. Use the same transformer
+    // version as the pinned Electron runtime for the development host.
+    if (error.code !== 'ERR_INVALID_ARG_VALUE') throw error
+    const { transformSync } = nodeModule.createRequire(import.meta.url)('amaro')
+    return transformSync(source, { mode: 'transform' }).code
+  }
+}
+
 if (!isMainThread && workerData?.purpose === PURPOSE) {
   try {
     // Both APIs only parse source. The compiled program is executed by QuickJS
@@ -12,7 +24,7 @@ if (!isMainThread && workerData?.purpose === PURPOSE) {
     // Transform mode also lowers enums and namespaces. The result is syntax
     // checked as a classic script; imports, decorators, and JSX still fail here,
     // which keeps this a type stripper rather than a module bundler.
-    const script = nodeModule.stripTypeScriptTypes(workerData.source, { mode: 'transform' })
+    const script = transformPluginSource(workerData.source)
     new Script(script, { filename: 'plugin-entry.js' })
     parentPort.postMessage({ script })
   } catch {
