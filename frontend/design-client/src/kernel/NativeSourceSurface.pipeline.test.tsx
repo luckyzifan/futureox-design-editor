@@ -92,7 +92,8 @@ test('the visible viewport presents in one frame as soon as its last tile arrive
  expect(state.frames).toHaveLength(0)
  await act(async()=>{deliver(second,1,14)})
  expect(state.frames).toHaveLength(1)
- await act(async()=>{second.finish();await pause();paint()})
+ // Let navigation settle after the exact frame has been acknowledged.
+ await act(async()=>{second.finish();await new Promise(resolve=>setTimeout(resolve,300));paint()})
  expect(state.frames).toHaveLength(1)
  expect(state.maxActive).toBe(1)
  expect(state.frames.at(-1)?.items.map(item=>item.tile.gpuTile).sort()).toEqual([11,12,13,14])

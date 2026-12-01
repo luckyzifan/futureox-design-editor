@@ -193,6 +193,9 @@ private requestBoardFill() {
     const snapped = this.deviceSnap(offset)
     if (snapped && !this.overlapsStationary(snapped)) return snapped
   }
+  private get canShowHandoff() {
+    return !!(this.srgbBoard?.clipped || this.srgbBoard?.snapMotion)
+  }
   private rebase(document: DesignDocument, patches: Parameters<GpuMoveControl['apply']>[1], guides=this.input.guides) {
 if (this.clippedInputClosed) return null
     this.tracking = false
@@ -208,7 +211,7 @@ if (this.clippedInputClosed) return null
     }
     // The clipped gesture still displays its last native texture while the
     // renderer takes over. Use the original authored snapshot for derivation.
-    const source = this.srgbBoard?.clipped ? this.plan!.document : this.displayedDocument()
+    const source = this.srgbBoard?.clipped || this.handoffSnap ? this.plan!.document : this.displayedDocument()
     return this.fractionalPose?.(document, patches, source, guides) ?? null
   }
   private displayedDocument() {
@@ -261,7 +264,7 @@ if (this.clippedInputClosed) return null
   }
   readonly control: GpuMoveControl = {
     releaseInput: (gesture) => {
-      if (this.srgbBoard?.clipped) this.clippedInputClosed = true
+      if (this.srgbBoard?.clipped || (this.phaseRevoked && this.canShowHandoff)) this.clippedInputClosed = true
       if (gesture === 'move' && this.active && !this.phaseRevoked) {
         const released = !!this.releaseCamera
         this.releaseCamera = this.srgbBoard?.camera
@@ -309,17 +312,21 @@ if (this.clippedInputClosed) return null
       // A complete isolated board can follow the pointer using its original
       // texels on the nearest device pixel. Keep the authored offset for the
       // release transaction, and align feedback with the presented pixels.
-      const presentedOffset = this.reusableOffset(offset) ? offset : this.snapBoardMotion(offset)
+      // Without the opt-in release preparation, start the native fractional
+      // pose on pointer movement. The covered board can follow on its pixel
+      // lattice while the native renderer prepares the first exact frame.
+      const presentedOffset = this.reusableOffset(offset) ? offset :
+        this.enableRetainedBoardPreparation ? this.snapBoardMotion(offset) : undefined
       if (!this.clippedPoseCovered(offset) || !presentedOffset) {
         // Until the exact native frame arrives, keep the blit on the nearest
         // whole device pixel of this pose. That picture stays within half a
         // pixel of the committed pose. A pose outside the certified crop does
         // not get a blit; native owns that handoff.
-        if (this.srgbBoard?.clipped && this.clippedPoseCovered(offset) && this.poseIntersectsViewport(offset)) {
+        if (this.canShowHandoff && this.clippedPoseCovered(offset) && this.poseIntersectsViewport(offset)) {
           const snapped = this.deviceSnap(offset)
           this.handoffSnap = snapped && this.clippedPoseCovered(snapped) && this.poseIntersectsViewport(snapped)
             && !this.overlapsStationary(snapped) ? snapped : undefined
-        } else if (this.srgbBoard?.clipped) this.handoffSnap = undefined
+        } else this.handoffSnap = undefined
         return this.rebase(document, patches, guides)
       }
       const id = this.plan.ids[0],
@@ -387,7 +394,8 @@ if (this.clippedInputClosed) return null
     if (this.phaseRevoked) {
       // React refreshes during imperative input still refer to the old
       // authored document. Do not rebind its invalid pixel fast path.
-      if (this.plan && props?.epoch === this.epoch && source === this.plan.document &&
+      const sameCapture = !this.canShowHandoff || !!camera && sameBoardViewport(this.srgbBoard!.camera, camera)
+      if (allowed && sameCapture && this.plan && props?.epoch === this.epoch && source === this.plan.document &&
           props?.selection.length === this.plan.ids.length && props.selection.every(id => this.plan!.ids.includes(id))) return false
       this.clear()
     }
@@ -483,7 +491,7 @@ const coveredBoard = !!board && (this.active && !!this.board || boardTilesCover(
     guides?: InteractionInput['guides'],
     notify = true,
   ) {
-    if (!this.phaseRevoked || this.clippedInputClosed || !this.srgbBoard?.clipped || !this.plan) return false
+    if (!this.phaseRevoked || this.clippedInputClosed || !this.canShowHandoff || !this.plan) return false
     if (Object.keys(patches).some(id => !this.plan!.ids.includes(id)) || !this.delta(document)) return false
     let offset: { x: number; y: number } | undefined
     for (const id of this.plan.ids) {
@@ -611,9 +619,9 @@ const coveredBoard = !!board && (this.active && !!this.board || boardTilesCover(
   }
   /** Latest covered pose while native is still painting the fractional frame.
    * Callers pass the live preview document so the blit follows the pointer.
-   * Omitted, the last admitted snap remains. Non-clipped drags do not snap. */
+   * Omitted, the last admitted snap remains. */
   private shownOffset(live?: DesignDocument) {
-    if (!this.phaseRevoked || !this.srgbBoard?.clipped) return
+    if (!this.phaseRevoked || !this.canShowHandoff) return
     const liveDelta = live ? this.poseDelta(live) : undefined
     const candidate = liveDelta && (live !== this.plan?.document || liveDelta.x !== 0 || liveDelta.y !== 0)
       ? liveDelta : this.handoffSnap

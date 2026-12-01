@@ -165,7 +165,7 @@ export function NativeSourceSurface(props:Props){
     const skippedPrefetch=new Set<string>()
     const poseKey=()=>{const p=latest.current;return [p.view.x,p.view.y,p.view.zoom,p.width,p.height,density.current].join('/')}
     let qualityPose=poseKey()
-    const demandKey=()=>[poseKey(),moving,quality.scale].join('/')
+    const demandKey=(inMotion=moving)=>[poseKey(),inMotion,quality.scale].join('/')
     let suspended=document.visibilityState==='hidden'
     let moving=false,serial=0,submission=0,acknowledged=0,tick=0,lastStatus='',lastStatusAt=-Infinity
     let lastZoom=latest.current.view.zoom,zoomingIn=false,lastZoomAt=-Infinity,continuousZoom=false,panned=false
@@ -190,7 +190,7 @@ export function NativeSourceSurface(props:Props){
     // owner even at thumbnail density. Once large sources have visible
     // backing, the kernel schedule keeps the strip off the raster owner.
     const workQueue=new SourceRenderWork<RasterTile>(overviewMode||pipelineFullSource?SETTLED_SOURCE_PIPELINE_TILES:SOURCE_PIPELINE_TILES)
-    let wanted:{id:string;sequence:number;view:CanvasCamera;width:number;height:number;dpr:number;scale:number;complete:boolean;mixed:boolean;demand:string;ids:Set<number>}|undefined
+    let wanted:{id:string;sequence:number;view:CanvasCamera;width:number;height:number;dpr:number;scale:number;complete:boolean;mixed:boolean;demand:string;ready?:boolean;ids:Set<number>}|undefined
     const hover=latest.current.hover
     const pick:NonNullable<import('../source-hover-detail').SourceHoverHub['pick']>=(item,point,zoom,deep)=>{
       const p=latest.current
@@ -542,13 +542,18 @@ export function NativeSourceSurface(props:Props){
           if(last&&last.length===regions.length&&last.every(old=>regions!.some(r=>r.materialKey===old.materialKey)))return
         }
         const mixed=refining||(continuity&&!certify&&certify!==complete)
-        if(previous?.demand===demand && previous.complete===certify && previous.mixed===mixed && previous.scale===raster.scale &&
+        // A completed native frame can arrive before the navigation idle timer.
+        // Only the scheduling mode changes when that exact view settles.
+        const settledMotionFrame = !moving && previous?.ready && previous.id === backing?.presentationId &&
+          previous.demand === demandKey(true) && !p.hidden && p.source?.token === source.token &&
+          p.source.revision === source.revision && element.dataset.cameraReprojected !== 'true'
+        if(previous && (previous.demand===demand || settledMotionFrame) && previous.complete===certify && previous.mixed===mixed && previous.scale===raster.scale &&
             previous.ids.size===ids.size && [...ids].every(tile=>previous.ids.has(tile))){
           // A round trip without an intervening bitmap can make the last
           // certified frame current again after navigation reset its status.
           // Restore the status of that displayed frame without submitting it.
-          if (certify && !mixed && certifiedBacking && backing === certifiedBacking &&
-              certifiedBacking.presentationId === previous.id && !p.hidden &&
+          if (certify && !mixed && (settledMotionFrame || (certifiedBacking && backing === certifiedBacking &&
+              certifiedBacking.presentationId === previous.id)) && !p.hidden &&
               p.source?.token === source.token && p.source.revision === source.revision &&
               element.dataset.cameraReprojected !== 'true') {
             emit({phase:'ready',done,total:tiles.length})
@@ -961,6 +966,7 @@ export function NativeSourceSurface(props:Props){
           emit({phase:'refining',done:arrived,total:planned.tiles.length})
           schedulePaint();void run()
         }else if(complete && clarityReady){
+          expected.ready = true
           if (bitmapApplied) certifiedBacking = actual
           const scale=actual.view.zoom*actual.dpr
           const tierKeys=new Set(shownTiles.map(t=>t.key))
