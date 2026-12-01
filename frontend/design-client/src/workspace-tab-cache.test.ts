@@ -63,10 +63,12 @@ test('a tab requested during an in-flight open is switched after that operation 
   f.open.mockImplementationOnce(() => held)
   const opening = f.session.openWorkspace(f.alpha.id)
   await flush()
+  const original = f.editor.state.doc
   expect(await f.session.requestWorkspaceTab(f.beta.id)).toBe(false)
   expect(f.editor.state.doc.name).not.toBe('Beta')
   release({ ...ok, ...f.rows.get(f.alpha.id)! })
-  expect(await opening).toBe(true)
+  expect(await opening).toBe(false)
+  expect(f.editor.state.doc).toBe(original)
   await vi.waitFor(() => expect(f.editor.state.doc.name).toBe('Beta'), { timeout: 2000 })
   expect(f.editor.state.doc.id).toBe(f.beta.id)
   expect(f.session.status.error).toBeUndefined()
