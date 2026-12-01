@@ -23,6 +23,8 @@ export function gridOverlayPlan(doc: DesignDocument, frameId: string): GridOverl
     const box = (n: DesignNode) => ({
       id: n.id, kind: n.kind, visible: n.visible, width: n.width, height: n.height,
       transform: n.transform, sizing: n.sizing,
+      ...(n.layout && { layout: n.layout }),
+      ...(n.textStyle && { textStyle: n.textStyle, text: n.textStyle.direction === 'auto' ? n.text.slice(0, 256) : '' }),
     })
     const children = frame.children.map(id => doc.nodes[id])
     const nodes = Object.fromEntries(children.map(n => [n.id, box(n)]))
