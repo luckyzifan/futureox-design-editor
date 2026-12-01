@@ -157,6 +157,7 @@ fn solid(id: String, value: String) -> Paint {
         blend: "normal".into(),
         adjust: None,
         tile: None,
+        mesh: None,
         transform: None,
     }
 }

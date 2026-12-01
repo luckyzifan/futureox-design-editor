@@ -1,6 +1,6 @@
 import { freehand_json } from './generated/design-kernel/design_kernel'
 import { applyDrawBrushStyle, type DrawBrushStyle } from './draw-brush-style'
-import type { BrushDirection } from './vector-brush'
+import type { BrushDirection, BrushTiltSample } from './vector-brush'
 import {
   node,
   paint,
@@ -11,7 +11,7 @@ import {
   type Point,
   type WidthPoint,
 } from './model'
-export type FreehandSample = Point & { pressure: number }
+export type FreehandSample = Point & { pressure: number; tiltX?: number; tiltY?: number }
 export type FreehandTool = 'pencil' | 'brush' | 'marker' | 'washi-tape'
 export type PencilCap = 'butt' | 'round' | 'square'
 export type { DrawBrushStyle, BrushDirection }
@@ -109,8 +109,57 @@ export function freehandNode(
   if(tool==='washi-tape'){n.name='和纸胶带';n.effects=[{...effect('noise'),opacity:.12,amount:.45}]}
   const ends = pencilEnds(tool, settings, uiMode)
   n.strokes = [{ ...stroke(settings.color, settings.width), ...(ends ?? {}), ...(pressure ? { widthProfile: fitted.widthProfile } : {}) }]
-  if (tool === 'brush' && uiMode !== 'sketch') applyDrawBrushStyle(n, settings)
+  if (tool === 'brush' && uiMode !== 'sketch') {
+    applyDrawBrushStyle(n, settings)
+    if (n.vectorBrush && samples.some(s => Boolean(s.tiltX) || Boolean(s.tiltY))) {
+      const tiltSamples = buildBrushTiltSamples(samples)
+      if (tiltSamples.length >= 2) {
+        n.vectorBrush.tiltSamples = tiltSamples
+        n.vectorBrush.tiltScale = 0.35
+        n.vectorBrush.tiltAngle = 0.25
+      }
+    }
+  }
   return n
+}
+
+function buildBrushTiltSamples(samples: readonly FreehandSample[]): BrushTiltSample[] {
+  if (samples.length < 2) return []
+  const cum: number[] = [0]
+  for (let i = 1; i < samples.length; i++) {
+    const dx = samples[i].x - samples[i - 1].x
+    const dy = samples[i].y - samples[i - 1].y
+    cum.push(cum[i - 1] + Math.hypot(dx, dy))
+  }
+  const total = cum[cum.length - 1]
+  if (total <= 1e-6) return []
+  const maxStations = 64
+  const stride = Math.max(1, Math.ceil(samples.length / maxStations))
+  const out: BrushTiltSample[] = []
+  for (let i = 0; i < samples.length; i += stride) {
+    const pos = Math.round(Math.max(0, Math.min(1, cum[i] / total)) * 100000) / 100000
+    if (out.length && pos - out[out.length - 1].position < 1e-4) continue
+    out.push({
+      position: pos,
+      tiltX: Math.max(-90, Math.min(90, samples[i].tiltX ?? 0)),
+      tiltY: Math.max(-90, Math.min(90, samples[i].tiltY ?? 0)),
+    })
+  }
+  const last = samples[samples.length - 1]
+  if (out.length && 1 - out[out.length - 1].position >= 1e-4) {
+    out.push({
+      position: 1,
+      tiltX: Math.max(-90, Math.min(90, last.tiltX ?? 0)),
+      tiltY: Math.max(-90, Math.min(90, last.tiltY ?? 0)),
+    })
+  } else if (out.length >= 2) {
+    out[out.length - 1] = {
+      position: 1,
+      tiltX: Math.max(-90, Math.min(90, last.tiltX ?? 0)),
+      tiltY: Math.max(-90, Math.min(90, last.tiltY ?? 0)),
+    }
+  }
+  return out
 }
 /** One pointer owns a stroke. Release events do not append a synthetic zero pressure. */
 export class PencilInput {
@@ -128,6 +177,8 @@ export class PencilInput {
       pressure: number
       pointerId: number
       pointerType: string
+      tiltX?: number
+      tiltY?: number
     }[],
     map: (p: { clientX: number; clientY: number }) => Point,
     release = false,
@@ -160,7 +211,17 @@ export class PencilInput {
         if (!release) previous.pressure = Math.max(previous.pressure, samplePressure)
       } else {
         if (target.length + (this.straightPrefix ?? 0) >= 8192) throw new Error('单笔超过 8192 个采样点，请分段绘制')
-        target.push({ ...point, pressure: samplePressure })
+        const hasTilt = event.pointerType === 'pen' && (Boolean(event.tiltX) || Boolean(event.tiltY))
+        target.push({
+          ...point,
+          pressure: samplePressure,
+          ...(hasTilt
+            ? {
+                tiltX: Math.max(-90, Math.min(90, event.tiltX ?? 0)),
+                tiltY: Math.max(-90, Math.min(90, event.tiltY ?? 0)),
+              }
+            : {}),
+        })
       }
     }
     if (this.straightPrefix !== null && this.straightSamples.length) {

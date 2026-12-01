@@ -577,6 +577,7 @@ fn solid_default() -> crate::scene::Paint {
         blend: "normal".into(),
         adjust: None,
         tile: None,
+        mesh: None,
     }
 }
 

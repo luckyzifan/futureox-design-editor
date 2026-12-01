@@ -100,7 +100,7 @@ export const PLUGIN_API_COVERAGE: readonly PluginApiEntry[] = [
   { api: 'FrameNode.counterAxisAlignItems', status: 'partial', notes: 'MIN, CENTER, or MAX. BASELINE throws.' },
   { api: 'FrameNode.primaryAxisSizingMode', status: 'partial', notes: 'FIXED or AUTO after layoutMode. AUTO preserves the authored Hug mode. Wrapped lines use the current main-axis size when laying out their children. https://www.figma.com/plugin-docs/api/properties/nodes-primaryaxissizingmode/' },
   { api: 'FrameNode.counterAxisSizingMode', status: 'partial', notes: 'FIXED or AUTO after layoutMode. AUTO hugs the counter axis.' },
-  { api: 'FrameNode.layoutWrap', status: 'partial', notes: 'NONE or WRAP. Set layoutMode first. WRAP stores the primary axis as FIXED.' },
+  { api: 'FrameNode.layoutWrap', status: 'partial', notes: 'NONE or WRAP after layoutMode. Wrapped lines use the current main-axis size and preserve the authored sizing mode.' },
   { api: 'FrameNode.counterAxisSpacing', status: 'partial', notes: 'Wrapped-row gap. Set layoutMode first.' },
   { api: 'SceneNode.layoutPositioning', status: 'partial', notes: 'AUTO or ABSOLUTE. ABSOLUTE sets sizing.absolute.' },
   { api: 'SceneNode.minWidth', status: 'partial', notes: 'minWidth, maxWidth, minHeight, and maxHeight write sizing limits. null resets the default bound.' },
@@ -190,7 +190,17 @@ export const PLUGIN_API_COVERAGE: readonly PluginApiEntry[] = [
   { api: 'SceneNode.getRelaunchData', status: 'partial', notes: 'Reads the descriptions written by setRelaunchData. Nodes with none return an empty object. Pages and the document root use the same storage.' },
   { api: 'SceneNode.reactions', status: 'partial', notes: 'Reads complete authored navigation reactions with supported transitions on every scene node; nodes with none return an empty array. Conditions, other actions, imported inert receipts and writes are outside this projection.' },
   { api: 'SceneNode.boundVariables', status: 'partial', notes: 'Reads bindings written by setBoundVariable. Fields are width, height, opacity, characters, visible, fontSize, and itemSpacing. Fills, strokes, and effects are not bound.' },
-  { api: 'TextNode.getStyledTextSegments', status: 'partial', notes: 'Reads UTF-16 ranges and groups equal adjacent styles. Supports fontSize, fontWeight, fontStyle, textDecoration, textCase, lineHeight, letterSpacing, paragraphSpacing, and paragraphIndent.' },
+  { api: 'TextNode.getStyledTextSegments', status: 'partial', notes: 'Reads UTF-16 ranges and groups equal adjacent styles. Supports fontSize, fontWeight, fontStyle, fontName, fills, hyperlink, textDecoration, textCase, lineHeight, letterSpacing, paragraphSpacing, and paragraphIndent.' },
+  { api: 'TextNode.insertCharacters', status: 'supported', notes: 'Inserts UTF-16 characters on grapheme boundaries with optional BEFORE/AFTER style inheritance.' },
+  { api: 'TextNode.deleteCharacters', status: 'supported', notes: 'Deletes UTF-16 characters on grapheme boundaries while shifting subsequent TextRun offsets.' },
+  { api: 'TextNode.setRangeFontSize', status: 'supported', notes: 'Writes fontSize (1–4096) on [start, end) and getRangeFontSize reads it back (or figma.mixed).' },
+  { api: 'TextNode.setRangeFontName', status: 'partial', notes: 'Writes loaded family/weight on [start, end) and getRangeFontName reads it back (or figma.mixed).' },
+  { api: 'TextNode.setRangeFills', status: 'partial', notes: 'Writes SOLID fill color on [start, end) and getRangeFills reads it back (or figma.mixed).' },
+  { api: 'TextNode.setRangeTextDecoration', status: 'supported', notes: 'Writes NONE, UNDERLINE, or STRIKETHROUGH on [start, end) and getRangeTextDecoration reads it back.' },
+  { api: 'TextNode.setRangeTextCase', status: 'supported', notes: 'Writes ORIGINAL, UPPER, LOWER, or TITLE on [start, end) and getRangeTextCase reads it back.' },
+  { api: 'TextNode.setRangeLetterSpacing', status: 'supported', notes: 'Writes PIXELS or PERCENT letterSpacing on [start, end) and getRangeLetterSpacing reads it back.' },
+  { api: 'TextNode.setRangeLineHeight', status: 'supported', notes: 'Writes AUTO, PERCENT, or PIXELS lineHeight on [start, end) and getRangeLineHeight reads it back.' },
+  { api: 'TextNode.setRangeHyperlink', status: 'partial', notes: 'Writes http://, https://, or mailto: URL targets (or null) on [start, end) and getRangeHyperlink reads it back.' },
 ]
 
 export function pluginApiCoverage() {

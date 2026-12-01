@@ -2,11 +2,11 @@
   "format": "futureox.local-operation-coverage.v1",
   "claim": "Complete classification of current CanvasAction categories and actual supplied descriptors; not proof of every UI subcommand, gesture parity, rendering fidelity, or real-client acceptance.",
   "counts": {
-    "shared": 128,
-    "mounted": 136,
+    "shared": 129,
+    "mounted": 137,
     "nativeHost": 11,
-    "registered": 147,
-    "advertised": 147,
+    "registered": 148,
+    "advertised": 148,
     "uiCategories": 54
   },
   "collaboration": {
@@ -2321,7 +2321,7 @@
           },
           "gap": {
             "type": "number",
-            "minimum": 0,
+            "minimum": -100000,
             "maximum": 100000
           },
           "padding": {
@@ -2453,12 +2453,12 @@
                   },
                   "gap": {
                     "type": "number",
-                    "minimum": 0,
+                    "minimum": -100000,
                     "maximum": 100000
                   },
                   "lineGap": {
                     "type": "number",
-                    "minimum": 0,
+                    "minimum": -100000,
                     "maximum": 100000
                   },
                   "padding": {
@@ -2500,7 +2500,9 @@
                       "stretch",
                       "space-between",
                       "space-around",
-                      "space-evenly"
+                      "space-evenly",
+                      "unsafe-center",
+                      "unsafe-end"
                     ]
                   },
                   "align": {
@@ -2508,7 +2510,9 @@
                       "start",
                       "center",
                       "end",
-                      "stretch"
+                      "stretch",
+                      "unsafe-center",
+                      "unsafe-end"
                     ]
                   },
                   "columns": {
@@ -2665,12 +2669,12 @@
                   },
                   "gap": {
                     "type": "number",
-                    "minimum": 0,
+                    "minimum": -100000,
                     "maximum": 100000
                   },
                   "lineGap": {
                     "type": "number",
-                    "minimum": 0,
+                    "minimum": -100000,
                     "maximum": 100000
                   },
                   "padding": {
@@ -2712,7 +2716,9 @@
                       "stretch",
                       "space-between",
                       "space-around",
-                      "space-evenly"
+                      "space-evenly",
+                      "unsafe-center",
+                      "unsafe-end"
                     ]
                   },
                   "align": {
@@ -2720,7 +2726,9 @@
                       "start",
                       "center",
                       "end",
-                      "stretch"
+                      "stretch",
+                      "unsafe-center",
+                      "unsafe-end"
                     ]
                   },
                   "columns": {
@@ -2907,12 +2915,12 @@
                         },
                         "gap": {
                           "type": "number",
-                          "minimum": 0,
+                          "minimum": -100000,
                           "maximum": 100000
                         },
                         "lineGap": {
                           "type": "number",
-                          "minimum": 0,
+                          "minimum": -100000,
                           "maximum": 100000
                         },
                         "padding": {
@@ -2954,7 +2962,9 @@
                             "stretch",
                             "space-between",
                             "space-around",
-                            "space-evenly"
+                            "space-evenly",
+                            "unsafe-center",
+                            "unsafe-end"
                           ]
                         },
                         "align": {
@@ -2962,7 +2972,9 @@
                             "start",
                             "center",
                             "end",
-                            "stretch"
+                            "stretch",
+                            "unsafe-center",
+                            "unsafe-end"
                           ]
                         },
                         "columns": {
@@ -3119,12 +3131,12 @@
                         },
                         "gap": {
                           "type": "number",
-                          "minimum": 0,
+                          "minimum": -100000,
                           "maximum": 100000
                         },
                         "lineGap": {
                           "type": "number",
-                          "minimum": 0,
+                          "minimum": -100000,
                           "maximum": 100000
                         },
                         "padding": {
@@ -3166,7 +3178,9 @@
                             "stretch",
                             "space-between",
                             "space-around",
-                            "space-evenly"
+                            "space-evenly",
+                            "unsafe-center",
+                            "unsafe-end"
                           ]
                         },
                         "align": {
@@ -3174,7 +3188,9 @@
                             "start",
                             "center",
                             "end",
-                            "stretch"
+                            "stretch",
+                            "unsafe-center",
+                            "unsafe-end"
                           ]
                         },
                         "columns": {
@@ -3494,7 +3510,7 @@
           "index": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 20000
+            "maximum": 9007199254740991
           },
           "x": {
             "type": "number",
@@ -3519,6 +3535,390 @@
           "patch": {
             "type": "object",
             "properties": {
+              "vectorGeometry": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "fillRule": {
+                        "type": "string",
+                        "enum": [
+                          "evenodd",
+                          "nonzero"
+                        ]
+                      },
+                      "fill": {
+                        "type": "array",
+                        "items": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "enum": [
+                                "close"
+                              ]
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "move": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "number",
+                                    "minimum": -10000000,
+                                    "maximum": 10000000
+                                  },
+                                  "minItems": 2,
+                                  "maxItems": 2
+                                }
+                              },
+                              "required": [
+                                "move"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "line": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "number",
+                                    "minimum": -10000000,
+                                    "maximum": 10000000
+                                  },
+                                  "minItems": 2,
+                                  "maxItems": 2
+                                }
+                              },
+                              "required": [
+                                "line"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "quad": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "number",
+                                    "minimum": -10000000,
+                                    "maximum": 10000000
+                                  },
+                                  "minItems": 4,
+                                  "maxItems": 4
+                                }
+                              },
+                              "required": [
+                                "quad"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "cubic": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "number",
+                                    "minimum": -10000000,
+                                    "maximum": 10000000
+                                  },
+                                  "minItems": 6,
+                                  "maxItems": 6
+                                }
+                              },
+                              "required": [
+                                "cubic"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ]
+                        },
+                        "minItems": 0,
+                        "maxItems": 131072
+                      },
+                      "stroke": {
+                        "type": "array",
+                        "items": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "enum": [
+                                "close"
+                              ]
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "move": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "number",
+                                    "minimum": -10000000,
+                                    "maximum": 10000000
+                                  },
+                                  "minItems": 2,
+                                  "maxItems": 2
+                                }
+                              },
+                              "required": [
+                                "move"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "line": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "number",
+                                    "minimum": -10000000,
+                                    "maximum": 10000000
+                                  },
+                                  "minItems": 2,
+                                  "maxItems": 2
+                                }
+                              },
+                              "required": [
+                                "line"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "quad": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "number",
+                                    "minimum": -10000000,
+                                    "maximum": 10000000
+                                  },
+                                  "minItems": 4,
+                                  "maxItems": 4
+                                }
+                              },
+                              "required": [
+                                "quad"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "cubic": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "number",
+                                    "minimum": -10000000,
+                                    "maximum": 10000000
+                                  },
+                                  "minItems": 6,
+                                  "maxItems": 6
+                                }
+                              },
+                              "required": [
+                                "cubic"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ]
+                        },
+                        "minItems": 0,
+                        "maxItems": 131072
+                      },
+                      "cornerSource": {
+                        "type": "object",
+                        "properties": {
+                          "network": {
+                            "type": "object",
+                            "properties": {
+                              "vertices": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "string"
+                                    },
+                                    "x": {
+                                      "type": "number",
+                                      "minimum": -10000000,
+                                      "maximum": 10000000
+                                    },
+                                    "y": {
+                                      "type": "number",
+                                      "minimum": -10000000,
+                                      "maximum": 10000000
+                                    }
+                                  },
+                                  "required": [
+                                    "id",
+                                    "x",
+                                    "y"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "minItems": 0,
+                                "maxItems": 10000
+                              },
+                              "edges": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "string"
+                                    },
+                                    "from": {
+                                      "type": "string"
+                                    },
+                                    "to": {
+                                      "type": "string"
+                                    },
+                                    "c1": {
+                                      "anyOf": [
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "x": {
+                                              "type": "number",
+                                              "minimum": -10000000,
+                                              "maximum": 10000000
+                                            },
+                                            "y": {
+                                              "type": "number",
+                                              "minimum": -10000000,
+                                              "maximum": 10000000
+                                            }
+                                          },
+                                          "required": [
+                                            "x",
+                                            "y"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    },
+                                    "c2": {
+                                      "anyOf": [
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "x": {
+                                              "type": "number",
+                                              "minimum": -10000000,
+                                              "maximum": 10000000
+                                            },
+                                            "y": {
+                                              "type": "number",
+                                              "minimum": -10000000,
+                                              "maximum": 10000000
+                                            }
+                                          },
+                                          "required": [
+                                            "x",
+                                            "y"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "id",
+                                    "from",
+                                    "to"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "minItems": 0,
+                                "maxItems": 20000
+                              },
+                              "fillRule": {
+                                "type": "string",
+                                "enum": [
+                                  "evenodd",
+                                  "nonzero"
+                                ]
+                              },
+                              "filledFaces": {
+                                "type": "array",
+                                "items": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string"
+                                  },
+                                  "minItems": 0,
+                                  "maxItems": 10000
+                                },
+                                "minItems": 0,
+                                "maxItems": 10000
+                              }
+                            },
+                            "required": [
+                              "vertices",
+                              "edges"
+                            ],
+                            "additionalProperties": false,
+                            "description": "Vertex and edge IDs must be unique; edges reference existing vertices and filledFaces reference existing edges."
+                          },
+                          "radii": {
+                            "type": "array",
+                            "items": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 10000000
+                            },
+                            "minItems": 3,
+                            "maxItems": 10000
+                          },
+                          "smoothing": {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 1
+                          },
+                          "scale": {
+                            "type": "array",
+                            "items": {
+                              "type": "number",
+                              "minimum": 5e-324,
+                              "maximum": 10000000
+                            },
+                            "minItems": 2,
+                            "maxItems": 2
+                          }
+                        },
+                        "required": [
+                          "network",
+                          "radii",
+                          "smoothing",
+                          "scale"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "required": [
+                      "fillRule",
+                      "fill"
+                    ],
+                    "additionalProperties": false,
+                    "description": "Schema 16 f64 render curves, at most 131072 commands in total. Fill contours close explicitly. Optional corner source preserves a straight network for explicit radius editing."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Null removes this optional property. Schema 16 f64 render curves, at most 131072 commands in total. Fill contours close explicitly. Optional corner source preserves a straight network for explicit radius editing."
+              },
               "vectorBrush": {
                 "anyOf": [
                   {
@@ -3670,6 +4070,13 @@
                           "scatter"
                         ]
                       },
+                      "direction": {
+                        "type": "string",
+                        "enum": [
+                          "forward",
+                          "backward"
+                        ]
+                      },
                       "width": {
                         "type": "number",
                         "minimum": 0.001,
@@ -3707,6 +4114,220 @@
                       },
                       "followTangent": {
                         "type": "boolean"
+                      },
+                      "sourceBounds": {
+                        "type": "array",
+                        "items": {
+                          "type": "number",
+                          "minimum": -10000000,
+                          "maximum": 10000000
+                        },
+                        "minItems": 4,
+                        "maxItems": 4
+                      },
+                      "layers": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "source": {
+                              "type": "object",
+                              "properties": {
+                                "vertices": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "id": {
+                                        "type": "string"
+                                      },
+                                      "x": {
+                                        "type": "number",
+                                        "minimum": -10000000,
+                                        "maximum": 10000000
+                                      },
+                                      "y": {
+                                        "type": "number",
+                                        "minimum": -10000000,
+                                        "maximum": 10000000
+                                      }
+                                    },
+                                    "required": [
+                                      "id",
+                                      "x",
+                                      "y"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "minItems": 0,
+                                  "maxItems": 10000
+                                },
+                                "edges": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "id": {
+                                        "type": "string"
+                                      },
+                                      "from": {
+                                        "type": "string"
+                                      },
+                                      "to": {
+                                        "type": "string"
+                                      },
+                                      "c1": {
+                                        "anyOf": [
+                                          {
+                                            "type": "object",
+                                            "properties": {
+                                              "x": {
+                                                "type": "number",
+                                                "minimum": -10000000,
+                                                "maximum": 10000000
+                                              },
+                                              "y": {
+                                                "type": "number",
+                                                "minimum": -10000000,
+                                                "maximum": 10000000
+                                              }
+                                            },
+                                            "required": [
+                                              "x",
+                                              "y"
+                                            ],
+                                            "additionalProperties": false
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
+                                      "c2": {
+                                        "anyOf": [
+                                          {
+                                            "type": "object",
+                                            "properties": {
+                                              "x": {
+                                                "type": "number",
+                                                "minimum": -10000000,
+                                                "maximum": 10000000
+                                              },
+                                              "y": {
+                                                "type": "number",
+                                                "minimum": -10000000,
+                                                "maximum": 10000000
+                                              }
+                                            },
+                                            "required": [
+                                              "x",
+                                              "y"
+                                            ],
+                                            "additionalProperties": false
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "id",
+                                      "from",
+                                      "to"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "minItems": 0,
+                                  "maxItems": 20000
+                                },
+                                "fillRule": {
+                                  "type": "string",
+                                  "enum": [
+                                    "evenodd",
+                                    "nonzero"
+                                  ]
+                                },
+                                "filledFaces": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string"
+                                    },
+                                    "minItems": 0,
+                                    "maxItems": 10000
+                                  },
+                                  "minItems": 0,
+                                  "maxItems": 10000
+                                }
+                              },
+                              "required": [
+                                "vertices",
+                                "edges"
+                              ],
+                              "additionalProperties": false,
+                              "description": "Vertex and edge IDs must be unique; edges reference existing vertices and filledFaces reference existing edges."
+                            },
+                            "color": {
+                              "type": "string",
+                              "description": "Native color string; validated against document color-management settings."
+                            },
+                            "opacity": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 1
+                            }
+                          },
+                          "required": [
+                            "source",
+                            "color"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "minItems": 0,
+                        "maxItems": 16
+                      },
+                      "tiltAngle": {
+                        "type": "number",
+                        "minimum": -6.283185307179586,
+                        "maximum": 6.283185307179586
+                      },
+                      "tiltScale": {
+                        "type": "number",
+                        "minimum": -0.95,
+                        "maximum": 2
+                      },
+                      "tiltSamples": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "position": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 1
+                            },
+                            "tiltX": {
+                              "type": "number",
+                              "minimum": -90,
+                              "maximum": 90
+                            },
+                            "tiltY": {
+                              "type": "number",
+                              "minimum": -90,
+                              "maximum": 90
+                            }
+                          },
+                          "required": [
+                            "position",
+                            "tiltX",
+                            "tiltY"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "minItems": 0,
+                        "maxItems": 512
                       }
                     },
                     "required": [
@@ -3722,13 +4343,53 @@
                       "followTangent"
                     ],
                     "additionalProperties": false,
-                    "description": "Editable embedded single closed nonzero-fill source; vector guide also nonzero. Stretch admits straight forward-only guides; Scatter preserves source Beziers with bounded arc-length placement. 4096 input edges/vertices and stamps, 100000 output commands. No holes or multicolor sources."
+                    "description": "Editable embedded closed nonzero/evenodd brush source (including multi-contour/hole artwork, multi-color layers, and stylus tilt modulation) and multi-contour vector guides; optional direction reverses orientation along the guide."
                   },
                   {
                     "type": "null"
                   }
                 ],
-                "description": "Null removes this optional property. Editable embedded single closed nonzero-fill source; vector guide also nonzero. Stretch admits straight forward-only guides; Scatter preserves source Beziers with bounded arc-length placement. 4096 input edges/vertices and stamps, 100000 output commands. No holes or multicolor sources."
+                "description": "Null removes this optional property. Editable embedded closed nonzero/evenodd brush source (including multi-contour/hole artwork, multi-color layers, and stylus tilt modulation) and multi-contour vector guides; optional direction reverses orientation along the guide."
+              },
+              "dynamicStroke": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "frequency": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 100
+                      },
+                      "wiggle": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 100
+                      },
+                      "smoothen": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1
+                      },
+                      "seed": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 4294967295
+                      }
+                    },
+                    "required": [
+                      "frequency",
+                      "wiggle",
+                      "smoothen"
+                    ],
+                    "additionalProperties": false,
+                    "description": "Deterministic Figma Draw Dynamic Stroke guide perturbation and Catmull-Rom smoothing (schema 15)."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Null removes this optional property. Deterministic Figma Draw Dynamic Stroke guide perturbation and Catmull-Rom smoothing (schema 15)."
               },
               "repeat": {
                 "anyOf": [
@@ -3880,6 +4541,7 @@
                   "luminosity",
                   "linear-burn",
                   "linear-dodge",
+                  "plus-lighter",
                   "pass-through"
                 ]
               },
@@ -3899,7 +4561,8 @@
                         "radial",
                         "image",
                         "angular",
-                        "diamond"
+                        "diamond",
+                        "mesh"
                       ]
                     },
                     "color": {
@@ -3941,7 +4604,7 @@
                         "additionalProperties": false
                       },
                       "minItems": 0,
-                      "maxItems": 32,
+                      "maxItems": 64,
                       "description": "Gradient kinds require at least two stops."
                     },
                     "image": {
@@ -3983,7 +4646,8 @@
                         "color",
                         "luminosity",
                         "linear-burn",
-                        "linear-dodge"
+                        "linear-dodge",
+                        "plus-lighter"
                       ]
                     },
                     "transform": {
@@ -4083,6 +4747,39 @@
                           },
                           "minItems": 2,
                           "maxItems": 2
+                        },
+                        "alignment": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "enum": [
+                              "start",
+                              "center",
+                              "end"
+                            ]
+                          },
+                          "minItems": 2,
+                          "maxItems": 2
+                        },
+                        "scale": {
+                          "type": "number",
+                          "minimum": 5e-324,
+                          "maximum": 1000000
+                        },
+                        "rotation": {
+                          "type": "number",
+                          "minimum": -1000000,
+                          "maximum": 1000000
+                        },
+                        "spacing": {
+                          "type": "array",
+                          "items": {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 10000000
+                          },
+                          "minItems": 2,
+                          "maxItems": 2
                         }
                       },
                       "required": [
@@ -4091,7 +4788,64 @@
                         "offset"
                       ],
                       "additionalProperties": false,
-                      "description": "Image paints only. Zero size uses native image extent."
+                      "description": "Image paints only. Zero size uses the native image extent; scale multiplies that extent and does not rescale an explicit size. Rotation is degrees about the alignment pin. Spacing is the transparent gap after the image. Alignment pins the scaled image to the fill: start, center, or end."
+                    },
+                    "mesh": {
+                      "type": "object",
+                      "properties": {
+                        "rows": {
+                          "type": "integer",
+                          "minimum": 2,
+                          "maximum": 8
+                        },
+                        "columns": {
+                          "type": "integer",
+                          "minimum": 2,
+                          "maximum": 8
+                        },
+                        "points": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "x": {
+                                "type": "number",
+                                "minimum": -2,
+                                "maximum": 3
+                              },
+                              "y": {
+                                "type": "number",
+                                "minimum": -2,
+                                "maximum": 3
+                              },
+                              "color": {
+                                "type": "string",
+                                "description": "Native color string; validated against document color-management settings."
+                              },
+                              "opacity": {
+                                "type": "number",
+                                "minimum": 0,
+                                "maximum": 1
+                              }
+                            },
+                            "required": [
+                              "x",
+                              "y",
+                              "color"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "minItems": 4,
+                          "maxItems": 64
+                        }
+                      },
+                      "required": [
+                        "rows",
+                        "columns",
+                        "points"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Mesh paints only (schema 38+). Control lattice of rows*columns vertices."
                     }
                   },
                   "required": [
@@ -4128,7 +4882,8 @@
                             "radial",
                             "image",
                             "angular",
-                            "diamond"
+                            "diamond",
+                            "mesh"
                           ]
                         },
                         "color": {
@@ -4170,7 +4925,7 @@
                             "additionalProperties": false
                           },
                           "minItems": 0,
-                          "maxItems": 32,
+                          "maxItems": 64,
                           "description": "Gradient kinds require at least two stops."
                         },
                         "image": {
@@ -4212,7 +4967,8 @@
                             "color",
                             "luminosity",
                             "linear-burn",
-                            "linear-dodge"
+                            "linear-dodge",
+                            "plus-lighter"
                           ]
                         },
                         "transform": {
@@ -4312,6 +5068,39 @@
                               },
                               "minItems": 2,
                               "maxItems": 2
+                            },
+                            "alignment": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "enum": [
+                                  "start",
+                                  "center",
+                                  "end"
+                                ]
+                              },
+                              "minItems": 2,
+                              "maxItems": 2
+                            },
+                            "scale": {
+                              "type": "number",
+                              "minimum": 5e-324,
+                              "maximum": 1000000
+                            },
+                            "rotation": {
+                              "type": "number",
+                              "minimum": -1000000,
+                              "maximum": 1000000
+                            },
+                            "spacing": {
+                              "type": "array",
+                              "items": {
+                                "type": "number",
+                                "minimum": 0,
+                                "maximum": 10000000
+                              },
+                              "minItems": 2,
+                              "maxItems": 2
                             }
                           },
                           "required": [
@@ -4320,7 +5109,64 @@
                             "offset"
                           ],
                           "additionalProperties": false,
-                          "description": "Image paints only. Zero size uses native image extent."
+                          "description": "Image paints only. Zero size uses the native image extent; scale multiplies that extent and does not rescale an explicit size. Rotation is degrees about the alignment pin. Spacing is the transparent gap after the image. Alignment pins the scaled image to the fill: start, center, or end."
+                        },
+                        "mesh": {
+                          "type": "object",
+                          "properties": {
+                            "rows": {
+                              "type": "integer",
+                              "minimum": 2,
+                              "maximum": 8
+                            },
+                            "columns": {
+                              "type": "integer",
+                              "minimum": 2,
+                              "maximum": 8
+                            },
+                            "points": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "x": {
+                                    "type": "number",
+                                    "minimum": -2,
+                                    "maximum": 3
+                                  },
+                                  "y": {
+                                    "type": "number",
+                                    "minimum": -2,
+                                    "maximum": 3
+                                  },
+                                  "color": {
+                                    "type": "string",
+                                    "description": "Native color string; validated against document color-management settings."
+                                  },
+                                  "opacity": {
+                                    "type": "number",
+                                    "minimum": 0,
+                                    "maximum": 1
+                                  }
+                                },
+                                "required": [
+                                  "x",
+                                  "y",
+                                  "color"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "minItems": 4,
+                              "maxItems": 64
+                            }
+                          },
+                          "required": [
+                            "rows",
+                            "columns",
+                            "points"
+                          ],
+                          "additionalProperties": false,
+                          "description": "Mesh paints only (schema 38+). Control lattice of rows*columns vertices."
                         }
                       },
                       "required": [
@@ -4361,6 +5207,12 @@
                         "bevel"
                       ]
                     },
+                    "miterLimit": {
+                      "type": "number",
+                      "minimum": 1,
+                      "maximum": 1000,
+                      "description": "FIG/Sketch/SVG miter limit. Omitted means 4, the historical renderer cap. Sketch reads style.miterLimit; its usual authored value is 10."
+                    },
                     "dash": {
                       "type": "string",
                       "maxLength": 1000,
@@ -4370,6 +5222,10 @@
                       "type": "number",
                       "minimum": -10000000,
                       "maximum": 10000000
+                    },
+                    "centerDashes": {
+                      "type": "boolean",
+                      "description": "Sketch borderOptions.centerDashes. When true, gaps are adjusted so each sharp corner falls on a dash center. Authored dash lengths stay unchanged."
                     },
                     "visible": {
                       "type": "boolean"
@@ -4444,11 +5300,127 @@
                 "minItems": 0,
                 "maxItems": 16
               },
+              "strokeWeights": {
+                "anyOf": [
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 10000
+                    },
+                    "minItems": 4,
+                    "maxItems": 4,
+                    "description": "Figma Individual Strokes: [top, right, bottom, left] border weights in design pixels (0–10000). Supported on rectangle, frame, and section nodes without an explicit vector network. Requires document schema 38."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Null removes this optional property. Figma Individual Strokes: [top, right, bottom, left] border weights in design pixels (0–10000). Supported on rectangle, frame, and section nodes without an explicit vector network. Requires document schema 38."
+              },
               "effects": {
                 "type": "array",
                 "items": {
                   "type": "object",
                   "properties": {
+                    "motionZoomOrigin": {
+                      "anyOf": [
+                        {
+                          "type": "array",
+                          "items": {
+                            "type": "number",
+                            "minimum": -1000000,
+                            "maximum": 1000000
+                          },
+                          "minItems": 2,
+                          "maxItems": 2,
+                          "description": "Retained normalized zoom origin while motion blur is active."
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "zoomBlur": {
+                      "type": "object",
+                      "properties": {
+                        "amount": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1000
+                        },
+                        "center": {
+                          "type": "array",
+                          "items": {
+                            "type": "number",
+                            "minimum": -1000000,
+                            "maximum": 1000000
+                          },
+                          "minItems": 2,
+                          "maxItems": 2
+                        }
+                      },
+                      "required": [
+                        "amount",
+                        "center"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Zoom-blur only: dimensionless amount, normalized node-local focal point; radius must be zero."
+                    },
+                    "colorControls": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "space": {
+                              "type": "string",
+                              "enum": [
+                                "srgb",
+                                "display-p3"
+                              ]
+                            },
+                            "brightness": {
+                              "type": "number",
+                              "minimum": -1,
+                              "maximum": 1
+                            },
+                            "contrast": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 4
+                            },
+                            "saturation": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 4
+                            },
+                            "hue": {
+                              "type": "number",
+                              "minimum": -10000000,
+                              "maximum": 10000000,
+                              "description": "Hue angle in radians, bounded to +/- 1e7."
+                            }
+                          },
+                          "required": [
+                            "brightness",
+                            "contrast",
+                            "saturation",
+                            "hue"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "motionAngle": {
+                      "type": "number",
+                      "minimum": -10000000,
+                      "maximum": 10000000,
+                      "description": "Motion blur direction in node-local degrees, also retained while zoom blur is active. For motion blur radius is Gaussian sigma."
+                    },
                     "id": {
                       "type": "string"
                     },
@@ -4461,7 +5433,11 @@
                         "background-blur",
                         "glass",
                         "noise",
-                        "texture"
+                        "texture",
+                        "color-controls",
+                        "gaussian-blur",
+                        "motion-blur",
+                        "zoom-blur"
                       ]
                     },
                     "visible": {
@@ -4496,6 +5472,30 @@
                       "minimum": 0,
                       "maximum": 1
                     },
+                    "blend": {
+                      "type": "string",
+                      "enum": [
+                        "normal",
+                        "multiply",
+                        "screen",
+                        "overlay",
+                        "darken",
+                        "lighten",
+                        "color-dodge",
+                        "color-burn",
+                        "hard-light",
+                        "soft-light",
+                        "difference",
+                        "exclusion",
+                        "hue",
+                        "saturation",
+                        "color",
+                        "luminosity",
+                        "linear-burn",
+                        "linear-dodge",
+                        "plus-lighter"
+                      ]
+                    },
                     "amount": {
                       "type": "number",
                       "minimum": -10000000,
@@ -4503,7 +5503,7 @@
                     },
                     "showShadowBehindNode": {
                       "type": "boolean",
-                      "description": "Optional FIG drop-shadow flag. Preserved on import; the renderer does not yet branch shadow clipping on this value."
+                      "description": "Optional FIG drop-shadow flag. When false, outer shadow is knocked out inside visible fill coverage."
                     },
                     "glass": {
                       "anyOf": [
@@ -4517,7 +5517,7 @@
                             },
                             "depth": {
                               "type": "number",
-                              "minimum": 1,
+                              "minimum": 0,
                               "maximum": 1000
                             },
                             "refraction": {
@@ -4536,6 +5536,11 @@
                               "maximum": 10000000
                             },
                             "lightIntensity": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 1
+                            },
+                            "splay": {
                               "type": "number",
                               "minimum": 0,
                               "maximum": 1
@@ -4595,6 +5600,57 @@
                         }
                       ]
                     },
+                    "noise": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "mode": {
+                              "type": "string",
+                              "enum": [
+                                "monotone",
+                                "duotone",
+                                "multitone"
+                              ]
+                            },
+                            "density": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 1
+                            },
+                            "noiseSize": {
+                              "type": "array",
+                              "items": {
+                                "type": "number",
+                                "minimum": 0.001,
+                                "maximum": 10000
+                              },
+                              "minItems": 2,
+                              "maxItems": 2
+                            },
+                            "secondaryColor": {
+                              "type": "string",
+                              "description": "Native color string; validated against document color-management settings."
+                            },
+                            "seed": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 4294967295
+                            }
+                          },
+                          "required": [
+                            "mode",
+                            "density",
+                            "noiseSize"
+                          ],
+                          "additionalProperties": false,
+                          "description": "Noise kind only; monotone/duotone/multitone procedural noise parameters."
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "gradientBlur": {
                       "anyOf": [
                         {
@@ -4632,6 +5688,54 @@
                             },
                             "smooth": {
                               "type": "boolean"
+                            },
+                            "sketch": {
+                              "type": "object",
+                              "properties": {
+                                "shape": {
+                                  "type": "string",
+                                  "enum": [
+                                    "linear",
+                                    "radial"
+                                  ]
+                                },
+                                "ellipse": {
+                                  "type": "number",
+                                  "minimum": 0,
+                                  "maximum": 1000000
+                                },
+                                "stops": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "offset": {
+                                        "type": "number",
+                                        "minimum": 0,
+                                        "maximum": 1
+                                      },
+                                      "strength": {
+                                        "type": "number",
+                                        "minimum": 0,
+                                        "maximum": 1
+                                      }
+                                    },
+                                    "required": [
+                                      "offset",
+                                      "strength"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "minItems": 0,
+                                  "maxItems": 64
+                                }
+                              },
+                              "required": [
+                                "shape",
+                                "ellipse",
+                                "stops"
+                              ],
+                              "additionalProperties": false
                             }
                           },
                           "required": [
@@ -4643,6 +5747,123 @@
                           ],
                           "additionalProperties": false,
                           "description": "Layer or background blur only, with node-local endpoints. Mutually exclusive with glass and texture."
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "inactiveGradientBlur": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "baseRadius": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 1000
+                            },
+                            "parameters": {
+                              "type": "object",
+                              "properties": {
+                                "start": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "number",
+                                    "minimum": -10000000,
+                                    "maximum": 10000000
+                                  },
+                                  "minItems": 2,
+                                  "maxItems": 2
+                                },
+                                "end": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "number",
+                                    "minimum": -10000000,
+                                    "maximum": 10000000
+                                  },
+                                  "minItems": 2,
+                                  "maxItems": 2
+                                },
+                                "startCount": {
+                                  "type": "number",
+                                  "minimum": 0,
+                                  "maximum": 64
+                                },
+                                "endCount": {
+                                  "type": "number",
+                                  "minimum": 0,
+                                  "maximum": 64
+                                },
+                                "smooth": {
+                                  "type": "boolean"
+                                },
+                                "sketch": {
+                                  "type": "object",
+                                  "properties": {
+                                    "shape": {
+                                      "type": "string",
+                                      "enum": [
+                                        "linear",
+                                        "radial"
+                                      ]
+                                    },
+                                    "ellipse": {
+                                      "type": "number",
+                                      "minimum": 0,
+                                      "maximum": 1000000
+                                    },
+                                    "stops": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "properties": {
+                                          "offset": {
+                                            "type": "number",
+                                            "minimum": 0,
+                                            "maximum": 1
+                                          },
+                                          "strength": {
+                                            "type": "number",
+                                            "minimum": 0,
+                                            "maximum": 1
+                                          }
+                                        },
+                                        "required": [
+                                          "offset",
+                                          "strength"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      "minItems": 0,
+                                      "maxItems": 64
+                                    }
+                                  },
+                                  "required": [
+                                    "shape",
+                                    "ellipse",
+                                    "stops"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              "required": [
+                                "start",
+                                "end",
+                                "startCount",
+                                "endCount",
+                                "smooth"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "required": [
+                            "baseRadius",
+                            "parameters"
+                          ],
+                          "additionalProperties": false,
+                          "description": "Retained progressive settings while a layer or background blur uses uniform radius."
                         },
                         {
                           "type": "null"
@@ -4692,7 +5913,9 @@
                     "type": "string",
                     "enum": [
                       "alpha",
-                      "luminance"
+                      "luminance",
+                      "outline",
+                      "shape"
                     ]
                   },
                   {
@@ -4711,7 +5934,7 @@
                 "type": "number",
                 "minimum": 0,
                 "maximum": 1,
-                "description": "Star requires at least 0.01; other kinds allow 0."
+                "description": "Ratio of inner to outer radius for a star."
               },
               "network": {
                 "anyOf": [
@@ -4874,6 +6097,14 @@
                   {
                     "type": "object",
                     "properties": {
+                      "verticalAlign": {
+                        "type": "string",
+                        "enum": [
+                          "top",
+                          "center",
+                          "bottom"
+                        ]
+                      },
                       "fontId": {
                         "type": "string",
                         "minLength": 1,
@@ -4908,6 +6139,25 @@
                       "wrap": {
                         "type": "boolean"
                       },
+                      "wrapStyle": {
+                        "type": "string",
+                        "enum": [
+                          "auto",
+                          "balance"
+                        ]
+                      },
+                      "truncation": {
+                        "type": "string",
+                        "enum": [
+                          "none",
+                          "ending"
+                        ]
+                      },
+                      "maxLines": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 10000
+                      },
                       "align": {
                         "type": "string",
                         "enum": [
@@ -4940,7 +6190,8 @@
                         "enum": [
                           "original",
                           "upper",
-                          "lower"
+                          "lower",
+                          "title"
                         ]
                       },
                       "writingMode": {
@@ -5028,6 +6279,51 @@
                           "minimum": 1,
                           "maximum": 1000
                         },
+                        "italic": {
+                          "type": "boolean"
+                        },
+                        "paragraph": {
+                          "type": "object",
+                          "properties": {
+                            "align": {
+                              "type": "string",
+                              "enum": [
+                                "start",
+                                "center",
+                                "end",
+                                "justify"
+                              ]
+                            },
+                            "minimumLineHeight": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 10000
+                            },
+                            "maximumLineHeight": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 10000
+                            },
+                            "spacing": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 10000
+                            },
+                            "indent": {
+                              "type": "number",
+                              "minimum": -10000,
+                              "maximum": 10000
+                            }
+                          },
+                          "required": [
+                            "align",
+                            "minimumLineHeight",
+                            "maximumLineHeight",
+                            "spacing",
+                            "indent"
+                          ],
+                          "additionalProperties": false
+                        },
                         "color": {
                           "type": "string",
                           "description": "Native color string; validated against document color-management settings."
@@ -5048,8 +6344,21 @@
                           "enum": [
                             "original",
                             "upper",
-                            "lower"
+                            "lower",
+                            "title"
                           ]
+                        },
+                        "letterSpacing": {
+                          "type": "number",
+                          "minimum": -1000,
+                          "maximum": 1000,
+                          "description": "Extra design pixels after each cluster in this run. Requires schema 21."
+                        },
+                        "lineHeight": {
+                          "type": "number",
+                          "minimum": 0.1,
+                          "maximum": 10,
+                          "description": "Line-box multiplier of this run font size. Requires schema 21."
                         }
                       },
                       "required": [
@@ -5060,13 +6369,13 @@
                     },
                     "minItems": 0,
                     "maxItems": 4096,
-                    "description": "Ordered nonoverlapping [start,end) UTF-16 intervals on complete grapheme boundaries of the node text; start must be less than end."
+                    "description": "Ordered nonoverlapping [start,end) UTF-16 intervals on complete grapheme boundaries of the node text; start must be less than end. letterSpacing and lineHeight require schema 21."
                   },
                   {
                     "type": "null"
                   }
                 ],
-                "description": "Null removes this optional property. Ordered nonoverlapping [start,end) UTF-16 intervals on complete grapheme boundaries of the node text; start must be less than end."
+                "description": "Null removes this optional property. Ordered nonoverlapping [start,end) UTF-16 intervals on complete grapheme boundaries of the node text; start must be less than end. letterSpacing and lineHeight require schema 21."
               },
               "layout": {
                 "anyOf": [
@@ -5084,12 +6393,12 @@
                       },
                       "gap": {
                         "type": "number",
-                        "minimum": 0,
+                        "minimum": -100000,
                         "maximum": 100000
                       },
                       "lineGap": {
                         "type": "number",
-                        "minimum": 0,
+                        "minimum": -100000,
                         "maximum": 100000
                       },
                       "padding": {
@@ -5105,6 +6414,9 @@
                       "wrap": {
                         "type": "boolean"
                       },
+                      "reverseFlow": {
+                        "type": "boolean"
+                      },
                       "justify": {
                         "type": "string",
                         "enum": [
@@ -5114,7 +6426,9 @@
                           "stretch",
                           "space-between",
                           "space-around",
-                          "space-evenly"
+                          "space-evenly",
+                          "unsafe-center",
+                          "unsafe-end"
                         ]
                       },
                       "align": {
@@ -5123,7 +6437,9 @@
                           "start",
                           "center",
                           "end",
-                          "stretch"
+                          "stretch",
+                          "unsafe-center",
+                          "unsafe-end"
                         ]
                       },
                       "columns": {
@@ -5300,7 +6616,7 @@
                       },
                       "count": {
                         "type": "integer",
-                        "minimum": 1,
+                        "minimum": 0,
                         "maximum": 64
                       },
                       "gutter": {
@@ -5324,17 +6640,138 @@
                         "type": "number",
                         "minimum": 0,
                         "maximum": 1
+                      },
+                      "alignment": {
+                        "type": "string",
+                        "enum": [
+                          "start",
+                          "center",
+                          "end",
+                          "stretch"
+                        ]
+                      },
+                      "sectionSize": {
+                        "type": "number",
+                        "minimum": 0.01,
+                        "maximum": 10000000
                       }
                     },
-                    "required": [],
+                    "required": [
+                      "axis",
+                      "count",
+                      "color"
+                    ],
                     "additionalProperties": false,
-                    "description": "Frames only; omitted fields use native defaults."
+                    "description": "Single frame grid. Count 0 uses Auto with a fixed section size."
                   },
                   {
                     "type": "null"
                   }
                 ],
-                "description": "Null removes this optional property. Frames only; omitted fields use native defaults."
+                "description": "Null removes this optional property. Single frame grid. Count 0 uses Auto with a fixed section size."
+              },
+              "layoutGrids": {
+                "anyOf": [
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "axis": {
+                          "type": "string",
+                          "enum": [
+                            "column",
+                            "row",
+                            "uniform"
+                          ]
+                        },
+                        "count": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 64
+                        },
+                        "gutter": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 10000000
+                        },
+                        "margin": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 10000000
+                        },
+                        "color": {
+                          "type": "string",
+                          "description": "Native color string; validated against document color-management settings."
+                        },
+                        "visible": {
+                          "type": "boolean"
+                        },
+                        "opacity": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        },
+                        "alignment": {
+                          "type": "string",
+                          "enum": [
+                            "start",
+                            "center",
+                            "end",
+                            "stretch"
+                          ]
+                        },
+                        "sectionSize": {
+                          "type": "number",
+                          "minimum": 0.01,
+                          "maximum": 10000000
+                        }
+                      },
+                      "required": [
+                        "axis",
+                        "count",
+                        "color"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "minItems": 0,
+                    "maxItems": 16,
+                    "description": "Ordered frame guides. Replaces the whole list and is mutually exclusive with a single layoutGrid."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Null removes this optional property. Ordered frame guides. Replaces the whole list and is mutually exclusive with a single layoutGrid."
+              },
+              "prototypeOverflow": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "none",
+                      "horizontal",
+                      "vertical",
+                      "both"
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Null removes this optional property. "
+              },
+              "fixedToViewport": {
+                "anyOf": [
+                  {
+                    "type": "boolean",
+                    "description": "Sketch fix position when scrolling. Presence requires document schema 37. True keeps the layer in the prototype viewport while its frame scrolls."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Null removes this optional property. Sketch fix position when scrolling. Presence requires document schema 37. True keeps the layer in the prototype viewport while its frame scrolls."
               },
               "guides": {
                 "anyOf": [
@@ -5446,7 +6883,9 @@
                       "union",
                       "subtract",
                       "intersect",
-                      "exclude"
+                      "exclude",
+                      "compoundNonzero",
+                      "compoundEvenodd"
                     ]
                   },
                   {
@@ -5476,7 +6915,8 @@
                             "webp",
                             "pdf",
                             "pdf-vector",
-                            "tiff"
+                            "tiff",
+                            "heic"
                           ]
                         },
                         "scale": {
@@ -5908,6 +7348,22 @@
                   }
                 ],
                 "description": "Null removes this optional property. Table requires rows 1–50 and columns 1–30 with product <=600."
+              },
+              "devStatus": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "ready",
+                      "completed"
+                    ],
+                    "description": "Delivery status for an authored frame or section. ready means ready for development; completed means development is done. Requires document schema 37. Generated instance children cannot carry a status."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Null removes this optional property. Delivery status for an authored frame or section. ready means ready for development; completed means development is done. Requires document schema 37. Generated instance children cannot carry a status."
               }
             },
             "required": [],
@@ -6013,7 +7469,7 @@
           "index": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 20000
+            "maximum": 9007199254740991
           },
           "offsetX": {
             "type": "number",
@@ -6087,6 +7543,18 @@
           },
           "allPages": {
             "type": "boolean"
+          },
+          "devStatus": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "completed"
+            ],
+            "description": "Match an authored frame or section delivery status."
+          },
+          "hasDevStatus": {
+            "type": "boolean",
+            "description": "When true, return only frames and sections marked ready for development or completed. When false, return only layers without a delivery status."
           },
           "limit": {
             "type": "integer",
@@ -6200,7 +7668,7 @@
           "index": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 20000
+            "maximum": 9007199254740991
           },
           "preserveWorld": {
             "type": "boolean"
@@ -6282,6 +7750,7 @@
                   "luminosity",
                   "linear-burn",
                   "linear-dodge",
+                  "plus-lighter",
                   "pass-through"
                 ]
               },
@@ -6294,7 +7763,9 @@
               "maskType": {
                 "enum": [
                   "alpha",
-                  "luminance"
+                  "luminance",
+                  "outline",
+                  "shape"
                 ]
               },
               "smoothing": {
@@ -6317,7 +7788,7 @@
               },
               "innerRadius": {
                 "type": "number",
-                "minimum": 0.01,
+                "minimum": 0,
                 "maximum": 1
               },
               "fontSize": {
@@ -6404,12 +7875,12 @@
                   },
                   "gap": {
                     "type": "number",
-                    "minimum": 0,
+                    "minimum": -100000,
                     "maximum": 100000
                   },
                   "lineGap": {
                     "type": "number",
-                    "minimum": 0,
+                    "minimum": -100000,
                     "maximum": 100000
                   },
                   "padding": {
@@ -6451,7 +7922,9 @@
                       "stretch",
                       "space-between",
                       "space-around",
-                      "space-evenly"
+                      "space-evenly",
+                      "unsafe-center",
+                      "unsafe-end"
                     ]
                   },
                   "align": {
@@ -6459,7 +7932,9 @@
                       "start",
                       "center",
                       "end",
-                      "stretch"
+                      "stretch",
+                      "unsafe-center",
+                      "unsafe-end"
                     ]
                   },
                   "columns": {
@@ -6620,6 +8095,18 @@
                   },
                   "wrap": {
                     "type": "boolean"
+                  },
+                  "wrapStyle": {
+                    "enum": [
+                      "auto",
+                      "balance"
+                    ]
+                  },
+                  "truncation": {
+                    "enum": [
+                      "none",
+                      "ending"
+                    ]
                   },
                   "align": {
                     "enum": [
@@ -6717,6 +8204,7 @@
                   "luminosity",
                   "linear-burn",
                   "linear-dodge",
+                  "plus-lighter",
                   "pass-through"
                 ]
               },
@@ -6729,7 +8217,9 @@
               "maskType": {
                 "enum": [
                   "alpha",
-                  "luminance"
+                  "luminance",
+                  "outline",
+                  "shape"
                 ]
               },
               "smoothing": {
@@ -6752,7 +8242,7 @@
               },
               "innerRadius": {
                 "type": "number",
-                "minimum": 0.01,
+                "minimum": 0,
                 "maximum": 1
               },
               "fontSize": {
@@ -6839,12 +8329,12 @@
                   },
                   "gap": {
                     "type": "number",
-                    "minimum": 0,
+                    "minimum": -100000,
                     "maximum": 100000
                   },
                   "lineGap": {
                     "type": "number",
-                    "minimum": 0,
+                    "minimum": -100000,
                     "maximum": 100000
                   },
                   "padding": {
@@ -6886,7 +8376,9 @@
                       "stretch",
                       "space-between",
                       "space-around",
-                      "space-evenly"
+                      "space-evenly",
+                      "unsafe-center",
+                      "unsafe-end"
                     ]
                   },
                   "align": {
@@ -6894,7 +8386,9 @@
                       "start",
                       "center",
                       "end",
-                      "stretch"
+                      "stretch",
+                      "unsafe-center",
+                      "unsafe-end"
                     ]
                   },
                   "columns": {
@@ -7055,6 +8549,18 @@
                   },
                   "wrap": {
                     "type": "boolean"
+                  },
+                  "wrapStyle": {
+                    "enum": [
+                      "auto",
+                      "balance"
+                    ]
+                  },
+                  "truncation": {
+                    "enum": [
+                      "none",
+                      "ending"
+                    ]
                   },
                   "align": {
                     "enum": [
@@ -7182,6 +8688,7 @@
                         "luminosity",
                         "linear-burn",
                         "linear-dodge",
+                        "plus-lighter",
                         "pass-through"
                       ]
                     },
@@ -7194,7 +8701,9 @@
                     "maskType": {
                       "enum": [
                         "alpha",
-                        "luminance"
+                        "luminance",
+                        "outline",
+                        "shape"
                       ]
                     },
                     "smoothing": {
@@ -7217,7 +8726,7 @@
                     },
                     "innerRadius": {
                       "type": "number",
-                      "minimum": 0.01,
+                      "minimum": 0,
                       "maximum": 1
                     },
                     "fontSize": {
@@ -7304,12 +8813,12 @@
                         },
                         "gap": {
                           "type": "number",
-                          "minimum": 0,
+                          "minimum": -100000,
                           "maximum": 100000
                         },
                         "lineGap": {
                           "type": "number",
-                          "minimum": 0,
+                          "minimum": -100000,
                           "maximum": 100000
                         },
                         "padding": {
@@ -7351,7 +8860,9 @@
                             "stretch",
                             "space-between",
                             "space-around",
-                            "space-evenly"
+                            "space-evenly",
+                            "unsafe-center",
+                            "unsafe-end"
                           ]
                         },
                         "align": {
@@ -7359,7 +8870,9 @@
                             "start",
                             "center",
                             "end",
-                            "stretch"
+                            "stretch",
+                            "unsafe-center",
+                            "unsafe-end"
                           ]
                         },
                         "columns": {
@@ -7520,6 +9033,18 @@
                         },
                         "wrap": {
                           "type": "boolean"
+                        },
+                        "wrapStyle": {
+                          "enum": [
+                            "auto",
+                            "balance"
+                          ]
+                        },
+                        "truncation": {
+                          "enum": [
+                            "none",
+                            "ending"
+                          ]
                         },
                         "align": {
                           "enum": [
@@ -7617,6 +9142,7 @@
                         "luminosity",
                         "linear-burn",
                         "linear-dodge",
+                        "plus-lighter",
                         "pass-through"
                       ]
                     },
@@ -7629,7 +9155,9 @@
                     "maskType": {
                       "enum": [
                         "alpha",
-                        "luminance"
+                        "luminance",
+                        "outline",
+                        "shape"
                       ]
                     },
                     "smoothing": {
@@ -7652,7 +9180,7 @@
                     },
                     "innerRadius": {
                       "type": "number",
-                      "minimum": 0.01,
+                      "minimum": 0,
                       "maximum": 1
                     },
                     "fontSize": {
@@ -7739,12 +9267,12 @@
                         },
                         "gap": {
                           "type": "number",
-                          "minimum": 0,
+                          "minimum": -100000,
                           "maximum": 100000
                         },
                         "lineGap": {
                           "type": "number",
-                          "minimum": 0,
+                          "minimum": -100000,
                           "maximum": 100000
                         },
                         "padding": {
@@ -7786,7 +9314,9 @@
                             "stretch",
                             "space-between",
                             "space-around",
-                            "space-evenly"
+                            "space-evenly",
+                            "unsafe-center",
+                            "unsafe-end"
                           ]
                         },
                         "align": {
@@ -7794,7 +9324,9 @@
                             "start",
                             "center",
                             "end",
-                            "stretch"
+                            "stretch",
+                            "unsafe-center",
+                            "unsafe-end"
                           ]
                         },
                         "columns": {
@@ -7955,6 +9487,18 @@
                         },
                         "wrap": {
                           "type": "boolean"
+                        },
+                        "wrapStyle": {
+                          "enum": [
+                            "auto",
+                            "balance"
+                          ]
+                        },
+                        "truncation": {
+                          "enum": [
+                            "none",
+                            "ending"
+                          ]
                         },
                         "align": {
                           "enum": [
@@ -8071,6 +9615,390 @@
           "patch": {
             "type": "object",
             "properties": {
+              "vectorGeometry": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "fillRule": {
+                        "type": "string",
+                        "enum": [
+                          "evenodd",
+                          "nonzero"
+                        ]
+                      },
+                      "fill": {
+                        "type": "array",
+                        "items": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "enum": [
+                                "close"
+                              ]
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "move": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "number",
+                                    "minimum": -10000000,
+                                    "maximum": 10000000
+                                  },
+                                  "minItems": 2,
+                                  "maxItems": 2
+                                }
+                              },
+                              "required": [
+                                "move"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "line": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "number",
+                                    "minimum": -10000000,
+                                    "maximum": 10000000
+                                  },
+                                  "minItems": 2,
+                                  "maxItems": 2
+                                }
+                              },
+                              "required": [
+                                "line"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "quad": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "number",
+                                    "minimum": -10000000,
+                                    "maximum": 10000000
+                                  },
+                                  "minItems": 4,
+                                  "maxItems": 4
+                                }
+                              },
+                              "required": [
+                                "quad"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "cubic": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "number",
+                                    "minimum": -10000000,
+                                    "maximum": 10000000
+                                  },
+                                  "minItems": 6,
+                                  "maxItems": 6
+                                }
+                              },
+                              "required": [
+                                "cubic"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ]
+                        },
+                        "minItems": 0,
+                        "maxItems": 131072
+                      },
+                      "stroke": {
+                        "type": "array",
+                        "items": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "enum": [
+                                "close"
+                              ]
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "move": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "number",
+                                    "minimum": -10000000,
+                                    "maximum": 10000000
+                                  },
+                                  "minItems": 2,
+                                  "maxItems": 2
+                                }
+                              },
+                              "required": [
+                                "move"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "line": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "number",
+                                    "minimum": -10000000,
+                                    "maximum": 10000000
+                                  },
+                                  "minItems": 2,
+                                  "maxItems": 2
+                                }
+                              },
+                              "required": [
+                                "line"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "quad": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "number",
+                                    "minimum": -10000000,
+                                    "maximum": 10000000
+                                  },
+                                  "minItems": 4,
+                                  "maxItems": 4
+                                }
+                              },
+                              "required": [
+                                "quad"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "cubic": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "number",
+                                    "minimum": -10000000,
+                                    "maximum": 10000000
+                                  },
+                                  "minItems": 6,
+                                  "maxItems": 6
+                                }
+                              },
+                              "required": [
+                                "cubic"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ]
+                        },
+                        "minItems": 0,
+                        "maxItems": 131072
+                      },
+                      "cornerSource": {
+                        "type": "object",
+                        "properties": {
+                          "network": {
+                            "type": "object",
+                            "properties": {
+                              "vertices": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "string"
+                                    },
+                                    "x": {
+                                      "type": "number",
+                                      "minimum": -10000000,
+                                      "maximum": 10000000
+                                    },
+                                    "y": {
+                                      "type": "number",
+                                      "minimum": -10000000,
+                                      "maximum": 10000000
+                                    }
+                                  },
+                                  "required": [
+                                    "id",
+                                    "x",
+                                    "y"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "minItems": 0,
+                                "maxItems": 10000
+                              },
+                              "edges": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "string"
+                                    },
+                                    "from": {
+                                      "type": "string"
+                                    },
+                                    "to": {
+                                      "type": "string"
+                                    },
+                                    "c1": {
+                                      "anyOf": [
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "x": {
+                                              "type": "number",
+                                              "minimum": -10000000,
+                                              "maximum": 10000000
+                                            },
+                                            "y": {
+                                              "type": "number",
+                                              "minimum": -10000000,
+                                              "maximum": 10000000
+                                            }
+                                          },
+                                          "required": [
+                                            "x",
+                                            "y"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    },
+                                    "c2": {
+                                      "anyOf": [
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "x": {
+                                              "type": "number",
+                                              "minimum": -10000000,
+                                              "maximum": 10000000
+                                            },
+                                            "y": {
+                                              "type": "number",
+                                              "minimum": -10000000,
+                                              "maximum": 10000000
+                                            }
+                                          },
+                                          "required": [
+                                            "x",
+                                            "y"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "id",
+                                    "from",
+                                    "to"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "minItems": 0,
+                                "maxItems": 20000
+                              },
+                              "fillRule": {
+                                "type": "string",
+                                "enum": [
+                                  "evenodd",
+                                  "nonzero"
+                                ]
+                              },
+                              "filledFaces": {
+                                "type": "array",
+                                "items": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string"
+                                  },
+                                  "minItems": 0,
+                                  "maxItems": 10000
+                                },
+                                "minItems": 0,
+                                "maxItems": 10000
+                              }
+                            },
+                            "required": [
+                              "vertices",
+                              "edges"
+                            ],
+                            "additionalProperties": false,
+                            "description": "Vertex and edge IDs must be unique; edges reference existing vertices and filledFaces reference existing edges."
+                          },
+                          "radii": {
+                            "type": "array",
+                            "items": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 10000000
+                            },
+                            "minItems": 3,
+                            "maxItems": 10000
+                          },
+                          "smoothing": {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 1
+                          },
+                          "scale": {
+                            "type": "array",
+                            "items": {
+                              "type": "number",
+                              "minimum": 5e-324,
+                              "maximum": 10000000
+                            },
+                            "minItems": 2,
+                            "maxItems": 2
+                          }
+                        },
+                        "required": [
+                          "network",
+                          "radii",
+                          "smoothing",
+                          "scale"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "required": [
+                      "fillRule",
+                      "fill"
+                    ],
+                    "additionalProperties": false,
+                    "description": "Schema 16 f64 render curves, at most 131072 commands in total. Fill contours close explicitly. Optional corner source preserves a straight network for explicit radius editing."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Null removes this optional property. Schema 16 f64 render curves, at most 131072 commands in total. Fill contours close explicitly. Optional corner source preserves a straight network for explicit radius editing."
+              },
               "vectorBrush": {
                 "anyOf": [
                   {
@@ -8222,6 +10150,13 @@
                           "scatter"
                         ]
                       },
+                      "direction": {
+                        "type": "string",
+                        "enum": [
+                          "forward",
+                          "backward"
+                        ]
+                      },
                       "width": {
                         "type": "number",
                         "minimum": 0.001,
@@ -8259,6 +10194,220 @@
                       },
                       "followTangent": {
                         "type": "boolean"
+                      },
+                      "sourceBounds": {
+                        "type": "array",
+                        "items": {
+                          "type": "number",
+                          "minimum": -10000000,
+                          "maximum": 10000000
+                        },
+                        "minItems": 4,
+                        "maxItems": 4
+                      },
+                      "layers": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "source": {
+                              "type": "object",
+                              "properties": {
+                                "vertices": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "id": {
+                                        "type": "string"
+                                      },
+                                      "x": {
+                                        "type": "number",
+                                        "minimum": -10000000,
+                                        "maximum": 10000000
+                                      },
+                                      "y": {
+                                        "type": "number",
+                                        "minimum": -10000000,
+                                        "maximum": 10000000
+                                      }
+                                    },
+                                    "required": [
+                                      "id",
+                                      "x",
+                                      "y"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "minItems": 0,
+                                  "maxItems": 10000
+                                },
+                                "edges": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "id": {
+                                        "type": "string"
+                                      },
+                                      "from": {
+                                        "type": "string"
+                                      },
+                                      "to": {
+                                        "type": "string"
+                                      },
+                                      "c1": {
+                                        "anyOf": [
+                                          {
+                                            "type": "object",
+                                            "properties": {
+                                              "x": {
+                                                "type": "number",
+                                                "minimum": -10000000,
+                                                "maximum": 10000000
+                                              },
+                                              "y": {
+                                                "type": "number",
+                                                "minimum": -10000000,
+                                                "maximum": 10000000
+                                              }
+                                            },
+                                            "required": [
+                                              "x",
+                                              "y"
+                                            ],
+                                            "additionalProperties": false
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
+                                      "c2": {
+                                        "anyOf": [
+                                          {
+                                            "type": "object",
+                                            "properties": {
+                                              "x": {
+                                                "type": "number",
+                                                "minimum": -10000000,
+                                                "maximum": 10000000
+                                              },
+                                              "y": {
+                                                "type": "number",
+                                                "minimum": -10000000,
+                                                "maximum": 10000000
+                                              }
+                                            },
+                                            "required": [
+                                              "x",
+                                              "y"
+                                            ],
+                                            "additionalProperties": false
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "id",
+                                      "from",
+                                      "to"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "minItems": 0,
+                                  "maxItems": 20000
+                                },
+                                "fillRule": {
+                                  "type": "string",
+                                  "enum": [
+                                    "evenodd",
+                                    "nonzero"
+                                  ]
+                                },
+                                "filledFaces": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string"
+                                    },
+                                    "minItems": 0,
+                                    "maxItems": 10000
+                                  },
+                                  "minItems": 0,
+                                  "maxItems": 10000
+                                }
+                              },
+                              "required": [
+                                "vertices",
+                                "edges"
+                              ],
+                              "additionalProperties": false,
+                              "description": "Vertex and edge IDs must be unique; edges reference existing vertices and filledFaces reference existing edges."
+                            },
+                            "color": {
+                              "type": "string",
+                              "description": "Native color string; validated against document color-management settings."
+                            },
+                            "opacity": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 1
+                            }
+                          },
+                          "required": [
+                            "source",
+                            "color"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "minItems": 0,
+                        "maxItems": 16
+                      },
+                      "tiltAngle": {
+                        "type": "number",
+                        "minimum": -6.283185307179586,
+                        "maximum": 6.283185307179586
+                      },
+                      "tiltScale": {
+                        "type": "number",
+                        "minimum": -0.95,
+                        "maximum": 2
+                      },
+                      "tiltSamples": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "position": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 1
+                            },
+                            "tiltX": {
+                              "type": "number",
+                              "minimum": -90,
+                              "maximum": 90
+                            },
+                            "tiltY": {
+                              "type": "number",
+                              "minimum": -90,
+                              "maximum": 90
+                            }
+                          },
+                          "required": [
+                            "position",
+                            "tiltX",
+                            "tiltY"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "minItems": 0,
+                        "maxItems": 512
                       }
                     },
                     "required": [
@@ -8274,13 +10423,53 @@
                       "followTangent"
                     ],
                     "additionalProperties": false,
-                    "description": "Editable embedded single closed nonzero-fill source; vector guide also nonzero. Stretch admits straight forward-only guides; Scatter preserves source Beziers with bounded arc-length placement. 4096 input edges/vertices and stamps, 100000 output commands. No holes or multicolor sources."
+                    "description": "Editable embedded closed nonzero/evenodd brush source (including multi-contour/hole artwork, multi-color layers, and stylus tilt modulation) and multi-contour vector guides; optional direction reverses orientation along the guide."
                   },
                   {
                     "type": "null"
                   }
                 ],
-                "description": "Null removes this optional property. Editable embedded single closed nonzero-fill source; vector guide also nonzero. Stretch admits straight forward-only guides; Scatter preserves source Beziers with bounded arc-length placement. 4096 input edges/vertices and stamps, 100000 output commands. No holes or multicolor sources."
+                "description": "Null removes this optional property. Editable embedded closed nonzero/evenodd brush source (including multi-contour/hole artwork, multi-color layers, and stylus tilt modulation) and multi-contour vector guides; optional direction reverses orientation along the guide."
+              },
+              "dynamicStroke": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "frequency": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 100
+                      },
+                      "wiggle": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 100
+                      },
+                      "smoothen": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1
+                      },
+                      "seed": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 4294967295
+                      }
+                    },
+                    "required": [
+                      "frequency",
+                      "wiggle",
+                      "smoothen"
+                    ],
+                    "additionalProperties": false,
+                    "description": "Deterministic Figma Draw Dynamic Stroke guide perturbation and Catmull-Rom smoothing (schema 15)."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Null removes this optional property. Deterministic Figma Draw Dynamic Stroke guide perturbation and Catmull-Rom smoothing (schema 15)."
               },
               "repeat": {
                 "anyOf": [
@@ -8432,6 +10621,7 @@
                   "luminosity",
                   "linear-burn",
                   "linear-dodge",
+                  "plus-lighter",
                   "pass-through"
                 ]
               },
@@ -8451,7 +10641,8 @@
                         "radial",
                         "image",
                         "angular",
-                        "diamond"
+                        "diamond",
+                        "mesh"
                       ]
                     },
                     "color": {
@@ -8493,7 +10684,7 @@
                         "additionalProperties": false
                       },
                       "minItems": 0,
-                      "maxItems": 32,
+                      "maxItems": 64,
                       "description": "Gradient kinds require at least two stops."
                     },
                     "image": {
@@ -8535,7 +10726,8 @@
                         "color",
                         "luminosity",
                         "linear-burn",
-                        "linear-dodge"
+                        "linear-dodge",
+                        "plus-lighter"
                       ]
                     },
                     "transform": {
@@ -8635,6 +10827,39 @@
                           },
                           "minItems": 2,
                           "maxItems": 2
+                        },
+                        "alignment": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "enum": [
+                              "start",
+                              "center",
+                              "end"
+                            ]
+                          },
+                          "minItems": 2,
+                          "maxItems": 2
+                        },
+                        "scale": {
+                          "type": "number",
+                          "minimum": 5e-324,
+                          "maximum": 1000000
+                        },
+                        "rotation": {
+                          "type": "number",
+                          "minimum": -1000000,
+                          "maximum": 1000000
+                        },
+                        "spacing": {
+                          "type": "array",
+                          "items": {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 10000000
+                          },
+                          "minItems": 2,
+                          "maxItems": 2
                         }
                       },
                       "required": [
@@ -8643,7 +10868,64 @@
                         "offset"
                       ],
                       "additionalProperties": false,
-                      "description": "Image paints only. Zero size uses native image extent."
+                      "description": "Image paints only. Zero size uses the native image extent; scale multiplies that extent and does not rescale an explicit size. Rotation is degrees about the alignment pin. Spacing is the transparent gap after the image. Alignment pins the scaled image to the fill: start, center, or end."
+                    },
+                    "mesh": {
+                      "type": "object",
+                      "properties": {
+                        "rows": {
+                          "type": "integer",
+                          "minimum": 2,
+                          "maximum": 8
+                        },
+                        "columns": {
+                          "type": "integer",
+                          "minimum": 2,
+                          "maximum": 8
+                        },
+                        "points": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "x": {
+                                "type": "number",
+                                "minimum": -2,
+                                "maximum": 3
+                              },
+                              "y": {
+                                "type": "number",
+                                "minimum": -2,
+                                "maximum": 3
+                              },
+                              "color": {
+                                "type": "string",
+                                "description": "Native color string; validated against document color-management settings."
+                              },
+                              "opacity": {
+                                "type": "number",
+                                "minimum": 0,
+                                "maximum": 1
+                              }
+                            },
+                            "required": [
+                              "x",
+                              "y",
+                              "color"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "minItems": 4,
+                          "maxItems": 64
+                        }
+                      },
+                      "required": [
+                        "rows",
+                        "columns",
+                        "points"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Mesh paints only (schema 38+). Control lattice of rows*columns vertices."
                     }
                   },
                   "required": [
@@ -8680,7 +10962,8 @@
                             "radial",
                             "image",
                             "angular",
-                            "diamond"
+                            "diamond",
+                            "mesh"
                           ]
                         },
                         "color": {
@@ -8722,7 +11005,7 @@
                             "additionalProperties": false
                           },
                           "minItems": 0,
-                          "maxItems": 32,
+                          "maxItems": 64,
                           "description": "Gradient kinds require at least two stops."
                         },
                         "image": {
@@ -8764,7 +11047,8 @@
                             "color",
                             "luminosity",
                             "linear-burn",
-                            "linear-dodge"
+                            "linear-dodge",
+                            "plus-lighter"
                           ]
                         },
                         "transform": {
@@ -8864,6 +11148,39 @@
                               },
                               "minItems": 2,
                               "maxItems": 2
+                            },
+                            "alignment": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "enum": [
+                                  "start",
+                                  "center",
+                                  "end"
+                                ]
+                              },
+                              "minItems": 2,
+                              "maxItems": 2
+                            },
+                            "scale": {
+                              "type": "number",
+                              "minimum": 5e-324,
+                              "maximum": 1000000
+                            },
+                            "rotation": {
+                              "type": "number",
+                              "minimum": -1000000,
+                              "maximum": 1000000
+                            },
+                            "spacing": {
+                              "type": "array",
+                              "items": {
+                                "type": "number",
+                                "minimum": 0,
+                                "maximum": 10000000
+                              },
+                              "minItems": 2,
+                              "maxItems": 2
                             }
                           },
                           "required": [
@@ -8872,7 +11189,64 @@
                             "offset"
                           ],
                           "additionalProperties": false,
-                          "description": "Image paints only. Zero size uses native image extent."
+                          "description": "Image paints only. Zero size uses the native image extent; scale multiplies that extent and does not rescale an explicit size. Rotation is degrees about the alignment pin. Spacing is the transparent gap after the image. Alignment pins the scaled image to the fill: start, center, or end."
+                        },
+                        "mesh": {
+                          "type": "object",
+                          "properties": {
+                            "rows": {
+                              "type": "integer",
+                              "minimum": 2,
+                              "maximum": 8
+                            },
+                            "columns": {
+                              "type": "integer",
+                              "minimum": 2,
+                              "maximum": 8
+                            },
+                            "points": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "x": {
+                                    "type": "number",
+                                    "minimum": -2,
+                                    "maximum": 3
+                                  },
+                                  "y": {
+                                    "type": "number",
+                                    "minimum": -2,
+                                    "maximum": 3
+                                  },
+                                  "color": {
+                                    "type": "string",
+                                    "description": "Native color string; validated against document color-management settings."
+                                  },
+                                  "opacity": {
+                                    "type": "number",
+                                    "minimum": 0,
+                                    "maximum": 1
+                                  }
+                                },
+                                "required": [
+                                  "x",
+                                  "y",
+                                  "color"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "minItems": 4,
+                              "maxItems": 64
+                            }
+                          },
+                          "required": [
+                            "rows",
+                            "columns",
+                            "points"
+                          ],
+                          "additionalProperties": false,
+                          "description": "Mesh paints only (schema 38+). Control lattice of rows*columns vertices."
                         }
                       },
                       "required": [
@@ -8913,6 +11287,12 @@
                         "bevel"
                       ]
                     },
+                    "miterLimit": {
+                      "type": "number",
+                      "minimum": 1,
+                      "maximum": 1000,
+                      "description": "FIG/Sketch/SVG miter limit. Omitted means 4, the historical renderer cap. Sketch reads style.miterLimit; its usual authored value is 10."
+                    },
                     "dash": {
                       "type": "string",
                       "maxLength": 1000,
@@ -8922,6 +11302,10 @@
                       "type": "number",
                       "minimum": -10000000,
                       "maximum": 10000000
+                    },
+                    "centerDashes": {
+                      "type": "boolean",
+                      "description": "Sketch borderOptions.centerDashes. When true, gaps are adjusted so each sharp corner falls on a dash center. Authored dash lengths stay unchanged."
                     },
                     "visible": {
                       "type": "boolean"
@@ -8996,11 +11380,127 @@
                 "minItems": 0,
                 "maxItems": 16
               },
+              "strokeWeights": {
+                "anyOf": [
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 10000
+                    },
+                    "minItems": 4,
+                    "maxItems": 4,
+                    "description": "Figma Individual Strokes: [top, right, bottom, left] border weights in design pixels (0–10000). Supported on rectangle, frame, and section nodes without an explicit vector network. Requires document schema 38."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Null removes this optional property. Figma Individual Strokes: [top, right, bottom, left] border weights in design pixels (0–10000). Supported on rectangle, frame, and section nodes without an explicit vector network. Requires document schema 38."
+              },
               "effects": {
                 "type": "array",
                 "items": {
                   "type": "object",
                   "properties": {
+                    "motionZoomOrigin": {
+                      "anyOf": [
+                        {
+                          "type": "array",
+                          "items": {
+                            "type": "number",
+                            "minimum": -1000000,
+                            "maximum": 1000000
+                          },
+                          "minItems": 2,
+                          "maxItems": 2,
+                          "description": "Retained normalized zoom origin while motion blur is active."
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "zoomBlur": {
+                      "type": "object",
+                      "properties": {
+                        "amount": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1000
+                        },
+                        "center": {
+                          "type": "array",
+                          "items": {
+                            "type": "number",
+                            "minimum": -1000000,
+                            "maximum": 1000000
+                          },
+                          "minItems": 2,
+                          "maxItems": 2
+                        }
+                      },
+                      "required": [
+                        "amount",
+                        "center"
+                      ],
+                      "additionalProperties": false,
+                      "description": "Zoom-blur only: dimensionless amount, normalized node-local focal point; radius must be zero."
+                    },
+                    "colorControls": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "space": {
+                              "type": "string",
+                              "enum": [
+                                "srgb",
+                                "display-p3"
+                              ]
+                            },
+                            "brightness": {
+                              "type": "number",
+                              "minimum": -1,
+                              "maximum": 1
+                            },
+                            "contrast": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 4
+                            },
+                            "saturation": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 4
+                            },
+                            "hue": {
+                              "type": "number",
+                              "minimum": -10000000,
+                              "maximum": 10000000,
+                              "description": "Hue angle in radians, bounded to +/- 1e7."
+                            }
+                          },
+                          "required": [
+                            "brightness",
+                            "contrast",
+                            "saturation",
+                            "hue"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "motionAngle": {
+                      "type": "number",
+                      "minimum": -10000000,
+                      "maximum": 10000000,
+                      "description": "Motion blur direction in node-local degrees, also retained while zoom blur is active. For motion blur radius is Gaussian sigma."
+                    },
                     "id": {
                       "type": "string"
                     },
@@ -9013,7 +11513,11 @@
                         "background-blur",
                         "glass",
                         "noise",
-                        "texture"
+                        "texture",
+                        "color-controls",
+                        "gaussian-blur",
+                        "motion-blur",
+                        "zoom-blur"
                       ]
                     },
                     "visible": {
@@ -9048,6 +11552,30 @@
                       "minimum": 0,
                       "maximum": 1
                     },
+                    "blend": {
+                      "type": "string",
+                      "enum": [
+                        "normal",
+                        "multiply",
+                        "screen",
+                        "overlay",
+                        "darken",
+                        "lighten",
+                        "color-dodge",
+                        "color-burn",
+                        "hard-light",
+                        "soft-light",
+                        "difference",
+                        "exclusion",
+                        "hue",
+                        "saturation",
+                        "color",
+                        "luminosity",
+                        "linear-burn",
+                        "linear-dodge",
+                        "plus-lighter"
+                      ]
+                    },
                     "amount": {
                       "type": "number",
                       "minimum": -10000000,
@@ -9055,7 +11583,7 @@
                     },
                     "showShadowBehindNode": {
                       "type": "boolean",
-                      "description": "Optional FIG drop-shadow flag. Preserved on import; the renderer does not yet branch shadow clipping on this value."
+                      "description": "Optional FIG drop-shadow flag. When false, outer shadow is knocked out inside visible fill coverage."
                     },
                     "glass": {
                       "anyOf": [
@@ -9069,7 +11597,7 @@
                             },
                             "depth": {
                               "type": "number",
-                              "minimum": 1,
+                              "minimum": 0,
                               "maximum": 1000
                             },
                             "refraction": {
@@ -9088,6 +11616,11 @@
                               "maximum": 10000000
                             },
                             "lightIntensity": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 1
+                            },
+                            "splay": {
                               "type": "number",
                               "minimum": 0,
                               "maximum": 1
@@ -9147,6 +11680,57 @@
                         }
                       ]
                     },
+                    "noise": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "mode": {
+                              "type": "string",
+                              "enum": [
+                                "monotone",
+                                "duotone",
+                                "multitone"
+                              ]
+                            },
+                            "density": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 1
+                            },
+                            "noiseSize": {
+                              "type": "array",
+                              "items": {
+                                "type": "number",
+                                "minimum": 0.001,
+                                "maximum": 10000
+                              },
+                              "minItems": 2,
+                              "maxItems": 2
+                            },
+                            "secondaryColor": {
+                              "type": "string",
+                              "description": "Native color string; validated against document color-management settings."
+                            },
+                            "seed": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 4294967295
+                            }
+                          },
+                          "required": [
+                            "mode",
+                            "density",
+                            "noiseSize"
+                          ],
+                          "additionalProperties": false,
+                          "description": "Noise kind only; monotone/duotone/multitone procedural noise parameters."
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "gradientBlur": {
                       "anyOf": [
                         {
@@ -9184,6 +11768,54 @@
                             },
                             "smooth": {
                               "type": "boolean"
+                            },
+                            "sketch": {
+                              "type": "object",
+                              "properties": {
+                                "shape": {
+                                  "type": "string",
+                                  "enum": [
+                                    "linear",
+                                    "radial"
+                                  ]
+                                },
+                                "ellipse": {
+                                  "type": "number",
+                                  "minimum": 0,
+                                  "maximum": 1000000
+                                },
+                                "stops": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "offset": {
+                                        "type": "number",
+                                        "minimum": 0,
+                                        "maximum": 1
+                                      },
+                                      "strength": {
+                                        "type": "number",
+                                        "minimum": 0,
+                                        "maximum": 1
+                                      }
+                                    },
+                                    "required": [
+                                      "offset",
+                                      "strength"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "minItems": 0,
+                                  "maxItems": 64
+                                }
+                              },
+                              "required": [
+                                "shape",
+                                "ellipse",
+                                "stops"
+                              ],
+                              "additionalProperties": false
                             }
                           },
                           "required": [
@@ -9195,6 +11827,123 @@
                           ],
                           "additionalProperties": false,
                           "description": "Layer or background blur only, with node-local endpoints. Mutually exclusive with glass and texture."
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "inactiveGradientBlur": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "baseRadius": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 1000
+                            },
+                            "parameters": {
+                              "type": "object",
+                              "properties": {
+                                "start": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "number",
+                                    "minimum": -10000000,
+                                    "maximum": 10000000
+                                  },
+                                  "minItems": 2,
+                                  "maxItems": 2
+                                },
+                                "end": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "number",
+                                    "minimum": -10000000,
+                                    "maximum": 10000000
+                                  },
+                                  "minItems": 2,
+                                  "maxItems": 2
+                                },
+                                "startCount": {
+                                  "type": "number",
+                                  "minimum": 0,
+                                  "maximum": 64
+                                },
+                                "endCount": {
+                                  "type": "number",
+                                  "minimum": 0,
+                                  "maximum": 64
+                                },
+                                "smooth": {
+                                  "type": "boolean"
+                                },
+                                "sketch": {
+                                  "type": "object",
+                                  "properties": {
+                                    "shape": {
+                                      "type": "string",
+                                      "enum": [
+                                        "linear",
+                                        "radial"
+                                      ]
+                                    },
+                                    "ellipse": {
+                                      "type": "number",
+                                      "minimum": 0,
+                                      "maximum": 1000000
+                                    },
+                                    "stops": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "properties": {
+                                          "offset": {
+                                            "type": "number",
+                                            "minimum": 0,
+                                            "maximum": 1
+                                          },
+                                          "strength": {
+                                            "type": "number",
+                                            "minimum": 0,
+                                            "maximum": 1
+                                          }
+                                        },
+                                        "required": [
+                                          "offset",
+                                          "strength"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      "minItems": 0,
+                                      "maxItems": 64
+                                    }
+                                  },
+                                  "required": [
+                                    "shape",
+                                    "ellipse",
+                                    "stops"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              "required": [
+                                "start",
+                                "end",
+                                "startCount",
+                                "endCount",
+                                "smooth"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "required": [
+                            "baseRadius",
+                            "parameters"
+                          ],
+                          "additionalProperties": false,
+                          "description": "Retained progressive settings while a layer or background blur uses uniform radius."
                         },
                         {
                           "type": "null"
@@ -9244,7 +11993,9 @@
                     "type": "string",
                     "enum": [
                       "alpha",
-                      "luminance"
+                      "luminance",
+                      "outline",
+                      "shape"
                     ]
                   },
                   {
@@ -9263,7 +12014,7 @@
                 "type": "number",
                 "minimum": 0,
                 "maximum": 1,
-                "description": "Star requires at least 0.01; other kinds allow 0."
+                "description": "Ratio of inner to outer radius for a star."
               },
               "network": {
                 "anyOf": [
@@ -9426,6 +12177,14 @@
                   {
                     "type": "object",
                     "properties": {
+                      "verticalAlign": {
+                        "type": "string",
+                        "enum": [
+                          "top",
+                          "center",
+                          "bottom"
+                        ]
+                      },
                       "fontId": {
                         "type": "string",
                         "minLength": 1,
@@ -9460,6 +12219,25 @@
                       "wrap": {
                         "type": "boolean"
                       },
+                      "wrapStyle": {
+                        "type": "string",
+                        "enum": [
+                          "auto",
+                          "balance"
+                        ]
+                      },
+                      "truncation": {
+                        "type": "string",
+                        "enum": [
+                          "none",
+                          "ending"
+                        ]
+                      },
+                      "maxLines": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 10000
+                      },
                       "align": {
                         "type": "string",
                         "enum": [
@@ -9492,7 +12270,8 @@
                         "enum": [
                           "original",
                           "upper",
-                          "lower"
+                          "lower",
+                          "title"
                         ]
                       },
                       "writingMode": {
@@ -9580,6 +12359,51 @@
                           "minimum": 1,
                           "maximum": 1000
                         },
+                        "italic": {
+                          "type": "boolean"
+                        },
+                        "paragraph": {
+                          "type": "object",
+                          "properties": {
+                            "align": {
+                              "type": "string",
+                              "enum": [
+                                "start",
+                                "center",
+                                "end",
+                                "justify"
+                              ]
+                            },
+                            "minimumLineHeight": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 10000
+                            },
+                            "maximumLineHeight": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 10000
+                            },
+                            "spacing": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 10000
+                            },
+                            "indent": {
+                              "type": "number",
+                              "minimum": -10000,
+                              "maximum": 10000
+                            }
+                          },
+                          "required": [
+                            "align",
+                            "minimumLineHeight",
+                            "maximumLineHeight",
+                            "spacing",
+                            "indent"
+                          ],
+                          "additionalProperties": false
+                        },
                         "color": {
                           "type": "string",
                           "description": "Native color string; validated against document color-management settings."
@@ -9600,8 +12424,21 @@
                           "enum": [
                             "original",
                             "upper",
-                            "lower"
+                            "lower",
+                            "title"
                           ]
+                        },
+                        "letterSpacing": {
+                          "type": "number",
+                          "minimum": -1000,
+                          "maximum": 1000,
+                          "description": "Extra design pixels after each cluster in this run. Requires schema 21."
+                        },
+                        "lineHeight": {
+                          "type": "number",
+                          "minimum": 0.1,
+                          "maximum": 10,
+                          "description": "Line-box multiplier of this run font size. Requires schema 21."
                         }
                       },
                       "required": [
@@ -9612,13 +12449,13 @@
                     },
                     "minItems": 0,
                     "maxItems": 4096,
-                    "description": "Ordered nonoverlapping [start,end) UTF-16 intervals on complete grapheme boundaries of the node text; start must be less than end."
+                    "description": "Ordered nonoverlapping [start,end) UTF-16 intervals on complete grapheme boundaries of the node text; start must be less than end. letterSpacing and lineHeight require schema 21."
                   },
                   {
                     "type": "null"
                   }
                 ],
-                "description": "Null removes this optional property. Ordered nonoverlapping [start,end) UTF-16 intervals on complete grapheme boundaries of the node text; start must be less than end."
+                "description": "Null removes this optional property. Ordered nonoverlapping [start,end) UTF-16 intervals on complete grapheme boundaries of the node text; start must be less than end. letterSpacing and lineHeight require schema 21."
               },
               "layout": {
                 "anyOf": [
@@ -9636,12 +12473,12 @@
                       },
                       "gap": {
                         "type": "number",
-                        "minimum": 0,
+                        "minimum": -100000,
                         "maximum": 100000
                       },
                       "lineGap": {
                         "type": "number",
-                        "minimum": 0,
+                        "minimum": -100000,
                         "maximum": 100000
                       },
                       "padding": {
@@ -9657,6 +12494,9 @@
                       "wrap": {
                         "type": "boolean"
                       },
+                      "reverseFlow": {
+                        "type": "boolean"
+                      },
                       "justify": {
                         "type": "string",
                         "enum": [
@@ -9666,7 +12506,9 @@
                           "stretch",
                           "space-between",
                           "space-around",
-                          "space-evenly"
+                          "space-evenly",
+                          "unsafe-center",
+                          "unsafe-end"
                         ]
                       },
                       "align": {
@@ -9675,7 +12517,9 @@
                           "start",
                           "center",
                           "end",
-                          "stretch"
+                          "stretch",
+                          "unsafe-center",
+                          "unsafe-end"
                         ]
                       },
                       "columns": {
@@ -9852,7 +12696,7 @@
                       },
                       "count": {
                         "type": "integer",
-                        "minimum": 1,
+                        "minimum": 0,
                         "maximum": 64
                       },
                       "gutter": {
@@ -9876,17 +12720,138 @@
                         "type": "number",
                         "minimum": 0,
                         "maximum": 1
+                      },
+                      "alignment": {
+                        "type": "string",
+                        "enum": [
+                          "start",
+                          "center",
+                          "end",
+                          "stretch"
+                        ]
+                      },
+                      "sectionSize": {
+                        "type": "number",
+                        "minimum": 0.01,
+                        "maximum": 10000000
                       }
                     },
-                    "required": [],
+                    "required": [
+                      "axis",
+                      "count",
+                      "color"
+                    ],
                     "additionalProperties": false,
-                    "description": "Frames only; omitted fields use native defaults."
+                    "description": "Single frame grid. Count 0 uses Auto with a fixed section size."
                   },
                   {
                     "type": "null"
                   }
                 ],
-                "description": "Null removes this optional property. Frames only; omitted fields use native defaults."
+                "description": "Null removes this optional property. Single frame grid. Count 0 uses Auto with a fixed section size."
+              },
+              "layoutGrids": {
+                "anyOf": [
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "axis": {
+                          "type": "string",
+                          "enum": [
+                            "column",
+                            "row",
+                            "uniform"
+                          ]
+                        },
+                        "count": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 64
+                        },
+                        "gutter": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 10000000
+                        },
+                        "margin": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 10000000
+                        },
+                        "color": {
+                          "type": "string",
+                          "description": "Native color string; validated against document color-management settings."
+                        },
+                        "visible": {
+                          "type": "boolean"
+                        },
+                        "opacity": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        },
+                        "alignment": {
+                          "type": "string",
+                          "enum": [
+                            "start",
+                            "center",
+                            "end",
+                            "stretch"
+                          ]
+                        },
+                        "sectionSize": {
+                          "type": "number",
+                          "minimum": 0.01,
+                          "maximum": 10000000
+                        }
+                      },
+                      "required": [
+                        "axis",
+                        "count",
+                        "color"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "minItems": 0,
+                    "maxItems": 16,
+                    "description": "Ordered frame guides. Replaces the whole list and is mutually exclusive with a single layoutGrid."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Null removes this optional property. Ordered frame guides. Replaces the whole list and is mutually exclusive with a single layoutGrid."
+              },
+              "prototypeOverflow": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "none",
+                      "horizontal",
+                      "vertical",
+                      "both"
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Null removes this optional property. "
+              },
+              "fixedToViewport": {
+                "anyOf": [
+                  {
+                    "type": "boolean",
+                    "description": "Sketch fix position when scrolling. Presence requires document schema 37. True keeps the layer in the prototype viewport while its frame scrolls."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Null removes this optional property. Sketch fix position when scrolling. Presence requires document schema 37. True keeps the layer in the prototype viewport while its frame scrolls."
               },
               "guides": {
                 "anyOf": [
@@ -9998,7 +12963,9 @@
                       "union",
                       "subtract",
                       "intersect",
-                      "exclude"
+                      "exclude",
+                      "compoundNonzero",
+                      "compoundEvenodd"
                     ]
                   },
                   {
@@ -10028,7 +12995,8 @@
                             "webp",
                             "pdf",
                             "pdf-vector",
-                            "tiff"
+                            "tiff",
+                            "heic"
                           ]
                         },
                         "scale": {
@@ -10460,6 +13428,22 @@
                   }
                 ],
                 "description": "Null removes this optional property. Table requires rows 1–50 and columns 1–30 with product <=600."
+              },
+              "devStatus": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "ready",
+                      "completed"
+                    ],
+                    "description": "Delivery status for an authored frame or section. ready means ready for development; completed means development is done. Requires document schema 37. Generated instance children cannot carry a status."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Null removes this optional property. Delivery status for an authored frame or section. ready means ready for development; completed means development is done. Requires document schema 37. Generated instance children cannot carry a status."
               }
             },
             "required": [],
@@ -10500,7 +13484,7 @@
           "index": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 20000
+            "maximum": 9007199254740991
           },
           "makeCurrent": {
             "type": "boolean"
@@ -10613,7 +13597,7 @@
           "index": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 20000
+            "maximum": 9007199254740991
           }
         },
         "required": [
@@ -10759,7 +13743,8 @@
                   "color",
                   "luminosity",
                   "linear-burn",
-                  "linear-dodge"
+                  "linear-dodge",
+                  "plus-lighter"
                 ]
               },
               "fit": {
@@ -10852,7 +13837,8 @@
                   "color",
                   "luminosity",
                   "linear-burn",
-                  "linear-dodge"
+                  "linear-dodge",
+                  "plus-lighter"
                 ]
               },
               "fit": {
@@ -10988,7 +13974,8 @@
                         "color",
                         "luminosity",
                         "linear-burn",
-                        "linear-dodge"
+                        "linear-dodge",
+                        "plus-lighter"
                       ]
                     },
                     "fit": {
@@ -11081,7 +14068,8 @@
                         "color",
                         "luminosity",
                         "linear-burn",
-                        "linear-dodge"
+                        "linear-dodge",
+                        "plus-lighter"
                       ]
                     },
                     "fit": {
@@ -11182,13 +14170,22 @@
             "enum": [
               "png",
               "jpeg",
-              "webp"
+              "webp",
+              "pdf"
             ]
           },
           "scale": {
             "type": "number",
-            "minimum": 0.1,
+            "minimum": 0.01,
             "maximum": 4
+          },
+          "maxDimension": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65536
+          },
+          "contentsOnly": {
+            "type": "boolean"
           }
         }
       }
@@ -11395,6 +14392,33 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 512
+          }
+        }
+      }
+    },
+    {
+      "method": "raster.sourceAssets",
+      "tool": "design_raster_sourceAssets",
+      "mutates": false,
+      "advertised": true,
+      "boundary": "shared-editor",
+      "grant": "document",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "nodeIds"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "nodeIds": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 20,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
           }
         }
       }
@@ -11780,6 +14804,7 @@
           "field": {
             "enum": [
               "fills",
+              "strokes",
               "textStyle",
               "effects"
             ]
@@ -11982,6 +15007,7 @@
           "field": {
             "enum": [
               "fills",
+              "strokes",
               "textStyle",
               "effects"
             ]
@@ -12477,7 +15503,9 @@
               "color",
               "number",
               "boolean",
-              "string"
+              "string",
+              "timing",
+              "easing"
             ]
           },
           "values": {
@@ -12918,7 +15946,7 @@
           "ids": {
             "type": "array",
             "minItems": 1,
-            "maxItems": 16,
+            "maxItems": 64,
             "uniqueItems": true,
             "items": {
               "type": "string",
@@ -12929,7 +15957,7 @@
           "regionIds": {
             "type": "array",
             "minItems": 1,
-            "maxItems": 256,
+            "maxItems": 512,
             "uniqueItems": true,
             "items": {
               "type": "string",
@@ -12946,7 +15974,7 @@
           "fingerprint": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 2000000
+            "maxLength": 4000000
           }
         },
         "required": [
@@ -12971,7 +15999,7 @@
           "ids": {
             "type": "array",
             "minItems": 1,
-            "maxItems": 16,
+            "maxItems": 64,
             "uniqueItems": true,
             "items": {
               "type": "string",
@@ -13910,6 +16938,11 @@
           "advertised": true
         },
         {
+          "method": "raster.sourceAssets",
+          "registered": true,
+          "advertised": true
+        },
+        {
           "method": "code.export",
           "registered": true,
           "advertised": true
@@ -13920,7 +16953,7 @@
           "advertised": true
         }
       ],
-      "limitation": "No PDF MCP export. CPU design-content export is not a GUI/GPU screenshot; external-format warnings remain authoritative."
+      "limitation": "The desktop preview capture also supports bitmap PDF. Embedded image sources are delivered separately from rendered exports."
     },
     {
       "action": "settings",
@@ -13987,7 +17020,7 @@
           "advertised": true
         }
       ],
-      "limitation": "Shape Builder supported closed-fill regions only, not arbitrary freehand eraser parity."
+      "limitation": "The canvas eraser cuts one vector layer along the stroke and does not split layers. Shape Builder remains the MCP path. There is no eraser weight or shape command."
     },
     {
       "action": "boardCreate",
@@ -14257,15 +17290,18 @@
     "constraints",
     "cornerRadius",
     "devStatus",
+    "dynamicStroke",
     "effects",
     "exportSettings",
     "fills",
+    "fixedToViewport",
     "fontSize",
     "guides",
     "height",
     "innerRadius",
     "layout",
     "layoutGrid",
+    "layoutGrids",
     "locked",
     "mask",
     "maskType",
@@ -14274,10 +17310,12 @@
     "opacity",
     "pathOffset",
     "points",
+    "prototypeOverflow",
     "radii",
     "repeat",
     "sizing",
     "smoothing",
+    "strokeWeights",
     "strokes",
     "text",
     "textPath",
@@ -14285,6 +17323,7 @@
     "textStyle",
     "transform",
     "vectorBrush",
+    "vectorGeometry",
     "visible",
     "width"
   ]
