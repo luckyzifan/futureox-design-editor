@@ -15,6 +15,8 @@
     "benchmark": "bun scripts/benchmark.ts",
     "lint": "biome lint src",
     "test:desktop-lifecycle": "bun scripts/check-desktop-lifecycle.ts",
+    "test:matrix-icons": "node scripts/check-icon100.mjs",
+    "test:matrix-117-copies": "node scripts/check-real117-append.mjs",
     "test:canvas-motion": "bun scripts/check-canvas-motion.ts",
     "test:hdr-memory": "bun scripts/check-hdr-memory.ts",
     "test:mip-tiles": "bun scripts/check-mip-tiles.ts",

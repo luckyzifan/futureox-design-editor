@@ -112,3 +112,16 @@ node scripts/run-test.mjs -- sh -c '
 为 `test:figma-software` 加 `--prepare-only` 可检查清单、尺寸和哈希。像素验收需要原始 Figma 导出图和相应的渲染后端。
 
 将需要长期引用的实际结论写成 Markdown。可复跑的断言、脚本、必要金图和小型固定夹具保留在代码与夹具目录。复核完成后删除本轮临时日志、截图、profile、数据库副本与构建副本。结论格式和已有记录见[验证结论](../docs/verification/README.md)。
+
+### ICON100 与十份真实 117 的导入和导出
+
+安装上文的前端依赖与 WASM，并为 `@playwright/test` 安装匹配的 Chromium。ICON100 使用带 Pillow 的 Python 3；可用 `PYTHON` 指定解释器。真实 117 使用 Git LFS 的 `testing/fixtures/user-regression-20261109/117.sketch`，运行时核对输入大小与清单 SHA-256。从仓库根目录运行以下命令。
+
+```sh
+node scripts/run-test.mjs -- bun run --cwd frontend/design-client test:matrix-icons
+node scripts/run-test.mjs -- bun run --cwd frontend/design-client test:matrix-117-copies
+```
+
+保存 JSON 时，给 ICON100 传入一个新的绝对输出文件路径。给 117 依次传入同一原始文件的绝对路径和一个新的绝对输出文件路径。脚本使用本机回环地址和独立的浏览器进程，同时记录源码提交、工作树状态、WASM 哈希和浏览器版本。
+
+ICON100 的两份 ZIP 各有 100 个图标的三档 PNG，独立 Python 像素模板复核每一项。117 脚本在同一空文档中十次调用生产导入操作，验证每份节点、资源、撤销/重做、跨副本编辑隔离及 FD 重开后的十个实际导出。
