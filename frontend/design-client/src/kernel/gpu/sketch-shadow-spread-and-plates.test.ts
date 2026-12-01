@@ -111,10 +111,12 @@ test('translatePreviewScene and translatePreviewOffsets reject scenes carrying s
   ).toBeNull()
 })
 
-test('vector.glsl includes multi-plate sketchBlurBox modes 2.0 and 3.0 and 4-box schedule', () => {
+test('WebGL gathers Gaussian octaves in log-radius space and keeps the bounded box stages', () => {
   expect(vectorFragmentShader).toContain('if(u[12].y>1.5){')
   expect(vectorFragmentShader).toContain('if(u[12].y<2.5){')
-  expect(vectorFragmentShader).toContain('mix(at(sourceB,p,u[2]),at(sourceC,p,u[3]),t)')
+  expect(vectorFragmentShader).toContain('return mix(keep,upper,t)')
+  expect(vectorFragmentShader).toContain('log2(sigma/lower)/log2(hi/lower)')
+  expect(vectorFragmentShader).toContain('if(u[12].y==4.0)')
   expect(vectorFragmentShader).toContain('float boxes=variable&&sigma>=4.?4.:3.;')
 })
 
@@ -155,7 +157,7 @@ test('GpuRenderer spreadAlphaSurface rasterizes resolved mask and copies onto ta
   expect(renderer.busy.size).toBe(0)
 })
 
-test('GpuRenderer sketchBlurRamp executes multi-plate gather (mode 2) and sharp blend (mode 3) on steep radial ramps', async () => {
+test('GpuRenderer sketchBlurRamp gathers stationary Gaussian plates and preserves its source on steep radial ramps', async () => {
   const driver = {
     name: 'webgpu',
     managed: true,
@@ -212,10 +214,9 @@ test('GpuRenderer sketchBlurRamp executes multi-plate gather (mode 2) and sharp 
   const plateBlends = recordedModes.filter(m => m.modeY === 2)
   const sharpPasses = recordedModes.filter(m => m.modeY === 3)
   expect(plateBlends.length).toBeGreaterThanOrEqual(3)
-  expect(plateBlends.every(m => m.inputs === 3)).toBe(true)
-  expect(sharpPasses).toHaveLength(1)
-  expect(sharpPasses[0].inputs).toBe(2)
-  expect(sharpPasses[0].hi).toBeGreaterThan(sharpPasses[0].lo)
+  expect(plateBlends.every(m => m.inputs === 2)).toBe(true)
+  expect(sharpPasses).toHaveLength(0)
+  expect(recordedModes.some(m => m.modeY === 4)).toBe(true)
 
   renderer.release(out, input)
   expect(renderer.busy.size).toBe(0)

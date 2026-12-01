@@ -64,7 +64,7 @@ import { DEFAULT_GPU_WORKING_BUDGET_BYTES, workingSetBudget, usesNativeNavigatio
 import {rectangleBorder} from './rect-partition'
 import {disjointNeutralGroup} from './neutral-group'
 import { localPoseDemand, backdropOverlap, exactBlendLattice, glassBackdropWindow, guardedPixelWindow, normalMergeRegion, interactionEffectRegion, interactionHalo } from './effect-region'
-import { gradient_blur_composite_uniforms, sketch_blur_radial_plate_schedule, sketch_blur_ramp_uniforms, straight_srgb8_table } from '../../generated/design-kernel/design_kernel'
+import { gradient_blur_composite_uniforms, sketch_blur_plate_filter, sketch_blur_radial_plate_schedule, sketch_blur_ramp_uniforms, straight_srgb8_table } from '../../generated/design-kernel/design_kernel'
 import { inverse } from '../../geometry'
 import { EncodeYield } from './encode-yield'
 import { RASTER_SLICE_COMMANDS } from './raster-queue-pacer'
@@ -671,6 +671,7 @@ export class GpuRenderer {
     coverage: Surface, output = target.rect): Surface {
     return this.run(25, output, [source, target, clip ?? coverage, coverage], u => {
       u.set([25, blends.indexOf(n.blend), n.opacity, Number(!!clip)], 16)
+      if (n.sketchBackdropBase) u.set(n.sketchBackdropBase, 36)
       u.set([coverage.rect.x, coverage.rect.y, coverage.rect.w, coverage.rect.h], 188)
     })
   }
@@ -8053,25 +8054,33 @@ export class GpuRenderer {
       a > 0 && d > 0 && [x, y, x + a * node.size[0], y + d * node.size[1]].every(Number.isInteger)
     const schedule = sketch_blur_radial_plate_schedule(field, sigma, clampEdges, Boolean(preservesSharp))
     if (schedule.length >= 3) {
-      const sharpStart = schedule[0]
-      const sharpEnd = schedule[1]
       let accum = input
-      let prev = input
       let prevSigma = 0
       try {
         for (let idx = 3; idx < schedule.length; idx++) {
           const level = schedule[idx]
-          const plateBoxes = level >= 4 ? 4 : 3
+          const kernel = sketch_blur_plate_filter(level, clampEdges)
+          const weights = kernel.subarray(2)
+          const axes = weights.length ? 2 : kernel[1] * 2
           let current = input
           try {
-            for (let pass = 0; pass < plateBoxes * 2; pass++) {
+            for (let pass = 0; pass < axes; pass++) {
               if (this.surfaceNeedsAdmission(input.rect)) await this.reclaimForSurface(input.rect)
               this.checkFrameCurrent()
               const next = this.run(64, input.rect, [current], params => {
                 params.set([0, 0, 0, 1, 0, 0, 0, 1], 36)
-                params.set([level, pass % 2, Number(clampEdges), 0, 0, 0], 44)
-                params[51] = Math.floor(pass / 2)
-                params.set([0, 1], 64)
+                params.set([kernel[0], pass % 2, Number(clampEdges), 0, 0, 0], 44)
+                if (weights.length) {
+                  params[49] = 4
+                  params[52] = weights[0]
+                  params[53] = weights.length - 1
+                  const head = Math.min(8, weights.length - 1)
+                  params.set(weights.subarray(1, 1 + head), 36)
+                  params.set(weights.subarray(1 + head), 56)
+                } else {
+                  params[51] = Math.floor(pass / 2) % 4
+                  params.set([0, 1], 64)
+                }
               })
               if (current !== input) this.release(current)
               current = next
@@ -8084,7 +8093,7 @@ export class GpuRenderer {
           this.checkFrameCurrent()
           let blended: Surface
           try {
-            blended = this.run(64, input.rect, [accum, prev, current], params => {
+            blended = this.run(64, input.rect, [accum, current], params => {
               params.set(field.subarray(0, 8), 36)
               params.set([sigma, 0, Number(clampEdges), 0, 0, 2], 44)
               params[52] = prevSigma
@@ -8096,30 +8105,13 @@ export class GpuRenderer {
             throw error
           }
           if (accum !== input && accum !== current) this.release(accum)
-          if (prev !== input && prev !== current && prev !== accum) this.release(prev)
+          if (current !== input) this.release(current)
           accum = blended
-          prev = current
           prevSigma = level
-        }
-        if (prev !== input && prev !== accum) this.release(prev)
-        prev = input
-        if (sharpEnd > sharpStart) {
-          if (this.surfaceNeedsAdmission(input.rect)) await this.reclaimForSurface(input.rect)
-          this.checkFrameCurrent()
-          const sharpened = this.run(64, input.rect, [accum, input], params => {
-            params.set(field.subarray(0, 8), 36)
-            params.set([sigma, 0, Number(clampEdges), 0, 0, 3], 44)
-            params[52] = sharpStart
-            params[53] = sharpEnd
-            params.set(field.subarray(8), 64)
-          })
-          if (accum !== input) this.release(accum)
-          accum = sharpened
         }
         return accum
       } catch (error) {
         if (accum !== input) this.release(accum)
-        if (prev !== input && prev !== accum) this.release(prev)
         throw error
       }
     }

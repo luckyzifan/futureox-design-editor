@@ -3085,6 +3085,7 @@ if retain_translated_roots {
         let mut painter = Painter {
             concealed_glass: &halo.concealed,
             doc,
+            parents: self.render_index.as_ref().map(|index| &index.parents),
             prepared: &prepared,
             images: &mut self.images,
             stats: &mut self.stats,
@@ -4221,6 +4222,7 @@ impl std::ops::Deref for AccountedMask {
 }
 struct Painter<'a> {
     concealed_glass: &'a HashSet<String>,
+    parents: Option<&'a crate::render_index::Parents>,
     doc: &'a Document,
     prepared: &'a HashMap<String, Prepared>,
     images: &'a mut Images,
@@ -4293,6 +4295,11 @@ impl Drop for Painter<'_> {
     }
 }
 impl Painter<'_> {
+    fn clipped_backdrop_base(&self, node: &Node) -> Option<Pixel> {
+        let parent = self.parents?.ancestors(&node.id).next()?;
+        crate::sketch_progressive_blur::clipped_backdrop_base(self.doc, self.doc.nodes.get(parent)?, node)
+    }
+
     fn texture_bundle(
         &mut self,
         node: &Node,
@@ -5185,6 +5192,7 @@ impl Painter<'_> {
         // is one code above that contract (128 instead of 127 over white).
         let byte_opacity=self.compatible && matches!(blend_mode,crate::blend::BlendMode::Normal|crate::blend::BlendMode::Multiply|crate::blend::BlendMode::Screen)
             && n.opacity<1. && backdrop.is_none();
+        let backdrop_base = backdrop.as_ref().and_then(|_| self.clipped_backdrop_base(n));
         for sample in 0..4 {
             let source = &planes[sample];
             let target = &mut targets[sample];
@@ -5213,6 +5221,9 @@ impl Painter<'_> {
                         let extra = (alpha * opacity - src.0[3]).max(0.);
                         for c in 0..4 {
                             value.0[c] -= dst.0[c] * extra;
+                            if dst.0[3] == 1. && let Some(base) = backdrop_base {
+                                value.0[c] += base.0[c] * extra;
+                            }
                         }
                     }
                     target.pixels[target.rect.index(x, y).expect("composite")] =
@@ -5877,6 +5888,7 @@ impl Painter<'_> {
                 let bitmap = sketch_gaussian.as_ref().map(|plan| plan.source_bitmap(n, self.images))
                     .transpose()?.flatten();
                 let compatible=self.compatible;
+                let sketch_sdr_png = self.png_region && self.doc.color_management.is_none();
                 let filter=|source:&Surface, is_mask:bool| -> Result<Surface,String> {
                     let mut value=if let Some(z)=fx.zoom_blur {crate::zoom_blur::apply_sampled(source, z, m, [n.width, n.height],
                         crate::zoom_blur::sketch_sampling(self.doc, n))?}
@@ -5887,8 +5899,12 @@ impl Painter<'_> {
                         else if let Some(gradient) = fx.sketch_ramp() {
                             let preserve_sharp = crate::sketch_progressive_blur::sharp_linear_layer(n) &&
                                 crate::sketch_progressive_blur::layer_edges_on_pixels([n.width, n.height], m);
-                            crate::sketch_progressive_blur::apply(source.try_clone()?, gradient, m, Point::default(),
-                                fx.radius * scale, false, compatible, preserve_sharp)?
+                            let mut filtered = crate::sketch_progressive_blur::apply(source.try_clone()?, gradient, m, Point::default(),
+                                fx.radius * scale, false, compatible, preserve_sharp)?;
+                            if !is_mask && sketch_sdr_png {
+                                filtered.quantize_rgba8();
+                            }
+                            filtered
                         } else {effects::gaussian_surface(source,fx.radius*scale,compatible)?};
                     if compatible {value.quantize_rgba8();} Ok(value)
                 };
@@ -6619,6 +6635,7 @@ impl Painter<'_> {
                 clip.map_or(1., |m| m.at(x, y))
             });
         } else if let Some(coverage) = backdrop_coverage {
+            let backdrop_base = self.clipped_backdrop_base(n);
             let blend = crate::blend::BlendMode::from_name(n.composite_blend());
             let region = target.rect.intersect(layer.rect);
             for y in region.y..region.bottom() {
@@ -6634,6 +6651,9 @@ impl Painter<'_> {
                     let extra = (coverage.at(x, y) * opacity - src.0[3]).max(0.);
                     for c in 0..4 {
                         value.0[c] -= dst.0[c] * extra;
+                        if dst.0[3] == 1. && let Some(base) = backdrop_base {
+                            value.0[c] += base.0[c] * extra;
+                        }
                     }
                     target.pixels[i] = value;
                 }
@@ -6977,8 +6997,14 @@ impl Painter<'_> {
                     } else if let Some(gradient) = fx.sketch_ramp() {
                         let preserve_sharp = crate::sketch_progressive_blur::sharp_linear_layer(n) &&
                             crate::sketch_progressive_blur::layer_edges_on_pixels([n.width, n.height], m);
-                        crate::sketch_progressive_blur::apply(layer, gradient, m, Point::default(),
-                            fx.radius * scale, false, self.compatible, preserve_sharp)?
+                        let mut filtered = crate::sketch_progressive_blur::apply(layer, gradient, m, Point::default(),
+                            fx.radius * scale, false, self.compatible, preserve_sharp)?;
+                        // Sketch's SDR PNG exposes the native filter's associated
+                        // RGBA8 components before converting them to straight RGB.
+                        if self.png_region && self.doc.color_management.is_none() {
+                            filtered.quantize_rgba8();
+                        }
+                        filtered
                     } else {
                         effects::gaussian_surface_owned(layer, fx.radius * scale, self.compatible)?
                     };

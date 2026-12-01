@@ -1,14 +1,8 @@
-//! Sketch-style variable-radius blur. The strength field is evaluated in
-//! layer space. Three or four fractional boxes per axis approximate a Gaussian
-//! with the requested local variance. The existing two-end Figma filter is
-//! separate.
-//!
-//! A separable stack uses each pixel's radius on an image that was already
-//! blurred with its neighbors' radii. That matches a per-pixel Gaussian while
-//! the radius changes slowly. A steep radial field does not: the kernel at a
-//! pixel has to be gathered from the sharp source at that pixel's own radius.
-//! Those ramps blend a short stack of constant-radius plates. Gentle ramps
-//! and every linear ramp stay on the separable stack.
+//! Sketch progressive filters sample a spatial mask in layer coordinates.
+//! The source stays immutable while each output pixel interpolates stationary
+//! Gaussian images in log-radius space. Bounded box stages cover plates wider
+//! than the shared FIR coefficient buffer. The low-level separable controls
+//! retain the original per-pass variance and working-set checks.
 
 use crate::{
     blend::{Pixel, Surface},
@@ -195,6 +189,29 @@ impl RotatedBackdrop {
     }
 }
 
+/// An opaque clipped board remains underneath a rotated progressive capture
+/// that reaches outside it. Sample the authored solid; transparent boards
+/// must still reveal a transparent edge. Coordinates here are parent-local.
+pub(crate) fn clipped_backdrop_base(
+    doc: &crate::scene::Document, parent: &crate::scene::Node, lens: &crate::scene::Node,
+) -> Option<Pixel> {
+    if doc.color_management.is_some() || parent.kind != "frame" || !parent.clip || parent.mask
+        || parent.radii != [0.; 4] || lens.transform.0[1] == 0. || lens.transform.0[2] == 0.
+        || !lens.backdrop_effect().is_some_and(|fx| fx.radius > 0. && fx.sketch_ramp().is_some())
+    { return None; }
+    let mut backgrounds = parent.background_fills();
+    let paint = backgrounds.next()?;
+    if backgrounds.next().is_some() || !paint.visible || paint.kind != "solid"
+        || paint.blend != "normal" || paint.opacity != 1.
+    { return None; }
+    let crosses = [[0., 0.], [lens.width, 0.], [0., lens.height], [lens.width, lens.height]]
+        .into_iter().map(|[x, y]| lens.transform.point(Point::new(x, y)))
+        .any(|p| p.x < 0. || p.y < 0. || p.x > parent.width || p.y > parent.height);
+    if !crosses { return None; }
+    let color = crate::color::pixel(None, &paint.color, 1.).ok()?;
+    (color.0[3] == 1.).then_some(color)
+}
+
 struct Field {
     along: [f32; 3],
     across: [f32; 3],
@@ -210,9 +227,15 @@ impl Field {
     ) -> Result<Self, String> {
         let ramp = params.sketch.as_ref().ok_or("Missing Sketch blur ramp")?;
         let inverse = matrix.inverse_composed(bounds)?.0;
-        let [x, y] = params.start;
-        let dx = params.end[0] - x;
-        let dy = params.end[1] - y;
+        let axis = [params.end[0] - params.start[0], params.end[1] - params.start[1]];
+        let first = ramp.stops.first().ok_or("Missing Sketch blur stop")?.offset;
+        let last = ramp.stops.last().ok_or("Missing Sketch blur stop")?.offset;
+        // Sketch draws between the first and last handles along the authored
+        // axis, and retains the original stop offsets within that span.
+        let x = params.start[0] + axis[0] * first;
+        let y = params.start[1] + axis[1] * first;
+        let dx = axis[0] * (last - first);
+        let dy = axis[1] * (last - first);
         let length_squared = dx * dx + dy * dy;
         let ratio = if ramp.ellipse == 0. { 1. } else { ramp.ellipse };
         let row = |a: f64, b: f64| {
@@ -266,31 +289,7 @@ impl Field {
         strength + (end - strength) * ((position - low) / (high - low))
     }
 
-    /// Intrinsic maximum per-device-pixel sigma slope across this ramp's stops,
-    /// independent of any crop rectangle or capture origin.
-    fn intrinsic_sigma_slope(&self, sigma: f32) -> f32 {
-        if !self.radial || self.stops.len() < 2 || !(sigma > 0.) {
-            return 0.;
-        }
-        let max_stop_slope = self
-            .stops
-            .windows(2)
-            .filter_map(|pair| {
-                let span = pair[1][0] - pair[0][0];
-                (span > 1e-6).then(|| ((pair[1][1] - pair[0][1]) / span).abs())
-            })
-            .fold(0f32, f32::max);
-        if max_stop_slope == 0. {
-            return 0.;
-        }
-        let [a0, a1, _] = self.along.map(f64::from);
-        let [b0, b1, _] = self.across.map(f64::from);
-        let s1 = a0 * a0 + a1 * a1 + b0 * b0 + b1 * b1;
-        let det = a0 * b1 - a1 * b0;
-        let disc = (s1 * s1 - 4. * det * det).max(0.).sqrt();
-        let max_singular = (0.5 * (s1 + disc)).sqrt() as f32;
-        sigma * max_stop_slope * max_singular
-    }
+
 }
 
 /// Values for the matching GPU box pass. Keep the coordinates in physical
@@ -362,63 +361,77 @@ pub fn scheduled_boxes(params: &GradientBlurParameters, sigma: f64) -> usize {
     }
 }
 
-/// Furthest device tap of one axis at the strongest stop, summed across the
-/// scheduled boxes. Capture padding must cover this or the outer samples
-/// repeat the frame edge.
-pub fn read_reach(params: &GradientBlurParameters, sigma: f64) -> i32 {
-    let boxes = scheduled_boxes(params, sigma);
-    let max_strength = params
-        .sketch
-        .as_ref()
-        .map(|ramp| {
-            ramp.stops
-                .iter()
-                .map(|stop| stop.strength)
-                .fold(0., f64::max)
-        })
-        .unwrap_or(1.);
-    let local = (sigma * max_strength) as f32;
-    if !local.is_finite() || local <= 0. {
-        return 0;
-    }
-    let (radius, _) = box_radius(local, boxes);
-    boxes as i32 * (radius as i32 + 1)
+// The existing admission unit is one layer sigma or a backdrop radius times
+// 0.75 × sqrt(2). In native controls the backdrop uses 1.5 × authored radius.
+fn optical_scale(backdrop: bool) -> f32 {
+    if backdrop { std::f32::consts::SQRT_2 } else { 1. }
 }
 
-// Sketch keeps the sharp centre of a small progressive backdrop kernel. Its
-// weight fades over roughly 0.7–1.5 device pixels of local authored radius.
-// The backdrop sigma already includes the radius calibration in Effect.
-const SHARP_BACKDROP_SIGMA: f32 = 0.7 * std::f32::consts::SQRT_2 * 0.75;
-const FULL_BACKDROP_SIGMA: f32 = 1.5 * std::f32::consts::SQRT_2 * 0.75;
+fn optical_levels(backdrop: bool) -> impl Iterator<Item = f32> {
+    std::iter::successors(Some(1.5 / optical_scale(backdrop)), |level| {
+        (*level < 512.).then(|| (level * 2.).min(512.))
+    })
+}
 
-/// Constant-radius plates from 0 through `sigma_max`. Spacing doubles from 2
-/// because a one-code Gaussian residual does not need a plate at every pixel
-/// of radius, and each constant-radius plate runs in O(1) per pixel via
-/// prefix sums on the exact device grid so crops and tiles remain seam-free.
-fn plate_sigmas(sigma_max: f32) -> Vec<f32> {
-    if !(sigma_max > 0.) {
-        return vec![0.];
-    }
+/// The native sharp image is the lower half-octave of its 1.5px plate.
+/// A fractional maximum still needs both neighboring fixed plates.
+pub(crate) fn plate_sigmas(maximum: f32, backdrop: bool) -> Vec<f32> {
     let mut levels = vec![0.];
-    if sigma_max < 2. {
-        levels.push(sigma_max);
-        return levels;
-    }
-    let mut value = 2f32;
-    loop {
-        if value >= sigma_max - 1e-3 {
-            break;
+    if maximum.is_finite() && maximum * optical_scale(backdrop) > 0.75 {
+        for level in optical_levels(backdrop) {
+            levels.push(level);
+            if level >= maximum { break; }
         }
-        levels.push(value);
-        let next = value * 2.;
-        if next >= sigma_max - 1e-3 {
-            break;
-        }
-        value = next;
     }
-    levels.push(sigma_max);
     levels
 }
+
+/// The same plate and GPU uniform contract is used by native, WebGPU and
+/// WebGL. The two header words are the per-stage sigma and box-pair count;
+/// subsequent words, if present, are center and positive Gaussian weights.
+pub fn plate_filter(level: f32, backdrop: bool) -> Vec<f32> {
+    if !level.is_finite() || !(0. ..=512.).contains(&level) || level == 0. { return Vec::new(); }
+    let sigma = level * optical_scale(backdrop);
+    let radius = (4. * sigma).round() as usize;
+    if radius <= 192 {
+        let sigma = f64::from(sigma);
+        let mut weights = vec![sigma as f32, 0.];
+        let norm = (1..=radius).map(|k| (-0.5 * (k as f64 / sigma).powi(2)).exp()).sum::<f64>() * 2. + 1.;
+        weights.extend((0..=radius).map(|k| ((-0.5 * (k as f64 / sigma).powi(2)).exp() / norm) as f32));
+        weights
+    } else if sigma > 512. {
+        // Two half-variance stages keep each physical operator within its
+        // original bound even at the maximum previously admitted backdrop.
+        vec![sigma / std::f32::consts::SQRT_2, 8.]
+    } else {
+        vec![sigma, 4.]
+    }
+}
+
+pub(crate) fn plate_read_reach(params: &GradientBlurParameters, sigma: f64, backdrop: bool) -> i32 {
+    let strongest = params.sketch.as_ref()
+        .map(|ramp| ramp.stops.iter().map(|s| s.strength as f32).fold(0., f32::max))
+        .unwrap_or(1.);
+    let max = (sigma as f32) * strongest;
+    if !max.is_finite() || max * optical_scale(backdrop) <= 0.75 { return 0; }
+    let level = optical_levels(backdrop).find(|&l| l >= max).unwrap_or(512.);
+    let physical = level * optical_scale(backdrop);
+    let taps = (4. * physical).round() as i32;
+    if taps <= 192 { return taps; }
+    let stages = if physical > 512. { 2 } else { 1 };
+    let sigma = if stages == 2 { physical / std::f32::consts::SQRT_2 } else { physical };
+    let (radius, edge) = box_radius(sigma, 4);
+    4 * stages * (radius as i32 + i32::from(edge > 0.))
+}
+
+/// Conservative reach for callers that do not distinguish layer and backdrop.
+pub fn read_reach(params: &GradientBlurParameters, sigma: f64) -> i32 {
+    plate_read_reach(params, sigma, true).max(plate_read_reach(params, sigma, false))
+}
+
+// The separable control path is retained for the independent filter checks.
+const SHARP_BACKDROP_SIGMA: f32 = 0.7 * std::f32::consts::SQRT_2 * 0.75;
+const FULL_BACKDROP_SIGMA: f32 = 1.5 * std::f32::consts::SQRT_2 * 0.75;
 
 struct PlateScratch {
     prefix: Vec<[f64; 4]>,
@@ -437,8 +450,33 @@ fn blur_uniform_plate(
     if !(sigma > 0.) || out.rect.empty() {
         return Ok(());
     }
-    let boxes = if sigma >= 4. { 4 } else { 3 };
-    let (r, edge) = box_radius(sigma, boxes);
+    let filter = plate_filter(sigma, clamp_edges);
+    let weights = &filter[2..];
+    if !weights.is_empty() {
+        let [w, h] = [out.rect.w as usize, out.rect.h as usize];
+        for horizontal in [true, false] {
+            let (lines, len, stride) = if horizontal { (h, w, 1) } else { (w, h, w) };
+            for k in 0..lines {
+                crate::render_cancellation::checkpoint()?;
+                let start = if horizontal { k * w } else { k };
+                let line = &mut scratch.original[..len];
+                for (i, px) in line.iter_mut().enumerate() { *px = out.pixels[start + i * stride].0; }
+                for i in 0..len {
+                    let mut sum = line[i].map(|v| v * weights[0]);
+                    for (d, &weight) in weights.iter().enumerate().skip(1) {
+                        let left = if d <= i { line[i - d] } else if clamp_edges { line[0] } else { [0.; 4] };
+                        let right = if i + d < len { line[i + d] } else if clamp_edges { line[len - 1] } else { [0.; 4] };
+                        for c in 0..4 { sum[c] += (left[c] + right[c]) * weight; }
+                    }
+                    out.pixels[start + i * stride] = Pixel(sum);
+                }
+            }
+            if byte { out.quantize_rgba8(); }
+        }
+        return Ok(());
+    }
+    let boxes = filter[1] as usize;
+    let (r, edge) = box_radius(filter[0], 4);
     let f = f64::from(edge);
     let divisor = (2 * r + 1) as f64 + 2. * f;
     let [w, h] = [out.rect.w as usize, out.rect.h as usize];
@@ -546,7 +584,7 @@ fn lerp4(left: [f32; 4], right: [f32; 4], t: f32) -> [f32; 4] {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn apply_radial_plates(
+fn apply_optical_plates(
     mut output: Surface,
     original: &Surface,
     origin: Point,
@@ -554,11 +592,9 @@ fn apply_radial_plates(
     clamp_edges: bool,
     byte: bool,
     field: &Field,
-    sharp_start: f32,
-    sharp_end: f32,
 ) -> Result<Surface, String> {
     let strongest = field.stops.iter().map(|stop| stop[1]).fold(0f32, f32::max);
-    let levels = plate_sigmas(sigma * strongest);
+    let levels = plate_sigmas(sigma * strongest, clamp_edges);
     let (w, h) = (output.rect.w as usize, output.rect.h as usize);
     let max_line = w.max(h);
     let _prefix = output.reserve_scratch::<[f64; 4]>(max_line + 1)?;
@@ -567,8 +603,12 @@ fn apply_radial_plates(
         prefix: vec![[0.; 4]; max_line + 1],
         original: vec![[0.; 4]; max_line],
     };
-    let mut prev = original.try_clone()?;
     let mut current = original.new_like(original.rect)?;
+    let filter_words = levels.iter().map(|level| {
+        let radius = (4. * level * optical_scale(clamp_edges)).round() as usize;
+        if radius <= 192 { 3 + radius } else { 2 }
+    }).max().unwrap_or(0);
+    let _weights = output.reserve_scratch::<f32>(filter_words)?;
     let mut prev_sigma = 0f32;
     for &level in levels.iter().skip(1) {
         blur_uniform_plate(
@@ -579,43 +619,26 @@ fn apply_radial_plates(
             clamp_edges,
             byte,
         )?;
+        let lo = if prev_sigma > 0. { prev_sigma } else { level * 0.5 };
+        let interval = (level / lo).log2();
         for y in 0..h {
+            crate::render_cancellation::checkpoint()?;
             for x in 0..w {
                 let wx = output.rect.x as f32 + x as f32 + 0.5 + origin.x as f32;
                 let wy = output.rect.y as f32 + y as f32 + 0.5 + origin.y as f32;
                 let local = sigma * field.strength(wx, wy);
-                if local > prev_sigma && local <= level + 1e-4 {
-                    let t = if level <= prev_sigma {
-                        1.
+                if local > prev_sigma {
+                    let index = y * w + x;
+                    if local >= level {
+                        output.pixels[index] = current.pixels[index];
                     } else {
-                        ((local - prev_sigma) / (level - prev_sigma)).clamp(0., 1.)
-                    };
-                    let index = y * w + x;
-                    output.pixels[index] =
-                        Pixel(lerp4(prev.pixels[index].0, current.pixels[index].0, t));
+                        let t = ((local / lo).log2() / interval).clamp(0., 1.);
+                        output.pixels[index] = Pixel(lerp4(output.pixels[index].0, current.pixels[index].0, t));
+                    }
                 }
             }
         }
-        std::mem::swap(&mut prev, &mut current);
         prev_sigma = level;
-    }
-    if sharp_end > sharp_start {
-        for y in 0..h {
-            for x in 0..w {
-                let wx = output.rect.x as f32 + x as f32 + 0.5 + origin.x as f32;
-                let wy = output.rect.y as f32 + y as f32 + 0.5 + origin.y as f32;
-                let local = sigma * field.strength(wx, wy);
-                if local < sharp_end {
-                    let weight = ((local - sharp_start) / (sharp_end - sharp_start)).max(0.);
-                    let index = y * w + x;
-                    output.pixels[index] = Pixel(lerp4(
-                        original.pixels[index].0,
-                        output.pixels[index].0,
-                        weight,
-                    ));
-                }
-            }
-        }
     }
     if byte {
         output.quantize_rgba8();
@@ -704,19 +727,13 @@ fn apply_with_boxes(
     } else {
         (0., 0.)
     };
-    // Steep radial fields gather each pixel from the sharp source at that
-    // pixel's radius. A separable stack mixes neighboring radii and leaves
-    // an interior residual against the per-pixel Gaussian. Gentle radials
-    // already match that Gaussian, so they keep the stack. Eligibility uses
-    // only the ramp's intrinsic world slope so crops and tiles match full renders.
-    if uniform_sigma.is_none()
-        && !forced
-        && field.radial
-        && sigma * strongest >= 4.
-        && field.intrinsic_sigma_slope(sigma) > 0.35
-    {
+    // Native step controls interpolate stationary Gaussian plates in log
+    // radius. A prescribed mask changes the output kernel at the sample,
+    // not the radii of its neighboring input pixels.
+    if uniform_sigma.is_none() && !forced {
+        if sigma * strongest * optical_scale(clamp_edges) <= 0.75 { return Ok(source); }
         let original = source.try_clone()?;
-        return apply_radial_plates(
+        return apply_optical_plates(
             source,
             &original,
             origin,
@@ -724,8 +741,6 @@ fn apply_with_boxes(
             clamp_edges,
             byte,
             &field,
-            sharp_start,
-            sharp_end,
         );
     }
     let sharp = field
@@ -954,36 +969,7 @@ mod tests {
             four.2 <= three.2,
             "four-box max {four:?} must not exceed three-box {three:?}"
         );
-        // The shipped selection takes the fourth box at this radius.
-        let production = apply(
-            source,
-            &params,
-            Transform::default(),
-            Point::default(),
-            sigma,
-            true,
-            false,
-            false,
-        )
-        .unwrap();
-        let override_four = apply_with_boxes(
-            stripes(192, 144),
-            &params,
-            Transform::default(),
-            Point::default(),
-            sigma,
-            true,
-            false,
-            false,
-            Some(4),
-            None,
-            false,
-        )
-        .unwrap();
-        assert_eq!(
-            production.pixels, override_four.pixels,
-            "production must select four boxes"
-        );
+        assert_eq!(scheduled_boxes(&params, sigma), 4);
     }
 
     fn pixel_gap(
@@ -1061,7 +1047,7 @@ mod tests {
             &params,
             Transform::default(),
             Point::default(),
-            sigma,
+            sigma / std::f64::consts::SQRT_2,
             true,
             false,
             false,
@@ -1117,7 +1103,7 @@ mod tests {
             &wide_params,
             Transform::default(),
             Point::default(),
-            sigma,
+            sigma / std::f64::consts::SQRT_2,
             true,
             false,
             false,
@@ -1163,86 +1149,70 @@ mod tests {
     }
 
     #[test]
-    fn a_sharp_stop_does_not_keep_the_strong_end_on_three_boxes() {
-        let params = ramp("linear", 0., &[[0., 1.], [0.7, 1.], [1., 0.]]);
-        let sigma = 12.;
-        assert_eq!(
-            scheduled_boxes(&params, sigma),
-            4,
-            "the strong stop schedules the fourth box"
-        );
+    fn a_sharp_stop_does_not_change_the_strong_plateau() {
+        let varying = ramp("linear", 0., &[[0., 1.], [0.7, 1.], [1., 0.]]);
+        let constant = ramp("linear", 0., &[[0., 1.], [1., 1.]]);
         let source = stripes(192, 48);
-        let production = apply(
-            source.try_clone().unwrap(),
-            &params,
-            Transform::default(),
-            Point::default(),
-            sigma,
-            true,
-            false,
-            false,
-        )
-        .unwrap();
-        let four = apply_with_boxes(
-            source.try_clone().unwrap(),
-            &params,
-            Transform::default(),
-            Point::default(),
-            sigma,
-            true,
-            false,
-            false,
-            Some(4),
-            None,
-            false,
-        )
-        .unwrap();
-        let three = apply_with_boxes(
-            source,
-            &params,
-            Transform::default(),
-            Point::default(),
-            sigma,
-            true,
-            false,
-            false,
-            Some(3),
-            None,
-            false,
-        )
-        .unwrap();
-        // Strength stays 1 until x=134. Stay a full stack left of that edge
-        // so the plateau and its taps never see the sharp stop.
-        let reach = read_reach(&params, sigma).max(0) as usize;
-        let plateau_end = (0.7 * 192.) as usize;
-        assert!(
-            plateau_end > reach + 16,
-            "reach {reach} swallows the plateau"
-        );
-        let mut matched_four = true;
-        let mut differed_from_three = false;
+        let actual = apply(source.try_clone().unwrap(), &varying, Transform::default(), Point::default(),
+                           12., true, false, false).unwrap();
+        let full = apply(source.try_clone().unwrap(), &constant, Transform::default(), Point::default(),
+                         12., true, false, false).unwrap();
         for y in 0..48 {
-            for x in 8..(plateau_end - reach) {
-                let i = y * 192 + x;
-                if production.pixels[i] != four.pixels[i] {
-                    matched_four = false;
-                }
-                if production.pixels[i] != three.pixels[i] {
-                    differed_from_three = true;
-                }
+            for x in 0..130 {
+                assert_eq!(actual.at(x,y), full.at(x,y), "{x},{y}");
             }
         }
-        assert!(matched_four, "the strong plateau must use the fourth box");
-        assert!(
-            differed_from_three,
-            "three boxes still leave a kernel residual on that plateau"
-        );
-        let linear = ramp("linear", 0., &[[0., 0.], [1., 1.]]);
-        assert_eq!(
-            scheduled_boxes(&linear, sigma),
-            3,
-            "two-end linear ramps stay on three boxes"
-        );
+        assert_eq!(actual.at(191,24), source.at(191,24));
+    }
+
+    #[test]
+    fn native_step_uses_log_radius_and_preserves_the_stage_limit() {
+        let layers = plate_sigmas(4., false);
+        assert_eq!(layers, [0., 1.5, 3., 6.]);
+        let weights = plate_filter(6., false);
+        let sum = weights[2] + 2. * weights[3..].iter().sum::<f32>();
+        assert!((sum - 1.).abs() < 1e-6);
+        let high = plate_filter(512., true);
+        assert!(high[0] <= 512.);
+        assert_eq!(high[1], 8.);
+        assert!(plate_filter(513., true).is_empty());
+
+        // Sketch 2026.3.1 (234013), 384×192 black/white vertical step,
+        // constant strength one, layer radius 4. Positions are device pixels.
+        let mut step = Surface::new(Rect::new(0, 0, 384, 128)).unwrap();
+        for y in 0..128 {
+            for x in 0..384 {
+                let v = if x < 192 { 0. } else { 1. };
+                let i = step.rect.index(x,y).unwrap();
+                step.pixels[i] = Pixel([v,v,v,1.]);
+            }
+        }
+        let constant = ramp("linear", 0., &[[0., 1.], [1., 1.]]);
+        let result = apply(step, &constant, Transform::default(), Point::default(), 4.,
+                           false, false, false).unwrap();
+        for (x, expected) in [(177, 1), (179, 2), (181, 4), (183, 9), (185, 19),
+                              (187, 36), (189, 66), (191, 114)] {
+            let actual = (result.at(x, 64).0[0] * 255.).round() as i32;
+            assert!((actual - expected).abs() <= 8, "x={x}, {actual} vs {expected}");
+        }
+    }
+
+    #[test]
+    fn clipped_stop_span_moves_linear_and_radial_handles() {
+        for shape in ["linear", "radial"] {
+            let mut original = ramp(shape, 0.55, &[[0.2, 0.03], [0.5, 1.], [0.8, 0.35]]);
+            original.start = [32., 32.];
+            original.end = [132., 82.];
+            let mut canonical = ramp(shape, 0.55, &[[0., 0.03], [0.2, 0.03], [0.5, 1.], [0.8, 0.35], [1., 0.35]]);
+            canonical.start = [52., 42.];
+            canonical.end = [112., 72.];
+            let rect = Rect::new(0, 0, 192, 144);
+            let a = Field::new(&original, Transform::default(), rect).unwrap();
+            let b = Field::new(&canonical, Transform::default(), rect).unwrap();
+            for y in (0..144).step_by(7) {
+                for x in (0..192).step_by(9) { assert_eq!(a.strength(x as f32, y as f32), b.strength(x as f32, y as f32)); }
+            }
+        }
     }
 
     #[test]
@@ -1318,7 +1288,7 @@ mod tests {
         let mut uniform = effect.clone();
         uniform.gradient_blur = Some(linear);
         let uniform_sigma = uniform.sketch_backdrop_sigma(1.);
-        assert_eq!(uniform.backdrop_outset(1.), 3. * uniform_sigma + 3.);
+        assert_eq!(uniform.backdrop_outset(1.), 4. * 24. + 3.);
         assert_eq!(
             scheduled_boxes(uniform.gradient_blur.as_ref().unwrap(), uniform_sigma),
             3
@@ -1347,7 +1317,7 @@ mod tests {
         params.start = [91., 77.];
         params.end = [143., 77.];
         let sigma = 8.5;
-        let reach = read_reach(&params, sigma) + 3;
+        let reach = plate_read_reach(&params, sigma, false) + 3;
         let (sin, cos) = 19_f64.to_radians().sin_cos();
         let matrix = Transform([cos, sin, -sin, cos, 12., -6.]);
         let full = apply(
@@ -1361,17 +1331,15 @@ mod tests {
             true,
         )
         .unwrap();
+        let mut interior = false;
+        let mut source_edge = false;
         for crop in [
             Rect::new(43, 41, 41, 31),
             Rect::new(67, 53, 19, 23),
             Rect::new(83, 47, 53, 47),
         ] {
             let capture_rect = crop.expand(reach).intersect(full_source.rect);
-            assert_eq!(
-                capture_rect,
-                crop.expand(reach),
-                "test crop {crop:?} must have full halo {reach} inside {w}x{h}"
-            );
+            if capture_rect == crop.expand(reach) { interior = true; } else { source_edge = true; }
             let mut sub_source = Surface::new(capture_rect).unwrap();
             for y in capture_rect.y..capture_rect.bottom() {
                 for x in capture_rect.x..capture_rect.right() {
@@ -1396,6 +1364,7 @@ mod tests {
                 "crop {crop:?} diverged from full progressive radial render"
             );
         }
+        assert!(interior && source_edge, "exercise both an interior halo and the true source edge");
         let shift = [143i32, -89i32];
         let mut shifted_source = Surface::new(Rect::new(
             full_source.rect.x - shift[0],

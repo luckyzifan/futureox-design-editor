@@ -1073,6 +1073,8 @@ pub struct GpuNode {
     /// Local texel-center limits for a translucent rotated Sketch capture.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rotated_backdrop_bounds: Option<[f64; 4]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sketch_backdrop_base: Option<[f32; 4]>,
     /// Complete painter-dependency output demand, not merely the visible crop.
     /// Present only when the regional support certificate was adopted.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2470,6 +2472,14 @@ impl Compiler<'_> {
             let mut b = self.node_with_outline(child, matrix, source_region, geometric)?;
             if n.clip {
                 b = b.intersect(own);
+                // Apply this parent's backdrop after standalone child-fragment
+                // capture. A reused child can then pick up a new board color.
+                if let Some(compiled) = self.nodes.get_mut(child.as_str())
+                    && compiled.rotated_backdrop_bounds.is_some()
+                    && let Some(lens) = self.doc.nodes.get(child)
+                {
+                    compiled.sketch_backdrop_base = crate::sketch_progressive_blur::clipped_backdrop_base(self.doc, n, lens).map(|pixel| pixel.0);
+                }
             }
             rect = rect.union(b);
         }
@@ -2597,6 +2607,7 @@ impl Compiler<'_> {
                     crate::bounds::path_bounds(fill_path, matrix),
                     self.stages.as_ref().and_then(|s| s.backdrop_inputs.get(id)).copied().unwrap_or(extent),
                 ),
+                sketch_backdrop_base: None,
                 rotated_backdrop_bounds: n.backdrop_effect().and_then(|fx| {
                     crate::sketch_progressive_blur::RotatedBackdrop::for_node(self.doc, n, fx, matrix)
                         .map(crate::sketch_progressive_blur::RotatedBackdrop::limits)

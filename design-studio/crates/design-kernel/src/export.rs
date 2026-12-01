@@ -1755,6 +1755,31 @@ mod tests {
             assert_eq!(crop, image::imageops::crop_imm(&full, 144 * scale, 0, 48 * scale, 32 * scale).to_image());
         }
 
+        // Sketch 2026.3.1 preserves the board's own color under the optical
+        // edge. A board with no fill retains the revealed alpha tested above.
+        for color in ["#ffffff", "#ff0000"] {
+            let mut filled = doc.clone();
+            filled["nodes"]["frame"]["fills"] = json!([{"kind":"solid","color":color}]);
+            let mut colored = Engine::new();
+            colored.load_document(&filled.to_string()).unwrap();
+            for scale in [1u32, 2] {
+                let request = RegionRequest {
+                    page_id:"p".into(), bounds: ExportBounds {x:0.,y:0.,width:192.,height:144.},
+                    scale:f64::from(scale), node_ids:None, raster_profile:Some(RasterProfile::Analytic), color_output:None,
+                };
+                let original = image::load_from_memory(&engine.render_region_png(&request).unwrap()).unwrap().into_rgba8();
+                let result = image::load_from_memory(&colored.render_region_png(&request).unwrap()).unwrap().into_rgba8();
+                let point = original.get_pixel(161 * scale, 0).0;
+                let actual = result.get_pixel(161 * scale, 0).0;
+                assert_eq!(actual[3], 255);
+                for c in 0..3 {
+                    let base = if color == "#ffffff" || c == 0 { 255 } else { 0 };
+                    let expected = (u32::from(point[c]) * u32::from(point[3]) + base * (255-u32::from(point[3])) + 127) / 255;
+                    assert!(actual[c].abs_diff(expected as u8) <= 2, "{color} {scale}x: {point:?} -> {actual:?}");
+                }
+            }
+        }
+
         let mut doc = doc;
         let effect = &mut doc["nodes"]["lens"]["effects"][0];
         effect["radius"] = json!(0);

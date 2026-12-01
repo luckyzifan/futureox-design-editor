@@ -395,6 +395,17 @@ fn sketchBlurStop(index:u32)->vec2<f32>{
 }
 fn sketchBlurBox(p:vec2<f32>)->vec4<f32>{
  let a=u(9);let b=u(10);let settings=u(11);
+ if(u(12).y==4.){
+  let bounds=u(1);let axis=select(vec2<f32>(0.,1.),vec2<f32>(1.,0.),settings.y<0.5);
+  var sum=at(sourceA,p,bounds)*u(13).x;
+  for(var i=1u;i<=u32(u(13).y);i++){
+   var l=p-axis*f32(i);var r=p+axis*f32(i);
+   if(settings.z>0.5){l=clamp(l,bounds.xy+0.5,bounds.xy+bounds.zw-0.5);r=clamp(r,bounds.xy+0.5,bounds.xy+bounds.zw-0.5);}
+   let k=i-1u;let slot=select(48u+k,36u+k,k<8u);let w=u(slot/4u)[slot%4u];
+   sum+=(at(sourceA,l,bounds)+at(sourceA,r,bounds))*w;
+  }
+  return sum;
+ }
  let q=p+vec2<f32>(settings.w,u(12).x);
  let x=fmaRN(a.x,q.x,fmaRN(a.y,q.y,a.z));
  let y=fmaRN(b.x,q.x,fmaRN(b.y,q.y,b.z));
@@ -414,11 +425,12 @@ fn sketchBlurBox(p:vec2<f32>)->vec4<f32>{
   let keep=at(sourceA,p,u(1));
   let lo=u(13).x;let hi=u(13).y;
   if(u(12).y<2.5){
-   if(sigma>lo&&sigma<=hi+1e-4){
-    let t=select(clamp((sigma-lo)/(hi-lo),0.,1.),1.,hi<=lo);
-    return mix(at(sourceB,p,u(2)),at(sourceC,p,u(3)),t);
-   }
-   return keep;
+   if(sigma<=lo){return keep;}
+   let upper=at(sourceB,p,u(2));
+   if(sigma>=hi){return upper;}
+   let lower=select(hi*0.5,lo,lo>0.);
+   let t=clamp(log2(sigma/lower)/log2(hi/lower),0.,1.);
+   return mix(keep,upper,t);
   }
   if(sigma<hi){
    let w=max((sigma-lo)/(hi-lo),0.);
@@ -1564,7 +1576,7 @@ fn shade(p:vec2<f32>)->vec4<f32>{let mode=select(i32(u(4).x),COMPOSITOR_MODE,COM
   // Match CPU backdrop replacement's separate multiply/subtract rounding.
   // Texture displacement can make coverage > source alpha; contraction here
   // otherwise changes HDR float bits even when final display bytes agree.
-  if(mode==25){var opacity=u(4).z;if(u(4).w>0.5){opacity=mulRN(opacity,at(sourceC,p,u(3)).a);}let src=mulRN4(a,vec4<f32>(opacity));let dst=smp(sourceB,p,u(2));let coverage=mulRN(at(sourceD,p,u(47)).a,opacity);let extra=max(0.,addRN(coverage,-src.a));return addRN4(over(dst,src,i32(u(4).y)),-mulRN4(dst,vec4<f32>(extra)));}
+  if(mode==25){var opacity=u(4).z;if(u(4).w>0.5){opacity=mulRN(opacity,at(sourceC,p,u(3)).a);}let src=mulRN4(a,vec4<f32>(opacity));let dst=smp(sourceB,p,u(2));let coverage=mulRN(at(sourceD,p,u(47)).a,opacity);let extra=max(0.,addRN(coverage,-src.a));let value=addRN4(over(dst,src,i32(u(4).y)),-mulRN4(dst,vec4<f32>(extra)));if(dst.a==1.&&u(9).a==1.){return addRN4(value,mulRN4(u(9),vec4<f32>(extra)));}return value;}
   if(mode==22){let axis=select(vec2<f32>(0,1),vec2<f32>(1,0),u(9).y<0.5);return rationalBlur(p,axis);}
   if(mode==21){let q=(p-u(9).xy)/u(9).z-0.5;return (at(sourceA,q,u(1))+at(sourceA,q+vec2<f32>(1,0),u(1))+at(sourceA,q+vec2<f32>(0,1),u(1))+at(sourceA,q+vec2<f32>(1,1),u(1)))*0.25;}
   if(mode==27){return smp(sourceA,clamp(p,u(1).xy+0.5,u(1).xy+u(1).zw-0.5),u(1));}
@@ -1585,7 +1597,7 @@ fn shade(p:vec2<f32>)->vec4<f32>{let mode=select(i32(u(4).x),COMPOSITOR_MODE,COM
  if(mode==27){return round(smpBytes(sourceA,clamp(p,u(1).xy+0.5,u(1).xy+u(1).zw-0.5),u(1)))/255.;}
  if(mode==29){let dst=vec4<u32>(round(smp(sourceB,p,u(2))*255.));let src=vec4<u32>(round(a*255.));var opacity=u(4).z;if(u(4).w>0.5){opacity=opacity*at(sourceC,p,u(3)).a;}let weight=u32(round(clamp(opacity,0.,1.)*65535.));let denominator=16711425u;let numerator=dst*(denominator-src.a*weight)+src*(255u*weight);let q=numerator/vec4<u32>(denominator);let rem=numerator-q*denominator;return vec4<f32>(q+select(vec4<u32>(0),vec4<u32>(1),rem*2u>vec4<u32>(denominator)))/255.;}
  if(mode==28){let dst=smp(sourceB,p,u(2));if(any(p<u(1).xy)||any(p>=u(1).xy+u(1).zw)){return dst;}var opacity=u(4).z;if(u(4).w>0.5){opacity=opacity*at(sourceC,p,u(3)).a;}if(u(4).y>0.5){return round(round(dst*255.)*(1.-opacity)+round(a*255.)*opacity)/255.;}return dst*(1.-opacity)+a*opacity;}
- if(mode==25){var opacity=u(4).z;if(u(4).w>0.5){opacity=opacity*at(sourceC,p,u(3)).a;}let src=a*opacity;let dst=smp(sourceB,p,u(2));let coverage=at(sourceD,p,u(47)).a*opacity;return round(clamp(over(dst,src,i32(u(4).y))-dst*max(0.,coverage-src.a),vec4<f32>(0),vec4<f32>(1))*255.)/255.;}
+ if(mode==25){var opacity=u(4).z;if(u(4).w>0.5){opacity=opacity*at(sourceC,p,u(3)).a;}let src=a*opacity;let dst=smp(sourceB,p,u(2));let coverage=at(sourceD,p,u(47)).a*opacity;let extra=max(0.,coverage-src.a);let base=select(vec4<f32>(0),u(9),dst.a==1.&&u(9).a==1.);return round(clamp(over(dst,src,i32(u(4).y))-(dst-base)*extra,vec4<f32>(0),vec4<f32>(1))*255.)/255.;}
  if(BYTE_SURFACE&&mode==24){let q=(p-u(9).xy)/u(9).z-0.5;return figmaSpatialResolve(q);}
  if(mode==23){let total=round(at(sourceA,p,u(1))*255.)+round(at(sourceB,p,u(2))*255.)+round(at(sourceC,p,u(3))*255.)+round(at(sourceD,p,u(1))*255.);return floor((total+2.)*0.25)/255.;}
  if(mode==21){let q=(p-u(9).xy)/u(9).z-0.5;

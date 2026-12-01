@@ -873,7 +873,8 @@ impl Effect {
     }
     pub fn sketch_backdrop_sigma(&self, scale: f64) -> f64 {
         // Native uniform step exports at 1× and 2× need the wider Gaussian.
-        // The progressive operator retains its own calibrated strength.
+        // The progressive kernel retains its admitted units; its optical
+        // plate schedule converts these to the measured native filter radius.
         let uniform = self.radius * scale * std::f64::consts::SQRT_2;
         if self.sketch_ramp().is_some() { uniform * 0.75 } else { uniform }
     }
@@ -881,14 +882,11 @@ impl Effect {
     pub(crate) fn backdrop_outset(&self, scale: f64) -> f64 {
         if (self.sketch_backdrop || self.sketch_ramp().is_some()) && self.radius > 0. {
             let sigma = self.sketch_backdrop_sigma(scale);
-            // Uniform backdrops and two-end linear ramps keep the three-sigma
-            // pad. A radial or multi-stop ramp whose strong end uses four
-            // boxes reads past that pad; grow only that capture.
+            // The uniform filter keeps the three-sigma pad. A progressive
+            // mask must also cover the full footprint of its upper octave.
             let pad = 3. * sigma + if self.sketch_ramp().is_some() { 3. } else { 2. };
-            self.sketch_ramp().filter(|ramp| {
-                crate::sketch_progressive_blur::scheduled_boxes(ramp, sigma) == 4
-            }).map_or(pad, |ramp| {
-                pad.max(f64::from(crate::sketch_progressive_blur::read_reach(ramp, sigma)) + 3.)
+            self.sketch_ramp().map_or(pad, |ramp| {
+                pad.max(f64::from(crate::sketch_progressive_blur::plate_read_reach(ramp, sigma, true)) + 3.)
             })
         } else {
             (self.blur_radius() * 2. + self.material_halo()) * scale
@@ -1010,10 +1008,8 @@ impl Node {
             .map(|e| {
                 let base = if e.radius > 0. { 3. * e.radius * scale + 2. } else { 0. };
                 if e.kind == "gaussian-blur" {
-                    if let Some(ramp) = e.sketch_ramp().filter(|ramp| {
-                        crate::sketch_progressive_blur::scheduled_boxes(ramp, e.radius * scale) == 4
-                    }) {
-                        return base.max(f64::from(crate::sketch_progressive_blur::read_reach(ramp, e.radius * scale)) + 2.);
+                    if let Some(ramp) = e.sketch_ramp() {
+                        return base.max(f64::from(crate::sketch_progressive_blur::plate_read_reach(ramp, e.radius * scale, false)) + 2.);
                     }
                 }
                 base
