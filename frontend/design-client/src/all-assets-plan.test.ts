@@ -129,6 +129,14 @@ test('document scope includes another page and hidden or round-trip presets stay
   expect(allAssetPath('a/b', { format: 'pdf-vector', scale: 1, suffix: '' })).toBe('a_b.pdf')
 })
 
+test('export filenames preserve Unicode, replace reserved characters and retain the stem length limit', () => {
+  const png = { format: 'png', scale: 1, suffix: '' } as const
+  const controls = String.fromCharCode(...Array.from({ length: 32 }, (_, code) => code))
+  expect(allAssetPath('图标🌱' + controls + '\\/:*?"<>|' + '. ', png)).toBe('图标🌱' + '_'.repeat(41) + '.png')
+  expect(allAssetPath(' . ', png)).toBe('design.png')
+  expect(allAssetPath('图'.repeat(178) + '🌱末', png)).toBe('图'.repeat(178) + '🌱.png')
+})
+
 test('All Assets keeps the Sketch shortcut and the shared file-menu label', () => {
   const base = { key: 'e', shiftKey: true, altKey: false, repeat: false, isComposing: false, metaKey: false, ctrlKey: false }
   expect(matchesAllAssetsShortcut({ ...base, metaKey: true }, 'mac')).toBe(true)

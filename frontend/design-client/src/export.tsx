@@ -433,9 +433,7 @@ function targetName(doc: DesignDocument, target: ExportTarget) {
 }
 export function filename(name: string) {
   return (
-    Array.from(name, (character) => (character.charCodeAt(0) < 32 ? '_' : character))
-      .join('')
-      .replace(/[\\/:*?"<>|]/g, '_')
+    name.replace(/[\x00-\x1f\\/:*?"<>|]/g, '_')
       .replace(/[. ]+$/g, '')
       .slice(0, 180) || 'design'
   )

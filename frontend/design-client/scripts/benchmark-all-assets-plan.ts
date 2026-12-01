@@ -51,8 +51,11 @@ const fixtures = [
   { path: 'user-regression-20261109/117.sketch', tasks: 2 },
   { path: 'sketch-public-20261105/ui-design-kit/Emergency icons.sketch', tasks: 1, singlePresetControl: true },
 ]
+const requestedFile = process.argv.find(arg => arg.startsWith('--fixture='))?.slice('--fixture='.length)
+const selected = requestedFile === undefined ? fixtures : fixtures.filter(fixture => fixture.path.endsWith('/' + requestedFile))
+assert.ok(selected.length, 'Choose a fixture filename from the benchmark corpus')
 const results = []
-for (const { path, tasks, singlePresetControl } of fixtures) {
+for (const { path, tasks, singlePresetControl } of selected) {
   const bytes = readFileSync(new URL(`../../../testing/fixtures/${path}`, import.meta.url))
   const imported: DesignDocument = JSON.parse(import_sketch_json(bytes)).document
   if (singlePresetControl) {

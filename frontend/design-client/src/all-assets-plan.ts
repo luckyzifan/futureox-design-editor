@@ -1,7 +1,7 @@
 import { filename, mutablePageRasterExportBounds, rasterExportBounds } from './export'
 import { kernelExportPlan } from './kernel/picking'
 import { formatLayerExportStem, readSketchExportAffixMode, sliceExportTarget, type ExportAffixMode } from './export-metadata'
-import type { DesignDocument, DesignNode, ExportSetting } from './model'
+import type { DesignDocument, DesignNode, ExportSetting, Page } from './model'
 
 /** Sketch lists every exportable preset from File → Export → All Assets.
  * Figma exports each layer with its own export settings instead of one merged
@@ -72,9 +72,8 @@ function classify(doc: DesignDocument, pageId: string, node: DesignNode, setting
   }
 }
 
-function walkPage(doc: DesignDocument, pageId: string, pageName: string, revision: number, into: AllAssetTask[], selected?: ReadonlySet<string>) {
-  const page = doc.pages.find(item => item.id === pageId)
-  if (!page) return
+function walkPage(doc: DesignDocument, page: Page, revision: number, into: AllAssetTask[], selected?: ReadonlySet<string>) {
+  const { id: pageId, name: pageName } = page
   const readEditedBounds = mutablePageRasterExportBounds(doc, pageId)
   const visit = (id: string, hidden: boolean) => {
     const node = doc.nodes[id]
@@ -110,6 +109,6 @@ export function planAllAssets(doc: DesignDocument, input: {
   const tasks: AllAssetTask[] = []
   const pages = input.scope === 'document' ? doc.pages : doc.pages.filter(page => page.id === input.pageId)
   const selected = input.scope === 'selection' ? new Set(input.nodeIds) : undefined
-  for (const page of pages) walkPage(doc, page.id, page.name, input.revision, tasks, selected)
+  for (const page of pages) walkPage(doc, page, input.revision, tasks, selected)
   return { documentId: doc.id, revision: input.revision, scope: input.scope, pageId: input.pageId, tasks }
 }
