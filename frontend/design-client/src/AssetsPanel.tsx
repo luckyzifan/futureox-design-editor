@@ -130,11 +130,16 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
     currentMenu.trigger.focus({ preventScroll: true })
     void dispatchEditorCommand(editor, 'jump-to-node', { nodeId: currentMenu.id })
   }
-  const renderCard = (n: DesignNode) => (
+  const renderCard = (n: DesignNode, groupedPrefix?: string) => {
+    const shortName = groupedPrefix && n.name.startsWith(groupedPrefix)
+      ? n.name.slice(groupedPrefix.length).replace(/^[\s/=-]+/, '') || n.name
+      : n.name
+    return (
     <button
       className="component-asset has-preview"
       draggable
       key={n.id}
+      aria-label={n.name}
       aria-haspopup={uiMode === 'figma' ? 'menu' : undefined}
       onContextMenu={event => {
         if (uiMode !== 'figma') return
@@ -157,8 +162,8 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
     >
       <ComponentMiniPreview doc={doc} item={n} />
       <span className="component-asset-meta">
-        <strong title={n.name}>◇ {n.name}</strong>
-        <small>
+        <strong title={n.name}>◇ {shortName}</strong>
+        <small title={family(doc, n.id)?.name || tr('本地组件')}>
           {family(doc, n.id)?.name || tr('本地组件')}
           {Object.keys(n.component!.variants).length
             ? ` · ${Object.values(n.component!.variants).join(' / ')}`
@@ -166,7 +171,8 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
         </small>
       </span>
     </button>
-  )
+    )
+  }
   return (
     <div className="assets-panel">
       <div className="assets-search">
@@ -205,13 +211,13 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
             </button>
             {expanded && (
               <div className="component-set-variants">
-                {group.items.map(renderCard)}
+                {group.items.map(item => renderCard(item, group.key.startsWith('prefix:') ? group.name : undefined))}
               </div>
             )}
           </div>
         )
       })}
-      {singles.map(renderCard)}
+      {singles.map(item => renderCard(item))}
       {currentMenu && <ActionContextMenu point={currentMenu.point} returnFocus={currentMenu.trigger}
         label={tr('组件操作')} onClose={() => setMenu(null)}>
         <button type="button" role="menuitem" onClick={() => void place()}>{tr('插入实例')}</button>

@@ -13,11 +13,11 @@
   --workspace-selected: #e5f4ff;
   --workspace-selected-ink: #1e1e1e;
   --workspace-shadow: 0 10px 30px rgba(0, 0, 0, 0.12), 0 1px 3px rgba(0, 0, 0, 0.08);
-  --rail-heading: #ffffff;
+  --rail-heading: #f5f5f5;
   --rail-line: var(--workspace-border);
   --inspector-field: var(--workspace-field);
-  --chrome-surface: #ffffff;
-  --chrome-raised: #f5f5f5;
+  --chrome-surface: #f5f5f5;
+  --chrome-raised: #e8e8e8;
   --chrome-text: var(--workspace-text);
   --chrome-muted: var(--workspace-muted);
   --chrome-focus: #0d99ff;
@@ -26,10 +26,75 @@
   --chrome-line: var(--workspace-border);
 }
 .editor-shell[data-ui-mode="figma"] > .editor-header {
+  background: #f5f5f5;
+  border-bottom-color: var(--workspace-border);
   box-shadow: inset 0 -1px var(--workspace-border);
+  padding-inline: 8px;
+}
+.editor-shell[data-ui-mode="figma"] .editor-header .brand {
+  gap: 3px;
+  padding: 2px 5px;
+}
+.editor-shell[data-ui-mode="figma"] .editor-header .brand strong,
+.editor-shell[data-ui-mode="figma"] .editor-header .document-title > b,
+.editor-shell[data-ui-mode="figma"] .editor-header .draft-badge,
+.editor-shell[data-ui-mode="figma"] .editor-header .header-right .save-status:not(.error) .save-status-label,
+.editor-shell[data-ui-mode="figma"] .editor-header .header-right .app-settings-button > span {
+  display: none;
+}
+.editor-shell[data-ui-mode="figma"] .editor-header .header-right .save-status:not(.error) {
+  min-width: 24px;
+  padding-inline: 5px;
+  justify-content: center;
+}
+.editor-shell[data-ui-mode="figma"] .editor-header .header-right .app-settings-button {
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  padding: 0;
+  justify-content: center;
+}
+.editor-shell[data-ui-mode="figma"] .editor-header .workspace-tab.active {
+  background: #ffffff;
+  border-radius: 7px 7px 0 0;
+  box-shadow: inset 0 1px 0 var(--workspace-border), inset 1px 0 0 var(--workspace-border), inset -1px 0 0 var(--workspace-border);
+}
+.editor-shell[data-ui-mode="figma"] .editor-header .workspace-tab.active [role="tab"] {
+  color: var(--workspace-text);
+  box-shadow: none;
+  font-weight: 600;
+}
+.editor-shell[data-ui-mode="figma"] .editor-header .ui-mode-switch {
+  background: #eaeaea;
+  border-color: var(--workspace-border);
+}
+.editor-shell[data-ui-mode="figma"] .editor-header .ui-mode-switch > button[aria-pressed="true"] {
+  background: #ffffff;
+  color: var(--workspace-text);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+.editor-shell[data-ui-mode="figma"] .editor-header .header-right .locale-switch select {
+  padding-inline: 7px 22px;
+  background-color: #ffffff;
+  border-color: var(--workspace-border);
+  color: var(--workspace-text);
 }
 .editor-shell[data-ui-mode="figma"] :is(.adaptive-layers-shell, .properties-workspace) {
   background: var(--workspace-panel);
+}
+@media (min-width: 901px) {
+  .editor-shell[data-ui-mode="figma"]:not(.chrome-hide-layers, .chrome-hidden, .chrome-minimized) {
+    grid-template-columns: 54px max-content minmax(0, 1fr) var(--workspace-inspector-width);
+  }
+  .editor-shell[data-ui-mode="figma"].chrome-hide-inspector:not(.chrome-hide-layers, .chrome-hidden, .chrome-minimized) {
+    grid-template-columns: 54px max-content minmax(0, 1fr) 0;
+  }
+  .editor-shell[data-ui-mode="figma"]:not(.chrome-hide-layers, .chrome-hidden, .chrome-minimized) .workspace-rail {
+    width: 54px;
+    padding: 8px 2px;
+    background: #f5f5f5;
+    border-color: var(--workspace-border);
+  }
 }
 .editor-shell[data-ui-mode="figma"] .workspace-rail {
   background: #f5f5f5;
@@ -37,18 +102,37 @@
 }
 .editor-shell[data-ui-mode="figma"] .workspace-rail button {
   border-radius: 8px;
+  min-height: 38px;
+  padding: 4px 1px;
+  font-size: 9px;
+  letter-spacing: -0.01em;
+  line-height: 1.15;
+}
+.editor-shell[data-ui-mode="figma"] .workspace-rail button span,
+.editor-shell[data-ui-mode="figma"] .workspace-rail .design-agent-toggle span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+  font-size: 9px;
+  letter-spacing: -0.01em;
+  line-height: 1.15;
 }
 .editor-shell[data-ui-mode="figma"] .workspace-rail button[aria-pressed="true"] {
   color: var(--workspace-selected-ink);
   background: var(--workspace-selected);
-  box-shadow: inset 2px 0 var(--workspace-accent);
+  box-shadow: none;
 }
 .editor-shell[data-ui-mode="figma"] .layers-pages[hidden] { display: none; }
 .editor-shell[data-ui-mode="figma"] .layer-heading {
-  min-height: 38px;
-  padding: 5px 10px 5px 12px;
-  background: var(--rail-heading);
+  min-height: 34px;
+  padding: 4px 10px 4px 12px;
+  background: #ffffff;
   border-bottom: 1px solid var(--workspace-border);
+}
+.editor-shell[data-ui-mode="figma"] .layers-panel .pages-heading {
+  background: #ffffff;
+  min-height: 34px;
 }
 .editor-shell[data-ui-mode="figma"] .layer-heading h2 {
   flex: 1;
@@ -63,15 +147,46 @@
   padding: 0;
 }
 .editor-shell[data-ui-mode="figma"] .layers-document-title {
-  min-height: 40px;
-  padding-inline: 11px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 38px;
+  padding: 4px 8px 4px 12px;
+  background: #ffffff;
 }
 .editor-shell[data-ui-mode="figma"] .layers-document-title input {
-  font-weight: 660;
+  flex: 1;
+  min-width: 0;
+  font-weight: 650;
+  font-size: 12px;
+}
+.editor-shell[data-ui-mode="figma"] .layers-document-title .ui-collapse-toggle {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--workspace-muted);
+}
+.editor-shell[data-ui-mode="figma"] .layers-document-title .ui-collapse-toggle:hover {
+  background: var(--workspace-hover);
+  color: var(--workspace-text);
 }
 .editor-shell[data-ui-mode="figma"] .layer-row.selected {
   color: var(--workspace-selected-ink);
-  box-shadow: inset 2px 0 var(--workspace-accent);
+  box-shadow: none;
+  border-radius: 6px;
+}
+.editor-shell[data-ui-mode="figma"] .layer-row.selected > button:not(.disclosure):not(.always):not(:focus-visible) {
+  opacity: 0;
+}
+.editor-shell[data-ui-mode="figma"] .layer-row:hover > button:not(.disclosure) {
+  opacity: 1;
 }
 .editor-shell[data-ui-mode="figma"] .assets-panel {
   display: flex;
@@ -157,9 +272,17 @@
 .workspace-tool-list kbd { color: var(--workspace-muted); font: inherit; font-size: 10px; }
 
 .editor-shell[data-ui-mode="figma"] .figma-properties-actions {
-  height: 36px;
-  gap: 3px;
-  background: var(--rail-heading);
+  height: 38px;
+  gap: 4px;
+  padding-inline: 10px;
+  background: #ffffff;
+  border-bottom: 1px solid var(--workspace-border);
+}
+.editor-shell[data-ui-mode="figma"] .figma-properties-actions .figma-local-avatar {
+  margin-right: auto;
+  width: 24px;
+  height: 24px;
+  font-size: 11px;
 }
 .figma-properties-actions .presentation-options > button,
 .figma-properties-actions .prototype-preview-button {
@@ -180,8 +303,8 @@
   align-items: center;
   gap: 6px;
   height: 26px;
-  margin-left: 5px;
-  padding: 0 8px;
+  margin-left: 4px;
+  padding: 0 9px;
   border: 0;
   border-radius: 6px;
   background: var(--chrome-action);
@@ -192,29 +315,33 @@
 .figma-properties-actions .workspace-export:hover { background: var(--chrome-action-hover); }
 .figma-properties-actions .workspace-export svg:last-child { display: none; }
 .editor-shell[data-ui-mode="figma"] .properties-workspace .properties-tabs {
-  height: 38px;
+  height: 36px;
   gap: 4px;
-  padding-inline: 8px;
+  padding-inline: 10px;
   background: var(--workspace-panel);
 }
 .editor-shell[data-ui-mode="figma"] .properties-tab-buttons {
   display: flex;
-  gap: 1px;
+  gap: 2px;
   min-width: 0;
-  padding: 2px;
+  padding: 0;
   margin: 0;
-  border-radius: 7px;
-  background: var(--workspace-field);
+  border-radius: 6px;
+  background: transparent;
 }
 .editor-shell[data-ui-mode="figma"] .properties-tab-buttons > [role="tab"] {
-  height: 25px;
+  height: 26px;
   min-width: 0;
-  border-radius: 5px;
+  padding: 0 9px;
+  border-radius: 6px;
+  color: var(--workspace-muted);
+  font-weight: 500;
 }
 .editor-shell[data-ui-mode="figma"] .properties-tab-buttons > [aria-selected="true"] {
-  background: var(--workspace-panel);
-  color: var(--workspace-selected-ink);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+  background: var(--workspace-field);
+  color: var(--workspace-text);
+  font-weight: 600;
+  box-shadow: none;
 }
 .editor-shell[data-ui-mode="figma"] .properties-zoom details > summary {
   color: var(--workspace-text);
@@ -226,8 +353,9 @@
 }
 
 .editor-shell[data-ui-mode="figma"] .properties-content .property-selection-context {
-  min-height: 48px;
-  padding: 6px 11px;
+  min-height: 38px;
+  height: auto;
+  padding: 5px 11px;
   gap: 6px;
   background: var(--workspace-panel);
   border-color: var(--workspace-border);
@@ -238,17 +366,19 @@
   white-space: nowrap;
   text-overflow: ellipsis;
   margin: 0;
-  font-size: 13px;
-  font-weight: 660;
+  font-size: 12px;
+  font-weight: 650;
 }
 .property-selection-title > span { display: block; margin-top: 2px; color: var(--workspace-muted); font-size: 10px; }
 .property-context-actions { display: flex; align-items: center; gap: 2px; min-width: 0; }
-.editor-shell[data-ui-mode="figma"] .property-context-actions button {
+.editor-shell[data-ui-mode="figma"] .property-context-actions > button,
+.editor-shell[data-ui-mode="figma"] .property-context-actions .multi-boolean-popover > button {
   display: grid;
   place-items: center;
   padding: 0;
-  width: 25px;
-  height: 26px;
+  width: 24px;
+  height: 24px;
+  font-size: 12px;
 }
 .sketch-page-properties { display: contents; }
 .editor-shell[data-ui-mode="figma"] .inspector-scroll > section {
@@ -305,14 +435,54 @@
   margin: 4px 0;
   border-radius: 7px;
   border-color: var(--workspace-border);
-  background: var(--rail-heading);
+  background: #ffffff;
+}
+.editor-shell[data-ui-mode="figma"] .canvas-workspace .canvas-panel-toggle {
+  opacity: 0;
+  background: #ffffff;
+  color: var(--workspace-muted);
+  border-color: var(--workspace-border);
+  transition: opacity 0.14s ease;
+}
+.editor-shell[data-ui-mode="figma"] .canvas-workspace .canvas-panel-toggle:is(:hover, :focus-visible),
+.editor-shell[data-ui-mode="figma"].chrome-hide-layers .canvas-workspace .canvas-panel-toggle.left,
+.editor-shell[data-ui-mode="figma"].chrome-hide-inspector .canvas-workspace .canvas-panel-toggle.right {
+  opacity: 1;
+}
+.editor-shell[data-ui-mode="figma"] .canvas-workspace .kernel-status:not(.error) {
+  opacity: 0;
+  pointer-events: none;
+}
+.editor-shell[data-ui-mode="figma"] .figma-help-trigger {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  z-index: 35;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid var(--workspace-border);
+  border-radius: 50%;
+  background: #ffffff;
+  color: var(--workspace-text);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+  cursor: pointer;
+}
+.editor-shell[data-ui-mode="figma"] .figma-help-trigger:hover,
+.editor-shell[data-ui-mode="figma"] .figma-help-trigger[aria-pressed="true"] {
+  background: var(--workspace-selected);
+  border-color: rgba(13, 153, 255, 0.35);
 }
 .editor-shell[data-ui-mode="figma"] .figma-workspace-tools.floating-toolbar {
   flex-wrap: nowrap;
   justify-content: center;
-  height: auto;
-  gap: 5px;
-  border-radius: 12px;
+  min-height: 40px;
+  height: 40px;
+  padding: 4px 6px;
+  gap: 4px;
+  border-radius: 11px;
   background: #ffffff;
   border-color: var(--workspace-border);
   box-shadow: var(--workspace-shadow);
@@ -320,12 +490,42 @@
 .editor-shell[data-ui-mode="figma"] .figma-workspace-tools > .tool-group {
   flex-wrap: nowrap;
   justify-content: center;
+  align-items: center;
+  gap: 2px;
   min-width: 0;
   max-width: 100%;
 }
+.editor-shell[data-ui-mode="figma"] .canvas-workspace > .figma-workspace-tools
+  :is(.tool-group > button, .tool-popover > button:not(.tool-picker-arrow)) {
+  width: 30px;
+  height: 30px;
+  min-width: 30px;
+  min-height: 30px;
+  padding: 0;
+  border-radius: 7px;
+}
+.editor-shell[data-ui-mode="figma"] .canvas-workspace > .figma-workspace-tools .tool-popover > .tool-picker-arrow {
+  width: 11px;
+  min-width: 11px;
+  height: 30px;
+  min-height: 30px;
+  padding: 0;
+  border-radius: 5px;
+}
 .editor-shell[data-ui-mode="figma"] .canvas-workspace > .figma-workspace-tools .figma-toolbelt-mode {
+  height: 30px;
+  padding: 2px;
+  border-radius: 8px;
   background: var(--workspace-field);
   border-color: var(--workspace-border);
+}
+.editor-shell[data-ui-mode="figma"] .canvas-workspace > .figma-workspace-tools .figma-toolbelt-mode > button {
+  width: 28px;
+  height: 26px;
+  min-width: 28px;
+  min-height: 26px;
+  padding: 0;
+  border-radius: 6px;
 }
 .editor-shell[data-ui-mode="figma"] .canvas-workspace > .figma-workspace-tools
   :is(.tool-group > button, .tool-popover > button, .figma-toolbelt-mode > button):is(.active, [aria-pressed="true"], [aria-expanded="true"], [aria-checked="true"]) {
@@ -364,9 +564,9 @@
 
 .editor-shell[data-ui-mode="figma"] .paint-color-row[data-inline-solid] {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) minmax(53px, auto);
-  gap: 4px;
-  padding: 3px 5px 3px 7px;
+  grid-template-columns: auto minmax(54px, 1fr) 48px;
+  gap: 3px;
+  padding: 2px 4px 2px 6px;
   background: var(--workspace-field);
   border-color: var(--workspace-border);
 }
@@ -393,7 +593,7 @@
 .editor-shell[data-ui-mode="figma"] .paint-color-row[data-inline-solid] input[aria-invalid="true"] {
   border-color: #a12036;
 }
-.paint-inline-alpha { display: flex; align-items: center; max-width: 65px; padding-inline-start: 3px; border-inline-start: 1px solid var(--workspace-border); }
+.paint-inline-alpha { display: flex; align-items: center; max-width: 48px; padding-inline-start: 2px; border-inline-start: 1px solid var(--workspace-border); }
 .paint-inline-alpha input { text-align: right; }
 .paint-inline-alpha > span { color: var(--workspace-muted); padding-inline: 2px; }
 .editor-shell[data-ui-mode="figma"] .selection-color-count { font-variant-numeric: tabular-nums; color: var(--workspace-muted); }
@@ -490,9 +690,22 @@
   height: 100%;
   display: block;
 }
+.component-set-variants > .component-asset {
+  min-width: 0;
+  overflow: hidden;
+}
 .component-asset-meta {
   min-width: 0;
   flex: 1;
+  overflow: hidden;
+}
+.component-asset-meta strong,
+.component-asset-meta small {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* Inspector quick actions, 4-dot shared style picker & 2-axis padding toggle */
@@ -656,7 +869,8 @@
   flex-direction: column;
   gap: 1px;
 }
-.multi-boolean-menu button {
+.multi-boolean-menu button,
+.editor-shell[data-ui-mode="figma"] .properties-content .panel-tabs .multi-boolean-menu button {
   display: flex !important;
   align-items: center;
   justify-content: flex-start;
@@ -667,10 +881,340 @@
   border-radius: 5px;
   background: transparent;
   color: #ffffff;
-  font-size: 11px;
+  font-size: 11px !important;
+  font-weight: 500 !important;
+  line-height: 1.2 !important;
   text-align: left;
 }
-.multi-boolean-menu button:hover {
+.multi-boolean-menu button:hover,
+.editor-shell[data-ui-mode="figma"] .properties-content .panel-tabs .multi-boolean-menu button:hover {
   background: #0d99ff;
   color: #ffffff;
+}
+
+/* Figma UI3 compact Inspector layouts (Position, Appearance, Fill, Stroke, Effects, Auto Layout, Typography) */
+.editor-shell[data-ui-mode="figma"] .inspector .number-field > span {
+  flex: none;
+  max-width: 42px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.figma-constraints-disclosure {
+  margin-top: 5px;
+}
+.figma-constraints-disclosure > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  color: var(--workspace-muted);
+  font-size: 11px;
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+}
+.figma-constraints-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+.figma-constraints-disclosure > summary::before {
+  content: '⊞';
+  font-size: 12px;
+  line-height: 1;
+}
+.figma-constraints-disclosure > summary:hover,
+.figma-constraints-disclosure[open] > summary {
+  background: var(--workspace-field);
+  color: var(--workspace-text);
+}
+.figma-constraints-body {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+  margin-top: 6px;
+}
+.figma-constraints-body .constraint-box {
+  width: 68px;
+  height: 68px;
+  margin: 0;
+}
+.figma-constraints-selects {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.figma-constraints-selects select {
+  width: 100%;
+  min-width: 0;
+}
+
+.figma-appearance-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 26px;
+  gap: 5px;
+  align-items: center;
+}
+.figma-appearance-row .layer-opacity-field {
+  margin-bottom: 0;
+}
+.figma-appearance-row > button {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 28px;
+  padding: 0;
+  border-radius: 6px;
+}
+.figma-independent-corners {
+  margin-top: 5px;
+}
+.figma-appearance-more > summary,
+.figma-stroke-advanced > summary,
+.figma-autolayout-advanced > summary,
+.figma-type-advanced > summary,
+.figma-extra-layer-controls > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  color: var(--workspace-muted);
+  font-size: 11px;
+  cursor: pointer;
+  user-select: none;
+}
+.figma-appearance-more > summary:hover,
+.figma-stroke-advanced > summary:hover,
+.figma-autolayout-advanced > summary:hover,
+.figma-type-advanced > summary:hover,
+.figma-extra-layer-controls > summary:hover {
+  background: var(--workspace-field);
+  color: var(--workspace-text);
+}
+
+.figma-paint-item,
+.editor-shell[data-ui-mode="figma"] .inspector [data-property-section] .property-card.figma-paint-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px;
+  align-items: start;
+  padding: 2px 0;
+  margin: 2px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.figma-paint-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+  height: 29px;
+}
+.figma-paint-row-actions .mini-actions {
+  gap: 0;
+}
+.figma-paint-row-actions > button,
+.figma-paint-row-actions .mini-actions > button {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  min-width: 20px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--workspace-muted);
+}
+.figma-paint-row-actions > button:hover:not(:disabled),
+.figma-paint-row-actions .mini-actions > button:hover:not(:disabled) {
+  background: var(--workspace-hover);
+  color: var(--workspace-text);
+}
+.figma-stroke-block,
+.editor-shell[data-ui-mode="figma"] .inspector [data-property-section] .property-card.figma-stroke-block {
+  padding: 3px 0 5px;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.figma-stroke-block + .figma-stroke-block,
+.editor-shell[data-ui-mode="figma"] .inspector [data-property-section] .property-card.figma-stroke-block + .property-card.figma-stroke-block {
+  border-top: 1px solid var(--workspace-border);
+  margin-top: 4px;
+  padding-top: 6px;
+}
+.figma-stroke-primary-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 5px;
+  margin-top: 4px;
+  align-items: center;
+}
+.figma-stroke-primary-grid > select {
+  width: 100%;
+  min-width: 0;
+  height: 28px;
+}
+.figma-stroke-advanced-body {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 5px;
+  padding: 6px;
+  border: 1px solid var(--workspace-border);
+  border-radius: 7px;
+  background: var(--workspace-field);
+}
+
+.figma-effects-add-select {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 24px !important;
+  min-width: 24px !important;
+  height: 22px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 5px;
+  background: transparent !important;
+  color: var(--workspace-text);
+  font-size: 14px;
+  line-height: 22px;
+  text-align: center;
+  text-align-last: center;
+  cursor: pointer;
+}
+.figma-effects-add-select:hover:not(:disabled) {
+  background: var(--workspace-hover) !important;
+}
+
+.figma-sizing-modes {
+  margin-top: 5px;
+}
+.figma-sizing-mode-field {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  align-items: center;
+  gap: 4px;
+  padding-inline-start: 6px;
+  border: 1px solid var(--workspace-border);
+  border-radius: 6px;
+  background: var(--workspace-field);
+  min-height: 28px;
+}
+.figma-sizing-mode-field > span {
+  color: var(--workspace-muted);
+  font-size: 11px;
+}
+.figma-sizing-mode-field > select {
+  width: 100%;
+  min-width: 0;
+  border: 0 !important;
+  background: transparent !important;
+  padding-inline: 2px !important;
+  height: 26px;
+}
+.figma-autolayout-align-gap {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+  margin: 6px 0;
+}
+.editor-shell[data-ui-mode="figma"] .figma-autolayout-align-gap .align-pad {
+  margin: 0;
+  padding: 6px;
+  gap: 5px;
+  grid-template-columns: repeat(3, 14px);
+}
+.editor-shell[data-ui-mode="figma"] .figma-autolayout-align-gap .align-pad button {
+  width: 14px;
+  height: 14px;
+}
+.figma-autolayout-gaps {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.figma-typeface-row > button,
+.figma-typeface-row > select {
+  width: 100%;
+}
+.figma-type-weight-size {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 5px;
+  margin-top: 5px;
+  align-items: center;
+}
+.figma-type-weight-size > select {
+  width: 100%;
+  min-width: 0;
+  height: 28px;
+}
+.figma-type-metrics {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 0.85fr);
+  gap: 5px;
+  margin-top: 5px;
+  align-items: center;
+}
+.figma-line-height-cell {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.figma-line-height-cell > select {
+  flex: 0 0 58px;
+  min-width: 0;
+  height: 28px;
+  padding-inline: 4px;
+}
+.figma-line-height-cell > .number-field {
+  flex: 1;
+  min-width: 0;
+}
+.figma-type-align-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+.editor-shell[data-ui-mode="figma"] .figma-type-align-row .alignment-controls {
+  margin: 0;
+  flex: none;
+}
+.figma-type-align-row > select {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+}
+.editor-shell[data-ui-mode="figma"] .inspector [data-property-section="typography"] .text-editor textarea {
+  min-height: 30px;
+  height: 30px;
+  padding: 5px 7px;
+  font-size: 11px;
+  resize: vertical;
+}
+.figma-type-font-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+.editor-shell[data-ui-mode="figma"] .inspector-scroll > details.figma-extra-layer-controls {
+  padding: 6px 11px;
+  border-bottom: 1px solid var(--workspace-border);
+  background: var(--workspace-panel);
+}
+.editor-shell[data-ui-mode="figma"] .inspector-scroll > details.figma-extra-layer-controls > section {
+  padding: 8px 0 4px;
+  border-bottom: 0;
 }

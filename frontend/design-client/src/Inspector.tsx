@@ -912,7 +912,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           })
         }
       >
-        <Trash2 size={13} />
+        {!sketchStyles && uiMode === 'figma' ? <Minus size={14} /> : <Trash2 size={13} />}
       </button>
     </div>
   )
@@ -927,7 +927,18 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const nativeBlurSettings = (kind: Effect['kind']) =>
     uiMode === 'figma' ? kind === 'blur' || kind === 'background-blur' : isMotionZoomBlur(kind) || isSketchProgressiveBlur(kind)
   const activeComponent = uiMode === 'figma' && (n.component || n.componentSet || n.instance)
-  const extraLayerControls = <>
+  const extraLayerControls = uiMode === 'figma' ? <>
+    <VectorBrushPanel editor={editor} node={n} />
+    {(n.pathOffset !== undefined || s.tool === 'offset-path') &&
+      <NumberField historyLabel="路径偏移距离" diagnosticFamily={2} unit="number" label={tr('路径偏移距离')}
+        value={n.pathOffset || 0} min={-10000} max={10000} onChange={value => update(node => { node.pathOffset = value })} />}
+    <BoardPanel editor={editor} node={n} />
+    <details className="figma-extra-layer-controls" open={!!n.repeat || undefined}>
+      <summary>{locale === 'en' ? 'Repeat & component options' : '重复变换与组件选项'}</summary>
+      <RepeatPanel editor={editor} node={n} />
+      {!activeComponent && <ComponentPanel editor={editor} node={n} ids={ids} />}
+    </details>
+  </> : <>
     <VectorBrushPanel editor={editor} node={n} />
     {(n.pathOffset !== undefined || s.tool === 'offset-path') &&
       <NumberField historyLabel="路径偏移距离" diagnosticFamily={2} unit="number" label={tr('路径偏移距离')}
@@ -942,7 +953,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       {uiMode === 'sketch' && <div className="sketch-inspector-alignment"><AlignmentControls editor={editor} compact /></div>}
       <div className={uiMode === 'figma' ? 'panel-tabs property-selection-context' : 'panel-tabs'}>
         {uiMode === 'figma' ? <div className="property-selection-title">
-          <h2 title={n.name}>{n.name}</h2><span>{layerKind}</span>
+          <h2 title={`${n.name} (${layerKind})`}>{layerKind}</h2>
         </div> : <span>{layerKind}</span>}
         <div className="property-context-actions">
           {uiMode === 'figma' && <>
@@ -1009,29 +1020,69 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           {showConstraints && (uiMode === 'sketch' ? <SketchPinControls key={`${editor.sessionGeneration}:${n.id}`}
             editor={editor} node={n}
             disabled={s.busy || editor.interactionActive || !constraintParent || !canAutoPinChild(constraintParent, n)} />
-          : <div className="constraint-box" role="group" aria-label={tr("父画板尺寸约束")}>
-            {([
-              ['top', 'vertical', 'start', tr('顶部')],
-              ['left', 'horizontal', 'start', tr('左侧')],
-              ['right', 'horizontal', 'end', tr('右侧')],
-              ['bottom', 'vertical', 'end', tr('底部')],
-            ] as const).map(([edge, axis, anchor, label]) => {
-              const current = n.constraints?.[axis] || 'start'
-              return <button key={edge} type="button" className={`constraint-edge edge-${edge}`} aria-label={label}
-                aria-pressed={current === anchor || current === 'stretch'}
-                title={tr('按住 Shift 同时约束对边')}
-                onClick={event => update(node => {
-                  node.constraints = { horizontal: 'start', vertical: 'start', ...node.constraints, [axis]: nextConstraint(node.constraints?.[axis] || 'start', anchor, event.shiftKey) }
-                }, '修改约束')} />
-            })}
-            <button type="button" className="constraint-edge edge-center" aria-label={tr('居中')}
-              aria-pressed={(n.constraints?.horizontal || 'start') === 'center' && (n.constraints?.vertical || 'start') === 'center'}
-              onClick={() => update(node => {
-                node.constraints = { horizontal: 'center', vertical: 'center', ...node.constraints }
-                node.constraints.horizontal = 'center'
-                node.constraints.vertical = 'center'
-              }, '修改约束')} />
-          </div>)}
+          : (() => {
+            const hAnchor = n.constraints?.horizontal || 'start'
+            const vAnchor = n.constraints?.vertical || 'start'
+            const hText = tr({ start: '左侧', center: '居中', end: '右侧', stretch: '左右拉伸', scale: '比例缩放' }[hAnchor])
+            const vText = tr({ start: '顶部', center: '居中', end: '底部', stretch: '上下拉伸', scale: '比例缩放' }[vAnchor])
+            const nonDefault = hAnchor !== 'start' || vAnchor !== 'start'
+            return (
+              <details className="figma-constraints-disclosure" open={nonDefault || undefined}>
+                <summary className="figma-constraints-summary">
+                  <span>{tr('父画板尺寸约束')}</span>
+                  <span className="figma-constraints-badge">{hText} · {vText}</span>
+                </summary>
+                <div className="figma-constraints-body">
+                  <div className="constraint-box" role="group" aria-label={tr("父画板尺寸约束")}>
+                    {([
+                      ['top', 'vertical', 'start', tr('顶部')],
+                      ['left', 'horizontal', 'start', tr('左侧')],
+                      ['right', 'horizontal', 'end', tr('右侧')],
+                      ['bottom', 'vertical', 'end', tr('底部')],
+                    ] as const).map(([edge, axis, anchor, label]) => {
+                      const current = n.constraints?.[axis] || 'start'
+                      return <button key={edge} type="button" className={`constraint-edge edge-${edge}`} aria-label={label}
+                        aria-pressed={current === anchor || current === 'stretch'}
+                        title={tr('按住 Shift 同时约束对边')}
+                        onClick={event => update(node => {
+                          node.constraints = { horizontal: 'start', vertical: 'start', ...node.constraints, [axis]: nextConstraint(node.constraints?.[axis] || 'start', anchor, event.shiftKey) }
+                        }, '修改约束')} />
+                    })}
+                    <button type="button" className="constraint-edge edge-center" aria-label={tr('居中')}
+                      aria-pressed={(n.constraints?.horizontal || 'start') === 'center' && (n.constraints?.vertical || 'start') === 'center'}
+                      onClick={() => update(node => {
+                        node.constraints = { horizontal: 'center', vertical: 'center', ...node.constraints }
+                        node.constraints.horizontal = 'center'
+                        node.constraints.vertical = 'center'
+                      }, '修改约束')} />
+                  </div>
+                  <div className="figma-constraints-selects">
+                    {(['horizontal', 'vertical'] as const).map((axis, idx) => (
+                      <select
+                        key={axis}
+                        aria-label={tr(idx ? '垂直约束' : '水平约束')}
+                        value={n.constraints?.[axis] || 'start'}
+                        onChange={(e) => update(node => {
+                          node.constraints = {
+                            horizontal: 'start',
+                            vertical: 'start',
+                            ...node.constraints,
+                            [axis]: e.target.value as NonNullable<DesignNode['constraints']>['horizontal'],
+                          }
+                        }, '修改约束')}
+                      >
+                        <option value="start">{idx ? tr("顶部") : tr("左侧")}</option>
+                        <option value="center">{tr("居中")}</option>
+                        <option value="end">{idx ? tr("底部") : tr("右侧")}</option>
+                        <option value="stretch">{idx ? tr("上下拉伸") : tr("左右拉伸")}</option>
+                        <option value="scale">{tr("比例缩放")}</option>
+                      </select>
+                    ))}
+                  </div>
+                </div>
+              </details>
+            )
+          })())}
         </section>
         <section data-property-section="layout">
           <h3 className={uiMode === 'figma' ? 'layout-section-heading' : undefined}>
@@ -1074,55 +1125,111 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           <h3>{tr("外观")}</h3>
           {uiMode === 'figma' && <LayerVariableModes editor={editor} ids={ids} />}
           {uiMode === 'sketch' && ids.length === 1 && <SketchLayerStyle key={n.id} editor={editor} node={n} />}
-          <div className={uiMode === 'sketch' ? 'sketch-appearance-opacity' : 'layer-opacity-field'}>
-            <NumberField historyLabel="透明度 %" diagnosticFamily={10} unit="percent"
-              label={tr("透明度 %")}
-              sliderLabel={uiMode === 'sketch' ? '图层不透明度滑块' : undefined}
-              value={n.opacity * 100}
-              min={0}
-              max={100}
-              onChange={(v) =>
-                update((n) => {
-                  n.opacity = v / 100
-                })
-              }
-            />
-          </div>
-          <label className="labeled-select">{tr("混合模式")}<select
-              aria-label={tr("混合模式")}
-              value={n.blend}
-              onChange={(e) =>
-                update((n) => {
-                  n.blend = e.target.value as NodeBlend
-                })
-              }
-            >
-              <option value="pass-through">{blendModeLabel('pass-through', locale)}</option>
-              {blends.map((b) => (
-                <option key={b} value={b}>{blendModeLabel(b, locale)}</option>
-              ))}
-            </select>
-          </label>
-          {['rectangle', 'frame', 'section'].includes(n.kind) && (
-            <>
-              <CornerRadiusFields nodeId={n.id} radii={n.radii} tr={tr} update={update} unitDescription={styleDescription} unitScale={units.style} />
-              <NumberField historyLabel="圆角平滑 %" diagnosticFamily={2} unit="percent"
-                label={tr("圆角平滑 %")}
-                value={n.smoothing * 100}
+          {(() => {
+            const opacityControl = (
+              <NumberField historyLabel="透明度 %" diagnosticFamily={10} unit="percent"
+                label={tr("透明度 %")}
+                caption={uiMode === 'figma' ? '◐' : undefined}
+                sliderLabel={uiMode === 'sketch' ? '图层不透明度滑块' : undefined}
+                value={n.opacity * 100}
                 min={0}
                 max={100}
                 onChange={(v) =>
                   update((n) => {
-                    n.smoothing = v / 100
+                    n.opacity = v / 100
                   })
                 }
               />
+            )
+            const blendControl = (
+              <label className="labeled-select">{tr("混合模式")}<select
+                  aria-label={tr("混合模式")}
+                  value={n.blend}
+                  onChange={(e) =>
+                    update((n) => {
+                      n.blend = e.target.value as NodeBlend
+                    })
+                  }
+                >
+                  <option value="pass-through">{blendModeLabel('pass-through', locale)}</option>
+                  {blends.map((b) => (
+                    <option key={b} value={b}>{blendModeLabel(b, locale)}</option>
+                  ))}
+                </select>
+              </label>
+            )
+            const hasCorners = ['rectangle', 'frame', 'section'].includes(n.kind)
+            if (uiMode === 'figma' && hasCorners) {
+              const showMore = (n.blend !== 'pass-through' && n.blend !== 'normal') || n.smoothing > 0
+              return <>
+                <CornerRadiusFields nodeId={n.id} radii={n.radii} tr={tr} update={update} unitDescription={styleDescription} unitScale={units.style} leadingField={opacityControl} />
+                <details className="layout-options figma-appearance-more" open={showMore || undefined}>
+                  <summary>{locale === 'en' ? 'Blend & corner smoothing' : '混合模式与圆角平滑'}</summary>
+                  {blendControl}
+                  <NumberField historyLabel="圆角平滑 %" diagnosticFamily={2} unit="percent"
+                    label={tr("圆角平滑 %")}
+                    caption={locale === 'en' ? 'Smooth' : '平滑'}
+                    value={n.smoothing * 100}
+                    min={0}
+                    max={100}
+                    onChange={(v) =>
+                      update((n) => {
+                        n.smoothing = v / 100
+                      })
+                    }
+                  />
+                </details>
+              </>
+            }
+            if (uiMode === 'figma') {
+              return <>
+                <div className="field-grid figma-appearance-pair">
+                  {opacityControl}
+                  <select
+                    aria-label={tr("混合模式")}
+                    value={n.blend}
+                    onChange={(e) =>
+                      update((n) => {
+                        n.blend = e.target.value as NodeBlend
+                      })
+                    }
+                  >
+                    <option value="pass-through">{blendModeLabel('pass-through', locale)}</option>
+                    {blends.map((b) => (
+                      <option key={b} value={b}>{blendModeLabel(b, locale)}</option>
+                    ))}
+                  </select>
+                </div>
+                {n.kind === 'vector' && n.vectorGeometry?.cornerSource &&
+                  <VectorCornerFields key={n.id} geometry={n.vectorGeometry} styleScale={units.style}
+                    styleDescription={styleDescription} update={update}/>}
+              </>
+            }
+            return <>
+              <div className="sketch-appearance-opacity">{opacityControl}</div>
+              {blendControl}
+              {hasCorners && (
+                <>
+                  <CornerRadiusFields nodeId={n.id} radii={n.radii} tr={tr} update={update} unitDescription={styleDescription} unitScale={units.style} />
+                  <NumberField historyLabel="圆角平滑 %" diagnosticFamily={2} unit="percent"
+                    label={tr("圆角平滑 %")}
+                    value={n.smoothing * 100}
+                    min={0}
+                    max={100}
+                    onChange={(v) =>
+                      update((n) => {
+                        n.smoothing = v / 100
+                      })
+                    }
+                  />
+                </>
+              )}
+              {n.kind === 'vector' && n.vectorGeometry?.cornerSource &&
+                <VectorCornerFields key={n.id} geometry={n.vectorGeometry} styleScale={units.style}
+                  styleDescription={styleDescription} update={update}/>}
+              {primitiveCount}{primitiveRatio}
             </>
-          )}
-          {n.kind === 'vector' && n.vectorGeometry?.cornerSource &&
-            <VectorCornerFields key={n.id} geometry={n.vectorGeometry} styleScale={units.style}
-              styleDescription={styleDescription} update={update}/>}
-          {uiMode === 'sketch' && <>{primitiveCount}{primitiveRatio}</>}
+          })()}
         </section>}
         {n.kind === 'text' && (
             <section data-property-section="typography">
@@ -1134,18 +1241,30 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 <TextInput key={`${editor.sessionGeneration}:${n.id}`} node={n} editor={editor} />
               </PropertyVariableSlot> : <TextInput key={`${editor.sessionGeneration}:${n.id}`} node={n} editor={editor} />}
               {n.textPath&&<><NumberField historyLabel="沿路径偏移" diagnosticFamily={2} unit="number" label={tr("沿路径偏移")} value={n.textPath.offset} onChange={v=>update(n=>{n.textPath!.offset=v})}/><NumberField historyLabel="路径基线偏移" diagnosticFamily={2} unit="number" label={tr("路径基线偏移")} value={n.textPath.normal} onChange={v=>update(n=>{n.textPath!.normal=v})}/><label><input type="checkbox" checked={n.textPath.reverse} onChange={e=>update(n=>{n.textPath!.reverse=e.target.checked})}/>{tr("反向路径")}</label></>}
-              <TextStylePanel editor={editor} node={n} ids={ids} />
-              <UnitNumberField unitDescription={styleDescription} historyLabel="字号" diagnosticFamily={2} unit="length" unitScale={units.style}
-                label={tr("字号")}
-                value={n.fontSize}
-                min={1}
-                max={1024}
-                onChange={(v) =>
-                  update((n) => {
-                    setWholeTextFontSize(n, v)
-                  })
-                }
-              />
+              {(() => {
+                const fontSizeControl = (
+                  <UnitNumberField unitDescription={styleDescription} historyLabel="字号" diagnosticFamily={2} unit="length" unitScale={units.style}
+                    label={tr("字号")}
+                    caption={uiMode === 'figma' ? (locale === 'en' ? 'Sz' : '字号') : undefined}
+                    value={n.fontSize}
+                    min={1}
+                    max={1024}
+                    onChange={(v) =>
+                      update((n) => {
+                        setWholeTextFontSize(n, v)
+                      })
+                    }
+                  />
+                )
+                return uiMode === 'figma' ? (
+                  <TextStylePanel editor={editor} node={n} ids={ids} fontSizeField={fontSizeControl} />
+                ) : (
+                  <>
+                    <TextStylePanel editor={editor} node={n} ids={ids} />
+                    {fontSizeControl}
+                  </>
+                )
+              })()}
             </section>
         )}
         {n.mask && (
@@ -1203,7 +1322,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           }, '添加填充'))}</span></h3>
           {uiMode === 'figma' && <FigmaLinkedStyleBadge editor={editor} node={n} field="fills" />}
           {n.fills.map((p, i) => (
-            <StylePropertyRow key={p.id} sketch={sketchStyles} label={`${tr('填充')}${i + 1}`}
+            <StylePropertyRow key={p.id} sketch={sketchStyles} figmaFlat={uiMode === 'figma'} label={`${tr('填充')}${i + 1}`}
               check={sketchStyles && visibilityCheckbox('fills', i)} actions={listControls('fills', i, true)}>
               <PaintEditor
                 maxImagePixels={s.doc.colorManagement ? 8_388_608 : 16_777_216}
@@ -1221,55 +1340,48 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               />
             </StylePropertyRow>
           ))}
-          {!n.fills.length && <p className="muted">{tr("无填充")}</p>}
+          {!n.fills.length && uiMode !== 'figma' && <p className="muted">{tr("无填充")}</p>}
         </section>}
         <section data-property-section="stroke">
           <h3>{tr("描边")}<span className="inspector-heading-actions">{uiMode === 'figma' && <FigmaSharedStylePicker editor={editor} node={n} field="strokes" />}{stackButton('strokes', () => update(node => {
             if (node.strokes.length < 16) node.strokes.push(stroke())
           }, '添加描边'))}</span></h3>
           {uiMode === 'figma' && <FigmaLinkedStyleBadge editor={editor} node={n} field="strokes" />}
-          {n.strokes.map((st, i) => (
-            <StylePropertyRow key={st.id} sketch={sketchStyles} label={`${tr('描边')}${i + 1}`}
-              check={sketchStyles && visibilityCheckbox('strokes', i)} actions={listControls('strokes', i, true)}>
-              <PaintEditor
-                channel="stroke"
-                maxImagePixels={s.doc.colorManagement ? 8_388_608 : 16_777_216}
-                value={st.paint}
-                target={st.paint.kind === 'solid' ? { kind: 'solid-stroke', nodeId: n.id, strokeId: st.id, strokeIndex: i } : undefined}
-                onChange={(p) =>
+          {n.strokes.map((st, i) => {
+            const weightField = (
+              <UnitNumberField unitDescription={styleDescription} historyLabel="粗细" diagnosticFamily={2} unit="number" unitScale={units.style}
+                label={tr("粗细")}
+                caption={uiMode === 'figma' ? '≡' : undefined}
+                value={st.width}
+                min={0}
+                max={10000}
+                onChange={(v) =>
                   update((n) => {
-                    if (n.strokes[i]) n.strokes[i].paint = p
+                    if (n.strokes[i]) {
+                      n.strokes[i].width = v
+                      if (i === 0) syncSingleSideStrokeWeight(n, v)
+                    }
                   })
                 }
               />
+            )
+            const alignSelect = (
+              <select
+                aria-label={tr("描边位置")}
+                value={st.align}
+                onChange={(e) =>
+                  update((n) => {
+                    if (n.strokes[i]) n.strokes[i].align = e.target.value as Stroke['align']
+                  })
+                }
+              >
+                <option value="center">{tr("居中")}</option>
+                <option value="inside">{tr("内部")}</option>
+                <option value="outside">{tr("外部")}</option>
+              </select>
+            )
+            const advancedStrokeBody = <>
               <div className="field-grid">
-                <UnitNumberField unitDescription={styleDescription} historyLabel="粗细" diagnosticFamily={2} unit="number" unitScale={units.style}
-                  label={tr("粗细")}
-                  value={st.width}
-                  min={0}
-                  max={10000}
-                  onChange={(v) =>
-                    update((n) => {
-                      if (n.strokes[i]) {
-                        n.strokes[i].width = v
-                        if (i === 0) syncSingleSideStrokeWeight(n, v)
-                      }
-                    })
-                  }
-                />
-                <select
-                  aria-label={tr("描边位置")}
-                  value={st.align}
-                  onChange={(e) =>
-                    update((n) => {
-                      if (n.strokes[i]) n.strokes[i].align = e.target.value as Stroke['align']
-                    })
-                  }
-                >
-                  <option value="center">{tr("居中")}</option>
-                  <option value="inside">{tr("内部")}</option>
-                  <option value="outside">{tr("外部")}</option>
-                </select>
                 <select
                   aria-label={tr("端点")}
                   value={st.cap}
@@ -1297,24 +1409,27 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                   <option value="bevel">{tr("斜角")}</option>
                 </select>
                 {st.join === 'miter' && (
-                  <DraftInput
-                    aria-label={locale === 'en' ? 'Miter limit' : '尖角限制'}
-                    placeholder={locale === 'en' ? 'Miter limit' : '尖角限制'}
-                    inputMode="decimal"
-                    value={String(st.miterLimit ?? 4)}
-                    validate={raw => {
-                      const trimmed = raw.trim()
-                      const num = Number(trimmed)
-                      return trimmed !== '' && Number.isFinite(num) && num >= 1 && num <= 1000
-                    }}
-                    onCommit={raw => update(node => {
-                      const num = Number(raw.trim())
-                      if (node.strokes[i] && Number.isFinite(num) && num >= 1 && num <= 1000) {
-                        if (num === 4) delete node.strokes[i].miterLimit
-                        else node.strokes[i].miterLimit = num
-                      }
-                    }, '修改尖角限制')}
-                  />
+                  <label className="number-field">
+                    <span className="number-scrub" aria-hidden="true">{locale === 'en' ? 'Miter' : '尖角'}</span>
+                    <DraftInput
+                      aria-label={locale === 'en' ? 'Miter limit' : '尖角限制'}
+                      placeholder={locale === 'en' ? 'Miter limit' : '尖角限制'}
+                      inputMode="decimal"
+                      value={String(st.miterLimit ?? 4)}
+                      validate={raw => {
+                        const trimmed = raw.trim()
+                        const num = Number(trimmed)
+                        return trimmed !== '' && Number.isFinite(num) && num >= 1 && num <= 1000
+                      }}
+                      onCommit={raw => update(node => {
+                        const num = Number(raw.trim())
+                        if (node.strokes[i] && Number.isFinite(num) && num >= 1 && num <= 1000) {
+                          if (num === 4) delete node.strokes[i].miterLimit
+                          else node.strokes[i].miterLimit = num
+                        }
+                      }, '修改尖角限制')}
+                    />
+                  </label>
                 )}
               </div>
               {['line', 'vector'].includes(n.kind) && <div className="field-grid">
@@ -1338,6 +1453,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               <StrokeProfilePanel n={n} index={i} editor={editor} update={update} />
               <UnitNumberField unitDescription={styleDescription} historyLabel="虚线偏移" diagnosticFamily={2} unit="number" unitScale={units.style}
                 label={tr("虚线偏移")}
+                caption={uiMode === 'figma' ? (locale === 'en' ? 'Offset' : '偏移') : undefined}
                 value={st.dashOffset || 0}
                 min={-1e7}
                 max={1e7}
@@ -1347,8 +1463,58 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                   })
                 }
               />
-            </StylePropertyRow>
-          ))}
+            </>
+            if (uiMode === 'figma') {
+              const hasAdvancedStroke = st.join === 'miter' || !!(st.dash && st.dash.length) || !!(st.widthProfile && st.widthProfile.length) || !!n.strokeWeights
+              return (
+                <div key={st.id} className="property-card figma-stroke-block">
+                  <div className="figma-paint-item">
+                    <PaintEditor
+                      channel="stroke"
+                      maxImagePixels={s.doc.colorManagement ? 8_388_608 : 16_777_216}
+                      value={st.paint}
+                      target={st.paint.kind === 'solid' ? { kind: 'solid-stroke', nodeId: n.id, strokeId: st.id, strokeIndex: i } : undefined}
+                      onChange={(p) =>
+                        update((n) => {
+                          if (n.strokes[i]) n.strokes[i].paint = p
+                        })
+                      }
+                    />
+                    <div className="figma-paint-row-actions">{listControls('strokes', i, true)}</div>
+                  </div>
+                  <div className="field-grid figma-stroke-primary-grid">
+                    {alignSelect}
+                    {weightField}
+                  </div>
+                  <details className="layout-options figma-stroke-advanced" open={hasAdvancedStroke || undefined}>
+                    <summary>{locale === 'en' ? 'Advanced stroke' : '高级描边选项'}</summary>
+                    {advancedStrokeBody}
+                  </details>
+                </div>
+              )
+            }
+            return (
+              <StylePropertyRow key={st.id} sketch={sketchStyles} label={`${tr('描边')}${i + 1}`}
+                check={sketchStyles && visibilityCheckbox('strokes', i)} actions={listControls('strokes', i, true)}>
+                <PaintEditor
+                  channel="stroke"
+                  maxImagePixels={s.doc.colorManagement ? 8_388_608 : 16_777_216}
+                  value={st.paint}
+                  target={st.paint.kind === 'solid' ? { kind: 'solid-stroke', nodeId: n.id, strokeId: st.id, strokeIndex: i } : undefined}
+                  onChange={(p) =>
+                    update((n) => {
+                      if (n.strokes[i]) n.strokes[i].paint = p
+                    })
+                  }
+                />
+                <div className="field-grid">
+                  {weightField}
+                  {alignSelect}
+                </div>
+                {advancedStrokeBody}
+              </StylePropertyRow>
+            )
+          })}
         </section>
         {(sketchStyles as boolean) ? <SketchStyleSections editor={editor} node={n} doc={s.doc} update={update}
           removeStacks={removeStacks} units={units} styleDescription={styleDescription}
@@ -1356,8 +1522,10 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           onEditBlur={onEditBlur} blurReadout={blurReadout} backdropFillNotice={backdropFillNotice}
           glassToOpen={glassToOpen} setGlassToOpen={setGlassToOpen}
           blurToOpen={blurToOpen} setBlurToOpen={setBlurToOpen} /> : <section data-property-section="effects">
-          <h3>{tr("效果")}{removeStacks ? stackButton('effects') : <select
+          <h3>{tr("效果")}<span className="inspector-heading-actions">{uiMode === 'figma' && <FigmaSharedStylePicker editor={editor} node={n} field="effects" />}{removeStacks ? stackButton('effects') : <select
+              className={uiMode === 'figma' ? 'figma-effects-add-select' : undefined}
               aria-label={tr("添加效果")}
+              title={tr("添加效果")}
               value=""
               onChange={(e) => {
                 const choice = e.currentTarget.value
@@ -1380,7 +1548,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 else if (nativeBlurSettings(kind)) setBlurToOpen(added.id)
               }}
             >
-              <option value="">{tr("＋ 添加")}</option>
+              <option value="">{uiMode === 'figma' ? '＋' : tr("＋ 添加")}</option>
               {(Object.keys(effects) as Effect['kind'][]).filter(kind =>
                 uiMode !== 'sketch' || kind !== 'blur' && kind !== 'zoom-blur').map(kind => (
                 <option key={kind} value={kind} disabled={uiMode === 'sketch' && !canAddSketchEffect(kind, n.effects)}>
@@ -1392,8 +1560,9 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 <option value="pose" disabled={!!n.spatial?.pose || ['slice', 'section'].includes(n.kind)}>{locale === 'en' ? '3D transform' : '3D 变换'}</option>
                 <option value="perspective" disabled={!!n.spatial?.perspective || n.kind !== 'frame' || !!n.graphic}>{locale === 'en' ? 'Perspective' : '透视'}</option>
               </>}
-            </select>}
+            </select>}</span>
           </h3>
+          {uiMode === 'figma' && <FigmaLinkedStyleBadge editor={editor} node={n} field="effects" />}
           {n.effects.map((fx, i) => nativeBlurSettings(fx.kind) || usesSketchRamp(fx) ?
             <BlurEffectPanel key={`${uiMode}:${fx.id}`} effect={fx} layer={n}
               label={uiMode === 'sketch' && isMotionZoomBlur(fx.kind) ? '运动和缩放模糊' :
@@ -1470,6 +1639,14 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                                 : '纹理幅度',
                         }[key])
                       }
+                      caption={uiMode === 'figma' ? ({
+                        radius: locale === 'en' ? 'Blur' : '模糊',
+                        x: 'X',
+                        y: 'Y',
+                        spread: locale === 'en' ? 'Sprd' : '扩展',
+                        opacity: '◐',
+                        amount: locale === 'en' ? 'Amt' : '强度',
+                      }[key]) : undefined}
                       value={key === 'opacity' ? fx[key] * 100 : fx[key]}
                       min={key === 'x' || key === 'y' || key === 'spread' ? -1000 : 0}
                       max={key === 'opacity' ? 100 : 1000}
@@ -1573,12 +1750,6 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 />
               )}
             </StylePropertyRow>
-          )}
-          {uiMode === 'figma' && (
-            <div className="effects-shared-style-slot">
-              <span className="muted">{locale === 'en' ? 'Effect style' : '效果共享样式'}</span>
-              <FigmaSharedStylePicker editor={editor} node={n} field="effects" inlineBadge />
-            </div>
           )}
           {uiMode === 'sketch' && !n.effects.length && !n.spatial && <p className="muted">{tr("用光影和质感表达层次")}</p>}
         </section>}

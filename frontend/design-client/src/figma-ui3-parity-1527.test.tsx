@@ -476,3 +476,134 @@ test('Figma Desktop menu commands execute text styling, view toggles, lock/visib
     editor.dispose()
   }
 })
+
+test('Figma UI3 compact Inspector eliminates duplicate constraints, flattens Fill/Stroke rows, and fixes multi-boolean font size', async () => {
+  const doc = blank('UI3 compaction')
+  const parent = node('frame', 0, 0, 360, 240)
+  const child = node('rectangle', 24, 24, 120, 64)
+  child.fills = [paint('#0d99ff')]
+  child.strokes = [stroke('#1e1e1e', 2)]
+  const sibling = node('ellipse', 180, 24, 80, 64)
+  sibling.opacity = 0.5
+  parent.children = [child.id, sibling.id]
+  for (const item of [parent, child, sibling]) doc.nodes[item.id] = item
+  doc.pages[0].children = [parent.id]
+  const editor = new Editor(doc)
+  try {
+    editor.select([child.id])
+    await act(async () => {
+      root.render(
+        <div className="editor-shell" data-ui-mode="figma">
+          <div className="properties-workspace">
+            <div className="properties-content">
+              <PendingEditContext.Provider value={editor}><Inspector editor={editor} /></PendingEditContext.Provider>
+            </div>
+          </div>
+        </div>,
+      )
+    })
+    // Single-line kind header in Figma mode.
+    expect(mount.querySelector('.property-selection-title h2')?.textContent).toBe('矩形')
+    expect(mount.querySelector('.property-selection-title > span')).toBeNull()
+
+    // Collapsible constraints disclosure in Position, and NO duplicate constraints select in LayoutPanel.
+    expect(mount.querySelector('details.figma-constraints-disclosure')).not.toBeNull()
+    expect(mount.querySelectorAll('select[aria-label="水平约束"]')).toHaveLength(1)
+    expect(mount.querySelectorAll('select[aria-label="垂直约束"]')).toHaveLength(1)
+
+    // 1-row Appearance with Opacity + Corner radius side-by-side.
+    const appearanceRow = mount.querySelector('.figma-appearance-row')!
+    expect(appearanceRow).not.toBeNull()
+    expect(appearanceRow.querySelector('input[aria-label="透明度 %"]')).not.toBeNull()
+    expect(appearanceRow.querySelector('input[aria-label="圆角"]')).not.toBeNull()
+
+    // Flat Fill & Stroke items (no .property-title header or card border).
+    const fillSection = mount.querySelector('[data-property-section="fill"]')!
+    const fillItem = fillSection.querySelector<HTMLElement>('.figma-paint-item')!
+    expect(fillItem).not.toBeNull()
+    expect(fillSection.querySelector('.property-title')).toBeNull()
+    expect(getComputedStyle(fillItem).borderTopWidth).toBe('0px')
+    expect(fillSection.textContent).not.toContain('填充1')
+
+    const strokeSection = mount.querySelector('[data-property-section="stroke"]')!
+    const strokeItem = strokeSection.querySelector<HTMLElement>('.figma-paint-item')!
+    expect(strokeItem).not.toBeNull()
+    expect(strokeSection.querySelector('.figma-stroke-primary-grid')).not.toBeNull()
+    expect(strokeSection.querySelector('details.figma-stroke-advanced')).not.toBeNull()
+    expect(strokeSection.querySelector('.property-title')).toBeNull()
+    expect(getComputedStyle(strokeItem).borderTopWidth).toBe('0px')
+
+    // Multi-selection boolean menu button keeps 11px font size instead of inheriting 20px from .panel-tabs button.
+    await act(async () => {
+      editor.select([child.id, sibling.id])
+    })
+    await act(async () => {
+      mount.querySelector<HTMLButtonElement>('[data-testid="figma-quick-boolean"]')!.click()
+    })
+    const menuBtn = mount.querySelector<HTMLButtonElement>('.multi-boolean-menu button')!
+    expect(getComputedStyle(menuBtn).fontSize).toBe('11px')
+  } finally {
+    editor.dispose()
+  }
+})
+
+test('AssetsPanel strips redundant Component Set prefix and Figma App wires sidebar collapse + ? shortcut button', async () => {
+  const doc = blank('Variant card labels')
+  const iconA = node('frame', 0, 0, 24, 24)
+  iconA.name = 'Button / Primary'
+  iconA.component = { properties: {}, variants: {} }
+  const iconB = node('frame', 40, 0, 24, 24)
+  iconB.name = 'Button / Secondary'
+  iconB.component = { properties: {}, variants: {} }
+  doc.nodes[iconA.id] = iconA
+  doc.nodes[iconB.id] = iconB
+  doc.pages[0].children = [iconA.id, iconB.id]
+  const editor = new Editor(doc)
+  try {
+    await act(async () => {
+      root.render(<PendingEditContext.Provider value={editor}><AssetsPanel editor={editor} /></PendingEditContext.Provider>)
+    })
+    const cards = [...mount.querySelectorAll<HTMLButtonElement>('.component-set-variants .component-asset')]
+    expect(cards).toHaveLength(2)
+    expect(cards[0].getAttribute('aria-label')).toBe('Button / Primary')
+    expect(cards[0].querySelector('strong')?.textContent).toBe('◇ Primary')
+    expect(cards[1].querySelector('strong')?.textContent).toBe('◇ Secondary')
+  } finally {
+    editor.dispose()
+  }
+
+  let sendNativeCommand: ((cmd: DesktopCommand) => void) | undefined
+  Object.defineProperty(window, 'coreDesktop', {
+    configurable: true,
+    value: {
+      version: 1,
+      renderPolicy: { cpuOnly: true },
+      onCommand: (cb: (cmd: DesktopCommand) => void) => { sendNativeCommand = cb; return () => {} },
+      onCloseRequested: () => () => {},
+      setDirty: async () => {},
+      readRecovery: async () => ({ status: 'cancelled' }),
+      writeRecovery: async () => ({ status: 'ok' }),
+      clearRecovery: async () => ({ status: 'ok' }),
+      saveDocument: async () => ({ status: 'cancelled' }),
+    } as unknown as DesktopBridge,
+  })
+  await act(async () => {
+    root.render(<App />)
+    for (let i = 0; i < 40; i++) await Promise.resolve()
+  })
+  const resume = [...document.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('继续编辑'))
+  if (resume) await act(async () => resume.click())
+
+  // Sidebar document title hosts the single UI collapse button, and PageList starts expanded in rail mode.
+  expect(document.querySelector('.layers-document-title .ui-collapse-toggle')).not.toBeNull()
+  expect(document.querySelector('.editor-header .document-title .ui-collapse-toggle')).toBeNull()
+  expect(document.querySelector('.layers-pages')?.getAttribute('data-pages-expanded')).toBe('true')
+
+  // Bottom-right ? button and native Help > Keyboard Shortcuts command toggle ShortcutReference.
+  const helpBtn = document.querySelector<HTMLButtonElement>('[data-testid="figma-help-trigger"]')!
+  expect(helpBtn).not.toBeNull()
+  await act(async () => helpBtn.click())
+  expect(document.querySelector('.shortcut-reference')).not.toBeNull()
+  await act(async () => sendNativeCommand?.('shortcut-reference'))
+  expect(document.querySelector('.shortcut-reference')).toBeNull()
+})

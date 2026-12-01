@@ -281,7 +281,7 @@ contextBridge.exposeInMainWorld(
           'auto-layout', 'remove-auto-layout', 'make-grid', 'toggle-pixel-grid', 'toggle-layout-grids', 'toggle-rulers', 'toggle-outlines', 'toggle-ui', 'tidy-up',
           'text-bold', 'text-italic', 'text-underline', 'text-strikethrough', 'text-align-left', 'text-align-center', 'text-align-right',
           'close-path', 'join-paths', 'reverse-order', 'rotate-copies', 'outline-stroke', 'convert-vector', 'boolean-add',
-          'boolean-union', 'boolean-subtract', 'boolean-intersect', 'boolean-exclude', 'next-page', 'previous-page', 'command-search',
+          'boolean-union', 'boolean-subtract', 'boolean-intersect', 'boolean-exclude', 'next-page', 'previous-page', 'command-search', 'shortcut-reference',
           'set-prototype-start', 'convert-to-hotspot', 'remove-prototype-links', 'preview-prototype'].includes(value),
       ),
   }),

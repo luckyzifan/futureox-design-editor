@@ -178,6 +178,7 @@ export function StrokeProfilePanel({
                     unit="length"
                     unitScale={unitScale}
                     label={trProp(labelKey)}
+                    caption={uiMode === 'figma' ? (['T', 'R', 'B', 'L'] as const)[sideIdx] : undefined}
                     value={n.strokeWeights![sideIdx]}
                     min={0}
                     max={10000}

@@ -20,8 +20,9 @@ export function useSketchStyleOptions(sketch: boolean) {
   return sketch && option
 }
 
-export function StylePropertyRow({ sketch, label, effect, check, actions, extra, children }: {
+export function StylePropertyRow({ sketch, figmaFlat, label, effect, check, actions, extra, children }: {
   sketch: boolean
+  figmaFlat?: boolean
   label: string
   effect?: boolean
   check: ReactNode
@@ -31,6 +32,14 @@ export function StylePropertyRow({ sketch, label, effect, check, actions, extra,
 }) {
   const [open, setOpen] = useState(true)
   const details = useId()
+  if (!sketch && figmaFlat) {
+    return (
+      <div className="property-card figma-paint-item" data-style-label={label}>
+        {children}
+        <div className="figma-paint-row-actions">{extra}{actions}</div>
+      </div>
+    )
+  }
   if (!sketch) return <div className="property-card">
     <div className="property-title">
       {effect ? <b>{label}</b> : <span>{label}</span>}

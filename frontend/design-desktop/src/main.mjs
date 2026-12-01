@@ -1483,9 +1483,76 @@ async function buildWindow() {
   const sketchMenu = interfaceMode === 'sketch' && process.platform === 'darwin'
   const figmaMenu = interfaceMode === 'figma'
   const alignAccelerator = (value) => process.platform === 'darwin' && sketchMenu ? value : undefined
+  const viewMenu = {
+    label: 'View',
+    submenu: [
+      ...(guiTest ? [{
+        label: 'Capture GUI test screenshot',
+        accelerator: 'CmdOrCtrl+Shift+9',
+        click: async () => {
+          const screenshot = path.join(app.getPath('userData'), 'desktop-gui-test.png')
+          try {
+            await writeFile(screenshot, (await window.webContents.capturePage()).toPNG())
+            console.log(`DESKTOP_GUI_SCREENSHOT ${screenshot}`)
+          } catch (error) {
+            console.error('Desktop GUI screenshot failed:', error)
+          }
+        },
+      }, { type: 'separator' }] : []),
+      ...(figmaMenu ? [
+        { label: 'Pixel Grid', accelerator: "Shift+'", registerAccelerator: false, click: () => sendCommand('toggle-pixel-grid') },
+        { label: 'Layout Grids', accelerator: 'Control+G', registerAccelerator: false, click: () => sendCommand('toggle-layout-grids') },
+        { label: 'Rulers', accelerator: 'Shift+R', registerAccelerator: false, click: () => sendCommand('toggle-rulers') },
+        { label: 'Outlines', accelerator: 'Shift+O', registerAccelerator: false, click: () => sendCommand('toggle-outlines') },
+        { label: 'Show/Hide UI', accelerator: 'CmdOrCtrl+\\', registerAccelerator: false, click: () => sendCommand('toggle-ui') },
+        { type: 'separator' },
+      ] : []),
+      { label: 'Center Selection', click: () => sendCommand('center-selection') },
+      ...(sketchMenu ? [
+        { label: 'Previous Frame', click: () => sendCommand('zoom-previous-frame') },
+        { label: 'Next Frame', click: () => sendCommand('zoom-next-frame') },
+        // Native Sketch switches pages with Fn↑/Fn↓; the renderer owns that
+        // chord so the menu carries no accelerator that would double-handle it.
+        { label: 'Previous Page', click: () => sendCommand('previous-page') },
+        { label: 'Next Page', click: () => sendCommand('next-page') },
+        { type: 'separator' },
+        { label: 'Fit Canvas', accelerator: 'CmdOrCtrl+1', click: () => sendCommand('zoom-fit') },
+        { label: 'Zoom to Selection', accelerator: 'CmdOrCtrl+2', click: () => sendCommand('zoom-selection') },
+        { label: 'Toggle Pixel Grid', accelerator: 'Control+X', registerAccelerator: false, click: () => sendCommand('toggle-pixel-grid') },
+        { type: 'separator' },
+      ] : figmaMenu ? [
+        { label: 'Zoom to Fit', accelerator: 'Shift+1', registerAccelerator: false, click: () => sendCommand('zoom-fit') },
+        { label: 'Zoom to Selection', accelerator: 'Shift+2', registerAccelerator: false, click: () => sendCommand('zoom-selection') },
+        { type: 'separator' },
+        { label: 'Previous Page', click: () => sendCommand('previous-page') },
+        { label: 'Next Page', click: () => sendCommand('next-page') },
+        { type: 'separator' },
+      ] : []),
+      { label: 'Actual Size', accelerator: 'CmdOrCtrl+0', click: () => sendCommand('zoom100') },
+      { label: 'Zoom In', accelerator: 'CmdOrCtrl+Plus', click: () => sendCommand('zoomIn') },
+      { label: 'Zoom Out', accelerator: 'CmdOrCtrl+-', click: () => sendCommand('zoomOut') },
+      { type: 'separator' },
+      { role: 'togglefullscreen' },
+    ],
+  }
   return Menu.setApplicationMenu(
     Menu.buildFromTemplate(localizeNativeMenu([
-      ...(process.platform === 'darwin' ? [{ role: 'appMenu' }] : []),
+      ...(process.platform === 'darwin' ? [{
+        role: 'appMenu',
+        submenu: [
+          { label: 'About Futureox Design', role: 'about' },
+          { type: 'separator' },
+          { label: 'Settings… / 设置', accelerator: nativeSettingsAccelerator(interfaceMode, figmaKeyboardLayout), registerAccelerator: false, click: () => sendCommand('settings') },
+          { type: 'separator' },
+          { label: 'Services', role: 'services', submenu: [] },
+          { type: 'separator' },
+          { label: 'Hide Futureox Design', role: 'hide' },
+          { label: 'Hide Others', role: 'hideOthers' },
+          { label: 'Show All', role: 'unhide' },
+          { type: 'separator' },
+          { label: 'Quit Futureox Design', role: 'quit' },
+        ],
+      }] : []),
       {
         label: 'File',
         submenu: [
@@ -1557,6 +1624,7 @@ async function buildWindow() {
           { label: 'Rename', accelerator: 'CmdOrCtrl+R', click: () => sendCommand('rename') },
         ] : []),
       ] },
+      ...(figmaMenu ? [viewMenu] : []),
       ...(sketchMenu ? [{
         label: 'Insert',
         submenu: [
@@ -1748,63 +1816,26 @@ async function buildWindow() {
           })),
         ] : []),
       ] },
-      {
-        label: 'View',
-        submenu: [
-          ...(guiTest ? [{
-            label: 'Capture GUI test screenshot',
-            accelerator: 'CmdOrCtrl+Shift+9',
-            click: async () => {
-              const screenshot = path.join(app.getPath('userData'), 'desktop-gui-test.png')
-              try {
-                await writeFile(screenshot, (await window.webContents.capturePage()).toPNG())
-                console.log(`DESKTOP_GUI_SCREENSHOT ${screenshot}`)
-              } catch (error) {
-                console.error('Desktop GUI screenshot failed:', error)
-              }
-            },
-          }, { type: 'separator' }] : []),
-          ...(figmaMenu ? [
-            { label: 'Pixel Grid', accelerator: "Shift+'", registerAccelerator: false, click: () => sendCommand('toggle-pixel-grid') },
-            { label: 'Layout Grids', accelerator: 'Control+G', registerAccelerator: false, click: () => sendCommand('toggle-layout-grids') },
-            { label: 'Rulers', accelerator: 'Shift+R', registerAccelerator: false, click: () => sendCommand('toggle-rulers') },
-            { label: 'Outlines', accelerator: 'Shift+O', registerAccelerator: false, click: () => sendCommand('toggle-outlines') },
-            { label: 'Show/Hide UI', accelerator: 'CmdOrCtrl+\\', registerAccelerator: false, click: () => sendCommand('toggle-ui') },
-            { type: 'separator' },
-          ] : []),
-          { label: 'Center Selection', click: () => sendCommand('center-selection') },
-          ...(sketchMenu ? [
-            { label: 'Previous Frame', click: () => sendCommand('zoom-previous-frame') },
-            { label: 'Next Frame', click: () => sendCommand('zoom-next-frame') },
-            // Native Sketch switches pages with Fn↑/Fn↓; the renderer owns that
-            // chord so the menu carries no accelerator that would double-handle it.
-            { label: 'Previous Page', click: () => sendCommand('previous-page') },
-            { label: 'Next Page', click: () => sendCommand('next-page') },
-            { type: 'separator' },
-            { label: 'Fit Canvas', accelerator: 'CmdOrCtrl+1', click: () => sendCommand('zoom-fit') },
-            { label: 'Zoom to Selection', accelerator: 'CmdOrCtrl+2', click: () => sendCommand('zoom-selection') },
-            { label: 'Toggle Pixel Grid', accelerator: 'Control+X', registerAccelerator: false, click: () => sendCommand('toggle-pixel-grid') },
-            { type: 'separator' },
-          ] : figmaMenu ? [
-            { label: 'Zoom to Fit', accelerator: 'Shift+1', registerAccelerator: false, click: () => sendCommand('zoom-fit') },
-            { label: 'Zoom to Selection', accelerator: 'Shift+2', registerAccelerator: false, click: () => sendCommand('zoom-selection') },
-            { type: 'separator' },
-            { label: 'Previous Page', click: () => sendCommand('previous-page') },
-            { label: 'Next Page', click: () => sendCommand('next-page') },
-            { type: 'separator' },
-          ] : []),
-          { label: 'Actual Size', accelerator: 'CmdOrCtrl+0', click: () => sendCommand('zoom100') },
-          { label: 'Zoom In', accelerator: 'CmdOrCtrl+Plus', click: () => sendCommand('zoomIn') },
-          { label: 'Zoom Out', accelerator: 'CmdOrCtrl+-', click: () => sendCommand('zoomOut') },
-          { type: 'separator' },
-          { role: 'togglefullscreen' },
-        ],
-      },
+      ...(!figmaMenu ? [viewMenu] : []),
       automationBridge.menu,
-      ...(process.platform === 'darwin' ? [{ role: 'windowMenu' }] : []),
+      ...(process.platform === 'darwin' ? [{
+        role: 'windowMenu',
+        submenu: [
+          { label: 'Minimize', role: 'minimize' },
+          { label: 'Zoom', role: 'zoom' },
+          { type: 'separator' },
+          { label: 'Bring All to Front', role: 'front' },
+        ],
+      }] : []),
       ...(sketchMenu ? [{
         label: 'Help',
         submenu: [
+          { label: 'Run Command…', accelerator: 'CmdOrCtrl+K', click: () => sendCommand('command-search') },
+        ],
+      }] : figmaMenu ? [{
+        label: 'Help',
+        submenu: [
+          { label: 'Keyboard Shortcuts', accelerator: 'Control+Shift+/', registerAccelerator: false, click: () => sendCommand('shortcut-reference') },
           { label: 'Run Command…', accelerator: 'CmdOrCtrl+K', click: () => sendCommand('command-search') },
         ],
       }] : []),

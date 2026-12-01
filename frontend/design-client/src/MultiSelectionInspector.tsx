@@ -88,9 +88,10 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
     if (!sketch && dimension && nodes.some(node => node.kind === 'text' && node.sizing?.[field] === 'hug')) {
       return <CalculatedDimension label={field === 'width' ? 'W' : 'H'} value={shared} />
     }
+    const shortCaption = rotation ? '∠' : opacity && !sketch ? (locale === 'en' ? 'Opacity' : '不透明') : undefined
     return <MixedNumberField historyLabel={label} unit={opacity ? 'percent' : rotation ? 'angle' : 'length'}
       diagnosticFamily={opacity ? 10 : field === 'width' ? 3 : field === 'height' ? 4 : 2}
-      label={tr(label)} caption={rotation ? '∠' : undefined} formatValue={rotation ? formatAngleDegrees : undefined} value={shared}
+      label={tr(label)} caption={shortCaption} formatValue={rotation ? formatAngleDegrees : undefined} value={shared}
       min={dimension ? 0.01 : opacity ? 0 : -1e6} max={opacity ? 100 : 1e6}
       bases={values} onExpression={value => metric(field, value)} onChange={value => metric(field, value)} />
   }

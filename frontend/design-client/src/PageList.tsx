@@ -11,15 +11,15 @@ import { clampAnchoredMenu } from './anchored-menu'
 import { dispatchEditorCommand } from './editor-commands'
 import './design-ai/design-agent.css'
 
-export function PageList({ editor, onRename, layerDropPage, hidden = false }: {
-  editor: Editor; onRename: (id: string) => void; layerDropPage?: string; hidden?: boolean
+export function PageList({ editor, onRename, layerDropPage, hidden = false, defaultExpanded = false }: {
+  editor: Editor; onRename: (id: string) => void; layerDropPage?: string; hidden?: boolean; defaultExpanded?: boolean
 }) {
   const text = useInterfaceText()
   const { locale, uiMode } = useInterfacePreferences()
   const listId = useId()
   const state = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
-  const [collapsed, setCollapsed] = useState<Record<UiMode, boolean>>({ figma: true, sketch: false })
-  const [paneHeight, setPaneHeight] = useState<Record<UiMode, number>>({ figma: 209, sketch: 118 })
+  const [collapsed, setCollapsed] = useState<Record<UiMode, boolean>>(() => ({ figma: !defaultExpanded, sketch: false }))
+  const [paneHeight, setPaneHeight] = useState<Record<UiMode, number>>(() => ({ figma: defaultExpanded ? 104 : 209, sketch: 118 }))
   const open = !collapsed[uiMode]
   const pane = useRef<HTMLElement>(null), list = useRef<HTMLElement>(null)
   const drag = useRef<{ mode: UiMode; pointer: number; y: number; height: number } | null>(null)

@@ -211,7 +211,7 @@ test('Figma Desktop native menu bar exposes Object, Text, Arrange, Vector, and V
     const top = label => state.menu.find(item => item.label === label)
     assert.deepEqual(
       state.menu.map(item => item.label).filter(Boolean),
-      ['File', 'Edit', 'Object', 'Text', 'Arrange', 'Vector', 'Plugins', 'View', 'Automation', 'Window'],
+      ['File', 'Edit', 'View', 'Object', 'Text', 'Arrange', 'Vector', 'Plugins', 'Automation', 'Window', 'Help'],
     )
 
     const objectLabels = top('Object').submenu.filter(item => item.label).map(item => item.label)
@@ -253,11 +253,14 @@ test('Figma Desktop native menu bar exposes Object, Text, Arrange, Vector, and V
       assert.ok(viewLabels.includes(expected), `View > ${expected}`)
     }
 
+    const helpLabels = top('Help').submenu.filter(item => item.label && !item.role).map(item => item.label)
+    assert.deepEqual(helpLabels, ['Keyboard Shortcuts', 'Run Command…'])
+
     // Every Figma menu leaf dispatches a command admitted by preload.cjs.
     const leaves = menu => (menu.submenu ?? [])
       .filter(item => item.type !== 'separator')
       .flatMap(item => item.submenu ? leaves(item) : item.role ? [] : [item])
-    for (const group of ['Object', 'Text', 'Arrange', 'Vector', 'View']) {
+    for (const group of ['View', 'Object', 'Text', 'Arrange', 'Vector', 'Help']) {
       for (const item of leaves(top(group))) {
         if (!item.click || item.enabled === false) continue
         state.sent = []
@@ -268,11 +271,18 @@ test('Figma Desktop native menu bar exposes Object, Text, Arrange, Vector, and V
       }
     }
 
-    // Chinese localization translates all new Figma menu groups and items.
+    // Chinese localization translates all new Figma menu groups, Help, and macOS app/window items.
     await state.invoke('set-interface-locale', 'zh-CN')
-    for (const zhGroup of ['文件', '编辑', '对象', '文本', '排列', '矢量', '插件', '视图', '自动化', '窗口']) {
+    for (const zhGroup of ['文件', '编辑', '视图', '对象', '文本', '排列', '矢量', '插件', '自动化', '窗口', '帮助']) {
       assert.ok(top(zhGroup), `zh-CN top menu ${zhGroup}`)
     }
+    const appSubmenu = state.menu.find(item => item.role === 'appMenu')?.submenu ?? []
+    assert.ok(appSubmenu.some(item => item.label === '关于 Futureox Design'))
+    assert.ok(appSubmenu.some(item => item.label === '隐藏 Futureox Design'))
+    assert.ok(appSubmenu.some(item => item.label === '退出 Futureox Design'))
+    assert.ok(top('窗口').submenu.some(item => item.label === '最小化'))
+    assert.ok(top('窗口').submenu.some(item => item.label === '缩放'))
+    assert.ok(top('帮助').submenu.some(item => item.label === '键盘快捷键'))
     assert.ok(top('对象').submenu.some(item => item.label === '编组为画框'))
     assert.ok(top('对象').submenu.some(item => item.label === '布尔组合'))
     assert.ok(top('文本').submenu.some(item => item.label === '加粗'))
