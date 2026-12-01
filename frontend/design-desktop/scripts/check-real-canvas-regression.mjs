@@ -144,8 +144,8 @@ try {
     await record('open', { nodes: opened.nodeCount, pages: opened.pageCount, ...await ready(), pixelHash: await shot('open') })
     if (wfpExport) {
       stage = 'export edited WFP icon library'
-      const board = page.locator('.layer-name[title="WFP Humanitarian Icon"]')
-      await board.dblclick()
+      const board = page.locator('.layer-row').filter({ has: page.locator('.layer-name[title="WFP Humanitarian Icon"]') })
+      await board.press('F2')
       const rename = page.locator('.layer-rename input')
       await rename.fill('WFP handoff')
       await rename.press('Enter')
