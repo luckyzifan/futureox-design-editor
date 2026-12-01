@@ -38,9 +38,9 @@ export function SketchLibraryLocate({ block, error, busy, onClose, onAttach }: {
       </label>}
       {localError && <p role="alert">{localError}</p>}
       {block.canAttach && <div className="sketch-library-actions">
-        <button type="button" disabled={busy || files.length === 0} onClick={() => void onAttach(files).catch(failure => setLocalError(failure instanceof Error ? failure.message : String(failure)))}>{tr('按 ID 核对并重新打开')}</button>
+        <button type="button" className="dialog-btn primary" disabled={busy || files.length === 0} onClick={() => void onAttach(files).catch(failure => setLocalError(failure instanceof Error ? failure.message : String(failure)))}>{tr('按 ID 核对并重新打开')}</button>
       </div>}
-      <details><summary>{tr('技术详情')}</summary><pre>{error}</pre></details>
+      <details className="dialog-details" style={{ marginTop: 8 }}><summary>{tr('技术详情')}</summary><div className="dialog-details-body"><pre style={{ margin: 0 }}>{error}</pre></div></details>
     </section>
   </section>
 }

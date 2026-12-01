@@ -43,35 +43,42 @@ export function CloudWorkspacePanel({ workspace, status, documentId, canSync, lo
     finally { working.current = false; if (!lifetime.signal.aborted) setBusy(false) }
   }
 
-  return <div className="modal-backdrop">
-    <section ref={panel} className="remote-modal workspace-library" role="dialog" aria-modal="true" aria-labelledby={heading}
+  return <div className="modal-backdrop" onPointerDown={e => { if (e.target === e.currentTarget && !busy) onClose() }}>
+    <section ref={panel} className="remote-modal dialog-structured workspace-library" role="dialog" aria-modal="true" aria-labelledby={heading}
       aria-busy={busy} tabIndex={-1} onKeyDown={event => modalKeyDown(event, () => { if (!busy) onClose() })}>
-      <h2><span id={heading}>{title}</span><button type="button" aria-label={english ? 'Close server workspace' : '关闭服务器工作区'} disabled={busy} onClick={onClose}>×</button></h2>
-      {status.connected && <>
-        <div className="remote-actions">
-          <button type="button" disabled={busy || !canSync} onClick={() => void action(onSync)}>{english ? 'Sync current design' : '同步当前设计'}</button>
-          <button type="button" className="secondary" disabled={busy} onClick={() => void action(async () => { setFiles(await workspace.list(lifetime.signal)) })}>{english ? 'Refresh' : '刷新'}</button>
-          <button type="button" className="secondary" disabled={busy} onClick={() => void action(async () => {
-            if (onDisconnect) await onDisconnect()
-            else workspace.disconnect()
-            setFiles([])
-          })}>{english ? 'Disconnect' : '断开'}</button>
+      <header className="dialog-header">
+        <div className="dialog-header-title">
+          <h2 id={heading}>{title}</h2>
+          <span className={`dialog-badge ${status.connected ? 'is-success' : ''}`}>{status.connected ? (english ? 'Connected' : '已连接') : (english ? 'Disconnected' : '未连接')}</span>
         </div>
-        {current?.phase === 'saving' && <p role="status">{english ? 'Syncing to server…' : '正在同步到服务器…'}</p>}
-        {current?.phase === 'saved' && <p role="status">{english ? 'Synced to server' : '已同步到服务器'} · r{current.revision}</p>}
-        <div className="remote-list">
-          {files.map(file => <div className="local-file-row" key={file.id}>
-            <button type="button" disabled={busy} onClick={() => void action(async () => {
-              const remote = await workspace.open(file.id, lifetime.signal)
-              if (await onOpen(remote)) onClose()
-              else throw new Error(english ? 'The current design was kept.' : '当前设计已保留')
-            })}>{file.name}</button>
-            <span>r{file.revision}</span>
-          </div>)}
-          {!files.length && <p>{english ? 'No server designs' : '服务器暂无设计'}</p>}
-        </div>
-      </>}
-      {(error || current?.error) && <p role="alert">{error || current?.error}</p>}
+        <button type="button" className="dialog-close-btn" aria-label={english ? 'Close server workspace' : '关闭服务器工作区'} disabled={busy} onClick={onClose}>×</button>
+      </header>
+      <div className="dialog-body">
+        {status.connected && <>
+          <div className="dialog-toolbar">
+            <button type="button" className="dialog-btn primary" disabled={busy || !canSync} onClick={() => void action(onSync)}>{english ? 'Sync current design' : '同步当前设计'}</button>
+            <button type="button" className="dialog-btn secondary" disabled={busy} onClick={() => void action(async () => { setFiles(await workspace.list(lifetime.signal)) })}>{english ? 'Refresh' : '刷新'}</button>
+            <button type="button" className="dialog-btn secondary" style={{ marginLeft: 'auto' }} disabled={busy} onClick={() => void action(async () => {
+              if (onDisconnect) await onDisconnect()
+              else workspace.disconnect()
+              setFiles([])
+            })}>{english ? 'Disconnect' : '断开'}</button>
+          </div>
+          {current?.phase === 'saving' && <p className="dialog-status-note" role="status">{english ? 'Syncing to server…' : '正在同步到服务器…'}</p>}
+          {current?.phase === 'saved' && <p className="dialog-status-note" role="status">{english ? 'Synced to server' : '已同步到服务器'} · r{current.revision}</p>}
+          {files.length ? <div className="dialog-list remote-list">
+            {files.map(file => <div className="local-file-row" key={file.id}>
+              <button type="button" style={{ flex: 1, textAlign: 'left', border: 0, background: 'transparent', fontWeight: 500, cursor: 'pointer' }} disabled={busy} onClick={() => void action(async () => {
+                const remote = await workspace.open(file.id, lifetime.signal)
+                if (await onOpen(remote)) onClose()
+                else throw new Error(english ? 'The current design was kept.' : '当前设计已保留')
+              })}>{file.name}</button>
+              <span className="dialog-badge">r{file.revision}</span>
+            </div>)}
+          </div> : <div className="library-empty"><p>{english ? 'No server designs' : '服务器暂无设计'}</p></div>}
+        </>}
+        {(error || current?.error) && <p role="alert">{error || current?.error}</p>}
+      </div>
     </section>
   </div>
 }

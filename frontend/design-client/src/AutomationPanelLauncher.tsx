@@ -41,12 +41,16 @@ function Launcher({ onDismiss, ...props }: PanelProps & { onDismiss?: () => void
     {!onDismiss && <button ref={trigger} type="button" onClick={() => { if (!open) { setError(''); setOpen(true) } }}>{text.open}</button>}
     {open && (Dialog ? <Dialog {...props} onClose={close} /> :
       <div className="modal-backdrop">
-        <section className="remote-modal automation-dialog" role="dialog" aria-modal="true" aria-label={text.title}
-          style={{ width: 'min(920px, calc(100vw - 32px))', maxHeight: '90vh', overflow: 'auto' }}
+        <section className="remote-modal dialog-structured automation-dialog" role="dialog" aria-modal="true" aria-label={text.title}
           onKeyDown={event => modalKeyDown(event, close)}>
-          <h2>{text.title} <button ref={loadingClose} autoFocus type="button" aria-label={text.closeLabel} onClick={close}>{text.close}</button></h2>
-          {error ? <><p role="alert">{text.loadFailed}{error}</p><button type="button" onClick={() => { loadingClose.current?.focus(); setError(''); setAttempt(value => value + 1) }}>{text.retry}</button></> :
-            <p role="status" aria-live="polite">{text.loading}</p>}
+          <div className="dialog-header">
+            <div className="dialog-header-title"><h2>{text.title}</h2></div>
+            <button ref={loadingClose} autoFocus type="button" className="dialog-close-btn" aria-label={text.closeLabel} onClick={close}>×</button>
+          </div>
+          <div className="dialog-body">
+            {error ? <div className="dialog-card"><p role="alert">{text.loadFailed}{error}</p><div className="dialog-footer-end"><button type="button" className="dialog-btn primary" onClick={() => { loadingClose.current?.focus(); setError(''); setAttempt(value => value + 1) }}>{text.retry}</button></div></div> :
+              <p className="dialog-status-note" role="status" aria-live="polite">{text.loading}</p>}
+          </div>
         </section>
       </div>)}
   </div>

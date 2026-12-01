@@ -15,7 +15,7 @@ export function DesktopLeaveDialog({ name, reason, onDecision }: {
     return () => { if (previous instanceof HTMLElement && previous.isConnected) previous.focus() }
   }, [])
   return <div className="modal-backdrop" data-desktop-dialog="true" role="presentation" onPointerDown={(event) => event.stopPropagation()}>
-    <section className="remote-modal" role="alertdialog" aria-modal="true" aria-labelledby="desktop-unsaved-title" onKeyDown={(event) => {
+    <section className="remote-modal dialog-compact-alert" role="alertdialog" aria-modal="true" aria-labelledby="desktop-unsaved-title" onKeyDown={(event) => {
       // Canvas shortcuts must not edit the document behind this confirmation.
       event.stopPropagation()
       if (event.key === 'Escape') { event.preventDefault(); onDecision('cancel') }

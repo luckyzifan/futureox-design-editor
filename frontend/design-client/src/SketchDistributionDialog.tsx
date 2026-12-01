@@ -50,7 +50,7 @@ function DistributionChoices({ editor, request, close }: {
     event.stopPropagation()
     if (event.target === event.currentTarget) close()
   }}>
-    <section ref={dialog} tabIndex={-1} className="remote-modal" role="dialog" aria-modal="true"
+    <section ref={dialog} tabIndex={-1} className="remote-modal dialog-compact-alert" role="dialog" aria-modal="true"
       aria-label={label('分布位置', 'Distribution placement')} aria-describedby={description}
       onKeyDown={event => modalKeyDown(event, close)}>
       <h2>{label('分布位置', 'Distribution placement')}</h2>

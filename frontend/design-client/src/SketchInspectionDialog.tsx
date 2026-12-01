@@ -18,27 +18,32 @@ export function SketchInspectionDialog({ result, onClose, onChoose, pending = fa
     return () => { if (previous instanceof HTMLElement && previous.isConnected) previous.focus() }
   }, [])
   useEffect(()=>{if(identity&&!confirmed)confirm.current?.focus()},[identity,confirmed])
-  return <div className="modal-backdrop" data-desktop-dialog="true">
+  return <div className="modal-backdrop" data-desktop-dialog="true" onPointerDown={e => { if (e.target === e.currentTarget) onClose() }}>
     <section className={`remote-modal sketch-open-dialog ${confirmed?'is-open':'is-confirmation'}`} role="dialog" aria-modal="true" aria-labelledby="sketch-inspection-title"
       onKeyDown={event => modalKeyDown(event, onClose)}>
       <header className="sketch-open-header">
-        <h2 id="sketch-inspection-title">{confirmed?result!.displayName:tr('打开 Sketch 文件')}</h2>
-        {result&&<p>{confirmed?'':`${result.displayName} · `}{sketchPageSummary(result.pageCount, result.layerCount, locale)}</p>}
+        <div className="dialog-header-title">
+          <h2 id="sketch-inspection-title">{confirmed?result!.displayName:tr('打开 Sketch 文件')}</h2>
+          {result && <span className="dialog-badge">{sketchPageSummary(result.pageCount, result.layerCount, locale)}</span>}
+        </div>
+        {result && !confirmed && <p className="dialog-subtitle">{result.displayName}</p>}
       </header>
       <div className="sketch-open-body">
-        {confirmed&&result?<SketchReadOnlyPreview result={result}/>:unavailableReason!==null?<>
+        {confirmed&&result?<SketchReadOnlyPreview result={result}/>:unavailableReason!==null?<div className="dialog-card">
           <p role="alert">{tr('这个文件里有原生只读预览还不能绘制的内容，确认打开保持禁用。选择的文件保持原样。')}</p>
-          <p>{tr('可以用兼容格式导入，把图层放进当前画布继续编辑。兼容导入会保留名称、位置、尺寸、颜色和填充透明度；它是可编辑导入，画面以兼容导入结果为准。')}</p>
+          <p className="dialog-status-note">{tr('可以用兼容格式导入，把图层放进当前画布继续编辑。兼容导入会保留名称、位置、尺寸、颜色和填充透明度；它是可编辑导入，画面以兼容导入结果为准。')}</p>
           {onImportCompatibility
-            ? <button type="button" onClick={onImportCompatibility}>{tr('用兼容格式导入…')}</button>
-            : <p>{tr('请从文件菜单选择「导入 Sketch / FIG / SVG / PDF」。')}</p>}
-          <p className="muted">{unavailableReason}</p>
-        </>:result?<>
-          <p>{tr('确认后打开原生画板预览，可切换画板、缩放和平移。')}</p>
-          <p>{tr('缺失字体使用项目默认字体。')}</p>
-        </>:<p role="status">{pending ? tr('正在等待原生文件检查结果…') : tr('选择 .sketch 文件进行原生只读预览；不会导入当前画布或修改原文件。')}</p>}
+            ? <div><button type="button" className="dialog-btn primary" onClick={onImportCompatibility}>{tr('用兼容格式导入…')}</button></div>
+            : <p className="dialog-status-note">{tr('请从文件菜单选择「导入 Sketch / FIG / SVG / PDF」。')}</p>}
+          <p className="dialog-status-note muted">{unavailableReason}</p>
+        </div>:result?<div className="dialog-card">
+          <p className="dialog-status-note">{tr('确认后打开原生画板预览，可切换画板、缩放和平移。')}</p>
+          <p className="dialog-status-note">{tr('缺失字体使用项目默认字体。')}</p>
+        </div>:<div className="library-empty">
+          <p role="status">{pending ? tr('正在等待原生文件检查结果…') : tr('选择 .sketch 文件进行原生只读预览；不会导入当前画布或修改原文件。')}</p>
+          {onChoose && <button type="button" className="dialog-btn primary" disabled={pending} onClick={onChoose}>{tr('选择 Sketch 文件…')}</button>}
+        </div>}
         {error && <p role="alert">{tr(error)}</p>}
-        {!result && onChoose && <button type="button" disabled={pending} onClick={onChoose}>{tr('选择 Sketch 文件…')}</button>}
       </div>
       <footer className="sketch-open-footer" data-testid="sketch-open-actions">
         <span>{confirmed?tr('只读预览 · 原文件未修改'):tr('本机只读预览 · 原文件保留')}</span>

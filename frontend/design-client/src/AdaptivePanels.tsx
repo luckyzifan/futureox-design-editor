@@ -96,14 +96,14 @@ export function PanelResizeHandle({ side, blocked = false, canResize = () => tru
 export function InterfaceSettings() {
   const preferences = useInterfacePreferences(), text = interfaceText[preferences.locale]
   const persisted = useSyncExternalStore(interfacePreference.subscribe, interfacePreference.getPersistenceSnapshot)
-  return <div className="interface-settings"><h3>{text.interface}</h3>
+  return <div className="interface-settings settings-card"><h3>{text.interface}</h3>
     <label>{text.language}<select value={preferences.locale} onChange={event => interfacePreference.set({ locale: event.target.value === 'en' ? 'en' : 'zh-CN' })}><option value="zh-CN">简体中文</option><option value="en">English</option></select></label>
     <p className="settings-help">{text.languageHelp}</p>
     <label className="settings-toggle"><input type="checkbox" checked={preferences.reducedMotion} onChange={event => interfacePreference.set({ reducedMotion: event.target.checked })} /><span>{text.motion}</span></label>
     <p className="settings-help">{text.motionHelp}</p>
     <label className="settings-toggle"><input type="checkbox" checked={preferences.rememberViewport} onChange={event => interfacePreference.set({ rememberViewport: event.target.checked })} /><span>{text.rememberViewport}</span></label>
     <p className="settings-help">{text.rememberViewportHelp}</p>
-    <button type="button" onClick={() => interfacePreference.set({ leftWidths: DEFAULT_LAYERS_WIDTHS, inspectorWidths: OFFICIAL_INSPECTOR_WIDTHS, leftOpen: true, rightOpen: true })}>{text.reset}</button>
+    <div className="settings-btn-row"><button type="button" onClick={() => interfacePreference.set({ leftWidths: DEFAULT_LAYERS_WIDTHS, inspectorWidths: OFFICIAL_INSPECTOR_WIDTHS, leftOpen: true, rightOpen: true })}>{text.reset}</button></div>
     {!persisted && <p role="status">{text.temporary}</p>}
   </div>
 }

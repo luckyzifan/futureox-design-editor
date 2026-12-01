@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
   planAllAssets,
   type AllAssetScope,
@@ -116,7 +116,7 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
     }
   })
   useEffect(() => () => { request.current?.abort() }, [])
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!run?.counts.delivered) {
       setLinks({ zip: '', files: new Map() })
       return
@@ -210,37 +210,39 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
     run.scope === plan.scope && run.pageId === plan.pageId ? run : null
   const retryIds = new Set((currentRun?.items ?? []).filter(item => item.status === 'failed' || item.status === 'cancelled').map(item => item.task.id))
   return <div className="all-assets-export" role="group" aria-label={selectionOnly ? text('选区导出预设', 'Selection export presets') : text('全部资产', 'All assets')}>
-    <p>{selectionOnly ? text('按选中图层的预设分别导出。', 'Export each selected layer using its presets.') :
-      text('按各层已有预设分别列出任务。整页、合并选区和自定义区域仍可用，不会把多个图层画成一张图。', 'Lists one task for each layer preset. Page, merged selection, and custom region stay available, and layers are not flattened into one image.')}</p>
-    {!selectionOnly && <fieldset disabled={busy}>
-      <legend>{text('范围', 'Scope')}</legend>
-      <label><input type="radio" name="all-assets-scope" checked={scope === 'page'} onChange={() => { setScope('page'); setRun(null) }} />{text('当前页面', 'Current page')}</label>
-      <label><input type="radio" name="all-assets-scope" checked={scope === 'document'} onChange={() => { setScope('document'); setRun(null) }} />{text('整个文档', 'Entire document')}</label>
+    {!selectionOnly && <fieldset className="dialog-card" style={{ padding: 6 }} disabled={busy}>
+      <legend className="sr-only" style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)' }}>{text('范围', 'Scope')}</legend>
+      <div className="dialog-segmented">
+        <label><input type="radio" name="all-assets-scope" checked={scope === 'page'} onChange={() => { setScope('page'); setRun(null) }} />{text('当前页面', 'Current page')}</label>
+        <label><input type="radio" name="all-assets-scope" checked={scope === 'document'} onChange={() => { setScope('document'); setRun(null) }} />{text('整个文档', 'Entire document')}</label>
+      </div>
     </fieldset>}
     <div className="all-assets-filters">
-      <label>{text('图层', 'Layer')}<input aria-label={selectionOnly ? text('搜索选区资产', 'Search selected assets') : text('搜索全部资产', 'Search all assets')} value={query} disabled={busy} onChange={event => setQuery(event.target.value)} /></label>
-      <label>{text('格式', 'Format')}<select aria-label={text('按格式筛选资产', 'Filter assets by format')} value={formatFilter} disabled={busy} onChange={event => setFormatFilter(event.target.value)}>
+      <label className="dialog-field"><span>{text('图层', 'Layer')}</span><input placeholder={text('搜索图层或后缀…', 'Search layer or suffix…')} aria-label={selectionOnly ? text('搜索选区资产', 'Search selected assets') : text('搜索全部资产', 'Search all assets')} value={query} disabled={busy} onChange={event => setQuery(event.target.value)} /></label>
+      <label className="dialog-field"><span>{text('格式', 'Format')}</span><select aria-label={text('按格式筛选资产', 'Filter assets by format')} value={formatFilter} disabled={busy} onChange={event => setFormatFilter(event.target.value)}>
         <option value="all">{text('全部格式', 'All formats')}</option>
         {formats.map(format => <option key={format} value={format}>{formatLabel(format, english)}</option>)}
       </select></label>
-      <label>{text('倍率', 'Scale')}<select aria-label={text('按倍率筛选资产', 'Filter assets by scale')} value={scaleFilter} disabled={busy} onChange={event => setScaleFilter(event.target.value)}>
+      <label className="dialog-field"><span>{text('倍率', 'Scale')}</span><select aria-label={text('按倍率筛选资产', 'Filter assets by scale')} value={scaleFilter} disabled={busy} onChange={event => setScaleFilter(event.target.value)}>
         <option value="all">{text('全部倍率', 'All scales')}</option>
         {scales.map(scale => <option key={scale} value={String(scale)}>{scale}x</option>)}
       </select></label>
     </div>
-    <div className="feature-row">
-      <button type="button" disabled={busy || !visible.length} onClick={() => toggleIds(visible, true)}>{text('勾选所列', 'Select listed')}</button>
-      <button type="button" disabled={busy || !visible.length} onClick={() => toggleIds(visible, false)}>{text('取消所列', 'Clear listed')}</button>
-      <span>{text(`已选 ${checked.size} / ${plan.tasks.length} 项预设`, `${checked.size} of ${plan.tasks.length} presets selected`)}</span>
+    <div className="dialog-row feature-row" style={{ margin: 0 }}>
+      <div style={{ display: 'flex', gap: 6 }}>
+        <button type="button" className="dialog-btn" disabled={busy || !visible.length} onClick={() => toggleIds(visible, true)}>{text('勾选所列', 'Select listed')}</button>
+        <button type="button" className="dialog-btn" disabled={busy || !visible.length} onClick={() => toggleIds(visible, false)}>{text('取消所列', 'Clear listed')}</button>
+      </div>
+      <span className="dialog-badge">{text(`已选 ${checked.size} / ${plan.tasks.length} 项预设`, `${checked.size} of ${plan.tasks.length} presets selected`)}</span>
     </div>
-    {plan.tasks.length === 0 && <p>{selectionOnly ? text('选区暂无导出预设。', 'The selection has no export presets.') :
-      text('这个范围里还没有图层预设。可改为整个文档，或在右侧导出里为图层添加预设。', 'This scope has no layer presets. Switch to the whole document, or add presets in the inspector.')}</p>}
-    <div className="all-assets-list">
+    {plan.tasks.length === 0 && <div className="library-empty"><p>{selectionOnly ? text('选区暂无导出预设。', 'The selection has no export presets.') :
+      text('这个范围里还没有图层预设。可改为整个文档，或在右侧导出里为图层添加预设。', 'This scope has no layer presets. Switch to the whole document, or add presets in the inspector.')}</p></div>}
+    {plan.tasks.length > 0 && <div className="all-assets-list">
       {groups.map(group => {
         const selected = group.tasks.filter(task => checked.has(task.id)).length
         const key = `${group.pageName}:${group.nodeId}`
         return <section className="all-assets-layer" key={key}>
-          <label>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
             <input
               ref={node => { if (node) layerInputs.current.set(key, node); else layerInputs.current.delete(key) }}
               type="checkbox"
@@ -250,10 +252,10 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
               onChange={event => toggleIds(group.tasks, event.target.checked)}
             />
             <strong>{group.nodeName}</strong>
-            {scope === 'document' && <span>{group.pageName}</span>}
-            {group.hidden && <span>{text('隐藏', 'Hidden')}</span>}
+            {scope === 'document' && <span className="dialog-badge">{group.pageName}</span>}
+            {group.hidden && <span className="dialog-badge">{text('隐藏', 'Hidden')}</span>}
           </label>
-          {group.tasks.map(task => <label className="all-assets-task" key={task.id}>
+          {group.tasks.map(task => <label className="all-assets-task" key={task.id} style={{ paddingLeft: 20 }}>
             <input
               type="checkbox"
               aria-label={text(`${task.nodeName} ${formatLabel(task.format, false)} ${task.scale}x ${task.suffix || '无后缀'}`, `${task.nodeName} ${formatLabel(task.format, true)} ${task.scale}x ${task.suffix || 'no suffix'}`)}
@@ -265,30 +267,30 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
           </label>)}
         </section>
       })}
-    </div>
-    {!!snap.doc.colorManagement && <label>{text('输出编码', 'Output encoding')} <select aria-label={text('全部资产输出编码', 'All assets output encoding')} value={encodingForRun} disabled={busy} onChange={event => setEncoding(event.target.value as 'srgb' | 'display-p3' | '')}>
+    </div>}
+    {!!snap.doc.colorManagement && <div className="dialog-row"><label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%', gap: 12 }}><span>{text('输出编码', 'Output encoding')}</span> <select aria-label={text('全部资产输出编码', 'All assets output encoding')} value={encodingForRun} disabled={busy} onChange={event => setEncoding(event.target.value as 'srgb' | 'display-p3' | '')}>
       {needsChoice.size > 0 && <option value="">{text('请选择', 'Choose')}</option>}
       <option value="srgb">sRGB</option>
       <option value="display-p3">Display P3</option>
-    </select></label>}
-    {waitingForEncoding && <p className="muted">{text('有图层含广色域、HDR 或负值分量。请先选择与顶部导出相同的输出编码。', 'Some layers contain wide-gamut, HDR, or negative channels. Choose the same output encoding as the top export first.')}</p>}
-    <p className="muted">{text('交付为逐项下载，或一个包含文件与清单的 ZIP。清单会写明每一项的目标、修订、格式、倍率和结果。', 'Delivery is one download per file, or a ZIP with the files and a manifest. The manifest records each target, revision, format, scale, and result.')}</p>
-    <div className="feature-row">
-      <button type="button" disabled={busy || !checked.size || waitingForEncoding} onClick={() => void execute(checked, null)}>{busy ? text('导出中…', 'Exporting…') : text('导出所选预设', 'Export selected presets')}</button>
-      {busy && <button type="button" onClick={() => { request.current?.abort(); setProgress(text('已取消导出', 'Export cancelled')) }}>{text('取消导出', 'Cancel export')}</button>}
-      {!!retryIds.size && !busy && <button type="button" onClick={() => void execute(retryIds, currentRun)}>{text('重试失败和已取消项', 'Retry failed and cancelled')}</button>}
-    </div>
-    <p role="status" aria-live="polite">{progress || (run ? allAssetsStatusText(run, english) : '')}</p>
-    {!!run?.items.length && <ul className="all-assets-results">
-      {run.items.map(item => <li key={item.task.id} data-status={item.status}>
+    </select></label></div>}
+    {waitingForEncoding && <p className="dialog-status-note">{text('有图层含广色域、HDR 或负值分量。请先选择与顶部导出相同的输出编码。', 'Some layers contain wide-gamut, HDR, or negative channels. Choose the same output encoding as the top export first.')}</p>}
+    {!!run?.items.length && <ul className="all-assets-results dialog-card" style={{ maxHeight: 160, overflow: 'auto' }}>
+      {run.items.map(item => <li key={item.task.id} data-status={item.status} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
         <span>{item.task.path} · {item.status}{item.message ? ` · ${present(item.message)}` : ''}</span>
         {item.status === 'delivered' && links.files.get(item.task.id) && <a href={links.files.get(item.task.id)} download={item.task.path}>{text('下载', 'Download')} {item.task.path}</a>}
       </li>)}
     </ul>}
-    {!!run?.counts.delivered && <p>{desktop
-      ? <button type="button" disabled={savingZip} onClick={() => void saveZip()}>{text(`保存 ZIP（${run.counts.delivered} 个文件和清单）`, `Save ZIP (${run.counts.delivered} files and manifest)`)}</button>
-      : links.zip && <a href={links.zip} download={`${filenameBase(snap.doc.name)}-assets.zip`}>{text(`下载 ZIP（${run.counts.delivered} 个文件和清单）`, `Download ZIP (${run.counts.delivered} files and manifest)`)}</a>}
-    </p>}
+    <div className="dialog-row feature-row" style={{ margin: 0, paddingTop: 8, borderTop: '1px solid var(--workspace-border)' }}>
+      <p className="dialog-status-note" role="status" aria-live="polite" style={{ flex: 1 }}>{progress || (run ? allAssetsStatusText(run, english) : '')}</p>
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+        {!!run?.counts.delivered && (desktop
+          ? <button type="button" className="dialog-btn" disabled={savingZip} onClick={() => void saveZip()}>{text(`保存 ZIP（${run.counts.delivered} 个文件和清单）`, `Save ZIP (${run.counts.delivered} files and manifest)`)}</button>
+          : links.zip && <a className="dialog-btn" style={{ textDecoration: 'none' }} href={links.zip} download={`${filenameBase(snap.doc.name)}-assets.zip`}>{text(`下载 ZIP（${run.counts.delivered} 个文件和清单）`, `Download ZIP (${run.counts.delivered} files and manifest)`)}</a>)}
+        {!!retryIds.size && !busy && <button type="button" className="dialog-btn" onClick={() => void execute(retryIds, currentRun)}>{text('重试失败和已取消项', 'Retry failed and cancelled')}</button>}
+        {busy && <button type="button" className="dialog-btn" onClick={() => { request.current?.abort(); setProgress(text('已取消导出', 'Export cancelled')) }}>{text('取消导出', 'Cancel export')}</button>}
+        <button type="button" className="dialog-btn primary" disabled={busy || !checked.size || waitingForEncoding} onClick={() => void execute(checked, null)}>{busy ? text('导出中…', 'Exporting…') : text('导出所选预设', 'Export selected presets')}</button>
+      </div>
+    </div>
   </div>
 }
 

@@ -32,9 +32,12 @@ export function SketchAssetPicker({ title, searchLabel, emptyLabel, confirmLabel
     }}>
       <section ref={dialog} tabIndex={-1} className="frame-preset-panel sketch-replacement-panel"
         role="dialog" aria-modal="true" aria-label={title} onKeyDown={event => modalKeyDown(event, onClose)}>
-        <header><strong>{title}</strong><button type="button" onClick={onClose}>{locale === 'en' ? 'Close' : '关闭'}</button></header>
+        <header>
+          <strong>{title}</strong>
+          <button type="button" className="dialog-close-btn" aria-label={locale === 'en' ? 'Close' : '关闭'} onClick={onClose}>×</button>
+        </header>
         <form onSubmit={event => { event.preventDefault(); choose() }}>
-          <input ref={search} type="search" aria-label={searchLabel}
+          <input ref={search} type="search" aria-label={searchLabel} placeholder={searchLabel}
             value={query} onChange={event => { setQuery(event.target.value); setChosen(''); setError('') }} />
           {matching.length ? <select size={Math.min(8, Math.max(2, matching.length))} aria-label={title} value={choice?.id || ''}
             onChange={event => { setChosen(event.target.value); setError('') }}
@@ -45,10 +48,13 @@ export function SketchAssetPicker({ title, searchLabel, emptyLabel, confirmLabel
               }
             }}>
             {matching.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
-          </select> : <p role="status">{emptyLabel}</p>}
-          <button type="submit" disabled={!choice}>{confirmLabel}</button>
+          </select> : <p role="status" className="dialog-status-note">{emptyLabel}</p>}
+          {error && <p role="alert">{error}</p>}
+          <div className="sketch-dialog-actions">
+            <button type="button" className="dialog-btn" onClick={onClose}>{locale === 'en' ? 'Cancel' : '取消'}</button>
+            <button type="submit" className="dialog-btn primary" disabled={!choice}>{confirmLabel}</button>
+          </div>
         </form>
-        {error && <p role="alert">{error}</p>}
       </section>
     </div>,
     document.body,

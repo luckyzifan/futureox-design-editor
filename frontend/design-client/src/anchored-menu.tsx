@@ -48,5 +48,5 @@ export function AnchoredMenu({
   const left = position?.left ?? box?.left ?? 8
   const top = position?.top ?? (box ? box.bottom + 8 : 48)
   return <div ref={menu} className={className} role={role} aria-label={label}
-    style={{ position: 'fixed', zIndex: 80, left, top, visibility: position || box ? 'visible' : 'hidden' }}>{children}</div>
+    style={{ position: 'fixed', zIndex: 810, left, top, visibility: position || box ? 'visible' : 'hidden' }}>{children}</div>
 }

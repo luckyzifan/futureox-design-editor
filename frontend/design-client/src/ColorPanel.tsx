@@ -39,6 +39,11 @@ export function ColorPanel({
       if (previous instanceof HTMLElement) previous.focus()
     }
   }, [exports])
+  useLayoutEffect(() => {
+    if (dialog.current && !dialog.current.contains(document.activeElement)) {
+      dialog.current.focus()
+    }
+  }, [Boolean(settings), busy])
   const change = (
     key: 'documentSpace' | 'referenceWhiteNits' | 'peakLuminanceNits',
     value: string | number,
@@ -87,14 +92,14 @@ export function ColorPanel({
     }
   }
   return (
-    <div className="modal-backdrop">
+    <div className="modal-backdrop" onPointerDown={e => { if (e.target === e.currentTarget && !busy) closePanel() }}>
       <section
         ref={dialog}
         role="dialog"
         aria-modal="true"
         aria-label={tr('色彩与 HDR')}
         tabIndex={-1}
-        className="remote-modal color-modal"
+        className="remote-modal dialog-structured color-modal"
         onKeyDown={(e) => {
           e.stopPropagation()
           if (e.key === 'Escape') closePanel()
@@ -119,113 +124,141 @@ export function ColorPanel({
           }
         }}
       >
-        <h2>
-          {tr('色彩与 HDR')}{' '}
-          <button type="button" aria-label={tr('关闭色彩面板')} onClick={closePanel}>
+        <div className="dialog-header">
+          <div className="dialog-header-title">
+            <h2>{tr('色彩与 HDR')}</h2>
+          </div>
+          <button type="button" className="dialog-close-btn" aria-label={tr('关闭色彩面板')} onClick={closePanel}>
             ×
           </button>
-        </h2>
-        {!settings ? (
-          <>
-            <p>
-              {tr('启用后使用线性光混合与渐变，并保留广色域及 HDR 高光。现有重叠、渐变的外观可能改变，可通过撤销恢复。')}
-            </p>
-            <button
-              type="button"
-              onClick={() =>
-                editor.change('启用色彩管理', (d) => {
-                  d.schemaVersion = Math.max(d.schemaVersion, 3) as 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10
-                  d.rasterProfile = 'figma'
-                  d.colorManagement = defaultColorSettings()
-                })
-              }
-            >
-              {tr('启用广色域 / HDR')}
-            </button>
-          </>
-        ) : (
-          <>
-            <label>
-              {tr('默认颜色空间')}{' '}
-              <select
-                aria-label={tr('默认颜色空间')}
-                value={settings.documentSpace}
-                onChange={(e) => change('documentSpace', e.target.value)}
-              >
-                {colorSpaces.map((space) => (
-                  <option key={space}>{space}</option>
-                ))}
-              </select>
-            </label>
-            <p>{tr('Hex 颜色按默认空间解释；带 color() 标记的颜色保持自身空间。')}</p>
-            <NumberField
-              label={tr('参考白 nits')}
-              historyLabel="参考白 nits"
-              value={settings.referenceWhiteNits}
-              min={1}
-              max={Math.min(1000, settings.peakLuminanceNits)}
-              onChange={(v) => change('referenceWhiteNits', v)}
-            />
-            <NumberField
-              label={tr('峰值亮度 nits')}
-              historyLabel="峰值亮度 nits"
-              value={settings.peakLuminanceNits}
-              min={Math.max(2, settings.referenceWhiteNits)}
-              max={10000}
-              onChange={(v) => change('peakLuminanceNits', v)}
-            />
-            {paint && selected ? (
-              <>
-                <h3>{fillHeading(selected.name, locale)}</h3>
-                <DraftInput aria-label={tr('扩展颜色')} value={paint.color} editor={editor}
-                  validate={(value) => validColor(value, true)}
-                  onCommit={(value) => editor.update([selected.id], (n) => { n.fills[0].color = value }, '修改扩展颜色')} />
-                <p>
-                  {tr('例如 color(display-p3 1 0 0)，或 color(srgb-linear 4 1 0 / 0.8)。线性值 1 表示参考白，4 表示四倍参考白。')}
-                </p>
-              </>
-            ) : (
-              <p>{tr('选择一个带填充的图层可编辑扩展颜色。')}</p>
-            )}
-            <h3>{tr('导出 16 位 PNG')}</h3>
-            <label>
-              {tr('SDR 高光映射')}{' '}
-              <select
-                aria-label={tr('SDR 高光映射')}
-                value={sdrToneMap}
-                onChange={(e) => setSdrToneMap(e.target.value as 'clip' | 'reinhard')}
-              >
-                <option value="clip">{tr('裁剪到目标范围')}</option>
-                <option value="reinhard">{tr('Reinhard 亮度压缩')}</option>
-              </select>
-            </label>
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              {(
-                [
-                  'srgb',
-                  'display-p3',
-                  'a98-rgb',
-                  'prophoto-rgb',
-                  'rec2100-pq',
-                  'rec2100-hlg',
-                ] as ColorSpace[]
-              ).map((space) => (
+        </div>
+        <div className="dialog-body">
+          {!settings ? (
+            <div className="dialog-card">
+              <p className="dialog-status-note">
+                {tr('启用后使用线性光混合与渐变，并保留广色域及 HDR 高光。现有重叠、渐变的外观可能改变，可通过撤销恢复。')}
+              </p>
+              <div className="dialog-footer-end">
                 <button
                   type="button"
-                  key={space}
-                  disabled={busy}
-                  onClick={() => void output(space)}
+                  className="dialog-btn primary"
+                  onClick={() =>
+                    editor.change('启用色彩管理', (d) => {
+                      d.schemaVersion = Math.max(d.schemaVersion, 3) as 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10
+                      d.rasterProfile = 'figma'
+                      d.colorManagement = defaultColorSettings()
+                    })
+                  }
                 >
-                  {space}
+                  {tr('启用广色域 / HDR')}
                 </button>
-              ))}
+              </div>
             </div>
-            <p>
-              {tr('HDR 显示取决于浏览器与屏幕能力；不支持时保留浮点内容并显示 SDR 预览。PQ / HLG 文件包含 BT.2020 与传递函数标记。')}
-            </p>
-          </>
-        )}
-        {error && <p role="alert">{tr(error)}</p>}
+          ) : (
+            <>
+              <div className="dialog-card">
+                <strong className="dialog-card-title">{tr('文档色彩空间')}</strong>
+                <div className="dialog-row">
+                  <label>
+                    {tr('默认颜色空间')}{' '}
+                    <select
+                      aria-label={tr('默认颜色空间')}
+                      value={settings.documentSpace}
+                      onChange={(e) => change('documentSpace', e.target.value)}
+                    >
+                      {colorSpaces.map((space) => (
+                        <option key={space}>{space}</option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+                <div className="dialog-grid-2">
+                  <NumberField
+                    label={tr('参考白 nits')}
+                    historyLabel="参考白 nits"
+                    value={settings.referenceWhiteNits}
+                    min={1}
+                    max={Math.min(1000, settings.peakLuminanceNits)}
+                    onChange={(v) => change('referenceWhiteNits', v)}
+                  />
+                  <NumberField
+                    label={tr('峰值亮度 nits')}
+                    historyLabel="峰值亮度 nits"
+                    value={settings.peakLuminanceNits}
+                    min={Math.max(2, settings.referenceWhiteNits)}
+                    max={10000}
+                    onChange={(v) => change('peakLuminanceNits', v)}
+                  />
+                </div>
+              </div>
+              <div className="dialog-card">
+                {paint && selected ? (
+                  <>
+                    <strong className="dialog-card-title">{fillHeading(selected.name, locale)}</strong>
+                    <DraftInput aria-label={tr('扩展颜色')} value={paint.color} editor={editor}
+                      validate={(value) => validColor(value, true)}
+                      onCommit={(value) => editor.update([selected.id], (n) => { n.fills[0].color = value }, '修改扩展颜色')} />
+                  </>
+                ) : (
+                  <p className="dialog-status-note">{tr('选择一个带填充的图层可编辑扩展颜色。')}</p>
+                )}
+              </div>
+              <div className="dialog-card">
+                <strong className="dialog-card-title">{tr('导出 16 位 PNG')}</strong>
+                <div className="dialog-row">
+                  <label>
+                    {tr('SDR 高光映射')}{' '}
+                    <select
+                      aria-label={tr('SDR 高光映射')}
+                      value={sdrToneMap}
+                      onChange={(e) => setSdrToneMap(e.target.value as 'clip' | 'reinhard')}
+                    >
+                      <option value="clip">{tr('裁剪到目标范围')}</option>
+                      <option value="reinhard">{tr('Reinhard 亮度压缩')}</option>
+                    </select>
+                  </label>
+                </div>
+                <div className="dialog-pill-group">
+                  {(
+                    [
+                      'srgb',
+                      'display-p3',
+                      'a98-rgb',
+                      'prophoto-rgb',
+                      'rec2100-pq',
+                      'rec2100-hlg',
+                    ] as ColorSpace[]
+                  ).map((space) => (
+                    <button
+                      type="button"
+                      className="dialog-btn"
+                      key={space}
+                      disabled={busy}
+                      onClick={() => void output(space)}
+                    >
+                      {space}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <details className="dialog-details">
+                <summary>{tr('色彩与 HDR 说明')}</summary>
+                <div className="dialog-details-body">
+                  <p>{tr('Hex 颜色按默认空间解释；带 color() 标记的颜色保持自身空间。')}</p>
+                  {paint && selected && (
+                    <p>
+                      {tr('例如 color(display-p3 1 0 0)，或 color(srgb-linear 4 1 0 / 0.8)。线性值 1 表示参考白，4 表示四倍参考白。')}
+                    </p>
+                  )}
+                  <p>
+                    {tr('HDR 显示取决于浏览器与屏幕能力；不支持时保留浮点内容并显示 SDR 预览。PQ / HLG 文件包含 BT.2020 与传递函数标记。')}
+                  </p>
+                </div>
+              </details>
+            </>
+          )}
+          {error && <p role="alert">{tr(error)}</p>}
+        </div>
       </section>
     </div>
   )

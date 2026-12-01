@@ -43,7 +43,10 @@ function GridSettings({ editor, target, onClose }: { editor: Editor; target: Mak
   }}>
     <section ref={dialog} tabIndex={-1} className="frame-preset-panel sketch-replacement-panel" role="dialog"
       aria-modal="true" aria-label={title} onKeyDown={event => modalKeyDown(event, onClose)}>
-      <header><strong>{title}</strong><button type="button" onClick={onClose}>{label('取消', 'Cancel')}</button></header>
+      <header>
+        <strong>{title}</strong>
+        <button type="button" className="dialog-close-btn" aria-label={label('关闭', 'Close')} onClick={onClose}>×</button>
+      </header>
       <form noValidate onSubmit={event => {
         event.preventDefault()
         if (!current || !valid) return
@@ -51,21 +54,27 @@ function GridSettings({ editor, target, onClose }: { editor: Editor; target: Mak
         if (result?.status === 'committed' || result?.status === 'unchanged') onClose()
         else setFailure(result?.status === 'rejected' ? result.message : label('无法制作网格。', 'Could not make the grid.'))
       }}>
-        {([
-          ['rows', label('行数', 'Rows'), existing.rows, '1'],
-          ['columns', label('列数', 'Columns'), existing.columns, '1'],
-          ['gapX', label('水平间距', 'Horizontal gap'), 0, 'any'],
-          ['gapY', label('垂直间距', 'Vertical gap'), 0, 'any'],
-        ] as const).map(([key, name, min, step]) => <label key={key}>{name}
-          <input ref={key === 'rows' ? first : undefined} type="number" min={min} step={step}
-            value={fields[key]} disabled={!current} onChange={event => {
-              const value = event.target.value
-              setFields(previous => ({ ...previous, [key]: value }))
-              setFailure('')
-            }} />
-        </label>)}
-        {validation ? <p role="alert">{validation}</p> : <p role="status">{label(`新增 ${added} 个副本`, `${added} new copies`)}</p>}
-        <button type="submit" disabled={!current || !valid}>{label('生成网格', 'Create Grid')}</button>
+        <div className="dialog-grid-2">
+          {([
+            ['rows', label('行数', 'Rows'), existing.rows, '1'],
+            ['columns', label('列数', 'Columns'), existing.columns, '1'],
+            ['gapX', label('水平间距', 'Horizontal gap'), 0, 'any'],
+            ['gapY', label('垂直间距', 'Vertical gap'), 0, 'any'],
+          ] as const).map(([key, name, min, step]) => <label key={key} className="dialog-field"><span>{name}</span>
+            <input ref={key === 'rows' ? first : undefined} type="number" min={min} step={step}
+              style={{ width: '100%', textAlign: 'left' }}
+              value={fields[key]} disabled={!current} onChange={event => {
+                const value = event.target.value
+                setFields(previous => ({ ...previous, [key]: value }))
+                setFailure('')
+              }} />
+          </label>)}
+        </div>
+        {validation ? <p role="alert">{validation}</p> : <p role="status" className="dialog-status-note">{label(`新增 ${added} 个副本`, `${added} new copies`)}</p>}
+        <div className="sketch-dialog-actions">
+          <button type="button" className="dialog-btn" onClick={onClose}>{label('取消', 'Cancel')}</button>
+          <button type="submit" className="dialog-btn primary" disabled={!current || !valid}>{label('生成网格', 'Create Grid')}</button>
+        </div>
       </form>
     </section>
   </div>, document.body)

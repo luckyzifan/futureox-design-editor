@@ -56,29 +56,41 @@
 .interface-settings > button { margin-top: 14px; min-height: 32px; border: 1px solid var(--workspace-border); border-radius: 6px; }
 
 /* Surface rhythm only: preserve native controls, focus trap and document guards. */
-.settings-dialog { font-size: 12px; line-height: 1.5; box-shadow: var(--workspace-shadow); }
-.settings-header { align-items: center; padding: 20px; }
-.settings-header h2 { font-size: 18px; font-weight: 600; letter-spacing: -0.02em; }
-.settings-header p { margin-top: 4px; font-size: 12px; }
-.settings-header > button { color: var(--workspace-muted); border: 1px solid transparent; }
-.settings-layout { grid-template-columns: 156px minmax(0, 1fr); }
-.settings-tabs { padding: 12px 8px; background: var(--workspace-panel); }
-.settings-tabs button { min-height: 36px; border: 1px solid transparent; border-radius: 10px; font-size: 12px; }
+.settings-dialog { width: min(680px, 100%); max-height: min(640px, calc(100dvh - 48px)); font-size: 12px; line-height: 1.5; box-shadow: var(--workspace-shadow); }
+.settings-header { align-items: center; padding: 14px 20px; }
+.settings-header h2 { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
+.settings-header p { margin-top: 2px; font-size: 11px; }
+.settings-header > button { width: 28px; height: 28px; font-size: 18px; color: var(--workspace-muted); border: 1px solid transparent; border-radius: 6px; }
+.settings-layout { grid-template-columns: 164px minmax(0, 1fr); }
+.settings-tabs { padding: 10px 8px; gap: 2px; background: var(--workspace-field, #f5f5f5); }
+.settings-tabs button { min-height: 32px; padding: 6px 10px; border: 1px solid transparent; border-radius: 6px; font-size: 12px; color: var(--workspace-muted); }
+.settings-tabs button[aria-selected="true"] { background: var(--workspace-panel, #ffffff); color: var(--workspace-text); font-weight: 600; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08); }
 .settings-tabs button:not(:disabled):not([aria-selected="true"]):hover { background: var(--workspace-hover); color: var(--workspace-text); }
-.settings-content { padding: 20px; }
-.settings-content h3 { font-size: 13px; font-weight: 600; margin-bottom: 12px; }
-.settings-content h3:not(:first-child) { margin-top: 24px; }
-.settings-control { padding: 12px 0; }
-.settings-help, .settings-dialog .keyboard-profile-settings small { line-height: 1.5; }
+.settings-content { padding: 16px 20px; }
+.settings-content h3 { font-size: 12px; font-weight: 600; margin-bottom: 8px; color: var(--workspace-text); }
+.settings-content h3:not(:first-child) { margin-top: 18px; }
+.settings-control { padding: 8px 0; }
+.settings-help, .settings-dialog .keyboard-profile-settings small { font-size: 11px; line-height: 1.45; margin-top: 4px; }
 .settings-dialog .keyboard-profile-settings select, .settings-dialog .interface-settings select,
-.settings-dialog .nudge-settings input { min-height: 32px; padding: 6px 10px; font: inherit; border-radius: 6px; }
-.settings-dialog .nudge-settings input { font-variant-numeric: tabular-nums; }
-.settings-dialog .nudge-settings { margin: 20px 0; }
+.settings-dialog .nudge-settings input, .settings-select-row select { min-height: 30px; padding: 4px 10px; font: inherit; border-radius: 6px; border: 1px solid var(--workspace-border); background: var(--workspace-field); color: var(--workspace-text); }
+.settings-dialog .nudge-settings input { width: 110px; font-variant-numeric: tabular-nums; text-align: right; }
+.settings-dialog .nudge-settings { margin: 16px 0; padding: 12px; border: 1px solid var(--workspace-border); border-radius: 8px; background: var(--workspace-panel); }
+.settings-dialog .nudge-settings h3 { margin: 0 0 4px; }
+.settings-dialog .nudge-settings label { margin-top: 8px; }
+.settings-card { padding: 12px; border: 1px solid var(--workspace-border); border-radius: 8px; background: var(--workspace-panel); margin-bottom: 12px; display: flex; flex-direction: column; gap: 8px; }
+.settings-card h3 { margin: 0 !important; }
+.settings-card p { margin: 0; font-size: 12px; line-height: 1.45; }
+.settings-select-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.settings-btn-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 4px; }
+.settings-btn-row button, .settings-content button:not(.agent-connection-action) { min-height: 30px; padding: 4px 10px; border: 1px solid var(--workspace-border); border-radius: 6px; background: var(--workspace-panel); color: var(--workspace-text); font-size: 12px; }
+.settings-btn-row button:hover:not(:disabled), .settings-content button:not(.agent-connection-action):hover:not(:disabled) { background: var(--workspace-hover); }
 .settings-footer { height: auto; padding: 14px 20px 20px; background: var(--workspace-panel); font-size: inherit; }
 .settings-footer button { font-size: inherit; }
-.settings-actions button { border: 1px solid var(--workspace-border); background: var(--workspace-field); color: var(--workspace-text); }
-.settings-actions button:not(:disabled):hover, .settings-header > button:not(:disabled):hover { background: var(--workspace-hover); border-color: var(--workspace-border); }
-.settings-dialog button:disabled, .settings-dialog input:disabled, .settings-dialog select:disabled { cursor: not-allowed; }
+.settings-actions button { min-height: 32px; padding: 6px 14px; border: 1px solid var(--workspace-border); background: var(--workspace-field); color: var(--workspace-text); }
+.settings-actions button.primary { background: var(--workspace-accent); border-color: var(--workspace-accent); color: #ffffff; }
+.settings-actions button.primary:not(:disabled):hover { background: var(--workspace-accent-hover, var(--workspace-accent)); border-color: var(--workspace-accent-hover, var(--workspace-accent)); }
+.settings-actions button:not(.primary):not(:disabled):hover, .settings-header > button:not(:disabled):hover { background: var(--workspace-hover); border-color: var(--workspace-border); }
+.settings-dialog button:disabled, .settings-dialog input:disabled, .settings-dialog select:disabled { cursor: not-allowed; opacity: 0.5; }
 .settings-dialog button, .settings-dialog select, .settings-dialog .nudge-settings input { transition: background-color 160ms var(--workspace-ease, ease), border-color 160ms var(--workspace-ease, ease), color 160ms var(--workspace-ease, ease); }
 @media (max-width: 560px) {
   .settings-header, .settings-content { padding: 16px; }
@@ -89,5 +101,9 @@
 @media (prefers-reduced-motion: reduce) {
   .settings-dialog button, .settings-dialog select, .settings-dialog .nudge-settings input { transition: none; }
 }
-.settings-cloud-form { display: grid; gap: 8px; justify-items: start; }
-.settings-cloud-form label { display: grid; gap: 4px; width: min(100%, 360px); }
+.settings-cloud-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 10px; align-items: end; margin-top: 6px; }
+.settings-cloud-form label { display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: 11px; color: var(--workspace-muted); }
+.settings-cloud-form input { min-height: 30px; padding: 4px 8px; border: 1px solid var(--workspace-border); border-radius: 6px; background: var(--workspace-field); color: var(--workspace-text); width: 100%; box-sizing: border-box; }
+.settings-cloud-form button { justify-self: start; }
+.settings-cloud-form [role="status"] { grid-column: 1 / -1; margin: 2px 0 0; font-size: 11px; color: var(--workspace-muted); }
+@media (max-width: 560px) { .settings-cloud-form { grid-template-columns: minmax(0, 1fr); } }
