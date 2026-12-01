@@ -44,7 +44,7 @@ test('installed frozen version1 JSON codec takes one private parse/admission and
   const expected = JSON.stringify(picking.prepareDocumentForEditing(JSON.parse(JSON.stringify(f.target))))
   objectPrepare.mockClear()
   expect(await f.session.openWorkspace(f.target.id)).toBe(true)
-  expect(f.open).toHaveBeenCalledTimes(2); expect(f.decode).not.toHaveBeenCalled()
+  expect(f.open).toHaveBeenCalledOnce(); expect(f.decode).not.toHaveBeenCalled()
   expect(jsonPrepare).toHaveBeenCalledTimes(1); expect(objectPrepare).not.toHaveBeenCalled()
   expect(JSON.stringify(f.editor.state.doc)).toBe(expected); expect(f.session.dirty).toBe(false)
   expect(f.encode).not.toHaveBeenCalled()
@@ -59,9 +59,10 @@ for (const options of [{ known: false }, { frozenCodec: false }, { frozenBridge:
     expect(f.editor.state.doc.name).toBe('Custom decoded')
   })
 
-test('changed fresh bytes with identical metadata are prepared again, not reused', async () => {
+test('reopening changed bytes with identical metadata prepares the new document', async () => {
   const f = fixture(), prepare = vi.spyOn(picking, 'prepareDocumentJsonForEditing')
-  f.open.mockImplementationOnce(async () => f.opened()).mockImplementationOnce(async () => ({ ...f.opened(), documentJson: JSON.stringify({ ...f.target, name: 'Fresh changed bytes' }) }))
+  expect(await f.session.openWorkspace(f.target.id)).toBe(true)
+  f.setSource(JSON.stringify({ ...f.target, name: 'Fresh changed bytes' }))
   expect(await f.session.openWorkspace(f.target.id)).toBe(true)
   expect(prepare).toHaveBeenCalledTimes(2); expect(f.editor.state.doc.name).toBe('Fresh changed bytes')
 })
@@ -75,7 +76,8 @@ test('a cancelled autosave or deleted fresh target keeps the current document an
   expect(f.commit).toHaveBeenCalledOnce()
   expect(f.confirm).not.toHaveBeenCalled()
   expect(f.editor.state.doc).toBe(before); expect(f.editor.canUndo).toBe(canUndo)
-  f.open.mockImplementationOnce(async () => f.opened()).mockImplementationOnce(async () => ({ ...f.opened(), deleted: true }))
+  expect(f.open).not.toHaveBeenCalled()
+  f.setDeleted()
   expect(await f.session.openWorkspace(f.target.id)).toBe(false)
   expect(f.editor.state.doc).toBe(before); expect(f.editor.canUndo).toBe(canUndo)
 })
@@ -198,9 +200,9 @@ test('edits during native syntax-error transport remain dirty in the original se
   expect(f.editor.sessionGeneration).toBe(generation); expect(f.session.dirty).toBe(true); expect(f.editor.canUndo).toBe(true)
 })
 
-test('a newer edit during fresh-head await vetoes the already prepared raw-source owner', async () => {
+test('an edit while reading the target workspace head vetoes its adoption', async () => {
   const f = fixture(); let resolve!: (value: ReturnType<typeof f.opened>) => void
-  f.open.mockImplementationOnce(async () => f.opened()).mockImplementationOnce(() => new Promise(r => { resolve = r }))
+  f.open.mockImplementationOnce(() => new Promise(r => { resolve = r }))
   const opening = f.session.openWorkspace(f.target.id)
   for (let i = 0; i < 60 && !resolve; i++) await Promise.resolve()
   expect(resolve).toBeDefined()

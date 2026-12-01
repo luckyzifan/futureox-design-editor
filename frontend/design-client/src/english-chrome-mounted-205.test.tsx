@@ -60,6 +60,41 @@ function vectorDocument() {
   return { doc, id: target.id }
 }
 
+test.each(['figma', 'sketch'] as const)('%s vector brush localizes its help, source and directions without editing layer names', async uiMode => {
+  const { doc, id } = vectorDocument()
+  const source = doc.nodes[doc.pages[0].children[1]]
+  const group = node('group')
+  group.name = '作者编组'
+  group.children = [source.id]
+  doc.nodes[group.id] = group
+  doc.pages[0].children = [id, group.id]
+  doc.nodes[id].vectorBrush!.layers = ['#112233', '#445566'].map(color => ({
+    source: source.network!, color, opacity: 1,
+  }))
+  editor = new Editor(doc)
+  const before = editor.state.doc
+  await act(async () => root.render(<VectorBrushPanel editor={editor!} node={before.nodes[id]} />))
+  const panel = document.querySelector('details')!
+  await act(async () => { panel.open = true; panel.dispatchEvent(new Event('toggle')) })
+  for (const locale of ['en', 'zh-CN', 'en'] as const) {
+    await act(async () => { interfacePreference.set({ uiMode, locale }) })
+    const english = locale === 'en'
+    const sourceList = panel.querySelector<HTMLSelectElement>(english ? '[aria-label="Brush source shape"]' : '[aria-label="笔刷源图形"]')!
+    const direction = panel.querySelector<HTMLSelectElement>(english ? '[aria-label="Brush direction"]' : '[aria-label="笔刷方向"]')!
+    expect(sourceList.options[0].text).toBe(english ? 'Choose a closed vector shape or multicolor group' : '选择闭合矢量或多色编组源')
+    expect(sourceList.querySelector(`[value="${group.id}"]`)?.textContent).toBe(english ? '作者编组 (compound source)' : '作者编组 (复合源)')
+    expect(sourceList.querySelector(`[value="${source.id}"]`)?.textContent).toBe('作者设计')
+    expect(Array.from(direction.options, option => option.text)).toEqual(english ? ['Forward', 'Backward'] : ['正向 Forward', '反向 Backward'])
+    expect(panel.querySelector('summary')?.textContent).toContain(english ? '2 colors' : '2色')
+    const help = Array.from(panel.querySelectorAll('p'), paragraph => paragraph.textContent).join(' ')
+    expect(help).toContain(english ? 'Scatter preserves Bézier curves' : 'Scatter 保留贝塞尔曲线')
+    expect(help).toContain(english ? 'random seed' : '随机种子')
+    if (english) expect(help).not.toMatch(han)
+    expect(editor.state.doc).toBe(before)
+    expect(editor.canUndo).toBe(false)
+  }
+})
+
 test('English comments, brush, stroke, animation and import chrome have no product Chinese', async () => {
   const fixture = vectorDocument()
   editor = new Editor(fixture.doc)

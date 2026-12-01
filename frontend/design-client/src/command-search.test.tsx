@@ -85,6 +85,48 @@ async function setQuery(input: HTMLInputElement, value: string) {
 }
 const option = (id: string) => document.querySelector<HTMLButtonElement>(`[data-command="${id}"]`)!
 
+test.each(['figma', 'sketch'] as const)('%s command search runs each rotation around the selection and undoes it', async mode => {
+  const locale = mode === 'figma' ? 'en' : 'zh-CN'
+  interfacePreference.set({ uiMode: mode, locale })
+  shortcutPreference.set(mode === 'figma' ? 'figma-like' : 'sketch-like')
+  const shape = node('rectangle', 20, 30, 80, 40)
+  const editor = editorWith([shape])
+  editor.select([shape.id])
+  const before = editor.state.doc
+  for (const [id, english, chinese, basis] of [
+    ['rotate-180', 'Rotate 180°', '旋转 180°', [-1, 0, 0, -1]],
+    ['rotate-90-left', 'Rotate 90° left', '向左旋转 90°', [0, -1, 1, 0]],
+    ['rotate-90-right', 'Rotate 90° right', '向右旋转 90°', [0, 1, -1, 0]],
+  ] as const) {
+    const input = await openSearch()
+    await setQuery(input, locale === 'en' ? english : chinese)
+    expect(option(id)).not.toBeNull()
+    await act(async () => { press(input, 'Enter') })
+    await flush()
+    expect(editor.state.doc.nodes[shape.id].transform.slice(0, 4)).toEqual(basis)
+    expect(editor.canUndo).toBe(true)
+    await act(async () => { editor.undo() })
+    expect(editor.state.doc).toEqual(before)
+    expect(editor.canUndo).toBe(false)
+  }
+})
+
+test('only the Sketch command bar offers Ignore Underlying Mask for an editable layer', async () => {
+  const shape = node('rectangle')
+  const editor = editorWith([shape])
+  expect(commandSearchEntries(editor, figma, 'en').some(row => row.id === 'ignore-underlying-mask')).toBe(false)
+  const input = await openSearch()
+  await setQuery(input, '忽略底层蒙版')
+  expect(option('ignore-underlying-mask').getAttribute('aria-disabled')).toBe('true')
+  await act(async () => { editor.select([shape.id]) })
+  const before = editor.state.doc
+  await act(async () => { press(input, 'Enter') })
+  await flush()
+  expect(editor.state.doc.nodes[shape.id].maskChain).toBe('break')
+  await act(async () => { editor.undo() })
+  expect(editor.state.doc).toEqual(before)
+})
+
 test('Shift+I searches insertable components and uses the existing instance transaction', async () => {
   interfacePreference.set({ uiMode: 'figma', locale: 'en' })
   shortcutPreference.set('figma-like')
