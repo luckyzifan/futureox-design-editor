@@ -69,8 +69,8 @@ pub struct Catalog {
     roots: Vec<(String, usize)>,
     stage: String,
     support: WorldSupport,
+    root_index: Option<crate::world_support::RootIndex>,
     complete_only: bool,
-    stage_size: [f64; 2],
     page_support_known:bool,
 }
 pub struct Demand {
@@ -380,6 +380,13 @@ impl Catalog {
             || document.prototype.is_some()
             || !document.reviews.is_empty()
             || root.children.iter().any(|id| resolved.nodes[id].mask);
+        let root_index = if complete_only {
+            None
+        } else {
+            crate::world_support::RootIndex::build(
+                &support, &root.children, budget, || check(cancel),
+            )?
+        };
         Ok(Arc::new(Self {
             descriptor: descriptor.clone(),
             owners,
@@ -387,8 +394,8 @@ impl Catalog {
             roots,
             stage: stage.into(),
             support,
+            root_index,
             complete_only,
-            stage_size: [resolved_stage.width, resolved_stage.height],
             page_support_known:crate::dirty_region::page_paint_support_known(resolved),
         }))
     }
@@ -443,6 +450,10 @@ impl Catalog {
                 })
         {
             return Err("Invalid source demand viewport".into());
+        }
+        if let Some(index) = &self.root_index {
+            let visible = index.visible(&self.support, |rank| &self.roots[rank].0, camera, viewport, || check(cancel))?;
+            return Ok(visible.into_iter().map(|rank| self.roots[rank].0.clone()).collect());
         }
         Ok(self
             .roots
@@ -520,27 +531,7 @@ impl Catalog {
         // resource IDs are published. Every intersecting producer, regardless
         // of painter position, and every unknown-output root is included.
         let visible = self.visible_in_viewport(camera, guard, cancel)?;
-        let mut demand = self.plan(visible, cancel, false)?;
-        // Roots that are not contained in the neutral stage can still paint
-        // into it. Unknown bounds stay in the closure. A root whose support
-        // is a known miss of this guard cannot move the compiled extent, so
-        // resolving it only repeats the same 10k-node context on every tile.
-        // The post-plan query calls this again with the published extent and
-        // picks up a root the moment that extent reaches it.
-        let m = camera.0;
-        let body = Rect::new(
-            (m[4].ceil() + 4.) as i32,
-            (m[5].ceil() + 4.) as i32,
-            (self.stage_size[0] * m[0] - 8.).max(0.) as u32,
-            (self.stage_size[1] * m[0] - 8.).max(0.) as u32,
-        );
-        for (id, unit) in &self.roots {
-            if self.support.contained_in(id, camera, body) || self.support.culls(id, camera, guard) {
-                continue;
-            }
-            demand.units.insert(*unit);
-        }
-        Ok(demand)
+        self.plan(visible, cancel, false)
     }
 }
 impl Demand {

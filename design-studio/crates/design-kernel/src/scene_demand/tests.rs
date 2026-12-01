@@ -89,6 +89,49 @@ fn viewport_reads_only_demanded_payload_and_keeps_cold_identity() {
     assert!(matches!(moved.lookup("b"), Lookup::Loaded(_)));
     assert!(matches!(moved.lookup("a"), Lookup::Cold));
 }
+
+#[test]
+fn indexed_viewport_matches_the_linear_certificate_in_painter_order() {
+    let mut source = document();
+    let template = source.nodes["a"].clone();
+    let mut roots = Vec::new();
+    for rank in (0..256).rev() {
+        let id = format!("leaf-{rank}");
+        let mut node = template.clone();
+        node.id = id.clone();
+        node.transform.0[4] = f64::from(rank) * 80.;
+        source.nodes.insert(id.clone(), node);
+        roots.push(id);
+    }
+    // Keep the original three nodes reachable and mix them into the sorted
+    // spatial query without changing their painter order.
+    roots.extend(["a".into(), "b".into(), "c".into()]);
+    source.nodes.get_mut("stage").unwrap().children = roots;
+    let f = Fixture::new(source);
+    let index = f.catalog.root_index.as_ref().expect("page must build the root index");
+    let cancel = AtomicBool::new(false);
+    for camera in [
+        Transform::default(),
+        Transform([1.25, 0., 0., 1.25, -3200.375, 0.125]),
+        Transform([0.03125, 0., 0., 0.03125, -120.25, -0.75]),
+    ] {
+        let guard = Rect::new(-1, -2, 64, 64);
+        let expected: Vec<_> = f.catalog.roots.iter()
+            .filter(|(id, _)| !f.catalog.support.culls(id, camera, guard))
+            .map(|(id, _)| id.clone()).collect();
+        let visible = f.catalog.viewport(camera, guard, &cancel).unwrap();
+        assert_eq!(visible.visible, expected);
+        let compiled = f.catalog.viewport_for_compile(camera, guard, &cancel).unwrap();
+        assert_eq!(compiled.visible, expected);
+    }
+    let visits = std::cell::Cell::new(0);
+    let ranks = index.visible(&f.catalog.support, |rank| {
+        visits.set(visits.get() + 1);
+        &f.catalog.roots[rank].0
+    }, Transform::default(), Rect::new(0, 0, 64, 64), || Ok(())).unwrap();
+    assert_eq!(ranks, [255, 256], "x=0 roots in original order");
+    assert!(visits.get() < f.catalog.roots.len() / 4, "reject out-of-view branches");
+}
 #[test]
 fn backdrop_acquires_preceding_painter_inputs_but_not_later_roots() {
     let mut d = document();

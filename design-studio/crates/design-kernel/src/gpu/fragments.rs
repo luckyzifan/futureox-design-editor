@@ -3,7 +3,11 @@
 use super::*;
 use std::collections::HashSet;
 struct Fragment {
-    nodes: Vec<GpuNode>, programs: HashMap<u32, Arc<CachedProgram>>, bounds: Rect, bytes: usize,
+    nodes: Vec<GpuNode>,
+    programs: Vec<Arc<CachedProgram>>,
+    slots: Vec<usize>,
+    bounds: Rect,
+    bytes: usize,
 }
 #[derive(Default)]
 pub(super) struct FragmentCache {
@@ -40,6 +44,30 @@ fn image_payload_fits(nodes: &[&GpuNode], byte_allowance: usize) -> bool {
     true
 }
 impl Compiler<'_> {
+    fn fragment_recipe(&self, nodes: &[&GpuNode]) -> Option<(Vec<Arc<CachedProgram>>, Vec<usize>)> {
+        let mut by_address = HashMap::new();
+        let mut programs = Vec::new();
+        let mut slots = Vec::new();
+        for area in nodes.iter().flat_map(|node| {
+            std::iter::once(&node.fill).chain(node.strokes.iter().map(|s| &s.path))
+                .chain(node.source_filter_field.iter().flat_map(|field| field.channels().map(|m| &m.path)))
+        }).filter_map(|path| path.area.as_ref()) {
+            use std::collections::hash_map::Entry;
+            let slot = match by_address.entry(area.first) {
+                Entry::Occupied(previous) => *previous.get(),
+                Entry::Vacant(entry) => {
+                    let index = self.fragment_programs.binary_search_by_key(&area.first, |entry| entry.0).ok()?;
+                    let slot = programs.len();
+                    programs.push(self.fragment_programs[index].1.clone());
+                    entry.insert(slot);
+                    slot
+                }
+            };
+            slots.push(slot);
+        }
+        Some((programs, slots))
+    }
+
     pub(super) fn node(&mut self,id:&str,parent:Transform,requested:Option<Rect>)->Result<Rect,String>{
         self.node_with_outline(id,parent,requested,false)
     }
@@ -52,16 +80,27 @@ impl Compiler<'_> {
             return self.compile_node(id,parent,requested,true);
         }
         if let Some(fragment)=self.fragments.entries.get(id).cloned() {
+            // Relocate each handle once, in the painter's original order of
+            // first use. Path slots refer to these per-frame addresses.
+            let mut rebindings = std::mem::take(&mut self.fragment_rebindings);
+            rebindings.clear();
+            for program in &fragment.programs {
+                crate::render_cancellation::checkpoint()?;
+                rebindings.push(self.install_program(program.clone())?);
+            }
+            let mut slots = fragment.slots.iter().copied();
             for old in &fragment.nodes {
                 crate::render_cancellation::checkpoint()?;
                 let mut node=old.clone();
                 for path in std::iter::once(&mut node.fill).chain(node.strokes.iter_mut().map(|s|&mut s.path)).chain(node.source_filter_field.iter_mut().flat_map(|f|f.channels_mut().map(|m|&mut m.path))) {
                     if let Some(area)=&mut path.area {
-                        *area=self.install_program(fragment.programs[&area.first].clone())?;
+                        *area = rebindings[slots.next().expect("retained path slot")].clone();
                     }
                 }
                 self.compiled_order.push(node.id.clone());self.nodes.insert(node.id.clone(),node);
             }
+            debug_assert!(slots.next().is_none());
+            self.fragment_rebindings = rebindings;
             self.fragments.hits+=1;
             return Ok(fragment.bounds)
         }
@@ -71,18 +110,19 @@ impl Compiler<'_> {
             let nodes = self.compiled_order[begin..].iter().map(|id| &self.nodes[id]).collect::<Vec<_>>();
             let allowance = (ProgramCache::LIMIT / 4).saturating_sub(self.fragments.bytes);
             let metadata = id.len().saturating_add(512);
-            if allowance > metadata && image_payload_fits(&nodes, allowance - metadata) {
-                let needed=nodes.iter().flat_map(|n|std::iter::once(&n.fill).chain(n.strokes.iter().map(|s|&s.path)).chain(n.source_filter_field.iter().flat_map(|f|f.channels().map(|m|&m.path))))
-                    .filter_map(|p|p.area.as_ref().map(|a|a.first)).collect::<HashSet<_>>();
-                let programs=self.area_paths.iter().filter(|(_,area)|needed.contains(&area.first))
-                    .map(|(program,area)|(area.first,program.0.clone())).collect::<HashMap<_,_>>();
+            if allowance > metadata && image_payload_fits(&nodes, allowance - metadata)
+                && let Some((programs, slots)) = self.fragment_recipe(&nodes)
+            {
                 let bytes=crate::editing::serialized_size(&nodes).map_err(|e|e.to_string())?.saturating_mul(8)
-                    .saturating_add(programs.values().map(|p|p.data.len()*4+512).sum::<usize>())
+                    .saturating_add(programs.iter().map(|p|p.data.len()*4+512).sum::<usize>())
+                    .saturating_add(slots.capacity().saturating_mul(std::mem::size_of::<usize>()))
                     .saturating_add(metadata);
                 // Shared with the pre-existing program budget, not a new allowance.
                 if bytes <= allowance {
                     self.fragments.bytes+=bytes;self.fragments.builds+=1;
-                    self.fragments.entries.insert(id.into(),Arc::new(Fragment{nodes:nodes.into_iter().cloned().collect(),programs,bounds,bytes}));
+                    self.fragments.entries.insert(id.into(),Arc::new(Fragment{
+                        nodes:nodes.into_iter().cloned().collect(), programs, slots, bounds, bytes,
+                    }));
                 }
             }
         }
@@ -94,6 +134,39 @@ impl Compiler<'_> {
 #[cfg(test)] mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn flat_leaf_pose_prepares_only_dirty_roots_and_keeps_the_packet_exact() {
+        let mut roots = Vec::new();
+        let mut nodes = serde_json::Map::new();
+        for i in 0..64 {
+            let id = format!("leaf-{i}");
+            roots.push(id.clone());
+            nodes.insert(id.clone(), json!({"id":id, "kind":"rectangle", "width":6, "height":6,
+                "transform":[1,0,0,1,i*8,0], "fills":[{"kind":"solid","color":"#4455cc"}]}));
+        }
+        let mut authored = json!({"schemaVersion":1,"id":"d","name":"d","nodes":nodes,
+            "pages":[{"id":"p","name":"p","background":"#ffffff","children":roots}]});
+        let options = json!({"pageId":"p","width":256,"height":160,
+            "view":{"x":0.125,"y":0.375,"zoom":1.25},"rasterProfile":"figmaSubpixel",
+            "gpuViewport":{"x":0,"y":0,"w":256,"h":160}}).to_string();
+        let mut engine = Engine::new();
+        engine.load_document(&authored.to_string()).unwrap();
+        engine.compile_gpu_request(&options).unwrap();
+        assert_eq!(engine.gpu_compile_cache_stats()["prepareRootVisits"],64);
+        let transforms = [
+            ("leaf-0".to_owned(), Transform([1.,0.,0.,1.,2.25,3.])),
+            ("leaf-1".to_owned(), Transform([1.,0.,0.,1.,11.,3.])),
+        ].into_iter().collect();
+        assert!(engine.apply_interaction_transforms(&transforms).unwrap());
+        let packet = engine.compile_gpu_request(&options).unwrap().into_packet().unwrap();
+        assert_eq!(engine.gpu_compile_cache_stats()["prepareRootVisits"],2);
+        for (id,transform) in transforms {
+            authored["nodes"][id]["transform"] = json!(transform.0);
+        }
+        let mut oracle = Engine::new();
+        oracle.load_document(&authored.to_string()).unwrap();
+        assert_eq!(packet, oracle.compile_gpu_request(&options).unwrap().into_packet().unwrap());
+    }
     #[test]
     fn inline_images_can_refuse_fragment_retention_before_exact_size_counting() {
         let mut png = std::io::Cursor::new(Vec::new());

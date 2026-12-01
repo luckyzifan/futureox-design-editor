@@ -90,6 +90,37 @@ fn viewport_engine() -> Engine {
 }
 
 #[test]
+fn backdrop_viewport_matches_full_render_and_cancel_keeps_the_last_frame() {
+    let mut engine = Engine::new();
+    engine.load_document(&json!({
+        "schemaVersion": 1, "id": "d", "name": "backdrop",
+        "pages": [{"id": "p", "name": "p", "children": ["ink", "blur"], "background": "#ffffff"}],
+        "nodes": {
+            "ink": {"id": "ink", "kind": "rectangle", "width": 25, "height": 58,
+                "fills": [{"kind": "solid", "color": "#3366aa"}]},
+            "blur": {"id": "blur", "kind": "rectangle", "width": 44, "height": 36,
+                "transform": [1, 0, 0, 1, 13, 6], "fills": [],
+                "effects": [{"kind": "background-blur", "radius": 6, "color": "#000000", "visible": true}]}
+        }
+    }).to_string()).unwrap();
+    let first = analytic(0., 64, 64);
+    let pan = analytic(-9., 64, 64);
+    let expected = engine.render_unretained(&first).unwrap();
+    let assembled = engine.render_tiled_frame(&first, None).unwrap();
+    assert!(assembled.exact_viewport);
+    assert_eq!(assembled.visible_tiles, 0);
+    assert_eq!(assembled.rgba, expected);
+    assert_eq!(engine.recall_exact_viewport(&first), Some(expected));
+    let reply = crate::render_cancellation::with_probe(|| true,
+        || engine.render_tiled_frame(&pan, Some(&[])));
+    assert_eq!(reply.err().as_deref(), Some("PREVIEW_CANCELLED"));
+    assert_eq!(engine.exact_viewports.len(), 1);
+    let expected_pan = engine.render_unretained(&pan).unwrap();
+    assert_eq!(engine.render_exact(&pan).unwrap(), expected_pan);
+    assert_eq!(engine.render_tiled_frame(&pan, None).unwrap().rgba, expected_pan);
+}
+
+#[test]
 fn exact_viewport_path_is_limited_to_integer_analytic_cameras() {
     let mut engine = viewport_engine();
     assert!(engine.integer_bucket_residency(&analytic(0., 128, 96)));
