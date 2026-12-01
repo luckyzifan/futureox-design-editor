@@ -19,12 +19,12 @@ export function inspectHostSignature({ platform, packagePath, windowsExecutable,
     // A portable ZIP can carry a signed executable. Verify that file and keep
     // this observation separate from a signature on an installer.
     const target = windowsExecutable.replaceAll("'", "''")
-    const check = "$ErrorActionPreference='Stop'; $s=Get-AuthenticodeSignature -LiteralPath '" + target +
+    const check = "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); $s=Get-AuthenticodeSignature -LiteralPath '" + target +
       "'; [pscustomobject]@{status=[string]$s.Status; thumbprint=[string]$s.SignerCertificate.Thumbprint} | ConvertTo-Json -Compress"
     const command = path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
     const result = run(command, ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(check, 'utf16le').toString('base64')])
     let certificate
-    try { certificate = JSON.parse(result.stdout) } catch { /* The exit status and missing record are reported below. */ }
+    try { certificate = JSON.parse(result.stdout.trim().split(/\r?\n/).find(line => line.trimStart().startsWith('{'))) } catch { /* The exit status and missing record are reported below. */ }
     const valid = result.status === 0 && certificate?.status === 'Valid' && /^[0-9a-f]{40}$/i.test(certificate.thumbprint)
     return {
       status: valid ? 'verified_windows_executable' : certificate?.status === 'NotSigned' ? 'unsigned_windows_executable' : 'failed',

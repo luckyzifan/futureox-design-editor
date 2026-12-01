@@ -2,7 +2,7 @@
 // A source tree, desktop-dev profile, or hashed-but-unopened installer cannot pass.
 // A Linux DEB uses dpkg. A macOS DMG supplies a verified app from a read-only mount.
 import { createHash } from 'node:crypto'
-import { spawnSync } from 'node:child_process'
+import { execFile, spawnSync } from 'node:child_process'
 import { chmod, copyFile, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { existsSync, lstatSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -214,6 +214,58 @@ async function hostFacts(app, installRoot) {
   }
 }
 
+async function windowsStartupFacts(app, requested) {
+  try {
+    let timer
+    const main = await Promise.race([app.evaluate(({ app, BrowserWindow, webContents }, expected) => {
+      const fs = process.getBuiltinModule('node:fs'), paths = process.getBuiltinModule('node:path')
+      const actual = app.getPath('userData')
+      const same = (left, right) => {
+        try { return fs.realpathSync(left).toLowerCase() === fs.realpathSync(right).toLowerCase() } catch { return false }
+      }
+      const windows = BrowserWindow.getAllWindows().filter(window => !window.isDestroyed())
+      return { mainReady: app.isReady(), exactPrivateProfile: same(actual, expected),
+        userDataSwitchMatches: same(app.commandLine.getSwitchValue('user-data-dir'), expected),
+        selectionSeedExists: fs.existsSync(paths.join(actual, 'workspace-selection-v1.json')),
+        browserWindowCount: windows.length, visibleWindowCount: windows.filter(window => window.isVisible()).length,
+        designRendererCount: webContents.getAllWebContents().filter(contents => !contents.isDestroyed() && contents.getURL().startsWith('design-app:')).length }
+    }, requested), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Main probe deadline')), 5000) })]).finally(() => clearTimeout(timer))
+    return { ...main, playwrightWindowCount: app.windows().length, cdpPageCount: app.context().pages().length }
+  } catch { return { mainProbeAvailable: false } }
+}
+
+function windowsWorkspacePrompt(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error('Missing test Electron process ID')
+  // v0.0.0.1 can ask for its workspace before creating an Electron window.
+  // Only operate on the exact released chooser owned by this launch.
+  const script = `
+$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'
+Add-Type -AssemblyName UIAutomationClient
+$own=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty,${pid})
+$expires=(Get-Date).AddSeconds(16)
+while((Get-Date) -lt $expires) {
+  $windows=[Windows.Automation.AutomationElement]::RootElement.FindAll([Windows.Automation.TreeScope]::Children,$own)
+  foreach($win in $windows) {
+    if ($win.Current.Name -eq '工作区未打开') { 'workspace_error_dialog'; exit 0 }
+    if ($win.Current.Name -ne '选择本地工作区') { continue }
+    $named=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'打开原默认工作区')
+    $button=$win.FindFirst([Windows.Automation.TreeScope]::Descendants,$named)
+    if ($null -ne $button -and $button.Current.IsEnabled) {
+      $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+      'selected_private_default'; exit 0
+    }
+  }
+  Start-Sleep -Milliseconds 300
+}
+'no_workspace_chooser'`
+  const command = path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+  return new Promise(resolve => execFile(command, ['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],
+    { timeout: 22000, windowsHide: true }, (error, output) => {
+      const status = output.trim()
+      resolve(!error && ['selected_private_default','workspace_error_dialog','no_workspace_chooser'].includes(status) ? status : 'uia_unavailable')
+    }))
+}
+
 async function launchPackaged(electron, executable, profile, extraArgs, logs, launch = {}) {
   launch.onStage?.('launch_electron')
   const app = await electron.launch({
@@ -227,8 +279,16 @@ async function launchPackaged(electron, executable, profile, extraArgs, logs, la
   launch.onStage?.('wait_for_electron_window')
   app.process().stdout?.on('data', chunk => logs.push(String(chunk)))
   app.process().stderr?.on('data', chunk => logs.push(String(chunk)))
+  let chooser
   try {
-    const page = await app.firstWindow({ timeout: 90000 })
+    if (launch.windowsUserData) {
+      const before = await windowsStartupFacts(app, launch.windowsUserData)
+      launch.windowsFacts.before = before
+      if (before.exactPrivateProfile === false) throw new Error('Installed Windows app did not select the requested private profile')
+      if (before.exactPrivateProfile && before.browserWindowCount === 0) chooser = windowsWorkspacePrompt(app.process().pid)
+    }
+    const existing = launch.windowsUserData && app.context().pages().find(candidate => candidate.url().startsWith('design-app:'))
+    const page = existing || await app.firstWindow({ timeout: 90000 })
     if (process.platform === 'darwin') await app.evaluate(({ BrowserWindow }) => {
       const window = BrowserWindow.getAllWindows()[0]
       window.setFocusable(false)
@@ -241,8 +301,11 @@ async function launchPackaged(electron, executable, profile, extraArgs, logs, la
     await page.waitForURL(/^design-app:/, { timeout: 90000, waitUntil: 'domcontentloaded' })
     return { app, page }
   } catch (error) {
+    if (launch.windowsUserData) launch.windowsFacts.after = await windowsStartupFacts(app, launch.windowsUserData)
     await closeApp(app)
     throw error
+  } finally {
+    if (chooser) launch.windowsFacts.chooser = await chooser
   }
 }
 
@@ -515,7 +578,8 @@ async function main() {
       publishedNativePaths = observation.verification.publishedNativePaths
       if (!zipInstall.contract.acceptanceProfile) {
         const privateHome = await preparePrivateHome(output, zipInstall.productName)
-        launchOptions = { privateHome, windowsUserData: path.join(privateHome, 'AppData', 'Roaming', zipInstall.productName) }
+        launchOptions = { privateHome, windowsUserData: path.join(privateHome, 'AppData', 'Roaming', zipInstall.productName),
+          windowsFacts: observation.windowsStartup = {} }
       }
     }
     stage = 'inspect_signature'
@@ -525,7 +589,7 @@ async function main() {
     signature = inspectHostSignature({ platform: process.platform, packagePath: signaturePath, windowsExecutable: zipInstall?.executable,
       run(command, args) {
         const result = spawnSync(command, args, { encoding: 'utf8', timeout: process.platform === 'win32' ? 60000 : 15000 })
-        return { status: result.status, stdout: (result.stdout || '') + (result.stderr || '') }
+        return { status: result.status, stdout: process.platform === 'win32' ? result.stdout || '' : (result.stdout || '') + (result.stderr || '') }
       },
     })
     stage = 'validate_payload'
@@ -895,6 +959,10 @@ async function main() {
     if (failure) {
       report.failureStage = stage
       report.failureCode = failureCode
+      if (process.platform === 'win32') {
+        const firstHostFailure = logs.flatMap(chunk => chunk.split(/\r?\n/)).find(line => /Desktop startup failed|uncaught exception|error:|fatal:/i.test(line))
+        if (firstHostFailure) report.hostFailureHint = firstHostFailure.slice(0, 400)
+      }
     }
     // Keep completed install/sidecar observations when the GUI fails to launch.
     report.observation = observation
