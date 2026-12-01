@@ -1,5 +1,5 @@
-// Issue #333. Measures the header Export control in headed Chrome at the
-// reported 1440×960 target and the ≤1180 icon state. DPR is 1.
+// Issue #333. Measure both locations of the Export control with the workspace
+// styles loaded, at the reported 1440×960 target and the ≤1180 header icon state.
 // Run: node --test src/export-button-contrast.test.mjs
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -80,10 +80,10 @@ test('the reported export pairs fail 4.5:1 and the replacement fills are the one
   assert.doesNotMatch(figmaExport, /#0d99ff|#007be5/)
   assert.doesNotMatch(sketchExport, /#007aff/)
   const app = await readFile(new URL('./App.tsx', root), 'utf8')
-  assert.match(app, /className="primary"[\s\S]{0,240}导出/)
+  assert.match(app, /className="primary workspace-export" aria-label=\{exportLabel\}/)
 })
 
-test('headed Chrome measures Export contrast on the live header', { timeout: 120_000 }, async () => {
+test('Chrome measures Export contrast in the header and the Figma inspector', { timeout: 120_000 }, async () => {
   const measured = await measureExport()
   console.log(summary(measured))
   for (const shot of measured.shots) {
@@ -112,7 +112,11 @@ test('headed Chrome measures Export contrast on the live header', { timeout: 120
       assert.equal(shot.accent, '#007aff', shot.id)
       assert.equal(shot.otherPrimary, '#007aff', `${shot.id} retinted a non-export primary`)
     }
-    if (shot.requestedWidth >= 1181) {
+    if (shot.docked) {
+      assert.ok(shot.textBox.w >= 12, `${shot.id} inspector export label width ${shot.textBox.w}`)
+      assert.ok(shot.textInk?.contrast >= 4.5, `${shot.id} inspector label contrast ${shot.textInk?.contrast}`)
+      assert.ok(shot.icons[0].w >= 12, `${shot.id} inspector download icon width ${shot.icons[0].w}`)
+    } else if (shot.requestedWidth >= 1181) {
       assert.equal(shot.font, '12px', shot.id)
       assert.equal(shot.density, 'wide', shot.id)
       assert.match(shot.text, /导出/)
@@ -155,6 +159,7 @@ function probeHtml() {
   return `<!doctype html><html><head><meta charset="utf-8">
 <link rel="stylesheet" href="${href('styles.css')}">
 <link rel="stylesheet" href="${href('chrome-polish.css')}">
+<link rel="stylesheet" href="${href('figma-editor-workspace.css')}">
 <style>html,body{margin:0;background:#fff}*,*::before,*::after{animation:none!important;transition:none!important}</style>
 </head><body>
 <div class="app-shell editor-shell" id="shell" data-ui-mode="figma" data-density="wide">
@@ -167,7 +172,7 @@ function probeHtml() {
       </div>
       <label class="locale-switch"><select aria-label="语言"><option>中文</option></select></label>
       <button type="button" class="prototype-preview-button" aria-label="预览原型"><span>预览</span></button>
-      <button type="button" class="primary" id="export" aria-label="导出">
+      <button type="button" class="primary workspace-export" id="export" aria-label="导出">
         <svg class="header-export-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
         <span class="header-export-label">导出</span>
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
@@ -176,6 +181,7 @@ function probeHtml() {
       <span class="avatar">我</span>
     </div>
   </header>
+  <div class="properties-workspace"><div class="figma-properties-actions" id="inspector-actions"></div></div>
   <button type="button" class="primary" id="other-primary">完成</button>
 </div>
 <script>
@@ -217,6 +223,14 @@ function readExport() {
   }
 }
 window.__readExport = readExport
+window.__placeExport = (mode, docked) => {
+  document.getElementById('shell').dataset.uiMode = mode
+  const dock = document.getElementById('inspector-actions')
+  dock.parentElement.hidden = !docked
+  const button = document.getElementById('export')
+  if (docked) dock.append(button)
+  else document.querySelector('#header-right .app-settings-button').before(button)
+}
 </script></body></html>`
 }
 
@@ -227,7 +241,7 @@ const views = [
 ]
 
 async function measureExport() {
-  const binary = [process.env.CHROME_PATH, '/usr/bin/google-chrome', '/usr/bin/chromium'].filter(Boolean).find(existsSync)
+  const binary = [process.env.CHROME_PATH, '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', '/usr/bin/chromium'].filter(Boolean).find(existsSync)
   assert.ok(binary, 'Chrome is required to measure the export control')
   const dir = await mkdtemp(join(tmpdir(), 'export-contrast-'))
   const displayNumber = 80 + Math.floor(Math.random() * 40)
@@ -263,8 +277,8 @@ async function measureExport() {
     await client.send('Page.navigate', { url: pathToFileURL(file).href })
     await loaded
     const shots = []
-    for (const mode of ['figma', 'sketch']) {
-      await client.send('Runtime.evaluate', { expression: `document.getElementById('shell').dataset.uiMode=${JSON.stringify(mode)}` })
+    for (const [mode, docked] of [['figma', true], ['figma', false], ['sketch', false]]) {
+      await client.send('Runtime.evaluate', { expression: `window.__placeExport(${JSON.stringify(mode)}, ${docked})` })
       for (const view of views) {
         await client.send('Emulation.setDeviceMetricsOverride', {
           width: view.width, height: view.height, deviceScaleFactor: 1, mobile: false, screenWidth: view.width, screenHeight: view.height,
@@ -272,11 +286,12 @@ async function measureExport() {
         const reading = await readExport(client)
         const nodeId = await exportNode(client)
         const painted = await sampleButton(client, reading)
-        await saveShot(painted.png, `${mode}-${view.width}`)
+        const id = `${mode}-${docked ? 'inspector' : 'header'}-${view.width}`
+        await saveShot(painted.png, id)
         const hover = await pseudo(client, nodeId, ['hover'])
         const active = await pseudo(client, nodeId, ['active'])
         await client.send('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: [] })
-        shots.push(present(mode, view, reading, painted, hover, active))
+        shots.push(present(id, mode, docked, view, reading, painted, hover, active))
       }
     }
     ws.close()
@@ -300,15 +315,16 @@ async function measureExport() {
   }
 }
 
-function present(mode, view, reading, painted, hover, active) {
+function present(id, mode, docked, view, reading, painted, hover, active) {
   const fill = hexFromCss(reading.bg)
   const ink = hexFromCss(reading.color)
   const visible = reading.icons.find((icon) => icon.display !== 'none' && icon.w > 0 && icon.h > 0)
   const hoverFill = hexFromCss(hover.bg)
   const activeFill = hexFromCss(active.bg)
   return {
-    id: `${mode}-${view.width}`,
+    id,
     mode,
+    docked,
     requestedWidth: view.width,
     requestedHeight: view.height,
     viewport: reading.viewport,
