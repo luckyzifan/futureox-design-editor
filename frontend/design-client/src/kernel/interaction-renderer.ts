@@ -267,6 +267,7 @@ export class InteractionRenderer {
     return true
   }
   private inlineDisabled = false
+  private boardPromotion?: { slot: number; sent: boolean }
   private recoverySerial = 0
   private recoveryScope?: { serial: number; document: DesignDocument; epoch: number; pageId: string }
   private retireRecovery() { this.recoverySerial++; this.recoveryScope = undefined }
@@ -431,7 +432,11 @@ export class InteractionRenderer {
         }
         else if (r.live) {
           if(this.sharedClient&&r.workerPoses&&!this.inlineDisabled&&r.tiles[0]?.gpuTile){
-            this.sharedClient.moveResidentInteraction(r.tiles[0].gpuTile,transforms,this.lastInput)
+            const slot = r.tiles[0].gpuTile, promotion = this.boardPromotion
+            if (promotion?.slot === slot && !promotion.sent) {
+              promotion.sent = true
+              this.sharedClient.moveResidentInteraction(slot, transforms, this.lastInput, false, true)
+            } else this.sharedClient.moveResidentInteraction(slot,transforms,this.lastInput)
           }else this.queueLivePose()
         }
         const id = r.plan.ids[0], next = patches[id]?.transform, current = document.nodes[id].transform
@@ -722,7 +727,7 @@ export class InteractionRenderer {
       (mask.width + 64) * (mask.height + 64) * (viewport.view.zoom * viewport.dpr) ** 2 <= 1_048_576
     const legacyWarm = this.allowIdleWarm && import.meta.env.VITE_DESIGN_NESTED_IDLE_WARM === '1' &&
       this.profile === 'figmaSubpixel'
-    const warmClipped = import.meta.env.VITE_DESIGN_CLIPPED_IDLE_CAPTURE === '1' &&
+    const warmClipped = (props?.retainedBoardStandby || import.meta.env.VITE_DESIGN_CLIPPED_IDLE_CAPTURE === '1') &&
       !!props?.clippedBoardHandoff && !!resident && this.useClippedPoseStartup(resident)
     if ((!warmMask && !legacyWarm && !warmClipped) || !this.sharedClient || this.backend !== 'webgpu' && this.backend !== 'auto' ||
         !props || !resident?.live || !viewport || this.disposed ||
@@ -836,6 +841,11 @@ export class InteractionRenderer {
       this.resident.captureBounds = undefined
       this.resident.scale = view.zoom * dpr
       this.liveRequested = undefined
+    }
+    if (!!this.props?.retainedBoardStandby !== !!props?.retainedBoardStandby && this.resident) {
+      this.nextGeneration()
+      this.closeResidents()
+      this.pending = undefined; this.pendingDensity = undefined; this.warming = false
     }
     if (this.props?.control !== props?.control && this.props?.control.current === this.control) this.props.control.current = null
     if (this.props?.document !== props?.document) { this.clearPoseFeedback(2); this.retireRecovery(); this.sourceOrder++ }
@@ -1249,6 +1259,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
   }
 
   items(view: CanvasCamera): CompositeItem[] | null {
+    if (this.waitingForBoardPixels) return null
     const r = this.resident
     // Warming reproduces the original pixels. Let the accepted page keep
     // painting until the worker produces this gesture's first sampled pose.
@@ -1344,13 +1355,48 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
     return translateOverlay(overlay,offsets)
   }
   get tiles() { return this.resident?.tiles || [] }
+  get isRetainedBoardStandby() { return this.props?.retainedBoardStandby === true }
+  private get waitingForBoardPixels() {
+    return !!this.boardPromotion && this.boardPromotion.slot === this.resident?.tiles[0]?.gpuTile
+  }
+  keepsRetainedBoardStandby(props: InteractionProps, pageId: string, view: CanvasCamera,
+    width: number, height: number, dpr: number) {
+    const current = this.props, v = this.viewport
+    return this.isRetainedBoardStandby && !!current && !!v && props.epoch === current.epoch &&
+      props.document.id === current.document.id && this.resident?.plan.pageId === pageId &&
+      this.sameIds(props.selection) && v.width === width && v.height === height && v.dpr === dpr &&
+      v.view.x === view.x && v.view.y === view.y && v.view.zoom === view.zoom
+  }
+  promotePreparedBoard(props: InteractionProps, document: DesignDocument, pageId: string, view: CanvasCamera,
+    width: number, height: number, dpr: number) {
+    const resident = this.resident, slot = resident?.tiles[0]?.gpuTile
+    if (!resident?.workerPoses || !slot || this.error || this.inlineDisabled ||
+        !this.keepsRetainedBoardStandby(props, pageId, view, width, height, dpr) ||
+        !this.baseOffsets(resident.plan, document)) return false
+    this.props = { ...props, document, retainedBoardStandby: false, clippedBoardHandoff: true }
+    this.props.control.current = this.control
+    this.boardPromotion = { slot, sent: false }
+    return true
+  }
+  releasePreparedBoard(document: DesignDocument, id: string, transform: Matrix) {
+    const resident = this.resident, viewport = this.viewport, slot = resident?.tiles[0]?.gpuTile
+    if (!this.isRetainedBoardStandby || !resident?.workerPoses || !slot || !viewport ||
+        resident.plan.document.id !== document.id || resident.plan.ids.length !== 1 || resident.plan.ids[0] !== id ||
+        !this.settledViewportMatches(resident.plan.document, viewport.view) || this.error || this.inlineDisabled) return
+    const offset = this.baseOffsets(resident.plan, document)?.get(id)
+    if (!offset || offset.x !== 0 || offset.y !== 0 ||
+        transform.every((value, i) => value === document.nodes[id].transform[i])) return
+    // Only a terminal transform enters the standby lane. Its exact output
+    // remains private until the worker matches the committed document.
+    this.sharedClient?.moveResidentInteraction(slot, { [id]: transform }, { sequence: ++this.moves, at: performance.now() }, true)
+  }
   get holdingReleasedMove() { return this.endedMove&&!!this.endedDocument&&!!this.resident?.active&&!this.resident.affine }
   get holdingMoveCapture() {
     const r=this.resident
     return !this.error&&!!r?.live&&r.active&&!r.affine&&!!this.props?.active&&this.props.gestureKind==='move'&&
       (!r.tiles.length||!!r.held)
   }
-  get ready() { return !!this.resident?.tiles.length }
+  get ready() { return !!this.resident?.tiles.length && !this.waitingForBoardPixels }
   get mode() { return this.resident?.live && !this.resident.retainedFallback && !this.resident.held?.blend ? 'live-kernel' : 'retained-layers' }
   /** Page plate for a transparent retained-layer composite. Live captures
    * already include the page, and a non-opaque fill must not be flattened. */
@@ -1418,6 +1464,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
       this.renderLive(this.candidateDocument()||this.props!.document);return
     }
     if(sample.sequence>this.lastInput.sequence||sample.sequence<=this.lastPresentedInput.sequence){this.poseEvent(4,7,sample.sequence);return}
+    if (this.boardPromotion?.slot === sample.slot) this.boardPromotion = undefined
     resident.maskWarmOnly = false
     this.lastPresentedInput={sequence:sample.sequence,at:sample.at,guides:sample.guides}
     const sampleOrder=this.poseOrders.get(sample.sequence)
@@ -1709,7 +1756,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
                 interactionAffine: !!resident.affine, interactionLocalFootprint: resident.containedForeground,
                 ...(clippedBoard ? { interactionClippedBoard: true } : {}),
                 ...(fixedClippedViewport && this.idleWarmCapture?.resident===resident && !resident.active
-                  ? { interactionClippedIdleCapture: true } : {}),
+                  ? { interactionClippedIdleCapture: true, interactionRetainedBoardStandby: this.isRetainedBoardStandby } : {}),
                 ...(maskedRotation && nativeDensity ? { interactionFixedMask: true } : {}),
                 ...(exactInnerShadowGesture(resident)&&roots?.get(resident.plan.ids[0])&&!resident.repairBounds?{interactionBaseFill:roots.get(resident.plan.ids[0])}:{}),
                 renderIntent: 'preview', interactionChannel: !!this.sharedClient,
@@ -1923,6 +1970,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
     this.latestCandidate=undefined;this.latestPatch=undefined;this.patchBase=undefined;this.affineBase=undefined;this.inlineDisabled=false
     this.endedDocument=undefined
     this.handoff=undefined
+    this.boardPromotion = undefined
   }
   dispose() {
     this.disposed = true; this.nextGeneration(); this.releaseClient(); this.pendingDensity = undefined

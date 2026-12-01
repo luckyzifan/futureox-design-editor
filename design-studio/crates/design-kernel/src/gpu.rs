@@ -145,6 +145,19 @@ impl CameraPrepare {
             map.capacity() * 144 + map.keys().map(|id| id.capacity()).sum::<usize>()) + prepared_bytes(&self.prepared)
             + self.missing_leaf_roots.iter().map(|id| id.capacity() + 64).sum::<usize>()
     }
+    /// Coverage programs and encoded fragments are derived from the prepared
+    /// contours. An inactive camera can release them without invalidating its
+    /// exact geometry, guard, or document lineage.
+    fn discard_programs(&mut self) -> usize {
+        let bytes = self.programs.bytes + self.fragments.bytes;
+        if bytes != 0 {
+            self.programs = ProgramCache::default();
+            self.fragments = fragments::FragmentCache::default();
+            self.program_guard = None;
+            self.device_shift = None;
+        }
+        bytes
+    }
     pub(crate) fn paint_changed(&mut self, revision: u64, doc:&Document, ids:impl Iterator<Item=String>,
         parents:&impl crate::render_index::ParentLookup, focus_only: bool) {
         self.key.0 = revision;
@@ -242,6 +255,7 @@ pub(crate) struct CameraResidency {
     bytes: usize,
     restores: u64,
     evictions: u64,
+    program_trims: u64,
     frame_resource_bytes: usize,
     crops: std::collections::VecDeque<PreparedCrop>,
     crop_bytes: usize,
@@ -268,18 +282,48 @@ impl CameraResidency {
             let (cache,bytes)=self.entries.remove(index).unwrap();self.bytes-=bytes;self.restores+=1;cache
         });
         if let Some(old)=active.take().filter(|c|c.key.0==revision) {
-            let bytes=old.retained_bytes();
-            if bytes<=Self::LIMIT.saturating_sub(self.frame_resource_bytes) {
-                while self.crop_bytes > Self::LIMIT.saturating_sub(self.frame_resource_bytes).saturating_sub(self.bytes).saturating_sub(bytes) {
-                    if !self.evict_crop() { break; }
-                }
-                while self.entries.len()>=4 || self.bytes+bytes>Self::LIMIT.saturating_sub(self.frame_resource_bytes) {
-                    if let Some((_,bytes))=self.entries.pop_front(){self.bytes-=bytes;self.evictions+=1;}else{break;}
-                }
-                self.bytes+=bytes;self.entries.push_back((old,bytes));
-            }
+            self.retire_camera(old);
         }
         *active=next;
+    }
+    fn retire_camera(&mut self, mut old: CameraPrepare) {
+        let available = Self::LIMIT.saturating_sub(self.frame_resource_bytes);
+        let mut bytes = old.retained_bytes();
+        let geometry_bytes = bytes - old.programs.bytes - old.fragments.bytes;
+        if geometry_bytes > available { return; }
+
+        // Inactive programs are expendable before camera geometry. Keep the
+        // newest camera's programs if trimming an older entry suffices.
+        if bytes > available {
+            bytes -= old.discard_programs();
+            self.program_trims += 1;
+        }
+        self.trim_programs(available.saturating_sub(bytes));
+        if bytes > available.saturating_sub(self.bytes) {
+            let removed = old.discard_programs();
+            bytes -= removed;
+            if removed != 0 { self.program_trims += 1; }
+        }
+        while self.crop_bytes > available.saturating_sub(self.bytes).saturating_sub(bytes) {
+            if !self.evict_crop() { break; }
+        }
+        while self.entries.len() >= 4 || self.bytes + bytes > available {
+            let Some((_, removed)) = self.entries.pop_front() else { break; };
+            self.bytes -= removed;
+            self.evictions += 1;
+        }
+        self.bytes += bytes;
+        self.entries.push_back((old, bytes));
+    }
+    fn trim_programs(&mut self, target: usize) {
+        for (entry, bytes) in &mut self.entries {
+            if self.bytes <= target { break; }
+            let removed = entry.discard_programs();
+            if removed == 0 { continue; }
+            *bytes -= removed;
+            self.bytes -= removed;
+            self.program_trims += 1;
+        }
     }
     fn evict_crop(&mut self) -> bool {
         let Some(crop) = self.crops.pop_front() else { return false; };
@@ -293,6 +337,7 @@ impl CameraResidency {
         while self.crop_bytes > available.saturating_sub(self.bytes) {
             if !self.evict_crop() { break; }
         }
+        self.trim_programs(available);
         while self.bytes > available {
             let Some((_, size)) = self.entries.pop_front() else { break; };
             self.bytes -= size;
@@ -342,6 +387,7 @@ impl CameraResidency {
 
     fn stats(&self)->serde_json::Value {
         serde_json::json!({"entries":self.entries.len(),"bytes":self.bytes,"restores":self.restores,"evictions":self.evictions,
+            "programTrims": self.program_trims,
             "cropHits":self.crop_hits,"cropBytes":self.crop_bytes})
     }
 }
@@ -3821,6 +3867,32 @@ mod analytic_glass_support_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn camera_residency_restores_exact_geometry_after_program_pressure() {
+        let mut engine = Engine::new();
+        engine.load_document(r##"{"schemaVersion":1,"id":"d","name":"d","pages":[{"id":"p","name":"p","background":"#ffffff","children":["r"]}],
+            "nodes":{"r":{"id":"r","kind":"ellipse","width":45,"height":25,"fills":[{"kind":"solid","color":"#e58943"}]}}}"##).unwrap();
+        let options = |x| serde_json::json!({
+            "pageId":"p","width":96,"height":64,"view":{"x":x,"y":0.375,"zoom":1.25},"rasterProfile":"analytic"
+        }).to_string();
+        let a = options(0.125);
+        let exact = engine.compile_gpu_request(&a).unwrap().into_packet().unwrap();
+        let cache = engine.camera_prepare.as_mut().unwrap();
+        let prepared = cache.prepared.clone();
+        assert!(cache.programs.bytes > 0);
+        engine.compile_gpu_request(&options(13.125)).unwrap();
+        let leave = engine.camera_residency.entries.front().unwrap();
+        let available = leave.1 - leave.0.programs.bytes - leave.0.fragments.bytes;
+        engine.camera_residency.reserve_frame_resources(CameraResidency::LIMIT - available);
+        assert_eq!(engine.camera_residency.program_trims, 1);
+        assert_eq!(engine.camera_residency.evictions, 0);
+        assert_eq!(engine.camera_residency.bytes, available);
+        let actual = engine.compile_gpu_request(&a).unwrap().into_packet().unwrap();
+        assert_eq!(engine.camera_residency.restores, 1);
+        assert!(Arc::ptr_eq(&prepared, &engine.camera_prepare.as_ref().unwrap().prepared));
+        assert_eq!(actual, exact);
     }
 
     #[test]

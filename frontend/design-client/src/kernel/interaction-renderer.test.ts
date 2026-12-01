@@ -205,6 +205,42 @@ test('the first clipped sample uses the moved document and authored chrome on it
   expect(chrome?.overlayPoseSlot).toBe(652)
   expect(chrome?.commands).toEqual(commands)
 })
+test('retained board standby prepares once and forwards only the exact terminal pose', async () => {
+  const doc = blank(), board = node('frame', 0, 0, 800, 600), page = doc.pages[0]
+  board.clip = true
+  doc.nodes[board.id] = board
+  page.children = [board.id]
+  const owner = new InteractionRenderer(vi.fn(), new KernelClient(), true); owners.push(owner)
+  const view = { x: 0, y: 0, zoom: .75 }, size = { width: 650, height: 500 }
+  const props: InteractionProps = { document: doc, selection: [board.id], active: false,
+    clippedBoardHandoff: true, retainedBoardStandby: true, epoch: 1, control: { current: null }, onReady() {} }
+  const transform: typeof board.transform = [1, 0, 0, 1, 12.25, 5.75]
+  owner.prepare(props, page.id, view, 2, 'analytic', 'webgpu', doc, size)
+  owner.releasePreparedBoard(doc, board.id, transform)
+  expect(worker.poses).toHaveLength(0)
+  await vi.waitFor(() => expect(worker.jobs).toHaveLength(1))
+  expect(worker.jobs[0].options).toMatchObject({ interactionRetainedBoardStandby: true, interactionClippedIdleCapture: true })
+  worker.jobs[0].resolve({ gpuTile: 653, residentInteraction: true, bytes: new Uint8Array() })
+  await vi.waitFor(() => expect(owner.ready).toBe(true))
+  expect(owner.items(view)).toBeNull()
+  owner.releasePreparedBoard({ ...doc, id: 'another-document' }, board.id, transform)
+  expect(worker.poses).toHaveLength(0)
+  owner.releasePreparedBoard(doc, board.id, transform)
+  expect(worker.poses).toEqual([[653, { [board.id]: transform }, { sequence: 1, at: expect.any(Number) }, true]])
+  const moving = { ...props, active: true, gestureKind: 'move' }
+  expect(owner.promotePreparedBoard(moving, doc, page.id, view, size.width, size.height, 2)).toBe(true)
+  expect(owner.ready).toBe(false)
+  expect(owner.control.apply(doc, { [board.id]: { transform } })).not.toBeNull()
+  expect(owner.items(view)).toBeNull()
+  expect(worker.poses.at(-1)).toEqual([653, { [board.id]: transform }, { sequence: 2, at: expect.any(Number) }, false, true])
+  owner.acceptResidentSample({ slot: 653, sequence: 2, at: performance.now(), nativePose: true })
+  expect(owner.ready).toBe(true)
+  owner.prepare(props, page.id, { ...view, x: 5 }, 2, 'analytic', 'webgpu', doc, size)
+  owner.releasePreparedBoard(doc, board.id, transform)
+  expect(worker.poses).toHaveLength(2)
+  expect(worker.stops).toContain(653)
+})
+
 test('undo after a dependency edit replaces the live lease instead of reusing an obsolete pending layer marker',async()=>{
  const doc=blank(),root=node('frame',0,0,200,200),child=node('rectangle',10,10,20,20)
  root.children=[child.id];doc.nodes={[root.id]:root,[child.id]:child};doc.pages[0].children=[root.id]

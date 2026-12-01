@@ -570,6 +570,64 @@ test('a fully visible isolated board can use the exact release bands at the same
   expect(movement.control.boardCommit?.(committed, page.id, camera)).toBe(false)
 })
 
+test('a covered sRGB board follows fractional pointer poses on device pixels until native release', () => {
+  const doc = blank()
+  const board = node('frame', 10, 10, 80, 70)
+  const neighbor = node('frame', 170, 10, 50, 70)
+  for (const frame of [board, neighbor]) {
+    frame.blend = 'normal'
+    frame.clip = true
+    doc.nodes[frame.id] = frame
+  }
+  const paint = board.fills[0]
+  if (paint.kind !== 'solid') throw Error('Missing opaque paint')
+  paint.color = 'color(srgb 0.8 0.9 1 / 1)'
+  const page = doc.pages[0]
+  page.children = [board.id, neighbor.id]
+  const feedback = vi.fn(), native = vi.fn()
+  const props: InteractionProps = { document: doc, selection: [board.id], active: true, epoch: 1,
+    figmaBoardPreview: true, control: { current: null }, onReady() {}, onPosePresented: feedback }
+  const camera = { view: { x: 0, y: 0, zoom: .75 }, width: 200, height: 150, dpr: 2 }
+  const tile = { key: 'viewport', serial: 1, gpuTile: 7, bytes: new Uint8Array(),
+    x: -1, y: -1, width: 402, height: 302, zoom: 1.5 }
+  const items = [{ tile, active: true, layer: 0 }]
+  const release = vi.fn()
+  const movement = new PageTranslation(vi.fn(), native, undefined, undefined, release, true)
+  const ordinaryNative = vi.fn()
+  const ordinary = new PageTranslation(vi.fn(), ordinaryNative)
+  expect(ordinary.prepare(props, page.id, doc, items, doc, true, false, camera)).toBe(true)
+  expect(ordinary.ownsExactBoardPreparation(doc, page.id, camera)).toBe(false)
+  ordinary.control.apply(doc, { [board.id]: { transform: [1, 0, 0, 1, 12.1, 12.29] } })
+  expect(ordinaryNative).toHaveBeenCalledOnce()
+  expect(movement.prepare(props, page.id, doc, items, doc, true, false, camera)).toBe(true)
+
+  for (const x of [12.1, 13.15, 14.37]) {
+    const transform: typeof board.transform = [1, 0, 0, 1, x, 12.29]
+    const offset = movement.control.apply(doc, { [board.id]: { transform } })
+    expect(offset).not.toBeNull()
+    expect(offset!.x * 1.5).toBeCloseTo(Math.round((x - 10) * 1.5))
+    const moving = movement.items(camera.view)!.find(item => item.layer === 4)!
+    expect(moving.tile).toBe(tile)
+    expect(moving.clip!.left).toBeCloseTo((10 + offset!.x) * camera.view.zoom)
+    movement.acceptPresentedInput(movement.presentedInput.sequence, performance.now(), true, [7])
+    expect(feedback).toHaveBeenLastCalledWith(expect.objectContaining({ offset, document: doc }))
+  }
+  expect(native).not.toHaveBeenCalled()
+  expect(release).not.toHaveBeenCalled()
+  expect(movement.handingOff).toBe(false)
+
+  const transform: typeof board.transform = [1, 0, 0, 1, 14.37, 12.29]
+  const committed = { ...doc, nodes: { ...doc.nodes, [board.id]: { ...board, transform } } }
+  movement.control.releaseInput?.('move')
+  movement.control.releaseInput?.('move')
+  expect(release).toHaveBeenCalledExactlyOnceWith(doc, board.id, transform)
+  movement.control.end(committed)
+  expect(native).toHaveBeenCalledExactlyOnceWith(committed, {}, expect.anything(), undefined)
+  expect(movement.control.boardCommit?.(committed, page.id, camera)).toBe(false)
+  expect(doc.nodes[board.id].transform).toEqual([1, 0, 0, 1, 10, 10])
+  expect(committed.nodes[board.id].transform).toEqual(transform)
+})
+
 test('a released clipped board never starts native drag repair from a late coverage miss', () => {
   const doc = blank()
   const board = node('frame', -400, 0, 800, 90)

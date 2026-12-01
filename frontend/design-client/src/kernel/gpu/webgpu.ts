@@ -332,6 +332,7 @@ export class WebGpuDriver implements Driver {
   releasePresented(ids: number[]) { this.presenter?.release(ids) }
   replacePresented(slot:number,next:number){this.presenter?.replace(slot,next)}
   snapshotExactClippedViewport(...args: Parameters<ResidentPresenter['snapshotExactClippedViewport']>) { return this.presenter?.snapshotExactClippedViewport(...args) }
+  reserveRetainedPoseSlot(width: number, height: number) { return this.presenter?.capture(width, height).id }
   saveClippedBackground(...args: Parameters<ResidentPresenter['saveClippedBackground']>) { return this.presenter?.saveClippedBackground(...args) }
   saveClippedRegion(...args: Parameters<ResidentPresenter['saveClippedRegion']>) { return this.presenter?.saveClippedRegion(...args) }
   copyClippedPose(...args: Parameters<ResidentPresenter['copyClippedPose']>) { return this.presenter?.copyClippedPose(...args) }
