@@ -9,7 +9,24 @@ pub fn transfer_byte_limit() -> usize {
         .saturating_mul(2)
         .saturating_add(64 * 1024)
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChunkRef<'a> {
+    version: u8,
+    #[serde(borrow)]
+    id: std::borrow::Cow<'a, str>,
+    total: usize,
+    offset: usize,
+    #[serde(borrow)]
+    data: std::borrow::Cow<'a, str>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct EnvelopeRef<'a> {
+    #[serde(borrow)]
+    desktop_chunk: ChunkRef<'a>,
+}
+#[derive(Serialize)]
 #[serde(deny_unknown_fields)]
 struct Chunk {
     version: u8,
@@ -18,7 +35,7 @@ struct Chunk {
     offset: usize,
     data: String,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Envelope {
     desktop_chunk: Chunk,
@@ -91,7 +108,7 @@ impl Assembler {
             }
             return Ok(Some(frame));
         }
-        let envelope: Envelope = serde_json::from_slice(&frame).map_err(|_| invalid())?;
+        let envelope: EnvelopeRef<'_> = serde_json::from_slice(&frame).map_err(|_| invalid())?;
         let c = envelope.desktop_chunk;
         if c.version != 1
             || c.id.is_empty()
@@ -106,30 +123,36 @@ impl Assembler {
         if decoded_len == 0 || decoded_len > CHUNK_BYTES {
             return Err(invalid());
         }
-        let bytes = STANDARD.decode(&c.data).map_err(|_| invalid())?;
-        if bytes.len() != decoded_len {
-            return Err(invalid());
-        }
         if self.active.is_none() {
             if c.offset != 0 {
                 return Err(invalid());
             }
-            self.active = Some((c.id.clone(), c.total, Vec::new()));
+            self.active = Some((c.id.clone().into_owned(), c.total, Vec::new()));
         }
         let (id, total, assembled) = self.active.as_mut().unwrap();
-        if id != &c.id
+        if id != c.id.as_ref()
             || *total != c.total
             || c.offset != assembled.len()
-            || bytes.len() > total.saturating_sub(assembled.len())
+            || decoded_len > total.saturating_sub(assembled.len())
         {
             return Err(invalid());
         }
         // Reserve only arriving, admitted bytes. A claimed total alone does not
         // allocate memory; allocation failure leaves the old durable head intact.
+        let max_estimate = (c.data.len() / 4) * 3;
+        let old_len = assembled.len();
         assembled
-            .try_reserve(bytes.len())
+            .try_reserve(max_estimate)
             .map_err(|_| io::Error::other("Document transfer allocation failed"))?;
-        assembled.extend_from_slice(&bytes);
+        assembled.resize(old_len + max_estimate, 0);
+        let written = match STANDARD.decode_slice(c.data.as_bytes(), &mut assembled[old_len..]) {
+            Ok(n) if n == decoded_len => n,
+            _ => {
+                assembled.truncate(old_len);
+                return Err(invalid());
+            }
+        };
+        assembled.truncate(old_len + written);
         if assembled.len() != *total {
             return Ok(None);
         }

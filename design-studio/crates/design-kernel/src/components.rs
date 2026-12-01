@@ -44,7 +44,13 @@ fn encoded_len(value: &impl Serialize, limit: usize) -> Result<usize, String> {
     let mut counter = Counter { bytes: 0, limit, exceeded: false };
     // A non-finite number or other serializer fault must not be reported as a
     // capacity rejection. Only the byte counter's own overflow is the allowance.
-    serde_json::to_writer(&mut counter, value).map_err(|error| {
+    let result = {
+        let mut writer = std::io::BufWriter::with_capacity(8192, &mut counter);
+        serde_json::to_writer(&mut writer, value)
+            .map_err(|e| e.to_string())
+            .and_then(|()| std::io::Write::flush(&mut writer).map_err(|e| e.to_string()))
+    };
+    result.map_err(|error| {
         if counter.exceeded {
             format!("Expanded component document exceeds this session's resource allowance ({limit} byte document allowance)")
         } else {

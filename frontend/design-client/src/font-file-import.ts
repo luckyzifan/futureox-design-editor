@@ -133,8 +133,6 @@ export async function parseImportedFontFiles(
       throw new Error(translateProperty('字体文件超过 20 MB', locale))
     }
   }
-  const step = <T>(work: () => Promise<T>) => (request ? importStep(request, work) : work())
-  await step(() => initializeKernelModule())
   const seen = new Map<string, ImportedFontFace>()
   for (const file of list) {
     const buffer = await (request ? importStep(request, () => file.arrayBuffer()) : file.arrayBuffer())

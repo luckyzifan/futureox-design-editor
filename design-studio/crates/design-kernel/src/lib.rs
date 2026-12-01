@@ -2202,13 +2202,7 @@ mod wasm {
             };
             let result = match probe {
                 Some(probe) => crate::render_cancellation::with_probe(
-                    move || {
-                        probe
-                            .call0(&JsValue::NULL)
-                            .ok()
-                            .and_then(|value| value.as_bool())
-                            .unwrap_or(true)
-                    },
+                    throttled_js_probe(probe),
                     render,
                 ),
                 None => render(),
@@ -2403,9 +2397,31 @@ mod wasm {
                 .map_err(|e| JsValue::from_str(&e))
         }
         pub fn compile_gpu_packet_cancellable(&mut self, options: &str, probe: js_sys::Function) -> Result<Vec<u8>, JsValue> {
-            crate::render_cancellation::with_probe(move || probe.call0(&JsValue::NULL)
-                .ok().and_then(|v|v.as_bool()).unwrap_or(true), || self.inner.compile_gpu_packet_request(options))
-                .map_err(|e|JsValue::from_str(&e))
+            crate::render_cancellation::with_probe(
+                throttled_js_probe(probe),
+                || self.inner.compile_gpu_packet_request(options),
+            )
+            .map_err(|e| JsValue::from_str(&e))
+        }
+    }
+    fn throttled_js_probe(probe: js_sys::Function) -> impl Fn() -> bool {
+        let calls = std::cell::Cell::new(0u32);
+        let cancelled = std::cell::Cell::new(false);
+        move || {
+            if cancelled.get() {
+                return true;
+            }
+            let current = calls.get();
+            calls.set(current.wrapping_add(1));
+            if (current & 63) == 0 {
+                let hit = probe
+                    .call0(&JsValue::NULL)
+                    .ok()
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                cancelled.set(hit);
+            }
+            cancelled.get()
         }
     }
     #[wasm_bindgen]

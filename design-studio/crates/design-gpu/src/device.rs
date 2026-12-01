@@ -98,6 +98,7 @@ pub struct NativeGpu {
     /// keeps the historical whole-pixel rectangle batch, so byte-parity gates
     /// can render the same scene with the widened batch disabled.
     instanced_area_batch: std::cell::Cell<bool>,
+    pooled_frame_buffers: std::cell::RefCell<Option<(wgpu::Buffer, wgpu::Buffer, Vec<u8>)>>,
 }
 
 enum FloatPaintPipelines {
@@ -340,12 +341,16 @@ impl NativeGpu {
             count: None,
         };
         let mut entries = vec![
-            buffer_entry(
-                0,
-                wgpu::BufferBindingType::Uniform,
-                1024,
-                wgpu::ShaderStages::VERTEX_FRAGMENT,
-            ),
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: NonZeroU64::new(1024),
+                },
+                count: None,
+            },
             buffer_entry(
                 4,
                 wgpu::BufferBindingType::Storage { read_only: true },
@@ -542,6 +547,7 @@ impl NativeGpu {
             ledger: GpuMemoryLedger::default(),
             last_passes: std::cell::Cell::new(0),
             instanced_area_batch: std::cell::Cell::new(true),
+            pooled_frame_buffers: std::cell::RefCell::new(None),
         })
     }
     fn float_filter_pipeline(&self) -> Result<&wgpu::RenderPipeline, String> {
@@ -736,6 +742,7 @@ impl NativeGpu {
         frame.command_limit = command_limit.min(MAX_COMMANDS);
         let (output, width, height) =
             crate::compositor::render(&mut frame, scene, &mut decoder, mips, atlas)?;
+        frame.flush_pending_draws();
         Ok((frame, output, width, height))
     }
 }
@@ -780,6 +787,15 @@ struct Texture {
     busy: bool,
     floating: bool,
 }
+struct PendingDraw<'a> {
+    pipeline: &'a wgpu::RenderPipeline,
+    bind_key: [usize; 4],
+    uniform_offset: u32,
+    scissor: Option<[u32; 4]>,
+    instances: Option<u32>,
+    over: bool,
+}
+
 pub(crate) struct Frame<'a> {
     gpu: &'a NativeGpu,
     color: Option<futureox_design_kernel::color::ColorSettings>,
@@ -787,12 +803,16 @@ pub(crate) struct Frame<'a> {
     software_raster: bool,
     encoder: Option<wgpu::CommandEncoder>,
     textures: Vec<Texture>,
-    uniform: wgpu::Buffer,
+    uniform: Option<wgpu::Buffer>,
     uniforms: Vec<u8>,
     curves: wgpu::Buffer,
-    instances: wgpu::Buffer,
+    instances: Option<wgpu::Buffer>,
     instance_data: Vec<f32>,
     instance_uploaded: usize,
+    bind_groups: HashMap<[usize; 4], wgpu::BindGroup>,
+    solid_bind: OnceCell<wgpu::BindGroup>,
+    pending_target: Option<usize>,
+    pending_draws: Vec<PendingDraw<'a>>,
     commands: usize,
     command_limit: usize,
     draw_calls: usize,
@@ -820,8 +840,16 @@ impl Drop for LedgerBlob {
         self.0.free(GpuMemoryCategory::Blob, self.1);
     }
 }
+pub(crate) fn extend_floats(out: &mut Vec<u8>, data: &[f32]) {
+    out.reserve(data.len() * 4);
+    for &v in data {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+}
 pub(crate) fn floats(data: &[f32]) -> Vec<u8> {
-    data.iter().flat_map(|v| v.to_le_bytes()).collect()
+    let mut out = Vec::with_capacity(data.len() * 4);
+    extend_floats(&mut out, data);
+    out
 }
 /// Attachment for one coherent sample plane: preserve the destination content
 /// around the batch exactly like the four single-target passes did.
@@ -868,18 +896,29 @@ impl<'a> Frame<'a> {
                 contents: &curve_bytes,
                 usage: wgpu::BufferUsages::STORAGE,
             });
-        let uniform = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Bounded uniform arena"),
-            size: UNIFORM_BYTES,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let instances = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Bounded ordered instances"),
-            size: (MAX_INSTANCES * 4) as u64,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let (uniform, instances, mut uniforms) = match gpu.pooled_frame_buffers.borrow_mut().take()
+        {
+            Some((u, inst, mut cpu_u)) => {
+                cpu_u.clear();
+                (u, inst, cpu_u)
+            }
+            None => {
+                let uniform = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Bounded uniform arena"),
+                    size: UNIFORM_BYTES,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                let instances = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Bounded ordered instances"),
+                    size: (MAX_INSTANCES * 4) as u64,
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                (uniform, instances, Vec::with_capacity(UNIFORM_BYTES as usize))
+            }
+        };
+        uniforms.clear();
         // Constructor-side ledger hooks (Figma: every backend resource
         // constructor +bytes on exactly one counter):
         // - uniform arena -> Buffer bucket (lazy GPU buffer objects);
@@ -897,12 +936,16 @@ impl<'a> Frame<'a> {
             software_raster: software_raster && !floating,
             encoder: Some(gpu.device.create_command_encoder(&Default::default())),
             textures: Vec::new(),
-            uniform,
-            uniforms: Vec::with_capacity(UNIFORM_BYTES as usize),
+            uniform: Some(uniform),
+            uniforms,
             curves,
-            instances,
+            instances: Some(instances),
             instance_data: Vec::new(),
             instance_uploaded: 0,
+            bind_groups: HashMap::new(),
+            solid_bind: OnceCell::new(),
+            pending_target: None,
+            pending_draws: Vec::with_capacity(COMMANDS_PER_SUBMISSION),
             commands: 0,
             command_limit: MAX_COMMANDS,
             draw_calls: 0,
@@ -1080,6 +1123,7 @@ impl<'a> Frame<'a> {
     pub fn snapshot(&mut self, source: Surface) -> Result<Surface, String> {
         self.commands += 1;
         if self.commands > self.command_limit { return Err("Native GPU command budget exceeded".into()); }
+        self.flush_pending_draws();
         let target = self.acquire_impl(source.rect, true, self.textures[source.id].floating)?;
         let image = |id: usize| wgpu::TexelCopyTextureInfo { texture: &self.textures[id].texture, mip_level: 0,
             origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All };
@@ -1143,6 +1187,9 @@ impl<'a> Frame<'a> {
         Ok(Surface { id, rect })
     }
     pub fn release(&mut self, surfaces: &[Surface]) {
+        if !self.pending_draws.is_empty() {
+            self.flush_pending_draws();
+        }
         for s in surfaces {
             if s.id != self.blank.id && Some(s.id) != self.replay_parameters {
                 self.textures[s.id].busy = false;
@@ -1150,6 +1197,7 @@ impl<'a> Frame<'a> {
         }
     }
     pub fn empty(&mut self, rect: Rect) -> Result<Surface, String> {
+        self.flush_pending_draws();
         let out = self.acquire(rect)?;
         self.passes += 1;
         self.encoder
@@ -1217,7 +1265,7 @@ impl<'a> Frame<'a> {
         if values.len() != rect.pixels() * 4 || values.iter().any(|v| !v.is_finite()) {
             return Err("Invalid material parameter upload".into());
         }
-        let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let bytes = floats(values);
         let out = self.acquire_impl(rect, false, true)?;
         self.gpu.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
@@ -1319,15 +1367,144 @@ impl<'a> Frame<'a> {
         );
         Ok(Surface { id, rect })
     }
+    fn ensure_bind_group(&mut self, inputs: &[Surface]) -> [usize; 4] {
+        let key: [usize; 4] = std::array::from_fn(|i| inputs.get(i).copied().unwrap_or(self.blank).id);
+        if !self.bind_groups.contains_key(&key) {
+            let uniform_buf = self.uniform.as_ref().unwrap();
+            let entries = [
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: uniform_buf,
+                        offset: 0,
+                        size: NonZeroU64::new(1024),
+                    }),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: self.curves.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&self.textures[key[0]].view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&self.textures[key[1]].view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&self.textures[key[2]].view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(&self.textures[key[3]].view),
+                },
+            ];
+            let bind = self
+                .gpu
+                .device
+                .create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: None,
+                    layout: &self.gpu.layout,
+                    entries: &entries,
+                });
+            self.bind_groups.insert(key, bind);
+        }
+        key
+    }
+    fn ensure_solid_bind(&self) -> &wgpu::BindGroup {
+        self.solid_bind.get_or_init(|| {
+            self.gpu
+                .device
+                .create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: None,
+                    layout: &self.gpu.solid_layout,
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.instances.as_ref().unwrap().as_entire_binding(),
+                    }],
+                })
+        })
+    }
+    fn flush_pending_draws(&mut self) {
+        let Some(target_id) = self.pending_target.take() else {
+            return;
+        };
+        if self.pending_draws.is_empty() {
+            return;
+        }
+        let target_w = self.textures[target_id].width;
+        let target_h = self.textures[target_id].height;
+        let full_overwrite = !self.pending_draws[0].over
+            && self.pending_draws[0].scissor.is_none()
+            && self.pending_draws[0].instances.is_none();
+        let mut pass = self
+            .encoder
+            .as_mut()
+            .unwrap()
+            .begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Self-developed vector pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.textures[target_id].view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: if full_overwrite {
+                            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                        } else {
+                            wgpu::LoadOp::Load
+                        },
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+        let full_scissor = [0, 0, target_w, target_h];
+        let mut current_scissor = full_scissor;
+        let mut current_pipeline_ptr: usize = 0;
+        let mut solid_bound = false;
+        let solid_bind = self.solid_bind.get();
+        for draw in self.pending_draws.drain(..) {
+            let want_scissor = draw.scissor.unwrap_or(full_scissor);
+            if want_scissor != current_scissor {
+                pass.set_scissor_rect(
+                    want_scissor[0],
+                    want_scissor[1],
+                    want_scissor[2],
+                    want_scissor[3],
+                );
+                current_scissor = want_scissor;
+            }
+            let pipe_ptr = std::ptr::from_ref(draw.pipeline) as usize;
+            if pipe_ptr != current_pipeline_ptr {
+                pass.set_pipeline(draw.pipeline);
+                current_pipeline_ptr = pipe_ptr;
+                solid_bound = false;
+            }
+            let bind = &self.bind_groups[&draw.bind_key];
+            pass.set_bind_group(0, bind, &[draw.uniform_offset]);
+            if let Some(count) = draw.instances {
+                if !solid_bound {
+                    pass.set_bind_group(1, solid_bind.unwrap(), &[]);
+                    solid_bound = true;
+                }
+                pass.draw(0..6, 0..count);
+            } else {
+                pass.draw(0..3, 0..1);
+            }
+        }
+    }
     fn submit(&mut self) {
+        self.flush_pending_draws();
         if !self.uniforms.is_empty() {
             self.gpu
                 .queue
-                .write_buffer(&self.uniform, 0, &self.uniforms);
+                .write_buffer(self.uniform.as_ref().unwrap(), 0, &self.uniforms);
         }
         if self.instance_data.len() > self.instance_uploaded {
             self.gpu.queue.write_buffer(
-                &self.instances,
+                self.instances.as_ref().unwrap(),
                 (self.instance_uploaded * 4) as u64,
                 &floats(&self.instance_data[self.instance_uploaded..]),
             );
@@ -1412,14 +1589,8 @@ impl<'a> Frame<'a> {
             explicit_region
         };
         self.commands += 1;
-        self.passes += 1;
         if self.commands > self.command_limit {
             return Err("GPU command work budget exceeded".into());
-        }
-        if self.uniforms.len() + 1024 > UNIFORM_BYTES as usize
-            || self.uniforms.len() / 1024 >= COMMANDS_PER_SUBMISSION
-        {
-            self.submit();
         }
         let pipeline = if u[16] == 31. {
             if self.floating {
@@ -1444,82 +1615,38 @@ impl<'a> Frame<'a> {
         } else {
             &self.gpu.paint
         };
-        let offset = self.uniforms.len() as u64;
-        self.uniforms.extend(floats(&u));
-        let mut entries = vec![
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                    buffer: &self.uniform,
-                    offset,
-                    size: NonZeroU64::new(1024),
-                }),
-            },
-            wgpu::BindGroupEntry {
-                binding: 4,
-                resource: self.curves.as_entire_binding(),
-            },
-        ];
-        for (i, binding) in [1, 2, 3, 5].into_iter().enumerate() {
-            let s = inputs.get(i).copied().unwrap_or(self.blank);
-            entries.push(wgpu::BindGroupEntry {
-                binding,
-                resource: wgpu::BindingResource::TextureView(&self.textures[s.id].view),
-            });
+        if self.uniforms.len() + 1024 > UNIFORM_BYTES as usize
+            || self.uniforms.len() / 1024 >= COMMANDS_PER_SUBMISSION
+        {
+            self.submit();
         }
-        let bind = self
-            .gpu
-            .device
-            .create_bind_group(&wgpu::BindGroupDescriptor {
-                label: None,
-                layout: &self.gpu.layout,
-                entries: &entries,
-            });
-        let solid_bind = instances.map(|_| {
-            self.gpu
-                .device
-                .create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: None,
-                    layout: &self.gpu.solid_layout,
-                    entries: &[wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: self.instances.as_entire_binding(),
-                    }],
-                })
-        });
-        let mut pass =
-            self.encoder
-                .as_mut()
-                .unwrap()
-                .begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("Self-developed vector pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &self.textures[output.id].view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    ..Default::default()
-                });
-        if let Some(r) = region {
-            pass.set_scissor_rect(
+        if self.pending_target != Some(output.id) {
+            self.flush_pending_draws();
+            self.pending_target = Some(output.id);
+            self.passes += 1;
+        }
+        let offset = self.uniforms.len() as u32;
+        extend_floats(&mut self.uniforms, &u);
+        let bind_key = self.ensure_bind_group(inputs);
+        if instances.is_some() {
+            let _ = self.ensure_solid_bind();
+        }
+        let scissor = region.map(|r| {
+            [
                 (r.x - output.rect.x) as u32,
                 (r.y - output.rect.y) as u32,
                 r.w,
                 r.h,
-            );
-        }
-        pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &bind, &[]);
-        if let (Some(bind), Some((_, count))) = (&solid_bind, instances) {
-            pass.set_bind_group(1, bind, &[]);
-            pass.draw(0..6, 0..count);
-        } else {
-            pass.draw(0..3, 0..1);
-        }
+            ]
+        });
+        self.pending_draws.push(PendingDraw {
+            pipeline,
+            bind_key,
+            uniform_offset: offset,
+            scissor,
+            instances: instances.map(|(_, count)| count),
+            over,
+        });
         self.draw_calls += 1;
         Ok(())
     }
@@ -1591,49 +1718,15 @@ impl<'a> Frame<'a> {
         {
             self.submit();
         }
-        let offset = self.uniforms.len() as u64;
-        self.uniforms.extend(floats(&u));
-        let mut entries = vec![
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                    buffer: &self.uniform,
-                    offset,
-                    size: NonZeroU64::new(1024),
-                }),
-            },
-            wgpu::BindGroupEntry {
-                binding: 4,
-                resource: self.curves.as_entire_binding(),
-            },
-        ];
-        for (i, binding) in [1, 2, 3, 5].into_iter().enumerate() {
-            let s = inputs.get(i).copied().unwrap_or(self.blank);
-            entries.push(wgpu::BindGroupEntry {
-                binding,
-                resource: wgpu::BindingResource::TextureView(&self.textures[s.id].view),
-            });
+        self.flush_pending_draws();
+        let offset = self.uniforms.len() as u32;
+        extend_floats(&mut self.uniforms, &u);
+        let bind_key = self.ensure_bind_group(inputs);
+        if instances.is_some() {
+            let _ = self.ensure_solid_bind();
         }
-        let bind = self
-            .gpu
-            .device
-            .create_bind_group(&wgpu::BindGroupDescriptor {
-                label: None,
-                layout: &self.gpu.layout,
-                entries: &entries,
-            });
-        let solid_bind = instances.map(|_| {
-            self.gpu
-                .device
-                .create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: None,
-                    layout: &self.gpu.solid_layout,
-                    entries: &[wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: self.instances.as_entire_binding(),
-                    }],
-                })
-        });
+        let bind = &self.bind_groups[&bind_key];
+        let solid_bind = self.solid_bind.get();
         let views = [
             &self.textures[targets[0].id].view,
             &self.textures[targets[1].id].view,
@@ -1656,9 +1749,11 @@ impl<'a> Frame<'a> {
                     ..Default::default()
                 });
         pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &bind, &[]);
-        if let Some(bind) = &solid_bind {
-            pass.set_bind_group(1, bind, &[]);
+        pass.set_bind_group(0, bind, &[offset]);
+        if instances.is_some()
+            && let Some(sbind) = solid_bind
+        {
+            pass.set_bind_group(1, sbind, &[]);
         }
         if let Some((_, count)) = instances {
             pass.draw(0..6, 0..count);
@@ -1698,6 +1793,7 @@ impl<'a> Frame<'a> {
         if self.uniforms.len() + 1024 > UNIFORM_BYTES as usize {
             self.submit();
         }
+        self.flush_pending_draws();
         let mut u = parameters(output_rect, &[input]);
         u[16] = 22.;
         u[36] = radius;
@@ -1705,7 +1801,7 @@ impl<'a> Frame<'a> {
         u[38] = f32::from(clamp_edges);
         u[39] = 2.;
         let offset = self.uniforms.len() as u64;
-        self.uniforms.extend(floats(&u));
+        extend_floats(&mut self.uniforms, &u);
         let bind = self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Sliding box"),
             layout: &self.gpu.slide_layout,
@@ -1713,7 +1809,7 @@ impl<'a> Frame<'a> {
                 wgpu::BindGroupEntry {
                     binding: 0,
                     resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: &self.uniform,
+                        buffer: self.uniform.as_ref().unwrap(),
                         offset,
                         size: NonZeroU64::new(1024),
                     }),
@@ -1763,6 +1859,7 @@ impl<'a> Frame<'a> {
     /// The rectangle is clipped to the surface; reading is bounded by the
     /// texture's real allocation, never by assumptions about its origin.
     pub fn read_surface_rect(&mut self, output: Surface, region: Rect) -> Result<Vec<u8>, String> {
+        self.flush_pending_draws();
         let region = region.intersect(output.rect);
         if region.empty() {
             return Ok(Vec::new());
@@ -1833,7 +1930,7 @@ impl<'a> Frame<'a> {
         let mapped = buffer
             .get_mapped_range(..)
             .map_err(|e| format!("GPU mapped range: {e}"))?;
-        let mut rgba = Vec::with_capacity(width as usize * height as usize * 4);
+        let mut rgba = Vec::with_capacity(width as usize * height as usize * bpp as usize);
         for row in mapped.chunks_exact(stride as usize) {
             rgba.extend_from_slice(&row[..width as usize * bpp as usize]);
         }
@@ -1883,6 +1980,11 @@ impl<'a> Frame<'a> {
 
 impl Drop for Frame<'_> {
     fn drop(&mut self) {
+        if let (Some(uniform), Some(instances)) = (self.uniform.take(), self.instances.take()) {
+            let mut uniforms = std::mem::take(&mut self.uniforms);
+            uniforms.clear();
+            *self.gpu.pooled_frame_buffers.borrow_mut() = Some((uniform, instances, uniforms));
+        }
         // Destructor-side ledger hooks: every frame-scoped resource is
         // destroyed with the frame (wgpu handles drop with it), so the four
         // buckets give their bytes back here. Persistent images are not

@@ -46,7 +46,12 @@ fn compress_pose_block(bytes: &[u8], destination: &mut [u8]) -> Option<usize> {
     (size > 0 && size < destination.len()).then_some(size)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(not(target_os = "macos"))]
+fn compress_pose_block(bytes: &[u8], destination: &mut [u8]) -> Option<usize> {
+    let size = lz4_flex::block::compress_into(bytes, destination).ok()?;
+    (size > 0 && size < destination.len()).then_some(size)
+}
+
 fn pack_two_pose_blocks(bytes: &[u8], destination: &mut [u8]) -> Option<(usize, usize)> {
     let (first, second) = bytes.split_at(bytes.len() / 2);
     let boundary = first.len() * 3 / 4;
@@ -61,22 +66,21 @@ fn pack_two_pose_blocks(bytes: &[u8], destination: &mut [u8]) -> Option<(usize, 
     Some((first_len, first_len + second_len))
 }
 
-#[cfg(target_os = "macos")]
-fn pack_pose_packet(bytes: &[u8], two_blocks: bool) -> Option<PackedPose> {
-    let mut destination = vec![0; bytes.len() * 3 / 4];
+fn pack_pose_packet(bytes: &[u8], two_blocks: bool, scratch: &mut Vec<u8>) -> Option<PackedPose> {
+    let cap = bytes.len() * 3 / 4;
+    if cap == 0 {
+        return None;
+    }
+    scratch.resize(cap, 0);
     if two_blocks && bytes.len() >= 8 * 1024 * 1024 &&
         std::thread::available_parallelism().is_ok_and(|cores| cores.get() >= 4) &&
-        let Some((split, size)) = pack_two_pose_blocks(bytes, &mut destination)
+        let Some((split, size)) = pack_two_pose_blocks(bytes, scratch)
     {
-        destination.truncate(size);
-        return Some(PackedPose { bytes: destination, split: Some(split) });
+        return Some(PackedPose { bytes: scratch[..size].to_vec(), split: Some(split) });
     }
-    let size = compress_pose_block(bytes, &mut destination)?;
-    destination.truncate(size);
-    Some(PackedPose { bytes: destination, split: None })
+    let size = compress_pose_block(bytes, scratch)?;
+    Some(PackedPose { bytes: scratch[..size].to_vec(), split: None })
 }
-#[cfg(not(target_os = "macos"))]
-fn pack_pose_packet(_bytes: &[u8], _two_blocks: bool) -> Option<PackedPose> { None }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
@@ -124,6 +128,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if let Err(error)=run(){let _=sender.send(Err(error));}
     });
     let stdout=io::stdout();let mut output=stdout.lock();
+    let mut pose_scratch = Vec::new();
     for incoming in receiver {
         let (request, cancelled)=incoming?;
         let probe = Arc::clone(&cancelled);
@@ -143,12 +148,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let start = encoding.map(|_| std::time::Instant::now());
             // Older consumers omit this argument and keep one raw block.
             let two_blocks = request.args.get(1).and_then(Value::as_u64) == Some(2);
-            if let Some(packed) = pack_pose_packet(&bytes, two_blocks) {
+            if let Some(packed) = pack_pose_packet(&bytes, two_blocks, &mut pose_scratch) {
                 metadata["unpackedPoseBytes"] = json!(bytes.len());
                 if let Some(split) = packed.split {
                     metadata["packedPoseSplit"] = json!(split);
                 }
                 bytes = packed.bytes;
+            }
+            if pose_scratch.capacity() > 8 * 1024 * 1024 {
+                pose_scratch.shrink_to(8 * 1024 * 1024);
             }
             if let (Some(encoding), Some(start)) = (encoding, start) {
                 metadata["compileStats"]["nativeEncodeMs"] = json!(encoding + start.elapsed().as_secs_f64() * 1000.0);

@@ -150,12 +150,38 @@ function sortStyles(styles: UnifiedFontStyleOption[]): UnifiedFontStyleOption[] 
   })
 }
 
+const DIGEST_SOURCE_FONT_IDS = new Set(digestSourceFonts.map((face) => `${face.sha}-0`))
+
+export function activeDigestSourceFontKey(activeFontId: string | undefined): string {
+  return activeFontId && DIGEST_SOURCE_FONT_IDS.has(activeFontId) ? activeFontId : ''
+}
+
+let unifiedFamiliesMemo: {
+  docFonts: DesignDocument['fonts'] | undefined
+  draftFonts: Record<string, FontResource> | undefined
+  localFonts: readonly LocalFontItem[] | undefined
+  digestKey: string
+  families: UnifiedFontFamily[]
+} | null = null
+
+const familyHaystackCache = new WeakMap<UnifiedFontFamily, string>()
+
 export function buildUnifiedFontFamilies(params: {
   docFonts?: DesignDocument['fonts']
   draftFonts?: Record<string, FontResource>
   localFonts?: readonly LocalFontItem[]
   activeFontId?: string
 }): UnifiedFontFamily[] {
+  const digestKey = activeDigestSourceFontKey(params.activeFontId)
+  if (
+    unifiedFamiliesMemo &&
+    unifiedFamiliesMemo.docFonts === params.docFonts &&
+    unifiedFamiliesMemo.draftFonts === params.draftFonts &&
+    unifiedFamiliesMemo.localFonts === params.localFonts &&
+    unifiedFamiliesMemo.digestKey === digestKey
+  ) {
+    return unifiedFamiliesMemo.families
+  }
   const mergedDocFonts: Record<string, { family: string; data: string; index?: number; postscript?: string }> = {
     ...(params.docFonts ?? {}),
     ...(params.draftFonts ?? {}),
@@ -359,6 +385,13 @@ export function buildUnifiedFontFamilies(params: {
     if (b.key === 'notosanssc') return 1
     return a.family.localeCompare(b.family, 'en')
   })
+  unifiedFamiliesMemo = {
+    docFonts: params.docFonts,
+    draftFonts: params.draftFonts,
+    localFonts: params.localFonts,
+    digestKey,
+    families,
+  }
   return families
 }
 
@@ -379,15 +412,19 @@ export function filterUnifiedFontFamilies(
   const compactQuery = normalizeFamilyKey(trimmed)
 
   const matched = byTab.filter((family) => {
-    const haystack = [
-      family.family,
-      ...family.aliases,
-      family.samplePostscript ?? '',
-      ...family.styles.map((s) => `${s.label} ${s.postscript ?? ''}`),
-    ]
-      .join(' ')
-      .normalize('NFKC')
-      .toLocaleLowerCase()
+    let haystack = familyHaystackCache.get(family)
+    if (haystack === undefined) {
+      haystack = [
+        family.family,
+        ...family.aliases,
+        family.samplePostscript ?? '',
+        ...family.styles.map((s) => `${s.label} ${s.postscript ?? ''}`),
+      ]
+        .join(' ')
+        .normalize('NFKC')
+        .toLocaleLowerCase()
+      familyHaystackCache.set(family, haystack)
+    }
     return tokens.every((token) => haystack.includes(token))
   })
 

@@ -3585,12 +3585,21 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     if (!(radius > 0 && radius <= VARIABLE_FILTER_REACH)) return false
     const horizontal = (mode === 64 ? u[45] : u[44]) < .5
     u[50] = Math.ceil(radius)
-    const group = this.device.createBindGroup({ layout: program.layout, entries: [
-      { binding: 0, resource: this.uniform(u) },
+    const uniform = this.uniform(u)
+    const secondary = (inputs[1] || this.blank).resource as GPUTexture
+    const create = () => this.device.createBindGroup({ layout: program.layout, entries: [
+      { binding: 0, resource: uniform },
       { binding: 1, resource: this.bindingCache.view(source.resource as GPUTexture) },
-      { binding: 2, resource: this.bindingCache.view((inputs[1] || this.blank).resource as GPUTexture) },
+      { binding: 2, resource: this.bindingCache.view(secondary) },
       { binding: 7, resource: this.bindingCache.view(target.resource as GPUTexture) },
     ] })
+    const group = import.meta.env.VITE_DESIGN_BINDING_CACHE === '0'
+      ? (this.bindingCache.groupCreates++, create())
+      : this.bindingCache.group(
+          [program.layout, uniform.buffer, source.resource as GPUTexture, secondary, target.resource as GPUTexture],
+          uniform.offset,
+          create,
+        )
     const pass = this.encoder.beginComputePass()
     pass.setPipeline(program.pipeline)
     pass.setBindGroup(0, group)

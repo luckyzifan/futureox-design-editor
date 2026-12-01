@@ -263,30 +263,65 @@ fn resize(n: &mut Node, width: f64, height: f64) {
         n.transform.0[5] += n.transform.0[1] * shift;
     }
 }
+fn would_resize_noop(n: &Node, width: f64, height: f64) -> bool {
+    let s = n.sizing_value();
+    let w = width.clamp(s.min_width, s.max_width);
+    let h = height.clamp(s.min_height, s.max_height);
+    let shift = if n.kind == "text" && s.width == SizeMode::Hug {
+        (n.width - w) * text_anchor_factor(n)
+    } else {
+        0.
+    };
+    shift == 0.
+        && w.is_finite()
+        && h.is_finite()
+        && w > 0.
+        && h > 0.
+        && w.to_bits() == n.width.to_bits()
+        && h.to_bits() == n.height.to_bits()
+}
 // Resolve the width constraint before deriving a wrapping text node's Hug height.
 // Keep the clamped intrinsic width: a wrapped line can be narrower than its box
 // or overflow it when a single shaped cluster cannot fit.
-fn size_text(n: &mut Node, fonts: &Fonts) -> Result<bool, String> {
+fn size_text_cached(
+    n: &mut Node,
+    fonts: &Fonts,
+    cache: &mut std::collections::HashMap<(String, Option<u64>), (f64, f64)>,
+) -> Result<bool, String> {
     let s = n.sizing_value();
     if n.kind != "text" || (s.width != SizeMode::Hug && s.height != SizeMode::Hug) {
         return Ok(false);
     }
-    let text = fonts.node_measure(n, (s.width != SizeMode::Hug).then_some(n.width))?;
+    let measure_cached = |node: &Node,
+                          constraint: Option<f64>,
+                          cache: &mut std::collections::HashMap<(String, Option<u64>), (f64, f64)>|
+     -> Result<(f64, f64), String> {
+        let key = (node.id.clone(), constraint.map(f64::to_bits));
+        if let Some(&dims) = cache.get(&key) {
+            return Ok(dims);
+        }
+        let measured = fonts.node_measure(node, constraint)?;
+        let dims = (measured.width, measured.height);
+        cache.insert(key, dims);
+        Ok(dims)
+    };
+    let (text_width, text_height) =
+        measure_cached(n, (s.width != SizeMode::Hug).then_some(n.width), cache)?;
     let width = if s.width == SizeMode::Hug {
-        text.width.max(0.01).clamp(s.min_width, s.max_width)
+        text_width.max(0.01).clamp(s.min_width, s.max_width)
     } else {
         n.width
     };
     let constrained = s.width == SizeMode::Hug
         && s.height == SizeMode::Hug
         && n.text_style.as_ref().is_some_and(|style| style.wrap)
-        && width < text.width;
+        && width < text_width;
     let height = if s.height != SizeMode::Hug {
         n.height
     } else if constrained {
-        fonts.node_measure(n, Some(width))?.height
+        measure_cached(n, Some(width), cache)?.1
     } else {
-        text.height
+        text_height
     };
     resize(n, width, height);
     Ok(constrained)
@@ -1092,20 +1127,22 @@ fn rigid_pin_frame(doc: &Document, node: &Node) -> Option<([f64; 4], f64, [bool;
 
 fn constrain(doc: &mut Document, parent: &str) {
     let p = &doc.nodes[parent];
+    if p.children.is_empty() {
+        return;
+    }
     let (w, h) = (p.width, p.height);
     let graphic = p.graphic;
     // A Smart Layout group owns its direct children's main-axis geometry.
     // Legacy resize masks on those children must not fight the reflow when a
     // hidden sibling shrinks the group.
-    let smart_layout = crate::sketch_smart_layout::has_model(doc, p);
+    if crate::sketch_smart_layout::has_model(doc, p) {
+        return;
+    }
     let flow = p.layout.as_ref().is_some_and(|l| l.mode != Flow::None);
     let relative_in_frame = p.kind == "frame" && !flow;
     let use_master_source = crate::interop::sketch_responsive_instance(doc, p);
     let children = p.children.clone();
     for id in children {
-        if smart_layout {
-            continue;
-        }
         if graphic {
             let mut c = doc.nodes[&id].constraints.clone().unwrap_or_default();
             let sx = w / c.reference_width.unwrap_or(w);
@@ -1113,20 +1150,35 @@ fn constrain(doc: &mut Document, parent: &str) {
             if sx != 1. || sy != 1. {
                 resize_graphic_member(doc, &id, sx, sy, w, h);
             }
-            c.reference_width = Some(w);
-            c.reference_height = Some(h);
-            doc.nodes.get_mut(&id).unwrap().constraints = Some(c);
+            if c.reference_width != Some(w) || c.reference_height != Some(h) || doc.nodes[&id].constraints.is_none() {
+                c.reference_width = Some(w);
+                c.reference_height = Some(h);
+                doc.nodes.get_mut(&id).unwrap().constraints = Some(c);
+            }
+            continue;
+        }
+        let child_ref = &doc.nodes[&id];
+        if child_ref.constraints.is_none()
+            && !(relative_in_frame && child_ref.sizing.as_ref().is_some_and(Sizing::has_relative_sizing))
+        {
+            continue;
+        }
+        if flow
+            && let Some(c) = &child_ref.constraints
+            && c.reference_width == Some(w)
+            && c.reference_height == Some(h)
+        {
             continue;
         }
         let [legacy_x, legacy_y] = if flow {
             [None; 2]
         } else {
-            crate::interop::sketch_resize_axes(doc, &doc.nodes[&id], use_master_source)
+            crate::interop::sketch_resize_axes(doc, child_ref, use_master_source)
         };
         let rigid_frame = if flow {
             None
         } else {
-            rigid_pin_frame(doc, &doc.nodes[&id])
+            rigid_pin_frame(doc, child_ref)
         };
         let n = doc.nodes.get_mut(&id).unwrap();
         let [relative_width, relative_height] = if relative_in_frame {
@@ -1299,10 +1351,23 @@ pub(crate) fn resolve_roots(doc:&mut Document,fonts:&Fonts,roots:Option<&std::co
         }
     }
     let retains_text_box = |id: &String, n: &Node| source_text_boxes.get(id) == Some(&(n.width, n.height));
+    let mut text_measure_cache = std::collections::HashMap::new();
     let mut constrained_text_sizes = BTreeMap::new();
-    let mut initial_size = |id: &String, n: &mut Node| -> Result<(), String> {
+    let needs_text_size = |id: &String, n: &Node| -> bool {
+        n.kind == "text"
+            && !retains_text_box(id, n)
+            && n.sizing
+                .as_ref()
+                .is_some_and(|s| s.width == SizeMode::Hug || s.height == SizeMode::Hug)
+    };
+    let mut initial_size = |id: &String, doc: &mut Document| -> Result<(), String> {
+        let cur = &doc.nodes[id];
+        if would_resize_noop(cur, cur.width, cur.height) && !needs_text_size(id, cur) {
+            return Ok(());
+        }
+        let n = doc.nodes.get_mut(id).expect("layout node");
         resize(n, n.width, n.height);
-        if !retains_text_box(id, n) && size_text(n, fonts)? {
+        if !retains_text_box(id, n) && size_text_cached(n, fonts, &mut text_measure_cache)? {
             constrained_text_sizes.insert(id.clone(), (n.width, n.height));
         }
         Ok(())
@@ -1310,25 +1375,31 @@ pub(crate) fn resolve_roots(doc:&mut Document,fonts:&Fonts,roots:Option<&std::co
     if roots.is_some() {
         // Mutable iteration detaches a shared payload. Select the island
         // before getting mutable nodes, in the same key order as the full map.
-        for id in ordered.iter().collect::<std::collections::BTreeSet<_>>() {
-            initial_size(id, doc.nodes.get_mut(id).expect("ordered node"))?;
+        for id in ordered.iter().cloned().collect::<std::collections::BTreeSet<_>>() {
+            initial_size(&id, doc)?;
         }
     } else {
-        for (id, n) in &mut doc.nodes { initial_size(id, n)?; }
+        let all_ids: Vec<String> = doc.nodes.keys().cloned().collect();
+        for id in &all_ids {
+            initial_size(id, doc)?;
+        }
     }
+    let mut before = if roots.is_some() { scoped_state(doc) } else { state(doc) };
     for _ in 0..68 {
-        let before = if roots.is_some(){scoped_state(doc)}else{state(doc)};
         for id in ordered.iter().rev() {
             constrain(doc, id)
         }
         for id in &ordered {
-            let n = doc.nodes.get_mut(id).expect("ordered node");
             if let Some(&(width, height)) = constrained_text_sizes.get(id) {
                 // Replay resizing, since parent constraints/stretch can change
                 // the current dimensions between bottom-up layout passes.
-                resize(n, width, height);
-            } else if !retains_text_box(id, n) {
-                size_text(n, fonts)?;
+                if !would_resize_noop(&doc.nodes[id], width, height) {
+                    let n = doc.nodes.get_mut(id).expect("ordered node");
+                    resize(n, width, height);
+                }
+            } else if needs_text_size(id, &doc.nodes[id]) {
+                let n = doc.nodes.get_mut(id).expect("ordered node");
+                size_text_cached(n, fonts, &mut text_measure_cache)?;
             }
             if let Some(l) = doc.nodes[id].layout.clone() {
                 match l.mode {
@@ -1342,14 +1413,15 @@ pub(crate) fn resolve_roots(doc:&mut Document,fonts:&Fonts,roots:Option<&std::co
                 crate::sketch_smart_layout::reflow(doc, id);
             }
         }
-        let after = if roots.is_some(){scoped_state(doc)}else{state(doc)};
+        let after = if roots.is_some() { scoped_state(doc) } else { state(doc) };
         if before.iter().zip(&after).all(|((a, w, h), (b, x, y))| {
             a.0.iter().zip(b.0).all(|(a, b)| (a - b).abs() < 1e-7)
                 && (w - x).abs() < 1e-7
                 && (h - y).abs() < 1e-7
         }) {
-            return if roots.is_none(){crate::connectors::resolve(doc)}else{Ok(())};
+            return if roots.is_none() { crate::connectors::resolve(doc) } else { Ok(()) };
         }
+        before = after;
     }
     Err("Layout did not converge; inspect nested hug/fill sizing".into())
 }

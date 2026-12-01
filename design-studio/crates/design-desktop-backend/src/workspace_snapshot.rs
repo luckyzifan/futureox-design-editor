@@ -1,17 +1,18 @@
 //! Private SQLite encoding. References live in a versioned envelope and are
 //! interpreted only at schema-known asset leaves, never in arbitrary user text.
 use crate::digest_hex;
-use crate::{BackendError, Result, bounded_json, document_byte_limit};
+use crate::{BackendError, Result, bounded_json, count_bounded_json, document_byte_limit};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::{Row, SqliteConnection};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub fn snapshot_byte_limit() -> usize {
     document_byte_limit().saturating_add(64 * 1024)
 }
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Font,
@@ -49,6 +50,13 @@ struct Envelope {
     document: Value,
     resources: Vec<Reference>,
 }
+#[derive(Serialize)]
+struct EnvelopeRef<'a> {
+    format: &'static str,
+    version: u32,
+    document: &'a Value,
+    resources: &'a [Reference],
+}
 fn corrupt(message: &str) -> BackendError {
     BackendError::new("WORKSPACE_CORRUPT", message)
 }
@@ -58,8 +66,12 @@ fn db(error: sqlx::Error) -> BackendError {
         format!("Workspace resource query failed: {error}"),
     )
 }
-fn segment(value: &str) -> String {
-    value.replace('~', "~0").replace('/', "~1")
+fn segment(value: &str) -> Cow<'_, str> {
+    if !value.bytes().any(|b| b == b'~' || b == b'/') {
+        Cow::Borrowed(value)
+    } else {
+        Cow::Owned(value.replace('~', "~0").replace('/', "~1"))
+    }
 }
 pub fn asset_hash(kind: Kind, value: &[u8]) -> String {
     let mut digest = Sha256::new();
@@ -102,6 +114,24 @@ fn valid_resource(kind: Kind, value: &str) -> bool {
             .any(|prefix| value.strip_prefix(prefix).is_some_and(base64)),
     }
 }
+fn has_image_paints(value: &Value) -> bool {
+    value
+        .as_array()
+        .is_some_and(|arr| arr.iter().any(|p| p.as_object().is_some_and(|o| o.contains_key("image"))))
+}
+fn has_pose_images(value: &Value) -> bool {
+    value.get("fills").is_some_and(has_image_paints)
+        || value
+            .get("strokes")
+            .and_then(Value::as_array)
+            .is_some_and(|strokes| {
+                strokes.iter().any(|s| {
+                    s.get("paint")
+                        .and_then(Value::as_object)
+                        .is_some_and(|p| p.contains_key("image"))
+                })
+            })
+}
 fn paints(value: &Value, pointer: &str, paths: &mut BTreeMap<String, Kind>) {
     if let Some(paints) = value.as_array() {
         for (index, paint) in paints.iter().enumerate() {
@@ -112,7 +142,9 @@ fn paints(value: &Value, pointer: &str, paths: &mut BTreeMap<String, Kind>) {
     }
 }
 fn pose(value: &Value, pointer: &str, paths: &mut BTreeMap<String, Kind>) {
-    if let Some(fills) = value.get("fills") {
+    if let Some(fills) = value.get("fills")
+        && has_image_paints(fills)
+    {
         paints(fills, &format!("{pointer}/fills"), paths);
     }
     if let Some(strokes) = value.get("strokes").and_then(Value::as_array) {
@@ -141,18 +173,31 @@ fn resource_paths(document: &Value) -> BTreeMap<String, Kind> {
     }
     if let Some(nodes) = document.get("nodes").and_then(Value::as_object) {
         for (id, node) in nodes {
+            let pose_hit = has_pose_images(node);
+            let overrides = node
+                .get("instance")
+                .and_then(|inst| inst.get("overrides"))
+                .and_then(Value::as_object);
+            let overrides_hit = overrides
+                .is_some_and(|ov| ov.values().any(has_pose_images));
+            if !pose_hit && !overrides_hit {
+                continue;
+            }
             let pointer = format!("/nodes/{}", segment(id));
-            pose(node, &pointer, &mut paths);
-            if let Some(overrides) = node
-                .pointer("/instance/overrides")
-                .and_then(Value::as_object)
+            if pose_hit {
+                pose(node, &pointer, &mut paths);
+            }
+            if overrides_hit
+                && let Some(overrides) = overrides
             {
                 for (key, fields) in overrides {
-                    pose(
-                        fields,
-                        &format!("{pointer}/instance/overrides/{}", segment(key)),
-                        &mut paths,
-                    );
+                    if has_pose_images(fields) {
+                        pose(
+                            fields,
+                            &format!("{pointer}/instance/overrides/{}", segment(key)),
+                            &mut paths,
+                        );
+                    }
                 }
             }
         }
@@ -163,7 +208,9 @@ fn resource_paths(document: &Value) -> BTreeMap<String, Kind> {
                 for (track_index, track) in tracks.iter().enumerate() {
                     if let Some(keys) = track.get("keyframes").and_then(Value::as_array) {
                         for (key_index, key) in keys.iter().enumerate() {
-                            if let Some(value) = key.get("value") {
+                            if let Some(value) = key.get("value")
+                                && has_pose_images(value)
+                            {
                                 pose(
                                     value,
                                     &format!(
@@ -185,6 +232,7 @@ fn resource_paths(document: &Value) -> BTreeMap<String, Kind> {
         for (id, style) in styles {
             if style.get("kind").and_then(Value::as_str) == Some("paint")
                 && let Some(value) = style.get("value")
+                && has_image_paints(value)
             {
                 paints(
                     value,
@@ -197,7 +245,54 @@ fn resource_paths(document: &Value) -> BTreeMap<String, Kind> {
     paths
 }
 pub fn encode(document: &Value) -> Result<Encoded> {
-    encode_owned(document.clone())
+    let paths = resource_paths(document);
+    let mut extracted = Vec::new();
+    let mut assets = BTreeMap::new();
+    for (pointer, kind) in paths {
+        let Some(value) = document.pointer(&pointer).and_then(Value::as_str) else {
+            continue;
+        };
+        // Tiny values remain inline: a SHA/path reference would increase both
+        // storage and work. Every extracted leaf saves more than its envelope.
+        if value.len() < pointer.len() + 512 || !valid_resource(kind, value) {
+            continue;
+        }
+        let digest = asset_hash(kind, value.as_bytes());
+        assets.entry(digest.clone()).or_insert_with(|| Asset {
+            hash: digest.clone(),
+            kind,
+            value: value.to_owned(),
+        });
+        extracted.push(Reference {
+            pointer,
+            hash: digest,
+            kind,
+        });
+    }
+    if extracted.is_empty() {
+        let envelope = EnvelopeRef {
+            format: "forma-workspace-snapshot",
+            version: 2,
+            document,
+            resources: &[],
+        };
+        let bytes = bounded_json(&envelope, snapshot_byte_limit(), "DOCUMENT_TOO_LARGE")?;
+        return Ok(Encoded { bytes, assets });
+    }
+    let mut cloned_doc = document.clone();
+    for reference in &extracted {
+        *cloned_doc
+            .pointer_mut(&reference.pointer)
+            .ok_or_else(|| corrupt("Resource path disappeared during encoding"))? = Value::Null;
+    }
+    let envelope = Envelope {
+        format: "forma-workspace-snapshot".into(),
+        version: 2,
+        document: cloned_doc,
+        resources: extracted,
+    };
+    let bytes = bounded_json(&envelope, snapshot_byte_limit(), "DOCUMENT_TOO_LARGE")?;
+    Ok(Encoded { bytes, assets })
 }
 pub fn encode_owned(document: Value) -> Result<Encoded> {
     let paths = resource_paths(&document);
@@ -212,13 +307,13 @@ pub fn encode_owned(document: Value) -> Result<Encoded> {
         let Some(value) = envelope.document.pointer(&pointer).and_then(Value::as_str) else {
             continue;
         };
-        // Tiny values remain inline: a SHA/path reference would increase both
-        // storage and work. Every extracted leaf saves more than its envelope.
         if value.len() < pointer.len() + 512 || !valid_resource(kind, value) {
             continue;
         }
         let digest = asset_hash(kind, value.as_bytes());
-        let slot = envelope.document.pointer_mut(&pointer)
+        let slot = envelope
+            .document
+            .pointer_mut(&pointer)
             .ok_or_else(|| corrupt("Resource path disappeared during encoding"))?;
         let Value::String(value) = std::mem::take(slot) else {
             return Err(corrupt("Resource target changed during encoding"));
@@ -263,6 +358,7 @@ pub async fn checked_asset(
     }
     Ok(value)
 }
+#[cfg_attr(not(test), allow(dead_code))]
 pub async fn decode(
     connection: &mut SqliteConnection,
     bytes: &[u8],
@@ -270,6 +366,18 @@ pub async fn decode(
     id: &str,
     revision: i64,
 ) -> Result<Value> {
+    decode_with_verified_assets(connection, bytes, encoding, id, revision)
+        .await
+        .map(|(doc, _)| doc)
+}
+
+pub async fn decode_with_verified_assets(
+    connection: &mut SqliteConnection,
+    bytes: &[u8],
+    encoding: i64,
+    id: &str,
+    revision: i64,
+) -> Result<(Value, BTreeSet<(String, Kind)>)> {
     if bytes.len() > snapshot_byte_limit() {
         return Err(corrupt("Encoded snapshot exceeds its byte budget"));
     }
@@ -277,8 +385,9 @@ pub async fn decode(
         if bytes.len() > document_byte_limit() {
             return Err(corrupt("Legacy snapshot exceeds its byte budget"));
         }
-        return serde_json::from_slice(bytes)
-            .map_err(|_| corrupt("Legacy snapshot is invalid JSON"));
+        let doc = serde_json::from_slice(bytes)
+            .map_err(|_| corrupt("Legacy snapshot is invalid JSON"))?;
+        return Ok((doc, BTreeSet::new()));
     }
     if encoding != 2 {
         return Err(corrupt("Unknown workspace snapshot encoding"));
@@ -290,13 +399,12 @@ pub async fn decode(
     }
     let allowed = resource_paths(&envelope.document);
     let mut pointers = BTreeSet::new();
-    let mut resources = BTreeMap::new();
-    let mut expanded = bounded_json(
+    let mut resources: BTreeMap<String, (Kind, String, usize)> = BTreeMap::new();
+    let mut expanded = count_bounded_json(
         &envelope.document,
         document_byte_limit(),
         "WORKSPACE_CORRUPT",
-    )?
-    .len();
+    )?;
     for reference in &envelope.resources {
         if allowed.get(&reference.pointer) != Some(&reference.kind)
             || !pointers.insert(&reference.pointer)
@@ -310,16 +418,17 @@ pub async fn decode(
         }
         if !resources.contains_key(&reference.hash) {
             let value = checked_asset(connection, &reference.hash, reference.kind).await?;
-            resources.insert(reference.hash.clone(), (reference.kind, value));
+            resources.insert(reference.hash.clone(), (reference.kind, value, 0));
         }
-        let (kind, value) = &resources[&reference.hash];
-        if *kind != reference.kind {
+        let entry = resources.get_mut(&reference.hash).unwrap();
+        if entry.0 != reference.kind {
             return Err(corrupt("Workspace reference kind mismatch"));
         }
+        entry.2 += 1;
         // Resource syntax is ASCII with no JSON escapes: replacing null (4 bytes)
         // with a quoted string adds exactly value.len()-2 bytes.
         expanded = expanded
-            .checked_add(value.len().saturating_sub(2))
+            .checked_add(entry.1.len().saturating_sub(2))
             .filter(|n| *n <= document_byte_limit())
             .ok_or_else(|| corrupt("Expanded snapshot exceeds the document budget"))?;
     }
@@ -336,12 +445,24 @@ pub async fn decode(
     if references != resources.keys().cloned().collect::<BTreeSet<_>>() {
         return Err(corrupt("Workspace revision resource index is inconsistent"));
     }
+    let verified = resources
+        .iter()
+        .map(|(hash, (kind, _, _))| (hash.clone(), *kind))
+        .collect::<BTreeSet<_>>();
     for reference in envelope.resources {
-        *envelope
+        let slot = envelope
             .document
             .pointer_mut(&reference.pointer)
-            .ok_or_else(|| corrupt("Workspace resource target disappeared"))? =
-            Value::String(resources[&reference.hash].1.clone());
+            .ok_or_else(|| corrupt("Workspace resource target disappeared"))?;
+        let use_count = resources.get(&reference.hash).map_or(0, |e| e.2);
+        let value = if use_count <= 1 {
+            resources.remove(&reference.hash).unwrap().1
+        } else {
+            let entry = resources.get_mut(&reference.hash).unwrap();
+            entry.2 -= 1;
+            entry.1.clone()
+        };
+        *slot = Value::String(value);
     }
-    Ok(envelope.document)
+    Ok((envelope.document, verified))
 }

@@ -70,6 +70,10 @@ class WorkspaceSqliteWorker {
   }
 
   decodeResponse(frame) {
+    if (frame instanceof Uint8Array && frame.byteLength > 0 && frame.buffer instanceof ArrayBuffer &&
+        frame.byteOffset === 0 && frame.byteLength === frame.buffer.byteLength) {
+      return this.call('decode-response', { frame }, [frame.buffer])
+    }
     const copy = Buffer.from(frame)
     return this.call('decode-response', { frame: copy }, [copy.buffer])
   }

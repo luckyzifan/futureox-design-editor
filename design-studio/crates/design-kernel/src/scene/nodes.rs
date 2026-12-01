@@ -190,6 +190,44 @@ impl DocumentNodes {
     pub fn retain(&mut self, f: impl FnMut(&String, &mut Node) -> bool) {
         self.structural().retain(f);
     }
+
+    /// Fast diff between two node maps, skipping unchanged shared slots by
+    /// `Arc::ptr_eq` when both snapshots share the same frozen key index.
+    pub(crate) fn diff_between(&self, after: &Self) -> BTreeMap<String, Option<Node>> {
+        let mut out = BTreeMap::new();
+        if let (
+            Storage::Shared {
+                index: before_index,
+                slots: before_slots,
+            },
+            Storage::Shared {
+                index: after_index,
+                slots: after_slots,
+            },
+        ) = (&self.0, &after.0)
+            && Arc::ptr_eq(before_index, after_index)
+        {
+            for (id, (before_node, after_node)) in
+                after_index.keys().zip(before_slots.iter().zip(after_slots.iter()))
+            {
+                if !Arc::ptr_eq(before_node, after_node) && before_node != after_node {
+                    out.insert(id.clone(), Some((**after_node).clone()));
+                }
+            }
+            return out;
+        }
+        for (id, node) in after {
+            if self.get(id) != Some(node) {
+                out.insert(id.clone(), Some(node.clone()));
+            }
+        }
+        for id in self.keys() {
+            if !after.contains_key(id) {
+                out.insert(id.clone(), None);
+            }
+        }
+        out
+    }
 }
 
 impl Default for DocumentNodes {
@@ -279,7 +317,27 @@ impl<'a> IntoIterator for &'a mut DocumentNodes {
 }
 impl PartialEq for DocumentNodes {
     fn eq(&self, other: &Self) -> bool {
-        self.len() == other.len() && self.iter().eq(other.iter())
+        if self.len() != other.len() {
+            return false;
+        }
+        if let (
+            Storage::Shared {
+                index: a_idx,
+                slots: a_slots,
+            },
+            Storage::Shared {
+                index: b_idx,
+                slots: b_slots,
+            },
+        ) = (&self.0, &other.0)
+            && Arc::ptr_eq(a_idx, b_idx)
+        {
+            return a_slots
+                .iter()
+                .zip(b_slots.iter())
+                .all(|(a, b)| Arc::ptr_eq(a, b) || a == b);
+        }
+        self.iter().eq(other.iter())
     }
 }
 impl fmt::Debug for DocumentNodes {

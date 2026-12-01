@@ -12,20 +12,32 @@ export type PageEditScope = {
   layout: boolean
 }
 
-type EditIndex = { parents: ParentMap; externalRefs: Set<string>; connectorTargets: Set<string>; pageChildren: readonly string[][] }
+type EditIndex = {
+  parents: ParentMap
+  externalRefs: Set<string>
+  connectorTargets: Set<string>
+  pageChildren: readonly string[][]
+  hasPoseDisqualifiers: boolean
+}
 const indexes = new WeakMap<DesignDocument, EditIndex>()
 
 function pageChildrenMatch(doc: DesignDocument, index: EditIndex) {
   return doc.pages.length === index.pageChildren.length && doc.pages.every((page, i) => page.children === index.pageChildren[i])
 }
 
+function nodeHasPoseDisqualifier(n: DesignNode): boolean {
+  return !!n.repeat || !!n.textPath || Object.keys(n.instance?.slotContents || {}).length > 0
+}
+
 function buildIndex(doc: DesignDocument, knownParents?: ParentMap): EditIndex {
   const parents = new Map<string, string>()
   const externalRefs = new Set<string>()
   const connectorTargets = new Set<string>()
+  let hasPoseDisqualifiers = false
   if (!knownParents) for (const page of doc.pages) for (const id of page.children) parents.set(id, page.id)
   for (const n of Object.values(doc.nodes)) {
     if (!knownParents) for (const child of n.children) parents.set(child, n.id)
+    if (!hasPoseDisqualifiers && nodeHasPoseDisqualifier(n)) hasPoseDisqualifiers = true
     if (n.connector) {
       for (const endpoint of [n.connector.from.nodeId, n.connector.to.nodeId]) if (endpoint) {
         externalRefs.add(endpoint)
@@ -38,7 +50,13 @@ function buildIndex(doc: DesignDocument, knownParents?: ParentMap): EditIndex {
     }
     if (n.instanceOrigin) externalRefs.add(n.instanceOrigin.owner)
   }
-  return { parents: knownParents ?? parents, externalRefs, connectorTargets, pageChildren: doc.pages.map(page => page.children) }
+  return {
+    parents: knownParents ?? parents,
+    externalRefs,
+    connectorTargets,
+    pageChildren: doc.pages.map(page => page.children),
+    hasPoseDisqualifiers,
+  }
 }
 
 /** Immutable snapshots share one parent/reference index. Drafts are not cached. */
@@ -50,12 +68,19 @@ function editIndex(doc: DesignDocument, knownParents?: ParentMap) {
     const link = documentTransition(cursor)
     if (!link || link.structural || link.references) break
     const inherited = indexes.get(link.before)
-    if (inherited && pageChildrenMatch(doc, inherited)) { indexes.set(doc, inherited); return inherited }
+    if (inherited && pageChildrenMatch(doc, inherited)) {
+      indexes.set(doc, inherited)
+      return inherited
+    }
     cursor = link.before
   }
   const built = buildIndex(doc, knownParents)
   indexes.set(doc, built)
   return built
+}
+
+export function hasPoseDisqualifierNodes(doc: DesignDocument): boolean {
+  return editIndex(doc).hasPoseDisqualifiers
 }
 
 /** Parent of a node in an immutable snapshot. Used by the op compiler. */
@@ -225,7 +250,7 @@ export function singlePageScope(doc: DesignDocument, ids: readonly string[]): Pa
 function rootFieldsChanged(before: DesignDocument, after: DesignDocument): boolean {
   const keys = new Set([...Object.keys(before), ...Object.keys(after)])
   for (const key of keys) {
-    if (key === 'nodes' || key === 'id' || key === 'pages') continue
+    if (key === 'nodes' || key === 'id' || key === 'pages' || key === 'name') continue
     if ((before as unknown as Record<string, unknown>)[key] !== (after as unknown as Record<string, unknown>)[key]) return true
   }
   return false
