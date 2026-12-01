@@ -30,11 +30,15 @@ const phrases: Record<string, string> = {
   "删除本地评论": "Delete local comment",
 
   "矢量笔刷": "Vector brush",
+  "支持单轮廓、奇偶孔洞与多色编组复合笔刷源，以及数位板真实倾角输入。Scatter 保留贝塞尔曲线；Stretch 在同向直线上是精确仿射，曲线与压感宽度沿有界弧长与法线映射。": "Use a single contour, a shape with even-odd holes, or a multicolor group as the brush source. Pen tablets can also supply tilt. Scatter preserves Bézier curves. Stretch uses an exact affine mapping on aligned straight segments. For curves and pressure-sensitive widths, it uses bounded arc length and path normals.",
   "源图形使用当前图层的填充。Scatter 保留贝塞尔曲线。Stretch 在同向直线上是精确仿射；曲线、拐角、尖点和闭合路径按有界弧长与法线映射。": "The source shape uses this layer’s fill. Scatter keeps Bézier curves. Stretch is an exact affine map on a straight line in the same direction. Curves, corners, cusps and closed paths use a bounded arc length and normal.",
   "笔刷源图形": "Brush source shape",
   "源图形使用当前图层的填充。支持闭合多子路径与奇偶孔洞源。Scatter 保留贝塞尔曲线；Stretch 在同向直线上是精确仿射，曲线与压感宽度沿有界弧长与法线映射。": "The source uses this layer’s fill and can contain closed subpaths and even-odd holes. Scatter preserves Bézier curves. Stretch applies an exact affine transform along a straight path in the same direction. Curves and pressure-sensitive widths follow a bounded arc-length and normal mapping.",
   "选择闭合填充矢量源": "Choose a closed, filled vector source",
   "选择闭合非零填充矢量源": "Choose a closed nonzero-fill vector source",
+  "选择闭合矢量或多色编组源": "Choose a closed vector shape or multicolor group",
+  "复合源": "compound source",
+  "复合多色图层": "Multicolor brush layers",
   "源图形已不存在": "The source shape no longer exists",
   "替换源快照": "Replace source snapshot",
   "应用 Scatter 笔刷": "Apply Scatter brush",
@@ -44,6 +48,11 @@ const phrases: Record<string, string> = {
   "反向 Backward": "Backward",
   "Scatter 散布": "Scatter",
   "Stretch 拉伸": "Stretch",
+  "笔刷方向": "Brush direction",
+  "正向 Forward": "Forward",
+  "反向 Backward": "Backward",
+  "倾角旋转影响 °": "Tilt rotation (°)",
+  "倾角粗细影响 %": "Tilt width influence (%)",
   "笔刷宽度": "Brush width",
   "散布间距": "Scatter spacing",
   "随机种子": "Random seed",
@@ -59,6 +68,7 @@ const phrases: Record<string, string> = {
   "保存保留路径、源快照、方向与随机种子。散布与曲线 Stretch 共用同一弧长预算；尖点按确定的法线转角闭合。支持多子路径与奇偶孔洞源，多色源仍不支持。预算耗尽会拒绝而不是放粗。": "Saving preserves the path, source snapshot, direction and random seed. Scatter and curved Stretch share an arc-length budget. Cusps close using a deterministic normal turn. Sources can contain multiple subpaths and even-odd holes. Multicolor sources are unsupported. The operation stops if it exhausts the budget.",
   "移除笔刷，保留路径": "Remove brush, keep path",
   "展开为可编辑轮廓（可撤销）": "Expand to editable outlines (undoable)",
+  "保存保留路径、源快照、方向与随机种子。散布与曲线 Stretch 共用同一弧长预算；尖点按确定的法线转角闭合。支持多子路径、奇偶孔洞、多色编组源与数位板倾角调制。": "Saving preserves the path, source snapshot, direction and random seed. Scatter and curved Stretch share an arc-length budget. Cusps close with a consistent turn of the path normal. The brush supports multiple subpaths, even-odd holes, multicolor groups and pen tilt.",
   "保存保留路径、源快照和随机种子。散布与曲线 Stretch 共用同一弧长预算；尖点按确定的法线转角闭合。多色源和孔洞仍不支持。预算耗尽会拒绝而不是放粗。": "Saving keeps the path, source snapshot and random seed. Scatter and curved Stretch share one arc-length budget. Cusps close on a determined normal turn. Multicolor sources and holes are still unsupported. An exhausted budget is rejected instead of thickening the stroke.",
   "修改矢量笔刷": "Edit vector brush",
   "应用矢量笔刷": "Apply vector brush",
@@ -820,6 +830,7 @@ const phrases: Record<string, string> = {
 }
 
 const patterns: ReadonlyArray<{ pattern: RegExp; format: (groups: string[]) => string }> = [
+  { pattern: /^(\d+)色$/, format: ([count]) => `${count} ${count === '1' ? 'color' : 'colors'}` },
   { pattern: /^设计内核载入失败：([\s\S]+)$/, format: ([detail]) => `Design kernel failed to load: ${detail}` },
   { pattern: /^撤销：([\s\S]+)$/, format: ([label]) => `Undo: ${presentChrome(label, 'en', 1)}` },
   { pattern: /^重做：([\s\S]+)$/, format: ([label]) => `Redo: ${presentChrome(label, 'en', 1)}` },

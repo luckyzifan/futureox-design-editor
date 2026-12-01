@@ -9,7 +9,12 @@ function fixture(managed = true, bytes = 1_071_617_564) {
   let complete!: () => void, reject!: (error: Error) => void, completed = false, current = true
   const create = (width: number, height: number, bpp = managed ? 16 : 4): Texture => ({ width, height, bytes: width * height * bpp, resource: {} })
   const driver = { name: 'webgpu', managed, resourceEpoch: 7, completedResourceEpoch: 6, scratchBytes: 0,
-    create: vi.fn(create), createBinaryCoverage: vi.fn((w: number,h: number) => ({ ...create(w,h,4), binaryCoverage: true })),
+    create: vi.fn<Driver['create']>((width, height, variableFilterStorage = false) => {
+      const texture = create(width, height)
+      if (variableFilterStorage) texture.variableFilterStorage = true
+      return texture
+    }),
+    createBinaryCoverage: vi.fn((w: number,h: number) => ({ ...create(w,h,4), binaryCoverage: true })),
     createScalarCoverage: vi.fn((w: number,h: number) => ({ ...create(w,h,4), scalarCoverage: true })),
     pass: vi.fn((_target: Texture, _uniforms: Float32Array, _inputs: Texture[]) => {}), over: vi.fn(),
     imageTableRange: (_texture: Texture): object | undefined => undefined,
@@ -151,7 +156,9 @@ test('two-axis filter preserves one matching reusable slot while admitting only 
   f.complete();await pending
   expect(f.driver.destroy.mock.calls.map(([texture])=>texture)).not.toContain(reusable)
   expect(f.driver.pass.mock.calls[0][0]).toBe(reusable)
-  expect(f.driver.create).toHaveBeenCalledExactlyOnceWith(2125,1368)
+  expect(f.driver.create).toHaveBeenCalledOnce()
+  const [width, height, variableFilterStorage = false] = f.driver.create.mock.calls[0]
+  expect([width, height, variableFilterStorage]).toEqual([2125, 1368, false])
 })
 test('genuinely excessive live allocation still rejects once without a replay or a raised budget',async()=>{
   const f=fixture(),path=pathFor(20000,20000)

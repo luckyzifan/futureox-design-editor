@@ -447,7 +447,7 @@ export function ProgressiveSurfaceImpl(
     bitmapRetirement.retire([tile], [...tileRef.current.values(), ...pageResidency.values(),
       ...(heldDisplay.current?.residents.values() || [])])
   }, estimatedTileResidencyBytes))
-  const pageOwner = useRef({ document: doc, pageId, scope: '' })
+  const pageOwner = useRef({ document: doc, pageId, scope: '', synchronized: false })
   const outgoingCamera = useRef({ document: doc, pageId, view, width, height, renderScale: view.zoom })
   const presentationWaiters = useRef<Array<() => void>>([])
   const desired = useRef<string[]>([])
@@ -1040,6 +1040,7 @@ export function ProgressiveSurfaceImpl(
     const local = pageResidency.size && old.scope === pageScope && old.document !== doc && old.document.pages === doc.pages
       ? pageEditScope(old.document, doc) : undefined
     const invalidated = pageResidency.synchronize(doc, pageScope, local?.pageId)
+    const synchronized = old.scope === pageScope && (syncedDoc.current === doc || (!invalidated && old.synchronized))
     if (local) for (const tile of pageResidency.values()) {
       // Only the inactive, proved-unchanged page owners are rebound. Any
       // whole-viewport cache receipt belongs to the original rendering request.
@@ -1101,12 +1102,14 @@ export function ProgressiveSurfaceImpl(
       ready.current = new Set(map.keys())
       activePlan.current = null
       acknowledged.current = undefined
-      if (!restored?.length || syncedDoc.current !== doc) syncedDoc.current = null
+      // A cold page may be superseded before its first worker request. An
+      // unchanged document and raster scope retain the prior acknowledgement.
+      syncedDoc.current = restored?.length && synchronized ? doc : null
       setTiles(map)
       setDisplayed(null)
       lastIdentity.current = identity
     }
-    pageOwner.current = { document: doc, pageId, scope: pageScope }
+    pageOwner.current = { document: doc, pageId, scope: pageScope, synchronized }
   }, [identity, doc, pageScope, contract.revision, dropTiles, pageResidency])
   useLayoutEffect(() => {
     outgoingCamera.current = { document: doc, pageId, view, width, height, renderScale }
@@ -1313,14 +1316,7 @@ export function ProgressiveSurfaceImpl(
       const flight = coverageFlight.current
       if (flight?.contract === contract && flight.generation === generation) flight.cancelForNative()
     }
-    const render = (...args: Parameters<KernelClient['render']>) => mailbox.run(current, async () => {
-      try { return await c.render(...args) }
-      finally {
-        // Complete the publication of an acknowledged batch before callers
-        // examine readiness or queue optional rim work.
-        if (sameContent() && deliveries.current.cancel) publishTileDeliveries()
-      }
-    })
+    const render = (...args: Parameters<KernelClient['render']>) => mailbox.run(current, () => c.render(...args))
     const receive = (tile: TileResult & { viewportCache?: ViewportPreviewCacheEntry; nativeNavigationDevice?: string; previewSource?: PaintedTile['previewSource'] }) => {
       if (!sameContent()) {
         try { retireRejectedTile(tile, [...tileRef.current.values(), ...pageResidency.values(),
@@ -1607,6 +1603,9 @@ focus?: SurfaceProps['overview'],
               if (wakeLatest) setDisplayRetry(value => value + 1)
             }
           }
+          // Speculative rim tiles publish together. Settle their batched
+          // deliveries before checking readiness or scheduling the next chunk.
+          if (sameContent() && deliveries.current.cancel) publishTileDeliveries()
         }
         // A late batch may have finished after the same camera was rescheduled.
         if (result && !prefetchOnly && !current()) retryIncompleteFrame()

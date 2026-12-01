@@ -52,6 +52,7 @@ impl RenderMetadata {
             design_system: d.design_system.map(|s| DesignSystem {
                 font_sources: BTreeMap::new(),
                 sketch_containers: BTreeMap::new(),
+                sketch_datasets: BTreeMap::new(),
                 collections: s.collections,
                 variables: s.variables,
                 active_modes: s.active_modes,

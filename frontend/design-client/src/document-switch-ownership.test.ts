@@ -21,26 +21,36 @@ function fixture() {
   return { document, editor, rows, row, open, decode, commit, confirm, session }
 }
 afterEach(() => { sessions.splice(0).forEach(s => s.dispose()); vi.restoreAllMocks() })
-test('identical fresh bytes decode and prepare exactly once, while reading the durable head twice', async () => {
+test('the authoritative workspace head is read, decoded and prepared once', async () => {
   const f = fixture(), prepare = vi.spyOn(picking, 'prepareDocumentForEditing')
   expect(await f.session.openWorkspace(f.document.id)).toBe(true)
-  expect(f.open).toHaveBeenCalledTimes(2); expect(f.decode).toHaveBeenCalledTimes(1); expect(prepare).toHaveBeenCalledTimes(1)
+  expect(f.open).toHaveBeenCalledOnce(); expect(f.decode).toHaveBeenCalledTimes(1); expect(prepare).toHaveBeenCalledTimes(1)
   expect(f.editor.state.doc.id).toBe(f.document.id); expect(f.session.dirty).toBe(false)
 })
 test('changed bytes with identical revision/hash labels must be decoded and validated again', async () => {
   const f = fixture(), changed = { ...f.document, name: 'Changed under identical labels' }
-  f.open.mockImplementationOnce(async () => { const result = { ...ok, ...f.rows.get(f.document.id)! }; f.rows.set(f.document.id, f.row(changed)); return result })
+  expect(await f.session.openWorkspace(f.document.id)).toBe(true)
+  f.rows.set(f.document.id, f.row(changed))
   expect(await f.session.openWorkspace(f.document.id)).toBe(true)
   expect(f.decode).toHaveBeenCalledTimes(2); expect(f.editor.state.doc.name).toBe(changed.name)
 })
 test('fresh invalid content with identical labels preserves current document and undo', async () => {
-  const f = fixture(); f.editor.change('Current edit', d => { d.name = 'Keep' }); const before = f.editor.state.doc
-  f.open.mockImplementationOnce(async () => { const result = { ...ok, ...f.rows.get(f.document.id)! }; f.rows.get(f.document.id)!.documentJson = '{'; return result })
+  const f = fixture(), working = blank('Working document')
+  f.rows.set(working.id, f.row(working))
+  expect(await f.session.openWorkspace(f.document.id)).toBe(true)
+  expect(await f.session.openWorkspace(working.id)).toBe(true)
+  f.editor.change('Current edit', d => { d.name = 'Keep' })
+  const before = f.editor.state.doc
+  f.rows.get(f.document.id)!.documentJson = '{'
   expect(await f.session.openWorkspace(f.document.id)).toBe(false); expect(f.editor.state.doc).toBe(before); expect(f.editor.canUndo).toBe(true)
 })
 test.each(['missing', 'deleted', 'wrong-id'] as const)('fresh target %s cannot consume the old prepared target', async kind => {
-  const f = fixture(), before = f.editor.state.doc
-  f.open.mockImplementationOnce(async () => { const result = { ...ok, ...f.rows.get(f.document.id)! }; if (kind === 'missing') f.rows.delete(f.document.id); else if (kind === 'deleted') f.rows.get(f.document.id)!.deleted = true; else f.rows.get(f.document.id)!.id = 'wrong-id'; return result })
+  const f = fixture()
+  expect(await f.session.openWorkspace(f.document.id)).toBe(true)
+  const before = f.editor.state.doc
+  if (kind === 'missing') f.rows.delete(f.document.id)
+  else if (kind === 'deleted') f.rows.get(f.document.id)!.deleted = true
+  else f.rows.get(f.document.id)!.id = 'wrong-id'
   expect(await f.session.openWorkspace(f.document.id)).toBe(false); expect(f.editor.state.doc).toBe(before)
 })
 test('a failed automatic workspace save retains the dirty document and skips the fresh-head read', async () => {
@@ -52,7 +62,7 @@ test('a failed automatic workspace save retains the dirty document and skips the
   expect(await f.session.openWorkspace(f.document.id)).toBe(false)
   expect(f.commit).toHaveBeenCalledTimes(1)
   expect(f.confirm).not.toHaveBeenCalled()
-  expect(f.open).toHaveBeenCalledTimes(1)
+  expect(f.open).not.toHaveBeenCalled()
   expect(f.editor.state.doc).toBe(before)
   expect(f.editor.canUndo).toBe(true)
   expect(f.session.dirty).toBe(true)
@@ -60,18 +70,18 @@ test('a failed automatic workspace save retains the dirty document and skips the
 test('automatic Save of the same target advances its bytes and cannot adopt the pre-save prepared snapshot', async () => {
   const f = fixture(); await f.session.start(); expect(await f.session.openWorkspace(f.document.id)).toBe(true)
   f.editor.change('Save newer edit', d => { d.name = 'Newest saved version' }); f.decode.mockClear()
-  expect(await f.session.openWorkspace(f.document.id)).toBe(true); expect(f.editor.state.doc.name).toBe('Newest saved version'); expect(f.decode).toHaveBeenCalledTimes(2); expect(f.session.dirty).toBe(false)
+  expect(await f.session.openWorkspace(f.document.id)).toBe(true); expect(f.editor.state.doc.name).toBe('Newest saved version'); expect(f.decode).toHaveBeenCalledOnce(); expect(f.session.dirty).toBe(false)
   expect(f.commit).toHaveBeenCalledTimes(1)
   expect(f.confirm).not.toHaveBeenCalled()
 })
 test('edits during the fresh-head await keep the newer document and undo history', async () => {
-  const f = fixture(), gate = deferred<any>(); f.open.mockResolvedValueOnce({ ...ok, ...f.rows.get(f.document.id)! }); f.open.mockReturnValueOnce(gate.promise)
+  const f = fixture(), gate = deferred<any>(); f.open.mockReturnValueOnce(gate.promise)
   const pending = f.session.openWorkspace(f.document.id); await flush(); f.editor.change('Late edit', d => { d.name = 'Keep late' }); const before = f.editor.state.doc
   gate.resolve({ ...ok, ...f.rows.get(f.document.id)! }); expect(await pending).toBe(false); expect(f.editor.state.doc).toBe(before); expect(f.editor.canUndo).toBe(true)
 })
 test('disposal during a pending fresh read prevents adoption and repeated navigation remains gated', async () => {
   const f = fixture(), gate = deferred<any>(), before = f.editor.state.doc
-  f.open.mockResolvedValueOnce({ ...ok, ...f.rows.get(f.document.id)! }); f.open.mockReturnValueOnce(gate.promise)
+  f.open.mockReturnValueOnce(gate.promise)
   const pending = f.session.openWorkspace(f.document.id); await flush(); expect(await f.session.openWorkspace(f.document.id)).toBe(false)
   f.session.dispose(); gate.resolve({ ...ok, ...f.rows.get(f.document.id)! }); expect(await pending).toBe(false); expect(f.editor.state.doc).toBe(before)
 })
@@ -85,6 +95,9 @@ test('identity fork consumes its old owner and remains isolated from caller and 
 test('a bridge mutating its old response object cannot counterfeit exact-byte reuse', async () => {
   const f = fixture(), shared = { ...ok, ...f.rows.get(f.document.id)! }
   f.open.mockImplementationOnce(async () => shared)
-  f.open.mockImplementationOnce(async () => { shared.documentJson = JSON.stringify({ ...f.document, name: 'Fresh mutated response' }); return shared })
+  expect(await f.session.openWorkspace(f.document.id)).toBe(true)
+  shared.documentJson = JSON.stringify({ ...f.document, name: 'Fresh mutated response' })
+  expect(f.editor.state.doc.name).toBe(f.document.name)
+  f.open.mockResolvedValueOnce(shared)
   expect(await f.session.openWorkspace(f.document.id)).toBe(true); expect(f.decode).toHaveBeenCalledTimes(2); expect(f.editor.state.doc.name).toBe('Fresh mutated response')
 })

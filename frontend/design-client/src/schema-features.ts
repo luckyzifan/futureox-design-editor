@@ -19,15 +19,76 @@ export function hasSchema15Features(d: DesignDocument): boolean {
 }
 
 export function hasSchema38Features(d: DesignDocument): boolean {
+  if (Object.keys(d.designSystem?.sketchDatasets ?? {}).length) return true
   const hasBinding = (bindings: unknown) =>
     !!bindings && typeof bindings === 'object' && Object.keys(bindings as Record<string, unknown>).some(k => k.startsWith('strokeWeights.'))
+  const paintHasMesh = (p: unknown) =>
+    !!p && typeof p === 'object' && ((p as { kind?: unknown }).kind === 'mesh' || (p as { mesh?: unknown }).mesh != null)
+  const brushHas38 = (b: unknown) =>
+    !!b && typeof b === 'object' && (
+      (b as { sourceBounds?: unknown }).sourceBounds != null ||
+      ((b as { layers?: unknown[] }).layers?.length ?? 0) > 0 ||
+      ((b as { tiltSamples?: unknown[] }).tiltSamples?.length ?? 0) > 0 ||
+      Boolean((b as { tiltAngle?: number }).tiltAngle) ||
+      Boolean((b as { tiltScale?: number }).tiltScale)
+    )
   for (const n of Object.values(d.nodes)) {
-    if (n.strokeWeights !== undefined || hasBinding(n.bindings)) return true
+    if (
+      n.sketchData !== undefined ||
+      n.strokeWeights !== undefined ||
+      n.fills?.some(paintHasMesh) ||
+      n.strokes?.some(s => paintHasMesh(s?.paint)) ||
+      brushHas38(n.vectorBrush) ||
+      n.layout?.alignContent !== undefined ||
+      (n.layout?.gridColumns?.length ?? 0) > 0 ||
+      (n.layout?.gridRows?.length ?? 0) > 0 ||
+      n.sizing?.columnStart !== undefined ||
+      n.sizing?.rowStart !== undefined ||
+      hasBinding(n.bindings)
+    ) return true
     if (n.instance?.overrides) {
       for (const ov of Object.values(n.instance.overrides)) {
-        if (ov && typeof ov === 'object' && (Object.hasOwn(ov, 'strokeWeights') || hasBinding((ov as { bindings?: unknown }).bindings))) return true
+        if (ov && typeof ov === 'object') {
+          const ovFills = (ov as { fills?: unknown[] }).fills
+          const ovStrokes = (ov as { strokes?: { paint?: unknown }[] }).strokes
+          const ovLayout = (ov as { layout?: { alignContent?: unknown; gridColumns?: unknown[]; gridRows?: unknown[] } }).layout
+          const ovSizing = (ov as { sizing?: { columnStart?: unknown; rowStart?: unknown } }).sizing
+          if (
+            Object.hasOwn(ov, 'strokeWeights') ||
+            (Array.isArray(ovFills) && ovFills.some(paintHasMesh)) ||
+            (Array.isArray(ovStrokes) && ovStrokes.some(s => paintHasMesh(s?.paint))) ||
+            brushHas38((ov as { vectorBrush?: unknown }).vectorBrush) ||
+            ovLayout?.alignContent !== undefined ||
+            (ovLayout?.gridColumns?.length ?? 0) > 0 ||
+            (ovLayout?.gridRows?.length ?? 0) > 0 ||
+            ovSizing?.columnStart !== undefined ||
+            ovSizing?.rowStart !== undefined ||
+            hasBinding((ov as { bindings?: unknown }).bindings)
+          ) return true
+        }
       }
     }
   }
-  return false
+  if (d.designSystem?.styles) {
+    for (const style of Object.values(d.designSystem.styles)) {
+      if (
+        style.strokes?.some(s => paintHasMesh(s?.paint)) ||
+        (Array.isArray(style.value) && style.value.some(paintHasMesh)) ||
+        paintHasMesh(style.value)
+      ) return true
+    }
+  }
+  if (d.animations?.some(clip => clip.tracks.some(t => t.keyframes.some(kf =>
+    kf.value.fills.some(paintHasMesh) || kf.value.strokes.some(s => paintHasMesh(s?.paint))
+  )))) return true
+  const hasAction38 = (actions: unknown): boolean =>
+    Array.isArray(actions) && actions.some(a =>
+      !!a && typeof a === 'object' && (
+        (a as { kind?: unknown }).kind === 'media' ||
+        (a as { kind?: unknown }).kind === 'set-visibility' ||
+        hasAction38((a as { thenActions?: unknown }).thenActions) ||
+        hasAction38((a as { elseActions?: unknown }).elseActions)
+      ))
+  return Object.values(d.prototype?.interactions || {}).some(events =>
+    events.some(ev => hasAction38(ev.actions) || hasAction38(ev.endActions)))
 }

@@ -2,6 +2,7 @@
  * Nested objects are merged only at explicit schema-approved leaves. */
 import { blendModes, LAYOUT_GAP_LIMIT, type DesignDocument, type DesignNode, type TextRun } from '../model'
 import { allParents } from '../geometry'
+import { gridLayoutInputs, gridSizingInputs } from './node-input-descriptors'
 import { equalValue } from '../document-patch'
 import { replaceTextRange, styleTextRange } from '../text'
 import { sourceFonts, storeRemappedSourceFonts } from '../font-matching'
@@ -20,10 +21,10 @@ const transform = partial(Object.fromEntries(transformKeys.map(key => [key, numb
 const corners = partial(Object.fromEntries(cornerKeys.map(key => [key, number(0)])))
 const sides = partial(Object.fromEntries(sideKeys.map(key => [key, number(0, 1e5)])))
 const alignment = enumeration('start', 'center', 'end', 'stretch')
-const layout = partial({ mode: enumeration('none', 'horizontal', 'vertical', 'grid'), gap: number(-LAYOUT_GAP_LIMIT, LAYOUT_GAP_LIMIT), lineGap: number(-LAYOUT_GAP_LIMIT, LAYOUT_GAP_LIMIT), padding: sides,
+const layout = partial({ ...gridLayoutInputs, reverseFlow: bool, mode: enumeration('none', 'horizontal', 'vertical', 'grid'), gap: number(-LAYOUT_GAP_LIMIT, LAYOUT_GAP_LIMIT), lineGap: number(-LAYOUT_GAP_LIMIT, LAYOUT_GAP_LIMIT), padding: sides,
   wrap: bool, justify: enumeration('start', 'center', 'end', 'stretch', 'space-between', 'space-around', 'space-evenly', 'unsafe-center', 'unsafe-end'), align: enumeration('start','center','end','stretch','unsafe-center','unsafe-end'),
   columns: { type: 'integer', minimum: 1, maximum: 64 }, fillRows: bool })
-const sizing = partial({ width: enumeration('fixed', 'hug', 'fill'), height: enumeration('fixed', 'hug', 'fill'),
+const sizing = partial({ ...gridSizingInputs, width: enumeration('fixed', 'hug', 'fill', 'relative'), height: enumeration('fixed', 'hug', 'fill', 'relative'),
   minWidth: number(.01), minHeight: number(.01), maxWidth: number(.01), maxHeight: number(.01), absolute: bool,
   alignSelf: { anyOf: [alignment, { type: 'null' }] }, columnSpan: { type: 'integer', minimum: 1, maximum: 64 }, rowSpan: { type: 'integer', minimum: 1, maximum: 64 } })
 const anchor = enumeration('start', 'center', 'end', 'stretch', 'scale')

@@ -63,7 +63,7 @@ export const UI_OPERATION_COVERAGE = {
   bend: partial('vector network', ['node.update'], 'Whole network replacement; no bend-tool semantic command.'),
   guide: partial('ruler guides', ['page.update', 'node.update'], 'Whole guide arrays; no ruler-drag UI operation.'),
   layoutHandle: partial('layout properties', ['layout.add', 'layout.remove', 'layout.patch', 'layout.set'], 'Shared explicit horizontal/vertical add/remove for ordinary nodes; UI inference, grid intent and pointer-handle inference remain separate. Instances, responsive ancestors and derived batch layout edits reject.'),
-  smartSelection: partial('arrangement', ['node.align', 'node.distribute'], 'Shared exact-geometry alignment and non-overlapping equal edge gaps; two-node distribution is unchanged. Overlap, unproven derived batch geometry and smart-selection drag/reorder remain unsupported.'),
+  smartSelection: partial('arrangement', ['node.align', 'node.distribute'], 'Shared exact-geometry alignment and equal signed edge gaps for disjoint, overlapping or contained intervals. Two-node distribution leaves both nodes in place. Unproven derived batch geometry and smart-selection drag/reorder remain unsupported.'),
   scrollbar: ui('camera', 'No scrollbar manipulation operation.'),
   offsetPath: partial('path offset', ['node.update'], 'Authored pathOffset field, not every bake/geometry workflow.'),
   paintBucket: partial('paint and vector regions', ['style.set', 'paint.patch', 'vector.shapeBuilder.apply'], 'Explicit nodes/regions only; no pointer-based bucket hit test.'),

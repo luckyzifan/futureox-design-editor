@@ -623,6 +623,7 @@ mod tests {
                 blend: "normal".into(),
                 adjust: None,
                 tile: None,
+                mesh: None,
             }
         });
         doc.nodes.insert("p1".into(), page);

@@ -459,6 +459,11 @@ fn brush(source: Network, spacing: f64) -> VectorBrush {
         scale_variance: 0.,
         scatter: 0.,
         follow_tangent: true,
+        source_bounds: None,
+        layers: Vec::new(),
+        tilt_angle: 0.,
+        tilt_scale: 0.,
+        tilt_samples: Vec::new(),
     }
 }
 

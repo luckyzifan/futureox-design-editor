@@ -287,7 +287,18 @@ pub fn valid_overlay_origin(origin: &str) -> bool {
 pub fn valid_media_action(action: &str) -> bool {
     matches!(
         action,
-        "play" | "pause" | "toggle" | "stop" | "previous" | "next" | "forward" | "rewind"
+        "play"
+            | "pause"
+            | "toggle"
+            | "stop"
+            | "previous"
+            | "next"
+            | "forward"
+            | "rewind"
+            | "seek"
+            | "mute"
+            | "unmute"
+            | "toggle-mute"
     )
 }
 /// Normalize and validate an external prototype URL. Only `https://`, `http://`,
@@ -561,6 +572,38 @@ pub fn validate(doc: &Document) -> Result<(), String> {
                         }
                     }
                     "back" | "close-overlay" | "if" => {}
+                    "media" => {
+                        if doc.schema_version < 38 {
+                            return Err("Prototype media action requires document schema 38".into());
+                        }
+                        if let Some(target) = &a.target
+                            && !doc.nodes.contains_key(target)
+                        {
+                            return Err("Missing prototype media target".into());
+                        }
+                        if a.media_action.is_none()
+                            && a.media_skip_by_amount.is_none()
+                            && a.media_skip_to_time.is_none()
+                        {
+                            return Err("Prototype media action requires media command or seek time".into());
+                        }
+                    }
+                    "set-visibility" => {
+                        if doc.schema_version < 38 {
+                            return Err("Prototype visibility action requires document schema 38".into());
+                        }
+                        if !a.target.as_ref().is_some_and(|t| doc.nodes.contains_key(t)) {
+                            return Err("Missing prototype visibility target".into());
+                        }
+                        if let Some(val) = &a.value
+                            && !val.is_boolean()
+                            && !val
+                                .as_str()
+                                .is_some_and(|s| matches!(s, "show" | "hide" | "toggle"))
+                        {
+                            return Err("Invalid prototype visibility mode".into());
+                        }
+                    }
                     "set-variable" => {
                         let var_id = a
                             .target_variable
