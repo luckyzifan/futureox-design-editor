@@ -4142,7 +4142,7 @@ impl FigImporter {
                 let line_gap = spacing(record, "gridRowGap")?;
                 if let Some((columns, fill_rows)) = classify_fig_grid_tracks(record)? {
                     grid_fill_rows = fill_rows;
-                    node.layout = Some(Layout {
+                    node.layout = Some(Box::new(Layout {
                         mode: Flow::Grid,
                         gap,
                         line_gap,
@@ -4151,7 +4151,7 @@ impl FigImporter {
                         fill_rows: grid_fill_rows,
                         stacking_order: first_on_top.then_some(StackingOrder::FirstOnTop),
                         ..Layout::default()
-                    });
+                    }));
                 } else {
                     has_layout = false;
                     push_note(
@@ -4177,7 +4177,7 @@ impl FigImporter {
                     untranslated.push("stackCounterAlignItems=BASELINE".into());
                 }
                 let gap = spacing(record, "stackSpacing")?;
-                node.layout = Some(Layout {
+                node.layout = Some(Box::new(Layout {
                     mode,
                     gap,
                     line_gap: if record.get("stackCounterSpacing") == Some(&Value::Null) { gap }
@@ -4188,7 +4188,7 @@ impl FigImporter {
                     align,
                     stacking_order: first_on_top.then_some(StackingOrder::FirstOnTop),
                     ..Layout::default()
-                });
+                }));
             }
             if has_layout && first_on_top {
                 // Tree assembly mirrors painter slots. The modeled stack

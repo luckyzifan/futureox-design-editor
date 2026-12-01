@@ -110,6 +110,28 @@ describe('Typed native node inputs over real MCP JSON-RPC', () => {
   expect(f.editor.authoredDocument).toBe(before)
   expect(f.editor.state.version).toBe(revision)
  })
+ it('roundtrips heterogeneous grid facets and accepts scoped layout patches', async () => {
+  const f = await fixture()
+  const id = '32000000-0000-4000-8000-000000000071'
+  const child = '32000000-0000-4000-8000-000000000072'
+  const layout = {mode:'grid', columns:2, gridColumns:[{mode:'fixed',value:40},{mode:'flex',value:2}], gridRows:[{mode:'hug'}]}
+  const sizing = {columnStart:2,rowStart:1,columnSpan:1,rowSpan:1}
+  const apply = async (method: string, params: Json) => {
+    const result = await f.mutate(method, params)
+    expect(result.isError, JSON.stringify(result.structuredContent)).toBe(false)
+  }
+  await apply('node.create', {id,kind:'frame',patch:{layout}})
+  await apply('node.create', {id:child,kind:'rectangle',parentId:id,patch:{sizing}})
+  const frame = (await f.read('node.get', {id})).result.node
+  const item = (await f.read('node.get', {id:child})).result.node
+  await apply('node.update', {ids:[id],patch:{layout:frame.layout}})
+  await apply('node.update', {ids:[child],patch:{sizing:item.sizing}})
+  await apply('layout.patch', {ids:[id],patch:{layout:{gridRows:[{mode:'fixed',value:24}]}}})
+  expect(f.editor.state.doc.nodes[id].layout?.gridRows).toEqual([{mode:'fixed',value:24}])
+  await apply('layout.patch', {ids:[child],patch:{sizing:{columnStart:1}}})
+  expect(f.editor.state.doc.nodes[child].sizing).toMatchObject({columnStart:1,rowStart:1})
+
+ })
  it('accepts negative coordinates/reflections, precise line extents and native nested boundary values', async () => {
   const f=await fixture(); const id='32000000-0000-4000-8000-000000000001', textId='32000000-0000-4000-8000-000000000002'; const created=await f.mutate('node.create',{id,kind:'rectangle',patch:{transform:[-2,0,0,3,-10000000,10000000],width:0.01,height:10000000,opacity:0,radii:[0,1,2,10000000]}})
   expect(created.isError,JSON.stringify(created)).toBe(false)

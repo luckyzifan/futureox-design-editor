@@ -2354,7 +2354,7 @@ impl<'a> Importer<'a> {
             // Sketch stacks keep overflowing lines on the leading edge for
             // both wrapped and unwrapped center/end. Allow-overflow is a
             // Figma alignment; a saved hint must not place children outside.
-            node.layout = Some(crate::layout::Layout {
+            node.layout = Some(Box::new(crate::layout::Layout {
                 mode,
                 gap: f64_at(group_layout, "allGuttersGap"),
                 line_gap: f64_at(group_layout, "crossAxisGutterGap"),
@@ -2373,7 +2373,7 @@ impl<'a> Importer<'a> {
                 justify: justify(f64_at(group_layout, "justifyContent") as i64),
                 align,
                 ..crate::layout::Layout::default()
-            });
+            }));
         } else if let Some(group_layout) = layer.get("groupLayout")
             && matches!(
                 group_layout.get("_class").and_then(Value::as_str),
@@ -12442,7 +12442,7 @@ mod tests {
         // 21 号 P1-8: FlexGroupLayout + four-way padding.
         let mut doc = sample_document();
         let frame = doc.nodes.get_mut("n1").unwrap();
-        frame.layout = Some(crate::layout::Layout {
+        frame.layout = Some(Box::new(crate::layout::Layout {
             mode: crate::layout::Flow::Vertical,
             gap: 12.,
             line_gap: 0.,
@@ -12455,7 +12455,8 @@ mod tests {
             align: crate::layout::Align::Center,
             columns: 0,
             fill_rows: false,
-        });
+            ..Default::default()
+        }));
         let bytes = export_sketch(&doc).unwrap();
         let files = read_zip(&bytes).unwrap();
         let name = files

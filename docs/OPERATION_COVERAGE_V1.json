@@ -2443,6 +2443,157 @@
               "layout": {
                 "type": "object",
                 "properties": {
+                  "gridColumns": {
+                    "type": "array",
+                    "items": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "mode": {
+                              "type": "string",
+                              "enum": [
+                                "fixed"
+                              ]
+                            },
+                            "value": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 100000
+                            }
+                          },
+                          "required": [
+                            "mode",
+                            "value"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "mode": {
+                              "type": "string",
+                              "enum": [
+                                "flex"
+                              ]
+                            },
+                            "value": {
+                              "type": "number",
+                              "minimum": 0.01,
+                              "maximum": 100000
+                            }
+                          },
+                          "required": [
+                            "mode",
+                            "value"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "mode": {
+                              "type": "string",
+                              "enum": [
+                                "hug"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "mode"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    },
+                    "minItems": 0,
+                    "maxItems": 64
+                  },
+                  "gridRows": {
+                    "type": "array",
+                    "items": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "mode": {
+                              "type": "string",
+                              "enum": [
+                                "fixed"
+                              ]
+                            },
+                            "value": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 100000
+                            }
+                          },
+                          "required": [
+                            "mode",
+                            "value"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "mode": {
+                              "type": "string",
+                              "enum": [
+                                "flex"
+                              ]
+                            },
+                            "value": {
+                              "type": "number",
+                              "minimum": 0.01,
+                              "maximum": 100000
+                            }
+                          },
+                          "required": [
+                            "mode",
+                            "value"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "mode": {
+                              "type": "string",
+                              "enum": [
+                                "hug"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "mode"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    },
+                    "minItems": 0,
+                    "maxItems": 64
+                  },
+                  "alignContent": {
+                    "type": "string",
+                    "enum": [
+                      "space-between"
+                    ]
+                  },
+                  "bordersAffectLayout": {
+                    "type": "boolean"
+                  },
+                  "stackingOrder": {
+                    "type": "string",
+                    "enum": [
+                      "first-on-top",
+                      "last-on-top"
+                    ]
+                  },
+                  "reverseFlow": {
+                    "type": "boolean"
+                  },
                   "mode": {
                     "enum": [
                       "none",
@@ -2531,18 +2682,40 @@
               "sizing": {
                 "type": "object",
                 "properties": {
+                  "columnStart": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 64
+                  },
+                  "rowStart": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 256
+                  },
+                  "widthRatio": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "heightRatio": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
                   "width": {
                     "enum": [
                       "fixed",
                       "hug",
-                      "fill"
+                      "fill",
+                      "relative"
                     ]
                   },
                   "height": {
                     "enum": [
                       "fixed",
                       "hug",
-                      "fill"
+                      "fill",
+                      "relative"
                     ]
                   },
                   "minWidth": {
@@ -2659,6 +2832,157 @@
               "layout": {
                 "type": "object",
                 "properties": {
+                  "gridColumns": {
+                    "type": "array",
+                    "items": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "mode": {
+                              "type": "string",
+                              "enum": [
+                                "fixed"
+                              ]
+                            },
+                            "value": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 100000
+                            }
+                          },
+                          "required": [
+                            "mode",
+                            "value"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "mode": {
+                              "type": "string",
+                              "enum": [
+                                "flex"
+                              ]
+                            },
+                            "value": {
+                              "type": "number",
+                              "minimum": 0.01,
+                              "maximum": 100000
+                            }
+                          },
+                          "required": [
+                            "mode",
+                            "value"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "mode": {
+                              "type": "string",
+                              "enum": [
+                                "hug"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "mode"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    },
+                    "minItems": 0,
+                    "maxItems": 64
+                  },
+                  "gridRows": {
+                    "type": "array",
+                    "items": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "mode": {
+                              "type": "string",
+                              "enum": [
+                                "fixed"
+                              ]
+                            },
+                            "value": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 100000
+                            }
+                          },
+                          "required": [
+                            "mode",
+                            "value"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "mode": {
+                              "type": "string",
+                              "enum": [
+                                "flex"
+                              ]
+                            },
+                            "value": {
+                              "type": "number",
+                              "minimum": 0.01,
+                              "maximum": 100000
+                            }
+                          },
+                          "required": [
+                            "mode",
+                            "value"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "mode": {
+                              "type": "string",
+                              "enum": [
+                                "hug"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "mode"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    },
+                    "minItems": 0,
+                    "maxItems": 64
+                  },
+                  "alignContent": {
+                    "type": "string",
+                    "enum": [
+                      "space-between"
+                    ]
+                  },
+                  "bordersAffectLayout": {
+                    "type": "boolean"
+                  },
+                  "stackingOrder": {
+                    "type": "string",
+                    "enum": [
+                      "first-on-top",
+                      "last-on-top"
+                    ]
+                  },
+                  "reverseFlow": {
+                    "type": "boolean"
+                  },
                   "mode": {
                     "enum": [
                       "none",
@@ -2747,18 +3071,40 @@
               "sizing": {
                 "type": "object",
                 "properties": {
+                  "columnStart": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 64
+                  },
+                  "rowStart": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 256
+                  },
+                  "widthRatio": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "heightRatio": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
                   "width": {
                     "enum": [
                       "fixed",
                       "hug",
-                      "fill"
+                      "fill",
+                      "relative"
                     ]
                   },
                   "height": {
                     "enum": [
                       "fixed",
                       "hug",
-                      "fill"
+                      "fill",
+                      "relative"
                     ]
                   },
                   "minWidth": {
@@ -2905,6 +3251,157 @@
                     "layout": {
                       "type": "object",
                       "properties": {
+                        "gridColumns": {
+                          "type": "array",
+                          "items": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "mode": {
+                                    "type": "string",
+                                    "enum": [
+                                      "fixed"
+                                    ]
+                                  },
+                                  "value": {
+                                    "type": "number",
+                                    "minimum": 0,
+                                    "maximum": 100000
+                                  }
+                                },
+                                "required": [
+                                  "mode",
+                                  "value"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "mode": {
+                                    "type": "string",
+                                    "enum": [
+                                      "flex"
+                                    ]
+                                  },
+                                  "value": {
+                                    "type": "number",
+                                    "minimum": 0.01,
+                                    "maximum": 100000
+                                  }
+                                },
+                                "required": [
+                                  "mode",
+                                  "value"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "mode": {
+                                    "type": "string",
+                                    "enum": [
+                                      "hug"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "mode"
+                                ],
+                                "additionalProperties": false
+                              }
+                            ]
+                          },
+                          "minItems": 0,
+                          "maxItems": 64
+                        },
+                        "gridRows": {
+                          "type": "array",
+                          "items": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "mode": {
+                                    "type": "string",
+                                    "enum": [
+                                      "fixed"
+                                    ]
+                                  },
+                                  "value": {
+                                    "type": "number",
+                                    "minimum": 0,
+                                    "maximum": 100000
+                                  }
+                                },
+                                "required": [
+                                  "mode",
+                                  "value"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "mode": {
+                                    "type": "string",
+                                    "enum": [
+                                      "flex"
+                                    ]
+                                  },
+                                  "value": {
+                                    "type": "number",
+                                    "minimum": 0.01,
+                                    "maximum": 100000
+                                  }
+                                },
+                                "required": [
+                                  "mode",
+                                  "value"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "mode": {
+                                    "type": "string",
+                                    "enum": [
+                                      "hug"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "mode"
+                                ],
+                                "additionalProperties": false
+                              }
+                            ]
+                          },
+                          "minItems": 0,
+                          "maxItems": 64
+                        },
+                        "alignContent": {
+                          "type": "string",
+                          "enum": [
+                            "space-between"
+                          ]
+                        },
+                        "bordersAffectLayout": {
+                          "type": "boolean"
+                        },
+                        "stackingOrder": {
+                          "type": "string",
+                          "enum": [
+                            "first-on-top",
+                            "last-on-top"
+                          ]
+                        },
+                        "reverseFlow": {
+                          "type": "boolean"
+                        },
                         "mode": {
                           "enum": [
                             "none",
@@ -2993,18 +3490,40 @@
                     "sizing": {
                       "type": "object",
                       "properties": {
+                        "columnStart": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 64
+                        },
+                        "rowStart": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 256
+                        },
+                        "widthRatio": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        },
+                        "heightRatio": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        },
                         "width": {
                           "enum": [
                             "fixed",
                             "hug",
-                            "fill"
+                            "fill",
+                            "relative"
                           ]
                         },
                         "height": {
                           "enum": [
                             "fixed",
                             "hug",
-                            "fill"
+                            "fill",
+                            "relative"
                           ]
                         },
                         "minWidth": {
@@ -3121,6 +3640,157 @@
                     "layout": {
                       "type": "object",
                       "properties": {
+                        "gridColumns": {
+                          "type": "array",
+                          "items": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "mode": {
+                                    "type": "string",
+                                    "enum": [
+                                      "fixed"
+                                    ]
+                                  },
+                                  "value": {
+                                    "type": "number",
+                                    "minimum": 0,
+                                    "maximum": 100000
+                                  }
+                                },
+                                "required": [
+                                  "mode",
+                                  "value"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "mode": {
+                                    "type": "string",
+                                    "enum": [
+                                      "flex"
+                                    ]
+                                  },
+                                  "value": {
+                                    "type": "number",
+                                    "minimum": 0.01,
+                                    "maximum": 100000
+                                  }
+                                },
+                                "required": [
+                                  "mode",
+                                  "value"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "mode": {
+                                    "type": "string",
+                                    "enum": [
+                                      "hug"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "mode"
+                                ],
+                                "additionalProperties": false
+                              }
+                            ]
+                          },
+                          "minItems": 0,
+                          "maxItems": 64
+                        },
+                        "gridRows": {
+                          "type": "array",
+                          "items": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "mode": {
+                                    "type": "string",
+                                    "enum": [
+                                      "fixed"
+                                    ]
+                                  },
+                                  "value": {
+                                    "type": "number",
+                                    "minimum": 0,
+                                    "maximum": 100000
+                                  }
+                                },
+                                "required": [
+                                  "mode",
+                                  "value"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "mode": {
+                                    "type": "string",
+                                    "enum": [
+                                      "flex"
+                                    ]
+                                  },
+                                  "value": {
+                                    "type": "number",
+                                    "minimum": 0.01,
+                                    "maximum": 100000
+                                  }
+                                },
+                                "required": [
+                                  "mode",
+                                  "value"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "mode": {
+                                    "type": "string",
+                                    "enum": [
+                                      "hug"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "mode"
+                                ],
+                                "additionalProperties": false
+                              }
+                            ]
+                          },
+                          "minItems": 0,
+                          "maxItems": 64
+                        },
+                        "alignContent": {
+                          "type": "string",
+                          "enum": [
+                            "space-between"
+                          ]
+                        },
+                        "bordersAffectLayout": {
+                          "type": "boolean"
+                        },
+                        "stackingOrder": {
+                          "type": "string",
+                          "enum": [
+                            "first-on-top",
+                            "last-on-top"
+                          ]
+                        },
+                        "reverseFlow": {
+                          "type": "boolean"
+                        },
                         "mode": {
                           "enum": [
                             "none",
@@ -3209,18 +3879,40 @@
                     "sizing": {
                       "type": "object",
                       "properties": {
+                        "columnStart": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 64
+                        },
+                        "rowStart": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 256
+                        },
+                        "widthRatio": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        },
+                        "heightRatio": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        },
                         "width": {
                           "enum": [
                             "fixed",
                             "hug",
-                            "fill"
+                            "fill",
+                            "relative"
                           ]
                         },
                         "height": {
                           "enum": [
                             "fixed",
                             "hug",
-                            "fill"
+                            "fill",
+                            "relative"
                           ]
                         },
                         "minWidth": {
@@ -6382,6 +7074,154 @@
                   {
                     "type": "object",
                     "properties": {
+                      "gridColumns": {
+                        "type": "array",
+                        "items": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "mode": {
+                                  "type": "string",
+                                  "enum": [
+                                    "fixed"
+                                  ]
+                                },
+                                "value": {
+                                  "type": "number",
+                                  "minimum": 0,
+                                  "maximum": 100000
+                                }
+                              },
+                              "required": [
+                                "mode",
+                                "value"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "mode": {
+                                  "type": "string",
+                                  "enum": [
+                                    "flex"
+                                  ]
+                                },
+                                "value": {
+                                  "type": "number",
+                                  "minimum": 0.01,
+                                  "maximum": 100000
+                                }
+                              },
+                              "required": [
+                                "mode",
+                                "value"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "mode": {
+                                  "type": "string",
+                                  "enum": [
+                                    "hug"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "mode"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ]
+                        },
+                        "minItems": 0,
+                        "maxItems": 64
+                      },
+                      "gridRows": {
+                        "type": "array",
+                        "items": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "mode": {
+                                  "type": "string",
+                                  "enum": [
+                                    "fixed"
+                                  ]
+                                },
+                                "value": {
+                                  "type": "number",
+                                  "minimum": 0,
+                                  "maximum": 100000
+                                }
+                              },
+                              "required": [
+                                "mode",
+                                "value"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "mode": {
+                                  "type": "string",
+                                  "enum": [
+                                    "flex"
+                                  ]
+                                },
+                                "value": {
+                                  "type": "number",
+                                  "minimum": 0.01,
+                                  "maximum": 100000
+                                }
+                              },
+                              "required": [
+                                "mode",
+                                "value"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "mode": {
+                                  "type": "string",
+                                  "enum": [
+                                    "hug"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "mode"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ]
+                        },
+                        "minItems": 0,
+                        "maxItems": 64
+                      },
+                      "alignContent": {
+                        "type": "string",
+                        "enum": [
+                          "space-between"
+                        ]
+                      },
+                      "bordersAffectLayout": {
+                        "type": "boolean"
+                      },
+                      "stackingOrder": {
+                        "type": "string",
+                        "enum": [
+                          "first-on-top",
+                          "last-on-top"
+                        ]
+                      },
                       "mode": {
                         "type": "string",
                         "enum": [
@@ -6466,12 +7306,33 @@
                   {
                     "type": "object",
                     "properties": {
+                      "columnStart": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 64
+                      },
+                      "rowStart": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 256
+                      },
+                      "widthRatio": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1
+                      },
+                      "heightRatio": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1
+                      },
                       "width": {
                         "type": "string",
                         "enum": [
                           "fixed",
                           "hug",
-                          "fill"
+                          "fill",
+                          "relative"
                         ]
                       },
                       "height": {
@@ -6479,7 +7340,8 @@
                         "enum": [
                           "fixed",
                           "hug",
-                          "fill"
+                          "fill",
+                          "relative"
                         ]
                       },
                       "minWidth": {
@@ -7865,6 +8727,157 @@
               "layout": {
                 "type": "object",
                 "properties": {
+                  "gridColumns": {
+                    "type": "array",
+                    "items": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "mode": {
+                              "type": "string",
+                              "enum": [
+                                "fixed"
+                              ]
+                            },
+                            "value": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 100000
+                            }
+                          },
+                          "required": [
+                            "mode",
+                            "value"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "mode": {
+                              "type": "string",
+                              "enum": [
+                                "flex"
+                              ]
+                            },
+                            "value": {
+                              "type": "number",
+                              "minimum": 0.01,
+                              "maximum": 100000
+                            }
+                          },
+                          "required": [
+                            "mode",
+                            "value"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "mode": {
+                              "type": "string",
+                              "enum": [
+                                "hug"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "mode"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    },
+                    "minItems": 0,
+                    "maxItems": 64
+                  },
+                  "gridRows": {
+                    "type": "array",
+                    "items": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "mode": {
+                              "type": "string",
+                              "enum": [
+                                "fixed"
+                              ]
+                            },
+                            "value": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 100000
+                            }
+                          },
+                          "required": [
+                            "mode",
+                            "value"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "mode": {
+                              "type": "string",
+                              "enum": [
+                                "flex"
+                              ]
+                            },
+                            "value": {
+                              "type": "number",
+                              "minimum": 0.01,
+                              "maximum": 100000
+                            }
+                          },
+                          "required": [
+                            "mode",
+                            "value"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "mode": {
+                              "type": "string",
+                              "enum": [
+                                "hug"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "mode"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    },
+                    "minItems": 0,
+                    "maxItems": 64
+                  },
+                  "alignContent": {
+                    "type": "string",
+                    "enum": [
+                      "space-between"
+                    ]
+                  },
+                  "bordersAffectLayout": {
+                    "type": "boolean"
+                  },
+                  "stackingOrder": {
+                    "type": "string",
+                    "enum": [
+                      "first-on-top",
+                      "last-on-top"
+                    ]
+                  },
+                  "reverseFlow": {
+                    "type": "boolean"
+                  },
                   "mode": {
                     "enum": [
                       "none",
@@ -7953,18 +8966,40 @@
               "sizing": {
                 "type": "object",
                 "properties": {
+                  "columnStart": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 64
+                  },
+                  "rowStart": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 256
+                  },
+                  "widthRatio": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "heightRatio": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
                   "width": {
                     "enum": [
                       "fixed",
                       "hug",
-                      "fill"
+                      "fill",
+                      "relative"
                     ]
                   },
                   "height": {
                     "enum": [
                       "fixed",
                       "hug",
-                      "fill"
+                      "fill",
+                      "relative"
                     ]
                   },
                   "minWidth": {
@@ -8319,6 +9354,157 @@
               "layout": {
                 "type": "object",
                 "properties": {
+                  "gridColumns": {
+                    "type": "array",
+                    "items": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "mode": {
+                              "type": "string",
+                              "enum": [
+                                "fixed"
+                              ]
+                            },
+                            "value": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 100000
+                            }
+                          },
+                          "required": [
+                            "mode",
+                            "value"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "mode": {
+                              "type": "string",
+                              "enum": [
+                                "flex"
+                              ]
+                            },
+                            "value": {
+                              "type": "number",
+                              "minimum": 0.01,
+                              "maximum": 100000
+                            }
+                          },
+                          "required": [
+                            "mode",
+                            "value"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "mode": {
+                              "type": "string",
+                              "enum": [
+                                "hug"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "mode"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    },
+                    "minItems": 0,
+                    "maxItems": 64
+                  },
+                  "gridRows": {
+                    "type": "array",
+                    "items": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "mode": {
+                              "type": "string",
+                              "enum": [
+                                "fixed"
+                              ]
+                            },
+                            "value": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 100000
+                            }
+                          },
+                          "required": [
+                            "mode",
+                            "value"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "mode": {
+                              "type": "string",
+                              "enum": [
+                                "flex"
+                              ]
+                            },
+                            "value": {
+                              "type": "number",
+                              "minimum": 0.01,
+                              "maximum": 100000
+                            }
+                          },
+                          "required": [
+                            "mode",
+                            "value"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "mode": {
+                              "type": "string",
+                              "enum": [
+                                "hug"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "mode"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    },
+                    "minItems": 0,
+                    "maxItems": 64
+                  },
+                  "alignContent": {
+                    "type": "string",
+                    "enum": [
+                      "space-between"
+                    ]
+                  },
+                  "bordersAffectLayout": {
+                    "type": "boolean"
+                  },
+                  "stackingOrder": {
+                    "type": "string",
+                    "enum": [
+                      "first-on-top",
+                      "last-on-top"
+                    ]
+                  },
+                  "reverseFlow": {
+                    "type": "boolean"
+                  },
                   "mode": {
                     "enum": [
                       "none",
@@ -8407,18 +9593,40 @@
               "sizing": {
                 "type": "object",
                 "properties": {
+                  "columnStart": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 64
+                  },
+                  "rowStart": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 256
+                  },
+                  "widthRatio": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "heightRatio": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
                   "width": {
                     "enum": [
                       "fixed",
                       "hug",
-                      "fill"
+                      "fill",
+                      "relative"
                     ]
                   },
                   "height": {
                     "enum": [
                       "fixed",
                       "hug",
-                      "fill"
+                      "fill",
+                      "relative"
                     ]
                   },
                   "minWidth": {
@@ -8803,6 +10011,157 @@
                     "layout": {
                       "type": "object",
                       "properties": {
+                        "gridColumns": {
+                          "type": "array",
+                          "items": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "mode": {
+                                    "type": "string",
+                                    "enum": [
+                                      "fixed"
+                                    ]
+                                  },
+                                  "value": {
+                                    "type": "number",
+                                    "minimum": 0,
+                                    "maximum": 100000
+                                  }
+                                },
+                                "required": [
+                                  "mode",
+                                  "value"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "mode": {
+                                    "type": "string",
+                                    "enum": [
+                                      "flex"
+                                    ]
+                                  },
+                                  "value": {
+                                    "type": "number",
+                                    "minimum": 0.01,
+                                    "maximum": 100000
+                                  }
+                                },
+                                "required": [
+                                  "mode",
+                                  "value"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "mode": {
+                                    "type": "string",
+                                    "enum": [
+                                      "hug"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "mode"
+                                ],
+                                "additionalProperties": false
+                              }
+                            ]
+                          },
+                          "minItems": 0,
+                          "maxItems": 64
+                        },
+                        "gridRows": {
+                          "type": "array",
+                          "items": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "mode": {
+                                    "type": "string",
+                                    "enum": [
+                                      "fixed"
+                                    ]
+                                  },
+                                  "value": {
+                                    "type": "number",
+                                    "minimum": 0,
+                                    "maximum": 100000
+                                  }
+                                },
+                                "required": [
+                                  "mode",
+                                  "value"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "mode": {
+                                    "type": "string",
+                                    "enum": [
+                                      "flex"
+                                    ]
+                                  },
+                                  "value": {
+                                    "type": "number",
+                                    "minimum": 0.01,
+                                    "maximum": 100000
+                                  }
+                                },
+                                "required": [
+                                  "mode",
+                                  "value"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "mode": {
+                                    "type": "string",
+                                    "enum": [
+                                      "hug"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "mode"
+                                ],
+                                "additionalProperties": false
+                              }
+                            ]
+                          },
+                          "minItems": 0,
+                          "maxItems": 64
+                        },
+                        "alignContent": {
+                          "type": "string",
+                          "enum": [
+                            "space-between"
+                          ]
+                        },
+                        "bordersAffectLayout": {
+                          "type": "boolean"
+                        },
+                        "stackingOrder": {
+                          "type": "string",
+                          "enum": [
+                            "first-on-top",
+                            "last-on-top"
+                          ]
+                        },
+                        "reverseFlow": {
+                          "type": "boolean"
+                        },
                         "mode": {
                           "enum": [
                             "none",
@@ -8891,18 +10250,40 @@
                     "sizing": {
                       "type": "object",
                       "properties": {
+                        "columnStart": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 64
+                        },
+                        "rowStart": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 256
+                        },
+                        "widthRatio": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        },
+                        "heightRatio": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        },
                         "width": {
                           "enum": [
                             "fixed",
                             "hug",
-                            "fill"
+                            "fill",
+                            "relative"
                           ]
                         },
                         "height": {
                           "enum": [
                             "fixed",
                             "hug",
-                            "fill"
+                            "fill",
+                            "relative"
                           ]
                         },
                         "minWidth": {
@@ -9257,6 +10638,157 @@
                     "layout": {
                       "type": "object",
                       "properties": {
+                        "gridColumns": {
+                          "type": "array",
+                          "items": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "mode": {
+                                    "type": "string",
+                                    "enum": [
+                                      "fixed"
+                                    ]
+                                  },
+                                  "value": {
+                                    "type": "number",
+                                    "minimum": 0,
+                                    "maximum": 100000
+                                  }
+                                },
+                                "required": [
+                                  "mode",
+                                  "value"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "mode": {
+                                    "type": "string",
+                                    "enum": [
+                                      "flex"
+                                    ]
+                                  },
+                                  "value": {
+                                    "type": "number",
+                                    "minimum": 0.01,
+                                    "maximum": 100000
+                                  }
+                                },
+                                "required": [
+                                  "mode",
+                                  "value"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "mode": {
+                                    "type": "string",
+                                    "enum": [
+                                      "hug"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "mode"
+                                ],
+                                "additionalProperties": false
+                              }
+                            ]
+                          },
+                          "minItems": 0,
+                          "maxItems": 64
+                        },
+                        "gridRows": {
+                          "type": "array",
+                          "items": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "mode": {
+                                    "type": "string",
+                                    "enum": [
+                                      "fixed"
+                                    ]
+                                  },
+                                  "value": {
+                                    "type": "number",
+                                    "minimum": 0,
+                                    "maximum": 100000
+                                  }
+                                },
+                                "required": [
+                                  "mode",
+                                  "value"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "mode": {
+                                    "type": "string",
+                                    "enum": [
+                                      "flex"
+                                    ]
+                                  },
+                                  "value": {
+                                    "type": "number",
+                                    "minimum": 0.01,
+                                    "maximum": 100000
+                                  }
+                                },
+                                "required": [
+                                  "mode",
+                                  "value"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "mode": {
+                                    "type": "string",
+                                    "enum": [
+                                      "hug"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "mode"
+                                ],
+                                "additionalProperties": false
+                              }
+                            ]
+                          },
+                          "minItems": 0,
+                          "maxItems": 64
+                        },
+                        "alignContent": {
+                          "type": "string",
+                          "enum": [
+                            "space-between"
+                          ]
+                        },
+                        "bordersAffectLayout": {
+                          "type": "boolean"
+                        },
+                        "stackingOrder": {
+                          "type": "string",
+                          "enum": [
+                            "first-on-top",
+                            "last-on-top"
+                          ]
+                        },
+                        "reverseFlow": {
+                          "type": "boolean"
+                        },
                         "mode": {
                           "enum": [
                             "none",
@@ -9345,18 +10877,40 @@
                     "sizing": {
                       "type": "object",
                       "properties": {
+                        "columnStart": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 64
+                        },
+                        "rowStart": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 256
+                        },
+                        "widthRatio": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        },
+                        "heightRatio": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
+                        },
                         "width": {
                           "enum": [
                             "fixed",
                             "hug",
-                            "fill"
+                            "fill",
+                            "relative"
                           ]
                         },
                         "height": {
                           "enum": [
                             "fixed",
                             "hug",
-                            "fill"
+                            "fill",
+                            "relative"
                           ]
                         },
                         "minWidth": {
@@ -12462,6 +14016,154 @@
                   {
                     "type": "object",
                     "properties": {
+                      "gridColumns": {
+                        "type": "array",
+                        "items": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "mode": {
+                                  "type": "string",
+                                  "enum": [
+                                    "fixed"
+                                  ]
+                                },
+                                "value": {
+                                  "type": "number",
+                                  "minimum": 0,
+                                  "maximum": 100000
+                                }
+                              },
+                              "required": [
+                                "mode",
+                                "value"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "mode": {
+                                  "type": "string",
+                                  "enum": [
+                                    "flex"
+                                  ]
+                                },
+                                "value": {
+                                  "type": "number",
+                                  "minimum": 0.01,
+                                  "maximum": 100000
+                                }
+                              },
+                              "required": [
+                                "mode",
+                                "value"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "mode": {
+                                  "type": "string",
+                                  "enum": [
+                                    "hug"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "mode"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ]
+                        },
+                        "minItems": 0,
+                        "maxItems": 64
+                      },
+                      "gridRows": {
+                        "type": "array",
+                        "items": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "mode": {
+                                  "type": "string",
+                                  "enum": [
+                                    "fixed"
+                                  ]
+                                },
+                                "value": {
+                                  "type": "number",
+                                  "minimum": 0,
+                                  "maximum": 100000
+                                }
+                              },
+                              "required": [
+                                "mode",
+                                "value"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "mode": {
+                                  "type": "string",
+                                  "enum": [
+                                    "flex"
+                                  ]
+                                },
+                                "value": {
+                                  "type": "number",
+                                  "minimum": 0.01,
+                                  "maximum": 100000
+                                }
+                              },
+                              "required": [
+                                "mode",
+                                "value"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "mode": {
+                                  "type": "string",
+                                  "enum": [
+                                    "hug"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "mode"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ]
+                        },
+                        "minItems": 0,
+                        "maxItems": 64
+                      },
+                      "alignContent": {
+                        "type": "string",
+                        "enum": [
+                          "space-between"
+                        ]
+                      },
+                      "bordersAffectLayout": {
+                        "type": "boolean"
+                      },
+                      "stackingOrder": {
+                        "type": "string",
+                        "enum": [
+                          "first-on-top",
+                          "last-on-top"
+                        ]
+                      },
                       "mode": {
                         "type": "string",
                         "enum": [
@@ -12546,12 +14248,33 @@
                   {
                     "type": "object",
                     "properties": {
+                      "columnStart": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 64
+                      },
+                      "rowStart": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 256
+                      },
+                      "widthRatio": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1
+                      },
+                      "heightRatio": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1
+                      },
                       "width": {
                         "type": "string",
                         "enum": [
                           "fixed",
                           "hug",
-                          "fill"
+                          "fill",
+                          "relative"
                         ]
                       },
                       "height": {
@@ -12559,7 +14282,8 @@
                         "enum": [
                           "fixed",
                           "hug",
-                          "fill"
+                          "fill",
+                          "relative"
                         ]
                       },
                       "minWidth": {
