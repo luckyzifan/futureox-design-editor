@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
+import { pathToFileURL } from 'node:url'
 
 function arg(name) {
   const index = process.argv.indexOf(name)
@@ -88,14 +89,7 @@ function startAppServer(codex, home) {
   return { child, request, notify, stderr: () => stderr }
 }
 
-async function main() {
-  const home = arg('--home')
-  const codex = arg('--codex')
-  const revoke = process.argv.includes('--revoke-check')
-  if (!home || !codex) {
-    process.stderr.write('codex-mcp-session requires --home and --codex\n')
-    process.exit(2)
-  }
+export async function exerciseCodex({ home, codex, revoke = false, revokeLive, send = emit }) {
   const token = tokenFromConfig(home)
   const active = startAppServer(codex, home)
   let summary = null
@@ -111,14 +105,14 @@ async function main() {
       const toolsError = server?.toolsError
       const errorText = typeof toolsError === 'string' ? toolsError : toolsError ? JSON.stringify(toolsError) : ''
       const detail = listed.error?.message || errorText || 'futureox_design tools were not listed'
-      emit(revoke ? { accepted: false, evidence: detail } : { connected: false, evidence: detail }, token)
+      send(revoke ? { accepted: false, evidence: detail } : { connected: false, evidence: detail }, token)
       return
     }
     const thread = await active.request('thread/start', { approvalPolicy: 'never' })
     const threadId = thread.result?.thread?.id
     if (!threadId) {
       const detail = 'thread/start did not return a thread id'
-      emit(revoke ? { accepted: false, evidence: detail } : { connected: false, evidence: detail }, token)
+      send(revoke ? { accepted: false, evidence: detail } : { connected: false, evidence: detail }, token)
       return
     }
     const call = async (tool, arguments_) => {
@@ -135,16 +129,16 @@ async function main() {
     if (revoke) {
       try {
         await read()
-        emit({ accepted: true, evidence: 'the revoked config still read the document' }, token)
+        send({ accepted: true, evidence: 'the revoked config still read the document' }, token)
       } catch (error) {
-        emit({ accepted: false, evidence: error.message }, token)
+        send({ accepted: false, evidence: error.message }, token)
       }
       return
     }
     const required = ['design_document_get', 'design_batch_apply', 'design_node_get', 'design_preview_capture', 'design_history_undo']
     const missing = required.filter(name => !names.includes(name))
     if (missing.length) {
-      emit({ connected: true, toolCount: names.length, read: false, edit: false, screenshot: false, undo: false, evidence: `missing tools: ${missing.join(',')}` }, token)
+      send({ connected: true, toolCount: names.length, read: false, edit: false, screenshot: false, undo: false, evidence: `missing tools: ${missing.join(',')}` }, token)
       return
     }
     summary = {
@@ -187,14 +181,31 @@ async function main() {
     const restored = nodeOf(payloadOf(await call('design_node_get', { params: { id: nodeId } })))?.transform ?? []
     if (restored[4] !== 0 || restored[5] !== 0) throw new Error('undo did not restore the node transform')
     summary.undo = true
-    emit(summary, token)
+    if (revokeLive) {
+      const uri = (capture.content ?? []).find(block => block.type === 'resource_link')?.uri
+      const image = (capture.content ?? []).find(block => block.type === 'image' && block.mimeType === 'image/png')
+      if (!uri || !image?.data) throw new Error('Codex did not receive the preview resource and PNG')
+      const resource = () => active.request('mcpServer/resource/read', { server: 'futureox_design', threadId, uri })
+      const allowed = await resource()
+      summary.resourceBeforeRevoke = allowed.result?.contents?.some(item => item.uri === uri && item.mimeType === 'image/png' && item.blob === image.data) === true
+      if (!summary.resourceBeforeRevoke) throw new Error('Codex could not read the captured PNG through its resource API')
+      await revokeLive()
+      const denied = await resource()
+      summary.resourceRejected = !!denied.error && !denied.result
+      if (!summary.resourceRejected) throw new Error('Codex retained access to the captured resource')
+    }
+    send(summary, token)
   } catch (error) {
     const evidence = error.message || String(error)
-    if (revoke || !summary) emit(revoke ? { accepted: false, evidence } : { connected: false, evidence }, token)
-    else emit({ ...summary, evidence }, token)
+    if (revoke || !summary) send(revoke ? { accepted: false, evidence } : { connected: false, evidence }, token)
+    else send({ ...summary, evidence }, token)
   } finally {
     active.child.kill('SIGTERM')
   }
 }
 
-await main()
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  const home = arg('--home'), codex = arg('--codex')
+  if (!home || !codex) throw new Error('codex-mcp-session requires --home and --codex')
+  await exerciseCodex({ home, codex, revoke: process.argv.includes('--revoke-check') })
+}

@@ -45,6 +45,7 @@ export function kimiConfig(config) {
     mcpServers: {
       futureox_design: {
         command: config.command,
+        keep_alive: false,
         args: [...(config.args ?? [])],
         env: { ...(config.env ?? {}) },
       },

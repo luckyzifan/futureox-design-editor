@@ -1,12 +1,13 @@
-// node test/packaged-local-mcp.mjs /absolute/path/to/packaged/executable [--clients]
+// node test/packaged-local-mcp.mjs /absolute/path/to/packaged/executable [--clients] [--client-sessions=claude,codex,kimi-cli,kimi-code,dsh] [--installed-session=.../session.json]
 // Uses an isolated profile, accepts native dialogs inside that test process only,
 // and intercepts clipboard writes in memory. Never put the connection JSON in a log.
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { randomUUID } from 'node:crypto'
-import { mkdtemp, realpath, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { hashReadonlyFile } from '../scripts/release-package-resources.mjs'
 import { closeTestElectron } from '../../../scripts/lib/test-scratch.mjs'
 import { stdioClient } from './runtime/packaged-mcp-transport.mjs'
 import { observePackagedFigmaHttp } from './runtime/packaged-http-facade.mjs'
@@ -137,6 +138,74 @@ try {
     if (revokedConfig.status === 'accepted' || revokedCodex.status === 'accepted') throw new Error('A revoked external client config still reached the packaged editor')
     if (revokedCodex.status === 'failed') throw new Error('Codex revoke check did not return a result')
   }
+  const clientSessions = []
+  const requested = process.argv.find(argument => argument.startsWith('--client-sessions='))
+  const releaseRecord = process.argv.find(argument => argument.startsWith('--installed-session='))
+  const resourcesPath = await app.evaluate(() => process.resourcesPath)
+  const packageIdentity = { platform: process.platform, arch: process.arch, executableSha256: hashReadonlyFile(executablePath).sha256,
+    appAsarSha256: hashReadonlyFile(path.join(resourcesPath, 'app.asar')).sha256 }
+  if (releaseRecord) {
+    const session = JSON.parse(await readFile(releaseRecord.slice('--installed-session='.length), 'utf8'))
+    assert.equal(session.platform, process.platform)
+    assert.equal(session.arch, process.arch)
+    assert.equal(await realpath(session.observation.install.executable), executablePath)
+    assert.equal(session.observation.verification.status, 'matched_release_verification')
+    assert.equal(packageIdentity.appAsarSha256, session.observation.verification.appAsar)
+    assert.match(session.package.sha256, /^[a-f0-9]{64}$/)
+    packageIdentity.releaseArtifactSha256 = session.package.sha256
+  }
+  if (requested) {
+    const { runExternalClientSession } = await import('./runtime/installed-client-session.mjs')
+    for (const id of requested.slice('--client-sessions='.length).split(',')) {
+      assert.ok(['claude', 'kimi-code', 'kimi-cli', 'dsh', 'codex'].includes(id), 'unknown acceptance client')
+      await dialog.getByRole('button', { name: /^(启用读写|Enable read and write)$/ }).click()
+      const fresh = JSON.parse(await copy(stdioButton)).mcpServers.futureox_design
+      assert.equal(await realpath(fresh.command), executablePath)
+      const watching = await start(fresh)
+      const read = async () => {
+        const reply = await watching.rpc('tools/call', { name: 'design_document_get', arguments: { params: {} } })
+        assert.equal(reply.result?.isError, false)
+        return reply.result.structuredContent
+      }
+      let revoked = false, observedArtifact
+      const revoke = async () => {
+        if (revoked) return
+        await dialog.getByRole('button', { name: /^(停用|Turn off)$/ }).click()
+        revoked = true
+        if (observedArtifact) await expect.poll(async () => (await watching.rpc('resources/read', { uri: observedArtifact })).error?.code).toBe(-32000)
+      }
+      try {
+        const result = await runExternalClientSession(id, { config: fresh, temp, revoke, observer: {
+          read,
+          fence: async () => { const d = await read(); return { documentId: d.documentId, session: d.session, expectedRevision: d.revision } },
+          capture: async nodeId => {
+            const d = await read()
+            const reply = await watching.rpc('tools/call', { name: 'design_preview_capture',
+              arguments: { params: { nodeIds: [nodeId], format: 'png' }, documentId: d.documentId, session: d.session, expectedRevision: d.revision } })
+            const image = reply.result?.content?.find(block => block.type === 'image')
+            assert.ok(image && image.mimeType === 'image/png')
+            observedArtifact = reply.result.content.find(block => block.type === 'resource_link')?.uri
+            assert.ok(observedArtifact)
+            const readable = await watching.rpc('resources/read', { uri: observedArtifact })
+            assert.ok(readable.result?.contents?.[0]?.blob === image.data, 'observer captured resource did not return its original PNG')
+            return Buffer.from(image.data, 'base64')
+          },
+          hasNode: async (nodeId, name) => {
+            const reply = await watching.rpc('tools/call', { name: 'design_node_get', arguments: { params: { id: nodeId } } })
+            assert.ok(!reply.error && reply.result, 'observer transport could not inspect the test node')
+            if (name) return reply.result?.structuredContent?.result?.node?.name === name
+            if (!reply.result.isError) return true
+            const error = reply.result.structuredContent?.error
+            assert.ok(/not.found|missing|不存在|找不到/i.test([error?.code, error?.message, reply.result.content?.[0]?.text].join(' ')),
+              'node lookup failed for a reason other than the completed undo')
+            return false
+          },
+        } })
+        clientSessions.push(result)
+        console.log(JSON.stringify({ clientSession: result }))
+      } finally { await revoke(); await watching.close(); clients.pop() }
+    }
+  }
   let renderer = null
   let runtime = null
   try {
@@ -144,8 +213,14 @@ try {
     runtime = await app.evaluate(() => ({ electron: process.versions.electron, chrome: process.versions.chrome, node: process.versions.node }))
   } catch { renderer = null }
   const summary = {
+    packageIdentity,
+    ...(requested ? { clientSessions } : {}),
     packagedGui: true,
-    externalClientAcceptance: false,
+    externalClientAcceptance: ['claude', 'codex', 'kimi-cli', 'kimi-code', 'dsh'].every(id => {
+      const measured = clientSessions.find(row => row.id === id)
+      return measured?.resourceBeforeRevoke && measured.revokeKind === 'captured-resource' &&
+        Object.values(measured.steps).every(status => status === 'passed')
+    }),
     externalClients: externalClients?.clients.map(client => ({ id: client.id, status: client.status })) ?? 'not_requested',
     liveClients: liveClients?.clients.map(client => ({
       id: client.id,
@@ -171,6 +246,7 @@ try {
   assert.equal(printed.includes(details.token), false)
   if (http.mcpSessionId) assert.equal(printed.includes(http.mcpSessionId), false)
   console.log(printed)
+  if (requested && clientSessions.some(result => result.reason || Object.values(result.steps).some(status => status !== 'passed'))) process.exitCode = 1
 } finally {
   await Promise.allSettled(clients.map(c => c.close()))
   await closeTestElectron(scratch, app, child)

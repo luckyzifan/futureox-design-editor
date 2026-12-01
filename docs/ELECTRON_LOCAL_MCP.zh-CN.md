@@ -14,7 +14,7 @@
 | Claude Code | 把复制的 JSON 保存成个人临时文件（如 `/absolute/private/futureox.json`），运行 `claude --mcp-config /absolute/private/futureox.json`。如果使用已有个人 MCP 配置，只合并 `futureox_design` 条目。 | 在新会话输入 `/mcp`，选中该服务，然后要求读取文档。[Claude Code 官方说明](https://code.claude.com/docs/en/mcp) |
 | Codex 桌面 / Codex CLI | 将 **复制 Codex TOML** 的内容加入个人 `~/.codex/config.toml`。已有同名表时替换该表及其 `.env` 子表，不重复添加。Windows 对应用户目录下的 `.codex/config.toml`。重新加载 MCP 或开启新客户端会话。 | CLI 可先用 `codex mcp list` 查登记，再用 `/mcp` 或上面的读图指令验证；仅能列出配置不代表已连通。[OpenAI 官方文档](https://developers.openai.com/codex/mcp/) |
 | Kimi Code CLI 2.x | 将 JSON 中的条目合并到个人 `~/.kimi-code/mcp.json`，或在 TUI 的 `/mcp-config` 中录入相同的 command、args、env。不要设置远端 `environment_id`。 | 开新会话，运行 `/mcp` 并读取文档。[Kimi Code 官方文档](https://www.kimi.com/code/docs/kimi-code-cli/customization/mcp.html) |
-| 旧版 Kimi CLI 1.x（命令可能叫 `kimi-cli`） | 交互会话可用 `--mcp-config-file`。执行连接检查时，将复制的 JSON 保存为私有临时目录下的 `mcp.json`。 | 运行 `KIMI_SHARE_DIR=/absolute/private/futureox-qa kimi-cli mcp test futureox_design`，使用该临时目录的配置连接并列出工具。[旧版 CLI 官方说明](https://moonshotai.github.io/kimi-cli/en/reference/kimi-mcp.html) |
+| 旧版 Kimi CLI 1.x（命令可能叫 `kimi-cli`） | 交互会话可用 `--mcp-config-file`。执行连接检查时，将复制的 JSON 保存为私有临时目录下的 `mcp.json`。  1.47.0 的 stdio 条目需设置 `"keep_alive": false`，让发现和调用分别建立会话。 | 运行 `KIMI_SHARE_DIR=/absolute/private/futureox-qa kimi-cli mcp test futureox_design`，使用该临时目录的配置连接并列出工具。[旧版 CLI 官方说明](https://moonshotai.github.io/kimi-cli/en/reference/kimi-mcp.html) |
 | DeepSeek Harness（DSH） | 在启用的 profile / Cordis 作用域注册 `@deepseek-ai/dsh-mcp-client`，字段映射见下面。它使用每个服务一个插件条目的格式。 | 重新载入此 profile，查找 `mcp__futureox_design__design_document_get`。[DSH 官方 MCP 客户端说明](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/mcp/mcp-client/README.md) |
 
 **DSH 配置示例。** 从复制的 JSON 的 `mcpServers.futureox_design` 取出 `command`、`args` 和 **完整 env**；将下面的占位符替换为对应值。Windows 路径在 YAML 中可用单引号。使用含 MCP 客户端插件的本地 profile。
@@ -75,3 +75,27 @@ HTTP 客户端可从「复制连接详情」取 **原样的 `figmaMcp.url`**，�
 2026-11-29 在 Linux 云端机器上安装了同一份 `v0.0.0.1` deb，并让包内 stdio 适配器完成读取、编辑、截图、撤销和停用后拒绝。这台机器没有 Claude Code、Codex、Kimi 或 DSH，这些客户端的六步是 `NOT_RUN`。DMG 与 ZIP 没有在这台机器上启动。记录见 [2026-11-29 安装包验收](verification/RELEASE_ACCEPTANCE_20261129.zh-CN.md)。
 
 2026-11-30 在另一台 Ubuntu 24.04 x64 上对同一份 deb 复跑了桌面流程，并对已安装可执行文件跑了本机装上的客户端。Claude Code 2.1.332 的 `mcp get` 握手通过，其余五步是 `NOT_RUN`。Codex CLI 0.172.0 和 Kimi CLI 1.47.0 完成了握手、读取和编辑；截图失败，撤销是 `NOT_RUN`，停用后旧配置被拒绝。Kimi Code CLI 2.8.1 和 DeepSeek Harness 0.2.2-rc.5 没有在安装包上完成六步。DMG 与 ZIP 没有启动。记录见 [2026-11-30 安装包验收](verification/RELEASE_ACCEPTANCE_20261130.zh-CN.md)。
+
+### 2026-12-02 已发布 macOS 安装包的五个真实客户端
+
+在 macOS arm64 上从 `v0.0.0.1` DMG 安装并验证了五个客户端。DMG SHA-256 为 `730207741e9edcfa73716d1a04c327423414d37afffeaf06001864fa0ecb5aec`，实测 `app.asar` 为 `14e71949269184e4ae92422062e2301bd66f06523ffa6773da3b2bd7ae8b4555`。每个客户端在独立目录中获得新授权，实际读取文档、创建矩形、取得截图、执行撤销，再尝试使用旧授权。
+
+| 客户端 | 实际执行路径 | 截图与撤权观测 |
+| --- | --- | --- |
+| Claude Code 2.1.304 | `claude --print` | 收到 PNG。Claude 的资源读取先将同一 URI 保存成与截图逐字节相同的私有文件，停用后读取该 URI 被拒。 |
+| Codex CLI 0.171.0-alpha.13.2 | 原生 `codex app-server` 的工具调用与 `mcpServer/resource/read` | 同一 Codex 会话先从资源读取与截图相同的 PNG，停用后的再次读取被拒。 |
+| Kimi CLI 1.47.0 | `kimi-cli --print`，使用该客户端支持的 `keep_alive = false` 配置 | 收到原始 PNG。停用后实际工具调用被拒。该会话未提供单独读取远端 URI 的入口。 |
+| Kimi Code CLI 2.6.1 | `kimi --prompt` | 收到原始 PNG。停用后实际工具调用被拒。该会话未提供单独读取远端 URI 的入口。 |
+| DeepSeek Harness 0.2.2-rc.5 | `dsh --profile headless` 和其官方 MCP 插件 | DSH 将截图作为同尺寸 WebP 投递给模型。其资源工具先读到原 PNG 的 MIME 与对应长度，再在停用后拒绝同一 URI。 |
+
+除 Codex 的无模型操作外，测试为每个客户端启动独立的本机 Messages 端点，通过固定工具选择消除云端模型、凭据和费用依赖。MCP 调用均由客户端二进制发起。Claude 和两种 Kimi 投递的 12×12 PNG 与独立编辑器观察连接的 514 字节 PNG 相同，SHA-256 为 `e8a03554e3ec0c4563a8399e9e4d465af845de93b2123c2f2ccb90b957e9c5c6`。观察连接还实际读过自己的截图 URI 并验证停用后该 URI 被拒。
+
+客户端在 `PATH` 中时，从仓库根目录复跑。`--installed-session` 使用前一步发布桌面会话生成的 `session.json`，会核对实际可执行文件及应用归档身份。指定的客户端未能完成操作时返回非零。
+
+```sh
+node frontend/design-desktop/test/packaged-local-mcp.mjs "/absolute/path/to/installed/executable" \
+  --installed-session="/absolute/path/to/session.json" \
+  --live-clients --clients --client-sessions=claude,codex,kimi-cli,kimi-code,dsh
+```
+
+旧包的 HTTP 初始化在该次复测仍缺少会话 ID。两种 Kimi 的远端资源 URI、Windows 与 Linux 上这一组相同的五客户端测量仍待独立验证，严格汇总 `externalClientAcceptance` 保持 false。
