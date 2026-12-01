@@ -267,3 +267,15 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `SceneNode.fillStyleId` | partial | Local paint style id, or null. No team-library styles. |
 | `SceneNode.textStyleId` | partial | Local text style id on text nodes, or null. |
 | `SceneNode.effectStyleId` | partial | Local effect style id, or null. |
+| `TextNode.insertCharacters` | supported | Inserts UTF-16 characters on grapheme boundaries with optional `BEFORE` / `AFTER` style inheritance. |
+| `TextNode.deleteCharacters` | supported | Deletes UTF-16 characters on grapheme boundaries while shifting subsequent `TextRun` offsets. |
+| `TextNode.setRangeFontSize` | supported | Writes `fontSize` (1–4096) on `[start, end)` and `getRangeFontSize` reads it back (or `figma.mixed`). |
+| `TextNode.setRangeFontName` | partial | Writes loaded family/weight on `[start, end)` and `getRangeFontName` reads it back (or `figma.mixed`). |
+| `TextNode.setRangeFills` | partial | Writes `SOLID` fill color on `[start, end)` and `getRangeFills` reads it back (or `figma.mixed`). |
+| `TextNode.setRangeTextDecoration` | supported | Writes `NONE`, `UNDERLINE`, or `STRIKETHROUGH` on `[start, end)` and `getRangeTextDecoration` reads it back. |
+| `TextNode.setRangeTextCase` | supported | Writes `ORIGINAL`, `UPPER`, `LOWER`, or `TITLE` on `[start, end)` and `getRangeTextCase` reads it back. |
+| `TextNode.setRangeLetterSpacing` | supported | Writes `PIXELS` or `PERCENT` `letterSpacing` on `[start, end)` and `getRangeLetterSpacing` reads it back. |
+| `TextNode.setRangeLineHeight` | supported | Writes `AUTO`, `PERCENT`, or `PIXELS` `lineHeight` on `[start, end)` and `getRangeLineHeight` reads it back. |
+| `TextNode.setRangeHyperlink` | partial | Writes `http://`, `https://`, or `mailto:` URL targets (or `null`) on `[start, end)` and `getRangeHyperlink` reads it back. |
+
+Local `.sketchplugin` bundles (`Contents/Sketch/manifest.json` + command scripts) are also accepted by the archive and folder loaders and execute inside the same offline QuickJS sandbox through a built-in `sketch` / `sketch/dom` / `sketch/ui` / `sketch/settings` compatibility shim.

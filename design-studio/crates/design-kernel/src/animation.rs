@@ -293,12 +293,13 @@ impl Pose {
                 || !p.angle.is_finite()
                 || p.angle.abs() > 1e7
                 || !crate::blend::valid_mode(&p.blend)
-                || !matches!(p.kind.as_str(), "solid" | "linear" | "radial" | "image")
+                || !matches!(p.kind.as_str(), "solid" | "linear" | "radial" | "image" | "mesh")
                 || p.stops.len() > crate::scene::MAX_GRADIENT_STOPS
                 || !matches!(p.fit.as_str(), "cover" | "contain" | "stretch")
             {
                 return Err("Invalid animated paint".into());
             }
+            crate::mesh_gradient::validate_paint_mesh(p, color)?;
             if p.kind == "image"
                 && !p.image.as_ref().is_some_and(|uri| {
                     uri.len() <= 12 * 1024 * 1024 && crate::raster_import::has_embedded_image_prefix(uri)
@@ -426,6 +427,8 @@ pub(crate) fn compatible(a: &Pose, b: &Pose) -> bool {
                     && a.fit == b.fit
                     && a.image == b.image
                     && a.stops.len() == b.stops.len()
+                    && a.mesh.as_ref().map(|m| (m.rows, m.columns, m.points.len()))
+                        == b.mesh.as_ref().map(|m| (m.rows, m.columns, m.points.len()))
             })
     };
     let networks = match (&a.network, &b.network) {
@@ -665,6 +668,21 @@ fn paint(a: &Paint, b: &Paint, t: f64, settings: Option<crate::color::ColorSetti
     for ((s, a), b) in out.stops.iter_mut().zip(&a.stops).zip(&b.stops) {
         s.offset = mix(a.offset, b.offset, t).clamp(0., 1.);
         s.color = color(&a.color, &b.color, t, settings);
+    }
+    if let (Some(out_mesh), Some(a_mesh), Some(b_mesh)) =
+        (out.mesh.as_deref_mut(), a.mesh.as_deref(), b.mesh.as_deref())
+    {
+        for ((pt, pa), pb) in out_mesh
+            .points
+            .iter_mut()
+            .zip(&a_mesh.points)
+            .zip(&b_mesh.points)
+        {
+            pt.x = mix(pa.x, pb.x, t);
+            pt.y = mix(pa.y, pb.y, t);
+            pt.color = color(&pa.color, &pb.color, t, settings);
+            pt.opacity = mix(pa.opacity, pb.opacity, t).clamp(0., 1.);
+        }
     }
     out
 }

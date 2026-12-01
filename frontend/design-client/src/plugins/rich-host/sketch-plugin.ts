@@ -1,0 +1,862 @@
+import { PluginApiError } from './errors'
+import { PLUGIN_LIMITS } from './limits'
+import type { PluginBundle, PluginCommand, PluginManifest } from './manifest'
+
+type SketchCommandSpec = {
+  identifier: string
+  name: string
+  script: string
+  handler: string
+}
+
+function cleanText(value: unknown, fallback: string, max: number): string {
+  if (typeof value !== 'string') return fallback
+  const trimmed = value.trim()
+  if (!trimmed || trimmed.length > max || /[\u0000-\u001f]/.test(trimmed)) return fallback
+  return trimmed
+}
+
+function normalizeScriptPath(raw: unknown): string {
+  if (typeof raw !== 'string') {
+    throw new PluginApiError('invalid_manifest', 'Sketch command script must be a string')
+  }
+  const trimmed = raw.trim().replaceAll('\\', '/').replace(/^\.\//, '')
+  if (!trimmed || trimmed.length > 180 || trimmed.startsWith('/') || trimmed.includes('\0')) {
+    throw new PluginApiError('invalid_manifest', 'Sketch command script must be a relative path')
+  }
+  const parts = trimmed.split('/')
+  if (parts.some(p => !p || p === '.' || p === '..')) {
+    throw new PluginApiError('invalid_manifest', 'Sketch command script cannot leave Contents/Sketch')
+  }
+  return parts.join('/')
+}
+
+export function isSketchPluginManifest(raw: unknown, manifestPath = ''): boolean {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false
+  const obj = raw as Record<string, unknown>
+  if (manifestPath.replaceAll('\\', '/').endsWith('Contents/Sketch/manifest.json')) return true
+  return (
+    obj.api === undefined &&
+    obj.main === undefined &&
+    Array.isArray(obj.commands) &&
+    obj.commands.some(
+      cmd => !!cmd && typeof cmd === 'object' && typeof (cmd as Record<string, unknown>).script === 'string',
+    )
+  )
+}
+
+export function parseSketchManifest(raw: unknown): {
+  name: string
+  id: string
+  commands: SketchCommandSpec[]
+} {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new PluginApiError('invalid_manifest', 'Sketch manifest.json must be an object')
+  }
+  const obj = raw as Record<string, unknown>
+  const name = cleanText(obj.name, 'Sketch Plugin', 120)
+  const id = cleanText(obj.identifier, `sketch.local.${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`, 160)
+  if (!Array.isArray(obj.commands) || obj.commands.length === 0 || obj.commands.length > 40) {
+    throw new PluginApiError('invalid_manifest', 'Sketch manifest must declare 1–40 commands')
+  }
+  const commands: SketchCommandSpec[] = []
+  const seenIds = new Set<string>()
+  for (let i = 0; i < obj.commands.length; i++) {
+    const item = obj.commands[i]
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw new PluginApiError('invalid_manifest', 'Sketch command entry must be an object')
+    }
+    const entry = item as Record<string, unknown>
+    if (entry.script === undefined) continue
+    const script = normalizeScriptPath(entry.script)
+    const rawId = cleanText(entry.identifier, `command-${i + 1}`, 80)
+    const identifier = seenIds.has(rawId) ? `${rawId}-${i + 1}` : rawId
+    seenIds.add(identifier)
+    const cmdName = cleanText(entry.name, identifier, 80)
+    let handler = 'onRun'
+    if (typeof entry.handler === 'string' && entry.handler.trim()) {
+      handler = cleanText(entry.handler, 'onRun', 80)
+    } else if (entry.handlers && typeof entry.handlers === 'object' && !Array.isArray(entry.handlers)) {
+      const h = entry.handlers as Record<string, unknown>
+      if (typeof h.run === 'string' && h.run.trim()) {
+        handler = cleanText(h.run, 'onRun', 80)
+      } else if (h.actions && typeof h.actions === 'object' && !Array.isArray(h.actions)) {
+        const firstAction = Object.values(h.actions as Record<string, unknown>).find(v => typeof v === 'string')
+        if (typeof firstAction === 'string' && firstAction.trim()) {
+          handler = cleanText(firstAction, 'onRun', 80)
+        }
+      }
+    }
+    commands.push({ identifier, name: cmdName, script, handler })
+  }
+  if (!commands.length) {
+    throw new PluginApiError('invalid_manifest', 'Sketch manifest has no runnable script commands')
+  }
+  return { name, id, commands }
+}
+
+const SKETCH_RUNTIME_SHIM = String.raw`
+function __createSketchRuntime(figma) {
+  const appSettings = Object.create(null)
+
+  function parseSketchColor(input) {
+    if (!input) return { r: 0, g: 0, b: 0, a: 1 }
+    if (typeof input === 'object' && typeof input.r === 'number') {
+      return {
+        r: Math.max(0, Math.min(1, input.r)),
+        g: Math.max(0, Math.min(1, input.g)),
+        b: Math.max(0, Math.min(1, input.b)),
+        a: typeof input.a === 'number' ? Math.max(0, Math.min(1, input.a)) : 1,
+      }
+    }
+    const raw = String(input).trim().replace(/^#/, '')
+    if (/^[0-9a-fA-F]{3}$/.test(raw)) {
+      return {
+        r: parseInt(raw[0] + raw[0], 16) / 255,
+        g: parseInt(raw[1] + raw[1], 16) / 255,
+        b: parseInt(raw[2] + raw[2], 16) / 255,
+        a: 1,
+      }
+    }
+    if (/^[0-9a-fA-F]{4}$/.test(raw)) {
+      return {
+        r: parseInt(raw[0] + raw[0], 16) / 255,
+        g: parseInt(raw[1] + raw[1], 16) / 255,
+        b: parseInt(raw[2] + raw[2], 16) / 255,
+        a: parseInt(raw[3] + raw[3], 16) / 255,
+      }
+    }
+    if (/^[0-9a-fA-F]{6}$/.test(raw)) {
+      return {
+        r: parseInt(raw.slice(0, 2), 16) / 255,
+        g: parseInt(raw.slice(2, 4), 16) / 255,
+        b: parseInt(raw.slice(4, 6), 16) / 255,
+        a: 1,
+      }
+    }
+    if (/^[0-9a-fA-F]{8}$/.test(raw)) {
+      return {
+        r: parseInt(raw.slice(0, 2), 16) / 255,
+        g: parseInt(raw.slice(2, 4), 16) / 255,
+        b: parseInt(raw.slice(4, 6), 16) / 255,
+        a: parseInt(raw.slice(6, 8), 16) / 255,
+      }
+    }
+    return { r: 0, g: 0, b: 0, a: 1 }
+  }
+
+  function rgbaToSketchHex(color, opacity) {
+    const c = color || { r: 0, g: 0, b: 0 }
+    const a = typeof opacity === 'number' ? opacity : 1
+    const hex2 = function (v) {
+      const n = Math.round(Math.max(0, Math.min(1, v)) * 255)
+      return (n < 16 ? '0' : '') + n.toString(16)
+    }
+    return '#' + hex2(c.r) + hex2(c.g) + hex2(c.b) + hex2(a)
+  }
+
+  function sketchFillToFigma(item) {
+    if (typeof item === 'string') {
+      const c = parseSketchColor(item)
+      return { type: 'SOLID', visible: true, opacity: c.a, color: { r: c.r, g: c.g, b: c.b } }
+    }
+    if (!item || typeof item !== 'object') {
+      return { type: 'SOLID', visible: true, opacity: 1, color: { r: 0, g: 0, b: 0 } }
+    }
+    const enabled = item.enabled !== false
+    if (item.fillType === 'Gradient' || item.fill === 'Gradient' || item.gradient) {
+      const g = item.gradient || {}
+      const gType = g.gradientType === 'Radial' ? 'GRADIENT_RADIAL' : g.gradientType === 'Angular' ? 'GRADIENT_ANGULAR' : 'GRADIENT_LINEAR'
+      const rawStops = Array.isArray(g.stops) && g.stops.length >= 2
+        ? g.stops
+        : [{ position: 0, color: '#000000ff' }, { position: 1, color: '#ffffffff' }]
+      return {
+        type: gType,
+        visible: enabled,
+        opacity: 1,
+        gradientTransform: [[1, 0, 0], [0, 1, 0]],
+        gradientStops: rawStops.map(function (s, idx) {
+          const sc = parseSketchColor(s.color || '#000000ff')
+          return {
+            position: typeof s.position === 'number' ? Math.max(0, Math.min(1, s.position)) : idx / Math.max(1, rawStops.length - 1),
+            color: { r: sc.r, g: sc.g, b: sc.b, a: sc.a },
+          }
+        }),
+      }
+    }
+    const c = parseSketchColor(item.color || '#000000ff')
+    return { type: 'SOLID', visible: enabled, opacity: c.a, color: { r: c.r, g: c.g, b: c.b } }
+  }
+
+  function figmaFillsToSketch(fills) {
+    if (!Array.isArray(fills)) return []
+    return fills.map(function (f) {
+      return {
+        fillType: f.type && f.type.indexOf('GRADIENT_') === 0 ? 'Gradient' : 'Color',
+        enabled: f.visible !== false,
+        color: rgbaToSketchHex(f.color, f.opacity),
+      }
+    })
+  }
+
+  function Rectangle(x, y, width, height) {
+    if (x && typeof x === 'object') {
+      this.x = typeof x.x === 'number' ? x.x : 0
+      this.y = typeof x.y === 'number' ? x.y : 0
+      this.width = typeof x.width === 'number' ? x.width : 100
+      this.height = typeof x.height === 'number' ? x.height : 100
+    } else {
+      this.x = typeof x === 'number' ? x : 0
+      this.y = typeof y === 'number' ? y : 0
+      this.width = typeof width === 'number' ? width : 100
+      this.height = typeof height === 'number' ? height : 100
+    }
+  }
+  Rectangle.prototype.offset = function (dx, dy) {
+    this.x += dx
+    this.y += dy
+    return this
+  }
+  Rectangle.prototype.scale = function (sx, sy) {
+    this.width *= sx
+    this.height *= sy === undefined ? sx : sy
+    return this
+  }
+
+  function applyFrame(node, frame) {
+    if (!frame || typeof frame !== 'object') return
+    if (typeof frame.x === 'number') node.x = frame.x
+    if (typeof frame.y === 'number') node.y = frame.y
+    const w = typeof frame.width === 'number' ? Math.max(0.01, frame.width) : node.width
+    const h = typeof frame.height === 'number' ? Math.max(0.01, frame.height) : node.height
+    if (typeof frame.width === 'number' || typeof frame.height === 'number') {
+      node.resize(w, h)
+    }
+  }
+
+  function makeFrameProxy(node) {
+    return new Proxy(new Rectangle(node.x, node.y, node.width, node.height), {
+      get: function (_t, prop) {
+        if (prop === 'x') return node.x
+        if (prop === 'y') return node.y
+        if (prop === 'width') return node.width
+        if (prop === 'height') return node.height
+        if (prop === 'offset') return function (dx, dy) { node.x = node.x + dx; node.y = node.y + dy }
+        if (prop === 'scale') return function (sx, sy) { node.resize(Math.max(0.01, node.width * sx), Math.max(0.01, node.height * (sy === undefined ? sx : sy))) }
+        return undefined
+      },
+      set: function (_t, prop, value) {
+        if (prop === 'x') { node.x = Number(value); return true }
+        if (prop === 'y') { node.y = Number(value); return true }
+        if (prop === 'width') { node.resize(Math.max(0.01, Number(value)), node.height); return true }
+        if (prop === 'height') { node.resize(node.width, Math.max(0.01, Number(value))); return true }
+        return true
+      },
+    })
+  }
+
+  function applyStyleObject(node, styleObj) {
+    if (!styleObj || typeof styleObj !== 'object') return
+    if (typeof styleObj.opacity === 'number') node.opacity = Math.max(0, Math.min(1, styleObj.opacity))
+    if (Array.isArray(styleObj.fills)) {
+      node.fills = styleObj.fills.map(sketchFillToFigma)
+    }
+    if (Array.isArray(styleObj.borders)) {
+      const strokes = []
+      let thickness = null
+      for (let i = 0; i < styleObj.borders.length; i++) {
+        const b = styleObj.borders[i]
+        const fill = sketchFillToFigma(b)
+        strokes.push(fill)
+        if (b && typeof b.thickness === 'number' && thickness === null) thickness = b.thickness
+      }
+      node.strokes = strokes
+      if (thickness !== null && thickness >= 0) node.strokeWeight = thickness
+    }
+    if (Array.isArray(styleObj.shadows)) {
+      node.effects = styleObj.shadows.map(function (sh) {
+        const sc = parseSketchColor(sh && sh.color || '#00000040')
+        return {
+          type: 'DROP_SHADOW',
+          visible: !sh || sh.enabled !== false,
+          color: { r: sc.r, g: sc.g, b: sc.b, a: sc.a },
+          offset: { x: sh && typeof sh.x === 'number' ? sh.x : 0, y: sh && typeof sh.y === 'number' ? sh.y : 2 },
+          radius: sh && typeof sh.blur === 'number' ? Math.max(0, sh.blur) : 4,
+          spread: sh && typeof sh.spread === 'number' ? sh.spread : 0,
+          blendMode: 'NORMAL',
+        }
+      })
+    }
+    if (node.type === 'TEXT') {
+      if (styleObj.textColor) {
+        node.fills = [sketchFillToFigma(styleObj.textColor)]
+      }
+      if (typeof styleObj.fontSize === 'number') {
+        node.fontSize = Math.max(1, styleObj.fontSize)
+      }
+      if (styleObj.alignment) {
+        const map = { left: 'LEFT', center: 'CENTER', right: 'RIGHT', justify: 'JUSTIFIED' }
+        const mapped = map[String(styleObj.alignment).toLowerCase()]
+        if (mapped) node.textAlignHorizontal = mapped
+      }
+      if (styleObj.textTransform) {
+        const t = String(styleObj.textTransform).toLowerCase()
+        if (t === 'uppercase') node.textCase = 'UPPER'
+        else if (t === 'lowercase') node.textCase = 'LOWER'
+        else if (t === 'none') node.textCase = 'ORIGINAL'
+      }
+    }
+  }
+
+  function makeStyleProxy(node) {
+    return new Proxy({}, {
+      get: function (_t, prop) {
+        if (prop === 'opacity') return node.opacity
+        if (prop === 'fills') return figmaFillsToSketch(node.fills)
+        if (prop === 'borders') {
+          const w = typeof node.strokeWeight === 'number' ? node.strokeWeight : 1
+          return figmaFillsToSketch(node.strokes).map(function (b) { return Object.assign({}, b, { thickness: w }) })
+        }
+        if (prop === 'fontSize' && node.type === 'TEXT') return node.fontSize
+        if (prop === 'textColor' && node.type === 'TEXT') {
+          const fills = node.fills
+          return Array.isArray(fills) && fills[0] ? rgbaToSketchHex(fills[0].color, fills[0].opacity) : '#000000ff'
+        }
+        return undefined
+      },
+      set: function (_t, prop, value) {
+        const patch = {}
+        patch[prop] = value
+        applyStyleObject(node, patch)
+        return true
+      },
+    })
+  }
+
+  function unwrapParent(parent) {
+    if (!parent) return figma.currentPage
+    if (parent._figmaNode) return parent._figmaNode
+    if (parent.id) return figma.getNodeById(parent.id) || figma.currentPage
+    return figma.currentPage
+  }
+
+  function sketchTypeOf(node) {
+    if (!node) return 'Layer'
+    if (node.type === 'PAGE') return 'Page'
+    if (node.type === 'TEXT') return 'Text'
+    if (node.type === 'COMPONENT') return 'SymbolMaster'
+    if (node.type === 'INSTANCE') return 'SymbolInstance'
+    if (node.type === 'GROUP') return 'Group'
+    if (node.type === 'SLICE') return 'Slice'
+    if (node.type === 'FRAME') {
+      const p = node.parent
+      return p && p.type === 'PAGE' ? 'Artboard' : 'Group'
+    }
+    return 'ShapePath'
+  }
+
+  function wrapPage(pageNode) {
+    return {
+      _figmaNode: pageNode,
+      get id() { return pageNode.id },
+      get type() { return 'Page' },
+      get name() { return pageNode.name },
+      set name(v) { pageNode.name = String(v) },
+      get layers() { return (pageNode.children || []).map(wrapLayer) },
+      get selected() { return figma.currentPage.id === pageNode.id },
+      set selected(v) { if (v) figma.currentPage = pageNode },
+    }
+  }
+
+  function wrapLayer(node) {
+    if (!node) return null
+    if (node.type === 'PAGE') return wrapPage(node)
+    return {
+      _figmaNode: node,
+      get id() { return node.id },
+      get type() { return sketchTypeOf(node) },
+      get name() { return node.name },
+      set name(v) { node.name = String(v) },
+      get hidden() { return !node.visible },
+      set hidden(v) { node.visible = !v },
+      get locked() { return !!node.locked },
+      set locked(v) { node.locked = !!v },
+      get selected() {
+        const sel = figma.currentPage.selection || []
+        for (let i = 0; i < sel.length; i++) if (sel[i].id === node.id) return true
+        return false
+      },
+      set selected(v) {
+        const cur = (figma.currentPage.selection || []).slice()
+        const filtered = cur.filter(function (s) { return s.id !== node.id })
+        if (v) filtered.push(node)
+        figma.currentPage.selection = filtered
+      },
+      get frame() { return makeFrameProxy(node) },
+      set frame(v) { applyFrame(node, v) },
+      get style() { return makeStyleProxy(node) },
+      set style(v) { applyStyleObject(node, v) },
+      get parent() { return node.parent ? wrapLayer(node.parent) : null },
+      set parent(p) {
+        const target = unwrapParent(p)
+        if (target && typeof target.appendChild === 'function') target.appendChild(node)
+      },
+      get layers() { return Array.isArray(node.children) ? node.children.map(wrapLayer) : [] },
+      get text() { return node.type === 'TEXT' ? node.characters : undefined },
+      set text(v) {
+        if (node.type === 'TEXT') {
+          figma.loadFontAsync({ family: 'Noto Sans SC', style: 'Regular' })
+          node.characters = String(v)
+        }
+      },
+      get symbolId() { return node.type === 'COMPONENT' ? node.id : node.mainComponent ? node.mainComponent.id : undefined },
+      createNewInstance: function () {
+        if (node.type !== 'COMPONENT') throw new Error('createNewInstance requires a SymbolMaster')
+        return wrapLayer(node.createInstance())
+      },
+      adjustToFit: function () { return this },
+      duplicate: function () { return wrapLayer(node.clone()) },
+      remove: function () { node.remove(); return this },
+    }
+  }
+
+  function makeSelection(page) {
+    return {
+      get layers() { return (page.selection || []).map(wrapLayer) },
+      get length() { return (page.selection || []).length },
+      get isEmpty() { return (page.selection || []).length === 0 },
+      clear: function () { page.selection = []; return this },
+      forEach: function (fn) {
+        const list = this.layers
+        for (let i = 0; i < list.length; i++) fn(list[i], i, list)
+      },
+      map: function (fn) {
+        const list = this.layers
+        const out = []
+        for (let i = 0; i < list.length; i++) out.push(fn(list[i], i, list))
+        return out
+      },
+    }
+  }
+
+  function makeDocument() {
+    return {
+      _figmaNode: figma.root,
+      get id() { return figma.root.id || 'local-document' },
+      get type() { return 'Document' },
+      get pages() { return (figma.root.children || []).map(wrapPage) },
+      get selectedPage() { return wrapPage(figma.currentPage) },
+      set selectedPage(p) { if (p && p._figmaNode) figma.currentPage = p._figmaNode },
+      get selectedLayers() { return makeSelection(figma.currentPage) },
+      getLayerWithID: function (id) {
+        const found = figma.getNodeById(String(id))
+        return found ? wrapLayer(found) : undefined
+      },
+      getLayersNamed: function (name) {
+        const targetName = String(name)
+        const out = []
+        const pages = figma.root.children || []
+        for (let i = 0; i < pages.length; i++) {
+          const matches = pages[i].findAll(function (n) { return n.name === targetName })
+          for (let j = 0; j < matches.length; j++) out.push(wrapLayer(matches[j]))
+        }
+        return out
+      },
+      getSymbols: function () {
+        const out = []
+        const pages = figma.root.children || []
+        for (let i = 0; i < pages.length; i++) {
+          const comps = pages[i].findAllWithCriteria({ types: ['COMPONENT'] })
+          for (let j = 0; j < comps.length; j++) out.push(wrapLayer(comps[j]))
+        }
+        return out
+      },
+    }
+  }
+
+  function attachCommon(node, opts) {
+    if (!opts || typeof opts !== 'object') return wrapLayer(node)
+    if (opts.parent) {
+      const p = unwrapParent(opts.parent)
+      if (p && typeof p.appendChild === 'function') p.appendChild(node)
+    }
+    if (typeof opts.name === 'string') node.name = opts.name
+    if (opts.frame) applyFrame(node, opts.frame)
+    if (typeof opts.hidden === 'boolean') node.visible = !opts.hidden
+    if (typeof opts.locked === 'boolean') node.locked = opts.locked
+    if (opts.style) applyStyleObject(node, opts.style)
+    if (Array.isArray(opts.layers)) {
+      for (let i = 0; i < opts.layers.length; i++) {
+        const child = opts.layers[i]
+        if (child && child._figmaNode && typeof node.appendChild === 'function') {
+          node.appendChild(child._figmaNode)
+        }
+      }
+    }
+    if (opts.selected) {
+      const cur = (figma.currentPage.selection || []).slice()
+      cur.push(node)
+      figma.currentPage.selection = cur
+    }
+    return wrapLayer(node)
+  }
+
+  function Page(opts) {
+    const p = figma.createPage()
+    if (opts && typeof opts.name === 'string') p.name = opts.name
+    if (opts && opts.selected) figma.currentPage = p
+    return wrapPage(p)
+  }
+
+  function Artboard(opts) {
+    const f = figma.createFrame()
+    f.name = opts && opts.name ? String(opts.name) : 'Artboard'
+    if (opts && opts.background && opts.background.color) {
+      f.fills = opts.background.enabled === false ? [] : [sketchFillToFigma(opts.background.color)]
+    }
+    return attachCommon(f, opts)
+  }
+
+  function Group(opts) {
+    const f = figma.createFrame()
+    f.name = opts && opts.name ? String(opts.name) : 'Group'
+    f.fills = []
+    f.clipsContent = false
+    return attachCommon(f, opts)
+  }
+
+  function ShapePath(opts) {
+    const st = opts && opts.shapeType ? String(opts.shapeType) : 'Rectangle'
+    let n
+    if (st === 'Oval') n = figma.createEllipse()
+    else if (st === 'Triangle' || st === 'Polygon') {
+      n = figma.createPolygon()
+      if (opts && typeof opts.pointCount === 'number') n.pointCount = opts.pointCount
+    } else if (st === 'Star') {
+      n = figma.createStar()
+      if (opts && typeof opts.pointCount === 'number') n.pointCount = opts.pointCount
+    } else {
+      n = figma.createRectangle()
+    }
+    if (!opts || !opts.style || !opts.style.fills) {
+      n.fills = [{ type: 'SOLID', visible: true, opacity: 1, color: { r: 0.85, g: 0.85, b: 0.85 } }]
+    }
+    return attachCommon(n, opts)
+  }
+  ShapePath.ShapeType = {
+    Rectangle: 'Rectangle',
+    Oval: 'Oval',
+    Triangle: 'Triangle',
+    Polygon: 'Polygon',
+    Star: 'Star',
+    Custom: 'Custom',
+  }
+
+  function Shape(opts) { return ShapePath(opts) }
+
+  function Text(opts) {
+    const t = figma.createText()
+    figma.loadFontAsync({ family: 'Noto Sans SC', style: 'Regular' })
+    t.characters = opts && opts.text !== undefined ? String(opts.text) : 'Type something'
+    if (opts && opts.alignment) {
+      const map = { left: 'LEFT', center: 'CENTER', right: 'RIGHT', justify: 'JUSTIFIED' }
+      const m = map[String(opts.alignment).toLowerCase()]
+      if (m) t.textAlignHorizontal = m
+    }
+    if (opts && opts.fixedWidth === false) {
+      t.textAutoResize = 'WIDTH_AND_HEIGHT'
+    }
+    return attachCommon(t, opts)
+  }
+  Text.Alignment = { left: 'left', center: 'center', right: 'right', justify: 'justify' }
+
+  function SymbolMaster(opts) {
+    const c = figma.createComponent()
+    c.name = opts && opts.name ? String(opts.name) : 'Symbol'
+    return attachCommon(c, opts)
+  }
+
+  function SymbolInstance(opts) {
+    const master = opts && (opts.master || (opts.symbolId ? figma.getNodeById(opts.symbolId) : null))
+    const rawMaster = master && master._figmaNode ? master._figmaNode : master
+    if (!rawMaster || typeof rawMaster.createInstance !== 'function') {
+      throw new Error('SymbolInstance requires a master SymbolMaster')
+    }
+    const inst = rawMaster.createInstance()
+    return attachCommon(inst, opts)
+  }
+
+  const Style = {
+    FillType: { Color: 'Color', Gradient: 'Gradient', Pattern: 'Pattern' },
+    GradientType: { Linear: 'Linear', Radial: 'Radial', Angular: 'Angular' },
+  }
+
+  const UI = {
+    message: function (msg) { figma.notify(String(msg ?? '')) },
+    alert: function (title, msg) {
+      const text = msg !== undefined ? String(title) + ': ' + String(msg) : String(title)
+      console.log('[Sketch Alert] ' + text)
+      figma.notify(text)
+    },
+    getInputFromUser: function (_msg, opts, cb) {
+      const callback = typeof opts === 'function' ? opts : cb
+      const initial = opts && typeof opts === 'object' && 'initialValue' in opts ? opts.initialValue : ''
+      if (typeof callback === 'function') callback(null, initial)
+      return initial
+    },
+  }
+
+  const Settings = {
+    setLayerSettingForKey: function (layer, key, value) {
+      const raw = layer && layer._figmaNode ? layer._figmaNode : layer
+      if (raw && typeof raw.setPluginData === 'function') {
+        raw.setPluginData('sketch:' + String(key), value === undefined ? '' : JSON.stringify(value))
+      }
+    },
+    layerSettingForKey: function (layer, key) {
+      const raw = layer && layer._figmaNode ? layer._figmaNode : layer
+      if (!raw || typeof raw.getPluginData !== 'function') return undefined
+      const stored = raw.getPluginData('sketch:' + String(key))
+      if (!stored) return undefined
+      try { return JSON.parse(stored) } catch (_e) { return stored }
+    },
+    setDocumentSettingForKey: function (_doc, key, value) {
+      figma.root.setPluginData('sketchDoc:' + String(key), value === undefined ? '' : JSON.stringify(value))
+    },
+    documentSettingForKey: function (_doc, key) {
+      const stored = figma.root.getPluginData('sketchDoc:' + String(key))
+      if (!stored) return undefined
+      try { return JSON.parse(stored) } catch (_e) { return stored }
+    },
+    setSettingForKey: function (key, value) {
+      appSettings[String(key)] = value
+    },
+    settingForKey: function (key) {
+      return appSettings[String(key)]
+    },
+  }
+
+  let keepAliveCount = 0
+  const Async = {
+    createFiber: function () {
+      keepAliveCount += 1
+      return {
+        cleanup: function () {
+          keepAliveCount = Math.max(0, keepAliveCount - 1)
+          if (keepAliveCount === 0) figma.closePlugin()
+        },
+        onCleanup: function (_fn) {},
+      }
+    },
+    hasActiveFibers: function () { return keepAliveCount > 0 },
+  }
+
+  const Document = {
+    getSelectedDocument: makeDocument,
+    getDocuments: function () { return [makeDocument()] },
+  }
+
+  const dom = {
+    Document: Document,
+    Page: Page,
+    Artboard: Artboard,
+    Group: Group,
+    Shape: Shape,
+    ShapePath: ShapePath,
+    Rectangle: Rectangle,
+    Text: Text,
+    SymbolMaster: SymbolMaster,
+    SymbolInstance: SymbolInstance,
+    Style: Style,
+    getSelectedDocument: makeDocument,
+    fromNative: function (nativeObj) {
+      if (!nativeObj) return makeDocument()
+      if (nativeObj._figmaNode) return wrapLayer(nativeObj._figmaNode)
+      if (nativeObj.type === 'Document') return nativeObj
+      if (nativeObj.id) return wrapLayer(figma.getNodeById(nativeObj.id) || nativeObj)
+      return makeDocument()
+    },
+  }
+
+  const sketch = Object.assign({}, dom, {
+    dom: dom,
+    UI: UI,
+    Settings: Settings,
+    async: Async,
+    version: { sketch: '101.0', api: '1.0.0' },
+  })
+
+  return {
+    sketch: sketch,
+    dom: dom,
+    ui: UI,
+    settings: Settings,
+    async: Async,
+  }
+}
+`
+
+export function buildSketchPluginBundle(
+  manifestRaw: unknown,
+  scriptFiles: ReadonlyMap<string, string>,
+): PluginBundle {
+  const parsed = parseSketchManifest(manifestRaw)
+  let totalBytes = 0
+  for (const [path, code] of scriptFiles) {
+    const size = new TextEncoder().encode(code).byteLength
+    totalBytes += size
+    if (size > PLUGIN_LIMITS.mainBytes || totalBytes > PLUGIN_LIMITS.mainBytes) {
+      throw new PluginApiError('plugin_too_large', `${path} exceeds plugin script budget`)
+    }
+  }
+  for (const cmd of parsed.commands) {
+    if (!scriptFiles.has(cmd.script)) {
+      throw new PluginApiError(
+        'missing_source',
+        `Sketch plugin "${parsed.name}" is missing command script "${cmd.script}"`,
+      )
+    }
+  }
+
+  const moduleEntries: string[] = []
+  for (const [relPath, source] of scriptFiles) {
+    const isJson = relPath.endsWith('.json')
+    if (isJson) {
+      try {
+        JSON.parse(source)
+      } catch {
+        throw new PluginApiError('invalid_plugin', `${relPath} is not valid JSON`)
+      }
+      moduleEntries.push(`${JSON.stringify(relPath)}: function(module) { module.exports = ${source}; }`)
+    } else {
+      // Expose declared handler functions even when authored as top-level `var onRun = ...` or `function onRun(context)` inside CocoaScript style.
+      const handlerHooks = parsed.commands
+        .filter(c => c.script === relPath)
+        .map(c => c.handler)
+        .filter((h, idx, arr) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(h) && arr.indexOf(h) === idx)
+        .map(h => `if (typeof ${h} === 'function' && exports[${JSON.stringify(h)}] === undefined) { exports[${JSON.stringify(h)}] = ${h}; }`)
+        .join('\n')
+      moduleEntries.push(
+        `${JSON.stringify(relPath)}: function(module, exports, require, context, log, print) {\n${source}\n${handlerHooks}\n}`,
+      )
+    }
+  }
+
+  const commandsJson = JSON.stringify(parsed.commands)
+  const main = `${SKETCH_RUNTIME_SHIM}
+(function() {
+  const __rt = __createSketchRuntime(figma)
+  const __builtins = {
+    'sketch': __rt.sketch,
+    'sketch/dom': __rt.dom,
+    'sketch/ui': __rt.ui,
+    'sketch/settings': __rt.settings,
+    'sketch/async': __rt.async,
+  }
+  const __modules = {
+    ${moduleEntries.join(',\n    ')}
+  }
+  const __cache = Object.create(null)
+
+  function __normalizePath(baseDir, request) {
+    const combined = (baseDir ? baseDir + '/' + request : request).split('/')
+    const out = []
+    for (let i = 0; i < combined.length; i++) {
+      const seg = combined[i]
+      if (!seg || seg === '.') continue
+      if (seg === '..') out.pop()
+      else out.push(seg)
+    }
+    return out.join('/')
+  }
+
+  function __makeRequire(fromFile, context) {
+    const slash = fromFile.lastIndexOf('/')
+    const baseDir = slash < 0 ? '' : fromFile.slice(0, slash)
+    return function require(spec) {
+      const key = String(spec)
+      if (__builtins[key]) return __builtins[key]
+      const normalized = __normalizePath(baseDir, key.replace(/^\\.\\//, ''))
+      const candidates = [normalized, normalized + '.js', normalized + '.json', normalized + '/index.js']
+      let resolved = null
+      for (let i = 0; i < candidates.length; i++) {
+        if (__modules[candidates[i]]) { resolved = candidates[i]; break }
+      }
+      if (!resolved) throw new Error('Cannot find Sketch module "' + key + '"')
+      if (__cache[resolved]) return __cache[resolved].exports
+      const mod = { exports: {} }
+      __cache[resolved] = mod
+      const logFn = function() { console.log.apply(console, arguments) }
+      __modules[resolved](mod, mod.exports, __makeRequire(resolved, context), context, logFn, logFn)
+      return mod.exports
+    }
+  }
+
+  const __commands = ${commandsJson}
+  const __wanted = figma.command
+  let __selected = __commands[0]
+  if (__wanted) {
+    for (let i = 0; i < __commands.length; i++) {
+      if (__commands[i].identifier === __wanted) { __selected = __commands[i]; break }
+    }
+  }
+  const __doc = __rt.dom.getSelectedDocument()
+  const __context = {
+    document: __doc,
+    selection: __doc.selectedLayers.layers,
+    command: { identifier: __selected.identifier, name: __selected.name },
+    scriptPath: 'Contents/Sketch/' + __selected.script,
+    api: function() { return __rt.sketch },
+  }
+  globalThis.context = __context
+  globalThis.log = function() { console.log.apply(console, arguments) }
+  globalThis.print = globalThis.log
+
+  const __exported = __makeRequire(__selected.script, __context)(__selected.script)
+  let __fn = null
+  if (typeof __exported === 'function') __fn = __exported
+  else if (__exported && typeof __exported[__selected.handler] === 'function') __fn = __exported[__selected.handler]
+  else if (__exported && typeof __exported.default === 'function') __fn = __exported.default
+  else if (__exported && typeof __exported.onRun === 'function') __fn = __exported.onRun
+  if (!__fn) throw new Error('Sketch command handler "' + __selected.handler + '" was not exported by ' + __selected.script)
+
+  const __ret = __fn(__context)
+  if (__ret && typeof __ret.then === 'function') {
+    Promise.resolve(__ret).then(function() {
+      if (!__rt.async.hasActiveFibers()) figma.closePlugin()
+    }, function(err) {
+      throw err
+    })
+  } else if (!__rt.async.hasActiveFibers()) {
+    figma.closePlugin()
+  }
+})();
+`
+
+  const manifestCommands: PluginCommand[] =
+    parsed.commands.length > 1
+      ? parsed.commands.map(c => ({ name: c.name, command: c.identifier }))
+      : []
+
+  const manifest: PluginManifest = {
+    name: parsed.name,
+    id: parsed.id,
+    api: '1.0.0',
+    main: '__sketch_entry__.js',
+    ui: null,
+    editorType: ['figma'],
+    capabilities: [],
+    codegenLanguages: [],
+    parameters: [],
+    commands: manifestCommands,
+    networkIgnored: false,
+    networkDomains: [],
+    permissionsIgnored: [],
+  }
+
+  return {
+    manifest,
+    main,
+    ui: null,
+  }
+}

@@ -442,6 +442,9 @@ pub struct Paint {
     /// single-placement image semantics of pre-schema-14 documents.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tile: Option<crate::pattern_fill::PatternTile>,
+    /// Freeform 2D mesh gradient control lattice (schema 38+).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesh: Option<Box<crate::mesh_gradient::MeshGradient>>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Stop {
@@ -977,7 +980,7 @@ impl Node {
     }
     pub(crate) fn mask_geometry(&self, shape: bool) -> Node {
         let white=Paint {id:String::new(),kind:"solid".into(),color:"#ffffff".into(),opacity:1.,visible:true,
-            angle:0.,stops:Vec::new(),image:None,video:None,fit:"cover".into(),blend:"normal".into(),transform:None,adjust:None,tile:None};
+            angle:0.,stops:Vec::new(),image:None,video:None,fit:"cover".into(),blend:"normal".into(),transform:None,adjust:None,tile:None,mesh:None};
         let mut node=self.clone();
         node.fills=if shape || self.fills.iter().any(|p|p.visible&&p.opacity>0.) {vec![white.clone()]} else {Vec::new()};
         if shape {
@@ -1981,7 +1984,7 @@ impl Document {
                     || paint.angle.abs() > 1e7
                     || !matches!(
                         paint.kind.as_str(),
-                        "solid" | "linear" | "radial" | "angular" | "diamond" | "image"
+                        "solid" | "linear" | "radial" | "angular" | "diamond" | "image" | "mesh"
                     )
                     || paint.transform.is_some_and(|t| {
                         t.0.iter().any(|v| !v.is_finite() || v.abs() > 1e7) || t.inverse().is_err()
@@ -1997,6 +2000,7 @@ impl Document {
                         paint.transform.is_none_or(|t| t.inverse().is_ok())
                     ));
                 }
+                crate::mesh_gradient::validate_paint_mesh(paint, self.color_management)?;
                 if paint.adjust.is_some()
                     && (paint.kind != "image"
                         || self.schema_version < 13
@@ -2134,6 +2138,8 @@ impl Document {
     }
     pub fn requires_schema38(&self) -> bool {
         crate::individual_stroke::requires_schema38(self)
+            || crate::mesh_gradient::requires_schema38(self)
+            || crate::vector_brush::requires_schema38(self)
     }
     pub fn requires_schema37(&self) -> bool {
         let marked = |style: &crate::font::TextStyle| {
@@ -2276,7 +2282,12 @@ impl Document {
         changed
     }
     fn validate_edit_scope(&self, changed:Option<&std::collections::BTreeSet<String>>) -> Result<(),String> {
-        if self.schema_version<38 && self.requires_schema38() {return Err("Individual stroke weights require document schema 38".into());}
+        if self.schema_version<38 && self.requires_schema38() {
+            if crate::individual_stroke::requires_schema38(self) {
+                return Err("Individual stroke weights require document schema 38".into());
+            }
+            return Err("Mesh gradients and compound vector brushes require document schema 38".into());
+        }
         if self.schema_version<21 && self.requires_schema21() {return Err("Per-run letter spacing and line height require schema 21".into());}
         if self.schema_version<33 && self.requires_schema33() {return Err("Text lists require schema 33".into());}
         if self.schema_version<37 && self.requires_schema37() {return Err("Balanced wrapping and ending truncation require schema 37".into());}

@@ -13,6 +13,8 @@ import type { AnimationClip } from './animation'
 import { validColor, validColorSettings, type ColorSettings } from './color'
 import { isEmbeddedRasterUri } from './embedded-raster'
 import { isLocalVideoData } from './local-video-fill'
+import { defaultMeshGradient, validMeshGradient, type MeshGradient, type MeshPoint } from './mesh-gradient'
+export { defaultMeshGradient, validMeshGradient, type MeshGradient, type MeshPoint } from './mesh-gradient'
 export const MAX_GRADIENT_STOPS = 64
 export type Point = { x: number; y: number }
 export type Matrix = [number, number, number, number, number, number]
@@ -106,7 +108,7 @@ export type PatternTile = {
 export const defaultPatternTile = (): PatternTile => ({ mode: 'grid', size: [0, 0], offset: [0, 0] })
 export type Paint = {
   id: string
-  kind: 'solid' | 'linear' | 'radial' | 'image' | 'angular' | 'diamond'
+  kind: 'solid' | 'linear' | 'radial' | 'image' | 'angular' | 'diamond' | 'mesh'
   transform?: Matrix
   color: string
   opacity: number
@@ -123,6 +125,8 @@ export type Paint = {
   /** Pattern tiling (schema 14, image paints only); absent = single
    * placement, `mode: 'none'` renders the same way. */
   tile?: PatternTile
+  /** Freeform 2D mesh gradient control lattice (schema 38+). */
+  mesh?: MeshGradient
 }
 export type WidthPoint = { position: number; left: number; right: number }
 export type DynamicStroke = { frequency: number; wiggle: number; smoothen: number; seed?: number }
@@ -616,6 +620,7 @@ export const paint = (color = '#818cf8', kind: Paint['kind'] = 'solid'): Paint =
   ],
   fit: 'cover',
   blend: 'normal',
+  ...(kind === 'mesh' ? { mesh: defaultMeshGradient() } : {}),
 })
 export const stroke = (color = '#303344', width = 2): Stroke => ({
   id: uid(),
@@ -1101,7 +1106,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
     (t.spacing === undefined || (Array.isArray(t.spacing) && t.spacing.length === 2 && t.spacing.every(value => finite(value, 0, 1e7))))
   const validPaint = (p: Paint) =>
     p &&
-    ['solid', 'linear', 'radial', 'image', 'angular', 'diamond'].includes(p.kind) &&
+    ['solid', 'linear', 'radial', 'image', 'angular', 'diamond', 'mesh'].includes(p.kind) &&
     color.test(p.color) &&
     blendModes.includes(p.blend ?? 'normal') &&
     finite(p.opacity, 0, 1) &&
@@ -1109,6 +1114,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
     (p.fit === undefined || ['cover', 'contain', 'stretch'].includes(p.fit)) &&
     (p.adjust === undefined || (p.kind === 'image' && validAdjust(p.adjust))) &&
     (p.tile === undefined || (p.kind === 'image' && validTile(p.tile))) &&
+    (p.kind === 'mesh' ? validMeshGradient(p.mesh, c => color.test(c)) : p.mesh === undefined) &&
     (p.transform == null || (
       Array.isArray(p.transform) && p.transform.length === 6 &&
       p.transform.every((v) => finite(v)) &&

@@ -5,7 +5,7 @@ import { apply, bounds, multiply, translate, worldMatrix } from '../../geometry'
 import type { Editor } from '../../engine'
 import {
   defaultLayout, defaultSizing, defaultTextStyle, effect, paint, stroke,
-  type AutoLayout, type Constraints, type DesignNode, type Effect, type Kind, type Matrix, type Paint, type Sizing, type Stroke, type TextStyle,
+  type AutoLayout, type Constraints, type DesignNode, type Effect, type Kind, type Matrix, type Paint, type Sizing, type Stroke, type TextRun, type TextStyle,
 } from '../../model'
 import {
   clientStorageDelete, clientStorageGet, clientStorageKeys, clientStorageSet, createClientStorageWriter, defaultPluginStorage,
@@ -18,7 +18,15 @@ import { figmaColorToHex, hexToFigmaColor } from './colors'
 import { PluginApiError, PluginClosed } from './errors'
 import { PLUGIN_LIMITS } from './limits'
 import { pluginEditorType, type PluginLaunchMode } from './manifest'
-import { styledTextSegments } from './text-segments'
+import {
+  applyPluginTextEdit,
+  applyPluginTextRangeStyle,
+  parseFigmaHyperlink,
+  parseFigmaRangeTextCase,
+  readTextRangeProperty,
+  styledTextSegments,
+  type TextSegmentHelpers,
+} from './text-segments'
 import { readNavigationReactions } from './prototype-reactions'
 import { fitVectorNetwork, readVectorNetwork, type FittedVectorNetwork } from './vector-network'
 import type { PluginEditorEvent } from './ui-document'
@@ -32,6 +40,7 @@ type Assignment = { key: string; value: unknown }
 type Command =
   | { type: 'create'; id: string; kind: Kind; assignments: Assignment[] }
   | { type: 'update'; id: string; assignments: Assignment[] }
+  | { type: 'textRange'; id: string; text: string; fontSize: number; textStyle: TextStyle | null; textRuns: TextRun[] }
   | ({ type: 'vectorNetwork'; id: string } & FittedVectorNetwork)
   | { type: 'remove'; id: string }
   | { type: 'move'; id: string; parentId: string; index?: number }
@@ -62,6 +71,7 @@ type Working = {
   fontSize: number
   text: string
   textDecoration: 'NONE' | 'UNDERLINE' | 'STRIKETHROUGH'
+  textRuns?: TextRun[]
 }
 
 type AutomationOp = { method: string; params?: Record<string, unknown> }
@@ -820,15 +830,22 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (!mode) throw new PluginApiError('unsupported_api', `${key} ${String(value)} is not available`)
       const horizontal = working.layout.mode === 'horizontal'
       const widthAxis = key === 'primaryAxisSizingMode' ? horizontal : !horizontal
+      const effectiveMode = key === 'primaryAxisSizingMode' && working.layout.wrap ? 'fixed' : mode
       working.sizing = { ...(working.sizing ?? defaultSizing()) }
-      if (widthAxis) working.sizing.width = mode
-      else working.sizing.height = mode
+      if (widthAxis) working.sizing.width = effectiveMode
+      else working.sizing.height = effectiveMode
       patch.sizing = { ...working.sizing }
     } else if (key === 'layoutWrap' || key === 'counterAxisSpacing') {
       if (!working.layout || working.layout.mode === 'none') throw new PluginApiError('invalid_value', 'Set layoutMode before wrap or counter-axis spacing')
       if (key === 'layoutWrap') {
         if (value !== 'NONE' && value !== 'WRAP') throw new PluginApiError('unsupported_api', `layoutWrap ${String(value)} is not available`)
         working.layout.wrap = value === 'WRAP'
+        if (working.layout.wrap) {
+          working.sizing = { ...(working.sizing ?? defaultSizing()) }
+          if (working.layout.mode === 'horizontal') working.sizing.width = 'fixed'
+          else if (working.layout.mode === 'vertical') working.sizing.height = 'fixed'
+          patch.sizing = { ...working.sizing }
+        }
       } else working.layout.lineGap = finite(value, 'counterAxisSpacing', 0, 1e5)
       patch.layout = { ...working.layout, padding: [...working.layout.padding] as AutoLayout['padding'] }
     } else if (key === 'layoutPositioning') {
@@ -898,6 +915,15 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         const patch = compileAssignments(working, command.assignments)
         synthetic.set(command.id, working)
         if (Object.keys(patch).length) ops.push({ method: 'node.update', params: { ids: [command.id], patch } })
+      } else if (command.type === 'textRange') {
+        const working = synthetic.get(command.id) ?? fromDocument(command.id)
+        working.text = command.text
+        working.textRuns = structuredClone(command.textRuns)
+        synthetic.set(command.id, working)
+        ops.push({
+          method: 'node.update',
+          params: { ids: [command.id], patch: { text: command.text, textRuns: command.textRuns } },
+        })
       } else if (command.type === 'vectorNetwork') {
         const patch: Record<string, unknown> = { network: command.network, vectorGeometry: null }
         if (command.box) {
@@ -1361,7 +1387,130 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (op === 'textSegments') {
         flush()
         const result = execute('node.get', { id: shortText(body.id, 'id', 80) }, false) as { node: DesignNode }
-        return styledTextSegments(result.node, body.fields, body.start, body.end)
+        const helpers: TextSegmentHelpers = {
+          familyOf: fontId => (fontId === 'default' ? 'Noto Sans SC' : families()[fontId]?.family || 'Noto Sans SC'),
+          styleNameOf: styleName,
+          hexToFigmaSolid: (hex, opacity = 1) => ({
+            type: 'SOLID',
+            visible: true,
+            opacity,
+            blendMode: 'NORMAL',
+            color: hexToFigmaColor(hex),
+          }),
+          nodeFills: () => toFigmaFills(result.node.fills, images, imageUrls),
+        }
+        return styledTextSegments(result.node, body.fields, body.start, body.end, helpers)
+      }
+      if (op === 'textRangeRead') {
+        flush()
+        const result = execute('node.get', { id: shortText(body.id, 'id', 80) }, false) as { node: DesignNode }
+        const helpers: TextSegmentHelpers = {
+          familyOf: fontId => (fontId === 'default' ? 'Noto Sans SC' : families()[fontId]?.family || 'Noto Sans SC'),
+          styleNameOf: styleName,
+          hexToFigmaSolid: (hex, opacity = 1) => ({
+            type: 'SOLID',
+            visible: true,
+            opacity,
+            blendMode: 'NORMAL',
+            color: hexToFigmaColor(hex),
+          }),
+          nodeFills: () => toFigmaFills(result.node.fills, images, imageUrls),
+        }
+        return readTextRangeProperty(result.node, body.field, body.start, body.end, helpers)
+      }
+      if (op === 'textEdit' || op === 'textRangeWrite') {
+        const id = shortText(body.id, 'id', 80)
+        ensureRoom()
+        // If non-textRange commands for this node are pending (e.g. createText / characters = ...), flush them once so we mutate authoritative text state, while consecutive textRange ops coalesce in one turn!
+        if (commands.some(c => c.type !== 'textRange' && 'id' in c && c.id === id)) {
+          flush()
+        }
+        let latestQueued: Extract<Command, { type: 'textRange' }> | undefined
+        for (let i = commands.length - 1; i >= 0; i--) {
+          const cmd = commands[i]
+          if (cmd.type === 'textRange' && cmd.id === id) {
+            latestQueued = cmd
+            break
+          }
+        }
+        const docNode = latestQueued
+          ? ({
+              kind: 'text',
+              text: latestQueued.text,
+              fontSize: latestQueued.fontSize,
+              textStyle: latestQueued.textStyle ? structuredClone(latestQueued.textStyle) : undefined,
+              textRuns: structuredClone(latestQueued.textRuns),
+            } as DesignNode)
+          : structuredClone((execute('node.get', { id }, false) as { node: DesignNode }).node)
+        if (docNode.kind !== 'text') {
+          throw new PluginApiError('invalid_kind', 'Text range methods require a text node')
+        }
+        if (docNode.locked) {
+          throw new PluginApiError('locked', 'Locked text nodes cannot be edited')
+        }
+        if (op === 'textEdit') {
+          const editMode = body.mode === 'delete' ? 'delete' : 'insert'
+          applyPluginTextEdit(
+            docNode,
+            editMode,
+            body.start,
+            editMode === 'delete' ? body.end : body.value,
+            body.useStyle,
+          )
+        } else {
+          const field = String(body.field)
+          const value = body.value
+          const patch: Partial<Omit<TextRun, 'start' | 'end'>> = {}
+          if (field === 'fontSize') {
+            patch.fontSize = finite(value, 'fontSize', 1, 4096)
+          } else if (field === 'fontName') {
+            const font = record(value, 'fontName')
+            const resolved = requireFont(
+              shortText(font.family, 'fontName.family', 200),
+              shortText(font.style ?? 'Regular', 'fontName.style', 80),
+            )
+            patch.fontId = resolved.fontId
+            patch.weight = resolved.weight
+          } else if (field === 'fills') {
+            const mapped = mapFills(value, images)
+            if (mapped.some(p => p.kind !== 'solid')) {
+              throw new PluginApiError('unsupported_api', 'Range text fills currently support SOLID paints')
+            }
+            const visibleSolid = mapped.find(p => p.visible !== false)
+            patch.color = visibleSolid ? visibleSolid.color : undefined
+          } else if (field === 'textDecoration') {
+            if (value !== 'NONE' && value !== 'UNDERLINE' && value !== 'STRIKETHROUGH') {
+              throw new PluginApiError('unsupported_api', `Range textDecoration ${String(value)} is not available`)
+            }
+            patch.underline = value === 'UNDERLINE' ? true : undefined
+            patch.strikethrough = value === 'STRIKETHROUGH' ? true : undefined
+          } else if (field === 'textCase') {
+            patch.textCase = parseFigmaRangeTextCase(value)
+          } else if (field === 'letterSpacing') {
+            patch.letterSpacing = letterSpacingOf(value, docNode.fontSize || 16)
+          } else if (field === 'lineHeight') {
+            patch.lineHeight = lineHeightOf(value, docNode.fontSize || 16)
+          } else if (field === 'hyperlink') {
+            patch.link = parseFigmaHyperlink(value)
+          } else {
+            throw new PluginApiError('unsupported_api', `Range property ${field} is not available`)
+          }
+          applyPluginTextRangeStyle(docNode, body.start, body.end, patch)
+        }
+        if (latestQueued) {
+          latestQueued.text = docNode.text
+          latestQueued.textRuns = docNode.textRuns ?? []
+        } else {
+          commands.push({
+            type: 'textRange',
+            id,
+            text: docNode.text,
+            fontSize: docNode.fontSize,
+            textStyle: docNode.textStyle ? structuredClone(docNode.textStyle) : null,
+            textRuns: docNode.textRuns ?? [],
+          })
+        }
+        return null
       }
       if (op === 'log') {
         const message = String(body.message ?? '').slice(0, PLUGIN_LIMITS.logChars)

@@ -891,6 +891,17 @@ impl GpuPaint {
         });
         let mut canonical = paint.clone();
         canonical.video = None;
+        if canonical.kind == "mesh" {
+            let scale = (1.0 / inverse.max_scale().max(1e-6)).clamp(0.5, 4.0);
+            let w = (size[0].abs() * scale).ceil().clamp(64.0, 256.0) as u32;
+            let h = (size[1].abs() * scale).ceil().clamp(64.0, 256.0) as u32;
+            let uri = crate::mesh_gradient::rasterize_mesh_png_data_uri(paint, None, w, h)?;
+            canonical.kind = "image".into();
+            canonical.fit = "stretch".into();
+            canonical.transform = None;
+            canonical.image = Some(std::sync::Arc::from(uri));
+            canonical.mesh = None;
+        }
         canonical
             .stops
             .sort_by(|a, b| a.offset.total_cmp(&b.offset));
@@ -2621,7 +2632,7 @@ impl Compiler<'_> {
                             if sketch_gradient {
                                 paint.fixed_gradient = None;
                             }
-                            if matches!(p.kind.as_str(), "linear" | "image")
+                            if matches!(p.kind.as_str(), "linear" | "image" | "mesh")
                                 && let Some(projection) = n.copied_paint_projection()
                             {
                                 // The projected contour stays the coverage path.

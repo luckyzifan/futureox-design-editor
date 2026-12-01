@@ -22,6 +22,8 @@ import { commitPendingEdits, pendingOperationEpoch } from './pending-edits'
 import { DraftInput } from './DraftInput'
 import { ColorInput } from './ColorInput'
 import { LoosePaintColor, SolidFillColorInput } from './ColorPickerPopover'
+import { MeshGradientEditor } from './MeshGradientEditor'
+import { defaultMeshGradient } from './mesh-gradient'
 import { LOCAL_VIDEO_ACCEPT, localVideoObjectUrl, readLocalVideoFill } from './local-video-fill'
 import { nearestStopIndex, normalizePaintHex } from './color-field'
 import { validColor } from './color'
@@ -173,7 +175,11 @@ function PaintEditor({
   const changeKind = (next: Paint['kind'] | 'none', patch?: { color: string; opacity: number }) => {
     const base = { ...latestPaint.current, ...patch }
     if (next === 'none') onChange({ ...base, visible: false })
-    else onChange({ ...stillPaint(base), kind: next, visible: true })
+    else if (next === 'mesh') onChange({ ...stillPaint(base), kind: 'mesh', mesh: base.mesh ?? defaultMeshGradient(), visible: true })
+    else {
+      const { mesh: _mesh, ...withoutMesh } = stillPaint(base)
+      onChange({ ...withoutMesh, kind: next, visible: true })
+    }
   }
   const figma = interfacePreference.getSnapshot().uiMode === 'figma'
   const chooseVideo = channel === 'fill' && figma
@@ -213,8 +219,14 @@ function PaintEditor({
           onChange={event => {
             const kind = event.target.value
             if (kind === 'video') chooseVideo?.()
-            else onChange(kind === 'noise-image' ? { ...kernelNoiseFillPreset(), id: p.id, visible: p.visible }
-              : { ...stillPaint(p), kind: kind as Paint['kind'] })
+            else if (kind === 'noise-image') {
+              onChange({ ...kernelNoiseFillPreset(), id: p.id, visible: p.visible })
+            } else if (kind === 'mesh') {
+              onChange({ ...stillPaint(p), kind: 'mesh', mesh: p.mesh ?? defaultMeshGradient() })
+            } else {
+              const { mesh: _mesh, ...withoutMesh } = stillPaint(p)
+              onChange({ ...withoutMesh, kind: kind as Paint['kind'] })
+            }
           }}
         >
           <option value="solid">{tr("纯色")}</option>
@@ -222,6 +234,7 @@ function PaintEditor({
           <option value="radial">{tr("径向渐变")}</option>
           <option value="angular">{tr("角度渐变")}</option>
           <option value="diamond">{tr("菱形渐变")}</option>
+          <option value="mesh">{tr("网格渐变")}</option>
           <option value="image">{tr("图片")}</option>
           {(chooseVideo || p.video) && <option value="video" disabled={!chooseVideo}>{tr('视频')}</option>}
           <option value="noise-image">{tr("噪声图片预设")}</option>
@@ -405,6 +418,12 @@ function PaintEditor({
             }
           >{tr("＋ 添加色标")}</button>
         </>
+      )}
+      {p.kind === 'mesh' && (
+        <MeshGradientEditor
+          mesh={p.mesh}
+          onChange={mesh => onChange({ ...p, kind: 'mesh', mesh })}
+        />
       )}
       {p.kind === 'image' && (
         <>

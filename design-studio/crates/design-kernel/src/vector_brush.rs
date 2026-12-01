@@ -37,6 +37,31 @@ impl DynamicStroke {
     }
 }
 
+fn one_f64() -> f64 {
+    1.0
+}
+
+fn is_zero_f64(v: &f64) -> bool {
+    *v == 0.0
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VectorBrushLayer {
+    pub source: Network,
+    pub color: String,
+    #[serde(default = "one_f64")]
+    pub opacity: f64,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BrushTiltSample {
+    pub position: f64,
+    pub tilt_x: f64,
+    pub tilt_y: f64,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct VectorBrush {
@@ -52,9 +77,27 @@ pub struct VectorBrush {
     pub scale_variance: f64,
     pub scatter: f64,
     pub follow_tangent: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_bounds: Option<[f64; 4]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<VectorBrushLayer>,
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    pub tilt_angle: f64,
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    pub tilt_scale: f64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tilt_samples: Vec<BrushTiltSample>,
 }
 
 impl VectorBrush {
+    pub fn has_schema38_features(&self) -> bool {
+        self.source_bounds.is_some()
+            || !self.layers.is_empty()
+            || self.tilt_angle != 0.0
+            || self.tilt_scale != 0.0
+            || !self.tilt_samples.is_empty()
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if !matches!(self.mode.as_str(), "stretch" | "scatter")
             || self
@@ -68,6 +111,8 @@ impl VectorBrush {
                 self.rotation_variance,
                 self.scale_variance,
                 self.scatter,
+                self.tilt_angle,
+                self.tilt_scale,
             ]
             .iter()
             .all(|v| v.is_finite())
@@ -77,11 +122,75 @@ impl VectorBrush {
             || !(0. ..=std::f64::consts::TAU).contains(&self.rotation_variance)
             || !(0. ..=0.99).contains(&self.scale_variance)
             || !(0. ..=10000.).contains(&self.scatter)
+            || self.tilt_angle.abs() > std::f64::consts::TAU
+            || !(-0.95..=2.0).contains(&self.tilt_scale)
+            || self.layers.len() > 16
+            || self.tilt_samples.len() > 512
         {
             return Err("Invalid vector brush parameters".into());
         }
+        if let Some([x0, y0, x1, y1]) = self.source_bounds
+            && (![x0, y0, x1, y1].iter().all(|v| v.is_finite() && v.abs() <= 1e7)
+                || x1 - x0 <= 1e-6
+                || y1 - y0 <= 1e-6)
+        {
+            return Err("Invalid vector brush sourceBounds".into());
+        }
+        if self.tilt_samples.iter().any(|s| {
+            !s.position.is_finite()
+                || !(0.0..=1.0).contains(&s.position)
+                || !s.tilt_x.is_finite()
+                || !(-90.0..=90.0).contains(&s.tilt_x)
+                || !s.tilt_y.is_finite()
+                || !(-90.0..=90.0).contains(&s.tilt_y)
+        }) || self
+            .tilt_samples
+            .windows(2)
+            .any(|w| w[1].position - w[0].position < 1e-6)
+        {
+            return Err("Invalid vector brush tilt samples".into());
+        }
+        for layer in &self.layers {
+            if !layer.opacity.is_finite() || !(0.0..=1.0).contains(&layer.opacity) {
+                return Err("Invalid vector brush layer opacity".into());
+            }
+            crate::color::parse(&layer.color, crate::color::ColorSpace::Srgb)
+                .map_err(|_| "Invalid vector brush layer color".to_string())?;
+            check_network(&layer.source)?;
+        }
         check_network(&self.source)
     }
+}
+
+pub fn requires_schema38(doc: &crate::scene::Document) -> bool {
+    doc.nodes.values().any(|n| {
+        n.vector_brush
+            .as_ref()
+            .is_some_and(|b| b.has_schema38_features())
+            || n.instance.as_ref().is_some_and(|inst| {
+                inst.overrides.values().any(|ov| {
+                    ov.get("vectorBrush").is_some_and(|vb| {
+                        vb.get("sourceBounds").is_some_and(|v| !v.is_null())
+                            || vb
+                                .get("layers")
+                                .and_then(|v| v.as_array())
+                                .is_some_and(|a| !a.is_empty())
+                            || vb
+                                .get("tiltSamples")
+                                .and_then(|v| v.as_array())
+                                .is_some_and(|a| !a.is_empty())
+                            || vb
+                                .get("tiltAngle")
+                                .and_then(|v| v.as_f64())
+                                .is_some_and(|v| v != 0.0)
+                            || vb
+                                .get("tiltScale")
+                                .and_then(|v| v.as_f64())
+                                .is_some_and(|v| v != 0.0)
+                    })
+                })
+            })
+    })
 }
 
 fn check_network(n: &Network) -> Result<(), String> {
@@ -723,31 +832,115 @@ pub fn apply_dynamic_stroke(
     })
 }
 
-pub fn paths(guide: &Network, brush: &VectorBrush) -> Result<Path, String> {
-    node_paths(guide, brush, &[], None, brush.width)
+fn sample_tilt(samples: &[BrushTiltSample], t: f64) -> (f64, f64) {
+    if samples.is_empty() {
+        return (0.0, 0.0);
+    }
+    let t = t.clamp(0.0, 1.0);
+    let idx = samples.partition_point(|s| s.position <= t);
+    if idx == 0 {
+        return (samples[0].tilt_x, samples[0].tilt_y);
+    }
+    if idx >= samples.len() {
+        let last = samples[samples.len() - 1];
+        return (last.tilt_x, last.tilt_y);
+    }
+    let a = samples[idx - 1];
+    let b = samples[idx];
+    let span = b.position - a.position;
+    let f = if span <= 1e-12 {
+        0.0
+    } else {
+        ((t - a.position) / span).clamp(0.0, 1.0)
+    };
+    (
+        a.tilt_x + (b.tilt_x - a.tilt_x) * f,
+        a.tilt_y + (b.tilt_y - a.tilt_y) * f,
+    )
 }
 
-pub fn node_paths(
-    guide: &Network,
+fn tilt_factors(brush: &VectorBrush, t: f64) -> (f64, f64) {
+    if brush.tilt_samples.is_empty() || (brush.tilt_angle == 0.0 && brush.tilt_scale == 0.0) {
+        return (0.0, 1.0);
+    }
+    let (tx, ty) = sample_tilt(&brush.tilt_samples, t);
+    let mag = ((tx / 90.0).hypot(ty / 90.0)).clamp(0.0, 1.0);
+    let signed = ((tx + 0.5 * ty) / 90.0).clamp(-1.0, 1.0);
+    let rot = brush.tilt_angle * signed;
+    let scale = (1.0 + brush.tilt_scale * mag).clamp(0.05, 4.0);
+    (rot, scale)
+}
+
+fn build_tilt_effective_profile(
+    base_profile: &[WidthPoint],
     brush: &VectorBrush,
-    width_profile: &[WidthPoint],
-    dynamic: Option<&DynamicStroke>,
-    stroke_width: f64,
-) -> Result<Path, String> {
-    brush.validate()?;
-    check_network(guide)?;
-    if brush.source.edges.is_empty() {
+    closed: bool,
+) -> Vec<WidthPoint> {
+    if brush.tilt_samples.is_empty() || brush.tilt_scale.abs() <= 1e-9 {
+        return base_profile.to_vec();
+    }
+    let mut positions: Vec<f64> = Vec::with_capacity(33 + base_profile.len() + brush.tilt_samples.len());
+    for i in 0..=16 {
+        positions.push(i as f64 / 16.0);
+    }
+    for p in base_profile {
+        positions.push(p.position.clamp(0.0, 1.0));
+    }
+    for s in &brush.tilt_samples {
+        positions.push(s.position.clamp(0.0, 1.0));
+    }
+    positions.sort_by(f64::total_cmp);
+    let mut deduped: Vec<f64> = Vec::with_capacity(positions.len());
+    for pos in positions {
+        if deduped.last().is_none_or(|prev| pos - *prev >= 1e-4) {
+            deduped.push(pos);
+        }
+    }
+    if let Some(last) = deduped.last_mut()
+        && (1.0 - *last).abs() < 1e-4
+    {
+        *last = 1.0;
+    }
+    let mut out: Vec<WidthPoint> = deduped
+        .into_iter()
+        .map(|pos| {
+            let (l, r) = profile_widths(base_profile, pos, closed);
+            let (_, tw) = tilt_factors(brush, pos);
+            WidthPoint {
+                position: pos,
+                left: (l * tw).clamp(0.05, 4.0),
+                right: (r * tw).clamp(0.05, 4.0),
+            }
+        })
+        .collect();
+    if closed && out.len() >= 2 {
+        let first = out[0];
+        let last_idx = out.len() - 1;
+        if first.position == 0.0 && out[last_idx].position == 1.0 {
+            let avg_l = (first.left + out[last_idx].left) * 0.5;
+            let avg_r = (first.right + out[last_idx].right) * 0.5;
+            out[0].left = avg_l;
+            out[0].right = avg_r;
+            out[last_idx].left = avg_l;
+            out[last_idx].right = avg_r;
+        }
+    }
+    out
+}
+
+fn oriented_closed_source(source_net: &Network) -> Result<(Path, [f64; 4]), String> {
+    if source_net.edges.is_empty() {
         return Err("Vector brush source must contain closed filled contours".into());
     }
     let mut degrees = std::collections::HashMap::new();
-    for e in &brush.source.edges {
+    for e in &source_net.edges {
         *degrees.entry(&e.from).or_insert(0usize) += 1;
         *degrees.entry(&e.to).or_insert(0usize) += 1;
     }
     if degrees.values().any(|&d| d < 2 || d % 2 != 0) {
         return Err("Vector brush source must consist of closed contours".into());
     }
-    let raw_source = brush.source.paths()?.0;
+    let raw_source = source_net.paths()?.0;
     let moves = raw_source
         .commands
         .iter()
@@ -761,7 +954,7 @@ pub fn node_paths(
     if raw_source.commands.is_empty() || moves == 0 || moves != closes {
         return Err("Vector brush source must contain closed filled contours".into());
     }
-    let oriented_source = normalize_source_fill_rule(&raw_source, &brush.source.fill_rule)?;
+    let oriented_source = normalize_source_fill_rule(&raw_source, &source_net.fill_rule)?;
     let mut points = Vec::new();
     for c in &oriented_source.commands {
         match *c {
@@ -775,6 +968,46 @@ pub fn node_paths(
     let xmax = points.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
     let ymin = points.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
     let ymax = points.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max);
+    if xmax - xmin <= 1e-9 || ymax - ymin <= 1e-9 {
+        return Err("Vector brush source has zero extent".into());
+    }
+    Ok((oriented_source, [xmin, ymin, xmax, ymax]))
+}
+
+fn compute_shared_layer_bounds(brush: &VectorBrush) -> Result<[f64; 4], String> {
+    if let Some(bounds) = brush.source_bounds {
+        return Ok(bounds);
+    }
+    let mut ux0 = f64::INFINITY;
+    let mut uy0 = f64::INFINITY;
+    let mut ux1 = f64::NEG_INFINITY;
+    let mut uy1 = f64::NEG_INFINITY;
+    for layer in &brush.layers {
+        let (_, [x0, y0, x1, y1]) = oriented_closed_source(&layer.source)?;
+        ux0 = ux0.min(x0);
+        uy0 = uy0.min(y0);
+        ux1 = ux1.max(x1);
+        uy1 = uy1.max(y1);
+    }
+    if ux1 - ux0 <= 1e-9 || uy1 - uy0 <= 1e-9 {
+        return Err("Vector brush layers have zero union extent".into());
+    }
+    Ok([ux0, uy0, ux1, uy1])
+}
+
+pub fn paths(guide: &Network, brush: &VectorBrush) -> Result<Path, String> {
+    node_paths(guide, brush, &[], None, brush.width)
+}
+
+fn single_source_paths(
+    subpaths: &[Path],
+    source_net: &Network,
+    explicit_bounds: Option<[f64; 4]>,
+    brush: &VectorBrush,
+    width_profile: &[WidthPoint],
+) -> Result<Vec<Command>, String> {
+    let (oriented_source, tight) = oriented_closed_source(source_net)?;
+    let [xmin, ymin, xmax, ymax] = explicit_bounds.unwrap_or(tight);
     if xmax - xmin <= 1e-9 || ymax - ymin <= 1e-9 {
         return Err("Vector brush source has zero extent".into());
     }
@@ -793,27 +1026,13 @@ pub fn node_paths(
         oriented_source
     };
 
-    let mut guide_path = guide.paths()?.1;
-    if let Some(dyn_stroke) = dynamic {
-        let bw = if stroke_width > 0. {
-            stroke_width
-        } else {
-            brush.width
-        };
-        guide_path = apply_dynamic_stroke(&guide_path, dyn_stroke, bw)?;
-    }
-    let subpaths = split_subpaths(&guide_path);
-    if subpaths.is_empty() {
-        return Err("Vector brush requires at least one nondegenerate guide contour".into());
-    }
-
     let mut work = 0usize;
     let yc = (ymin + ymax) / 2.;
     let mut out = Vec::new();
     let mut seed = brush.seed;
     let mut saw_track = false;
 
-    for sub in &subpaths {
+    for sub in subpaths {
         if sub.commands.iter().any(|c| matches!(c, Command::SmoothCorner(_))) {
             return Err("Unsupported vector brush guide command".into());
         }
@@ -824,11 +1043,12 @@ pub fn node_paths(
             Err(err) => return Err(err),
         };
         validate_profile_for_brush(width_profile, track.closed)?;
+        let effective_profile = build_tilt_effective_profile(width_profile, brush, track.closed);
         saw_track = true;
         if brush.mode == "stretch" {
             let (first, t) = track.frame(0., &mut work)?;
-            // Straight forward-only polylines without a width profile stay an exact affine image of the source.
-            let straight = width_profile.is_empty()
+            // Straight forward-only polylines without a width/tilt profile stay an exact affine image of the source.
+            let straight = effective_profile.is_empty()
                 && track.segments.iter().all(|segment| {
                     let Segment::Line(a, b) = *segment else {
                         return false;
@@ -860,7 +1080,7 @@ pub fn node_paths(
                     ymin,
                     ymax,
                     brush.width,
-                    width_profile,
+                    &effective_profile,
                     &mut work,
                 )?;
                 if out.len() + stretched.len() > LIMIT {
@@ -894,7 +1114,10 @@ pub fn node_paths(
             for i in 0..count as usize {
                 let s_dist = i as f64 * brush.spacing;
                 let (p, t) = track.frame(s_dist, &mut work)?;
+                let frac = (s_dist / track.length.max(1e-9)).clamp(0., 1.);
+                let (tilt_rot, tilt_w) = tilt_factors(brush, frac);
                 let angle = brush.rotation
+                    + tilt_rot
                     + random(&mut seed) * brush.rotation_variance
                     + if brush.follow_tangent {
                         t.y.atan2(t.x)
@@ -906,14 +1129,13 @@ pub fn node_paths(
                 let (w_scale, w_shift) = if width_profile.is_empty() {
                     (1., 0.)
                 } else {
-                    let frac = (s_dist / track.length).clamp(0., 1.);
                     let (left, right) = profile_widths(width_profile, frac, track.closed);
                     ((left + right) * 0.5, (left - right) * 0.25 * brush.width)
                 };
                 if w_scale <= 1e-9 {
                     continue;
                 }
-                let scale = brush.width * w_scale / (ymax - ymin) * jitter_scale;
+                let scale = brush.width * w_scale * tilt_w / (ymax - ymin) * jitter_scale;
                 let normal = jitter_normal + w_shift;
                 let (s, c) = angle.sin_cos();
                 transformed(
@@ -934,10 +1156,149 @@ pub fn node_paths(
     if !saw_track {
         return Err("Vector brush guide is degenerate".into());
     }
+    Ok(out)
+}
+
+pub fn node_paths(
+    guide: &Network,
+    brush: &VectorBrush,
+    width_profile: &[WidthPoint],
+    dynamic: Option<&DynamicStroke>,
+    stroke_width: f64,
+) -> Result<Path, String> {
+    brush.validate()?;
+    check_network(guide)?;
+    let mut guide_path = guide.paths()?.1;
+    if let Some(dyn_stroke) = dynamic {
+        let bw = if stroke_width > 0. {
+            stroke_width
+        } else {
+            brush.width
+        };
+        guide_path = apply_dynamic_stroke(&guide_path, dyn_stroke, bw)?;
+    }
+    let subpaths = split_subpaths(&guide_path);
+    if subpaths.is_empty() {
+        return Err("Vector brush requires at least one nondegenerate guide contour".into());
+    }
+    if brush.layers.is_empty() {
+        let commands =
+            single_source_paths(&subpaths, &brush.source, brush.source_bounds, brush, width_profile)?;
+        return Ok(Path {
+            commands,
+            ..Path::default()
+        });
+    }
+    let _ = oriented_closed_source(&brush.source)?;
+    let shared_bounds = Some(compute_shared_layer_bounds(brush)?);
+    let mut combined = Vec::new();
+    for layer in &brush.layers {
+        let cmds =
+            single_source_paths(&subpaths, &layer.source, shared_bounds, brush, width_profile)?;
+        if combined.len() + cmds.len() > LIMIT {
+            return Err("Vector brush output budget exceeded".into());
+        }
+        combined.extend(cmds);
+    }
     Ok(Path {
-        commands: out,
+        commands: combined,
         ..Path::default()
     })
+}
+
+pub fn has_layered_brushes(doc: &crate::scene::Document) -> bool {
+    doc.nodes
+        .values()
+        .any(|n| n.vector_brush.as_ref().is_some_and(|b| !b.layers.is_empty()))
+}
+
+/// Expand multi-color compound vector brushes into disposable render-snapshot
+/// `group` + per-layer `vector` children, preserving hit-test origin (`repeat_origin`).
+pub fn resolve_layers(doc: &mut crate::scene::Document) -> Result<(), String> {
+    if !has_layered_brushes(doc) {
+        return Ok(());
+    }
+    let target_ids: Vec<String> = doc
+        .nodes
+        .iter()
+        .filter(|(_, n)| n.vector_brush.as_ref().is_some_and(|b| !b.layers.is_empty()))
+        .map(|(id, _)| id.clone())
+        .collect();
+
+    for id in target_ids {
+        let node = doc.nodes.get(&id).cloned().ok_or("Missing layered brush node")?;
+        let brush = node
+            .vector_brush
+            .as_deref()
+            .ok_or("Missing vector brush payload")?;
+        let guide = node
+            .network
+            .as_ref()
+            .ok_or("Layered vector brush requires a guide network")?
+            .clone();
+        let shared_bounds = compute_shared_layer_bounds(brush)?;
+        let origin = node.repeat_origin.clone().or_else(|| Some(id.clone()));
+        let mut child_ids = Vec::with_capacity(brush.layers.len());
+
+        for (idx, layer) in brush.layers.iter().enumerate() {
+            let child_id = crate::repeat::derived_id(&format!("brush.layer.v1/{id}:{idx}"));
+            if doc.nodes.contains_key(&child_id) {
+                return Err("Layered brush identifier collision".into());
+            }
+            let mut single_brush = brush.clone();
+            single_brush.source = layer.source.clone();
+            single_brush.source_bounds = Some(shared_bounds);
+            single_brush.layers.clear();
+
+            let mut child = crate::facet::sample_node(&child_id, "vector");
+            child.name = format!("{} Layer {}", node.name, idx + 1);
+            child.visible = true;
+            child.width = node.width;
+            child.height = node.height;
+            child.transform = Transform::default();
+            child.network = Some(guide.clone());
+            child.dynamic_stroke = node.dynamic_stroke;
+            child.vector_brush = Some(Box::new(single_brush));
+            child.repeat_origin = origin.clone();
+            child.fills = vec![crate::scene::Paint {
+                transform: None,
+                id: format!("{child_id}-fill"),
+                kind: "solid".into(),
+                color: layer.color.clone(),
+                opacity: layer.opacity.clamp(0.0, 1.0),
+                visible: true,
+                angle: 0.0,
+                stops: Vec::new(),
+                image: None,
+                video: None,
+                fit: "cover".into(),
+                blend: "normal".into(),
+                adjust: None,
+                tile: None,
+                mesh: None,
+            }];
+            child.strokes = if node.brush_width_profile().is_empty() {
+                Vec::new()
+            } else {
+                let mut carrier = node.strokes[0].clone();
+                carrier.visible = false;
+                vec![carrier]
+            };
+            doc.nodes.insert(child_id.clone(), child);
+            child_ids.push(child_id);
+        }
+
+        if let Some(group) = doc.nodes.get_mut(&id) {
+            group.kind = "group".into();
+            group.network = None;
+            group.vector_brush = None;
+            group.dynamic_stroke = None;
+            group.fills.clear();
+            group.strokes.clear();
+            group.children = child_ids;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

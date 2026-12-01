@@ -20,7 +20,7 @@ import { CanvasAction, ActionSource, ActionOutcome, ActionReason, closeCanvasAct
 import { gestureCategory, patchCategory, type OperationCategory } from './canvas-operation-diagnostics'
 import { createCanvasOperationDiagnostics } from './canvas-operation-terminal'
 import { hasSchema15Features, hasSchema38Features, INDIVIDUAL_STROKE_SCHEMA } from './schema-features'
-import { expandRepeats, repeatSourceId } from './repeat-transforms'
+import { bakeRepeatsInDocument, expandRepeats, repeatSourceId } from './repeat-transforms'
 import * as ComponentSlots from './component-slots'
 import { previewLayoutSuggestion, applyLayoutSuggestion, type LayoutSuggestionPreview } from './layout-suggestions'
 import { applyIslandLayout, layoutFlowIsland, sameChildOrder } from './layout-reorder-island'
@@ -33,7 +33,7 @@ import { CameraState, savedCamera } from './camera-state'
 import { zoomAt } from './canvas-camera'
 import { hasGradientBlur,hasLocalTools,hasRulerGuides,hasSchema12FrameProperties,hasImageAdjusts,hasPatternTiles } from './model'
 import { canDeletePage, userPages } from './fig-document'
-import { inferred_layout_json } from './generated/design-kernel/design_kernel'
+import { inferred_hierarchy_json, inferred_layout_json } from './generated/design-kernel/design_kernel'
 import { prepareSelectionScale } from './selection-scale'
 import { canvasDropFrame, canvasMoveKeepsContainer, containingFrame, createCanvasDropIndex, type CanvasDropIndex } from './canvas-drop'
 import { duplicateGraph, type GraphCopy } from './duplicate-graph'
@@ -139,12 +139,78 @@ import { ensurePreparedDocument, takePreparedDocument, preparedDocumentEncoding,
 import {captureImmutable,immutableDocument} from './immutable-document'
 import {poseDocumentSource,producePoseDocument,retirePoseDocument} from './pose-document'
 function applyInferredFrame(doc: DesignDocument, id: string, inferred: {direction:string;gap:number|null;padding:[number,number,number,number];bannerChildren:string[];flowOrder:string[]}) {
-  if (inferred.direction !== 'horizontal' && inferred.direction !== 'vertical') return
+  if (inferred.direction !== 'horizontal' && inferred.direction !== 'vertical') return false
   const n=doc.nodes[id]
   n.layout={...defaultLayout(),...n.layout,mode:inferred.direction,gap:inferred.gap??0,padding:inferred.padding}
   for(const child of inferred.bannerChildren) doc.nodes[child].sizing={...defaultSizing(),...doc.nodes[child].sizing,absolute:true}
   const flow=new Set(inferred.flowOrder);let at=0
   n.children=n.children.map(id=>flow.has(id)?inferred.flowOrder[at++]:id)
+  return true
+}
+
+type InferredHierarchyNode =
+  | { kind: 'leaf'; id: string }
+  | {
+      kind: 'stack'
+      direction: 'horizontal' | 'vertical'
+      gap: number
+      padding: [number, number, number, number]
+      bounds: [number, number, number, number]
+      children: InferredHierarchyNode[]
+    }
+
+function collectHierarchyLeaves(h: InferredHierarchyNode, into: Set<string>) {
+  if (h.kind === 'leaf') into.add(h.id)
+  else for (const child of h.children) collectHierarchyLeaves(child, into)
+}
+
+function applyInferredHierarchyToFrame(doc: DesignDocument, frameId: string, rootTree: InferredHierarchyNode | null) {
+  if (!rootTree || rootTree.kind !== 'stack') return false
+  const rootFrame = doc.nodes[frameId]
+  if (!rootFrame) return false
+  const participating = new Set<string>()
+  collectHierarchyLeaves(rootTree, participating)
+  const preserved = rootFrame.children.filter(cid => !participating.has(cid))
+
+  const materialize = (item: InferredHierarchyNode, originX: number, originY: number): string => {
+    if (item.kind === 'leaf') {
+      const leaf = doc.nodes[item.id]
+      if (leaf) {
+        leaf.transform = [
+          leaf.transform[0],
+          leaf.transform[1],
+          leaf.transform[2],
+          leaf.transform[3],
+          leaf.transform[4] - originX,
+          leaf.transform[5] - originY,
+        ]
+      }
+      return item.id
+    }
+    const [bx, by, bw, bh] = item.bounds
+    const sub = node('frame', bx - originX, by - originY, Math.max(1, bw), Math.max(1, bh))
+    sub.name = item.direction === 'horizontal' ? '自动布局行' : '自动布局列'
+    sub.fills = []
+    sub.strokes = []
+    sub.effects = []
+    sub.clip = false
+    sub.layout = { ...defaultLayout(), mode: item.direction, gap: item.gap, padding: item.padding }
+    sub.sizing = { ...defaultSizing(), width: 'hug', height: 'hug' }
+    sub.children = item.children.map(child => materialize(child, bx, by))
+    doc.nodes[sub.id] = sub
+    return sub.id
+  }
+
+  rootFrame.layout = {
+    ...defaultLayout(),
+    ...rootFrame.layout,
+    mode: rootTree.direction,
+    gap: rootTree.gap,
+    padding: rootTree.padding,
+  }
+  const flowChildren = rootTree.children.map(child => materialize(child, 0, 0))
+  rootFrame.children = [...flowChildren, ...preserved]
+  return true
 }
 
 export type Tool =
@@ -1894,6 +1960,26 @@ export class Editor {
     if (result.status === 'rejected') throw new Error(result.message)
     return result
   }
+  bakeSelectionRepeats(selected?: readonly string[]) {
+    if (!commitPendingEdits(this) || !this.settleOwnedPropertyPreview('edit')) return
+    const ids = [...(selected ?? this.topSelection())]
+    if (!ids.length) return
+    let nextSelection: string[] = []
+    const probe = cloneValue(this.state.doc)
+    nextSelection = bakeRepeatsInDocument(probe, ids)
+    if (!nextSelection.length) return
+    const seededIds = Object.keys(probe.nodes).filter(k => !this.state.doc.nodes[k])
+    let cursor = 0
+    const result = this.change(
+      '烘焙重复变换',
+      doc => {
+        bakeRepeatsInDocument(doc, ids, () => seededIds[cursor++] ?? uid())
+      },
+      nextSelection,
+    )
+    if (result.status === 'rejected') throw new Error(result.message)
+    return result
+  }
   autoLayout(requestedMode?: AutoLayout['mode'], selected?: readonly string[]) {
     const originalDocument = this.state.doc.id, originalSession = this.sessionGeneration
     if (!commitPendingEdits(this) || !this.settleOwnedPropertyPreview('edit')) return
@@ -1915,7 +2001,16 @@ export class Editor {
           const inferred = JSON.parse(inferred_layout_json(JSON.stringify(doc), roots[0]))
           const target = doc.nodes[roots[0]]
           target.kind = 'frame'; target.layout = { ...defaultLayout(), ...target.layout, mode: 'horizontal' }
-          applyInferredFrame(doc, target.id, inferred)
+          if (!applyInferredFrame(doc, target.id, inferred) && target.children.length >= 2) {
+            const tree = JSON.parse(
+              inferred_hierarchy_json(
+                JSON.stringify(doc),
+                JSON.stringify(target.children),
+                JSON.stringify([target.width, target.height]),
+              ),
+            ) as InferredHierarchyNode | null
+            applyInferredHierarchyToFrame(doc, target.id, tree)
+          }
         })
         if (result.status === 'rejected') throw new Error(result.message)
         return result
@@ -1941,7 +2036,17 @@ export class Editor {
           const index = siblings.indexOf(id); if (index >= 0) siblings.splice(index, 1)
         }
         doc.nodes[frame.id] = frame
-        applyInferredFrame(doc, frame.id, JSON.parse(inferred_layout_json(JSON.stringify(doc), frame.id)))
+        const inferred = JSON.parse(inferred_layout_json(JSON.stringify(doc), frame.id))
+        if (!applyInferredFrame(doc, frame.id, inferred) && roots.length >= 2) {
+          const tree = JSON.parse(
+            inferred_hierarchy_json(
+              JSON.stringify(doc),
+              JSON.stringify(frame.children),
+              outset > 0 ? JSON.stringify([frame.width, frame.height]) : undefined,
+            ),
+          ) as InferredHierarchyNode | null
+          applyInferredHierarchyToFrame(doc, frame.id, tree)
+        }
         siblings.splice(at, 0, frame.id)
       }, [frame.id])
       if (result.status === 'rejected') throw new Error(result.message)

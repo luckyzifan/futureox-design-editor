@@ -1067,6 +1067,7 @@ fn blank_paint(kind: &str) -> Paint {
         blend: "normal".into(),
         adjust: None,
         tile: None,
+        mesh: None,
     }
 }
 
@@ -6438,6 +6439,29 @@ fn export_paint(
                 "contextSettings": {"_class": "graphicsContextSettings",
                                      "blendMode": blend_code(&paint.blend), "opacity": paint.opacity.clamp(0., 1.),
                                      "isProgressive": false}
+            }))
+        }
+        "mesh" => {
+            let uri = crate::mesh_gradient::rasterize_mesh_png_data_uri(
+                paint,
+                Some(images.color_settings),
+                192,
+                192,
+            )
+            .map_err(Error::Unsupported)?;
+            let (_, bytes) = data_uri_bytes(&uri)
+                .ok_or_else(|| Error::Unsupported("Invalid baked mesh PNG".into()))?;
+            let name = sha1_hex(&bytes);
+            if images.seen.insert(name.clone()) {
+                images.entries.push((format!("images/{name}"), bytes));
+            }
+            Some(json!({
+                "_class": "fill", "isEnabled": paint.visible, "fillType": 4,
+                "color": hex_to_rgba("#000000", 1., images.color_settings)?,
+                "image": {"_class": "MSJSONFileReference", "_ref_class": "MSImageData", "_ref": format!("images/{name}")},
+                "noiseIndex": 0, "noiseIntensity": 0., "noiseFillType": 0,
+                "patternFillType": 2, "patternTileScale": 1.,
+                "contextSettings": {"_class": "graphicsContextSettings", "blendMode": blend_code(&paint.blend), "opacity": paint.opacity.clamp(0., 1.), "isProgressive": false}
             }))
         }
         "image" => {

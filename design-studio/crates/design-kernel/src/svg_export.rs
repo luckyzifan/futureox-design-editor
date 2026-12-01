@@ -277,6 +277,20 @@ impl Writer {
             let (color, alpha) = color_attr(&mid.color)?;
             return Some((color, alpha * paint.opacity));
         }
+        if paint.kind == "mesh" {
+            let uri = crate::mesh_gradient::rasterize_mesh_png_data_uri(paint, None, 192, 192).ok()?;
+            let id = self.gradient_id();
+            let _ = writeln!(
+                self.defs,
+                "  <pattern id=\"{id}\" patternUnits=\"objectBoundingBox\" patternContentUnits=\"objectBoundingBox\" width=\"1\" height=\"1\">"
+            );
+            let _ = writeln!(
+                self.defs,
+                "    <image href=\"{uri}\" width=\"1\" height=\"1\" preserveAspectRatio=\"none\"/>"
+            );
+            let _ = writeln!(self.defs, "  </pattern>");
+            return Some((format!("url(#{id})"), paint.opacity));
+        }
         None
     }
 

@@ -2016,6 +2016,7 @@ if retain_translated_roots {
             });
             crate::curve_boolean::resolve(&mut sampled)?;
             crate::repeat::resolve(&mut sampled)?;
+            crate::vector_brush::resolve_layers(&mut sampled)?;
             if self.has_sketch_masks() { crate::sketch_masks::resolve(&mut sampled)?; }
             crate::font::expand_rich_text(&mut sampled, &self.fonts)?;
             crate::spatial::resolve_with_fonts(&mut sampled, &self.fonts)?;
@@ -2034,6 +2035,7 @@ if retain_translated_roots {
                     .is_some_and(|(a, b)| a.same_geometry(b))
             });
             crate::repeat::resolve(&mut base)?;
+            crate::vector_brush::resolve_layers(&mut base)?;
             if self.has_sketch_masks() { crate::sketch_masks::resolve(&mut base)?; }
             crate::font::expand_rich_text(&mut base, &self.fonts)?;
             crate::spatial::resolve_with_fonts(&mut base, &self.fonts)?;
@@ -2072,6 +2074,7 @@ if retain_translated_roots {
                 .values()
                 .any(|n| n.layout.is_some() || n.sizing.is_some() || n.constraints.is_some())
                 && !crate::repeat::has_repeats(doc)
+                && !crate::vector_brush::has_layered_brushes(doc)
                 && !crate::components::has_components(doc)
                 && !crate::spatial::has_spatial(doc)
                 && doc.design_system.is_none()
@@ -2104,6 +2107,7 @@ if retain_translated_roots {
                 .and_then(|()| doc.validate())
             };
             if let Err(error) = resolved.and_then(|()| crate::repeat::resolve(doc))
+                .and_then(|()| crate::vector_brush::resolve_layers(doc))
                 .and_then(|()| {
                     self.text_base = doc
                         .nodes

@@ -117,6 +117,7 @@ pub mod layout;
 pub mod layout_grid;
 pub mod measurement;
 pub mod material;
+pub mod mesh_gradient;
 pub mod math;
 /// CPU/GPU memory accounting. Public for the native wgpu compositor
 /// (`futureox-design-gpu`), which feeds the four-bucket GPU memory ledger at
@@ -2940,6 +2941,26 @@ mod wasm {
         let doc: scene::Document =
             serde_json::from_str(document_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
         serde_json::to_string(&animation_plan_wrap(&doc, frame_id))
+            .map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    #[wasm_bindgen]
+    pub fn inferred_hierarchy_json(
+        document_json: &str,
+        ids_json: &str,
+        container_json: Option<String>,
+    ) -> Result<String, JsValue> {
+        let doc: scene::Document =
+            serde_json::from_str(document_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let ids: Vec<String> =
+            serde_json::from_str(ids_json).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let container: Option<[f64; 2]> = match container_json {
+            Some(raw) if !raw.trim().is_empty() => Some(
+                serde_json::from_str(&raw).map_err(|e| JsValue::from_str(&e.to_string()))?,
+            ),
+            _ => None,
+        };
+        serde_json::to_string(&inferred_layout::infer_hierarchy(&doc, &ids, container))
             .map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
