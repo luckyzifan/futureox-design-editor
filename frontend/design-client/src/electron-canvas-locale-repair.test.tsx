@@ -9,6 +9,7 @@ import { blank, node } from './model'
 import { CanvasContextMenu } from './CanvasContextMenu'
 import { DesignToolbar, WorkspaceRail } from './EditorChrome'
 import { canvasMenuItems } from './canvas-menu-model'
+import { commandSearchEntries, runCommandSearch } from './command-search'
 import { interfacePreference } from './interface-preference'
 import { readFileSync } from 'node:fs'
 import { boardToolNames } from './board-tools'
@@ -160,8 +161,31 @@ test('App source wires locale into tool-label memoization while keeping Editor i
   expect(source).toContain('const toolbarText = canvasText[locale]')
   expect(source.match(/localizedToolLabel\(tool\.id, locale, tool\.label\)/g)?.length).toBe(2)
   expect(source.match(/\[shortcutContext, locale\]/g)?.length).toBe(2)
+  expect(source).toMatch(/<CommandSearch\s+editor=\{editor\}/)
   expect(source).toContain('localizedToolLabel(id, locale, utilityToolNames[id])')
   expect(source).toContain('localizedToolLabel(id, locale, label)')
   expect(source).toContain('const [editor] = useState(() => source?.editor || new Editor(blank()))')
   expect(source).not.toMatch(/key=\{locale\}/)
+})
+
+test.each(['figma', 'sketch'] as const)('%s command search localizes tool labels and executes the same tool on the active editor', async uiMode => {
+  const editor = new Editor(blank('作者文档'))
+  const original = editor.state.doc
+  const context = { uiMode, profile: uiMode === 'figma' ? 'figma-like' as const : 'sketch-like' as const, platform: 'mac' as const, desktop: true }
+  try {
+    for (const locale of ['en', 'zh-CN'] as const) {
+      const entries = commandSearchEntries(editor, context, locale)
+      const move = entries.find(row => row.id === 'set-tool-default')!
+      await runCommandSearch(editor, move, context)
+      expect(editor.state.tool).toBe('select')
+      const entry = entries.find(row => row.id === 'set-tool-rectangle')
+      expect(entry?.label).toBe(locale === 'en' ? 'Rectangle' : '矩形')
+      expect(entry?.action).toEqual({ kind: 'command', command: 'set-tool-rectangle' })
+      expect(entry?.disabled).toBe(false)
+      await runCommandSearch(editor, entry!, context)
+      expect(editor.state.tool).toBe('rectangle')
+      expect(editor.state.doc).toBe(original)
+      expect(editor.canUndo).toBe(false)
+    }
+  } finally { editor.dispose() }
 })
