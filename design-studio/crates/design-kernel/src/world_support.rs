@@ -4,6 +4,11 @@
 use crate::{font::Fonts,math::{Point,Rect,Transform},path::{Command,Path},scene::{Document,Node}};
 use std::collections::HashMap;
 
+#[cfg(not(target_arch = "wasm32"))]
+mod root_index;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use root_index::RootIndex;
+
 const LIMIT:usize=64*1024*1024;
 #[derive(Clone,Copy,Debug)]
 enum Bounds {Unknown,Empty,Box([f64;4])}
@@ -31,6 +36,15 @@ fn projected_entry(entry:&Entry,camera:Transform)->Bounds {
     let x0=(m[0]*b[0]+m[4]-ex).next_down();let x1=(m[0]*b[2]+m[4]+ex).next_up();
     let y0=(m[0]*b[1]+m[5]-ey).next_down();let y1=(m[0]*b[3]+m[5]+ey).next_up();
     Bounds::Box([x0,y0,x1,y1])
+}
+fn outside(bounds: Bounds, guard: Rect) -> bool {
+    match bounds {
+        Bounds::Empty => true,
+        Bounds::Unknown => false,
+        Bounds::Box(b) => b[2] < f64::from(guard.x) || b[3] < f64::from(guard.y)
+            || b[0] > f64::from(guard.x) + f64::from(guard.w)
+            || b[1] > f64::from(guard.y) + f64::from(guard.h),
+    }
 }
 fn add(a:f64,b:f64)->f64 {if a==0. {b}else if b==0. {a}else{(a+b).next_up()}}
 fn mul(a:f64,b:f64)->f64 {if a==0.||b==0. {0.}else{(a*b).next_up()}}
@@ -265,8 +279,7 @@ impl WorldSupport {
         }
     }
     pub(crate) fn culls(&self,id:&str,camera:Transform,guard:Rect)->bool {
-        match self.device_bounds(id,camera){Bounds::Empty=>true,Bounds::Unknown=>false,Bounds::Box(b)=>
-            b[2]<f64::from(guard.x)||b[3]<f64::from(guard.y)||b[0]>f64::from(guard.x)+f64::from(guard.w)||b[1]>f64::from(guard.y)+f64::from(guard.h)}
+        outside(self.device_bounds(id,camera),guard)
     }
     /// Classify a leaf for the tile traversal using a single projection.
     /// An empty subtree can be rejected but has no reusable contour proof.
@@ -285,10 +298,6 @@ impl WorldSupport {
                 (outside, enclosed)
             }
         }
-    }
-    pub(crate) fn contained_in(&self,id:&str,camera:Transform,guard:Rect)->bool {
-        match self.device_bounds(id,camera){Bounds::Empty=>true,Bounds::Unknown=>false,Bounds::Box(b)=>
-            b[0]>=f64::from(guard.x)&&b[1]>=f64::from(guard.y)&&b[2]<=f64::from(guard.x)+f64::from(guard.w)&&b[3]<=f64::from(guard.y)+f64::from(guard.h)}
     }
     /// Finite support strictly inside `guard`. Empty and unknown stay false:
     /// only a proved box may reuse device contours flattened for a wider guard.

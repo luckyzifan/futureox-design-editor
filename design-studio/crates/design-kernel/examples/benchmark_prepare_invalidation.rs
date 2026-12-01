@@ -80,6 +80,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         document["nodes"]["node-00000"]["transform"] = json!(last);
         let actual = engine.compile_gpu_request(&request)?.into_packet()?;
+        let pose_root_visits = engine.gpu_compile_cache_stats()["prepareRootVisits"].clone();
         let mut fresh = Engine::new();
         fresh.load_document(&document.to_string())?;
         assert_eq!(actual, fresh.compile_gpu_request(&request)?.into_packet()?);
@@ -90,16 +91,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             for request in &camera_requests { black_box(engine.compile_gpu_request(request)?); }
             if sample >= 5 { cameras.push(start.elapsed().as_secs_f64()*1000./4.); }
         }
+        let mut local = Engine::new();
+        local.load_document(&document.to_string())?;
         for request in &camera_requests {
             let mut reference = Engine::new();
             reference.load_document(&document.to_string())?;
-            assert_eq!(engine.compile_gpu_request(request)?.into_packet()?, reference.compile_gpu_request(request)?.into_packet()?);
+            let expected = reference.compile_gpu_request(request)?.into_packet()?;
+            assert_eq!(engine.compile_gpu_request(request)?.into_packet()?, expected);
+            let mut narrow: Value = serde_json::from_str(request)?;
+            narrow["prepareViewport"] = narrow["gpuViewport"].clone();
+            assert_eq!(local.compile_gpu_request(&narrow.to_string())?.into_packet()?, expected);
         }
         rows.push(json!({"nodes":count,"fixtureSha256":hash(input.as_bytes()),
             "packetSha256":hash(&actual),"packetBytes":actual.len(),
             "load":stats(loads),"firstCompile":stats(initial),"transform":stats(changes),
             "compileAfterTransform":stats(compiles),"transformAndCompile":stats(total),
-            "rapidCameraCycle":stats(cameras),"cache":engine.gpu_compile_cache_stats()}));
+            "rapidCameraCycle":stats(cameras),"posePrepareRootVisits":pose_root_visits,
+            "cache":engine.gpu_compile_cache_stats()}));
     }
     println!("{}",serde_json::to_string_pretty(&json!({"profile":if cfg!(debug_assertions){"debug"}else{"optimized"},
         "scope":"Native CPU preparation only; packet equality with fresh engines; no GPU or presentation timing", "rows":rows}))?);

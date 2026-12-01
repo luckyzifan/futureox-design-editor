@@ -183,7 +183,7 @@ pub struct AssembledFrame {
     pub telemetry: crate::render_telemetry::TelemetryReport,
     /// Visible residency the composition read (cached + freshly rasterised).
     pub visible_tiles: usize,
-    /// True when the current camera required a fresh viewport render.
+    /// True when the pixels come from an exact viewport instead of world tiles.
     pub exact_viewport: bool,
     pub rgba: Vec<u8>,
 }

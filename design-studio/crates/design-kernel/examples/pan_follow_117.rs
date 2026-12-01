@@ -138,6 +138,9 @@ fn main() {
             eprintln!("-- phase zoom4-budget");
             measure_round(&json, &font, &page, bx, by, false, "zoom4");
         }
+        "viewport-parity" => {
+            measure_round(&json, &font, &page, bx, by, false, "viewport-parity");
+        }
         other => eprintln!("unknown PAN_FOLLOW_PHASE={other}"),
     }
 }
@@ -254,6 +257,23 @@ fn measure_round(json: &str, font: &[u8], page: &str, bx: f64, by: f64, single: 
     let zoom1 = options(&page, -bx, -by, 1.);
     let pan = options(&page, -bx - 768., -by - 384., 1.);
 
+    if phase == "viewport-parity" {
+        let mut reference = Engine::new();
+        reference.load_font(font).unwrap();
+        reference.load_document(json).unwrap();
+        reference.load_font(font).unwrap();
+        for (label, view) in [("zoom4", &zoom4), ("zoom1", &zoom1), ("pan", &pan), ("revisit", &pan)] {
+            let actual = engine.render_tiled_frame(view, None).unwrap();
+            let expected = reference.render_unretained(view).unwrap();
+            let (bytes, max) = diff(&actual.rgba, &expected);
+            eprintln!("{label}: exact_viewport={} bytes={} different={bytes} max_channel={max}",
+                actual.exact_viewport, actual.rgba.len());
+            assert!(actual.exact_viewport, "{label} must preserve the backdrop viewport");
+            assert_eq!(actual.rgba.len(), expected.len());
+            assert_eq!(bytes, 0, "{label} must match a full render");
+        }
+        return;
+    }
     if phase == "zoom4" {
         record_zoom4_attempt(&mut engine, &zoom4);
         return;

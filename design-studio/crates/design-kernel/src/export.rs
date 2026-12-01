@@ -1021,11 +1021,11 @@ mod backdrop_budget_tests {
     }
 
     #[test]
-    fn tiled_frame_rejects_over_budget_backdrops_before_residency() {
+    fn world_tile_update_rejects_over_budget_backdrops_before_residency() {
         let mut engine = Engine::new();
         engine.load_document(&document(false)).unwrap();
         let analytic = RenderOptions { raster_profile: RasterProfile::Analytic, ..options() };
-        let error = match engine.render_tiled_frame(&analytic, None) {
+        let error = match engine.update_tiled_frame(&analytic, None) {
             Err(error) => error,
             Ok(_) => panic!("over-budget backdrop tiles must be rejected"),
         };
