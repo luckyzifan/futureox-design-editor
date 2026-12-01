@@ -832,7 +832,11 @@ test('a release package inventory is read from package bytes, not from the lockf
     const nativeBinary = Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46]), Buffer.from('native-sidecar')])
     const ffmpegBinary = Buffer.from('vendored-ffmpeg-fixture')
     const ffmpegNotice = Buffer.from('vendored-ffmpeg-gpl\n')
-    const bundle = Buffer.from('console.log("packaged-bundle")\n')
+    const bundle = Buffer.from('console.log("packaged-bundle")\n//# sourceMappingURL=index.js.map\n')
+    const map = Buffer.from(JSON.stringify({
+      version: 3, file: 'index.js', names: [], mappings: 'AAAA',
+      sources: ['../../node_modules/react/index.js', '../../node_modules/react-dom/index.js'],
+    }))
     const icon = Buffer.from('branding-icon-fixture')
     const wasm = Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00])
     const reactLicense = await readFile(new URL('../../design-client/public/licenses/react-LICENSE.txt', import.meta.url))
@@ -888,8 +892,10 @@ test('a release package inventory is read from package bytes, not from the lockf
     const unverifiedWasm = Buffer.concat([wasm, Buffer.from([0, 1, 0])])
     const archive = asarFromFiles([
       { path: 'renderer/licenses/react-LICENSE.txt', bytes: reactLicense },
+      { path: 'renderer/licenses/react-dom-LICENSE.txt', bytes: await readFile(new URL('../../design-client/public/licenses/react-dom-LICENSE.txt', import.meta.url)) },
       { path: 'renderer/licenses/quickjs-wasmfile-LICENSE.txt', bytes: quickJsLicense },
       { path: 'renderer/assets/index.js', bytes: bundle },
+      { path: 'renderer/assets/index.js.map', bytes: map },
       { path: 'assets/branding/mark.png', bytes: icon },
       { path: 'src/main.mjs', bytes: Buffer.from('export {}\n') },
       { path: 'renderer/kernel/design_kernel_bg.wasm', bytes: wasm },
@@ -926,6 +932,18 @@ test('a release package inventory is read from package bytes, not from the lockf
     assert.equal(react.notices[0].packagePath.includes('app.asar/renderer/licenses/react-LICENSE.txt'), true)
     const bundled = report.fromPackage.javascript.bundles.find(item => item.packagePath.endsWith('renderer/assets/index.js'))
     assert.equal(bundled.sha256, digest(bundle))
+    assert.deepEqual(react.bundleArtifacts, [{
+      packagePath: bundled.packagePath, bytes: bundle.length, sha256: digest(bundle),
+      mapPath: bundled.packagePath + '.map', mapSha256: digest(map),
+    }])
+    const publishedReact = report.fromPackage.components.find(item => item.kind === 'javascript' && item.name === 'react')
+    assert.equal(publishedReact.packagePath, bundled.packagePath)
+    assert.equal(publishedReact.sha256, digest(bundle))
+    const unused = report.fromPackage.javascript.packages.find(item => item.package === 'react-dom')
+    assert.equal(unused.noticeMatches, true)
+    assert.deepEqual(unused.bundleArtifacts, [])
+    assert.equal(unused.gap, 'runtime_artifact_unverified')
+    assert.equal(unused.traceable, false)
     assert.equal(report.fromPackage.javascript.developmentOnly.includes('vite'), true)
     assert.equal(report.fromPackage.javascript.developmentOnly.includes('electron'), false)
     assert.equal(report.fromPackage.javascript.electronNpmPackageDistributed, false)
@@ -993,6 +1011,11 @@ test('a release package inventory is read from package bytes, not from the lockf
     }
     assert.equal(report.fromPackage.gaps.some(item => item.gap === 'verification-page' && item.id.endsWith('canvas-chrome-verify.html')), true)
     assert.equal(report.releaseAcceptance, 'not_closed')
+
+    await writeFile(path.join(resources, 'project-license/LICENSE'), 'unrelated license contents')
+    const differing = buildComponentInventory({ releaseDir: packageDir, skipCargo: true }).fromPackage
+    assert.ok(differing.gaps.some(gap => gap.gap === 'project_license_differs_from_source'))
+    assert.equal(differing.icons.find(item => item.packagePath.endsWith('mark.png')).traceable, false)
   } finally {
     await rm(root, { recursive: true, force: true })
   }
