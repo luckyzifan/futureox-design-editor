@@ -1,6 +1,7 @@
-import type { DesignDocument, LayoutGrid } from './model'
-import { apply, worldMatrix } from './geometry'
-import { authored_grid_spans_json, layout_grid_tracks_json, layout_grid_frame_json } from './generated/design-kernel/design_kernel'
+import type { Bounds, DesignDocument, DesignNode, LayoutGrid, Matrix } from './model'
+import { apply, bounds, boxPoints, inverse, worldMatrix } from './geometry'
+import { immutableDocument } from './immutable-document'
+import { authored_grid_spans_json, layout_grid_tracks_json, layout_grid_projection_json } from './generated/design-kernel/design_kernel'
 export type GridAxisSpans = {
   axis: { cutoff: number; stride: number; roundedSectionSize: number; unroundedSectionSize: number }
   spans: { start: number; end: number }[]
@@ -9,13 +10,38 @@ export function gridAxisSpans(tracks: number[]): GridAxisSpans {
   const [axis, spans] = JSON.parse(layout_grid_tracks_json(JSON.stringify(tracks)))
   return { axis, spans }
 }
-export function gridOverlayRectangles(doc: DesignDocument, frameId: string) {
+type GridTracks = { cols: GridAxisSpans['spans']; rows: GridAxisSpans['spans']; padding: number[] }
+type GridOverlay = GridTracks & { matrix: Matrix }
+const gridTracks = new WeakMap<DesignNode, { children: DesignNode[]; tracks: GridTracks }>()
+
+export function gridOverlayPlan(doc: DesignDocument, frameId: string): GridOverlay | undefined {
   const frame = doc.nodes[frameId]
-  if (frame?.layout?.mode !== 'grid' || !frame.children.length) return []
-  const { cols, rows, padding } = JSON.parse(layout_grid_frame_json(JSON.stringify(doc), frameId)) as {
-    cols: GridAxisSpans['spans']; rows: GridAxisSpans['spans']; padding: number[]
+  if (frame?.layout?.mode !== 'grid' || !frame.children.length) return
+  const immutable = immutableDocument(doc)
+  let cached = immutable ? gridTracks.get(frame) : undefined
+  if (!cached || !frame.children.every((id, i) => cached!.children[i] === doc.nodes[id])) {
+    const box = (n: DesignNode) => ({
+      id: n.id, kind: n.kind, visible: n.visible, width: n.width, height: n.height,
+      transform: n.transform, sizing: n.sizing,
+    })
+    const children = frame.children.map(id => doc.nodes[id])
+    const nodes = Object.fromEntries(children.map(n => [n.id, box(n)]))
+    const source = { ...nodes, [frameId]: { ...box(frame), layout: frame.layout, children: frame.children } }
+    const tracks: GridTracks = JSON.parse(layout_grid_projection_json(JSON.stringify(source), frameId))
+    cached = { children, tracks }
+    if (immutable) gridTracks.set(frame, cached)
   }
-  const matrix = worldMatrix(doc, frameId)
+  return { ...cached.tracks, matrix: worldMatrix(doc, frameId) }
+}
+
+export function gridOverlayCells(plan: GridOverlay | undefined, viewport?: Bounds) {
+  if (!plan) return []
+  const { padding, matrix } = plan
+  const det = matrix[0] * matrix[3] - matrix[1] * matrix[2]
+  const local = viewport && Number.isFinite(det) && Math.abs(det) > 1e-9
+    ? bounds(boxPoints(viewport).map(p => apply(inverse(matrix), p))) : undefined
+  const cols = local ? plan.cols.filter(s => padding[3] + s.end >= local.x && padding[3] + s.start <= local.x + local.width) : plan.cols
+  const rows = local ? plan.rows.filter(s => padding[0] + s.end >= local.y && padding[0] + s.start <= local.y + local.height) : plan.rows
   const out = []
   for (const row of rows) for (const col of cols) {
     const x=padding[3]+col.start, y=padding[0]+row.start
@@ -25,6 +51,9 @@ export function gridOverlayRectangles(doc: DesignDocument, frameId: string) {
     out.push({x:left,y:top,width:Math.max(...points.map(p=>p.x))-left,height:Math.max(...points.map(p=>p.y))-top,points})
   }
   return out
+}
+export function gridOverlayRectangles(doc: DesignDocument, frameId: string) {
+  return gridOverlayCells(gridOverlayPlan(doc, frameId))
 }
 /** Authored layout-grid bands (Sketch grid/layout dicts, Figma layoutGrids):
  * lit track rectangles from the same kernel section predicate, packed on

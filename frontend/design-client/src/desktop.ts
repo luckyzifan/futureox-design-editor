@@ -37,6 +37,10 @@ export type WorkspaceDocument = {
   id: string; name: string; revision: number; hash: string; updatedAt: number; deleted: boolean
 }
 export type WorkspaceOpened = WorkspaceDocument & { documentJson: string }
+export type WorkspaceSaveDelta = {
+  name?: string
+  nodes: Record<string, { name?: string; transform?: [number, number, number, number, number, number]; opacity?: number; visible?: boolean }>
+}
 export type DesktopCloudStatus = { enabled: boolean; baseUrl?: string; handle?: string; remembersToken: boolean }
 export type DesktopCloudCursor = {
   revision: number
@@ -62,8 +66,10 @@ export interface WorkspaceRootBridge {
 export interface WorkspaceBridge {
   list(request?: { includeDeleted?: boolean }): Promise<DesktopResult<{ documents: WorkspaceDocument[] }>>
   open(request: { id: string; revision?: number }): Promise<DesktopResult<WorkspaceOpened>>
+  openCurrent?(request: { id: string; revision: number; hash: string }): Promise<DesktopResult<WorkspaceDocument & { documentJson?: string }>>
   commit(request: { documentJson: string; expectedRevision: number | null; mutationId: string }): Promise<DesktopResult<WorkspaceDocument>>
   commitDeflate?(request: { documentDeflate: Uint8Array; expectedRevision: number | null; mutationId: string }): Promise<DesktopResult<WorkspaceDocument>>
+  commitDelta?(request: { id: string; expectedRevision: number; mutationId: string; delta: WorkspaceSaveDelta }): Promise<DesktopResult<WorkspaceDocument>>
   trash(request: { id: string; expectedRevision: number; mutationId: string; deleted?: boolean }): Promise<DesktopResult<WorkspaceDocument>>
   revisions(request: { id: string; beforeRevision?: number }): Promise<DesktopResult<{ revisions: WorkspaceDocument[]; hasMore?: boolean; nextBeforeRevision?: number }>>
   restore(request: { id: string; revision: number; expectedRevision: number; mutationId: string }): Promise<DesktopResult<WorkspaceOpened>>

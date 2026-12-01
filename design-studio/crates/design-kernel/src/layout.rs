@@ -758,6 +758,32 @@ pub fn grid_tracks(doc: &Document, id: &str) -> Result<(Vec<f64>, Vec<f64>), Str
     grid_node_tracks(&mut nodes, id, &layout)
 }
 
+/// A read-only grid projection has the frame and its direct layout boxes.
+/// The authored document and its resource graph are never installed here.
+pub(crate) fn projected_grid_tracks(
+    mut nodes: crate::scene::DocumentNodes,
+    id: &str,
+) -> Result<(Vec<f64>, Vec<f64>, Layout), String> {
+    let frame = nodes.get(id).ok_or("Grid frame missing")?;
+    let layout = frame.layout.as_ref().filter(|l| l.mode == Flow::Grid)
+        .ok_or("Not a grid frame")?.clone();
+    let children: std::collections::BTreeSet<_> = frame.children.iter().map(String::as_str).collect();
+    if children.len() != frame.children.len() || children.len() + 1 != nodes.len() ||
+        children.contains(id) || children.iter().any(|child| nodes.get(*child).is_none()) {
+        return Err("Invalid grid projection".into());
+    }
+    for (key, node) in nodes.iter() {
+        if key != &node.id || (key != id && !node.children.is_empty()) ||
+            [node.width, node.height].iter().any(|n| !n.is_finite() || !(0. ..=1e7).contains(n)) ||
+            node.transform.0.iter().any(|v| !v.is_finite() || v.abs() > 1e7) {
+            return Err("Invalid grid projection geometry".into());
+        }
+        node.validate_layout()?;
+    }
+    let (columns, rows) = grid_node_tracks(&mut nodes, id, &layout)?;
+    Ok((columns, rows, layout))
+}
+
 fn grid_with_tracks(doc: &mut Document, id: &str, l: &Layout) -> Result<(Vec<f64>, Vec<f64>), String> {
     grid_node_tracks(&mut doc.nodes, id, l)
 }
@@ -880,6 +906,13 @@ fn grid_node_tracks(nodes: &mut crate::scene::DocumentNodes, id: &str, l: &Layou
                 .max(0.);
         heights.fill(h);
     }
+    let mut row_offsets = Vec::with_capacity(rows + 1);
+    let mut offset = -0.0;
+    row_offsets.push(offset);
+    for &height in &heights {
+        offset += height;
+        row_offsets.push(offset);
+    }
     for (child, row, col, span, cols) in slots {
         let w = cell * cols as f64 + l.gap * (cols - 1) as f64;
         let h = heights[row..row + span].iter().sum::<f64>() + l.line_gap * (span - 1) as f64;
@@ -895,7 +928,7 @@ fn grid_node_tracks(nodes: &mut crate::scene::DocumentNodes, id: &str, l: &Layou
         place(
             n,
             l.padding[3] + col as f64 * (cell + l.gap) + dx,
-            l.padding[0] + heights[..row].iter().sum::<f64>() + row as f64 * l.line_gap + dy,
+            l.padding[0] + row_offsets[row] + row as f64 * l.line_gap + dy,
             0.,
         );
     }

@@ -176,23 +176,33 @@ try {
       const title = page.getByLabel('文档名称', { exact: true })
       await title.fill(renamed)
       await title.press('Enter')
+      stage = 'switch to the first workspace'
       await tab(opened.name).click()
-      await expect.poll(async () => (await authored()).documentId).toBe(opened.documentId)
+      await expect.poll(async () => (await authored()).documentId, { timeout: 45000 }).toBe(opened.documentId)
       const afterLeave = await stored(other.documentId)
       assert.deepEqual(afterLeave, { name: renamed, nodes: other.nodeCount, revision: beforeEdit.revision + 1 })
       const readyA = await ready()
       const pixelA = await shot('workspace-first-revisit')
+      stage = 'switch back and verify the edited workspace'
       await tab(renamed).click()
-      await expect.poll(async () => (await authored()).documentId).toBe(other.documentId)
+      await expect.poll(async () => (await authored()).documentId, { timeout: 45000 }).toBe(other.documentId)
       const readyB = await ready()
       const pixelB = await shot('workspace-second-revisit')
       assert.notEqual(pixelA, pixelB)
+      const warm = await page.evaluate(async id => {
+        const store = window.coreDesktop.workspace
+        const current = await store.open({ id })
+        if (current.status !== 'ok' || !store.openCurrent) throw Error('Workspace head verification unavailable')
+        const verified = await store.openCurrent({ id, revision: current.revision, hash: current.hash })
+        return { status: verified.status, revision: verified.revision, snapshotOmitted: verified.documentJson === undefined }
+      }, other.documentId)
+      assert.deepEqual(warm, { status: 'ok', revision: afterLeave.revision, snapshotOmitted: true })
       await tabs.getByRole('button', { name: `关闭文档 ${opened.name}`, exact: true }).click()
       await expect(tab(opened.name)).toHaveCount(0)
       assert.deepEqual(await stored(opened.documentId), { name: opened.name, nodes: opened.nodeCount, revision: 1 })
       assert.equal(await hash(secondFixture), originalHash)
       await record('workspace-edit-switch-reopen', { secondFixture: path.basename(secondFixture),
-        secondSha256: originalHash, savedRevision: afterLeave.revision, first: { ...readyA, pixelHash: pixelA },
+        secondSha256: originalHash, savedRevision: afterLeave.revision, warm, first: { ...readyA, pixelHash: pixelA },
         second: { nodes: other.nodeCount, ...readyB, pixelHash: pixelB } })
     }
   } else {

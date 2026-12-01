@@ -1,6 +1,6 @@
 //! The desktop's durable document store. Editing remains in Rust/WASM; one
 //! SQLite transaction publishes a validated snapshot, revision and retry receipt.
-use crate::{BackendError, MAX_PATH_BYTES, Result, document_bytes, hash};
+use crate::{BackendError, MAX_PATH_BYTES, Result, document_digest, hash};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{
@@ -8,6 +8,7 @@ use sqlx::{
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
 };
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -24,6 +25,64 @@ const MAX_REVISION: i64 = 9_007_199_254_740_991;
 const HISTORY_PAGE: i64 = 1000;
 // Optional, store-local metadata only. Never retain document snapshot BLOBs.
 const MAX_HEADS_CACHE_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkspaceDelta {
+    pub name: Option<String>,
+    pub nodes: BTreeMap<String, NodeDelta>,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NodeDelta {
+    name: Option<String>,
+    transform: Option<[f64; 6]>,
+    opacity: Option<f64>,
+    visible: Option<bool>,
+}
+impl WorkspaceDelta {
+    fn apply(&self, document: &mut Value) -> Result<()> {
+        if self.nodes.len() > 128 || (self.name.is_none() && self.nodes.is_empty()) {
+            return Err(invalid("Invalid workspace delta"));
+        }
+        if let Some(name) = &self.name { document["name"] = json!(name); }
+        let nodes = document.get_mut("nodes").and_then(Value::as_object_mut)
+            .ok_or_else(|| corrupt("Missing workspace nodes"))?;
+        for (id, delta) in &self.nodes {
+            let node = nodes.get_mut(id).and_then(Value::as_object_mut)
+                .ok_or_else(|| invalid("Workspace delta node missing"))?;
+            if let Some(name) = &delta.name { node.insert("name".into(), json!(name)); }
+            if let Some(transform) = delta.transform { node.insert("transform".into(), json!(transform)); }
+            if let Some(opacity) = delta.opacity { node.insert("opacity".into(), json!(opacity)); }
+            if let Some(visible) = delta.visible { node.insert("visible".into(), json!(visible)); }
+        }
+        Ok(())
+    }
+}
+
+struct StagedRevision {
+    id: String,
+    name: String,
+    digest: String,
+    snapshot: crate::workspace_snapshot::Encoded,
+}
+impl StagedRevision {
+    fn new(document: &Value, digest: String) -> Result<Self> {
+        #[cfg(test)]
+        lifetime_tests::before_encode(document);
+        Ok(Self {
+            id: document["id"].as_str().ok_or_else(|| invalid("Missing document ID"))?.into(),
+            name: document["name"].as_str().ok_or_else(|| invalid("Missing document name"))?.into(),
+            digest,
+            snapshot: crate::workspace_snapshot::encode(document)?,
+        })
+    }
+    fn from_owned(document: Value, digest: String) -> Result<Self> {
+        let id = document["id"].as_str().ok_or_else(|| invalid("Missing document ID"))?.into();
+        let name = document["name"].as_str().ok_or_else(|| invalid("Missing document name"))?.into();
+        Ok(Self { id, name, digest, snapshot: crate::workspace_snapshot::encode_owned(document)? })
+    }
+}
 
 fn sqlite_result_code(error: &sqlx::Error) -> Option<i32> {
     error.as_database_error()
@@ -216,9 +275,9 @@ async fn opened(
     let document =
         crate::workspace_snapshot::decode(connection, &bytes, encoding, &entry.id, entry.revision)
             .await?;
-    let restored = document_bytes(&document)
+    let restored = document_digest(&document)
         .map_err(|_| corrupt("Document snapshot failed validation; stored bytes retained"))?;
-    if hash(&restored) != entry.hash {
+    if restored != entry.hash {
         return Err(corrupt(
             "Document snapshot hash/size mismatch; stored bytes retained",
         ));
@@ -1054,6 +1113,21 @@ impl WorkspaceStore {
             .bind(crate::workspace_snapshot::snapshot_byte_limit() as i64).bind(id).bind(revision).fetch_optional(&mut *connection).await.map_err(db)?.ok_or_else(not_found)?;
         opened(&mut connection, &row).await
     }
+
+    /// Confirm an already admitted, immutable head without reading its blob.
+    pub async fn unchanged_head(&self, id: &str, revision: i64, digest: &str) -> Result<Option<Entry>> {
+        validate_id(id)?;
+        validate_revision(revision)?;
+        if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(invalid("Invalid workspace digest"));
+        }
+        let row = sqlx::query("SELECT r.document_id,r.revision,r.name,r.hash,r.updated_at,r.deleted
+            FROM documents d JOIN revisions r ON r.document_id=d.id AND r.revision=d.head_revision
+            WHERE d.id=? AND r.revision=? AND r.hash=? AND r.deleted=0")
+            .bind(id).bind(revision).bind(digest)
+            .fetch_optional(&self.sqlite().await).await.map_err(db)?;
+        row.as_ref().map(entry).transpose()
+    }
     pub async fn revisions(&self, id: &str, before_revision: Option<i64>) -> Result<Value> {
         validate_id(id)?;
         if let Some(revision) = before_revision {
@@ -1114,19 +1188,14 @@ impl WorkspaceStore {
     }
     async fn write_revision(
         tx: &mut Transaction<'_, Sqlite>,
-        document: &Value,
-        bytes: &[u8],
+        staged: StagedRevision,
         expected: Option<i64>,
         deleted: bool,
         mutation: &str,
         request_hash: &str,
     ) -> Result<Entry> {
-        let id = document["id"]
-            .as_str()
-            .ok_or_else(|| invalid("Missing document ID"))?;
-        let name = document["name"]
-            .as_str()
-            .ok_or_else(|| invalid("Missing document name"))?;
+        let StagedRevision { id, name, digest, snapshot: encoded } = staged;
+        let (id, name) = (id.as_str(), name.as_str());
         let revision = expected
             .unwrap_or(0)
             .checked_add(1)
@@ -1138,7 +1207,7 @@ impl WorkspaceStore {
             id: id.into(),
             name: name.into(),
             revision,
-            hash: hash(bytes),
+            hash: digest,
             updated_at: now()?,
             deleted,
         };
@@ -1173,9 +1242,6 @@ impl WorkspaceStore {
                 return Err(conflict());
             }
         }
-        #[cfg(test)]
-        lifetime_tests::before_encode(document);
-        let encoded = crate::workspace_snapshot::encode(document)?;
         for asset in encoded.assets.values() {
             let inserted = sqlx::query("INSERT INTO assets(hash,kind,value,byte_length) VALUES(?,?,?,?) ON CONFLICT(hash) DO NOTHING")
                 .bind(&asset.hash).bind(asset.kind.label()).bind(asset.value.as_bytes()).bind(asset.value.len() as i64).execute(&mut **tx).await.map_err(db)?.rows_affected();
@@ -1231,17 +1297,17 @@ impl WorkspaceStore {
         if let Some(revision) = expected {
             validate_revision(revision)?;
         }
-        let bytes = document_bytes(document)?;
+        let digest = document_digest(document)?;
         let id = document["id"]
             .as_str()
             .ok_or_else(|| invalid("Missing document ID"))?;
         let request_hash = hash(
-            serde_json::to_string(&json!(["commit", expected, hash(&bytes)]))
+            serde_json::to_string(&json!(["commit", expected, &digest]))
                 .unwrap()
                 .as_bytes(),
         );
         self.require_reopen_reserve().await?;
-        let mut tx = self.begin_immediate().await?;
+        let mut tx = self.sqlite().await.begin().await.map_err(db)?;
         if let Some(replayed) = Self::replay(&mut tx, mutation, &request_hash).await? {
             tx.commit().await.map_err(db)?;
             return Ok(replayed.entry);
@@ -1255,19 +1321,50 @@ impl WorkspaceStore {
                 "Restore this deleted document before editing it",
             ));
         }
-        // The prior head was fully validated above. Do not retain its authored
-        // graph while encoding the new snapshot; transaction/CAS checks stay intact.
+        let head = old.as_ref().map(|opened| opened.entry.clone());
         drop(old);
-        let entry = Self::write_revision(
-            &mut tx,
-            document,
-            &bytes,
-            expected,
-            false,
-            mutation,
-            &request_hash,
-        )
-        .await?;
+        tx.commit().await.map_err(db)?;
+        // Expensive snapshot preparation runs after releasing the read
+        // transaction. Publication rechecks the admitted head under the writer.
+        let staged = StagedRevision::new(document, digest)?;
+        self.publish_staged(staged, head, expected, mutation, &request_hash).await
+    }
+
+    pub async fn commit_delta(&self, id: &str, expected: i64, mutation: &str, delta: WorkspaceDelta) -> Result<Entry> {
+        validate_id(id)?;
+        validate_revision(expected)?;
+        validate_mutation(mutation)?;
+        let request_hash = hash(&serde_json::to_vec(&json!(["workspace-delta", id, expected, &delta]))
+            .map_err(|error| invalid(&error.to_string()))?);
+        self.require_reopen_reserve().await?;
+        let mut tx = self.sqlite().await.begin().await.map_err(db)?;
+        if let Some(replayed) = Self::replay(&mut tx, mutation, &request_hash).await? {
+            tx.commit().await.map_err(db)?;
+            return Ok(replayed.entry);
+        }
+        let mut base = Self::head(&mut tx, id, Some(expected)).await?.ok_or_else(not_found)?;
+        if base.entry.deleted {
+            return Err(BackendError::new("WORKSPACE_DELETED", "Restore this deleted document before editing it"));
+        }
+        tx.commit().await.map_err(db)?;
+        delta.apply(&mut base.document)?;
+        let digest = document_digest(&base.document)?;
+        let staged = StagedRevision::from_owned(base.document, digest)?;
+        self.publish_staged(staged, Some(base.entry), Some(expected), mutation, &request_hash).await
+    }
+
+    async fn publish_staged(&self, staged: StagedRevision, admitted: Option<Entry>, expected: Option<i64>,
+        mutation: &str, request_hash: &str) -> Result<Entry> {
+        let mut tx = self.begin_immediate().await?;
+        if let Some(replayed) = Self::replay(&mut tx, mutation, request_hash).await? {
+            tx.commit().await.map_err(db)?;
+            return Ok(replayed.entry);
+        }
+        let current = sqlx::query("SELECT r.document_id,r.revision,r.name,r.hash,r.updated_at,r.deleted
+            FROM documents d JOIN revisions r ON r.document_id=d.id AND r.revision=d.head_revision WHERE d.id=?")
+            .bind(&staged.id).fetch_optional(&mut *tx).await.map_err(db)?;
+        if current.as_ref().map(entry).transpose()? != admitted { return Err(conflict()); }
+        let entry = Self::write_revision(&mut tx, staged, expected, false, mutation, request_hash).await?;
         tx.commit().await.map_err(db)?;
         let _ = self.fold_wal().await;
         Ok(entry)
@@ -1296,11 +1393,10 @@ impl WorkspaceStore {
         let old = Self::head(&mut tx, id, Some(expected))
             .await?
             .ok_or_else(not_found)?;
-        let bytes = document_bytes(&old.document)?;
+        let staged = StagedRevision::new(&old.document, old.entry.hash)?;
         let entry = Self::write_revision(
             &mut tx,
-            &old.document,
-            &bytes,
+            staged,
             Some(expected),
             deleted,
             mutation,
@@ -1344,11 +1440,10 @@ impl WorkspaceStore {
             .map_err(db)?
             .ok_or_else(not_found)?;
         let source = opened(&mut tx, &row).await?;
-        let bytes = document_bytes(&source.document)?;
+        let staged = StagedRevision::new(&source.document, source.entry.hash)?;
         let entry = Self::write_revision(
             &mut tx,
-            &source.document,
-            &bytes,
+            staged,
             Some(expected),
             false,
             mutation,

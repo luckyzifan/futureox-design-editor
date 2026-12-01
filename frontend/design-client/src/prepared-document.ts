@@ -90,6 +90,15 @@ export function preparedDocumentAdoptionOwner(value: unknown) {
   return (candidate: DesignDocument) => record.document === undefined && candidate === document
 }
 
+/** Borrow an admitted document for a separately fenced revision cache. Each
+ * adoption still receives its own one-use token and binds a fresh session. */
+export function retainPreparedDocument(value: PreparedDocument | DesignDocument) {
+  const record = owned.get(value)
+  const document = record?.document, json = record?.validatedJson
+  if (!document || json === undefined || !validatedPreparedPublication(document)) return
+  return { document, bytes: json.length * 8, restore: () => ownDocument(document, json) }
+}
+
 function ownDocument(document: DesignDocument, validatedJson?: string): PreparedDocument {
   if(freezeOwnedDocument(document))validPublications.add(document)
   const record = { document: document as DesignDocument | undefined, validatedJson }

@@ -13,7 +13,9 @@ import { desktopPet } from './desktop-pet'
 import { cancelPendingOperations, commitPendingEdits, hasPendingEdits, subscribePendingEdits } from './pending-edits'
 import type { Editor } from './engine'
 import type { WorkspaceAutomationGuard } from './automation/workspace-bridge'
-import { prepareDocument, prepareDocumentJson, prepareDocumentJsonInWorker, takePreparedDocument, forkPreparedDocument, ensurePreparedDocument, preparedDocumentAdoptionOwner, preparedDocumentEncoding, type PreparedDocument } from './prepared-document'
+import { prepareDocument, prepareDocumentJson, prepareDocumentJsonInWorker, takePreparedDocument, forkPreparedDocument, ensurePreparedDocument, preparedDocumentAdoptionOwner, preparedDocumentEncoding, retainPreparedDocument, type PreparedDocument } from './prepared-document'
+import { validStartupPreview, type PreviewPixels, type StartupPreview } from './startup-preview'
+import { workspaceSaveDelta } from './workspace-save-delta'
 import { documentStage, documentStageAsync, DocumentStage } from './document-lifecycle-diagnostics'
 import { nativeDesignJson } from './native-design-json'
 import { unwrapSourceError } from './source-error-text'
@@ -23,7 +25,7 @@ import { consumeDocumentJsonSyntaxFailure } from './document-admission'
 import { consumeDocumentPreparationSourceFailure } from './document-preparation-worker-client'
 import { documentPreparationRuntime } from './document-preparation-identity'
 import { AUTOSAVE_IDLE_MS, BufferedAutosave } from './buffered-autosave'
-import type { DesktopBridge, DesktopFile, DesktopResult, WorkspaceDocument, WorkspaceOpened } from './desktop'
+import type { DesktopBridge, DesktopFile, DesktopResult, WorkspaceBridge, WorkspaceDocument, WorkspaceOpened } from './desktop'
 
 export type LeaveDecision = 'save' | 'discard' | 'cancel'
 export type LeaveReason = 'open' | 'new' | 'recover' | 'close'
@@ -50,7 +52,11 @@ const rejectedWorkspaceWrite = (result: DesktopResult<unknown>) => result.status
 
 /** Disk acknowledgements are scoped to immutable snapshots, never to the latest edit. */
 export type WorkspaceTab = { id: string; name: string; persisted: boolean }
-type WorkspaceCacheEntry = { revision: number; name: string; hash: string; updatedAt: number; snapshot: ReturnType<typeof retainDocumentText> }
+type WorkspaceCacheEntry = {
+  revision: number; name: string; hash: string; updatedAt: number; bytes: number
+  snapshot: ReturnType<typeof retainDocumentText>
+  prepared?: ReturnType<typeof retainPreparedDocument>
+}
 type TabRequest = { id: string }
 const WORKSPACE_CACHE_BYTES = 32 * 1024 * 1024
 type WorkspaceCopy = { document: DesignDocument; documentJson: string; mutationId: string }
@@ -68,6 +74,8 @@ export class DesktopSession {
   private readonly tabListeners = new Set<() => void>()
   private tabsValue: WorkspaceTab[] = []
   private readonly workspaceCache = new Map<string, WorkspaceCacheEntry>()
+  private readonly workspacePreviews = new Map<string, StartupPreview>()
+  private visitPreview?: { document: DesignDocument; pixels: StartupPreview }
   private workspaceCacheBytes = 0
   private tabRequest?: TabRequest
   private pendingTab?: TabRequest
@@ -91,19 +99,22 @@ export class DesktopSession {
     }
     if (this.tabRequest?.id === id) this.cancelTabRequest()
     this.forgetWorkspaceSnapshot(id)
+    this.workspacePreviews.delete(id)
     this.tabsValue = this.tabsValue.filter(t => t.id !== id)
     this.tabListeners.forEach(listener => listener())
     return true
   }
   private readonly workspaceHeads = new Map<string, number>()
   private workspacePending?: { documentJson: string; encoding: DocumentText; expectedRevision: number | null; mutationId: string; generation: number; id: string }
+  private workspaceDeltaPending?: { request: Parameters<NonNullable<WorkspaceBridge['commitDelta']>>[0]; document: DesignDocument; generation: number }
+  private workspaceDeltaBase?: { document: DesignDocument; revision: number }
   private workspaceCopyPending?: WorkspaceCopy
   get supportsWorkspace() { return !!this.bridge.workspace }
   get activeDocumentId() { return this.currentDocument.id }
   private readonly cloudRevisions = new WeakMap<DesignDocument, number>()
   cloudLocalRevision(document: DesignDocument) { return this.cloudRevisions.get(document) }
   cloudSnapshot() {
-    if (!this.bridge.workspace || this.active || this.disposed || this.workspacePending || this.dirty ||
+    if (!this.bridge.workspace || this.active || this.disposed || this.workspacePending || this.workspaceDeltaPending || this.dirty ||
         this.editor.interactionActive || this.editor.propertyPreviewActive || this.editor.state.busy) return
     const document = this.editor.authoredDocument ?? this.editor.state.doc
     const revision = this.workspaceHeads.get(document.id)
@@ -250,15 +261,25 @@ export class DesktopSession {
       if (this.tabRequest !== request || !this.authorized(approved)) return false
       // Flush the outgoing head before opening the target. This also covers
       // reopening the very document whose revision the flush just advanced.
-      const result = await documentStageAsync(DocumentStage.read, () => store.open({ id: request.id }))
+      const cached = this.compatibleCache(request.id)
+      const warm = store.openCurrent && cached?.prepared && /^[0-9a-f]{64}$/.test(cached.hash) ? cached : undefined
+      const result = await documentStageAsync(DocumentStage.read, () => warm
+        ? store.openCurrent!({ id: request.id, revision: warm.revision, hash: warm.hash }) : store.open({ id: request.id }))
       if (this.tabRequest !== request || !this.authorized(approved)) return false
       if (result.status !== 'ok') {
         if (result.status === 'cancelled') return false
         return this.workspaceReadBusy(result) ? this.openCachedWorkspace(request, approved) : this.failed(result)
       }
-      const document = await this.parse(result.documentJson)
+      const { documentJson } = result
+      if (documentJson === undefined) {
+        if (!warm?.prepared || result.id !== request.id || result.revision !== warm.revision || result.hash !== warm.hash ||
+            result.name !== warm.name || result.deleted) throw Error('本机快照校验回执无效')
+        // The confirmed cached text also witnesses the first edit's delta base.
+        return this.adoptWorkspace(warm.prepared.restore(), { ...result, documentJson: warm.snapshot.read().json })
+      }
+      const document = await this.parse(documentJson)
       this.assertWorkspace(document, result, request.id)
-      return this.tabRequest === request && this.authorized(approved) && this.adoptWorkspace(document, result)
+      return this.tabRequest === request && this.authorized(approved) && this.adoptWorkspace(document, { ...result, documentJson })
     })
   }
   restoreWorkspace(id: string, revision: number, expectedRevision: number): Promise<false | { document: DesignDocument; revision: number }> {
@@ -302,7 +323,7 @@ export class DesktopSession {
     if(this.disposed||this.closeSnapshot!==undefined||id!==this.currentDocument.id||this.generation!==generation||version!==this.editor.state.version||this.dirty||(this.editor.interactionActive||this.editor.state.busy)||hasPendingEdits(this.editor))return false
     return this.adoptWorkspace(document,result,true)
   }
-  private assertWorkspace(document: DesignDocument | PreparedDocument, result: WorkspaceOpened, requestedId = result.id) {
+  private assertWorkspace(document: DesignDocument | PreparedDocument, result: WorkspaceDocument, requestedId = result.id) {
     if (document.id !== result.id || result.id !== requestedId || result.deleted || !Number.isSafeInteger(result.revision) || result.revision < 1)
       throw new Error('本机文档版本响应无效')
   }
@@ -361,23 +382,39 @@ export class DesktopSession {
   }
   private forgetWorkspaceSnapshot(id: string) {
     const entry = this.workspaceCache.get(id)
-    if (entry && this.workspaceCache.delete(id)) this.workspaceCacheBytes -= entry.snapshot.bytes
+    if (entry && this.workspaceCache.delete(id)) this.workspaceCacheBytes -= entry.bytes
   }
-  private rememberWorkspaceEncoding(opened: WorkspaceDocument, encoding: DocumentText) {
+  private rememberWorkspaceEncoding(opened: WorkspaceDocument, encoding: DocumentText,
+    prepared?: ReturnType<typeof retainPreparedDocument>) {
     this.forgetWorkspaceSnapshot(opened.id)
     if (opened.deleted) return
     const snapshot = retainDocumentText(encoding)
     if (!snapshot.bytes || snapshot.bytes > WORKSPACE_CACHE_BYTES) return
-    while (this.workspaceCache.size >= 8 || this.workspaceCacheBytes + snapshot.bytes > WORKSPACE_CACHE_BYTES)
+    if (snapshot.bytes + (prepared?.bytes || 0) > WORKSPACE_CACHE_BYTES) prepared = undefined
+    const bytes = snapshot.bytes + (prepared?.bytes || 0)
+    while (this.workspaceCache.size >= 8 || this.workspaceCacheBytes + bytes > WORKSPACE_CACHE_BYTES)
       this.forgetWorkspaceSnapshot(this.workspaceCache.keys().next().value!)
     this.workspaceCache.set(opened.id, {
       revision: opened.revision,
       name: opened.name,
       hash: opened.hash,
       updatedAt: opened.updatedAt,
-      snapshot,
+      snapshot, prepared, bytes,
     })
-    this.workspaceCacheBytes += snapshot.bytes
+    this.workspaceCacheBytes += bytes
+  }
+  retainWorkspacePreview(document: DesignDocument, version: number, pixels: PreviewPixels) {
+    const revision = this.workspaceHeads.get(document.id)
+    if (!revision || document !== this.currentDocument || document !== this.editor.state.doc ||
+        version !== this.editor.state.version || this.dirty || this.disposed) return
+    const preview = { ...pixels, documentId: document.id, revision }
+    if (!validStartupPreview(preview, document.id, revision)) return
+    this.workspacePreviews.delete(document.id)
+    this.workspacePreviews.set(document.id, preview)
+    while (this.workspacePreviews.size > 2) this.workspacePreviews.delete(this.workspacePreviews.keys().next().value!)
+  }
+  workspaceVisitPreview(document: DesignDocument) {
+    return this.visitPreview?.document === document ? this.visitPreview.pixels : undefined
   }
   private compatibleCache(id: string) {
     const cached = this.workspaceCache.get(id)
@@ -424,9 +461,17 @@ export class DesktopSession {
   }
   private adoptWorkspace(document: DesignDocument | PreparedDocument, result: WorkspaceOpened, preserveView = false, announce = true, cache = true) {
     this.assertWorkspace(document, result)
+    const prepared = cache ? retainPreparedDocument(document) : undefined
+    const encoding = preparedDocumentEncoding(document)
     if (!this.load(document, true, undefined, result.name,preserveView)) return false
-    if (cache && typeof result.documentJson === 'string') this.rememberWorkspaceEncoding(result, { json: result.documentJson })
+    if (cache) this.rememberWorkspaceEncoding(result, { json: result.documentJson },
+      prepared?.document === this.currentDocument ? prepared : undefined)
     this.workspaceHeads.set(result.id, result.revision)
+    if (encoding?.json === result.documentJson && encoding?.adopted(this.currentDocument) && !this.dirty)
+      this.workspaceDeltaBase = { document: this.currentDocument, revision: result.revision }
+    const pixels = cache ? this.workspacePreviews.get(result.id) : undefined
+    if (pixels && validStartupPreview(pixels, result.id, result.revision) && !this.dirty)
+      this.visitPreview = { document: this.currentDocument, pixels: { ...pixels } }
     this.publish()
     if (announce) this.editor.notify(`已打开本机设计 · 版本 ${result.revision}`)
     this.clearTabWait()
@@ -536,6 +581,7 @@ export class DesktopSession {
 
   private advanceGeneration() {
     this.generation++
+    this.visitPreview = undefined
     this.workspaceCopyPending = undefined
     for (const controller of this.documentPreparations) controller.abort()
     // Baselines and unresolved writes retain their own immutable encodings.
@@ -564,7 +610,16 @@ export class DesktopSession {
   }
 
   private async reconcileBaseline() {
-    if (hasPendingEdits(this.editor) || !this.dirty || !this.baselineTextValue && !this.baselineDocument) return
+    if (hasPendingEdits(this.editor) || !this.dirty || this.workspaceDeltaPending) return
+    const delta = this.currentWorkspaceDelta()
+    if (delta) {
+      if (!Object.keys(delta.nodes).length && delta.name === undefined) {
+        this.baselineGeneration = this.generation
+        this.publish()
+      }
+      return
+    }
+    if (!this.baselineTextValue && !this.baselineDocument) return
     const generation = this.baselineGeneration, document = this.baselineDocument
     const baselineText = this.baselineTextValue
     const baseline = baselineText ?? await this.encodeText(document!)
@@ -647,7 +702,7 @@ export class DesktopSession {
       (method !== 'workspace.save' && !validId(params.id)) ||
       (method !== 'workspace.open' && (!validMutation(params.mutationId) || !(validRevision(expected) || method === 'workspace.save' && expected === null))) ||
       (method === 'workspace.restore' && !validRevision(params.revision))) return Promise.reject(Object.assign(new Error('Invalid workspace automation arguments'), { code: 'INVALID_PARAMS' }))
-    if (this.active || this.operation !== 'idle' || this.workspacePending) return Promise.reject(Object.assign(new Error('Another save or unresolved write is pending'), { code: 'BUSY' }))
+    if (this.active || this.operation !== 'idle' || this.workspacePending || this.workspaceDeltaPending) return Promise.reject(Object.assign(new Error('Another save or unresolved write is pending'), { code: 'BUSY' }))
     const store = this.bridge.workspace
     if (!store) return Promise.reject(Object.assign(new Error('Local workspace storage is unavailable'), { code: 'WORKSPACE_UNAVAILABLE' }))
     const generation = this.generation
@@ -914,6 +969,9 @@ export class DesktopSession {
     this.cancelTabRequest()
     this.workspaceCache.clear()
     this.workspaceCacheBytes = 0
+    this.workspacePreviews.clear()
+    this.visitPreview = undefined
+    this.workspaceDeltaBase = undefined
     for (const controller of this.documentPreparations) controller.abort()
     this.documentPreparations.clear()
     cancelPendingOperations(this.editor)
@@ -1073,6 +1131,8 @@ export class DesktopSession {
   }
 
   private load(document: DesignDocument | PreparedDocument, persisted: boolean, handle?: string, name?: string,preserveView=false) {
+    this.visitPreview = undefined
+    this.workspaceDeltaBase = undefined
     // Plain-object callers (including saveCopy) need the same private owner
     // proof as pre-prepared paths. Editor.load consumes this token without a
     // second preparation or serialization.
@@ -1143,16 +1203,16 @@ export class DesktopSession {
     if (this.editor.settleOwnedPropertyPreview?.('save') === false) return false
     if (this.editor.interactionActive) { this.editor.notify('请先完成拖动，或按 Esc 取消后保存'); return false }
     if (!commitPendingEdits(this.editor)) return false
-    const { encoding, generation: snapshotGeneration, document } = await this.captureSnapshot()
-    if(this.disposed)return false
     if (this.bridge.workspace && !saveAs) {
-      const persisted = await this.persistWorkspace(encoding, snapshotGeneration, document.id)
+      const persisted = await this.persistCurrentWorkspace(this.operation === 'save')
       if (persisted) {
         await this.updateRecovery()
         this.editor.notify(this.dirty ? '先前版本已保存；当前修改正在保存' : '已保存到本机文档库')
       }
       return persisted
     }
+    const { encoding, generation: snapshotGeneration, document } = await this.captureSnapshot()
+    if(this.disposed)return false
     const snapshot = await materializeDocumentJson(encoding)
     if (this.disposed) return false
     const result = await this.bridge.saveDocument({
@@ -1180,6 +1240,69 @@ export class DesktopSession {
         ? `已保存「${document.name}」的先前版本；当前还有未保存的修改`
         : this.supportsWorkspace ? '已导出便携设计文件' : '已保存到本机设计文件')
     return true
+  }
+
+  private currentWorkspaceDelta() {
+    const base = this.workspaceDeltaBase
+    if (!base || !this.bridge.workspace?.commitDelta || this.workspacePending || base.document.id !== this.currentDocument.id ||
+        this.workspaceHeads.get(base.document.id) !== base.revision) return
+    return workspaceSaveDelta(base.document, this.currentDocument)
+  }
+  private async persistCurrentWorkspace(checkpoint = false): Promise<boolean> {
+    const store = this.bridge.workspace
+    if (!store || this.disposed) return false
+    const commit = store.commitDelta
+    const saveDelta = async (pending: NonNullable<DesktopSession['workspaceDeltaPending']>) => {
+      const { request, document, generation } = pending
+      const result = await documentStageAsync(DocumentStage.save, () => store.commitDelta!(request))
+      if (result.status !== 'ok') {
+        if (rejectedWorkspaceWrite(result) || result.status !== 'cancelled' &&
+            (result.code === 'INVALID_DOCUMENT' || result.code === 'DOCUMENT_TOO_LARGE')) this.workspaceDeltaPending = undefined
+        this.retryWorkspaceBusy(result)
+        return result.status === 'cancelled' ? false : this.failed(result)
+      }
+      if (result.id !== document.id || result.revision !== request.expectedRevision + 1)
+        throw new Error('本机库增量保存响应无效')
+      this.workspaceDeltaPending = undefined
+      this.workspaceBusyRetries = 0
+      this.workspaceHeads.set(document.id, result.revision)
+      this.forgetWorkspaceSnapshot(document.id)
+      if (!this.disposed && this.currentDocument.id === document.id) {
+        this.workspaceDeltaBase = { document, revision: result.revision }
+        this.baselineGeneration = generation
+        this.baselineDocument = undefined
+        this.setBaselineText(null)
+        this.displayName = result.name
+        this.error = undefined
+        this.conflict = false
+        this.publish()
+      }
+      desktopPet.event('save')
+      return true
+    }
+    const pending = this.workspaceDeltaPending
+    if (pending && (!commit || !await saveDelta(pending))) return false
+    if (this.disposed || this.recoveryPaused || this.editor.interactionActive || hasPendingEdits(this.editor)) return false
+    if (pending && !this.dirty) return true
+    const document = this.currentDocument, generation = this.generation
+    const delta = checkpoint && !this.dirty ? undefined : this.currentWorkspaceDelta()
+    if (delta) {
+      if (!Object.keys(delta.nodes).length && delta.name === undefined) {
+        this.baselineGeneration = generation
+        this.publish()
+        return true
+      }
+      const request = { id: document.id, expectedRevision: this.workspaceDeltaBase!.revision, mutationId: crypto.randomUUID(), delta }
+      const next = this.workspaceDeltaPending = { request, document, generation }
+      return saveDelta(next)
+    }
+    const snapshot = await this.captureSnapshot()
+    if (this.disposed || this.recoveryPaused || this.generation !== generation || hasPendingEdits(this.editor)) return false
+    const saved = await this.persistWorkspace(snapshot.encoding, generation, document.id)
+    const revision = this.workspaceHeads.get(document.id)
+    if (saved && revision && this.baselineGeneration === generation && this.currentDocument.id === document.id)
+      this.workspaceDeltaBase = { document, revision }
+    return saved
   }
 
   private async persistWorkspace(encoding: DocumentText, generation: number, id: string, mutationId = crypto.randomUUID()): Promise<boolean> {
@@ -1386,9 +1509,7 @@ export class DesktopSession {
       await this.reconcileBaseline()
       if (this.bridge.workspace && this.dirty && discardSnapshot !== this.generation &&
           this.pristineBlankGeneration !== this.generation && !this.editor.state.busy && !this.editor.interactionActive && !hasPendingEdits(this.editor)) {
-        const snapshot=await this.captureSnapshot()
-        if(this.disposed||this.recoveryPaused||this.generation!==snapshot.generation||hasPendingEdits(this.editor))return
-        await this.persistWorkspace(snapshot.encoding, snapshot.generation, snapshot.document.id)
+        await this.persistCurrentWorkspace()
       }
       let result: DesktopResult
       if (this.dirty && discardSnapshot !== this.generation) {

@@ -2958,6 +2958,18 @@ mod wasm {
             serde_json::from_str(document).map_err(|e| JsValue::from_str(&e.to_string()))?;
         let (cols, rows) = layout::grid_tracks(&doc, frame).map_err(|e| JsValue::from_str(&e))?;
         let l = doc.nodes[frame].layout.as_ref().unwrap();
+        pack_grid_frame(cols, rows, l)
+    }
+
+    #[wasm_bindgen]
+    pub fn layout_grid_projection_json(boxes: &str, frame: &str) -> Result<String, JsValue> {
+        capacity::check_document_bytes(boxes.len()).map_err(|e| JsValue::from_str(&e))?;
+        let nodes = serde_json::from_str(boxes).map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let (cols, rows, layout) = layout::projected_grid_tracks(nodes, frame).map_err(|e| JsValue::from_str(&e))?;
+        pack_grid_frame(cols, rows, &layout)
+    }
+
+    fn pack_grid_frame(cols: Vec<f64>, rows: Vec<f64>, l: &layout::Layout) -> Result<String, JsValue> {
         let pack = |sizes: Vec<f64>, gap: f64| {
             let mut tracks = Vec::new();
             for (i, size) in sizes.into_iter().enumerate() {

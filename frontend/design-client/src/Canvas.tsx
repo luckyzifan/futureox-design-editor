@@ -63,7 +63,7 @@ import { closeLayerFind, layerFindSnapshot, requestLayerFind } from './layer-fin
 import { dispatchEditorShortcut, shortcutTargetOwnsKeyboard } from './editor-shortcuts'
 import { createPortal, flushSync } from 'react-dom'
 import { scheduleCanvasView } from './canvas-view-schedule'
-import { gridOverlayRectangles, layoutGridRectangles } from './grid-overlay'
+import { gridOverlayCells, gridOverlayPlan, layoutGridRectangles } from './grid-overlay'
 import { canvasDropFrame, insideParentFrame } from './canvas-drop'
 import { clearSketchRoundedRectangleMode, dispatchEditorCommand, fitEditorCamera, isSketchRoundedRectangleMode } from './editor-commands'
 import { commitPendingEdits, pendingOperationEpoch, registerPendingEdit, pendingEditsChanged } from './pending-edits'
@@ -665,9 +665,10 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   // but an edit, navigation or replacement immediately ends that exception.
   const startupOwner = useRef({ document: state.doc, pageId: state.page, session: editor.sessionGeneration })
   const startupDocument = useRef<{ document: import('./model').DesignDocument; session: number; preview: StartupPixels } | undefined>(undefined)
-  const [startupConsumed, setStartupConsumed] = useState(false)
+  const [startupConsumed, setStartupConsumed] = useState<StartupPixels>()
   const sameStartup = startupPreview?.documentId === state.doc.id && startupPreview.pageId === state.page
-  if (sameStartup && !startupDocument.current) startupDocument.current = {
+  if (!sameStartup) startupDocument.current = undefined
+  if (sameStartup && startupDocument.current?.preview !== startupPreview) startupDocument.current = {
     document: state.doc, session: editor.sessionGeneration, preview: startupPreview!,
   }
   const exactCurrent = presentationScopeMatches && presented.document === state.doc && !presented.preview && !editPreviewVisible
@@ -699,10 +700,10 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     timer = setTimeout(warm, 200)
     return () => { cancelled = true; clearTimeout(timer) }
   }, [exactCurrent, loading, !!nativeSource, !!openingSource, state.doc, editor, editor.sessionGeneration])
-  useEffect(() => { if (sameStartup && exactCurrent) setStartupConsumed(true) }, [sameStartup, exactCurrent])
+  useEffect(() => { if (sameStartup && exactCurrent) setStartupConsumed(startupPreview) }, [sameStartup, exactCurrent, startupPreview])
   const untouchedStartup = state.doc === startupOwner.current.document && state.page === startupOwner.current.pageId &&
     editor.sessionGeneration === startupOwner.current.session
-  const showStartup = !!startupPreview && !startupConsumed &&
+  const showStartup = !!startupPreview && startupConsumed !== startupPreview &&
     (loading && untouchedStartup || sameStartup && startupDocument.current?.document === state.doc &&
       startupDocument.current.session === editor.sessionGeneration && startupDocument.current.preview === startupPreview)
   useEffect(() => {
@@ -1213,9 +1214,13 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   }, [figmaPrototype, sketchInteraction, state.doc, state.page, entries])
   const gridFrameId = state.selection.length === 1 && state.doc.nodes[state.selection[0]]?.kind === 'frame' &&
     state.doc.nodes[state.selection[0]].layout?.mode === 'grid' ? state.selection[0] : undefined
-  // This publication also changes when the picking/font geometry epoch changes.
-  const solvedGridRectangles = useMemo(() => gridFrameId ? gridOverlayRectangles(state.doc, gridFrameId) : [],
-    [state.doc, gridFrameId, currentScene])
+  const solvedGrid = useMemo(() => gridFrameId ? gridOverlayPlan(state.doc, gridFrameId) : undefined,
+    [state.doc, gridFrameId])
+  const solvedGridRectangles = useMemo(() => {
+    const { x, y, zoom } = displayView
+    return gridOverlayCells(solvedGrid, { x: (-x - 1) / zoom, y: (-y - 1) / zoom,
+      width: (size.width + 2) / zoom, height: (size.height + 2) / zoom })
+  }, [solvedGrid, displayView.x, displayView.y, displayView.zoom, size.width, size.height])
   const interactionScene = useMemo(() => snapshots.borrowCurrentScene(state.doc, state.page, editor.sessionGeneration),
     [snapshots, currentScene, state.doc, state.page, editor, editor.sessionGeneration, geometryReady])
   useLayoutEffect(() => editor.bindPublishedScene(interactionScene), [editor, interactionScene])
@@ -1368,10 +1373,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   const selection = useMemo(() => new Set(state.selection), [state.selection])
   const selectionFeedback = useMemo(() => canvasLayerFeedback(state.doc, state.page, state.selection, editor.parentMap(state.doc)),
     [editor, state.doc, state.version, state.page, state.selection])
-  const selected = useMemo(() => {
-    const ids = new Set(selectionFeedback.ids)
-    return entries.filter(e => ids.has(e.id))
-  }, [entries, selectionFeedback])
+  const selected = useMemo(() => currentScene.selected(selectionFeedback.ids), [currentScene, selectionFeedback.ids])
   const looseSelectionBox = useMemo(() => unionBounds(selected.map(e => e.bounds)), [selected])
   const zoom = displayView.zoom
   const resizeNode = selected.length === 1 ? state.doc.nodes[selected[0].id] : null
@@ -4699,7 +4701,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
             hover !== measurementTarget &&
             !drag.current &&
             (() => {
-              const e = entries.find((v) => v.id === hover)
+              const e = currentScene.entry(hover)
               if (!e || !state.doc.nodes[hover]) return null
               const points = selectionMemberCorners(state.doc, hover, e.matrix)
               if (!points) return null

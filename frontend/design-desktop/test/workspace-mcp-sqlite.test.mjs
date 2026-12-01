@@ -10,6 +10,46 @@ import { WorkspaceAutomationHost } from '../src/workspace-automation.mjs'
 import { OperationBackend } from '../../design-mcp/src/operation-backend.mjs'
 import { DesignMcpServer } from '../../design-mcp/src/server.mjs'
 
+test('native workspace confirms warm heads and commits exact, idempotent edit deltas', { skip: !process.env.FUTUREOX_BACKEND_TEST_BINARY }, async t => {
+  const directory = await mkdtemp(path.join(await realpath(tmpdir()), 'futureox-workspace-delta-'))
+  const options = { workspaceDb: path.join(directory, 'workspace.sqlite3'), catalogDb: path.join(directory, 'catalog.sqlite3') }
+  const openSidecar = () => new Sidecar(process.env.FUTUREOX_BACKEND_TEST_BINARY, path.join(directory, 'recovery'), options)
+  let sidecar = openSidecar()
+  t.after(async () => { await sidecar.stop(); await rm(directory, { recursive: true, force: true }) })
+  const { cases } = JSON.parse(await readFile(new URL('../../../testing/fixtures/design/precision-corpus.json', import.meta.url), 'utf8'))
+  const document = structuredClone(cases[0].document)
+  document.id = randomUUID()
+  document.futureTestField = { text: '未展开雪', nullable: null }
+  const id = document.id, node = Object.keys(document.nodes)[0]
+  const old = await sidecar.request('workspace.commit', { document, expectedRevision: null, mutationId: randomUUID() })
+  const known = { id, revision: old.revision, hash: old.hash }
+  const warm = await sidecar.request('workspace.openCurrent', known)
+  assert.equal(warm.document, undefined)
+  assert.equal(warm.documentJson, undefined)
+  assert.equal(warm.hash, old.hash)
+
+  const transform = [1, 0, 0, 1, 200.125, 91.375]
+  const patch = { id, expectedRevision: 1, mutationId: randomUUID(), delta: { name: 'Delta saved', nodes: { [node]: { transform } } } }
+  const saved = await sidecar.request('workspace.commitDelta', patch)
+  assert.equal(saved.revision, 2)
+  const bytes = { ...document, name: 'Delta saved', nodes: { ...document.nodes, [node]: { ...document.nodes[node], transform } } }
+  const current = await sidecar.request('workspace.openCurrent', known)
+  assert.equal(current.revision, 2)
+  assert.deepEqual(current.document ?? JSON.parse(current.documentJson), bytes)
+  await assert.rejects(sidecar.request('workspace.commitDelta', { ...patch, mutationId: randomUUID() }),
+    error => error.code === 'WORKSPACE_CONFLICT')
+  await assert.rejects(sidecar.request('workspace.commitDelta', { ...patch, delta: { ...patch.delta, name: 'Different retry' } }),
+    error => error.code === 'WORKSPACE_MUTATION_CONFLICT')
+
+  await sidecar.stop()
+  sidecar = openSidecar()
+  assert.deepEqual(await sidecar.request('workspace.commitDelta', patch), saved)
+  const reopened = await sidecar.request('workspace.open', { id })
+  assert.deepEqual(reopened.document ?? JSON.parse(reopened.documentJson), bytes)
+  const revisions = await sidecar.request('workspace.revisions', { id })
+  assert.equal(revisions.revisions.length, 2)
+})
+
 // This test uses real MCP JSON-RPC byte streams, the production native capability
 // facade, the production stdio Sidecar, and actual SQLite. The editor adapter is
 // deterministic; actual Editor/DesktopSession guards are tested in the client.

@@ -20,8 +20,8 @@ const observed = vi.hoisted(() => ({
 }))
 vi.mock('./grid-overlay',async original=>{
   const actual=await original<typeof import('./grid-overlay')>()
-  return {...actual,gridOverlayRectangles:(...args:Parameters<typeof actual.gridOverlayRectangles>)=>{
-    observed.gridQueries++;return actual.gridOverlayRectangles(...args)
+  return {...actual,gridOverlayPlan:(...args:Parameters<typeof actual.gridOverlayPlan>)=>{
+    observed.gridQueries++;return actual.gridOverlayPlan(...args)
   }}
 })
 vi.mock('./geometry', async original => {

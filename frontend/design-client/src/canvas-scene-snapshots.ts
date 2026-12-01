@@ -37,21 +37,58 @@ function rootOverview(entries: readonly SceneEntry[]): Bounds {
 class CanvasSceneSnapshot {
   private spatialIndex?: SpatialIndex
   private rootBounds?: Bounds
-  private readonly sceneEntries: SceneEntry[]
-  private readonly rootForId = new Map<string,string>()
-  private readonly islands = new Map<string,SceneEntry[]>()
+  private sceneEntries?: SceneEntry[]
+  private readonly rootForId: ReadonlyMap<string, string>
+  private readonly ranks: ReadonlyMap<string, number>
+  private readonly islands: Map<string, Map<string, SceneEntry>>
   constructor(readonly key: SnapshotKey, previous?: CanvasSceneSnapshot) {
     const incremental = previous && previous.key.pageId===key.pageId && previous.key.pages===key.pages &&
       previous.key.fonts===key.fonts && previous.key.geometryEpoch===key.geometryEpoch
         ? this.changedRoots(previous) : undefined
+    const group = (entries: Iterable<SceneEntry>) => {
+      const islands = new Map<string, Map<string, SceneEntry>>()
+      for (const entry of entries) {
+        const root = entry.ancestors[0] || entry.id
+        let island = islands.get(root)
+        if (!island) islands.set(root, island = new Map())
+        island.set(entry.id, entry)
+      }
+      return islands
+    }
     if (incremental && previous) {
-      const rebuilt = scene(key.document,key.pageId,incremental), islands = new Map<string,SceneEntry[]>()
-      for(const entry of rebuilt){const root=entry.ancestors[0]||entry.id;const list=islands.get(root)||[];list.push(entry);islands.set(root,list)}
-      this.sceneEntries = key.document.pages.find(p=>p.id===key.pageId)!.children.flatMap(root =>
-        incremental.has(root) ? islands.get(root)||[] : previous.islands.get(root)||[])
-      if(previous.spatialIndex)this.spatialIndex=new SpatialIndex(this.sceneEntries,previous.spatialIndex)
-    } else this.sceneEntries = scene(key.document, key.pageId)
-    for(const entry of this.sceneEntries){const root=entry.ancestors[0]||entry.id;this.rootForId.set(entry.id,root);const list=this.islands.get(root)||[];list.push(entry);this.islands.set(root,list)}
+      this.islands = new Map(previous.islands)
+      const rebuilt = group(incremental.size ? scene(key.document, key.pageId, incremental) : [])
+      const removed: SceneEntry[] = [], added: SceneEntry[] = []
+      let stableRanks = true
+      for (const root of incremental) {
+        const before = [...(previous.islands.get(root)?.values() || [])]
+        const next = rebuilt.get(root)
+        const after = [...(next?.values() || [])]
+        if (before.length !== after.length || before.some((e, i) => e.id !== after[i].id)) stableRanks = false
+        for (const entry of before) removed.push(entry)
+        for (const entry of after) added.push(entry)
+        if (next) this.islands.set(root, next)
+        else this.islands.delete(root)
+      }
+      if (stableRanks) {
+        this.rootForId = previous.rootForId
+        this.ranks = previous.ranks
+        if (!incremental.size) {
+          this.sceneEntries = previous.sceneEntries
+          this.spatialIndex = previous.spatialIndex
+          this.rootBounds = previous.rootBounds
+        } else if (previous.spatialIndex) {
+          this.spatialIndex = new SpatialIndex(this.entries, previous.spatialIndex, { removed, added })
+        }
+        return
+      }
+      if (previous.spatialIndex) this.spatialIndex = new SpatialIndex(this.entries, previous.spatialIndex)
+    } else {
+      this.sceneEntries = scene(key.document, key.pageId)
+      this.islands = group(this.sceneEntries)
+    }
+    this.rootForId = new Map(this.entries.map(e => [e.id, e.ancestors[0] || e.id]))
+    this.ranks = new Map(this.entries.map((e, index) => [e.id, index]))
   }
   private changedRoots(previous:CanvasSceneSnapshot):Set<string>|undefined {
     const before=previous.key.document, after=this.key.document
@@ -66,8 +103,21 @@ class CanvasSceneSnapshot {
     }
     return roots
   }
-  get entries(): readonly SceneEntry[] { return this.sceneEntries }
-  get index() { return this.spatialIndex ??= new SpatialIndex(this.sceneEntries) }
+  get entries(): SceneEntry[] {
+    return this.sceneEntries ??= (this.key.document.pages.find(p => p.id === this.key.pageId)?.children || [])
+      .flatMap(root => [...(this.islands.get(root)?.values() || [])])
+  }
+  entry(id: string) {
+    const root = this.rootForId.get(id)
+    return root === undefined ? undefined : this.islands.get(root)?.get(id)
+  }
+  selected(ids: readonly string[]) {
+    return [...new Set(ids)].flatMap(id => {
+      const entry = this.entry(id)
+      return entry ? [entry] : []
+    }).sort((a, b) => this.ranks.get(a.id)! - this.ranks.get(b.id)!)
+  }
+  get index() { return this.spatialIndex ??= new SpatialIndex(this.entries) }
   get overview() { return this.rootBounds ??= rootOverview(this.entries) }
 }
 

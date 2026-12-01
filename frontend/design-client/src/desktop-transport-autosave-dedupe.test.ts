@@ -4,6 +4,7 @@ import { AUTOSAVE_IDLE_MS } from './buffered-autosave'
 import { Editor } from './engine'
 import { blank, node, type DesignDocument } from './model'
 import { DesktopSession, type LeaveDecision } from './desktop-session'
+import { prepareDocument } from './prepared-document'
 import {
   ResidentDocumentEncoder,
   hasMaterializedDocumentJson,
@@ -139,6 +140,73 @@ function createWorkspaceHarness() {
 }
 
 describe('workspace open double-read elimination', () => {
+  test('a matching native head reuses the admitted document across new editor sessions', async () => {
+    const h = createWorkspaceHarness()
+    const alpha = h.rows.get(h.alpha.id)!
+    alpha.hash = 'a'.repeat(64)
+    alpha.documentJson = JSON.stringify(prepareDocument(h.alpha).snapshot())
+    const openCurrent = h.store.openCurrent = vi.fn(async ({ id, revision, hash }) => {
+      const row = h.rows.get(id)!
+      if (row.revision !== revision || row.hash !== hash) return { ...ok, ...row }
+      const { documentJson: _, ...head } = row
+      return { ...ok, ...head }
+    })
+    await h.session.start()
+    expect(await h.session.openWorkspace(h.alpha.id)).toBe(true)
+    const admitted = h.editor.state.doc, oldSession = h.editor.sessionGeneration
+    expect(await h.session.openWorkspace(h.beta.id)).toBe(true)
+    vi.mocked(h.store.open).mockClear()
+    expect(await h.session.openWorkspace(h.alpha.id)).toBe(true)
+    expect(openCurrent).toHaveBeenCalledWith({ id: h.alpha.id, revision: 1, hash: 'a'.repeat(64) })
+    expect(h.store.open).not.toHaveBeenCalled()
+    expect(h.editor.state.doc).toBe(admitted)
+    expect(h.editor.sessionGeneration).toBeGreaterThan(oldSession)
+
+    const commitDelta = h.store.commitDelta = vi.fn(async ({ expectedRevision, delta }) => {
+      const name = delta.name!
+      const documentJson = JSON.stringify({ ...JSON.parse(alpha.documentJson), name })
+      const saved = { ...alpha, name, documentJson, revision: expectedRevision + 1 }
+      h.rows.set(alpha.id, saved)
+      return { ...ok, ...saved }
+    })
+    h.editor.change('Rename revisited document', d => { d.name = 'Renamed on revisit' })
+    expect(await h.session.save()).toBe(true)
+    expect(commitDelta).toHaveBeenCalledWith(expect.objectContaining({ id: alpha.id, expectedRevision: 1,
+      delta: { name: 'Renamed on revisit', nodes: {} } }))
+
+    await h.session.openWorkspace(h.beta.id)
+    h.rows.set(h.alpha.id, { ...h.rows.get(h.alpha.id)!, revision: 3, hash: 'b'.repeat(64),
+      name: 'Updated on disk', documentJson: JSON.stringify({ ...h.alpha, name: 'Updated on disk' }) })
+    expect(await h.session.openWorkspace(h.alpha.id)).toBe(true)
+    expect(h.editor.state.doc).not.toBe(admitted)
+    expect(h.editor.state.doc.name).toBe('Updated on disk')
+  })
+
+  test('a saved transform retries its identical delta after a lost reply without full encoding', async () => {
+    const h = createWorkspaceHarness()
+    await h.session.start()
+    await h.session.openWorkspace(h.alpha.id)
+    // This acknowledged full save is the exact durable delta base.
+    expect(await h.session.save()).toBe(true)
+    const commits = h.deflateCommits.length + h.jsonCommits.length
+    const commitDelta = h.store.commitDelta = vi.fn(async ({ id, expectedRevision, delta }) => {
+      const row = h.rows.get(id)!
+      if (row.revision === expectedRevision + 1) return { ...ok, ...row }
+      const saved: DesignDocument = JSON.parse(row.documentJson)
+      Object.assign(saved.nodes[h.shape.id], delta.nodes[h.shape.id])
+      h.rows.set(id, { ...row, revision: expectedRevision + 1, documentJson: JSON.stringify(saved) })
+      return { status: 'error' as const, code: 'RESPONSE_LOST', message: 'test lost reply' }
+    })
+    h.editor.change('Move committed node', d => { d.nodes[h.shape.id].transform[4] = 512 })
+    expect(await h.session.save()).toBe(false)
+    expect(h.session.dirty).toBe(true)
+    expect(await h.session.save()).toBe(true)
+    expect(commitDelta).toHaveBeenCalledTimes(2)
+    expect(commitDelta.mock.calls[0][0]).toEqual(commitDelta.mock.calls[1][0])
+    expect(commitDelta.mock.calls[0][0].delta.nodes[h.shape.id].transform?.[4]).toBe(512)
+    expect(h.deflateCommits.length + h.jsonCommits.length).toBe(commits)
+    expect(h.session.dirty).toBe(false)
+  })
   test('started clean blank and clean tab switches read SQLite only once per open', async () => {
     const h = createWorkspaceHarness()
     await h.session.start()
