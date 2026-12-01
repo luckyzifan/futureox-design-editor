@@ -1,14 +1,16 @@
 // Production Canvas handlers + real Editor/WASM, with deterministic React-hook
 // and host boundaries. No browser, renderer, GPU, or pixel-quality claim.
 import React from 'react'
-import { appendFileSync } from 'node:fs'
+import { appendFileSync, readFileSync } from 'node:fs'
 import { afterEach, expect, test, vi } from 'vitest'
 import { Canvas } from './Canvas'
 import { Editor } from './engine'
+import { importFig } from './import-fig'
+import * as selectionWorkflows from './canvas-selection-workflows'
 import { KernelSurface } from './kernel/Surface'
 import { initializePicking } from './kernel/picking'
 import { blank, node } from './model'
-import { allParents, worldMatrix, multiply, inverse, boxPoints, apply, scene, translate } from './geometry'
+import { allParents, worldMatrix, multiply, inverse, boxPoints, apply, scene, translate, intersects } from './geometry'
 import { resizeInBasis } from './canvas-view'
 import { resizedNode } from './selection-properties'
 import * as smartGuides from './canvas-smart-guides'
@@ -110,6 +112,58 @@ function report(name: string, data: Record<string, unknown>) {
   console.info('CANVAS_SELECTION_CPU_METRIC', JSON.stringify(row))
   if (process.env.CANVAS_SELECTION_CPU_METRICS) appendFileSync(process.env.CANVAS_SELECTION_CPU_METRICS, JSON.stringify(row) + '\n')
 }
+
+test('marquee samples reuse the live editor hierarchy', async () => {
+  const fig = process.env.CANVAS_MARQUEE_FIG
+  const editor = fig ? new Editor(blank()) : fixture(300).editor
+  if (fig) {
+    cleanups.push(() => editor.dispose())
+    expect(editor.load(importFig(readFileSync(fig)).document)).toBe(true)
+  }
+  editor.clearSelection()
+  const { doc, page } = editor.state
+  const entries = scene(doc, page)
+  const roots = entries.filter(entry => entry.depth === 0 && !entry.locked)
+  const target = roots.reduce((leftmost, entry) => entry.bounds.x < leftmost.bounds.x ? entry : leftmost)
+  const left = entries.reduce((min, entry) => Math.min(min, (entry.hitBounds ?? entry.bounds).x), target.bounds.x)
+  const zoom = Math.min(1, 700 / Math.max(1, target.bounds.x - left))
+  const view = { x: 64 - left * zoom, y: 64 - target.bounds.y * zoom, zoom }
+  editor.set({ view })
+  const c = await canvas(editor)
+  const query = vi.spyOn(selectionWorkflows, 'canvasMarqueeSelection')
+  c.tree.props.onPointerDown(c.event(32, 32))
+  const edge = 64 + (target.bounds.x - left) * zoom
+  scans.explicit = 0
+  const samples: number[] = []
+  for (let step = 0; step < 40; step++) {
+    const event = c.event(edge + 4 + step, 68 + step)
+    const start = performance.now()
+    c.tree.props.onPointerMove(event)
+    c.flush()
+    if (step >= 8) samples.push(performance.now() - start)
+  }
+  const moveScans = scans.explicit
+  expect(query).toHaveBeenCalledTimes(40)
+  c.tree.props.onPointerUp(c.event(edge + 48, 112))
+  const releaseScans = scans.explicit - moveScans
+  expect(query.mock.calls.length).toBeGreaterThan(40)
+  for (const [i, args] of query.mock.calls.entries()) {
+    // Sweep every visible unlocked page root in paint order, independently of
+    // both the spatial query and the editor's parent map.
+    const expected = roots.filter(entry => intersects(entry.bounds, args[4])).map(entry => entry.id)
+    expect(query.mock.results[i].value).toEqual(expected)
+  }
+  expect(editor.state.selection).toContain(target.id)
+  expect(editor.state.selection).toEqual(query.mock.results.at(-1)!.value)
+  expect(editor.state.doc).toBe(doc)
+  expect(editor.canUndo).toBe(false)
+  samples.sort((a, b) => a - b)
+  report('marquee', { nodes: Object.keys(doc.nodes).length, pageEntries: entries.length, samples: samples.length,
+    selectedRootIndices: editor.state.selection.map(id => roots.findIndex(entry => entry.id === id)),
+    medianMs: (samples[15] + samples[16]) / 2, p95Ms: samples[30], moveScans, releaseScans })
+  expect(moveScans).toBe(0)
+  expect(releaseScans).toBe(0)
+})
 
 test.each([300, 3000])('resize %i nested selected nodes shares topology and consumes the release sample', async size => {
   const { editor, ids, locked } = fixture(size), c = await canvas(editor)
