@@ -123,3 +123,88 @@ fn offset_outer_shadow_viewport_matches_the_same_full_frame_pixels() {
     assert_eq!(ledger.budget_rejections, 0);
     assert!(ledger.scene_peak_bytes <= full_engine.compositing_ledger().scene_peak_bytes);
 }
+
+#[test]
+fn single_shadow_cropped_viewports_are_exact_subrects_across_profiles_radii_zoom_and_spread() {
+    let base_case = shadow_case();
+    let variants = [
+        // Non-8 device radius on figma profile (previously had read = 0!).
+        ("figma-r6-offset", "figma", 1.0, false, 6.0, 0.0, 5.0, 7.0),
+        // 2× zoom on radius-4 outer shadow (device radius = 16 != 8).
+        ("figma-r4-2x", "figma", 2.0, false, 4.0, 0.0, 0.0, 4.0),
+        // figmaSoftware profile (previously skipped uses_figma_shadow_output_grid).
+        ("software-r4", "figmaSoftware", 1.0, false, 4.0, 0.0, 0.0, 4.0),
+        // Nonzero positive spread + offset on cropped viewport.
+        ("figma-r4-spread3", "figma", 1.0, false, 4.0, 3.0, 3.0, 5.0),
+        // Inner shadow with nonzero offset on cropped viewport.
+        ("figma-inner-r4", "figma", 1.0, true, 4.0, 0.0, 3.0, 5.0),
+    ];
+
+    for (label, profile, zoom, inner, radius, spread, dx, dy) in variants {
+        let mut doc = base_case["document"].clone();
+        doc["nodes"]["a"]["effects"] = json!([{
+            "kind": if inner { "inner-shadow" } else { "shadow" },
+            "radius": radius,
+            "spread": spread,
+            "x": dx,
+            "y": dy,
+            "color": "#000000",
+            "opacity": 0.25
+        }]);
+        let doc_str = doc.to_string();
+        let full_w = (128.0 * zoom) as u32;
+        let full_h = (128.0 * zoom) as u32;
+        let full_opts: RenderOptions = serde_json::from_value(json!({
+            "pageId": "p",
+            "width": full_w,
+            "height": full_h,
+            "view": { "x": 0.0, "y": 0.0, "zoom": zoom },
+            "transparent": false,
+            "rasterProfile": profile
+        }))
+        .unwrap();
+        let mut full_engine = Engine::new();
+        full_engine.load_document(&doc_str).unwrap();
+        let full = full_engine.render(&full_opts).unwrap();
+
+        // Crop directly across the upper/left shadow penumbra and offset read window.
+        let crop_doc_x = 19u32;
+        let crop_doc_y = 31u32;
+        let crop_doc_w = 90u32;
+        let crop_doc_h = 61u32;
+        let px_x = (f64::from(crop_doc_x) * zoom) as u32;
+        let px_y = (f64::from(crop_doc_y) * zoom) as u32;
+        let px_w = (f64::from(crop_doc_w) * zoom) as u32;
+        let px_h = (f64::from(crop_doc_h) * zoom) as u32;
+
+        let crop_opts: RenderOptions = serde_json::from_value(json!({
+            "pageId": "p",
+            "width": px_w,
+            "height": px_h,
+            "view": {
+                "x": -f64::from(px_x),
+                "y": -f64::from(px_y),
+                "zoom": zoom
+            },
+            "transparent": false,
+            "rasterProfile": profile
+        }))
+        .unwrap();
+        let mut crop_engine = Engine::new();
+        crop_engine.load_document(&doc_str).unwrap();
+        let actual = crop_engine.render(&crop_opts).unwrap();
+
+        let expected = (px_y..px_y + px_h)
+            .flat_map(|row| {
+                let start = ((row * full_w + px_x) * 4) as usize;
+                full[start..start + (px_w * 4) as usize].iter().copied()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(gap(&actual, &expected), (0, 0), "{label} crop diverged from full render");
+        assert!(
+            crop_engine.compositing_ledger().scene_peak_bytes
+                <= full_engine.compositing_ledger().scene_peak_bytes,
+            "{label} crop exceeded full scene peak bytes"
+        );
+    }
+}

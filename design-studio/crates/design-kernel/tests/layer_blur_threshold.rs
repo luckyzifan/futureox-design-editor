@@ -162,25 +162,25 @@ fn issue_282_frozen_layer_blur_references_do_not_regress() {
         (
             "frontend/design-client/public/fidelity/blur-threshold-2026-10-08/cases.json",
             "BlurThreshold-0p249-4x",
-            645,
+            529,
             1,
         ),
         (
             "frontend/design-client/public/fidelity/blur-threshold-2026-10-08/cases.json",
             "BlurThreshold-0p25-4x",
-            865,
+            749,
             1,
         ),
         (
             "frontend/design-client/public/fidelity/blur-threshold-2026-10-08/cases.json",
             "BlurThreshold-0p5-4x",
-            635,
+            413,
             1,
         ),
         (
             "frontend/design-client/public/fidelity/browser-2026-10-07/cases.json",
             "layer-blur",
-            1665,
+            864,
             1,
         ),
         (
@@ -210,25 +210,25 @@ fn issue_282_frozen_layer_blur_references_do_not_regress() {
         (
             "frontend/design-client/public/fidelity/combined-2026-10-08/cases.json",
             "BlurQA-2p5",
-            141,
-            2,
+            134,
+            1,
         ),
         (
             "frontend/design-client/public/fidelity/combined-2026-10-08/cases.json",
             "BlurQA-4",
-            152,
+            138,
             1,
         ),
         (
             "frontend/design-client/public/fidelity/combined-2026-10-08/cases.json",
             "BlurQA-8",
-            361,
-            2,
+            329,
+            1,
         ),
         (
             "frontend/design-client/public/fidelity/combined-2026-10-08/cases.json",
             "BlurQA-16",
-            1079,
+            668,
             1,
         ),
     ];
@@ -587,7 +587,7 @@ fn root_blur_references_do_not_grow() {
                 "fills": [{"kind": "solid", "color": "#4477dd", "opacity": 1}]}
         }
     });
-    assert_eq!(root_gap(group_blur, "group-blur.png"), (2423, 2));
+    assert_eq!(root_gap(group_blur, "group-blur.png"), (1659, 2));
 
     let pass = json!({
         "schemaVersion": 4, "id": "pt", "name": "pt",
@@ -631,5 +631,32 @@ fn root_blur_references_do_not_grow() {
                 "color": "#172033", "opacity": 0.25}]
         });
     }
-    assert_eq!(root_gap(radii, "blur-radii.png"), (11238, 2));
+    assert_eq!(root_gap(radii, "blur-radii.png"), (2862, 2));
+}
+
+#[test]
+fn chromatic_and_black_layer_blur_interiors_match_folded_q19_dither() {
+    // Verify that opaque chromatic (#4477dd) and pure black (#000000) uniform
+    // layer-blur interiors apply folded Q19 dither (|v + noise|, clamped to 1)
+    // with opaque alpha 255, matching the frozen browser layer-blur interior.
+    let case = load_case(
+        "frontend/design-client/public/fidelity/browser-2026-10-07/cases.json",
+        "layer-blur",
+    );
+    let reference = image::open(
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../frontend/design-client/public/fidelity/browser-2026-10-07/layer-blur.png"),
+    )
+    .unwrap()
+    .into_rgba8();
+    let actual = render_figma(case["document"].clone(), 128, 128, 1., false);
+    for y in 40..72 {
+        for x in 40..88 {
+            assert_eq!(
+                pixel(&actual, 128, x, y),
+                pixel(reference.as_raw(), 128, x, y),
+                "layer-blur chromatic interior mismatch at ({x}, {y})"
+            );
+        }
+    }
 }
