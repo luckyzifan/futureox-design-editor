@@ -730,6 +730,13 @@ struct ExactViewportKey {
     transparent: bool,
     grid: bool,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TiledAssembly {
+    Exact,
+    Preview,
+    BudgetFallback,
+}
 struct ExactViewport {
     key: ExactViewportKey,
     bytes: Vec<u8>,
@@ -826,6 +833,7 @@ pub struct Engine {
     /// Recent exact analytic viewports. A repeat or a reversal copies them
     /// while the shared byte budget admits the frame.
     exact_viewports: Vec<ExactViewport>,
+    analytic_backdrop_page: Option<(u64, String, bool)>,
     /// Reused analytic pixels in front of one rigid pose. Workers clone the
     /// entries. Settled cuts are shared so a later tile can restore pixels
     /// captured while the previous frame was painted.
@@ -888,6 +896,7 @@ impl Engine {
             render_index: None,
             tiled: None,
             exact_viewports: Vec::new(),
+            analytic_backdrop_page: None,
             pose_prefix: None,
             settled_cuts: Arc::new(Mutex::new(SettledCuts::default())),
             false_half_fixes: Vec::new(),
@@ -2353,7 +2362,7 @@ if retain_translated_roots {
             }
         }
         if self.integer_bucket_residency(options) {
-            match self.render_tiled_frame(options, None) {
+            match self.assemble_tiled_frame(options, None, TiledAssembly::BudgetFallback) {
                 Ok(frame) => return Ok(frame.rgba),
                 // The tiled route must admit the support of complete world
                 // tiles. The existing viewport renderer can still paint a
@@ -2367,6 +2376,40 @@ if retain_translated_roots {
     fn recall_exact_viewport(&self, options: &RenderOptions) -> Option<Vec<u8>> {
         let key = ExactViewportKey::from_options(self.content_revision(), options)?;
         self.exact_viewports.iter().rev().find(|frame| frame.key == key).map(|frame| frame.bytes.clone())
+    }
+
+    fn analytic_backdrop_requires_viewport(&mut self, options: &RenderOptions) -> Result<bool, String> {
+        if options.raster_profile != crate::fidelity::RasterProfile::Analytic
+            || options.interactive_effects || options.checkerboard || self.display_degrade
+            || options.animation.is_some() || self.color_settings().is_some()
+        {
+            return Ok(false);
+        }
+        self.prepare_frame(options)?;
+        self.resolve_layout()?;
+        if let Some((revision, page, backdrop)) = &self.analytic_backdrop_page
+            && *revision == self.geo_revision && page == &options.page_id
+        {
+            return Ok(*backdrop);
+        }
+        let doc = self.doc.as_ref().ok_or("Load a document before rendering")?;
+        let page = doc.pages.iter().find(|page| page.id == options.page_id).ok_or("Page not found")?;
+        let mut pending: Vec<_> = page.children.iter().map(String::as_str).collect();
+        let mut backdrop = false;
+        while let Some(id) = pending.pop() {
+            crate::render_cancellation::checkpoint()?;
+            let node = &doc.nodes[id];
+            if !node.visible || node.opacity <= 0. {
+                continue;
+            }
+            if node.backdrop_effect().is_some() {
+                backdrop = true;
+                break;
+            }
+            pending.extend(node.render_children().iter().map(String::as_str));
+        }
+        self.analytic_backdrop_page = Some((self.geo_revision, options.page_id.clone(), backdrop));
+        Ok(backdrop)
     }
     fn remember_exact_viewport(
         &mut self,
@@ -2516,6 +2559,11 @@ if retain_translated_roots {
         let Some((index, dx, dy, _)) = best else {
             return Ok(None);
         };
+        // A backdrop can read from a different domain at the new view's
+        // edge, including within the overlapping part of the old image.
+        if self.analytic_backdrop_requires_viewport(options)? {
+            return Ok(None);
+        }
         let Some(halo) = self.pan_repaint_halo(options.view.zoom) else {
             return Ok(None);
         };
@@ -3804,15 +3852,15 @@ impl Engine {
         }
     }
 
-    /// One settled device frame. Aligned cameras reuse tiled residency.
-    /// A camera between bucket scales still rasterises on its requested
-    /// lattice, and it also commits that bucket's tiles so the mip survives.
+    /// One settled device frame. Aligned cameras reuse tiled residency when
+    /// world tiles can supply the exact viewport. Analytic backdrop reads
+    /// can depend on the viewport boundary and use viewport residency.
     pub fn render_tiled_frame(
         &mut self,
         options: &RenderOptions,
         damage: Option<&[crate::render_instruction::WorldRect]>,
     ) -> Result<crate::tiled_renderer::AssembledFrame, String> {
-        self.assemble_tiled_frame(options, damage, false)
+        self.assemble_tiled_frame(options, damage, TiledAssembly::Exact)
     }
 
     /// An explicitly approximate preview may resample or shift bucket pixels.
@@ -3822,14 +3870,14 @@ impl Engine {
         options: &RenderOptions,
         damage: Option<&[crate::render_instruction::WorldRect]>,
     ) -> Result<crate::tiled_renderer::AssembledFrame, String> {
-        self.assemble_tiled_frame(options, damage, true)
+        self.assemble_tiled_frame(options, damage, TiledAssembly::Preview)
     }
 
     fn assemble_tiled_frame(
         &mut self,
         options: &RenderOptions,
         damage: Option<&[crate::render_instruction::WorldRect]>,
-        allow_bucket_preview: bool,
+        assembly: TiledAssembly,
     ) -> Result<crate::tiled_renderer::AssembledFrame, String> {
         use crate::tiled_renderer::{AssembledFrame, UpdateStatus, level_index_for_scale};
         // Core update only — no payload byte concatenation, the composition
@@ -3841,14 +3889,37 @@ impl Engine {
         let level_index = level_index_for_scale(instruction.level_scale);
         let off_bucket = options.view.zoom != instruction.level_scale;
         let fractional_phase = options.view.x.fract() != 0. || options.view.y.fract() != 0.;
-        if !allow_bucket_preview && (off_bucket || fractional_phase) {
+        let backdrop_viewport = assembly == TiledAssembly::Exact
+            && self.analytic_backdrop_requires_viewport(options)?;
+        if assembly != TiledAssembly::Preview && (backdrop_viewport || off_bucket || fractional_phase) {
             // The returned pixels stay on the requested lattice. Paint that
             // frame before the bucket update so tile workers cannot change
             // the samples this camera certifies. An off-bucket zoom used to
             // stop after the exact frame, so the new mip never received tiles
             // and the previous level was not recorded.
-            let rgba = self.render_unretained(options)?;
-            let (status, previous_level, telemetry) = if off_bucket {
+            let rgba = if backdrop_viewport {
+                // These readers depend on the viewport boundary. Revisit
+                // exactly this camera without reassembling world-tile pixels.
+                crate::render_cancellation::checkpoint()?;
+                if damage.is_none()
+                    && let Some(bytes) = self.recall_exact_viewport(options)
+                {
+                    crate::render_cancellation::checkpoint()?;
+                    bytes
+                } else {
+                    let bytes = self.render_unretained(options)?;
+                    crate::render_cancellation::checkpoint()?;
+                    if damage.is_some() {
+                        self.exact_viewports.retain(|frame| frame.key.page != options.page_id);
+                    } else {
+                        self.remember_exact_viewport(options, &bytes)?;
+                    }
+                    bytes
+                }
+            } else {
+                self.render_unretained(options)?
+            };
+            let (status, previous_level, telemetry) = if off_bucket && !backdrop_viewport {
                 self.publish_settled_bucket(options, &instruction, damage)?
             } else {
                 let renderer = self.tiled_renderer();
@@ -3984,6 +4055,7 @@ impl Engine {
             render_index: self.render_index.clone(),
             tiled: None,
             exact_viewports: Vec::new(),
+            analytic_backdrop_page: None,
             pose_prefix: self.pose_prefix.clone(),
             settled_cuts: Arc::clone(&self.settled_cuts),
             false_half_fixes: Vec::new(),

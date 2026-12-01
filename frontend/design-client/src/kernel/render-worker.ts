@@ -2766,7 +2766,8 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
             let prepareViewport = tilePrepareViewport(tileViewport, renderOptions.view, requestedPrepareViewport)
             const sharedSourcePrepare=renderOptions.gpuDensePaint===true&&laneState.loadedNodeCount<=32768&&
               !!requestedPrepareViewport&&requestedPrepareViewport.w*requestedPrepareViewport.h<=8_388_608
-            const localPrepare=!sharedSourcePrepare&&localDisplayPrepareScope(laneState.loadedNodeCount,renderOptions.view.zoom,displayBackpressure)
+            const singleVisibleTile=tileViewport.length===1&&tileViewport[0].prefetch!==true
+            const localPrepare=!sharedSourcePrepare&&localDisplayPrepareScope(laneState.loadedNodeCount,renderOptions.view.zoom,displayBackpressure,singleVisibleTile)
             const prepareForTile=(tile:RasterTile)=>tileLocalPrepareViewport(tile,renderOptions.view,prepareViewport,localPrepare)
             let hits = 0, certifiedHits = 0,
               rendered = 0,

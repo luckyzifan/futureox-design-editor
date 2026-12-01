@@ -12,10 +12,15 @@ export function tileBatchPrepareViewport(visible: readonly RasterTile[], rim: re
  * requested crop must fit; a smaller stale guard would silently omit paths. */
 export function tilePrepareViewport(tiles: readonly RasterTile[], view: { x: number; y: number }, requested?: Rect): Rect | undefined {
   if (!tiles.length) return
-  const x = Math.min(...tiles.map(tile => tile.x + Math.floor(view.x)))
-  const y = Math.min(...tiles.map(tile => tile.y + Math.floor(view.y)))
-  const right = Math.max(...tiles.map(tile => tile.x + Math.floor(view.x) + tile.width))
-  const bottom = Math.max(...tiles.map(tile => tile.y + Math.floor(view.y) + tile.height))
+  const dx = Math.floor(view.x), dy = Math.floor(view.y)
+  let x = Infinity, y = Infinity, right = -Infinity, bottom = -Infinity
+  for (const tile of tiles) {
+    const left = tile.x + dx, top = tile.y + dy
+    x = Math.min(x, left)
+    y = Math.min(y, top)
+    right = Math.max(right, left + tile.width)
+    bottom = Math.max(bottom, top + tile.height)
+  }
   const union = { x, y, w: right - x, h: bottom - y }
   if (!requested) return union
   if (![requested.x, requested.y, requested.w, requested.h].every(Number.isSafeInteger) ||
@@ -29,12 +34,12 @@ export function tilePrepareViewport(tiles: readonly RasterTile[], view: { x: num
 /** A small density tile can contain thousands of world-space objects. Keep
  * the optional preparation window local for large minified display scenes.
  * A wider retained window must not change the published tile: the kernel
- * emits from this tile's own guard. Low-zoom display stays on that local
- * window (`VITE_DESIGN_LOCAL_PREPARE_SCOPE` defaults on). This changes no
- * output crop, sample phase, halo or admission limit. */
-export function localDisplayPrepareScope(nodes:number,scale:number,display:boolean) {
+ * emits from this tile's own guard. A single visible tile also has no batch
+ * across which to amortize a larger prepare window. This changes no output
+ * crop, sample phase, halo or admission limit. */
+export function localDisplayPrepareScope(nodes:number,scale:number,display:boolean,singleVisibleTile=false) {
   return import.meta.env.VITE_DESIGN_LOCAL_PREPARE_SCOPE!=='0'&&display&&nodes>=3000&&Number.isFinite(scale)&&scale>0&&
-    (scale<=.5||import.meta.env.VITE_DESIGN_LOCAL_PREPARE_SCOPE==='1')
+    (scale<=.5||singleVisibleTile||import.meta.env.VITE_DESIGN_LOCAL_PREPARE_SCOPE==='1')
 }
 export function tileLocalPrepareViewport(tile:RasterTile,view:{x:number;y:number},shared:Rect|undefined,local:boolean) {
   if(!shared||!local)return shared

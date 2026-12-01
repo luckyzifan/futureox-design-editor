@@ -131,6 +131,9 @@ pub(crate) struct CameraPrepare {
     incomplete: bool,
     retained_nodes: usize,
     incremental: bool,
+    leaf_root_segments: Option<usize>,
+    missing_leaf_roots: std::collections::BTreeSet<String>,
+    root_prepares: usize,
     /// One integer device-pixel translation of every page root since the
     /// programs currently in `programs` were compiled. Consumed by the next
     /// scene compile. `None` means those programs cannot be shifted.
@@ -140,6 +143,7 @@ impl CameraPrepare {
     fn retained_bytes(&self) -> usize {
         self.programs.bytes + self.fragments.bytes + self.zoom_bounds.as_ref().map_or(0, |map|
             map.capacity() * 144 + map.keys().map(|id| id.capacity()).sum::<usize>()) + prepared_bytes(&self.prepared)
+            + self.missing_leaf_roots.iter().map(|id| id.capacity() + 64).sum::<usize>()
     }
     pub(crate) fn paint_changed(&mut self, revision: u64, doc:&Document, ids:impl Iterator<Item=String>,
         parents:&impl crate::render_index::ParentLookup, focus_only: bool) {
@@ -149,6 +153,8 @@ impl CameraPrepare {
         if !focus_only {
             self.metadata = None;
             self.zoom_bounds = None;
+            self.leaf_root_segments = None;
+            self.missing_leaf_roots.clear();
         }
         self.fragments.invalidate_tree(doc,ids,parents); self.programs.reserve(self.fragments.bytes);
         self.incremental=true;
@@ -179,7 +185,22 @@ impl CameraPrepare {
         // scan every retained node for each pointer-move event. make_mut still
         // preserves any live snapshot reader before the targeted removals.
         let prepared = Arc::make_mut(&mut self.prepared);
-        for id in &dirty { prepared.remove(id); }
+        for id in &dirty {
+            let previous = prepared.remove(id);
+            if let Some(total) = self.leaf_root_segments {
+                if let Some(previous) = previous {
+                    self.leaf_root_segments = total.checked_sub(previous.segments);
+                    self.missing_leaf_roots.insert(id.clone());
+                } else if !self.missing_leaf_roots.contains(id) {
+                    // Invisible roots can be absent from the prepared map.
+                    // An unrecorded change needs the original root walk.
+                    self.leaf_root_segments = None;
+                }
+            }
+        }
+        if self.leaf_root_segments.is_none() {
+            self.missing_leaf_roots.clear();
+        }
         if self.device_shift.is_some() { self.programs.discard_shift_sources(); }
         self.device_shift = device_shift.filter(|(dx, dy)| *dx != 0 || *dy != 0);
         // Previous programs can certify one exact shift. They cannot satisfy
@@ -2129,6 +2150,9 @@ struct Compiler<'a> {
     analytic_foreground_tile: bool,
     curves: Vec<f32>,
     area_paths: HashMap<ProgramIdentity, AreaPath>,
+    /// First addresses in append order, built only by fragment-producing compiles.
+    fragment_programs: Vec<(u32, Arc<CachedProgram>)>,
+    fragment_rebindings: Vec<AreaPath>,
     /// Integer device translation that maps programs retained from the
     /// previous pose onto this pose's crop. Cleared for every other compile.
     device_shift: Option<(i32, i32)>,
@@ -2220,6 +2244,9 @@ impl Compiler<'_> {
                 fingerprint: Some([program.fingerprint as u32,(program.fingerprint>>32) as u32]),
             };
             self.curves.extend_from_slice(&program.data);
+            if !self.fragment_targets.is_empty() {
+                self.fragment_programs.push((area.first, program));
+            }
             self.area_paths.insert(key, area.clone());
             area
         };
@@ -2883,7 +2910,8 @@ impl Engine {
     pub fn gpu_compile_cache_stats(&self) -> serde_json::Value {
         let mut stats=self.camera_prepare.as_ref().map(|cache|serde_json::json!({"hits":cache.programs.hits,
             "builds":cache.programs.builds,"programShifts":cache.programs.shifts,"bytes":cache.programs.bytes+cache.fragments.bytes,"fragmentHits":cache.fragments.hits,"fragmentBuilds":cache.fragments.builds,"entries":cache.programs.len(),
-            "preparedNodes":cache.prepared.len(),"pathNodes":self.paths.len(),"prepareReuses":cache.reuses,"retainedNodes":cache.retained_nodes,"textPaths":self.fonts.text_path_cache_stats(),"residentStrokes":self.local_strokes.stats(),"cameraResidency":self.camera_residency.stats()}))
+            "preparedNodes":cache.prepared.len(),"pathNodes":self.paths.len(),"prepareReuses":cache.reuses,"retainedNodes":cache.retained_nodes,
+            "prepareRootVisits":cache.root_prepares,"textPaths":self.fonts.text_path_cache_stats(),"residentStrokes":self.local_strokes.stats(),"cameraResidency":self.camera_residency.stats()}))
             .unwrap_or_else(||serde_json::json!({"hits":0,"builds":0,"bytes":0,"entries":0}));
         stats["frameScene"]=self.frame_scene.stats();
         stats["worldSupportBytes"]=serde_json::json!(self.world_support.as_ref().map_or(0,|c|c.index.bytes()));
@@ -3151,8 +3179,20 @@ impl Engine {
                 let (x,y,w,h)=self.camera_prepare.as_ref().unwrap().key.3;
                 Rect::new(x,y,w,h)
             } else { prepare_guard };
-            let mut segments = 0;
-            for root in &page.children {
+            // These prepared records were visited exactly once each, with no
+            // child segments to count twice. After a failed attempt the taken
+            // certificate is gone and the next attempt walks the whole guard.
+            let frontier = if partial {
+                let cache = self.camera_prepare.as_mut().unwrap();
+                let missing = std::mem::take(&mut cache.missing_leaf_roots);
+                cache.leaf_root_segments.take().map(|segments| (segments, missing))
+            } else {
+                None
+            };
+            let mut segments = frontier.as_ref().map_or(0, |(segments, _)| *segments);
+            let mut root_prepares = 0;
+            let mut prepare_root = |root: &str| -> Result<(),String> {
+                root_prepares += 1;
                 crate::geometry_snapshot::prepare_node_geometry_indexed(
                     root,
                     camera,
@@ -3164,15 +3204,30 @@ impl Engine {
                     world_support.as_deref(),
                     None,
                 )?;
+                Ok(())
+            };
+            if let Some((_, missing)) = &frontier {
+                for root in missing { prepare_root(root)?; }
+            } else {
+                for root in &page.children { prepare_root(root)?; }
             }
+            let leaf_root_segments = (frontier.is_some()
+                || (self.source_compile_context.is_none() && page.children.iter().all(|id| {
+                    let node = &doc.nodes[id];
+                    node.children.is_empty() && !node.mask && node.effects.iter().all(|effect| !effect.visible)
+                })))
+                .then_some(segments);
             if let Some(key) = &cache_key {
                 if partial {
                     let cache = self.camera_prepare.as_mut().unwrap();
                     cache.prepared = prepared.clone(); cache.metadata = Some(metadata); cache.incomplete = false;
+                    cache.leaf_root_segments = leaf_root_segments;
+                    cache.root_prepares = root_prepares;
                 } else {
                     self.camera_prepare = Some(CameraPrepare {
                         key: key.clone(), prepared: prepared.clone(), programs: ProgramCache::default(), program_guard: None, fragments: fragments::FragmentCache::default(),
                         metadata: Some(metadata), cull_revision, zoom_bounds: None, reuses: 0, incomplete: false, retained_nodes: 0, incremental:false, device_shift: None,
+                        leaf_root_segments, missing_leaf_roots: Default::default(), root_prepares,
                     });
                 }
             }
@@ -3536,6 +3591,8 @@ impl Engine {
             stages,
             curves: scratch::take_curves(),
             area_paths: HashMap::new(),
+            fragment_programs: Vec::new(),
+            fragment_rebindings: Vec::new(),
             device_shift,
             keep_program_phase,
             fragments, fragment_targets, compiled_order:Vec::new(),

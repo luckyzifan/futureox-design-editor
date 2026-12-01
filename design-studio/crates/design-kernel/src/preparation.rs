@@ -463,7 +463,9 @@ fn render_cpu_frame(
         return Err("Invalid CPU frame damage bounds".into());
     }
     let bounded = if same_domain && next_revision { rects.as_deref() } else { None };
-    Ok((engine.render_tiled_frame(options, bounded)?.rgba, "tiled-exact-aligned"))
+    let frame = engine.render_tiled_frame(options, bounded)?;
+    let mode = if frame.exact_viewport { "exact" } else { "tiled-exact-aligned" };
+    Ok((frame.rgba, mode))
 }
 
 #[cfg(test)]

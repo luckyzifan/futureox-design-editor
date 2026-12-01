@@ -13,7 +13,7 @@ pub struct TiledHostStats {
     pub unchanged_frames: usize,
     pub tiles_rasterised: usize,
     pub tiles_cached: usize,
-    /// Full-frame fallbacks: pixel preview or an unaligned camera.
+    /// Frames presented from viewport pixels, including pixel previews.
     pub full_frames: usize,
     /// Legacy diagnostic counter. Settled host requests use their exact lattice.
     pub resampled_frames: usize,
@@ -73,7 +73,10 @@ impl TiledFrameHost {
         let assembled = engine.render_tiled_frame(options, damage)?;
         if assembled.exact_viewport {
             self.stats.full_frames += 1;
-            self.stats.full_frame_reasons.push("unaligned camera");
+            let aligned = options.view.zoom == assembled.level_scale
+                && options.view.x.fract() == 0.
+                && options.view.y.fract() == 0.;
+            self.stats.full_frame_reasons.push(if aligned { "viewport-dependent backdrop" } else { "unaligned camera" });
         }
         self.stats.raster_ms += raster_started.elapsed().as_secs_f64() * 1000.;
         match assembled.status {

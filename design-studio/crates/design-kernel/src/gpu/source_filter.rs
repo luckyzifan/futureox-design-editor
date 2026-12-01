@@ -433,6 +433,8 @@ impl Compiler<'_> {
             programs: Default::default(),
             fragments: Default::default(),
             fragment_targets: Default::default(),
+            fragment_programs: Default::default(),
+            fragment_rebindings: Default::default(),
             compiled_order: Vec::new(),
             shadow_spread_paths: BTreeMap::new(),
             nodes: BTreeMap::new(),
