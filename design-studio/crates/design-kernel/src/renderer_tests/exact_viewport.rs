@@ -150,6 +150,10 @@ fn cancelled_exact_cache_hits_keep_the_last_valid_viewport() {
     assert_eq!(engine.exact_viewports.len(), 1);
 
     for cancel_at in [1, 2] {
+        // Keep a completed render's nonzero work visible until a cache replay succeeds.
+        engine.render_unretained(&analytic(0., 32, 24)).unwrap();
+        assert!(engine.stats().allocated_layer_pixels > 0);
+        let previous_stats = serde_json::to_value(engine.stats()).unwrap();
         // The second check is after copying the already-rendered bytes.
         let count = Rc::new(Cell::new(0));
         let reply = with_probe(
@@ -165,9 +169,11 @@ fn cancelled_exact_cache_hits_keep_the_last_valid_viewport() {
         );
         assert_eq!(reply.err().as_deref(), Some("PREVIEW_CANCELLED"));
         assert_eq!(count.get(), cancel_at);
+        assert_eq!(serde_json::to_value(engine.stats()).unwrap(), previous_stats);
         assert_eq!(engine.exact_viewports.len(), 1);
         assert_eq!(engine.exact_viewports[0].bytes, expected);
         assert_eq!(engine.render(&camera).unwrap(), expected);
+        assert_eq!(engine.stats().allocated_layer_pixels, 0);
     }
 }
 
