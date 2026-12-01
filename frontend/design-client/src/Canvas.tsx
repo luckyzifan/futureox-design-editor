@@ -69,7 +69,7 @@ import { clearSketchRoundedRectangleMode, dispatchEditorCommand, fitEditorCamera
 import { commitPendingEdits, pendingOperationEpoch, registerPendingEdit, pendingEditsChanged } from './pending-edits'
 import { lockedSelectionIds } from './canvas-menu-model'
 import { modalOwnsKeyboard } from './modal-keyboard'
-import { ViewControls } from './ViewControls'
+import { MemoizedViewControls } from './ViewControls'
 import { CanvasTextEditor } from './TextEditor'
 import { createBox, localClockwiseAfter, resizeBasisIsAxisAligned, resizeInBasis, resizeSnapEnd, snapLocalClockwise, snapMove, selectionLocalBounds, vectorPointSnaps } from './canvas-view'
 import { fitBounds, isNativePinch, revealInView, screenToWorld, worldToScreen, zoomAt, zoomStep, type CanvasCamera } from './canvas-camera'
@@ -2442,12 +2442,16 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       window.removeEventListener('keyup', modifiers, true)
     }
   }, [editor,nativeSource,presentedSignal])
-  function fitView(onlySelection = false) {
+  const fitViewImpl = useRef<(onlySelection?: boolean) => void>(() => {})
+  fitViewImpl.current = (onlySelection = false) => {
     if (pencil.current || drag.current) return
     flushView()
     if(nativeSource||openingSource){editor.set({view:fitBounds((openingSource||nativeSource)!.bounds,size)});return}
     fitEditorCamera(editor, size, onlySelection, uiMode)
   }
+  const fitView = useCallback((onlySelection = false) => { fitViewImpl.current(onlySelection) }, [])
+  const interceptGuideRef = useRef<(e: React.PointerEvent) => boolean>(() => false)
+  const interceptGuide = useCallback((e: React.PointerEvent) => interceptGuideRef.current(e), [])
   function creationPointer(d: Drag, p: Point) {
     if (space.current && d.spaceAnchor && d.spacePointer)
       d.start = translateCreationAnchor(d.spaceAnchor, d.spacePointer, p)
@@ -4421,16 +4425,19 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       <div className="sr-only" role="status" aria-live="polite" aria-atomic="true" data-testid="measurement-announcement">
         <span key={announceNonce}>{measureAnnounce}</span>
       </div>
-      <CanvasGuides editor={editor} view={displayView} size={size} entries={entries} guidesHidden={hidePanChrome} onGuideMeasure={onGuideMeasure} intercept={e=>{
-        if(!showTransformHandles||e.button!==0)return false
-        const p=world(e)
-        for(const h of transformHandles){
-          if(pointInContours(p,[h.resizePoints])){start(e,'resize',h.index);return true}
-          if(state.tool!=='scale'&&pointInContours(p,[h.rotatePoints])){start(e,'rotate',h.index);return true}
-          if(segmentDistance(p,h.point,h.next)*zoom<4){start(e,'resize',h.index+4);return true}
+      <CanvasGuides editor={editor} view={displayView} size={size} entries={entries} guidesHidden={hidePanChrome} onGuideMeasure={onGuideMeasure} intercept={(() => {
+        interceptGuideRef.current = e => {
+          if(!showTransformHandles||e.button!==0)return false
+          const p=world(e)
+          for(const h of transformHandles){
+            if(pointInContours(p,[h.resizePoints])){start(e,'resize',h.index);return true}
+            if(state.tool!=='scale'&&pointInContours(p,[h.rotatePoints])){start(e,'rotate',h.index);return true}
+            if(segmentDistance(p,h.point,h.next)*zoom<4){start(e,'resize',h.index+4);return true}
+          }
+          return false
         }
-        return false
-      }}/>
+        return interceptGuide
+      })()}/>
       {openingSource&&<SourceOpeningSurface coverage={thumbnailCoverage} nativeRegions={visibleSourceNativeRegions(sourceNativeCoverage,nativeSource,state.view,!!hideNative&&!renderExecutionPolicy.cpuOnly)} pageId={openingPage} focused={focusedMaterial} onDetail={onSourceDetail} onViewport={(box,density)=>onSourceViewport?.(box,overviewAnchor.current,density)} source={openingSource} view={state.view} width={size.width} height={size.height}/>}
       {openingSource&&focusedMaterial===undefined&&nativeSource?.materialKeys&&sourcePageBoxes&&
         <SourceOverviewImage source={nativeSource} materials={sourcePageBoxes} view={state.view} width={size.width} height={size.height}/>}
@@ -5264,8 +5271,8 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       {uiMode === 'sketch' && state.showOverview && <CanvasOverview editor={editor} entries={entries} view={state.view}
         size={size} contentBounds={openingSource?.bounds ?? nativeSource?.bounds} label={locale === 'en' ? 'Canvas minimap' : '画布迷你地图'} />}
       <CanvasScrollbars editor={editor} entries={entries} view={state.view} size={size} onPanGestureChange={setPanning} contentBounds={openingSource?.bounds??nativeSource?.bounds}/>
-      {zoomControlsTarget ? createPortal(<ViewControls editor={editor} size={size} fit={fitView} compact outlineAvailable={outlineAvailable} />, zoomControlsTarget) :
-        <ViewControls editor={editor} size={size} fit={fitView} compact={compactChrome} outlineAvailable={outlineAvailable} />}
+      {zoomControlsTarget ? createPortal(<MemoizedViewControls editor={editor} size={size} fit={fitView} compact outlineAvailable={outlineAvailable} />, zoomControlsTarget) :
+        <MemoizedViewControls editor={editor} size={size} fit={fitView} compact={compactChrome} outlineAvailable={outlineAvailable} />}
     </div>
   )
 }

@@ -20,7 +20,7 @@ import { liveInteractionStack } from './resident-layer-stack'
 import { settleResidentImport } from './resident-import-ownership'
 import { viewportPreviewDeviceKey, type ViewportPreviewDevice } from './viewport-preview-cache'
 import {allowIncompletePanPreview,suppressCameraPreviewForZoom,type PanPreviewBacking} from './pan-preview'
-import {zoomOutBeyondPreview} from './tile-preview'
+import { previewCameraScaleWithinLimit, zoomOutBeyondPreview } from './tile-preview'
 import { tilesCoverBounds } from './tile-cache'
 import { allowsReducedSampling } from './render-quality'
 import {CameraReprojection,atomicPresentationContext,coalescedSameZoomPan,consumePresentationBitmap,keepCompleteCameraBacking,nativePanBackingCovers,subscribeCoalescedPan,type PanFollowOwner} from './camera-reprojection'
@@ -334,6 +334,20 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       camera && camera.source.gpuSelectionIdentity === (overlay?.selection ? scopedOverlay?.selectionIdentity : undefined) &&
       keepReversibleZoomBasis(camera.actual, narrowCandidate, p,
         cameraProjection.current?.history.reversibleBasis(camera.actual, narrowCandidate, p.overview))
+    // Past the 2× preview ratio during active zoom-in, CameraReprojection already
+    // holds camera.actual while keepCompleteCameraBacking discards any preview
+    // composite that lacks a sharper focal tile (zoomUnderlay) or native density.
+    const deferDiscardedPreviewComposite = !moved && p.zoomInputActive && projected?.active && projected.allowed &&
+      !overlay?.measurements?.length &&
+      camera && camera.client === p.client && !camera.actual.preview && !camera.actual.interaction &&
+      camera.source.document === p.sourceDocument && camera.source.pageId === p.pageId &&
+      camera.source.epoch === p.presentation?.epoch &&
+      camera.source.gpuSelectionIdentity === (overlay?.selection ? scopedOverlay?.selectionIdentity : undefined) &&
+      p.view.zoom > camera.actual.view.zoom &&
+      !previewCameraScaleWithinLimit(camera.actual.view.zoom, p.view.zoom) &&
+      activeCompositeItems.length > 0 &&
+      activeCompositeItems.every(item => item.tile.gpuTile !== undefined && !item.placement && !item.clip && !item.blend &&
+        item.tile.zoom <= camera.actual.view.zoom * camera.actual.dpr * (1 + 1e-6))
     const activeRepairItems = p.progressiveBlurDragActive && !moved ? items.filter(item=>item.active) : undefined
     // The last complete bitmap can remain on screen while the next repair
     // arrives. Repainting the same viewport would queue another full copy.
@@ -349,7 +363,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     const cameraMatchesTarget = !!camera &&
       camera.actual.width === p.width && camera.actual.height === p.height && camera.actual.dpr === p.dpr &&
       camera.actual.view.x === p.view.x && camera.actual.view.y === p.view.y && camera.actual.view.zoom === p.view.zoom
-    if (deferNarrowFrame || deferZoomComposite) deferredZoomSubmission.current = true
+    if (deferNarrowFrame || deferZoomComposite || deferDiscardedPreviewComposite) deferredZoomSubmission.current = true
     else if (nativePan) deferredPanBacking.current = true
     else if (!holdRepairBacking) {
       if (deferredZoomSubmission.current || deferredPanBacking.current) {
