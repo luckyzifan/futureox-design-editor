@@ -1257,7 +1257,7 @@ pub fn resolve_layers(doc: &mut crate::scene::Document) -> Result<(), String> {
             child.height = node.height;
             child.transform = Transform::default();
             child.network = Some(guide.clone());
-            child.dynamic_stroke = node.dynamic_stroke;
+            child.dynamic_stroke = node.dynamic_stroke.clone();
             child.vector_brush = Some(Box::new(single_brush));
             child.repeat_origin = origin.clone();
             child.fills = vec![crate::scene::Paint {

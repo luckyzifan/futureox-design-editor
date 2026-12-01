@@ -11,11 +11,15 @@ import {
 } from './mesh-gradient'
 import { usePropertyText } from './property-interface-messages'
 
+import type { ColorSettings } from './color'
+
 export function MeshGradientEditor({
   mesh: rawMesh,
+  colorSettings,
   onChange,
 }: {
   mesh?: MeshGradient
+  colorSettings?: ColorSettings
   onChange: (next: MeshGradient) => void
 }) {
   const { tr } = usePropertyText()
@@ -69,7 +73,7 @@ export function MeshGradientEditor({
           step={1}
           onChange={rows => {
             setSelectedIndex(0)
-            onChange(resizeMeshGradient(mesh, rows, mesh.columns))
+            onChange(resizeMeshGradient(mesh, rows, mesh.columns, colorSettings))
           }}
         />
         <NumberField
@@ -80,7 +84,7 @@ export function MeshGradientEditor({
           step={1}
           onChange={columns => {
             setSelectedIndex(0)
-            onChange(resizeMeshGradient(mesh, mesh.rows, columns))
+            onChange(resizeMeshGradient(mesh, mesh.rows, columns, colorSettings))
           }}
         />
       </div>
@@ -98,7 +102,7 @@ export function MeshGradientEditor({
             className="text-button"
             onClick={() => {
               setSelectedIndex(0)
-              onChange(resizeMeshGradient(createMeshPreset(id), mesh.rows, mesh.columns))
+              onChange(resizeMeshGradient(createMeshPreset(id), mesh.rows, mesh.columns, colorSettings))
             }}
           >
             {tr(label)}

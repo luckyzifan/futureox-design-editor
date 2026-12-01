@@ -13,6 +13,7 @@ import { pluginApiCoverage } from './coverage'
 import { PluginApiError } from './errors'
 import { clientStorageSet, memoryPluginStorage } from './client-storage'
 import { imageContentId } from './images'
+import { PLUGIN_LIMITS } from './limits'
 import { pluginBundleFromFiles } from './load-folder'
 import { pluginBundleFromZip } from './load-zip'
 import { parsePluginManifest, type PluginBundle } from './manifest'
@@ -676,6 +677,17 @@ describe('Figma plugin host', () => {
     const run = await openPlugin(current, loaded)
     expect(nodes(current)).toHaveLength(1)
     run.close()
+  })
+
+  it('checks the remaining Sketch script budget before reading another folder entry', async () => {
+    const manifest = JSON.stringify({ name: 'Local', commands: [{ script: 'main.js' }] })
+    const extra = vi.fn(async () => '')
+    await expect(pluginBundleFromFiles([
+      { name: 'manifest.json', size: manifest.length, text: async () => manifest },
+      { name: 'main.js', size: PLUGIN_LIMITS.mainBytes, text: async () => 'function onRun() {}' },
+      { name: 'helper.js', size: 1, text: extra },
+    ])).rejects.toMatchObject({ code: 'plugin_too_large' })
+    expect(extra).not.toHaveBeenCalled()
   })
 
   it('runs a zipped plugin: selection, paints, command, and one close', async () => {

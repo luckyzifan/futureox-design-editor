@@ -35,6 +35,8 @@ import { dispatchEditorCommand } from './editor-commands'
 import { defaultBrush, freehandNode, PencilInput } from './freehand'
 import { kernelSvgPaths } from './kernel/picking'
 import { MeshGradientEditor } from './MeshGradientEditor'
+import { resizeMeshGradient } from './mesh-gradient'
+import { defaultColorSettings } from './color'
 import { blank, defaultMeshGradient, node, paint, validateDocument, type DesignNode } from './model'
 import { pathNetwork } from './path-network'
 import { PendingEditContext } from './pending-edit-context'
@@ -45,6 +47,18 @@ import { VectorBrushPanel } from './VectorBrushPanel'
 ensureDom()
 
 describe('Remaining Figma/Sketch Feature Gaps Iteration', () => {
+  it('resizes an authored warped HDR mesh with the document color space', () => {
+    const mesh = defaultMeshGradient(2, 2)
+    mesh.points[0] = { x: -0.1, y: 0.2, color: 'color(srgb-linear 2 1 0.25)', opacity: 0.75 }
+    mesh.points[1] = { ...mesh.points[0], x: 0.9, y: 0.4 }
+    const resized = resizeMeshGradient(mesh, 3, 3, defaultColorSettings())
+    expect(resized.points[0]).toEqual(mesh.points[0])
+    expect(resized.points[2]).toEqual(mesh.points[1])
+    expect(resized.points[1]).toMatchObject({ color: 'color(srgb-linear 2 1 0.25)', opacity: 0.75 })
+    expect(resized.points[1].x).toBeCloseTo(0.4)
+    expect(resized.points[1].y).toBeCloseTo(0.3)
+  })
+
   it('supports interactive 2D Mesh Gradient vertex editing, schema 38 admission, .fig export, and undo/redo', async () => {
     const doc = blank()
     const card = node('rectangle', 20, 20, 200, 140)
@@ -129,7 +143,7 @@ describe('Remaining Figma/Sketch Feature Gaps Iteration', () => {
     }
   })
 
-  it('bakes non-destructive nested Repeat into standalone editable layers with atomic undo and .fig export', async () => {
+  it('bakes non-destructive nested Repeat into standalone editable layers with atomic undo and .sketch export', async () => {
     const doc = blank()
     doc.schemaVersion = 15
     const petal = node('rectangle', 10, 10, 24, 12)
@@ -450,19 +464,19 @@ describe('Remaining Figma/Sketch Feature Gaps Iteration', () => {
               {
                 name: 'Generate Card',
                 identifier: 'generate-card',
-                script: 'main.js',
+                script: 'commands/main.js',
                 handler: 'onRun',
               },
             ],
           }),
         ),
-        'CardBuilder.sketchplugin/Contents/Sketch/helper.js': strToU8(`
+        'CardBuilder.sketchplugin/Contents/Sketch/commands/helper.js': strToU8(`
           module.exports = {
             brandColor: '#2563ebff',
             badgeTitle: 'Sketch Plugin Ready'
           }
         `),
-        'CardBuilder.sketchplugin/Contents/Sketch/main.js': strToU8(`
+        'CardBuilder.sketchplugin/Contents/Sketch/commands/main.js': strToU8(`
           const dom = require('sketch/dom')
           const UI = require('sketch/ui')
           const Settings = require('sketch/settings')

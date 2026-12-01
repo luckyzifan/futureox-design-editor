@@ -1,3 +1,6 @@
+import type { ColorSettings } from './color'
+import { resize_mesh_gradient_json } from './generated/design-kernel/design_kernel'
+
 export type MeshPoint = {
   x: number
   y: number
@@ -102,89 +105,16 @@ export function validMeshGradient(
   })
 }
 
-function parseHexRgba(color: string, opacity = 1): [number, number, number, number] {
-  const clean = color.trim()
-  if (/^#[\da-f]{6}$/i.test(clean)) {
-    const n = Number.parseInt(clean.slice(1), 16)
-    return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255, opacity]
-  }
-  if (/^#[\da-f]{8}$/i.test(clean)) {
-    const n = Number.parseInt(clean.slice(1), 16)
-    return [
-      ((n >>> 24) & 255) / 255,
-      ((n >>> 16) & 255) / 255,
-      ((n >>> 8) & 255) / 255,
-      ((n & 255) / 255) * opacity,
-    ]
-  }
-  return [0.5, 0.5, 0.95, opacity]
-}
-
-function toHex(rgb: [number, number, number]): string {
-  const byte = (v: number) =>
-    Math.round(Math.max(0, Math.min(1, v)) * 255)
-      .toString(16)
-      .padStart(2, '0')
-  return `#${byte(rgb[0])}${byte(rgb[1])}${byte(rgb[2])}`
-}
-
-function smoothstep(t: number): number {
-  const c = Math.max(0, Math.min(1, t))
-  return c * c * (3 - 2 * c)
-}
-
-export function sampleMeshRgba(
-  mesh: MeshGradient,
-  u: number,
-  v: number,
-): [number, number, number, number] {
-  const { rows, columns, points } = mesh
-  if (rows < 2 || columns < 2 || points.length !== rows * columns) return [0, 0, 0, 1]
-  const sc = Math.max(0, Math.min(columns - 1.000001, u * (columns - 1)))
-  const sr = Math.max(0, Math.min(rows - 1.000001, v * (rows - 1)))
-  const c0 = Math.floor(sc)
-  const r0 = Math.floor(sr)
-  const hs = smoothstep(sc - c0)
-  const ht = smoothstep(sr - r0)
-  const p00 = points[r0 * columns + c0]
-  const p10 = points[r0 * columns + c0 + 1]
-  const p01 = points[(r0 + 1) * columns + c0]
-  const p11 = points[(r0 + 1) * columns + c0 + 1]
-  const c00 = parseHexRgba(p00.color, p00.opacity ?? 1)
-  const c10 = parseHexRgba(p10.color, p10.opacity ?? 1)
-  const c01 = parseHexRgba(p01.color, p01.opacity ?? 1)
-  const c11 = parseHexRgba(p11.color, p11.opacity ?? 1)
-  const mix = (i: 0 | 1 | 2 | 3) => {
-    const top = c00[i] + (c10[i] - c00[i]) * hs
-    const bot = c01[i] + (c11[i] - c01[i]) * hs
-    return top + (bot - top) * ht
-  }
-  return [mix(0), mix(1), mix(2), mix(3)]
-}
-
 export function resizeMeshGradient(
   mesh: MeshGradient,
   nextRows: number,
   nextColumns: number,
+  settings?: ColorSettings,
 ): MeshGradient {
   const rows = Math.max(2, Math.min(8, Math.round(nextRows)))
   const columns = Math.max(2, Math.min(8, Math.round(nextColumns)))
   if (rows === mesh.rows && columns === mesh.columns) return mesh
-  const points: MeshPoint[] = []
-  for (let r = 0; r < rows; r++) {
-    const v = r / (rows - 1)
-    for (let c = 0; c < columns; c++) {
-      const u = c / (columns - 1)
-      const [cr, cg, cb, ca] = sampleMeshRgba(mesh, u, v)
-      points.push({
-        x: Math.round(u * 1000) / 1000,
-        y: Math.round(v * 1000) / 1000,
-        color: toHex([cr, cg, cb]),
-        opacity: Math.round(ca * 1000) / 1000,
-      })
-    }
-  }
-  return { rows, columns, points }
+  return JSON.parse(resize_mesh_gradient_json(JSON.stringify(mesh), rows, columns, JSON.stringify(settings)))
 }
 
 export function meshCssPreviewBackground(mesh: MeshGradient): string {

@@ -201,6 +201,7 @@ fn path_data(path: &Path) -> String {
 }
 
 struct Writer {
+    color_settings: Option<crate::color::ColorSettings>,
     body: String,
     defs: String,
     gradient_counter: usize,
@@ -260,25 +261,22 @@ impl Writer {
 
     /// Fill value for one paint: solid color or gradient reference.
     /// `None` when the paint cannot be represented (image, unknown kind).
-    fn paint_fill(&mut self, paint: &crate::scene::Paint) -> Option<(String, f64)> {
+    fn paint_fill(&mut self, paint: &crate::scene::Paint) -> Result<Option<(String, f64)>, String> {
         if !paint.visible {
-            return None;
+            return Ok(None);
         }
         if paint.kind == "solid" {
-            let (color, alpha) = color_attr(&paint.color)?;
-            return Some((color, alpha * paint.opacity));
+            return Ok(color_attr(&paint.color).map(|(color, alpha)| (color, alpha * paint.opacity)));
         }
         if matches!(paint.kind.as_str(), "linear" | "radial" | "diamond") {
-            let id = self.write_gradient(paint)?;
-            return Some((format!("url(#{id})"), paint.opacity));
+            return Ok(self.write_gradient(paint).map(|id| (format!("url(#{id})"), paint.opacity)));
         }
         if paint.kind == "angular" {
-            let mid = &paint.stops[paint.stops.len() / 2];
-            let (color, alpha) = color_attr(&mid.color)?;
-            return Some((color, alpha * paint.opacity));
+            let mid = paint.stops.get(paint.stops.len() / 2);
+            return Ok(mid.and_then(|stop| color_attr(&stop.color)).map(|(color, alpha)| (color, alpha * paint.opacity)));
         }
         if paint.kind == "mesh" {
-            let uri = crate::mesh_gradient::rasterize_mesh_png_data_uri(paint, None, 192, 192).ok()?;
+            let uri = crate::mesh_gradient::rasterize_mesh_png_data_uri(paint, self.color_settings, 192, 192)?;
             let id = self.gradient_id();
             let _ = writeln!(
                 self.defs,
@@ -289,9 +287,9 @@ impl Writer {
                 "    <image href=\"{uri}\" width=\"1\" height=\"1\" preserveAspectRatio=\"none\"/>"
             );
             let _ = writeln!(self.defs, "  </pattern>");
-            return Some((format!("url(#{id})"), paint.opacity));
+            return Ok(Some((format!("url(#{id})"), paint.opacity)));
         }
-        None
+        Ok(None)
     }
 
     fn next_element_id(&mut self, node: &Node) -> String {
@@ -306,8 +304,8 @@ impl Writer {
         }
     }
 
-    fn stroke_attrs(&mut self, out: &mut String, stroke: &Stroke) {
-        if let Some((color, opacity)) = self.paint_fill(&stroke.paint) {
+    fn stroke_attrs(&mut self, out: &mut String, stroke: &Stroke) -> Result<(), String> {
+        if let Some((color, opacity)) = self.paint_fill(&stroke.paint)? {
             let _ = write!(out, " stroke=\"{color}\"");
             if opacity < 1. {
                 let _ = write!(out, " stroke-opacity=\"{}\"", g6(opacity));
@@ -329,13 +327,14 @@ impl Writer {
         if !stroke.dash.trim().is_empty() {
             let _ = write!(out, " stroke-dasharray=\"{}\"", stroke.dash);
         }
+        Ok(())
     }
 
-    fn write_shape(&mut self, node: &Node, path: &Path, emit_opacity: bool) {
+    fn write_shape(&mut self, node: &Node, path: &Path, emit_opacity: bool) -> Result<(), String> {
         let has_individual = crate::individual_stroke::active_weights(node).is_some();
         let d = path_data(path);
         if d.is_empty() {
-            return;
+            return Ok(());
         }
         let has_visible_fill = node.fills.iter().any(|p| p.visible);
         if !has_individual || has_visible_fill {
@@ -351,7 +350,7 @@ impl Writer {
             let _ = write!(out, " d=\"{d}\"");
             let mut filled = false;
             for paint in node.fills.iter().filter(|p| p.visible) {
-                if let Some((fill, opacity)) = self.paint_fill(paint) {
+                if let Some((fill, opacity)) = self.paint_fill(paint)? {
                     let _ = write!(out, " fill=\"{fill}\"");
                     if opacity < 1. {
                         let _ = write!(out, " fill-opacity=\"{}\"", g6(opacity));
@@ -366,7 +365,7 @@ impl Writer {
             if !has_individual
                 && let Some(stroke) = node.strokes.iter().find(|s| s.visible)
             {
-                self.stroke_attrs(&mut out, stroke);
+                self.stroke_attrs(&mut out, stroke)?;
             }
             if let Some(transform) = transform_attr(&node.transform) {
                 let _ = write!(out, " transform=\"{transform}\"");
@@ -374,18 +373,19 @@ impl Writer {
             let _ = writeln!(out, "/>");
             self.body.push_str(&out);
         }
+        Ok(())
     }
 
-    fn write_individual_strokes(&mut self, node: &Node, emit_opacity: bool) {
+    fn write_individual_strokes(&mut self, node: &Node, emit_opacity: bool) -> Result<(), String> {
         let Some(weights) = crate::individual_stroke::active_weights(node) else {
-            return;
+            return Ok(());
         };
         for stroke in node
             .strokes
             .iter()
             .filter(|s| crate::individual_stroke::stroke_has_ink(node, s))
         {
-            let Some((fill, opacity)) = self.paint_fill(&stroke.paint) else {
+            let Some((fill, opacity)) = self.paint_fill(&stroke.paint)? else {
                 continue;
             };
             let d = if stroke.dash.trim().is_empty() {
@@ -430,11 +430,12 @@ impl Writer {
             let _ = writeln!(out, "/>");
             self.body.push_str(&out);
         }
+        Ok(())
     }
 
-    fn write_text(&mut self, node: &Node, emit_opacity: bool) {
+    fn write_text(&mut self, node: &Node, emit_opacity: bool) -> Result<(), String> {
         if node.text.is_empty() {
-            return;
+            return Ok(());
         }
         let id = self.next_element_id(node);
         let mut out = String::new();
@@ -445,7 +446,7 @@ impl Writer {
         let _ = write!(out, " font-size=\"{}\"", g6(node.font_size));
         let mut filled = false;
         for paint in node.fills.iter().filter(|p| p.visible) {
-            if let Some((fill, opacity)) = self.paint_fill(paint) {
+            if let Some((fill, opacity)) = self.paint_fill(paint)? {
                 let _ = write!(out, " fill=\"{fill}\"");
                 if opacity < 1. {
                     let _ = write!(out, " fill-opacity=\"{}\"", g6(opacity));
@@ -470,14 +471,15 @@ impl Writer {
         }
         let _ = writeln!(out, ">{}</text>", escape_xml(&node.text));
         self.body.push_str(&out);
+        Ok(())
     }
 
-    fn write_node(&mut self, doc: &Document, id: &str) {
+    fn write_node(&mut self, doc: &Document, id: &str) -> Result<(), String> {
         let Some(node) = doc.nodes.get(id) else {
-            return;
+            return Ok(());
         };
         if !node.visible || node.opacity <= 0. {
-            return;
+            return Ok(());
         }
         // SVG group opacity multiplies the subtree once. Putting the same
         // value on the parent shape as well would apply it twice.
@@ -486,24 +488,25 @@ impl Writer {
             let _ = writeln!(self.body, "  <g opacity=\"{}\">", g6(node.opacity));
         }
         if node.kind == "text" {
-            self.write_text(node, !group);
+            self.write_text(node, !group)?;
         } else if let Ok((_fill_path, line_path)) = node.paths() {
             let path = if node.kind == "line" || !node.fills.iter().any(|p| p.visible) {
                 &line_path
             } else {
                 &_fill_path
             };
-            self.write_shape(node, path, !group);
+            self.write_shape(node, path, !group)?;
         }
         for child in &node.children {
-            self.write_node(doc, child);
+            self.write_node(doc, child)?;
         }
         if node.kind != "text" {
-            self.write_individual_strokes(node, !group);
+            self.write_individual_strokes(node, !group)?;
         }
         if group {
             self.body.push_str("  </g>\n");
         }
+        Ok(())
     }
 }
 
@@ -565,13 +568,14 @@ pub fn export_svg(doc: &Document, page_id: &str) -> Result<String, String> {
     let width = max.0 - min.0;
     let height = max.1 - min.1;
     let mut writer = Writer {
+        color_settings: doc.color_management,
         body: String::new(),
         defs: String::new(),
         gradient_counter: 0,
         element_counter: 0,
     };
     for id in &page.children {
-        writer.write_node(doc, id);
+        writer.write_node(doc, id)?;
     }
     let mut svg = String::new();
     let _ = writeln!(

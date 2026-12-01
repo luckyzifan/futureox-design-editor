@@ -36,12 +36,14 @@ export async function pluginBundleFromFiles(files: Iterable<PluginFile>, compile
   const root = manifestRelPath.slice(0, -'manifest.json'.length)
   if (isSketchPluginManifest(rawManifest, manifestRelPath)) {
     const sketchFiles = new Map<string, string>()
+    let remaining = PLUGIN_LIMITS.mainBytes
     for (const file of list) {
       const full = relativePath(file)
       if (!full.startsWith(root) || full === manifestRelPath) continue
       const rel = full.slice(root.length)
       if (!/\.(?:m?js|cocoascript|json)$/i.test(rel)) continue
-      if (file.size > PLUGIN_LIMITS.mainBytes) throw new PluginApiError('plugin_too_large', `${rel} is too large`)
+      if (file.size > remaining) throw new PluginApiError('plugin_too_large', `${rel} exceeds the remaining script budget`)
+      remaining -= file.size
       sketchFiles.set(rel, await file.text())
     }
     return buildSketchPluginBundle(rawManifest, sketchFiles)

@@ -1,9 +1,9 @@
 //! Freeform 2D Mesh Gradient authoring, validation, analytic CPU patch sampling,
-//! and deterministic RGBA8 PNG baking for GPU packets and cross-format exports.
+//! and color-managed PNG baking for GPU packets and cross-format exports.
 
 use crate::{
     blend::Pixel,
-    color::ColorSettings,
+    color::{ColorOutput, ColorSettings, ColorSpace, ToneMap},
     math::{Point, Rect, Transform},
     scene::{Document, Paint},
 };
@@ -61,6 +61,94 @@ impl MeshGradient {
             crate::color::pixel(settings, &pt.color, 1.)?;
         }
         Ok(())
+    }
+}
+
+impl MeshGradient {
+    // Grid dimensions and point payloads have been checked by validate().
+    fn patches(&self, settings: Option<ColorSettings>) -> Result<Vec<Patch>, String> {
+        let mut colors = Vec::with_capacity(self.points.len());
+        for pt in &self.points {
+            colors.push(crate::color::pixel(
+                settings,
+                &pt.color,
+                pt.opacity.clamp(0.0, 1.0) as f32,
+            )?);
+        }
+        let cols = self.columns;
+        let mut patches = Vec::with_capacity((self.rows - 1) * (self.columns - 1));
+        for r in 0..(self.rows - 1) {
+            for c in 0..(self.columns - 1) {
+                let i00 = r * cols + c;
+                let i10 = r * cols + c + 1;
+                let i01 = (r + 1) * cols + c;
+                let i11 = (r + 1) * cols + c + 1;
+                let p00 = Point::new(self.points[i00].x, self.points[i00].y);
+                let p10 = Point::new(self.points[i10].x, self.points[i10].y);
+                let p01 = Point::new(self.points[i01].x, self.points[i01].y);
+                let p11 = Point::new(self.points[i11].x, self.points[i11].y);
+                let xs = [p00.x, p10.x, p01.x, p11.x];
+                let ys = [p00.y, p10.y, p01.y, p11.y];
+                patches.push(Patch {
+                    p00,
+                    p10,
+                    p01,
+                    p11,
+                    c00: colors[i00],
+                    c10: colors[i10],
+                    c01: colors[i01],
+                    c11: colors[i11],
+                    min_x: xs.into_iter().fold(f64::INFINITY, f64::min),
+                    max_x: xs.into_iter().fold(f64::NEG_INFINITY, f64::max),
+                    min_y: ys.into_iter().fold(f64::INFINITY, f64::min),
+                    max_y: ys.into_iter().fold(f64::NEG_INFINITY, f64::max),
+                });
+            }
+        }
+        Ok(patches)
+    }
+
+    pub fn resized(&self, rows: usize, columns: usize, settings: Option<ColorSettings>) -> Result<Self, String> {
+        if let Some(settings) = settings {
+            settings.validate()?;
+        }
+        self.validate(settings)?;
+        if !(MIN_MESH_AXIS..=MAX_MESH_AXIS).contains(&rows) || !(MIN_MESH_AXIS..=MAX_MESH_AXIS).contains(&columns) {
+            return Err("Mesh gradient requires 2–8 rows and columns".into());
+        }
+        let patches = self.patches(settings)?;
+        let color_space = match settings {
+            Some(settings) if settings.uses_encoded_p3() => "display-p3",
+            Some(_) => "srgb-linear",
+            None => "srgb",
+        };
+        let mut points = Vec::with_capacity(rows * columns);
+        for row in 0..rows {
+            for col in 0..columns {
+                let row_num = row * (self.rows - 1);
+                let col_num = col * (self.columns - 1);
+                let old_row = row_num / (rows - 1);
+                let old_col = col_num / (columns - 1);
+                if row_num % (rows - 1) == 0 && col_num % (columns - 1) == 0 {
+                    points.push(self.points[old_row * self.columns + old_col].clone());
+                    continue;
+                }
+                let patch_row = old_row.min(self.rows - 2);
+                let patch_col = old_col.min(self.columns - 2);
+                let patch = &patches[patch_row * (self.columns - 1) + patch_col];
+                let s = col_num as f64 / (columns - 1) as f64 - patch_col as f64;
+                let t = row_num as f64 / (rows - 1) as f64 - patch_row as f64;
+                let pos = patch.eval_pos(s, t);
+                let pixel = patch.eval_color(s, t);
+                let [r, g, b] = pixel.rgb();
+                points.push(MeshPoint {
+                    x: pos.x, y: pos.y,
+                    color: format!("color({color_space} {r} {g} {b})"),
+                    opacity: f64::from(pixel.0[3]),
+                });
+            }
+        }
+        Ok(Self { rows, columns, points })
     }
 }
 
@@ -344,45 +432,8 @@ impl MeshSampler {
         mesh.validate(settings)?;
         let inverse = matrix.inverse_composed(bounds)?;
         let paint_inverse = paint.transform.map(|m| m.inverse()).transpose()?;
-        let mut colors = Vec::with_capacity(mesh.points.len());
-        for pt in &mesh.points {
-            colors.push(crate::color::pixel(
-                settings,
-                &pt.color,
-                pt.opacity.clamp(0.0, 1.0) as f32,
-            )?);
-        }
-        let fallback = colors.first().copied().unwrap_or_default();
-        let cols = mesh.columns;
-        let mut patches = Vec::with_capacity((mesh.rows - 1) * (mesh.columns - 1));
-        for r in 0..(mesh.rows - 1) {
-            for c in 0..(mesh.columns - 1) {
-                let i00 = r * cols + c;
-                let i10 = r * cols + c + 1;
-                let i01 = (r + 1) * cols + c;
-                let i11 = (r + 1) * cols + c + 1;
-                let p00 = Point::new(mesh.points[i00].x, mesh.points[i00].y);
-                let p10 = Point::new(mesh.points[i10].x, mesh.points[i10].y);
-                let p01 = Point::new(mesh.points[i01].x, mesh.points[i01].y);
-                let p11 = Point::new(mesh.points[i11].x, mesh.points[i11].y);
-                let xs = [p00.x, p10.x, p01.x, p11.x];
-                let ys = [p00.y, p10.y, p01.y, p11.y];
-                patches.push(Patch {
-                    p00,
-                    p10,
-                    p01,
-                    p11,
-                    c00: colors[i00],
-                    c10: colors[i10],
-                    c01: colors[i01],
-                    c11: colors[i11],
-                    min_x: xs.into_iter().fold(f64::INFINITY, f64::min),
-                    max_x: xs.into_iter().fold(f64::NEG_INFINITY, f64::max),
-                    min_y: ys.into_iter().fold(f64::INFINITY, f64::min),
-                    max_y: ys.into_iter().fold(f64::NEG_INFINITY, f64::max),
-                });
-            }
-        }
+        let patches = mesh.patches(settings)?;
+        let fallback = patches[0].c00;
         Ok(Self {
             inverse,
             projection,
@@ -435,7 +486,34 @@ impl MeshSampler {
     }
 }
 
-/// Deterministically rasterize a `mesh` paint to an RGBA8 PNG data URI (`paint.opacity`
+/// Choose a tagged PNG space that contains the mesh without tone mapping. The
+/// interpolator mixes the premultiplied corner colors with nonnegative weights.
+fn managed_png_output(mesh: &MeshGradient, settings: ColorSettings) -> Result<ColorOutput, String> {
+    let colors = mesh.points.iter().map(|point| {
+        let [r, g, b, _] = settings.parse_straight(&point.color)?;
+        Ok([r as f64, g as f64, b as f64])
+    }).collect::<Result<Vec<_>, String>>()?;
+    let spaces = [
+        (ColorSpace::Srgb, ColorSpace::LinearSrgb, 1.0),
+        (ColorSpace::DisplayP3, ColorSpace::LinearP3, 1.0),
+        (ColorSpace::Pq, ColorSpace::LinearRec2020, 10_000.0 / settings.reference_white_nits),
+    ];
+    for (space, linear, ceiling) in spaces {
+        // For encoded-P3 compositing the interpolation takes place in P3.
+        if settings.uses_encoded_p3() && space == ColorSpace::Srgb {
+            continue;
+        }
+        let transform = settings.prepare_from_working(linear);
+        let tolerance = 1e-6 * ceiling;
+        if colors.iter().all(|color| transform.apply(*color).into_iter()
+            .all(|value| value >= -tolerance && value <= ceiling + tolerance)) {
+            return Ok(ColorOutput { space, tone_map: ToneMap::None });
+        }
+    }
+    Err("Mesh color exceeds the representable PNG gamut or HDR signal range".into())
+}
+
+/// Deterministically rasterize a `mesh` paint to a PNG data URI (`paint.opacity`
 /// stays separate on the outer paint so blending/opacity semantics match `SamplePaint`).
 pub fn rasterize_mesh_png_data_uri(
     paint: &Paint,
@@ -453,29 +531,18 @@ pub fn rasterize_mesh_png_data_uri(
         Rect::new(0, 0, w, h),
         None,
     )?;
-    let mut rgba = vec![0u8; (w as usize) * (h as usize) * 4];
-    for y in 0..h {
-        let v = (f64::from(y) + 0.5) / f64::from(h);
-        for x in 0..w {
-            let u = (f64::from(x) + 0.5) / f64::from(w);
-            let px = sampler.sample_uv(Point::new(u, v));
-            let a = px.0[3].clamp(0.0, 1.0);
-            let [r, g, b] = if a > 1e-6 {
-                [
-                    (px.0[0] / a).clamp(0.0, 1.0),
-                    (px.0[1] / a).clamp(0.0, 1.0),
-                    (px.0[2] / a).clamp(0.0, 1.0),
-                ]
-            } else {
-                [0.0, 0.0, 0.0]
-            };
-            let idx = ((y * w + x) as usize) * 4;
-            rgba[idx] = (r * 255.0).round() as u8;
-            rgba[idx + 1] = (g * 255.0).round() as u8;
-            rgba[idx + 2] = (b * 255.0).round() as u8;
-            rgba[idx + 3] = (a * 255.0).round() as u8;
-        }
+    let pixels = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| {
+        sampler.sample_uv(Point::new((f64::from(x) + 0.5) / f64::from(w), (f64::from(y) + 0.5) / f64::from(h)))
+    });
+    if let Some(settings) = settings {
+        let output = managed_png_output(paint.mesh.as_deref().ok_or("Missing mesh points")?, settings)?;
+        let encoded = crate::export::encode_color_png(w, h, &pixels.collect::<Vec<_>>(), settings, output)?;
+        return Ok(format!("data:image/png;base64,{}", STANDARD.encode(encoded)));
     }
+    let rgba: Vec<u8> = pixels.flat_map(|p| {
+        let [r, g, b] = p.rgb();
+        [r, g, b, p.0[3]].map(|c| (c.clamp(0., 1.) * 255.).round() as u8)
+    }).collect();
     let mut encoded = Vec::new();
     {
         let mut encoder = png::Encoder::new(&mut encoded, w, h);

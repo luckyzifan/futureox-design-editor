@@ -812,7 +812,7 @@ export function buildSketchPluginBundle(
   globalThis.log = function() { console.log.apply(console, arguments) }
   globalThis.print = globalThis.log
 
-  const __exported = __makeRequire(__selected.script, __context)(__selected.script)
+  const __exported = __makeRequire('', __context)(__selected.script)
   let __fn = null
   if (typeof __exported === 'function') __fn = __exported
   else if (__exported && typeof __exported[__selected.handler] === 'function') __fn = __exported[__selected.handler]

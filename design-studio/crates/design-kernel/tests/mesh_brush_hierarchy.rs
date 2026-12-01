@@ -158,6 +158,33 @@ fn mesh_gradient_validates_renders_cpu_gpu_and_exports_all_formats() {
     assert!(svg.contains("<pattern ") && svg.contains("data:image/png;base64,"));
     let pdf = pdf_export::encode_pdf_vector(&doc, "page-1", 100.0, 100.0, None).expect("pdf export mesh");
     assert!(pdf.starts_with(b"%PDF-"));
+
+    // Managed working pixels must use the PNG's transfer function in both export
+    // and the GPU's image material. Half of linear reference white is sRGB 188.
+    use base64::Engine as _;
+    let set_mesh_color = |doc: &mut Document, color: &str| {
+        for point in &mut doc.nodes.get_mut("mesh-card").unwrap().fills[0].mesh.as_mut().unwrap().points {
+            point.color = color.into();
+        }
+    };
+    doc.color_management = Some(Default::default());
+    set_mesh_color(&mut doc, "color(srgb-linear 0.5 0.5 0.5)");
+    let svg = svg_export::export_svg(&doc, "page-1").unwrap();
+    let png = svg.split_once("data:image/png;base64,").unwrap().1.split('"').next().unwrap();
+    let bytes = base64::engine::general_purpose::STANDARD.decode(png).unwrap();
+    assert_eq!(image::load_from_memory(&bytes).unwrap().to_rgba8().get_pixel(10, 10).0, [188, 188, 188, 255]);
+    engine.load_document(&serde_json::to_string(&doc).unwrap()).unwrap();
+    let gpu = engine.compile_gpu(&options).unwrap();
+    assert_eq!(gpu.nodes["mesh-card"].fills[0].kind, "image");
+    set_mesh_color(&mut doc, "color(srgb-linear 1.5 1.5 1.5)");
+    engine.load_document(&serde_json::to_string(&doc).unwrap()).unwrap();
+    let gpu = engine.compile_gpu(&options).unwrap();
+    let uri = gpu.nodes["mesh-card"].fills[0].image.as_deref().unwrap();
+    let bytes = base64::engine::general_purpose::STANDARD.decode(uri.split_once(',').unwrap().1).unwrap();
+    let reader = png::Decoder::new(std::io::Cursor::new(bytes)).read_info().unwrap();
+    let cicp = reader.info().coding_independent_code_points.unwrap();
+    assert_eq!((cicp.color_primaries, cicp.transfer_function), (9, 16));
+    assert_eq!(reader.info().bit_depth, png::BitDepth::Sixteen);
 }
 
 #[test]

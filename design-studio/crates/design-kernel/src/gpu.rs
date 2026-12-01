@@ -923,6 +923,7 @@ impl GpuPaint {
         size: [f64; 2],
         origin: Rect,
         measured: bool,
+        color_settings: Option<crate::color::ColorSettings>,
     ) -> Result<Self, String> {
         let gradient_plane = (paint.kind == "linear").then(|| {
             let (s, c) = paint.angle.to_radians().sin_cos();
@@ -941,7 +942,7 @@ impl GpuPaint {
             let scale = (1.0 / inverse.max_scale().max(1e-6)).clamp(0.5, 4.0);
             let w = (size[0].abs() * scale).ceil().clamp(64.0, 256.0) as u32;
             let h = (size[1].abs() * scale).ceil().clamp(64.0, 256.0) as u32;
-            let uri = crate::mesh_gradient::rasterize_mesh_png_data_uri(paint, None, w, h)?;
+            let uri = crate::mesh_gradient::rasterize_mesh_png_data_uri(paint, color_settings, w, h)?;
             canonical.kind = "image".into();
             canonical.fit = "stretch".into();
             canonical.transform = None;
@@ -2560,6 +2561,7 @@ impl Compiler<'_> {
                     [n.width, n.height],
                     rect,
                     rgba8 && self.profile.is_export(),
+                    self.doc.color_management,
                 )?.with_sketch_bitmap_sampling(sketch_bitmap_sampling),
                 align: if pre_aligned {
                     "center".into()
@@ -2656,6 +2658,7 @@ impl Compiler<'_> {
                             [n.width, n.height],
                             rect,
                             rgba8 && self.profile.is_export(),
+                            self.doc.color_management,
                         )
                     })
                     .transpose()?,
@@ -2670,6 +2673,7 @@ impl Compiler<'_> {
                             [n.width, n.height],
                             rect,
                             rgba8 && self.profile.is_export(),
+                            self.doc.color_management,
                         ).map(|paint| {
                             let mut paint = paint.with_sketch_bitmap_sampling(sketch_bitmap_sampling);
                             paint.sketch_cover_fill_footprint = self.profile == crate::fidelity::RasterProfile::Analytic

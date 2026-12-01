@@ -2961,6 +2961,15 @@ mod wasm {
     }
 
     #[wasm_bindgen]
+    pub fn resize_mesh_gradient_json(mesh: &str, rows: usize, columns: usize, color_settings: Option<String>) -> Result<String, JsValue> {
+        let parse_error = |error: serde_json::Error| JsValue::from_str(&error.to_string());
+        let mesh: crate::mesh_gradient::MeshGradient = serde_json::from_str(mesh).map_err(parse_error)?;
+        let settings = color_settings.as_deref().map(serde_json::from_str).transpose().map_err(parse_error)?;
+        let resized = mesh.resized(rows, columns, settings).map_err(|error| JsValue::from_str(&error))?;
+        serde_json::to_string(&resized).map_err(parse_error)
+    }
+
+    #[wasm_bindgen]
     pub fn inferred_hierarchy_json(
         document_json: &str,
         ids_json: &str,

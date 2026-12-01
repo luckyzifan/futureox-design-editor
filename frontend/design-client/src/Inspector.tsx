@@ -422,6 +422,7 @@ function PaintEditor({
       {p.kind === 'mesh' && (
         <MeshGradientEditor
           mesh={p.mesh}
+          colorSettings={editor?.state.doc.colorManagement}
           onChange={mesh => onChange({ ...p, kind: 'mesh', mesh })}
         />
       )}
