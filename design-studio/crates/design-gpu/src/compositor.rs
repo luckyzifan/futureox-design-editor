@@ -986,7 +986,13 @@ impl Compositor<'_, '_, '_> {
                 let inner = fx.kind == "inner-shadow";
                 let basis = shadow_basis.unwrap_or(layer);
                 let silhouette = self.shadow_silhouette(basis, n, fx)?;
-                let alpha = if (fx.spread * sc).abs() >= 0.5 {
+                let spread_key =
+                    futureox_design_kernel::sketch_shadow_optics::spread_path_key(&n.id, fx);
+                let alpha = if let Some(spread_path) =
+                    self.scene.shadow_spread_paths.get(&spread_key)
+                {
+                    self.spread_alpha_surface(spread_path, silhouette.rect, 4)?
+                } else if (fx.spread * sc).abs() >= 0.5 {
                     self.morphology(
                         silhouette,
                         (fx.spread * sc).abs().round(),
@@ -1514,6 +1520,44 @@ impl Compositor<'_, '_, '_> {
         };
         self.masks.insert(key, s);
         Ok(s)
+    }
+    fn spread_alpha_surface(
+        &mut self,
+        p: &GpuPath,
+        target_rect: Rect,
+        sample: usize,
+    ) -> Result<Surface, String> {
+        if p.count == 0 || target_rect.empty() {
+            return self.frame.empty(target_rect);
+        }
+        let raw = if let Some(area) = &p.area {
+            self.frame.run(31., p.rect, &[], |u| {
+                u[36] = area.first as f32;
+                u[38] = if sample < 4 { sample as f32 + 1. } else { 0. };
+            })?
+        } else {
+            let a = p
+                .analytic
+                .as_ref()
+                .ok_or("Native coverage requires analytic path commands")?;
+            self.frame.run(20., p.rect, &[], |u| {
+                u[36..40].copy_from_slice(&[
+                    a.first as f32,
+                    a.count as f32,
+                    f32::from(p.rule == "evenodd"),
+                    if sample < 4 { sample as f32 + 1. } else { 0. },
+                ]);
+                if let Some(b) = a.bands {
+                    u[40..42].copy_from_slice(&[b as f32, p.rect.h.div_ceil(16) as f32]);
+                }
+            })?
+        };
+        if raw.rect == target_rect {
+            return Ok(raw);
+        }
+        let expanded = self.frame.run(0., target_rect, &[raw], |_| {});
+        self.frame.release(&[raw]);
+        expanded
     }
     fn combine(
         &mut self,
@@ -2793,6 +2837,91 @@ impl Compositor<'_, '_, '_> {
         let axis_aligned_backdrop = clamp_edges && node.matrix.0[1] == 0. && node.matrix.0[2] == 0.;
         let preserves_sharp = axis_aligned_backdrop || !clamp_edges && node.sharp_linear_layer &&
             futureox_design_kernel::sketch_progressive_blur::layer_edges_on_pixels(node.size, node.matrix);
+        if let Some((levels, [sharp_start, sharp_end])) =
+            futureox_design_kernel::sketch_shadow_optics::gpu_radial_plate_schedule(
+                &field,
+                sigma as f32,
+                clamp_edges,
+                preserves_sharp,
+            )
+        {
+            let mut accum = input;
+            let mut prev = input;
+            let mut prev_sigma = 0f32;
+            for &level in levels.iter().skip(1) {
+                let plate_boxes = if level >= 4. { 4 } else { 3 };
+                let mut current = input;
+                for pass in 0..2 * plate_boxes {
+                    let next = self.frame.run(64., input.rect, &[current], |u| {
+                        u[36..44].copy_from_slice(&[0., 0., 0., 1., 0., 0., 0., 1.]);
+                        u[44..50].copy_from_slice(&[
+                            level,
+                            (pass % 2) as f32,
+                            f32::from(clamp_edges),
+                            0.,
+                            0.,
+                            0.,
+                        ]);
+                        u[51] = (pass / 2) as f32;
+                        u[64..66].copy_from_slice(&[0., 1.]);
+                    });
+                    if current.id != input.id {
+                        self.frame.release(&[current]);
+                    }
+                    current = match next {
+                        Ok(s) => s,
+                        Err(e) => {
+                            self.release_except([accum, prev], &[input]);
+                            return Err(e);
+                        }
+                    };
+                }
+                let blended = self.frame.run(64., input.rect, &[accum, prev, current], |u| {
+                    u[36..44].copy_from_slice(&field[..8]);
+                    u[44..50].copy_from_slice(&[
+                        sigma as f32,
+                        0.,
+                        f32::from(clamp_edges),
+                        origin[0] as f32,
+                        origin[1] as f32,
+                        2.,
+                    ]);
+                    u[52..54].copy_from_slice(&[prev_sigma, level]);
+                    u[64..64 + field.len() - 8].copy_from_slice(&field[8..]);
+                });
+                self.release_except([accum, prev], &[input, current]);
+                accum = match blended {
+                    Ok(s) => s,
+                    Err(e) => {
+                        self.release_except([current], &[input]);
+                        return Err(e);
+                    }
+                };
+                prev = current;
+                prev_sigma = level;
+            }
+            self.release_except([prev], &[input, accum]);
+            if sharp_end > sharp_start {
+                let sharpened = self.frame.run(64., input.rect, &[accum, input], |u| {
+                    u[36..44].copy_from_slice(&field[..8]);
+                    u[44..50].copy_from_slice(&[
+                        sigma as f32,
+                        0.,
+                        f32::from(clamp_edges),
+                        origin[0] as f32,
+                        origin[1] as f32,
+                        3.,
+                    ]);
+                    u[52..54].copy_from_slice(&[sharp_start, sharp_end]);
+                    u[64..64 + field.len() - 8].copy_from_slice(&field[8..]);
+                });
+                if accum.id != input.id {
+                    self.frame.release(&[accum]);
+                }
+                accum = sharpened?;
+            }
+            return Ok(accum);
+        }
         let mut current = input;
         for pass in 0..2 * boxes {
             let blend_sharp = preserves_sharp && pass + 1 == 2 * boxes;
@@ -3202,7 +3331,13 @@ impl Compositor<'_, '_, '_> {
                 let pointwise = !(fx.shadow_knockout && n.shadow_paint_alpha.is_some())
                     && fx.radius == 0. && fx.spread == 0. && dx.fract() == 0. && dy.fract() == 0.;
                 let silhouette = self.shadow_silhouette(resolved, n, fx)?;
-                let alpha = if (fx.spread * sc).abs() >= 0.5 {
+                let spread_key =
+                    futureox_design_kernel::sketch_shadow_optics::spread_path_key(&n.id, fx);
+                let alpha = if let Some(spread_path) =
+                    self.scene.shadow_spread_paths.get(&spread_key)
+                {
+                    self.spread_alpha_surface(spread_path, silhouette.rect, 4)?
+                } else if (fx.spread * sc).abs() >= 0.5 {
                     self.morphology(
                         silhouette,
                         (fx.spread * sc).abs().round(),

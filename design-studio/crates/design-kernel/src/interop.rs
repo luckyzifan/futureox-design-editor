@@ -865,7 +865,8 @@ fn adaptable_model(node: &Node, slot: &str) -> Option<Value> {
     Some(match kind {
         "fill" => json!(node.fills.get(i)?),
         "border" => json!(node.strokes.get(i)?),
-        "shadow" | "innerShadow" => json!(node.effects.iter().filter(|e| e.kind == if kind == "shadow" { "shadow" } else { "inner-shadow" }).nth(i)?),
+        "shadow" => json!(node.effects.iter().filter(|e| e.kind == "shadow").nth_back(i)?),
+        "innerShadow" => json!(node.effects.iter().filter(|e| e.kind == "inner-shadow").nth(i)?),
         // Font resolution happens after initial import. Color restoration depends
         // on the authored range and color, not the resolved local font identity.
         "run" => { let r = node.text_runs.get(i)?; json!([r.start,r.end,r.color]) },
@@ -1788,7 +1789,12 @@ impl<'a> Importer<'a> {
         let mut out = Vec::new();
         let mut push_shadow = |parts: Option<&Vec<Value>>, inner: bool| {
             if let Some(parts) = parts {
-                for part in parts {
+                let ordered: Vec<&Value> = if inner {
+                    parts.iter().collect()
+                } else {
+                    parts.iter().rev().collect()
+                };
+                for part in ordered {
                     out.push(Effect {
                         id: String::new(),
                         kind: if inner { "inner-shadow" } else { "shadow" }.into(),
@@ -6599,6 +6605,7 @@ fn export_style_parts(
     let shadows: Vec<Value> = effects
         .iter()
         .filter(|e| e.kind == "shadow")
+        .rev()
         .map(shadow_json)
         .collect::<Result<Vec<_>>>()?;
     let inner_shadows: Vec<Value> = effects

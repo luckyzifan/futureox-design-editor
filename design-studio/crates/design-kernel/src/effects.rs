@@ -1890,7 +1890,7 @@ fn shadow_alpha_plane(surface: &Surface, spread: f64, inner: bool) -> Result<Sur
     Ok(alpha)
 }
 
-fn blur_shadow_alpha(alpha: Surface, filter: BlurFilter) -> Result<Surface, String> {
+pub(crate) fn blur_shadow_alpha(alpha: Surface, filter: BlurFilter) -> Result<Surface, String> {
     match filter {
         // Alpha is no longer needed after filtering. Consume it rather than
         // retaining an additional full surface through all six Gaussian passes.
@@ -2271,7 +2271,7 @@ fn color_shadow_linear_owned(
 ) -> Result<Surface, String> {
     color_shadow_linear_owned_impl(surface,alpha,color,dx,dy,inner,false)
 }
-fn color_shadow_linear_owned_impl(
+pub(crate) fn color_shadow_linear_owned_impl(
     surface:&Surface,mut alpha:Surface,color:Pixel,dx:f64,dy:f64,inner:bool,occluded:bool,
 )->Result<Surface,String>{
     debug_assert_eq!(surface.rect, alpha.rect);

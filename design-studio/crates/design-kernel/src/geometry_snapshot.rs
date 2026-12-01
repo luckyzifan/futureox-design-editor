@@ -23,7 +23,9 @@ fn account_segments(total:&mut usize,additional:usize)->Result<(),String>{
     *total=next;Ok(())
 }
 pub(crate) fn effect_halo(n: &Node, m: Transform) -> i32 {
-    n.effect_outset(m.max_scale()).ceil() as i32
+    let scale = m.max_scale();
+    (n.effect_outset(scale) + crate::sketch_shadow_optics::rotated_spread_extra_outset(n, m, scale))
+        .ceil() as i32
 }
 pub(crate) fn effect_read_halo(doc: &Document, n: &Node, m: Transform) -> i32 {
     crate::spatial_blur::read_outset(doc, n, m, m.max_scale()).ceil() as i32
@@ -238,8 +240,9 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
         .control_bounds(matrix)
         .union(stroke_path.control_bounds(matrix));
     // Reject in floating point before conversion or padding arithmetic.
-    let halo_value = if compatible { n.effect_outset(scale) }
-        else { crate::spatial_blur::read_outset(doc, n, matrix, scale) };
+    let halo_value = if compatible {
+        n.effect_outset(scale) + crate::sketch_shadow_optics::rotated_spread_extra_outset(n, matrix, scale)
+    } else { crate::spatial_blur::read_outset(doc, n, matrix, scale) };
     // Bounds/flattening guards allocate no pixels. Limit their coordinates,
     // and let the renderer admit the actual intersecting effect surfaces.
     if !halo_value.is_finite() || halo_value.ceil() > 16_000_000. {

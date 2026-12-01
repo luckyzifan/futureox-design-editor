@@ -115,6 +115,12 @@ fn curve_spans(scene: &GpuScene) -> Option<Vec<std::ops::Range<usize>>> {
             }
         }
     }
+    for path in scene.shadow_spread_paths.values() {
+        if let Some((start, end)) = curve_range(path)? {
+            if end > words || edges.len() >= MAX_CURVE_SPANS * 2 { return None; }
+            edges.extend([start, end]);
+        }
+    }
     edges.sort_unstable();
     edges.dedup();
     let mut spans = Vec::with_capacity(edges.len());
@@ -181,6 +187,7 @@ fn path_meshes(node: &super::GpuNode) -> impl Iterator<Item = &GpuPath> {
 fn curve_partition(scene: &GpuScene) -> Option<Vec<(usize, usize)>> {
     if scene.curves.is_empty() { return None; }
     let mut spans: Vec<_> = scene.nodes.values().flat_map(path_meshes)
+        .chain(scene.shadow_spread_paths.values())
         .filter_map(curve_span).filter(|&(_, count)| count != 0).collect();
     spans.sort_unstable();
     spans.dedup();

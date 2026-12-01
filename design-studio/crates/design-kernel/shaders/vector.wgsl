@@ -410,6 +410,22 @@ fn sketchBlurBox(p:vec2<f32>)->vec4<f32>{
   previous=stop;strength=stop.y;
  }
  let sigma=settings.x*strength;
+ if(u(12).y>1.5){
+  let keep=at(sourceA,p,u(1));
+  let lo=u(13).x;let hi=u(13).y;
+  if(u(12).y<2.5){
+   if(sigma>lo&&sigma<=hi+1e-4){
+    let t=select(clamp((sigma-lo)/(hi-lo),0.,1.),1.,hi<=lo);
+    return mix(at(sourceB,p,u(2)),at(sourceC,p,u(3)),t);
+   }
+   return keep;
+  }
+  if(sigma<hi){
+   let w=max((sigma-lo)/(hi-lo),0.);
+   return mix(at(sourceB,p,u(2)),keep,w);
+  }
+  return keep;
+ }
  var sharp_weight=0.;
  if(u(12).y>0.5){
   let calibration=1.4142135623730951*0.75;

@@ -602,6 +602,7 @@ pub fn compile_preview(session: &Session, request: &PreviewRequest) -> Result<Pr
         float_compositing: linear,
         color_management: linear.then(ColorSettings::default),
         colors: BTreeMap::new(),
+        shadow_spread_paths: BTreeMap::new(),
         backdrop_samples: false,
         coherent_samples: false,
         integrated_blur: true,

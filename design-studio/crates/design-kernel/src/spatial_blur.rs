@@ -170,7 +170,8 @@ pub(crate) fn sketch_output(doc: &Document, node: &Node, matrix: Transform) -> O
 }
 
 pub(crate) fn read_outset(doc: &Document, node: &Node, matrix: Transform, scale: f64) -> f64 {
-    let outset = node.effect_outset(scale);
+    let outset = node.effect_outset(scale)
+        + crate::sketch_shadow_optics::rotated_spread_extra_outset(node, matrix, scale);
     let Some(effect) = sketch_effect(doc, node, matrix).filter(|effect| effect.radius >= 0.5) else {
         return outset;
     };

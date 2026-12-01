@@ -5799,6 +5799,19 @@ impl Painter<'_> {
                 };
                 let alpha = if paint_alpha < 1. {
                     effects::sketch_shadow_alpha(&resolved, shadow_radius / 2., fx.spread * scale, paint_alpha)?
+                } else if let Some(alpha) =
+                    crate::sketch_shadow_optics::coherent_spread_shadow_alpha(
+                        self.doc,
+                        n,
+                        fx,
+                        m,
+                        &resolved,
+                        self.blur_filter(shadow_radius),
+                        self.coverage_compatible,
+                        self.compatible,
+                    )?
+                {
+                    alpha
                 } else {
                     self.shadow_mask(&resolved, shadow_radius, fx.spread * scale, inner)?
                 };
@@ -5950,7 +5963,14 @@ impl Painter<'_> {
         {
             return None;
         }
-        let own = n.effect_outset(scale).ceil() as i32;
+                    let spread_factor = if prepared.matrix.0[1] != 0. || prepared.matrix.0[2] != 0. {
+                        std::f64::consts::SQRT_2
+                    } else {
+                        1.
+                    };
+        let own = (n.effect_outset(scale)
+            + crate::sketch_shadow_optics::rotated_spread_extra_outset(n, prepared.matrix, scale))
+            .ceil() as i32;
         let content = if own > 0 {
             prepared.bounds.expand(-own)
         } else {
@@ -5977,7 +5997,7 @@ impl Painter<'_> {
                 effect.blur_radius() * scale / 2.
             };
             let boxes = effects::gaussian_box_radii(sigma).ok()?;
-            let offset = (effect.spread.abs() + effect.x.abs() + effect.y.abs()) * scale;
+            let offset = (effect.spread.abs() * spread_factor + effect.x.abs() + effect.y.abs()) * scale;
             if !sigma.is_finite() || !offset.is_finite() {
                 return None;
             }
@@ -5987,7 +6007,7 @@ impl Painter<'_> {
         };
         let last_pad = |effect: &crate::scene::Effect| -> Option<i32> {
             let pad = (effect.blur_radius() * 2.
-                + effect.spread.abs()
+                + effect.spread.abs() * spread_factor
                 + effect.x.abs()
                 + effect.y.abs())
                 * scale;
@@ -6832,6 +6852,28 @@ impl Painter<'_> {
                             offset.y,
                             inner,
                         )?
+                    } else if let Some(shadow) =
+                        crate::sketch_shadow_optics::single_plane_spread_shadow(
+                            self.doc,
+                            n,
+                            fx,
+                            m,
+                            basis,
+                            crate::color::pixel(
+                                self.doc.color_management,
+                                &fx.color,
+                                fx.opacity as f32,
+                            )?,
+                            self.blur_filter(if self.doc.color_management.is_none() {
+                                n.text_shadow_radius(fx, scale)
+                            } else {
+                                fx.radius * scale
+                            }),
+                            offset.x,
+                            offset.y,
+                        )?
+                    {
+                        shadow
                     } else {
                         effects::shadow_with_filter_for_composite(
                             basis,
