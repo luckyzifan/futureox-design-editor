@@ -34,6 +34,24 @@ fn unrelated_backdrops_do_not_expand_a_3200_percent_foreground_tile() {
     assert!(!scene.nodes.contains_key("backdrop2"));
     assert_eq!(scene.nodes["blur"].effects[0].radius, 9.564871788024902);
     assert!(scene.nodes["blur"].rect.w > scene.extent.w + 2000);
+
+}
+
+#[test]
+fn unmanaged_figma_rectangle_keeps_its_calibrated_export_radius() {
+    let mut doc = document();
+    doc.as_object_mut().unwrap().remove("colorManagement");
+    let mut engine = Engine::new();
+    engine.load_document(&doc.to_string()).unwrap();
+    let options: RenderOptions = serde_json::from_value(json!({
+        "pageId":"p", "width":64, "height":64, "view":{"x":0,"y":0,"zoom":1}, "rasterProfile":"figma"
+    })).unwrap();
+    let scene = engine.compile_gpu(&options).unwrap();
+    // The Figma reference uses a 7/256 device-pixel adjustment on a 2x source.
+    let sample_scale = options.view.zoom * 2.;
+    let radius = doc["nodes"]["blur"]["effects"][0]["radius"].as_f64().unwrap();
+    let expected = f64::from((radius * sample_scale) as f32 - 7. / 256.) / sample_scale;
+    assert_eq!(scene.nodes["blur"].effects[0].radius, expected);
 }
 
 #[test]
