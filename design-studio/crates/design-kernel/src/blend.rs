@@ -223,20 +223,13 @@ impl Pixel {
 
 /// `(v.clamp(0., 1.) * 255.).round() as u8`.
 ///
-/// `f32::round` lowers to libm `roundf` on this target and dominated the
-/// hand-pan tile encode. Half-away-from-zero on the non-negative 0..=255
-/// domain is `trunc(x + 0.5)` with saturation, which matches that rounding
-/// for every finite input the quantizer produces. NaN follows the same
-/// float-to-int rule as `round` (zero).
+/// Avoid libm `roundf` in the hand-pan tile encoder. Just below 0.5,
+/// binary32 addition can round `scaled + 0.5` up to 1. Test the first
+/// half-step before adding. NaN follows the float-to-integer rule (zero).
 #[inline(always)]
 fn quantize_unit(v: f32) -> u8 {
     let scaled = v.clamp(0., 1.) * 255.;
-    // `f32::min` turns NaN into 255, but `(NaN).round() as u8` is 0.
-    if !scaled.is_finite() {
-        return 0;
-    }
-    let x = scaled.min(255.);
-    (x + 0.5) as u8
+    if scaled >= 0.5 { (scaled + 0.5) as u8 } else { 0 }
 }
 
 fn lum(c: [f32; 3]) -> f32 {
