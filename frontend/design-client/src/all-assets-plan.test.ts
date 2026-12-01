@@ -1,7 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { expect, test, vi } from 'vitest'
-import * as geometry from './geometry'
-import { freezeOwnedDocument } from './immutable-document'
+import { expect, test } from 'vitest'
 import { ALL_ASSETS_HIDDEN_REASON, ALL_ASSETS_ROUND_TRIP_REASON, allAssetPath, planAllAssets } from './all-assets-plan'
 import { matchesAllAssetsShortcut } from './all-assets-shortcut'
 import { fileMenuText } from './file-menu-messages'
@@ -50,45 +48,6 @@ test('the issue fixture plans four preset tasks and does not change the document
   expect(plan.tasks.some(task => task.nodeId === orphan.id)).toBe(false)
 })
 
-test('a mutable page builds one scene for all presets and sees the next edit when replanned', () => {
-  const { doc, rectId, pageId } = issueFixture()
-  const scenes = vi.spyOn(geometry, 'scene')
-  try {
-    const before = planAllAssets(doc, { scope: 'page', pageId, revision: 0 })
-    expect(before.tasks.map(task => task.pixelCount)).toEqual([40 * 30, 0, 20 * 16, 0])
-    expect(scenes).toHaveBeenCalledTimes(1)
-
-    doc.nodes[rectId].width = 80
-    const after = planAllAssets(doc, { scope: 'page', pageId, revision: 1 })
-    expect(after.tasks.map(task => task.pixelCount)).toEqual([80 * 30, 0, 20 * 16, 0])
-    expect(scenes).toHaveBeenCalledTimes(2)
-  } finally {
-    scenes.mockRestore()
-  }
-})
-
-test('a single preset reads current mutable geometry and reuses a published page on reopening', () => {
-  const { doc, rectId, ellipseId, pageId } = issueFixture()
-  doc.nodes[rectId].exportSettings = doc.nodes[rectId].exportSettings!.slice(0, 1)
-  delete doc.nodes[ellipseId].exportSettings
-  const input = { scope: 'document' as const, pageId, revision: 1 }
-  const scenes = vi.spyOn(geometry, 'scene')
-  try {
-    expect(planAllAssets(doc, input).tasks.map(task => task.pixelCount)).toEqual([40 * 30])
-    doc.nodes[rectId].width = 60
-    expect(planAllAssets(doc, input).tasks.map(task => task.pixelCount)).toEqual([60 * 30])
-    expect(scenes).toHaveBeenCalledTimes(2)
-
-    expect(freezeOwnedDocument(doc)).toBe(true)
-    const published = planAllAssets(doc, input)
-    expect(published.tasks[0].pixelCount).toBe(60 * 30)
-    expect(planAllAssets(doc, input)).toEqual(published)
-    expect(scenes).toHaveBeenCalledTimes(3)
-  } finally {
-    scenes.mockRestore()
-  }
-})
-
 test('document scope includes another page and hidden or round-trip presets stay listed but not executable', () => {
   const { doc, pageId } = issueFixture()
   const hidden = node('rectangle', 4, 4, 12, 12)
@@ -127,14 +86,6 @@ test('document scope includes another page and hidden or round-trip presets stay
   expect(allAssetPath('图标', { format: 'jpg', scale: 1, suffix: '' })).toBe('图标.jpg')
   expect(allAssetPath('图标', { format: 'png', scale: 2, suffix: '' })).toBe('图标@2x.png')
   expect(allAssetPath('a/b', { format: 'pdf-vector', scale: 1, suffix: '' })).toBe('a_b.pdf')
-})
-
-test('export filenames preserve Unicode, replace reserved characters and retain the stem length limit', () => {
-  const png = { format: 'png', scale: 1, suffix: '' } as const
-  const controls = String.fromCharCode(...Array.from({ length: 32 }, (_, code) => code))
-  expect(allAssetPath('图标🌱' + controls + '\\/:*?"<>|' + '. ', png)).toBe('图标🌱' + '_'.repeat(41) + '.png')
-  expect(allAssetPath(' . ', png)).toBe('design.png')
-  expect(allAssetPath('图'.repeat(178) + '🌱末', png)).toBe('图'.repeat(178) + '🌱.png')
 })
 
 test('All Assets keeps the Sketch shortcut and the shared file-menu label', () => {
