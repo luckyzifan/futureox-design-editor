@@ -4,6 +4,7 @@ import { validColor } from '../color'
 import { boardViewportBounds, clippedBoardSource, containsBoardSource, sameBoardViewport, visibleBoardSource, type BoardViewport } from './clipped-board-drag'
 import { translateOverlay, type CanvasOverlay } from './gpu/canvas-overlay'
 import { tilesCoverBounds } from './tile-cache'
+import { tileHasNativePhase } from './tile-preview'
 import type { CompositeItem, CompositeTile } from './gpu/tile-compositor'
 import { PoseFeedback } from './pose-feedback'
 import {
@@ -76,7 +77,8 @@ private tracking = false
   private readonly fillToken = ++boardFillTokens
   private boardFillSequence = 0
   private coveredMisses = 0
-  private srgbBoard?: { others: Bounds[]; viewport: Bounds; camera: BoardViewport; shown: { x: number; y: number }; clipped?: { source: Bounds; camera: BoardViewport } }
+  private srgbBoard?: { others: Bounds[]; viewport: Bounds; camera: BoardViewport; shown: { x: number; y: number };
+    snapMotion?: boolean; clipped?: { source: Bounds; camera: BoardViewport } }
   private checkedDocument?: DesignDocument
   private checkedOffset: { x: number; y: number } | null = null
   moves = 0
@@ -166,6 +168,22 @@ private requestBoardFill() {
       return this.integerPhysicalOffset(offset)
     if (this.srgbBoard) return this.residents.length > 0
     return this.residents.length > 0 && (this.fractional || this.integerPhysicalOffset(offset))
+  }
+
+  private setResidents(items: CompositeItem[]) {
+    this.residents = items.map(item => item.tile)
+    if (!this.srgbBoard) return
+    const { camera, clipped } = this.srgbBoard
+    const { dpr, view } = camera
+    this.srgbBoard.snapMotion = !clipped && !!this.board && !!dpr &&
+      this.residents.every(tile => !!tile.gpuTile && tileHasNativePhase(tile, view, dpr)) &&
+      tilesCoverBounds(this.residents, this.board)
+  }
+
+  private snapBoardMotion(offset: { x: number; y: number }) {
+    if (!this.srgbBoard?.snapMotion) return
+    const snapped = this.deviceSnap(offset)
+    if (snapped && !this.overlapsStationary(snapped)) return snapped
   }
   private rebase(document: DesignDocument, patches: Parameters<GpuMoveControl['apply']>[1], guides=this.input.guides) {
 if (this.clippedInputClosed) return null
@@ -273,10 +291,11 @@ if (this.clippedInputClosed) return null
       // A visible overlap needs native painter order. Motion beyond the edge
       // of the viewport does not invalidate this composition.
       if (this.overlapsStationary(offset)) return this.rebase(document, patches, guides)
-// A clipped crop preserves antialiasing coverage only on its native pixel
-      // lattice. Fractional poses require the existing native renderer; final
-      // readiness always belongs to the committed native page, not this pose.
-      if (!this.clippedPoseCovered(offset) || !this.reusableOffset(offset)) {
+      // A complete isolated board can follow the pointer using its original
+      // texels on the nearest device pixel. Keep the authored offset for the
+      // release transaction, and align feedback with the presented pixels.
+      const presentedOffset = this.reusableOffset(offset) ? offset : this.snapBoardMotion(offset)
+      if (!this.clippedPoseCovered(offset) || !presentedOffset) {
         // Until the exact native frame arrives, keep the blit on the nearest
         // whole device pixel of this pose. That picture stays within half a
         // pixel of the committed pose. A pose outside the certified crop does
@@ -292,14 +311,17 @@ if (this.clippedInputClosed) return null
         before = document.nodes[id].transform,
         after = patches[id]?.transform || before
       const wasActive = this.active
-      this.offset = offset
+      this.offset = presentedOffset
       this.active = true
       this.tracking = true
       this.moves++
       this.input = { sequence: this.moves, at: performance.now(), guides:guides?.slice(0,2).map(g=>({...g})) }
       this.pendingPose = { document, patches: Object.fromEntries(this.plan.ids.map(id =>
         [id, { transform: [...(patches[id]?.transform || document.nodes[id].transform)] }])) }
-      const feedback={ x: after[4] - before[4], y: after[5] - before[5] }
+      const feedback = {
+        x: after[4] - before[4] + (presentedOffset.x - offset.x),
+        y: after[5] - before[5] + (presentedOffset.y - offset.y),
+      }
       this.feedback.submit(this.input.sequence,feedback,document)
       this.changed()
       if (!wasActive) this.props?.onReady()
@@ -393,7 +415,7 @@ const coveredBoard = !!board && (this.active && !!this.board || boardTilesCover(
     if (!eligible || !props) return false
     this.props = props
     if (this.active && this.srgbBoard && camera) {
-      const supplied = this.srgbBoard.clipped?.camera
+      const supplied = this.srgbBoard.clipped?.camera ?? (this.srgbBoard.snapMotion ? this.srgbBoard.camera : undefined)
       this.srgbBoard.viewport = boardViewportBounds(camera)
       if (this.pendingPose && (this.overlapsStationary(this.offset) || !this.clippedPoseCovered(this.offset) ||
         supplied && !sameBoardViewport(supplied, camera))) {
@@ -410,7 +432,7 @@ const coveredBoard = !!board && (this.active && !!this.board || boardTilesCover(
       }
       if (props.active || props.document === this.plan.document) {
         if (!this.srgbBoard?.clipped && source === this.plan.document && items.length)
-          this.residents = items.map((item) => item.tile)
+          this.setResidents(items)
         return true
       }
       if (settled !== props.document) return true
@@ -426,7 +448,7 @@ const coveredBoard = !!board && (this.active && !!this.board || boardTilesCover(
       this.board = all ? undefined : board
       this.srgbBoard = this.board && proof?.srgb && camera
         ? { others: proof.others, viewport: boardViewportBounds(camera), camera, shown: { x: 0, y: 0 }, clipped } : undefined
-      this.residents = items.map((item) => item.tile)
+      this.setResidents(items)
       const offset = this.delta(props.document) || { x: 0, y: 0 }
       this.offset = { x: 0, y: 0 }
       if (!this.reusableOffset(offset)) { this.rebase(props.document, {}); return false }

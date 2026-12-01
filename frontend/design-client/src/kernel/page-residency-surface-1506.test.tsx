@@ -10,6 +10,7 @@ const state = vi.hoisted(() => ({
   rings: 1 as number | undefined,
   composites: [] as any[],
   clients: [] as any[],
+  publishedSerials: new Set<number>(),
   calls: [] as Array<{
     document: any
     options: any
@@ -67,14 +68,13 @@ vi.mock('./presentation', async original => ({
   useDisplayCapability: () => undefined,
 }))
 vi.mock('./ResidentCompositeSurface', () => {
-  const publishedSerials = new Set<number>()
   return {
     ResidentCompositeSurface: (props: any) => {
       state.composites.push(props)
       useLayoutEffect(() => {
         for (const item of props.items || []) {
-          if (item.tile.gpuTile && !publishedSerials.has(item.tile.serial)) {
-            publishedSerials.add(item.tile.serial)
+          if (item.tile.gpuTile && !state.publishedSerials.has(item.tile.serial)) {
+            state.publishedSerials.add(item.tile.serial)
             props.onReady?.(item.tile.key, item.tile.serial, false)
           }
         }
@@ -92,6 +92,7 @@ beforeEach(() => {
   state.composites = []
   state.clients = []
   state.calls = []
+  state.publishedSerials.clear()
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.stubGlobal('WebGL2RenderingContext', function () {})
   Object.defineProperty(navigator, 'gpu', { configurable: true, value: {} })
@@ -224,7 +225,8 @@ test('cold panoramic page reaches presentationReady and detailReady before backg
   }
 })
 
-test('multi-zoom browsing > 96 MiB + Editor.switchPage A → B → A trims history, preserves per-page camera, and hits residency with 0 onscreen tile renders', async () => {
+test.each([false, true])('multi-zoom browsing and A → B → A preserve camera and residency (idle trim: %s)', async (idle) => {
+  if (idle) vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   state.rings = 0
   const { KernelSurface } = await import('./Surface')
   const doc = blank('MultiPage 1506')
@@ -333,6 +335,20 @@ test('multi-zoom browsing > 96 MiB + Editor.switchPage A → B → A trims histo
     expect(container.querySelector('.kernel-presentation')!.getAttribute('data-presentation-ready')).toBe('true')
     expect(container.querySelector('.kernel-tiles')!.getAttribute('data-detail-ready')).toBe('true')
 
+    if (idle) {
+      const activeBytes = () => Number(container.querySelector('.kernel-tiles')!.getAttribute('data-cache-active-bytes'))
+      expect(activeBytes()).toBeGreaterThan(64 * 1024 * 1024)
+      const onScreen = state.composites.at(-1)!.items.filter((item: any) => item.active).map((item: any) => item.tile.gpuTile)
+      const client = state.clients[0]
+      client.releasePresented.mockClear()
+      await act(async () => vi.advanceTimersByTimeAsync(1000))
+      expect(activeBytes()).toBeLessThanOrEqual(64 * 1024 * 1024)
+      const released = client.releasePresented.mock.calls.flatMap(([ids]: [number[]]) => ids)
+      expect(released.length).toBeGreaterThan(0)
+      expect(released.some((id: number) => onScreen.includes(id))).toBe(false)
+      expect(container.querySelector('.kernel-tiles')!.getAttribute('data-detail-ready')).toBe('true')
+    }
+
     // Switch Page A -> Page B: Page B gets default first-visit camera { x: 40, y: 40, zoom: 1 }
     expect(editor.switchPage(pageB.id)).toBe(true)
     expect(editor.state.view).toEqual({ x: 40, y: 40, zoom: 1 })
@@ -393,5 +409,6 @@ test('multi-zoom browsing > 96 MiB + Editor.switchPage A → B → A trims histo
   } finally {
     await act(async () => root.unmount())
     editor.dispose()
+    if (idle) vi.useRealTimers()
   }
 })

@@ -64,6 +64,8 @@ export type PresentedFrame = ExactPresentation & {
 export type SurfaceProps = {
   /** Opaque Canvas identity for opt-in numeric input diagnostics only. */
   navigationInputOwner?: object
+  /** An explicit zoom or Fit command already supplies the final target. */
+  commandCamera?: boolean
   /** Explicit hand/space/middle-button pan ownership; never object editing. */
   panGestureActive?: boolean
   livePanCamera?: Pick<import('../engine').Editor, 'effectiveView' | 'subscribeCamera'>
@@ -635,7 +637,7 @@ export function KernelSurface(props: SurfaceProps) {
     props.grid, props.checkerboard, props.pixelPreview, props.rasterProfile, props.presentationEpoch,
     props.animation, backend, target, dpr, displayCapability])
   const [navigation, setNavigation] = useState({ contract, view: props.view })
-  const renderView = navigation.contract === contract ? navigation.view : props.view
+  const renderView = !props.commandCamera && navigation.contract === contract ? navigation.view : props.view
   const failedNavigation = useRef<{ contract: object; view: SurfaceProps['view'] } | null>(null)
   const [failedPresentation, setFailedPresentation] = useState<{ contract: object; view: SurfaceProps['view'] } | null>(null)
   const latest = useRef({ props, backend, fallback, dpr, target, displayCapability, contract, renderView })
@@ -655,11 +657,11 @@ export function KernelSurface(props: SurfaceProps) {
   useLayoutEffect(() => {
     const rendered = { ...props, view: renderView, epoch: props.presentationEpoch || 0,
       pixelRatio: dpr, displayCapability }
-    if (renderView.x !== props.view.x || renderView.y !== props.view.y || renderView.zoom !== props.view.zoom ||
+    if (props.commandCamera || renderView.x !== props.view.x || renderView.y !== props.view.y || renderView.zoom !== props.view.zoom ||
         navigation.contract !== contract || presentationMatches(presented?.frame || null, rendered) ||
         (failedNavigation.current?.contract === contract && failedNavigation.current.view === renderView))
       advanceCamera()
-  }, [props.view, contract, navigation.contract, presented, renderView, advanceCamera])
+  }, [props.view, props.commandCamera, contract, navigation.contract, presented, renderView, advanceCamera])
   const onFallback = useCallback((reason: string) => {
     const current = latest.current
     setFallback((old) => old || { reason, from: current.backend, committed: false })

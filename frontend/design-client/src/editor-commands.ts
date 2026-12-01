@@ -193,7 +193,7 @@ export function fitEditorCamera(editor: Editor, size: { width: number; height: n
   const entries = editor.entries().filter(entry => selected ? selected.has(entry.id) : entry.depth === 0)
   if (!entries.length) return
   const box = unionBounds(entries.map(entry => entry.bounds))
-  editor.set({ view: onlySelection ? fitSelectedBounds(box, size, uiMode) : fitBounds(box, size) })
+  editor.setViewFromCommand(onlySelection ? fitSelectedBounds(box, size, uiMode) : fitBounds(box, size))
 }
 
 type PaintStack = 'fills' | 'strokes'
@@ -464,7 +464,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         fitEditorCamera(editor, { width, height }, command === 'zoom-selection', interfacePreference.getSnapshot().uiMode)
       } else {
         const anchor = options.zoomAnchor && Number.isFinite(options.zoomAnchor.x) && Number.isFinite(options.zoomAnchor.y) ? options.zoomAnchor : { x: width / 2, y: height / 2 }
-        editor.set({ view: zoomAt(view, command === 'zoom-100' ? 1 : zoomStep(view.zoom, command === 'zoom-in' ? 1 : -1), anchor) })
+        editor.setViewFromCommand(zoomAt(view, command === 'zoom-100' ? 1 : zoomStep(view.zoom, command === 'zoom-in' ? 1 : -1), anchor))
       }
       return
     }

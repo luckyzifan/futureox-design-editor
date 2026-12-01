@@ -77,7 +77,7 @@ export function ViewControls({
     // Parked wheel cameras must land before button math: otherwise the next
     // rAF commit rolls the button's zoom back to the pre-click camera.
     const view = editor.flushPendingView()
-    editor.set({ view: zoomAt(view, value, { x: size.width / 2, y: size.height / 2 }) })
+    editor.setViewFromCommand(zoomAt(view, value, { x: size.width / 2, y: size.height / 2 }))
   }
   const preview = (value: 0 | 1 | 2) =>
     editor.set({ pixelPreview: value, ...(value ? { lastPixelPreview: value } : {}) })
