@@ -296,6 +296,8 @@ fn native_uniform_indigo_run_matches_its_quartz_quarter_pixel_mask() {
     assert_eq!(node.text_style.as_ref().unwrap().font_id, "PublicSans-Bold");
     assert_eq!(node.text_runs[0].color.as_deref(), Some("#2e2e2e"));
     assert_eq!([node.width, node.height], [61., 12.]);
+    assert!(node.effects.iter().any(|effect| effect.kind == "color-controls" && effect.visible
+        && effect.color_controls.is_some_and(|controls| controls.is_identity())));
     let mut engine = Engine::new();
     engine.load_document(&serde_json::to_string(&document).unwrap()).unwrap();
     let options = serde_json::from_value(json!({
@@ -308,6 +310,33 @@ fn native_uniform_indigo_run_matches_its_quartz_quarter_pixel_mask() {
     let different = rgba.chunks_exact(4).zip(reference.as_raw().chunks_exact(4))
         .filter(|(actual, expected)| actual != expected).count();
     assert_eq!(different, 0, "source Indigo text has shifted mask pixels");
+}
+
+#[test]
+fn a_visible_color_adjustment_keeps_the_existing_outline_path_for_sketch_text() {
+    let mut layer: Value = serde_json::from_str(include_str!("uswds-50v-native-layer.json")).unwrap();
+    layer["style"]["colorControls"]["brightness"] = json!(0.2);
+    let mut doc = import_sketch_report(&archive_with_fonts(layer, uswds_faces())).unwrap().document;
+    let id = "9B93E834-A0B6-4B09-8383-3AE45E4D959C";
+    let adjustment = doc.nodes[id].effects.iter().find(|effect| effect.kind == "color-controls").unwrap();
+    assert!(adjustment.visible && !adjustment.color_controls.unwrap().is_identity());
+    let options: RenderOptions = serde_json::from_value(json!({
+        "pageId": "p", "width": 22, "height": 12, "view": {"x": -453, "y": -113, "zoom": 1},
+        "rasterProfile": "analytic"
+    })).unwrap();
+    let mut engine = Engine::new();
+    engine.load_document(&serde_json::to_string(&doc).unwrap()).unwrap();
+    let adjusted = engine.render(&options).unwrap();
+    let neutral = image::load_from_memory(PREVIEW).unwrap().to_rgba8();
+    assert_ne!(adjusted.as_slice(), neutral.as_raw());
+
+    // A disabled blur leaves every pixel unchanged and independently forces the
+    // established outline path used for text with non-neutral effects.
+    doc.nodes.get_mut(id).unwrap().effects.push(serde_json::from_value(json!({
+        "kind": "gaussian-blur", "radius": 2, "color": "#000000", "visible": false
+    })).unwrap());
+    engine.load_document(&serde_json::to_string(&doc).unwrap()).unwrap();
+    assert_eq!(engine.render(&options).unwrap(), adjusted);
 }
 
 fn render_imported_crop(layer: Value, width: u32, height: u32, view_x: f64, view_y: f64) -> (image::RgbaImage, String) {

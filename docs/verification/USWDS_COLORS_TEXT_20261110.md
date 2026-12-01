@@ -180,3 +180,9 @@ Sketch line-box layout now adds those two design-unit gaps for `PublicSans-Regul
 Electron on this machine, `--core-cpu-only`, opened the public `uswds-colors.sketch` on the CPU surface (`CPU · 70 ms · 195 图层`, raster profile analytic). Imported labels still store `fontId` `default` until a host face is substituted, so that window is not the Public Sans pair measurement.
 
 Not run: wasm32, hardware WebGPU, Metal, and the full artboard against a Sketch page export.
+
+### 2026-12-01 native glyph replay
+
+The original Sketch 69.2 file enables identity color controls on the `50v` and `Indigo 30v` text layers. Import preserves that setting. On `d65237e06`, its presence made the native renderer use outlines and changed 130 of 264 and 326 of 732 pixels respectively against the archived Quartz PDF crops. Allowing identity color adjustments in the existing mask check restores both crops exactly. A separate test exercises an active brightness adjustment through the established outline path.
+
+The checked-in layer records match their full archive records. At 72 DPI, pages 1 and 23 of the source PDF reproduce both checked-in PNGs byte-for-byte in RGBA. The full sweep matches the #1457 closure across the same 952 pages, with 467 of 475,258 Colors-page pixels above 16 codes. Local Sketch 2025.1.3 exported the original layers at 22×11 and 59×12. The original archive references Public Sans by name, and this host resolves those names to Helvetica. The exact crop comparison uses the pinned Public Sans bytes and the archived 22×12 and 61×12 references.

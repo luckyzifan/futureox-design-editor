@@ -105,8 +105,14 @@ pub(crate) fn derived_span_source<'a>(doc: &Document, source: &'a Node) -> Optio
     }
     let span = doc.nodes.get(span_id)?;
     let [fill] = span.fills.as_slice() else { return None };
+    // Sketch can explicitly enable its default color controls on a text layer.
+    // The adjustment is authored, but its identity matrix does not change coverage.
+    let neutral_adjustments = source.effects.iter().all(|effect| {
+        effect.kind == "color-controls" && effect.blend == "normal" && effect.opacity == 1.
+            && effect.color_controls.is_some_and(|controls| controls.is_identity())
+    });
     (source.derived_text_paint && source.kind == "group" && !source.clip && !source.mask
-        && source.effects.is_empty() && source.opacity == 1. && source.blend == "normal"
+        && neutral_adjustments && source.opacity == 1. && source.blend == "normal"
         && sketch_mask_metrics(source) && sketch_authored_text(doc, source)
         && doc.color_management.is_none()
         && span.kind == "vector" && span.derived_path.is_some() && span.children.is_empty()
