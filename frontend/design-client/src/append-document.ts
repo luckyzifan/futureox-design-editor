@@ -30,6 +30,11 @@ export function appendDocument(target: DesignDocument, source: DesignDocument, p
     target.rasterProfile = source.rasterProfile
   }
   target.schemaVersion = Math.max(target.schemaVersion, source.schemaVersion) as DesignDocument['schemaVersion']
+  // Measure the destination while every node is still attached to a page.
+  const existing = scene(target, pageId).filter(item => page.children.includes(item.id))
+  const occupied = unionBounds(existing.map(item => item.bounds))
+  let x = existing.length ? occupied.x + occupied.width + 120 : 0
+  const y = existing.length ? occupied.y : 0
   const roots = sourcePages.flatMap(p => p.children), nodes = Object.values(source.nodes)
   const semantics = captureClipboardSemantics(source, nodes, roots)
   // A canvas has one default prototype start; keep it when appending another
@@ -46,10 +51,6 @@ export function appendDocument(target: DesignDocument, source: DesignDocument, p
     n.children = n.children.map(id => ids.get(id)!)
     target.nodes[n.id] = n
   }
-  const existing = scene(target, pageId).filter(item => page.children.includes(item.id))
-  const occupied = unionBounds(existing.map(item => item.bounds))
-  let x = existing.length ? occupied.x + occupied.width + 120 : 0
-  const y = existing.length ? occupied.y : 0
   const groups: string[] = []
   // Apply behavior while roots still belong to the destination page, then put
   // them under static groups. No keyframe is offset or re-interpolated.

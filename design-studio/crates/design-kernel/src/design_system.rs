@@ -7,6 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct DesignSystem {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sketch_datasets: crate::sketch_data::Catalog,
     /// Imported font identities awaiting a real document font resource. These
     /// are provenance, never executable font references or variable bindings.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -580,6 +582,7 @@ pub fn validate(doc: &Document) -> Result<(), String> {
         }
         return Ok(());
     };
+    crate::sketch_data::validate_catalog(doc.schema_version, &s.sketch_datasets)?;
     if s.variables.len() > 4096
         || s.styles.len() > 4096
         || s.collections.len() > 128

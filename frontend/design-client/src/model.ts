@@ -1,3 +1,4 @@
+import { validateSketchDataBinding, validateSketchDataCatalog } from './sketch-data-contract'
 import {sourceBitmap} from './source-bitmap'
 import { assertDocumentStructure } from './document-capacity'
 import { hasSchema15Features, hasSchema38Features, INDIVIDUAL_STROKE_SCHEMA, supportsIndividualStrokes } from './schema-features'
@@ -477,6 +478,7 @@ export type SpatialPose = {
 export type SpatialPerspective = { distance: number; visible: boolean }
 export type SpatialEffects = { pose?: SpatialPose; perspective?: SpatialPerspective; preserve3d?: boolean }
 export type DesignNode = {
+  sketchData?: import('./sketch-data').SketchNodeDataBinding
   spatial?: SpatialEffects
   vectorGeometry?: VectorGeometry
   vectorBrush?: import('./vector-brush').VectorBrush
@@ -1015,6 +1017,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
     throw new Error('无效的设计文件或不支持的格式版本')
   validateFdCompatibility(value.fdCompatibility)
   const d = value as unknown as DesignDocument
+  if (!scope) validateSketchDataCatalog(d.designSystem?.sketchDatasets, d.schemaVersion)
   if (d.prototype?.flows !== undefined) {
     if (d.schemaVersion < PROTOTYPE_FLOW_SCHEMA) throw new Error('多原型流程需要设计文件版本 35')
     validatePrototypeFlows(d, d.prototype.flows)
@@ -1257,6 +1260,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
   let hasRepeat = false
   for (let index = 0; index < nodes.length; index++) {
     const id = nodeIds[index], n = nodes[index]
+    if (n.sketchData !== undefined) validateSketchDataBinding(n.sketchData, d.designSystem?.sketchDatasets, d.schemaVersion)
     if (n.sketchLayerStyleOverridden !== undefined && (typeof n.sketchLayerStyleOverridden !== 'boolean' ||
         n.sketchLayerStyleOverridden && d.schemaVersion < 26)) throw new Error('图层样式覆盖需要设计文件版本 26')
     if (n.guides !== undefined) validateGuides(n.guides, n.kind === 'frame' || n.kind === 'section')

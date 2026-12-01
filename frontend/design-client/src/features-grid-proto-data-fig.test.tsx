@@ -35,6 +35,7 @@ import {
   type DesignDocument,
 } from './model'
 import { emptySystem } from './design-system'
+import { appendDocument } from './append-document'
 import {
   endPrototypeMaintainedTrigger,
   initialPrototype,
@@ -44,7 +45,17 @@ import {
 import { validatePrototype } from './automation/interactions'
 import { PrototypePlayer } from './PrototypePlayer'
 import { LayoutPanel } from './LayoutPanel'
+import { SketchDataDialog } from './SketchDataDialog'
+import {
+  countBoundSketchDataNodes,
+  parseJsonDataset,
+  parseTxtDataset,
+  populateSketchData,
+  registerSketchDataset,
+  refreshSketchData,
+} from './sketch-data'
 import { initializePicking, kernelLayout } from './kernel/picking'
+import { encodeDocumentBinary, decodeDocumentBinary } from './kernel/binfmt'
 
 function withJsdom(run: (dom: JSDOM) => Promise<void>) {
   const dom = new JSDOM('<html><body><div id="root"></div></body></html>', { url: 'https://design.invalid' })
@@ -322,6 +333,183 @@ test('2. Prototype media playback, transitionResetInteractiveComponents state re
     expect(pauseSpy).toHaveBeenCalledOnce()
     expect(loadSpy).toHaveBeenCalledOnce()
   })
+})
+
+test('3. Sketch Data mounts local TXT/JSON datasets offline, populates text/images/component instances sequentially & randomly, refreshes, and roundtrips .fd binary + Undo/Redo', async () => {
+  await initializePicking()
+
+  const doc = blank()
+  const card = node('frame', 0, 0, 320, 200)
+  const titleA = node('text', 16, 16, 120, 24)
+  titleA.text = 'Placeholder 1'
+  const titleB = node('text', 16, 52, 120, 24)
+  titleB.text = 'Placeholder 2'
+  const avatar = node('ellipse', 180, 16, 48, 48)
+
+  const masterText = node('text', 8, 8, 120, 24)
+  masterText.text = 'Default Role'
+  masterText.componentKey = 'role-text-key'
+  const master = node('frame', 400, 0, 140, 48)
+  master.name = 'MemberBadge'
+  master.component = {
+    variants: {},
+    properties: {
+      roleLabel: {
+        name: 'Role',
+        kind: 'text',
+        targetKey: 'role-text-key',
+        defaultValue: 'Default Role',
+      },
+    },
+  }
+  master.children = [masterText.id]
+
+  const badgeInst = node('frame', 16, 96, 140, 48)
+  badgeInst.name = 'MemberBadge Instance'
+  badgeInst.children = []
+  badgeInst.instance = {
+    componentId: master.id,
+    overrides: {},
+    propertyValues: {},
+  }
+
+  card.children = [titleA.id, titleB.id, avatar.id, badgeInst.id]
+  for (const item of [card, titleA, titleB, avatar, master, masterText, badgeInst]) doc.nodes[item.id] = item
+  doc.pages[0].children = [card.id, master.id]
+
+  const editor = new Editor(doc)
+  try {
+    const customTxt = registerSketchDataset(editor, parseTxtDataset('Product Cities', 'Hangzhou\nShanghai\nShenzhen'))
+    const customJson = registerSketchDataset(editor, parseJsonDataset('Team JSON', JSON.stringify([
+      { member: 'Lin Wei', title: 'Kernel Architect' },
+      { member: 'Zhou Min', title: 'Design Engineer' },
+    ])))
+    expect(customJson.fields).toEqual(['member', 'title'])
+
+    const textRes = populateSketchData(editor, {
+      datasetId: customTxt.id,
+      targetIds: [titleA.id, titleB.id],
+      order: 'sequential',
+      seed: 42,
+    })
+    expect(textRes.populated).toBe(2)
+
+    const imgRes = populateSketchData(editor, {
+      datasetId: 'builtin-avatars',
+      targetIds: [avatar.id],
+      order: 'sequential',
+      seed: 42,
+    })
+    expect(imgRes.populated).toBe(1)
+
+    const instRes = populateSketchData(editor, {
+      datasetId: customJson.id,
+      targetIds: [badgeInst.id],
+      field: 'title',
+      order: 'sequential',
+      seed: 42,
+    })
+    expect(instRes.populated).toBe(1)
+
+    expect(editor.state.doc.nodes[titleA.id].text).toBe('Hangzhou')
+    expect(editor.state.doc.nodes[titleB.id].text).toBe('Shanghai')
+    const avatarImageFill = editor.state.doc.nodes[avatar.id].fills.find(f => f.kind === 'image')
+    expect(avatarImageFill?.image?.startsWith('data:image/png;base64,')).toBe(true)
+    expect(editor.state.doc.nodes[badgeInst.id].instance?.propertyValues.roleLabel).toBe('Kernel Architect')
+    expect([titleA.id, titleB.id, avatar.id, badgeInst.id].map(id => editor.state.doc.nodes[id].sketchData?.datasetId))
+      .toEqual([customTxt.id, customTxt.id, 'builtin-avatars', customJson.id])
+    expect(countBoundSketchDataNodes(editor.state.doc)).toBe(4)
+
+    // Verify the binary retains node bindings and their shared dataset resources.
+    const encodedFd = encodeDocumentBinary(editor.state.doc)
+    const decodedFd = validateDocument(decodeDocumentBinary(encodedFd))
+    expect(countBoundSketchDataNodes(decodedFd)).toBe(4)
+
+    // One-click refresh advances bound nodes
+    const refreshed = refreshSketchData(editor, undefined, 99)
+    expect(refreshed.refreshed).toBe(4)
+    expect(['Hangzhou', 'Shanghai', 'Shenzhen']).toContain(editor.state.doc.nodes[titleA.id].text)
+
+    // Atomic undo restores pre-refresh values
+    editor.undo()
+    expect(editor.state.doc.nodes[titleA.id].text).toBe('Hangzhou')
+    expect(editor.state.doc.nodes[badgeInst.id].instance?.propertyValues.roleLabel).toBe('Kernel Architect')
+
+    // The component owns its binding. A new instance starts independently,
+    // while an already-bound placement keeps its own refresh target.
+    populateSketchData(editor, { datasetId: customJson.id, targetIds: [master.id], field: 'title' })
+    const inserted = editor.insertComponent(master.id, { x: 350, y: 200 })
+    expect(editor.state.doc.nodes[inserted].sketchData).toBeUndefined()
+    expect(editor.state.doc.nodes[badgeInst.id].sketchData?.datasetId).toBe(customJson.id)
+    expect(countBoundSketchDataNodes(editor.state.doc)).toBe(5)
+  } finally {
+    editor.dispose()
+  }
+
+  // Also verify SketchDataDialog mounts cleanly without network calls
+  await withJsdom(async () => {
+    const fetchSpy = vi.fn()
+    vi.stubGlobal('fetch', fetchSpy)
+    const uiEditor = new Editor(doc)
+    uiEditor.select([titleA.id])
+    const root = createRoot(document.getElementById('root')!)
+    try {
+      await act(async () => root.render(<SketchDataDialog editor={uiEditor} onClose={() => {}} />))
+      const dialog = document.querySelector('[data-testid="sketch-data-dialog"]')
+      expect(dialog).toBeTruthy()
+      expect(fetchSpy).not.toHaveBeenCalled()
+    } finally {
+      await act(async () => root.unmount())
+      uiEditor.dispose()
+    }
+  })
+})
+
+test('Sketch Data saves large resources once, isolates documents and remaps bound resources on append', async () => {
+  await initializePicking()
+  const source = blank('Source')
+  const text = node('text', 0, 0, 80, 32)
+  source.nodes[text.id] = text
+  source.pages[0].children.push(text.id)
+  const original = new Editor(source)
+  const destination = new Editor(blank('Destination'))
+  const rows = [...Array.from({ length: 700 }, (_, i) => String(i) + 'x'.repeat(1800))]
+  const dataset = parseTxtDataset('Large data', rows.join('\n'))
+  let reopened: Editor | undefined
+  try {
+    registerSketchDataset(original, dataset)
+    populateSketchData(original, { datasetId: dataset.id, targetIds: [text.id] })
+    expect(original.state.doc.nodes[text.id].text).toBe(rows[0])
+    expect(original.state.doc.fdCompatibility?.extensions).toBeUndefined()
+    expect(destination.state.doc.designSystem?.sketchDatasets).toBeUndefined()
+    const saved = validateDocument(decodeDocumentBinary(encodeDocumentBinary(original.state.doc)))
+    reopened = new Editor(saved)
+    expect(refreshSketchData(reopened).refreshed).toBe(1)
+    expect(reopened.state.doc.nodes[text.id].text).toBe(rows[1])
+    reopened.undo()
+    expect(reopened.state.doc.nodes[text.id].text).toBe(rows[0])
+    reopened.redo()
+    expect(reopened.state.doc.nodes[text.id].text).toBe(rows[1])
+
+    registerSketchDataset(destination, { ...dataset, items: ['Destination only'] })
+    const appended = destination.change('Append bound layers', d => { appendDocument(d, saved, d.pages[0].id) })
+    expect(appended.status, 'message' in appended ? appended.message : undefined).toBe('committed')
+    const copy = Object.values(destination.state.doc.nodes).find(n => n.sketchData)!
+    expect(copy.sketchData!.datasetId).not.toBe(dataset.id)
+    expect(destination.state.doc.designSystem!.sketchDatasets![dataset.id].items).toEqual(['Destination only'])
+    expect(refreshSketchData(destination, [copy.id]).refreshed).toBe(1)
+    expect(destination.state.doc.nodes[copy.id].text).toBe(rows[1])
+
+    const malformed = structuredClone(saved)
+    Object.assign(malformed.designSystem!.sketchDatasets![dataset.id], { items: [null] })
+    expect(() => validateDocument(malformed)).toThrow(/Sketch Data/)
+    expect(() => registerSketchDataset(original, { ...dataset, id: 'invalid', items: [] })).toThrow()
+    expect(original.state.doc.designSystem!.sketchDatasets).not.toHaveProperty('invalid')
+  } finally {
+    reopened?.dispose()
+    original.dispose()
+    destination.dispose()
+  }
 })
 
 test('hiding an active prototype overlay releases the modal layer and re-enables the base hotspot', async () => {
