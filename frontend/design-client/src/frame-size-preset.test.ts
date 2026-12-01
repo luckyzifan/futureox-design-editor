@@ -344,7 +344,8 @@ test('a hug frame keeps the preset instead of snapping back, and auto layout ref
     expect(next.nodes[fill.id].height).toBe(40)
     expect(next.nodes[fill.id].transform[4]).toBeCloseTo(124, 6)
     expect(next.nodes[fill.id].transform[5]).toBe(16)
-    expect(box(next.nodes[pinned.id])).toMatchObject({ x: 150, y: 704, width: 80, height: 60, constraints: { horizontal: 'end', vertical: 'end', referenceWidth: 390, referenceHeight: 844 } })
+    // An absolute child in a stack keeps its local position on parent resize.
+    expect(box(next.nodes[pinned.id])).toMatchObject({ x: 1200, y: 1500, width: 80, height: 60, constraints: { horizontal: 'end', vertical: 'end', referenceWidth: 390, referenceHeight: 844 } })
     expect(next.nodes[pinned.id].sizing).toMatchObject({ absolute: true })
     flowEditor.undo()
     expect(flowEditor.state.doc).toBe(before)
