@@ -13,6 +13,8 @@ export function canvasStatusLabel(message: string): string {
 export function presentKernelStatus(message: string, locale: InterfaceLocale = 'zh-CN'): string {
   const labeled = canvasStatusLabel(message)
   if (locale !== 'en') return labeled
+  if (labeled === '内存不足，当前画面已保留') return 'Insufficient memory. The current canvas has been retained.'
+  if (sourceErrorKind(message) === 'window') return 'The selection exceeds the fixed conversion window. Choose a smaller page, asset, or subtree from the source list.'
   return labeled
     .replaceAll('正在初始化自研渲染内核…', 'Starting the rendering kernel…')
     .replace(/(\d+) 图层/g, (_, count: string) => `${count} ${count === '1' ? 'layer' : 'layers'}`)

@@ -15,7 +15,7 @@ import {
 import type { BackendPreference } from './gpu/types'
 import { canReplaceFallback, frameTransform, presentationMatches, presentationContentMatches, referencePresentationPolicy, surfaceMetrics, useDevicePixelRatio, useDisplayCapability, type ExactPresentation } from './presentation'
 import { previewCameraScaleWithinLimit, previewPlacementIntersects, showRetainedPreview } from './tile-preview'
-import { canvasStatusLabel, presentKernelStatus } from '../canvas-status-label'
+import { presentKernelStatus } from '../canvas-status-label'
 import { useInterfacePreferences } from '../interface-preference'
 import { useProfessionalDialogText } from '../professional-dialog-messages'
 type Request = {
@@ -568,7 +568,9 @@ export function ReferenceSurface(
                 ;(managed ? managedCanvases : canvases).current[slot] = element
               }}
               className={activeSlot ? 'kernel-surface' : 'kernel-surface-buffer'}
-              aria-label={managed ? '广色域 HDR 显示输出' : '自研矢量渲染输出'}
+              aria-label={managed
+                ? (locale === 'en' ? 'Wide-gamut HDR output' : '广色域 HDR 显示输出')
+                : (locale === 'en' ? 'Vector renderer output' : '自研矢量渲染输出')}
               aria-hidden={!visible}
               data-frame-visible={String(visible && showPlaced && scaleOk)}
               data-preview-upscale-rejected={String(!!displayed && !scaleOk)}
@@ -590,7 +592,7 @@ export function ReferenceSurface(
       {!props.paused && <div
         className={`kernel-status ${error ? 'error' : ''}`}
         role="status"
-        title={canvasStatusLabel(detail)}
+        title={presentKernelStatus(detail, locale)}
         style={{
           position: 'absolute',
           right: 14,

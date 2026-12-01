@@ -26,7 +26,7 @@ import { LodSnapshotCache } from './lod-snapshot-cache'
 import { viewportPreviewRole } from './frame-handoff'
 import { acceptFrameClarity } from './frame-acceptance'
 import { MAX_PREVIEW_SCALE_RATIO, previewCameraScaleWithinLimit, tileHasNativePhase, tileIntersectsView, tilePlacementAtView, tilePreviewContractMatches } from './tile-preview'
-import { canvasStatusLabel } from '../canvas-status-label'
+import { presentKernelStatus } from '../canvas-status-label'
 import { interfacePreference, type InterfaceLocale } from '../interface-preference'
 import { fitBounds, MAX_CANVAS_ZOOM, type CanvasCamera } from '../canvas-camera'
 import { boundsContain, intersectBounds } from './page-translation'
@@ -185,7 +185,9 @@ const Tile = memo(function Tile({
   placement,
   underlay,
   publishLod,
+  locale,
 }: {
+  locale: InterfaceLocale
   tile: PaintedTile
   color: SurfaceProps['document']['colorManagement']
   owner: DisplayOwner
@@ -314,7 +316,9 @@ const Tile = memo(function Tile({
           ref={kind === 'sdr' ? sdr : hdr}
           className="kernel-tile"
           aria-hidden={ready !== kind}
-          aria-label={kind === 'hdr' ? '广色域 HDR 显示瓦片' : '自研矢量渲染瓦片'}
+          aria-label={kind === 'hdr'
+            ? (locale === 'en' ? 'Wide-gamut HDR tile' : '广色域 HDR 显示瓦片')
+            : (locale === 'en' ? 'Vector renderer tile' : '自研矢量渲染瓦片')}
           data-tile-key={tile.key}
           data-tile-revision={tile.revision}
           data-tile-serial={tile.serial}
@@ -355,7 +359,7 @@ const Tile = memo(function Tile({
   // their CPU payload); placement/underlay are rebuilt per render, so their
   // geometry fields and source identity are compared instead of identity.
   if (
-    prev.tile !== next.tile || prev.color !== next.color || prev.owner !== next.owner ||
+    prev.locale !== next.locale || prev.tile !== next.tile || prev.color !== next.color || prev.owner !== next.owner ||
     prev.onReady !== next.onReady || prev.onGone !== next.onGone ||
     prev.onError !== next.onError || prev.publishLod !== next.publishLod ||
     prev.active !== next.active || prev.layer !== next.layer
@@ -389,7 +393,8 @@ export function ProgressiveSurfaceImpl(
   },
 ) {
   const { document: doc, pageId, view, width, height, backend } = props
-  const english = (props.locale ?? interfacePreference.getSnapshot().locale) === 'en'
+  const locale = props.locale ?? interfacePreference.getSnapshot().locale
+  const english = locale === 'en'
   const retainedEditing=(import.meta.env.VITE_DESIGN_RETAINED_INPUT_PRIORITY==='1'||
     import.meta.env.VITE_DESIGN_ACTIVE_GESTURE_PRIORITY!=='0'&&import.meta.env.VITE_DESIGN_RETAINED_INPUT_PRIORITY!=='0')&&!!props.interaction?.active&&
     props.interaction.document===doc&&!!props.interaction.control.current?.blocksCanvasRefinement?.(doc,props.interaction.selection,view)
@@ -3622,6 +3627,7 @@ navigationInputOwner={props.navigationInputOwner}
           }
           return (
             <Tile
+              locale={locale}
               key={`${tile.key}/${tile.serial}`}
               tile={tile}
               color={tile.color}
@@ -3643,7 +3649,7 @@ navigationInputOwner={props.navigationInputOwner}
       {!props.paused && <div
         className={`kernel-status ${failure ? 'error' : ''}`}
         role="status"
-        title={failure ? canvasStatusLabel(failure) : english ? 'Canvas detail' : '画布高清显示'}
+        title={failure ? presentKernelStatus(failure, locale) : english ? 'Canvas detail' : '画布高清显示'}
         style={{
           position: 'absolute',
           right: 14,
@@ -3654,7 +3660,7 @@ navigationInputOwner={props.navigationInputOwner}
           zIndex: 4,
         }}
       >
-        {failure ? canvasStatusLabel(failure) : (() => {
+        {failure ? presentKernelStatus(failure, locale) : (() => {
           const backend = stats.actualBackend === 'webgl2' ? 'WebGL 2' : 'WebGPU'
           const phase = props.interaction?.active
             ? (english ? 'Preview' : '编辑预览')
