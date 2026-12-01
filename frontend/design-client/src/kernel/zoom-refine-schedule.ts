@@ -8,6 +8,7 @@
 
 import { zoom_refine_admit, zoom_refine_select } from '../generated/design-kernel/design_kernel'
 import { kernelModuleReady } from './module'
+import { MAX_PREVIEW_SCALE_RATIO } from './tile-preview'
 
 const MOVING = 1 << 0
 const CONTINUOUS = 1 << 1
@@ -222,7 +223,19 @@ export function scheduleZoomRefine(input: RefineFacts, hooks: RefineHooks): Refi
   const facts: RefineFacts = { ...input }
   for (let hop = 0; hop < 6; hop++) {
     const word = callSelect(facts)
-    if (((word >>> 31) & 1) === 0) return unpack(word, facts.optionalDelayMs)
+    if (((word >>> 31) & 1) === 0) {
+      const schedule = unpack(word, facts.optionalDelayMs)
+      // Continuous outward zoom (including rapid inward -> outward reversal)
+      // advances camera.zoom on every wheel tick and schedules a single exact
+      // tile (batchLimit === 1). Keep preparation bounded to that batch tile
+      // rather than compiling a transient full-viewport guard that cannot be
+      // reused at the next outward scale and stalls stopToExactMs.
+      if (schedule.gate === 'schedule' && schedule.cohort === 'exact' && schedule.batchLimit === 1 &&
+          facts.moving && facts.continuousZoom && !facts.zoomingIn && !schedule.suppressPrepare) {
+        return { ...schedule, suppressPrepare: true }
+      }
+      return schedule
+    }
     if ((word >>> 28) & 3) throw Error('缩放精修取消不得释放仍在使用的资源')
     const kind = (word >>> 5) & 7
     if (kind === 1) {
@@ -258,12 +271,31 @@ export function scheduleZoomRefine(input: RefineFacts, hooks: RefineHooks): Refi
   throw Error('缩放精修调度无效')
 }
 
+export type PreparedTileReversal = {
+  tileDensity: number
+  targetDensity: number
+  zoomingOut?: boolean
+  maxScaleRatio?: number
+}
+
+const ADMIT_CANCEL_FILL = 1 | (3 << 2)
 const ADMIT_CACHE = new Uint8Array(128)
 const ADMIT_READY = new Uint8Array(128)
 
+/** True when the camera has reversed outward far enough below `tileDensity`
+ * that finishing an intermediate high-zoom tile only delays exact settle. */
+export function isReversedOutOfBandDensity(reversal: PreparedTileReversal): boolean {
+  const { tileDensity, targetDensity, zoomingOut = targetDensity < tileDensity, maxScaleRatio = MAX_PREVIEW_SCALE_RATIO } = reversal
+  if (!zoomingOut || !Number.isFinite(tileDensity) || !Number.isFinite(targetDensity) ||
+      !(tileDensity > 0) || !(targetDensity > 0) || !Number.isFinite(maxScaleRatio) || maxScaleRatio < 1) return false
+  return tileDensity > targetDensity * maxScaleRatio * (1 + 1e-6)
+}
+
 /** Memoised kernel admission. The 7 fact bits are the whole input, so a
- * repeated fence is an array load rather than another judgment or allocation. */
-export function admitPreparedTile(flags: number) {
+ * repeated fence is an array load rather than another judgment or allocation.
+ * Optional reversal density bounds prune superseded high-zoom intermediate
+ * canvas tiles once the camera reverses outward past the preview ratio. */
+export function admitPreparedTile(flags: number, reversal?: PreparedTileReversal) {
   if ((flags >>> 0) !== flags || flags > 127) throw Error('缩放精修调度无效')
   if (!ADMIT_READY[flags]) {
     if (!kernelModuleReady()) throw Error('缩放精修调度内核尚未就绪')
@@ -272,14 +304,17 @@ export function admitPreparedTile(flags: number) {
     ADMIT_CACHE[flags] = word
     ADMIT_READY[flags] = 1
   }
-  return ADMIT_CACHE[flags]!
+  const word = ADMIT_CACHE[flags]!
+  if (reversal && (word & 3) !== 1 && (flags & 16) !== 0 && isReversedOutOfBandDensity(reversal))
+    return ADMIT_CANCEL_FILL
+  return word
 }
 
-export function admitAction(word: number): 'continue' | 'cancel' | 'cover-gap' {
+export function admitAction(word: number, reversal?: PreparedTileReversal): 'continue' | 'cancel' | 'cover-gap' {
   const action = word & 3
-  if (action === 0) return 'continue'
+  if (action === 0) return reversal && isReversedOutOfBandDensity(reversal) ? 'cancel' : 'continue'
   if (action === 1) return 'cancel'
-  if (action === 2) return 'cover-gap'
+  if (action === 2) return reversal && isReversedOutOfBandDensity(reversal) ? 'cancel' : 'cover-gap'
   throw Error('缩放精修调度无效')
 }
 

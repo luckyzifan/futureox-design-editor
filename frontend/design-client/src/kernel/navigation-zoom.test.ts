@@ -5,6 +5,8 @@ import { navigationCoverageFlight } from './navigation-coverage'
 import { RenderMailbox } from './render-mailbox'
 import {
   NavigationZoom,
+  NAVIGATION_ZOOM_DENSE_QUIET_MS,
+  NAVIGATION_ZOOM_OCTAVE_RATIO,
   NAVIGATION_ZOOM_QUIET_MS,
   NAVIGATION_ZOOM_SAMPLE_MS,
   inFlightPreviewCancelRatio,
@@ -598,4 +600,77 @@ test.each([1, 1.25, 2, 3])('native navigation keeps real DPR %s without changing
   // Native output is not silently lowered to evade the ordinary size gate.
   expect(navigationPreviewDensity(dpr, 9000, 9000, true)).toBe(dpr)
   expect(navigationPreviewDensity(dpr, 9000, 9000)).toBeLessThan(1)
+})
+
+test.each([true, 'filtered'] as const)(
+  '48-step 8ms wheel zoom-in (1x -> 31.69x) and immediate reversal (31.69x -> 1x) promote octave samples and settle fast (%s)',
+  adaptiveQuiet => {
+    const owner = new NavigationZoom(camera(1), { adaptiveQuiet, includeTranslation: true })
+    const log = journal(owner)
+    const stepFactor = Math.exp(0.072) // 48 steps of deltaY = -24 -> ~31.69x
+
+    // 1. 48 inward wheel events at 8ms intervals (1.0x -> ~31.69x over 384ms).
+    let zoom = 1
+    for (let step = 1; step <= 48; step++) {
+      const at = step * 8
+      zoom *= stepFactor
+      const target = camera(zoom, (640 + 31) * (1 - zoom), (410 + 17) * (1 - zoom))
+      log.record(at, owner.update(target, at))
+      if (step % 2 === 0) log.record(at, owner.frame(at))
+      expect(owner.active).toBe(true)
+    }
+
+    const inwardPreviews = log.samples.filter(entry => entry.value.active)
+    // Fixed 160ms cadence only emitted 3 samples (4.2x jumps); octave pacing emits 5.
+    expect(inwardPreviews.length).toBeGreaterThanOrEqual(5)
+    for (let i = 1; i < inwardPreviews.length; i++) {
+      expect(inwardPreviews[i].at - inwardPreviews[i - 1].at).toBeGreaterThanOrEqual(NAVIGATION_ZOOM_DENSE_QUIET_MS - 1e-9)
+      const ratio = inwardPreviews[i].value.view.zoom / inwardPreviews[i - 1].value.view.zoom
+      expect(ratio).toBeGreaterThan(NAVIGATION_ZOOM_OCTAVE_RATIO)
+      expect(ratio).toBeLessThan(2.25)
+    }
+    const lastInwardSampleZoom = owner.sample.view.zoom
+
+    // 2. Immediate 48 outward wheel events at 8ms intervals (~31.69x -> 1.0x over 384ms).
+    const beforeReversalCount = log.samples.length
+    for (let step = 1; step <= 48; step++) {
+      const at = 384 + step * 8
+      zoom = step === 48 ? 1 : zoom / stepFactor
+      const target = camera(zoom, (640 + 31) * (1 - zoom), (410 + 17) * (1 - zoom))
+      log.record(at, owner.update(target, at))
+      if (step % 2 === 0) log.record(at, owner.frame(at))
+      expect(owner.active).toBe(true)
+    }
+
+    const outwardPreviews = log.samples.slice(beforeReversalCount).filter(entry => entry.value.active)
+    expect(outwardPreviews.length).toBeGreaterThanOrEqual(4)
+    // Outward reversal must never promote a higher zoom than the last inward sample.
+    expect(outwardPreviews[0].value.view.zoom).toBeLessThan(lastInwardSampleZoom)
+    for (let i = 1; i < outwardPreviews.length; i++) {
+      expect(outwardPreviews[i].at - outwardPreviews[i - 1].at).toBeGreaterThanOrEqual(NAVIGATION_ZOOM_DENSE_QUIET_MS - 1e-9)
+      expect(outwardPreviews[i].value.view.zoom).toBeLessThan(outwardPreviews[i - 1].value.view.zoom)
+    }
+
+    // 3. Sustained dense outward burst settles in 48ms (not 160ms), even on filtered pages.
+    const reversedEndAt = 384 + 48 * 8
+    log.record(reversedEndAt + 16, owner.frame(reversedEndAt + 16))
+    log.record(reversedEndAt + 32, owner.frame(reversedEndAt + 32))
+    expect(owner.active).toBe(true)
+    log.record(reversedEndAt + NAVIGATION_ZOOM_DENSE_QUIET_MS, owner.frame(reversedEndAt + NAVIGATION_ZOOM_DENSE_QUIET_MS))
+    expect(owner.active).toBe(false)
+    expect(owner.sample).toMatchObject({ active: false, view: camera(1, 0, 0) })
+  },
+)
+
+test('a short hesitant reversal after a dense inward burst resets cadence and keeps the 160ms outward guard', () => {
+  const owner = new NavigationZoom(camera(1), { adaptiveQuiet: 'filtered', includeTranslation: true })
+  for (let step = 1; step <= 12; step++) owner.update(camera(1 + step), step * 8)
+  // Only 3 reverse wheel ticks (< 8 required intervals): must not inherit the inward 8ms cadence.
+  owner.update(camera(11), 104)
+  owner.update(camera(9), 112)
+  owner.update(camera(7), 120)
+  for (let at = 128; at < 120 + NAVIGATION_ZOOM_QUIET_MS; at += 16) {
+    expect(owner.frame(at).active).toBe(true)
+  }
+  expect(owner.frame(120 + NAVIGATION_ZOOM_QUIET_MS)).toMatchObject({ active: false, view: camera(7) })
 })

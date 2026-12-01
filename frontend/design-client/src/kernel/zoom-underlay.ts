@@ -175,5 +175,12 @@ export function zoomInPartialTiles<T extends RasterTile>(
   // already is that picture. Drawing it again, after the sharp tiles, covers them.
   const fresh = extra.filter(tile => !seen.has(tile.key) && tile.zoom > basisDensity * (1 + 1e-9))
   if (!fresh.length) return
-  return [...kept.slice(0, 24), ...fresh]
+  const combined = [...kept, ...fresh]
+  const survivingKept = kept.filter(tile => {
+    const visible = tileVisibleWorld(tile, view, size)
+    if (!visible) return false
+    const finer = combined.filter(other => other !== tile && other.zoom > tile.zoom * (1 + 1e-9))
+    return !finer.length || !tilesCoverBounds(finer, visible, tile.zoom * (1 + 1e-9))
+  })
+  return [...survivingKept.slice(0, 24), ...fresh]
 }
