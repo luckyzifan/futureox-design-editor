@@ -70,14 +70,16 @@ function options(profile: string) {
   }
 }
 const baseline = {
-  analytic: '12a745d4836e96778d50eae643cacc963fc9c639214f68928b353eed98847d44',
-  figma: '773a4e683afd5e0f249e70631c783c46a4d8f1e207e00fc72f65a21f38758d64',
-  figmaSubpixel: '5703ebb21f41d6a23413bbcba7254cdc8caafea652bea776bb5899bf276ee5c9',
+  analytic: 'f6171654156bba4b71eb3122d9ba44ab6546215b44348903d561aa4000863e3c',
+  figma: '80070277f772eb2afcf82e33e8d544c249b8da07e42ab3c8e81ab5a191dc0056',
+  figmaSubpixel: '82df0565940302d2a2cd0acd827ee2b03b1c331d3dedfe501cda81a24fc976fb',
 }
-// Analytic retains the pre-normalization baseline at 8e556c55. Fine profiles
-// use four ordered RGBA8 jitter passes, float spatial filtering and the measured
-// constant-colour accumulator. These hashes were refreshed only after all 36
-// frames per profile matched the independent JS pixel oracle below byte-for-byte.
+// Replaying the 36 frames per profile at #1148 (db0fe129) reproduces the
+// previous hashes. Clearing RGB at zero quantized alpha (#1483) changes 27
+// transparent analytic pixels. The Figma stroke tolerance of 1/1024 device
+// pixel (#1524) changes 302 Figma and 137 FigmaSubpixel pixels at rounded
+// caps and joins. Applying just these contracts to that replay reproduces
+// all three digests below. The fine profiles also check every pixel directly.
 for (const raster of ['analytic', 'figma', 'figmaSubpixel'] as const)
   test(`ordinary stroke pixels satisfy the ${raster} precision contract`, () => {
     const engine = new VectorEngine(),

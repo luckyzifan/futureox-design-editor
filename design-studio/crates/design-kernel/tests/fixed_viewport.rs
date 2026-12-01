@@ -123,7 +123,8 @@ fn schema_36_renders_and_schema_37_fixed_position_matches_it() {
     assert_eq!(render(&pinned), baseline);
     let explicit_false = document(37, Some(false));
     futureox_design_kernel::validate_document_json(&explicit_false.to_string()).unwrap();
-    assert!(futureox_design_kernel::validate_document_json(&document(38, None).to_string())
+    futureox_design_kernel::validate_document_json(&document(38, Some(true)).to_string()).unwrap();
+    assert!(futureox_design_kernel::validate_document_json(&document(u32::MAX, None).to_string())
         .unwrap_err()
         .contains("Document limits exceeded"));
 }
