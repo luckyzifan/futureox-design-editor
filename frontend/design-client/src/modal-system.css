@@ -92,6 +92,21 @@ body:has(.editor-shell[data-ui-mode="sketch"]) :is(
   z-index: 48;
 }
 
+/* Preserve 80px left clearance for macOS hiddenInset traffic-light buttons (x: 12..68, y: 12..24)
+   across both Figma UI3 and Sketch modes so the brand mark and "本机设计" button never collide
+   with Close / Minimize / Zoom window controls. */
+.editor-shell[data-window-controls="inset"] > .editor-header,
+.editor-shell[data-ui-mode="figma"][data-window-controls="inset"] > .editor-header,
+.editor-shell[data-ui-mode="sketch"][data-window-controls="inset"] > .editor-header {
+  padding-left: 80px;
+  padding-inline-start: 80px;
+  -webkit-app-region: drag;
+}
+
+body:has(.editor-shell[data-window-controls="inset"]) :is(.modal-backdrop, .settings-backdrop, .feature-backdrop) {
+  padding-top: 42px;
+}
+
 .shortcut-reference {
   z-index: 70;
   bottom: 62px;

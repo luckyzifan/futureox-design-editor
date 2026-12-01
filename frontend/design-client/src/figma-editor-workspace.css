@@ -31,6 +31,10 @@
   box-shadow: inset 0 -1px var(--workspace-border);
   padding-inline: 8px;
 }
+.editor-shell[data-ui-mode="figma"][data-window-controls="inset"] > .editor-header {
+  padding-inline-start: 80px;
+  -webkit-app-region: drag;
+}
 .editor-shell[data-ui-mode="figma"] .editor-header .brand {
   gap: 3px;
   padding: 2px 5px;

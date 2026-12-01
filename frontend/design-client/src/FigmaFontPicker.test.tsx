@@ -82,6 +82,8 @@ beforeEach(() => {
   css.textContent =
     readFileSync(new URL('./styles.css', import.meta.url), 'utf8') +
     '\n' +
+    readFileSync(new URL('./figma-editor-workspace.css', import.meta.url), 'utf8') +
+    '\n' +
     readFileSync(new URL('./modal-system.css', import.meta.url), 'utf8')
   document.head.append(css)
   interfacePreference.reset()
@@ -345,4 +347,15 @@ test('CanvasTextEditor rich-text floating toolbar opens unified font picker with
   await act(async () => enTrigger.click())
   const enPopover = document.querySelector<HTMLElement>('[data-testid="figma-font-popover"]')!
   expect(enPopover.textContent).not.toMatch(/[\u4e00-\u9fff]/)
+
+  // macOS hiddenInset traffic-light clearance (80px) is preserved in Figma UI3 mode
+  const shell = document.createElement('div')
+  shell.className = 'editor-shell'
+  shell.setAttribute('data-ui-mode', 'figma')
+  shell.setAttribute('data-window-controls', 'inset')
+  const header = document.createElement('header')
+  header.className = 'editor-header'
+  shell.append(header)
+  document.body.append(shell)
+  expect(dom.window.getComputedStyle(header).paddingLeft).toBe('80px')
 })
