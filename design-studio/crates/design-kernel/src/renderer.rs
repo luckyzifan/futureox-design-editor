@@ -4680,6 +4680,68 @@ impl Painter<'_> {
             };
             let cropped = fx.kind == "background-blur";
             let bounds = crate::coverage::backdrop_box(prepared.fill_bounds, self.extent);
+            let rotated_backdrop =
+                crate::sketch_progressive_blur::RotatedBackdrop::for_node(self.doc, n, fx, m);
+            let covering_frame_pre = self.flush_backdrop_frame.filter(|frame| {
+                crate::fidelity::full_frame_vector(frame, n)
+                    && frame.render_children().iter().any(|child| child == id)
+            }).and_then(|frame| self.prepared[&frame.id].fill_bounds);
+            let dither_frame_pre = covering_frame_pre.filter(|frame| {
+                self.profile == crate::fidelity::RasterProfile::Figma
+                    && (frame.x - frame.x.round()).abs() <= 1e-8
+                    && (frame.y - frame.y.round()).abs() <= 1e-8
+                    && prepared.fill_bounds.is_some_and(|b| {
+                        (b.x - frame.x).abs() <= 1e-8
+                            && (b.y - frame.y).abs() <= 1e-8
+                            && (b.width - frame.width).abs() <= 1e-8
+                            && (b.height - frame.height).abs() <= 1e-8
+                    })
+            });
+            // Most backdrop layers need coverage only at the final composite.
+            // Keep their raster masks instead of making four RGBA copies.
+            let filters_coverage = n.effects.iter().any(|e| e.visible &&
+                matches!(e.kind.as_str(), "blur" | "gaussian-blur" | "motion-blur" | "zoom-blur"));
+            let legacy_glass = fx.kind == "glass" && optical.is_none() && replay.is_none();
+            let captured_backdrop_bounds = (cropped
+                && replay.is_none()
+                && optical.is_none()
+                && !filters_coverage
+                && !legacy_glass
+                && self.compatible
+                && self.profile.is_export()
+                && rotated_backdrop.is_none()
+                && dither_frame_pre.is_none()
+                && scale > 0.
+                && crate::glass_capture::backdrop_blur_supported(self.doc, n, m, fx))
+                .then_some(prepared.fill_bounds)
+                .flatten()
+                .and_then(|b| {
+                    let lx0 = f64::from(b.x as f32);
+                    let ly0 = f64::from(b.y as f32);
+                    let lx1 = lx0 + b.width;
+                    let ly1 = ly0 + b.height;
+                    (lx1 > lx0
+                        && ly1 > ly0
+                        && (lx1 - lx0) <= 512.
+                        && (ly1 - ly0) <= 512.)
+                        .then_some([lx0, ly0, lx1, ly1])
+                });
+            let backdrop_inputs = clean_backdrop.unwrap_or(targets);
+            if let Some(lens_bounds) = captured_backdrop_bounds {
+                let anchor = self.export_backdrop_tile_anchor(id, n, m);
+                let reads = crate::glass_capture::render_backdrop_blur_captured_planes(
+                    &mut layers,
+                    backdrop_inputs,
+                    &fill,
+                    anchor,
+                    lens_bounds,
+                    fx.backdrop_radius() as f32,
+                    scale as f32,
+                    self.viewport,
+                    self.profile.is_software(),
+                )?;
+                self.stats.backdrop_reads += reads;
+            } else {
             let capture = if cropped {
                 Rect::new(0, 0, bounds[2] as u32, bounds[3] as u32)
             } else {
@@ -4690,18 +4752,11 @@ impl Painter<'_> {
             } else {
                 Point::new(f64::from(r.x), f64::from(r.y))
             };
-            let backdrop_inputs = clean_backdrop.unwrap_or(targets);
             let mut background = if replay.is_some() {
                 self.allocate(capture)?
             } else {
-                let rotated = crate::sketch_progressive_blur::RotatedBackdrop::for_node(self.doc, n, fx, m);
-                self.resolve_backdrop(capture, origin, backdrop_inputs, rotated)?
+                self.resolve_backdrop(capture, origin, backdrop_inputs, rotated_backdrop)?
             };
-            // Most backdrop layers need coverage only at the final composite.
-            // Keep their raster masks instead of making four RGBA copies.
-            let filters_coverage = n.effects.iter().any(|e| e.visible &&
-                matches!(e.kind.as_str(), "blur" | "gaussian-blur" | "motion-blur" | "zoom-blur"));
-            let legacy_glass = fx.kind == "glass" && optical.is_none() && replay.is_none();
             let masks = if filters_coverage || legacy_glass {
                 let mut masks = self.allocate_bundle(r)?;
                 for (sample, surface) in masks.iter_mut().enumerate() {
@@ -4910,6 +4965,7 @@ impl Painter<'_> {
 
             if filters_coverage {
                 coverage = masks;
+            }
             }
         }
         for sample in 0..4 {
@@ -5219,6 +5275,34 @@ impl Painter<'_> {
             start.quantize_rgba8();
         }
         Ok(start)
+    }
+    fn export_backdrop_tile_anchor(&self, id: &str, n: &Node, m: Transform) -> [i32; 2] {
+        fn contains(doc: &Document, cur: &str, target: &str) -> bool {
+            cur == target
+                || doc.nodes.get(cur).is_some_and(|node| {
+                    node.children.iter().any(|child| contains(doc, child, target))
+                })
+        }
+        for page in &self.doc.pages {
+            for root_id in &page.children {
+                if root_id != id
+                    && contains(self.doc, root_id, id)
+                    && let Some(root) = self.prepared.get(root_id)
+                {
+                    return [
+                        root.matrix.0[4].floor() as i32,
+                        root.matrix.0[5].floor() as i32,
+                    ];
+                }
+            }
+        }
+        if let Ok(inv) = n.transform.inverse() {
+            let camera = m.concat(inv);
+            if camera.0[4].is_finite() && camera.0[5].is_finite() {
+                return [camera.0[4].floor() as i32, camera.0[5].floor() as i32];
+            }
+        }
+        [0, 0]
     }
     fn blur_filter(&self, radius: f64) -> effects::BlurFilter {
         if self.doc.color_management.is_some() {

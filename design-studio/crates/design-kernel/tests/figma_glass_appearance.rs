@@ -24,8 +24,8 @@ use sha2::{Digest, Sha256};
 
 /// (case, profile, max different pixels, max channel). Inclusive ceilings.
 const CEILINGS: &[(&str, &str, usize, u8)] = &[
-    ("backdrop-blur", "figma", 3795, 4),
-    ("backdrop-blur", "figmaSoftware", 3795, 4),
+    ("backdrop-blur", "figma", 2248, 2),
+    ("backdrop-blur", "figmaSoftware", 2248, 2),
     ("glass-frost-only", "figma", 0, 0),
     ("glass-frost-only", "figmaSoftware", 1690, 2),
     ("glass-full", "figma", 0, 0),

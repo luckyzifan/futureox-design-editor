@@ -979,6 +979,7 @@ pub(crate) struct FalseHalfMean {
     x: i32,
     y: i32,
     means: [f64; 4],
+    single_rounded: [[u8; 4]; 4],
 }
 
 /// Unrounded 2×2 means for pairs inside the source support expanded by the
@@ -1033,12 +1034,19 @@ pub(crate) fn figma_false_half_means(source: &Surface, radius: f64) -> Vec<False
                             average[channel] += sample[channel] * 255.0 * 0.25;
                         }
                     }
-                    let rows_match = (0..4).all(|channel| {
-                        (samples[0][channel] - samples[2][channel]).abs() < 1.0e-4
-                            && (samples[1][channel] - samples[3][channel]).abs() < 1.0e-4
+                    let non_uniform = samples[1..].iter().any(|sample| {
+                        (0..4).any(|channel| (sample[channel] - samples[0][channel]).abs() > 1.0e-6)
                     });
-                    if rows_match {
-                        means.push(FalseHalfMean { x, y, means: average });
+                    if non_uniform {
+                        let single_rounded = samples.map(|sample| {
+                            opaque_black_straight(Pixel(sample.map(|value| value as f32)))
+                        });
+                        means.push(FalseHalfMean {
+                            x,
+                            y,
+                            means: average,
+                            single_rounded,
+                        });
                     }
                 }
             }
@@ -1085,7 +1093,7 @@ pub(crate) fn figma_false_half_fixes(
             && quantized_pixels[1].0 == quantized_pixels[3].0;
         let half = unorm_byte(quantized_pixels[0].0[0]) % 2 != unorm_byte(quantized_pixels[1].0[0]) % 2;
         let varied = quantized_pixels.iter().any(|pixel| pixel.0 != quantized_pixels[0].0);
-        if !rows || !half || !varied {
+        if !varied || (rows && !half) {
             continue;
         }
         let expected = quantized_pixels.map(opaque_black_straight);
@@ -1101,12 +1109,23 @@ pub(crate) fn figma_false_half_fixes(
         if !gray || sample.means.iter().any(|mean| exact_byte_half(*mean)) {
             continue;
         }
-        let output = [
-            half_up_byte(sample.means[0]),
-            half_up_byte(sample.means[1]),
-            half_up_byte(sample.means[2]),
-            255,
-        ];
+        let output = if rows || (f64::from(current[0]) - sample.means[0]).abs() > 0.75 {
+            [
+                half_up_byte(sample.means[0]),
+                half_up_byte(sample.means[1]),
+                half_up_byte(sample.means[2]),
+                255,
+            ]
+        } else {
+            let sr = crate::fidelity::export_pair_straight(sample.single_rounded);
+            if (f64::from(sr[0]) - sample.means[0]).abs() + 1.0e-6
+                < (f64::from(current[0]) - sample.means[0]).abs()
+            {
+                sr
+            } else {
+                current
+            }
+        };
         if output != current {
             fixes.push(crate::fidelity::FalseHalfFix {
                 x: sample.x,

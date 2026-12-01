@@ -137,11 +137,11 @@ fn partial_opacity_linear_gradient_matches_frozen_chrome_png() {
                 .all(|(_, pixels, max)| *pixels == 0 && *max == 0),
         "linear-gradient {linear:?}"
     );
-    // Saturated layer-blur dither in #1255 changes both manifest aliases of
-    // BlurThreshold-0p125-4x from 234 to 74 differing pixels at max error 1.
-    // All other strict rows retain their previous counts.
+    // Strictly improved counts from #1541 and #180 (#282 folded Q19 dither +
+    // 2D false-half single-rounding, #179 31/32-density captured backdrop-blur
+    // and optics-combined camera placement). All other strict rows are unchanged.
     assert_eq!(
-        others_sha, "a997515ce6ca82db295f2a1f90f571dcb37446b0da21b0967c645a5414e0eaff",
+        others_sha, "629c8eb8cfbc3c6e8decc01924c86578c8660c4a293d92a996950444a8669958",
         "other frozen figma references moved"
     );
 }
