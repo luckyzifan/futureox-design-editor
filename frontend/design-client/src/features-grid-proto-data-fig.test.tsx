@@ -54,8 +54,10 @@ import {
   registerSketchDataset,
   refreshSketchData,
 } from './sketch-data'
+import { importFig } from './import-fig'
 import { initializePicking, kernelLayout } from './kernel/picking'
 import { encodeDocumentBinary, decodeDocumentBinary } from './kernel/binfmt'
+import { export_fig_json } from './generated/design-kernel/design_kernel'
 
 function withJsdom(run: (dom: JSDOM) => Promise<void>) {
   const dom = new JSDOM('<html><body><div id="root"></div></body></html>', { url: 'https://design.invalid' })
@@ -545,4 +547,116 @@ test('hiding an active prototype overlay releases the modal layer and re-enables
       await act(async () => root.unmount())
     }
   })
+})
+
+test('4. Authored Futureox document exports directly to native .fig archive via WASM export_fig_json and roundtrips cleanly through TypeScript importFig', async () => {
+  await initializePicking()
+  const doc = blank()
+  doc.name = 'Authored Native Fig Export'
+  doc.schemaVersion = 38
+  doc.designSystem = emptySystem()
+  doc.designSystem.collections.theme = { name: 'Theme', modes: ['Light', 'Dark'], defaultMode: 'Light' }
+  doc.designSystem.variables.brandBg = {
+    name: 'brand/bg',
+    collection: 'theme',
+    kind: 'color',
+    values: { Light: '#2563eb', Dark: '#1e40af' },
+  }
+
+  const gridFrame = node('frame', 40, 40, 480, 320)
+  gridFrame.name = 'Dashboard Grid'
+  gridFrame.layout = {
+    mode: 'grid',
+    columns: 2,
+    gap: 16,
+    lineGap: 16,
+    padding: [16, 16, 16, 16],
+    align: 'stretch',
+    justify: 'start',
+    wrap: false,
+    fillRows: false,
+    gridColumns: [{ mode: 'fixed', value: 140 }, { mode: 'flex', value: 1 }],
+    gridRows: [{ mode: 'fixed', value: 80 }, { mode: 'flex', value: 1 }],
+  }
+
+  const navCell = node('rectangle', 0, 0, 140, 80)
+  navCell.name = 'Nav Cell'
+  navCell.bindings = { 'fills.0.color': 'brandBg' }
+  navCell.sizing = { ...defaultSizing(), width: 'fill', height: 'fill', columnStart: 1, rowStart: 1, rowSpan: 2 }
+
+  const titleNode = node('text', 0, 0, 260, 40)
+  titleNode.name = 'Heading'
+  titleNode.text = 'Native FIG Export'
+  titleNode.sizing = { ...defaultSizing(), width: 'fill', height: 'fixed', columnStart: 2, rowStart: 1 }
+
+  const compLabel = node('text', 12, 10, 96, 24)
+  compLabel.text = 'Submit'
+  compLabel.componentKey = 'submit-label'
+  const comp = node('frame', 600, 40, 120, 44)
+  comp.name = 'PrimaryButton'
+  comp.component = { variants: {}, properties: {} }
+  comp.children = [compLabel.id]
+
+  const inst = node('frame', 0, 0, 120, 44)
+  inst.name = 'Submit Instance'
+  inst.children = []
+  inst.instance = { componentId: comp.id, overrides: {}, propertyValues: {} }
+  inst.sizing = { ...defaultSizing(), width: 'fixed', height: 'fixed', columnStart: 2, rowStart: 2 }
+
+  const secondFrame = node('frame', 40, 420, 480, 320)
+  secondFrame.name = 'Confirmation Screen'
+
+  gridFrame.children = [navCell.id, titleNode.id, inst.id]
+  for (const item of [gridFrame, navCell, titleNode, comp, compLabel, inst, secondFrame]) doc.nodes[item.id] = item
+  doc.pages[0].children = [gridFrame.id, comp.id, secondFrame.id]
+  doc.prototype = {
+    startNode: gridFrame.id,
+    flows: [{ id: 'main-flow', name: 'Checkout', startNode: gridFrame.id }],
+    interactions: {
+      [inst.id]: [{
+        trigger: 'click',
+        actions: [{
+          kind: 'navigate',
+          target: secondFrame.id,
+          transitionStyle: 'dissolve',
+          durationMs: 250,
+          transitionResetInteractiveComponents: true,
+        }],
+      }],
+    },
+  }
+
+  validateDocument(doc)
+  const figBytes = export_fig_json(JSON.stringify(doc))
+  expect(figBytes.byteLength).toBeGreaterThan(256)
+  // ZIP local file header magic PK\x03\x04
+  expect(Array.from(figBytes.slice(0, 4))).toEqual([0x50, 0x4b, 0x03, 0x04])
+
+  const reimported = importFig(figBytes, 'Roundtripped Authored Fig')
+  validateDocument(reimported.document)
+
+  const importedNodes = Object.values(reimported.document.nodes)
+  const importedGrid = importedNodes.find(item => item.name === 'Dashboard Grid')!
+  expect(importedGrid).toBeDefined()
+  expect(importedGrid.layout?.mode).toBe('grid')
+  expect(importedGrid.layout?.gridColumns).toEqual([
+    { mode: 'fixed', value: 140 },
+    { mode: 'flex', value: 1 },
+  ])
+  expect(importedGrid.layout?.gridRows).toEqual([
+    { mode: 'fixed', value: 80 },
+    { mode: 'flex', value: 1 },
+  ])
+
+  const importedInst = importedNodes.find(item => item.name === 'Submit Instance')!
+  expect(importedInst?.instance).toBeDefined()
+  expect(importedInst.sizing?.columnStart).toBe(2)
+  expect(importedInst.sizing?.rowStart).toBe(2)
+
+  const importedHeading = importedNodes.find(item => item.name === 'Heading')!
+  expect(importedHeading?.text).toBe('Native FIG Export')
+
+  expect(Object.values(reimported.document.designSystem?.variables ?? {}).some(v => v.name === 'brand/bg')).toBe(true)
+  const importedInteractions = Object.values(reimported.document.prototype?.interactions ?? {}).flat()
+  expect(importedInteractions.some(ev => ev.actions.some(a => a.kind === 'navigate' && a.transitionResetInteractiveComponents === true))).toBe(true)
 })

@@ -42,6 +42,8 @@ const phrases = {
   save: ['保存', 'Save'],
   openSample: ['打开示例画布', 'Open sample canvas'],
   exportVisualSvg: ['导出 SVG（保留视觉效果，可包含位图）', 'Export SVG (keep appearance, may include bitmaps)'],
+  exportFig: ['导出 Figma（原生 .fig）', 'Export Figma (native .fig)'],
+  exportFigTitle: ['将当前文档编码为原生 .fig 归档（含矢量、组件、变量、Grid 与原型交互）', 'Encode this document as a native .fig archive (vectors, components, variables, Grid, and prototype interactions).'],
   exportSketch: ['导出 Sketch（兼容格式）', 'Export Sketch (compatibility)'],
   exportSketchTitle: ['用于 Sketch 交换，部分效果可能降级；完整编辑信息保存在 .fd 文件', 'For Sketch interchange. Some effects may be downgraded. Full editing data stays in the .fd file.'],
   sketchData: ['数据填充…', 'Data Populate…'],

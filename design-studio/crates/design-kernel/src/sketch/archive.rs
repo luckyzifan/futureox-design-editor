@@ -22,7 +22,7 @@ pub(crate) fn max_entry_bytes() -> u64 {
 pub(crate) fn max_document_bytes() -> u64 {
     (crate::capacity::memory_budget_bytes() / 4).clamp(16 * 1024 * 1024, 2 * 1024 * 1024 * 1024)
 }
-fn entry_limit(name: &str) -> u64 {
+pub(super) fn entry_limit(name: &str) -> u64 {
     if name == "document.json" { max_document_bytes() } else { max_entry_bytes() }
 }
 /// Encoded input floor matches frontend import-input-policy.ts
@@ -46,7 +46,7 @@ pub(crate) fn max_total_bytes() -> u64 {
     total_bytes_for(crate::capacity::memory_budget_bytes())
 }
 
-fn check_input_len(len: usize) -> Result<()> {
+pub(super) fn check_input_len(len: usize) -> Result<()> {
     if len > max_input_bytes() {
         return Err(Error::Limit("archive input"));
     }
@@ -54,6 +54,10 @@ fn check_input_len(len: usize) -> Result<()> {
 }
 const MAX_RATIO: u64 = 200;
 const RATIO_FLOOR: u64 = 4096;
+
+pub(super) fn expanded_byte_limit(encoded_bytes: usize) -> usize {
+    addressable_bytes(RATIO_FLOOR.max((encoded_bytes as u64).saturating_mul(MAX_RATIO)))
+}
 
 pub(crate) fn safe_path(path: &str) -> bool {
     !path.is_empty()
@@ -96,6 +100,9 @@ fn central_record_count(bytes: &[u8], start: u64) -> Result<usize> {
 
 pub(crate) fn read(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>> {
     check_input_len(bytes.len())?;
+    if crate::sketch::legacy_sqlite::is_sqlite_header(bytes) {
+        return crate::sketch::legacy_sqlite::read_sqlite_sketch(bytes);
+    }
     let mut zip =
         zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| Error::Archive(e.to_string()))?;
     if central_record_count(bytes, zip.central_directory_start())? != zip.len() {

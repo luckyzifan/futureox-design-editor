@@ -413,3 +413,208 @@ fn sketch_shared_typography_keeps_layer_owned_wrap_and_fixed_baseline() {
     assert_eq!(updated.line_box_baseline, "sketch-font-leading");
     assert_eq!(updated.letter_spacing, 3.);
 }
+
+#[test]
+fn legacy_pre_v43_sqlite_sketch_imports_via_native_and_shared_codecs_and_roundtrips() {
+    // Build a genuine SQLite3 4096-byte 2-page database (`sqlite_master` on page 1,
+    // `payload` leaf table on page 2 with `name='main'` and an NSKeyedArchiver bplist00).
+    let mut objects: Vec<plist::Value> = vec![plist::Value::String("$null".into())];
+    let push_obj = |objects: &mut Vec<plist::Value>, v: plist::Value| -> plist::Uid {
+        let idx = objects.len() as u64;
+        objects.push(v);
+        plist::Uid::new(idx)
+    };
+    let cls = |objects: &mut Vec<plist::Value>, name: &str| -> plist::Uid {
+        let mut d = plist::Dictionary::new();
+        d.insert("$classname".into(), plist::Value::String(name.into()));
+        push_obj(objects, plist::Value::Dictionary(d))
+    };
+    let c_doc = cls(&mut objects, "MSDocumentData");
+    let c_page = cls(&mut objects, "MSPage");
+    let c_artboard = cls(&mut objects, "MSArtboardGroup");
+    let c_rect_layer = cls(&mut objects, "MSRectangleShape");
+    let c_shape_group = cls(&mut objects, "MSShapeGroup");
+    let c_rect = cls(&mut objects, "MSRect");
+    let c_style = cls(&mut objects, "MSStyle");
+    let c_fills = cls(&mut objects, "MSFillStyleCollection");
+    let c_fill = cls(&mut objects, "MSStyleFill");
+    let c_color = cls(&mut objects, "MSColor");
+    let c_nsarray = cls(&mut objects, "NSArray");
+
+    let mk_rect = |objects: &mut Vec<plist::Value>, x: f64, y: f64, w: f64, h: f64| -> plist::Uid {
+        let mut d = plist::Dictionary::new();
+        d.insert("$class".into(), plist::Value::Uid(c_rect));
+        d.insert("x".into(), plist::Value::Real(x));
+        d.insert("y".into(), plist::Value::Real(y));
+        d.insert("width".into(), plist::Value::Real(w));
+        d.insert("height".into(), plist::Value::Real(h));
+        d.insert("constrainProportions".into(), plist::Value::Boolean(false));
+        push_obj(objects, plist::Value::Dictionary(d))
+    };
+    let mk_nsarray = |objects: &mut Vec<plist::Value>, items: Vec<plist::Uid>| -> plist::Uid {
+        let mut d = plist::Dictionary::new();
+        d.insert("$class".into(), plist::Value::Uid(c_nsarray));
+        d.insert(
+            "NS.objects".into(),
+            plist::Value::Array(items.into_iter().map(plist::Value::Uid).collect()),
+        );
+        push_obj(objects, plist::Value::Dictionary(d))
+    };
+
+    let mut color = plist::Dictionary::new();
+    color.insert("$class".into(), plist::Value::Uid(c_color));
+    color.insert("red".into(), plist::Value::Real(0.2));
+    color.insert("green".into(), plist::Value::Real(0.6));
+    color.insert("blue".into(), plist::Value::Real(0.9));
+    color.insert("alpha".into(), plist::Value::Real(1.0));
+    let u_color = push_obj(&mut objects, plist::Value::Dictionary(color));
+
+    let mut fill = plist::Dictionary::new();
+    fill.insert("$class".into(), plist::Value::Uid(c_fill));
+    fill.insert("isEnabled".into(), plist::Value::Boolean(true));
+    fill.insert("fillType".into(), plist::Value::Integer(0.into()));
+    fill.insert("color".into(), plist::Value::Uid(u_color));
+    let u_fill = push_obj(&mut objects, plist::Value::Dictionary(fill));
+    let u_fill_arr = mk_nsarray(&mut objects, vec![u_fill]);
+    let mut fills_col = plist::Dictionary::new();
+    fills_col.insert("$class".into(), plist::Value::Uid(c_fills));
+    fills_col.insert("array_do".into(), plist::Value::Uid(u_fill_arr));
+    let u_fills = push_obj(&mut objects, plist::Value::Dictionary(fills_col));
+
+    let mut style = plist::Dictionary::new();
+    style.insert("$class".into(), plist::Value::Uid(c_style));
+    style.insert("fills".into(), plist::Value::Uid(u_fills));
+    let u_style = push_obj(&mut objects, plist::Value::Dictionary(style));
+
+    let u_rframe = mk_rect(&mut objects, 0., 0., 120., 48.);
+    let mut rect_shape = plist::Dictionary::new();
+    rect_shape.insert("$class".into(), plist::Value::Uid(c_rect_layer));
+    rect_shape.insert("name".into(), plist::Value::String("Legacy Card".into()));
+    rect_shape.insert("frame".into(), plist::Value::Uid(u_rframe));
+    rect_shape.insert("fixedRadius".into(), plist::Value::Real(8.0));
+    rect_shape.insert("isVisible".into(), plist::Value::Boolean(true));
+    let u_rect_shape = push_obj(&mut objects, plist::Value::Dictionary(rect_shape));
+
+    let u_sg_frame = mk_rect(&mut objects, 16., 24., 120., 48.);
+    let u_sg_layers = mk_nsarray(&mut objects, vec![u_rect_shape]);
+    let mut sg = plist::Dictionary::new();
+    sg.insert("$class".into(), plist::Value::Uid(c_shape_group));
+    sg.insert("name".into(), plist::Value::String("Card ShapeGroup".into()));
+    sg.insert("frame".into(), plist::Value::Uid(u_sg_frame));
+    sg.insert("style".into(), plist::Value::Uid(u_style));
+    sg.insert("layers".into(), plist::Value::Uid(u_sg_layers));
+    sg.insert("isVisible".into(), plist::Value::Boolean(true));
+    let u_sg = push_obj(&mut objects, plist::Value::Dictionary(sg));
+
+    let u_ab_frame = mk_rect(&mut objects, 0., 0., 320., 568.);
+    let u_ab_layers = mk_nsarray(&mut objects, vec![u_sg]);
+    let mut ab = plist::Dictionary::new();
+    ab.insert("$class".into(), plist::Value::Uid(c_artboard));
+    ab.insert("do_objectID".into(), plist::Value::String("11111111-2222-4333-8444-555555555555".into()));
+    ab.insert("name".into(), plist::Value::String("iPhone SE".into()));
+    ab.insert("frame".into(), plist::Value::Uid(u_ab_frame));
+    ab.insert("layers".into(), plist::Value::Uid(u_ab_layers));
+    ab.insert("isVisible".into(), plist::Value::Boolean(true));
+    let u_ab = push_obj(&mut objects, plist::Value::Dictionary(ab));
+
+    let u_pg_frame = mk_rect(&mut objects, 0., 0., 0., 0.);
+    let u_pg_layers = mk_nsarray(&mut objects, vec![u_ab]);
+    let mut page = plist::Dictionary::new();
+    page.insert("$class".into(), plist::Value::Uid(c_page));
+    page.insert("do_objectID".into(), plist::Value::String("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee".into()));
+    page.insert("name".into(), plist::Value::String("Welcome".into()));
+    page.insert("frame".into(), plist::Value::Uid(u_pg_frame));
+    page.insert("layers".into(), plist::Value::Uid(u_pg_layers));
+    let u_page = push_obj(&mut objects, plist::Value::Dictionary(page));
+
+    let u_pages = mk_nsarray(&mut objects, vec![u_page]);
+    let mut doc_dict = plist::Dictionary::new();
+    doc_dict.insert("$class".into(), plist::Value::Uid(c_doc));
+    doc_dict.insert("do_objectID".into(), plist::Value::String("99999999-8888-4777-8666-555555555555".into()));
+    doc_dict.insert("currentPageIndex".into(), plist::Value::Integer(0.into()));
+    doc_dict.insert("pages".into(), plist::Value::Uid(u_pages));
+    let u_root = push_obj(&mut objects, plist::Value::Dictionary(doc_dict));
+
+    let mut top = plist::Dictionary::new();
+    top.insert("root".into(), plist::Value::Uid(u_root));
+    let mut archive_dict = plist::Dictionary::new();
+    archive_dict.insert("$version".into(), plist::Value::Integer(100_000.into()));
+    archive_dict.insert("$archiver".into(), plist::Value::String("NSKeyedArchiver".into()));
+    archive_dict.insert("$objects".into(), plist::Value::Array(objects));
+    archive_dict.insert("$top".into(), plist::Value::Dictionary(top));
+    let mut bplist = Vec::new();
+    plist::Value::Dictionary(archive_dict).to_writer_binary(&mut bplist).unwrap();
+
+    // Encode minimal 2-page 4096-byte SQLite3 file containing sqlite_master (page 1) and payload (page 2).
+    fn varint(mut v: u64) -> Vec<u8> {
+        let mut groups = vec![(v & 0x7f) as u8];
+        v >>= 7;
+        while v > 0 {
+            groups.push(((v & 0x7f) as u8) | 0x80);
+            v >>= 7;
+        }
+        groups.reverse();
+        groups
+    }
+    let mut sqlite = vec![0u8; 8192];
+    sqlite[..16].copy_from_slice(b"SQLite format 3\0");
+    sqlite[16..18].copy_from_slice(&4096u16.to_be_bytes());
+    sqlite[18] = 1; sqlite[19] = 1; sqlite[28..32].copy_from_slice(&2u32.to_be_bytes());
+    sqlite[56..60].copy_from_slice(&1u32.to_be_bytes());
+
+    // Page 1: sqlite_master row: ("table", "payload", "payload", 2, "CREATE TABLE payload (name text, value blob)")
+    let sql_txt = b"CREATE TABLE payload (name text, value blob)";
+    let mut m_rec = Vec::new();
+    let m_hdr_fields = [13 + 5 * 2, 13 + 7 * 2, 13 + 7 * 2, 1, 13 + (sql_txt.len() as u64) * 2];
+    let mut m_hdr = Vec::new();
+    for f in m_hdr_fields { m_hdr.extend(varint(f)); }
+    let m_hdr_len = varint((m_hdr.len() + 1) as u64);
+    m_rec.extend(m_hdr_len); m_rec.extend(m_hdr);
+    m_rec.extend_from_slice(b"tablepayloadpayload");
+    m_rec.push(2u8);
+    m_rec.extend_from_slice(sql_txt);
+    let mut m_cell = varint(m_rec.len() as u64);
+    m_cell.extend(varint(1));
+    m_cell.extend(m_rec);
+    let m_off = 4096 - m_cell.len();
+    sqlite[100] = 0x0d;
+    sqlite[103..105].copy_from_slice(&1u16.to_be_bytes());
+    sqlite[105..107].copy_from_slice(&(m_off as u16).to_be_bytes());
+    sqlite[108..110].copy_from_slice(&(m_off as u16).to_be_bytes());
+    sqlite[m_off..4096].copy_from_slice(&m_cell);
+
+    // Page 2: payload row: ("main", bplist)
+    assert!(bplist.len() < 3900);
+    let mut p_hdr = Vec::new();
+    p_hdr.extend(varint(13 + 4 * 2));
+    p_hdr.extend(varint(12 + (bplist.len() as u64) * 2));
+    let p_hdr_len = varint((p_hdr.len() + 1) as u64);
+    let mut p_rec = Vec::new();
+    p_rec.extend(p_hdr_len); p_rec.extend(p_hdr);
+    p_rec.extend_from_slice(b"main");
+    p_rec.extend_from_slice(&bplist);
+    let mut p_cell = varint(p_rec.len() as u64);
+    p_cell.extend(varint(1));
+    p_cell.extend(p_rec);
+    let p_off = 4096 - p_cell.len();
+    sqlite[4096] = 0x0d;
+    sqlite[4099..4101].copy_from_slice(&1u16.to_be_bytes());
+    sqlite[4101..4103].copy_from_slice(&(p_off as u16).to_be_bytes());
+    sqlite[4104..4106].copy_from_slice(&(p_off as u16).to_be_bytes());
+    sqlite[4096 + p_off..8192].copy_from_slice(&p_cell);
+
+    assert!(interop::is_sketch_file(&sqlite));
+    let native_doc = futureox_design_kernel::sketch::Document::from_sketch(&sqlite).unwrap();
+    assert_eq!(native_doc.pages().len(), 1);
+    let saved_zip = native_doc.to_sketch().unwrap();
+    assert_eq!(futureox_design_kernel::sketch::Document::from_sketch(&saved_zip).unwrap().pages().len(), 1);
+
+    let report = interop::import_sketch_report(&sqlite).unwrap();
+    report.document.validate().unwrap();
+    assert_eq!(report.document.pages[0].name, "Welcome");
+    assert!(report.document.nodes.values().any(|n| n.name == "iPhone SE" && n.kind == "frame"));
+    let reopened = reopen_fd(&report.document);
+    reopened.validate().unwrap();
+    let exported = interop::export_sketch(&reopened).unwrap();
+    interop::import_sketch_report(&exported).unwrap().document.validate().unwrap();
+}

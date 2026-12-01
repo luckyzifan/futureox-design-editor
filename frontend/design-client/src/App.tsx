@@ -170,7 +170,7 @@ import { SketchDataDialog } from './SketchDataDialog'
 import { refreshSketchData } from './sketch-data'
 import { download, exportDocument, readDesignFile } from './persistence'
 import { createImportedCopy } from './import-identity'
-import { exportSketchInWorker } from './import-file-worker'
+import { exportFigInWorker, exportSketchInWorker } from './import-file-worker'
 import { ImportOwner, importStep, type ImportRequest } from './import-ownership'
 import { ExportOwner, commitExportEdits, type ExportRequest } from './export-ownership'
 const toolItems: { id: Tool; label: string; icon: GlyphIcon }[] = [
@@ -440,6 +440,25 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       } else {
         editor.notify('Sketch 兼容文件已生成；完整编辑信息请同时保留 .fd 文件', { key: 'sketchExportReadyCompatibility' })
       }
+    } catch (error) { trace.result(ActionOutcome.rejected, ActionReason.validation); if (request.isCurrent()) { desktopPet.event('error'); editor.notify(String(error)) } }
+    finally { exports.finish(request) }
+    } finally { trace.finish() }
+  }
+  async function generateFigExport() {
+    const trace = beginEditorAction(editor, CanvasAction.export, ActionSource.menu, 315)
+    try {
+    if (!commitExportEdits(editor)) { trace.result(ActionOutcome.blocked, ActionReason.validation); return }
+    const request = exports.begin(editor, 'menu:fig')
+    if (!request) { trace.result(ActionOutcome.blocked, ActionReason.busy); return }
+    setMenu(false)
+    try {
+      editor.notify(locale === 'en' ? 'Generating native .fig archive…' : '正在生成原生 .fig 文件…')
+      const bytes = await exportFigInWorker(request.document, request.signal)
+      if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); return }
+      download(`${request.document.name || 'design'}.fig`, new Blob([new Uint8Array(bytes).buffer], { type: 'application/zip' }))
+      trace.result(ActionOutcome.observed)
+      desktopPet.event('export')
+      editor.notify(locale === 'en' ? 'Native .fig archive exported.' : '原生 .fig 文件已生成')
     } catch (error) { trace.result(ActionOutcome.rejected, ActionReason.validation); if (request.isCurrent()) { desktopPet.event('error'); editor.notify(String(error)) } }
     finally { exports.finish(request) }
     } finally { trace.finish() }
@@ -2178,6 +2197,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               setMenu(false)
               setShowSketchData(true)
             }}>{menuText.sketchData}</button>
+            <button type="button" disabled={!ready || exportAsset !== null}
+              title={menuText.exportFigTitle}
+              onClick={() => void generateFigExport()}>{menuText.exportFig}</button>
             {uiMode === 'sketch' ? <>
               <button type="button" disabled={!ready || exportAsset !== null}
                 title={menuText.exportSketchTitle}

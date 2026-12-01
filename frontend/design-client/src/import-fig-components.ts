@@ -220,7 +220,29 @@ export function importFigComponents(doc: DesignDocument, records: Map<string,any
         else if(key==='proportionsConstrained' && typeof value==='boolean') fields.constrainProportions=value
         else if(key==='proportionsConstrained') warnings?.add('FIG 实例覆盖 proportionsConstrained 暂不能执行，其余覆盖已保留')
         else if(key==='textData') fields.text=(value as any)?.characters??''
-        else if(key==='fillPaints') fields.fills=(value as any[]).flatMap(p => { const mapped = toPaint(p); return mapped ? [mapped] : [] })
+        else if(key==='fillPaints') {
+          if (!resolved) {
+            warnings?.add('FIG 实例覆盖目标已不存在，已跳过其填充覆盖')
+            continue
+          }
+          let missingOverrideImage = false
+          const mappedFills = (value as any[]).flatMap(p => {
+            try {
+              const mapped = toPaint(p)
+              return mapped ? [mapped] : []
+            } catch (err) {
+              if (p?.type === 'IMAGE' && err instanceof Error && err.message.includes('缺少图片资源')) {
+                missingOverrideImage = true
+                warnings?.add('FIG 实例覆盖图片资源缺失，已保留原填充')
+                return []
+              }
+              throw err
+            }
+          })
+          if (!(missingOverrideImage && mappedFills.length === 0)) {
+            fields.fills = mappedFills
+          }
+        }
         else if(key==='strokePaints') fields.strokes=strokesOf(override)
         else if(key==='symbolID' || key==='overriddenSymbolID') {
           const swapped = ids.get(guid(value))

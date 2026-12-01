@@ -40,6 +40,7 @@ import {
   type Network,
   type Stroke,
   type Effect,
+  type GridTrack,
 } from './model'
 import type { ImportedDesign } from './import-svg'
 import { emptySystem } from './design-system'
@@ -313,9 +314,26 @@ type FigLayoutRecord = Record<string, unknown> & {
   minSize?: { value?: { x: number; y: number } }
   maxSize?: { value?: { x: number; y: number } }
 }
-function classifyFigGridTracks(r: FigLayoutRecord): { columns: number; fillRows: boolean } | 'non-uniform' | 'invalid' {
-  const colEntries = (r.gridColumns as { entries?: unknown[] } | undefined)?.entries
-  const rowEntries = (r.gridRows as { entries?: unknown[] } | undefined)?.entries
+type ParsedFigGridTracks = {
+  columns: number
+  fillRows: boolean
+  hasFlexRow: boolean
+  gridColumns?: GridTrack[]
+  gridRows?: GridTrack[]
+  colIds: string[]
+  rowIds: string[]
+}
+
+function guidKeyOf(id: unknown): string | undefined {
+  if (!id || typeof id !== 'object') return undefined
+  const g = id as { sessionID?: unknown; localID?: unknown }
+  if (typeof g.sessionID !== 'number' || typeof g.localID !== 'number') return undefined
+  return `${g.sessionID}:${g.localID}`
+}
+
+function parseFigGridTracks(r: FigLayoutRecord): ParsedFigGridTracks | 'unsupported' | 'invalid' {
+  const colEntries = (r.gridColumns as { entries?: any[] } | undefined)?.entries
+  const rowEntries = (r.gridRows as { entries?: any[] } | undefined)?.entries
   const colSizing = (r.gridColumnsSizing as { entries?: any[] } | undefined)?.entries
   const rowSizing = (r.gridRowsSizing as { entries?: any[] } | undefined)?.entries
   if (
@@ -329,32 +347,65 @@ function classifyFigGridTracks(r: FigLayoutRecord): { columns: number; fillRows:
   const validBound = (bound: any) => {
     if (!bound || typeof bound !== 'object') return false
     if (bound.type === 'HUG') return true
-    if (bound.type === 'FLEX') return typeof bound.value === 'number' && Number.isFinite(bound.value) && bound.value > 0
-    if (bound.type === 'FIXED') return typeof bound.value === 'number' && Number.isFinite(bound.value) && bound.value >= 0
+    if (bound.type === 'FLEX') return typeof bound.value === 'number' && Number.isFinite(bound.value) && bound.value >= 0.01 && bound.value <= 1e5
+    if (bound.type === 'FIXED') return typeof bound.value === 'number' && Number.isFinite(bound.value) && bound.value >= 0 && bound.value <= 1e5
     return false
   }
   const validTracks = (entries: any[]) =>
     entries.every(entry => validBound(entry?.trackSize?.minSizing) && validBound(entry?.trackSize?.maxSizing))
   if (!validTracks(colSizing) || !validTracks(rowSizing)) return 'invalid'
-  const uniformFlexTracks = (entries: any[]) => {
-    const first = entries[0]?.trackSize?.minSizing?.value
-    if (typeof first !== 'number' || !Number.isFinite(first) || first <= 0) return false
-    return entries.every(entry =>
-      entry?.trackSize?.minSizing?.type === 'FLEX' &&
-      entry?.trackSize?.maxSizing?.type === 'FLEX' &&
-      entry?.trackSize?.minSizing?.value === first &&
-      entry?.trackSize?.maxSizing?.value === first,
-    )
+
+  const decodeAxis = (entries: any[], sizing: any[]): { tracks: GridTrack[]; ids: string[] } | null => {
+    const ordered = entries
+      .map((entry, idx) => ({ entry, idx, pos: typeof entry?.position === 'string' ? entry.position : '' }))
+      .sort((a, b) => (a.pos < b.pos ? -1 : a.pos > b.pos ? 1 : a.idx - b.idx))
+    const tracks: GridTrack[] = []
+    const ids: string[] = []
+    for (let i = 0; i < ordered.length; i++) {
+      const gid = guidKeyOf(ordered[i].entry?.id)
+      ids.push(gid ?? `__idx_${i}`)
+      const szEntry = (gid ? sizing.find(s => guidKeyOf(s?.id) === gid) : undefined) ?? sizing[i]
+      const minS = szEntry?.trackSize?.minSizing
+      const maxS = szEntry?.trackSize?.maxSizing
+      if (!minS || !maxS) return null
+      const minV = typeof minS.value === 'number' ? minS.value : 0
+      const maxV = typeof maxS.value === 'number' ? maxS.value : 0
+      if (minS.type === 'HUG' && maxS.type === 'HUG') {
+        tracks.push({ mode: 'hug' })
+      } else if (minS.type === 'FIXED' && maxS.type === 'FIXED' && Math.abs(minV - maxV) <= 1e-4) {
+        tracks.push({ mode: 'fixed', value: maxV })
+      } else if (
+        (minS.type === 'FLEX' && maxS.type === 'FLEX' && Math.abs(minV - maxV) <= 1e-4) ||
+        (minS.type === 'HUG' && maxS.type === 'FLEX') ||
+        (minS.type === 'FIXED' && minV === 0 && maxS.type === 'FLEX')
+      ) {
+        tracks.push({ mode: 'flex', value: maxV })
+      } else {
+        return null
+      }
+    }
+    return { tracks, ids }
   }
-  const uniformHugTracks = (entries: any[]) =>
-    entries.every(entry =>
-      entry?.trackSize?.minSizing?.type === 'HUG' &&
-      entry?.trackSize?.maxSizing?.type === 'HUG',
-    )
-  if (!uniformFlexTracks(colSizing)) return 'non-uniform'
-  const fillRows = uniformFlexTracks(rowSizing)
-  if (!fillRows && !uniformHugTracks(rowSizing)) return 'non-uniform'
-  return { columns: colEntries.length, fillRows }
+  const cols = decodeAxis(colEntries, colSizing)
+  const rows = decodeAxis(rowEntries, rowSizing)
+  if (!cols || !rows) return 'unsupported'
+
+  const isUniformFlex = (tracks: GridTrack[]) =>
+    tracks[0]?.mode === 'flex' && tracks.every(t => t.mode === 'flex' && Math.abs(t.value - (tracks[0] as { value: number }).value) <= 1e-6)
+  const colsUniform = isUniformFlex(cols.tracks)
+  const rowsUniformFlex = isUniformFlex(rows.tracks)
+  const rowsUniformHug = rows.tracks.every(t => t.mode === 'hug')
+  const hasFlexRow = rows.tracks.some(t => t.mode === 'flex')
+
+  return {
+    columns: cols.tracks.length,
+    fillRows: rowsUniformFlex,
+    hasFlexRow,
+    ...(colsUniform ? {} : { gridColumns: cols.tracks }),
+    ...(rowsUniformFlex || rowsUniformHug ? {} : { gridRows: rows.tracks }),
+    colIds: cols.ids,
+    rowIds: rows.ids,
+  }
 }
 
 function figBlendMode(raw: unknown): Blend | 'pass-through' | undefined {
@@ -395,6 +446,7 @@ function importLayout(n: DesignNode, r: FigLayoutRecord, parent: FigLayoutRecord
   const stackAlign = { MIN: 'start', CENTER: 'unsafe-center', MAX: 'unsafe-end' } as const
   // Older layout generations have different sizing/alignment contracts. Do not
   // apply a modern interpretation to a non-default legacy value.
+  let gridFixedHeight = false
   if (hasLayout) {
     for (const [field, neutral] of Object.entries({
       stackPadding: 0,
@@ -403,9 +455,15 @@ function importLayout(n: DesignNode, r: FigLayoutRecord, parent: FigLayoutRecord
       stackAlign: 'MIN',
       stackWidth: 'FIXED',
       stackHeight: 'FIXED',
-      stackCounterAlignContent: 'AUTO',
     })) {
       if (r[field] !== undefined && r[field] !== neutral) unsupported(field, r[field])
+    }
+    if (
+      r.stackCounterAlignContent !== undefined &&
+      r.stackCounterAlignContent !== 'AUTO' &&
+      !(mode !== 'grid' && r.stackWrap === 'WRAP' && r.stackCounterAlignContent === 'SPACE_BETWEEN')
+    ) {
+      unsupported('stackCounterAlignContent', r.stackCounterAlignContent)
     }
     if (!['frame', 'group', 'section'].includes(n.kind)) unsupported('stackMode', r.stackMode)
     const horizontal = distance('stackHorizontalPadding'),
@@ -429,12 +487,13 @@ function importLayout(n: DesignNode, r: FigLayoutRecord, parent: FigLayoutRecord
     if (mode === 'grid') {
       const gap = spacing('gridColumnGap')
       const lineGap = spacing('gridRowGap')
-      const gridTracks = classifyFigGridTracks(r)
+      const gridTracks = parseFigGridTracks(r)
       if (gridTracks === 'invalid') return unsupported('stackMode', 'GRID')
-      if (gridTracks === 'non-uniform') {
+      if (gridTracks === 'unsupported') {
         hasLayout = false
         note?.('stackMode=GRID(non-uniform tracks retained with authored child geometry)')
       } else {
+        gridFixedHeight = gridTracks.hasFlexRow || (!!gridTracks.gridRows?.length && gridTracks.gridRows.every(t => t.mode === 'fixed'))
         n.layout = {
           ...defaultLayout(),
           mode: 'grid',
@@ -443,16 +502,20 @@ function importLayout(n: DesignNode, r: FigLayoutRecord, parent: FigLayoutRecord
           padding,
           columns: gridTracks.columns,
           fillRows: gridTracks.fillRows,
+          ...(gridTracks.gridColumns ? { gridColumns: gridTracks.gridColumns } : {}),
+          ...(gridTracks.gridRows ? { gridRows: gridTracks.gridRows } : {}),
         }
       }
     } else {
+      const wrap = choice('stackWrap', { NO_WRAP: false, WRAP: true }, false)
       n.layout = {
         ...defaultLayout(),
         mode,
         gap: spacing('stackSpacing'),
         lineGap: Number.isNaN(r.stackCounterSpacing) ? spacing('stackSpacing') : spacing('stackCounterSpacing'),
         padding,
-        wrap: choice('stackWrap', { NO_WRAP: false, WRAP: true }, false),
+        wrap,
+        ...(wrap && r.stackCounterAlignContent === 'SPACE_BETWEEN' ? { alignContent: 'space-between' as const } : {}),
         justify: choice(
           'stackPrimaryAlignItems',
           { ...stackAlign, SPACE_BETWEEN: 'space-between', SPACE_EVENLY: 'space-evenly', SPACE_AROUND: 'space-around' } as const,
@@ -478,7 +541,7 @@ function importLayout(n: DesignNode, r: FigLayoutRecord, parent: FigLayoutRecord
   if (hasLayout) {
     if (mode === 'grid') {
       sizing.width = 'fixed'
-      sizing.height = n.layout!.fillRows ? 'fixed' : 'hug'
+      sizing.height = gridFixedHeight ? 'fixed' : 'hug'
     } else {
       // Native calibration frames 44:3, 52:3, 62:2, 62:191 and 79:2 omit
       // primary sizing and use WITH_IMPLICIT_SIZE on the counter axis. The same
@@ -496,7 +559,9 @@ function importLayout(n: DesignNode, r: FigLayoutRecord, parent: FigLayoutRecord
   }
   const parentMode = parent?.stackMode,
     parentHasLayout = parentMode === 'HORIZONTAL' || parentMode === 'VERTICAL',
-    parentIsGrid = parentMode === 'GRID' && !!parent && typeof classifyFigGridTracks(parent) === 'object'
+    parentGridParsed = parentMode === 'GRID' && parent ? parseFigGridTracks(parent) : undefined,
+    parentGrid = typeof parentGridParsed === 'object' ? parentGridParsed : undefined,
+    parentIsGrid = !!parentGrid
   if ((parentHasLayout || parentIsGrid) && r.stackPositioning !== undefined) {
     sizing.absolute = choice('stackPositioning', { AUTO: false, ABSOLUTE: true }, false)
     hasSizing = true
@@ -536,6 +601,26 @@ function importLayout(n: DesignNode, r: FigLayoutRecord, parent: FigLayoutRecord
     const rowSpan = span('gridRowSpan')
     if (colSpan !== 1) { sizing.columnSpan = colSpan; hasSizing = true }
     if (rowSpan !== 1) { sizing.rowSpan = rowSpan; hasSizing = true }
+    const colGid = guidKeyOf(r.gridColumnAnchor)
+    const colAnchorIdx = colGid
+      ? parentGrid!.colIds.indexOf(colGid)
+      : typeof r.gridColumnAnchorIndex === 'number' && Number.isInteger(r.gridColumnAnchorIndex)
+        ? r.gridColumnAnchorIndex
+        : -1
+    if (colAnchorIdx >= 0 && colAnchorIdx < 64) {
+      sizing.columnStart = colAnchorIdx + 1
+      hasSizing = true
+    }
+    const rowGid = guidKeyOf(r.gridRowAnchor)
+    const rowAnchorIdx = rowGid
+      ? parentGrid!.rowIds.indexOf(rowGid)
+      : typeof r.gridRowAnchorIndex === 'number' && Number.isInteger(r.gridRowAnchorIndex)
+        ? r.gridRowAnchorIndex
+        : -1
+    if (rowAnchorIdx >= 0 && rowAnchorIdx < 256) {
+      sizing.rowStart = rowAnchorIdx + 1
+      hasSizing = true
+    }
     const gridAlign = { ...align, STRETCH: 'stretch', AUTO: 'start' } as const
     const hAlign = choice('gridChildHorizontalAlign', gridAlign, 'start')
     const vAlign = choice('gridChildVerticalAlign', gridAlign, 'start')
@@ -692,16 +777,22 @@ function figMixedVectorRegions(
       const matching = (source.styleOverrideTable || []).filter((candidate: any) => candidate.styleID === style)
       const definition = matching[0]
       const link = definition?.inheritFillStyleID
-      if (matching.length !== 1 || !Array.isArray(definition?.fillPaints) ||
+      if (matching.length !== 1 ||
           link && (link.sessionID !== 0xffffffff || link.localID !== 0xffffffff))
         throw new Error('FIG 混合填充区域缺少唯一可编辑填充样式')
-      const mapped = definition.fillPaints.flatMap((p: any) => {
-        const item = toPaint(p)
-        return item ? [item] : []
-      })
-      if (!mapped.length && definition.fillPaints.length)
-        throw new Error('FIG 混合填充区域缺少可表达的填充')
-      child.fills = mapped
+      if (definition?.fillPaints === undefined) {
+        child.fills = layer.fills.slice()
+      } else {
+        if (!Array.isArray(definition.fillPaints))
+          throw new Error('FIG 混合填充区域缺少唯一可编辑填充样式')
+        const mapped = definition.fillPaints.flatMap((p: any) => {
+          const item = toPaint(p)
+          return item ? [item] : []
+        })
+        if (!mapped.length && definition.fillPaints.length)
+          throw new Error('FIG 混合填充区域缺少可表达的填充')
+        child.fills = mapped
+      }
     }
     return child
   })
@@ -905,6 +996,10 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     if (!Array.isArray(dash) || dash.some((value) => !Number.isFinite(value) || value < 0) ||
       (dash.length > 0 && dash.every((value) => value === 0)))
       throw new Error('FIG 虚线参数暂不能无损表达；原文件未修改')
+    const normalizedDash = dash.map((value: number) =>
+      value > 0 && value < 1e-6 ? (value >= 5e-7 ? 1e-6 : 0) : value,
+    )
+    const dashString = normalizedDash.every((value) => value === 0) ? '' : normalizedDash.join(' ')
     const mappedCap = figStrokeCap(record.strokeCap, warnings)
     const miterLimit = record.miterLimit === undefined ? undefined : figMiterLimit(record.miterLimit)
     if (record.miterLimit !== undefined && miterLimit === undefined)
@@ -915,7 +1010,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
         ...stroke(),
         paint: mapped,
         width: strokeWidth,
-        dash: dash.join(' '),
+        dash: dashString,
         align: figStrokeAlign(record.strokeAlign),
         cap: mappedCap.cap,
         join: figStrokeJoin(record.strokeJoin),
@@ -946,13 +1041,20 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       throw new Error('FIG 玻璃光线扩散无效；原文件未修改')
     if (
       kind === 'glass' &&
-      ![
+      (![
         x.refractionRadius,
         x.refractionIntensity,
         x.chromaticAberration,
         x.specularAngle,
         x.specularIntensity,
-      ].every(Number.isFinite)
+      ].some((v) => v !== undefined) ||
+        ![
+          x.refractionRadius,
+          x.refractionIntensity,
+          x.chromaticAberration,
+          x.specularAngle,
+          x.specularIntensity,
+        ].every((v) => v === undefined || (typeof v === 'number' && Number.isFinite(v))))
     )
       throw new Error('FIG 玻璃参数不完整；原文件未修改')
     if (
@@ -1040,11 +1142,11 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
             glass: {
               ...(x.bevelSize !== undefined && x.bevelSize !== 1 ? { bevelSize: x.bevelSize } : {}),
               ...(x.reflectionDistance ? { splay: x.reflectionDistance } : {}),
-              depth: x.refractionRadius,
-              refraction: x.refractionIntensity,
-              dispersion: x.chromaticAberration,
-              lightAngle: x.specularAngle,
-              lightIntensity: x.specularIntensity,
+              depth: x.refractionRadius ?? 0,
+              refraction: x.refractionIntensity ?? 0,
+              dispersion: x.chromaticAberration ?? 0,
+              lightAngle: x.specularAngle ?? 0,
+              lightIntensity: x.specularIntensity ?? 0,
             },
           }
         : {}),
@@ -1085,8 +1187,10 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     const rawWidth = r.size?.x
     const rawHeight = r.size?.y
     const axis = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? value : undefined
-    const width = axis(rawWidth) ?? 100
-    const height = axis(rawHeight) ?? 100
+    const rawW = axis(rawWidth) ?? 100
+    const rawH = axis(rawHeight) ?? 100
+    const width = rawW > -1e-3 && rawW < 0 ? 0 : rawW
+    const height = rawH > -1e-3 && rawH < 0 ? 0 : rawH
     const unresolvedSize = r.size !== undefined && (axis(rawWidth) === undefined || axis(rawHeight) === undefined)
     if (![width, height].every((v) => v >= 0 && v <= 1e7))
       throw new Error('FIG 图层尺寸无效；原文件未修改')
@@ -1351,6 +1455,36 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       figNote(receipts, layer.id, `booleanOperation=${layer.booleanOperation}(empty)`)
       delete layer.booleanOperation
       continue
+    }
+    if (layer?.booleanOperation && layer.children.length > 64) {
+      const source = receipts.get(layer.id) ?? {}
+      const entries = source.figBooleanStrokeOperands === 'true' ? record.strokeGeometry : record.fillGeometry
+      if (Array.isArray(entries) && entries.length && !entries.some(item => (item.styleID ?? 0) !== 0)) {
+        try {
+          const geometry = figBakedGeometry(entries, getBlob)
+          for (const cid of layer.children) {
+            if (doc.nodes[cid]) doc.nodes[cid].visible = false
+          }
+          const baked = node('vector', 0, 0, layer.width, layer.height)
+          baked.name = 'Baked boolean outline'
+          baked.vectorGeometry = geometry
+          baked.fills = layer.fills
+          baked.strokes = layer.strokes
+          doc.nodes[baked.id] = baked
+          layer.children.push(baked.id)
+          const opName = layer.booleanOperation
+          layer.kind = 'group'
+          layer.fills = []
+          layer.strokes = []
+          delete layer.booleanOperation
+          delete layer.network
+          figNote(receipts, layer.id, `booleanOperation=${opName}(>64 operands baked)`)
+          warnings.add('FIG 布尔组超过 64 个操作数，已保留原操作数并使用预烘焙轮廓显示')
+          continue
+        } catch {
+          warnings.add('部分 FIG 布尔轮廓无法读取，已保留可编辑的组合图层')
+        }
+      }
     }
     if (!layer?.booleanOperation || layer.strokes.some(s => s.paint.visible) || !layer.children.length || layer.children.length > 64) continue
     const source = receipts.get(layer.id) ?? {}

@@ -2,6 +2,7 @@
 import { afterEach, expect, test, vi } from 'vitest'
 import { setGpuDiagnosticSink } from '../../../../design-desktop/src/render-terminal-diagnostics.mjs'
 import { WebGpuDriver } from './webgpu'
+import { RenderBundleCache } from './render-bundle-cache'
 import { GpuRenderer } from './renderer'
 import { certifyExactImageRange, imageXTablePlanRange, planExactImageXTable, type ExactImageXTablePlan } from './exact-image-x-table'
 import type { Driver, Texture } from './types'
@@ -27,6 +28,7 @@ function fixture(width = 4, height = 3, imageWidth = 8, imageHeight = 8, rgba = 
   const buffers: any[] = [], writes: Uint32Array[] = []
   const pipeline = { encodeBuild: vi.fn(), encodeResolve: vi.fn() }
   const driver = Object.assign(Object.create(WebGpuDriver.prototype), {
+    renderBundles: new RenderBundleCache(),
     managed: true, displayMath: false, disposed: false, lost: false, resourceEpoch: 7, completedResourceEpoch: 0, frameScratchBytes: 0,
     imageTables: new Map(), preparingImageTables: new Map(), imageTablePipeline: compiling,
     imageRanges: new WeakMap([[image, range]]), imageAxisPrograms: new WeakMap(),
