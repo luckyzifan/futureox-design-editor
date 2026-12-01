@@ -29,13 +29,17 @@ fn render(document: &futureox_design_kernel::scene::Document, width: u32, height
 }
 
 fn archive(document: Value, pages: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    archive_with_meta(document, pages, json!({"appVersion":"test"}))
+}
+
+fn archive_with_meta(document: Value, pages: &[(&str, Vec<u8>)], meta: Value) -> Vec<u8> {
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let options = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated);
     for (name, bytes) in [
         (
             "meta.json".to_owned(),
-            serde_json::to_vec(&json!({"appVersion":"test"})).unwrap(),
+            serde_json::to_vec(&meta).unwrap(),
         ),
         (
             "document.json".to_owned(),
@@ -839,7 +843,13 @@ fn sketch_legacy_nested_artboard_and_open_border_match_canvas_semantics() {
     let outer = json!({"_class":"artboard","do_objectID":"outer","frame":{"x":0,"y":0,"width":40,"height":40},
         "backgroundColor":{"red":1,"green":0,"blue":0,"alpha":1},"hasBackgroundColor":false,
         "includeBackgroundColorInExport":false,"layers":[nested]});
-    let bytes = archive(json!({"pages":[{"_ref":"pages/p"}]}), &[("p", page("p", vec![outer]))]);
+    // Version fields from the 117.sketch archive whose disabled background
+    // this fixture represents. Modern nested artboards have different defaults.
+    let bytes = archive_with_meta(
+        json!({"pages":[{"_ref":"pages/p"}]}),
+        &[("p", page("p", vec![outer]))],
+        json!({"app":"com.bohemiancoding.sketch3","appVersion":"93","version":144,"compatibilityVersion":99}),
+    );
     let doc = interop::import_sketch_report(&bytes).unwrap().document;
     assert_eq!(doc.nodes["open"].strokes[0].align, "center");
     let mut engine = futureox_design_kernel::Engine::new();
