@@ -79,5 +79,14 @@ export function hasSchema38Features(d: DesignDocument): boolean {
   if (d.animations?.some(clip => clip.tracks.some(t => t.keyframes.some(kf =>
     kf.value.fills.some(paintHasMesh) || kf.value.strokes.some(s => paintHasMesh(s?.paint))
   )))) return true
-  return false
+  const hasAction38 = (actions: unknown): boolean =>
+    Array.isArray(actions) && actions.some(a =>
+      !!a && typeof a === 'object' && (
+        (a as { kind?: unknown }).kind === 'media' ||
+        (a as { kind?: unknown }).kind === 'set-visibility' ||
+        hasAction38((a as { thenActions?: unknown }).thenActions) ||
+        hasAction38((a as { elseActions?: unknown }).elseActions)
+      ))
+  return Object.values(d.prototype?.interactions || {}).some(events =>
+    events.some(ev => hasAction38(ev.actions) || hasAction38(ev.endActions)))
 }

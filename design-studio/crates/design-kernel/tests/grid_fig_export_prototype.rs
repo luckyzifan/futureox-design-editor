@@ -3,7 +3,9 @@ use futureox_design_kernel::{
     font::{FontResource, Fonts},
     layout::{self, Flow, GridTrack, Layout, SizeMode, Sizing},
     scene::{Document, Page},
+    prototype::{Action, Flow as ProtoFlow, Interaction, Prototype},
 };
+use serde_json::json;
 use std::collections::BTreeMap;
 
 fn base_doc() -> Document {
@@ -160,4 +162,66 @@ fn heterogeneous_grid_tracks_and_explicit_cell_placement_resolve_exact_geometry(
     assert_eq!((d.transform.0[4], d.transform.0[5], d.width, d.height), (20.0 + 120.0 + 10.0, 92.0, 460.0, 90.0));
     let e = &doc.nodes["item-e"];
     assert_eq!((e.transform.0[4], e.transform.0[5], e.width, e.height), (20.0, 92.0 + 90.0 + 12.0, 590.0, 186.0));
+}
+
+#[test]
+fn prototype_media_and_visibility_actions_validate_and_roundtrip_binfmt() {
+    let mut doc = base_doc();
+    let mut frame = sample_node("frame-1", "frame");
+    frame.width = 400.0;
+    frame.height = 300.0;
+    let mut video_box = sample_node("video-node", "rectangle");
+    video_box.width = 200.0;
+    video_box.height = 120.0;
+    let mut badge = sample_node("badge-node", "rectangle");
+    badge.width = 80.0;
+    badge.height = 32.0;
+    frame.children = vec!["video-node".into(), "badge-node".into()];
+    doc.pages[0].children.push("frame-1".into());
+    doc.nodes.insert("frame-1".into(), frame);
+    doc.nodes.insert("video-node".into(), video_box);
+    doc.nodes.insert("badge-node".into(), badge);
+
+    doc.prototype = Some(Prototype {
+        start_node: Some("frame-1".into()),
+        flows: Some(vec![ProtoFlow {
+            id: "flow-main".into(),
+            name: "Main".into(),
+            start_node: "frame-1".into(),
+        }]),
+        interactions: BTreeMap::from([(
+            "frame-1".into(),
+            vec![Interaction {
+                trigger: "click".into(),
+                delay_ms: 0,
+                condition: None,
+                key: None,
+                end_actions: None,
+                actions: vec![
+                    Action {
+                        kind: "media".into(),
+                        target: Some("video-node".into()),
+                        media_action: Some("seek".into()),
+                        media_skip_to_time: Some(4.5),
+                        ..Action::default()
+                    },
+                    Action {
+                        kind: "set-visibility".into(),
+                        target: Some("badge-node".into()),
+                        value: Some(json!("toggle")),
+                        ..Action::default()
+                    },
+                ],
+            }],
+        )]),
+    });
+
+    doc.schema_version = 37;
+    assert!(doc.validate().is_err());
+    doc.schema_version = 38;
+    doc.validate().unwrap();
+
+    let encoded = futureox_design_kernel::binfmt::encode(&doc);
+    let reopened = futureox_design_kernel::binfmt::decode(&encoded).unwrap();
+    assert_eq!(reopened.prototype, doc.prototype);
 }

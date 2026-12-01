@@ -110,7 +110,7 @@ describe('Typed native node inputs over real MCP JSON-RPC', () => {
   expect(f.editor.authoredDocument).toBe(before)
   expect(f.editor.state.version).toBe(revision)
  })
- it('roundtrips heterogeneous grid facets and accepts scoped layout patches', async () => {
+ it('roundtrips heterogeneous grid facets and accepts scoped layout patches and authored links', async () => {
   const f = await fixture()
   const id = '32000000-0000-4000-8000-000000000071'
   const child = '32000000-0000-4000-8000-000000000072'
@@ -130,7 +130,13 @@ describe('Typed native node inputs over real MCP JSON-RPC', () => {
   expect(f.editor.state.doc.nodes[id].layout?.gridRows).toEqual([{mode:'fixed',value:24}])
   await apply('layout.patch', {ids:[child],patch:{sizing:{columnStart:1}}})
   expect(f.editor.state.doc.nodes[child].sizing).toMatchObject({columnStart:1,rowStart:1})
-
+  await apply('prototype.interaction.set', {nodeId:child,index:0,interaction:{
+    trigger:'click',actions:[{kind:'open-link',url:'https://example.org/path',openInNewTab:true}],
+  }})
+  const invalid = await f.mutate('prototype.interaction.set',{nodeId:child,index:0,interaction:{
+    trigger:'click',actions:[{kind:'open-link',url:'file:///local-file'}],
+  }})
+  expect(invalid.isError).toBe(true)
  })
  it('accepts negative coordinates/reflections, precise line extents and native nested boundary values', async () => {
   const f=await fixture(); const id='32000000-0000-4000-8000-000000000001', textId='32000000-0000-4000-8000-000000000002'; const created=await f.mutate('node.create',{id,kind:'rectangle',patch:{transform:[-2,0,0,3,-10000000,10000000],width:0.01,height:10000000,opacity:0,radii:[0,1,2,10000000]}})
