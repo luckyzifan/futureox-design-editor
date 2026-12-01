@@ -390,15 +390,18 @@ fn complex_stroke_intervals_match_every_cpu_sample_without_other_rows() {
     let matrix = scene.nodes["a"].matrix;
     let scale = matrix.max_scale().max(1e-6);
     let (_, center) = node.paths().unwrap();
+    // The Figma profile flattens and expands authored strokes to 1/1024 of a
+    // device pixel. Build the CPU oracle from the path, independently of the
+    // GPU compiler and its encoded row intervals.
+    let tolerance = (1.0 / 1024.0) / scale;
     let lines = center
         .flatten(
             futureox_design_kernel::math::Transform::default(),
-            (0.125 / scale).min(1.),
+            tolerance.min(1.),
         )
         .unwrap();
     let mut outline =
-        futureox_design_kernel::stroke::expand(&lines, &node.strokes[0], 0.125 / scale, 0.)
-            .unwrap();
+        futureox_design_kernel::stroke::expand(&lines, &node.strokes[0], tolerance, 0.).unwrap();
     for contour in &mut outline {
         for point in &mut contour.points {
             *point = matrix.point(*point);

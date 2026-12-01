@@ -182,7 +182,7 @@ test('pending compute fallback removes old page pixels immediately on page or ep
 })
 
 
-test('a continuous camera stream completes the in-flight exact frame, then renders only the newest camera', () => {
+test('a continuous camera stream forwards the latest view and treats a superseded frame as a preview', () => {
   vi.stubGlobal('window', { devicePixelRatio: 2 })
   const document = blank(), render = harness()
   const props: SurfaceProps = { document, pageId: document.pages[0].id, width: 900, height: 650,
@@ -193,12 +193,16 @@ test('a continuous camera stream completes the in-flight exact frame, then rende
   for (let i = 1; i <= 30; i++) {
     desired = { ...props, view: { x: i * 10.25, y: -i * 7.5, zoom: 1 + i / 100 } }
     tree = render(desired)
-    expect(child(tree, ProgressiveSurface).props.view).toEqual(props.view)
+    expect(child(tree, ProgressiveSurface).props.view).toEqual(desired.view)
+    expect(tree.props['data-presentation-ready']).toBe('false')
   }
   child(tree, ProgressiveSurface).props.onPresentation({ ...props, epoch: 0, pixelRatio: 2,
     managed: false, computeBackend: backend })
   tree = render(desired)
-  expect(tree.props['data-camera-x']).toBe(0)
+  expect(tree.props['data-camera-x']).toBeUndefined()
+  expect(tree.props['data-preview-active']).toBe('true')
+  expect(tree.props['data-visual-camera-x']).toBe(props.view.x)
+  expect(tree.props['data-visual-camera-y']).toBe(props.view.y)
   expect(tree.props['data-presentation-ready']).toBe('false')
   expect(child(tree, ProgressiveSurface).props.view).toEqual(desired.view)
   child(tree, ProgressiveSurface).props.onPresentation({ ...desired, epoch: 0, pixelRatio: 2,

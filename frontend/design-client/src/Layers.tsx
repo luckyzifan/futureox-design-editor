@@ -786,10 +786,18 @@ function ReadyForDevelopment({ editor, document, page, locale }: {
   editor: Editor; document: DesignDocument; page: string; locale: string
 }) {
   const en = locale === 'en'
-  const items = readyForDevelopment(document)
+  const items = useMemo(() => {
+    const marked = readyForDevelopment(document)
+    if (!marked.length) return []
+    const parents = editor.parentMap(document)
+    return marked.map(node => {
+      const ownerId = pageOfNode(document, node.id, parents)
+      return { node, owner: document.pages.find(entry => entry.id === ownerId) }
+    })
+  }, [document, editor])
   const open = (id: string) => {
     if (editor.interactionActive || editor.state.busy || !commitPendingEdits(editor)) return
-    const owner = pageOfNode(editor.state.doc, id)
+    const owner = pageOfNode(editor.state.doc, id, editor.parentMap())
     if (!owner || !editor.state.doc.nodes[id]) return
     if (owner !== editor.state.page && !editor.switchPage(owner)) return
     if (editor.state.doc.nodes[id]) {
@@ -800,9 +808,8 @@ function ReadyForDevelopment({ editor, document, page, locale }: {
   return <section className="ready-for-development" aria-label={en ? 'Ready for development' : '待开发'} data-testid="ready-for-development">
     <h2>{en ? 'Ready for development' : '待开发'}</h2>
     {items.length ? <ul>
-      {items.map(item => {
-        const owner = pageOfNode(document, item.id)
-        const elsewhere = owner && owner !== page ? document.pages.find(entry => entry.id === owner)?.name : undefined
+      {items.map(({ node: item, owner }) => {
+        const elsewhere = owner?.id !== page ? owner?.name : undefined
         const status = item.devStatus === 'completed' ? (en ? 'Completed' : '已完成') : (en ? 'Ready for dev' : '待开发')
         return <li key={item.id}>
           <button type="button" aria-current={editor.state.selection.length === 1 && editor.state.selection[0] === item.id ? 'true' : undefined}

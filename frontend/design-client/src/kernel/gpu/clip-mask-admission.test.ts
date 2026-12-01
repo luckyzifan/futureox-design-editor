@@ -12,6 +12,7 @@ function fixture(){
   const renderer=new GpuRenderer(driver as unknown as Driver,true,false) as any
   const bounds={x:0,y:0,w:512,h:512}
   renderer.scene={extent:bounds,coherentSamples:true,nodes:{clip:{id:'clip',rect:bounds,opacity:1,blend:'normal',passthrough:true,
+    fill:{rect:bounds,first:0,count:0,rule:'nonzero',analyticRect:[0,0,512,512]},
     clip:true,children:[],fills:[],strokes:[],effects:[]}},roots:['clip']}
   renderer.frameBudget=40*MiB;renderer.frameCurrent=()=>current
   const targets=Array.from({length:4},()=>renderer.acquire(bounds))
