@@ -1,5 +1,5 @@
 import type { CanvasCamera } from '../canvas-camera'
-import type { Bounds, DesignDocument } from '../model'
+import type { Bounds, DesignDocument, Matrix } from '../model'
 import { validColor } from '../color'
 import { boardViewportBounds, clippedBoardSource, containsBoardSource, sameBoardViewport, visibleBoardSource, type BoardViewport } from './clipped-board-drag'
 import { translateOverlay, type CanvasOverlay } from './gpu/canvas-overlay'
@@ -97,12 +97,20 @@ private tracking = false
   constructor(private changed: () => void, private fractionalPose?: (
     document: DesignDocument, patches: Parameters<GpuMoveControl['apply']>[1], displayed: DesignDocument, guides?:InteractionInput['guides'],
   ) => ReturnType<GpuMoveControl['apply']>, private reportPhase?: (fields:Record<string,number>)=>void,
-    private fillCoverage?: (source:DesignDocument,offset:{x:number;y:number},sequence:number,failed:()=>void,region?:Bounds)=>boolean) {}
+    private fillCoverage?: (source:DesignDocument,offset:{x:number;y:number},sequence:number,failed:()=>void,region?:Bounds)=>boolean,
+    private releasePreparedBoard?: (document: DesignDocument, id: string, transform: Matrix) => void,
+    private enableRetainedBoardPreparation = false) {}
   get handingOff() { return this.phaseRevoked }
   ownsClippedSource(document: DesignDocument, pageId: string, camera: BoardViewport) {
     const clipped = this.srgbBoard?.clipped
     return !!clipped && !this.clippedInputClosed && this.plan?.document === document &&
       this.plan.pageId === pageId && sameBoardViewport(clipped.camera, camera)
+  }
+  ownsExactBoardPreparation(document: DesignDocument, pageId: string, camera: BoardViewport) {
+    const board = this.srgbBoard, plan = this.plan
+    return this.enableRetainedBoardPreparation && !!board?.snapMotion && !this.phaseRevoked && plan?.pageId === pageId &&
+      sameBoardViewport(board.camera, camera) &&
+      (plan.document === document || !!this.delta(document))
   }
   get backgroundTranslation() { return this.board ? undefined : { ...this.offset } }
   get backgroundBoard() {
@@ -254,8 +262,15 @@ if (this.clippedInputClosed) return null
   readonly control: GpuMoveControl = {
     releaseInput: (gesture) => {
       if (this.srgbBoard?.clipped) this.clippedInputClosed = true
-      if (gesture === 'move' && this.active && !this.phaseRevoked)
+      if (gesture === 'move' && this.active && !this.phaseRevoked) {
+        const released = !!this.releaseCamera
         this.releaseCamera = this.srgbBoard?.camera
+        const plan = this.plan, pending = this.pendingPose
+        const id = plan?.ids[0], transform = id && pending?.patches[id]?.transform
+        if (this.enableRetainedBoardPreparation && !released && this.srgbBoard?.snapMotion &&
+            plan && id && transform && pending?.document === plan.document)
+          this.releasePreparedBoard?.(plan.document, id, transform)
+      }
     },
     isActive: () => this.active,
     boardCommit: (doc, pageId, camera) => {

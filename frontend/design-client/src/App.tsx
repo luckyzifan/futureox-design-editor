@@ -1028,11 +1028,19 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         throw new Error('保存期间内容已变化，请再次打开；当前修改已保留')
       const latest = await localOpen(document.id)
       if (!adoption.isCurrent()) return false
-      const openingLocal = record && JSON.stringify(record.document) === JSON.stringify(document)
-      if (openingLocal && latest) document = latest.document
+      let documentJsonCache = ''
+      const getDocumentJson = () => (documentJsonCache ||= JSON.stringify(document))
+      let latestJsonCache = ''
+      const getLatestJson = () => (latestJsonCache ||= latest ? JSON.stringify(latest.document) : '')
+      const openingLocal = record && JSON.stringify(record.document) === getDocumentJson()
+      if (openingLocal && latest) {
+        document = latest.document
+        documentJsonCache = latestJsonCache
+      }
       const prepared = prepareDocument(document)
       document = prepared.snapshot()
-      if (latest && !openingLocal && JSON.stringify(latest.document) !== JSON.stringify(document)) {
+      documentJsonCache = ''
+      if (latest && !openingLocal && getLatestJson() !== getDocumentJson()) {
         await localSave({
           ...latest.document,
           id: uid(),
@@ -1041,7 +1049,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       }
       if (!adoption.isCurrent()) return false
       const next =
-        latest && JSON.stringify(latest.document) === JSON.stringify(document)
+        latest && getLatestJson() === getDocumentJson()
           ? latest
           : await localSave(document, latest?.revision || 0)
       if (editor.state.doc !== current.doc || editor.sessionGeneration !== generation || hasPendingEdits(editor) || !adoption.isCurrent())

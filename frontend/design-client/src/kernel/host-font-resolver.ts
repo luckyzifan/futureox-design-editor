@@ -3,6 +3,7 @@ import type { DesignDocument } from '../model'
 
 export type HostFontSource = (
   documentJson: string,
+  document?: DesignDocument,
 ) => Promise<Uint8Array | string | null | undefined> | Uint8Array | string | null | undefined
 
 const MAX_HOST_FONT_BYTES = 20 * 1024 * 1024
@@ -124,19 +125,6 @@ export function extractSketchSourceFontNames(input: DesignDocument | string): st
   return [...names].sort()
 }
 
-function desktopFaceRank(font: DesktopFont, wantedKey: string): number | undefined {
-  if (!wantedKey) return undefined
-  const ps = compactHostFontName(font.postscript || '')
-  if (ps && ps === wantedKey) return 0
-  const family = compactHostFontName(font.family || '')
-  const style = compactHostFontName(font.style || '')
-  if (family && style && compactHostFontName(`${font.family} ${font.style}`) === wantedKey) return 1
-  if (family && family === wantedKey) {
-    return style === 'regular' || style === 'book' || style === 'normal' ? 2 : 3
-  }
-  return undefined
-}
-
 function toLocalFontPayloadItem(read: DesktopFontData, sketchSystemFallback = false) {
   if (!Number.isSafeInteger(read.index) || read.index < 0 || (read.extracted && read.index !== 0)) return undefined
   if (typeof read.data !== 'string' || read.data.length === 0) return undefined
@@ -174,17 +162,70 @@ export function decodeHostFontPayload(
 export async function resolveHostFontPayload(
   documentJson: string,
   source: HostFontSource | undefined,
+  document?: DesignDocument,
 ): Promise<string | undefined> {
   if (!source) return undefined
   try {
-    return decodeHostFontPayload(await source(documentJson))
+    return decodeHostFontPayload(await source(documentJson, document))
   } catch {
     return undefined
   }
 }
 
 type FontBridge = NonNullable<DesktopBridge['fonts']>
+type IndexedCatalog = {
+  byPostscript: Map<string, DesktopFont>
+  byFull: Map<string, DesktopFont>
+  byFamily: Map<string, { regular?: DesktopFont; fallback?: DesktopFont }>
+  latinFallback?: DesktopFont
+  cjkFallback?: DesktopFont
+}
 const listedFontsCache = new WeakMap<FontBridge, Promise<readonly DesktopFont[]>>()
+const indexedCatalogCache = new WeakMap<readonly DesktopFont[], IndexedCatalog>()
+
+function indexDesktopFonts(catalog: readonly DesktopFont[]): IndexedCatalog {
+  let cached = indexedCatalogCache.get(catalog)
+  if (cached) return cached
+  const byPostscript = new Map<string, DesktopFont>()
+  const byFull = new Map<string, DesktopFont>()
+  const byFamily = new Map<string, { regular?: DesktopFont; fallback?: DesktopFont }>()
+  let sfnsFallback: DesktopFont | undefined
+  let helveticaFallback: DesktopFont | undefined
+  let cjkFallback: DesktopFont | undefined
+  for (const font of catalog) {
+    if (typeof font.id !== 'string' || !font.id) continue
+    const ps = compactHostFontName(font.postscript || '')
+    const family = compactHostFontName(font.family || '')
+    const style = compactHostFontName(font.style || '')
+    const full = family && style ? compactHostFontName(`${font.family} ${font.style}`) : ''
+    if (ps && !byPostscript.has(ps)) byPostscript.set(ps, font)
+    if (full && !byFull.has(full)) byFull.set(full, font)
+    if (family) {
+      let bucket = byFamily.get(family)
+      if (!bucket) {
+        bucket = {}
+        byFamily.set(family, bucket)
+      }
+      const isRegular = style === 'regular' || style === 'book' || style === 'normal'
+      if (isRegular && !bucket.regular) bucket.regular = font
+      else if (!isRegular && !bucket.fallback) bucket.fallback = font
+    }
+    if (!sfnsFallback && ps === '.sfnsregular') sfnsFallback = font
+    if (!helveticaFallback && (ps === 'helvetica' || (family === 'helvetica' && style === 'regular'))) {
+      helveticaFallback = font
+    }
+    if (!cjkFallback && ps === 'pingfangscregular') cjkFallback = font
+  }
+  cached = {
+    byPostscript,
+    byFull,
+    byFamily,
+    latinFallback: sfnsFallback ?? helveticaFallback,
+    cjkFallback,
+  }
+  indexedCatalogCache.set(catalog, cached)
+  return cached
+}
 
 function listDesktopFontsOnce(bridge: FontBridge): Promise<readonly DesktopFont[]> {
   let pending = listedFontsCache.get(bridge)
@@ -205,14 +246,36 @@ function listDesktopFontsOnce(bridge: FontBridge): Promise<readonly DesktopFont[
   return pending
 }
 
+async function readFontsConcurrent(
+  bridge: FontBridge,
+  ids: readonly string[],
+  concurrency = 4,
+): Promise<Array<Awaited<ReturnType<FontBridge['read']>> | undefined>> {
+  const results = new Array<Awaited<ReturnType<FontBridge['read']>> | undefined>(ids.length)
+  let cursor = 0
+  const workers = Array.from({ length: Math.min(concurrency, ids.length) }, async () => {
+    while (cursor < ids.length) {
+      const idx = cursor++
+      try {
+        results[idx] = await bridge.read({ id: ids[idx] })
+      } catch {
+        results[idx] = undefined
+      }
+    }
+  })
+  await Promise.all(workers)
+  return results
+}
+
 /** Build a `HostFontSource` backed by `DesktopBridge.fonts` (`list` + `read`)
  * for WASM lanes running without native `design-prepare`. */
 export function createDesktopHostFontSource(bridge: FontBridge): HostFontSource {
-  return async (documentJson: string) => {
-    const names = extractSketchSourceFontNames(documentJson)
+  return async (documentJson: string, document?: DesignDocument) => {
+    const names = extractSketchSourceFontNames(document ?? documentJson)
     if (!names.length) return '[]'
     const catalog = await listDesktopFontsOnce(bridge)
     if (!catalog.length) return '[]'
+    const indexed = indexDesktopFonts(catalog)
 
     const selectedIds: string[] = []
     const seenIds = new Set<string>()
@@ -224,19 +287,16 @@ export function createDesktopHostFontSource(bridge: FontBridge): HostFontSource 
         unresolvedCount++
         continue
       }
-      let best: { font: DesktopFont; rank: number } | undefined
-      for (const candidate of catalog) {
-        const rank = desktopFaceRank(candidate, wanted)
-        if (rank === undefined) continue
-        if (!best || rank < best.rank) {
-          best = { font: candidate, rank }
-          if (rank === 0) break
-        }
-      }
-      if (best && typeof best.font.id === 'string' && best.font.id) {
-        if (selectedIds.length < MAX_HOST_FONTS && !seenIds.has(best.font.id)) {
-          seenIds.add(best.font.id)
-          selectedIds.push(best.font.id)
+      const familyBucket = indexed.byFamily.get(wanted)
+      const bestFont =
+        indexed.byPostscript.get(wanted) ??
+        indexed.byFull.get(wanted) ??
+        familyBucket?.regular ??
+        familyBucket?.fallback
+      if (bestFont) {
+        if (selectedIds.length < MAX_HOST_FONTS && !seenIds.has(bestFont.id)) {
+          seenIds.add(bestFont.id)
+          selectedIds.push(bestFont.id)
         }
       } else {
         unresolvedCount++
@@ -244,22 +304,7 @@ export function createDesktopHostFontSource(bridge: FontBridge): HostFontSource 
     }
 
     if (unresolvedCount > 0) {
-      const findCatalogFont = (predicate: (font: DesktopFont) => boolean) =>
-        catalog.find(
-          font => typeof font.id === 'string' && font.id.length > 0 && predicate(font),
-        )
-      const latinFallback =
-        findCatalogFont(f => compactHostFontName(f.postscript || '') === '.sfnsregular') ??
-        findCatalogFont(f => {
-          const ps = compactHostFontName(f.postscript || '')
-          const fam = compactHostFontName(f.family || '')
-          const st = compactHostFontName(f.style || '')
-          return ps === 'helvetica' || (fam === 'helvetica' && st === 'regular')
-        })
-      const cjkFallback = findCatalogFont(
-        f => compactHostFontName(f.postscript || '') === 'pingfangscregular',
-      )
-      for (const fallback of [latinFallback, cjkFallback]) {
+      for (const fallback of [indexed.latinFallback, indexed.cjkFallback]) {
         if (!fallback || selectedIds.length >= MAX_HOST_FONTS || seenIds.has(fallback.id)) continue
         seenIds.add(fallback.id)
         fallbackIds.add(fallback.id)
@@ -269,6 +314,7 @@ export function createDesktopHostFontSource(bridge: FontBridge): HostFontSource 
 
     if (!selectedIds.length) return '[]'
 
+    const replies = await readFontsConcurrent(bridge, selectedIds, 4)
     const items: Array<{
       family: string
       postscript?: string
@@ -278,14 +324,10 @@ export function createDesktopHostFontSource(bridge: FontBridge): HostFontSource 
     }> = []
     let decodedBytes = 0
     let wireBytes = 2
-    for (const id of selectedIds) {
-      let reply: Awaited<ReturnType<FontBridge['read']>>
-      try {
-        reply = await bridge.read({ id })
-      } catch {
-        continue
-      }
-      if (reply.status !== 'ok') continue
+    for (let i = 0; i < selectedIds.length; i++) {
+      const id = selectedIds[i]
+      const reply = replies[i]
+      if (!reply || reply.status !== 'ok') continue
       const parsed = toLocalFontPayloadItem(reply, fallbackIds.has(id))
       if (!parsed) continue
       const serialized = JSON.stringify(parsed.entry)

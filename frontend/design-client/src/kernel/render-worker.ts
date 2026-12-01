@@ -412,12 +412,12 @@ function yieldPreviewTask() {
   })
 }
 const queue = new RenderWorkQueue()
-type ResidentPose={terminal?:boolean;committed?:boolean;forceExact?:boolean;slot:number;transforms:Record<string,Matrix>;input:import('./interaction-layers').InteractionInput & {owner?:string}}
+type ResidentPose={terminal?:boolean;promoteStandby?:boolean;committed?:boolean;forceExact?:boolean;slot:number;transforms:Record<string,Matrix>;input:import('./interaction-layers').InteractionInput & {owner?:string}}
 type CapturedClippedRelease = {
   slot:number; texture:object; driver:Driver; frame:NonNullable<typeof displayFrame>;
   document:DesignDocument; contract:string; input: ResidentPose['input'];
 }
-type PoseSession={pageId:string;capturedRelease?:CapturedClippedRelease;phasePixels?:ClippedPhaseReplay;phaseStarted?:boolean;phaseInputClosed?:boolean;phaseAnchorsDisabled?:boolean;phaseCommit?:{ transform: Matrix; texture: object };renderedRoot?:RenderedRootPose;canvasOwner?:object;baseFill?:{x:number;y:number;width:number;height:number};softEffectPreview?: boolean;bitmapPreviewOnly?:boolean;reuse?:ResidentPoseReuse;nativePosePending?:boolean;controller:AbortController;slot:number;document:DesignDocument;baseDocument:DesignDocument;scene:GpuScene;
+type PoseSession={pageId:string;retainedBoardStandby?:boolean;capturedRelease?:CapturedClippedRelease;phasePixels?:ClippedPhaseReplay;phaseStarted?:boolean;phaseInputClosed?:boolean;phaseAnchorsDisabled?:boolean;phaseCommit?:{ transform: Matrix; texture: object };renderedRoot?:RenderedRootPose;canvasOwner?:object;baseFill?:{x:number;y:number;width:number;height:number};softEffectPreview?: boolean;bitmapPreviewOnly?:boolean;reuse?:ResidentPoseReuse;nativePosePending?:boolean;controller:AbortController;slot:number;document:DesignDocument;baseDocument:DesignDocument;scene:GpuScene;
   origins:ReadonlyMap<string,readonly[number,number]>;
   patch?:TranslationPatchSession;native?:boolean;affine?:boolean;fixedWindow?:boolean;clippedBoard?:boolean;window:import('./gpu/types').Rect;options:string;terminalOptions?:string;stopped:boolean;input?:ResidentPose['input'] & {owner?:string};bounds?:{x:number;y:number;width:number;height:number};
   /** Transforms of the last motion-affine-preview pose. While set, incoming
@@ -892,6 +892,7 @@ function schedulePose(){
         if (advance && (advance.pose!==pose || advance.session!==session || session?.stopped || capturedClippedPose(session, pose))) await discardAdvance(pose)
         if (capturedClippedPose(session, pose)) continue
         if(!session||session!==poseSession||session.stopped||session.slot!==pose.slot||!gpu?.driver.replacePresented)continue
+        if (session.retainedBoardStandby && !clippedReleaseViewport(session, pose, session.scene, gpu.driver)) continue
         let terminalMaySupersede=!!session.scene.interactionLocalFootprint
         const current=()=>poseSession===session&&!session.stopped&&!session.controller.signal.aborted &&
           !(session.native && terminalMaySupersede && latestPendingPose()?.terminal &&
@@ -1326,6 +1327,12 @@ if (bitmapTerminal || clippedTranslation) prepareTerminal?.()
             // accepted pose until the canvas lane adopts this exact texture.
             continue
           }
+          if (session.retainedBoardStandby) {
+            // A standby slot never owns live presentation. A mismatching
+            // completion leaves the ordinary canvas repair authoritative.
+            gpu.driver.releasePresented?.([result.gpuTile])
+            continue
+          }
           if (phasePixels && (!session.phaseInputClosed && !pose.terminal || movedForCoverage) &&
               !next.gestureSoftEffects && phasePixels.sameViewport(displayFrame))
             phasePixels.record(result.gpuTile,renderTransforms[ids[0]])
@@ -1595,6 +1602,10 @@ if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask
     if(!request.input||!Number.isSafeInteger(request.input.sequence)||!Number.isFinite(request.input.at)||
         !request.transforms||typeof request.transforms!=='object')return
     if(poseSession&&poseSession.slot===request.slot&&!poseSession.stopped){
+      if (poseSession.retainedBoardStandby && !request.terminal) {
+        if (!request.promoteStandby || !displayFrame || !nativeClippedViewport(poseSession.scene, displayFrame)) return
+        poseSession.retainedBoardStandby = false
+      }
       const driver = gpu?.driver
       // A terminal/release pose renders exact immediately; retire any armed
       // motion-preview quiet window so it cannot re-queue an older pose.
@@ -1889,7 +1900,7 @@ if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask
       const retainInteraction = request.options?.retainInteractionGraph === true && request.options?.renderIntent === 'preview' && request.options?.livePreview === true &&
         !request.options?.tileViewport && allowsResidentSdr(executionPolicy) && !request.png &&
         !request.options?.exportFormat && !request.options?.exportRegion && !request.options?.pixelPreview
-const { interactionOwner: _interactionOwner, interactionGeneration: _interactionGeneration, interactionBranch: _interactionBranch, interactionChannel: _interactionChannel, livePreview, sequentialViewport, retainInteractionGraph: _retainInteractionGraph, interactionNative, interactionAffine, interactionClippedBoard, interactionClippedIdleCapture, interactionFixedMask, interactionLocalFootprint, interactionBaseFill, interactionSelection, interactionWindow, interactionWindowFixed, previewTileFallback, tileViewport,
+const { interactionOwner: _interactionOwner, interactionGeneration: _interactionGeneration, interactionBranch: _interactionBranch, interactionChannel: _interactionChannel, livePreview, sequentialViewport, retainInteractionGraph: _retainInteractionGraph, interactionNative, interactionAffine, interactionClippedBoard, interactionClippedIdleCapture, interactionRetainedBoardStandby, interactionFixedMask, interactionLocalFootprint, interactionBaseFill, interactionSelection, interactionWindow, interactionWindowFixed, previewTileFallback, tileViewport,
 tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillPriorities, coverageTiles, tileOwner, exportFormat, renderIntent, zoomFocusCapture, clippedCommitTiles,
         progressiveBlurRepair: _progressiveBlurRepair, progressiveBlurWarm, ...renderOptions } = request.options
       const clippedCommitDisplay = clippedCommitTiles === true && channel === 'canvas' && renderIntent === 'canvas' &&
@@ -2012,7 +2023,10 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
       const options = JSON.stringify(reuseCurvePrograms ? {...captureOptions, clippedPoseEncoding:'resources'} : captureOptions)
       // The final pose commonly changes nearly every curve block. Compress
       // its inline arena without interning or reassembling those changed blocks.
-      const terminalOptions = reuseCurvePrograms ? JSON.stringify({...captureOptions, clippedPoseEncoding:'inline'}) : undefined
+      // A retained-board standby can reference immutable resources already
+      // received from its exact bootstrap. Changed coverage is sent normally.
+      const terminalOptions = reuseCurvePrograms && !interactionRetainedBoardStandby
+        ? JSON.stringify({...captureOptions, clippedPoseEncoding:'inline'}) : undefined
       const synchronizeDeferred = async () => {
         if (!laneState.deferredInteractionDocument) return
         if(laneState.synchronizedInteractionDocument?.id===laneState.deferredInteractionDocument.id)
@@ -3368,6 +3382,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                   renderOptions.rasterProfile === 'analytic' && interactionNative === true &&
                   !interactionAffine && !interactionLocalFootprint && interactionSelection?.length === 1
                 poseSession={pageId:renderOptions.pageId,canvasOwner,controller:new AbortController(),slot,document:laneState.interactionDocument,baseDocument:laneState.interactionDocument,origins,clippedBoard,
+                retainedBoardStandby:interactionRetainedBoardStandby === true,
                 baseFill:interactionBaseFill,softEffectPreview,scene:scene!,native:interactionNative===true,affine:interactionAffine===true,window:interactionWindow,fixedWindow:interactionWindowFixed===true,options,terminalOptions,stopped:false,
                 patch:interactionNative||import.meta.env.VITE_DESIGN_POSE_PATCHES!=='0'?TranslationPatchSession.create(scene!,laneState.interactionDocument,interactionSelection||[],interactionNative===true)||undefined:undefined}
               }
@@ -3381,14 +3396,26 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
               renderOptions.rasterProfile==='analytic' && !request.readback && !request.png && !exportFormat &&
               !scene!.gestureSoftEffects && !scene!.softwareRaster && !scene!.colorManagement &&
               !previewDisplayFilters && !canvasMath && !canvasImageSource && !canvasMaterialSource && !canvasTentRadius &&
-              scene!.output && gpu.driver.snapshotExactClippedViewport) {
+              scene!.output && (interactionRetainedBoardStandby ? gpu.driver.reserveRetainedPoseSlot : gpu.driver.snapshotExactClippedViewport)) {
             const source=lanes.get('canvas')
-            const owner=source.synchronizedInteractionDocument===laneState.interactionDocument && !source.deferredInteractionDocument
-              ? (await source.enginePromise)?.contentIdentity : undefined
+            const synced = source.synchronizedInteractionDocument
+            const authored = laneState.interactionDocument
+            const sameSource = synced && authored && !source.deferredInteractionDocument &&
+              (synced === authored || interactionRetainedBoardStandby && equalValue(synced, authored))
+            const owner = sameSource ? (await source.enginePromise)?.contentIdentity : undefined
             let slot:number|undefined
-            if (owner && previewCurrent()) {
-              try { slot=gpu.driver.snapshotExactClippedViewport(owner,
-                pixelSourceContract({...renderOptions,checkerboard:false,gpuPageBackground:true}),scene!.view,scene!.output) }
+            if (owner && previewCurrent() && source.synchronizedInteractionDocument === synced && !source.deferredInteractionDocument) {
+              try {
+                if (interactionRetainedBoardStandby) {
+                  // Only geometry is prepared. The handle owns the lease;
+                  // its texture is never sampled or submitted for display.
+                  if (displayFrame && nativeClippedViewport(scene!, displayFrame))
+                    slot = gpu.driver.reserveRetainedPoseSlot?.(scene!.output.w, scene!.output.h)
+                } else {
+                  slot = gpu.driver.snapshotExactClippedViewport?.(owner,
+                    pixelSourceContract({...renderOptions,checkerboard:false,gpuPageBackground:true}),scene!.view,scene!.output)
+                }
+              }
               catch(error){if(!isDisplayBudgetError(error))throw error}
             }
             if (slot) {
@@ -3401,6 +3428,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
               gpu.driver.releasePresented?.([slot])
             }
           }
+          if (interactionRetainedBoardStandby) throw Error('PREVIEW_CANCELLED')
           await hydrateImages(scene!)
           const previewReadback = !!(request.png || request.readback || (!!color && !gpu.driver.hdr && !((retainInteraction || displayCanvas) && backend === 'webgpu')))
           // Bind the canonical source before allocating or submitting the gesture texture.

@@ -37,7 +37,7 @@ export function producePoseDocument(before: DesignDocument, patches: Readonly<Re
   const combined = root ? {...previous!.transforms,...transforms} : transforms
   if (Object.keys(combined).length>4096) return
   const base = root ?? before
-  const owned = reuseOwnedPose && immutableDocument(base) && Object.keys(combined).length <= 16
+  const owned = immutableDocument(base) && Object.keys(combined).length <= 256
     ? produceBoundedPose(base,Object.fromEntries(Object.entries(combined).map(([id,transform])=>[id,{transform}])),true)
     : undefined
   const doc = owned ?? produceDocumentDraft(base,draft=>{

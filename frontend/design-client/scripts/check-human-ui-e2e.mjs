@@ -29,6 +29,7 @@ import App from '/src/App.tsx'
 import '/src/styles.css'
 import '/src/chrome-polish.css'
 import '/src/figma-editor-workspace.css'
+import '/src/modal-system.css'
 createRoot(document.getElementById('root')).render(React.createElement(App))
 `
         }

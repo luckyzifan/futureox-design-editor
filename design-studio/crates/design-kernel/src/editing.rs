@@ -59,9 +59,6 @@ fn error(code: &'static str, message: impl Into<String>) -> EditError {
         message: message.into(),
     }
 }
-fn check_document_size(document: &Document) -> Result<(), EditError> {
-    serialized_document_size(document).map(|_| ())
-}
 #[cfg(test)]
 std::thread_local! {
     static DOCUMENT_SIZE_COUNT_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -94,7 +91,11 @@ pub(crate) fn count_json_bytes(value: &impl Serialize, limit: usize) -> Result<u
         }
     }
     let mut bytes = 0;
-    serde_json::to_writer(Counter(&mut bytes, limit), value)?;
+    {
+        let mut writer = std::io::BufWriter::with_capacity(8192, Counter(&mut bytes, limit));
+        serde_json::to_writer(&mut writer, value)?;
+        std::io::Write::flush(&mut writer).map_err(serde::ser::Error::custom)?;
+    }
     Ok(bytes)
 }
 
@@ -144,17 +145,7 @@ impl DocumentPatch {
                 "An edit cannot replace the document identity",
             ));
         }
-        let mut nodes = BTreeMap::new();
-        for (id, node) in &after.nodes {
-            if before.nodes.get(id) != Some(node) {
-                nodes.insert(id.clone(), Some(node.clone()));
-            }
-        }
-        for id in before.nodes.keys() {
-            if !after.nodes.contains_key(id) {
-                nodes.insert(id.clone(), None);
-            }
-        }
+        let nodes = before.nodes.diff_between(&after.nodes);
         let mut fields = BTreeMap::new();
         macro_rules! field {
             ($field:ident, $key:literal) => {
@@ -318,21 +309,20 @@ pub struct DocumentEditor {
     revision: u64,
     undo: Vec<Entry>,
     redo: Vec<Entry>,
-    transaction: Option<Document>,
+    transaction: Option<(Document, usize)>,
     retained_bytes: usize,
     document_bytes: usize,
 }
 impl DocumentEditor {
-    pub fn new(document: Document) -> Result<Self, EditError> {
+    pub fn new(mut document: Document) -> Result<Self, EditError> {
         document
             .validate()
             .map_err(|e| error("invalid_document", e))?;
-        check_document_size(&document)?;
+        let document_bytes = serialized_document_size(&document)?;
         crate::font::Fonts::new()
             .with_resources(&document.fonts)
             .map_err(|e| error("invalid_font", e))?;
-        let document_bytes = serialized_size(&document)
-            .map_err(|e| error("serialization", e.to_string()))?;
+        document.nodes.share();
         Ok(Self {
             document_bytes,
             document,
@@ -364,6 +354,43 @@ impl DocumentEditor {
             Ok(())
         }
     }
+    fn apply_shared(base: &Document, base_bytes: usize, patch: &DocumentPatch) -> Result<(Document, usize), EditError> {
+        if let Some(applied) = patch.apply_local_with_size(base, base_bytes)? {
+            let (mut doc, bytes) = applied.into_parts();
+            doc.nodes.share();
+            return Ok((doc, bytes));
+        }
+        let (mut doc, bytes) = patch.apply_with_size(base)?.into_parts();
+        doc.nodes.share();
+        Ok((doc, bytes))
+    }
+    fn inverse_for(before: &Document, forward: &DocumentPatch) -> Result<DocumentPatch, EditError> {
+        let nodes = forward
+            .nodes
+            .keys()
+            .map(|id| (id.clone(), before.nodes.get(id).cloned()))
+            .collect();
+        let mut fields = BTreeMap::new();
+        for key in forward.fields.keys() {
+            let val = match key.as_str() {
+                "fdCompatibility" => serde_json::to_value(&before.fd_compatibility),
+                "schemaVersion" => serde_json::to_value(&before.schema_version),
+                "name" => serde_json::to_value(&before.name),
+                "pages" => serde_json::to_value(&before.pages),
+                "fonts" => serde_json::to_value(&before.fonts),
+                "animations" => serde_json::to_value(&before.animations),
+                "rasterProfile" => serde_json::to_value(&before.raster_profile),
+                "colorManagement" => serde_json::to_value(&before.color_management),
+                "designSystem" => serde_json::to_value(&before.design_system),
+                "prototype" => serde_json::to_value(&before.prototype),
+                "reviews" => serde_json::to_value(&before.reviews),
+                _ => continue,
+            }
+            .map_err(|e| error("serialization", e.to_string()))?;
+            fields.insert(key.clone(), val);
+        }
+        Ok(DocumentPatch { nodes, fields })
+    }
     pub fn apply(&mut self, revision: u64, patch: DocumentPatch) -> Result<EditResult, EditError> {
         self.check_revision(revision)?;
         if self.transaction.is_some() {
@@ -375,8 +402,8 @@ impl DocumentEditor {
         if patch.is_local_properties(&self.document) {
             return self.publish_local(patch);
         }
-        let candidate = patch.apply(&self.document)?;
-        self.publish(candidate)
+        let (candidate, candidate_bytes) = Self::apply_shared(&self.document, self.document_bytes, &patch)?;
+        self.publish_with_size(candidate, candidate_bytes)
     }
     fn publish_local(&mut self, mut forward: DocumentPatch) -> Result<EditResult, EditError> {
         forward
@@ -418,7 +445,7 @@ impl DocumentEditor {
             )
             .map_err(|e| error("invalid_document", e))?;
         for (id, n) in &forward.nodes {
-            self.document.nodes.insert(id.clone(), n.clone().unwrap());
+            self.document.nodes.set(id, n.clone().unwrap());
         }
         self.retained_bytes -= self.redo.iter().map(|e| e.bytes).sum::<usize>();
         self.redo.clear();
@@ -435,12 +462,12 @@ impl DocumentEditor {
         self.revision += 1;
         Ok(self.result(forward))
     }
-    fn publish(&mut self, candidate: Document) -> Result<EditResult, EditError> {
+    fn publish_with_size(&mut self, mut candidate: Document, candidate_bytes: usize) -> Result<EditResult, EditError> {
         let forward = DocumentPatch::between(&self.document, &candidate)?;
         if forward.empty() {
             return Ok(self.result(forward));
         }
-        let inverse = DocumentPatch::between(&candidate, &self.document)?;
+        let inverse = Self::inverse_for(&self.document, &forward)?;
         let bytes = serialized_size(&forward)
             .map_err(|e| error("serialization", e.to_string()))?
             + serialized_size(&inverse)
@@ -463,8 +490,8 @@ impl DocumentEditor {
             bytes,
         });
         self.retained_bytes += bytes;
-        self.document_bytes = serialized_size(&candidate)
-            .map_err(|e| error("serialization", e.to_string()))?;
+        candidate.nodes.share();
+        self.document_bytes = candidate_bytes;
         self.document = candidate;
         self.revision += 1;
         Ok(self.result(forward))
@@ -479,12 +506,11 @@ impl DocumentEditor {
         let Some(entry) = self.undo.last() else {
             return Ok(self.result(DocumentPatch::default()));
         };
-        let next = entry.inverse.apply(&self.document)?;
+        let (next, next_bytes) = Self::apply_shared(&self.document, self.document_bytes, &entry.inverse)?;
         let patch = entry.inverse.clone();
         let entry = self.undo.pop().expect("checked undo entry");
         self.redo.push(entry);
-        self.document_bytes = serialized_size(&next)
-            .map_err(|e| error("serialization", e.to_string()))?;
+        self.document_bytes = next_bytes;
         self.document = next;
         self.revision += 1;
         Ok(self.result(patch))
@@ -499,12 +525,11 @@ impl DocumentEditor {
         let Some(entry) = self.redo.last() else {
             return Ok(self.result(DocumentPatch::default()));
         };
-        let next = entry.forward.apply(&self.document)?;
+        let (next, next_bytes) = Self::apply_shared(&self.document, self.document_bytes, &entry.forward)?;
         let patch = entry.forward.clone();
         let entry = self.redo.pop().expect("checked redo entry");
         self.undo.push(entry);
-        self.document_bytes = serialized_size(&next)
-            .map_err(|e| error("serialization", e.to_string()))?;
+        self.document_bytes = next_bytes;
         self.document = next;
         self.revision += 1;
         Ok(self.result(patch))
@@ -514,38 +539,37 @@ impl DocumentEditor {
         if self.transaction.is_some() {
             return Err(error("active_transaction", "A transaction is already open"));
         }
-        self.transaction = Some(self.document.clone());
+        self.transaction = Some((self.document.clone(), self.document_bytes));
         Ok(())
     }
     pub fn preview(&mut self, patch: DocumentPatch) -> Result<EditResult, EditError> {
-        let base = self
+        let (base, base_bytes) = self
             .transaction
             .as_ref()
             .ok_or_else(|| error("no_transaction", "Begin a transaction first"))?;
-        let next = patch.apply(base)?;
+        let (next, next_bytes) = Self::apply_shared(base, *base_bytes, &patch)?;
         let changes = DocumentPatch::between(&self.document, &next)?;
-        self.document_bytes = serialized_size(&next)
-            .map_err(|e| error("serialization", e.to_string()))?;
+        self.document_bytes = next_bytes;
         self.document = next;
         Ok(self.result(changes))
     }
     pub fn cancel(&mut self) -> Result<EditResult, EditError> {
-        let Some(base) = self.transaction.take() else {
+        let Some((base, base_bytes)) = self.transaction.take() else {
             return Ok(self.result(DocumentPatch::default()));
         };
         let patch = DocumentPatch::between(&self.document, &base)?;
-        self.document_bytes = serialized_size(&base)
-            .map_err(|e| error("serialization", e.to_string()))?;
+        self.document_bytes = base_bytes;
         self.document = base;
         Ok(self.result(patch))
     }
     pub fn commit(&mut self) -> Result<EditResult, EditError> {
-        let base = self
+        let (base, base_bytes) = self
             .transaction
             .take()
             .ok_or_else(|| error("no_transaction", "Begin a transaction first"))?;
         let candidate = std::mem::replace(&mut self.document, base);
-        self.publish(candidate)
+        let candidate_bytes = std::mem::replace(&mut self.document_bytes, base_bytes);
+        self.publish_with_size(candidate, candidate_bytes)
     }
 }
 

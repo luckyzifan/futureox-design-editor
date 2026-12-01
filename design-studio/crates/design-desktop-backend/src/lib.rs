@@ -11,7 +11,13 @@ pub mod fonts;
 
 /// Lowercase hex for a digest; sha2 0.11 dropped LowerHex on Array outputs.
 pub(crate) fn digest_hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
 }
 
 pub mod protocol;
@@ -437,25 +443,112 @@ pub(crate) fn document_bytes(value: &Value) -> Result<Vec<u8>> {
 /// Same canonical JSON digest as document_bytes without retaining a second
 /// copy of the serialized author snapshot.
 pub(crate) fn document_digest(value: &Value) -> Result<String> {
-    struct Writer { digest: Sha256, remaining: usize, exceeded: bool }
-    impl Write for Writer {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            let Some(remaining) = self.remaining.checked_sub(bytes.len()) else {
+    document_hash(value, "DOCUMENT_TOO_LARGE")
+}
+
+/// Validate and hash a document within the exact byte budget without allocating
+/// a discarded multi-megabyte JSON buffer.
+pub(crate) fn document_hash(value: &Value, limit_code: &'static str) -> Result<String> {
+    let (_, digest) = bounded_json_hash(value, document_byte_limit(), limit_code)?;
+    validate_document(value)?;
+    Ok(digest)
+}
+
+pub(crate) fn count_bounded_json(
+    value: &impl Serialize,
+    limit: usize,
+    code: &'static str,
+) -> Result<usize> {
+    struct CountWriter {
+        len: usize,
+        limit: usize,
+        exceeded: bool,
+    }
+    impl Write for CountWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if buf.len() > self.limit.saturating_sub(self.len) {
                 self.exceeded = true;
                 return Err(std::io::Error::other("JSON byte limit exceeded"));
-            };
-            self.remaining = remaining;
-            self.digest.update(bytes);
-            Ok(bytes.len())
+            }
+            self.len += buf.len();
+            Ok(buf.len())
         }
-        fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
     }
-    let mut writer = Writer { digest: Sha256::new(), remaining: document_byte_limit(), exceeded: false };
-    serde_json::to_writer(&mut writer, value).map_err(|error| BackendError::new(
-        if writer.exceeded { "DOCUMENT_TOO_LARGE" } else { "INVALID_DOCUMENT" }, error.to_string(),
-    ))?;
-    validate_document(value)?;
-    Ok(digest_hex(writer.digest.finalize().as_slice()))
+    let mut writer = CountWriter {
+        len: 0,
+        limit,
+        exceeded: false,
+    };
+    let ser_res = {
+        let mut buffered = std::io::BufWriter::with_capacity(16 * 1024, &mut writer);
+        serde_json::to_writer(&mut buffered, value)
+            .map_err(std::io::Error::other)
+            .and_then(|()| buffered.flush())
+    };
+    if let Err(error) = ser_res {
+        return Err(BackendError::new(
+            if writer.exceeded {
+                code
+            } else {
+                "INVALID_DOCUMENT"
+            },
+            error.to_string(),
+        ));
+    }
+    Ok(writer.len)
+}
+
+pub(crate) fn bounded_json_hash(
+    value: &impl Serialize,
+    limit: usize,
+    code: &'static str,
+) -> Result<(usize, String)> {
+    struct HashLimitWriter {
+        len: usize,
+        limit: usize,
+        exceeded: bool,
+        hasher: Sha256,
+    }
+    impl Write for HashLimitWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if buf.len() > self.limit.saturating_sub(self.len) {
+                self.exceeded = true;
+                return Err(std::io::Error::other("JSON byte limit exceeded"));
+            }
+            self.len += buf.len();
+            self.hasher.update(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut writer = HashLimitWriter {
+        len: 0,
+        limit,
+        exceeded: false,
+        hasher: Sha256::new(),
+    };
+    let ser_res = {
+        let mut buffered = std::io::BufWriter::with_capacity(16 * 1024, &mut writer);
+        serde_json::to_writer(&mut buffered, value)
+            .map_err(std::io::Error::other)
+            .and_then(|()| buffered.flush())
+    };
+    if let Err(error) = ser_res {
+        return Err(BackendError::new(
+            if writer.exceeded {
+                code
+            } else {
+                "INVALID_DOCUMENT"
+            },
+            error.to_string(),
+        ));
+    }
+    Ok((writer.len, digest_hex(writer.hasher.finalize().as_slice())))
 }
 
 pub(crate) fn bounded_json(
@@ -474,9 +567,13 @@ pub(crate) fn bounded_json(
                 self.exceeded = true;
                 return Err(std::io::Error::other("JSON byte limit exceeded"));
             }
-            self.bytes
-                .try_reserve(buf.len())
-                .map_err(|_| std::io::Error::other("Document allocation failed"))?;
+            if self.bytes.capacity().saturating_sub(self.bytes.len()) < buf.len() {
+                let target_extra = self.bytes.len().max(16 * 1024).max(buf.len());
+                let clamped_extra = target_extra.min(self.limit.saturating_sub(self.bytes.len()));
+                self.bytes
+                    .try_reserve(clamped_extra)
+                    .map_err(|_| std::io::Error::other("Document allocation failed"))?;
+            }
             self.bytes.extend_from_slice(buf);
             Ok(buf.len())
         }
@@ -489,7 +586,13 @@ pub(crate) fn bounded_json(
         limit,
         exceeded: false,
     };
-    if let Err(error) = serde_json::to_writer(&mut writer, value) {
+    let ser_res = {
+        let mut buffered = std::io::BufWriter::with_capacity(16 * 1024, &mut writer);
+        serde_json::to_writer(&mut buffered, value)
+            .map_err(std::io::Error::other)
+            .and_then(|()| buffered.flush())
+    };
+    if let Err(error) = ser_res {
         return Err(BackendError::new(
             if writer.exceeded {
                 code

@@ -132,8 +132,8 @@ import {
 } from './kernel/picking'
 import { proveLocalEdit } from './local-edit-proof'
 import { stackOrder } from './layer-order'
-import { documentForSchema, pageEditScope, singlePageScope } from './page-edit-scope'
-import { shareDocument, documentPatch, produceDocumentDraft, type EditResult } from './document-patch'
+import { documentForSchema, hasPoseDisqualifierNodes, pageEditScope, singlePageScope } from './page-edit-scope'
+import { shareDocument, documentPatch, produceDocumentDraft, producePoseDocument as produceBoundedPose, type EditResult } from './document-patch'
 import { createEditingHistory } from './kernel/graph-history'
 import { ensurePreparedDocument, takePreparedDocument, preparedDocumentEncoding, forgetPreparedDocumentEncoding, validatedPreparedPublication } from './prepared-document'
 import {captureImmutable,immutableDocument} from './immutable-document'
@@ -932,11 +932,18 @@ export class Editor {
       const local = proveLocalEdit(before.doc, authored)
       const scope = local ? singlePageScope(before.doc, local.ids) : invalidatedFlowStarts(before.doc, authored).length ? undefined : pageEditScope(before.doc, authored)
       if (!local && !scope) validateStructure(authored)
-      const featureNodesOf = (doc: DesignDocument) => scope ? scope.ids.map(id => doc.nodes[id]).filter((n): n is DesignNode => !!n) : Object.values(doc.nodes)
-      const featureDocOf = (doc: DesignDocument) => scope ? documentForSchema(doc, scope.ids) : doc
-      const components = !local && !scope && Object.values(before.doc.nodes).some(
-        n => n.component || n.instance || n.instanceOrigin || n.componentSet,
-      )
+      let cachedFeatureNodes: DesignNode[] | undefined
+      let cachedFeatureDoc: DesignDocument | undefined
+      const featureNodesOf = (_doc: DesignDocument) => cachedFeatureNodes ??= (scope ? scope.ids.map(id => authored.nodes[id]).filter((n): n is DesignNode => !!n) : Object.values(authored.nodes))
+      const featureDocOf = (_doc: DesignDocument) => cachedFeatureDoc ??= (scope ? documentForSchema(authored, scope.ids) : authored)
+      let components = false
+      if (!local && !scope) {
+        const beforeNodes = before.doc.nodes
+        for (const id in beforeNodes) {
+          const n = beforeNodes[id]
+          if (n.component || n.instance || n.instanceOrigin || n.componentSet) { components = true; break }
+        }
+      }
       const componentScope = components ? Components.propertyEditScope(before.doc, authored) : undefined
       let detached = false
       const d = local ? authored : produceDraft(authored, (draft) => {
@@ -1031,7 +1038,23 @@ export class Editor {
           draft.animations?.some(c => c.tracks.some(t => t.keyframes.some(k => k.value.arc || k.value.cornerRadius))))) draft.schemaVersion = Math.max(7, draft.schemaVersion) as 7 | 8 | 9 | 10
         if (draft.schemaVersion < 9 && hasGradientBlur(featureDocOf(authored))) draft.schemaVersion = Math.max(9,draft.schemaVersion) as 9 | 10
         if(draft.schemaVersion < 10 && hasLocalTools(featureDocOf(authored)))draft.schemaVersion=Math.max(10,draft.schemaVersion) as DesignDocument['schemaVersion'];if(draft.schemaVersion < 11 && hasRulerGuides(featureDocOf(authored)))draft.schemaVersion=Math.max(11,draft.schemaVersion) as DesignDocument['schemaVersion'];if(draft.schemaVersion < 12 && hasSchema12FrameProperties(featureDocOf(authored)))draft.schemaVersion=Math.max(12,draft.schemaVersion) as DesignDocument['schemaVersion'];if(draft.schemaVersion < 13 && hasImageAdjusts(featureDocOf(authored)))draft.schemaVersion=Math.max(13,draft.schemaVersion) as DesignDocument['schemaVersion'];if(draft.schemaVersion < 14 && hasPatternTiles(featureDocOf(authored)))draft.schemaVersion=Math.max(14,draft.schemaVersion) as DesignDocument['schemaVersion']
-        if (!scope) for(const n of Object.values(draft.nodes))if(n.connector)for(const e of [n.connector.from,n.connector.to])if(e.nodeId&&!draft.nodes[e.nodeId]){const old=before.doc.nodes[e.nodeId];if(old&&e.anchor)e.point=apply(worldMatrix(before.doc,e.nodeId),{x:old.width*e.anchor.x,y:old.height*e.anchor.y});delete e.nodeId;delete e.anchor}
+        if (!scope) {
+          const authoredNodes = authored.nodes
+          for (const id in authoredNodes) {
+            const cn = authoredNodes[id].connector
+            if (!cn) continue
+            for (const side of ['from', 'to'] as const) {
+              const ep = cn[side]
+              if (ep.nodeId && !authoredNodes[ep.nodeId]) {
+                const e = draft.nodes[id].connector![side]
+                const old = before.doc.nodes[ep.nodeId]
+                if (old && e.anchor) e.point = apply(worldMatrix(before.doc, ep.nodeId), { x: old.width * e.anchor.x, y: old.height * e.anchor.y })
+                delete e.nodeId
+                delete e.anchor
+              }
+            }
+          }
+        }
         if(draft.reviews && !scope) {
           draft.reviews=draft.reviews.filter(r=>draft.pages.some(p=>p.id===r.pageId))
           for(const r of draft.reviews)if(r.nodeId&&!draft.nodes[r.nodeId]){if(before.doc.nodes[r.nodeId])r.position=apply(worldMatrix(before.doc,r.nodeId),r.position);delete r.nodeId}
@@ -1283,27 +1306,33 @@ export class Editor {
   }
   /** Parent-preserving placement stays on the translation proof. Schema scans
    * and the full component/layout stringify run only when that proof declines. */
-  private certifiedGesturePose(base: DesignDocument, patches: Record<string,Partial<DesignNode>>) {
+  private certifiedGesturePose(base: DesignDocument, patches: Record<string,Partial<DesignNode>>, reuseOwnedPose = false) {
     if (!this.publicationValid(base)) return
     const ids=Object.keys(patches)
-    if (!ids.length || ids.length>16 || ids.some(id=>!base.nodes[id] || base.nodes[id].mask || Object.keys(patches[id]).length!==1 || !Object.hasOwn(patches[id],'transform'))) return
+    if (!ids.length || ids.length>256 || ids.some(id=>!base.nodes[id] || base.nodes[id].mask || Object.keys(patches[id]).length!==1 || !Object.hasOwn(patches[id],'transform'))) return
     const key=JSON.stringify(ids),epoch=pickingGeometryEpoch()
-    if(this.posePreview?.base!==base || this.posePreview.epoch!==epoch || this.posePreview.key!==key)
+    if(this.posePreview?.base!==base || this.posePreview.epoch!==epoch || this.posePreview.key!==key) {
+      const proto = base.prototype
+      const activeProto = !!proto && (!!proto.startNode || (proto.flows?.length ?? 0) > 0 || Object.keys(proto.interactions || {}).length > 0)
       this.posePreview={base,epoch,key,plan:new TranslationPreviewPlan(base,ids,this.pickContext(base).parents,'document-pose'),
-        allowed:!base.prototype && !base.reviews?.length && !Object.values(base.nodes).some(node=>!!node.repeat || !!node.textPath || Object.keys(node.instance?.slotContents || {}).length>0)}
+        allowed:!activeProto && !base.reviews?.length && !hasPoseDisqualifierNodes(base)}
+    }
     if(this.posePreview.allowed && this.posePreview.plan.acceptsAffine(patches) &&
-        booleanPoseUnchanged(base,this.posePreview.plan.booleanRoots,patches)) return this.posePublication(base,patches)
+        booleanPoseUnchanged(base,this.posePreview.plan.booleanRoots,patches)) return this.posePublication(base,patches,reuseOwnedPose)
   }
-  private publishTranslationPreview(base: DesignDocument, patches: Record<string, Partial<DesignNode>>, move: CanvasMoveIntent, previewOwner: Editor['transaction'], previewStarted: number) {
+  private publishTranslationPreview(base: DesignDocument, patches: Record<string, Partial<DesignNode>>, move: CanvasMoveIntent, previewOwner: Editor['transaction'], previewStarted: number, reuseOwnedPose = false) {
     const multiple = move.ids.length > 1
     if (!multiple && !this.canvasMovePreservesParents(move.ids, move.point, move.force, move.preserveParent, undefined, move.allowOversize)) return false
     if (Object.entries(patches).some(([id, patch]) => !base.nodes[id] || Object.keys(patch).some(key => key !== 'transform'))) return false
-    const pose = this.certifiedGesturePose(base,patches)
+    const pose = this.certifiedGesturePose(base,patches,reuseOwnedPose)
     let candidate = pose
     if (!candidate) {
-      const nodes = {...base.nodes}
-      for (const [id,patch] of Object.entries(patches)) nodes[id]={...base.nodes[id],...patch}
-      candidate={...base,nodes}
+      candidate = produceBoundedPose(base, patches)
+      if (!candidate) {
+        const nodes = {...base.nodes}
+        for (const [id,patch] of Object.entries(patches)) nodes[id]={...base.nodes[id],...patch}
+        candidate={...base,nodes}
+      }
       if (!translationOnlyChanges(base,candidate)) return false
     }
     // The cross-frame exception requires containment of the current pose.
@@ -1355,10 +1384,10 @@ export class Editor {
         this.lastPreviewTiming={prepareMs:published-previewStarted,layoutMs:0,publishMs:performance.now()-published}
         return true
       }
-      if (this.publishTranslationPreview(base, patches, move, previewOwner, previewStarted)) return true
+      if (this.publishTranslationPreview(base, patches, move, previewOwner, previewStarted, reuseOwnedPose)) return true
     }
     if (!move && this.transaction) {
-      const pose=this.certifiedGesturePose(base,patches)
+      const pose=this.certifiedGesturePose(base,patches,reuseOwnedPose)
       if (pose) {
         const published=performance.now()
         this.set({doc:pose})
@@ -3072,7 +3101,7 @@ export class Editor {
   private retainContainedMoveParents(source: DesignDocument, ids: string[], point: Point, force: boolean, allowOversize = false): DesignDocument | null {
     const tx = this.transaction
     if (!tx || force || tx.copy || ids.length < 2 || source.id !== tx.doc.id || this.state.page !== tx.page) return null
-    const original = allParents(tx.doc), current = allParents(source), roots = new Set(ids)
+    const original = this.parentMap(tx.doc), current = this.parentMap(source), roots = new Set(ids)
     if (roots.size !== ids.length) return null
     const frames = new Set<string>(), worlds = new Map<string, Matrix>()
     const animated = new Set(source.animations?.flatMap(clip => clip.tracks.map(track => track.nodeId)) || [])

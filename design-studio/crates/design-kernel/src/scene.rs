@@ -261,7 +261,7 @@ pub struct Node {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vector_brush: Option<Box<crate::vector_brush::VectorBrush>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dynamic_stroke: Option<crate::vector_brush::DynamicStroke>,
+    pub dynamic_stroke: Option<Box<crate::vector_brush::DynamicStroke>>,
     #[serde(default, skip_serializing_if = "cold_node_vec_is_empty")]
     pub guides: ColdNodeVec<RulerGuide>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1550,7 +1550,7 @@ impl Node {
                 guide,
                 brush,
                 self.brush_width_profile(),
-                self.dynamic_stroke.as_ref(),
+                self.dynamic_stroke.as_deref(),
                 self.dynamic_base_width(),
             )?;
             return Ok((path.clone(), path));
@@ -1804,7 +1804,7 @@ impl Document {
                     n.network.as_ref().unwrap(),
                     brush,
                     n.brush_width_profile(),
-                    n.dynamic_stroke.as_ref(),
+                    n.dynamic_stroke.as_deref(),
                     n.dynamic_base_width(),
                 )?;
             } else if n.dynamic_stroke.is_some() {

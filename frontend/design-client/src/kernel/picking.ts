@@ -558,7 +558,7 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
       const fields=Object.keys(input) as (keyof DesignDocument)[]
       const sameFields=fields.length===Object.keys(base.document).length&&fields.every(key=>
         key==='nodes'||key==='id'||input[key]===base.document[key])
-      if(sameFields&&ids.length>0&&ids.length<=16&&ids.every(sameBody)){
+      if(sameFields&&ids.length>0&&ids.length<=256&&ids.every(sameBody)){
         const patch=documentPatch(base.document,input)
         activateDocumentFonts(input)
         try{

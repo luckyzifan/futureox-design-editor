@@ -283,6 +283,7 @@ export type KernelOptions = {
   /** Prioritize the last native pose of a verified clipped-board handoff. */
   interactionClippedBoard?: boolean
   interactionClippedIdleCapture?: boolean
+  interactionRetainedBoardStandby?: boolean
   /** Verify that this fixed native window encloses a stationary Sketch mask. */
   interactionFixedMask?: boolean
   /** A local interaction capture may need different pixels at final tile boundaries. */
@@ -542,8 +543,9 @@ export class KernelClient {
   }
   async captureContentBitmap(){const result=await this.request({command:'display-capture-content'});if(!result.bitmap||!result.contentFrame)throw Error('Missing document snapshot');return{bitmap:result.bitmap,frame:result.contentFrame}}
   releasePresented(ids: number[]) { if (ids.length) this.worker?.postMessage({ command: 'display-release', ids }) }
-  moveResidentInteraction(slot:number,transforms:Record<string,import('../model').Matrix>,input:import('./interaction-layers').InteractionInput,terminal=false) {
-    this.worker?.postMessage({command:'interaction-pose',slot,transforms,input:{...input,owner:this.presentationInputOwner},...(terminal?{terminal:true}:{})})
+  moveResidentInteraction(slot:number,transforms:Record<string,import('../model').Matrix>,input:import('./interaction-layers').InteractionInput,terminal=false,promoteStandby=false) {
+    this.worker?.postMessage({command:'interaction-pose',slot,transforms,input:{...input,owner:this.presentationInputOwner},...(terminal?{terminal:true}:{}),
+      ...(promoteStandby ? { promoteStandby: true } : {})})
   }
   settleResidentInteraction(slot:number,sequence:number){this.worker?.postMessage({command:'interaction-settle',slot,sequence,owner:this.presentationInputOwner})}
   stopResidentInteraction(slot:number) {this.worker?.postMessage({command:'interaction-pose-stop',slot})}
@@ -652,7 +654,7 @@ export class KernelClient {
             if (!captured) throw Error('DERIVATION_CAPTURE_RETIRED')
             const document = currentPreparedDocumentJson(captured.document) ??
               (serializer ? await serializer(captured.document) : JSON.stringify(captured.document))
-            const localFonts = hostFonts ? await resolveHostFontPayload(document, hostFonts) : undefined
+            const localFonts = hostFonts ? await resolveHostFontPayload(document, hostFonts, captured.document) : undefined
             if (this.worker === worker) worker.postMessage({ command: 'document-fallback', id: e.data.id, document, ...(localFonts !== undefined ? { localFonts } : {}) })
           } catch (error) {
             if (this.worker === worker) worker.postMessage({ command: 'document-fallback', id: e.data.id, error: String(error) })
@@ -1014,7 +1016,7 @@ export class KernelClient {
           } else serialized = currentPreparedDocumentJson(document) ??
             (nativeSerializer ? await nativeSerializer(document) : JSON.stringify(document))
           if (serialized !== undefined && this.hostFonts)
-            localFonts = await resolveHostFontPayload(serialized, this.hostFonts)
+            localFonts = await resolveHostFontPayload(serialized, this.hostFonts, document)
           if (this.disposed || this.worker !== worker) throw new Error('渲染器已关闭')
           if (cancelled()) throw new Error('PREVIEW_CANCELLED')
           if (interaction) { this.interactionSnapshot = document; this.interactionRevision++ }
