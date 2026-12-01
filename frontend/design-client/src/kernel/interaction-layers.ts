@@ -38,6 +38,8 @@ export type InteractionProps = {
   figmaBoardPreview?: boolean
   /** Set by the compositor when a certified clipped board hands off to native rendering. */
   clippedBoardHandoff?: boolean
+  /** The retained board still owns presentation while an exact release source warms. */
+  retainedBoardStandby?: boolean
   /** Optional selection warming yields to the current camera's visible work. */
   navigating?:boolean
   /** Canvas gesture semantics; affine edits must not be rebound to a translation-only owner. */

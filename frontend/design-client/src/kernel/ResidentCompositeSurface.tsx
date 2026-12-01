@@ -13,7 +13,7 @@ import type { BackendPreference } from './gpu/types'
 import type { CompositeItem } from './gpu/tile-compositor'
 import type { ResidentFrame } from './gpu/resident-presenter'
 import { residentFrameSignature } from './gpu/resident-frame'
-import type { InteractionProps } from './interaction-layers'
+import type { GpuMoveControl, InteractionProps } from './interaction-layers'
 import { InteractionRenderer } from './interaction-renderer'
 import { PageTranslation } from './page-translation'
 import { liveInteractionStack } from './resident-layer-stack'
@@ -99,6 +99,7 @@ export function ResidentCompositeSurface(props: {
     published = useRef(new Map<number, { key: string; gpuTile: number }>())
   const pageTranslation = useRef<PageTranslation | null>(null),
     usePageTranslation = useRef(false)
+  const standbyControl = useRef<GpuMoveControl | null>(null)
   const repaint = useRef(() => {}),
     attached = useRef(false)
   const importing = useRef(new Map<number, object>())
@@ -207,7 +208,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     if (!attached.current) return
     const p = latest.current,
       moving = !activeAffineGesture(p.interaction) && (usePageTranslation.current || pageTranslation.current?.handingOff && !interaction.current?.ready)
-        ? pageTranslation.current : interaction.current
+        ? pageTranslation.current : interaction.current?.isRetainedBoardStandby ? null : interaction.current
     const ownerKind=moving===pageTranslation.current?1:2
     trace.current!.record(1,activeAffineGesture(p.interaction)?1:usePageTranslation.current?2:pageTranslation.current?.handingOff&&!interaction.current?.ready?3:0,{
       handoffGesture:gestureCode(p.interaction?.gestureKind),handoffActive:Number(!!p.interaction?.active),handoffOwnerKind:ownerKind,handoffPreviousOwnerKind:lastOwnerKind.current})
@@ -645,6 +646,8 @@ const captureHistory = bitmapApplied && projected?.allowed && source ? cameraPro
         if (!p.interaction || !renderer) return null
         usePageTranslation.current = false; interactionStarted.current = true
         const camera = { view: p.view, width: p.width, height: p.height, dpr: p.dpr }
+        if (renderer.promotePreparedBoard(p.interaction, document, p.pageId, p.view, p.width, p.height, p.dpr))
+          return renderer.control.apply(document, patches, undefined, guides)
         const clipped = pageTranslation.current?.ownsClippedSource(displayed, p.pageId, camera) &&
           p.rasterProfile === 'analytic' && p.backend === 'webgpu'
         // Keep the original capture and sample origin for the native pose.
@@ -656,7 +659,9 @@ const captureHistory = bitmapApplied && projected?.allowed && source ? cameraPro
           clipped ? p.overlay : undefined)
         return renderer.control.apply(document, patches, undefined, guides)
       }, p.client.presentationDiagnosticsEnabled?.() ? fields=>latest.current.client.recordViewportDiagnostic(fields) : undefined,
-        (source,offset,sequence,failed,region)=>latest.current.onTranslatedCoverage?.(source,offset,sequence,failed,region)===true)
+        (source,offset,sequence,failed,region)=>latest.current.onTranslatedCoverage?.(source,offset,sequence,failed,region)===true,
+        (document, id, transform) => interaction.current?.releasePreparedBoard(document, id, transform),
+        import.meta.env.VITE_DESIGN_RETAINED_BOARD_PREPARATION === '1')
     } catch (error) {
       p.onFailure(String(error))
     }
@@ -725,18 +730,26 @@ if (p.overviewPresentation) p.overviewPresentation.current = undefined
         p.clippedTranslationItems,
       ) === true
     if (usePageTranslation.current) {
-      const canWarmClipped = desktopClippedViewportReuse(renderExecutionPolicy, import.meta.env.VITE_DESIGN_CLIPPED_IDLE_CAPTURE) &&
-        !!p.interaction && !p.interaction.navigating && p.sourceDocument === p.interaction.document &&
-        p.settledDocument === p.sourceDocument && p.rasterProfile === 'analytic' && p.backend === 'webgpu' &&
-        pageTranslation.current?.ownsClippedSource(p.sourceDocument, p.pageId,
-          { view: p.view, width: p.width, height: p.height, dpr: p.dpr })
-      if (canWarmClipped && p.interaction) {
-        // The ordinary retained pixels still own the selection. Warm the
-        // exact native slot underneath them for the first fractional move.
-        interaction.current?.prepare({ ...p.interaction, active: false, clippedBoardHandoff: true },
+      const canPrepareBoard = desktopClippedViewportReuse(renderExecutionPolicy, import.meta.env.VITE_DESIGN_CLIPPED_IDLE_CAPTURE) &&
+        !!p.interaction && p.rasterProfile === 'analytic' && p.backend === 'webgpu'
+      const camera = { view: p.view, width: p.width, height: p.height, dpr: p.dpr }
+      const retainedBoard = canPrepareBoard &&
+        pageTranslation.current?.ownsExactBoardPreparation(p.sourceDocument, p.pageId, camera)
+      const clipped = canPrepareBoard && pageTranslation.current?.ownsClippedSource(p.sourceDocument, p.pageId, camera)
+      const keepStandby = !!p.interaction && p.interaction.active &&
+        interaction.current?.keepsRetainedBoardStandby(p.interaction, p.pageId, p.view, p.width, p.height, p.dpr)
+      if ((retainedBoard || clipped) && p.settledDocument === p.sourceDocument && p.interaction &&
+          p.sourceDocument === p.interaction.document && !p.interaction.navigating &&
+          (!retainedBoard || !p.interaction.active)) {
+        // The retained pixels still own the gesture. Prepare one exact
+        // release lease at the settled camera, then keep it across the move.
+        interaction.current?.prepare({ ...p.interaction, active: false, clippedBoardHandoff: true,
+          ...(retainedBoard ? { retainedBoardStandby: true, control: standbyControl } : {}) },
           p.pageId, p.view, p.dpr, p.rasterProfile, p.backend, p.settledDocument,
           { width: p.width, height: p.height }, p.overlay)
-      } else interaction.current?.prepare(undefined, p.pageId, p.view, p.dpr, p.rasterProfile, p.backend)
+      } else if (!keepStandby && (!retainedBoard || !interaction.current?.isRetainedBoardStandby)) {
+        interaction.current?.prepare(undefined, p.pageId, p.view, p.dpr, p.rasterProfile, p.backend)
+      }
       pageTranslation.current?.bind()
     } else if (interactionStarted.current || p.settledDocument || p.interaction?.active) {
       interactionStarted.current = true

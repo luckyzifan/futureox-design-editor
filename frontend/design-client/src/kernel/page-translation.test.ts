@@ -591,7 +591,15 @@ test('a covered sRGB board follows fractional pointer poses on device pixels unt
   const tile = { key: 'viewport', serial: 1, gpuTile: 7, bytes: new Uint8Array(),
     x: -1, y: -1, width: 402, height: 302, zoom: 1.5 }
   const items = [{ tile, active: true, layer: 0 }]
-  const movement = new PageTranslation(vi.fn(), native)
+  const release = vi.fn()
+  const movement = new PageTranslation(vi.fn(), native, undefined, undefined, release, true)
+  const ordinaryRelease = vi.fn()
+  const ordinary = new PageTranslation(vi.fn(), undefined, undefined, undefined, ordinaryRelease)
+  expect(ordinary.prepare({ ...props, onPosePresented: undefined }, page.id, doc, items, doc, true, false, camera)).toBe(true)
+  expect(ordinary.ownsExactBoardPreparation(doc, page.id, camera)).toBe(false)
+  expect(ordinary.control.apply(doc, { [board.id]: { transform: [1, 0, 0, 1, 12.1, 12.29] } })).not.toBeNull()
+  ordinary.control.releaseInput?.('move')
+  expect(ordinaryRelease).not.toHaveBeenCalled()
   expect(movement.prepare(props, page.id, doc, items, doc, true, false, camera)).toBe(true)
 
   for (const x of [12.1, 13.15, 14.37]) {
@@ -606,11 +614,14 @@ test('a covered sRGB board follows fractional pointer poses on device pixels unt
     expect(feedback).toHaveBeenLastCalledWith(expect.objectContaining({ offset, document: doc }))
   }
   expect(native).not.toHaveBeenCalled()
+  expect(release).not.toHaveBeenCalled()
   expect(movement.handingOff).toBe(false)
 
   const transform: typeof board.transform = [1, 0, 0, 1, 14.37, 12.29]
   const committed = { ...doc, nodes: { ...doc.nodes, [board.id]: { ...board, transform } } }
   movement.control.releaseInput?.('move')
+  movement.control.releaseInput?.('move')
+  expect(release).toHaveBeenCalledExactlyOnceWith(doc, board.id, transform)
   movement.control.end(committed)
   expect(native).toHaveBeenCalledExactlyOnceWith(committed, {}, expect.anything(), undefined)
   expect(movement.control.boardCommit?.(committed, page.id, camera)).toBe(false)
