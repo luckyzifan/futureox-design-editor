@@ -321,8 +321,11 @@ export class InteractionRenderer {
       blocksCanvasRefinement:(document,ids,view)=>{
         const r=this.resident,v=this.viewport
         if(import.meta.env.VITE_DESIGN_ACTIVE_GESTURE_PRIORITY!=='0'&&import.meta.env.VITE_DESIGN_RETAINED_INPUT_PRIORITY!=='0'&&
-            this.sharedClient&&r?.active&&!this.error&&!this.endedDocument&&!this.handoff&&this.sameIds(ids)&&
-            (this.lastSettledDocument===document||r.inputPriority===true)&&this.settledViewportMatches(document,view))return true
+            this.sharedClient&&r?.active&&!this.error&&!this.endedDocument&&!this.handoff&&this.sameIds(ids)){
+          if((this.lastSettledDocument===document||r.inputPriority===true)&&this.settledViewportMatches(document,view))return true
+          if(r.live&&this.props?.active&&this.props.document===document&&this.settledViewport&&
+              this.settledViewport.document.id===document.id&&this.settledViewportMatches(this.settledViewport.document,view))return true
+        }
         if(import.meta.env.VITE_DESIGN_RETAINED_INPUT_PRIORITY!=='1')return false
         return !!this.sharedClient&&!!r&&r.active&&!r.live&&!r.affine&&!this.error&&!this.endedDocument&&!this.handoff&&
           !!v&&v.view.x===view.x&&v.view.y===view.y&&v.view.zoom===view.zoom&&r.scale>=view.zoom*v.dpr&&
@@ -455,6 +458,8 @@ export class InteractionRenderer {
       },
       covers: (document, ids, _view) => !!this.resident && (!this.error || (!this.resident.live || !!this.resident.retainedFallback) && this.ready) && this.sameIds(ids) &&
         (this.resident.live && document.id === this.resident.plan.document.id && (this.props?.active || this.resident.active) ||
+          !!this.sharedClient && !this.error && !this.failedGesture && !!this.props?.active && document.id === this.resident.plan.document.id &&
+            !this.wholePageZoomPreviewRejected(document, this.resident.plan.pageId, Math.max(this.resident.scale, this.viewport ? this.viewport.view.zoom * this.viewport.dpr : 0)) ||
           !!this.baseOffsets(this.resident.plan, document) || interactionTransformsOnly(this.resident.plan, document)),
       feedbackPending: () => this.feedbackDeferred,
       inputSequence: () => this.lastInput.sequence,
@@ -1390,6 +1395,13 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
     // remains private until the worker matches the committed document.
     this.sharedClient?.moveResidentInteraction(slot, { [id]: transform }, { sequence: ++this.moves, at: performance.now() }, true)
   }
+  get displayedDocument(): DesignDocument | undefined {
+    const r = this.resident
+    if (!r?.active || !r.tiles.length) return undefined
+    if (r.held) return r.held.capture?.document ?? r.held.plan.document
+    if (r.live && r.workerPoses && this.liveAuthored) return this.liveAuthored
+    return r.overlayCapture?.document ?? r.plan.document
+  }
   get holdingReleasedMove() { return this.endedMove&&!!this.endedDocument&&!!this.resident?.active&&!this.resident.affine }
   get holdingMoveCapture() {
     const r=this.resident
@@ -1575,6 +1587,7 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
             const bottom=Math.min(bounds.y+bounds.height,rotationBounds.y+rotationBounds.height+pad)
             if(right>x&&bottom>y)bounds={x,y,width:right-x,height:bottom-y}
           }
+          let localizedContentEdit = false
           if (this.viewport && !bitmapViewport && !resident.affine && foregroundSafe && offsets && roots && resident.plan.ids.every(id => roots.has(id))) {
             // Re-render the swept selection plus its backdrop dependency halo.
             // Unaffected pixels continue using the settled resident tile stack.
@@ -1590,6 +1603,75 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
             const x=Math.max(bounds.x,affected.x-halo),y=Math.max(bounds.y,affected.y-halo)
             const right=Math.min(bounds.x+bounds.width,affected.x+affected.width+halo),bottom=Math.min(bounds.y+bounds.height,affected.y+affected.height+halo)
             if(right>x&&bottom>y)bounds={x,y,width:right-x,height:bottom-y}
+          } else if (this.viewport && !bitmapViewport && !resident.affine && !offsets && roots &&
+              this.settledViewport && this.settledViewport.document.id === document.id &&
+              this.settledViewportMatches(this.settledViewport.document, this.viewport.view) &&
+              resident.plan.ids.every(id => roots.has(id) && !resident.fixedBounds?.has(id))) {
+            // Localized resize / parameter capture: when only the selected
+            // subtree mutated and the settled page tiles cover the rest of the
+            // viewport without overlapping backdrop readers, compile only the
+            // union of the prior and updated subtree bounds plus effect halos.
+            const baseDoc = resident.plan.document
+            const basePage = baseDoc.pages.find(p => p.id === resident.plan.pageId)
+            const nextPage = document.pages.find(p => p.id === resident.plan.pageId)
+            const subtree = new Set<string>()
+            const stack = [...resident.plan.ids]
+            let backdropInSubtree = false
+            while (stack.length) {
+              const at = stack.pop()!
+              if (subtree.has(at)) continue
+              subtree.add(at)
+              const a = baseDoc.nodes[at], bNode = document.nodes[at]
+              for (const n of [a, bNode]) {
+                if (!n) continue
+                if (n.mask || n.booleanOperation || n.effects.some(e => e.visible && (e.kind === 'background-blur' || e.kind === 'glass')))
+                  backdropInSubtree = true
+                stack.push(...n.children)
+              }
+            }
+            const samePageRoots = !!basePage && !!nextPage && basePage.background === nextPage.background &&
+              basePage.children.length === nextPage.children.length &&
+              basePage.children.every((id, idx) => id === nextPage.children[idx])
+            let nonSubtreeUnchanged = samePageRoots && !backdropInSubtree &&
+              Object.keys(baseDoc.nodes).length === Object.keys(document.nodes).length
+            if (nonSubtreeUnchanged) {
+              for (const key of Object.keys(document.nodes)) {
+                if (!subtree.has(key) && document.nodes[key] !== baseDoc.nodes[key]) {
+                  nonSubtreeUnchanged = false
+                  break
+                }
+              }
+            }
+            if (nonSubtreeUnchanged) {
+              const liveEntries = this.props?.scene?.entriesFor(document, resident.plan.pageId, this.props.epoch) ?? scene(document, resident.plan.pageId)
+              const nextBoxes = liveEntries.filter(entry => subtree.has(entry.id)).map(entry => entry.bounds)
+              if (nextBoxes.length) {
+                let effectHalo = 0
+                for (const id of subtree) {
+                  const n = document.nodes[id]
+                  if (!n) continue
+                  for (const e of n.effects) {
+                    if (e.visible) effectHalo = Math.max(effectHalo, e.radius * 3 + Math.abs(e.x || 0) + Math.abs(e.y || 0) + Math.abs(e.spread || 0))
+                  }
+                  for (const s of n.strokes) if (s.visible) effectHalo = Math.max(effectHalo, s.width * 2)
+                }
+                const affected = unionBounds([...resident.plan.ids.map(id => roots.get(id)!), ...nextBoxes])
+                const halo = pad + Math.max(resident.dependencyPadding || 0, effectHalo)
+                const cand = { x: affected.x - halo, y: affected.y - halo, width: affected.width + 2 * halo, height: affected.height + 2 * halo }
+                const hitsExclusion = resident.foregroundExclusions?.some(ex =>
+                  cand.x < ex.x + ex.width && ex.x < cand.x + cand.width &&
+                  cand.y < ex.y + ex.height && ex.y < cand.y + cand.height)
+                if (!hitsExclusion) {
+                  const x = Math.max(bounds.x, cand.x), y = Math.max(bounds.y, cand.y)
+                  const right = Math.min(bounds.x + bounds.width, cand.x + cand.width)
+                  const bottom = Math.min(bounds.y + bounds.height, cand.y + cand.height)
+                  if (right > x && bottom > y) {
+                    bounds = { x, y, width: right - x, height: bottom - y }
+                    localizedContentEdit = true
+                  }
+                }
+              }
+            }
           }
           if (this.viewport && resident.active && !resident.retainedFallback && (resident.visibleBounds || resident.repairBounds)) {
             // A structural rebase can replace the pose's source document while
@@ -1608,6 +1690,11 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
           // compile key on the first move; root motion near a page edge also
           // needs a small guard before expanding/recompiling the capture.
           let b = resident.captureBounds
+          if (localizedContentEdit && b && this.viewport) {
+            const maxReserve = 2 * (pad + Math.max(48 / this.viewport.view.zoom, bounds.width * .1, bounds.height * .1))
+            if (b.width > bounds.width + maxReserve || b.height > bounds.height + maxReserve)
+              b = resident.captureBounds = undefined
+          }
           const epsilon = Math.max(1, bounds.width, bounds.height) * 1e-9
           if (!b || bounds.x - pad < b.x - epsilon || bounds.y - pad < b.y - epsilon ||
               bounds.x + bounds.width + pad > b.x + b.width + epsilon || bounds.y + bounds.height + pad > b.y + b.height + epsilon) {
@@ -1619,11 +1706,12 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
               this.profile === 'figmaSubpixel' && resident.plan.ids.every(id => resident.localizedBounds?.has(id) && !resident.fixedBounds?.has(id)))
             const shortTravel = this.profile === 'analytic' && resident.plan.ids.every(id => resident.shortTravelBounds?.has(id))
             let guard = maskedRotation || bitmapViewport ? pad :
+              localizedContentEdit && this.viewport ? pad + Math.max(24 / this.viewport.view.zoom, bounds.width * .05, bounds.height * .05) :
               shortTravel && this.viewport ? pad + Math.max(16 / this.viewport.view.zoom, bounds.width * .05, bounds.height * .05) :
               finalForeground ? pad + Math.max(32 / this.viewport!.view.zoom, bounds.width * .05) :
               localizedDesktop ? pad + Math.max(48 / this.viewport!.view.zoom, bounds.width * .05, bounds.height * .05) :
               pad + Math.max(64, this.viewport ? 96 / this.viewport.view.zoom : 0, bounds.width * .05, bounds.height * .05)
-            if (!maskedRotation && !bitmapViewport && !finalForeground && !localizedDesktop && !shortTravel &&
+            if (!maskedRotation && !bitmapViewport && !localizedContentEdit && !finalForeground && !localizedDesktop && !shortTravel &&
                 this.viewport && resident.plan.ids.every(id => resident.localizedBounds?.has(id))) {
               const travelGuard = Math.max(guard, pad + 256 / this.viewport.view.zoom)
               if ((bounds.width + 2 * travelGuard) * (bounds.height + 2 * travelGuard) * resident.scale ** 2 <= 4_194_304)
@@ -1722,7 +1810,8 @@ const layerOptions = {scene:props.scene,epoch:props.epoch,
                 (import.meta.env.VITE_DESIGN_BOUNDED_POSE_CAPTURE === '1' ||
                   resident.containedForeground && import.meta.env.VITE_DESIGN_BOUNDED_POSE_CAPTURE !== '0') &&
                   !reduced && this.profile === 'figmaSubpixel' ||
-                localNativePose&&(this.profile==='figmaSubpixel'||this.profile==='analytic'))
+                localNativePose&&(this.profile==='figmaSubpixel'||this.profile==='analytic')) ||
+                (localizedContentEdit && !!this.sharedClient && !reduced && (this.profile==='figmaSubpixel'||this.profile==='analytic'))
               let captureViewport=canonicalCapture?{x:originX+Math.floor(captureCamera.x),y:originY+Math.floor(captureCamera.y),w:width,h:height}:
                 worldCapture?{x:originX,y:originY,w:width,h:height}:boundedCapture?{x:0,y:0,w:width,h:height}:undefined
               let fixedClippedViewport = false

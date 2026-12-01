@@ -8,15 +8,16 @@ export function moveCanvasFeedback(host: ParentNode, ids: readonly string[], off
   const rotation = offset.rotationFromStart && host.querySelector('[data-selection-held="texture"]')
     ? offset.rotationFromStart : undefined
   for (const element of host.querySelectorAll<SVGElement>(
-    '[data-testid="canvas-selection-outline"],[data-testid="canvas-selection-member"],[data-testid="canvas-selection-name"],[data-testid^="resize-"],[data-testid^="rotate-"],[data-testid="rotation-origin"],[data-frame-title-owner]',
+    '[data-testid="canvas-selection-outline"],[data-testid="canvas-selection-member"],[data-testid="canvas-selection-size"],[data-testid="canvas-selection-name"],[data-testid^="resize-"],[data-selection-resize-inset],[data-testid^="rotate-"],[data-testid="rotation-origin"],[data-testid^="corner-radius-"],[data-testid^="shape-"],[data-testid="material-handles"],[data-frame-title-owner]',
   )) {
     const owner = element.getAttribute('data-frame-title-owner')
     if (owner && !moving.has(owner)) continue
     const testId = rotation ? element.getAttribute('data-testid') : null
+    const isInset = rotation && element.getAttribute('data-selection-resize-inset') !== null
     // Held outlines and handles still use the pointer-down geometry. Labels
     // and other live chrome use the authored pose's relative transform.
     const matrix = rotation && (testId === 'canvas-selection-outline' || testId === 'canvas-selection-member' ||
-      testId?.startsWith('resize-') || testId?.startsWith('rotate-')) ? rotation : offset.matrix
+      testId?.startsWith('resize-') || isInset || testId?.startsWith('rotate-')) ? rotation : offset.matrix
     if (!originals.has(element)) originals.set(element, element.style.transform)
     element.style.transform = matrix ? `matrix(${matrix.join(',')})` : `translate(${offset.x}px,${offset.y}px)`
   }
@@ -25,7 +26,7 @@ export function moveCanvasFeedback(host: ParentNode, ids: readonly string[], off
 export function concealCanvasFeedback(host: ParentNode, ids: readonly string[], originals: Map<SVGElement, string>) {
   const moving = new Set(ids)
   for (const element of host.querySelectorAll<SVGElement>(
-    '[data-testid="canvas-selection-outline"],[data-testid="canvas-selection-name"],[data-testid^="resize-"],[data-testid^="rotate-"],[data-testid="rotation-origin"],[data-frame-title-owner]',
+    '[data-testid="canvas-selection-outline"],[data-testid="canvas-selection-member"],[data-testid="canvas-selection-size"],[data-testid="canvas-selection-name"],[data-testid^="resize-"],[data-selection-resize-inset],[data-testid^="rotate-"],[data-testid="rotation-origin"],[data-testid^="corner-radius-"],[data-testid^="shape-"],[data-testid="material-handles"],[data-frame-title-owner]',
   )) {
     const owner = element.getAttribute('data-frame-title-owner')
     if (owner && !moving.has(owner)) continue
