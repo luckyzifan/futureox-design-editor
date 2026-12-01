@@ -5542,8 +5542,10 @@ export class GpuRenderer {
           } else {
             targets[i] = this.merge(item.planes[i], old, item.blend, n.opacity, mask, output)
           }
+          // This phase has encoded the last read of its shadow. Other phases
+          // that share its texture retain their own leases.
+          this.release(item.planes[i])
         }
-        this.release(...item.planes)
       }
       const mergedSamples: { src: Surface; dst: Surface; mask?: Surface; out: Surface }[] = []
       const shareMerge = this.optimized && this.driver.managed && !this.allowSolidBatch &&

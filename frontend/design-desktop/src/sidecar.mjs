@@ -23,6 +23,7 @@ const responseReservations = new Map([
   ['open', DOCUMENT_TRANSFER_BYTES],
   ['recovery.read', DOCUMENT_TRANSFER_BYTES],
   ['workspace.open', DOCUMENT_TRANSFER_BYTES],
+  ['workspace.openCurrent', DOCUMENT_TRANSFER_BYTES],
   ['workspace.restore', DOCUMENT_TRANSFER_BYTES],
   ['workspace.observe', 16 * 1024 * 1024],
   ['workspace.list', 8 * 1024 * 1024],

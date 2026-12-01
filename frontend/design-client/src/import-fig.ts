@@ -113,6 +113,7 @@ export function decodeKiwi(schema: Schema, bytes: Uint8Array): Record<string, an
   if (schema.definitions.length > 4096) throw new Error('FIG schema 过大')
   const defs = new Map(schema.definitions.map((d) => [d.name, d]))
   if (defs.size !== schema.definitions.length) throw new Error('FIG schema 类型名称重复')
+  const messageFields = new Map<Definition, Map<number, Definition['fields'][number]>>()
   const bb = new ByteBuffer(bytes)
   const cursor = bb as unknown as { _index: number }
   if (!Number.isInteger(cursor._index)) throw new Error('FIG 解码游标不可用')
@@ -182,7 +183,11 @@ export function decodeKiwi(schema: Schema, bytes: Uint8Array): Record<string, an
       for (const f of d.fields) assign(f)
       return result
     }
-    const byId = new Map(d.fields.map((f) => [f.value, f]))
+    let byId = messageFields.get(d)
+    if (!byId) {
+      byId = new Map(d.fields.map((f) => [f.value, f]))
+      messageFields.set(d, byId)
+    }
     for (;;) {
       const at = cursor._index
       const spent = work
@@ -789,6 +794,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     if (!(b instanceof Uint8Array)) throw new Error('FIG 缺少二进制资源')
     return b
   }
+  const imageUris = new WeakMap<Uint8Array, string>()
   const toPaint = (p: any, note?: (message: string) => void): Paint | undefined => {
     if (p.interpolationColorSpace !== undefined && p.interpolationColorSpace !== 'DEFAULT')
       throw new Error(`FIG 渐变插值色彩空间 ${p.interpolationColorSpace} 暂不能无损导入；原文件未修改`)
@@ -842,16 +848,15 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
         files[`images/${hash}`] ||
         (p.image?.dataBlob !== undefined ? getBlob(p.image.dataBlob) : undefined)
       if (!bytes) throw new Error('FIG 缺少图片资源')
-      const mime =
-        bytes[0] === 137
-          ? 'png'
-          : bytes[0] === 255
-            ? 'jpeg'
-            : String.fromCharCode(...bytes.subarray(0, 4)) === 'RIFF'
-              ? 'webp'
-              : null
-      if (!mime) throw new Error('FIG 图片格式暂不支持')
-      result.image = `data:image/${mime};base64,${bytesData(bytes)}`
+      let image = imageUris.get(bytes)
+      if (image === undefined) {
+        const mime = bytes[0] === 137 ? 'png' : bytes[0] === 255 ? 'jpeg'
+          : String.fromCharCode(...bytes.subarray(0, 4)) === 'RIFF' ? 'webp' : undefined
+        if (!mime) throw new Error('FIG 图片格式暂不支持')
+        image = `data:image/${mime};base64,${bytesData(bytes)}`
+        imageUris.set(bytes, image)
+      }
+      result.image = image
       result.adjust = figImageAdjust(p)
       if (p.imageScaleMode !== undefined && !['STRETCH','FIT','FILL','TILE','CROP'].includes(p.imageScaleMode))
         throw new Error(`FIG 图片缩放 ${p.imageScaleMode} 暂不支持`)

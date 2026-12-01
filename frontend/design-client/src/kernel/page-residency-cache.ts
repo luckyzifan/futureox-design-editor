@@ -39,9 +39,11 @@ export class PageResidencyCache<T> {
     this.validate(limit, maxPages); this.limit = limit; this.maxPages = maxPages
     return this.trim(limit)
   }
-  synchronize(document: object, scope: string) {
+  synchronize(document: object, scope: string, affectedPage?: string) {
     if (this.document === document && this.scope === scope) return false
-    this.clear(); this.document = document; this.scope = scope
+    if (affectedPage !== undefined && this.scope === scope) this.remove(affectedPage)
+    else this.clear()
+    this.document = document; this.scope = scope
     return true
   }
   store(page: string, values: T[], bytes: number) {

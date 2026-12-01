@@ -1,6 +1,7 @@
 import { expect, test } from 'vitest'
 import { blank,node,defaultLayout } from './model'
-import { gridAxisSpans,gridOverlayRectangles } from './grid-overlay'
+import { gridAxisSpans,gridOverlayCells,gridOverlayPlan,gridOverlayRectangles } from './grid-overlay'
+import { layout_grid_frame_json } from './generated/design-kernel/design_kernel'
 test('grid spans are provided by the actual WASM section packer',()=>{
   expect(gridAxisSpans([100,60,100]).spans).toEqual([{start:0,end:100},{start:160,end:260}])
 })
@@ -12,4 +13,9 @@ test('all solved grid cells are highlighted, without treating another column as 
   expect(gridOverlayRectangles(d,f.id).map(({x,y,width,height})=>({x,y,width,height}))).toEqual([
     {x:0,y:0,width:85,height:80},{x:95,y:0,width:85,height:80},
     {x:0,y:100,width:85,height:50},{x:95,y:100,width:85,height:50}])
+  const plan = gridOverlayPlan(d, f.id)!
+  const full = JSON.parse(layout_grid_frame_json(JSON.stringify(d), f.id))
+  expect({ cols: plan.cols, rows: plan.rows, padding: plan.padding }).toEqual(full)
+  expect(gridOverlayCells(plan, { x: 100, y: 105, width: 20, height: 30 }))
+    .toEqual(gridOverlayRectangles(d, f.id).slice(-1))
 })

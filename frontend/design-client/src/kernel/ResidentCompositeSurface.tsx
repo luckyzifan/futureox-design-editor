@@ -57,6 +57,7 @@ export function ResidentCompositeSurface(props: {
   settledDocument?: DesignDocument
   onReady: (key: string, serial: number, managed: boolean) => void
   sourceDocument: DesignDocument
+  presentationEpoch?: number
   contentRevision: number
   translationItems: CompositeItem[]
   clippedTranslationItems?: CompositeItem[]
@@ -103,6 +104,7 @@ export function ResidentCompositeSurface(props: {
   const importing = useRef(new Map<number, object>())
   const importSession = useRef<object>({})
   const interactionStarted = useRef(false)
+  const interactionOwner = useRef<{ client: KernelClient; documentId: string; epoch?: number } | undefined>(undefined)
   const inputTrace = useRef<{ sequence: number; latency: number }[]>([])
   const inputScope=useRef(crypto.randomUUID()),inputOwner=useRef('')
   const lastFrameSignature = useRef('')
@@ -695,6 +697,10 @@ if (p.overviewPresentation) p.overviewPresentation.current = undefined
   }, [props.client, props.livePanCamera])
   useLayoutEffect(() => {
     const p = latest.current
+    const prior = interactionOwner.current
+    if (prior?.client === p.client && (prior.documentId !== p.sourceDocument.id || prior.epoch !== p.presentationEpoch))
+      p.client.retireInteractionDocument?.()
+    interactionOwner.current = { client: p.client, documentId: p.sourceDocument.id, epoch: p.presentationEpoch }
     if (canvas.current && (!atomicCanvas.current || !acceptedCamera.current)) {
       const w = `${p.width}px`, h = `${p.height}px`
       if (canvas.current.style.width !== w) canvas.current.style.width = w
@@ -762,6 +768,7 @@ if (p.overviewPresentation) p.overviewPresentation.current = undefined
     props.backend,
     props.rasterProfile,
     props.sourceDocument,
+    props.presentationEpoch,
     props.translationItems,
     props.clippedTranslationItems,
     props.allowPageTranslation,

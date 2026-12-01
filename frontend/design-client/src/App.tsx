@@ -871,10 +871,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     // Do not label its pixels as a durable authored revision or startup preview.
     const authored = () => !editor.propertyPreviewActive && editor.authoredDocument === document && editor.state.version === version
     if (source || !authored()) return
+    if (desktopSession) {
+      desktopSession.retainWorkspacePreview(document, version, pixels)
+      return
+    }
     const revision = saver.durableRevision(document.id, version)
     if (revision === undefined) deferredPreview.current = { document, version, pixels }
     else await writeStartupPreview({ ...pixels, documentId: document.id, revision })
-  }, [saver, editor])
+  }, [saver, editor, desktopSession, source])
   const localWindows=useLocalWindows(editor,desktopSession,ready&&!source&&!largeDocument)
   useEffect(() => {
     const input = file.current
@@ -2290,7 +2294,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             editTextRef={editText} onToggleUi={toggleUi} onPreviewFlow={startNode => setShowPrototype({ kind: 'inline', startNode })}
             blurEffectIndex={blurEffectIndex} blurStopIndex={blurStopIndex} onSelectBlurStop={selectBlurStop} onExitBlurEdit={exitBlurEdit}
             onSelectSourcePoint={source?.selectMaterialAt} selectedMaterialBox={source?.selectedMaterialBox} pickSourceMaterial={source?.pickMaterial} prepareSourceDisplay={source?.prepareSourceDisplay} nativeSource={source?.nativeCanvas?.snapshot} openingSource={source?.openingPreview} openingPage={source?.openingPage} focusedMaterial={source?.focusedMaterial} onSourceDetail={source?.onDetail} onSourceViewport={source?.onViewport} hideNative={source?.hideNative} parkNative={source?.parkNative} sourcePageBoxes={source?.pageBoxes} onSourcePresented={source?.onSourcePresented} onNativeSourceStatus={source?.nativeCanvas?.onStatus} onOpenSourcePoint={source?.nativeCanvas?.openPoint??source?.openPreviewPoint}
-            startupPreview={startupPreview} onCapturePreview={desktopSession || source ? undefined : capturePreview}
+            startupPreview={desktopSession?.workspaceVisitPreview(s.doc) ?? startupPreview}
+            onCapturePreview={source || desktopSession && (desktopStatus.dirty || !desktopStatus.revision) ? undefined : capturePreview}
             zoomControlsTarget={uiMode === 'sketch' ? sketchZoomHost : figmaZoomHost} /></HomeCanvasGate>
           {!showHome && ready && canvasEmpty && !switching && !desktopStatus.busy && !importing && <EmptyCanvas title={activityText[locale].emptyTitle} body={activityText[locale].emptyBody} />}
           {uiMode === 'sketch' ? null : designToolbar}

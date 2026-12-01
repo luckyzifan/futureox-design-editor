@@ -56,16 +56,24 @@ export function planTileAdmission<T extends AdmissionTile>(live: ReadonlyMap<str
     for (const [key, value] of rest) map.set(key, value)
   } else map.set(incoming.key, incoming)
   const held = [...new Set(options.held)].filter(tile => map.get(tile.key) !== tile)
-  const pinned = new Set([...map].filter(([key, tile]) => options.pinned(key, tile)).map(([key]) => key))
-  const ledger = new TileResidencyLedger([...map.values(), ...held])
-  for (const [key, tile] of map) {
-    if (ledger.bytes <= options.budget) break
-    if (pinned.has(key) || options.used.has(tile)) continue
-    map.delete(key); retired.add(tile); ledger.remove(tile)
+  const residents = [...map.values(), ...held]
+  let bytes = estimatedTileResidencyBytes(residents)
+  // Most incoming tiles fit outright. Only eviction needs a removable ledger
+  // that records every alias owner for each backing allocation.
+  const pinned = bytes > options.budget ? new Set<string>() : undefined
+  let pinnedCount = 0
+  for (const [key, tile] of map) if (options.pinned(key, tile)) { pinnedCount++; pinned?.add(key) }
+  if (pinned) {
+    const ledger = new TileResidencyLedger(residents)
+    for (const [key, tile] of map) {
+      if (ledger.bytes <= options.budget) break
+      if (pinned.has(key) || options.used.has(tile)) continue
+      map.delete(key); retired.add(tile); ledger.remove(tile)
+    }
+    bytes = ledger.bytes
   }
-  const bytes = ledger.bytes
   const diagnostic = Object.freeze({ proposedBytes: bytes, budgetBytes: options.budget, heldCount: held.length,
-    usedCount: options.used.size, pinnedCount: pinned.size, incomingBytes: estimatedTileResidencyBytes([incoming]),
+    usedCount: options.used.size, pinnedCount, incomingBytes: estimatedTileResidencyBytes([incoming]),
     reserveBytes: options.reserveBytes || 0 })
   if (!Number.isSafeInteger(options.budget) || options.budget < 0 || bytes > options.budget)
     throw new TileAdmissionBudgetError(diagnostic)

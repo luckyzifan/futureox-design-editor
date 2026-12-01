@@ -2,7 +2,7 @@
 import React, { act, useLayoutEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { blank } from '../model'
+import { blank, node } from '../model'
 import { Editor } from '../engine'
 
 const state = vi.hoisted(() => ({
@@ -232,6 +232,9 @@ test.each([false, true])('multi-zoom browsing and A → B → A preserve camera 
   const doc = blank('MultiPage 1506')
   const pageB = blank('Page B').pages[0]
   doc.pages.push(pageB)
+  const rectangle = node('rectangle', 0, 0, 80, 50)
+  doc.nodes[rectangle.id] = rectangle
+  doc.pages[0].children.push(rectangle.id)
   const pageA = doc.pages[0].id
   const editor = new Editor(doc)
   const container = window.document.createElement('div')
@@ -403,9 +406,18 @@ test.each([false, true])('multi-zoom browsing and A → B → A preserve camera 
     expect(presentationOnA.getAttribute('data-presentation-ready')).toBe('true')
     expect(tilesOnA.getAttribute('data-detail-ready')).toBe('true')
 
-    // Switching back to Page B restores viewB too
+    editor.change('Edit an independent page', draft => { draft.nodes[rectangle.id].opacity = .5 })
+    await renderSurface()
+    await settleCurrentView(false)
+    expect(container.querySelector('.kernel-tiles')!.getAttribute('data-page-cache-pages')).toBe('1')
+
+    // The local change on A did not invalidate B's independent pixels.
+    const callsBeforeB = state.calls.length
     expect(editor.switchPage(pageB.id)).toBe(true)
     expect(editor.state.view).toEqual(viewB)
+    await renderSurface()
+    expect(container.querySelector('.kernel-tiles')!.getAttribute('data-page-cache-hits')).toBe('2')
+    expect(state.calls.slice(callsBeforeB).filter(c => c.options.tileViewport?.some((tile: any) => !tile.prefetch))).toHaveLength(0)
   } finally {
     await act(async () => root.unmount())
     editor.dispose()
