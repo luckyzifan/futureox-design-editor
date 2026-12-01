@@ -11,6 +11,7 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
+- [2026-12-02 FIG 重复矢量与连续缩放焦点验证](FIG_GEOMETRY_AND_WHEEL_FOCUS_20261202.zh-CN.md)
 - [2026-12-01 框选、开发交付列表与批量导出规划](MARQUEE_HANDOFF_ASSET_PLANNING_20261201.zh-CN.md)
 - [2026-12-01 Sketch 2026.3.1 渐进模糊 1×/2× 原生像素复核](SKETCH_PROGRESSIVE_NATIVE_PIXELS_20261201.zh-CN.md)
 - [2026-12-01 全栈大文件渲染、快速多选拖拽与复杂编辑火焰图深度优化验证](FULL_STACK_PERF_FLAMEGRAPH_OPTIMIZATION_20261201.zh-CN.md)
