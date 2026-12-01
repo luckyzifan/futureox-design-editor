@@ -84,7 +84,8 @@ test('P03 actual mixed fill slots change matching kind/index only; invalid Escap
 test('P04 actual SelectionColors deduplicates selected parent/child across five uses with exact history',async()=>{
   const frame=node('frame'),child=node('text');frame.fills=[];frame.children=[child.id];child.text='abc';child.fills=[paint('#ff0000'),{...paint(),kind:'linear',stops:[{offset:0,color:'#FF0000'},{offset:1,color:'#0000ff'}]}];child.strokes=[stroke()];child.strokes[0].paint.color='#ff0000';child.effects=[effect('shadow')];child.effects[0].color='#ff0000';child.textRuns=[{start:0,end:2,color:'#ff0000',weight:700}]
   start([frame,child],[frame.id,child.id],d=>{d.pages[0].children=[frame.id]});await render('colors');const before=editor.state.doc
-  expect(mount.textContent).toContain('5 处');await enter(field('选区颜色 1'),'#112233');const after=editor.state.doc,n=after.nodes[child.id]
+  const references = mount.querySelector('.selection-color-count[aria-label="5 处"]')
+  expect(references?.textContent).toBe('5');await enter(field('选区颜色 1'),'#112233');const after=editor.state.doc,n=after.nodes[child.id]
   expect(n.fills[0].color).toBe('#112233');expect(n.fills[1].stops[0].color).toBe('#112233');expect(n.fills[1].stops[1].color).toBe('#0000ff');expect(n.strokes[0].paint.color).toBe('#112233');expect(n.effects[0].color).toBe('#112233');expect(n.textRuns).toEqual([{start:0,end:2,color:'#112233',weight:700}]);expect(editor.state.version).toBe(1);await history(before,after)
 })
 test('P05 actual SelectionColors explicit local override preserves unrelated variable binding and history',async()=>{

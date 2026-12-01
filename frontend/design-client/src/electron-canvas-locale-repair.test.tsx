@@ -162,6 +162,8 @@ test('App source wires locale into tool-label memoization while keeping Editor i
   expect(source.match(/localizedToolLabel\(tool\.id, locale, tool\.label\)/g)?.length).toBe(2)
   expect(source.match(/\[shortcutContext, locale\]/g)?.length).toBe(2)
   expect(source).toMatch(/<CommandSearch\s+editor=\{editor\}/)
+  expect(source).toContain('localizedToolLabel(id, locale, utilityToolNames[id])')
+  expect(source).toContain('localizedToolLabel(id, locale, label)')
   expect(source).toContain('const [editor] = useState(() => source?.editor || new Editor(blank()))')
   expect(source).not.toMatch(/key=\{locale\}/)
 })

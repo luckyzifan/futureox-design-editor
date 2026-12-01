@@ -102,13 +102,15 @@ for(const zoom of[.5,2])test(`C01 chain select drag rotate width copy paste Undo
 })
 
 test('C02 chain nested group child drag whole rotation ungroup and exact per-step history FD reopen',async()=>{
+ // The Figma menu groups at the frontmost selected sibling's stacking position.
+ interfacePreference.set({uiMode:'figma'})
  const parent=node('frame',50,40,600,400),a=node('rectangle',100,100,80,60),middle=node('rectangle',250,100,30,30),b=node('rectangle',400,100,80,60);parent.children=[a.id,middle.id,b.id];const initial=await fixture([parent,a,middle,b],[parent.id])
  await expandLayer(parent.id);await layer(a.id);await layer(b.id,true);expect([...editor.state.selection].sort()).toEqual([a.id,b.id].sort());expect(editor.canUndo).toBe(false)
- await perform('group',async()=>menu('编组'));const group=editor.state.selection[0];expect(editor.state.doc.nodes[group].children).toEqual([a.id,b.id]);expect(editor.state.doc.nodes[parent.id].children).toEqual([group,middle.id]);for(const id of[a.id,b.id,middle.id])closeMatrix(worldMatrix(editor.state.doc,id),worldMatrix(initial,id))
+ await perform('group',async()=>menu('编组'));const group=editor.state.selection[0];expect(editor.state.doc.nodes[group].children).toEqual([a.id,b.id]);expect(editor.state.doc.nodes[parent.id].children).toEqual([middle.id,group]);for(const id of[a.id,b.id,middle.id])closeMatrix(worldMatrix(editor.state.doc,id),worldMatrix(initial,id))
  await expandLayer(group);await layer(a.id);expect(editor.state.selection).toEqual([a.id]);await perform('child drag',async()=>drag({x:170,y:160},{x:190,y:170}));const am=worldMatrix(editor.state.doc,a.id);closeMatrix(am,[1,0,0,1,170,150]);closeMatrix(worldMatrix(editor.state.doc,b.id),[1,0,0,1,450,140]);expect(editor.state.doc.nodes[middle.id]).toEqual(initial.nodes[middle.id])
  await layer(group);expect(editor.state.selection).toEqual([group]);const beforeRotation=editor.state.doc;const center={x:(170+530)/2,y:(140+210)/2};await perform('group rotate',async()=>rotate(center))
  for(const id of[a.id,b.id]){const previous=worldMatrix(beforeRotation,id),actual=worldMatrix(editor.state.doc,id);const origin=turn({x:previous[4],y:previous[5]},center,-30);closeMatrix(actual,[Math.cos(Math.PI/6),-.5,.5,Math.cos(Math.PI/6),origin.x,origin.y])}
- const rotated=editor.state.doc;await perform('ungroup',async()=>menu('解除编组'));expect(editor.state.doc.nodes[group]).toBeUndefined();expect(editor.state.doc.nodes[parent.id].children).toEqual([a.id,b.id,middle.id]);for(const id of[a.id,b.id,middle.id])closeMatrix(worldMatrix(editor.state.doc,id),worldMatrix(rotated,id));expect(editor.state.doc.nodes[middle.id]).toEqual(initial.nodes[middle.id]);await replayAll();await persist()
+ const rotated=editor.state.doc;await perform('ungroup',async()=>menu('解除编组'));expect(editor.state.doc.nodes[group]).toBeUndefined();expect(editor.state.doc.nodes[parent.id].children).toEqual([middle.id,a.id,b.id]);for(const id of[a.id,b.id,middle.id])closeMatrix(worldMatrix(editor.state.doc,id),worldMatrix(rotated,id));expect(editor.state.doc.nodes[middle.id]).toEqual(initial.nodes[middle.id]);await replayAll();await persist()
 })
 
 test('C03 chain parent lock hide eligibility unlock show cancelled rotation then committed rotation Undo/Redo FD reopen',async()=>{

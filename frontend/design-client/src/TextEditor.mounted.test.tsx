@@ -1,5 +1,6 @@
 import { canvasActions, closeCanvasActions, ActionOutcome } from './canvas-action-diagnostics'
 import { InputPhase } from './input-diagnostics'
+import { interfacePreference } from './interface-preference'
 // Mounted React/real Editor/WASM; jsdom CSS contracts, not GUI/GPU layout evidence.
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import { JSDOM } from 'jsdom'
@@ -127,14 +128,33 @@ test('measured wrapped toolbar height reclamps via ResizeObserver and releases o
   await act(async () => root.render(null)); expect(disconnect).toHaveBeenCalledTimes(1)
 })
 
-test('rich-text composition cancellation leaves authored state intact and logs no contents', async () => {
-  await render([1, 0, 0, 1, 0, 0]); const area = input(), before = editor.state.doc
-  await act(async () => area.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: 'private' })))
-  await act(async () => { area.value = 'secret-composition-value'; area.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: 'private' })) })
-  await act(async () => area.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })))
-  expect(editor.state.doc).toBe(before); expect(close).toHaveBeenCalledTimes(1)
-  const rows = canvasActions(editor).snapshot().rows
-  expect(rows.some(r => r.actionOutcome === ActionOutcome.cancelled)).toBe(true)
-  expect(rows.every(r => Object.values(r).every(v => v === undefined || typeof v === 'number'))).toBe(true)
-  expect(JSON.stringify(rows)).not.toContain('secret-composition-value')
+test.each(['figma', 'sketch'] as const)('%s leaves Escape with the active composition and cancels the completed draft without storing its contents', async uiMode => {
+  const previousMode = interfacePreference.getSnapshot().uiMode
+  interfacePreference.set({ uiMode })
+  try {
+    await render([1, 0, 0, 1, 0, 0]); const area = input(), before = editor.state.doc
+    await act(async () => area.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: 'private' })))
+    area.value = 'secret-composition-value'
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true, cancelable: true })
+    await act(async () => area.dispatchEvent(escape))
+    expect(escape.defaultPrevented).toBe(false)
+    expect(close).not.toHaveBeenCalled()
+    expect(editor.state.doc).toBe(before)
+    expect(editor.canUndo).toBe(false)
+    await act(async () => area.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: 'private' })))
+    if (uiMode === 'figma') {
+      const cancel = [...mount.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === '取消')
+      expect(cancel).toBeDefined()
+      await act(async () => cancel!.click())
+    } else {
+      await act(async () => area.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })))
+    }
+    expect(editor.state.doc).toBe(before); expect(close).toHaveBeenCalledTimes(1)
+    const rows = canvasActions(editor).snapshot().rows
+    expect(rows.some(r => r.actionOutcome === ActionOutcome.cancelled)).toBe(true)
+    expect(rows.every(r => Object.values(r).every(v => v === undefined || typeof v === 'number'))).toBe(true)
+    expect(JSON.stringify(rows)).not.toContain('secret-composition-value')
+  } finally {
+    interfacePreference.set({ uiMode: previousMode })
+  }
 })
