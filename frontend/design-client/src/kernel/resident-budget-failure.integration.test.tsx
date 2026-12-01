@@ -6,7 +6,7 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { ResidentCompositeSurface } from './ResidentCompositeSurface'
-import { canvasStatusLabel } from '../canvas-status-label'
+import { presentKernelStatus } from '../canvas-status-label'
 // Exercise the production component's React layout effects and release calls;
 // no GPU/device timing is claimed. Only unrelated interaction/content services
 // and the worker transport are controlled.
@@ -67,10 +67,12 @@ test('required-frame budget rejection reaches explicit surface failure and exist
   expect(surface).toContain("className={`kernel-status ${failure ? 'error' : ''}`}")
   const status=surface.slice(surface.indexOf("className={`kernel-status ${failure ? 'error' : ''}`}"))
   const title=status.match(/title=\{([^\n]+)\}/)![1]
-  const titleFor=new Function('failure','canvasStatusLabel',`return (${title})`)
-  expect(titleFor(String(error),canvasStatusLabel)).toBe(String(error))
-  expect(titleFor('Error: working-memory allowance exceeded',canvasStatusLabel)).toBe('内存不足，当前画面已保留')
-  expect(titleFor(undefined,canvasStatusLabel)).toBe('画布高清显示')
+  const titleFor=new Function('failure','locale','presentKernelStatus',`const english = locale === 'en'; return (${title})`)
+  expect(titleFor(String(error),'zh-CN',presentKernelStatus)).toBe(String(error))
+  expect(titleFor('Error: working-memory allowance exceeded','zh-CN',presentKernelStatus)).toBe('内存不足，当前画面已保留')
+  expect(titleFor(undefined,'zh-CN',presentKernelStatus)).toBe('画布高清显示')
+  expect(titleFor(String(error),'en',presentKernelStatus)).toBe(String(error))
+  expect(titleFor(undefined,'en',presentKernelStatus)).toBe('Canvas detail')
 })
 test.each(['display-read-pixel','display-capture-content','display-navigation-tile'] as const)('failed %s transport retires produced output and reports failure', async command=>{
   const worker=readFileSync(new URL('./render-worker.ts',import.meta.url),'utf8')

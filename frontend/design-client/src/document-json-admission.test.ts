@@ -1,4 +1,4 @@
-import { documentCapacity } from './document-capacity'
+import { pinDocumentCapacity } from './document-capacity'
 import { expect, test, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { admitDocumentJsonSync, admitDocumentSync } from './document-admission'
@@ -6,6 +6,9 @@ import { prepareDocumentJsonForEditing, prepareDocumentForEditing } from './kern
 import { blank, node, type DesignDocument } from './model'
 import { Editor } from './engine'
 import { componentFixture } from './component-fixtures'
+
+// Keep multibyte boundary inputs independent of the machine's available memory.
+const capacity = pinDocumentCapacity(8 * 1024 * 1024, 'test-host')
 const fixture = JSON.parse(readFileSync(new URL('../../../design-studio/crates/design-kernel/tests/fixtures/document-admission.json', import.meta.url), 'utf8')) as {
   base: DesignDocument; cases: { name: string; accepted: boolean; patches: { path: string; value: unknown }[] }[]
 }
@@ -109,7 +112,7 @@ for (const source of ['', '{', '[,]', '{"id":undefined}', '{"x":NaN}', 'null', '
   })
 
 test('UTF-8 resource rejection remains exact, including multibyte unknown fields', () => {
-  const source = JSON.stringify({ ...blank(), extra: '界'.repeat(Math.ceil(documentCapacity().documentBytes / 3)) })
+  const source = JSON.stringify({ ...blank(), extra: '界'.repeat(Math.ceil(capacity.documentBytes / 3)) })
   expect(outcome(() => admitDocumentJsonSync(source))).toEqual(outcome(() => admitDocumentSync(JSON.parse(source))))
   expect(() => admitDocumentJsonSync(source)).toThrow('DOCUMENT_RESOURCE_LIMIT')
 })
