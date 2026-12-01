@@ -4,14 +4,6 @@
 
 性能上的 5% 端到端时间门不适用于本清单。下面的数字是包身份和资源字节对照，不是画布耗时、绘制次数或内存收益。
 
-## 2026-12-02 · v0.0.0.1 的 Windows x64 与 macOS arm64
-
-Windows Server 2025 上校验并解开了公开 ZIP `921e1799445c31f9c521a63b825c0d2e69e0741b9e3d4d306fa2e920dcb0eaa1`。555 个文件的安装目录 SHA-256 为 `8033aec7d9be90f41357c53b4c6078bb127f04337a56ebda67414cf3d173e8cf`。发布的后端成功打开只读设计副本。Electron 主进程持有单实例锁，使用测试的私有配置，建立了 catalog 数据库。正常启动没有建立工作区数据库，也没有创建首个窗口，十二项操作未完成。Authenticode 返回 `NotSigned`。[Windows 原包执行记录](https://github.com/luckyzifan/futureox-design-editor/actions/runs/46704962395)
-
-对同一个真实目录连续使用普通路径、扩展路径、普通路径重开。三次 `health` 和 `catalog.list` 都成功。`workspace.list` 依次返回 `WORKSPACE_UNAVAILABLE`、成功、`WORKSPACE_UNAVAILABLE`。原包的工作区选择逻辑读取了保存的默认目录，在同一个调用处失败后再次请求选择。独立的临时配置入口能显示设计页。冻结 ZIP 的 `releaseAcceptance` 保持 `not_closed`。[原包后端与 GUI 的同次对照](https://github.com/luckyzifan/futureox-design-editor/actions/runs/46704962395)
-
-同一发布的 macOS arm64 DMG `730207741e9edcfa73716d1a04c327423414d37afffeaf06001864fa0ecb5aec` 已在两个私有安装会话跑完十二步，包括编辑、撤销、自动保存、关闭重开和独立导出。只读原件前后 SHA-256 同为 `19c5306e4eb304e20288eb13d6caba11be4e63dc6e24f0d084da93d82bdbf66d`。宿主确认该包使用 ad hoc 签名，Gatekeeper 评估退出码 3。功能记录为 `executed_unsigned_release`，正式签名验收保持 `not_closed`。
-
 ## 桌面流程
 
 准备清单只哈希和列资源，不启动应用。它把打开、导航、编辑、撤销、自动保存、关闭重开和原生导出保持为 `not_run`：
@@ -378,7 +370,11 @@ Linux deb 用 `release-desktop-session.mjs` 做了 `dpkg --root` 安装并跑完
 | --- | --- |
 | macOS arm64 DMG，`730207741e9edcfa73716d1a04c327423414d37afffeaf06001864fa0ecb5aec` | 在只读挂载的 DMG 中复制应用至私有目录，12/12 步通过。Electron 44.7.0，Chromium 152.0.7977.130。缩放从 1 到 1.25，编辑和撤销后自动保存，关闭重开后原生导出。原件与导出文件 SHA-256 均为 `19c5306e4eb304e20288eb13d6caba11be4e63dc6e24f0d084da93d82bdbf66d`。 |
 | macOS 签名 | `codesign` 完整性检查退出 0，发布者 Developer ID 检查失败，`spctl` 返回 3。公证状态未验证。 |
-| Windows x64 ZIP，`921e1799445c31f9c521a63b825c0d2e69e0741b9e3d4d306fa2e920dcb0eaa1` | 在 macOS 上用系统 tar 从经核验的私有副本解压 1,058 项，得到 555 个普通文件。应用归档与 sidecar 符合发布清单，EXE 的 PE 头为 x64，证书表长度为 0。Windows 原生启动及 Authenticode 的系统验证仍未执行。 |
+| Windows x64 ZIP，`921e1799445c31f9c521a63b825c0d2e69e0741b9e3d4d306fa2e920dcb0eaa1` | 在 macOS 上用系统 tar 从经核验的私有副本解压 1,058 项，得到 555 个普通文件。应用归档与 sidecar 符合发布清单，EXE 的 PE 头为 x64，证书表长度为 0。Windows Server 2025 运行了该 ZIP，系统 Authenticode 状态为 `NotSigned`。 |
+
+Windows Server 2025 上校验并解开了公开 ZIP `921e1799445c31f9c521a63b825c0d2e69e0741b9e3d4d306fa2e920dcb0eaa1`。555 个文件的安装目录 SHA-256 为 `8033aec7d9be90f41357c53b4c6078bb127f04337a56ebda67414cf3d173e8cf`。发布的后端成功打开只读设计副本。Electron 主进程持有单实例锁，使用测试的私有配置，建立了 catalog 数据库。正常启动没有建立工作区数据库，也没有创建首个窗口，十二项操作未完成。Authenticode 返回 `NotSigned`。[Windows 原包执行记录](https://github.com/luckyzifan/futureox-design-editor/actions/runs/46704962395)
+
+对同一个真实目录连续使用普通路径、扩展路径、普通路径重开。三次 `health` 和 `catalog.list` 都成功。`workspace.list` 依次返回 `WORKSPACE_UNAVAILABLE`、成功、`WORKSPACE_UNAVAILABLE`。原包的工作区选择逻辑读取了保存的默认目录，在同一个调用处失败后再次请求选择。独立的临时配置入口能显示设计页。冻结 ZIP 的 `releaseAcceptance` 保持 `not_closed`。[原包后端与 GUI 的同次对照](https://github.com/luckyzifan/futureox-design-editor/actions/runs/46704962395)
 
 Windows 原生运行使用系统 `tar.exe` 和 `Get-AuthenticodeSignature`。驱动把 ZIP 与已解压的目录分别做哈希，在私有 profile 内运行已安装的 EXE，检查打开、导航、编辑、撤销、自动保存、重开和原生导出。PowerShell 中可执行：
 
@@ -389,4 +385,4 @@ node frontend/design-desktop/scripts/release-desktop-session.mjs `
   --output=C:\acceptance\desktop-session
 ```
 
-静态解压与主机合约测试没有执行 Windows GUI。正式发布签名和 Windows 操作仍在 #85 跟踪。
+正式发布签名及修复后新发布包的完整 Windows 桌面操作仍在 #85 跟踪。
