@@ -1,6 +1,6 @@
 import { validateDocument, type DesignDocument } from './model'
-import { admitDocument } from './document-admission'
-import { BINARY_DOCUMENT_FORMAT, decodeDocumentBinary, encodeDocumentBinary } from './kernel/binfmt'
+import { admitDocument, admitDocumentWithJson } from './document-admission'
+import { BINARY_DOCUMENT_FORMAT, decodeDocumentBinary, encodeDocumentBinary, encodeDocumentJsonBinary } from './kernel/binfmt'
 import { initializeKernelModule } from './kernel/module'
 import { immutableDocument } from './immutable-document'
 
@@ -168,9 +168,9 @@ export async function localSave(
   expectedRevision = 0,
   summary?: string,
 ): Promise<LocalRecord> {
-  document = await admitDocument(document)
-  await initializeKernelModule()
-  const bytes = encodeDocumentBinary(document)
+  const admitted = await admitDocumentWithJson(document)
+  document = admitted.document
+  const bytes = encodeDocumentJsonBinary(admitted.json)
   const db = await openLocalDatabase()
   try {
     const tx = db.transaction(['documents', 'catalog', 'revisions'], 'readwrite'),

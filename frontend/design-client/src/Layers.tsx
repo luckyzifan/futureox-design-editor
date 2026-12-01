@@ -667,6 +667,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                 }}
               >
                 <button
+                  type="button"
                   className="disclosure"
                   aria-label={`${expanded ? text.collapseLayer : text.expandLayer} ${n.name}`}
                   disabled={!n.children.length || !!layerQuery.trim()}
@@ -711,7 +712,10 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                     <span className="layer-mode-badge">{explicitVariableModeLabel(effectiveNodeVariableModes(n))}</span>}
                 </span>}
                 <button
+                  type="button"
                   title={n.locked ? text.unlockLayer : text.lockLayer}
+                  aria-label={n.locked ? text.unlockLayer : text.lockLayer}
+                  aria-pressed={n.locked}
                   onDoubleClick={(event) => event.stopPropagation()}
                   className={n.locked ? 'always' : ''}
                   onClick={(e) => {
@@ -722,7 +726,10 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
                   {n.locked ? <Lock size={11} /> : <Unlock size={11} />}
                 </button>
                 <button
+                  type="button"
                   title={n.visible ? text.hideLayer : text.showLayer}
+                  aria-label={n.visible ? text.hideLayer : text.showLayer}
+                  aria-pressed={!n.visible}
                   onDoubleClick={(event) => event.stopPropagation()}
                   className={!n.visible ? 'always' : ''}
                   onClick={(e) => {

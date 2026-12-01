@@ -20,6 +20,15 @@ export async function admitDocument(value: unknown): Promise<DesignDocument> {
   return snapshot.document
 }
 
+/** Admit a document and return the exact validated JSON string so callers
+ * (e.g. autosave) can encode without re-running JSON.stringify on the main thread. */
+export async function admitDocumentWithJson(value: unknown): Promise<{ document: DesignDocument; json: string }> {
+  const snapshot = captureDocument(value)
+  await initializeKernelModule()
+  validateKernelDocument(snapshot.json)
+  return snapshot
+}
+
 /** Editing adoption remains synchronous and fails explicitly before module readiness. */
 export function admitDocumentSync(value: unknown): DesignDocument {
   const snapshot = captureDocument(value)

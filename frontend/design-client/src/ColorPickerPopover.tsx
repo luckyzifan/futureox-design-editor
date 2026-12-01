@@ -203,6 +203,7 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
   const panel = useRef<HTMLDivElement>(null), color = useRef<HTMLInputElement>(null), opacity = useRef<HTMLInputElement>(null)
   const variableTrigger = useRef<HTMLButtonElement>(null)
   const styleNameField = useRef<HTMLInputElement>(null), styleTrigger = useRef<HTMLButtonElement>(null)
+  const notationTrigger = useRef<HTMLButtonElement>(null), notationMenu = useRef<HTMLDivElement>(null)
   const [notation, setNotation] = useState<ColorNotation>('HEX')
   const [tab, setTab] = useState<'custom' | 'libraries'>('custom')
   const [variablesOpen, setVariablesOpen] = useState(false)
@@ -235,6 +236,16 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
     (focusOpacity ? opacity : color).current?.focus({ preventScroll: true })
     return () => { if (trigger.current?.isConnected) trigger.current.focus({ preventScroll: true }) }
   }, [trigger, focusOpacity])
+  useEffect(() => {
+    if (!menu) return
+    const dismiss = (event: PointerEvent) => {
+      const target = event.target as Node | null
+      if (notationMenu.current?.contains(target) || notationTrigger.current?.contains(target)) return
+      setMenu(false); setCssMenu(false)
+    }
+    document.addEventListener('pointerdown', dismiss, true)
+    return () => document.removeEventListener('pointerdown', dismiss, true)
+  }, [menu])
   useEffect(() => {
     const outside = (event: PointerEvent) => {
       const target = event.target as Element | null
@@ -292,7 +303,9 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
       if (eyedropperChord(event, platform)) { event.preventDefault(); event.stopPropagation(); onSample(); return }
       if (event.key === 'Escape' || ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'z' && !event.shiftKey)) {
         if (event.key === 'Escape' && (menu || cssMenu || variablesOpen || namingStyle)) {
+          const restoreNotation = menu || cssMenu
           event.preventDefault(); event.stopPropagation(); setMenu(false); setCssMenu(false); setVariablesOpen(false)
+          if (restoreNotation) notationTrigger.current?.focus({ preventScroll: true })
           if (variablesOpen) variableTrigger.current?.focus({ preventScroll: true })
           if (namingStyle) { setStyleName(null); styleTrigger.current?.focus({ preventScroll: true }) }
           return
@@ -368,8 +381,19 @@ function MacColorDialog({ trigger, focusOpacity, preview, color: colorValue, opa
         </div>
       </div>
       <div className="property-color-mode">
-        <button type="button" aria-label={tr('颜色模型')} aria-haspopup="listbox" aria-expanded={menu} onClick={() => { setMenu(value => !value); setCssMenu(false) }}>{notationLabel[notation]}</button>
-        {menu && <div className="property-color-menu" role="listbox">
+        <button ref={notationTrigger} type="button" aria-label={tr('颜色模型')} aria-haspopup="listbox" aria-expanded={menu} onClick={() => { setMenu(value => !value); setCssMenu(false) }}>{notationLabel[notation]}</button>
+        {menu && <div ref={notationMenu} className="property-color-menu" role="listbox" onKeyDown={event => {
+          if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+          const items = [...(notationMenu.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])]
+          if (!items.length) return
+          event.preventDefault(); event.stopPropagation()
+          const index = items.indexOf(document.activeElement as HTMLButtonElement)
+          const next = event.key === 'Home' ? 0
+            : event.key === 'End' ? items.length - 1
+            : event.key === 'ArrowDown' ? (index + 1 + items.length) % items.length
+            : (index - 1 + items.length) % items.length
+          items[next]?.focus({ preventScroll: true })
+        }}>
           {(['HEX', 'RGB'] as const).map(id => <button type="button" key={id} role="option" aria-selected={notation === id} onClick={() => { setNotation(id); setMenu(false) }}>{notationLabel[id]}</button>)}
           <button type="button" aria-expanded={cssMenu} onClick={() => setCssMenu(value => !value)}>CSS</button>
           {cssMenu && (['HSL', 'HSB'] as const).map(id => <button type="button" key={id} role="option" aria-selected={notation === id} onClick={() => { setNotation(id); setMenu(false); setCssMenu(false) }}>{notationLabel[id]}</button>)}

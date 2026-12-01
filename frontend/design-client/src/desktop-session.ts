@@ -1416,6 +1416,10 @@ export class DesktopSession {
       }
       let result: DesktopResult
       if (this.dirty && discardSnapshot !== this.generation) {
+        if (this.editor.interactionActive || hasPendingEdits(this.editor)) {
+          this.recoverySave.schedule()
+          return
+        }
         const snapshot=await this.captureSnapshot()
         if(this.disposed||this.recoveryPaused||this.generation!==snapshot.generation)return
         const metadata = { displayName: this.displayName || this.currentDocument.name, handle: this.handle }

@@ -540,7 +540,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,parentEditor,onExit,o
       })
       autosave.current=writing
       try{await writing}finally{if(autosave.current===writing)autosave.current=undefined}
-    },value=>{if(alive.current)setError(value instanceof Error?value.message:String(value))})
+    },value=>{if(alive.current)setError(value instanceof Error?value.message:String(value))},()=>!editing())
     const schedule=()=>{
       if(!alive.current||!activeRef.current||busyRef.current)return
       if(error){

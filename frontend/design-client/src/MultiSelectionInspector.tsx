@@ -11,7 +11,9 @@ import type { Editor } from './engine'
 import { type DesignNode, type NodeBlend, type TextStyle, blendModes } from './model'
 import { applyWholeTextStyle, setWholeTextFontSize } from './text'
 import { commonValue, resizeNodeDimension, selectionMetric, setNodePosition, type SelectionMetric } from './selection-properties'
-import { useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { createPortal } from 'react-dom'
+import { clampAnchoredMenu } from './anchored-menu'
 import { selectionLocalBounds, rotateNode } from './canvas-view'
 import { formatAngleDegrees } from './selection-handles'
 import { figmaRotationDegrees, nodeDegreesForFigmaAngle } from './rotation-field'
@@ -27,7 +29,29 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
   const { locale, tr } = usePropertyText()
   const { uiMode } = useInterfacePreferences()
   const sketch = uiMode === 'sketch'
-  const [booleanOpen, setBooleanOpen] = useState(false)
+  const [booleanMenu, setBooleanMenu] = useState<{ left: number; top: number } | null>(null)
+  const booleanOpen = !!booleanMenu
+  const booleanTriggerRef = useRef<HTMLButtonElement>(null)
+  const booleanMenuRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!booleanOpen) return
+    const first = booleanMenuRef.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')
+    first?.focus({ preventScroll: true })
+    const dismiss = (event: PointerEvent) => {
+      const target = event.target as Node | null
+      if (booleanMenuRef.current?.contains(target) || booleanTriggerRef.current?.contains(target)) return
+      setBooleanMenu(null)
+    }
+    const close = () => setBooleanMenu(null)
+    document.addEventListener('pointerdown', dismiss, true)
+    window.addEventListener('blur', close)
+    window.addEventListener('resize', close)
+    return () => {
+      document.removeEventListener('pointerdown', dismiss, true)
+      window.removeEventListener('blur', close)
+      window.removeEventListener('resize', close)
+    }
+  }, [booleanOpen])
   const live = useSyncExternalStore(editor.subscribeLiveRotation, () => editor.liveRotation)
   const ids = nodes.map((node) => node.id)
   const readUnits = propertyUnitReader(editor.state.doc)
@@ -134,6 +158,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
           {nodes.length >= 2 && (
             <span className="multi-boolean-popover">
               <button
+                ref={booleanTriggerRef}
                 type="button"
                 data-testid="figma-quick-boolean"
                 disabled={editor.state.busy || editor.interactionActive || locked === true}
@@ -141,26 +166,56 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
                 title={locale === 'en' ? 'Boolean groups' : '布尔组合'}
                 aria-haspopup="menu"
                 aria-expanded={booleanOpen}
-                onClick={() => setBooleanOpen(open => !open)}
+                onClick={event => {
+                  if (booleanOpen) { setBooleanMenu(null); return }
+                  const box = event.currentTarget.getBoundingClientRect()
+                  const pos = clampAnchoredMenu(box, { width: 148, height: 148 }, { prefer: 'below' })
+                  setBooleanMenu({ left: pos.left, top: pos.top })
+                }}
               >
                 <span aria-hidden="true">◫</span>
               </button>
-              {booleanOpen && (
-                <div className="multi-boolean-menu" role="menu" aria-label={locale === 'en' ? 'Boolean groups' : '布尔组合'}>
+              {booleanMenu && createPortal(
+                <div
+                  ref={booleanMenuRef}
+                  className="multi-boolean-menu"
+                  role="menu"
+                  aria-label={locale === 'en' ? 'Boolean groups' : '布尔组合'}
+                  style={{ position: 'fixed', left: booleanMenu.left, top: booleanMenu.top, right: 'auto' }}
+                  onKeyDown={event => {
+                    if (event.key === 'Escape') {
+                      event.preventDefault(); event.stopPropagation()
+                      setBooleanMenu(null)
+                      booleanTriggerRef.current?.focus({ preventScroll: true })
+                      return
+                    }
+                    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+                    const items = [...(booleanMenuRef.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])]
+                    if (!items.length) return
+                    event.preventDefault(); event.stopPropagation()
+                    const index = items.indexOf(document.activeElement as HTMLButtonElement)
+                    const next = event.key === 'Home' ? 0
+                      : event.key === 'End' ? items.length - 1
+                      : event.key === 'ArrowDown' ? (index + 1 + items.length) % items.length
+                      : (index - 1 + items.length) % items.length
+                    items[next]?.focus({ preventScroll: true })
+                  }}
+                >
                   {(['union', 'subtract', 'intersect', 'exclude'] as const).map(op => (
                     <button
                       key={op}
                       type="button"
                       role="menuitem"
                       onClick={() => {
-                        setBooleanOpen(false)
+                        setBooleanMenu(null)
                         void editor.geometry(op)
                       }}
                     >
                       {booleanOperationLabel(op, locale)}
                     </button>
                   ))}
-                </div>
+                </div>,
+                document.body,
               )}
             </span>
           )}
