@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, copyFileSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
+import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describePackage, verifyPublishedInstallerFile } from './release-package-resources.mjs'
@@ -297,17 +298,35 @@ function packageName(specifier) {
   return specifier.split('/')[0]
 }
 
-function specifiers(source) {
+// Read actual import/export declarations with the renderer's own TSX parser.
+// A string shown in the editor can contain words such as `from "example"`.
+export function runtimeModuleSpecifiers(source, file, parseAst) {
+  if (!/\.[cm]?[jt]sx?$/.test(file)) return []
   const found = []
-  const pattern = /\bfrom\s+['"]([^'"]+)['"]|import\s+['"]([^'"]+)['"]|import\s*\(\s*['"]([^'"]+)['"]\s*\)/g
-  for (const match of source.matchAll(pattern)) {
-    const specifier = match[1] || match[2] || match[3]
-    const start = source.lastIndexOf('import', match.index)
-    const statement = start >= 0 ? source.slice(start, match.index) : ''
-    if (/^\s*import\s+type\b/.test(statement) || /^\s*export\s+type\b/.test(statement)) continue
-    found.push(specifier.replace(/[?#].*$/, ''))
+  const lang = path.extname(file).slice(1).replace(/^[mc](ts|js)$/, '$1')
+  const pending = [parseAst(source, { lang }, file)]
+  while (pending.length) {
+    const node = pending.pop()
+    if (node.type === 'ImportExpression') {
+      if (typeof node.source?.value === 'string') found.push(node.source.value)
+    } else if (node.type === 'NewExpression' && ['Worker','SharedWorker'].includes(node.callee?.name)) {
+      const url = node.arguments[0]
+      const [resource, base] = url?.type === 'NewExpression' && url.callee?.name === 'URL' ? url.arguments : []
+      if (typeof resource?.value === 'string' && base?.object?.type === 'MetaProperty' &&
+          base.object.meta.name === 'import' && base.property?.name === 'url') found.push(resource.value)
+    } else if (['ImportDeclaration', 'ExportNamedDeclaration', 'ExportAllDeclaration'].includes(node.type) && node.source) {
+      const typeOnly = node.importKind === 'type' || node.exportKind === 'type' ||
+        (node.specifiers?.length > 0 && node.specifiers.every(item => item.importKind === 'type' || item.exportKind === 'type'))
+      if (!typeOnly) found.push(node.source.value)
+      continue
+    }
+    for (const value of Object.values(node)) {
+      if (Array.isArray(value)) {
+        for (const item of value) if (item?.type) pending.push(item)
+      } else if (value?.type) pending.push(value)
+    }
   }
-  return found
+  return found.map(specifier => specifier.replace(/[?#].*$/, ''))
 }
 
 function resolveRelative(fromFile, specifier) {
@@ -321,6 +340,15 @@ function resolveRelative(fromFile, specifier) {
 }
 
 function importedPackages(root) {
+  const resolveTool = createRequire(path.join(repo, 'frontend/design-client/package.json'))
+  let parserPath
+  try { parserPath = resolveTool.resolve('vite') } catch (error) {
+    if (error.code !== 'MODULE_NOT_FOUND') throw error
+    const manifest = JSON.parse(readFileSync(path.join(root, 'frontend/design-client/package.json'), 'utf8'))
+    return { packages: Object.keys(manifest.dependencies ?? {}).sort(), files: 0, unresolved: [],
+      generatedBindings: [], generatedBindingsStatus: 'not_scanned', method: 'declared_dependencies' }
+  }
+  const { parseAst } = resolveTool(parserPath)
   const entry = path.join(root, 'frontend/design-client/src/main.tsx')
   const seen = new Set()
   const packages = new Set()
@@ -333,7 +361,7 @@ function importedPackages(root) {
     if (!file || seen.has(file)) continue
     seen.add(file)
     const source = readFileSync(file, 'utf8')
-    for (const specifier of specifiers(source)) {
+    for (const specifier of runtimeModuleSpecifiers(source, file, parseAst)) {
       const imported = packageName(specifier)
       if (imported) {
         packages.add(imported)
@@ -351,6 +379,7 @@ function importedPackages(root) {
     }
   }
   return {
+    method: 'module_syntax',
     packages: [...packages].sort(),
     files: seen.size,
     unresolved: [...new Set(unresolved)],
@@ -394,6 +423,15 @@ function buildJavaScript(root) {
   const desktopLock = parseBunLock(path.join(root, 'frontend/design-desktop/bun.lock'))
   const imported = importedPackages(root)
   const production = lockClosure(clientLock, imported.packages, false)
+  const versions = new Map()
+  for (const [spec] of Object.values(clientLock.packages ?? {})) {
+    if (typeof spec !== 'string') continue
+    const at = spec.lastIndexOf('@')
+    if (at < 1) continue
+    const name = spec.slice(0, at)
+    if (!versions.has(name)) versions.set(name, new Set())
+    versions.get(name).add(spec.slice(at + 1))
+  }
   const clientDev = lockClosure(clientLock, Object.keys(clientLock.workspaces?.['']?.devDependencies ?? {}), true)
   const desktopDev = lockClosure(desktopLock, Object.keys(desktopLock.workspaces?.['']?.devDependencies ?? {}), true)
   const inventory = JSON.parse(readFileSync(path.join(root, UI_LICENSE_INVENTORY), 'utf8'))
@@ -410,6 +448,7 @@ function buildJavaScript(root) {
       version: identity?.version ?? notice?.version ?? null,
       source: notice?.source ?? identity?.tarball ?? 'frontend/design-client/bun.lock',
       integrity: identity?.integrity ?? null,
+      ...(versions.get(name)?.size > 1 ? { lockedVersions: [...versions.get(name)].sort() } : {}),
       license: notice?.license ?? null,
       notices: present ? [{ path: noticePath, sha256: noticeSha }] : [],
       distribution: 'production_import_or_lock_dependency',
@@ -422,6 +461,7 @@ function buildJavaScript(root) {
   const developmentOnly = [...new Set([...clientDev, ...desktopDev])].filter(name => !production.has(name) && name !== 'electron').sort()
   return {
     imported: imported.packages,
+    importBasis: imported.method,
     importFiles: imported.files,
     unresolvedImports: imported.unresolved,
     generatedBindings: imported.generatedBindings,
@@ -860,6 +900,7 @@ export function buildComponentInventory({
       openAsar,
       rust,
       javascript,
+      sourceFonts: assets.fonts,
       declaredElectronVersion: electronVersion,
       nativeTargets,
       supplementalLicenses: releaseVerification && root !== repo

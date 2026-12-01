@@ -8,6 +8,7 @@ import path from 'node:path'
 import { ELECTRON_ATTRIBUTION_FILES, MAC_ELECTRON_NOTICES, hashPackageIdentity, hashReadonlyFile } from './release-package-resources.mjs'
 import { FFMPEG_PACKAGE_NOTICES, requiresBundledFfmpeg } from './ffmpeg-bundle.mjs'
 import { verifyWasmIdentity } from './wasm-identity.mjs'
+import { bundleAttribution } from './release-source-maps.mjs'
 
 const HOST_TARGETS = {
   'linux-x64': { platform: 'linux', arch: 'x64', target: 'x86_64-unknown-linux-gnu' },
@@ -310,7 +311,7 @@ function walkPackage(packageDir, resourcesPrefix, brandIcon) {
           kind: classified.kind,
           role: classified.role,
           origin: 'file',
-          text: () => hashed.size > 2_000_000 ? null : readFileSync(full, 'utf8'),
+          text: (limit = 2_000_000) => hashed.size > limit ? null : readFileSync(full, 'utf8'),
           prefix: (length = 4, offset = 0) => readPrefix(full, length, offset),
         })
       } catch (error) {
@@ -668,6 +669,7 @@ export function inventoryFromPackageBytes({
   openAsar,
   rust,
   javascript,
+  sourceFonts = [],
   declaredElectronVersion = null,
   nativeTargets = null,
   supplementalLicenses = [],
@@ -704,9 +706,9 @@ export function inventoryFromPackageBytes({
       let sha = entry.sha256
       let bytes = entry.bytes
       let origin = 'asar'
-      let text = () => {
+      let text = (limit = 2_000_000) => {
         const value = opened.read(entry.path)
-        if (!value || value.length > 2_000_000) return null
+        if (!value || value.length > limit) return null
         return value.toString('utf8')
       }
       let prefix = () => opened.read(entry.path)?.subarray(0, 4) ?? Buffer.alloc(0)
@@ -715,7 +717,7 @@ export function inventoryFromPackageBytes({
         sha = hashed.sha256
         bytes = hashed.size
         origin = 'unpacked'
-        text = () => hashed.size > 2_000_000 ? null : readFileSync(unpackedFull, 'utf8')
+        text = (limit = 2_000_000) => hashed.size > limit ? null : readFileSync(unpackedFull, 'utf8')
         prefix = () => readPrefix(unpackedFull, 4)
       }
       const classified = classifyApp(entry.path)
@@ -731,7 +733,10 @@ export function inventoryFromPackageBytes({
       })
     }
   }
-  const projectLicense = content.find(file => file.path.endsWith('project-license/LICENSE')) ?? null
+  const packagedProjectLicense = content.find(file => file.path === `${layout.resourcesPrefix}/project-license/LICENSE`)
+  const sourceLicense = path.join(root, 'LICENSE')
+  const projectLicense = packagedProjectLicense && isFile(sourceLicense) && packagedProjectLicense.sha256 === hashReadonlyFile(sourceLicense).sha256
+    ? packagedProjectLicense : null
   const resourceList = content.find(file => file.role === 'resource-list.json')
   const declaredList = readJson(resourceList)
   const electron = inventoryElectron(content.filter(file => file.origin === 'file'), declaredElectronVersion, layout.style)
@@ -798,6 +803,7 @@ export function inventoryFromPackageBytes({
   const bundles = content.filter(file => file.kind === 'javascript' && (file.role === 'bundle' || file.role === 'stylesheet' || file.role === 'sourcemap' || file.role === 'mcp' || file.role === 'document'))
   const licenseInventory = JSON.parse(readFileSync(path.join(root, 'frontend/design-client/public/licenses/inventory.json'), 'utf8'))
   const productionIds = new Set(javascript.distributed.map(item => item.package))
+  const { byPackage, invalidMaps, unavailableMaps } = bundleAttribution(content)
   const supplementalByPackage = new Map(supplementalLicenses.map(item => [item.package, item]))
   const javascriptPackages = javascript.distributed.map(item => {
     const recorded = licenseInventory.packages.find(entry => entry.package === item.package)
@@ -805,7 +811,7 @@ export function inventoryFromPackageBytes({
       ? content.filter(file => file.kind === 'notice' && (file.path.endsWith(`/${recorded.file}`) || file.path.endsWith(recorded.file)))
       : []
     const notice = named.find(file => file.sha256 === recorded?.sha256) ?? named[0] ?? null
-    const matches = Boolean(notice && recorded && notice.sha256 === recorded.sha256)
+    const matches = Boolean(notice && recorded?.version === item.version && notice.sha256 === recorded.sha256)
     const supplement = supplementalByPackage.get(item.package)
     // A historical inventory may predate artifact hashes. Its version,
     // license and verified in-package notice still own the attribution.
@@ -825,14 +831,29 @@ export function inventoryFromPackageBytes({
       // The WASM hash comes from the tarball verified against the lock entry.
       wasm: verifiedWasm,
       notices: notice ? [noticeRecord(notice)] : [],
-      bundleArtifacts: bundles.filter(file => file.role === 'bundle').map(file => ({ packagePath: file.path, sha256: file.sha256, bytes: file.bytes })),
+      noticeMatches: matches,
+      bundleArtifacts: byPackage.get(item.package) ?? [],
+      ...(item.lockedVersions ? { lockedVersions: item.lockedVersions } : {}),
       distribution: 'bundled_in_release_package',
       traceable: matches,
-      gap: matches ? null : (notice ? 'notice_differs_from_record' : 'notice_text_not_in_package'),
+      gap: matches ? null : !notice ? 'notice_text_not_in_package' :
+        recorded.version !== item.version ? 'notice_version_differs_from_lock' : 'notice_differs_from_record',
     }
   })
   const wasm = inventoryWasm(wasmFiles, javascriptPackages,
     rust.crates.find(item => item.name === 'futureox-design-kernel'), projectLicense)
+  for (const item of javascriptPackages) {
+    item.wasmArtifacts = wasm.filter(asset => asset.name === item.package && asset.version === item.version)
+      .map(({ packagePath, sha256, bytes }) => ({ packagePath, sha256, bytes }))
+    if (item.lockedVersions && item.bundleArtifacts.some(artifact => artifact.nestedSources)) {
+      item.traceable = false
+      item.gap ??= 'nested_bundle_version_unverified'
+    } else if (!item.bundleArtifacts.length && !item.wasmArtifacts.length) {
+      item.distribution = 'declared_runtime_dependency'
+      item.traceable = false
+      item.gap ??= 'runtime_artifact_unverified'
+    }
+  }
   const referenceNotices = (licenseInventory.referenceImplementations ?? []).map(item => {
     const file = content.find(entry => entry.kind === 'notice' && entry.path.endsWith(`/${item.file}`) && entry.sha256 === item.sha256)
     return {
@@ -850,24 +871,28 @@ export function inventoryFromPackageBytes({
   const leaked = []
   for (const name of developmentOnly) {
     const needle = `node_modules/${name}/`
-    const hits = content.filter(file => file.path.includes(needle))
-    if (hits.length) leaked.push({ package: name, paths: hits.map(file => file.path) })
+    const hits = content.filter(file => file.path.includes(needle)).map(file => file.path)
+    const mapped = (byPackage.get(name) ?? []).map(artifact => artifact.packagePath)
+    const paths = [...new Set([...hits, ...mapped])]
+    if (paths.length) leaked.push({ package: name, paths })
   }
   const fonts = content.filter(file => file.kind === 'font').map(file => {
     const base = path.posix.basename(file.path)
     const sourceFile = content.find(item => item.kind === 'font-notice' && (path.posix.basename(item.path) === 'source.json' || path.posix.basename(item.path) === 'sources.json') && sameDirectory(item.path, file.path))
     const recorded = recordedFontHash(sourceFile?.text?.() ?? null, base)
     const notices = nearestFontNotices(file, content)
-    const license = recorded.license ?? fontLicense(file.path)
-    const hashAgrees = recorded.sha256 ? recorded.sha256 === file.sha256 : true
+    const input = sourceFonts.find(item => item.traceable && item.sha256 === file.sha256 &&
+      item.notices.some(origin => notices.some(notice => notice.sha256 === origin.sha256)))
+    const license = recorded.license ?? input?.license ?? fontLicense(file.path)
+    const hashAgrees = recorded.sha256 ? recorded.sha256 === file.sha256 : Boolean(input)
     return {
       id: file.path,
       packagePath: file.path,
       sha256: file.sha256,
       bytes: file.bytes,
       version: null,
-      source: recorded.source ?? sourceFile?.path ?? null,
-      recordedSha256: recorded.sha256,
+      source: recorded.source ?? input?.path ?? (recorded.sha256 ? sourceFile?.path : null) ?? null,
+      recordedSha256: recorded.sha256 ?? input?.sha256 ?? null,
       license,
       notices,
       distribution: 'in_release_package',
@@ -906,6 +931,9 @@ export function inventoryFromPackageBytes({
   addGap('electron', electron.version, electron.gap)
   if (electron.versionMatchesDeclared === false) addGap('electron', electron.version, 'version_file_differs_from_declared')
   for (const item of javascriptPackages) addGap('javascript', item.package, item.gap)
+  for (const name of byPackage.keys()) {
+    if (!productionIds.has(name) && !developmentOnly.includes(name)) addGap('javascript', name, 'mapped_package_missing_from_source_graph')
+  }
   for (const item of [...rustDistributed, ...rustBuildOnly]) if (item.thirdParty) addGap('rust', item.id, item.gap)
   for (const item of native) addGap('native', item.packagePath, item.gap)
   for (const [binaryName, crateName] of Object.entries(NATIVE_CRATES)) {
@@ -923,6 +951,9 @@ export function inventoryFromPackageBytes({
   for (const triple of EXPECTED_TRIPLES) if (triple !== host.triple) addGap('platform', triple, 'not_built')
   if (!kernelWasmFiles.length) addGap('wasm', 'futureox-design-kernel', 'wasm_not_in_package')
   for (const item of wasm) addGap('wasm', item.packagePath, item.gap)
+  if (packagedProjectLicense && !projectLicense) addGap('notice', packagedProjectLicense.path, 'project_license_differs_from_source')
+  for (const map of invalidMaps) addGap('javascript', map, 'invalid_bundle_source_map')
+  for (const chunk of unavailableMaps) addGap('javascript', chunk, 'bundle_source_map_unavailable')
   const components = [
     {
       kind: 'electron',
@@ -945,8 +976,9 @@ export function inventoryFromPackageBytes({
       version: item.version,
       source: item.source,
       license: item.license,
-      packagePath: item.notices[0]?.packagePath ?? null,
-      sha256: item.notices[0]?.sha256 ?? null,
+      packagePath: item.bundleArtifacts[0]?.packagePath ?? item.wasmArtifacts[0]?.packagePath ?? null,
+      sha256: item.bundleArtifacts[0]?.sha256 ?? item.wasmArtifacts[0]?.sha256 ?? null,
+      artifacts: [...item.bundleArtifacts, ...item.wasmArtifacts],
       notices: item.notices,
       distribution: item.distribution,
       traceable: item.traceable,
@@ -959,8 +991,9 @@ export function inventoryFromPackageBytes({
       version: item.version,
       source: item.source,
       license: item.license,
-      packagePath: item.notices[0]?.packagePath ?? item.artifacts[0]?.packagePath ?? null,
-      sha256: item.notices[0]?.sha256 ?? item.artifacts[0]?.sha256 ?? null,
+      packagePath: item.artifacts[0]?.packagePath ?? null,
+      sha256: item.artifacts[0]?.sha256 ?? null,
+      artifacts: item.artifacts,
       notices: item.notices,
       distribution: item.distribution,
       traceable: item.traceable,
@@ -1061,7 +1094,8 @@ export function inventoryFromPackageBytes({
       electronFiles: electron.files.length,
       javascriptBundles: bundles.filter(file => file.role === 'bundle').length,
       javascriptPackages: javascriptPackages.length,
-      javascriptPackagesWithNotice: javascriptPackages.filter(item => item.traceable).length,
+      javascriptPackagesWithNotice: javascriptPackages.filter(item => item.noticeMatches).length,
+      javascriptPackagesWithArtifact: javascriptPackages.filter(item => item.bundleArtifacts.length || item.wasmArtifacts.length).length,
       javascriptDevelopmentOnly: developmentOnly.length,
       javascriptDevelopmentLeaked: leaked.length,
       rustDistributed: rustDistributed.filter(item => item.thirdParty).length,
