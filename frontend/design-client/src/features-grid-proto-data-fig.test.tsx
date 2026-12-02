@@ -54,7 +54,7 @@ import {
   registerSketchDataset,
   refreshSketchData,
 } from './sketch-data'
-import { importFig } from './import-fig'
+import { decodeFig, importFig } from './import-fig'
 import { initializePicking, kernelLayout } from './kernel/picking'
 import { encodeDocumentBinary, decodeDocumentBinary } from './kernel/binfmt'
 import { export_fig_json } from './generated/design-kernel/design_kernel'
@@ -659,4 +659,43 @@ test('4. Authored Futureox document exports directly to native .fig archive via 
   expect(Object.values(reimported.document.designSystem?.variables ?? {}).some(v => v.name === 'brand/bg')).toBe(true)
   const importedInteractions = Object.values(reimported.document.prototype?.interactions ?? {}).flat()
   expect(importedInteractions.some(ev => ev.actions.some(a => a.kind === 'navigate' && a.transitionResetInteractiveComponents === true))).toBe(true)
+})
+
+test('exported FIG conditions execute both destinations with the remapped variable in the player', async () => {
+  await initializePicking()
+  const doc = blank('Conditional prototype')
+  doc.schemaVersion = 38
+  doc.designSystem = emptySystem()
+  doc.designSystem.collections.mode = { name: 'Mode', modes: ['Default'], defaultMode: 'Default' }
+  doc.designSystem.variables.enabled = { name: 'Enabled', kind: 'boolean', collection: 'mode', values: { Default: false } }
+  const frames = ['Start', 'Enabled', 'Disabled'].map((name, index) => {
+    const frame = node('frame', index * 120, 0, 100, 100)
+    frame.name = name
+    doc.nodes[frame.id] = frame
+    doc.pages[0].children.push(frame.id)
+    return frame
+  })
+  doc.prototype = { startNode: frames[0].id, interactions: { [frames[0].id]: [{
+    trigger: 'click', actions: [{ kind: 'if', expression: { kind: 'variable', id: 'enabled' },
+      thenActions: [{ kind: 'navigate', target: frames[1].id }],
+      elseActions: [{ kind: 'navigate', target: frames[2].id }] }],
+  }, {
+    trigger: 'mouse-down', condition: { variable: 'enabled', equals: true },
+    actions: [{ kind: 'navigate', target: frames[1].id }],
+  }] } }
+  const bytes = export_fig_json(JSON.stringify(doc))
+  const change = decodeFig(bytes).data.nodeChanges.find((n: { name?: string }) => n.name === 'Start')
+  const action = change.prototypeInteractions[0].actions[0]
+  expect(action.connectionType).toBe('CONDITIONAL')
+  expect(action.conditionalActions[0].condition.dataType).toBe('ALIAS')
+  expect(action.conditionalActions[1].condition).toBeUndefined()
+  const reopened = importFig(bytes).document
+  const start = initialPrototype(reopened)
+  const variable = Object.keys(reopened.designSystem!.variables)[0]
+  for (const enabled of [false, true]) {
+    const state = prototypeEvent(reopened, { ...start, values: { [variable]: enabled } }, start.current, 'click')
+    expect(reopened.nodes[state.current].name).toBe(enabled ? 'Enabled' : 'Disabled')
+    const guarded = prototypeEvent(reopened, { ...start, values: { [variable]: enabled } }, start.current, 'mouse-down')
+    expect(reopened.nodes[guarded.current].name).toBe(enabled ? 'Enabled' : 'Start')
+  }
 })
