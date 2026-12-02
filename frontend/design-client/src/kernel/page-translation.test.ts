@@ -594,12 +594,24 @@ test('a covered sRGB board follows fractional pointer poses on device pixels unt
   const release = vi.fn()
   const movement = new PageTranslation(vi.fn(), native, undefined, undefined, release, true)
   const ordinaryRelease = vi.fn()
-  const ordinary = new PageTranslation(vi.fn(), undefined, undefined, undefined, ordinaryRelease)
+  const exactPose = vi.fn().mockReturnValue({ x: 2.1, y: 2.29 })
+  const ordinary = new PageTranslation(vi.fn(), exactPose, undefined, undefined, ordinaryRelease)
   expect(ordinary.prepare({ ...props, onPosePresented: undefined }, page.id, doc, items, doc, true, false, camera)).toBe(true)
   expect(ordinary.ownsExactBoardPreparation(doc, page.id, camera)).toBe(false)
-  expect(ordinary.control.apply(doc, { [board.id]: { transform: [1, 0, 0, 1, 12.1, 12.29] } })).not.toBeNull()
+  const fractional = { [board.id]: { transform: [1, 0, 0, 1, 12.1, 12.29] as typeof board.transform } }
+  ordinary.control.apply(doc, fractional)
+  expect(exactPose).toHaveBeenCalledExactlyOnceWith(doc, fractional, doc, undefined)
+  expect(ordinary.handingOff).toBe(true)
+  const motion = { [board.id]: { transform: [1, 0, 0, 1, 14.37, 12.29] as typeof board.transform } }
+  expect(ordinary.updateHandoffPose(doc, motion)).toBe(true)
+  const shown = ordinary.items(camera.view)!.find(item => item.layer === 4)!
+  expect(shown.clip!.left).toBeCloseTo(10 * camera.view.zoom + Math.round(4.37 * 1.5) / camera.dpr)
   ordinary.control.releaseInput?.('move')
+  expect(ordinary.updateHandoffPose(doc, fractional)).toBe(false)
   expect(ordinaryRelease).not.toHaveBeenCalled()
+  const nextCamera = { ...camera, view: { ...camera.view, zoom: 1.5 } }
+  expect(ordinary.prepare(props, page.id, doc, [], undefined, true, false, nextCamera)).toBe(false)
+  expect(ordinary.items(nextCamera.view)).toBeNull()
   expect(movement.prepare(props, page.id, doc, items, doc, true, false, camera)).toBe(true)
 
   for (const x of [12.1, 13.15, 14.37]) {

@@ -12,20 +12,22 @@ import { assertNativeZoomFrame, waitForNativeZoomFrame } from './lib/high-zoom-c
 const desktop = fileURLToPath(new URL('..', import.meta.url))
 const args = process.argv.slice(2)
 if (args.includes('--help')) {
-  console.log('node scripts/check-real-canvas-regression.mjs --fixture=/absolute/design.fig [--application=/absolute/desktop] [--output=/new/directory] [--layer=exact-root-name] [--material=exact-source-material-name] [--open-only] [--workspace-cycle-fixture=/absolute/second.fig] [--wfp-export]')
+  console.log('node scripts/check-real-canvas-regression.mjs --fixture=/absolute/design.fig [--application=/absolute/desktop] [--output=/new/directory] [--layer=exact-root-name] [--material=exact-source-material-name] [--measure-board-release] [--open-only] [--workspace-cycle-fixture=/absolute/second.fig] [--wfp-export]')
   process.exit(0)
 }
-for (const arg of args) assert.match(arg, /^(?:--open-only|--wfp-export|--(?:fixture|application|output|layer|material|workspace-cycle-fixture)=.+)$/)
+for (const arg of args) assert.match(arg, /^(?:--open-only|--measure-board-release|--wfp-export|--(?:fixture|application|output|layer|material|workspace-cycle-fixture)=.+)$/)
 const option = name => args.find(arg => arg.startsWith(`--${name}=`))?.slice(name.length + 3)
 const fixture = option('fixture'), application = option('application') ?? desktop
 const requestedOutput = option('output')
 const openOnly = args.includes('--open-only')
+const measureBoardRelease = args.includes('--measure-board-release')
 const secondFixture = option('workspace-cycle-fixture')
 const wfpExport = args.includes('--wfp-export')
 if (wfpExport) assert.ok(openOnly && !secondFixture && !option('material'), 'Run the WFP export with --open-only')
 assert.ok(fixture && path.isAbsolute(fixture) && /\.(fig|sketch)$/i.test(fixture), 'Supply a real, absolute .fig or .sketch file')
 assert.ok(path.isAbsolute(application) && (!requestedOutput || path.isAbsolute(requestedOutput)))
 assert.ok(!secondFixture || (openOnly && !option('material') && path.isAbsolute(secondFixture) && /\.fig$/i.test(secondFixture)))
+assert.ok(!measureBoardRelease || (!openOnly && option('layer')), 'Board release requires an editable root layer')
 const { _electron, expect } = createRequire(path.join(application, '../design-client/package.json'))('@playwright/test')
 const electron = createRequire(path.join(application, 'package.json'))('electron')
 const scratch = await createTestScratch('canvas-real-')
@@ -369,6 +371,31 @@ try {
       return midpoint(await geometry())
     }
     stage = 'move'
+    if (measureBoardRelease) {
+      const from = await movePoint()
+      const titleHit = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest('[data-frame-title]')?.getAttribute('data-frame-title'), from)
+      assert.equal(titleHit, target.id, 'Start the release measurement on the selected board title')
+      await page.mouse.move(from.x, from.y)
+      await page.mouse.down()
+      const started = performance.now()
+      for (let step = 1; step <= 120; step++) {
+        const t = step / 120, wave = Math.sin(2 * Math.PI * t)
+        const delay = started + 1000 * t - performance.now()
+        if (delay > 0) await pause(delay)
+        await page.mouse.move(from.x + 37 * t + 21 * wave, from.y + 27 * t + 12 * wave)
+      }
+      const released = performance.now()
+      await page.mouse.up()
+      previousFrame = await ready({ afterRevision: editFrame.revision })
+      const releaseToDetailMs = performance.now() - released
+      const committed = await node()
+      assert.notDeepEqual(committed.transform, original.transform)
+      await record('board-release', { ...previousFrame, releaseToDetailMs, gestureMs: released - started,
+        transform: committed.transform, pixelHash: await shot('board-release') })
+      await key('Meta+z')
+      await expect.poll(async () => (await node()).transform).toEqual(original.transform)
+      previousFrame = await ready({ afterRevision: previousFrame.revision })
+    }
     const move = async (name, before, delta) => {
       assert.deepEqual((await state()).selection, [target.id], 'The moving layer is not selected')
       const outlineCenter = midpoint(await geometry())
