@@ -4300,6 +4300,21 @@ impl Painter<'_> {
         crate::sketch_progressive_blur::clipped_backdrop_base(self.doc, self.doc.nodes.get(parent)?, node)
     }
 
+    fn clamp_sketch_backdrop_controls(&self, surface: &mut Surface) {
+        if self.doc.color_management.is_some() {
+            return;
+        }
+        for pixel in &mut surface.pixels {
+            let alpha = pixel.0[3].clamp(0., 1.);
+            pixel.0 = [
+                pixel.0[0].clamp(0., alpha),
+                pixel.0[1].clamp(0., alpha),
+                pixel.0[2].clamp(0., alpha),
+                alpha,
+            ];
+        }
+    }
+
     fn texture_bundle(
         &mut self,
         node: &Node,
@@ -4988,7 +5003,12 @@ impl Painter<'_> {
                         self.blur_filter(radius).apply(&background)?
                     };
                 }
-                if let Some(controls) = &fx.color_controls { controls.apply(&mut background, self.doc.color_management); }
+                if let Some(controls) = &fx.color_controls {
+                    controls.apply(&mut background, self.doc.color_management);
+                    if fx.sketch_backdrop || fx.sketch_ramp().is_some() {
+                        self.clamp_sketch_backdrop_controls(&mut background);
+                    }
+                }
                 if legacy_glass {
                     let geometry = self.resolve_effect_planes(masks.as_ref().expect("legacy glass coverage"))?;
                     background = effects::glass_unmasked(
@@ -6648,7 +6668,9 @@ impl Painter<'_> {
                     let mut value = crate::blend::over_mode(dst, src, blend);
                     // Replace the covered backdrop. Source-over would leave the
                     // original opaque pixels under the filtered transparent edge.
-                    let extra = (coverage.at(x, y) * opacity - src.0[3]).max(0.);
+                    let cov = coverage.at(x, y);
+                    let bg_cov = if self.compatible { cov } else { cov * cov };
+                    let extra = (bg_cov * opacity - src.0[3]).max(0.);
                     for c in 0..4 {
                         value.0[c] -= dst.0[c] * extra;
                         if dst.0[3] == 1. && let Some(base) = backdrop_base {
@@ -6762,46 +6784,100 @@ impl Painter<'_> {
         }) {
             let resolved_glass = fx.evaluated_glass();
             if fx.sketch_backdrop || fx.sketch_ramp().is_some() {
-                // Native Sketch clamps to its frame capture. Capture the
-                // same texel phase in the single-plane analytic painter.
-                let [x, y, w, h] = crate::coverage::backdrop_box(prepared.fill_bounds, self.extent);
-                let capture = Rect::new(0, 0, w as u32, h as u32);
-                let mut surface = self.allocate(capture)?;
-                let rotated = crate::sketch_progressive_blur::RotatedBackdrop::for_node(self.doc, n, fx, m);
+                let rotated = (!self.compatible)
+                    .then(|| crate::sketch_progressive_blur::RotatedBackdrop::for_node(self.doc, n, fx, m))
+                    .flatten();
                 let color_capture = (self.png_region
                     && self.profile == crate::fidelity::RasterProfile::Analytic
                     && self.doc.color_management.is_none())
                     .then(|| crate::sketch_progressive_blur::RotatedBackdrop::for_color_only(self.doc, n, fx, m))
                     .flatten();
-                for row in 0..capture.h {
-                    crate::render_cancellation::checkpoint()?;
-                    for column in 0..capture.w {
-                        let p = Point::new(x + f64::from(column) + 0.5, y + f64::from(row) + 0.5);
-                        surface.pixels[row as usize * capture.w as usize + column as usize] =
-                            if let Some(capture) = color_capture {
-                                capture.sample_color_only(p, target)
-                            } else {
-                                let at = rotated.map_or(p, |capture| capture.sample(p));
-                                target.sample_linear(at.x, at.y)
-                            };
+                if let (Some(rot), Some(gradient)) = (rotated, fx.sketch_ramp()) {
+                    // Native Sketch captures rotated progressive backdrops into
+                    // the rectangle's own local texel grid before Gaussian plate
+                    // filtering and bilinearly reconstructs them under the lens
+                    // clip (multiplying the backdrop coverage by the layer clip).
+                    let sigma = fx.sketch_backdrop_sigma(scale);
+                    let reach = crate::sketch_progressive_blur::plate_read_reach(gradient, sigma, true);
+                    let local_rect = rot
+                        .local_capture_rect(r, reach)
+                        .ok_or("Invalid rotated Sketch backdrop capture")?;
+                    let mut surface = self.allocate(local_rect)?;
+                    for row in 0..local_rect.h {
+                        crate::render_cancellation::checkpoint()?;
+                        let iy = local_rect.y + row as i32;
+                        for column in 0..local_rect.w {
+                            let ix = local_rect.x + column as i32;
+                            surface.pixels[row as usize * local_rect.w as usize + column as usize] =
+                                rot.sample_world(ix, iy, target);
+                        }
                     }
-                }
-                let mut filtered = if let Some(gradient) = fx.sketch_ramp() {
-                    progressive_backdrop = rotated.is_some() || color_capture.is_some();
-                    crate::sketch_progressive_blur::apply(surface, gradient, m, Point::new(x, y),
-                        fx.sketch_backdrop_sigma(scale), true, self.compatible, false)?
+                    progressive_backdrop = true;
+                    let mut filtered = crate::sketch_progressive_blur::apply(
+                        surface,
+                        gradient,
+                        rot.local_matrix(),
+                        Point::default(),
+                        sigma,
+                        true,
+                        self.compatible,
+                        false,
+                    )?;
+                    if let Some(controls) = &fx.color_controls {
+                        controls.apply(&mut filtered, self.doc.color_management);
+                        self.clamp_sketch_backdrop_controls(&mut filtered);
+                    }
+                    for py in r.y..r.bottom() {
+                        for px in r.x..r.right() {
+                            let c = fill.at(px, py);
+                            let p = Point::new(f64::from(px) + 0.5, f64::from(py) + 0.5);
+                            layer.pixels[r.index(px, py).expect("backdrop coverage")] =
+                                rot.sample_local(p, &filtered).opacity(c * c);
+                        }
+                    }
                 } else {
-                    effects::gaussian_backdrop(surface, fx.sketch_backdrop_sigma(scale), self.compatible)?
-                };
-                if let Some(controls) = &fx.color_controls {
-                    controls.apply(&mut filtered, self.doc.color_management);
-                }
-                for py in r.y..r.bottom() {
-                    for px in r.x..r.right() {
-                        let sx = (f64::from(px) + 0.5 - x).clamp(0.5, w - 0.5);
-                        let sy = (f64::from(py) + 0.5 - y).clamp(0.5, h - 0.5);
-                        layer.pixels[r.index(px, py).expect("backdrop coverage")] =
-                            filtered.sample_linear(sx, sy).opacity(fill.at(px, py));
+                    // Native Sketch clamps to its frame capture. Capture the
+                    // same texel phase in the single-plane analytic painter.
+                    let [x, y, w, h] = crate::coverage::backdrop_box(prepared.fill_bounds, self.extent);
+                    let capture = Rect::new(0, 0, w as u32, h as u32);
+                    let mut surface = self.allocate(capture)?;
+                    let compat_rotated = self.compatible
+                        .then(|| crate::sketch_progressive_blur::RotatedBackdrop::for_node(self.doc, n, fx, m))
+                        .flatten();
+                    for row in 0..capture.h {
+                        crate::render_cancellation::checkpoint()?;
+                        for column in 0..capture.w {
+                            let p = Point::new(x + f64::from(column) + 0.5, y + f64::from(row) + 0.5);
+                            surface.pixels[row as usize * capture.w as usize + column as usize] =
+                                if let Some(capture) = color_capture {
+                                    capture.sample_color_only(p, target)
+                                } else {
+                                    let at = compat_rotated.map_or(p, |capture| capture.sample(p));
+                                    target.sample_linear(at.x, at.y)
+                                };
+                        }
+                    }
+                    let mut filtered = if let Some(gradient) = fx.sketch_ramp() {
+                        progressive_backdrop = compat_rotated.is_some() || color_capture.is_some();
+                        crate::sketch_progressive_blur::apply(surface, gradient, m, Point::new(x, y),
+                            fx.sketch_backdrop_sigma(scale), true, self.compatible, false)?
+                    } else {
+                        effects::gaussian_backdrop(surface, fx.sketch_backdrop_sigma(scale), self.compatible)?
+                    };
+                    if let Some(controls) = &fx.color_controls {
+                        controls.apply(&mut filtered, self.doc.color_management);
+                        self.clamp_sketch_backdrop_controls(&mut filtered);
+                    }
+                    let square_coverage = !self.compatible && color_capture.is_some();
+                    for py in r.y..r.bottom() {
+                        for px in r.x..r.right() {
+                            let sx = (f64::from(px) + 0.5 - x).clamp(0.5, w - 0.5);
+                            let sy = (f64::from(py) + 0.5 - y).clamp(0.5, h - 0.5);
+                            let c = fill.at(px, py);
+                            let weight = if square_coverage { c * c } else { c };
+                            layer.pixels[r.index(px, py).expect("backdrop coverage")] =
+                                filtered.sample_linear(sx, sy).opacity(weight);
+                        }
                     }
                 }
                 // Foreground paint, children and their layout keep the usual path.

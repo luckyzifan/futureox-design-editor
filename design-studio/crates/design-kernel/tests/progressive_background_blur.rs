@@ -602,6 +602,184 @@ fn rotated_rounded_clipped_and_saturated_progressive_backdrop_preserve_bounds_an
     assert_eq!(render(&decoded), with_text);
 }
 
+#[test]
+fn sketch_rotated_progressive_backdrop_local_capture_double_clip_and_sdr_saturation_clamp() {
+    use futureox_design_kernel::export::{ExportBounds, RegionRequest};
+    use futureox_design_kernel::fidelity::RasterProfile;
+
+    // 1. Clipped board with solid #f59e0b fill + rotated progressive backdrop (saturation = 0.0, no lens fill):
+    //    - Interior must be desaturated gray.
+    //    - Top clipped board row (y = 0) crossed by the rotated lens must use desaturated base (not raw #f59e0b).
+    //    - Anti-aliased rotated interior edge must follow cov^2 replacement weight rather than linear cov.
+    let (sin, cos) = 22_f64.to_radians().sin_cos();
+    let flat_board = |with_lens: bool| {
+        let children = if with_lens { json!(["lens"]) } else { json!([]) };
+        json!({
+            "schemaVersion": 19,
+            "id": "d-rot-flat",
+            "name": "Rotated clipped progressive base",
+            "rasterProfile": "analytic",
+            "pages": [{"id": "p", "name": "Page", "children": ["board"], "background": "#ffffff"}],
+            "nodes": {
+                "board": {
+                    "id": "board",
+                    "kind": "frame",
+                    "width": 192,
+                    "height": 144,
+                    "clip": true,
+                    "fills": [{"kind": "solid", "color": "#f59e0b"}],
+                    "children": children
+                },
+                "lens": {
+                    "id": "lens",
+                    "kind": "rectangle",
+                    "width": 144,
+                    "height": 92,
+                    "transform": [cos, sin, -sin, cos, 41.37, -14.0],
+                    "fills": [],
+                    "effects": [{
+                        "kind": "background-blur",
+                        "radius": 14,
+                        "color": "#000000",
+                        "sketchBackdrop": true,
+                        "colorControls": {"brightness": 0., "contrast": 1., "saturation": 0.0, "hue": 0.},
+                        "gradientBlur": {
+                            "start": [0., 46.],
+                            "end": [144., 46.],
+                            "startCount": 0,
+                            "endCount": 1,
+                            "smooth": true,
+                            "sketch": {
+                                "shape": "linear",
+                                "ellipse": 0.,
+                                "stops": [{"offset": 0., "strength": 0.}, {"offset": 1., "strength": 1.}]
+                            }
+                        }
+                    }]
+                }
+            }
+        })
+    };
+
+    let render_png = |doc: &Value, bounds: ExportBounds, scale: f64| -> image::RgbaImage {
+        let mut engine = Engine::new();
+        engine.load_document(&doc.to_string()).unwrap();
+        let png = engine
+            .render_region_png(&RegionRequest {
+                page_id: "p".into(),
+                bounds,
+                scale,
+                node_ids: None,
+                raster_profile: Some(RasterProfile::Analytic),
+                color_output: None,
+            })
+            .unwrap();
+        image::load_from_memory(&png).unwrap().into_rgba8()
+    };
+
+    let full_flat = render_png(
+        &flat_board(true),
+        ExportBounds { x: 0., y: 0., width: 192., height: 144. },
+        1.,
+    );
+    // Deep inside the rotated lens at y = 0 (where the lens crosses above the clipped board edge),
+    // clipped_backdrop_base must supply the desaturated gray rather than raw amber (#f59e0b).
+    let top_clipped = full_flat.get_pixel(72, 0).0;
+    assert!(
+        (top_clipped[0] as i16 - top_clipped[2] as i16).abs() <= 2,
+        "clipped y=0 row inside rotated desaturated lens leaked unsaturated board fill: {top_clipped:?}"
+    );
+
+    // Sub-region export crop across the rotated progressive backdrop must match full export byte-for-byte.
+    let sub_crop = render_png(
+        &flat_board(true),
+        ExportBounds { x: 24., y: 12., width: 96., height: 72. },
+        2.,
+    );
+    let full_2x = render_png(
+        &flat_board(true),
+        ExportBounds { x: 0., y: 0., width: 192., height: 144. },
+        2.,
+    );
+    for cy in 0..144u32 {
+        for cx in 0..192u32 {
+            assert_eq!(
+                sub_crop.get_pixel(cx, cy),
+                full_2x.get_pixel(48 + cx, 24 + cy),
+                "2x cropped region export diverged from full rotated progressive backdrop at ({cx}, {cy})"
+            );
+        }
+    }
+
+    // 2. Super-saturated Sketch backdrop (saturation = 1.35) over amber #f59e0b with 6% white lens fill:
+    //    saturation = 1.35 drives blue negative before clamping; unmanaged SDR must clamp filtered RGB
+    //    to [0, alpha] BEFORE compositing the 6% white lens fill (~15/255 blue), never canceling it to 0.
+    let super_sat = json!({
+        "schemaVersion": 19,
+        "id": "d-b06-clamp",
+        "name": "Super-saturated SDR backdrop clamp",
+        "rasterProfile": "analytic",
+        "pages": [{"id": "p", "name": "Page", "children": ["board"], "background": "#ffffff"}],
+        "nodes": {
+            "board": {
+                "id": "board",
+                "kind": "frame",
+                "width": 96,
+                "height": 64,
+                "clip": true,
+                "fills": [{"kind": "solid", "color": "#f59e0b"}],
+                "children": ["lens"]
+            },
+            "lens": {
+                "id": "lens",
+                "kind": "rectangle",
+                "width": 64,
+                "height": 40,
+                "transform": [1., 0., 0., 1., 16., 12.],
+                "fills": [{"kind": "solid", "color": "#ffffff", "opacity": 0.06}],
+                "effects": [{
+                    "kind": "background-blur",
+                    "radius": 12,
+                    "color": "#000000",
+                    "sketchBackdrop": true,
+                    "colorControls": {"brightness": 0., "contrast": 1., "saturation": 1.35, "hue": 0.},
+                    "gradientBlur": {
+                        "start": [0., 20.],
+                        "end": [64., 20.],
+                        "startCount": 0,
+                        "endCount": 1,
+                        "smooth": true,
+                        "sketch": {
+                            "shape": "linear",
+                            "ellipse": 0.,
+                            "stops": [
+                                {"offset": 0., "strength": 0.},
+                                {"offset": 0.35, "strength": 0.8},
+                                {"offset": 0.7, "strength": 0.25},
+                                {"offset": 1., "strength": 1.}
+                            ]
+                        }
+                    }
+                }]
+            }
+        }
+    });
+    let super_img = render_png(
+        &super_sat,
+        ExportBounds { x: 0., y: 0., width: 96., height: 64. },
+        1.,
+    );
+    let center = super_img.get_pixel(48, 32).0;
+    assert!(
+        (14..=17).contains(&center[2]),
+        "unclamped negative blue canceled the 6% white foreground lens fill: got {center:?}"
+    );
+    assert!(
+        center[0] >= 244 && center[3] == 255,
+        "super-saturated red + white lens fill must clamp cleanly in [0, 255]: got {center:?}"
+    );
+}
+
 fn archived_lens(bytes: &[u8]) -> Value {
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
     let page = (0..zip.len())

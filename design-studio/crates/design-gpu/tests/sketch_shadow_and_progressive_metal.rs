@@ -566,3 +566,183 @@ async fn sketch_progressive_radial_plates_metal_optical_accuracy() {
         }
     }
 }
+
+#[tokio::test]
+#[cfg_attr(not(feature = "hardware-tests"), ignore = "requires actual GPU host")]
+async fn sketch_rotated_and_saturated_progressive_backdrop_metal_cpu_parity() {
+    let mut gpu = NativeGpu::new(Backends::PRIMARY).await.unwrap();
+
+    let backdrop_layers_for = |prefix: &str| -> Vec<Value> {
+        let mut layers = vec![
+            srect(&format!("{prefix}-bg-base"), 0., 0., 192., 144., 0., 0., 1., Some([0.96, 0.96, 0.98, 1.]), None, vec![], vec![]),
+            srect(&format!("{prefix}-bg-topbar"), 0., 0., 192., 16., 0., 0., 1., Some([0.05, 0.08, 0.14, 1.]), None, vec![], vec![]),
+        ];
+        let palette = [
+            [0.91, 0.16, 0.29, 1.],
+            [0.14, 0.39, 0.92, 1.],
+            [0.09, 0.64, 0.36, 1.],
+            [0.96, 0.62, 0.04, 1.],
+        ];
+        for i in 0..8 {
+            layers.push(srect(
+                &format!("{prefix}-stripe-{i}"),
+                (i * 24) as f64,
+                16.,
+                16.,
+                128.,
+                0.,
+                0.,
+                1.,
+                Some(palette[i % 4]),
+                None,
+                vec![],
+                vec![],
+            ));
+        }
+        layers
+    };
+
+    let lens = |id: &str, rot: f64, x: f64, y: f64, w: f64, h: f64, blur: Value, fill_alpha: f64| {
+        json!({
+            "_class": "rectangle",
+            "do_objectID": id,
+            "name": id,
+            "isVisible": true,
+            "rotation": rot,
+            "fixedRadius": 0.0,
+            "frame": {"_class": "rect", "x": x, "y": y, "width": w, "height": h},
+            "points": rpoints(0.),
+            "isClosed": true,
+            "booleanOperation": -1,
+            "style": {
+                "_class": "style",
+                "contextSettings": {"_class": "graphicsContextSettings", "blendMode": 0, "opacity": 1},
+                "fills": [{"_class": "fill", "isEnabled": true, "fillType": 0, "color": scolor(1., 1., 1., fill_alpha)}],
+                "blur": blur
+            }
+        })
+    };
+
+    let mut rot_lin = backdrop_layers_for("lin");
+    rot_lin.push(lens(
+        "lens-rot-lin",
+        22.0,
+        24.,
+        10.,
+        144.,
+        92.,
+        json!({
+            "_class": "blur", "isEnabled": true, "type": 3, "radius": 14.0, "saturation": 0.3, "isProgressive": true,
+            "gradient": {
+                "_class": "gradient", "gradientType": 0, "elipseLength": 0.0, "from": "{0, 0.5}", "to": "{1, 0.5}",
+                "stops": [
+                    {"_class": "gradientStop", "position": 0.0, "color": scolor(0., 0., 0., 0.)},
+                    {"_class": "gradientStop", "position": 0.45, "color": scolor(0., 0., 0., 0.35)},
+                    {"_class": "gradientStop", "position": 1.0, "color": scolor(0., 0., 0., 1.0)}
+                ]
+            }
+        }),
+        0.06,
+    ));
+
+    let mut rot_rad = backdrop_layers_for("rad");
+    rot_rad.push(lens(
+        "lens-rot-rad",
+        -17.0,
+        24.,
+        26.,
+        144.,
+        92.,
+        json!({
+            "_class": "blur", "isEnabled": true, "type": 3, "radius": 14.0, "saturation": 1.15, "isProgressive": true,
+            "gradient": {
+                "_class": "gradient", "gradientType": 1, "elipseLength": 0.65, "from": "{0.5, 0.5}", "to": "{0.88, 0.5}",
+                "stops": [
+                    {"_class": "gradientStop", "position": 0.0, "color": scolor(0., 0., 0., 0.)},
+                    {"_class": "gradientStop", "position": 0.4, "color": scolor(0., 0., 0., 0.9)},
+                    {"_class": "gradientStop", "position": 1.0, "color": scolor(0., 0., 0., 0.2)}
+                ]
+            }
+        }),
+        0.04,
+    ));
+
+    let mut sat_piecewise = backdrop_layers_for("sat");
+    sat_piecewise.push(lens(
+        "lens-sat-piecewise",
+        0.0,
+        16.,
+        16.,
+        160.,
+        112.,
+        json!({
+            "_class": "blur", "isEnabled": true, "type": 3, "radius": 16.0, "saturation": 1.35, "isProgressive": true,
+            "gradient": {
+                "_class": "gradient", "gradientType": 0, "elipseLength": 0.0, "from": "{0, 0.5}", "to": "{1, 0.5}",
+                "stops": [
+                    {"_class": "gradientStop", "position": 0.0, "color": scolor(0., 0., 0., 0.)},
+                    {"_class": "gradientStop", "position": 0.3, "color": scolor(0., 0., 0., 0.85)},
+                    {"_class": "gradientStop", "position": 0.65, "color": scolor(0., 0., 0., 0.2)},
+                    {"_class": "gradientStop", "position": 1.0, "color": scolor(0., 0., 0., 1.0)}
+                ]
+            }
+        }),
+        0.06,
+    ));
+
+    let archive = make_sketch(
+        0,
+        vec![
+            artboard("rot-linear-desat", 0., 192., 144., rot_lin),
+            artboard("rot-radial-sat", 240., 192., 144., rot_rad),
+            artboard("piecewise-supersat", 480., 192., 144., sat_piecewise),
+        ],
+    );
+    let report = import_sketch_report(&archive).expect("import rotated progressive");
+    let page_id = report.document.pages[0].id.clone();
+    let mut engine = Engine::new();
+    engine
+        .load_document(&serde_json::to_string(&report.document).unwrap())
+        .unwrap();
+
+    for (idx, name) in [
+        (0usize, "rot-linear-desat"),
+        (1usize, "rot-radial-sat"),
+        (2usize, "piecewise-supersat"),
+    ] {
+        for scale in [1.0, 2.0] {
+            let w = (192. * scale) as u32;
+            let h = (144. * scale) as u32;
+            let opts = RenderOptions {
+                page_id: page_id.clone(),
+                width: w,
+                height: h,
+                view: View {
+                    x: -(idx as f64) * 240. * scale,
+                    y: 0.,
+                    zoom: scale,
+                },
+                transparent: false,
+                grid: false,
+                pixel_preview: None,
+                animation: None,
+                raster_profile: RasterProfile::Analytic,
+                interactive_effects: false,
+                checkerboard: false,
+            };
+            let scene = engine.compile_gpu(&opts).unwrap();
+            let cpu = engine.render(&opts).unwrap();
+            let metal = gpu.render(&scene).unwrap();
+            let max_delta = cpu
+                .iter()
+                .zip(&metal.rgba)
+                .map(|(&a, &b)| a.abs_diff(b))
+                .max()
+                .unwrap_or(0);
+            assert!(
+                max_delta <= 1,
+                "{name} {scale}x CPU vs Metal max_delta={max_delta}"
+            );
+        }
+    }
+}

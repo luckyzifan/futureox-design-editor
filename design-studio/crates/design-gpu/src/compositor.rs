@@ -810,45 +810,112 @@ impl Compositor<'_, '_, '_> {
         };
         let fill = self.mask(&n.fill, 4)?;
         if let Some(fx) = futureox_design_kernel::scene::selected_backdrop(&n.effects) {
-            let mixed = if fx.sketch_backdrop || fx.gradient_blur.as_ref().is_some_and(|g| g.sketch.is_some()) {
-                let [x, y, w, h] = n.backdrop_box;
-                let capture = Rect::new(x as i32, y as i32, w as u32, h as u32);
-                let copy = self.frame.acquire(capture)?;
-                let mut u = parameters(capture, &[backdrop]);
-                u[0] = x as f32;
-                u[1] = y as f32;
-                if n.rotated_backdrop_bounds.is_some() {
-                    u[16] = 26.;
-                    Self::backdrop_capture_uniforms(n, true, &mut u);
-                }
-                self.frame.draw(copy, u, &[backdrop], false, None)?;
-                self.backdrop_blur(copy, n, fx, true, n.backdrop_box)?
-            } else if fx.kind == "background-blur" && fx.gradient_blur.as_ref().is_some_and(|gradient| gradient.sketch.is_none()) {
-                let copy = self.copy(backdrop, n.rect)?;
-                self.backdrop_blur(copy, n, fx, false, n.backdrop_box)?
-            } else {
-                let copy = self.copy(backdrop, n.rect)?;
-                let raw = self.blur(copy, fx.backdrop_radius() * n.matrix.max_scale(), false)?;
-                let mixed = self.gradient_blur(copy, raw, n, fx)?;
-                if mixed.id != raw.id && raw.id != copy.id {
-                    self.frame.release(&[raw]);
-                }
+            let sketch_backdrop = fx.sketch_backdrop
+                || fx.gradient_blur.as_ref().is_some_and(|g| g.sketch.is_some());
+            let clamp_sdr = sketch_backdrop && self.scene.color_management.is_none();
+            if let Some((bounds, ramp)) = n
+                .rotated_backdrop_bounds
+                .zip(fx.gradient_blur.as_ref().filter(|g| g.sketch.is_some()))
+                .filter(|_| fx.radius > 0.)
+            {
+                let sigma = fx.sketch_backdrop_sigma(n.matrix.max_scale());
+                let reach = futureox_design_kernel::sketch_progressive_blur::read_reach(ramp, sigma);
+                let capture = futureox_design_kernel::sketch_progressive_blur::rotated_local_capture_rect(
+                    n.matrix, n.inverse, n.size, n.rect, reach,
+                )
+                .ok_or("Invalid rotated Sketch backdrop capture")?;
+                let [a, b, c, d, tx, ty] = n.matrix.0;
+                let [sx, sy] = [a.hypot(b), c.hypot(d)];
+                let copy = self.frame.run(26., capture, &[backdrop], |u| {
+                    u[36..40].copy_from_slice(&bounds.map(|v| v as f32));
+                    u[40..42].copy_from_slice(&[sx as f32, sy as f32]);
+                    u[44..46].copy_from_slice(&[tx as f32, ty as f32]);
+                    u[48..52].copy_from_slice(&[a as f32, b as f32, c as f32, d as f32]);
+                    u[52..55].copy_from_slice(&[1., 1., 1.]);
+                })?;
+                let local_matrix = futureox_design_kernel::math::Transform([sx, 0., 0., sy, 0., 0.]);
+                let mixed = match self.sketch_blur_ramp_with_matrix(
+                    copy, n, local_matrix, fx, sigma, true, [0., 0.],
+                ) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        self.frame.release(&[copy]);
+                        return Err(e);
+                    }
+                };
                 if mixed.id != copy.id {
                     self.frame.release(&[copy]);
                 }
-                mixed
-            };
-            let blurred = self.color_controls(mixed, fx.color_controls.as_ref())?;
-            if mixed.id != blurred.id {
-                self.frame.release(&[mixed]);
-            }
-            let next = if fx.kind == "glass" {
-                self.glass(blurred, fill, n, fx, false, None)?
+                let blurred = match self.color_controls_clamped(mixed, fx.color_controls.as_ref(), clamp_sdr) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        self.frame.release(&[mixed]);
+                        return Err(e);
+                    }
+                };
+                if mixed.id != blurred.id {
+                    self.frame.release(&[mixed]);
+                }
+                let [ia, ib, ic, id, itx, ity] = n.inverse.0;
+                let (rx, ry) = (f64::from(n.rect.x), f64::from(n.rect.y));
+                let itx_rel = (ia * rx + ic * ry + itx) as f32;
+                let ity_rel = (ib * rx + id * ry + ity) as f32;
+                let next = match self.frame.run(26., n.rect, &[blurred, fill], |u| {
+                    u[36..40].copy_from_slice(&bounds.map(|v| v as f32));
+                    u[40..43].copy_from_slice(&[ia as f32, ic as f32, itx_rel]);
+                    u[44..47].copy_from_slice(&[ib as f32, id as f32, ity_rel]);
+                    u[48..50].copy_from_slice(&[sx as f32, sy as f32]);
+                    u[52..56].copy_from_slice(&[1., 1., 2., 1.]);
+                }) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        self.frame.release(&[blurred]);
+                        return Err(e);
+                    }
+                };
+                self.frame.release(&[blurred, layer]);
+                layer = next;
             } else {
-                self.compose(blurred, layer, "normal", 1., Some(fill))?
-            };
-            self.frame.release(&[blurred, layer]);
-            layer = next;
+                let mixed = if sketch_backdrop {
+                    let [x, y, w, h] = n.backdrop_box;
+                    let capture = Rect::new(x as i32, y as i32, w as u32, h as u32);
+                    let copy = self.frame.acquire(capture)?;
+                    let mut u = parameters(capture, &[backdrop]);
+                    u[0] = x as f32;
+                    u[1] = y as f32;
+                    if n.rotated_backdrop_bounds.is_some() {
+                        u[16] = 26.;
+                        Self::backdrop_capture_uniforms(n, true, &mut u);
+                    }
+                    self.frame.draw(copy, u, &[backdrop], false, None)?;
+                    self.backdrop_blur(copy, n, fx, true, n.backdrop_box)?
+                } else if fx.kind == "background-blur" && fx.gradient_blur.as_ref().is_some_and(|gradient| gradient.sketch.is_none()) {
+                    let copy = self.copy(backdrop, n.rect)?;
+                    self.backdrop_blur(copy, n, fx, false, n.backdrop_box)?
+                } else {
+                    let copy = self.copy(backdrop, n.rect)?;
+                    let raw = self.blur(copy, fx.backdrop_radius() * n.matrix.max_scale(), false)?;
+                    let mixed = self.gradient_blur(copy, raw, n, fx)?;
+                    if mixed.id != raw.id && raw.id != copy.id {
+                        self.frame.release(&[raw]);
+                    }
+                    if mixed.id != copy.id {
+                        self.frame.release(&[copy]);
+                    }
+                    mixed
+                };
+                let blurred = self.color_controls_clamped(mixed, fx.color_controls.as_ref(), clamp_sdr)?;
+                if mixed.id != blurred.id {
+                    self.frame.release(&[mixed]);
+                }
+                let next = if fx.kind == "glass" {
+                    self.glass(blurred, fill, n, fx, false, None)?
+                } else {
+                    self.compose(blurred, layer, "normal", 1., Some(fill))?
+                };
+                self.frame.release(&[blurred, layer]);
+                layer = next;
+            }
         }
         for p in &n.fills {
             if !p.visible {
@@ -1576,6 +1643,7 @@ impl Compositor<'_, '_, '_> {
         self.frame.run(25., dst.rect, &[src, dst, clip.unwrap_or(coverage), coverage], |u| {
             u[16..20].copy_from_slice(&[25., b, n.opacity as f32, f32::from(clip.is_some())]);
             if let Some(base) = n.sketch_backdrop_base { u[36..40].copy_from_slice(&base); }
+            u[40] = 1.;
             u[188..192].copy_from_slice(&[
                 coverage.rect.x as f32, coverage.rect.y as f32,
                 coverage.rect.w as f32, coverage.rect.h as f32,
@@ -2410,7 +2478,9 @@ impl Compositor<'_, '_, '_> {
                 // all subsequent pass parameters using the dedicated phase path.
                 if n.capture_replay.is_none() {
                     background = self.backdrop_blur(background, n, fx, cropped, b)?;
-                    let adjusted = self.color_controls(background, fx.color_controls.as_ref())?;
+                    let clamp_sdr = (fx.sketch_backdrop || fx.gradient_blur.as_ref().is_some_and(|g| g.sketch.is_some()))
+                        && self.scene.color_management.is_none();
+                    let adjusted = self.color_controls_clamped(background, fx.color_controls.as_ref(), clamp_sdr)?;
                     if adjusted.id != background.id { self.frame.release(&[background]); }
                     background = adjusted;
                 }
@@ -2826,6 +2896,13 @@ impl Compositor<'_, '_, '_> {
         &mut self, input: Surface, node: &GpuNode, effect: &Effect,
         sigma: f64, clamp_edges: bool, origin: [f64; 2],
     ) -> Result<Surface, String> {
+        self.sketch_blur_ramp_with_matrix(input, node, node.matrix, effect, sigma, clamp_edges, origin)
+    }
+
+    fn sketch_blur_ramp_with_matrix(
+        &mut self, input: Surface, node: &GpuNode, matrix: futureox_design_kernel::math::Transform,
+        effect: &Effect, sigma: f64, clamp_edges: bool, origin: [f64; 2],
+    ) -> Result<Surface, String> {
         if !(0. ..=512.).contains(&sigma) {
             return Err("Sketch progressive blur sigma must be in [0,512]".into());
         }
@@ -2833,11 +2910,11 @@ impl Compositor<'_, '_, '_> {
             return Ok(input);
         }
         let ramp = effect.gradient_blur.as_ref().ok_or("Missing Sketch blur ramp")?;
-        let field = futureox_design_kernel::sketch_progressive_blur::uniforms(ramp, node.matrix, input.rect.expand(1))?;
+        let field = futureox_design_kernel::sketch_progressive_blur::uniforms(ramp, matrix, input.rect.expand(1))?;
         let boxes = futureox_design_kernel::sketch_progressive_blur::scheduled_boxes(ramp, sigma);
-        let axis_aligned_backdrop = clamp_edges && node.matrix.0[1] == 0. && node.matrix.0[2] == 0.;
+        let axis_aligned_backdrop = clamp_edges && matrix.0[1] == 0. && matrix.0[2] == 0.;
         let preserves_sharp = axis_aligned_backdrop || !clamp_edges && node.sharp_linear_layer &&
-            futureox_design_kernel::sketch_progressive_blur::layer_edges_on_pixels(node.size, node.matrix);
+            futureox_design_kernel::sketch_progressive_blur::layer_edges_on_pixels(node.size, matrix);
         if let Some((levels, _)) =
             futureox_design_kernel::sketch_shadow_optics::gpu_radial_plate_schedule(
                 &field,
@@ -3209,9 +3286,20 @@ impl Compositor<'_, '_, '_> {
         Ok(out)
     }
     fn color_controls(&mut self, input: Surface, controls: Option<&futureox_design_kernel::color_controls::ColorControls>) -> Result<Surface, String> {
+        self.color_controls_clamped(input, controls, false)
+    }
+    fn color_controls_clamped(
+        &mut self,
+        input: Surface,
+        controls: Option<&futureox_design_kernel::color_controls::ColorControls>,
+        clamp_unmanaged: bool,
+    ) -> Result<Surface, String> {
         let Some(controls) = controls.filter(|c| !c.is_identity()) else { return Ok(input); };
         let settings = self.scene.color_management;
-        let matrix = controls.uniforms(settings.is_some(), settings.is_some_and(|color| color.uses_encoded_p3()));
+        let mut matrix = controls.uniforms(settings.is_some(), settings.is_some_and(|color| color.uses_encoded_p3()));
+        if clamp_unmanaged && settings.is_none() {
+            matrix[14] = 1.;
+        }
         self.frame.run(60., input.rect, &[input], |u| u[36..76].copy_from_slice(&matrix))
     }
     fn effects(
