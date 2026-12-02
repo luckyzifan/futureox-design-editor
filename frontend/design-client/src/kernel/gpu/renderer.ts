@@ -2700,6 +2700,58 @@ export class GpuRenderer {
     this.touch(surface.texture)
     return surface
   }
+  private admitImageBytes(uri: string, level: number, intoAtlas: boolean, adjust?: ImageAdjust): number {
+    if (!uri) return 0
+    this.requireImageResidencyCurrent()
+    const key = this.imageKey(uri, level, intoAtlas, adjust)
+    if (this.images.has(key)) return 0
+    if (!sourceBitmap(uri) && !EMBEDDED_RASTER_URI_PREFIX.test(uri)) return 0
+    let dims: [number, number]
+    try { dims = this.baseDims(uri) } catch { return 0 }
+    let [width, height] = dims
+    for (let step = 0; step < level && (width > 1 || height > 1); step++) {
+      width = (width + 1) >> 1
+      height = (height + 1) >> 1
+    }
+    const managed = !!(this.scene.floatCompositing || this.scene.colorManagement)
+    if (intoAtlas && width <= ATLAS_MAX_IMAGE && height <= ATLAS_MAX_IMAGE) {
+      const slotW = width + ATLAS_PAD * 2, slotH = height + ATLAS_PAD * 2
+      const fits = (page: AtlasPage) =>
+        (page.x + slotW <= ATLAS_SIDE && page.y + Math.max(page.rowHeight, slotH) <= ATLAS_SIDE) ||
+        (slotW <= ATLAS_SIDE && page.y + page.rowHeight + slotH <= ATLAS_SIDE)
+      if ([...this.atlasPages].reverse().some(fits)) return 0
+      return ATLAS_SIDE * ATLAS_SIDE * (managed ? 16 : 4)
+    }
+    return width * height * (managed ? 16 : 4)
+  }
+  /** Admit a cold image upload across a real GPU checkpoint when earlier
+   * unpinned uploads in the same frame hold the working ledger near budget.
+   * Keeps the exact 256 MiB ceiling and throws the unchanged budget error
+   * whenever pinned sources or a single asset exceed the hard limit. */
+  private admitImageFor(uri: string, level = 0, intoAtlas = false, adjust?: ImageAdjust,
+    inputs: Surface[] = []): Surface | Promise<Surface> {
+    if (!this.driver.checkpoint) return this.imageFor(uri, level, intoAtlas, adjust)
+    const required = this.admitImageBytes(uri, level, intoAtlas, adjust)
+    if (!required || !Number.isSafeInteger(required) || this.workingBytes + required <= this.frameBudget)
+      return this.imageFor(uri, level, intoAtlas, adjust)
+    const retained = inputs.filter((input, index) => this.busy.has(input.texture) && !this.materialFields.has(input.texture) &&
+      inputs.findIndex(candidate => candidate.texture === input.texture) === index).map(input => this.retain(input))
+    const pinned = new Set(inputs.map(input => input.texture))
+    for (const texture of pinned) this.admissionPins.set(texture, (this.admissionPins.get(texture) || 0) + 1)
+    return (async () => {
+      try {
+        await this.reclaimScratch(required)
+        this.checkFrameCurrent()
+        return this.imageFor(uri, level, intoAtlas, adjust)
+      } finally {
+        this.release(...retained)
+        for (const texture of pinned) {
+          const count = (this.admissionPins.get(texture) || 1) - 1
+          if (count) this.admissionPins.set(texture, count); else this.admissionPins.delete(texture)
+        }
+      }
+    })()
+  }
   private sourceSrgbImage(p:GpuPaint,level:number):Surface|undefined{
     if(import.meta.env.VITE_DESIGN_SOURCE_SRGB8==='0'||(!this.scene.sourceImageDisplay&&!sourceBitmap(p.image))||level!==0||this.imageAtlas||
         !this.driver.managed||this.driver.hdr||this.driver.displayMath||this.scene.colorManagement?.documentSpace!=='srgb'||
@@ -2770,18 +2822,23 @@ export class GpuRenderer {
     return {image,field}
   }
   private sourceImagePaint(n:GpuNode,p:GpuPaint){
-    if(!this.scene.sourceDetailTile||!this.driver.managed||this.driver.hdr||this.driver.displayMath||
+    if(!this.driver.managed||this.driver.hdr||this.driver.displayMath||
         !p.image||!this.managedImageLoader||!this.driver.uploadParameters||!this.driver.uploadLinear||
         !this.scene.coherentSamples||this.scene.compactImageFields===false||this.filterImageFields||this.imageAtlas||
         this.sampleIndex===undefined||this.sampleIndex>3||this.imageLevel(n,p)!==0)return
     const uri=p.image,fullKey=this.imageKey(uri,0,false,p.adjust)
     if(this.images.has(fullKey)&&this.bytes<this.frameBudget/2)return
     const dims=this.baseDims(uri),source=n.previewSource||n,b=source.rect
-    if(dims[0]*dims[1]<1024*1024||b.w!==n.rect.w||b.h!==n.rect.h||b.w>8192||b.h>8192)return
+    const limit=this.driver.sourceImageLimit||16384
+    const oversize=dims[0]*dims[1]*16>this.frameBudget||dims[0]>limit||dims[1]>limit
+    if(!this.scene.sourceDetailTile&&!oversize)return
+    if((dims[0]*dims[1]<1024*1024&&!oversize)||b.w!==n.rect.w||b.h!==n.rect.h||b.w>8192||b.h>8192)return
+    const sketchBitmap=p.sketchBitmapSampling===true&&!this.imageMips&&!p.adjust
+    const motionAxis=sketchBitmap?n.sketchMotionPhaseAxis:undefined
     const paint=JSON.stringify({kind:'image',color:p.color,fit:p.fit,transform:p.transform,tile:p.tile})
     const axes=image_sampling_axes_placed(JSON.stringify(b),new Float64Array(source.matrix),new Float64Array(n.size),
-      new Uint32Array(dims),paint,this.sampleIndex,0,new Int32Array([0,0]))
-    const window=sourceImageWindow(axes,b,dims[0],dims[1])
+      new Uint32Array(dims),paint,this.sampleIndex,0,new Int32Array([0,0]),sketchBitmap,motionAxis)
+    const window=sourceImageWindow(axes,b,dims[0],dims[1],256,oversize?Math.min(4_194_304,Math.floor(this.frameBudget/32)):524288,oversize?limit:undefined)
     if(!window)return
     this.requireImageResidencyCurrent()
     const {x,y,w,h}=window,local=[imageAdjustActive(p.adjust)?imageAdjustTag(p.adjust):'',x,y,w,h].join('/')
@@ -3404,13 +3461,42 @@ export class GpuRenderer {
         !samplingFieldOverGuard(n.rect) ||
         source.rect.w !== n.rect.w || source.rect.h !== n.rect.h || !exactBlendLattice([n.rect, source.rect]))
       return this.paint(n, p, mask, undefined, true)
-    const raw=this.sourceSrgbImage(p,this.imageLevel(n,p)),window=raw?undefined:this.sourceImagePaint(n,p)
+    const level = this.imageLevel(n, p)
+    const raw = this.sourceSrgbImage(p, level)
+    let window: ReturnType<GpuRenderer['sourceImagePaint']>
+    if (!raw) {
+      try { window = this.sourceImagePaint(n, p) }
+      catch (error) {
+        if (!(error instanceof Error && error.message === 'GPU 浮点图片内存预算超限' && this.driver.checkpoint && this.hasEvictableImage()))
+          throw error
+        const retained = this.busy.has(mask.texture) && !this.materialFields.has(mask.texture) ? [this.retain(mask)] : []
+        this.admissionPins.set(mask.texture, (this.admissionPins.get(mask.texture) || 0) + 1)
+        return this.reclaimScratch(Math.min(this.frameBudget, 64 * 1024 * 1024)).then(() => {
+          this.checkFrameCurrent()
+          const retried = this.sourceImagePaint(n, p)
+          if (retried) return this.paint(n, p, mask, retried.image, true, retried.field)
+          const sample = this.sampleIndex ?? 4
+          if (this.imageGrids.get(p)?.has(sample)) return this.paint(n, p, mask, undefined, true)
+          const loaded = this.imageFor(p.image || '', level, false, p.adjust)
+          if (this.prepareLargeImageAxes(n, p, loaded, level)) return this.paint(n, p, mask, undefined, true)
+          return this.paintImageFieldRegions(n, p, mask, loaded, level)
+        }).finally(() => {
+          this.release(...retained)
+          const count = (this.admissionPins.get(mask.texture) || 1) - 1
+          if (count) this.admissionPins.set(mask.texture, count); else this.admissionPins.delete(mask.texture)
+        })
+      }
+    }
     if(window)return this.paint(n,p,mask,window.image,true,window.field)
     const sample = this.sampleIndex ?? 4
     if (this.imageGrids.get(p)?.has(sample)) return this.paint(n, p, mask, undefined, true)
-    const level = this.imageLevel(n, p), image = raw||this.imageFor(p.image || '', level, false, p.adjust)
-    if (this.prepareLargeImageAxes(n, p, image, level)) return this.paint(n, p, mask, undefined, true)
-    return this.paintImageFieldRegions(n, p, mask, image, level)
+    const finishBounded = (image: Surface) => {
+      if (this.prepareLargeImageAxes(n, p, image, level)) return this.paint(n, p, mask, undefined, true)
+      return this.paintImageFieldRegions(n, p, mask, image, level)
+    }
+    if (raw) return finishBounded(raw)
+    const admitted = this.admitImageFor(p.image || '', level, false, p.adjust, [mask])
+    return admitted instanceof Promise ? admitted.then(finishBounded) : finishBounded(admitted)
   }
   private async paintWithCooperativeGradient(n:GpuNode,p:GpuPaint,mask:Surface):Promise<Surface> {
     const sample=this.sampleIndex??4,source=n.previewSource||n
@@ -3608,63 +3694,94 @@ export class GpuRenderer {
       // cap. The bands keep the original paint domain and sample coordinates.
       return this.paintSourceGradientBands(n,p,mask)
     }
-    let image: Surface | undefined
     let imageLevel = 0
     let imageOrigin: [number, number] = [0, 0]
     let windowedImage = false
+    const completePaint = (image: Surface | undefined): Surface | Promise<Surface> => {
+      if (p.kind === 'image' && intoAtlas)
+        imageOrigin = this.imageOrigins.get(this.imageKey(p.image || '', imageLevel, true, p.adjust)) ?? [0, 0]
+      const inputs = image
+        ? this.driver.managed || (this.scene.coherentSamples && this.sampleIndex !== undefined)
+          ? [mask, image, mask, parameterField||this.imageGrid(n, p, image, imageLevel, imageOrigin, undefined, 3)]
+          : [mask, image]
+        : this.driver.managed &&
+            ['linear', 'radial', 'angular', 'diamond'].includes(p.kind)
+          ? [mask, mask, mask, parameterField||(this.fixedUnitGradient(n,p)?mask:this.gradientGrid(n,p))]
+          : [mask]
+      if (p.stops.length > 32 && ['linear', 'radial', 'angular', 'diamond'].includes(p.kind)) {
+        inputs[1] = this.gradientStopTable(p)
+      }
+      const render = () => {
+        const out = this.run(2, n.rect, inputs, (u) => {
+          this.configurePaint(u, n, p)
+          if (windowedImage || imageOrigin[0] !== 0 || imageOrigin[1] !== 0) u[186] = 1
+          if (p.kind === 'image' && inputs[3])
+            u.set([inputs[3].rect.x, inputs[3].rect.y], 204)
+          if(parameterField && p.kind!=='image')u.set([1,parameterField.rect.x-n.rect.x,parameterField.rect.y-n.rect.y,0],188)
+          if(this.fixedUnitGradient(n,p))u[191]=10;else if(inputs[3])this.configureGradientPhase(u,inputs[3])
+        })
+        if (!material && image && this.imageZeroOverSource(n, p, mask, image))
+          // Native managed coordinates clamp valid addresses to texel centres;
+          // invalid addresses produce +0. Private range/binary coverage proofs
+          // keep this source-over identity exact, including after admission.
+          out.imageZeroOverIdentity = true
+        return out
+      }
+      if (admit) {
+        // Capture the actual prepared inputs. Re-entering paint after a fence
+        // could rebuild an uncached coordinate field or replace its source.
+        const pending = this.admitSurface(n.rect, 1, false, false, inputs, render)
+        if (pending) return pending
+      }
+      return render()
+    }
+    let intoAtlas = false
     if (p.kind === 'image') {
       const uri = p.image || ''
       // Atlas slots exist only where the address field drives sampling; the
       // inline-coordinate branches keep standalone textures.
       const gridPath =
-        this.driver.managed || (this.scene.coherentSamples && this.sampleIndex !== undefined)
-      const intoAtlas = this.imageAtlas && gridPath
+        !!(this.driver.managed || (this.scene.coherentSamples && this.sampleIndex !== undefined))
+      intoAtlas = this.imageAtlas && gridPath
       // Source fidelity and grid coordinates use the same geometric level.
       // Memory pressure must never silently substitute a coarser image.
       imageLevel = this.imageLevel(n, p)
       const external=material?undefined:this.sourceBitmapGrid(n,p)
-      const raw=material||external?.image||this.sourceSrgbImage(p,imageLevel),window=raw?undefined:this.sourceImagePaint(n,p)
+      const raw=material||external?.image||this.sourceSrgbImage(p,imageLevel)
+      let window: ReturnType<GpuRenderer['sourceImagePaint']>
+      if (!raw) {
+        try { window = this.sourceImagePaint(n, p) }
+        catch (error) {
+          if (!(admit && error instanceof Error && error.message === 'GPU 浮点图片内存预算超限' && this.driver.checkpoint && this.hasEvictableImage()))
+            throw error
+          const retained = this.busy.has(mask.texture) && !this.materialFields.has(mask.texture) ? [this.retain(mask)] : []
+          this.admissionPins.set(mask.texture, (this.admissionPins.get(mask.texture) || 0) + 1)
+          return this.reclaimScratch(Math.min(this.frameBudget, 64 * 1024 * 1024)).then(() => {
+            this.checkFrameCurrent()
+            const retried = this.sourceImagePaint(n, p)
+            windowedImage = !!(material || external || retried)
+            if (external) parameterField = external.field
+            if (retried) parameterField = retried.field
+            return completePaint(retried?.image ?? this.imageFor(uri, imageLevel, intoAtlas, p.adjust))
+          }).finally(() => {
+            this.release(...retained)
+            const count = (this.admissionPins.get(mask.texture) || 1) - 1
+            if (count) this.admissionPins.set(mask.texture, count); else this.admissionPins.delete(mask.texture)
+          })
+        }
+      }
       windowedImage = !!(material || external || window)
       if(external)parameterField=external.field
-      image = raw || window?.image || this.imageFor(uri, imageLevel, intoAtlas, p.adjust)
       if(window)parameterField=window.field
-      if (intoAtlas)
-        imageOrigin = this.imageOrigins.get(this.imageKey(uri, imageLevel, true, p.adjust)) ?? [0, 0]
+      const immediate = raw || window?.image
+      if (immediate) return completePaint(immediate)
+      if (admit) {
+        const admitted = this.admitImageFor(uri, imageLevel, intoAtlas, p.adjust, [mask])
+        return admitted instanceof Promise ? admitted.then(completePaint) : completePaint(admitted)
+      }
+      return completePaint(this.imageFor(uri, imageLevel, intoAtlas, p.adjust))
     }
-    const inputs = image
-      ? this.driver.managed || (this.scene.coherentSamples && this.sampleIndex !== undefined)
-        ? [mask, image, mask, parameterField||this.imageGrid(n, p, image, imageLevel, imageOrigin, undefined, 3)]
-        : [mask, image]
-      : this.driver.managed &&
-          ['linear', 'radial', 'angular', 'diamond'].includes(p.kind)
-        ? [mask, mask, mask, parameterField||(this.fixedUnitGradient(n,p)?mask:this.gradientGrid(n,p))]
-        : [mask]
-    if (p.stops.length > 32 && ['linear', 'radial', 'angular', 'diamond'].includes(p.kind)) {
-      inputs[1] = this.gradientStopTable(p)
-    }
-    const render = () => {
-      const out = this.run(2, n.rect, inputs, (u) => {
-        this.configurePaint(u, n, p)
-        if (windowedImage || imageOrigin[0] !== 0 || imageOrigin[1] !== 0) u[186] = 1
-        if (p.kind === 'image' && inputs[3])
-          u.set([inputs[3].rect.x, inputs[3].rect.y], 204)
-        if(parameterField && p.kind!=='image')u.set([1,parameterField.rect.x-n.rect.x,parameterField.rect.y-n.rect.y,0],188)
-        if(this.fixedUnitGradient(n,p))u[191]=10;else if(inputs[3])this.configureGradientPhase(u,inputs[3])
-      })
-      if (!material && image && this.imageZeroOverSource(n, p, mask, image))
-        // Native managed coordinates clamp valid addresses to texel centres;
-        // invalid addresses produce +0. Private range/binary coverage proofs
-        // keep this source-over identity exact, including after admission.
-        out.imageZeroOverIdentity = true
-      return out
-    }
-    if (admit) {
-      // Capture the actual prepared inputs. Re-entering paint after a fence
-      // could rebuild an uncached coordinate field or replace its source.
-      const pending = this.admitSurface(n.rect, 1, false, false, inputs, render)
-      if (pending) return pending
-    }
-    return render()
+    return completePaint(undefined)
   }
   private imageZeroOverSource(n: GpuNode, p: GpuPaint, mask: Surface, image: Surface) {
     const range = this.driver.imageTableRange?.(image.texture)
@@ -4573,7 +4690,7 @@ export class GpuRenderer {
     const imageTablePressure = pressure && retiredImageTableBytes > 0
     const retiredImageAssetBytes = this.retiredImageAssets.bytes
     const imageAssetPressure = pressure && retiredImageAssetBytes > 0
-    if ((!imageTablePressure && !imageAssetPressure && this.bytes < this.frameBudget * .25) || !this.driver.checkpoint) return
+    if ((!imageTablePressure && !imageAssetPressure && !(pressure && this.hasEvictableImage()) && this.bytes < this.frameBudget * .25) || !this.driver.checkpoint) return
     // Routine maintenance runs between isolated leaves. Keep the single
     // transparent texel charged so the next leaf can sample it without
     // recycling and clearing it again. Admission and watermark trim can
@@ -4915,7 +5032,14 @@ export class GpuRenderer {
     let fieldRegions = 0, fieldBytes = 0, maxFieldBytes = 0, maxFieldWidth = 0, maxFieldHeight = 0, fieldStarted = false, fieldSucceeded = false
     try {
       this.activeNode = node.id; this.sampleIndex = 0
-      const mask = ((pendingSurfaceAdmission = this.nodeMask(node, true), pendingSurfaceAdmission instanceof Promise ? await pendingSurfaceAdmission : pendingSurfaceAdmission)), level = this.imageLevel(node, paint), image = this.imageFor(paint.image!, level, false, paint.adjust)
+      const level = this.imageLevel(node, paint)
+      if (level === 0 && paint.image) {
+        const dims = this.baseDims(paint.image), limit = this.driver.sourceImageLimit || 16384
+        if (dims[0] * dims[1] * 16 > this.frameBudget || dims[0] > limit || dims[1] > limit) return
+      }
+      const mask = ((pendingSurfaceAdmission = this.nodeMask(node, true), pendingSurfaceAdmission instanceof Promise ? await pendingSurfaceAdmission : pendingSurfaceAdmission)),
+        admittedImage = this.admitImageFor(paint.image!, level, false, paint.adjust, [...targets, mask]),
+        image = admittedImage instanceof Promise ? await admittedImage : admittedImage
       if (!this.imageZeroOverSource(node, paint, mask, image)) return
       // A completed admission may evict ordinary image assets; this source is
       // still needed by later bands and all four original sampling phases.
