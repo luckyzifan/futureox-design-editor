@@ -8,6 +8,8 @@ const rasterProfile = process.argv.find(arg => arg.startsWith('--raster-profile=
 if (rasterProfile !== 'figma' && rasterProfile !== 'figmaSoftware' && rasterProfile !== 'figmaBrowser') {
   throw Error('Expected --raster-profile=figma, figmaBrowser or figmaSoftware')
 }
+// The browser PNG profile is implemented by the CPU exporter.
+const backends: ('cpu' | 'webgpu' | 'webgl2')[] = rasterProfile === 'figmaBrowser' ? ['cpu'] : ['cpu', 'webgpu', 'webgl2']
 const references = resolve(process.env.DESIGN_FIGMA_REFERENCES)
 const casesFile = join(references, 'cases.json')
 const cases = JSON.parse(await readFile(casesFile, 'utf8'))
@@ -30,9 +32,9 @@ print(json.dumps(result))
 const expected: string[] = JSON.parse(decoded.stdout)
 
 await runProof('forma-figma-software', [casesFile, ...cases.map(c => join(references, c.reference))], async proof => {
-  if (proof.prepareOnly) return { cases: cases.length, profiles: [rasterProfile] }
+  if (proof.prepareOnly) return { cases: cases.length, profiles: [rasterProfile], backends }
   const rows = await proof.browser(async page => {
-    return page.evaluate(async ({ cases, expected, rasterProfile }) => {
+    return page.evaluate(async ({ cases, expected, rasterProfile, backends }) => {
       const { KernelClient } = await import('/src/kernel/client.ts')
       const { initializeKernelModule } = await import('/src/kernel/module.ts')
       const { GraphApi } = await import('/src/generated/design-kernel/design_kernel.js')
@@ -52,7 +54,7 @@ await runProof('forma-figma-software', [casesFile, ...cases.map(c => join(refere
             graph.free()
           }
           let cpu: Uint8Array | undefined
-          for (const backend of ['cpu', 'webgpu', 'webgl2'] as const) {
+          for (const backend of backends) {
             const result = await client.render(
               { ...document, rasterProfile },
               { ...c.options, rasterProfile }, false, backend, true,
@@ -79,7 +81,7 @@ await runProof('forma-figma-software', [casesFile, ...cases.map(c => join(refere
         }
       } finally { client.dispose() }
       return records
-    }, { cases, expected, rasterProfile })
+    }, { cases, expected, rasterProfile, backends })
   })
   const records = []
   for (let i = 0; i < rows.length; i++) {
@@ -91,5 +93,5 @@ await runProof('forma-figma-software', [casesFile, ...cases.map(c => join(refere
   await proof.write('comparisons.json', records)
   const failures = records.filter(r => r.differentPixels || r.cpuDifferentPixels)
   if (failures.length) throw Error(`${failures.length}/${records.length} strict reference comparisons failed; see comparisons.json`)
-  return { cases: cases.length, rasterProfile, backends: ['cpu', 'webgpu', 'webgl2'], comparisons: records.length, differentPixels: 0 }
+  return { cases: cases.length, rasterProfile, backends, comparisons: records.length, differentPixels: 0 }
 })
