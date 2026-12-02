@@ -333,11 +333,14 @@ try {
     const node = async () => (await state()).node
     const original = await node()
     let previousFrame = editFrame
+    let pointerReleasedAt
     const settleEdit = async (name, before, changed) => {
       await expect.poll(async () => changed(await node(), before), { timeout: 30000 }).toBe(true)
       const after = await node()
       previousFrame = await ready({ afterRevision: previousFrame.revision })
-      await record(name, { ...previousFrame, geometry: { transform: after.transform, width: after.width, height: after.height },
+      const releaseToDetailMs = pointerReleasedAt === undefined ? undefined : performance.now() - pointerReleasedAt
+      pointerReleasedAt = undefined
+      await record(name, { ...previousFrame, releaseToDetailMs, geometry: { transform: after.transform, width: after.width, height: after.height },
         pixelHash: await shot(name) })
       return after
     }
@@ -350,6 +353,7 @@ try {
         heldHash = await shot(`${heldName}-held`)
       }
       await page.mouse.move(to.x, to.y, { steps: 12 })
+      pointerReleasedAt = performance.now()
       await page.mouse.up()
       return heldHash
     }
