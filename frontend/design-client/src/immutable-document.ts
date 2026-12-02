@@ -5,16 +5,13 @@ import type { DesignDocument, Matrix } from './model'
 const immutable = new WeakSet<object>()
 const unsupported = Symbol('unsupported publication value')
 
-function dataKeys(value: object): string[] {
+const SLICE_BUDGET_MS = 12
+const SLICE_CHECK_MASK = 511
+
+function assertSupportedObject(value: object) {
   const prototype = Object.getPrototypeOf(value)
   if ((prototype !== Object.prototype && prototype !== Array.prototype && prototype !== null) ||
-      Object.getOwnPropertySymbols(value).length) throw unsupported
-  const keys = Object.keys(value)
-  if (Object.getOwnPropertyNames(value).length !== keys.length + (Array.isArray(value) ? 1 : 0)) throw unsupported
-  for (const key of keys) {
-    if (!('value' in Object.getOwnPropertyDescriptor(value, key)!)) throw unsupported
-  }
-  return keys
+      Object.getOwnPropertySymbols(value).length !== 0) throw unsupported
 }
 
 export function immutableDocument(value: object) {
@@ -30,17 +27,46 @@ export function captureImmutable<T>(value: T): T | undefined {
     if (depth > 256) throw unsupported
     const existing = copies.get(input)
     if (existing) return existing
-    const target = Array.isArray(input) ? new Array(input.length) : Object.create(Object.getPrototypeOf(input))
+    if (Array.isArray(input)) {
+      assertSupportedObject(input)
+      const len = input.length
+      if (Object.getOwnPropertyNames(input).length !== len + 1) throw unsupported
+      const target = new Array(len)
+      copies.set(input, target)
+      for (let i = 0; i < len; i++) {
+        const desc = Object.getOwnPropertyDescriptor(input, i)
+        if (!desc || !desc.enumerable || !('value' in desc)) throw unsupported
+        Object.defineProperty(target, i, {
+          value: copy(desc.value, depth + 1),
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        })
+      }
+      Object.freeze(target)
+      immutable.add(target)
+      return target
+    }
+    const target = Object.create(Object.getPrototypeOf(input))
     copies.set(input, target)
-    for (const key of dataKeys(input)) {
-      Object.defineProperty(target, key, {value:copy((input as Record<string,unknown>)[key],depth+1),
-        enumerable:true,writable:true,configurable:true})
+    assertSupportedObject(input)
+    const keys = Object.getOwnPropertyNames(input)
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i]
+      const desc = Object.getOwnPropertyDescriptor(input, key)
+      if (!desc || !desc.enumerable || !('value' in desc)) throw unsupported
+      Object.defineProperty(target, key, {
+        value: copy(desc.value, depth + 1),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      })
     }
     Object.freeze(target)
     immutable.add(target)
     return target
   }
-  try { return copy(value,0) as T }
+  try { return copy(value, 0) as T }
   catch (error) { if (error !== unsupported) throw error }
 }
 
@@ -65,22 +91,40 @@ export function captureImmutableTransforms(before: DesignDocument,
   return after
 }
 
-function prepareFreeze(value: object) {
+function prepareFreeze(value: object, sliceBudgetMs = SLICE_BUDGET_MS) {
   const pending = [value], ordered: object[] = [], seen = new WeakSet<object>()
+  const bounded = Number.isFinite(sliceBudgetMs)
   let scan = true
   return (): boolean => {
-    const deadline = performance.now() + 4
-    do {
+    const deadline = bounded ? performance.now() + sliceBudgetMs : Infinity
+    let ticks = 0
+    for (;;) {
       if (scan) {
         const next = pending.pop()
         if (!next) { scan = false; continue }
         if (immutable.has(next) || seen.has(next)) continue
         seen.add(next)
         ordered.push(next)
-        for (const key of dataKeys(next)) {
-          const child = (next as Record<string, unknown>)[key]
-          if (typeof child === 'function' || typeof child === 'symbol') throw unsupported
-          if (child && typeof child === 'object') pending.push(child)
+        assertSupportedObject(next)
+        if (Array.isArray(next)) {
+          const len = next.length
+          if (Object.getOwnPropertyNames(next).length !== len + 1) throw unsupported
+          for (let i = 0; i < len; i++) {
+            const desc = Object.getOwnPropertyDescriptor(next, i)
+            if (!desc || !desc.enumerable || !('value' in desc)) throw unsupported
+            const child = desc.value
+            if (typeof child === 'function' || typeof child === 'symbol') throw unsupported
+            if (child && typeof child === 'object') pending.push(child)
+          }
+        } else {
+          const keys = Object.getOwnPropertyNames(next)
+          for (let i = 0; i < keys.length; i++) {
+            const desc = Object.getOwnPropertyDescriptor(next, keys[i])
+            if (!desc || !desc.enumerable || !('value' in desc)) throw unsupported
+            const child = desc.value
+            if (typeof child === 'function' || typeof child === 'symbol') throw unsupported
+            if (child && typeof child === 'object') pending.push(child)
+          }
         }
       } else {
         const next = ordered.pop()
@@ -88,14 +132,14 @@ function prepareFreeze(value: object) {
         Object.freeze(next)
         immutable.add(next)
       }
-    } while (performance.now() < deadline)
-    return false
+      if (bounded && (++ticks & SLICE_CHECK_MASK) === 0 && performance.now() >= deadline) return false
+    }
   }
 }
 
 export function freezeOwnedDocument(value: object) {
   try {
-    const step = prepareFreeze(value)
+    const step = prepareFreeze(value, Infinity)
     while (!step()) { /* synchronous private ownership transfer */ }
     return true
   } catch (error) { if (error === unsupported) return false; throw error }
@@ -103,11 +147,32 @@ export function freezeOwnedDocument(value: object) {
 
 export async function freezeOwnedDocumentInTasks(value: object, current: () => boolean) {
   try {
-    const step = prepareFreeze(value)
-    for (;;) {
-      if (!current()) throw new DOMException('文档准备已过期','AbortError')
-      if (step()) return true
-      await new Promise<void>(resolve => setTimeout(resolve,0))
+    const step = prepareFreeze(value, SLICE_BUDGET_MS)
+    if (!current()) throw new DOMException('文档准备已过期', 'AbortError')
+    if (step()) return true
+    const channel = typeof MessageChannel === 'function' ? new MessageChannel() : undefined
+    try {
+      for (;;) {
+        await new Promise<void>(resolve => {
+          if (channel) {
+            channel.port1.onmessage = () => {
+              channel.port1.onmessage = null
+              resolve()
+            }
+            channel.port2.postMessage(null)
+          } else {
+            setTimeout(resolve, 0)
+          }
+        })
+        if (!current()) throw new DOMException('文档准备已过期', 'AbortError')
+        if (step()) return true
+      }
+    } finally {
+      if (channel) {
+        channel.port1.onmessage = null
+        channel.port1.close()
+        channel.port2.close()
+      }
     }
   } catch (error) { if (error === unsupported) return false; throw error }
 }

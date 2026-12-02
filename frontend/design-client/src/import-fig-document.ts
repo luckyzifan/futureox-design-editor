@@ -116,8 +116,18 @@ export function applyFigDocumentSemantics(
 ) {
   const notes: string[] = []
   doc.name = tools.fallbackName
-  const internalPages = doc.pages.filter(page => [...records].some(([key, record]) => ids.get(key) === page.id && record.internalOnly === true)).map(page => page.id)
-  const document = [...records.values()].find(record => record.type === 'DOCUMENT')
+  const internalPageIds = new Set<string>()
+  let document: FigRecord | undefined
+  for (const [key, record] of records) {
+    if (!document && record.type === 'DOCUMENT') document = record
+    if (record.internalOnly === true) {
+      const mapped = ids.get(key)
+      if (mapped !== undefined) internalPageIds.add(mapped)
+    }
+  }
+  const internalPages = internalPageIds.size
+    ? doc.pages.filter(page => internalPageIds.has(page.id)).map(page => page.id)
+    : []
   if (typeof document?.name === 'string' && document.name.trim() && document.name.length <= 200 && document.name !== 'Document')
     doc.name = document.name
   else if (typeof document?.name === 'string' && document.name.length > 200)
@@ -618,13 +628,15 @@ export function importFigVariableNodes(doc: DesignDocument, records: Map<string,
     }
     return Object.entries(value).flatMap(([key, child]) => linked(child, field || key))
   }
-  for (const node of Object.values(doc.nodes)) {
-    const metadata = systemDoc.sketchContainers?.nodeMetadata as FigRecord | undefined
-    const raw = metadata?.[node.id]?.bindings?.figBoundVariables
-    if (!raw) continue
-    let parsed: unknown
-    try { parsed = JSON.parse(raw) } catch { continue }
-    for (const [field, id] of linked(parsed)) node.bindings = { ...node.bindings, [field]: id }
+  const metadata = systemDoc.sketchContainers?.nodeMetadata as FigRecord | undefined
+  if (metadata && knownIds.size) {
+    for (const node of Object.values(doc.nodes)) {
+      const raw = metadata[node.id]?.bindings?.figBoundVariables
+      if (!raw) continue
+      let parsed: unknown
+      try { parsed = JSON.parse(raw) } catch { continue }
+      for (const [field, id] of linked(parsed)) node.bindings = { ...node.bindings, [field]: id }
+    }
   }
   let unresolvedModes = false
   if (ids) {

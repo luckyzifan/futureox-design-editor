@@ -143,11 +143,31 @@ async function readBundledFont(face:Face):Promise<Uint8Array>{
   return new Uint8Array(readFileSync(fileURLToPath(new URL(`../public/fonts/${fontRelative(face)}`, import.meta.url))))
 }
 
+const HEX_BYTES = Array.from({ length: 256 }, (_, byte) => byte.toString(16).padStart(2, '0'))
+const verifiedBundledFontCache = new Map<string, Readonly<FontResource>>()
+
+function sha256Hex(digest: ArrayBuffer): string {
+  const view = new Uint8Array(digest)
+  let hex = ''
+  for (let i = 0; i < view.length; i++) hex += HEX_BYTES[view[i]]
+  return hex
+}
+
+function encodeBase64(bytes: Uint8Array): string {
+  const native = (bytes as Uint8Array & { toBase64?: () => string }).toBase64
+  if (typeof native === 'function') return native.call(bytes)
+  let binary = ''
+  for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCharCode(...bytes.subarray(i, i + 32768))
+  return btoa(binary)
+}
+
 async function verifyBundledFont(face: Face, bytes: Uint8Array): Promise<FontResource> {
   if (bytes.byteLength > MAX_ASSET_BYTES) throw new Error('内置字体资源超过大小限制')
-  const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>)),
-    byte => byte.toString(16).padStart(2, '0')).join('')
+  const hash = sha256Hex(await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>))
   if (hash !== face.sha) throw new Error(`内置字体 ${face.family} ${face.style} 的文件校验不匹配`)
+  const cacheKey = `${hash}\0${face.family}\0${face.style}\0${face.postscript}\0${face.file ?? ''}`
+  const cached = verifiedBundledFontCache.get(cacheKey)
+  if (cached) return { ...cached }
   const faces = JSON.parse(font_faces_json(bytes)) as {
     family: string; typographicFamily?: string; postscript: string; index: number
   }[]
@@ -156,9 +176,9 @@ async function verifyBundledFont(face: Face, bytes: Uint8Array): Promise<FontRes
   if (faces.length !== 1 || (![face.family, family].includes(actual.family) && actual.typographicFamily !== face.family) ||
       actual.postscript !== face.postscript || actual.index !== 0)
     throw new Error(`内置字体 ${family} 的字形标识不匹配`)
-  let binary = ''
-  for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCharCode(...bytes.subarray(i, i + 32768))
-  return { family, postscript: face.postscript, index: 0, data: btoa(binary) }
+  const verified = Object.freeze({ family, postscript: face.postscript, index: 0, data: encodeBase64(bytes) })
+  verifiedBundledFontCache.set(cacheKey, verified)
+  return { ...verified }
 }
 
 /** UI selection and imported font digests use the same verified file bytes. */
@@ -216,7 +236,7 @@ function installFigInstanceTextLayouts(
     const owner = document.nodes[layout.owner]
     const match = matches.get(fontMatchKey(layout.name, layout.digest))
     if (target?.kind !== 'text' || !target.textStyle || !owner?.instance || !match) continue
-    document.fonts = { ...document.fonts, [match.id]: match.resource }
+    ;(document.fonts ??= {})[match.id] = match.resource
     const signature = structuredClone({
       text: target.text, textStyle: target.textStyle, fontSize: target.fontSize,
       textRuns: target.textRuns ?? [], sizing: target.sizing,
@@ -264,7 +284,7 @@ export async function matchBundledImportFonts(document:DesignDocument,read=readB
     if(!ask.digest && !named) substitutions.push({ from: ask.name, face: `${face.family} ${face.style}` })
   }
   const changed=applyMatchedFonts(document,matches)+installFigInstanceTextLayouts(document,instanceLayouts,matches)
-  if(document.designSystem?.fontSources) for(const source of Object.values(document.designSystem.fontSources)){
+  if(substitutions.length && document.designSystem?.fontSources) for(const source of Object.values(document.designSystem.fontSources)){
     const namesOnNode=[source.style, ...Object.values(source.runs || {})].filter((item): item is string => !!item)
     const resolved=substitutions.filter(item=>namesOnNode.includes(item.from)).map(item=>item.from)
     if(resolved.length) source.resolved=[...new Set([...(source.resolved || []), ...resolved])]

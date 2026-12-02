@@ -66,6 +66,22 @@ const STYLE_FIELDS: Record<string, { field: string; type: string }> = {
   styleIdForEffect: { field: 'effects', type: 'EFFECT' },
   styleIdForText: { field: 'textStyle', type: 'TEXT' },
 }
+const STROKE_INPUT_SET = new Set(STROKE_INPUTS)
+const INLINE_OVERRIDE_SCALARS = new Set(['name', 'visible', 'opacity', 'fontSize'])
+const OVERRIDE_SKIP_KEYS = new Set([
+  'guidPath', 'overrideKey', 'styleID', 'guid', 'phase', 'parentIndex', 'type',
+  'cornerRadius', 'cornerSmoothing', 'size', 'textData', 'effects', 'textTracking',
+  'exportSettings', 'pluginData', 'derivedTextData', 'variableConsumptionMap',
+  'parameterConsumptionMap', 'variableModeBySetMap', 'stackReverseZIndex',
+  'styleIdForGrid', 'componentPropAssignments', 'textListData', 'hyperlink',
+  'maxLines', 'hangingList',
+  ...STROKE_INPUTS, ...LAYOUT_KEYS, ...Object.keys(STYLE_FIELDS), ...FONT_KEYS,
+  'textAlignHorizontal', 'textAlignVertical', 'textAutoResize', 'textWrapStyle',
+  'textTruncation', 'lineHeight', 'letterSpacing', 'paragraphSpacing',
+  'paragraphIndent', 'textCase', 'fontName', 'textDecoration',
+  'rectangleTopLeftCornerRadius', 'rectangleTopRightCornerRadius',
+  'rectangleBottomRightCornerRadius', 'rectangleBottomLeftCornerRadius',
+])
 
 function claimAddress(addresses: Map<string, string>, blocked: Set<string>, key: string, id: string) {
   if (!key || key === '0:0' || blocked.has(key)) return
@@ -120,6 +136,16 @@ function resolveOverridePath(addressesByComponent: Map<string, Map<string, strin
 
 export function importFigComponents(doc: DesignDocument, records: Map<string,any>, ids: Map<string,string>, toPaint: (p:any, note?: (message: string) => void)=>Paint | undefined, strokesOf: (record:any, note?: (message: string) => void, supportsIndividual?: boolean)=>Stroke[], warnings?: { add(message: string): unknown }, receipts?: FigReceipts, effectsOf?: (record: any, note?: (message: string) => void) => Effect[]) {
   const instanceTextLayouts: FigInstanceTextLayout[] = []
+  const reverse = new Map<string, string>()
+  for (const [source, id] of ids) reverse.set(id, source)
+  const recordOrder = new Map<string, number>()
+  let orderIndex = 0
+  for (const source of records.keys()) {
+    const nodeId = ids.get(source)
+    if (nodeId !== undefined) recordOrder.set(nodeId, orderIndex)
+    orderIndex++
+  }
+  const addressesByComponent = new Map<string, Map<string, string>>()
   for (const [sourceId, r] of records) {
     const n=doc.nodes[ids.get(sourceId)!]
     if (!n || r.type!=='SYMBOL') continue
@@ -130,32 +156,68 @@ export function importFigComponents(doc: DesignDocument, records: Map<string,any
       descendants.add(id)
       if(!doc.nodes[id]?.instance)pending.push(...(doc.nodes[id]?.children||[]))
     }
+    addressesByComponent.set(n.id, symbolAddresses(records, reverse, descendants))
     n.component={variants:{},properties:{}}
-    for(const def of r.componentPropDefs||[]) {
+    const defs = r.componentPropDefs
+    if (!Array.isArray(defs) || !defs.length) continue
+    let propRefIndex: Map<string, Array<DesignDocument['nodes'][string]>> | undefined
+    let depth: Map<string, number> | undefined
+    const getPropRefIndex = () => {
+      if (propRefIndex) return propRefIndex
+      propRefIndex = new Map()
+      for (const descId of descendants) {
+        const descNode = doc.nodes[descId]
+        if (!descNode) continue
+        const descSource = reverse.get(descId)
+        const descRecord = descSource !== undefined ? records.get(descSource) : undefined
+        const refs = descRecord?.componentPropRefs
+        if (!Array.isArray(refs) || !refs.length) continue
+        const seenKeys = new Set<string>()
+        for (const ref of refs) {
+          if (ref?.isDeleted) continue
+          const refKey = `${guid(ref.defID)}\0${String(ref.componentPropNodeField ?? '')}`
+          if (seenKeys.has(refKey)) continue
+          seenKeys.add(refKey)
+          let list = propRefIndex.get(refKey)
+          if (!list) {
+            list = []
+            propRefIndex.set(refKey, list)
+          }
+          list.push(descNode)
+        }
+      }
+      return propRefIndex
+    }
+    const getDepth = () => {
+      if (depth) return depth
+      depth = new Map<string, number>()
+      const walk = (id: string, level: number) => {
+        if (depth!.has(id) || level > 64) return
+        depth!.set(id, level)
+        for (const child of doc.nodes[id]?.children || []) walk(child, level + 1)
+      }
+      walk(n.id, 0)
+      return depth
+    }
+    for(const def of defs) {
       if(def.isDeleted)continue
       if(def.type==='VARIANT')continue
       const kinds={BOOL:'boolean',TEXT:'text',INSTANCE_SWAP:'instance-swap'} as const
       const kind=kinds[def.type as keyof typeof kinds]
       if(!kind){warnings?.add(`FIG 组件属性 ${def.type} 暂不能执行，组件已保留`);continue}
       const field={boolean:'VISIBLE',text:'TEXT_DATA','instance-swap':'OVERRIDDEN_SYMBOL_ID'}[kind],key=guid(def.id)
-      const targets=[...records].filter(([source,record])=>descendants.has(ids.get(source)!) &&
-        record.componentPropRefs?.some((ref:any)=>!ref.isDeleted && guid(ref.defID)===key && ref.componentPropNodeField===field))
+      const matched = getPropRefIndex().get(`${key}\0${field}`)
       let defaultValue: string | boolean
       try { defaultValue = literal(kind, def.initialValue, ids) }
       catch (error) { warnings?.add(error instanceof Error ? error.message : String(error)); continue }
-      if (!targets.length) {
+      if (!matched?.length) {
         n.component.properties[key] = { name: def.name || key, kind, targetKey: '', unbound: true, defaultValue }
         continue
       }
-      const depth = new Map<string, number>()
-      const walk = (id: string, level: number) => {
-        if (depth.has(id) || level > 64) return
-        depth.set(id, level)
-        for (const child of doc.nodes[id]?.children || []) walk(child, level + 1)
-      }
-      walk(n.id, 0)
-      const ordered = targets.map(([source]) => doc.nodes[ids.get(source)!]).filter(Boolean)
-        .sort((a, b) => (depth.get(a.id) ?? 0) - (depth.get(b.id) ?? 0))
+      const depths = getDepth()
+      const ordered = [...matched].sort((a, b) =>
+        (depths.get(a.id) ?? 0) - (depths.get(b.id) ?? 0) ||
+        (recordOrder.get(a.id) ?? 0) - (recordOrder.get(b.id) ?? 0))
       const keyOf = (target: { componentKey?: string; id: string }) => target.componentKey || target.id
       const [primary, ...rest] = ordered
       const property: ComponentProperty = { name: def.name || key, kind, targetKey: keyOf(primary), defaultValue }
@@ -164,23 +226,6 @@ export function importFigComponents(doc: DesignDocument, records: Map<string,any
     }
   }
   const variables = variableCatalog(records)
-  const reverse = new Map([...ids].map(([source, id]) => [id, source]))
-  const addressesByComponent = new Map<string, Map<string, string>>()
-  for (const [sourceId, record] of records) {
-    if (record.type !== 'SYMBOL') continue
-    const rootId = ids.get(sourceId)
-    const root = rootId && doc.nodes[rootId]
-    if (!root) continue
-    const pending = [...root.children]
-    const descendants = new Set<string>()
-    while (pending.length) {
-      const id = pending.pop()!
-      if (descendants.has(id)) break
-      descendants.add(id)
-      if (!doc.nodes[id]?.instance) pending.push(...(doc.nodes[id]?.children || []))
-    }
-    addressesByComponent.set(root.id, symbolAddresses(records, reverse, descendants))
-  }
   for(const [sourceId,r] of records) {
     const n=doc.nodes[ids.get(sourceId)!]
     if(!n || r.type!=='INSTANCE')continue
@@ -209,14 +254,14 @@ export function importFigComponents(doc: DesignDocument, records: Map<string,any
       const path = resolved?.join('/') || parts.map((part: string) => ids.get(part) || part).join('/') || '$root'
       const targetId = path === '$root' ? componentId : resolved ? resolved.at(-1)! : ''
       const target = doc.nodes[targetId]
-      const sourceKey = [...ids].find(([, id]) => id === targetId)?.[0]
+      const sourceKey = targetId ? reverse.get(targetId) : undefined
       const source = sourceKey ? records.get(sourceKey) : undefined
       const fields:Record<string,unknown>={}
-      const skip = new Set(['guidPath','overrideKey','styleID','guid','phase','parentIndex','type','cornerRadius','cornerSmoothing','size','textData','effects','textTracking','exportSettings','pluginData','derivedTextData','variableConsumptionMap','parameterConsumptionMap','variableModeBySetMap','stackReverseZIndex','styleIdForGrid','componentPropAssignments','textListData','hyperlink','maxLines','hangingList',...STROKE_INPUTS,...LAYOUT_KEYS,...Object.keys(STYLE_FIELDS),...FONT_KEYS,'textAlignHorizontal','textAlignVertical','textAutoResize','textWrapStyle','textTruncation','lineHeight','letterSpacing','paragraphSpacing','paragraphIndent','textCase','fontName','textDecoration','rectangleTopLeftCornerRadius','rectangleTopRightCornerRadius','rectangleBottomRightCornerRadius','rectangleBottomLeftCornerRadius'])
+      const hasOverrideStrokePaints = Array.isArray(override.strokePaints)
       for(const [key,value] of Object.entries(override)) {
-        if(Array.isArray(override.strokePaints) && STROKE_INPUTS.includes(key)) continue
-        if(skip.has(key)) continue
-        if(['name','visible','opacity','fontSize'].includes(key)) fields[key]=value
+        if(hasOverrideStrokePaints && STROKE_INPUT_SET.has(key)) continue
+        if(OVERRIDE_SKIP_KEYS.has(key)) continue
+        if(INLINE_OVERRIDE_SCALARS.has(key)) fields[key]=value
         else if(key==='proportionsConstrained' && typeof value==='boolean') fields.constrainProportions=value
         else if(key==='proportionsConstrained') warnings?.add('FIG 实例覆盖 proportionsConstrained 暂不能执行，其余覆盖已保留')
         else if(key==='textData') fields.text=(value as any)?.characters??''
