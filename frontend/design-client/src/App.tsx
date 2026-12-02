@@ -690,6 +690,15 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [ready, setReady] = useState(false),
     [saved, setSaved] = useState('载入中'),
     [menu, setMenu] = useState(false)
+  const sketchPause = uiMode === 'sketch' && ready && !showHome && !source ? !!s.sketchSmartLayoutPaused : null
+  useEffect(() => {
+    if (!desktop?.setSketchSmartLayoutPause) return
+    let active = true
+    void desktop.setSketchSmartLayoutPause(sketchPause).then(result => {
+      if (active && result.status === 'error') editor.notify(result.message)
+    }).catch(error => { if (active) editor.notify(String(error)) })
+    return () => { active = false }
+  }, [desktop, editor, sketchPause])
   const chromeMode = useRef(uiMode)
   useLayoutEffect(() => {
     if (chromeMode.current === uiMode) return

@@ -694,7 +694,10 @@ export function booleanPoseUnchanged(doc:DesignDocument,roots:ReadonlySet<string
   } catch { return false }
 }
 
-export function kernelLayout(input: DesignDocument, previous?: DesignDocument, residentDiff=false): DesignDocument {
+export function kernelLayout(input: DesignDocument, previous?: DesignDocument, residentDiff=false, pauseSmartLayout=false): DesignDocument {
+  const paused = pauseSmartLayout && Object.values(input.nodes).some(node => hasSketchSmartLayout(input, node))
+  // Cached receipts and layout islands use the live policy. A paused solve is stateless.
+  if (paused) previous = undefined
   if(import.meta.env.VITE_DESIGN_COMPONENT_POSE!=='0'&&previous&&ready&&layoutEngine&&componentBase?.engine===layoutEngine&&
       (componentBase.document===previous||componentBase.head===previous||residentDiff&&componentBase.document.id===input.id)){
     const base=componentBase
@@ -867,7 +870,7 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
       return document
   }
   const components =
-    !!document.designSystem ||
+    paused || !!document.designSystem ||
     !!document.prototype ||
     documentNodes.some(
       (n) => n.booleanOperation || Object.keys(n.variableModes || {}).length,
@@ -957,7 +960,9 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
     const full=()=>{
       const json=measureCpuStage(CpuStage.serialize,()=>JSON.stringify(document))
       admittedJson = json
-      return measureCpuStage(CpuStage.resolveComponents,()=>layoutEngine!.resolve_components_full(json))
+      return measureCpuStage(CpuStage.resolveComponents, () => paused
+        ? layoutEngine!.resolve_with_smart_layout_paused(json)
+        : layoutEngine!.resolve_components_full(json))
     }
     let encoded:string
     if(previous&&componentBase&&componentBase.engine===layoutEngine&&
@@ -974,8 +979,11 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
     const changes = measureCpuStage(CpuStage.parse, () => JSON.parse(encoded)) as {
       nodes: Record<string, DesignNode>;removed:string[];receipt:number
     }
-    if(!Number.isSafeInteger(changes.receipt)||changes.receipt<1)throw Error('无效的组件派生回执')
-    const bind=(result:DesignDocument)=>{componentBase={document:result,head:result,engine:layoutEngine!,receipt:changes.receipt};return result}
+    if (!paused && (!Number.isSafeInteger(changes.receipt) || changes.receipt < 1)) throw Error('无效的组件派生回执')
+    const bind = (result: DesignDocument) => {
+      componentBase = paused ? undefined : { document: result, head: result, engine: layoutEngine!, receipt: changes.receipt }
+      return result
+    }
     if (!Object.keys(changes.nodes).length && !changes.removed.length) {
       if (admittedJson) layoutWire.set(document, admittedJson)
       return bind(document)

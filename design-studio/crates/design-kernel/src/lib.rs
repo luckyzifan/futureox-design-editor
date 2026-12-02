@@ -2383,6 +2383,10 @@ mod wasm {
         pub fn resolve_components(&self, document: &str) -> Result<String, JsValue> {
             components::changes(document, &self.inner.fonts).map_err(|e| JsValue::from_str(&e))
         }
+        /// One isolated edit solve. The document and rendering engines carry no pause preference.
+        pub fn resolve_with_smart_layout_paused(&self, document: &str) -> Result<String, JsValue> {
+            components::changes_with_smart_layout(document, &self.inner.fonts, false).map_err(|e| JsValue::from_str(&e))
+        }
         pub fn compile_gpu(&mut self, options: &str) -> Result<String, JsValue> {
             let scene = self.inner.compile_gpu_request(options).map_err(|e| JsValue::from_str(&e))?;
             serde_json::to_string(&scene).map_err(|e| JsValue::from_str(&e.to_string()))

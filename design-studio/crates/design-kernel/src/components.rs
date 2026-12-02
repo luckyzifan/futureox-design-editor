@@ -1202,6 +1202,10 @@ pub struct Changes {
     removed: Vec<String>,
 }
 pub fn changes(json: &str, fonts: &Fonts) -> Result<String, String> {
+    changes_with_smart_layout(json, fonts, true)
+}
+
+pub(crate) fn changes_with_smart_layout(json: &str, fonts: &Fonts, reflow_smart: bool) -> Result<String, String> {
     crate::capacity::check_document_bytes(json.len())?;
     let mut doc: Document = serde_json::from_str(json).map_err(|e| e.to_string())?;
     doc.validate()?;
@@ -1209,7 +1213,7 @@ pub fn changes(json: &str, fonts: &Fonts) -> Result<String, String> {
     crate::design_system::resolve_authored(&mut doc)?;
     resolve(&mut doc)?;
     let fonts = fonts.with_resources(&doc.fonts)?;
-    layout::resolve(&mut doc, &fonts)?;
+    layout::resolve_with_smart_layout(&mut doc, &fonts, None, reflow_smart)?;
     crate::curve_boolean::resolve(&mut doc)?;
     check_budget(&doc)?;
     doc.validate()?;

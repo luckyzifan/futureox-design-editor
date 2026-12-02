@@ -1,4 +1,4 @@
-import { emptySystem } from './design-system'
+import { buildSmartLayoutModelJson, readSketchLayoutBinding, setSketchNodeBinding } from './sketch-smart-layout-baseline'
 import type { Editor } from './engine'
 import type { DesignDocument, DesignNode } from './model'
 import { usePropertyText } from './property-interface-messages'
@@ -36,26 +36,6 @@ type RawInferred = {
   maxSize?: unknown
 }
 
-function readRawBinding(document: DesignDocument, node: DesignNode, key: string): string | undefined {
-  const metadata = document.designSystem?.sketchContainers?.nodeMetadata as
-    Record<string, { bindings?: Record<string, unknown> }> | undefined
-  const value = node.bindings?.[key] ?? metadata?.[node.id]?.bindings?.[key]
-  return typeof value === 'string' ? value : undefined
-}
-
-function setSketchNodeBinding(document: DesignDocument, node: DesignNode, key: string, value: string) {
-  if (node.bindings) {
-    delete node.bindings[key]
-    if (!Object.keys(node.bindings).length) delete node.bindings
-  }
-  const system = (document.designSystem ??= emptySystem())
-  const containers = (system.sketchContainers ??= {})
-  const nodeMetadata = (containers.nodeMetadata ??= {}) as Record<string, { bindings?: Record<string, string> }>
-  const entry = (nodeMetadata[node.id] ??= {})
-  entry.bindings = { ...entry.bindings, [key]: value }
-  if (document.schemaVersion < 4) document.schemaVersion = 4
-}
-
 function deleteSketchNodeBinding(document: DesignDocument, node: DesignNode, key: string) {
   if (node.bindings) {
     delete node.bindings[key]
@@ -74,7 +54,7 @@ export function readSketchSmartLayoutDirection(
   document: DesignDocument,
   node: DesignNode,
 ): SketchSmartLayoutDirection {
-  const raw = readRawBinding(document, node, 'sketchInferredGroupLayout')
+  const raw = readSketchLayoutBinding(document, node, 'sketchInferredGroupLayout')
   if (!raw) return 'none'
   try {
     const parsed = JSON.parse(raw) as RawInferred | null
@@ -87,50 +67,6 @@ export function readSketchSmartLayoutDirection(
   } catch {
     return 'none'
   }
-}
-
-function buildSmartLayoutModelJson(
-  document: DesignDocument,
-  node: DesignNode,
-  axis: 0 | 1,
-  anchor: 0 | 1 | 2,
-  minSize: number,
-  maxSize: number,
-): string {
-  const mainExtent = axis === 0 ? node.width : node.height
-  const crossExtent = axis === 0 ? node.height : node.width
-  const baseline = node.children.flatMap(childId => {
-    const child = document.nodes[childId]
-    if (!child) return []
-    const main = axis === 0 ? child.transform[4] : child.transform[5]
-    const size = axis === 0 ? child.width : child.height
-    const cross = axis === 0 ? child.transform[5] : child.transform[4]
-    const crossSize = axis === 0 ? child.height : child.width
-    return [{
-      visible: child.visible,
-      main,
-      size,
-      cross,
-      crossSize,
-      ...(child.kind === 'text' ? { text: child.text } : {}),
-    }]
-  })
-  const visible = baseline.filter(item => item.visible).sort((a, b) => a.main - b.main)
-  const gap = visible.length >= 2 ? visible[1].main - (visible[0].main + visible[0].size) : 0
-  const leading = visible.length ? visible[0].main : 0
-  const trailing = visible.length ? mainExtent - (visible[visible.length - 1].main + visible[visible.length - 1].size) : mainExtent
-  return JSON.stringify({
-    axis,
-    anchor,
-    minSize,
-    maxSize,
-    gap,
-    leading,
-    trailing,
-    groupSize: mainExtent,
-    crossExtent,
-    baseline,
-  })
 }
 
 export function applySketchSmartLayoutDirection(
@@ -147,7 +83,7 @@ export function applySketchSmartLayoutDirection(
   if (!spec || spec.axis === undefined || spec.anchor === undefined) return
   let minSize = 0
   let maxSize = 0
-  const existing = readRawBinding(document, node, 'sketchInferredGroupLayout')
+  const existing = readSketchLayoutBinding(document, node, 'sketchInferredGroupLayout')
   if (existing) {
     try {
       const parsed = JSON.parse(existing) as RawInferred | null
