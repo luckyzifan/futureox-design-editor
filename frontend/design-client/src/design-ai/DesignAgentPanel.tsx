@@ -1,9 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { createPortal } from 'react-dom'
 import {
+  ArrowDown,
+  BookOpen,
   Camera,
+  Check,
+  Copy,
+  GitBranch,
+  GitCompare,
   ImagePlus,
   Loader2,
+  Pencil,
   Plug,
+  RotateCcw,
+  Settings,
   Shield,
   Sparkles,
   Square,
@@ -20,11 +30,15 @@ import type { AgentTargetDetail } from './target-event'
 import {
   DesignMcpBridge,
   DesignToolGate,
+  type TaskPlanState,
   type ToolExecutionImage,
 } from './mcp-tool-bridge'
 import {
+  compactLlmMessages,
+  estimateMessageTokens,
   runStreamingAgentTurn,
   type AgentToolRecord,
+  type ContextCompactionInfo,
   type LlmMessage,
   type PermissionPrompt,
   type StreamUsage,
@@ -40,6 +54,19 @@ import { formatTokenCount } from './provider-presets'
 import { MarkdownView } from './MarkdownView'
 import { ReasoningBlock, ToolTimeline } from './ToolTimeline'
 import { PermissionCard } from './PermissionCard'
+import { ModelPickerPopover, type PickerProvider } from './ModelPickerPopover'
+import { ContextCompactionBar, DesignChangesPanel, TaskPlanCard } from './DesignChangesPanel'
+import { AgentSettings, type AgentSettingsSectionId } from './AgentSettings'
+import { captureCanvasSnapshot, diffCanvasSnapshots, type DesignChangeItem } from './design-changes'
+import {
+  addDesignMemory,
+  AI_STORE_CHANGED,
+  getGatewayConfig,
+  getUsageSummary,
+  listDesignKnowledge,
+  searchDesignKnowledge,
+  searchDesignMemories,
+} from './local-ai-store'
 import './design-agent.css'
 import { useProfessionalDialogText } from '../professional-dialog-messages'
 
@@ -52,27 +79,27 @@ type SystemCardData = {
 
 type Row = {
   id: string
-  role: 'user' | 'agent' | 'plan' | 'tool' | 'system'
+  role: 'user' | 'agent' | 'plan' | 'tool' | 'system' | 'compaction'
   text: string
   reasoning?: string
   tools?: AgentToolRecord[]
   images?: ToolExecutionImage[]
   systemCard?: SystemCardData
+  compaction?: ContextCompactionInfo
   status?: string
   provider?: string
   model?: string
+  fallbackFrom?: string
+  redactedCount?: number
   usage?: StreamUsage
   streaming?: boolean
 }
 
-type ProviderOption = {
+type QueuedMessage = {
   id: string
-  name: string
-  kind: string
-  model: string
-  active: boolean
-  coding_plan?: boolean
-  models?: string[]
+  text: string
+  pageId: string
+  images?: ToolExecutionImage[]
 }
 
 type SavedSession = {
@@ -105,7 +132,6 @@ function saveStoredSessions(sessions: SavedSession[]) {
       rows: s.rows.slice(-40).map(r => ({
         ...r,
         streaming: false,
-        // Avoid filling localStorage with huge inline base64 screenshots
         images: undefined,
         tools: r.tools?.map(t => ({ ...t, images: undefined, output: t.output?.slice(0, 600) })),
       })),
@@ -156,18 +182,28 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   const [gapLabel, setGapLabel] = useState('')
   const [actor, setActor] = useState('')
   const [availability, setAvailability] = useState<AgentAvailability | { tone: 'pending'; text: string } | null>(null)
-  const [providers, setProviders] = useState<ProviderOption[]>([])
+  const [providers, setProviders] = useState<PickerProvider[]>([])
   const [selectedModel, setSelectedModel] = useState('')
   const [permissionMode, setPermissionMode] = useState<PermissionMode>('auto')
+  const [autoCompactTokens, setAutoCompactTokens] = useState(32_000)
+  const [useKnowledgeBase, setUseKnowledgeBase] = useState(false)
+  const [kbDocCount, setKbDocCount] = useState(0)
   const [pendingPermission, setPendingPermission] = useState<PermissionPrompt | null>(null)
+  const [pendingQueue, setPendingQueue] = useState<QueuedMessage[]>([])
   const [attachments, setAttachments] = useState<ToolExecutionImage[]>([])
   const [dragOver, setDragOver] = useState(false)
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null)
   const [slashIndex, setSlashIndex] = useState(0)
-  const [mcpToolStats, setMcpToolStats] = useState({ active: 12, total: 147, externalConnected: 0 })
+  const [mcpToolStats, setMcpToolStats] = useState({ active: 17, total: 152, externalConnected: 0 })
   const [sessionUsage, setSessionUsage] = useState<StreamUsage>({ inputTokens: 0, outputTokens: 0, totalTokens: 0 })
   const [savedSessions, setSavedSessions] = useState<SavedSession[]>(() => loadStoredSessions())
   const [activeSkillNote, setActiveSkillNote] = useState('')
+  const [taskPlan, setTaskPlan] = useState<TaskPlanState | null>(null)
+  const [designChanges, setDesignChanges] = useState<DesignChangeItem[]>([])
+  const [showChanges, setShowChanges] = useState(false)
+  const [showJump, setShowJump] = useState(false)
+  const [copiedRowId, setCopiedRowId] = useState<string | null>(null)
+  const [settingsOpen, setSettingsOpen] = useState<AgentSettingsSectionId | null>(null)
 
   const session = useRef(`page-${crypto.randomUUID()}`)
   const llmMessages = useRef<LlmMessage[]>([])
@@ -188,6 +224,10 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   const knownNodeIds = useMemo(() => new Set(Object.keys(snapshot.doc.nodes)), [snapshot.doc.nodes])
   const slashMatches = useMemo(() => filterSlashCommands(input), [input])
   const activeProvider = useMemo(() => providers.find(p => p.active), [providers])
+  const estimatedCtxTokens = useMemo(
+    () => (llmMessages.current.length ? estimateMessageTokens(llmMessages.current) : 0),
+    [rows],
+  )
 
   const getBridge = useCallback(() => {
     if (!bridgeRef.current) {
@@ -215,6 +255,26 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     }).catch(() => {})
   }, [editor, desktop])
 
+  // Load local-first gateway defaults (permission mode, auto-compact threshold) and KB doc count
+  useEffect(() => {
+    let live = true
+    const syncLocalSettings = () => {
+      void getGatewayConfig(desktop).then(cfg => {
+        if (!live) return
+        if (cfg.defaultPermissionMode === 'auto' || cfg.defaultPermissionMode === 'ask' || cfg.defaultPermissionMode === 'plan') {
+          setPermissionMode(cfg.defaultPermissionMode)
+        }
+        if (cfg.autoCompactTokens >= 4000) setAutoCompactTokens(cfg.autoCompactTokens)
+      }).catch(() => {})
+      void listDesignKnowledge(desktop).then(res => {
+        if (live) setKbDocCount(res.stats.enabledDocs)
+      }).catch(() => {})
+    }
+    syncLocalSettings()
+    window.addEventListener(AI_STORE_CHANGED, syncLocalSettings)
+    return () => { live = false; window.removeEventListener(AI_STORE_CHANGED, syncLocalSettings) }
+  }, [desktop])
+
   useEffect(() => {
     if (!active || !desktop?.designAgent) return undefined
     let live = true
@@ -226,7 +286,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         if (!live || ticket !== request) return
         setAvailability(agentAvailability(result))
         if (result.status === 'ok' && Array.isArray(result.providers)) {
-          setProviders(result.providers as ProviderOption[])
+          setProviders(result.providers as PickerProvider[])
           const current = result.providers.find(p => p.active)
           if (current?.model) setSelectedModel(prev => prev || current.model)
         }
@@ -293,6 +353,38 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     ])
   }, [])
 
+  const freshConversation = useCallback(() => {
+    const previous = session.current
+    generation.current += 1
+    abortRef.current?.abort()
+    abortRef.current = null
+    if (permResolverRef.current) {
+      permResolverRef.current('deny')
+      permResolverRef.current = null
+    }
+    session.current = `page-${crypto.randomUUID()}`
+    history.current = []
+    llmMessages.current = []
+    gateRef.current.reset()
+    setRows([])
+    setInput('')
+    setActor('')
+    setError('')
+    setFailurePrompt(null)
+    setPendingPermission(null)
+    setPendingQueue([])
+    setAttachments([])
+    setGaps([])
+    setGapLabel('')
+    setActiveSkillNote('')
+    setTaskPlan(null)
+    setDesignChanges([])
+    setShowChanges(false)
+    setSessionUsage({ inputTokens: 0, outputTokens: 0, totalTokens: 0 })
+    setBusy(false)
+    void cancelTurn(desktop, endpoint, previous)
+  }, [desktop, endpoint])
+
   const executeSlashCommand = useCallback(async (raw: string): Promise<boolean> => {
     const parsed = parseSlashInput(raw)
     if (!parsed || !parsed.command) return false
@@ -309,7 +401,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
 
     if (cmd.name === 'help') {
       pushSystemCard({
-        title: '斜杠命令（不消耗模型 Token）',
+        title: '斜杠命令（本地执行，不消耗模型 Token）',
         items: SLASH_COMMANDS.map(c => ({
           label: `/${c.name}${c.argHint ? ` ${c.argHint}` : ''}`,
           detail: locale === 'en' ? c.descriptionEn : c.description,
@@ -332,8 +424,9 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           { label: '外部 MCP 服务器', value: `${ext.filter(s => s.connected).length} / ${ext.length} 已连接` },
         ],
         items: [
-          { label: 'futureox-figma-mcp', badge: '内置只读/截图', detail: 'get_selection · get_metadata · get_design_context · get_screenshot · search_design_system' },
+          { label: 'futureox-figma-mcp', badge: '内置只读/截图/审计', detail: 'get_selection · get_metadata · get_screenshot · design_parallel_audit · design_task_plan' },
           { label: 'futureox-design', badge: `${bridge.getDesignApiCount()} Ops`, detail: 'design_batch_apply · design_tool_search 按需解锁全部 Design API' },
+          { label: 'futureox-local-knowledge', badge: '记忆与知识库', detail: 'design_memory_save · design_memory_search · design_knowledge_search' },
           ...ext.map(s => ({
             label: s.name,
             badge: s.connected ? `已连接 · ${s.tools.length} 工具` : '未连接',
@@ -352,7 +445,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           { label: '文档 / 目标页', value: `${snapshot.doc.name} · ${page?.name || '未知'}` },
           { label: '当前选区', value: `${snapshot.selection.length} 个图层` },
           { label: '激活 MCP 工具', value: `${activeTools.length} / ${bridge.allTools().length}` },
-          { label: '会话累计 Token', value: formatTokenCount(sessionUsage.totalTokens) },
+          { label: '会话累计 Token', value: `${formatTokenCount(sessionUsage.totalTokens)}（压缩阈值 ${formatTokenCount(autoCompactTokens)}）` },
         ],
       })
       return true
@@ -429,7 +522,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       }
       pushSystemCard({
         title: `可用设计技能（${list.length}）`,
-        subtitle: '输入 /skills <名称> 激活技能，或让助手按需调用 design_skill_load',
+        subtitle: '输入 /skills <名称> 激活技能，或在右上角「设置 → 设计技能」新建自定义 SKILL.md',
         items: list.map(s => ({
           label: s.name,
           badge: s.builtin ? '内置' : '自定义',
@@ -439,8 +532,92 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       return true
     }
 
+    if (cmd.name === 'memory') {
+      if (parsed.args.toLowerCase().startsWith('add ')) {
+        const textToSave = parsed.args.slice(4).trim()
+        const saved = await addDesignMemory({ content: textToSave, category: 'preference', source: 'user' }, desktop)
+        pushSystemCard({
+          title: saved.ok ? '已写入本地设计记忆' : '写入设计记忆失败',
+          subtitle: saved.ok ? saved.item.content : saved.error,
+        })
+        return true
+      }
+      const hits = await searchDesignMemories(parsed.args, 10, desktop)
+      pushSystemCard({
+        title: parsed.args ? `设计记忆检索：「${parsed.args}」（${hits.length}）` : `本地设计记忆（${hits.length} 条）`,
+        subtitle: '输入 /memory add <规范> 快速添加，或在「设置 → 设计记忆」中分类管理。',
+        items: hits.length
+          ? hits.map(m => ({ label: m.content, badge: m.pinned ? `置顶·${m.category}` : m.category }))
+          : [{ label: '暂无已启用的本地设计记忆', detail: '可在设置中新增品牌色、字体与圆角偏好' }],
+      })
+      return true
+    }
+
+    if (cmd.name === 'kb') {
+      if (parsed.args) {
+        const hits = await searchDesignKnowledge(parsed.args, 5, desktop)
+        pushSystemCard({
+          title: `本地知识库检索：「${parsed.args}」（命中 ${hits.length} 片段）`,
+          items: hits.length
+            ? hits.map(h => ({ label: `${h.title} · ${h.heading}`, badge: `BM25 ${h.score}`, detail: h.text.slice(0, 140) }))
+            : [{ label: '未命中相关规范片段', detail: '请在「设置 → 规范知识库」中导入设计规范 Markdown 文档' }],
+        })
+      } else {
+        const kb = await listDesignKnowledge(desktop)
+        setKbDocCount(kb.stats.enabledDocs)
+        pushSystemCard({
+          title: '本地设计规范知识库',
+          metrics: [
+            { label: '已索引文档', value: `${kb.stats.enabledDocs} / ${kb.stats.totalDocs}` },
+            { label: '离线切块', value: `${kb.stats.totalChunks} 片段` },
+          ],
+          items: kb.docs.length
+            ? kb.docs.slice(0, 8).map(d => ({ label: d.title, badge: d.enabled ? `${d.chunkCount} 块` : '已停用', detail: d.preview.slice(0, 100) }))
+            : [{ label: '尚无规范文档', detail: '点击右上角设置 → 规范知识库导入 .md 文档，并开启底部「知识库」开关' }],
+        })
+      }
+      return true
+    }
+
+    if (cmd.name === 'usage') {
+      const u = await getUsageSummary(desktop)
+      pushSystemCard({
+        title: '本地用量与费用账本',
+        subtitle: '打开右上角「设置 → 用量统计」查看供应商/模型分布图与最近调用日志。',
+        metrics: [
+          { label: '累计 Token', value: formatTokenCount(u.totalTokens) },
+          { label: '缓存命中率', value: `${Math.round((u.cacheHitRate || 0) * 100)}%` },
+          { label: '调用次数', value: `${u.okCalls}/${u.totalCalls} 成功` },
+          { label: '估算费用 / 脱敏', value: `$${u.estimatedCostUsd.toFixed(4)} · 脱敏 ${u.redactedTotal}` },
+        ],
+      })
+      return true
+    }
+
+    if (cmd.name === 'changes') {
+      setShowChanges(v => !v)
+      return true
+    }
+
+    if (cmd.name === 'compact') {
+      const compacted = compactLlmMessages(llmMessages.current, 2)
+      if (!compacted) {
+        pushSystemCard({
+          title: '当前对话上下文已足够精简',
+          subtitle: `当前仅 ${llmMessages.current.length} 条消息（约 ${formatTokenCount(estimateMessageTokens(llmMessages.current))} tok），无需压缩。`,
+        })
+      } else {
+        llmMessages.current = compacted.messages
+        setRows(current => [
+          ...current,
+          { id: `cmp-${crypto.randomUUID()}`, role: 'compaction', text: '上下文已压缩', compaction: compacted.info },
+        ])
+      }
+      return true
+    }
+
     return false
-  }, [activeProvider, captureCanvasAttachment, getBridge, locale, page?.name, permissionMode, providers, pushSystemCard, selectedModel, sessionUsage.totalTokens, snapshot.doc.name, snapshot.selection.length])
+  }, [activeProvider, autoCompactTokens, captureCanvasAttachment, desktop, freshConversation, getBridge, locale, page?.name, permissionMode, providers, pushSystemCard, selectedModel, sessionUsage.totalTokens, snapshot.doc.name, snapshot.selection.length])
 
   const stopGeneration = useCallback(() => {
     abortRef.current?.abort()
@@ -449,12 +626,12 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       permResolverRef.current = null
       setPendingPermission(null)
     }
+    setPendingQueue([])
     void cancelTurn(desktop, endpoint, session.current)
   }, [desktop, endpoint])
 
   const canUseStreamingMcp = useCallback((useLocalRules?: boolean) => {
     if (useLocalRules) return false
-    // Stay 100% compatible with local mode and test mocks without `stream`
     const isLocalMode = availability?.tone === 'local' || activeProvider?.kind === 'local'
     if (isLocalMode) return false
     if (desktop?.designAgent) {
@@ -463,11 +640,24 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     return Boolean(endpoint)
   }, [activeProvider, availability?.tone, desktop, endpoint])
 
-  const send = async (message: string, pageId = target, options?: { useLocalRules?: boolean }) => {
+  const send = useCallback(async (
+    message: string,
+    pageId = target,
+    options?: { useLocalRules?: boolean; images?: ToolExecutionImage[] },
+  ) => {
     const text = message.trim()
-    if (!text || busy) return
+    if (!text) return
 
-    // Intercept local `/` slash commands before hitting any LLM
+    // Nomi Pending Message Queue: if already generating, queue this follow-up instead of dropping it
+    if (busy) {
+      if (text.startsWith('/')) return
+      const queuedImages = options?.images ?? [...attachments]
+      setPendingQueue(prev => [...prev, { id: `q-${crypto.randomUUID()}`, text, pageId, ...(queuedImages.length ? { images: queuedImages } : {}) }])
+      setInput('')
+      setAttachments([])
+      return
+    }
+
     if (text.startsWith('/') && !options?.useLocalRules) {
       const handled = await executeSlashCommand(text)
       if (handled) {
@@ -483,7 +673,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
 
     const ticket = generation.current
     const sessionId = session.current
-    const pendingImages = [...attachments]
+    const pendingImages = options?.images ?? [...attachments]
     const skillPrefix = activeSkillNote ? `[请先调用 design_skill_load 加载并遵循技能 "${activeSkillNote}"]\n` : ''
     const effectiveMessage = `${skillPrefix}${text}`
 
@@ -527,12 +717,20 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           bridge,
           gate: gateRef.current,
           permissionMode,
+          useKnowledgeBase,
+          autoCompactTokens,
           signal: controller.signal,
           callbacks: {
             onMeta: meta => {
               if (ticket !== generation.current) return
               setActor(`执行者：${meta.provider} · ${meta.model}`)
-              updateAgentRow(row => ({ ...row, provider: meta.provider, model: meta.model }))
+              updateAgentRow(row => ({
+                ...row,
+                provider: meta.provider,
+                model: meta.model,
+                ...(meta.fallbackFrom ? { fallbackFrom: meta.fallbackFrom } : {}),
+                ...(meta.redactedCount ? { redactedCount: (row.redactedCount || 0) + meta.redactedCount } : {}),
+              }))
             },
             onDelta: delta => {
               updateAgentRow(row => ({ ...row, text: row.text + delta }))
@@ -556,6 +754,25 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
             },
             onUsage: usage => {
               updateAgentRow(row => ({ ...row, usage }))
+            },
+            onTaskPlan: plan => {
+              if (ticket === generation.current) setTaskPlan(plan)
+            },
+            onChanges: newChanges => {
+              if (ticket === generation.current && newChanges.length > 0) {
+                setDesignChanges(prev => [...newChanges, ...prev].slice(0, 120))
+              }
+            },
+            onCompact: info => {
+              if (ticket !== generation.current) return
+              setRows(current => {
+                const idx = current.findIndex(r => r.id === userRowId)
+                const bar: Row = { id: `cmp-${crypto.randomUUID()}`, role: 'compaction', text: '上下文已自动压缩', compaction: info }
+                if (idx >= 0) {
+                  return [...current.slice(0, idx), bar, ...current.slice(idx)]
+                }
+                return [...current, bar]
+              })
             },
             requestPermission: prompt =>
               new Promise(resolve => {
@@ -594,6 +811,8 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
                   text: result.text || (result.cancelled ? '已停止生成。' : result.error?.message || row.text),
                   reasoning: result.reasoning || row.reasoning,
                   tools: result.tools,
+                  fallbackFrom: result.fallbackFrom || row.fallbackFrom,
+                  redactedCount: result.redactedCount || row.redactedCount,
                   usage: result.usage.totalTokens > 0 ? result.usage : row.usage,
                   streaming: false,
                 }
@@ -636,6 +855,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         return
       }
       if (turn.operations.length) {
+        const beforeSnap = captureCanvasSnapshot(editor)
         const applied = await applyAgentOperations(editor, turn.operations, turn.skills.includes('detail-adjust') ? '细节调整' : '一键出图', turn.mutationId, fence)
         if (ticket !== generation.current) return
         if (!applied.ok) {
@@ -645,6 +865,8 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           setRows(current => [...current, { id: `user-${crypto.randomUUID()}`, role: 'user', text }, { id: `conflict-${crypto.randomUUID()}`, role: 'agent', text: reason }])
           return
         }
+        const diff = diffCanvasSnapshots(beforeSnap, captureCanvasSnapshot(editor), 'local-rules')
+        if (diff.length > 0) setDesignChanges(prev => [...diff, ...prev].slice(0, 120))
       }
       if (ticket !== generation.current) return
       setActor(assistantStatus(turn.assistant, null))
@@ -661,7 +883,15 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     } finally {
       if (ticket === generation.current) setBusy(false)
     }
-  }
+  }, [activeProvider?.id, activeProvider?.model, activeSkillNote, attachments, autoCompactTokens, busy, canUseStreamingMcp, desktop, editor, endpoint, executeSlashCommand, getBridge, permissionMode, persistCurrentSession, selectedModel, sessionUsage.inputTokens, sessionUsage.outputTokens, sessionUsage.totalTokens, target, useKnowledgeBase])
+
+  // Auto-dispatch next pending queued message once the current turn finishes
+  useEffect(() => {
+    if (busy || pendingQueue.length === 0) return
+    const [next, ...rest] = pendingQueue
+    setPendingQueue(rest)
+    void send(next.text, next.pageId, { images: next.images })
+  }, [busy, pendingQueue, send])
 
   const appliedTarget = useRef<AgentTargetDetail | null>(null)
   useEffect(() => {
@@ -679,34 +909,6 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     else void send(initial.prompt, initial.pageId)
   }, [initial])
 
-  const freshConversation = () => {
-    const previous = session.current
-    generation.current += 1
-    abortRef.current?.abort()
-    abortRef.current = null
-    if (permResolverRef.current) {
-      permResolverRef.current('deny')
-      permResolverRef.current = null
-    }
-    session.current = `page-${crypto.randomUUID()}`
-    history.current = []
-    llmMessages.current = []
-    gateRef.current.reset()
-    setRows([])
-    setInput('')
-    setActor('')
-    setError('')
-    setFailurePrompt(null)
-    setPendingPermission(null)
-    setAttachments([])
-    setGaps([])
-    setGapLabel('')
-    setActiveSkillNote('')
-    setSessionUsage({ inputTokens: 0, outputTokens: 0, totalTokens: 0 })
-    setBusy(false)
-    void cancelTurn(desktop, endpoint, previous)
-  }
-
   const loadSession = (saved: SavedSession) => {
     if (busy) return
     generation.current += 1
@@ -716,11 +918,108 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     setSessionUsage(saved.usage || { inputTokens: 0, outputTokens: 0, totalTokens: 0 })
     setError('')
     setFailurePrompt(null)
+    setTaskPlan(null)
+  }
+
+  const copyRowText = (row: Row) => {
+    void navigator.clipboard?.writeText(row.text).catch(() => {})
+    setCopiedRowId(row.id)
+    setTimeout(() => setCopiedRowId(curr => (curr === row.id ? null : curr)), 1400)
+  }
+
+  const editAndResendRow = (rowIndex: number) => {
+    if (busy) return
+    const targetRow = rows[rowIndex]
+    if (!targetRow || targetRow.role !== 'user') return
+    const keptRows = rows.slice(0, rowIndex)
+    const userCountBefore = keptRows.filter(r => r.role === 'user').length
+    let seenUsers = 0
+    let cutIdx = llmMessages.current.length
+    for (let i = 0; i < llmMessages.current.length; i += 1) {
+      if (llmMessages.current[i].role === 'user') {
+        if (seenUsers === userCountBefore) { cutIdx = i; break }
+        seenUsers += 1
+      }
+    }
+    llmMessages.current = llmMessages.current.slice(0, cutIdx)
+    setRows(keptRows)
+    setInput(targetRow.text)
+    setError('')
+  }
+
+  const regenerateFromRow = (rowIndex: number) => {
+    if (busy) return
+    let userIdx = -1
+    for (let i = rowIndex - 1; i >= 0; i -= 1) {
+      if (rows[i].role === 'user') { userIdx = i; break }
+    }
+    if (userIdx < 0) return
+    const promptText = rows[userIdx].text
+    const keptRows = rows.slice(0, userIdx)
+    const userCountBefore = keptRows.filter(r => r.role === 'user').length
+    let seenUsers = 0
+    let cutIdx = llmMessages.current.length
+    for (let i = 0; i < llmMessages.current.length; i += 1) {
+      if (llmMessages.current[i].role === 'user') {
+        if (seenUsers === userCountBefore) { cutIdx = i; break }
+        seenUsers += 1
+      }
+    }
+    llmMessages.current = llmMessages.current.slice(0, cutIdx)
+    setRows(keptRows)
+    void send(promptText)
+  }
+
+  const forkAtRow = (rowIndex: number) => {
+    if (busy) return
+    const slicedRows = rows.slice(0, rowIndex + 1)
+    const userCount = slicedRows.filter(r => r.role === 'user').length
+    let seen = 0
+    let cutIdx = llmMessages.current.length
+    for (let i = 0; i < llmMessages.current.length; i += 1) {
+      if (llmMessages.current[i].role === 'user') {
+        seen += 1
+        if (seen > userCount) { cutIdx = i; break }
+      }
+    }
+    const forkedMessages = llmMessages.current.slice(0, cutIdx)
+    const forkedId = `fork-${crypto.randomUUID()}`
+    const firstUser = slicedRows.find(r => r.role === 'user')?.text || '设计分支'
+    const forked: SavedSession = {
+      id: forkedId,
+      title: `分支 · ${firstUser.slice(0, 20)}`,
+      rows: slicedRows,
+      llmMessages: forkedMessages,
+      usage: { ...sessionUsage },
+      updatedAt: Date.now(),
+    }
+    session.current = forkedId
+    llmMessages.current = forkedMessages
+    setRows(slicedRows)
+    setSavedSessions(prev => {
+      const next = [forked, ...prev].slice(0, MAX_STORED_SESSIONS)
+      saveStoredSessions(next)
+      return next
+    })
+  }
+
+  const handleLogScroll = () => {
+    const el = scroller.current
+    if (!el) return
+    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
+    setShowJump(distFromBottom > 80)
+  }
+
+  const scrollToBottom = () => {
+    scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: 'smooth' })
+    setShowJump(false)
   }
 
   useEffect(() => {
-    scroller.current?.scrollTo({ top: scroller.current.scrollHeight })
-  }, [rows, busy, pendingPermission])
+    if (!showJump) {
+      scroller.current?.scrollTo({ top: scroller.current.scrollHeight })
+    }
+  }, [rows, busy, pendingPermission, pendingQueue, showJump])
 
   const compare = async () => {
     const selected = chosen.current
@@ -746,13 +1045,14 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     setPermissionMode(next)
   }
 
-  const switchProvider = async (providerId: string) => {
-    if (!desktop?.designAgent || busy) return
-    const res = await desktop.designAgent.activate({ id: providerId })
-    if (res.status === 'ok') {
-      const chosenProvider = providers.find(p => p.id === providerId)
-      if (chosenProvider?.model) setSelectedModel(chosenProvider.model)
-      window.dispatchEvent(new Event(AGENT_CONNECTION_CHANGED))
+  const selectProviderAndModel = async (providerId: string, modelId: string) => {
+    if (busy) return
+    setSelectedModel(modelId)
+    if (desktop?.designAgent && providerId !== activeProvider?.id) {
+      const res = await desktop.designAgent.activate({ id: providerId })
+      if (res.status === 'ok') {
+        window.dispatchEvent(new Event(AGENT_CONNECTION_CHANGED))
+      }
     }
   }
 
@@ -776,6 +1076,15 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           <Sparkles size={14} />
           {tr('设计助手')}
         </h2>
+        <button
+          type="button"
+          className="nomi-header-icon-btn"
+          aria-label="打开 AI 助手设置"
+          title="模型与套餐、路由隐私、用量、MCP、技能、设计记忆与知识库"
+          onClick={() => setSettingsOpen('models')}
+        >
+          <Settings size={13} />
+        </button>
         <button type="button" onClick={freshConversation}>{tr('新对话')}</button>
         <button type="button" aria-pressed="true" onClick={onClose}>{tr('切换')}</button>
       </header>
@@ -804,113 +1113,182 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       <p className="design-agent-target" data-target-page={target}>{targetLine}</p>
       {actor && <p className="design-agent-actor" role="status">{tr(actor)}</p>}
 
-      <div className="design-agent-log" ref={scroller} aria-live="polite">
-        {rows.length === 0 && (
-          <div className="design-agent-empty">
-            <p>{tr('用一键出图生成一整页，或悬停页面列表里的 AI 做定向修改。')}</p>
-            <div className="nomi-empty-hints">
-              <button type="button" className="nomi-empty-pill" onClick={() => void send('/mcp')}>/mcp 查看工具</button>
-              <button type="button" className="nomi-empty-pill" onClick={() => void send('/skills')}>/skills 设计技能</button>
-              <button type="button" className="nomi-empty-pill" onClick={() => void send('/context')}>/context 画布上下文</button>
-            </div>
-          </div>
-        )}
-
-        {rows.map(row => (
-          <article key={row.id} className={`design-agent-row is-${row.role}`} data-status={row.status || ''}>
-            {row.role === 'user' && (
-              <>
-                {row.images && row.images.length > 0 && (
-                  <div className="nomi-attach-row">
-                    {row.images.map((img, idx) => (
-                      <button key={idx} type="button" className="nomi-img-thumb-btn" onClick={() => setLightboxSrc(img.data)}>
-                        <img src={img.data} alt="附带图片" className="nomi-attach-thumb" style={{ height: 56 }} />
-                      </button>
-                    ))}
-                  </div>
-                )}
-                <div className="nomi-user-bubble">{row.text}</div>
-              </>
-            )}
-
-            {row.role === 'plan' && (
-              <div className="nomi-plan-box">{row.text}</div>
-            )}
-
-            {row.role === 'tool' && (
-              <div className="nomi-plan-box">{row.text}</div>
-            )}
-
-            {row.role === 'system' && row.systemCard && (
-              <div className="nomi-sys-card" role="region" aria-label={row.systemCard.title}>
-                <div className="nomi-sys-card-head">
-                  <span>{row.systemCard.title}</span>
-                  <Terminal size={13} />
-                </div>
-                {row.systemCard.subtitle && <div style={{ color: 'var(--cd-color-text-muted)', fontSize: 11 }}>{row.systemCard.subtitle}</div>}
-                {row.systemCard.metrics && (
-                  <div className="nomi-sys-card-grid">
-                    {row.systemCard.metrics.map((m, idx) => (
-                      <div key={idx} className="nomi-sys-kv">
-                        <span>{m.label}</span>
-                        <strong title={m.value}>{m.value}</strong>
-                      </div>
-                    ))}
-                  </div>
-                )}
-                {row.systemCard.items && (
-                  <ul className="nomi-sys-list">
-                    {row.systemCard.items.map((item, idx) => (
-                      <li key={idx}>
-                        <div style={{ minWidth: 0 }}>
-                          <strong>{item.label}</strong>
-                          {item.detail && <div style={{ color: 'var(--cd-color-text-subtle)', fontSize: 10 }}>{item.detail}</div>}
-                        </div>
-                        {item.badge && <span className="nomi-sys-badge">{item.badge}</span>}
-                      </li>
-                    ))}
-                  </ul>
-                )}
+      <div className="nomi-log-wrap">
+        <div className="design-agent-log" ref={scroller} aria-live="polite" onScroll={handleLogScroll}>
+          {rows.length === 0 && (
+            <div className="design-agent-empty">
+              <p>{tr('用一键出图生成一整页，或悬停页面列表里的 AI 做定向修改。')}</p>
+              <div className="nomi-empty-hints">
+                <button type="button" className="nomi-empty-pill" onClick={() => void send('/mcp')}>/mcp 查看工具</button>
+                <button type="button" className="nomi-empty-pill" onClick={() => void send('/memory')}>/memory 设计记忆</button>
+                <button type="button" className="nomi-empty-pill" onClick={() => void send('/kb')}>/kb 规范知识库</button>
+                <button type="button" className="nomi-empty-pill" onClick={() => void send('/usage')}>/usage 用量账本</button>
               </div>
-            )}
+            </div>
+          )}
 
-            {row.role === 'agent' && (
-              <>
-                {(row.provider || row.model || row.usage) && (
-                  <div className="nomi-row-meta">
-                    {row.provider && <span>{row.provider}</span>}
-                    {row.model && <><span className="nomi-row-sep">·</span><span className="nomi-row-model" title={row.model}>{row.model}</span></>}
-                    {row.usage && row.usage.totalTokens > 0 && (
-                      <><span className="nomi-row-sep">·</span><span>{formatTokenCount(row.usage.totalTokens)} tok</span></>
-                    )}
-                  </div>
-                )}
-                {row.reasoning && <ReasoningBlock text={row.reasoning} streaming={row.streaming && !row.text} />}
-                {row.tools && row.tools.length > 0 && (
-                  <ToolTimeline
-                    tools={row.tools}
-                    onSelectNode={selectCanvasNode}
-                    onUndo={() => editor.undo()}
-                    onZoomImage={setLightboxSrc}
-                  />
-                )}
-                {row.text ? (
-                  <MarkdownView text={row.text} knownNodeIds={knownNodeIds} onSelectNode={selectCanvasNode} />
-                ) : row.streaming ? (
-                  <div className="nomi-status-line">
-                    <span className="nomi-tool-status nomi-tool-spin"><Loader2 size={13} /></span>
-                    <span>正在生成回复…</span>
-                  </div>
-                ) : null}
-              </>
-            )}
-          </article>
-        ))}
+          {rows.map((row, rowIndex) => (
+            <article key={row.id} className={`design-agent-row is-${row.role}`} data-status={row.status || ''}>
+              {row.role === 'compaction' && row.compaction && (
+                <ContextCompactionBar info={row.compaction} />
+              )}
 
-        {pendingPermission && (
-          <PermissionCard prompt={pendingPermission} onDecide={handlePermissionDecision} />
+              {row.role === 'user' && (
+                <>
+                  {row.images && row.images.length > 0 && (
+                    <div className="nomi-attach-row">
+                      {row.images.map((img, idx) => (
+                        <button key={idx} type="button" className="nomi-img-thumb-btn" onClick={() => setLightboxSrc(img.data)}>
+                          <img src={img.data} alt="附带图片" className="nomi-attach-thumb" style={{ height: 56 }} />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <div className="nomi-user-bubble">{row.text}</div>
+                  {!busy && (
+                    <div className="nomi-row-actions">
+                      <button type="button" className="nomi-row-act-btn" title="编辑并重发" aria-label="编辑重发" onClick={() => editAndResendRow(rowIndex)}>
+                        <Pencil size={11} />
+                      </button>
+                      <button type="button" className="nomi-row-act-btn" title="复制" aria-label="复制消息" onClick={() => copyRowText(row)}>
+                        {copiedRowId === row.id ? <Check size={11} /> : <Copy size={11} />}
+                      </button>
+                    </div>
+                  )}
+                </>
+              )}
+
+              {row.role === 'plan' && (
+                <div className="nomi-plan-box">{row.text}</div>
+              )}
+
+              {row.role === 'tool' && (
+                <div className="nomi-plan-box">{row.text}</div>
+              )}
+
+              {row.role === 'system' && row.systemCard && (
+                <div className="nomi-sys-card" role="region" aria-label={row.systemCard.title}>
+                  <div className="nomi-sys-card-head">
+                    <span>{row.systemCard.title}</span>
+                    <Terminal size={13} />
+                  </div>
+                  {row.systemCard.subtitle && <div style={{ color: 'var(--cd-color-text-muted)', fontSize: 11 }}>{row.systemCard.subtitle}</div>}
+                  {row.systemCard.metrics && (
+                    <div className="nomi-sys-card-grid">
+                      {row.systemCard.metrics.map((m, idx) => (
+                        <div key={idx} className="nomi-sys-kv">
+                          <span>{m.label}</span>
+                          <strong title={m.value}>{m.value}</strong>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {row.systemCard.items && (
+                    <ul className="nomi-sys-list">
+                      {row.systemCard.items.map((item, idx) => (
+                        <li key={idx}>
+                          <div style={{ minWidth: 0 }}>
+                            <strong>{item.label}</strong>
+                            {item.detail && <div style={{ color: 'var(--cd-color-text-subtle)', fontSize: 10 }}>{item.detail}</div>}
+                          </div>
+                          {item.badge && <span className="nomi-sys-badge">{item.badge}</span>}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+
+              {row.role === 'agent' && (
+                <>
+                  {(row.provider || row.model || row.usage || row.fallbackFrom || (row.redactedCount ?? 0) > 0) && (
+                    <div className="nomi-row-meta">
+                      {row.provider && <span>{row.provider}</span>}
+                      {row.model && <><span className="nomi-row-sep">·</span><span className="nomi-row-model" title={row.model}>{row.model}</span></>}
+                      {row.usage && row.usage.totalTokens > 0 && (
+                        <><span className="nomi-row-sep">·</span><span>{formatTokenCount(row.usage.totalTokens)} tok</span></>
+                      )}
+                      {row.fallbackFrom && <span className="nomi-badge-warn">故障转移自 {row.fallbackFrom}</span>}
+                      {(row.redactedCount ?? 0) > 0 && <span className="nomi-badge-info">隐私脱敏 {row.redactedCount}</span>}
+                    </div>
+                  )}
+                  {row.reasoning && <ReasoningBlock text={row.reasoning} streaming={row.streaming && !row.text} />}
+                  {row.tools && row.tools.length > 0 && (
+                    <ToolTimeline
+                      tools={row.tools}
+                      onSelectNode={selectCanvasNode}
+                      onUndo={() => editor.undo()}
+                      onZoomImage={setLightboxSrc}
+                    />
+                  )}
+                  {row.text ? (
+                    <MarkdownView text={row.text} knownNodeIds={knownNodeIds} onSelectNode={selectCanvasNode} />
+                  ) : row.streaming ? (
+                    <div className="nomi-status-line">
+                      <span className="nomi-tool-status nomi-tool-spin"><Loader2 size={13} /></span>
+                      <span>正在生成回复…</span>
+                    </div>
+                  ) : null}
+                  {!row.streaming && !busy && row.text && (
+                    <div className="nomi-row-actions is-left">
+                      <button type="button" className="nomi-row-act-btn" title="复制 Markdown" aria-label="复制回复" onClick={() => copyRowText(row)}>
+                        {copiedRowId === row.id ? <Check size={11} /> : <Copy size={11} />}
+                      </button>
+                      <button type="button" className="nomi-row-act-btn" title="重新生成" aria-label="重新生成" onClick={() => regenerateFromRow(rowIndex)}>
+                        <RotateCcw size={11} />
+                      </button>
+                      <button type="button" className="nomi-row-act-btn" title="从此回复分叉为新对话" aria-label="分叉对话" onClick={() => forkAtRow(rowIndex)}>
+                        <GitBranch size={11} />
+                      </button>
+                    </div>
+                  )}
+                </>
+              )}
+            </article>
+          ))}
+
+          {pendingQueue.map(item => (
+            <div key={item.id} className="nomi-pending" aria-label="已排队消息">
+              <div className="nomi-pending-bubble">
+                <span>{item.text}</span>
+                <span className="nomi-pending-meta">
+                  已排队
+                  <button
+                    type="button"
+                    className="nomi-pending-cancel"
+                    onClick={() => setPendingQueue(prev => prev.filter(q => q.id !== item.id))}
+                  >
+                    取消
+                  </button>
+                </span>
+              </div>
+            </div>
+          ))}
+
+          {pendingPermission && (
+            <PermissionCard prompt={pendingPermission} onDecide={handlePermissionDecision} />
+          )}
+        </div>
+
+        {showJump && (
+          <button type="button" className="nomi-jump" onClick={scrollToBottom} aria-label="回到底部">
+            <ArrowDown size={13} />
+            <span>回到底部</span>
+          </button>
         )}
       </div>
+
+      {taskPlan && <TaskPlanCard plan={taskPlan} onDismiss={() => setTaskPlan(null)} />}
+
+      {showChanges && (
+        <DesignChangesPanel
+          changes={designChanges}
+          onSelectNode={selectCanvasNode}
+          onUndo={() => editor.undo()}
+          onClear={() => setDesignChanges([])}
+          onClose={() => setShowChanges(false)}
+        />
+      )}
 
       <details className="design-agent-compare">
         <summary>{tr('导入导出与 Fig / Sketch 差距')}</summary>
@@ -1004,7 +1382,6 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
             aria-label={tr('设计对话')}
             rows={2}
             value={input}
-            disabled={busy}
             maxLength={4000}
             onChange={event => {
               setInput(event.target.value)
@@ -1015,7 +1392,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
               if (items && items.length > 0) addImageFiles(items)
             }}
             onKeyDown={event => {
-              if (slashMatches.length > 0) {
+              if (slashMatches.length > 0 && !busy) {
                 if (event.key === 'ArrowDown') {
                   event.preventDefault()
                   setSlashIndex(i => (i + 1) % slashMatches.length)
@@ -1046,7 +1423,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
                 void send(input)
               }
             }}
-            placeholder={tr('输入设计需求，或输入 / 调用命令（/mcp /screenshot /skills /mode）')}
+            placeholder={busy ? tr('生成中，继续输入可加入排队…') : tr('输入设计需求，或输入 / 调用命令（/mcp /memory /kb /usage /changes）')}
           />
 
           <div className="nomi-composer-bar">
@@ -1056,7 +1433,6 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
                 className="nomi-icon-btn"
                 title="上传参考图"
                 aria-label="上传参考图"
-                disabled={busy}
                 onClick={() => imageInput.current?.click()}
               >
                 <ImagePlus size={14} />
@@ -1082,6 +1458,26 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
               </button>
               <button
                 type="button"
+                className={`nomi-pill-btn${useKnowledgeBase ? ' is-active' : ''}`}
+                title={useKnowledgeBase ? `已开启本地设计规范知识库（${kbDocCount} 篇生效）` : '开启后将自动检索本地设计规范知识库'}
+                aria-pressed={useKnowledgeBase}
+                onClick={() => setUseKnowledgeBase(v => !v)}
+              >
+                <BookOpen size={12} />
+                <span>知识库{kbDocCount > 0 ? ` (${kbDocCount})` : ''}</span>
+              </button>
+              <button
+                type="button"
+                className={`nomi-pill-btn${showChanges || designChanges.length > 0 ? ' is-active' : ''}`}
+                title="查看 AI 画布图层属性变更对比"
+                aria-pressed={showChanges}
+                onClick={() => setShowChanges(v => !v)}
+              >
+                <GitCompare size={12} />
+                <span>变更{designChanges.length > 0 ? ` (${designChanges.length})` : ''}</span>
+              </button>
+              <button
+                type="button"
                 className={`nomi-pill-btn${permissionMode !== 'auto' ? ' is-active' : ''}`}
                 title={PERMISSION_LABELS[permissionMode].desc}
                 onClick={cyclePermissionMode}
@@ -1089,36 +1485,41 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
                 <Shield size={12} />
                 <span>{locale === 'en' ? PERMISSION_LABELS[permissionMode].en : PERMISSION_LABELS[permissionMode].zh}</span>
               </button>
-              {providers.length > 1 && (
-                <select
-                  aria-label="切换模型连接"
-                  className="nomi-model-select"
-                  value={activeProvider?.id || 'local'}
+              {providers.length > 0 && (
+                <ModelPickerPopover
+                  providers={providers}
+                  activeProvider={activeProvider}
+                  selectedModel={selectedModel}
                   disabled={busy}
-                  onChange={event => void switchProvider(event.target.value)}
-                >
-                  {providers.map(p => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}{p.model ? ` · ${p.model}` : ''}
-                    </option>
-                  ))}
-                </select>
+                  onSelect={(pid, m) => void selectProviderAndModel(pid, m)}
+                  onOpenSettings={() => setSettingsOpen('models')}
+                />
               )}
             </div>
 
             <div className="nomi-composer-right">
-              {sessionUsage.totalTokens > 0 && (
-                <span style={{ fontSize: 10, color: 'var(--cd-color-text-subtle)', fontVariantNumeric: 'tabular-nums' }}>
-                  {formatTokenCount(sessionUsage.totalTokens)}
+              {(sessionUsage.totalTokens > 0 || estimatedCtxTokens > 0) && (
+                <span
+                  className="nomi-ctx-meter"
+                  title={`会话用量 ${formatTokenCount(sessionUsage.totalTokens)} tok · 当前上下文约 ${formatTokenCount(estimatedCtxTokens)} / ${formatTokenCount(autoCompactTokens)}`}
+                >
+                  {formatTokenCount(sessionUsage.totalTokens || estimatedCtxTokens)}
                 </span>
               )}
               {busy ? (
-                <button type="button" className="nomi-send-btn is-stop" onClick={stopGeneration} aria-label="停止生成">
-                  <Square size={11} />
-                  <span>停止</span>
-                </button>
+                <>
+                  {input.trim() && (
+                    <button type="submit" className="nomi-pill-btn is-active" aria-label="加入发送队列">
+                      排队
+                    </button>
+                  )}
+                  <button type="button" className="nomi-send-btn is-stop" onClick={stopGeneration} aria-label="停止生成">
+                    <Square size={11} />
+                    <span>停止</span>
+                  </button>
+                </>
               ) : (
-                <button type="submit" className="primary nomi-send-btn" disabled={busy || !input.trim()}>
+                <button type="submit" className="primary nomi-send-btn" disabled={!input.trim()}>
                   {tr('发送')}
                 </button>
               )}
@@ -1140,6 +1541,30 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         <div className="nomi-lightbox" role="dialog" aria-label="图片预览" onClick={() => setLightboxSrc(null)}>
           <img src={lightboxSrc} alt="大图预览" />
         </div>
+      )}
+
+      {settingsOpen && createPortal(
+        <div
+          className="nomi-settings-backdrop"
+          role="presentation"
+          onClick={e => { if (e.target === e.currentTarget) setSettingsOpen(null) }}
+        >
+          <section className="nomi-settings-modal" role="dialog" aria-modal="true" aria-label="AI 设计助手本地设置">
+            <header className="nomi-settings-modal-head">
+              <div className="nomi-settings-modal-title">
+                <Sparkles size={15} />
+                <h2>AI 设计助手设置（本地优先）</h2>
+              </div>
+              <button type="button" className="nomi-icon-btn" aria-label="关闭设置" onClick={() => setSettingsOpen(null)}>
+                <X size={14} />
+              </button>
+            </header>
+            <div className="nomi-settings-modal-body">
+              <AgentSettings initialSection={settingsOpen} />
+            </div>
+          </section>
+        </div>,
+        document.body,
       )}
     </aside>
   )

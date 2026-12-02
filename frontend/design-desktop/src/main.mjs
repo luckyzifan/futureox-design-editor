@@ -3,6 +3,8 @@ import { createDesignAiHost } from './design-ai.mjs'
 import { createDesignAgentHost, resolveDesignAgentBinary } from './design-agent-host.mjs'
 import { createExternalMcpHost } from './external-mcp-host.mjs'
 import { createDesignSkillsHost } from './skills-host.mjs'
+import { createDesignMemoryHost } from './memory-host.mjs'
+import { createDesignKnowledgeHost } from './knowledge-host.mjs'
 import { createCloudCollaboration } from './cloud-collaboration.mjs'
 import { createRenderDiagnostics, sanitizeRecord, sanitizeBatch, PREFIX } from './render-terminal-diagnostics.mjs'
 import { createPetHost } from './pet/host.mjs'
@@ -390,6 +392,11 @@ register('design-agent-cancel', value => designAgent.cancel(value), false)
 register('design-agent-presets', () => designAgent.presets(), false)
 register('design-agent-probe', value => designAgent.probe(value), false)
 register('design-agent-models', value => designAgent.models(value), false)
+register('design-agent-config-get', () => designAgent.getConfig(), false)
+register('design-agent-config-set', value => designAgent.setConfig(value), false)
+register('design-agent-privacy-test', value => designAgent.testPrivacy(value), false)
+register('design-agent-usage', () => designAgent.usage(), false)
+register('design-agent-usage-reset', () => designAgent.resetUsage(), false)
 register('design-agent-stream-abort', value => designAgent.abortStream(value?.streamId), false)
 ipcMain.handle('design-desktop:design-agent-stream', async (event, value) => {
   assertSender(event, window)
@@ -406,6 +413,7 @@ register('external-mcp-list', () => externalMcp.list(), false)
 register('external-mcp-upsert', value => externalMcp.upsert(value), false)
 register('external-mcp-import-json', value => externalMcp.importJson(value), false)
 register('external-mcp-remove', value => externalMcp.remove(value), false)
+register('external-mcp-set-trust', value => externalMcp.setTrust(value), false)
 register('external-mcp-connect', value => externalMcp.connect(value), false)
 register('external-mcp-disconnect', value => externalMcp.disconnect(value), false)
 register('external-mcp-call', value => externalMcp.call(value), false)
@@ -417,6 +425,24 @@ register('design-skills-load', value => designSkills.load(value), false)
 register('design-skills-save', value => designSkills.save(value), false)
 register('design-skills-remove', value => designSkills.remove(value), false)
 register('design-skills-toggle', value => designSkills.toggle(value), false)
+const designMemory = createDesignMemoryHost({
+  storePath: () => path.join(app.getPath('userData'), 'design-memory.json'),
+})
+register('design-memory-list', () => designMemory.list(), false)
+register('design-memory-set-enabled', value => designMemory.setEnabled(value), false)
+register('design-memory-add', value => designMemory.add(value), false)
+register('design-memory-update', value => designMemory.update(value), false)
+register('design-memory-remove', value => designMemory.remove(value), false)
+register('design-memory-clear', () => designMemory.clear(), false)
+register('design-memory-search', value => designMemory.search(value), false)
+const designKnowledge = createDesignKnowledgeHost({
+  storePath: () => path.join(app.getPath('userData'), 'design-knowledge.json'),
+})
+register('design-knowledge-list', () => designKnowledge.list(), false)
+register('design-knowledge-add', value => designKnowledge.add(value), false)
+register('design-knowledge-update', value => designKnowledge.update(value), false)
+register('design-knowledge-remove', value => designKnowledge.remove(value), false)
+register('design-knowledge-search', value => designKnowledge.search(value), false)
 register('set-interface-locale', value => {
   if (value !== 'en' && value !== 'zh-CN') throw new TypeError('Unsupported interface locale')
   interfaceLocale = value

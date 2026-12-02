@@ -44,7 +44,14 @@ Anthropic Messages 把连接的 `wire` 设为 `anthropic`，OpenAI Responses 设
 - **21 套内置预设与 5 种 Coding Plan 套餐**（`GET /v1/presets`）：覆盖 OpenAI、Anthropic、Google Gemini、DeepSeek、Kimi、Zhipu GLM、通义千问百炼、豆包火山方舟、MiniMax、xAI Grok、OpenRouter、SiliconFlow、Amux AI、Ollama、LM Studio，以及 **GLM Coding Plan**、**百炼 Coding Plan**、**Kimi Coding Plan**、**MiniMax Coding Plan**、**火山方舟 Coding Plan**，并自动携带厂商 Quirks（如 `maxTools`、`dropParams`、`reasoningPassback`、`extraBody`）。
 - **多 Key 自动故障转移 & 并行协议探测**：单条连接支持配置备用 Key 池（`secrets`），遇到 HTTP `401/402/403/429` 在首字输出前自动静默切换下一个 Key；`POST /v1/providers/probe` 并行探测可用协议并自动拉取 `POST /v1/providers/models`。
 - **实时 MCP 工具发现与按需单调门控**：对话框直接接入 `OperationBackend`（全部 147 项真实 `design_*` Design API 操作）、Figma Facade 语义读/截图工具（`get_selection`、`get_metadata`、`get_design_context`、`get_screenshot`、`get_variable_defs`、`search_design_system`）、Seedream 生图/拆图、外接 `mcp.json`（stdio / Streamable HTTP）与 `SKILL.md` 技能库。采用单调只增工具门控（初始约 12 个核心工具，支持 `design_tool_search` 按需解锁），避免上下文膨胀并保持 Prompt KV 缓存命中。
-- **Nomi 风格 React 对话 UI**：包含流式 Markdown 与可点击定位图层 ID、折叠思考块、紧凑分组 `ToolTimeline`（支持单步撤销与内联截图放大）、写入权限确认 `PermissionCard`（`plan` / `ask` / `auto` 三态切换）、`/` 斜杠命令面板（`/mcp`、`/context`、`/screenshot`、`/model`、`/mode`、`/skills`、`/new`、`/help`）、粘贴/拖拽/选区截图多模态附件与历史会话切换。
+- **Nomi 风格 React 对话 UI**：包含流式 Markdown 与可点击定位图层 ID、折叠思考块、紧凑分组 `ToolTimeline`（支持单步撤销与内联截图放大）、写入权限确认 `PermissionCard`（`plan` / `ask` / `auto` 三态切换）、`/` 斜杠命令面板（`/mcp`、`/context`、`/screenshot`、`/model`、`/mode`、`/skills`、`/memory`、`/kb`、`/usage`、`/changes`、`/compact`、`/new`、`/help`）、粘贴/拖拽/选区截图多模态附件、流式排队发送（Pending Queue）、消息复制/编辑重发/重新生成/分叉对话、搜索式 `ModelPicker` 弹窗、滚动回底按钮、任务清单卡片与历史会话切换。
+- **本地优先网关治理与全套设置工作台**：
+  - **跨供应商故障转移与冷却**（`router.rs`）：主连接在首字节前触发 401/402/429/5xx 或网络错误时，自动冷却并按优先级链切换至备用连接。
+  - **外发隐私脱敏与流式还原**（`privacy.rs`）：发送至云端大模型前在 Rust 网关层将 API 密钥、PEM 私钥、JWT/Token、连接串及自定义敏感词替换为确定性占位符 `{{KIND_tag8}}`（保持 KV 缓存），回程 SSE 分片自动透明还原，本机回环模型默认免脱敏，支持 `Mask / Warn / Block` 分级与本地试跑测试。
+  - **本地用量与费用账本**（`usage.rs`）：记录 Token 消耗、Prompt 缓存命中率、估算费用、Coding Plan 套餐节省、隐私脱敏统计及最近调用诊断，全部落盘于本机 `design-agent-usage.json`。
+  - **本地设计记忆与离线规范知识库**（`memory-host.mjs`、`knowledge-host.mjs`）：持久记忆品牌色/字体/布局偏好（内置防密钥泄露拦截），离线 Markdown 切块 + BM25/中文双字检索，直接通过 `design_memory_save`、`design_memory_search`、`design_knowledge_search`、`design_task_plan`、`design_parallel_audit`（并行执行设计系统/WCAG 对比度/布局边界三路审计）赋能对话。
+  - **实时画布图层变更对比**（`DesignChangesPanel`）：每次 AI 写入前后自动采样画布快照，展示新增/修改/删除图层与属性 Before → After（含色块对比），支持点击定位图层与单步撤销。
+  - **7 分区 Nomi 风格本地设置 UI**：模型与套餐、路由与隐私、用量统计、MCP 服务器（信任等级 + 工具危险标注）、设计技能（完整 `SKILL.md` 新建/预览/启停/删除）、设计记忆、规范知识库，可从应用设置或对话右上角 `⚙` 一键打开。
 
 ## 对话里会做什么
 

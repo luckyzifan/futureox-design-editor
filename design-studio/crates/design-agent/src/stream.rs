@@ -21,17 +21,21 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll};
+use std::time::Instant;
 
 use axum::response::sse::Event;
 use futures_core::Stream;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, RwLock};
 
 use crate::presets::ProviderQuirks;
+use crate::privacy::{is_local_url, mask_text, restore_full, PrivacyConfig, StreamRestorer};
 use crate::providers::{
     anthropic_url_opts, chat_url_opts, gemini_url, responses_url, Provider, ProviderKind, Wire,
 };
+use crate::router::{CooldownTracker, GatewayConfig};
+use crate::usage::{estimate_cost_usd, now_ms, UsageCallRecord, UsageLedger};
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -146,6 +150,10 @@ pub enum StreamEvent {
         model: String,
         wire: Wire,
         key_index: usize,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        fallback_from: Option<String>,
+        #[serde(default, skip_serializing_if = "is_zero_usize")]
+        redacted_count: usize,
     },
     Delta {
         text: String,
@@ -178,6 +186,10 @@ pub enum StreamEvent {
     },
 }
 
+fn is_zero_usize(v: &usize) -> bool {
+    *v == 0
+}
+
 /// Thin zero-dependency `futures_core::Stream` adapter over a Tokio mpsc receiver.
 pub struct SseChannelStream {
     rx: mpsc::Receiver<Result<Event, Infallible>>,
@@ -197,7 +209,11 @@ impl Stream for SseChannelStream {
     }
 }
 
-async fn emit(tx: &mpsc::Sender<Result<Event, Infallible>>, ev: &StreamEvent) -> bool {
+async fn emit(tx: &mpsc::Sender<StreamEvent>, ev: &StreamEvent) -> bool {
+    tx.send(ev.clone()).await.is_ok()
+}
+
+async fn emit_sse(tx: &mpsc::Sender<Result<Event, Infallible>>, ev: &StreamEvent) -> bool {
     let Ok(data) = serde_json::to_string(ev) else {
         return false;
     };
@@ -242,6 +258,321 @@ fn extract_upstream_error_detail(body: &str) -> String {
     body.trim().chars().take(240).collect()
 }
 
+/// Masks secrets across outbound request fields (system, messages, tool arguments).
+fn mask_request_for_cloud(
+    request: &ChatStreamRequest,
+    cfg: &PrivacyConfig,
+    known_secrets: &[String],
+    salt: u64,
+) -> (ChatStreamRequest, HashMap<String, String>, usize, Vec<String>) {
+    let mut masked = request.clone();
+    let mut restore_map: HashMap<String, String> = HashMap::new();
+    let mut redacted_count = 0usize;
+    let mut blocked_kinds: Vec<String> = Vec::new();
+
+    let mut apply = |s: &mut String| -> bool {
+        if s.len() < 8 {
+            return false;
+        }
+        let out = mask_text(s, cfg, known_secrets, salt);
+        if !out.hits.is_empty() {
+            *s = out.text;
+            redacted_count += out.hits.len();
+            restore_map.extend(out.restore_map);
+            for k in out.blocked_kinds {
+                if !blocked_kinds.contains(&k) {
+                    blocked_kinds.push(k);
+                }
+            }
+            return true;
+        }
+        false
+    };
+
+    apply(&mut masked.system);
+    for msg in &mut masked.messages {
+        apply(&mut msg.content);
+        if let Some(ref mut r) = msg.reasoning {
+            apply(r);
+        }
+        for tc in &mut msg.tool_calls {
+            let mut raw = tc.arguments.to_string();
+            if apply(&mut raw) {
+                if let Ok(parsed) = serde_json::from_str::<Value>(&raw) {
+                    tc.arguments = parsed;
+                }
+            }
+        }
+    }
+    (masked, restore_map, redacted_count, blocked_kinds)
+}
+
+fn is_cross_provider_fallback_error(code: &str, status: Option<u16>) -> bool {
+    if matches!(code, "network" | "timeout" | "rate_limited" | "unavailable" | "unauthorized" | "billing" | "forbidden") {
+        return true;
+    }
+    matches!(status, Some(401 | 402 | 403 | 429 | 500 | 502 | 503 | 504))
+}
+
+/// Runs a routed streaming step across the configured fallback chain with
+/// outbound secret redaction, return-stream restoration, cooldown tracking, and
+/// local usage/cost recording.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_routed_stream_step(
+    http: reqwest::Client,
+    candidates: Vec<Provider>,
+    request: ChatStreamRequest,
+    cancel: Arc<AtomicBool>,
+    switch_db: std::path::PathBuf,
+    config: GatewayConfig,
+    known_secrets: Vec<String>,
+    privacy_salt: u64,
+    cooldowns: Arc<RwLock<CooldownTracker>>,
+    usage_ledger: Arc<RwLock<UsageLedger>>,
+    tx: mpsc::Sender<Result<Event, Infallible>>,
+) {
+    if candidates.is_empty() {
+        let _ = emit_sse(&tx, &StreamEvent::Error {
+            code: "not_configured".into(),
+            status: None,
+            message: "没有可用的模型连接，请先在设置中配置或启用一个模型。".into(),
+        }).await;
+        return;
+    }
+
+    let primary_name = candidates[0].name.clone();
+    let total_candidates = candidates.len();
+
+    for (cand_idx, candidate) in candidates.into_iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = emit_sse(&tx, &StreamEvent::Error {
+                code: "cancelled".into(),
+                status: None,
+                message: "已停止生成。".into(),
+            }).await;
+            return;
+        }
+
+        let started = Instant::now();
+        let fallback_from = if cand_idx > 0 { Some(primary_name.clone()) } else { None };
+        let is_local_target = candidate.kind == ProviderKind::Local
+            || (config.privacy.skip_localhost && is_local_url(&candidate.base_url));
+
+        let (effective_req, restore_map, redacted_count) = if config.privacy.enabled && !is_local_target {
+            let (masked_req, rmap, rcount, blocked) =
+                mask_request_for_cloud(&request, &config.privacy, &known_secrets, privacy_salt);
+            if !blocked.is_empty() {
+                let msg = format!(
+                    "外发保护已拦截：检测到设为拦截的敏感凭据（{}），请求未发往云端。可在「设置 → 路由与外发保护」调整动作。",
+                    blocked.join(" / ")
+                );
+                usage_ledger.write().await.record(UsageCallRecord {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    at_ms: now_ms(),
+                    provider_id: candidate.id.clone(),
+                    provider_name: candidate.name.clone(),
+                    model: request.model.clone().filter(|m| !m.is_empty()).unwrap_or_else(|| candidate.model.clone()),
+                    wire: candidate.wire,
+                    coding_plan: candidate.coding_plan,
+                    input_tokens: 0,
+                    output_tokens: 0,
+                    cache_read_tokens: 0,
+                    cache_write_tokens: 0,
+                    total_tokens: 0,
+                    estimated_cost_usd: 0.0,
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    ok: false,
+                    error: Some(msg.clone()),
+                    fallback_from,
+                    redacted_count: rcount,
+                });
+                let _ = emit_sse(&tx, &StreamEvent::Error {
+                    code: "privacy_blocked".into(),
+                    status: Some(400),
+                    message: msg,
+                }).await;
+                return;
+            }
+            (masked_req, rmap, rcount)
+        } else {
+            (request.clone(), HashMap::new(), 0)
+        };
+
+        let (inner_tx, mut inner_rx) = mpsc::channel::<StreamEvent>(64);
+        let http_clone = http.clone();
+        let cand_clone = candidate.clone();
+        let cancel_clone = Arc::clone(&cancel);
+        let db_clone = switch_db.clone();
+        tokio::spawn(async move {
+            run_provider_events(http_clone, cand_clone, effective_req, cancel_clone, db_clone, inner_tx).await;
+        });
+
+        let should_restore = config.privacy.restore_on_return && !restore_map.is_empty();
+        let mut delta_restorer = StreamRestorer::new(if should_restore { restore_map.clone() } else { HashMap::new() });
+        let mut pending_meta: Option<StreamEvent> = None;
+        let mut emitted_content = false;
+        let mut final_usage: Option<StreamUsage> = None;
+        let mut used_model = request.model.clone().filter(|m| !m.is_empty()).unwrap_or_else(|| candidate.model.clone());
+        let mut step_failed: Option<(String, Option<u16>, String)> = None;
+
+        while let Some(ev) = inner_rx.recv().await {
+            match ev {
+                StreamEvent::Meta { provider, model, wire, key_index, .. } => {
+                    used_model = model.clone();
+                    pending_meta = Some(StreamEvent::Meta {
+                        provider,
+                        model,
+                        wire,
+                        key_index,
+                        fallback_from: fallback_from.clone(),
+                        redacted_count,
+                    });
+                }
+                StreamEvent::Delta { text } => {
+                    if let Some(meta) = pending_meta.take() {
+                        let _ = emit_sse(&tx, &meta).await;
+                    }
+                    emitted_content = true;
+                    let restored = if should_restore { delta_restorer.push(&text) } else { text };
+                    if !restored.is_empty() {
+                        let _ = emit_sse(&tx, &StreamEvent::Delta { text: restored }).await;
+                    }
+                }
+                StreamEvent::Reasoning { text } => {
+                    if let Some(meta) = pending_meta.take() {
+                        let _ = emit_sse(&tx, &meta).await;
+                    }
+                    emitted_content = true;
+                    let _ = emit_sse(&tx, &StreamEvent::Reasoning { text }).await;
+                }
+                StreamEvent::ToolCall { id, name, arguments } => {
+                    if let Some(meta) = pending_meta.take() {
+                        let _ = emit_sse(&tx, &meta).await;
+                    }
+                    emitted_content = true;
+                    let restored_args = if should_restore {
+                        let raw = restore_full(&arguments.to_string(), &restore_map);
+                        serde_json::from_str(&raw).unwrap_or(arguments)
+                    } else {
+                        arguments
+                    };
+                    let _ = emit_sse(&tx, &StreamEvent::ToolCall { id, name, arguments: restored_args }).await;
+                }
+                StreamEvent::Usage { usage } => {
+                    final_usage = Some(usage.clone());
+                    let _ = emit_sse(&tx, &StreamEvent::Usage { usage }).await;
+                }
+                StreamEvent::Done { finish_reason, text, reasoning, tool_calls, usage } => {
+                    if let Some(meta) = pending_meta.take() {
+                        let _ = emit_sse(&tx, &meta).await;
+                    }
+                    if should_restore {
+                        let tail = delta_restorer.flush();
+                        if !tail.is_empty() {
+                            let _ = emit_sse(&tx, &StreamEvent::Delta { text: tail }).await;
+                        }
+                    }
+                    if let Some(u) = &usage {
+                        final_usage = Some(u.clone());
+                    }
+                    let final_text = if should_restore { restore_full(&text, &restore_map) } else { text };
+                    let final_calls = if should_restore {
+                        tool_calls
+                            .into_iter()
+                            .map(|mut tc| {
+                                let raw = restore_full(&tc.arguments.to_string(), &restore_map);
+                                tc.arguments = serde_json::from_str(&raw).unwrap_or(tc.arguments);
+                                tc
+                            })
+                            .collect()
+                    } else {
+                        tool_calls
+                    };
+                    let _ = emit_sse(&tx, &StreamEvent::Done {
+                        finish_reason,
+                        text: final_text,
+                        reasoning,
+                        tool_calls: final_calls,
+                        usage,
+                    }).await;
+                }
+                StreamEvent::Error { code, status, message } => {
+                    step_failed = Some((code, status, message));
+                }
+            }
+        }
+
+        let duration_ms = started.elapsed().as_millis() as u64;
+        let u = final_usage.clone().unwrap_or_default();
+        let cost = estimate_cost_usd(
+            &used_model,
+            u.input_tokens,
+            u.output_tokens,
+            u.cache_read_tokens.unwrap_or(0),
+            candidate.coding_plan,
+        );
+
+        if let Some((code, status, message)) = step_failed {
+            let can_fallback = !emitted_content
+                && cand_idx + 1 < total_candidates
+                && !cancel.load(Ordering::Relaxed)
+                && is_cross_provider_fallback_error(&code, status);
+
+            usage_ledger.write().await.record(UsageCallRecord {
+                id: uuid::Uuid::new_v4().to_string(),
+                at_ms: now_ms(),
+                provider_id: candidate.id.clone(),
+                provider_name: candidate.name.clone(),
+                model: used_model,
+                wire: candidate.wire,
+                coding_plan: candidate.coding_plan,
+                input_tokens: u.input_tokens,
+                output_tokens: u.output_tokens,
+                cache_read_tokens: u.cache_read_tokens.unwrap_or(0),
+                cache_write_tokens: u.cache_write_tokens.unwrap_or(0),
+                total_tokens: u.total_tokens,
+                estimated_cost_usd: cost,
+                duration_ms,
+                ok: false,
+                error: Some(message.clone()),
+                fallback_from,
+                redacted_count,
+            });
+
+            if can_fallback {
+                cooldowns.write().await.mark(&candidate.id, config.cooldown_secs, message);
+                continue;
+            }
+            let _ = emit_sse(&tx, &StreamEvent::Error { code, status, message }).await;
+            return;
+        }
+
+        // Success: clear any stale cooldown & record usage
+        cooldowns.write().await.clear(&candidate.id);
+        usage_ledger.write().await.record(UsageCallRecord {
+            id: uuid::Uuid::new_v4().to_string(),
+            at_ms: now_ms(),
+            provider_id: candidate.id.clone(),
+            provider_name: candidate.name.clone(),
+            model: used_model,
+            wire: candidate.wire,
+            coding_plan: candidate.coding_plan,
+            input_tokens: u.input_tokens,
+            output_tokens: u.output_tokens,
+            cache_read_tokens: u.cache_read_tokens.unwrap_or(0),
+            cache_write_tokens: u.cache_write_tokens.unwrap_or(0),
+            total_tokens: u.total_tokens,
+            estimated_cost_usd: cost,
+            duration_ms,
+            ok: true,
+            error: None,
+            fallback_from,
+            redacted_count,
+        });
+        return;
+    }
+}
+
 /// Runs one streaming model step with multi-key failover, emitting SSE events into `tx`.
 pub async fn run_stream_step(
     http: reqwest::Client,
@@ -250,6 +581,25 @@ pub async fn run_stream_step(
     cancel: Arc<AtomicBool>,
     switch_db: std::path::PathBuf,
     tx: mpsc::Sender<Result<Event, Infallible>>,
+) {
+    let (inner_tx, mut inner_rx) = mpsc::channel::<StreamEvent>(64);
+    tokio::spawn(async move {
+        run_provider_events(http, provider, request, cancel, switch_db, inner_tx).await;
+    });
+    while let Some(ev) = inner_rx.recv().await {
+        if !emit_sse(&tx, &ev).await {
+            break;
+        }
+    }
+}
+
+async fn run_provider_events(
+    http: reqwest::Client,
+    provider: Provider,
+    request: ChatStreamRequest,
+    cancel: Arc<AtomicBool>,
+    switch_db: std::path::PathBuf,
+    tx: mpsc::Sender<StreamEvent>,
 ) {
     let resolved = if provider.kind == ProviderKind::CcSwitch {
         let candidates = crate::ccswitch::candidate_providers(&provider, &switch_db);
@@ -495,7 +845,7 @@ async fn stream_openai_chat(
     tools: &[ToolSpec],
     quirks: &ProviderQuirks,
     cancel: &AtomicBool,
-    tx: &mpsc::Sender<Result<Event, Infallible>>,
+    tx: &mpsc::Sender<StreamEvent>,
 ) -> Result<(), StepError> {
     let url = chat_url_opts(provider.base_for_wire(Wire::OpenaiChat), provider.full_url);
     let messages = build_openai_chat_messages(&request.system, &request.messages, quirks.reasoning_passback);
@@ -556,6 +906,8 @@ async fn stream_openai_chat(
         model: model.to_string(),
         wire: Wire::OpenaiChat,
         key_index,
+        fallback_from: None,
+        redacted_count: 0,
     }).await;
 
     // Graceful fallback if an OpenAI-compatible proxy returns plain JSON instead of SSE.
@@ -817,7 +1169,7 @@ async fn stream_openai_responses(
     tools: &[ToolSpec],
     quirks: &ProviderQuirks,
     cancel: &AtomicBool,
-    tx: &mpsc::Sender<Result<Event, Infallible>>,
+    tx: &mpsc::Sender<StreamEvent>,
 ) -> Result<(), StepError> {
     let url = responses_url(provider.base_for_wire(Wire::OpenaiResponses), provider.full_url);
     let mut body = json!({
@@ -868,6 +1220,8 @@ async fn stream_openai_responses(
         model: model.to_string(),
         wire: Wire::OpenaiResponses,
         key_index,
+        fallback_from: None,
+        redacted_count: 0,
     }).await;
 
     let mut parser = SseLineParser::default();
@@ -1079,7 +1433,7 @@ async fn stream_anthropic(
     tools: &[ToolSpec],
     quirks: &ProviderQuirks,
     cancel: &AtomicBool,
-    tx: &mpsc::Sender<Result<Event, Infallible>>,
+    tx: &mpsc::Sender<StreamEvent>,
 ) -> Result<(), StepError> {
     let url = anthropic_url_opts(provider.base_for_wire(Wire::Anthropic), provider.full_url);
     let max_tokens = request.max_tokens.unwrap_or(4096);
@@ -1131,6 +1485,8 @@ async fn stream_anthropic(
         model: model.to_string(),
         wire: Wire::Anthropic,
         key_index,
+        fallback_from: None,
+        redacted_count: 0,
     }).await;
 
     let content_type = resp
@@ -1395,7 +1751,7 @@ async fn stream_gemini(
     tools: &[ToolSpec],
     quirks: &ProviderQuirks,
     cancel: &AtomicBool,
-    tx: &mpsc::Sender<Result<Event, Infallible>>,
+    tx: &mpsc::Sender<StreamEvent>,
 ) -> Result<(), StepError> {
     let url = gemini_url(provider.base_for_wire(Wire::Gemini), model, true, provider.full_url);
     let mut body = json!({
@@ -1444,6 +1800,8 @@ async fn stream_gemini(
         model: model.to_string(),
         wire: Wire::Gemini,
         key_index,
+        fallback_from: None,
+        redacted_count: 0,
     }).await;
 
     let mut parser = SseLineParser::default();

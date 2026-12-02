@@ -80,15 +80,18 @@ No replacement artwork, upstream executable runtime, voice assets or model is
 included in this pending replacement stage. See
 `docs/NOMI_PET_INTEGRATION.zh-CN.md` for current scope and validation limits.
 
-The built-in Figma AI Design Assistant (`design-studio/crates/design-agent/src/{presets,providers,stream}.rs`,
-`frontend/design-desktop/src/{external-mcp-host,skills-host}.mjs`, and
-`frontend/design-client/src/design-ai/{provider-presets.ts,mcp-tool-bridge.ts,slash-commands.ts,ToolTimeline.tsx,PermissionCard.tsx,design-agent.css}`)
-adapts provider/Coding Plan presets, monotonic on-demand tool gating, multi-key
-failover, slash commands, external `mcp.json` danger classification, and React
-chat/timeline/permission/composer UI styles from Cookieboty/nomi-ai commit
-`e615ff5377a996cccd03ea38889fea7beceb6463` (MIT License, Copyright (c) 2026
-Cookieboty and contributors). The complete MIT license notice is shipped in
-`public/licenses/nomi-ai-MIT.txt` and recorded in `public/licenses/inventory.json`.
+The built-in Figma AI Design Assistant (`design-studio/crates/design-agent/src/{presets,providers,stream,privacy,usage,router}.rs`,
+`frontend/design-desktop/src/{external-mcp-host,skills-host,memory-host,knowledge-host}.mjs`, and
+`frontend/design-client/src/design-ai/{provider-presets.ts,mcp-tool-bridge.ts,slash-commands.ts,local-ai-store.ts,design-changes.ts,ToolTimeline.tsx,PermissionCard.tsx,ModelPickerPopover.tsx,DesignChangesPanel.tsx,SettingsSections.tsx,AgentSettings.tsx,design-agent.css}`)
+adapts provider/Coding Plan presets, cross-provider fallback routing, outbound
+secret privacy redaction with streaming restoration, local usage/cost ledgers,
+local design memory and offline BM25 knowledge base, monotonic on-demand tool
+gating, multi-key failover, slash commands, external `mcp.json` danger
+classification, and React multi-section Settings/chat/timeline/permission/diff/composer
+UI styles from Cookieboty/nomi-ai commit `e615ff5377a996cccd03ea38889fea7beceb6463`
+(MIT License, Copyright (c) 2026 Cookieboty and contributors). The complete MIT
+license notice is shipped in `public/licenses/nomi-ai-MIT.txt` and recorded in
+`public/licenses/inventory.json`.
 
 ## Desigma architecture and FIG geometry reference
 

@@ -37,7 +37,7 @@ function classifyExit(info, stderr, port) {
   return Object.assign(new Error(`设计助手已退出。${why}`), { code: 'AGENT_EXIT' })
 }
 
-export function createDesignAgentHost({ bin, port = 3927, storePath, fetchImpl = globalThis.fetch, env = process.env, readyTimeoutMs = 8000, pollMs = 40 } = {}) {
+export function createDesignAgentHost({ bin, port = 3927, storePath, configPath, usagePath, fetchImpl = globalThis.fetch, env = process.env, readyTimeoutMs = 8000, pollMs = 40 } = {}) {
   let child = null
   let base = ''
   let starting = null
@@ -46,6 +46,8 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, fetchImpl =
   const activeStreams = new Map()
   const root = () => `http://127.0.0.1:${port}`
   const store = () => typeof storePath === 'function' ? storePath() : storePath
+  const cfgFile = () => (typeof configPath === 'function' ? configPath() : configPath) || (store() ? path.join(path.dirname(store()), 'design-agent-config.json') : '')
+  const usageFile = () => (typeof usagePath === 'function' ? usagePath() : usagePath) || (store() ? path.join(path.dirname(store()), 'design-agent-usage.json') : '')
   const enqueue = task => {
     const run = tail.then(task, task)
     tail = run.then(() => undefined, () => undefined)
@@ -151,18 +153,63 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, fetchImpl =
 
   async function restore() {
     const file = store()
-    if (!file || !base) return
-    const raw = await readFile(file, 'utf8').catch(() => '')
-    if (!raw) return
-    const saved = JSON.parse(raw)
-    if (!Array.isArray(saved.providers)) return
-    await Promise.all(saved.providers.map(provider => postDirect('/v1/providers', provider).catch(() => {})))
-    if (saved.active) {
-      const row = saved.providers.find(item => item?.id === saved.active)
-      const body = { id: saved.active }
-      if (row?.profile_id) body.profile_id = row.profile_id
-      await postDirect('/v1/providers/activate', body).catch(() => {})
+    if (file && base) {
+      const raw = await readFile(file, 'utf8').catch(() => '')
+      if (raw) {
+        const saved = JSON.parse(raw)
+        if (Array.isArray(saved.providers)) {
+          await Promise.all(saved.providers.map(provider => postDirect('/v1/providers', provider).catch(() => {})))
+          if (saved.active) {
+            const row = saved.providers.find(item => item?.id === saved.active)
+            const body = { id: saved.active }
+            if (row?.profile_id) body.profile_id = row.profile_id
+            await postDirect('/v1/providers/activate', body).catch(() => {})
+          }
+        }
+      }
     }
+    const cfile = cfgFile()
+    if (cfile && base) {
+      const rawCfg = await readFile(cfile, 'utf8').catch(() => '')
+      if (rawCfg) {
+        try { await postDirect('/v1/config', JSON.parse(rawCfg)) } catch {}
+      }
+    }
+    const ufile = usageFile()
+    if (ufile && base) {
+      const rawUsage = await readFile(ufile, 'utf8').catch(() => '')
+      if (rawUsage) {
+        try {
+          const parsed = JSON.parse(rawUsage)
+          if (Array.isArray(parsed?.records) && parsed.records.length) {
+            await postDirect('/v1/usage/hydrate', { records: parsed.records })
+          }
+        } catch {}
+      }
+    }
+  }
+
+  async function writeJsonAtomic(file, data) {
+    if (!file) return
+    await mkdir(path.dirname(file), { recursive: true })
+    const temporary = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`)
+    await writeFile(temporary, JSON.stringify(data))
+    try { await rename(temporary, file) }
+    catch (error) {
+      await rm(temporary, { force: true }).catch(() => {})
+      throw error
+    }
+  }
+
+  async function persistUsageSnapshot() {
+    const ufile = usageFile()
+    if (!ufile || !base) return
+    try {
+      const data = await request('GET', '/v1/usage')
+      if (Array.isArray(data?.records)) {
+        await writeJsonAtomic(ufile, { records: data.records })
+      }
+    } catch {}
   }
 
   async function readSaved(file) {
@@ -308,6 +355,58 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, fetchImpl =
       try { return { status: 'ok', ...(await request('POST', '/v1/providers/models', value)) } }
       catch (error) { return fail(error) }
     },
+    async getConfig() {
+      try { return { status: 'ok', config: await request('GET', '/v1/config') } }
+      catch (error) { return fail(error) }
+    },
+    async setConfig(value) {
+      return enqueue(async () => {
+        try {
+          const view = await request('POST', '/v1/config', value)
+          const cfile = cfgFile()
+          if (cfile) {
+            const prevRaw = await readFile(cfile, 'utf8').catch(() => '')
+            let prev = {}
+            try { prev = prevRaw ? JSON.parse(prevRaw) : {} } catch {}
+            const merged = {
+              ...prev,
+              ...value,
+              privacy: {
+                ...(prev.privacy || {}),
+                ...(value?.privacy || {}),
+                ...(Array.isArray(value?.privacy?.customSecrets)
+                  ? { customSecrets: value.privacy.customSecrets }
+                  : prev.privacy?.customSecrets
+                    ? { customSecrets: prev.privacy.customSecrets }
+                    : {}),
+              },
+            }
+            await writeJsonAtomic(cfile, merged)
+          }
+          return { status: 'ok', config: view }
+        } catch (error) { return fail(error) }
+      })
+    },
+    async testPrivacy(value) {
+      try { return { status: 'ok', ...(await request('POST', '/v1/privacy/test', value)) } }
+      catch (error) { return fail(error) }
+    },
+    async usage() {
+      try {
+        const data = await request('GET', '/v1/usage')
+        return { status: 'ok', summary: data.summary }
+      } catch (error) { return fail(error) }
+    },
+    async resetUsage() {
+      return enqueue(async () => {
+        try {
+          await request('POST', '/v1/usage/reset', {})
+          const ufile = usageFile()
+          if (ufile) await writeJsonAtomic(ufile, { records: [] })
+          return { status: 'ok' }
+        } catch (error) { return fail(error) }
+      })
+    },
     abortStream(streamId) {
       const controller = activeStreams.get(streamId)
       if (controller) {
@@ -361,6 +460,7 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, fetchImpl =
         return fail(error)
       } finally {
         activeStreams.delete(streamId)
+        void persistUsageSnapshot()
       }
     },
     dispose() {

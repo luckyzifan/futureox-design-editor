@@ -63,6 +63,7 @@ export function normalizeServerEntry(name, raw) {
       headers,
       enabled: raw.disabled === true ? false : raw.enabled !== false,
       trustLevel: TRUST_LEVELS.has(raw.trustLevel) ? raw.trustLevel : 'read-auto',
+      autoConnect: Boolean(raw.autoConnect),
     }
   }
 
@@ -85,6 +86,7 @@ export function normalizeServerEntry(name, raw) {
     env,
     enabled: raw.disabled === true ? false : raw.enabled !== false,
     trustLevel: TRUST_LEVELS.has(raw.trustLevel) ? raw.trustLevel : 'read-auto',
+    autoConnect: Boolean(raw.autoConnect),
   }
 }
 
@@ -111,6 +113,7 @@ function redactServer(entry, runtime) {
     transport: entry.transport,
     enabled: entry.enabled !== false,
     trustLevel: entry.trustLevel || 'read-auto',
+    autoConnect: Boolean(entry.autoConnect),
     connected: Boolean(runtime?.connected),
     status: runtime?.status || 'idle',
     error: runtime?.error || '',
@@ -423,6 +426,27 @@ export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch,
         map.delete(name)
         await persistConfig(map)
         return { status: 'ok' }
+      } catch (err) {
+        return fail(err)
+      }
+    },
+
+    async setTrust(value) {
+      try {
+        const name = String(value?.name || '').trim()
+        const map = await loadConfig()
+        const entry = map.get(name)
+        if (!entry) return fail(new Error(`未找到 MCP 服务器：${name}`), 'MCP_NOT_FOUND')
+        if (value?.trustLevel !== undefined) {
+          if (!TRUST_LEVELS.has(value.trustLevel)) {
+            return fail(new Error(`无效的信任级别：${value.trustLevel}`), 'MCP_INVALID')
+          }
+          entry.trustLevel = value.trustLevel
+        }
+        if (value?.autoConnect !== undefined) entry.autoConnect = Boolean(value.autoConnect)
+        if (value?.enabled !== undefined) entry.enabled = Boolean(value.enabled)
+        await persistConfig(map)
+        return { status: 'ok', server: redactServer(entry, runtimes.get(name)) }
       } catch (err) {
         return fail(err)
       }
