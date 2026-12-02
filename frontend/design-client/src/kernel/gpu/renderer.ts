@@ -48,7 +48,7 @@ import { planDisplayMaterialSource } from './display-material-source'
 import { planSequentialDisplay, type SequentialDisplayPlan } from './sequential-display-plan'
 import { isRecoverablePreviewBudget } from '../preview-budget-recovery'
 import { planExactImageXTable } from './exact-image-x-table'
-import type { BoxRegion, ExactImageTable } from './types'
+import type { BackdropRegion, BoxRegion, ExactImageTable } from './types'
 import { completeFilterAxisSupport } from './opaque-filter'
 import { gpuDiagnosticsEnabled, gpuDiagnosticEpoch, recordGpuDiagnostic } from '../../../../design-desktop/src/render-terminal-diagnostics.mjs'
 import { markRuntimeConfiguration } from '../../../../design-desktop/src/render-runtime-configuration.mjs'
@@ -9070,10 +9070,31 @@ export class GpuRenderer {
     }
   }
 
-  private async analyticBackdrop(backdrop: Surface, plan: BoxRegion): Promise<Surface> {
+  private async analyticBackdrop(backdrop: Surface, plan: BackdropRegion): Promise<Surface> {
     if (!plan.input.w || !plan.input.h) return this.empty(plan.output)
+    if (plan.tiles?.length) {
+      const copy = this.driver.copyColorRegion
+      if (!copy || !plan.uniformSource) throw Error('Unsupported tiled analytic backdrop')
+      await this.reclaimForSurface(plan.output)
+      const result = this.acquire(plan.output)
+      try {
+        for (const tile of plan.tiles) {
+          const filtered = await this.analyticBackdrop(backdrop, { ...tile, uniformSource: plan.uniformSource })
+          try {
+            const { x, y, w, h } = tile.output
+            copy.call(this.driver, result.texture, filtered.texture, rect(0, 0, w, h), [x - plan.output.x, y - plan.output.y])
+          } finally { this.release(filtered) }
+        }
+        return result
+      } catch (error) { this.release(result); throw error }
+    }
     await this.reclaimForSurface(plan.input)
-    const captured = this.copy(backdrop, plan.input)
+    // This is the same opaque solid paint as the isolated parent. The region
+    // retains the original logical zero boundary and each filter rounding step.
+    const color = plan.uniformSource
+    const captured = color
+      ? this.run(12, plan.input, [], u => u.set([...this.color(color), 1], 48))
+      : this.copy(backdrop, plan.input)
     let filtered: Surface | undefined
     try {
       filtered = await this.filterBoxRegion(captured, plan)
