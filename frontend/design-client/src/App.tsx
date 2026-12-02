@@ -1930,7 +1930,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         {source?.busy&&<button type="button" data-desktop-dialog onClick={source.cancel}>{menuText.stopOperation}</button>}
       </ActivityBanner>}
       {importing && !showHome && !showFileActivity && <ActivityBanner activity="import" label={activityText[locale].importing} />}
-      {libraryGap && sketchOpenBlock(libraryGap.error) && <SketchLibraryLocate block={sketchOpenBlock(libraryGap.error)!} error={libraryGap.error} busy={importing} onClose={() => setLibraryGap(null)} onAttach={async libraries => {
+      {libraryGap && sketchOpenBlock(libraryGap.error) && <SketchLibraryLocate block={sketchOpenBlock(libraryGap.error)!} error={libraryGap.error} busy={importing} onClose={() => setLibraryGap(null)} onOpenSource={desktop?.largeDocument && !source ? () => {
+        setLargeDocument({ file: libraryGap.file })
+        setLibraryGap(null)
+        setHomeImportError('')
+      } : undefined} onAttach={async libraries => {
         const request = fileImports.begin(editor)
         setImporting(true)
         try {
