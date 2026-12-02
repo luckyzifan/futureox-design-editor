@@ -13,7 +13,7 @@ const document = { schemaVersion: 20, id: 'doc', name: 'Frost', pages: [{ id: 'p
   frost: { id: 'frost', kind: 'rectangle', width: 38, height: 33, transform: [1, 0, 0, 1, 3672.375, 1019.875],
     fills: [{ kind: 'solid', color: 'color(srgb 0.14509804546833038 0.5098039507865906 0.6509804129600525 / 1)', opacity: 0.4699999988079071 }],
     effects: [{ kind: 'shadow', x: 1.25, y: 2.125, radius: 4, color: 'color(srgb 0.45490196347236633 0.09803921729326248 0.20392157137393951 / 1)', opacity: 0.7200000286102295 },
-      { kind: 'background-blur', radius: 16 }, { kind: 'blur', radius: 8 }] },
+      { kind: 'background-blur', radius: 16, color: '#000000' }, { kind: 'blur', radius: 8, color: '#000000' }] },
 } }
 const reference = structuredClone(document)
 // Force the ordinary six-pass capture with a preceding painter 230k device
