@@ -19,13 +19,13 @@ Rust 测试从偏移画板导出选择，覆盖 1×、2×、跨 512×128 输出�
 
 ## WebGPU 阴影的成本
 
-单平面渲染先根据投影颜色和模糊后的 alpha 写一张 RGBA32F 纹理，再读取这张纹理与图层合成。孤立的 SDR 实色叶节点可复用已有的精确阴影合成程序，将这两次绘制合并。分数偏移依然使用精确采样。独立的内外阴影、遮罩、非正常混合和 HDR 的选择条件覆盖在回归用例中。
+单平面渲染先根据投影颜色和模糊后的 alpha 写一张 RGBA32F 纹理，再读取这张纹理与图层合成。孤立的 SDR 实色叶节点可复用已有的精确阴影合成程序，将这两次绘制合并。每少一个这种绘制，CPU 侧的驱动也少调用一次 `uniformData.set`，上传区少预留一个 1024 B 的参数块。64 阴影场景对应 64 KiB 参数区，实际传输由驱动按批提交。分数偏移依然使用精确采样。独立的内外阴影、遮罩、非正常混合和 HDR 的选择条件覆盖在回归用例中。
 
 高斯近似由三次可分离方框模糊组成。每个非零半径都保留原有横、纵两次 pass，64 阴影样例中每个阴影共六次，输入输出只需 alpha。R32F 与原有 RGBA32F 的 alpha 都是二进制32浮点数，生产驱动两种格式使用同一通道 3 归约着色器。该路径保留图像尺寸、滤镜权重、顺序和逐通道舍入。基准统计每次滤镜 pass 的目标纹理字节之和，实际芯片上的总线流量需要专门的硬件计数器。
 
 ## Apple Metal 实测
 
-Apple M2 Pro、16 GiB、macOS 26.3、Chrome 158.0.8127.89。每个场景使用同一份 Rust `compile_gpu_packet` 输出。96 个完整 RGBA32F 回读覆盖 3 个场景、8 个 A/B 区块和每区块 4 帧。下表取每区块第 2 至第 4 帧，基线与候选每个场景各有 12 个暖帧。冷列来自两次独立 Chrome 进程，进程内按表格顺序加载场景。
+Apple M2 Pro、16 GiB、macOS 26.3、Chrome 158.0.8127.89。每个场景使用同一份 Rust `compile_gpu_packet` 输出。96 个完整 RGBA32F 回读覆盖 3 个场景、8 个 A/B 区块和每区块 4 帧。下表取每区块第 2 至第 4 帧，基线与候选每个场景各有 12 个暖帧。冷列来自两次独立 Chrome 进程，进程内按表格顺序加载场景。合成场景的冷进程场景包 SHA-256 相同，商品和日历在两个进程分别导入了相同原稿，导入器为节点生成不同 UUID。后两组冷数据属于同文件观测，逐包相同的比较使用暖帧列。
 
 | 场景 | 硬件 draw | 峰值 GPU 纹理 B | 滤镜目标纹理总 B | 暖帧含回读中位 ms | 新进程首帧 ms |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -41,7 +41,7 @@ Apple M2 Pro、16 GiB、macOS 26.3、Chrome 158.0.8127.89。每个场景使用�
 
 另外用 1.375× 缩放和带旋转、分数偏移、非正常混合的阴影链分别验证 SDR、HDR。两者分别读回 96×84×16 字节，两个提交的 SHA-256 各自一致。HDR 最大通道值为 1.5841732025146484，两边都执行 34 次 draw。
 
-基准期间其他进程仍在编译 Rust，Sketch 和 WindowServer 也在运行。系统交换空间已用约 29 GiB。三组全帧的纹理数据量与绘制次数均下降，墙钟中位数有升有降。这里测量的是渲染加完整浮点回读，不含应用面板、鼠标事件和显示器呈现。
+基准期间其他进程仍在编译 Rust，Sketch 和 WindowServer 也在运行。系统交换空间已用约 29 GiB。三组全帧的纹理数据量与绘制次数均下降，墙钟中位数有升有降。计时从调用 `renderer.render` 开始，到完整浮点回读结束。文件加载、Rust 场景编译和驱动创建发生在计时前。桌面交互呈现使用单独的端到端计时。
 
 ## 被淘汰的实现
 
@@ -49,11 +49,11 @@ Apple M2 Pro、16 GiB、macOS 26.3、Chrome 158.0.8127.89。每个场景使用�
 
 ## 本地复测
 
-本次通过了 TypeScript 类型检查、65 个渲染器命令和资源生命周期测试、10 个阴影与标量滤镜 Vitest 用例，以及 4 个 Rust 原生阴影测试。以下命令在仓库根目录执行。依赖与 WASM 已构建时，基准读取同一份场景包，交错运行基线与候选并读回完整物理 GPU 的 RGBA32F。可省略 `--source` 运行仓内的 64 阴影场景。单独启动两次命令并加上 `--cold A`、`--cold B`，可分别记录新浏览器进程的首帧。硬件和 OS 持久编译缓存会跨进程保留。
+本次通过了 TypeScript 类型检查、65 个渲染器命令和资源生命周期测试、10 个阴影与标量滤镜 Vitest 用例，以及 4 个 Rust 原生阴影测试。以下命令在仓库根目录执行。依赖与 WASM 已构建时，基准读取同一份场景包，交错运行基线与候选并读回完整物理 GPU 的 RGBA32F。可省略 `--source` 运行仓内的 64 阴影场景。对于真实文件，可在各次运行共用 `--snapshot /tmp/shadow-document.json`。第一次记录带有原始文件哈希的导入文档，后续复用其中的节点标识。单独启动两次命令并加上 `--cold A`、`--cold B`，可分别记录新浏览器进程的首帧。硬件和 OS 持久编译缓存会跨进程保留。
 
 ```sh
 cargo test --locked -j2 --profile desktop-dev --manifest-path design-studio/Cargo.toml -p futureox-design-kernel --test issue_284_shadow
 node --test frontend/design-client/src/kernel/gpu/shadow-basis.test.mjs
-node frontend/design-client/scripts/benchmark-shadow-passes.mjs --baseline 79aa7b3b12b0b5b2cd18b3e8bffac4957bfd2087 --source "/path/to/Figma-817-native-original.fig" --output /tmp/shadow-abba.json
+node frontend/design-client/scripts/benchmark-shadow-passes.mjs --baseline 79aa7b3b12b0b5b2cd18b3e8bffac4957bfd2087 --source "/path/to/Figma-817-native-original.fig" --snapshot /tmp/shadow-document.json --output /tmp/shadow-abba.json
 node frontend/design-client/scripts/benchmark-shadow-passes.mjs --baseline 79aa7b3b12b0b5b2cd18b3e8bffac4957bfd2087 --controls --output /tmp/shadow-controls.json
 ```

@@ -11,11 +11,12 @@ import { createServer } from 'vite'
 const client = fileURLToPath(new URL('../', import.meta.url))
 const repo = resolve(client, '../..')
 const { values } = parseArgs({ options: {
-  baseline: { type: 'string' }, source: { type: 'string' },
+  baseline: { type: 'string' }, source: { type: 'string' }, snapshot: { type: 'string' },
   cold: { type: 'string' }, controls: { type: 'boolean' }, output: { type: 'string' },
 } })
 assert.ok(values.baseline && values.output, '--baseline <commit> and --output <json> are required')
 assert.ok(!values.cold || ['A', 'B'].includes(values.cold), '--cold accepts A or B')
+if (values.source) assert.notEqual(resolve(values.output), resolve(values.source), 'Output must differ from the source file')
 const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' })
 const baseline = git('rev-parse', '--verify', values.baseline + '^{commit}').trim()
 const modules = new Map(['renderer', 'webgpu'].map(name => {
@@ -23,6 +24,19 @@ const modules = new Map(['renderer', 'webgpu'].map(name => {
   return [resolve(dirname(resolve(repo, file)), name + '.baseline.ts'), git('show', baseline + ':' + file)]
 }))
 const source = values.source ? await readFile(values.source) : undefined
+const sourceSha256 = source && createHash('sha256').update(source).digest('hex')
+let snapshot
+if (values.snapshot) {
+  assert.ok(source && !values.controls, '--snapshot requires --source')
+  assert.notEqual(resolve(values.output), resolve(values.snapshot), 'Output must differ from the document snapshot')
+  try {
+    snapshot = JSON.parse(await readFile(values.snapshot, 'utf8'))
+    assert.equal(snapshot.sourceSha256, sourceSha256, 'Snapshot belongs to another Figma source')
+    assert.ok(snapshot.document?.pages && snapshot.document?.nodes, 'Invalid imported document snapshot')
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+  }
+}
 const server = await createServer({ root: client, logLevel: 'error',
   server: { host: '127.0.0.1', port: 0, strictPort: true },
   plugins: [{ name: 'shadow-ab-control', enforce: 'pre',
@@ -41,7 +55,7 @@ try {
     args: [...(process.platform === 'darwin' ? ['--use-angle=metal'] : []), '--enable-unsafe-webgpu'] })
   const page = await browser.newPage()
   await page.goto(new URL('gpu-check.html', server.resolvedUrls.local[0]).href)
-  const result = await page.evaluate(async ({ source, cold, controls }) => {
+  const result = await page.evaluate(async ({ source, cold, controls, snapshot, saveSnapshot }) => {
     const { initializePicking } = await import('/src/kernel/picking.ts')
     await initializePicking()
     const { VectorEngine } = await import('/src/generated/design-kernel/design_kernel.js')
@@ -90,9 +104,11 @@ try {
       hdr.document.nodes.s0.fills[0].color = 'color(srgb-linear 4 0.125 -0.02 / 0.75)'
       scenarios.splice(0, scenarios.length, control, hdr)
     }
-    if (source && !controls) {
+    let importedDocument
+    if ((source || snapshot) && !controls) {
       const { importFig } = await import('/src/import-fig.ts')
-      const document = importFig(Uint8Array.from(atob(source), c => c.charCodeAt(0))).document
+      const document = snapshot || importFig(Uint8Array.from(atob(source), c => c.charCodeAt(0))).document
+      if (saveSnapshot) importedDocument = document
       for (const [name, board, width, height, zoom] of [
         ['products', '02_E-Commerce_Products', 384, 288, .5],
         ['calendar', '07_Calender_Add_Event', 360, 258, .25],
@@ -149,10 +165,14 @@ try {
         }
       } finally { engine.free() }
     }
-    return { adapter: { vendor: gpu.info.vendor, architecture: gpu.info.architecture }, rows }
-  }, { source: source?.toString('base64'), cold: values.cold, controls: values.controls })
-  const output = { ...result, baseline, candidate: git('rev-parse', 'HEAD').trim(),
-    chrome: browser.version(), sourceSha256: source && createHash('sha256').update(source).digest('hex') }
+    return { adapter: { vendor: gpu.info.vendor, architecture: gpu.info.architecture }, rows, importedDocument }
+  }, { source: snapshot ? undefined : source?.toString('base64'), snapshot: snapshot?.document,
+    saveSnapshot: !!values.snapshot && !snapshot, cold: values.cold, controls: values.controls })
+  if (result.importedDocument) {
+    await writeFile(values.snapshot, JSON.stringify({ sourceSha256, document: result.importedDocument }), { flag: 'wx' })
+  }
+  const output = { adapter: result.adapter, rows: result.rows, baseline, candidate: git('rev-parse', 'HEAD').trim(),
+    chrome: browser.version(), sourceSha256 }
   await writeFile(values.output, JSON.stringify(output, null, 2) + '\n')
   for (const scenario of new Set(result.rows.map(row => row.scenario))) {
     const rows = result.rows.filter(row => row.scenario === scenario)

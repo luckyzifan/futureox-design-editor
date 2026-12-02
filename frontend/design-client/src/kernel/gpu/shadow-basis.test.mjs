@@ -232,12 +232,14 @@ test('a single bounded leaf fuses shadow-over and retains the separate passes fo
     { effects: [effect('shadow', { blend: 'multiply' })] },
     { effects: [effect('shadow', { shadowKnockout: true })] },
     { effects: [effect('shadow'), effect('inner-shadow')] },
+    { effects: [effect('shadow')], mask: true },
     { effects: [effect('shadow')], hdr: true },
   ]
-  for (const { effects, hdr, fused } of cases) {
+  for (const { effects, hdr, mask, fused } of cases) {
     const h = setup(effects)
     h.rec.driver.exactShadowOver = true
     h.rec.driver.hdr = !!hdr
+    h.n.mask = !!mask
     const backdrop = h.renderer.acquire(h.n.rect)
     h.rec.values.set(backdrop.texture, { backdrop: true })
     h.renderer.release(...h.planes)

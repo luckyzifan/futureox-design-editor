@@ -241,6 +241,7 @@ fn png_shadow_regions_use_the_same_sampling_lattice_as_the_visual_frame() {
         .unwrap();
         let png = engine.render_region_png(&region).unwrap();
         let actual = image::load_from_memory(&png).unwrap().to_rgba8();
+        assert_eq!(actual.dimensions(), (options.width, options.height));
         assert_eq!(
             gap(actual.as_raw(), &expected), (0, 0),
             "{profile} {width}x{height} @{scale}"
