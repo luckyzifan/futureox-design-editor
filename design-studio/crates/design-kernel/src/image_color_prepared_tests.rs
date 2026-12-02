@@ -122,3 +122,31 @@ fn display_p3_icc_preserves_negative_extended_srgb_without_nan() {
     assert!(raw.iter().all(|v| v.is_finite()), "wide-gamut ICC output must be finite: {raw:?}");
     assert!(raw[0] > 1.0 && raw[1] < 0.0 && raw[4] < 0.0 && raw[5] > 1.0, "expected extended linear sRGB primaries: {raw:?}");
 }
+
+#[test]
+fn pure_gamma_icc_zero_channel_does_not_produce_nan() {
+    let settings = ColorSettings::default();
+    let mut profile = moxcms::ColorProfile::new_srgb();
+    profile.cicp = None;
+    let gamma_1_8 = Some(moxcms::ToneReprCurve::Lut(vec![461]));
+    profile.red_trc = gamma_1_8.clone();
+    profile.green_trc = gamma_1_8.clone();
+    profile.blue_trc = gamma_1_8;
+    let icc = profile.encode().unwrap();
+    let mut image = Rgba32FImage::from_raw(
+        4,
+        1,
+        vec![
+            0.0, 0.0, 0.0, 1.0,
+            1.0, 0.0, 0.0, 1.0,
+            0.5, 0.5, 0.5, 1.0,
+            1.0, 1.0, 1.0, 1.0,
+        ],
+    )
+    .unwrap();
+    let mut prepared = WorkingTransform::new(settings, None, Some(icc.as_slice())).unwrap();
+    prepared.apply(&mut image).unwrap();
+    let raw = image.as_raw();
+    assert!(raw.iter().all(|v| v.is_finite()), "pure-gamma ICC output must be finite: {raw:?}");
+    assert_eq!(&raw[0..4], &[0.0, 0.0, 0.0, 1.0]);
+}

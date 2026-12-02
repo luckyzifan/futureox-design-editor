@@ -153,7 +153,7 @@ fn prepare_icc(icc: &[u8]) -> Result<std::sync::Arc<moxcms::TransformF32Executor
         use moxcms::{
             ColorProfile, DataColorSpace, Layout, ParsingOptions, ToneReprCurve, TransformOptions,
         };
-        let source = ColorProfile::new_from_slice_with_options(
+        let mut source = ColorProfile::new_from_slice_with_options(
             icc,
             ParsingOptions {
                 max_profile_size: 4 * 1024 * 1024,
@@ -176,6 +176,25 @@ fn prepare_icc(icc: &[u8]) -> Result<std::sync::Arc<moxcms::TransformF32Executor
                     .into(),
             );
         }
+        // Guard pure-gamma source TRCs (`curv` count == 1 such as Generic RGB / Adobe RGB,
+        // or 1-parameter `para`) against `pxfm::f_powf(0.0, gamma) -> NaN` on zero channels.
+        let sanitize_pure_gamma = |trc: &mut Option<ToneReprCurve>| match trc {
+            Some(ToneReprCurve::Lut(lut)) if lut.len() == 1 && lut[0] > 0 => {
+                let gamma = (f64::from(i32::from(lut[0])) / 256.0) as f32;
+                *trc = Some(ToneReprCurve::Parametric(vec![gamma, 1.0, 0.0, 0.0, f32::MIN_POSITIVE]));
+            }
+            Some(ToneReprCurve::Parametric(params))
+                if params.len() == 1 && params[0] > 0.0 && params[0].is_finite() =>
+            {
+                let gamma = params[0];
+                *trc = Some(ToneReprCurve::Parametric(vec![gamma, 1.0, 0.0, 0.0, f32::MIN_POSITIVE]));
+            }
+            _ => {}
+        };
+        sanitize_pure_gamma(&mut source.red_trc);
+        sanitize_pure_gamma(&mut source.green_trc);
+        sanitize_pure_gamma(&mut source.blue_trc);
+        sanitize_pure_gamma(&mut source.gray_trc);
         let mut target = ColorProfile::new_srgb();
         // Empty ICC LUT curve (`curv` count == 0) is the ICC identity TRC
         // (`ToneCurveEvaluatorLinear` in moxcms), preserving negative extended
