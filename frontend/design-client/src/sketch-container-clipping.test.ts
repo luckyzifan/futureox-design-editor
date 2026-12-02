@@ -1,5 +1,8 @@
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import { expect, test } from 'vitest'
 import { selectionLocalBounds } from './canvas-view'
@@ -89,13 +92,12 @@ test.each([undefined, 0, 1, 2])('Sketch container behavior %s keeps its clipping
   for (const clipping of [undefined, 0, 1, 2]) {
     const doc = crossing(behavior, clipping)
     const group = doc.nodes[groupId]
-    // Earlier files that omit the type retain the editor's historical clip-only Frame inference.
-    const frame = behavior === 1 || behavior === 2 || (behavior === undefined && clipping === 1)
+    const frame = behavior === 1 || behavior === 2
     const clips = frame && clipping !== 2
     expect([group.kind, group.clip, !!group.graphic]).toEqual([frame ? 'frame' : 'group', clips, behavior === 2])
-    if (behavior === 0) {
+    if (!frame) {
       const wire = savedGroup(doc).layers[0]
-      expect(wire.groupBehavior).toBe(0)
+      expect(wire.groupBehavior).toBe(behavior)
       expect(wire.clippingBehavior).toBe(clipping)
     }
     const engine = new VectorEngine()
@@ -115,3 +117,55 @@ test.each([undefined, 0, 1, 2])('Sketch container behavior %s keeps its clipping
     } finally { editor.dispose(); engine.free() }
   }
 })
+
+const legacyPageMember = 'pages/8B380CDA-0EAA-4B4C-ABC0-6C26AF0169A1.json'
+function legacyGroup(clipping?: number) {
+  const dir = new URL('../../../testing/fixtures/sketch-official/reference-files/files/123/groups/', import.meta.url)
+  const files = Object.fromEntries(['document.json', 'meta.json', 'user.json', legacyPageMember].map(name =>
+    [name, new Uint8Array(readFileSync(new URL(name, dir)))],
+  ))
+  const page = JSON.parse(strFromU8(files[legacyPageMember]))
+  const board = page.layers[0], group = board.layers[0]
+  expect([board._class, group._class, group.groupBehavior, group.clippingBehavior]).toEqual(['artboard', 'group', undefined, undefined])
+  group.clippingBehavior = clipping
+  return { bytes: zipSync({ ...files, [legacyPageMember]: strToU8(JSON.stringify(page)) }), boardId: board.do_objectID as string, groupId: group.do_objectID as string }
+}
+
+// The official pre-Frames file has a real artboard and a 100pt group
+// containing 156pt of text. A clip setting alone cannot promote it.
+test('an untyped group in the official format-123 document is distinct from its legacy artboard', () => {
+  for (const clipping of [undefined, 1]) {
+    const { bytes, boardId, groupId } = legacyGroup(clipping)
+    const doc = load(bytes)
+    expect([doc.nodes[boardId].kind, doc.nodes[boardId].clip]).toEqual(['frame', true])
+    expect([doc.nodes[groupId].kind, doc.nodes[groupId].clip]).toEqual(['group', false])
+    const exported = unzipSync(export_sketch_json(JSON.stringify(doc)))
+    const child = JSON.parse(strFromU8(exported[legacyPageMember])).layers[0].layers[0]
+    expect([child._class, child.groupBehavior, child.clippingBehavior]).toEqual(['group', undefined, clipping])
+  }
+})
+
+test.skipIf(!process.env.SKETCHTOOL)('native Sketch keeps the legacy group overflow and migrates the old artboard separately', () => {
+  const directory = mkdtempSync(join(process.env.FUTUREOX_TEST_RUN_DIR || tmpdir(), 'sketch-group-'))
+  const tool = process.env.SKETCHTOOL!
+  try {
+    let reference: Buffer | undefined
+    for (const clipping of [undefined, 1]) {
+      const { bytes, groupId } = legacyGroup(clipping)
+      const folder = join(directory, String(clipping ?? 'default'))
+      mkdirSync(folder)
+      const file = join(folder, 'legacy.sketch')
+      writeFileSync(file, bytes)
+      execFileSync(tool, ['export', 'layers', file, '--items=' + groupId, '--output=' + folder, '--formats=png', '--scales=1', '--use-id-for-name=YES'], { timeout: 30_000 })
+      const png = readFileSync(join(folder, groupId + '.png'))
+      expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([156, 100])
+      if (reference) expect(png.equals(reference)).toBe(true)
+      reference = png
+      execFileSync(tool, ['migrate', file], { timeout: 30_000 })
+      const saved = unzipSync(readFileSync(file))
+      const board = JSON.parse(strFromU8(saved[legacyPageMember])).layers[0], group = board.layers[0]
+      expect([board._class, board.groupBehavior]).toEqual(['group', 1])
+      expect([group._class, group.groupBehavior, group.clippingBehavior]).toEqual(['group', 0, clipping ?? 0])
+    }
+  } finally { rmSync(directory, { recursive: true, force: true }) }
+}, 60_000)
