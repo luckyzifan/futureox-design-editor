@@ -113,6 +113,38 @@ test('a failed Kimi tool action cannot report a tools pass', () => {
   }
 })
 
+test('Kimi bundled fastmcp resource_link verification records resourceRead and fails screenshot when resources/read fails', () => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'fx-live-kimi-resource-'))
+  try {
+    const launcher = fakeLauncher(directory)
+    const passed = runLiveExternalClients(config, {
+      tempDir: directory,
+      env: { PATH: directory },
+      lookup: command => command === 'kimi-cli' ? launcher : null,
+      spawnSync: (_command, args) => args[0] === 'mcp'
+        ? { status: 0, stdout: 'Available tools: 148\n', stderr: '' }
+        : { status: 0, stdout: '{"read":true,"edit":true,"screenshot":true,"resource":true,"undo":true}\n', stderr: '' },
+    }).clients.find(client => client.id === 'kimi-cli-1')
+    assert.equal(passed.status, 'tools_passed')
+    assert.equal(passed.resourceRead, true)
+    assert.match(passed.steps.find(item => item.id === 'screenshot').evidence, /resources\/read/)
+
+    const failedResource = runLiveExternalClients(config, {
+      tempDir: directory,
+      env: { PATH: directory },
+      lookup: command => command === 'kimi-cli' ? launcher : null,
+      spawnSync: (_command, args) => args[0] === 'mcp'
+        ? { status: 0, stdout: 'Available tools: 148\n', stderr: '' }
+        : { status: 0, stdout: '{"read":true,"edit":true,"screenshot":true,"resource":false,"undo":null}\n', stderr: 'read_resource did not return the captured PNG bytes\n' },
+    }).clients.find(client => client.id === 'kimi-cli-1')
+    assert.equal(failedResource.status, 'transport_passed')
+    assert.equal(failedResource.resourceRead, false)
+    assert.equal(failedResource.steps.find(item => item.id === 'screenshot').status, 'failed')
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
+
 test('the launcher shebang supplies the Kimi interpreter only when it is absolute', () => {
   const directory = mkdtempSync(path.join(tmpdir(), 'fx-live-shebang-'))
   try {

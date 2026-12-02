@@ -271,9 +271,11 @@ export async function startLoopbackFigmaMcp({
     }
   }
   const revoke = () => {
+    assets.clear()
     for (const [id, session] of sessions) void retire(id, session)
   }
-  sharedBackend.terminalSignal?.addEventListener('abort', revoke, { once: true })
+  if (sharedBackend.terminalSignal?.aborted) revoke()
+  else sharedBackend.terminalSignal?.addEventListener('abort', revoke, { once: true })
   const server = http.createServer((request, response) => {
     const remote = request.socket.remoteAddress
     if (!loopbackAddressAllowed(remote)) {
@@ -298,6 +300,10 @@ export async function startLoopbackFigmaMcp({
     }
     const assetId = request.method === 'GET' || request.method === 'HEAD' ? assetIdFromPath(request.url) : null
     if (assetId) {
+      if (closing || sharedBackend.terminalSignal?.aborted) {
+        respond(response, 404, rpcError(-32000, 'The desktop authorization has ended'))
+        return
+      }
       const entry = assets.read(assetId)
       if (!entry) {
         response.writeHead(404, { 'content-type': 'application/json' })
@@ -422,7 +428,7 @@ export async function startLoopbackFigmaMcp({
       const negotiated = result.body?.result?.protocolVersion
       if (typeof negotiated === 'string' && sessions.has(clientId) && !response.destroyed) {
         session.protocolVersion = negotiated
-        respond(response, result.status, result.body, { 'mcp-session-id': clientId }, { sse: ssePost })
+        respond(response, result.status, result.body, { 'Mcp-Session-Id': clientId }, { sse: ssePost })
       } else {
         await retire(clientId, session)
         respond(response, result.status, result.body)
@@ -454,6 +460,7 @@ export async function startLoopbackFigmaMcp({
     close: async () => {
       closing = true
       sharedBackend.terminalSignal?.removeEventListener('abort', revoke)
+      assets.clear()
       await Promise.all([...sessions].map(([id, session]) => retire(id, session)))
       server.closeIdleConnections?.()
       const forceTimer = setTimeout(() => server.closeAllConnections(), 50)

@@ -63,18 +63,21 @@ export function codexMcpToml({ mcpServers: { futureox_design: entry } }) {
 export function attachFigmaMcp(bridge, start) {
   const hosts = new Map()
   let published = null
+  let closingHosts = Promise.resolve()
   const rawClose = bridge.close.bind(bridge)
   const rawStatus = bridge.status.bind(bridge)
   const rawConnection = bridge.connection.bind(bridge)
   bridge.close = () => {
-    const sessionId = bridge.active?.sessionId
-    const host = sessionId ? hosts.get(sessionId) : undefined
-    if (sessionId) hosts.delete(sessionId)
+    const activeHosts = [...hosts.values()]
+    hosts.clear()
     published = null
     const closing = rawClose()
-    return Promise.resolve()
-      .then(() => host?.close?.())
-      .then(() => closing, () => closing)
+    if (activeHosts.length) {
+      closingHosts = closingHosts
+        .then(() => Promise.allSettled(activeHosts.map(host => host?.close?.())))
+        .then(() => undefined, () => undefined)
+    }
+    return Promise.all([closingHosts, Promise.resolve(closing).catch(() => undefined)]).then(() => closing)
   }
   bridge.status = () => {
     const status = rawStatus()

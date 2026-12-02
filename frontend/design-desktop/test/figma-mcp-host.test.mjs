@@ -116,3 +116,35 @@ test('confirmed enable publishes the loopback URL without putting the token in s
   assert.deepEqual(call('copy-connection', 'figma-stdio'), { copied: false })
   assert.equal(copied.length, 4)
 })
+
+test('unawaited bridge teardown drains in-flight HTTP host close before subsequent close or enable resolves', async () => {
+  const bridge = new LocalAutomationBridge({ dispatch: async () => ({}) })
+  let finishClose
+  let closed = false
+  const figma = attachFigmaMcp(bridge, async () => ({
+    url: 'http://127.0.0.1:3845/mcp',
+    close: () => new Promise(resolve => {
+      finishClose = () => {
+        closed = true
+        resolve()
+      }
+    }),
+  }))
+  bridge.setEditor(editor)
+  const grant = await bridge.enable('read')
+  await figma.afterEnable(grant)
+
+  // Changing document identity calls void this.close() synchronously in setEditor.
+  bridge.setEditor({ ...editor, documentId: 'doc-two' })
+  assert.equal(closed, false)
+
+  let secondCloseSettled = false
+  const pendingClose = bridge.close().then(() => { secondCloseSettled = true })
+  await Promise.resolve()
+  assert.equal(secondCloseSettled, false)
+
+  finishClose()
+  await pendingClose
+  assert.equal(closed, true)
+  assert.equal(secondCloseSettled, true)
+})

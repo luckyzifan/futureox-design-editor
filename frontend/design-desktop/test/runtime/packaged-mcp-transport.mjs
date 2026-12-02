@@ -221,12 +221,23 @@ export async function verifyPackagedMcpTransport({ resources, executable, hostSo
     token = grant.token
     http = await startDesktopFigmaMcp(grant, resources)
     const headers = { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: 'Bearer ' + grant.token }
-    const post = async message => fetch(http.url, { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', ...message }), signal: AbortSignal.timeout(8000) })
+    const postWith = async (message, extraHeaders = headers) => fetch(http.url, { method: 'POST', headers: extraHeaders, body: JSON.stringify({ jsonrpc: '2.0', ...message }), signal: AbortSignal.timeout(8000) })
+    const post = message => postWith(message, headers)
+    assert.equal((await postWith({ id: 0, method: 'tools/list', params: {} }, { ...headers })).status, 400)
     const httpInit = await post({ id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'package', version: '1' } } })
+    const baseAuthHeaders = { ...headers }
     headers['mcp-session-id'] = httpInit.headers.get('mcp-session-id')
     assert.ok(headers['mcp-session-id'])
     headers['mcp-protocol-version'] = (await httpInit.json()).result.protocolVersion
     assert.equal(headers['mcp-protocol-version'], '2025-11-25')
+    assert.equal((await postWith({ id: 10, method: 'tools/list', params: {} }, { ...baseAuthHeaders, 'mcp-session-id': '00000000-0000-4000-8000-000000000000' })).status, 404)
+    assert.equal((await post({ id: 11, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'dup', version: '1' } } })).status, 400)
+    const secondInit = await postWith({ id: 12, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'ephemeral', version: '1' } } }, baseAuthHeaders)
+    const secondSession = secondInit.headers.get('mcp-session-id')
+    assert.ok(secondSession && secondSession !== headers['mcp-session-id'])
+    await secondInit.json()
+    assert.equal((await fetch(http.url, { method: 'DELETE', headers: { authorization: 'Bearer ' + grant.token, 'mcp-session-id': secondSession }, signal: AbortSignal.timeout(8000) })).status, 204)
+    assert.equal((await postWith({ id: 13, method: 'tools/list', params: {} }, { ...baseAuthHeaders, 'mcp-session-id': secondSession })).status, 404)
     assert.equal((await post({ method: 'notifications/initialized' })).status, 202)
     const listed = await (await post({ id: 2, method: 'tools/list' })).json()
     assert.ok(listed.result.tools.some(tool => tool.name === 'download_assets'))
@@ -321,6 +332,18 @@ export async function verifyPackagedMcpTransport({ resources, executable, hostSo
     const figmaShot = await call(figma, 'get_screenshot', { fileKey, nodeId: spokenId, sessionId: localSessionId, enableBase64Response: true })
     const figmaShotUri = png(figmaShot)
     mark('screenshot', 'figma-cli.mjs')
+    const httpShotBody = await (await post({
+      id: 14, method: 'tools/call',
+      params: { name: 'get_screenshot', arguments: { fileKey, nodeId: spokenId, enableBase64Response: true } },
+    })).json()
+    assert.equal(httpShotBody.result?.isError, false)
+    const httpShotUri = png(httpShotBody.result)
+    const httpShotUrl = httpShotBody.result.structuredContent.result.url
+    assert.equal((await (await post({ id: 15, method: 'resources/read', params: { uri: httpShotUri } })).json()).result.contents[0].blob, PNG_BASE64)
+    assert.equal((await fetch(httpShotUrl)).status, 401)
+    const httpShotFetched = await fetch(httpShotUrl, { headers: { authorization: 'Bearer ' + token } })
+    assert.equal(httpShotFetched.status, 200)
+    assert.equal(Buffer.from(await httpShotFetched.arrayBuffer()).toString('base64'), PNG_BASE64)
     await call(design, 'design_history_undo', { params: {}, ...(await fence(design)) })
     assert.deepEqual((await call(design, 'design_node_get', { params: { id } })).structuredContent.result.node.transform.slice(4), [0, 0])
     mark('undo', 'cli.mjs-after-figma-edit')
@@ -328,6 +351,9 @@ export async function verifyPackagedMcpTransport({ resources, executable, hostSo
     await revoked(design, shotUri); mark('revoke_rejects_old_resource', 'cli.mjs')
     await revoked(figma, figmaShotUri); mark('revoke_rejects_old_resource', 'figma-cli.mjs')
     assert.equal((await (await post({ id: 3, method: 'resources/list' })).json()).error?.code, -32000)
+    assert.equal((await fetch(httpShotUrl, { headers: { authorization: 'Bearer ' + token } })).status, 404)
+    const revokedCliAsset = await fetch(assetUrl, { headers: { authorization: 'Bearer ' + token } }).then(res => res.status, () => 404)
+    assert.equal(revokedCliAsset, 404)
     const report = {
       schema: 1, issue: 84, electron, devDirectoryCli: false, toolsListAlone: false, envReplaced: true,
       launchedThroughSymlink: true, externalClientAcceptance: false, editorGui: 'not_run',

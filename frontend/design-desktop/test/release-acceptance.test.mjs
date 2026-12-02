@@ -8,9 +8,9 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ffmpegProvenance } from '../scripts/ffmpeg-provenance.mjs'
 import { DESKTOP_FLOW, buildDesktopFlowReport, inspectReleasePackage } from '../scripts/release-desktop-flow.mjs'
-import { asarFromFiles, buildComponentInventory, openAsar, readAsarEntries, supplementalNoticeProblems, verifyPublishedRuntime } from '../scripts/release-component-inventory.mjs'
+import { asarFromFiles, auditReleasePackageProblems, buildComponentInventory, openAsar, readAsarEntries, supplementalNoticeProblems, verifyPublishedRuntime } from '../scripts/release-component-inventory.mjs'
 import { assessColorFixtures, electronPackageLayout, inventoryFromPackageBytes, verifyPackageByteInventory } from '../scripts/release-package-bytes.mjs'
-import { hashPackageIdentity, stageMacElectronNotices, verifyDeclaredResourceList, writeAsarArchive, writeUnsignedResourceList } from '../scripts/release-package-resources.mjs'
+import { hashPackageIdentity, stageElectronNotices, stageMacElectronNotices, verifyDeclaredResourceList, verifyPackagedAttribution, writeAsarArchive, writeUnsignedResourceList } from '../scripts/release-package-resources.mjs'
 
 test('macOS package inventory records framework aliases and identifies the repackaged app icon', { skip: process.platform === 'win32' }, async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'fx-framework-inventory-'))
@@ -1095,5 +1095,138 @@ test('component inventory lists bundle JS and WASM without calling them a closed
     assert.equal(report.electron.chromiumBinaryHashed, false)
   } finally {
     await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('byte inventory and release audit admit renderer/index.html and reject accidental verification HTML, fidelity pages, or retired pet files', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'fx-html-hygiene-'))
+  try {
+    const repoRoot = path.resolve(import.meta.dirname, '../../..')
+    const bundle = path.join(root, 'futureox-desgin-linux-x64')
+    await mkdir(path.join(bundle, 'resources/project-license'), { recursive: true })
+    await writeFile(path.join(bundle, 'version'), '44.7.0\n')
+    await writeFile(path.join(bundle, 'LICENSE'), 'Electron MIT License\n')
+    await writeFile(path.join(bundle, 'LICENSES.chromium.html'), '<html>Chromium</html>\n')
+    await writeFile(path.join(bundle, 'resources/project-license/LICENSE'), await readFile(path.join(repoRoot, 'LICENSE')))
+
+    const inspectAsar = async entries => {
+      await writeFile(path.join(bundle, 'resources/app.asar'), asarFromFiles(entries))
+      return inventoryFromPackageBytes({
+        root: repoRoot,
+        layout: electronPackageLayout(bundle),
+        openAsar,
+        rust: { crates: [], notDistributed: ['utoipa@6.0.0'] },
+        javascript: { distributed: [], developmentOnly: ['vite'] },
+      })
+    }
+
+    const clean = await inspectAsar([
+      { path: 'renderer/index.html', bytes: Buffer.from('<!doctype html><title>Futureox</title>\n') },
+      { path: 'src/main.mjs', bytes: Buffer.from('export default 1\n') },
+    ])
+    assert.deepEqual(clean.census.unclassified, [])
+    assert.equal(clean.gaps.some(item => item.gap === 'verification-page' || item.gap === 'fidelity'), false)
+
+    const leaked = await inspectAsar([
+      { path: 'renderer/index.html', bytes: Buffer.from('<!doctype html><title>Futureox</title>\n') },
+      { path: 'renderer/fidelity/mcp-2026-10-06/compare.html', bytes: Buffer.from('<html>fidelity</html>\n') },
+      { path: 'renderer/gpu-benchmark.html', bytes: Buffer.from('<html>bench</html>\n') },
+      { path: 'renderer/profile-render.html', bytes: Buffer.from('<html>profile</html>\n') },
+      { path: 'renderer/zoom-test-guide.html', bytes: Buffer.from('<html>zoom</html>\n') },
+      { path: 'src/stray.html', bytes: Buffer.from('<html>stray</html>\n') },
+      { path: 'src/pet/controller.mjs', bytes: Buffer.from('export const retired = true\n') },
+    ])
+    assert.equal(leaked.gaps.some(item => item.gap === 'excluded-asset' && item.id.endsWith('fidelity/mcp-2026-10-06/compare.html')), true)
+    for (const page of ['gpu-benchmark.html', 'profile-render.html', 'zoom-test-guide.html']) {
+      assert.equal(leaked.gaps.some(item => item.gap === 'verification-page' && item.id.endsWith(page)), true, page)
+    }
+    assert.equal(leaked.census.unclassified.some(item => item.path.endsWith('src/stray.html')), true)
+    assert.equal(leaked.census.unclassified.some(item => item.path.endsWith('src/pet/controller.mjs')), true)
+    assert.equal(leaked.gaps.some(item => item.gap === 'retired-host-asset' && item.id.endsWith('src/pet/controller.mjs')), true)
+
+    const problems = auditReleasePackageProblems({ producedFrom: 'release_package_bytes', fromPackage: leaked })
+    assert.equal(problems.some(item => item.startsWith('unclassified or excluded files in package')), true)
+    assert.equal(problems.some(item => item.includes('verification-page')), true)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('cross-platform Electron notices and in-package attribution verify cleanly across darwin, linux, and win32 and detect missing notices', async () => {
+  const temp = await mkdtemp(path.join(tmpdir(), 'fx-cross-platform-notices-'))
+  try {
+    const repoRoot = path.resolve(import.meta.dirname, '../../..')
+    const desktopRoot = path.join(repoRoot, 'frontend/design-desktop')
+    const fakeDesktop = path.join(temp, 'desktop-fixture')
+    await mkdir(path.join(fakeDesktop, 'third-party-notices/cargo/serde/1.0.229'), { recursive: true })
+    const serdeMit = await readFile(path.join(desktopRoot, 'third-party-notices/cargo/serde/1.0.229/LICENSE-MIT'))
+    await writeFile(path.join(fakeDesktop, 'third-party-notices/cargo/serde/1.0.229/LICENSE-MIT'), serdeMit)
+
+    const populateResources = async resources => {
+      await mkdir(path.join(resources, 'project-license'), { recursive: true })
+      await mkdir(path.join(resources, 'fonts'), { recursive: true })
+      await mkdir(path.join(resources, 'third-party-notices/cargo/serde/1.0.229'), { recursive: true })
+      await writeFile(path.join(resources, 'app.asar'), asarFromFiles([{ path: 'renderer/index.html', bytes: Buffer.from('<!doctype html>\n') }]))
+      await writeFile(path.join(resources, 'project-license/LICENSE'), await readFile(path.join(repoRoot, 'LICENSE')))
+      for (const name of ['NotoSansSC.ttf', 'OFL.txt', 'source.json']) {
+        await writeFile(path.join(resources, 'fonts', name), await readFile(path.join(repoRoot, 'frontend/design-client/public/fonts', name)))
+      }
+      await writeFile(path.join(resources, 'third-party-notices/cargo/serde/1.0.229/LICENSE-MIT'), serdeMit)
+    }
+
+    for (const platform of ['darwin', 'linux', 'win32']) {
+      const bundle = path.join(temp, `bundle-${platform}`)
+      await mkdir(bundle, { recursive: true })
+      await writeFile(path.join(bundle, 'LICENSE'), 'Copyright (c) Electron contributors\nMIT License\n')
+      await writeFile(path.join(bundle, 'LICENSES.chromium.html'), '<!doctype html><title>Chromium Licenses</title>\n')
+      await writeFile(path.join(bundle, 'version'), '44.7.0\n')
+      let resources
+      if (platform === 'darwin') {
+        resources = path.join(bundle, 'Electron.app/Contents/Resources')
+        await mkdir(path.join(bundle, 'Electron.app/Contents/MacOS'), { recursive: true })
+        await mkdir(resources, { recursive: true })
+        await writeFile(path.join(bundle, 'Electron.app/Contents/Info.plist'), '<plist/>')
+        stageElectronNotices(bundle, 'darwin', '44.7.0')
+        await rename(path.join(bundle, 'Electron.app'), path.join(bundle, 'futureox-desgin.app'))
+        resources = path.join(bundle, 'futureox-desgin.app/Contents/Resources')
+      } else {
+        resources = path.join(bundle, 'resources')
+        await mkdir(resources, { recursive: true })
+        const binName = platform === 'win32' ? 'futureox-desgin.exe' : 'futureox-desgin'
+        await writeFile(path.join(bundle, binName), 'binary-stub')
+        stageElectronNotices(bundle, platform, '44.7.0')
+      }
+      await populateResources(resources)
+      const verified = verifyPackagedAttribution({
+        bundle,
+        resources,
+        core: repoRoot,
+        desktop: fakeDesktop,
+        expectedElectronVersion: '44.7.0',
+        platform,
+      })
+      assert.equal(verified.electronVersion, '44.7.0')
+      assert.equal(verified.cargoNoticeFiles, 1)
+
+      if (platform === 'win32') {
+        // Historical #88 failure mode: Windows/Linux directory missing version and LICENSES.chromium.html
+        // must still be recognized as an Electron directory and flagged as incomplete, plus rejected by verifyPackagedAttribution.
+        await rm(path.join(bundle, 'LICENSES.chromium.html'))
+        await rm(path.join(bundle, 'version'))
+        assert.throws(() => verifyPackagedAttribution({
+          bundle, resources, core: repoRoot, desktop: fakeDesktop, expectedElectronVersion: '44.7.0', platform,
+        }))
+        const layout = electronPackageLayout(bundle)
+        assert.equal(layout?.style, 'electron-directory')
+        const partial = inventoryFromPackageBytes({
+          root: repoRoot, layout, openAsar,
+          rust: { crates: [] }, javascript: { distributed: [], developmentOnly: [] },
+        })
+        assert.equal(partial.electron.traceable, false)
+        assert.equal(partial.electron.gap, 'electron_runtime_incomplete')
+      }
+    }
+  } finally {
+    await rm(temp, { recursive: true, force: true })
   }
 })

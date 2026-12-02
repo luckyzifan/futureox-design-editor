@@ -445,6 +445,12 @@ export class FigmaFacade {
     this.assetBaseUrl = assetBaseUrl ?? null
     this.assetRequiresBearer = assetRequiresBearer ?? null
     this.autoAssetServer = null
+    this.onTerminalAbort = () => {
+      this.assets.clear?.()
+      void this.close()
+    }
+    if (this.terminalSignal?.aborted) this.assets.clear?.()
+    else this.terminalSignal?.addEventListener('abort', this.onTerminalAbort, { once: true })
     this.pluginRun = pluginRun === true
     this.nodeIndex = null
     this.weaveRuntime = weaveRuntime instanceof LocalWeaveRuntime ? weaveRuntime : new LocalWeaveRuntime()
@@ -459,6 +465,8 @@ export class FigmaFacade {
   }
 
   async close() {
+    this.terminalSignal?.removeEventListener('abort', this.onTerminalAbort)
+    this.assets.clear?.()
     if (this.autoAssetServer) {
       const server = this.autoAssetServer
       this.autoAssetServer = null
@@ -677,18 +685,23 @@ export class FigmaFacade {
   }
 
   async ensureAssetBase() {
+    if (this.terminalSignal?.aborted) return
     if (this.assetBase() || this.assetBaseUrl === false) return
     if (!this.autoAssetServer) {
       this.autoAssetServer = await startTemporaryAssetServer({
         store: this.assets,
         allowUnauthenticatedLoopback: true,
         unref: true,
+        terminalSignal: this.terminalSignal,
       })
     }
     this.assetBaseUrl = this.autoAssetServer.url
   }
 
   publishAsset(bytes, mimeType, filename) {
+    if (this.terminalSignal?.aborted) {
+      return { error: 'Backend authorization session ended; export resources expired.', code: 'backend_session_ended' }
+    }
     const base = this.assetBase()
     if (!base) return { error: 'Temporary asset URLs are not available on this connection.' }
     let published

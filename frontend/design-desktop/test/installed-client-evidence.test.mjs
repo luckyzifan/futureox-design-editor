@@ -3,7 +3,7 @@ import test from 'node:test'
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { tmpdir } from 'node:os'
-import { checkLiveResource, imageSize, inlinePngMatches, previewUri, refused, toolResult } from './runtime/scripted-model-wire.mjs'
+import { checkLiveResource, imageSize, inlinePngMatches, previewUri, refused, toolResult, unfetchedResourceUrlBlock } from './runtime/scripted-model-wire.mjs'
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jE5kAAAAASUVORK5CYII=', 'base64')
 const uri = 'futureox-design://artifacts/11111111-1111-4111-8111-111111111111/preview.png'
@@ -37,4 +37,28 @@ test('a client-materialized PNG must be in its private state and must match befo
     await writeFile(file, Buffer.alloc(png.length))
     assert.equal(await checkLiveResource(resource(file), uri, png, privateDirectory), false)
   } finally { await rm(root, { recursive: true, force: true }) }
+})
+
+test('unfetchedResourceUrlBlock distinguishes Kimi-style remote resource URL blocks from inline bytes or unrelated URLs', () => {
+  const anthropicUrlBlock = {
+    role: 'user',
+    content: [
+      { type: 'tool_result', tool_use_id: 'call-1', content: [{ type: 'image', source: { type: 'url', url: uri } }] },
+    ],
+  }
+  const openaiUrlBlock = {
+    role: 'tool',
+    tool_call_id: 'call-2',
+    content: [{ type: 'image_url', image_url: { url: uri } }],
+  }
+  const inlineBlock = {
+    type: 'tool_result',
+    tool_use_id: 'call-3',
+    content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: png.toString('base64') } }],
+  }
+  assert.equal(unfetchedResourceUrlBlock(anthropicUrlBlock, uri), true)
+  assert.equal(unfetchedResourceUrlBlock(openaiUrlBlock, uri), true)
+  assert.equal(unfetchedResourceUrlBlock(inlineBlock, uri), false)
+  assert.equal(unfetchedResourceUrlBlock(anthropicUrlBlock, uri + '-other'), false)
+  assert.equal(unfetchedResourceUrlBlock(null, uri), false)
 })

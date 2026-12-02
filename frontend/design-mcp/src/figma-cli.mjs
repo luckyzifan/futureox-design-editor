@@ -14,7 +14,11 @@ export async function main(argv = process.argv.slice(2)) {
   const socket = new SocketDesignBackend(options)
   const operation = await socket.connect()
   const assets = new TemporaryAssetStore()
-  const assetsServer = await startTemporaryAssetServer({ token: options.token, store: assets })
+  const assetsServer = await startTemporaryAssetServer({
+    token: options.token,
+    store: assets,
+    terminalSignal: socket.terminalSignal,
+  })
   const backend = new FigmaFacade({
     execute: (request, context) => operation.execute(request, context),
     methods: [...operation.methods.values()],

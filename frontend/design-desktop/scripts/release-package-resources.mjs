@@ -15,13 +15,108 @@ const INSTALLER_EXTENSIONS = new Set(['.dmg', '.pkg', '.mpkg', '.msi', '.exe', '
 export const MAC_ELECTRON_NOTICES = 'electron-runtime-notices'
 export const ELECTRON_ATTRIBUTION_FILES = ['LICENSE', 'LICENSES.chromium.html', 'version']
 
+function hasMitLicenseTerms(text) {
+  if (typeof text !== 'string' || !text) return false
+  return text.includes('MIT License') ||
+    (text.includes('Permission is hereby granted, free of charge') && text.includes('THE SOFTWARE IS PROVIDED "AS IS"'))
+}
+
+function verifyElectronNoticeDirectory(directory, expectedElectronVersion = null) {
+  for (const name of ELECTRON_ATTRIBUTION_FILES) {
+    const file = path.join(directory, name)
+    const hashed = hashReadonlyFile(file)
+    if (hashed.size <= 0) throw new Error(`Empty Electron attribution file: ${name}`)
+  }
+  const licenseText = readFileSync(path.join(directory, 'LICENSE'), 'utf8')
+  if (!hasMitLicenseTerms(licenseText)) {
+    throw new Error('Electron LICENSE file is missing MIT license terms')
+  }
+  const packagedVersion = readFileSync(path.join(directory, 'version'), 'utf8').trim()
+  if (!packagedVersion) throw new Error('Electron version file is empty')
+  if (expectedElectronVersion !== null && packagedVersion !== expectedElectronVersion) {
+    throw new Error(`Electron version file ${packagedVersion} does not match expected ${expectedElectronVersion}`)
+  }
+  return { directory, version: packagedVersion }
+}
+
 export function stageMacElectronNotices(buildPath) {
   // Electron's macOS archive places these next to Electron.app. The installer
   // can distribute the .app on its own, so carry the original bytes inside it.
   const bundled = path.join(buildPath, 'Electron.app', 'Contents', 'Resources', MAC_ELECTRON_NOTICES)
-  mkdirSync(bundled)
+  mkdirSync(bundled, { recursive: true })
   for (const name of ELECTRON_ATTRIBUTION_FILES) {
-    renameSync(path.join(buildPath, name), path.join(bundled, name))
+    const source = path.join(buildPath, name)
+    const target = path.join(bundled, name)
+    if (!existsSync(source) && existsSync(target)) continue
+    renameSync(source, target)
+  }
+  verifyElectronNoticeDirectory(bundled)
+  return bundled
+}
+
+export function stageElectronNotices(buildPath, platform = process.platform, expectedElectronVersion = null) {
+  if (platform === 'darwin' || platform === 'mas') {
+    const bundled = stageMacElectronNotices(buildPath)
+    verifyElectronNoticeDirectory(bundled, expectedElectronVersion)
+    return bundled
+  }
+  verifyElectronNoticeDirectory(buildPath, expectedElectronVersion)
+  return buildPath
+}
+
+export function verifyPackagedAttribution({
+  bundle,
+  resources,
+  core,
+  desktop,
+  expectedElectronVersion = null,
+  platform = process.platform,
+}) {
+  const electronNoticeDir = platform === 'darwin' || platform === 'mas'
+    ? path.join(resources, MAC_ELECTRON_NOTICES)
+    : bundle
+  const electronNotices = verifyElectronNoticeDirectory(electronNoticeDir, expectedElectronVersion)
+
+  const repoLicense = hashReadonlyFile(path.join(core, 'LICENSE'))
+  const packagedLicense = hashReadonlyFile(path.join(resources, 'project-license', 'LICENSE'))
+  if (packagedLicense.size <= 0 || packagedLicense.sha256 !== repoLicense.sha256) {
+    throw new Error('Packaged project LICENSE is missing or differs from repository LICENSE')
+  }
+
+  const expectedFontsDir = existsSync(path.join(desktop, 'dist/fonts'))
+    ? path.join(desktop, 'dist/fonts')
+    : path.join(core, 'frontend/design-client/public/fonts')
+  for (const name of ['NotoSansSC.ttf', 'OFL.txt', 'source.json']) {
+    const expectedFont = hashReadonlyFile(path.join(expectedFontsDir, name))
+    const packagedFont = hashReadonlyFile(path.join(resources, 'fonts', name))
+    if (packagedFont.sha256 !== expectedFont.sha256) {
+      throw new Error(`Packaged font or notice differs from build input: fonts/${name}`)
+    }
+  }
+
+  const sourceNoticesDir = path.join(desktop, 'third-party-notices')
+  const packagedNoticesDir = path.join(resources, 'third-party-notices')
+  const sourceNotices = walkRegularFiles(sourceNoticesDir)
+  const packagedNotices = walkRegularFiles(packagedNoticesDir)
+  if (!sourceNotices.length) throw new Error('Source third-party-notices directory is empty')
+  const expectedRelatives = sourceNotices.map(file => posixRelative(sourceNoticesDir, file))
+  const actualRelatives = packagedNotices.map(file => posixRelative(packagedNoticesDir, file))
+  if (expectedRelatives.length !== actualRelatives.length ||
+      expectedRelatives.some((relative, index) => relative !== actualRelatives[index])) {
+    throw new Error('Packaged third-party-notices inventory does not match desktop third-party-notices')
+  }
+  for (const relative of expectedRelatives) {
+    const expectedHash = hashReadonlyFile(path.join(sourceNoticesDir, relative)).sha256
+    const actualHash = hashReadonlyFile(path.join(packagedNoticesDir, relative)).sha256
+    if (actualHash !== expectedHash) {
+      throw new Error(`Packaged third-party notice differs from source: ${relative}`)
+    }
+  }
+  return {
+    electronVersion: electronNotices.version,
+    electronNoticeDir,
+    projectLicenseSha256: packagedLicense.sha256,
+    cargoNoticeFiles: actualRelatives.length,
   }
 }
 
