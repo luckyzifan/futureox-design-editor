@@ -486,6 +486,7 @@ impl LegacyConstraintReceipt {
     }
 }
 
+const SKETCH_TRIM_EXPORT: &str = "sketchTrimTransparentPixels";
 const SKETCH_FIXED_UNPINNED_AXES: &str = "sketchFixedUnpinnedAxes";
 const SKETCH_RESPONSIVE_MASTER: &str = "sketchResponsiveSymbolMaster";
 const SKETCH_RESPONSIVE_INSTANCE: &str = "sketchResponsiveSymbolInstance";
@@ -3487,6 +3488,9 @@ impl<'a> Importer<'a> {
                     node.bindings.insert(SKETCH_FIXED_UNPINNED_AXES.into(), json!([x, y]).to_string());
                 }
             }
+        }
+        if layer.pointer("/exportOptions/shouldTrim").is_some_and(sketch_flag) {
+            node.bindings.insert(SKETCH_TRIM_EXPORT.into(), "true".into());
         }
         if let Some(formats) = layer
             .get("exportOptions")
@@ -7859,7 +7863,8 @@ fn export_prepared_layer(
         "exportOptions".into(),
         json!({
             "_class": "exportOptions", "includedLayerIds": [], "layerOptions": 0,
-            "shouldTrim": false, "exportFormats": export_formats
+            "shouldTrim": node.is_some_and(|n| sketch_binding(doc, n, SKETCH_TRIM_EXPORT) == Some("true")),
+            "exportFormats": export_formats
         }),
     );
     layer.insert("hasClippingMask".into(), json!(false));

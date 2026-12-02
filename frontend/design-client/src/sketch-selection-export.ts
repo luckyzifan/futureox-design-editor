@@ -3,7 +3,9 @@ import { emptySystem } from './design-system'
 import { cloneValue } from './draft'
 import { validateDocument, type DesignDocument } from './model'
 
-const layerBindings = ['sketchExportFormatFields', 'sketchOmitFrameFillInExport', 'sketchSourceBitmap'] as const
+const layerBindings = [
+  'sketchExportFormatFields', 'sketchOmitFrameFillInExport', 'sketchSourceBitmap', 'sketchTrimTransparentPixels',
+] as const
 const textBindings = [...layerBindings, 'sketchSourceFonts', 'sketchSourceStyleFontDescriptor'] as const
 type SketchNodeMetadata = Record<string, { bindings?: Record<string, unknown> }>
 

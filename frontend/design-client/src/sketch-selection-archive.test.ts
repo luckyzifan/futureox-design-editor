@@ -21,7 +21,7 @@ function firstPage(bytes: Uint8Array) {
   return { entries, path, page: JSON.parse(strFromU8(entries[path])) }
 }
 
-function archives(absolute: boolean) {
+function archives(absolute: boolean, trim = false) {
   const { entries, path, page } = firstPage(readFileSync(fixture))
   const board = page.layers[0]
   board.name = 'Tile'
@@ -29,7 +29,7 @@ function archives(absolute: boolean) {
   board.backgroundColor = { _class: 'color', red: 1, green: 0, blue: 0, alpha: 1 }
   board.includeBackgroundColorInExport = false
   board.exportOptions = {
-    _class: 'exportOptions', includedLayerIds: [], layerOptions: 0, shouldTrim: false,
+    _class: 'exportOptions', includedLayerIds: [], layerOptions: 0, shouldTrim: trim,
     exportFormats: absolute ? exportFormats : exportFormats.slice(0, 1),
   }
   // Keep an unselected sibling in the input and a bitmap inside the selection.
@@ -38,7 +38,7 @@ function archives(absolute: boolean) {
   const source = zipSync(entries)
   const document = JSON.parse(import_sketch_json(source)).document as DesignDocument
   const selection = selectedSketchDocument(document, [board.do_objectID], 'Tile')
-  return { source, selected: export_sketch_json(JSON.stringify(selection)) }
+  return { source, whole: export_sketch_json(JSON.stringify(document)), selected: export_sketch_json(JSON.stringify(selection)) }
 }
 
 test.each([false, true])('selected Sketch keeps bitmap, background and preset fields (absolute width %s)', absolute => {
@@ -51,8 +51,16 @@ test.each([false, true])('selected Sketch keeps bitmap, background and preset fi
   expect(board.layers.map((child: { _class: string }) => child._class)).toEqual(['bitmap'])
 })
 
-test.skipIf(!existsSync(sketchtool))('native Sketch exports the selected board with identical preset filenames and pixels', () => {
-  const files = archives(true)
+test.each([false, true])('whole and selected Sketch roundtrips preserve trim per layer (%s)', trim => {
+  const { whole, selected } = archives(true, trim)
+  const [board, sibling] = firstPage(whole).page.layers
+  expect(board.exportOptions.shouldTrim).toBe(trim)
+  expect(sibling.exportOptions.shouldTrim).toBe(false)
+  expect(firstPage(selected).page.layers[0].exportOptions.shouldTrim).toBe(trim)
+})
+
+test.skipIf(!existsSync(sketchtool)).each([false, true])('native Sketch exports identical preset filenames and pixels (trim %s)', trim => {
+  const files = archives(true, trim)
   const temp = mkdtempSync(join(tmpdir(), 'sketch-selection-export-'))
   try {
     for (const [scope, bytes] of Object.entries(files)) {
@@ -63,10 +71,12 @@ test.skipIf(!existsSync(sketchtool))('native Sketch exports the selected board w
       execFileSync(sketchtool, ['export', 'slices', document, '--output=' + output])
       expect(readdirSync(output).sort()).toEqual(['Tile-half.png', 'prefix_Tile.png'])
     }
-    for (const [name, width, height] of [['Tile-half.png', 128, 96], ['prefix_Tile.png', 256, 192]] as const) {
+    for (const [name, width, height] of [
+      ['Tile-half.png', trim ? 45 : 128, trim ? 45 : 96],
+      ['prefix_Tile.png', trim ? 90 : 256, trim ? 90 : 192],
+    ] as const) {
       const source = readFileSync(join(temp, 'source', name))
-      const selected = readFileSync(join(temp, 'selected', name))
-      expect([selected.readUInt32BE(16), selected.readUInt32BE(20)]).toEqual([width, height])
+      expect([source.readUInt32BE(16), source.readUInt32BE(20)]).toEqual([width, height])
       // Sketch writes an ICC profile and may vary ancillary metadata. Compare decoded pixels.
       const pixels = (png: Buffer) => execFileSync('python3', ['-c',
         'import io, sys; from PIL import Image; sys.stdout.buffer.write(Image.open(io.BytesIO(sys.stdin.buffer.read())).convert("RGBA").tobytes())',
@@ -74,7 +84,11 @@ test.skipIf(!existsSync(sketchtool))('native Sketch exports the selected board w
       const expected = pixels(source)
       expect([...expected.subarray(0, 4)]).toEqual([0, 0, 0, 0])
       expect(expected.some(channel => channel !== 0)).toBe(true)
-      expect(pixels(selected).equals(expected)).toBe(true)
+      for (const scope of ['whole', 'selected']) {
+        const result = readFileSync(join(temp, scope, name))
+        expect([result.readUInt32BE(16), result.readUInt32BE(20)]).toEqual([width, height])
+        expect(pixels(result).equals(expected)).toBe(true)
+      }
     }
   } finally {
     rmSync(temp, { recursive: true, force: true })
