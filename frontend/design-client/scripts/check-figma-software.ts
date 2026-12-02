@@ -53,10 +53,12 @@ await runProof('forma-figma-software', [casesFile, ...cases.map(c => join(refere
           } finally {
             graph.free()
           }
+          // figmaBrowser belongs to the individual export; authored documents cannot select it.
+          const scene = rasterProfile === 'figmaBrowser' ? document : { ...document, rasterProfile }
           let cpu: Uint8Array | undefined
           for (const backend of backends) {
             const result = await client.render(
-              { ...document, rasterProfile },
+              scene,
               { ...c.options, rasterProfile }, false, backend, true,
             )
             result.bitmap?.close()
