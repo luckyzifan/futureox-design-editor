@@ -1830,6 +1830,19 @@ async function buildWindow() {
             ] },
             { label: 'Remove Stack Layout', accelerator: 'CmdOrCtrl+Alt+L', registerAccelerator: false, click: () => sendCommand('remove-auto-layout') },
           ] },
+          { label: 'Smart Layout (Legacy)', submenu: [
+            { label: 'No Layout', click: () => sendCommand('sketch-smart-none') },
+            { type: 'separator' },
+            { label: 'Top to Bottom', click: () => sendCommand('sketch-smart-ttb') },
+            { label: 'Middle', click: () => sendCommand('sketch-smart-v-center') },
+            { label: 'Bottom to Top', click: () => sendCommand('sketch-smart-btt') },
+            { type: 'separator' },
+            { label: 'Left to Right', click: () => sendCommand('sketch-smart-ltr') },
+            { label: 'Center', click: () => sendCommand('sketch-smart-h-center') },
+            { label: 'Right to Left', click: () => sendCommand('sketch-smart-rtl') },
+            { type: 'separator' },
+            { label: 'Choose Smart Layout…', click: () => sendCommand('sketch-choose-smart-layout') },
+          ] },
           { label: 'Align', submenu: [
             ...sketchAlignments.map(([label, command, accelerator]) => ({
               label, accelerator, click: () => sendCommand(command),
@@ -1849,6 +1862,9 @@ async function buildWindow() {
           { label: 'Hide/Show Layers', accelerator: 'CmdOrCtrl+Shift+H', registerAccelerator: false, click: () => sendCommand('toggle-visibility') },
           { label: 'Lock/Unlock Layers', accelerator: 'CmdOrCtrl+Shift+L', registerAccelerator: false, click: () => sendCommand('toggle-lock') },
           { label: 'Ignore Stack', accelerator: 'CmdOrCtrl+Shift+I', registerAccelerator: false, click: () => sendCommand('sketch-ignore-stack') },
+          { label: 'Container', submenu: [
+            { label: 'Set as Template', click: () => sendCommand('sketch-toggle-template') },
+          ] },
           { type: 'separator' },
           { label: 'Group', accelerator: 'CmdOrCtrl+G', click: () => sendCommand('group') },
           { label: 'Group as Frame', accelerator: 'CmdOrCtrl+F', click: () => sendCommand('frame-selection') },

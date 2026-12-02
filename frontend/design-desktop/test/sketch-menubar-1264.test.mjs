@@ -271,6 +271,13 @@ test('Sketch 2025.1.3 macOS menu bar exposes full groups, keeps Figma Object int
     }
     assert.equal(arrange.find(item => item.label === 'Ignore Stack').accelerator, 'CmdOrCtrl+Shift+I')
 
+    const smart = arrange.find(item => item.label === 'Smart Layout (Legacy)').submenu.filter(item => item.click)
+    state.sent = []
+    smart.forEach(item => item.click())
+    arrange.find(item => item.label === 'Container').submenu.find(item => item.label === 'Set as Template').click()
+    assert.deepEqual(state.sent.map(([, id]) => id), ['sketch-smart-none', 'sketch-smart-ttb', 'sketch-smart-v-center', 'sketch-smart-btt',
+      'sketch-smart-ltr', 'sketch-smart-h-center', 'sketch-smart-rtl', 'sketch-choose-smart-layout', 'sketch-toggle-template'])
+
     const mask = top('Layer').submenu.find(item => item.label === 'Mask')
     assert.ok(mask?.submenu, 'Layer > Mask')
     const maskMode = mask.submenu.find(item => item.label === 'Mask Mode').submenu

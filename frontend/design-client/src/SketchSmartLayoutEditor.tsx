@@ -12,7 +12,7 @@ export type SketchSmartLayoutDirection =
   | 'v-center'
   | 'btt'
 
-const DIRECTIONS: readonly {
+export const smartLayoutDirections: readonly {
   id: SketchSmartLayoutDirection
   axis?: 0 | 1
   anchor?: 0 | 1 | 2
@@ -82,7 +82,7 @@ export function readSketchSmartLayoutDirection(
       return 'none'
     const axis = parsed.axis
     const anchor = parsed.layoutAnchor === undefined ? 0 : parsed.layoutAnchor
-    const match = DIRECTIONS.find(entry => entry.axis === axis && entry.anchor === anchor)
+    const match = smartLayoutDirections.find(entry => entry.axis === axis && entry.anchor === anchor)
     return match ? match.id : 'none'
   } catch {
     return 'none'
@@ -143,7 +143,7 @@ export function applySketchSmartLayoutDirection(
     deleteSketchNodeBinding(document, node, 'sketchSmartLayout')
     return
   }
-  const spec = DIRECTIONS.find(entry => entry.id === direction)
+  const spec = smartLayoutDirections.find(entry => entry.id === direction)
   if (!spec || spec.axis === undefined || spec.anchor === undefined) return
   let minSize = 0
   let maxSize = 0
@@ -174,7 +174,7 @@ export function applySketchSmartLayoutDirection(
 }
 
 export function supportsSketchSmartLayout(node: DesignNode): boolean {
-  return !node.graphic && (node.kind === 'group' || !!node.component || !!node.instance)
+  return !node.graphic && (node.kind === 'group' || node.kind === 'frame' || !!node.component || !!node.instance)
 }
 
 export function SketchSmartLayoutEditor({
@@ -207,7 +207,7 @@ export function SketchSmartLayoutEditor({
           }, '修改智能布局')
         }}
       >
-        {DIRECTIONS.map(option => (
+        {smartLayoutDirections.map(option => (
           <option key={option.id} value={option.id}>{en ? option.en : option.zh}</option>
         ))}
       </select>
