@@ -588,6 +588,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     dirty: true, busy: false, transitioning: false, operation: 'idle', conflict: false,
   })
   const desktopStatus=source?{...desktopState,busy:source.busy,transitioning:source.locked}:desktopState
+  const transitionBlocksInput = desktopStatus.transitioning && (source !== undefined || !desktopStatus.persistingAdoptedDocument)
   const openingNavigation=(target:Element,pan=false)=>!!source?.openingPreview && !desktopPrompt &&
     (!!target.closest('.canvas-controls,.canvas-scrollbars,.source-page-picker,[data-source-material-id],.source-board-navigation input') ||
       pan && editor.state.tool==='hand' && !!target.closest('[data-testid="canvas"]') &&
@@ -1905,7 +1906,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         if (!(e.button === 0 && (panelRecoveryEntry(target) || canRefocusPendingPanelInput(target))) && !penCanvas && target !== document.activeElement && !target.closest('.rich-text-editor') && !commitPendingEdits(editor)) {
           e.preventDefault(); e.stopPropagation(); return
         }
-        if (!ready || switching || (desktopStatus.transitioning && !target.closest('[data-desktop-dialog],[data-workspace-tabs],[data-locale-switch]') && !openingNavigation(target,true))) {
+        if (!ready || switching || (transitionBlocksInput && !target.closest('[data-desktop-dialog],[data-workspace-tabs],[data-locale-switch]') && !openingNavigation(target,true))) {
           e.preventDefault()
           e.stopPropagation()
         }
@@ -1919,7 +1920,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         if (!((e.key === 'Enter' || e.key === ' ') && panelRecoveryEntry(e.target as Element)) && !penCanvas && !nudgeKey && !(e.target as Element).closest('input,textarea,select,.rich-text-editor') && !commitPendingEdits(editor)) {
           e.preventDefault(); e.stopPropagation(); return
         }
-        if (!ready || switching || (desktopStatus.transitioning && !(e.target as Element).closest('[data-desktop-dialog],[data-workspace-tabs],[data-locale-switch]') && !openingNavigation(e.target as Element))) {
+        if (!ready || switching || (transitionBlocksInput && !(e.target as Element).closest('[data-desktop-dialog],[data-workspace-tabs],[data-locale-switch]') && !openingNavigation(e.target as Element))) {
           e.preventDefault()
           e.stopPropagation()
         }

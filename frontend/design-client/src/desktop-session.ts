@@ -33,6 +33,8 @@ export type DesktopStatus = {
   dirty: boolean
   busy: boolean
   transitioning: boolean
+  /** The displayed document has been adopted; the file operation still owns its initial write. */
+  persistingAdoptedDocument?: boolean
   operation: 'idle' | 'save' | 'open' | 'new' | 'recover' | 'close'
   displayName?: string
   error?: string
@@ -654,6 +656,7 @@ export class DesktopSession {
       dirty: this.dirty,
       busy: this.operation !== 'idle',
       transitioning: this.operation !== 'idle' && this.operation !== 'save',
+      persistingAdoptedDocument: this.postAdoptPersisting,
       operation: this.operation,
       displayName: this.displayName,
       error: this.error,
@@ -1008,9 +1011,12 @@ export class DesktopSession {
       if (!this.authorized(approved) || !canAdopt()) return false
       if (!this.load(prepared, false)) return false
       const adoptedGeneration = this.generation
-      onAdopted?.()
       this.postAdoptPersisting = true
       try {
+        // The editor now owns the new document. Keep the file-operation lock
+        // for the write, and publish the editable canvas before showing it.
+        this.publish()
+        onAdopted?.()
         if (onAdopted) await this.deferPostAdoptPersistence(adoptedGeneration)
         await this.updateRecovery()
       } finally {

@@ -2762,3 +2762,42 @@ test('native Sketch Prototype commands edit through history and open the documen
     [...document.querySelectorAll<HTMLButtonElement>('.prototype-player button')].find(item => item.textContent?.includes('关闭预览'))!.click()
   })
 })
+
+test('the displayed canvas receives pointer and keyboard input while the adopted file is being persisted', async () => {
+  let finishWrite!: () => void
+  const writeRecovery = vi.fn(() => new Promise(resolve => { finishWrite = () => resolve({status:'ok'}) }))
+  Object.defineProperty(window, 'coreDesktop', { configurable: true, value: {
+    version: 1, renderPolicy: { cpuOnly: true },
+    openPendingDocument: async () => ({ status: 'cancelled' }),
+    onCommand: () => () => {}, onCloseRequested: () => () => {}, setDirty: async () => {},
+    readRecovery: async () => ({ status: 'cancelled' }), clearRecovery: async () => ({ status: 'ok' }),
+    writeRecovery,
+  } as unknown as DesktopBridge })
+  const started = vi.spyOn(DesktopSession.prototype, 'start')
+  await render()
+  const session = started.mock.instances[0]
+  if (!(session instanceof DesktopSession)) throw Error('Expected the mounted desktop session')
+  const target = blank('Immediate edit'), layer = node('rectangle')
+  target.nodes[layer.id] = layer; target.pages[0].children = [layer.id]
+  let opening!: ReturnType<DesktopSession['replace']>
+  await act(async () => {
+    opening = session.replace(target, () => true, () => {})
+    await vi.waitFor(() => expect(writeRecovery).toHaveBeenCalled())
+  })
+  try {
+    expect(editor!.state.doc.id).toBe(target.id)
+    expect(document.querySelector('.app-shell')?.getAttribute('aria-busy')).toBe('true')
+    const events: string[] = []
+    const receive = (event: Event) => { events.push(event.type); event.stopPropagation() }
+    const stage = canvas()
+    stage.addEventListener('pointerdown', receive, {once:true})
+    stage.addEventListener('keydown', receive, {once:true})
+    await act(async () => {
+      stage.dispatchEvent(new MouseEvent('pointerdown', { bubbles:true, cancelable:true, button:0 }))
+      stage.dispatchEvent(new KeyboardEvent('keydown', { bubbles:true, cancelable:true, key:'ArrowRight' }))
+    })
+    expect(events).toEqual(['pointerdown','keydown'])
+  } finally {
+    await act(async () => { finishWrite(); await opening })
+  }
+})
