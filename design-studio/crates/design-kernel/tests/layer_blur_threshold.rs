@@ -180,7 +180,7 @@ fn issue_282_frozen_layer_blur_references_do_not_regress() {
         (
             "frontend/design-client/public/fidelity/browser-2026-10-07/cases.json",
             "layer-blur",
-            864,
+            860,
             1,
         ),
         (
@@ -210,25 +210,25 @@ fn issue_282_frozen_layer_blur_references_do_not_regress() {
         (
             "frontend/design-client/public/fidelity/combined-2026-10-08/cases.json",
             "BlurQA-2p5",
-            134,
+            113,
             1,
         ),
         (
             "frontend/design-client/public/fidelity/combined-2026-10-08/cases.json",
             "BlurQA-4",
-            138,
+            110,
             1,
         ),
         (
             "frontend/design-client/public/fidelity/combined-2026-10-08/cases.json",
             "BlurQA-8",
-            329,
+            251,
             1,
         ),
         (
             "frontend/design-client/public/fidelity/combined-2026-10-08/cases.json",
             "BlurQA-16",
-            668,
+            233,
             1,
         ),
     ];
@@ -631,7 +631,7 @@ fn root_blur_references_do_not_grow() {
                 "color": "#172033", "opacity": 0.25}]
         });
     }
-    assert_eq!(root_gap(radii, "blur-radii.png"), (2862, 2));
+    assert_eq!(root_gap(radii, "blur-radii.png"), (2714, 2));
 }
 
 #[test]
