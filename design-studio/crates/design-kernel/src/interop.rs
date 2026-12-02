@@ -8495,7 +8495,7 @@ fn export_prepared_layer(
                                     let Some((path, field)) = property["overrideName"].as_str()
                                         .and_then(|name| name.rsplit_once('_')) else { continue };
                                     if let Ok(key) = native_override_path(doc, id, path)
-                                        && let Some(native) = exported_override_path(doc, id, &key)
+                                        && let Some(native) = exported_override_path(doc, id, &key, None)
                                         && native != path
                                     {
                                         property["overrideName"] = json!(format!("{native}_{field}"));
