@@ -297,7 +297,11 @@ impl Engine {
                     let reduced = request.scale < 1.
                         && options.raster_profile == RasterProfile::Analytic
                         && space == crate::color::ColorSpace::Srgb;
-                    self.with_png_region(reduced, Rect::new(0, 0, options.width, options.height), |engine| {
+                    // Shadow source bounds, tile viewports and this frame all
+                    // meet in the painter's device-sample coordinates.
+                    let density = if options.raster_profile.is_export() { 2 } else { 1 };
+                    let frame = Rect::new(0, 0, options.width * density, options.height * density);
+                    self.with_png_region(reduced, frame, |engine| {
                         render_tiles(engine, &options, tile_width, rows, coherent, space)
                     })
                 }
