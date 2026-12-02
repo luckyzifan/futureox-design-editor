@@ -43,6 +43,35 @@ fn render_case(case: &serde_json::Value) -> Vec<u8> {
     engine.render(&options).expect("render")
 }
 
+#[test]
+fn gpu_export_marks_only_single_partial_gradient_leaves_for_direct_blending() {
+    let path = repo_root().join("frontend/design-client/public/fidelity/browser-2026-10-07/cases.json");
+    let cases: Vec<serde_json::Value> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let case = cases.iter().find(|case| case["id"] == "linear-gradient").unwrap();
+    let marked = |doc: &serde_json::Value, profile: &str| {
+        let mut engine = Engine::new();
+        engine.load_document(&doc.to_string()).unwrap();
+        let mut options = case["options"].clone();
+        options["rasterProfile"] = profile.into();
+        let scene = engine.compile_gpu(&serde_json::from_value(options).unwrap()).unwrap();
+        serde_json::to_value(&scene.nodes["a"]).unwrap()["directPartialGradient"] == true
+    };
+    let document = &case["document"];
+    assert!(marked(document, "figma"));
+    assert!(!marked(document, "figmaSoftware"));
+    assert!(!marked(document, "analytic"));
+    for (key, value) in [
+        ("kind", serde_json::json!("ellipse")),
+        ("opacity", serde_json::json!(0.5)),
+        ("effects", serde_json::json!([{"kind":"blur","radius":3}])),
+        ("fills", serde_json::json!([document["nodes"]["a"]["fills"][0], {"kind":"solid","color":"#ff0000"}])),
+    ] {
+        let mut doc = document.clone();
+        doc["nodes"]["a"][key] = value;
+        assert!(!marked(&doc, "figma"), "{key}");
+    }
+}
+
 fn strict_cases(root: &Path) -> Vec<(String, serde_json::Value, PathBuf)> {
     let fidelity = root.join("frontend/design-client/public/fidelity");
     let mut directories: Vec<_> = std::fs::read_dir(&fidelity)

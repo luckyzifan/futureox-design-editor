@@ -16,7 +16,7 @@ use crate::figma_sampling::{
 use crate::texture_noise::{self, SineMode};
 use crate::{
     math::{Point, Rect, Transform},
-    scene::Paint,
+    scene::{Node, Paint},
 };
 use std::fmt;
 
@@ -51,6 +51,21 @@ pub fn supported(paint: &Paint, matrix: Transform) -> bool {
         && matrix.0[2] == 0.
         && matrix.0[0] > 0.
         && matrix.0[3] > 0.
+}
+
+/// The measured device export blends a single partially opaque gradient on
+/// this leaf directly into its backdrop, with one UNORM quantization.
+pub(crate) fn direct_partial_leaf(node: &Node, matrix: Transform, profile: crate::fidelity::RasterProfile) -> bool {
+    if !profile.is_device_export() || node.kind != "rectangle" || node.opacity != 1.
+        || node.blend != "normal" || node.mask || node.boolean_operation.is_some()
+        || !node.children.is_empty() || node.effects.iter().any(|effect| effect.visible)
+        || crate::individual_stroke::node_has_visible_stroke(node)
+    {
+        return false;
+    }
+    let mut visible = node.fills.iter().filter(|paint| paint.visible);
+    let Some(paint) = visible.next() else { return false };
+    visible.next().is_none() && paint.opacity > 0. && paint.opacity < 1. && supported(paint, matrix)
 }
 
 pub fn from_paint(paint: &Paint) -> Result<LinearGradient, String> {

@@ -5435,6 +5435,32 @@ export class GpuRenderer {
         if (invariantCoverage) this.retireLeafMasks(n, undefined, clip, targets)
         continue
       }
+      const partialGradient = n.directPartialGradient && !this.driver.managed && n.fills[0]?.figmaGradient
+        ? n.fills[0] : undefined
+      if (partialGradient) {
+        // Isolating this paint in a transparent RGBA8 layer rounds it once
+        // before the measured source-over rounds the composite a second time.
+        for (let i = 0; i < 4; i++) {
+          await this.reclaimScratch()
+          this.sampleIndex = i
+          const mask = await this.nodeMask(n, true)
+          let clipped: Surface | undefined
+          try {
+            if (clip) {
+              await this.reclaimForSurface(n.rect)
+              clipped = this.combine(mask, clip[i], n.rect)
+            }
+            const coverage = clipped ?? mask
+            const admission = this.reclaimForPaintOver(n, partialGradient, coverage, targets[i])
+            if (admission) await admission
+            targets[i] = this.measuredGradientOver(n, partialGradient, coverage, targets[i], i)
+          } finally {
+            this.release(clipped)
+          }
+        }
+        this.retireLeafMasks(n, undefined, clip, targets, true)
+        continue
+      }
       // Quantize a measured gradient before applying its isolating frame's
       // opacity, then blend it over the destination once.
       const gradientNode = this.scene.resolve && !this.scene.softwareRaster && !this.driver.managed &&
