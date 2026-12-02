@@ -177,6 +177,85 @@ export function spreadPathKey(nodeId: string, fx: Pick<Effect, 'kind' | 'spread'
   spreadBitsF64[0] = fx.spread
   return `${nodeId}:${fx.kind}:${spreadBitsU64[0].toString(16).padStart(16, '0')}`
 }
+function sketchPlateReadReach(stops: { strength: number }[] | undefined, sigma: number, backdrop: boolean): number {
+  const strongest = stops
+    ? stops.reduce((max, s) => Math.max(max, Math.fround(s.strength)), 0)
+    : 1
+  const max = Math.fround(Math.fround(sigma) * strongest)
+  const optScale = backdrop ? Math.fround(Math.SQRT2) : 1
+  if (!Number.isFinite(max) || Math.fround(max * optScale) <= 0.75) return 0
+  let level = Math.fround(1.5 / optScale)
+  while (level < max && level < 512) level = Math.min(512, Math.fround(level * 2))
+  if (level < max) level = 512
+  const physical = Math.fround(level * optScale)
+  const taps = Math.round(4 * physical)
+  if (taps <= 192) return taps
+  const stages = physical > 512 ? 2 : 1
+  const stageSigma = stages === 2 ? Math.fround(physical / Math.fround(Math.SQRT2)) : physical
+  const variance = Math.fround((stageSigma * stageSigma) / 4)
+  const r = Math.floor((Math.sqrt(12 * variance + 1) - 1) * 0.5)
+  const edge = r + 1
+  const frac = edge * edge === variance ? 0 : Math.min(1, Math.max(0, ((2 * r + 1) * (variance - (r * edge) / 3)) / (2 * (edge * edge - variance))))
+  return 4 * stages * (r + (frac > 0 ? 1 : 0))
+}
+export function sketchBackdropReach(stops: { strength: number }[] | undefined, sigma: number): number {
+  return Math.max(sketchPlateReadReach(stops, sigma, true), sketchPlateReadReach(stops, sigma, false))
+}
+export function rotatedLocalCaptureRect(
+  matrix: readonly number[],
+  inverse: readonly number[],
+  size: readonly [number, number],
+  output: Rect,
+  reach: number,
+): Rect | null {
+  if (output.w <= 0 || output.h <= 0) return null
+  const [a, b, c, d] = matrix
+  const sx = Math.hypot(a, b)
+  const sy = Math.hypot(c, d)
+  if (!(Number.isFinite(sx) && Number.isFinite(sy) && sx > 0 && sy > 0)) return null
+  const extent = (length: number): number | null => {
+    if (!(Number.isFinite(length) && length > 0)) return null
+    const integer = Math.round(length)
+    const value = integer >= 1 && Math.abs(length - integer) <= 1e-6 * Math.max(Math.abs(length), 1)
+      ? integer
+      : Math.ceil(length)
+    return value >= 1 && value <= 16384 ? value : null
+  }
+  const fullW = extent(size[0] * sx)
+  const fullH = extent(size[1] * sy)
+  if (fullW === null || fullH === null) return null
+  const [ia, ib, ic, id, itx, ity] = inverse
+  const right = output.x + output.w
+  const bottom = output.y + output.h
+  const corners: [number, number][] = [
+    [output.x, output.y],
+    [right, output.y],
+    [output.x, bottom],
+    [right, bottom],
+  ]
+  let minGx = Infinity, maxGx = -Infinity, minGy = Infinity, maxGy = -Infinity
+  for (const [cx, cy] of corners) {
+    const px = ia * cx + ic * cy + itx
+    const py = ib * cx + id * cy + ity
+    const gx = px * sx - 0.5
+    const gy = py * sy - 0.5
+    if (!(Number.isFinite(gx) && Number.isFinite(gy))) return null
+    if (gx < minGx) minGx = gx
+    if (gx > maxGx) maxGx = gx
+    if (gy < minGy) minGy = gy
+    if (gy > maxGy) maxGy = gy
+  }
+  const pad = Math.max(1, reach + 1)
+  const ox0 = Math.min(Math.max(Math.floor(minGx), 0), fullW - 1)
+  const ox1 = Math.min(Math.max(Math.floor(maxGx) + 1, 0), fullW - 1)
+  const oy0 = Math.min(Math.max(Math.floor(minGy), 0), fullH - 1)
+  const oy1 = Math.min(Math.max(Math.floor(maxGy) + 1, 0), fullH - 1)
+  const ix0 = Math.max(0, ox0 - pad)
+  const ix1 = Math.min(fullW - 1, ox1 + pad)
+  const iy0 = Math.max(0, oy0 - pad)
+  const iy1 = Math.min(fullH - 1, oy1 + pad)
+  return { x: ix0, y: iy0, w: ix1 - ix0 + 1, h: iy1 - iy0 + 1 }
+}
 function materialFieldKey(inputs: unknown[]): string {
   return JSON.stringify(inputs, (_key, value) => Object.is(value, -0) ? '-0' : value)
 }
@@ -672,8 +751,65 @@ export class GpuRenderer {
     return this.run(25, output, [source, target, clip ?? coverage, coverage], u => {
       u.set([25, blends.indexOf(n.blend), n.opacity, Number(!!clip)], 16)
       if (n.sketchBackdropBase) u.set(n.sketchBackdropBase, 36)
+      u[40] = Number(!this.scene.coherentSamples)
       u.set([coverage.rect.x, coverage.rect.y, coverage.rect.w, coverage.rect.h], 188)
     })
+  }
+
+  private async rotatedSketchBackdropLayer(
+    n: GpuNode,
+    backdrop: Surface,
+    fill: Surface,
+    fx: Effect,
+  ): Promise<Surface> {
+    const bounds = n.rotatedBackdropBounds!
+    const sigma = fx.radius * Math.SQRT2 * 0.75 * scale(n.matrix)
+    const reach = sketchBackdropReach(fx.gradientBlur?.sketch?.stops, sigma)
+    const capture = rotatedLocalCaptureRect(n.matrix, n.inverse, n.size, n.rect, reach)
+    if (!capture) throw Error('Invalid rotated Sketch backdrop capture')
+    const [a, b, c, d, tx, ty] = n.matrix
+    const sx = Math.hypot(a, b)
+    const sy = Math.hypot(c, d)
+    await this.reclaimForSurface(capture)
+    this.checkFrameCurrent()
+    let owned: Surface | undefined = this.run(26, capture, [backdrop], u => {
+      u.set(bounds, 36)
+      u.set([sx, sy], 40)
+      u.set([tx, ty], 44)
+      u.set([a, b, c, d], 48)
+      u.set([1, 1, 1], 52)
+    })
+    this.backdropReads++
+    try {
+      const mixed = await this.sketchBlurRamp(owned, n, fx, sigma, true, [sx, 0, 0, sy, 0, 0])
+      if (mixed !== owned) {
+        this.release(owned)
+        owned = mixed
+      }
+      const blurred = this.colorControls(owned, fx.colorControls, !this.scene.colorManagement)
+      if (blurred !== owned) {
+        this.release(owned)
+        owned = blurred
+      }
+      if (this.surfaceNeedsAdmission(n.rect)) await this.reclaimForSurface(n.rect)
+      this.checkFrameCurrent()
+      const [ia, ib, ic, id, itx, ity] = n.inverse
+      const itxRel = ia * n.rect.x + ic * n.rect.y + itx
+      const ityRel = ib * n.rect.x + id * n.rect.y + ity
+      const current = owned
+      const out = this.run(26, n.rect, [current, fill], u => {
+        u.set(bounds, 36)
+        u.set([ia, ic, itxRel], 40)
+        u.set([ib, id, ityRel], 44)
+        u.set([sx, sy], 48)
+        u.set([1, 1, 2, 1], 52)
+      })
+      this.release(owned)
+      owned = undefined
+      return out
+    } finally {
+      if (owned) this.release(owned)
+    }
   }
 
   /** Large normal background display work is asynchronous only at its two
@@ -5328,7 +5464,8 @@ export class GpuRenderer {
         for (const fx of backgrounds) {
           if (!background) break
           const filtered = await this.filterBackdropEffect(background, n, fx, cropped)
-          background = this.colorControls(filtered, fx.colorControls)
+          const clampSdr = Boolean((fx.sketchBackdrop || fx.gradientBlur?.sketch) && !this.scene.colorManagement)
+          background = this.colorControls(filtered, fx.colorControls, clampSdr)
           if (background !== filtered) this.release(filtered)
           if (fx.kind === 'glass' && !(n.glassShape && fx.glass)) {
             const geometry = this.run(23, n.rect, masks)
@@ -5672,7 +5809,8 @@ export class GpuRenderer {
       : this.run(26, capture, opticalInputs ?? targets)
     this.backdropReads++
     const filtered = await this.filterBackdropEffect(background, n, fx, cropped)
-    background = this.colorControls(filtered, fx.colorControls)
+    const clampSdr = Boolean((fx.sketchBackdrop || fx.gradientBlur?.sketch) && !this.scene.colorManagement)
+    background = this.colorControls(filtered, fx.colorControls, clampSdr)
     if (background !== filtered) this.release(filtered)
     if (cropped) {
       const consumption=this.backdropConsumptionRect(n,background)
@@ -5699,6 +5837,8 @@ export class GpuRenderer {
       this.checkFrameCurrent()
       targets[i] = this.run(25, output, [layer, old, boundary || mask, mask], (u) => {
         u.set([25, blends.indexOf(n.blend), n.opacity, boundary ? 1 : 0], 16)
+        if (n.sketchBackdropBase) u.set(n.sketchBackdropBase, 36)
+        u[40] = Number(!this.scene.coherentSamples)
         u.set([mask.rect.x, mask.rect.y, mask.rect.w, mask.rect.h], 188)
       })
       this.release(old, layer)
@@ -6542,11 +6682,14 @@ export class GpuRenderer {
     if (out !== input) this.release(input)
     return out
   }
-  private colorControls(input: Surface, controls: Effect['colorControls']): Surface {
+  private colorControls(input: Surface, controls: Effect['colorControls'], clampUnmanaged = false): Surface {
     if (!controls || (controls.brightness === 0 && controls.contrast === 1 && controls.saturation === 1 && controls.hue === 0)) return input
     const settings = this.scene.colorManagement
     const matrix = color_controls_uniforms(JSON.stringify(controls), !!settings, settings?.compositingSpace === 'display-p3')
-    return this.run(60, input.rect, [input], u => u.set(matrix, 36))
+    return this.run(60, input.rect, [input], u => {
+      u.set(matrix, 36)
+      if (clampUnmanaged && !settings) u[50] = 1
+    })
   }
   private gaussianHorizontalSource(n:GpuNode,input:Rect,output:Rect,radius:number){
     const scene=this.scene,lease=scene.filterBatchLease,paint=n.fills[0]
@@ -8042,14 +8185,21 @@ export class GpuRenderer {
     this.checkFrameCurrent()
     return this.copy(raw, targetRect)
   }
-  private async sketchBlurRamp(input: Surface, node: GpuNode, effect: Effect, sigma: number, clampEdges: boolean): Promise<Surface> {
+  private async sketchBlurRamp(
+    input: Surface,
+    node: GpuNode,
+    effect: Effect,
+    sigma: number,
+    clampEdges: boolean,
+    matrix: readonly number[] = node.matrix,
+  ): Promise<Surface> {
     if (!Number.isFinite(sigma) || sigma < 0 || sigma > 512) throw Error('Sketch progressive blur sigma must be in [0,512]')
     if (sigma === 0 || input.texture.transparentZero) return input
     const field = sketch_blur_ramp_uniforms(
-      JSON.stringify(guardedPixelWindow(input.rect)), new Float64Array(node.matrix), JSON.stringify(effect.gradientBlur),
+      JSON.stringify(guardedPixelWindow(input.rect)), new Float64Array(matrix), JSON.stringify(effect.gradientBlur),
     )
-    const axisAlignedBackdrop = clampEdges && node.matrix[1] === 0 && node.matrix[2] === 0
-    const [a, b, c, d, x, y] = node.matrix
+    const axisAlignedBackdrop = clampEdges && matrix[1] === 0 && matrix[2] === 0
+    const [a, b, c, d, x, y] = matrix
     const preservesSharp = axisAlignedBackdrop || !clampEdges && node.sharpLinearLayer && b === 0 && c === 0 &&
       a > 0 && d > 0 && [x, y, x + a * node.size[0], y + d * node.size[1]].every(Number.isInteger)
     const schedule = sketch_blur_radial_plate_schedule(field, sigma, clampEdges, Boolean(preservesSharp))
@@ -8916,18 +9066,25 @@ export class GpuRenderer {
     if (!skipEffects && n.gaussianRegion && !this.scene.coherentSamples) return this.streamedGaussian(n)
     let fill: Surface | undefined
     const background = skipEffects ? undefined : backdropEffect(n.effects)
+    const rotatedSketchProgressive = !!background && background.radius > 0 &&
+      !!n.rotatedBackdropBounds && !!background.gradientBlur?.sketch
     const directBackdrop = !!background && background.kind === 'background-blur' && !n.passthrough &&
+      !rotatedSketchProgressive &&
       this.optimized && this.driver.managed && this.scene.interactionRetained &&
       import.meta.env.VITE_DESIGN_DIRECT_BACKDROP !== '0'
     let layer: Surface
-    if(directBackdrop){
+    if (rotatedSketchProgressive) {
+      fill = ((pendingSurfaceAdmission = this.fillMask(n), pendingSurfaceAdmission instanceof Promise ? await pendingSurfaceAdmission : pendingSurfaceAdmission))
+      layer = await this.rotatedSketchBackdropLayer(n, backdrop, fill, background!)
+    } else if(directBackdrop){
       // Background blur over a transparent isolated source is exactly its
       // masked contribution. Avoid allocating a blank full-size destination
       // and release the capture after the blur's final read is encoded, so
       // the output can reuse that storage in queue order.
       fill=((pendingSurfaceAdmission = this.fillMask(n), pendingSurfaceAdmission instanceof Promise ? await pendingSurfaceAdmission : pendingSurfaceAdmission))
       const raw=await this.interactionBackdropDisplay(n,backdrop,(backdropRadius(background!) * scale(n.matrix))/2)
-      const blurred=this.colorControls(raw, background!.colorControls)
+      const clampSdr = Boolean((background!.sketchBackdrop || background!.gradientBlur?.sketch) && !this.scene.colorManagement)
+      const blurred=this.colorControls(raw, background!.colorControls, clampSdr)
       if (blurred !== raw) this.release(raw)
       layer=this.run(15,n.rect,[blurred,blurred,fill],u=>u.set([15,0,1,1],16))
       this.release(blurred)
@@ -8935,11 +9092,12 @@ export class GpuRenderer {
       if(n.passthrough&&this.surfaceNeedsAdmission(n.rect))await this.reclaimForSurface(n.rect)
       layer=n.passthrough?this.copy(backdrop,n.rect):this.empty(this.isolationInput(n,n.rect))
     }
-    if (n.fills.length || n.clip || background) fill = ((pendingSurfaceAdmission = this.fillMask(n), pendingSurfaceAdmission instanceof Promise ? await pendingSurfaceAdmission : pendingSurfaceAdmission))
-    if (background && fill && !directBackdrop) {
+    if (!fill && (n.fills.length || n.clip || background)) fill = ((pendingSurfaceAdmission = this.fillMask(n), pendingSurfaceAdmission instanceof Promise ? await pendingSurfaceAdmission : pendingSurfaceAdmission))
+    if (background && fill && !directBackdrop && !rotatedSketchProgressive) {
       const raw = !background.sketchBackdrop && n.analyticRegion?.backdrop ? await this.analyticBackdrop(backdrop, n.analyticRegion.backdrop)
         : await this.interactionBackdropDisplay(n,backdrop,(backdropRadius(background) * scale(n.matrix)) / 2)
-      const blur = this.colorControls(raw, background.colorControls)
+      const clampSdr = Boolean((background.sketchBackdrop || background.gradientBlur?.sketch) && !this.scene.colorManagement)
+      const blur = this.colorControls(raw, background.colorControls, clampSdr)
       if (blur !== raw) this.release(raw)
       const next =
         background.kind === 'glass'

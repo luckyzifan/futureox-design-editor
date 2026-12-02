@@ -201,6 +201,32 @@ impl RotatedBackdrop {
         filtered.sample_linear(sx, sy)
     }
 
+    #[inline]
+    pub(crate) fn sample_local_cg(self, point: Point, filtered: &Surface) -> Pixel {
+        let local = self.inverse.point(point);
+        let gx = local.x.clamp(self.inset[0], self.size[0] - self.inset[0]) * self.density[0];
+        let gy = local.y.clamp(self.inset[1], self.size[1] - self.inset[1]) * self.density[1];
+        let sx = gx.clamp(
+            f64::from(filtered.rect.x) + 0.5,
+            f64::from(filtered.rect.right()) - 0.5,
+        ) - 0.5;
+        let sy = gy.clamp(
+            f64::from(filtered.rect.y) + 0.5,
+            f64::from(filtered.rect.bottom()) - 0.5,
+        ) - 0.5;
+        let (nx, fx, wx) = cg_taps(sx);
+        let (ny, fy, wy) = cg_taps(sy);
+        let read = |x: i32, y: i32| -> [u8; 4] {
+            filtered
+                .at(x, y)
+                .0
+                .map(|v| (v.clamp(0., 1.) * 255.).round_ties_even() as u8)
+        };
+        let vertical = |x: i32| cg_blend(read(x, ny), read(x, fy), wy);
+        let out = cg_blend(vertical(nx), vertical(fx), wx);
+        Pixel(out.map(|v| f32::from(v) / 255.))
+    }
+
     pub(crate) fn world_outset(self, effect: &crate::scene::Effect) -> f64 {
         let Some(ramp) = effect.sketch_ramp() else {
             return 5.;
@@ -234,6 +260,446 @@ impl RotatedBackdrop {
             point.y + (b * (x - p.x) + d * (y - p.y)),
         )
     }
+}
+
+#[inline]
+fn cg_taps(coord: f64) -> (i32, i32, u32) {
+    let base = coord.floor();
+    let i = base as i32;
+    let frac = coord - base;
+    let (near, far, dist) = if frac < 0.5 {
+        (i, i + 1, frac)
+    } else {
+        (i + 1, i, 1. - frac)
+    };
+    let bin = ((8. * dist + 0.5).floor() as usize).min(4);
+    (near, far, [0, 0, 2, 4, 8][bin])
+}
+
+#[inline]
+fn cg_blend(near: [u8; 4], far: [u8; 4], weight: u32) -> [u8; 4] {
+    std::array::from_fn(|c| {
+        let a = u32::from(near[c]);
+        let b = u32::from(far[c]);
+        (a + b * weight / 16 - a * weight / 16) as u8
+    })
+}
+
+fn find_ancestor_path(
+    doc: &crate::scene::Document,
+    current_id: &str,
+    target_id: &str,
+    path: &mut Vec<(String, usize)>,
+    seen: &mut std::collections::HashSet<String>,
+) -> bool {
+    if !seen.insert(current_id.to_owned()) {
+        return false;
+    }
+    let Some(node) = doc.nodes.get(current_id) else {
+        return false;
+    };
+    if !node.visible {
+        return false;
+    }
+    for (idx, child_id) in node.children.iter().enumerate() {
+        if child_id == target_id {
+            path.push((current_id.to_owned(), idx));
+            return true;
+        }
+        path.push((current_id.to_owned(), idx));
+        if find_ancestor_path(doc, child_id, target_id, path, seen) {
+            return true;
+        }
+        path.pop();
+    }
+    false
+}
+
+fn sanitize_local_capture_node(node: &mut crate::scene::Node) {
+    node.sketch_data = None;
+    node.layout = None;
+    node.sizing = None;
+    node.constraints = None;
+    node.component = None;
+    node.component_set = false;
+    node.component_key = None;
+    node.instance = None;
+    node.instance_origin = None;
+    node.repeat = None;
+    node.bindings.clear();
+    node.variable_modes.clear();
+    node.style_refs.clear();
+    node.sketch_layer_style_overridden = false;
+    node.export_settings.clear();
+    node.guides.clear();
+    node.layout_grid = None;
+    node.layout_grids.clear();
+    node.prototype_overflow = None;
+    node.fixed_to_viewport = None;
+    node.dev_status = None;
+    node.mask_chain = None;
+}
+
+/// Sketch's `createCGContextForRect:contextInfo:` rasterizes preceding sibling
+/// and ancestor layers directly into the rotated lens's 8-bit premultiplied
+/// local `CGBitmapContext` in painter's order before running `CIMaskedVariableBlur`.
+pub(crate) fn capture_rotated_local_scene(
+    doc: &crate::scene::Document,
+    lens: &crate::scene::Node,
+    rot: RotatedBackdrop,
+    local_rect: Rect,
+    transparent: bool,
+    out: &mut Surface,
+) -> bool {
+    if local_rect.empty() || out.rect != local_rect || doc.color_management.is_some() {
+        return false;
+    }
+    let extent = |length: f64| -> Option<i32> {
+        if !(length.is_finite() && length > 0.) {
+            return None;
+        }
+        let integer = length.round();
+        let value = if integer >= 1. && (length - integer).abs() <= 1e-6 * length.abs().max(1.) {
+            integer
+        } else {
+            length.ceil()
+        };
+        (value >= 1. && value <= 16384.).then_some(value as i32)
+    };
+    let (Some(full_w), Some(full_h)) = (
+        extent(rot.size[0] * rot.density[0]),
+        extent(rot.size[1] * rot.density[1]),
+    ) else {
+        return false;
+    };
+
+    let mut found = None;
+    for page in &doc.pages {
+        if let Some(root_idx) = page.children.iter().position(|id| id == &lens.id) {
+            found = Some((page, root_idx, Vec::new()));
+            break;
+        }
+        let mut seen = std::collections::HashSet::new();
+        for (root_idx, root_id) in page.children.iter().enumerate() {
+            let mut path = Vec::new();
+            if find_ancestor_path(doc, root_id, &lens.id, &mut path, &mut seen) {
+                found = Some((page, root_idx, path));
+                break;
+            }
+        }
+        if found.is_some() {
+            break;
+        }
+    }
+    let Some((page, root_idx, ancestor_path)) = found else {
+        return false;
+    };
+
+    let mut lens_to_page = Transform::default();
+    let mut ancestor_overrides = std::collections::HashMap::with_capacity(ancestor_path.len());
+    let mut child_rect_clips: std::collections::HashMap<String, (f64, f64, f64, f64)> =
+        std::collections::HashMap::new();
+    for (depth, (anc_id, child_idx)) in ancestor_path.iter().enumerate() {
+        let Some(anc) = doc.nodes.get(anc_id) else {
+            return false;
+        };
+        if anc.opacity != 1.
+            || !matches!(anc.blend.as_str(), "normal" | "pass-through")
+            || anc.mask
+            || doc.mask_child(anc).is_some()
+            || anc.tint_paint().is_some()
+            || anc.boolean_operation.is_some()
+            || anc.effects.iter().any(|e| e.visible)
+            || anc.derived_path.is_some()
+            || anc.projected_inset_stroke.is_some()
+            || anc.paint_projection.is_some()
+        {
+            return false;
+        }
+        lens_to_page = lens_to_page.concat(anc.transform);
+        let mut truncated = anc.clone();
+        truncated.strokes.clear();
+        truncated.stroke_weights = None;
+        let keep = if depth + 1 < ancestor_path.len() {
+            *child_idx + 1
+        } else {
+            *child_idx
+        };
+        truncated.children.truncate(keep);
+        // CoreGraphics clips artboards in vector space (`CGContextClipToRect`)
+        // before rasterization rather than multiplying child edge AA by a second
+        // rasterized frame mask (`c * c`).
+        if truncated.clip
+            && truncated.radii == [0.; 4]
+            && truncated.children.iter().all(|cid| {
+                ancestor_path.get(depth + 1).is_some_and(|(next_anc, _)| next_anc == cid)
+                    || doc.nodes.get(cid).is_some_and(|ch| {
+                        !ch.visible
+                            || (ch.kind == "rectangle"
+                                && ch.radii == [0.; 4]
+                                && ch.children.is_empty()
+                                && !ch.mask
+                                && ch.boolean_operation.is_none()
+                                && !crate::individual_stroke::node_has_visible_stroke(ch)
+                                && !ch.effects.iter().any(|e| e.visible)
+                                && ch.transform.0[1] == 0.
+                                && ch.transform.0[2] == 0.
+                                && ch.transform.0[0] > 0.
+                                && ch.transform.0[3] > 0.
+                                && ch.fills.iter().all(|p| !p.visible || p.kind == "solid"))
+                    })
+            })
+            && depth + 1 == ancestor_path.len()
+        {
+            truncated.clip = false;
+            for cid in &truncated.children {
+                if let Some(ch) = doc.nodes.get(cid).filter(|ch| ch.visible) {
+                    let [sx_c, _, _, sy_c, tx_c, ty_c] = ch.transform.0;
+                    let x0 = tx_c.max(0.);
+                    let y0 = ty_c.max(0.);
+                    let x1 = (tx_c + sx_c * ch.width).min(truncated.width);
+                    let y1 = (ty_c + sy_c * ch.height).min(truncated.height);
+                    child_rect_clips.insert(cid.clone(), (x0, y0, x1, y1));
+                }
+            }
+        }
+        sanitize_local_capture_node(&mut truncated);
+        ancestor_overrides.insert(anc_id.clone(), truncated);
+    }
+    lens_to_page = lens_to_page.concat(lens.transform);
+    let Ok(page_to_lens) = lens_to_page.inverse() else {
+        return false;
+    };
+    let wrapper_transform = rot.local_matrix().concat(page_to_lens);
+    if wrapper_transform.0.iter().any(|v| !v.is_finite() || v.abs() > 1e7) {
+        return false;
+    }
+
+    let root_end = if ancestor_path.is_empty() {
+        root_idx
+    } else {
+        root_idx + 1
+    };
+    let truncated_roots: Vec<String> = page.children[..root_end].to_vec();
+
+    let mut nodes_map = std::collections::BTreeMap::new();
+    let mut stack = truncated_roots.clone();
+    while let Some(id) = stack.pop() {
+        if nodes_map.contains_key(&id) {
+            continue;
+        }
+        if nodes_map.len() >= 2048 {
+            return false;
+        }
+        if let Some(overridden) = ancestor_overrides.remove(&id) {
+            for child in &overridden.children {
+                stack.push(child.clone());
+            }
+            nodes_map.insert(id, overridden);
+            continue;
+        }
+        let Some(orig) = doc.nodes.get(&id) else {
+            return false;
+        };
+        let mut node = orig.clone();
+        sanitize_local_capture_node(&mut node);
+        if let Some(&(x0, y0, x1, y1)) = child_rect_clips.get(&id) {
+            if x1 <= x0 || y1 <= y0 {
+                node.visible = false;
+            } else {
+                node.width = (x1 - x0) / node.transform.0[0];
+                node.height = (y1 - y0) / node.transform.0[3];
+                node.transform.0[4] = x0;
+                node.transform.0[5] = y0;
+            }
+        }
+        if !node.visible {
+            node.children.clear();
+            nodes_map.insert(id, node);
+            continue;
+        }
+        if (node.kind == "text" && doc.fonts.is_empty())
+            || node.derived_path.is_some()
+            || node.projected_inset_stroke.is_some()
+            || node.paint_projection.is_some()
+            || node.spatial.is_some()
+            || node.vector_brush.is_some()
+            || node.dynamic_stroke.is_some()
+            || node.text_path.is_some()
+            || node.connector.is_some()
+            || node.effects.iter().any(|e| {
+                e.visible && matches!(e.kind.as_str(), "background-blur" | "glass")
+            })
+            || node
+                .fills
+                .iter()
+                .chain(node.strokes.iter().map(|s| &s.paint))
+                .any(|p| {
+                    p.visible
+                        && p.kind == "image"
+                        && p.image.as_deref().is_none_or(|u| !u.starts_with("data:"))
+                })
+        {
+            return false;
+        }
+        for child in &node.children {
+            stack.push(child.clone());
+        }
+        nodes_map.insert(id, node);
+    }
+
+    let mut render_metadata = serde_json::Map::new();
+    let mut has_sketch_gradient = false;
+    for id in nodes_map.keys() {
+        let Some(source_node) = doc.nodes.get(id) else {
+            continue;
+        };
+        let mut bindings = serde_json::Map::new();
+        for key in ["sketchSourceBitmap", "sketchSourceCoverImageFill"] {
+            if crate::interop::sketch_binding(doc, source_node, key) == Some("true") {
+                bindings.insert(key.into(), serde_json::json!("true"));
+            }
+        }
+        if source_node.fills.first().is_some_and(|paint| paint.kind == "linear")
+            && let Some(binding) = crate::sketch_gradient::render_paint_binding(doc, source_node)
+        {
+            has_sketch_gradient = true;
+            bindings.insert("sketchSourceGradients".into(), binding);
+        }
+        if !bindings.is_empty() {
+            render_metadata.insert(id.clone(), serde_json::json!({ "bindings": bindings }));
+        }
+    }
+    let design_system = (!render_metadata.is_empty()).then(|| {
+        let mut sketch_containers =
+            std::collections::BTreeMap::from([("nodeMetadata".into(), render_metadata.into())]);
+        if has_sketch_gradient {
+            sketch_containers.insert("sketchDocumentColorSpace".into(), serde_json::json!(1));
+        }
+        crate::design_system::DesignSystem {
+            sketch_containers,
+            ..Default::default()
+        }
+    });
+
+    let mut wrapper_id = String::from("__sketch_rot_backdrop_root");
+    let mut suffix = 0u32;
+    while nodes_map.contains_key(&wrapper_id) {
+        suffix += 1;
+        wrapper_id = format!("__sketch_rot_backdrop_root_{suffix}");
+    }
+    let Ok(wrapper_node) = serde_json::from_value::<crate::scene::Node>(serde_json::json!({
+        "id": wrapper_id,
+        "kind": "group",
+        "name": "rot-backdrop",
+        "width": 1.0,
+        "height": 1.0,
+        "blend": "pass-through",
+        "transform": wrapper_transform.0,
+        "children": truncated_roots,
+    })) else {
+        return false;
+    };
+    nodes_map.insert(wrapper_id.clone(), wrapper_node);
+    let Ok(nodes) = serde_json::to_value(&nodes_map)
+        .and_then(serde_json::from_value::<crate::scene::DocumentNodes>)
+    else {
+        return false;
+    };
+
+    let mini_doc = crate::scene::Document {
+        fd_compatibility: None,
+        reviews: Vec::new(),
+        design_system,
+        prototype: None,
+        schema_version: doc.schema_version.max(19),
+        color_management: None,
+        raster_profile: Some(crate::fidelity::RasterProfile::Analytic),
+        id: doc.id.clone(),
+        name: doc.name.clone(),
+        pages: vec![crate::scene::Page {
+            guides: Vec::new(),
+            id: page.id.clone(),
+            name: page.name.clone(),
+            children: vec![wrapper_id],
+            background: page.background.clone(),
+        }],
+        nodes,
+        fonts: doc.fonts.clone(),
+        animations: Vec::new(),
+    };
+    let Ok(json) = serde_json::to_string(&mini_doc) else {
+        return false;
+    };
+    let mut engine = crate::Engine::new();
+    if engine.load_document(&json).is_err() {
+        return false;
+    }
+
+    let render_full =
+        full_w <= 2048 && full_h <= 2048 && (full_w as u64) * (full_h as u64) <= 4_194_304;
+    let (render_w, render_h, view_x, view_y) = if render_full {
+        (full_w as u32, full_h as u32, 0., 0.)
+    } else if local_rect.w <= 8192
+        && local_rect.h <= 8192
+        && u64::from(local_rect.w) * u64::from(local_rect.h) <= 8_388_608
+    {
+        (
+            local_rect.w,
+            local_rect.h,
+            -f64::from(local_rect.x),
+            -f64::from(local_rect.y),
+        )
+    } else {
+        return false;
+    };
+
+    let options = crate::RenderOptions {
+        page_id: page.id.clone(),
+        width: render_w,
+        height: render_h,
+        view: crate::View {
+            x: view_x,
+            y: view_y,
+            zoom: 1.,
+        },
+        transparent,
+        grid: false,
+        pixel_preview: None,
+        animation: None,
+        raster_profile: crate::fidelity::RasterProfile::Analytic,
+        interactive_effects: false,
+        checkerboard: false,
+    };
+    let Ok(rgba) = engine.render_unretained(&options) else {
+        return false;
+    };
+
+    let stride = render_w as usize;
+    for row in 0..local_rect.h as usize {
+        let src_y = if render_full {
+            (local_rect.y as usize) + row
+        } else {
+            row
+        };
+        for col in 0..local_rect.w as usize {
+            let src_x = if render_full {
+                (local_rect.x as usize) + col
+            } else {
+                col
+            };
+            let base = (src_y * stride + src_x) * 4;
+            let px = &rgba[base..base + 4];
+            out.pixels[row * local_rect.w as usize + col] = Pixel::rgba(
+                f32::from(px[0]) / 255.,
+                f32::from(px[1]) / 255.,
+                f32::from(px[2]) / 255.,
+                f32::from(px[3]) / 255.,
+            )
+            .rgba8_quantized();
+        }
+    }
+    true
 }
 
 /// Local device-pixel window of a rotated rectangular Sketch backdrop needed
@@ -740,20 +1206,24 @@ fn apply_optical_plates(
             clamp_edges,
             byte,
         )?;
-        let lo = if prev_sigma > 0. { prev_sigma } else { level * 0.5 };
-        let interval = (level / lo).log2();
+        let lo = if prev_sigma > 0. { prev_sigma } else { level * (0.7 / 1.5) };
+        let interval = if prev_sigma > 0. { (level / lo).log2() } else { level - lo };
         for y in 0..h {
             crate::render_cancellation::checkpoint()?;
             for x in 0..w {
                 let wx = output.rect.x as f32 + x as f32 + 0.5 + origin.x as f32;
                 let wy = output.rect.y as f32 + y as f32 + 0.5 + origin.y as f32;
                 let local = sigma * field.strength(wx, wy);
-                if local > prev_sigma {
+                if local > lo {
                     let index = y * w + x;
                     if local >= level {
                         output.pixels[index] = current.pixels[index];
                     } else {
-                        let t = ((local / lo).log2() / interval).clamp(0., 1.);
+                        let t = if prev_sigma > 0. {
+                            ((local / lo).log2() / interval).clamp(0., 1.)
+                        } else {
+                            ((local - lo) / interval).clamp(0., 1.)
+                        };
                         output.pixels[index] = Pixel(lerp4(output.pixels[index].0, current.pixels[index].0, t));
                     }
                 }
@@ -1752,5 +2222,158 @@ mod tests {
 
         let unclipped = make_doc(0.3, false);
         assert!(clipped_backdrop_base(&unclipped, &unclipped.nodes["board"], &unclipped.nodes["lens"]).is_none());
+    }
+
+    #[test]
+    fn lowest_plate_linear_ramp_and_rotated_local_vector_capture_preserve_seam_order() {
+        // 1. Lowest [lo, level_1] interval uses lo = level_1 * (0.7 / 1.5) linear blending
+        //    so local_sigma ~= 0.74 * level_1 next to a zero stop does not over-blur.
+        let mut step = Surface::new(Rect::new(0, 0, 64, 16)).unwrap();
+        for y in 0..16 {
+            for x in 0..64 {
+                let idx = step.rect.index(x, y).unwrap();
+                step.pixels[idx] = if x < 32 {
+                    Pixel([0.1, 0.25, 0.8, 1.])
+                } else {
+                    Pixel([0.92, 0.82, 0.12, 1.])
+                };
+            }
+        }
+        let level_1 = 1.5 / std::f32::consts::SQRT_2;
+        let lo = level_1 * (0.7 / 1.5);
+        let below_lo = apply(
+            step.try_clone().unwrap(),
+            &ramp("linear", 0., &[[0., 1.], [1., 1.]]),
+            Transform::default(),
+            Point::default(),
+            f64::from(lo * 0.95),
+            true,
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(below_lo.at(31, 8), step.at(31, 8), "sigma <= lo must remain sharp");
+
+        let full_l1 = apply(
+            step.try_clone().unwrap(),
+            &ramp("linear", 0., &[[0., 1.], [1., 1.]]),
+            Transform::default(),
+            Point::default(),
+            f64::from(level_1),
+            true,
+            false,
+            false,
+        )
+        .unwrap();
+        let mid_sigma = 0.74 * level_1;
+        let mid_out = apply(
+            step.try_clone().unwrap(),
+            &ramp("linear", 0., &[[0., 1.], [1., 1.]]),
+            Transform::default(),
+            Point::default(),
+            f64::from(mid_sigma),
+            true,
+            false,
+            false,
+        )
+        .unwrap();
+        let sharp_px = step.at(31, 8).0[0];
+        let plate_px = full_l1.at(31, 8).0[0];
+        let actual_t = (mid_out.at(31, 8).0[0] - sharp_px) / (plate_px - sharp_px);
+        let expected_t = (mid_sigma - lo) / (level_1 - lo);
+        assert!(
+            (actual_t - expected_t).abs() < 1e-4,
+            "expected linear lowest-plate blend {expected_t}, got {actual_t}"
+        );
+
+        // 2. Painter's-order rotated local vector capture preserves sub-window crop invariance
+        //    and avoids double-masking clipped artboard boundaries.
+        let (sin, cos) = (-22_f64).to_radians().sin_cos();
+        let doc: crate::scene::Document = serde_json::from_value(json!({
+            "schemaVersion": 19,
+            "id": "d-rot-cap",
+            "name": "rot-cap",
+            "pages": [{"id": "p", "name": "p", "children": ["board"], "background": "#ffffff"}],
+            "nodes": {
+                "board": {
+                    "id": "board",
+                    "kind": "frame",
+                    "width": 192,
+                    "height": 144,
+                    "clip": true,
+                    "fills": [{"kind": "solid", "color": "#ffffff"}],
+                    "children": ["s0", "s1", "lens", "after"]
+                },
+                "s0": {
+                    "id": "s0",
+                    "kind": "rectangle",
+                    "width": 24,
+                    "height": 144,
+                    "transform": [1., 0., 0., 1., 0., 0.],
+                    "fills": [{"kind": "solid", "color": "#1a40cc"}]
+                },
+                "s1": {
+                    "id": "s1",
+                    "kind": "rectangle",
+                    "width": 24,
+                    "height": 144,
+                    "transform": [1., 0., 0., 1., 12., 0.],
+                    "fills": [{"kind": "solid", "color": "#ebd11f"}]
+                },
+                "lens": {
+                    "id": "lens",
+                    "kind": "rectangle",
+                    "width": 144,
+                    "height": 104,
+                    "transform": [cos, sin, -sin, cos, 9.76, 50.76],
+                    "fills": [{"kind": "solid", "color": "#ffffff", "opacity": 0.06}],
+                    "effects": [{
+                        "kind": "background-blur",
+                        "radius": 12,
+                        "color": "#000000",
+                        "sketchBackdrop": true,
+                        "gradientBlur": {
+                            "start": [0., 52.],
+                            "end": [144., 52.],
+                            "startCount": 0,
+                            "endCount": 1,
+                            "smooth": true,
+                            "sketch": {
+                                "shape": "linear",
+                                "ellipse": 0.,
+                                "stops": [{"offset": 0., "strength": 0.}, {"offset": 1., "strength": 1.}]
+                            }
+                        }
+                    }]
+                },
+                "after": {
+                    "id": "after",
+                    "kind": "rectangle",
+                    "width": 192,
+                    "height": 144,
+                    "transform": [1., 0., 0., 1., 0., 0.],
+                    "fills": [{"kind": "solid", "color": "#00ff00"}]
+                }
+            }
+        }))
+        .unwrap();
+        let lens = &doc.nodes["lens"];
+        let fx = lens.backdrop_effect().unwrap();
+        let world = Transform([2. * cos, 2. * sin, -2. * sin, 2. * cos, 19.52, 101.52]);
+        let rot = RotatedBackdrop::for_node(&doc, lens, fx, world).unwrap();
+        let full_rect = Rect::new(0, 0, 288, 208);
+        let mut full_out = Surface::new(full_rect).unwrap();
+        assert!(capture_rotated_local_scene(&doc, lens, rot, full_rect, true, &mut full_out));
+        // Foreground sibling "after" (#00ff00) must be excluded from the backdrop capture.
+        assert!(full_out.at(10, 10).0[1] < 0.9, "later sibling leaked into backdrop: {:?}", full_out.at(10, 10));
+
+        let sub_rect = Rect::new(4, 6, 48, 40);
+        let mut sub_out = Surface::new(sub_rect).unwrap();
+        assert!(capture_rotated_local_scene(&doc, lens, rot, sub_rect, true, &mut sub_out));
+        for y in sub_rect.y..sub_rect.bottom() {
+            for x in sub_rect.x..sub_rect.right() {
+                assert_eq!(sub_out.at(x, y), full_out.at(x, y), "crop mismatch at ({x}, {y})");
+            }
+        }
     }
 }

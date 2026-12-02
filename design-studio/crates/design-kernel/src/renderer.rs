@@ -6803,13 +6803,26 @@ impl Painter<'_> {
                         .local_capture_rect(r, reach)
                         .ok_or("Invalid rotated Sketch backdrop capture")?;
                     let mut surface = self.allocate(local_rect)?;
-                    for row in 0..local_rect.h {
-                        crate::render_cancellation::checkpoint()?;
-                        let iy = local_rect.y + row as i32;
-                        for column in 0..local_rect.w {
-                            let ix = local_rect.x + column as i32;
-                            surface.pixels[row as usize * local_rect.w as usize + column as usize] =
-                                rot.sample_world(ix, iy, target);
+                    let captured = self.png_region
+                        && self.profile == crate::fidelity::RasterProfile::Analytic
+                        && self.doc.color_management.is_none()
+                        && crate::sketch_progressive_blur::capture_rotated_local_scene(
+                            self.doc,
+                            n,
+                            rot,
+                            local_rect,
+                            self.prefix_view.transparent,
+                            &mut surface,
+                        );
+                    if !captured {
+                        for row in 0..local_rect.h {
+                            crate::render_cancellation::checkpoint()?;
+                            let iy = local_rect.y + row as i32;
+                            for column in 0..local_rect.w {
+                                let ix = local_rect.x + column as i32;
+                                surface.pixels[row as usize * local_rect.w as usize + column as usize] =
+                                    rot.sample_world(ix, iy, target);
+                            }
                         }
                     }
                     progressive_backdrop = true;
@@ -6831,8 +6844,13 @@ impl Painter<'_> {
                         for px in r.x..r.right() {
                             let c = fill.at(px, py);
                             let p = Point::new(f64::from(px) + 0.5, f64::from(py) + 0.5);
+                            let sample = if captured {
+                                rot.sample_local_cg(p, &filtered)
+                            } else {
+                                rot.sample_local(p, &filtered)
+                            };
                             layer.pixels[r.index(px, py).expect("backdrop coverage")] =
-                                rot.sample_local(p, &filtered).opacity(c * c);
+                                sample.opacity(c * c);
                         }
                     }
                 } else {
