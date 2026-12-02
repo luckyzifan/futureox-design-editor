@@ -177,7 +177,10 @@ fn prepare_icc(icc: &[u8]) -> Result<std::sync::Arc<moxcms::TransformF32Executor
             );
         }
         let mut target = ColorProfile::new_srgb();
-        let linear = Some(ToneReprCurve::Parametric(vec![1.]));
+        // Empty ICC LUT curve (`curv` count == 0) is the ICC identity TRC
+        // (`ToneCurveEvaluatorLinear` in moxcms), preserving negative extended
+        // wide-gamut linear sRGB values without evaluating `powf(negative, 1.0) -> NaN`.
+        let linear = Some(ToneReprCurve::Lut(Vec::new()));
         target.red_trc = linear.clone();
         target.green_trc = linear.clone();
         target.blue_trc = linear;
