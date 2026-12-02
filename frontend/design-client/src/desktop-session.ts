@@ -940,6 +940,7 @@ export class DesktopSession {
       let raf1 = 0
       let raf2 = 0
       let timer: ReturnType<typeof setTimeout> | undefined
+      let observer: MutationObserver | undefined
       const cancelRaf = typeof window.cancelAnimationFrame === 'function'
         ? window.cancelAnimationFrame.bind(window)
         : undefined
@@ -947,11 +948,18 @@ export class DesktopSession {
         if (settled) return
         settled = true
         if (this.wakePostAdoptDeferral === finish) this.wakePostAdoptDeferral = undefined
+        observer?.disconnect()
+        observer = undefined
         if (raf1 && cancelRaf) cancelRaf(raf1)
         if (raf2 && cancelRaf) cancelRaf(raf2)
         if (timer !== undefined) clearTimeout(timer)
         resolve()
       }
+      const frameSettled = () =>
+        typeof document !== 'undefined' &&
+        !!document.querySelector(
+          '.kernel-tiles[data-detail-ready="true"], .kernel-presentation[data-presentation-state="error"], .source-board-navigation[data-has-canvas="true"]',
+        )
       this.wakePostAdoptDeferral = finish
       raf1 = window.requestAnimationFrame(() => {
         raf1 = 0
@@ -965,7 +973,26 @@ export class DesktopSession {
             finish()
             return
           }
-          timer = setTimeout(finish, 180)
+          if (typeof document === 'undefined' || !document.querySelector('.kernel-tiles')) {
+            timer = setTimeout(finish, 120)
+            return
+          }
+          if (frameSettled()) {
+            timer = setTimeout(finish, 16)
+            return
+          }
+          if (typeof MutationObserver === 'function' && document.body) {
+            observer = new MutationObserver(() => {
+              if (!settled && frameSettled()) {
+                observer?.disconnect()
+                observer = undefined
+                if (timer !== undefined) clearTimeout(timer)
+                timer = setTimeout(finish, 16)
+              }
+            })
+            observer.observe(document.body, { attributes: true, subtree: true, childList: true })
+          }
+          timer = setTimeout(finish, 2500)
         })
       })
     })
