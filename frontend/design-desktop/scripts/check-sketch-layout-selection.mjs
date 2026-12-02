@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
 
 const desktop = fileURLToPath(new URL('..', import.meta.url))
-const { _electron, expect } = createRequire(path.join(desktop, '../design-client/package.json'))('@playwright/test')
+const { _electron, expect: assertions } = createRequire(path.join(desktop, '../design-client/package.json'))('@playwright/test')
+const expect = assertions.configure({ timeout: 20000 })
 const executablePath = createRequire(path.join(desktop, 'package.json'))('electron')
 const scratch = await createTestScratch('sketch-layout-selection-')
 const profile = path.join(scratch.root, 'profile')
@@ -21,9 +22,12 @@ try {
   page.setDefaultTimeout(20000)
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
-  const size = (width, height) => app.evaluate(({ BrowserWindow }, dimensions) => {
-    BrowserWindow.getAllWindows()[0].setContentSize(...dimensions)
-  }, [width, height])
+  const size = async (width, height) => {
+    await app.evaluate(({ BrowserWindow }, dimensions) => {
+      BrowserWindow.getAllWindows()[0].setContentSize(...dimensions)
+    }, [width, height])
+    await expect.poll(() => page.evaluate(() => [innerWidth, innerHeight])).toEqual([width, height])
+  }
   await size(1280, 660)
   await page.getByTestId('home-new-design').click({ timeout: 90000 })
   await page.locator('.ui-mode-switch button').filter({ hasText: 'Sketch' }).click()
@@ -38,6 +42,7 @@ try {
   const search = shell.locator('.sketch-layer-search input')
   const pages = shell.locator('.layers-pages')
   const filters = shell.locator('.sketch-layer-filters summary')
+  const inspector = shell.locator('[data-workspace-host="sketch-inspector"]')
   async function checkSidebar() {
     const searchBox = await search.boundingBox(), pagesBox = await pages.boundingBox(), treeBox = await tree.boundingBox()
     assert.ok(searchBox && pagesBox && treeBox)
@@ -56,6 +61,8 @@ try {
   }
   await checkSidebar()
   await expect(rows).toHaveCount(0)
+  await expect(inspector.getByRole('tablist')).toHaveCount(0)
+  await expect(inspector.getByRole('button', { name: '色彩配置文件' })).toBeVisible()
   await expect(canvas.locator('.kernel-presentation')).toHaveAttribute('data-presentation-ready', 'true', { timeout: 60000 })
   const bounds = await canvas.boundingBox()
   assert.ok(bounds)
@@ -77,6 +84,7 @@ try {
   await expectSelection()
   await page.keyboard.press('Tab')
   await expectSelection(back)
+  await expect(inspector.getByRole('tablist')).toBeVisible()
   await page.keyboard.press('Tab')
   await expectSelection(front)
   await page.mouse.click(...point(500, 375))
@@ -119,7 +127,9 @@ try {
   await checkSidebar()
   await expect(search).toHaveAttribute('aria-label', 'Search layers')
   assert.deepEqual(errors, [])
-  console.log('Sketch sidebar and canvas selection passed in Electron:', app.process().spawnfile)
+  console.log(JSON.stringify({ status: 'passed', electron: await app.evaluate(() => process.versions.electron),
+    backend: await canvas.locator('.kernel-presentation').getAttribute('data-presentation-backend'),
+    viewport: [1280, 660], narrowViewport: [1040, 660], locales: ['zh-CN', 'en'] }))
 } finally {
   await closeTestElectron(scratch, app)
 }

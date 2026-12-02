@@ -1,0 +1,55 @@
+# Sketch 2025.1.3 的布局、选区和文件往返
+
+本轮以 macOS 26.3 arm64 上安装的 Sketch 2025.1.3（203472）为准。原生键鼠对照使用新建的临时文档。文件对照使用该版本附带的 `sketchtool`。负对照基线为 `9c78f0976`，整合进 `61c9e7474` 后重新验证。界面参考随版本有差异，例如 #456 的底部搜索框取自 2026.3.1。
+
+## 原生交互与编辑器结果
+
+| 操作 | 在原生 Sketch 观察到的结果 | 编辑器验证 |
+| --- | --- | --- |
+| 普通点选、Shift 点选、编组、Command 点选子层 | 可以先选整个编组，再穿透到其中一个矩形 | 画布命中、Shift 多选、层级与键盘回归 |
+| 空选区的 Tab 和 Shift+Tab | 从当前页最底或最上层开始。后续按图层列表顺序循环 | 旧版首次按键未被画布处理，修复后按图层 ID 逐步断言 |
+| Return、Esc、同级切换 | Return 选全组内直接子层。全选时 Tab 收束为最上面的子层，Shift+Tab 收束到最下面。Esc 回到父组 | 同一输入在 Canvas、Editor 和左侧选中行交叉核对 |
+| 锁定图层 | 空选区可用 Shift+Tab 定位最上方的锁定层，从可编辑兄弟继续切换会跳过它 | 覆盖锁定、隐藏、跨页隔离和表单焦点 |
+| 普通选区外观 | 当前浅色窗口的活动行与矩形描边为橙色，失焦行变灰，角点白填灰边。25×25 和 30×30 的静止样本都没有尺寸胶囊 | 检查 DOM 与 GPU 选区命令、窗口焦点切换及拖动描边。原生拖动中逐帧像素仍未验收 |
+| 图层搜索与页面面板 | 左栏宽 230 pt，图层搜索在页面上方。输入名称时页面列表保持可见 | 搜索、类型组合、相关图层、页面折叠和恢复；图层行高 27 px |
+| 空选区检查器 | 空白画布显示文档色彩配置和页面颜色。选中图层时显示设计或原型 | 色彩设置走现有编辑器，取消后再选恢复之前的选项卡 |
+| 排列、蒙版与层叠 | 原生菜单含六个按画框对齐方向、轮廓与透明度蒙版、层叠主轴与交叉轴设置 | 真实 Editor 事务、撤销重做。两种蒙版经 Sketch 导出 64×64 PNG，中心 alpha 分别为 255 和 64，范围外均为 0 |
+| 编组中的层级提升 | 上移后位于原父组之后，置顶后成为当前页最前的顶层。样本目标的画布坐标在两次操作中都保持 (130,102) | 核对父项、绘制顺序、旋转与多来源选择及一次撤销 |
+| 旧版 Smart Layout 和画框模板 | 设置六种方向或清除布局，选择器可以取消。模板在 Sketch 归档中使用 `isTemplate` | FD 和 .sketch 往返核对轴、锚点、子项顺序与模板标记 |
+
+矩形与椭圆绘制完成后，用户下一次单击应该能选层或取消选择。旧版在此时仍处于绘制模式，会意外再增加一个图层。现有回归同时核对对象数、选择和一次撤销的结果。[画布选择用例](../../frontend/design-client/src/canvas-selection-workflows.test.tsx) · [桌面交互回放](../../frontend/design-desktop/scripts/check-sketch-layout-selection.mjs)
+
+## 文件与原生读回
+
+| 输入和操作 | 核对内容 | 结果 |
+| --- | --- | --- |
+| 官方解包样本导入 | Sketch 迁移后的归档与生产 WASM 的页面、顶层 ID 和顺序 | 74 份文档、77 页、93 个顶层图层一致 |
+| 官方样本整档导出 | Futureox 导回 .sketch 后由 Sketch 重新打开并保存，检查根文档、页面引用、ZIP CRC | 74 个解包样本和 1 份官方色库通过 |
+| 5 份回归文件的整档往返 | 同一版本 Sketch 将原记录和导回结果导出成 PNG，按画板或母版 ID、尺寸及解码 RGBA 比较 | 21/21 完全一致，包括空间模糊、文本布局、外部库消费者、两版母版 |
+| 参考线 | 页面和画板上的六条水平、垂直参考线，包括负值和小数。编辑、导回、Sketch 再保存 | 六条坐标均保留；旧记录中的对象写法也可更新 |
+| 真实 117 文件 | 经过生产导入核对结构 | 1 页、752 个节点、106 个文本层 |
+| 选区 PNG 规格 | 前缀、固定宽度、透明底以及按透明像素裁切 | 完整及选区导出经 Sketch 解码核对。裁切示例从 256×192 得到 90×90，半倍为 45×45 |
+| 选区 Symbol | Smart Layout 方向及锚点、原 Symbol ID、实例背景、覆写开关和克隆子层路径 | 原生重新打开后保留可编辑字段 |
+| 嵌套 Symbol 替换 | WFP StepNavigation 实例与六个依赖母版，替换后继续解析文字覆盖 | 源档和回写经 Sketch 导出的 SVG 都为 246×59，在 (0,15) 绘制 `Skipped item` |
+| 含过期引用的 Bootstrap 文档 | 桌面源工作副本中改名、撤销、重做和整档导出；比较原件与输出归档 | 4,978 个索引对象。旧覆盖逐项保留、仅被编辑的页面变化，原件哈希一致，Sketch 能重新打开输出 |
+
+悬空覆盖仍会触发严格导入错误。桌面提供保留原始记录的工作副本，可继续编辑有效画板。该差别继续由 [#1628](https://github.com/luckyzifan/futureox-design-editor/issues/1628) 跟踪。
+
+## 复跑入口
+
+在仓库根目录运行。桌面验收使用独立 profile。本机 Sketch 命令行工具和仓库规定的字体依赖用于原生结果核对。
+
+```sh
+node frontend/design-desktop/scripts/build.mjs --release
+node scripts/run-test.mjs -- node frontend/design-desktop/scripts/check-sketch-layout-selection.mjs
+node scripts/run-test.mjs -- node frontend/design-client/scripts/check-sketch-native-import.mjs
+node scripts/run-test.mjs -- node frontend/design-client/scripts/check-sketch-native-export.mjs
+```
+
+逐像素用例用同一版本的 Sketch 对源档与回写档执行 `sketchtool export artboards`，选项为 `--formats=png --scales=1 --include-symbols=YES --use-id-for-name=YES`。按 ID 配对后用 Pillow 解码为 RGBA，比较尺寸与完整字节。文件位于 [回归样本目录](../../testing/fixtures/regression)。
+
+## 验收边界
+
+75 份文件的重新保存证明了这些样本可读。21 个画板/母版的渲染提供该样本集的逐像素证据。其他画板、字体、第三方插件、Sketch Workspace 云服务和所有文档组合仍没有逐项对照结论。此次范围是 Sketch 桌面功能，未进行 Figma 布局验收或性能测量。
+
+另有一次运行中，`sketchtool migrate` 返回成功，但其另存件缺少 `document.json`。同一输入的 300 次独立复验均得到有效归档，触发条件尚未确定。导出脚本会检查 ZIP CRC、根文档、页面引用及页序，保留失败状态并继续其余样本。可通过 `SKETCH_EXPORT_EVIDENCE_DIR` 指定失败证据目录。
