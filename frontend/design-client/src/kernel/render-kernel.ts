@@ -270,14 +270,19 @@ export class RenderKernel {
   async compile_gpu_packet(options: string, signal?: AbortSignal) {
     return this.compileOwned(options,signal,(bytes,shared)=>shared?copyScenePacket(bytes):bytes)
   }
-  private async compileOwned<T>(options:string,signal:AbortSignal|undefined,own:(bytes:Uint8Array,shared:boolean)=>T,transport: boolean | ScenePacketTransport = false):Promise<T> {
+  private async compileOwned<T>(options:string,signal:AbortSignal|undefined,own:(bytes:Uint8Array,shared:boolean)=>T,transport: boolean | ScenePacketTransport = false, sceneConsumer = false):Promise<T> {
     if (signal?.aborted) throw Error('PREVIEW_CANCELLED')
     const mode = sceneTransport(transport)
+    const renderOptions = JSON.parse(options)
+    const childLists = !!this.preparation && sceneConsumer && renderOptions.gpuAnalyticRegions === true
+    // Raw packet consumers keep their original wire format. Only the scene
+    // reader that can resolve child-table leases advertises this capability.
+    const requestKey = childLists ? 'child-lists:' + options : options
     // Curve reuse and inline compression both depend on this lease. They cannot
     // share an in-flight exact packet that was built for a different acknowledgement.
     const enabled = !!this.preparation && mode === 'exact'
     const revision = this.revision
-    const pending = enabled && !this.pendingMutations ? this.pendingPackets.get(options) : undefined
+    const pending = enabled && !this.pendingMutations ? this.pendingPackets.get(requestKey) : undefined
     if (pending?.revision === revision) {
       this.packetCoalesced++
       pending.shared = true
@@ -285,15 +290,15 @@ export class RenderKernel {
       // Each waiter needs independent ownership, including before cache admission.
       return own(await waitForPacket(pending.bytes, signal),true)
     }
-    const entry = { revision, bytes: this.compileFrame(options, revision, signal, mode), shared: false }
+    const entry = { revision, bytes: this.compileFrame(renderOptions, revision, signal, mode, childLists), shared: false }
     // A cancellable physical compile cannot be the shared owner of an exact
     // request (or another preview owner). Only noncancellable jobs are shared.
-    if (enabled && !this.pendingMutations && !signal) this.pendingPackets.set(options, entry)
+    if (enabled && !this.pendingMutations && !signal) this.pendingPackets.set(requestKey, entry)
     // Only shared requests need an extra private copy. Never let an old
     // completion remove a newer revision's request under the same key.
     let value: T
     try { const result = await entry.bytes; value = own(result,entry.shared) }
-    finally { if (this.pendingPackets.get(options) === entry) this.pendingPackets.delete(options) }
+    finally { if (this.pendingPackets.get(requestKey) === entry) this.pendingPackets.delete(requestKey) }
     return value
   }
   /** A packet may wait outside GPU ownership only with this version receipt.
@@ -309,7 +314,7 @@ export class RenderKernel {
   async prepare_gpu_scene(options: string, signal?: AbortSignal, transport: boolean | ScenePacketTransport = false): Promise<PreparedPacket<CompiledScenePacket>> {
     if(this.pendingMutations)throw Error('DOCUMENT_PREPARATION_PENDING')
     const revision=this.revision,settings=this.settings
-    const scene=await this.compileOwned(options,signal,(bytes,shared)=>CompiledScenePacket.from(bytes,shared),transport)
+    const scene=await this.compileOwned(options,signal,(bytes,shared)=>CompiledScenePacket.from(bytes,shared),transport,true)
     const current=()=>revision===this.revision&&!this.pendingMutations&&settings===this.settings
     if(!current())throw Error('STALE_PREPARED_PACKET')
     return new PreparedPacket({lane:this.lane,revision,options,settings},scene,current,signal)
@@ -324,11 +329,11 @@ export class RenderKernel {
     try { return await this.call<boolean>('apply_interaction_transforms', [value]) }
     finally { this.pendingMutations-- }
   }
-  private async compileFrame(options:string, revision:number, signal?:AbortSignal, transport: ScenePacketTransport = 'exact') {
+  private async compileFrame(options: Record<string, unknown>, revision:number, signal:AbortSignal | undefined, transport: ScenePacketTransport, childLists: boolean) {
     const lease=this.resources.capture(),owner=this.contentOwner
     try {
       const acknowledgement = lease.acknowledgement
-      const { clippedPoseEncoding, ...renderOptions } = JSON.parse(options)
+      const { clippedPoseEncoding, ...renderOptions } = options
       const clippedNativePose = this.preparation &&
         (clippedPoseEncoding === 'resources' || clippedPoseEncoding === 'inline')
       const reuseCurves = transport === 'curves' || transport === 'confirmed-curves' && this.resources.hasCurvePrograms
@@ -336,7 +341,7 @@ export class RenderKernel {
         ? { ...acknowledgement, curvePrograms: clippedPoseEncoding === 'resources', clippedPoseTransport: true, curveU16: true }
         : transport === 'exact' ? acknowledgement
         : { ...acknowledgement, sceneLz4: true, curveU16: true, ...(reuseCurves ? { curvePrograms: true } : {}) }
-      const request=JSON.stringify({...renderOptions,frameResources})
+      const request=JSON.stringify({...renderOptions,frameResources:childLists ? { ...frameResources, childLists: true } : frameResources})
       // Advertise support for two independent LZ4 blocks on the clipped lane.
       const args = clippedNativePose ? [request, 2] : [request]
       const bytes=await this.call<Uint8Array>('compile_gpu_packet',args,signal)

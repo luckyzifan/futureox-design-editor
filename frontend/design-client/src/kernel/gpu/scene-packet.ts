@@ -293,6 +293,7 @@ export function decodeScenePacket(input:ScenePacket,store?:FrameResources,lease?
   if(typeof resourceScope!=='string'||!Number.isSafeInteger(frameSequence)||frameSequence<=0||!Array.isArray(nodeResources)||
       ![7,8].includes(fields.version)||!Array.isArray(fields.roots))throw Error('Invalid frame scene metadata')
   const incoming=new Map<number,FrameResource>(), priorResources=resourceScope&&lease?.scope===resourceScope?lease.entries:undefined
+  let incomingChildLists: Set<number> | undefined
   let cursor=resourceStart
   while(cursor<bytes.length){
     if(bytes.length-cursor<9)throw Error('Truncated frame resource')
@@ -300,6 +301,7 @@ export function decodeScenePacket(input:ScenePacket,store?:FrameResources,lease?
     if(length>bytes.length-cursor||incoming.has(id))throw Error('Invalid frame resource length or identity')
     const wire=bytes.subarray(cursor,cursor+length);cursor+=length
     const data=kind===4?expandCurveResource(wire):wire
+    if (kind === 5) (incomingChildLists ??= new Set()).add(id)
     if (kind === 4 && curveResources === undefined) throw Error('Curve program without an arena')
     const prior=priorResources?.get(id)
     if(prior){
@@ -329,16 +331,22 @@ export function decodeScenePacket(input:ScenePacket,store?:FrameResources,lease?
     const [id,reference]=row,entry=resource(reference,2),raw=entry.value.node as GpuNode
     if(!raw)throw Error('Missing compiled node')
     if(raw.id!==id||!Array.isArray(raw.fills)||!Array.isArray(raw.strokes))throw Error('Frame node identity changed')
+    const childList = entry.value.childList
+    if (childList !== undefined && (!resourceScope || !Array.isArray(raw.children) || raw.children.length !== 0))
+      throw Error('Invalid frame child-list binding')
+    const children = childList === undefined ? raw.children : resource(childList, 5).value as string[]
+    if (childList !== undefined) incomingChildLists?.delete(childList)
     // Resolve every dependency even on a weak materialization hit: the producer
     // must supply assets absent from this request's acknowledged lease.
     let node=entry.node?.deref()
+    if (node && childList !== undefined && node.children !== children) node = undefined
     if(node){
       for(const paint of raw.fills)if(paint.image!=null)imageValue(paint.image)
       for(const stroke of raw.strokes)if(stroke.paint.image!=null)imageValue(stroke.paint.image)
       if(raw.textureReplay?.paint.image!=null)imageValue(raw.textureReplay.paint.image)
     }else{
       const fills=raw.fills.map(image),strokes=raw.strokes.map(s=>({...s,paint:image(s.paint)})),replay=raw.textureReplay&&{...raw.textureReplay,paint:image(raw.textureReplay.paint)}
-      node=immutable({...raw,fills,strokes,...(replay?{textureReplay:replay}:{})})
+      node=immutable({...raw,...(childList === undefined ? {} : { children }),fills,strokes,...(replay?{textureReplay:replay}:{})})
       entry.node=new WeakRef(node)
     }
     bindSourceIdentity(node,resourceScope,entry.value.sourceIdentity)
@@ -346,6 +354,7 @@ export function decodeScenePacket(input:ScenePacket,store?:FrameResources,lease?
     else nodes[id]=node
   }
   Object.freeze(nodes)
+  if (incomingChildLists?.size) throw Error('Unbound frame child list')
   // One independent program allocation replaces the old eager full-geometry
   // witness copy. Long-lived scenes cannot retain inline image/resource bodies.
 let geometry: Uint8Array<ArrayBuffer>, curveWords = nc, curveBytes = 0
