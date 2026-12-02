@@ -2,7 +2,13 @@ import { readFileSync } from 'node:fs'
 import { expect, test, vi } from 'vitest'
 import { blank, type Effect, node } from '../../model'
 import { compositorModes } from './compositor-modes'
-import { GpuRenderer, spreadPathKey, type Surface } from './renderer'
+import {
+  GpuRenderer,
+  rotatedLocalCaptureRect,
+  sketchBackdropReach,
+  spreadPathKey,
+  type Surface,
+} from './renderer'
 import { translatePreviewOffsets, translatePreviewScene } from './translated-scene'
 import type { Driver, GpuNode, GpuScene, PathMesh, Rect, Texture } from './types'
 
@@ -219,5 +225,115 @@ test('GpuRenderer sketchBlurRamp gathers stationary Gaussian plates and preserve
   expect(recordedModes.some(m => m.modeY === 4)).toBe(true)
 
   renderer.release(out, input)
+  expect(renderer.busy.size).toBe(0)
+})
+
+test('rotatedLocalCaptureRect and rotatedSketchBackdropLayer match native Metal local-grid pipeline without leaking', async () => {
+  const rad = (22 * Math.PI) / 180
+  const cos = Math.cos(-rad)
+  const sin = Math.sin(-rad)
+  const matrix = [2 * cos, 2 * sin, -2 * sin, 2 * cos, 76.8, -22.4]
+  const det = matrix[0] * matrix[3] - matrix[1] * matrix[2]
+  const inverse = [
+    matrix[3] / det,
+    -matrix[1] / det,
+    -matrix[2] / det,
+    matrix[0] / det,
+    (matrix[2] * matrix[5] - matrix[3] * matrix[4]) / det,
+    (matrix[1] * matrix[4] - matrix[0] * matrix[5]) / det,
+  ]
+  const full = rotatedLocalCaptureRect(matrix, inverse, [144, 92], { x: -512, y: -512, w: 2048, h: 2048 }, 24)
+  expect(full).toEqual({ x: 0, y: 0, w: 288, h: 184 })
+  const cropped = rotatedLocalCaptureRect(matrix, inverse, [144, 92], { x: 80, y: 40, w: 32, h: 28 }, 12)
+  expect(cropped).not.toBeNull()
+  expect(cropped!.w).toBeLessThan(288)
+  expect(cropped!.h).toBeLessThan(184)
+  expect(sketchBackdropReach([{ strength: 0 }, { strength: 1 }], 12 * Math.SQRT2 * 0.75)).toBeGreaterThan(48)
+
+  const driver = {
+    name: 'webgpu',
+    managed: true,
+    scratchBytes: 0,
+    create: (width: number, height: number) =>
+      ({ width, height, bytes: width * height * 16, resource: {} }) as Texture,
+    clear() {},
+    destroy: vi.fn(),
+  }
+  const renderer = new GpuRenderer(driver as unknown as Driver) as any
+  renderer.scene = { integratedBlur: true, coherentSamples: false }
+  renderer.reclaimScratch = vi.fn(async () => {})
+  renderer.reclaimForSurface = vi.fn(async () => {})
+  renderer.yieldEncoding = () => undefined
+
+  const passes: Array<{ mode: number; outRect: Rect; inputs: number; u: Float32Array }> = []
+  renderer.run = vi.fn((mode: number, outRect: Rect, inputs: Surface[], setup?: (u: Float32Array) => void) => {
+    const u = new Float32Array(256)
+    setup?.(u)
+    passes.push({ mode, outRect, inputs: inputs.length, u })
+    return renderer.acquire(outRect)
+  })
+
+  const backdrop: Surface = renderer.acquire({ x: 0, y: 0, w: 384, h: 288 })
+  const fill: Surface = renderer.acquire({ x: 18, y: 0, w: 348, h: 288 })
+  const bounds: [number, number, number, number] = [0.25, 0.25, 143.75, 103.75]
+  const lensNode = {
+    id: 'rot-lens',
+    rect: { x: 18, y: 0, w: 348, h: 288 },
+    matrix,
+    inverse,
+    size: [144, 104],
+    rotatedBackdropBounds: bounds,
+    sketchBackdropBase: [0.6, 0.6, 0.6, 1],
+    blend: 'normal',
+    opacity: 1,
+    sharpLinearLayer: false,
+  } as unknown as GpuNode
+  const fx: Effect = {
+    ...makeEffect('background-blur'),
+    radius: 12,
+    sketchBackdrop: true,
+    colorControls: { brightness: 0, contrast: 1, saturation: 0.3, hue: 0 },
+    gradientBlur: {
+      start: [0, 52],
+      end: [144, 52],
+      startCount: 0,
+      endCount: 1,
+      smooth: true,
+      sketch: {
+        shape: 'linear',
+        ellipse: 0,
+        stops: [
+          { offset: 0, strength: 0 },
+          { offset: 0.5, strength: 1 },
+          { offset: 1, strength: 0.25 },
+        ],
+      },
+    },
+  }
+
+  const layer: Surface = await renderer.rotatedSketchBackdropLayer(lensNode, backdrop, fill, fx)
+  expect(layer.rect).toEqual(lensNode.rect)
+  // First pass: mode 26 world->local capture into 288x208 local grid
+  expect(passes[0].mode).toBe(26)
+  expect(passes[0].outRect).toEqual({ x: 0, y: 0, w: 288, h: 208 })
+  expect(Array.from(passes[0].u.slice(52, 55))).toEqual([1, 1, 1])
+  // Middle passes include mode 64 local-matrix optical plates and mode 60 SDR-clamped colorControls
+  const ccPass = passes.find(p => p.mode === 60)
+  expect(ccPass).toBeDefined()
+  expect(ccPass!.u[50]).toBe(1)
+  // Final layer pass: mode 26 local->screen reconstruction with c*c coverage ([1, 1, 2, 1])
+  const reconstruct = passes[passes.length - 1]
+  expect(reconstruct.mode).toBe(26)
+  expect(reconstruct.inputs).toBe(2)
+  expect(Array.from(reconstruct.u.slice(52, 56))).toEqual([1, 1, 2, 1])
+
+  // Verify replaceBackdrop sets u[40] = 1 (c*c knockout) and sketchBackdropBase in analytic mode
+  const replaced: Surface = renderer.replaceBackdrop(layer, backdrop, lensNode, undefined, fill)
+  const replacePass = passes[passes.length - 1]
+  expect(replacePass.mode).toBe(25)
+  expect(replacePass.u[40]).toBe(1)
+  expect(Array.from(replacePass.u.slice(36, 40))).toEqual([0.6000000238418579, 0.6000000238418579, 0.6000000238418579, 1])
+
+  renderer.release(replaced, layer, backdrop, fill)
   expect(renderer.busy.size).toBe(0)
 })

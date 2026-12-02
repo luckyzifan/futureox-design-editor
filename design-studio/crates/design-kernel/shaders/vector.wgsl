@@ -428,8 +428,12 @@ fn sketchBlurBox(p:vec2<f32>)->vec4<f32>{
    if(sigma<=lo){return keep;}
    let upper=at(sourceB,p,u(2));
    if(sigma>=hi){return upper;}
-   let lower=select(hi*0.5,lo,lo>0.);
-   let t=clamp(log2(sigma/lower)/log2(hi/lower),0.,1.);
+   if(lo>0.){
+    let t=clamp(log2(sigma/lo)/log2(hi/lo),0.,1.);
+    return mix(keep,upper,t);
+   }
+   let lower=hi*(0.7/1.5);
+   let t=clamp((sigma-lower)/(hi-lower),0.,1.);
    return mix(keep,upper,t);
   }
   if(sigma<hi){
