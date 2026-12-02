@@ -6,7 +6,11 @@ import { deflateSync, inflateSync, zipSync } from 'fflate'
 import { decodeFig, figArchive, importFig } from './import-fig'
 import { validateDocument } from './model'
 import { VectorEngine } from './generated/design-kernel/design_kernel'
-import { kernelLayout } from './kernel/picking'
+import { kernelLayout, kernelTextLayout } from './kernel/picking'
+import { decodeDocumentBinary, encodeDocumentBinary } from './kernel/binfmt'
+import { export_fig_json } from './generated/design-kernel/design_kernel'
+import { Editor } from './engine'
+import type { DesignDocument } from './model'
 
 // Use the schema shipped in an actual Figma local export. These are generated
 // regression scenes encoded with that schema, not an external layout/pixel oracle.
@@ -204,12 +208,39 @@ test('a sub-hairline FIG box keeps the source size and uses the positive floor',
   expect(unresolvedNote).toContain('size=NaN,NaN')
 })
 
-test('baseline counter alignment is retained and still laid out from the start', () => {
-  const { document, frame, warnings } = imported({ stackMode: 'HORIZONTAL', stackCounterAlignItems: 'BASELINE' })
-  expect(frame.layout?.align).toBe('start')
-  expect(warnings.some(warning => warning.includes('基线对齐'))).toBe(true)
-  const note = (document.designSystem?.sketchContainers?.nodeMetadata as Record<string, { bindings?: { figUntranslated?: string } }>)[frame.id].bindings?.figUntranslated
-  expect(note).toContain('stackCounterAlignItems=BASELINE')
+test('horizontal FIG text baselines survive editing, undo, FD reopen and FIG export', () => {
+  const record = (id: number, name: string, text: string, size: number) => ({
+    type: 'TEXT', guid: guid(id), name, parentIndex: { guid: guid(2), position: String(id) },
+    textData: { characters: text }, fontSize: size, size: { x: 70, y: 56 },
+  })
+  const input = fixture({ stackMode: 'HORIZONTAL', stackCounterAlignItems: 'BASELINE' },
+    { visible: false }, [record(4, 'Price', '99', 32), record(5, 'Unit', '起', 12)])
+  const { document, warnings } = importFig(input)
+  const frame = Object.values(document.nodes).find(n => n.name === 'Layout')!
+  expect(frame.layout?.align).toBe('baseline')
+  expect(warnings.some(w => w.includes('基线对齐'))).toBe(false)
+  const editor = new Editor(document)
+  function aligned(doc: DesignDocument) {
+    const solved = kernelLayout(doc)
+    const [price, unit] = ['Price', 'Unit'].map(name =>
+      Object.values(solved.nodes).find(n => n.name === name)!)
+    expect(price.transform[5]).not.toBeCloseTo(unit.transform[5], 4)
+    const y = (node: typeof unit) => node.transform[5] + kernelTextLayout(node).glyphs[0].y
+    expect(y(price)).toBeCloseTo(y(unit), 5)
+    return unit.id
+  }
+  try {
+    const id = aligned(editor.state.doc)
+    editor.change('Resize unit', d => { d.nodes[id].fontSize = 20 })
+    expect(editor.state.doc.nodes[id].fontSize).toBe(20)
+    aligned(editor.state.doc)
+    editor.undo()
+    expect(editor.state.doc.nodes[id].fontSize).toBe(12)
+    editor.redo()
+    expect(editor.state.doc.nodes[id].fontSize).toBe(20)
+    aligned(decodeDocumentBinary(encodeDocumentBinary(editor.authoredDocument)) as DesignDocument)
+    aligned(importFig(export_fig_json(JSON.stringify(editor.authoredDocument))).document)
+  } finally { editor.dispose() }
 })
 
 test('negative FIG stack spacing is stored as overlap', () => {

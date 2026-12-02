@@ -45,6 +45,7 @@ pub enum Align {
     SpaceEvenly,
     UnsafeCenter,
     UnsafeEnd,
+    Baseline,
 }
 
 impl Align {
@@ -215,6 +216,7 @@ impl Node {
         let valid = |v: f64, lo: f64, hi: f64| v.is_finite() && (lo..=hi).contains(&v);
         if let Some(l) = &self.layout
             && (!matches!(self.kind.as_str(), "frame" | "group" | "section")
+                || l.justify == Align::Baseline || (l.align == Align::Baseline && l.mode != Flow::Horizontal)
                 || !valid(l.gap, -1e5, 1e5)
                 || !valid(l.line_gap, -1e5, 1e5)
                 || l.padding.iter().any(|v| !valid(*v, 0., 1e5))
@@ -230,7 +232,7 @@ impl Node {
             return Err("Invalid auto layout configuration".into());
         }
         if let Some(s) = &self.sizing {
-            if !valid(s.min_width, 0.01, 1e7)
+            if s.align_self == Some(Align::Baseline) || !valid(s.min_width, 0.01, 1e7)
                 || !valid(s.min_height, 0.01, 1e7)
                 || !valid(s.max_width, s.min_width, 1e7)
                 || !valid(s.max_height, s.min_height, 1e7)
@@ -609,7 +611,7 @@ fn enforce_node_layout_invariants(nodes: &crate::scene::DocumentNodes, frame: &s
     Ok(())
 }
 
-fn flex(doc: &mut Document, id: &str, l: &Layout) -> Result<(), String> {
+fn flex(doc: &mut Document, id: &str, l: &Layout, fonts: Option<&Fonts>) -> Result<(), String> {
     let children_before = doc.nodes[id].children.clone();
     let n = &doc.nodes[id];
     let axis = usize::from(l.mode == Flow::Vertical);
@@ -745,6 +747,37 @@ fn flex(doc: &mut Document, id: &str, l: &Layout) -> Result<(), String> {
                 .fold(0., f64::max)
         })
         .collect();
+    // A baseline row can need more height than its tallest individual box:
+    // reserve the largest ascent and descent on each wrapped line.
+    let mut baselines = BTreeMap::new();
+    let mut row_baselines = Vec::new();
+    if l.align == Align::Baseline {
+        row_baselines.resize(lines.len(), 0.0f64);
+        let resources;
+        let fonts = match fonts {
+            Some(fonts) => fonts,
+            None => {
+                resources = Fonts::new().with_resources(&doc.fonts)?;
+                &resources
+            }
+        };
+        for (index, line) in lines.iter().enumerate() {
+            let mut descent = 0.0f64;
+            for child in line {
+                let node = &doc.nodes[child];
+                if node.sizing.as_ref().is_some_and(|s| s.align_self.is_some()) {
+                    continue;
+                }
+                let m = metrics(node, outset(child));
+                let distance = fonts.first_text_baseline(node)?
+                    .map_or(m[3], |local| node.transform.0[3] * local - m[1]);
+                row_baselines[index] = row_baselines[index].max(distance);
+                descent = descent.max(m[3] - distance);
+                baselines.insert(child.as_str(), distance);
+            }
+            line_cross[index] = line_cross[index].max(row_baselines[index] + descent);
+        }
+    }
     let intrinsic_cross =
         line_cross.iter().sum::<f64>() + l.line_gap * lines.len().saturating_sub(1) as f64;
     if mode(&sizing, cross) == SizeMode::Hug && !relative_axes[cross] {
@@ -781,7 +814,7 @@ fn flex(doc: &mut Document, id: &str, l: &Layout) -> Result<(), String> {
     let mut cross_cursor = pad_start[cross] + if lines.len() > 1 && l.align_content != Some(Align::SpaceBetween) {
         l.align.overflow_offset(cross_capacity - intrinsic_cross)
     } else { 0. };
-    for (line, span) in lines.iter().zip(line_cross) {
+    for (row, (line, span)) in lines.iter().zip(line_cross).enumerate() {
         let total = line
             .iter()
             .map(|c| metrics(&doc.nodes[c], outset(c))[axis + 2])
@@ -805,7 +838,10 @@ fn flex(doc: &mut Document, id: &str, l: &Layout) -> Result<(), String> {
                 fit_axis(c, cross, span, border)
             }
             let m = metrics(c, border);
-            let shift = align.offset(span - m[cross + 2]);
+            let shift = match baselines.get(child.as_str()) {
+                Some(distance) => row_baselines[row] - distance,
+                None => align.offset(span - m[cross + 2]),
+            };
             let mut p = [0., 0.];
             p[axis] = cursor;
             p[cross] = cross_cursor + shift;
@@ -1717,7 +1753,7 @@ fn state(doc: &Document) -> Vec<(Transform, f64, f64)> {
 }
 /// Place children of auto-layout frames whose item spacing was just sampled.
 /// Callers restore tracked nodes afterwards so position keyframes win.
-pub(crate) fn reflow_animated_stacks(doc: &mut Document, ids: &[String]) -> Result<(), String> {
+pub(crate) fn reflow_animated_stacks(doc: &mut Document, ids: &[String], fonts: Option<&Fonts>) -> Result<(), String> {
     if ids.is_empty() {
         return Ok(());
     }
@@ -1751,7 +1787,7 @@ pub(crate) fn reflow_animated_stacks(doc: &mut Document, ids: &[String]) -> Resu
             continue;
         };
         match layout.mode {
-            Flow::Horizontal | Flow::Vertical => flex(doc, id, &layout)?,
+            Flow::Horizontal | Flow::Vertical => flex(doc, id, &layout, fonts)?,
             Flow::Grid => grid(doc, id, &layout)?,
             Flow::None => {}
         }
@@ -1861,7 +1897,7 @@ pub(crate) fn resolve_roots(doc:&mut Document,fonts:&Fonts,roots:Option<&std::co
             if let Some(l) = doc.nodes[id].layout.clone() {
                 match l.mode {
                     Flow::None => crate::sketch_smart_layout::reflow(doc, id),
-                    Flow::Horizontal | Flow::Vertical => flex(doc, id, &l)?,
+                    Flow::Horizontal | Flow::Vertical => flex(doc, id, &l, Some(fonts))?,
                     Flow::Grid => grid(doc, id, &l)?,
                 }
             } else {
@@ -2152,7 +2188,7 @@ mod wrap_tests {
         frame.height = 200.;
         frame.layout.as_mut().unwrap().align = Align::UnsafeCenter;
         let layout = frame.layout.clone().unwrap();
-        flex(&mut wrapped, "f", &layout).unwrap();
+        flex(&mut wrapped, "f", &layout, None).unwrap();
         // Two 50-high lines with an 8-unit gap leave 92 units to distribute.
         assert_eq!(place_of(&wrapped,"c0"), (20.,46.));
         assert_eq!(place_of(&wrapped,"c2"), (75.,104.));

@@ -110,6 +110,7 @@ export function LayoutPanel({
       ids,
       (n) => {
         n.layout = { ...defaultLayout(), ...n.layout, ...patch }
+        if (n.layout.mode !== 'horizontal' && n.layout.align === 'baseline') n.layout.align = 'start'
         if (sketchMode) {
           n.layout.justify = safeAlignment(n.layout.justify) as AutoLayout['justify']
           n.layout.align = safeAlignment(n.layout.align) as AutoLayout['align']
@@ -467,6 +468,8 @@ export function LayoutPanel({
                 >
                   {!sketchMode && <option value="unsafe-center">{tr("居中（允许溢出）")}</option>}
                   {!sketchMode && <option value="unsafe-end">{tr("终点（允许溢出）")}</option>}
+                  {layout.mode === 'horizontal' && (!sketchMode || layout.align === 'baseline') &&
+                    <option value="baseline">{locale === 'en' ? 'Text baseline' : '文字基线'}</option>}
                   {alignments.map(([value, label]) => (
                     <option key={value} value={value}>
                       {tr(label)}

@@ -2003,6 +2003,7 @@ if retain_translated_roots {
             let (mut sampled, _) = crate::animation::sample_validated(
                 self.animation_base.as_ref().or(candidate.as_ref()).unwrap(),
                 request,
+                Some(&self.fonts),
             )?;
             if self.animation_base.is_none() {
                 self.animation_base = candidate;

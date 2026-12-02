@@ -806,6 +806,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         const mode = modes[String(value)]
         if (!mode) throw new PluginApiError('unsupported_api', `layoutMode ${String(value)} is not available`)
         working.layout.mode = mode
+        if (mode !== 'horizontal' && working.layout.align === 'baseline') working.layout.align = 'start'
       } else if (key === 'itemSpacing') working.layout.gap = finite(value, 'itemSpacing', 0, 1e5)
       else if (key === 'paddingTop') working.layout.padding[0] = finite(value, key, 0, 1e5)
       else if (key === 'paddingRight') working.layout.padding[1] = finite(value, key, 0, 1e5)
@@ -818,6 +819,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         working.layout.justify = mode
       } else {
         const modes: Record<string, AutoLayout['align']> = { MIN: 'start', CENTER: 'center', MAX: 'end' }
+        if (working.layout.mode === 'horizontal') modes.BASELINE = 'baseline'
         const mode = modes[String(value)]
         if (!mode) throw new PluginApiError('unsupported_api', `counterAxisAlignItems ${String(value)} is not available`)
         working.layout.align = mode
@@ -1051,7 +1053,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       itemSpacing: layout && layout.mode !== 'none' ? layout.gap : 0,
       paddingTop: layout?.padding[0] ?? 0, paddingRight: layout?.padding[1] ?? 0, paddingBottom: layout?.padding[2] ?? 0, paddingLeft: layout?.padding[3] ?? 0,
       primaryAxisAlignItems: layout?.justify === 'space-between' ? 'SPACE_BETWEEN' : align(layout?.justify, 'MIN'),
-      counterAxisAlignItems: align(layout?.align, 'MIN'),
+      counterAxisAlignItems: layout?.align === 'baseline' ? 'BASELINE' : align(layout?.align, 'MIN'),
       layoutSizingHorizontal: (sizing?.width || 'fixed').toUpperCase(),
       layoutSizingVertical: (sizing?.height || 'fixed').toUpperCase(),
       layoutAlign: sizing?.alignSelf ? (ALIGN_TO_FIGMA[sizing.alignSelf] || 'INHERIT') : 'INHERIT',

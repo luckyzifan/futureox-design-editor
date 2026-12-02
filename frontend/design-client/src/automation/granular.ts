@@ -22,7 +22,7 @@ const corners = partial(Object.fromEntries(cornerKeys.map(key => [key, number(0)
 const sides = partial(Object.fromEntries(sideKeys.map(key => [key, number(0, 1e5)])))
 const alignment = enumeration('start', 'center', 'end', 'stretch')
 const layout = partial({ ...gridLayoutInputs, reverseFlow: bool, mode: enumeration('none', 'horizontal', 'vertical', 'grid'), gap: number(-LAYOUT_GAP_LIMIT, LAYOUT_GAP_LIMIT), lineGap: number(-LAYOUT_GAP_LIMIT, LAYOUT_GAP_LIMIT), padding: sides,
-  wrap: bool, justify: enumeration('start', 'center', 'end', 'stretch', 'space-between', 'space-around', 'space-evenly', 'unsafe-center', 'unsafe-end'), align: enumeration('start','center','end','stretch','unsafe-center','unsafe-end'),
+  wrap: bool, justify: enumeration('start', 'center', 'end', 'stretch', 'space-between', 'space-around', 'space-evenly', 'unsafe-center', 'unsafe-end'), align: enumeration('start','center','end','stretch','unsafe-center','unsafe-end','baseline'),
   columns: { type: 'integer', minimum: 1, maximum: 64 }, fillRows: bool })
 const sizing = partial({ ...gridSizingInputs, width: enumeration('fixed', 'hug', 'fill', 'relative'), height: enumeration('fixed', 'hug', 'fill', 'relative'),
   minWidth: number(.01), minHeight: number(.01), maxWidth: number(.01), maxHeight: number(.01), absolute: bool,

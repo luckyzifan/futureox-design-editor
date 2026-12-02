@@ -572,7 +572,10 @@ test('in-motion crisp focal tiles promote immediately via zoomUnderlay and multi
   }
 })
 
-test('incremental damage shrinks tilePrepareViewport to damaged onscreen tiles only and runs onscreen before prefetch (#1507)', async () => {
+test.each([
+  { oldWidth: 320, oldHeight: 300, expectedTiles: 1 },
+  { oldWidth: 1800, oldHeight: 400, expectedTiles: 4 },
+])('repairs all and only onscreen damage for a $oldWidth-wide original before prefetch (#1507)', async ({ oldWidth, oldHeight, expectedTiles }) => {
   navHarness.enabled = true
   navHarness.dpr = 1
   vi.stubGlobal('requestAnimationFrame', () => 1)
@@ -580,7 +583,7 @@ test('incremental damage shrinks tilePrepareViewport to damaged onscreen tiles o
   const { ProgressiveSurfaceImpl } = await import('./ProgressiveSurface')
 
   const doc = blank('Damaged-only prepare guard')
-  const board = node('frame', 0, 0, 1800, 400)
+  const board = node('frame', 0, 0, oldWidth, oldHeight)
   doc.nodes[board.id] = board
   doc.pages[0].children = [board.id]
   const pageId = doc.pages[0].id
@@ -640,7 +643,7 @@ test('incremental damage shrinks tilePrepareViewport to damaged onscreen tiles o
     })
     await renderDoc(doc)
 
-    // Commit a move affecting only the left tile [0..400] of the 2048px wide viewport (4 tiles across).
+    // Shrinking a previously wide frame must erase its old pixels too.
     const beforeCalls = navHarness.pending.length
     const edited = {
       ...doc,
@@ -664,11 +667,12 @@ test('incremental damage shrinks tilePrepareViewport to damaged onscreen tiles o
       expect(navHarness.pending.slice(beforeCalls + 1).some(j => j.options.tileViewport?.length > 0)).toBe(true),
     )
     const repairBatch = navHarness.pending.slice(beforeCalls + 1).find(j => j.options.tileViewport?.length > 0)!
-    // Only the 1 damaged onscreen tile is submitted first (no prefetch tiles mixed in, 3 clean onscreen tiles preserved!).
-    expect(repairBatch.options.tileViewport).toHaveLength(1)
-    expect(repairBatch.options.tileViewport[0].prefetch).toBeUndefined()
-    // And tilePrepareViewport is shrunk to just the 1 damaged tile (~514px wide), NOT the entire 2048px viewport!
-    expect(repairBatch.options.tilePrepareViewport.w).toBeLessThanOrEqual(514)
+    // The native damage hint covers one tile. The authored old/new union may be wider.
+    expect(repairBatch.options.tileViewport).toHaveLength(expectedTiles)
+    expect(repairBatch.options.tileViewport.every(tile => !tile.prefetch)).toBe(true)
+    const preparedWidth = repairBatch.options.tilePrepareViewport.w
+    if (expectedTiles === 1) expect(preparedWidth).toBeLessThanOrEqual(514)
+    else expect(preparedWidth).toBeGreaterThanOrEqual(oldWidth)
   } finally {
     await act(async () => root.unmount())
     host.remove()

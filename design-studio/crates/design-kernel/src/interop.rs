@@ -6865,7 +6865,7 @@ fn flex_justify(align: crate::layout::Align, lossy: &mut Vec<String>) -> i64 {
         Align::SpaceBetween => 3,
         Align::SpaceAround => 4,
         Align::SpaceEvenly => 5,
-        Align::Stretch => {
+        Align::Stretch | Align::Baseline => {
             note_lossy(lossy, "stack-justify-stretch->start");
             0
         }

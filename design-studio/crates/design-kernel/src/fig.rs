@@ -1275,14 +1275,12 @@ fn align_of_stack_justify(v: &str) -> Result<Align, Error> {
     })
 }
 
-fn align_of_stack_align(v: &str) -> Result<(Align, bool), Error> {
+fn align_of_stack_align(v: &str) -> Result<Align, Error> {
     Ok(match v {
-        "MIN" => (Align::Start, false),
-        "CENTER" => (Align::UnsafeCenter, false),
-        "MAX" => (Align::UnsafeEnd, false),
-        // BASELINE has no executable counterpart. Keep the token and the
-        // default start alignment; do not relabel it as center or end.
-        "BASELINE" => (Align::Start, true),
+        "MIN" => Align::Start,
+        "CENTER" => Align::UnsafeCenter,
+        "MAX" => Align::UnsafeEnd,
+        "BASELINE" => Align::Baseline,
         other => return Err(layout_unsupported("stackCounterAlignItems", other)),
     })
 }
@@ -4287,13 +4285,14 @@ impl FigImporter {
                     Some(v) => align_of_stack_justify(v)?,
                     None => Align::Start,
                 };
-                let (align, baseline) = match enum_str(record, "stackCounterAlignItems") {
+                let align = match enum_str(record, "stackCounterAlignItems") {
+                    Some("BASELINE") if mode != Flow::Horizontal => {
+                        untranslated.push("stackCounterAlignItems=BASELINE".into());
+                        Align::Start
+                    }
                     Some(v) => align_of_stack_align(v)?,
-                    None => (Align::Start, false),
+                    None => Align::Start,
                 };
-                if baseline {
-                    untranslated.push("stackCounterAlignItems=BASELINE".into());
-                }
                 let align_content = (wrap
                     && str_of(record, "stackCounterAlignContent") == Some("SPACE_BETWEEN"))
                 .then_some(Align::SpaceBetween);
@@ -6576,16 +6575,14 @@ mod tests {
         }
 
         #[test]
-        fn baseline_counter_align_is_retained_and_not_relabelled() {
+        fn horizontal_baseline_counter_align_is_editable() {
             let mut changes = canvas_only();
             let mut frame = base_change("FRAME", 1, 2);
             frame["stackMode"] = json!("HORIZONTAL");
             frame["stackCounterAlignItems"] = json!("BASELINE");
             changes.push(frame);
             let doc = doc_with(changes).unwrap();
-            assert_eq!(node_of(&doc, 1, 2).layout.as_ref().unwrap().align, Align::Start);
-            let note = source_note(&doc, node_of(&doc, 1, 2), "figUntranslated").unwrap();
-            assert!(note.contains("stackCounterAlignItems=BASELINE"), "{note}");
+            assert_eq!(node_of(&doc, 1, 2).layout.as_ref().unwrap().align, Align::Baseline);
             let err = align_of_stack_align("FIRST_BASELINE").unwrap_err().to_string();
             assert!(err.contains("FIRST_BASELINE"), "{err}");
         }
@@ -7423,6 +7420,10 @@ mod tests {
         fn instance_maps_to_frame_with_component_id_and_overrides() {
             let mut changes = canvas_only();
             changes.push(base_change("SYMBOL", 1, 2));
+            let mut label = base_change("TEXT", 1, 3);
+            label["parentIndex"] = json!({"guid": guid(1, 2), "position": "!"});
+            label["textData"] = json!({"characters": "Label"});
+            changes.push(label);
             let mut instance = base_change("INSTANCE", 1, 5);
             instance["symbolData"] = json!({
                 "symbolID": {"sessionID": 1, "localID": 2},
