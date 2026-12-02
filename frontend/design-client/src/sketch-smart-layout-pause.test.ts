@@ -1,4 +1,7 @@
-import { readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import { afterEach, beforeEach, expect, test } from 'vitest'
 import { dispatchEditorCommand, resolveDesktopEditorCommand } from './editor-commands'
@@ -70,16 +73,23 @@ test('native Sketch 2025 pause keeps the caption still, resumes from the edited 
   expect(a.state.sketchSmartLayoutPaused).toBe(true)
 
   const saved = JSON.stringify(a.authoredDocument)
-  const fd = JSON.parse(forma_decode_json(forma_encode_json(saved)))
-  const sketch = export_sketch_json(saved), round = JSON.parse(import_sketch_json(sketch)).document
-  const page = Object.entries(unzipSync(sketch)).find(([name]) => name.startsWith('pages/'))!
-  expect(JSON.parse(strFromU8(page[1])).layers[0].groupLayout).toMatchObject({ axis: 1, layoutAnchor: 0 })
-  for (const document of [fd, round]) {
-    const reopened = editing(document)
-    expect(reopened.state.sketchSmartLayoutPaused).toBeFalsy()
-    expect(box(reopened, scene)).toEqual([60, 104, 128])
-    resize(reopened, scene.image, 50)
-    expect(box(reopened, scene)).toEqual([50, 94, 118])
+  const scratch = mkdtempSync(join(tmpdir(), 'sketch-pause-roundtrip-'))
+  try {
+    const fd = join(scratch, 'paused.fd'), archive = join(scratch, 'paused.sketch')
+    writeFileSync(fd, forma_encode_json(saved))
+    writeFileSync(archive, export_sketch_json(saved))
+    const sketch = readFileSync(archive)
+    const page = Object.entries(unzipSync(sketch)).find(([name]) => name.startsWith('pages/'))!
+    expect(JSON.parse(strFromU8(page[1])).layers[0].groupLayout).toMatchObject({ axis: 1, layoutAnchor: 0 })
+    for (const document of [JSON.parse(forma_decode_json(readFileSync(fd))), JSON.parse(import_sketch_json(sketch)).document]) {
+      const reopened = editing(document)
+      expect(reopened.state.sketchSmartLayoutPaused).toBeFalsy()
+      expect(box(reopened, scene)).toEqual([60, 104, 128])
+      resize(reopened, scene.image, 50)
+      expect(box(reopened, scene)).toEqual([50, 94, 118])
+    }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
   }
   const final = a.authoredDocument, version = a.state.version
   await pause(a)
@@ -179,4 +189,27 @@ test.each(['different extent', 'unknown format'] as const)('a %s cannot supply a
   const measured = editor.state.doc.nodes[scene.label].height
   expect(measured).not.toBe(24)
   expect(box(editor, scene)).toEqual([60, 84, 84 + measured])
+})
+
+const sketchtool = process.env.SKETCHTOOL || '/Applications/Sketch.app/Contents/MacOS/sketchtool'
+test.skipIf(!existsSync(sketchtool))('desktop Sketch reopens the paused edit with the original text slot and saved gap', async () => {
+  const scene = oracle(), editor = editing(scene.doc)
+  await pause(editor)
+  resize(editor, scene.image, 60)
+  const scratch = mkdtempSync(join(tmpdir(), 'sketch-pause-native-'))
+  try {
+    const encoded = join(scratch, 'paused.sketch'), reopened = join(scratch, 'native.sketch')
+    writeFileSync(encoded, export_sketch_json(JSON.stringify(editor.authoredDocument)))
+    execFileSync(sketchtool, ['migrate', encoded, '--output=' + reopened], { timeout: 60000 })
+    const entries = unzipSync(readFileSync(reopened))
+    const document = JSON.parse(strFromU8(entries['document.json']))
+    const page = JSON.parse(strFromU8(entries[document.pages[0]._ref + '.json']))
+    const group = page.layers[0]
+    expect(group.groupLayout).toMatchObject({ _class: 'MSImmutableInferredGroupLayout', axis: 1, layoutAnchor: 0 })
+    expect(group.frame.height).toBe(128)
+    expect(group.layers.map((n: { frame: { y: number; height: number } }) => [n.frame.y, n.frame.height]))
+      .toEqual([[0, 60], [104, 24]])
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
 })
