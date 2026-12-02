@@ -5042,7 +5042,59 @@ fn push_override(overrides: &mut crate::components::Overrides, key: String, fiel
     Ok(())
 }
 
-fn native_override_target<'a>(document: &'a Document, root: &str, path: &str) -> std::result::Result<(String, &'a Node), String> {
+type NativeSymbolSwaps<'a> = BTreeMap<String, BTreeMap<String, &'a str>>;
+
+/// Index native swaps before decoding their descendant overrides. Archive
+/// entry order does not give the evaluation order of nested Symbol choices.
+fn native_symbol_swaps<'a>(document: &Document, symbols: &'a BTreeMap<String, String>) -> NativeSymbolSwaps<'a> {
+    let mut swaps = NativeSymbolSwaps::new();
+    for node in document.nodes.values() {
+        let Some(instance) = &node.instance else { continue };
+        for (parent, fields) in &instance.overrides {
+            for (field, value) in fields {
+                let Some(layer) = field.strip_suffix("_symbolID") else { continue };
+                let Some(target) = value.as_str().and_then(|id| symbols.get(&id.to_ascii_uppercase())) else { continue };
+                let path = if parent == "self" { layer.to_owned() } else { format!("{parent}/{layer}") };
+                swaps.entry(node.id.clone()).or_default().insert(path.to_ascii_uppercase(), target);
+            }
+        }
+    }
+    swaps
+}
+
+// Outer instance overrides take precedence over the nested placement's
+// defaults, as they do in components::resolve. Each path is relative to the
+// placement that authored it.
+fn effective_symbol_swap<'a>(
+    placements: &[(&'a Node, usize)],
+    parts: &[&str],
+    index: usize,
+    native: Option<&NativeSymbolSwaps<'a>>,
+) -> Option<&'a str> {
+    for &(placement, start) in placements {
+        let path = parts[start..=index].join("/");
+        if let Some(target) = native.and_then(|owners| owners.get(&placement.id))
+            .and_then(|swaps| swaps.get(&path.to_ascii_uppercase()))
+        {
+            return Some(*target);
+        }
+        if let Some(target) = placement.instance.as_ref().and_then(|instance| instance.overrides.get(&path))
+            .and_then(|fields| fields.get("swapComponent")).and_then(Value::as_str)
+        {
+            return Some(target);
+        }
+    }
+    None
+}
+
+fn native_override_target<'a>(
+    document: &'a Document,
+    root: &str,
+    path: &str,
+    owner: Option<&'a Node>,
+    swaps: Option<&NativeSymbolSwaps<'a>>,
+) -> std::result::Result<(String, &'a Node), String> {
+    let mut placements: Vec<_> = owner.into_iter().map(|node| (node, 0)).collect();
     let mut scope = root.to_owned();
     let mut keys = Vec::new();
     let parts: Vec<_> = path.split('/').filter(|part| !part.is_empty()).collect();
@@ -5083,7 +5135,9 @@ fn native_override_target<'a>(document: &'a Document, root: &str, path: &str) ->
             target_node = Some(node);
         } else if let Some(instance) = &node.instance {
             keys.push(node.component_key.as_ref().unwrap_or(&node.id).clone());
-            scope = instance.component_id.clone();
+            scope = effective_symbol_swap(&placements, &parts, index, swaps)
+                .unwrap_or(&instance.component_id).to_owned();
+            placements.push((node, index + 1));
         } else {
             scope = node.id.clone();
         }
@@ -5093,7 +5147,7 @@ fn native_override_target<'a>(document: &'a Document, root: &str, path: &str) ->
 }
 
 fn native_override_path(document: &Document, root: &str, path: &str) -> std::result::Result<String, String> {
-    native_override_target(document, root, path).map(|(key, _)| key)
+    native_override_target(document, root, path, None, None).map(|(key, _)| key)
 }
 
 fn unresolved_override_message(document: &Document, full_path: &str, missing: &str, instance_name: &str, instance_id: &str, master_id: &str) -> String {
@@ -5301,6 +5355,7 @@ fn admit_sketch_symbols(document: &mut Document) -> Result<()> {
     if !symbols.is_empty() {
         document.schema_version = document.schema_version.max(4);
     }
+    let swaps = native_symbol_swaps(document, &symbols);
     let mut replacements = Vec::new();
     for node in document.nodes.values() {
         let Some(instance) = &node.instance else {
@@ -5321,7 +5376,7 @@ fn admit_sketch_symbols(document: &mut Document) -> Result<()> {
                     ))
                 })?;
                 let full_path = if path == "self" { layer.to_owned() } else { format!("{path}/{layer}") };
-                let (key, target_node) = native_override_target(document, &instance.component_id, &full_path).map_err(|missing| {
+                let (key, target_node) = native_override_target(document, &instance.component_id, &full_path, Some(node), Some(&swaps)).map_err(|missing| {
                     Error::Unsupported(unresolved_override_message(
                         document, &full_path, &missing, &node.name, &node.id, &instance.component_id,
                     ))
@@ -7488,7 +7543,8 @@ fn exported_symbol_id(doc: &Document, id: &str) -> String {
         .unwrap_or_else(|| if master.component.is_some() { sketch_id(id) } else { id.to_owned() })
 }
 
-fn exported_override_path(doc: &Document, component: &str, path: &str) -> Option<String> {
+fn exported_override_path<'a>(doc: &'a Document, component: &str, path: &str, owner: Option<&'a Node>) -> Option<String> {
+    let mut placements: Vec<_> = owner.into_iter().map(|node| (node, 0)).collect();
     let mut scope = component.to_owned();
     let mut native = Vec::new();
     let parts: Vec<_> = path.split('/').collect();
@@ -7514,7 +7570,10 @@ fn exported_override_path(doc: &Document, component: &str, path: &str) -> Option
         let node = found?;
         native.push(sketch_id(&node.id));
         if index + 1 < parts.len() {
-            scope = node.instance.as_ref()?.component_id.clone();
+            let instance = node.instance.as_ref()?;
+            scope = effective_symbol_swap(&placements, &parts, index, None)
+                .unwrap_or(&instance.component_id).to_owned();
+            placements.push((node, index + 1));
         }
     }
     Some(native.join("/"))
@@ -8456,7 +8515,7 @@ fn export_prepared_layer(
                     for (path, fields) in &inst.overrides {
                         for (field, value) in fields {
                             if field == "styleRefs" {
-                                let Some(native_path) = exported_override_path(doc, &inst.component_id, path) else {
+                                let Some(native_path) = exported_override_path(doc, &inst.component_id, path, Some(n)) else {
                                     note_lossy(&mut lossy, "component-override-path-in-userInfo");
                                     continue;
                                 };
@@ -8493,7 +8552,7 @@ fn export_prepared_layer(
                                     }
                                 };
                                 let Some(native_path) =
-                                    exported_override_path(doc, &inst.component_id, path)
+                                    exported_override_path(doc, &inst.component_id, path, Some(n))
                                 else {
                                     note_lossy(&mut lossy, "component-override-path-in-userInfo");
                                     continue;
@@ -8560,7 +8619,7 @@ fn export_prepared_layer(
                         }
                     }
                     for (path, parts) in paint_overrides {
-                        let Some(native_path) = exported_override_path(doc, &inst.component_id, &path) else {
+                        let Some(native_path) = exported_override_path(doc, &inst.component_id, &path, Some(n)) else {
                             note_lossy(&mut lossy, "component-override-path-in-userInfo");
                             continue;
                         };
@@ -9460,7 +9519,7 @@ fn foreign_symbol_export(doc: &Document, images: &mut ExportedImages) -> Result<
                     if let Some(name) = property.get("overrideName").and_then(Value::as_str)
                         && let Some((path, field)) = name.rsplit_once('_')
                         && let Ok(key) = native_override_path(doc, id, path)
-                        && let Some(native) = exported_override_path(doc, id, &key)
+                        && let Some(native) = exported_override_path(doc, id, &key, None)
                         && native != path {
                         property["overrideName"] = json!(format!("{native}_{field}"));
                     }
