@@ -17,6 +17,7 @@ type ManifestCase = {
   strictComparable?: boolean
   mappingNote?: string
 }
+type ReferenceExporter = 'browser' | 'mcp' | 'unattributed'
 type Pack = { name: string; directory: string; scope: string; fixtures?: boolean }
 type PixelComparison = Size & ReturnType<typeof compareRgba> & {
   status: 'match' | 'different'
@@ -24,7 +25,7 @@ type PixelComparison = Size & ReturnType<typeof compareRgba> & {
   referenceRgbaSha256: string
   actualRgbaSha256: string
 }
-type Row = { pack: string; manifest?: string; id: string; reference?: string } & (
+type Row = { pack: string; manifest?: string; id: string; reference?: string; referenceExporter?: ReferenceExporter } & (
   | { status: 'missing' | 'invalid' | 'uncomparable' | 'render-error'; reason: string }
   | (PixelComparison & { reused?: true })
 )
@@ -90,7 +91,7 @@ function compareRgba(actual: Uint8Array, expected: Uint8Array, width: number) {
   return { differentPixels, maxChannelDelta, firstDifference }
 }
 
-async function compareCase(pack: Pack, manifest: string, entry: ManifestCase, font: Uint8Array): Promise<Row> {
+async function compareCase(pack: Pack, manifest: string, entry: ManifestCase, font: Uint8Array, rasterProfile: string): Promise<Row> {
   const row = { pack: pack.name, manifest, id: entry.id, reference: entry.reference }
   if (entry.reference === undefined)
     return { ...row, status: 'missing', reason: 'Manifest template has no pinned PNG' }
@@ -116,7 +117,7 @@ async function compareCase(pack: Pack, manifest: string, entry: ManifestCase, fo
     const { document, options } = pack.fixtures
       ? fixtureInput(entry.id as ReferenceCase, size) : entry
     documentJson = JSON.stringify(document)
-    optionsJson = JSON.stringify({ ...options, rasterProfile: 'figma' })
+    optionsJson = JSON.stringify({ ...options, rasterProfile })
   } catch (error) {
     return { ...row, status: 'render-error', reason: reason(error) }
   }
@@ -171,10 +172,32 @@ async function manifestCases(pack: Pack, manifest: string) {
   return cases as ManifestCase[]
 }
 
+async function referenceExporter(pack: Pack): Promise<ReferenceExporter> {
+  const file = join(pack.directory, 'provenance.json')
+  let metadata
+  try {
+    const canonical = await realpath(file)
+    if (!inside(pack.scope, canonical)) throw Error('Provenance leaves the pack scope')
+    metadata = JSON.parse(await readFile(canonical, 'utf8'))
+  } catch (error) {
+    if (!missing(error)) throw error
+    return 'unattributed'
+  }
+  // Several Chrome packs also mention MCP reads of design parameters. Only
+  // classify the exporter of the original PNG, never a matching render.
+  if (!metadata || typeof metadata !== 'object') return 'unattributed'
+  const source = [metadata.source, metadata.exportSource, metadata.provenance]
+    .filter((text): text is string => typeof text === 'string').join(' ')
+  if (/chrome/i.test(source) && /export|PNG|UI/i.test(source)) return 'browser'
+  if (/Figma MCP use_figma \+ download_assets/i.test(source)) return 'mcp'
+  return 'unattributed'
+}
+
 const args = process.argv.slice(2)
-if (args.length > 1 || (args.length && args[0] !== '--root-only'))
-  throw Error('Usage: bun run test:figma-pixels [--root-only]')
+if (args.some(arg => arg !== '--root-only' && arg !== '--by-exporter'))
+  throw Error('Usage: bun run test:figma-pixels [--root-only] [--by-exporter]')
 const rootOnly = args.includes('--root-only')
+const byExporter = args.includes('--by-exporter')
 const directory = await realpath(fileURLToPath(new URL('../public/fidelity', import.meta.url)))
 const local = (await readdir(directory, { withFileTypes: true })).filter(file => file.isDirectory())
   .map(file => file.name).sort()
@@ -199,7 +222,25 @@ initSync({ module: wasm })
 
 const rows: Row[] = []
 const lists = []
+const origins = new Map<string, ReferenceExporter>()
+const originalPngs = new Map<string, ReferenceExporter>()
+if (byExporter) {
+  for (const pack of packs) {
+    const origin = await referenceExporter(pack)
+    origins.set(pack.name, origin)
+    if (origin === 'unattributed') continue
+    // A copy in an aggregate or at the root can inherit the origin of the
+    // identical original PNG. An image recorded from both stays ambiguous.
+    for (const entry of await readdir(pack.directory, { withFileTypes: true })) {
+      if (!entry.isFile() || !entry.name.endsWith('.png')) continue
+      const digest = sha256(await readFile(join(pack.directory, entry.name)))
+      const prior = originalPngs.get(digest)
+      originalPngs.set(digest, prior && prior !== origin ? 'unattributed' : origin)
+    }
+  }
+}
 for (const pack of packs) {
+  const origin = origins.get(pack.name) ?? 'unattributed'
   let files: string[]
   try { files = (await readdir(pack.directory, { withFileTypes: true })).filter(entry => entry.isFile()).map(entry => entry.name).sort() }
   catch (error) {
@@ -209,7 +250,7 @@ for (const pack of packs) {
   const pngs = files.filter(file => file.endsWith('.png'))
   const manifests = pack.name === 'root' || pack.name === 'external' ? ['cases.json']
     : pack.fixtures ? ['provenance.json'] : files.filter(file => file === 'cases.json' || file.endsWith('-cases.json'))
-  lists.push({ pack: pack.name, pngs: pngs.length, manifests })
+  lists.push({ pack: pack.name, pngs: pngs.length, manifests, ...(byExporter && { declaredExporter: origin }) })
   const seen = new Set<string>()
   for (const manifest of manifests) {
     let cases
@@ -220,7 +261,11 @@ for (const pack of packs) {
     }
     for (const entry of cases) {
       if (typeof entry.reference === 'string') seen.add(resolve(pack.directory, entry.reference))
-      rows.push(await compareCase(pack, manifest, entry, font))
+      const exporter = origin !== 'unattributed' ? origin :
+        (entry.referenceSha256 && originalPngs.get(entry.referenceSha256)) || 'unattributed'
+      const result = await compareCase(pack, manifest, entry, font, exporter === 'browser' ? 'figmaBrowser' : 'figma')
+      if (byExporter) result.referenceExporter = exporter
+      rows.push(result)
     }
   }
   for (const png of pngs) if (!seen.has(join(pack.directory, png))) {
@@ -228,10 +273,17 @@ for (const pack of packs) {
       status: pack.name === 'root' ? 'invalid' : 'uncomparable', reason: 'No manifest case for this PNG' })
   }
 }
-const counts = { match: 0, different: 0, missing: 0, invalid: 0, uncomparable: 0, 'render-error': 0 }
-for (const row of rows) counts[row.status]++
+const emptyCounts = () => ({ match: 0, different: 0, missing: 0, invalid: 0, uncomparable: 0, 'render-error': 0 })
+const counts = emptyCounts()
+const countsByExporter = { browser: emptyCounts(), mcp: emptyCounts(), unattributed: emptyCounts() }
+for (const row of rows) {
+  counts[row.status]++
+  countsByExporter[row.referenceExporter ?? origins.get(row.pack) ?? 'unattributed'][row.status]++
+}
 console.log(JSON.stringify({
-  backend: 'cpu-wasm', rasterProfile: 'figma', kernelSha256, fontSha256: sha256(font),
-  localPacks: local, packs: lists, counts, uniqueComparisons: comparisons.size, rows,
+  backend: 'cpu-wasm', rasterProfile: byExporter ? 'per-reference-exporter' : 'figma',
+  ...(byExporter && { countsByExporter }), kernelSha256, fontSha256: sha256(font),
+  localPacks: local, packs: lists, counts, uniqueComparisons: comparisons.size,
+  rows: byExporter ? rows.map(row => ({ ...row, referenceExporter: row.referenceExporter ?? origins.get(row.pack) })) : rows,
 }, null, 2))
 process.exitCode = counts.different || counts.missing || counts.invalid || counts['render-error'] ? 1 : 0

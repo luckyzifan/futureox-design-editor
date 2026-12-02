@@ -554,6 +554,8 @@ export type ExportImageAsset = {
   fallback?: boolean
 }
 
+export type FigmaPngTarget = 'browser' | 'mcp'
+
 export type ExportSession = {
   exportImage: (
     pageId: string,
@@ -573,6 +575,7 @@ export type ExportSession = {
     colorOutput?: import('./color').ColorOutput,
     format?: 'png' | 'jpeg' | 'webp' | 'pdf' | 'tiff' | 'heic',
     pageRegion?: Bounds,
+    figmaTarget?: FigmaPngTarget,
   ) => Promise<RasterExportAsset[]>
   dispose: () => void
 }
@@ -666,6 +669,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     colorOutput,
     format = 'png',
     pageRegion,
+    figmaTarget,
   ) => {
     if (format !== 'png' && colorOutput && colorOutput.space !== 'srgb' && colorOutput.space !== 'display-p3')
       throw new Error('JPEG、WebP、TIFF、HEIC 与 PDF 只标记 sRGB 或 Display P3；其他色彩空间请导出 PNG')
@@ -675,6 +679,9 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     if (pageRegion && target.kind !== 'page') throw new Error('页面区域必须从完整页面内容导出')
     const { authored } = await ensurePrepared()
     const isPng = format === 'png'
+    if (figmaTarget && (!isPng || authored.colorManagement))
+      throw new Error('Figma reference targets require an unmanaged PNG export')
+    const targetProfile = figmaTarget === 'browser' ? 'figmaBrowser' : figmaTarget === 'mcp' ? 'figma' : undefined
     const cacheKey = pageRegion ? undefined : `${isPng ? 1 : 0}:${targetCacheKey(pageId, target)}`
     let resolved = cacheKey ? rasterTargetCache.get(cacheKey) : undefined
     if (!resolved) {
@@ -726,7 +733,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
           },
           transparent: true,
           grid: false,
-          rasterProfile: spatialProfile,
+          rasterProfile: targetProfile ?? spatialProfile,
           colorOutput,
           ...(isPng ? {} : { exportFormat: format }),
         },
@@ -894,10 +901,11 @@ export async function exportRasterBatch(
   colorOutput?: import('./color').ColorOutput, signal?: AbortSignal,
   format: 'png' | 'jpeg' | 'webp' | 'pdf' | 'tiff' | 'heic' = 'png',
   pageRegion?: Bounds,
+  figmaTarget?: FigmaPngTarget,
 ) {
   const session = createExportSession(doc, signal)
   try {
-    return await session.exportRasterBatch(pageId, scales, target, colorOutput, format, pageRegion)
+    return await session.exportRasterBatch(pageId, scales, target, colorOutput, format, pageRegion, figmaTarget)
   } finally {
     session.dispose()
   }

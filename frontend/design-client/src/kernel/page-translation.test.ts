@@ -598,6 +598,9 @@ test('a covered sRGB board follows fractional pointer poses on device pixels unt
   const ordinary = new PageTranslation(vi.fn(), exactPose, undefined, undefined, ordinaryRelease)
   expect(ordinary.prepare({ ...props, onPosePresented: undefined }, page.id, doc, items, doc, true, false, camera)).toBe(true)
   expect(ordinary.ownsExactBoardPreparation(doc, page.id, camera)).toBe(false)
+  expect(ordinary.ownsBoardHandoffSource(doc, page.id, camera)).toBe(true)
+  expect(ordinary.ownsBoardHandoffSource({ ...doc }, page.id, camera)).toBe(false)
+  expect(ordinary.ownsBoardHandoffSource(doc, page.id, { ...camera, view: { ...camera.view, x: 1 } })).toBe(false)
   const fractional = { [board.id]: { transform: [1, 0, 0, 1, 12.1, 12.29] as typeof board.transform } }
   ordinary.control.apply(doc, fractional)
   expect(exactPose).toHaveBeenCalledExactlyOnceWith(doc, fractional, doc, undefined)
@@ -635,7 +638,7 @@ test('a covered sRGB board follows fractional pointer poses on device pixels unt
   movement.control.releaseInput?.('move')
   expect(release).toHaveBeenCalledExactlyOnceWith(doc, board.id, transform)
   movement.control.end(committed)
-  expect(native).toHaveBeenCalledExactlyOnceWith(committed, {}, expect.anything(), undefined)
+  expect(native).toHaveBeenCalledExactlyOnceWith(committed, {}, doc, undefined)
   expect(movement.control.boardCommit?.(committed, page.id, camera)).toBe(false)
   expect(doc.nodes[board.id].transform).toEqual([1, 0, 0, 1, 10, 10])
   expect(committed.nodes[board.id].transform).toEqual(transform)

@@ -635,7 +635,9 @@ function playableConditional(
       ? action.conditionalBlocks
       : undefined
   if (!rawBlocks?.length) return { reason: '缺少条件分支定义' }
-  if (rawBlocks.length > 16 || depth + rawBlocks.length > 16) return { reason: '条件分支嵌套过深' }
+  const hasElse = objectOf(rawBlocks.at(-1))?.condition == null
+  const armCount = rawBlocks.length - Number(hasElse)
+  if (depth + armCount > 16) return { reason: '条件分支嵌套过深' }
   const arms: Array<{ expr: Expr; thenActions: PrototypeAction[] }> = []
   let elseActions: PrototypeAction[] = []
   for (let idx = 0; idx < rawBlocks.length; idx++) {
@@ -651,7 +653,7 @@ function playableConditional(
       arms.push({ expr: exprResult.expr, thenActions: mappedBranch.actions })
     } else {
       if (idx + 1 !== rawBlocks.length || !arms.length) return { reason: '无条件 else 分支位置无效' }
-      const mappedElse = playableActionList(branchActions, ctx, depth + 1 + idx, budget)
+      const mappedElse = playableActionList(branchActions, ctx, depth + idx, budget)
       if ('reason' in mappedElse) return mappedElse
       elseActions = mappedElse.actions
     }

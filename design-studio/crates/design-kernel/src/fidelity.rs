@@ -537,6 +537,9 @@ pub enum RasterProfile {
     #[default]
     Analytic,
     Figma,
+    /// Explicit Chrome UI PNG export. Alpha mask coverage stays continuous
+    /// until the masked source is composited into the destination.
+    FigmaBrowser,
     FigmaSubpixel,
     /// Versioned software-raster export arithmetic. Explicit opt-in keeps
     /// existing documents' measured macOS/Metal output stable.
@@ -545,7 +548,11 @@ pub enum RasterProfile {
 
 impl RasterProfile {
     pub fn is_export(self) -> bool {
-        matches!(self, Self::Figma | Self::FigmaSoftware)
+        matches!(self, Self::Figma | Self::FigmaBrowser | Self::FigmaSoftware)
+    }
+
+    pub(crate) fn is_device_export(self) -> bool {
+        matches!(self, Self::Figma | Self::FigmaBrowser)
     }
 
     pub fn is_software(self) -> bool {
@@ -559,6 +566,7 @@ impl RasterProfile {
         match self {
             Self::Analytic => "analytic",
             Self::Figma => "figma",
+            Self::FigmaBrowser => "figmaBrowser",
             Self::FigmaSubpixel => "figmaSubpixel",
             Self::FigmaSoftware => "figmaSoftware",
         }
@@ -605,10 +613,10 @@ pub fn source(
         animation: options.animation.clone(),
         interactive_effects: options.interactive_effects,
         checkerboard: options.checkerboard,
-        raster_profile: if options.raster_profile.is_software() {
-            RasterProfile::FigmaSoftware
-        } else {
-            RasterProfile::Figma
+        raster_profile: match options.raster_profile {
+            RasterProfile::FigmaSoftware => RasterProfile::FigmaSoftware,
+            RasterProfile::FigmaBrowser => RasterProfile::FigmaBrowser,
+            _ => RasterProfile::Figma,
         },
     })
 }

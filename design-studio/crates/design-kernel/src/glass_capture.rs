@@ -1277,6 +1277,12 @@ fn render_backdrop_blur_captured_impl<const SOFTWARE: bool>(
                     let coord = tile_plan.coordinate([x as f32 + 0.5, y as f32 + 0.5]);
                     let index = out_rect.index(x, y).expect("backdrop capture");
                     if inside {
+                        // Interior samples use the export tile's pixel phase. At
+                        // a clipped edge the four capture planes resolve separately.
+                        let support = f64::from(radius * scale) + 1.;
+                        let interior = !SOFTWARE
+                            && cx - lens_bounds[0] >= support && lens_bounds[2] - cx >= support
+                            && cy - lens_bounds[1] >= support && lens_bounds[3] - cy >= support;
                         for (sample, layer) in layers.iter_mut().enumerate() {
                             let cov = fill.at(sample, x, y);
                             if cov <= 0. {
@@ -1287,8 +1293,12 @@ fn render_backdrop_blur_captured_impl<const SOFTWARE: bool>(
                                 side,
                                 coord,
                                 &normal,
-                            )
-                            .rgba8_quantized();
+                            );
+                            let pixel = if interior {
+                                crate::effects::figma_dithered_pixel(pixel, x - origin[0], y - origin[1])?
+                            } else {
+                                pixel.rgba8_quantized()
+                            };
                             layer.pixels[index] = pixel.opacity(cov).rgba8_quantized();
                         }
                     } else {

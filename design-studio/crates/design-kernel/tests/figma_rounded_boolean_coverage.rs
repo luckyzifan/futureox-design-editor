@@ -146,6 +146,13 @@ fn official_alpha_mask_and_smooth_corner_frames_stay_exact() {
     let options: RenderOptions = serde_json::from_value(options).unwrap();
     assert_eq!(gap(&engine.render(&options).unwrap(), &expected), (0, 0), "smooth-corner");
 
+    let gradient = browser.iter().find(|case| case["id"] == "linear-gradient").unwrap();
+    let mut options = gradient["options"].clone();
+    options["rasterProfile"] = json!("figmaBrowser");
+    let options: RenderOptions = serde_json::from_value(options).unwrap();
+    engine.load_document(&gradient["document"].to_string()).unwrap();
+    assert_eq!(gap(&engine.render(&options).unwrap(), &png("browser-2026-10-07", gradient)), (0, 0));
+
     // The Chrome UI export of this mask is one code above the byte-weight
     // composite. The pinned MCP download is that byte-weight result.
     let mask = browser.iter().find(|case| case["id"] == "alpha-mask").unwrap();
@@ -166,6 +173,21 @@ fn official_alpha_mask_and_smooth_corner_frames_stay_exact() {
         let actual = engine.render(&options).unwrap();
         assert_eq!(gap(&actual, &mcp), (0, 0), "{profile} mcp");
         assert_eq!(gap(&actual, &chrome), (4096, 1), "{profile} chrome");
+    }
+    engine.load_document(&mask["document"].to_string()).unwrap();
+    for (profile, reference) in [("figmaBrowser", &chrome), ("figma", &mcp), ("figmaBrowser", &chrome)] {
+        let mut options = mask["options"].clone();
+        options["rasterProfile"] = json!(profile);
+        let options: RenderOptions = serde_json::from_value(options).unwrap();
+        assert_eq!(gap(&engine.render(&options).unwrap(), reference), (0, 0), "{profile} reference");
+        let region = serde_json::from_value(json!({
+            "pageId": options.page_id, "bounds": {"x": 0, "y": 0, "width": 128, "height": 128},
+            "scale": 1, "rasterProfile": profile
+        })).unwrap();
+        let bytes = engine.render_region_png(&region).unwrap();
+        let reopened = image::load_from_memory(&bytes).unwrap().into_rgba8();
+        assert_eq!(gap(reopened.as_raw(), reference), (0, 0), "{profile} PNG");
+
     }
 }
 

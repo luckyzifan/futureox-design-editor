@@ -372,3 +372,19 @@ test('interaction borrows revoke on scope ABA, readiness, changed containers and
   store.begin(e, epoch, page, false); store.currentScene(e.state.doc, page)
   expect(store.borrowCurrentScene(e.state.doc, page, epoch)).toBeUndefined()
 })
+
+test('committing while the previous revision is still visible transfers its existing geometry', () => {
+  const { doc, a } = fixture(), e = makeEditor(doc), store = new CanvasSceneSnapshots()
+  const before = e.state.doc, page = e.state.page
+  store.begin(e, e.sessionGeneration, page, true)
+  const visible = store.currentScene(before, page)
+  const oldIndex = visible.index
+  e.update([a.id], { width: 81 })
+  const active = store.currentScene(e.state.doc, page, before)
+  const builds = work.scenes
+  const displayed = store.displayedScene(before, page, false)
+  expect(displayed).toBe(visible)
+  expect(displayed?.index).toBe(oldIndex)
+  expect(active.entry(a.id)?.bounds).not.toEqual(visible.entry(a.id)?.bounds)
+  expect(work.scenes).toBe(builds)
+})

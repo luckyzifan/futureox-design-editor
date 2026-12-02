@@ -106,15 +106,15 @@ fn issue_282_all_19_layer_blur_references_stay_within_one_code() {
         ("blur-threshold-2026-10-08/cases.json", "BlurThreshold-0p249-4x", 483),
         ("blur-threshold-2026-10-08/cases.json", "BlurThreshold-0p25-4x", 705),
         ("blur-threshold-2026-10-08/cases.json", "BlurThreshold-0p5-4x", 413),
-        ("browser-2026-10-07/cases.json", "layer-blur", 864),
+        ("browser-2026-10-07/cases.json", "layer-blur", 860),
         ("combined-2026-10-08/cases.json", "BlurQA-0p5", 16),
         ("combined-2026-10-08/cases.json", "BlurQA-0p75", 57),
         ("combined-2026-10-08/cases.json", "BlurQA-1", 114),
         ("combined-2026-10-08/cases.json", "BlurQA-1p5", 78),
-        ("combined-2026-10-08/cases.json", "BlurQA-2p5", 134),
-        ("combined-2026-10-08/cases.json", "BlurQA-4", 138),
-        ("combined-2026-10-08/cases.json", "BlurQA-8", 329),
-        ("combined-2026-10-08/cases.json", "BlurQA-16", 668),
+        ("combined-2026-10-08/cases.json", "BlurQA-2p5", 113),
+        ("combined-2026-10-08/cases.json", "BlurQA-4", 110),
+        ("combined-2026-10-08/cases.json", "BlurQA-8", 251),
+        ("combined-2026-10-08/cases.json", "BlurQA-16", 233),
     ];
     assert_eq!(specs.len(), 19);
 
@@ -290,14 +290,20 @@ fn issue_179_glass_frost_optics_and_captured_backdrop_blur_parity() {
             "#179 backdrop-blur ({profile}) must have 0 pixels >= 3, got {ge_3} (max={max_delta})"
         );
         assert!(
-            max_delta <= 2 && diff_px <= 2248,
+            max_delta <= 2 && diff_px <= if profile == "figma" { 1028 } else { 2248 },
             "#179 backdrop-blur ({profile}) exceeded captured ceiling: {diff_px}/{max_delta}"
         );
+        if profile == "figma" {
+            for y in 32..96 {
+                let start = ((y * w + 22) * 4) as usize;
+                assert_eq!(&actual[start..start + 20], &expected[start..start + 20], "capture dither row {y}");
+            }
+        }
         let edge = ((40 * w + 111) * 4) as usize;
         assert_eq!(&actual[edge..edge + 4], &[58, 58, 58, 255]);
     }
 
-    // Prove unrecorded world-origin WebGL dither directly on backdrop-blur.png:
+    // The raw reference includes a dithered white interior and a two-code edge range:
     // pure white stripe columns x=22..26 alternate {254, 255}, and columns x=79 and x=111 span 2 codes.
     for x in 22..=26u32 {
         let mut cmin = u8::MAX;

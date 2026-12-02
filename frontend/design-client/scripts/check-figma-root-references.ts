@@ -108,7 +108,7 @@ export const ROOT_FIGMA_REFERENCE_BUDGETS: Record<ReferenceCase extends string ?
   'layer-blur': {
     category: 'stochastic-dither-bounded',
     issue: '#282',
-    maxDifferentPixels: 864,
+    maxDifferentPixels: 860,
     maxChannelDelta: 1,
     note: 'Chrome WebGL +-1 Q19 stochastic dither with unrecorded canvas world origin (#282; 0 pixels >= 2)',
   },
@@ -124,14 +124,14 @@ export const ROOT_FIGMA_REFERENCE_BUDGETS: Record<ReferenceCase extends string ?
   'backdrop-blur': {
     category: 'tracked-open-issue',
     issue: '#179',
-    maxDifferentPixels: 2248,
+    maxDifferentPixels: 1028,
     maxChannelDelta: 2,
     note: 'Captured 31/32-density backdrop blur with unrecorded world-origin Q19 dither (#179; 0 pixels >= 3)',
   },
   'blur-radii': {
     category: 'tracked-open-issue',
     issue: '#282',
-    maxDifferentPixels: 2862,
+    maxDifferentPixels: 2714,
     maxChannelDelta: 2,
     note: 'Multi-radius layer-blur strip with folded Q19 dither (#282; 0 pixels >= 3)',
   },

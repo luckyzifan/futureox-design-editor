@@ -2247,6 +2247,9 @@ impl Document {
         crate::capacity::with_source_storage_scope(true,||self.validate())
     }
     pub fn validate(&self) -> Result<(), String> {
+        if self.raster_profile == Some(crate::fidelity::RasterProfile::FigmaBrowser) {
+            return Err("Figma browser raster target is a per-export option".into());
+        }
         #[cfg(test)]
         FULL_DOCUMENT_VALIDATIONS.with(|count| count.set(count.get() + 1));
         self.validate_edit_scope(None)

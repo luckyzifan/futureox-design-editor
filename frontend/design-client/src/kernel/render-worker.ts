@@ -1292,7 +1292,7 @@ const packet=await journalCompile(()=>kernel.prepare_gpu_scene(terminalOptions ?
               if(last?.terminal)prioritizeTerminalPose(last)
               else if(last && prepareMotionAhead && next.queuedClippedMotion) start(last,new AbortController())
             } : undefined
-if (bitmapTerminal || clippedTranslation) prepareTerminal?.()
+          if (bitmapTerminal || clippedTranslation) prepareTerminal?.()
           if (bitmapTerminal && pose.terminal && next.interactionFixedMask) {
             next.interactionRelease = true
             renderingBitmapRelease = pose
@@ -1804,6 +1804,8 @@ if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask
     try {
       executionPolicy = pinRenderPolicy(executionPolicy, request.executionPolicy)
       const backend = effectiveBackend(executionPolicy, request.backend, request.png)
+      if (request.options?.rasterProfile === 'figmaBrowser' && backend !== 'cpu')
+        throw Error('The Figma browser PNG reference requires the CPU export renderer')
       if (executionPolicy.cpuOnly && request.command === 'lose-device')
         throw new Error('CPU-only execution forbids device tests')
       if (import.meta.env.DEV && request.command === 'lose-device') {
@@ -2021,12 +2023,11 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
         ...(renderOptions.captureViewport && requestedPrepareViewport ? {prepareViewport:requestedPrepareViewport} : {}),
       }
       const options = JSON.stringify(reuseCurvePrograms ? {...captureOptions, clippedPoseEncoding:'resources'} : captureOptions)
-      // The final pose commonly changes nearly every curve block. Compress
-      // its inline arena without interning or reassembling those changed blocks.
-      // A retained-board standby can reference immutable resources already
-      // received from its exact bootstrap. Changed coverage is sent normally.
+      // Motion and release share the receiver's confirmed curve resources.
+      // Changed coverage still travels with the packet. A cold or evicted
+      // resource is absent from the acknowledgement and must be sent in full.
       const terminalOptions = reuseCurvePrograms && !interactionRetainedBoardStandby
-        ? JSON.stringify({...captureOptions, clippedPoseEncoding:'inline'}) : undefined
+        ? options : undefined
       const synchronizeDeferred = async () => {
         if (!laneState.deferredInteractionDocument) return
         if(laneState.synchronizedInteractionDocument?.id===laneState.deferredInteractionDocument.id)

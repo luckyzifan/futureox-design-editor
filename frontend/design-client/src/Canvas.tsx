@@ -1232,7 +1232,8 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   sceneSnapshots.current ??= new CanvasSceneSnapshots()
   const snapshots = sceneSnapshots.current
   snapshots.begin(editor, editor.sessionGeneration, state.page, geometryReady)
-  const currentScene = snapshots.currentScene(state.doc, state.page)
+  const shownPixelDocument = presentationScopeMatches ? (presented.interactionDocument ?? presented.document) : null
+  const currentScene = snapshots.currentScene(state.doc, state.page, shownPixelDocument)
   const entries = currentScene.entries
   const hotspots = useMemo(() => sketchInteraction
     ? entries.filter(entry => isSketchHotspot(state.doc, state.doc.nodes[entry.id])) : [],
@@ -1382,19 +1383,21 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   refreshHover.current = () => {
     // Camera publications can refresh hover throughout wheel momentum.
     // Skip the canvas layout read while Figma hover is suspended.
-    if (uiMode === 'figma' && (space.current || performance.now() < navigationUntil.current)) {
+    const client = hoverPoint.current
+    if (!client || !displayedSnapshot || drag.current || pencil.current || textEdit ||
+        performance.now() < navigationUntil.current || uiMode === 'figma' && space.current) {
       editor.hoverLayer(null, 'canvas')
       return
     }
-    const client = hoverPoint.current, rect = host.current?.getBoundingClientRect()
-    const point = client && rect ? { x: client.x - rect.left, y: client.y - rect.top } : null
+    const rect = host.current?.getBoundingClientRect()
+    const point = rect ? { x: client.x - rect.left, y: client.y - rect.top } : null
     if (point && rect && point.x >= 0 && point.y >= 0 && point.x < rect.width && point.y < rect.height &&
-        frameHoverActive() && displayedSnapshot && !drag.current && !pencil.current && performance.now() >= navigationUntil.current) {
+        frameHoverActive()) {
       editor.hoverLayer(frameHover(screenToWorld(displayedSnapshot.view, point), point), 'canvas')
       return
     }
     editor.hoverLayer(point && rect && point.x >= 0 && point.y >= 0 && point.x < rect.width && point.y < rect.height &&
-      performance.now() >= navigationUntil.current && !textEdit && displayedSnapshot && !drag.current && !pencil.current && !space.current &&
+      !space.current &&
       ['select', 'multiselect', 'scale', 'vector', 'width'].includes(editor.state.tool)
       ? displayedHoverHit(screenToWorld(displayedSnapshot.view, point), measureKeys.deep || (devInspect && state.tool === 'select')) : null, 'canvas')
   }
@@ -1501,7 +1504,6 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   const transformHandles = useMemo(() => selectionHandles(selectionCorners, zoom), [selectionCorners, zoom])
   const ownedDrag = drag.current?.session === editor.sessionGeneration && drag.current.page === state.page
     ? drag.current : null
-  const shownPixelDocument = presentationScopeMatches ? (presented.interactionDocument ?? presented.document) : null
   shownPixelDocumentRef.current = shownPixelDocument
   useLayoutEffect(() => {
     if (!heldGpuRelease.current && gpuMovedOverlays.current.size > 0 &&
@@ -1518,15 +1520,9 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     selectionFeedback.ids.every(id => !!shownPixelDocument.nodes[id])
     ? shownPixelDocument
     : state.doc
-  const chromeEntries = useMemo(() => chromeDocument === state.doc
-    ? entries
-    : (snapshots.displayedScene(chromeDocument, state.page)?.entries ?? scene(chromeDocument, state.page)),
-    [chromeDocument, state.doc, state.page, entries, snapshots])
-  const chromeSelected = useMemo(() => {
-    if (chromeDocument === state.doc) return selected
-    const ids = new Set(selectionFeedback.ids)
-    return chromeEntries.filter(e => ids.has(e.id))
-  }, [chromeDocument, state.doc, selected, chromeEntries, selectionFeedback])
+  const chromeScene = chromeDocument === state.doc ? currentScene : snapshots.displayedScene(chromeDocument, state.page)!
+  const chromeSelected = useMemo(() => chromeScene === currentScene ? selected : chromeScene.selected(selectionFeedback.ids),
+    [chromeScene, currentScene, selected, selectionFeedback.ids])
   const chromeLooseSelectionBox = useMemo(() => chromeDocument === state.doc
     ? looseSelectionBox : unionBounds(chromeSelected.map(e => e.bounds)),
     [chromeDocument, state.doc, looseSelectionBox, chromeSelected])
@@ -1610,8 +1606,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   const showPixelGrid = !hidePanChrome && state.pixelGrid
   const frameTitles = useMemo(() => entries.filter(e => {
     const n = state.doc.nodes[e.id]
-    const parentId = e.ancestors.at(-1)
-    return frameTitleShown(e, n, selection, parentId ? state.doc.nodes[parentId] : undefined, uiMode)
+    return frameTitleShown(e, n, selection, e.depth ? state.doc.nodes[e.parent] : undefined, uiMode)
   }), [entries, state.doc, selection, uiMode])
   const overlay = useMemo(() => canvasOverlayCommands({
     document:state.doc,pageId:state.page,epoch:editor.sessionGeneration,tool:state.tool,pixelGrid:showPixelGrid,
@@ -4829,7 +4824,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
             const label = frameTitleLabels.get(entry.id)
             if (!label) return null
             const shown = gpuOverlay ? 0 : 1
-            const chromeEntry = chromeDocument === state.doc ? entry : (chromeEntries.find(item => item.id === entry.id) ?? entry)
+            const chromeEntry = chromeScene === currentScene ? entry : (chromeScene.entry(entry.id) ?? entry)
             return (
               <g key={entry.id} data-frame-title-owner={entry.id} transform={matrixString(chromeEntry.matrix)}>
                 {label.chip && <rect data-section-chip={entry.id} opacity={shown} pointerEvents="none"
