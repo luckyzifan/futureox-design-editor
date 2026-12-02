@@ -52,6 +52,37 @@ export const SLASH_COMMANDS: readonly SlashCommandDef[] = Object.freeze([
     descriptionEn: 'List or activate a design skill (SKILL.md)',
   },
   {
+    name: 'memory',
+    aliases: ['mem'],
+    argHint: '[关键词 | add 内容]',
+    description: '查看、搜索或写入本地长期设计记忆（品牌色、字号、组件偏好）',
+    descriptionEn: 'Inspect, search, or save local design memory',
+  },
+  {
+    name: 'kb',
+    aliases: ['knowledge'],
+    argHint: '[关键词]',
+    description: '离线检索本地设计规范知识库（BM25 文档切块检索）',
+    descriptionEn: 'Search local design knowledge base offline',
+  },
+  {
+    name: 'usage',
+    aliases: ['cost'],
+    description: '查看本地 Token 用量、缓存命中率、估算费用、Coding Plan 与脱敏统计',
+    descriptionEn: 'Inspect local token usage, cache hit rate, cost, and privacy redactions',
+  },
+  {
+    name: 'changes',
+    aliases: ['diff'],
+    description: '打开或查看 AI 对当前画布图层所做的实时变更对比',
+    descriptionEn: 'Toggle or inspect live AI canvas layer changes diff',
+  },
+  {
+    name: 'compact',
+    description: '立即压缩当前对话历史上下文，释放 Token 窗口',
+    descriptionEn: 'Compact conversation history immediately to save context window',
+  },
+  {
     name: 'new',
     aliases: ['clear'],
     description: '开启全新设计对话并重置上下文',

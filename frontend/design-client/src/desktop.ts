@@ -174,6 +174,133 @@ export interface VideoEncodeBridge {
   status(): Promise<VideoEncodeStatus>
   encode(request: { format: 'mp4' | 'webm'; fps: number; frames: Uint8Array[] }): Promise<VideoEncodeResult>
 }
+export type PrivacyAction = 'mask' | 'warn' | 'block'
+export type PrivacyConfigView = {
+  enabled: boolean
+  strictEntropy: boolean
+  restoreOnReturn: boolean
+  skipLocalhost: boolean
+  kindActions: Record<string, PrivacyAction>
+  customSecretCount: number
+  allowlistCount: number
+}
+export type GatewayCooldownInfo = {
+  providerId: string
+  remainingSecs: number
+  reason: string
+}
+export type GatewayConfigView = {
+  autoFallback: boolean
+  fallbackOrder: string[]
+  cooldownSecs: number
+  defaultPermissionMode: 'auto' | 'ask' | 'plan'
+  autoCompactTokens: number
+  privacy: PrivacyConfigView
+  cooldowns: GatewayCooldownInfo[]
+}
+export type PrivacyHit = {
+  kind: string
+  prefix: string
+  length: number
+  placeholder: string
+  action: PrivacyAction
+}
+export type PrivacyTestResult = {
+  maskedText: string
+  hits: PrivacyHit[]
+  blockedKinds: string[]
+}
+export type UsageCallRecord = {
+  id: string
+  atMs: number
+  providerId: string
+  providerName: string
+  model: string
+  wire: string
+  codingPlan: boolean
+  inputTokens: number
+  outputTokens: number
+  cacheReadTokens: number
+  cacheWriteTokens: number
+  totalTokens: number
+  estimatedCostUsd: number
+  durationMs: number
+  ok: boolean
+  error?: string
+  fallbackFrom?: string
+  redactedCount: number
+}
+export type UsageBucket = {
+  key: string
+  label: string
+  codingPlan: boolean
+  calls: number
+  okCalls: number
+  inputTokens: number
+  outputTokens: number
+  cacheReadTokens: number
+  totalTokens: number
+  estimatedCostUsd: number
+}
+export type UsageSummary = {
+  totalCalls: number
+  okCalls: number
+  failedCalls: number
+  inputTokens: number
+  outputTokens: number
+  cacheReadTokens: number
+  cacheWriteTokens: number
+  totalTokens: number
+  cacheHitRate: number
+  estimatedCostUsd: number
+  codingPlanCalls: number
+  codingPlanTokens: number
+  redactedTotal: number
+  byProvider: UsageBucket[]
+  byModel: UsageBucket[]
+  recentCalls: UsageCallRecord[]
+}
+export type DesignMemoryCategory = 'brand' | 'color' | 'typography' | 'layout' | 'component' | 'preference'
+export type DesignMemoryItem = {
+  id: string
+  content: string
+  category: DesignMemoryCategory
+  pinned: boolean
+  enabled: boolean
+  source: 'user' | 'agent'
+  createdAt: number
+  updatedAt: number
+}
+export type DesignMemoryStats = {
+  total: number
+  enabledCount: number
+  pinnedCount: number
+  categories: number
+}
+export type DesignKnowledgeDocView = {
+  id: string
+  title: string
+  tags: string[]
+  enabled: boolean
+  chunkCount: number
+  charCount: number
+  preview: string
+  updatedAt: number
+}
+export type DesignKnowledgeStats = {
+  totalDocs: number
+  enabledDocs: number
+  totalChunks: number
+  totalChars: number
+}
+export type DesignKnowledgeHit = {
+  docId: string
+  title: string
+  heading: string
+  text: string
+  score: number
+}
+
 export interface DesktopBridge {
   readonly designAgent?: {
     status(): Promise<DesktopResult<{
@@ -204,6 +331,11 @@ export interface DesktopBridge {
     presets?(): Promise<DesktopResult<{ presets: unknown[] }>>
     probe?(body: unknown): Promise<DesktopResult<{ probe: unknown }>>
     models?(body: unknown): Promise<DesktopResult<{ models: Array<{ id: string; name?: string; ownedBy?: string }> }>>
+    getConfig?(): Promise<DesktopResult<{ config: GatewayConfigView }>>
+    setConfig?(body: unknown): Promise<DesktopResult<{ config: GatewayConfigView }>>
+    testPrivacy?(body: { text: string; baseUrl?: string }): Promise<DesktopResult<PrivacyTestResult>>
+    usage?(): Promise<DesktopResult<{ summary: UsageSummary }>>
+    resetUsage?(): Promise<DesktopResult>
     stream?(body: unknown): Promise<DesktopResult>
     abortStream?(body: { streamId: string }): Promise<DesktopResult>
     onStreamEvent?(callback: (payload: { streamId: string; event: Record<string, unknown> }) => void): () => void
@@ -219,6 +351,7 @@ export interface DesktopBridge {
       envKeys?: string[]
       enabled: boolean
       trustLevel: 'ask' | 'read-auto' | 'auto'
+      autoConnect?: boolean
       connected: boolean
       status: string
       error?: string
@@ -227,6 +360,7 @@ export interface DesktopBridge {
     upsert(body: unknown): Promise<DesktopResult<{ server?: unknown }>>
     importJson(body: { json: string }): Promise<DesktopResult<{ imported: string[]; count: number }>>
     remove(body: { name: string }): Promise<DesktopResult>
+    setTrust?(body: { name: string; trustLevel?: 'ask' | 'read-auto' | 'auto'; autoConnect?: boolean; enabled?: boolean }): Promise<DesktopResult<{ server?: unknown }>>
     connect(body: { name: string }): Promise<DesktopResult<{ server?: unknown }>>
     disconnect(body: { name: string }): Promise<DesktopResult>
     call(body: { server: string; tool: string; arguments: Record<string, unknown> }): Promise<DesktopResult<{ result: unknown }>>
@@ -237,6 +371,22 @@ export interface DesktopBridge {
     save(body: { name: string; title: string; description: string; body: string }): Promise<DesktopResult<{ name: string }>>
     remove(body: { name: string }): Promise<DesktopResult>
     toggle(body: { name: string; enabled: boolean }): Promise<DesktopResult<{ name: string; enabled: boolean }>>
+  }
+  readonly designMemory?: {
+    list(): Promise<DesktopResult<{ enabled: boolean; items: DesignMemoryItem[]; stats: DesignMemoryStats }>>
+    setEnabled(body: { enabled: boolean }): Promise<DesktopResult<{ enabled: boolean }>>
+    add(body: { content: string; category?: DesignMemoryCategory; pinned?: boolean; source?: 'user' | 'agent' }): Promise<DesktopResult<{ item: DesignMemoryItem; deduplicated?: boolean; stats?: DesignMemoryStats }>>
+    update(body: { id: string; content?: string; category?: DesignMemoryCategory; pinned?: boolean; enabled?: boolean }): Promise<DesktopResult<{ item: DesignMemoryItem; stats?: DesignMemoryStats }>>
+    remove(body: { id: string }): Promise<DesktopResult<{ stats?: DesignMemoryStats }>>
+    clear(): Promise<DesktopResult<{ stats?: DesignMemoryStats }>>
+    search(body: { query?: string; limit?: number }): Promise<DesktopResult<{ hits: DesignMemoryItem[] }>>
+  }
+  readonly designKnowledge?: {
+    list(): Promise<DesktopResult<{ docs: DesignKnowledgeDocView[]; stats: DesignKnowledgeStats }>>
+    add(body: { title: string; content: string; tags?: string[] | string }): Promise<DesktopResult<{ doc: DesignKnowledgeDocView; stats?: DesignKnowledgeStats }>>
+    update(body: { id: string; title?: string; content?: string; enabled?: boolean }): Promise<DesktopResult<{ doc: DesignKnowledgeDocView; stats?: DesignKnowledgeStats }>>
+    remove(body: { id: string }): Promise<DesktopResult<{ stats?: DesignKnowledgeStats }>>
+    search(body: { query: string; limit?: number }): Promise<DesktopResult<{ hits: DesignKnowledgeHit[] }>>
   }
   readonly designAi?: import('./design-ai/types').DesignAiBridge
   readonly renderDiagnostics?:boolean

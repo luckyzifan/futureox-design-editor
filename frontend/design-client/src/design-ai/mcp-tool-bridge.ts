@@ -14,11 +14,35 @@
  * unlock forward within a session so the LLM prompt KV cache prefix stays intact.
  */
 import type { Editor } from '../engine'
-import type { DesktopBridge } from '../desktop'
+import type { DesktopBridge, DesignKnowledgeHit, DesignMemoryCategory, DesignMemoryItem } from '../desktop'
 import type { DesignNode } from '../model'
 import { createEditorDesignAutomation } from '../automation'
 import { OperationBackend } from '../../../design-mcp/src/operation-backend.mjs'
 import { agentFence, explainApplyFailure } from './apply-operations'
+import {
+  addDesignMemory,
+  searchDesignKnowledge,
+  searchDesignMemories,
+} from './local-ai-store'
+import {
+  captureCanvasSnapshot,
+  diffCanvasSnapshots,
+  type DesignChangeItem,
+  type LayerSnapshot,
+} from './design-changes'
+
+export interface TaskPlanStep {
+  id: string
+  title: string
+  status: 'pending' | 'in_progress' | 'completed' | 'failed'
+  note?: string
+}
+
+export interface TaskPlanState {
+  title: string
+  steps: TaskPlanStep[]
+  updatedAt: number
+}
 
 export type ToolDomainGroup =
   | 'core'
@@ -37,7 +61,7 @@ export interface AgentToolSpec {
   inputSchema: Record<string, unknown>
   readOnly: boolean
   danger: 'safe' | 'dangerous'
-  source: 'facade' | 'design-api' | 'image-ai' | 'skill' | 'external-mcp'
+  source: 'facade' | 'design-api' | 'image-ai' | 'skill' | 'memory' | 'knowledge' | 'plan' | 'audit' | 'external-mcp'
   server: string
   group: ToolDomainGroup
   externalToolName?: string
@@ -212,6 +236,8 @@ export class DesignMcpBridge {
   private readonly designApiTools: AgentToolSpec[]
   private externalServers: ExternalMcpSnapshot[] = []
   private skills: SkillSummary[] = []
+  private activeMemories: DesignMemoryItem[] = []
+  private activeKnowledgeHits: DesignKnowledgeHit[] = []
   private readonly editor: Editor
   private readonly desktop?: DesktopBridge | null
 
@@ -238,6 +264,14 @@ export class DesignMcpBridge {
     })
   }
 
+  captureSnapshot(): Map<string, LayerSnapshot> {
+    return captureCanvasSnapshot(this.editor)
+  }
+
+  diffSnapshot(before: Map<string, LayerSnapshot>, toolName?: string): DesignChangeItem[] {
+    return diffCanvasSnapshots(before, captureCanvasSnapshot(this.editor), toolName)
+  }
+
   async refreshExternalAndSkills(): Promise<{ externalServers: ExternalMcpSnapshot[]; skills: SkillSummary[] }> {
     const [mcpRes, skillsRes] = await Promise.all([
       this.desktop?.externalMcp?.list().catch(() => null),
@@ -250,6 +284,26 @@ export class DesignMcpBridge {
       this.skills = skillsRes.skills
     }
     return { externalServers: this.externalServers, skills: this.skills }
+  }
+
+  async refreshContextCaches(query = '', includeKnowledge = false): Promise<void> {
+    const [, mems, kbHits] = await Promise.all([
+      this.refreshExternalAndSkills(),
+      searchDesignMemories(query, 10, this.desktop).catch(() => []),
+      includeKnowledge && query.trim()
+        ? searchDesignKnowledge(query, 4, this.desktop).catch(() => [])
+        : Promise.resolve([]),
+    ])
+    this.activeMemories = mems
+    this.activeKnowledgeHits = kbHits
+  }
+
+  getActiveMemories(): DesignMemoryItem[] {
+    return this.activeMemories
+  }
+
+  getActiveKnowledgeHits(): DesignKnowledgeHit[] {
+    return this.activeKnowledgeHits
   }
 
   getSkills(): SkillSummary[] {
@@ -392,6 +446,106 @@ export class DesignMcpBridge {
         server: 'futureox-skills',
         group: 'core',
       },
+      {
+        name: 'design_memory_save',
+        description: 'Save a durable user design preference, brand color, typography rule, or component habit to local Design Memory (never store secrets).',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            content: { type: 'string', description: 'Concise factual design rule or preference (1-800 chars).' },
+            category: { type: 'string', enum: ['brand', 'color', 'typography', 'layout', 'component', 'preference'] },
+            pinned: { type: 'boolean', description: 'Pin high-priority brand rules so they always stay in context.' },
+          },
+          required: ['content'],
+          additionalProperties: false,
+        },
+        readOnly: true,
+        danger: 'safe',
+        source: 'memory',
+        server: 'futureox-memory',
+        group: 'core',
+      },
+      {
+        name: 'design_memory_search',
+        description: 'Search local Design Memory for saved brand tokens, typography habits, or past design preferences.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            query: { type: 'string', description: 'Optional search keywords. Omit to list pinned & recent memories.' },
+            limit: { type: 'integer', description: 'Max memories to return (default 8).' },
+          },
+          additionalProperties: false,
+        },
+        readOnly: true,
+        danger: 'safe',
+        source: 'memory',
+        server: 'futureox-memory',
+        group: 'core',
+      },
+      {
+        name: 'design_knowledge_search',
+        description: 'Search the local offline Design Knowledge Base (Markdown design systems, brand guidelines, component specs) via BM25 + CJK retrieval.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            query: { type: 'string', description: 'Search query (e.g. "button height", "主色 对比度", "spacing grid").' },
+            limit: { type: 'integer', description: 'Max chunks to return (default 5).' },
+          },
+          required: ['query'],
+          additionalProperties: false,
+        },
+        readOnly: true,
+        danger: 'safe',
+        source: 'knowledge',
+        server: 'futureox-kb',
+        group: 'core',
+      },
+      {
+        name: 'design_task_plan',
+        description: 'Create or update a visible multi-step design task checklist in the UI for complex page builds, refactors, or audits.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            title: { type: 'string', description: 'Short checklist title.' },
+            steps: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  id: { type: 'string' },
+                  title: { type: 'string' },
+                  status: { type: 'string', enum: ['pending', 'in_progress', 'completed', 'failed'] },
+                  note: { type: 'string' },
+                },
+                required: ['title', 'status'],
+              },
+            },
+          },
+          required: ['title', 'steps'],
+          additionalProperties: false,
+        },
+        readOnly: true,
+        danger: 'safe',
+        source: 'plan',
+        server: 'futureox-plan',
+        group: 'core',
+      },
+      {
+        name: 'design_parallel_audit',
+        description: 'Run 3 parallel automated design auditors simultaneously on the target page or selection: (1) Design System & 8px Grid, (2) WCAG 2.1 Contrast & Accessibility, (3) Layout & Overlap Hierarchy. Returns actionable issues with layer IDs.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            nodeId: { type: 'string', description: 'Optional page or container node ID. Defaults to active page.' },
+          },
+          additionalProperties: false,
+        },
+        readOnly: true,
+        danger: 'safe',
+        source: 'audit',
+        server: 'futureox-audit',
+        group: 'core',
+      },
     ]
 
     if (this.desktop?.designAi) {
@@ -504,6 +658,12 @@ export class DesignMcpBridge {
     const extBlock = extConnected.length
       ? `\n已连接外部 MCP 服务器：${extConnected.map(s => `${s.name}(${s.tools.length} 工具)`).join('、')}`
       : ''
+    const memoryBlock = this.activeMemories.length
+      ? `\n本地长期设计记忆（请在设计中遵循，如有新偏好可调用 design_memory_save 记录）：\n${this.activeMemories.slice(0, 10).map(m => `- [${m.category}${m.pinned ? '·置顶' : ''}] ${m.content}`).join('\n')}`
+      : ''
+    const kbBlock = this.activeKnowledgeHits.length
+      ? `\n本地设计规范知识库命中片段（可调用 design_knowledge_search 深入检索）：\n${this.activeKnowledgeHits.slice(0, 4).map(h => `- 《${h.title} / ${h.heading}》: ${h.text.slice(0, 320)}`).join('\n')}`
+      : ''
     const activeCount = this.activeTools(gate).length
 
     return [
@@ -511,15 +671,15 @@ export class DesignMcpBridge {
       '工作原则：',
       '1. 先读后写：修改画布前，先用 get_selection / get_metadata / get_design_context / design_node_get 读取真实图层 ID 与属性，不要臆造节点 ID。',
       '2. 原子批量写入：多项关联设计修改尽量合并到单次 design_batch_apply，确保单步撤销（Undo）与版本锁一致。',
-      '3. 视觉自检：完成重要视觉/布局改动后，如当前模型支持视觉能力，可调用 get_screenshot 复核排版与对比度。',
-      '4. 工具发现：除当前已激活的工具外，系统内置 147 个 Design API 工具；需要矢量、变量、组件、动效、导出等专业能力时，调用 design_tool_search 按关键词即时解锁。',
+      '3. 视觉与规范自检：完成重要设计改动后，可用 design_parallel_audit 并行检查设计规范、WCAG 对比度与布局重叠，或调用 get_screenshot 视觉复核。',
+      '4. 工具发现与任务清单：多步骤复杂任务可用 design_task_plan 展示实时进度；系统内置 147 个 Design API 工具，可调用 design_tool_search 按关键词即时解锁。',
       '5. 引用图层时用反引号包裹节点 ID（如 `node_id`），用户可直接点击定位到画布图层。',
       '',
       `当前文档：${doc.name} (documentId=${fence.documentId}, session=${fence.session}, revision=${fence.revision})`,
       `当前页：${currentPage?.name || '未命名'} (${currentPage?.id || ''}) · 目标页：${targetPage?.name || '未命名'} (${targetPage?.id || ''})`,
       `文档页面列表：${doc.pages.map(p => `${p.name}(${p.id})`).join('、')}`,
       `当前选中：${selNodes.length ? selNodes.join('；') : '无'}`,
-      `MCP 工具就绪：当前激活 ${activeCount} / ${this.allTools().length}（内置 Design API ${this.designApiTools.length} + Figma Facade + 外部 MCP）。${extBlock}${skillsBlock}`,
+      `MCP 工具就绪：当前激活 ${activeCount} / ${this.allTools().length}（内置 Design API ${this.designApiTools.length} + Figma Facade + 记忆/知识库/并行审计 + 外部 MCP）。${extBlock}${skillsBlock}${memoryBlock}${kbBlock}`,
     ].join('\n')
   }
 
@@ -711,6 +871,82 @@ export class DesignMcpBridge {
         }
       }
 
+      if (name === 'design_memory_save') {
+        const res = await addDesignMemory(
+          {
+            content: String(args.content || ''),
+            category: (args.category as DesignMemoryCategory) || 'preference',
+            pinned: Boolean(args.pinned),
+            source: 'agent',
+          },
+          this.desktop,
+        )
+        if (!res.ok) {
+          return { ok: false, output: JSON.stringify({ ok: false, error: res.error }), error: res.error }
+        }
+        this.activeMemories = await searchDesignMemories('', 10, this.desktop).catch(() => this.activeMemories)
+        return {
+          ok: true,
+          data: res.item,
+          output: JSON.stringify({ ok: true, saved: res.item, deduplicated: Boolean(res.deduplicated) }),
+        }
+      }
+
+      if (name === 'design_memory_search') {
+        const hits = await searchDesignMemories(
+          typeof args.query === 'string' ? args.query : '',
+          typeof args.limit === 'number' ? args.limit : 8,
+          this.desktop,
+        )
+        return { ok: true, data: { hits }, output: JSON.stringify({ ok: true, count: hits.length, hits }) }
+      }
+
+      if (name === 'design_knowledge_search') {
+        const query = String(args.query || '').trim()
+        const hits = await searchDesignKnowledge(query, typeof args.limit === 'number' ? args.limit : 5, this.desktop)
+        return {
+          ok: true,
+          data: { query, hits },
+          output: JSON.stringify({ ok: true, query, count: hits.length, hits }).slice(0, 14_000),
+        }
+      }
+
+      if (name === 'design_task_plan') {
+        const title = String(args.title || '设计任务计划').trim()
+        const rawSteps = Array.isArray(args.steps) ? args.steps : []
+        const steps: TaskPlanStep[] = rawSteps.slice(0, 12).map((item, idx) => {
+          const rec = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>
+          const rawStatus = String(rec.status || 'pending')
+          const status: TaskPlanStep['status'] =
+            rawStatus === 'in_progress' || rawStatus === 'completed' || rawStatus === 'failed'
+              ? rawStatus
+              : 'pending'
+          return {
+            id: typeof rec.id === 'string' && rec.id ? rec.id : `step-${idx + 1}`,
+            title: String(rec.title || `步骤 ${idx + 1}`),
+            status,
+            ...(typeof rec.note === 'string' && rec.note ? { note: rec.note } : {}),
+          }
+        })
+        const taskPlan: TaskPlanState = { title, steps, updatedAt: Date.now() }
+        return {
+          ok: true,
+          data: { taskPlan },
+          output: JSON.stringify({ ok: true, taskPlan }),
+        }
+      }
+
+      if (name === 'design_parallel_audit') {
+        const targetId = typeof args.nodeId === 'string' && args.nodeId.trim() ? args.nodeId.trim() : undefined
+        const report = await runParallelDesignAudit(this.editor, targetId)
+        return {
+          ok: true,
+          data: report,
+          affectedNodeIds: report.affectedNodeIds,
+          output: JSON.stringify(report).slice(0, 14_000),
+        }
+      }
+
       // 2. Seedream AI Image Tools
       if (spec.source === 'image-ai' && this.desktop?.designAi) {
         const mode = name === 'design_image_decompose' ? 'decompose' : 'generate'
@@ -810,4 +1046,148 @@ function extractNodeIds(value: unknown, depth = 0): string[] {
   }
   visit(value, depth)
   return [...out]
+}
+
+interface AuditIssue {
+  severity: 'error' | 'warning' | 'info'
+  nodeId: string
+  nodeName: string
+  message: string
+}
+
+function parseHexColor(hex: string): [number, number, number] | null {
+  const clean = hex.trim().replace(/^#/, '')
+  if (clean.length === 3) {
+    const r = parseInt(clean[0] + clean[0], 16)
+    const g = parseInt(clean[1] + clean[1], 16)
+    const b = parseInt(clean[2] + clean[2], 16)
+    return Number.isNaN(r) ? null : [r, g, b]
+  }
+  if (clean.length === 6 || clean.length === 8) {
+    const r = parseInt(clean.slice(0, 2), 16)
+    const g = parseInt(clean.slice(2, 4), 16)
+    const b = parseInt(clean.slice(4, 6), 16)
+    return Number.isNaN(r) ? null : [r, g, b]
+  }
+  return null
+}
+
+function relativeLuminance([r, g, b]: [number, number, number]): number {
+  const toLinear = (c: number) => {
+    const s = c / 255
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4)
+  }
+  return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b)
+}
+
+function contrastRatio(fg: [number, number, number], bg: [number, number, number]): number {
+  const l1 = relativeLuminance(fg)
+  const l2 = relativeLuminance(bg)
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)
+}
+
+function firstSolidHex(node: DesignNode | undefined): string | null {
+  if (!node) return null
+  const solid = node.fills.find(f => f.visible && f.kind === 'solid')
+  return solid && solid.kind === 'solid' ? solid.color : null
+}
+
+async function runParallelDesignAudit(editor: Editor, rootNodeId?: string) {
+  const doc = editor.state.doc
+  const page = doc.pages.find(p => p.id === editor.state.page)
+  const rootIds = rootNodeId && doc.nodes[rootNodeId]
+    ? [rootNodeId]
+    : page?.children || []
+
+  const visited: DesignNode[] = []
+  const parentOf = new Map<string, string>()
+  const walk = (id: string, parentId?: string) => {
+    if (visited.length >= 250) return
+    const n = doc.nodes[id]
+    if (!n) return
+    if (parentId) parentOf.set(id, parentId)
+    visited.push(n)
+    for (const cid of n.children) walk(cid, id)
+  }
+  for (const rid of rootIds) walk(rid)
+
+  const [designSystemIssues, accessibilityIssues, layoutIssues] = await Promise.all([
+    Promise.resolve().then(() => {
+      const issues: AuditIssue[] = []
+      const defaultNameRe = /^(Rectangle|Ellipse|Frame|Text|Line|Polygon|Group)\s*\d*$/i
+      const uniqueColors = new Set<string>()
+      for (const n of visited) {
+        if (!n.visible) continue
+        if (defaultNameRe.test(n.name.trim())) {
+          issues.push({ severity: 'info', nodeId: n.id, nodeName: n.name, message: `使用默认图层名「${n.name}」，建议改为语义化命名` })
+        }
+        const hex = firstSolidHex(n)
+        if (hex) uniqueColors.add(hex.toLowerCase())
+        if ((n.kind === 'frame' || n.kind === 'rectangle') && n.width >= 32 && n.height >= 32) {
+          if (Math.round(n.width) % 4 !== 0 || Math.round(n.height) % 4 !== 0) {
+            issues.push({ severity: 'warning', nodeId: n.id, nodeName: n.name, message: `尺寸 ${Math.round(n.width)}×${Math.round(n.height)} 未对齐 4px/8px 栅格` })
+          }
+        }
+      }
+      return { name: '设计系统与栅格审计', uniqueColorCount: uniqueColors.size, issues: issues.slice(0, 15) }
+    }),
+    Promise.resolve().then(() => {
+      const issues: AuditIssue[] = []
+      for (const n of visited) {
+        if (!n.visible || n.kind !== 'text') continue
+        const size = n.fontSize || 14
+        if (size < 11) {
+          issues.push({ severity: 'warning', nodeId: n.id, nodeName: n.name, message: `字号 ${Math.round(size)}px 过小（建议 ≥ 12px）` })
+        }
+        const fgHex = firstSolidHex(n)
+        const parent = parentOf.get(n.id) ? doc.nodes[parentOf.get(n.id)!] : undefined
+        const bgHex = firstSolidHex(parent) || '#ffffff'
+        const fg = fgHex ? parseHexColor(fgHex) : null
+        const bg = parseHexColor(bgHex)
+        if (fg && bg) {
+          const ratio = contrastRatio(fg, bg)
+          const minRequired = size >= 18 ? 3.0 : 4.5
+          if (ratio < minRequired) {
+            issues.push({
+              severity: 'error',
+              nodeId: n.id,
+              nodeName: n.name,
+              message: `WCAG AA 对比度不足：${ratio.toFixed(2)}:1（要求 ≥ ${minRequired}:1，文字 ${fgHex} / 背景 ${bgHex}）`,
+            })
+          }
+        }
+      }
+      return { name: 'WCAG 无障碍与字号审计', issues: issues.slice(0, 15) }
+    }),
+    Promise.resolve().then(() => {
+      const issues: AuditIssue[] = []
+      for (const n of visited) {
+        if (!n.visible || !n.children.length) continue
+        for (const cid of n.children) {
+          const child = doc.nodes[cid]
+          if (!child || !child.visible) continue
+          const cx = child.transform[4]
+          const cy = child.transform[5]
+          if (cx < -2 || cy < -2 || cx + child.width > n.width + 2 || cy + child.height > n.height + 2) {
+            issues.push({
+              severity: 'warning',
+              nodeId: child.id,
+              nodeName: child.name,
+              message: `子图层「${child.name}」超出父容器「${n.name}」(${Math.round(n.width)}×${Math.round(n.height)}) 边界`,
+            })
+          }
+        }
+      }
+      return { name: '布局边界与层级审计', issues: issues.slice(0, 15) }
+    }),
+  ])
+
+  const allIssues = [...designSystemIssues.issues, ...accessibilityIssues.issues, ...layoutIssues.issues]
+  const affectedNodeIds = [...new Set(allIssues.map(i => i.nodeId))].slice(0, 20)
+  return {
+    scannedNodes: visited.length,
+    totalIssues: allIssues.length,
+    auditors: [designSystemIssues, accessibilityIssues, layoutIssues],
+    affectedNodeIds,
+  }
 }

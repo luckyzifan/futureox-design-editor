@@ -1,5 +1,6 @@
-//! Futureox page-agent core. Tokio runs the streaming LLM engine, provider
-//! probes, preset catalog, multi-key failover, and CC Switch reads without
+//! Futureox page-agent core. Tokio runs the streaming LLM engine, cross-provider
+//! fallback routing, outbound secret privacy redaction/restoration, local usage
+//! & cost ledger, provider probes, preset catalog, and CC Switch reads without
 //! blocking the Electron main thread.
 
 mod assistant;
@@ -8,10 +9,13 @@ mod compact;
 mod items;
 mod operations;
 pub mod presets;
+pub mod privacy;
 mod providers;
+pub mod router;
 mod skills;
 pub mod stream;
 mod turn;
+pub mod usage;
 
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
@@ -20,7 +24,10 @@ use std::time::Duration;
 
 use axum::{
     extract::{DefaultBodyLimit, State},
-    response::{sse::{KeepAlive, Sse}, IntoResponse, Response},
+    response::{
+        sse::{KeepAlive, Sse},
+        IntoResponse, Response,
+    },
     routing::{get, post},
     Json, Router,
 };
@@ -32,9 +39,15 @@ pub use ccswitch::SwitchSnapshot as CcSwitchSnapshot;
 pub use items::TurnItem;
 pub use operations::{DesignContext, Operation};
 pub use presets::{provider_presets, PresetCategory, PresetModel, ProviderPreset, ProviderQuirks};
+pub use privacy::{PrivacyAction, PrivacyConfig, PrivacyConfigView, PrivacyHit};
 pub use providers::{FetchedModel, ProbeRequest, ProbeResponse, Provider, ProviderKind, ProviderView, Wire};
+pub use router::{CooldownInfo, CooldownTracker, GatewayConfig, GatewayConfigView};
 pub use skills::SkillId;
-pub use stream::{ChatMessage, ChatStreamRequest, ImageAttachment, SseChannelStream, StreamEvent, StreamToolCall, StreamUsage, ToolSpec};
+pub use stream::{
+    ChatMessage, ChatStreamRequest, ImageAttachment, SseChannelStream, StreamEvent, StreamToolCall,
+    StreamUsage, ToolSpec,
+};
+pub use usage::{UsageBucket, UsageCallRecord, UsageLedger, UsageSummary};
 
 use providers::ProviderSet;
 use turn::run_turn;
@@ -48,6 +61,10 @@ struct Inner {
     providers: RwLock<ProviderSet>,
     sessions: RwLock<HashMap<String, Vec<TurnItem>>>,
     cancels: RwLock<HashMap<String, Arc<std::sync::atomic::AtomicBool>>>,
+    config: RwLock<GatewayConfig>,
+    cooldowns: Arc<RwLock<CooldownTracker>>,
+    usage: Arc<RwLock<UsageLedger>>,
+    privacy_salt: u64,
     http: reqwest::Client,
     stream_http: reqwest::Client,
 }
@@ -99,6 +116,20 @@ struct ModelsFetchRequest {
     full_url: bool,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PrivacyTestRequest {
+    text: String,
+    #[serde(default)]
+    config: Option<PrivacyConfig>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UsageHydrateRequest {
+    records: Vec<UsageCallRecord>,
+}
+
 fn build_clients() -> (reqwest::Client, reqwest::Client) {
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(45))
@@ -111,6 +142,12 @@ fn build_clients() -> (reqwest::Client, reqwest::Client) {
     (http, stream_http)
 }
 
+fn fresh_salt() -> u64 {
+    let bytes = uuid::Uuid::new_v4();
+    let raw = bytes.as_bytes();
+    u64::from_le_bytes([raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7]])
+}
+
 impl AgentCore {
     pub fn from_providers(set: ProviderSet) -> Self {
         let (http, stream_http) = build_clients();
@@ -119,6 +156,10 @@ impl AgentCore {
                 providers: RwLock::new(set),
                 sessions: RwLock::new(HashMap::new()),
                 cancels: RwLock::new(HashMap::new()),
+                config: RwLock::new(GatewayConfig::default()),
+                cooldowns: Arc::new(RwLock::new(CooldownTracker::default())),
+                usage: Arc::new(RwLock::new(UsageLedger::default())),
+                privacy_salt: fresh_salt(),
                 http,
                 stream_http,
             }),
@@ -126,16 +167,7 @@ impl AgentCore {
     }
 
     pub fn from_env() -> Self {
-        let (http, stream_http) = build_clients();
-        Self {
-            inner: Arc::new(Inner {
-                providers: RwLock::new(ProviderSet::from_env()),
-                sessions: RwLock::new(HashMap::new()),
-                cancels: RwLock::new(HashMap::new()),
-                http,
-                stream_http,
-            }),
-        }
+        Self::from_providers(ProviderSet::from_env())
     }
 
     pub fn router(self) -> Router {
@@ -149,8 +181,13 @@ impl AgentCore {
             .route("/v1/providers/remove", post(remove_provider))
             .route("/v1/providers/probe", post(probe_provider))
             .route("/v1/providers/models", post(fetch_models_handler))
+            .route("/v1/config", get(get_config).post(update_config))
+            .route("/v1/privacy/test", post(test_privacy))
+            .route("/v1/usage", get(get_usage))
+            .route("/v1/usage/reset", post(reset_usage))
+            .route("/v1/usage/hydrate", post(hydrate_usage))
             .route("/v1/ccswitch", get(ccswitch_handler))
-            .layer(DefaultBodyLimit::max(512 * 1024));
+            .layer(DefaultBodyLimit::max(2 * 1024 * 1024));
 
         let streaming = Router::new()
             .route("/v1/chat/stream", post(chat_stream_handler))
@@ -247,22 +284,48 @@ async fn chat_stream_handler(
     if !valid_session(&request.session_id) {
         return Err(ApiError("session id must be 1–64 letters, numbers, - or _".into()));
     }
-    let provider = {
+    let config = core.inner.config.read().await.clone();
+    let (candidates, known_secrets) = {
         let set = core.inner.providers.read().await;
-        if let Some(id) = request.provider_id.as_deref().filter(|id| !id.trim().is_empty()) {
-            set.get(id).cloned().ok_or_else(|| ApiError(format!("unknown provider {id}")))?
-        } else {
-            set.active().cloned().ok_or_else(|| ApiError("no active provider".into()))?
+        let cd = core.inner.cooldowns.read().await;
+        let candidates = router::resolve_candidates(&set, request.provider_id.as_deref(), &config, &cd);
+        let mut secrets = Vec::new();
+        for p in &set.items {
+            for s in p.effective_secrets() {
+                if s.len() >= 8 {
+                    secrets.push(s);
+                }
+            }
         }
+        (candidates, secrets)
     };
+    if candidates.is_empty() {
+        return Err(ApiError("no active provider".into()));
+    }
     let cancel = turn::new_cancel();
     let session_id = request.session_id.clone();
     core.inner.cancels.write().await.insert(session_id.clone(), Arc::clone(&cancel));
     let (tx, rx) = mpsc::channel(64);
     let http = core.inner.stream_http.clone();
+    let cooldowns = Arc::clone(&core.inner.cooldowns);
+    let usage = Arc::clone(&core.inner.usage);
+    let salt = core.inner.privacy_salt;
     let core_cleanup = core.clone();
     tokio::spawn(async move {
-        stream::run_stream_step(http, provider, request, cancel, ccswitch::default_db(), tx).await;
+        stream::run_routed_stream_step(
+            http,
+            candidates,
+            request,
+            cancel,
+            ccswitch::default_db(),
+            config,
+            known_secrets,
+            salt,
+            cooldowns,
+            usage,
+            tx,
+        )
+        .await;
         core_cleanup.inner.cancels.write().await.remove(&session_id);
     });
     Ok(Sse::new(SseChannelStream::new(rx))
@@ -335,6 +398,74 @@ async fn fetch_models_handler(State(core): State<AgentCore>, Json(req): Json<Mod
         .await
         .map_err(ApiError)?;
     Ok(Json(json!({ "models": models })))
+}
+
+async fn get_config(State(core): State<AgentCore>) -> Json<GatewayConfigView> {
+    let cfg = core.inner.config.read().await;
+    let cd = core.inner.cooldowns.read().await;
+    Json(GatewayConfigView {
+        auto_fallback: cfg.auto_fallback,
+        fallback_order: cfg.fallback_order.clone(),
+        cooldown_secs: cfg.cooldown_secs,
+        default_permission_mode: cfg.default_permission_mode.clone(),
+        auto_compact_tokens: cfg.auto_compact_tokens,
+        privacy: cfg.privacy.view(),
+        cooldowns: cd.active_list(),
+    })
+}
+
+async fn update_config(State(core): State<AgentCore>, Json(mut next): Json<GatewayConfig>) -> Json<GatewayConfigView> {
+    next.cooldown_secs = next.cooldown_secs.min(3600);
+    next.auto_compact_tokens = next.auto_compact_tokens.clamp(4_000, 500_000);
+    if !matches!(next.default_permission_mode.as_str(), "auto" | "ask" | "plan") {
+        next.default_permission_mode = "auto".into();
+    }
+    let mut guard = core.inner.config.write().await;
+    if next.privacy.custom_secrets.is_empty() && !guard.privacy.custom_secrets.is_empty() {
+        next.privacy.custom_secrets = guard.privacy.custom_secrets.clone();
+    }
+    *guard = next;
+    let cd = core.inner.cooldowns.read().await;
+    Json(GatewayConfigView {
+        auto_fallback: guard.auto_fallback,
+        fallback_order: guard.fallback_order.clone(),
+        cooldown_secs: guard.cooldown_secs,
+        default_permission_mode: guard.default_permission_mode.clone(),
+        auto_compact_tokens: guard.auto_compact_tokens,
+        privacy: guard.privacy.view(),
+        cooldowns: cd.active_list(),
+    })
+}
+
+async fn test_privacy(State(core): State<AgentCore>, Json(req): Json<PrivacyTestRequest>) -> Json<Value> {
+    let cfg = match req.config {
+        Some(c) => c,
+        None => core.inner.config.read().await.privacy.clone(),
+    };
+    let out = privacy::mask_text(&req.text, &cfg, &[], core.inner.privacy_salt);
+    Json(json!({
+        "maskedText": out.text,
+        "hits": out.hits,
+        "blockedKinds": out.blocked_kinds,
+    }))
+}
+
+async fn get_usage(State(core): State<AgentCore>) -> Json<Value> {
+    let ledger = core.inner.usage.read().await;
+    Json(json!({
+        "summary": ledger.summary(),
+        "records": ledger.all_records(),
+    }))
+}
+
+async fn reset_usage(State(core): State<AgentCore>) -> Json<Value> {
+    core.inner.usage.write().await.clear();
+    Json(json!({ "ok": true }))
+}
+
+async fn hydrate_usage(State(core): State<AgentCore>, Json(req): Json<UsageHydrateRequest>) -> Json<Value> {
+    core.inner.usage.write().await.hydrate(req.records);
+    Json(json!({ "ok": true }))
 }
 
 async fn ccswitch_handler() -> Json<CcSwitchSnapshot> {
@@ -515,6 +646,96 @@ mod session_tests {
         let later = bodies[2].to_string();
         assert!(later.contains("先做咖啡页") && later.contains("把标题改成暖季菜单"), "{later}");
         assert!(later.contains("toolu_hist_1"));
+    }
+
+    #[tokio::test]
+    async fn routed_stream_falls_back_across_providers_masks_secrets_and_records_usage() {
+        // Primary fails with 429; secondary echoes the user prompt back (so we verify privacy mask + restore!)
+        let upstream_seen = Arc::new(Mutex::new(String::new()));
+        let seen_clone = upstream_seen.clone();
+
+        let primary_app = Router::new().route(
+            "/v1/chat/completions",
+            post(|| async { (axum::http::StatusCode::TOO_MANY_REQUESTS, r#"{"error":{"message":"rate limit"}}"#) }),
+        );
+        let backup_app = Router::new().route(
+            "/v1/chat/completions",
+            post(move |Json(body): Json<Value>| {
+                let seen_clone = seen_clone.clone();
+                async move {
+                    let user_text = body.pointer("/messages/1/content").and_then(Value::as_str).unwrap_or("").to_string();
+                    *seen_clone.lock().unwrap() = user_text.clone();
+                    let sse = format!(
+                        "data: {{\"choices\":[{{\"delta\":{{\"content\":\"Echo: {}\"}}}}]}}\n\ndata: {{\"usage\":{{\"prompt_tokens\":60,\"completion_tokens\":20,\"total_tokens\":80}}}}\n\ndata: [DONE]\n\n",
+                        user_text.replace('"', "\\\"")
+                    );
+                    (axum::http::StatusCode::OK, [(axum::http::header::CONTENT_TYPE, "text/event-stream")], sse)
+                }
+            }),
+        );
+
+        let l1 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let a1 = l1.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(l1, primary_app).await.unwrap() });
+        let l2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let a2 = l2.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(l2, backup_app).await.unwrap() });
+
+        let core = AgentCore::from_providers(ProviderSet {
+            items: vec![
+                Provider { id: "p1".into(), name: "Primary".into(), kind: ProviderKind::Api, base_url: format!("http://{a1}/v1"), secret: "k1".into(), model: "gpt-4.1".into(), wire: Wire::OpenaiChat, ..Provider::default() },
+                Provider { id: "p2".into(), name: "Backup".into(), kind: ProviderKind::TokenPlan, base_url: format!("http://{a2}/v1"), secret: "k2".into(), model: "glm-5.3".into(), wire: Wire::OpenaiChat, coding_plan: true, ..Provider::default() },
+            ],
+            active: "p1".into(),
+        });
+        {
+            let mut cfg = core.inner.config.write().await;
+            cfg.auto_fallback = true;
+            cfg.fallback_order = vec!["p2".into()];
+            // Force privacy active even on loopback test server
+            cfg.privacy.skip_localhost = false;
+        }
+
+        let agent_l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let agent_addr = agent_l.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(agent_l, core.router()).await.unwrap() });
+
+        let raw_secret = "sk-ant-api03-supersecretvalue987654321";
+        let resp = reqwest::Client::new()
+            .post(format!("http://{agent_addr}/v1/chat/stream"))
+            .json(&json!({
+                "sessionId": "fb-1",
+                "system": "sys",
+                "messages": [{ "role": "user", "content": format!("check {raw_secret}") }],
+                "tools": []
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert!(resp.status().is_success());
+        let body = resp.text().await.unwrap();
+        // Upstream must NEVER see raw secret!
+        let sent_upstream = upstream_seen.lock().unwrap().clone();
+        assert!(!sent_upstream.contains(raw_secret), "upstream saw plaintext secret: {sent_upstream}");
+        assert!(sent_upstream.contains("{{API_KEY_"), "upstream did not receive placeholder: {sent_upstream}");
+        // Client stream MUST have restored original value AND reported fallback_from Primary!
+        assert!(body.contains(raw_secret), "client stream did not restore secret: {body}");
+        assert!(body.contains("\"fallback_from\":\"Primary\""), "{body}");
+        assert!(body.contains("\"redacted_count\":1"), "{body}");
+
+        // Usage ledger must have recorded both primary failure and backup success
+        let usage: Value = reqwest::Client::new()
+            .get(format!("http://{agent_addr}/v1/usage"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(usage.pointer("/summary/totalCalls").and_then(Value::as_u64), Some(2));
+        assert_eq!(usage.pointer("/summary/okCalls").and_then(Value::as_u64), Some(1));
+        assert_eq!(usage.pointer("/summary/codingPlanCalls").and_then(Value::as_u64), Some(1));
+        assert_eq!(usage.pointer("/summary/redactedTotal").and_then(Value::as_u64), Some(2));
     }
 
     #[test]

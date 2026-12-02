@@ -1,4 +1,22 @@
+/**
+ * Local-First Multi-Section AI Settings Workbench for Futureox Design.
+ *
+ * Layout and multi-section architecture distilled from Cookieboty/nomi-ai
+ * (`SettingsView`, `UsagePanel`, `PrivacyModeSettings`, `ExtensionsPanel`,
+ * `MemoryPanel`, `KnowledgePanel`, MIT License, Copyright (c) 2026 Cookieboty
+ * and contributors). Defaults to the `models` tab so all saved-connection and
+ * provider-availability flows remain immediately accessible.
+ */
 import { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  BarChart3,
+  BookOpen,
+  Brain,
+  Cpu,
+  Plug,
+  Shield,
+  Sparkles,
+} from 'lucide-react'
 import { agentAvailability, AGENT_CONNECTION_CHANGED } from './agent-availability'
 import { desktopBridge, type DesktopResult } from '../desktop'
 import {
@@ -11,8 +29,27 @@ import {
   type ProviderPreset,
   type ProviderWire,
 } from './provider-presets'
+import {
+  KnowledgeSection,
+  McpExtensionsSection,
+  MemorySection,
+  RoutingPrivacySection,
+  SkillsSection,
+  UsageSection,
+  type ExternalMcpServerView,
+  type SkillView,
+} from './SettingsSections'
 import './design-agent.css'
 import { useProfessionalDialogText } from '../professional-dialog-messages'
+
+export type AgentSettingsSectionId =
+  | 'models'
+  | 'routing'
+  | 'usage'
+  | 'mcp'
+  | 'skills'
+  | 'memory'
+  | 'knowledge'
 
 function refused(result: Exclude<DesktopResult, { status: 'ok' }>) {
   return result.status === 'cancelled' ? '已取消' : result.message
@@ -39,37 +76,16 @@ type CcSwitch = {
   providers?: Array<{ id: string; name: string; app_type: string; current: boolean; kind?: string; model?: string; has_secret?: boolean }>
 }
 
-type ExternalMcpServerView = {
-  name: string
-  transport: 'stdio' | 'http'
-  url?: string
-  command?: string
-  args?: string[]
-  enabled: boolean
-  trustLevel: 'ask' | 'read-auto' | 'auto'
-  connected: boolean
-  status: string
-  error?: string
-  tools: Array<{ name: string; description: string; danger: 'safe' | 'dangerous' }>
-}
-
-type SkillView = {
-  name: string
-  title: string
-  description: string
-  builtin: boolean
-  enabled: boolean
-}
-
 const builtinIds = new Set(['local', 'grok', 'api', 'token-plan', 'ccswitch'])
 
 function canDelete(provider: ProviderView) {
   return !builtinIds.has(provider.id)
 }
 
-export function AgentSettings() {
+export function AgentSettings({ initialSection = 'models' }: { initialSection?: AgentSettingsSectionId } = {}) {
   const { locale, tr } = useProfessionalDialogText()
   const desktop = desktopBridge()
+  const [section, setSection] = useState<AgentSettingsSectionId>(initialSection)
   const [presetFilter, setPresetFilter] = useState<'all' | 'coding_plan' | 'vendor' | 'platform'>('all')
   const [presetQuery, setPresetQuery] = useState('')
   const [selectedPresetId, setSelectedPresetId] = useState('custom')
@@ -86,14 +102,15 @@ export function AgentSettings() {
   const [providers, setProviders] = useState<ProviderView[]>([])
   const [ccswitch, setCcswitch] = useState<CcSwitch | null>(null)
   const [mcpServers, setMcpServers] = useState<ExternalMcpServerView[]>([])
-  const [mcpJsonText, setMcpJsonText] = useState('')
-  const [mcpName, setMcpName] = useState('')
-  const [mcpUrl, setMcpUrl] = useState('')
   const [skills, setSkills] = useState<SkillView[]>([])
   const [message, setMessage] = useState('')
   const [tone, setTone] = useState<'status' | 'local' | 'configured' | 'error' | 'pending'>('status')
   const [pending, setPending] = useState('')
   const pendingRef = useRef('')
+
+  useEffect(() => {
+    setSection(initialSection)
+  }, [initialSection])
 
   const visiblePresets = useMemo(
     () => searchProviderPresets(presetQuery, presetFilter, PROVIDER_PRESETS),
@@ -106,6 +123,11 @@ export function AgentSettings() {
     const merged = new Set<string>([...fetchedModels, ...(selectedPreset?.models || [])])
     return [...merged]
   }, [fetchedModels, selectedPreset])
+
+  const notify = (nextTone: 'status' | 'error', text: string) => {
+    setTone(nextTone)
+    setMessage(text)
+  }
 
   const refresh = async (announce = false) => {
     if (!desktop?.designAgent) {
@@ -122,7 +144,7 @@ export function AgentSettings() {
     setCcswitch(status.ccswitch || null)
     if (desktop.externalMcp) {
       const mcpRes = await desktop.externalMcp.list().catch(() => null)
-      if (mcpRes?.status === 'ok') setMcpServers(mcpRes.servers || [])
+      if (mcpRes?.status === 'ok') setMcpServers((mcpRes.servers || []) as ExternalMcpServerView[])
     }
     if (desktop.designSkills) {
       const skillRes = await desktop.designSkills.list().catch(() => null)
@@ -288,317 +310,301 @@ export function AgentSettings() {
     } finally { pendingRef.current = ''; setPending('') }
   }
 
-  const importMcpJson = async () => {
-    if (!desktop?.externalMcp || !mcpJsonText.trim()) return
-    const res = await desktop.externalMcp.importJson({ json: mcpJsonText })
-    if (res.status !== 'ok') { setTone('error'); setMessage(refused(res)); return }
-    setMcpJsonText('')
-    setTone('status')
-    setMessage(`已导入 ${res.count} 个外部 MCP 服务器：${res.imported.join('、')}`)
-    await refresh()
-  }
-
-  const addQuickHttpMcp = async () => {
-    if (!desktop?.externalMcp || !mcpName.trim() || !mcpUrl.trim()) return
-    const res = await desktop.externalMcp.upsert({ name: mcpName.trim(), transport: 'http', url: mcpUrl.trim(), trustLevel: 'read-auto' })
-    if (res.status !== 'ok') { setTone('error'); setMessage(refused(res)); return }
-    setMcpName('')
-    setMcpUrl('')
-    await refresh()
-  }
-
-  const toggleMcpConnect = async (srv: ExternalMcpServerView) => {
-    if (!desktop?.externalMcp) return
-    const res = srv.connected
-      ? await desktop.externalMcp.disconnect({ name: srv.name })
-      : await desktop.externalMcp.connect({ name: srv.name })
-    if (res.status !== 'ok') { setTone('error'); setMessage(refused(res)); return }
-    await refresh()
-  }
-
-  const removeMcp = async (srv: ExternalMcpServerView) => {
-    if (!desktop?.externalMcp) return
-    await desktop.externalMcp.remove({ name: srv.name })
-    await refresh()
-  }
-
-  const toggleSkill = async (skill: SkillView) => {
-    if (!desktop?.designSkills) return
-    await desktop.designSkills.toggle({ name: skill.name, enabled: !skill.enabled })
-    await refresh()
-  }
-
   const codingPlanCount = PROVIDER_PRESETS.filter(p => p.codingPlan).length
 
+  const navGroups: ReadonlyArray<{
+    group: string
+    items: ReadonlyArray<{
+      id: AgentSettingsSectionId
+      label: string
+      icon: typeof Cpu
+      badge?: string
+    }>
+  }> = [
+    {
+      group: '模型与网关',
+      items: [
+        { id: 'models', label: '模型与套餐', icon: Cpu, badge: providers.length ? String(providers.length) : undefined },
+        { id: 'routing', label: '路由与隐私', icon: Shield },
+        { id: 'usage', label: '用量统计', icon: BarChart3 },
+      ],
+    },
+    {
+      group: '能力扩展',
+      items: [
+        { id: 'mcp', label: 'MCP 服务器', icon: Plug, badge: mcpServers.length ? `${mcpServers.filter(s => s.connected).length}/${mcpServers.length}` : undefined },
+        { id: 'skills', label: '设计技能', icon: Sparkles, badge: skills.length ? String(skills.filter(s => s.enabled).length) : undefined },
+      ],
+    },
+    {
+      group: '本地知识',
+      items: [
+        { id: 'memory', label: '设计记忆', icon: Brain },
+        { id: 'knowledge', label: '规范知识库', icon: BookOpen },
+      ],
+    },
+  ]
+
   return (
-    <div className="agent-settings">
-      {message && <p role={tone === 'error' ? 'alert' : 'status'} data-agent-mode={tone}>{tr(message)}</p>}
-
-      {!!providers.length && (
-        <div className="settings-card">
-          <h3>{tr('已保存的连接')}</h3>
-          <ul className="agent-saved-list" aria-label={tr('已保存的连接')}>
-            {providers.map(provider => (
-              <li
-                key={provider.id}
-                className={provider.active ? 'is-active' : undefined}
-                onClick={() => { if (!provider.active && !pending) void activateSaved(provider) }}
-              >
-                <span className="agent-saved-summary">
-                  {provider.active ? tr('使用中 · ') : ''}
-                  {provider.name} · {provider.kind} · {provider.model}
-                  {provider.coding_plan ? ' · Coding Plan' : ''}
-                  {provider.key_count && provider.key_count > 1 ? ` · ${provider.key_count} Keys` : ''}
-                  {provider.has_secret ? tr(' · 已保存密钥') : ''}
-                </span>
-                <span className="agent-saved-actions">
-                  <button
-                    type="button"
-                    className="agent-connection-action"
-                    disabled={provider.active || pending !== ''}
-                    aria-label={tr(provider.active ? `使用中：${provider.name}` : `用这条连接：${provider.name}`)}
-                    onClick={event => { event.stopPropagation(); void activateSaved(provider) }}
-                  >
-                    {tr(provider.active ? '使用中' : '用这条连接')}
-                  </button>
-                  {canDelete(provider) && (
-                    <button
-                      type="button"
-                      className="agent-connection-action danger"
-                      disabled={pending !== ''}
-                      aria-label={tr(`删除连接：${provider.name}`)}
-                      onClick={event => { event.stopPropagation(); void removeSaved(provider) }}
-                    >
-                      {tr('删除')}
-                    </button>
-                  )}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      <div className="settings-card">
-        <h3>{tr('模型连接')}（支持 {PROVIDER_PRESETS.length - 1} 种官方预设与 {codingPlanCount} 种 Coding Plan 套餐）</h3>
-
-        <div className="nomi-preset-toolbar">
-          <div className="nomi-preset-tabs" role="tablist" aria-label="预设分类">
-            <button type="button" className={`nomi-preset-tab${presetFilter === 'all' ? ' is-active' : ''}`} onClick={() => setPresetFilter('all')}>
-              全部 ({PROVIDER_PRESETS.length})
-            </button>
-            <button type="button" className={`nomi-preset-tab${presetFilter === 'coding_plan' ? ' is-active' : ''}`} onClick={() => setPresetFilter('coding_plan')}>
-              Coding Plan 套餐 ({codingPlanCount})
-            </button>
-            <button type="button" className={`nomi-preset-tab${presetFilter === 'vendor' ? ' is-active' : ''}`} onClick={() => setPresetFilter('vendor')}>
-              模型厂商
-            </button>
-            <button type="button" className={`nomi-preset-tab${presetFilter === 'platform' ? ' is-active' : ''}`} onClick={() => setPresetFilter('platform')}>
-              聚合 / 本地
-            </button>
-          </div>
-          <input
-            type="search"
-            className="nomi-preset-search"
-            aria-label="搜索供应商预设"
-            placeholder="搜索 GLM / 百炼 / DeepSeek / Kimi / Ollama…"
-            value={presetQuery}
-            onChange={event => setPresetQuery(event.target.value)}
-          />
-        </div>
-
-        <div className="nomi-preset-grid" aria-label="供应商与套餐预设">
-          {visiblePresets.map(preset => (
-            <button
-              key={preset.id}
-              type="button"
-              data-preset-id={preset.id}
-              className={`nomi-preset-card${selectedPresetId === preset.id ? ' is-selected' : ''}`}
-              onClick={() => applyPreset(preset)}
-            >
-              <span className="nomi-preset-head">
-                <span>{locale === 'en' ? preset.nameEn : preset.name}</span>
-                {preset.codingPlan ? (
-                  <span className="nomi-preset-badge">套餐</span>
-                ) : !preset.requiresApiKey && preset.id !== 'custom' ? (
-                  <span className="nomi-preset-badge">本地</span>
-                ) : null}
-              </span>
-              {preset.hint && <span className="nomi-preset-hint">{locale === 'en' ? (preset.hintEn || preset.hint) : preset.hint}</span>}
-            </button>
-          ))}
-        </div>
-
-        <div className="agent-settings-grid">
-          <label>{tr('类型')}
-            <select aria-label={tr('连接类型')} value={kind} onChange={event => setKind(event.target.value as typeof kind)}>
-              <option value="api">API</option>
-              <option value="token_plan">Token plan / Coding Plan</option>
-              <option value="ccswitch">CC Switch</option>
-            </select>
-          </label>
-          <label>{tr('名称')}
-            <input aria-label={tr('连接名称')} value={name} onChange={event => setName(event.target.value)} />
-          </label>
-          <label>{tr('上游协议')}
-            <select aria-label={tr('上游协议')} value={wire} onChange={event => setWire(event.target.value as ProviderWire)}>
-              {PROTOCOL_OPTIONS.map(opt => (
-                <option key={opt.value} value={opt.value}>{opt.label}</option>
-              ))}
-            </select>
-          </label>
-          <label>{tr('模型')}
-            <input aria-label={tr('模型名')} placeholder="如 glm-5.3 / deepseek-v4-pro / claude-sonnet-4-5" value={model} onChange={event => setModel(event.target.value)} />
-          </label>
-          <label className="is-wide">{tr('地址')}
-            <input aria-label={tr('接口地址')} placeholder={kind === 'ccswitch' ? 'http://127.0.0.1:15721/v1' : 'https://…/v1'} value={baseUrl} onChange={event => setBaseUrl(event.target.value)} />
-          </label>
-          <label className="is-wide">
-            {kind === 'token_plan' ? 'Plan token / Coding Plan Key' : 'API key'}
-            <input aria-label={tr('密钥')} type="password" autoComplete="off" value={secret} onChange={event => setSecret(event.target.value)} />
-          </label>
-        </div>
-
-        {candidateModels.length > 0 && (
-          <div className="nomi-model-chips" aria-label="推荐与已拉取模型">
-            {candidateModels.slice(0, 16).map(m => {
-              const meta = findModelMeta(selectedPresetId, m)
-              const tags = [
-                meta?.ctx ? formatTokenCount(meta.ctx) : '',
-                meta?.vision ? '视觉' : '',
-                meta?.reasoning ? '思考' : '',
-              ].filter(Boolean).join('·')
+    <div className="agent-settings nomi-settings-shell">
+      <nav className="nomi-settings-nav" aria-label="AI 助手设置导航">
+        {navGroups.map(grp => (
+          <div key={grp.group} className="nomi-nav-group">
+            <div className="nomi-nav-group-label">{grp.group}</div>
+            {grp.items.map(item => {
+              const Icon = item.icon
+              const active = section === item.id
               return (
                 <button
-                  key={m}
+                  key={item.id}
                   type="button"
-                  className={`nomi-model-chip${model === m ? ' is-active' : ''}`}
-                  onClick={() => setModel(m)}
+                  data-settings-section={item.id}
+                  aria-current={active ? 'page' : undefined}
+                  className={`nomi-nav-item${active ? ' is-active' : ''}`}
+                  onClick={() => setSection(item.id)}
                 >
-                  {m}{tags ? ` (${tags})` : ''}
+                  <Icon size={14} className="nomi-nav-icon" />
+                  <span className="nomi-nav-label">{item.label}</span>
+                  {item.badge && <span className="nomi-nav-badge">{item.badge}</span>}
                 </button>
               )
             })}
           </div>
+        ))}
+      </nav>
+
+      <div className="nomi-settings-content">
+        {message && <p role={tone === 'error' ? 'alert' : 'status'} data-agent-mode={tone} className="nomi-settings-banner">{tr(message)}</p>}
+
+        {section === 'models' && (
+          <div className="nomi-sec-stack">
+            {!!providers.length && (
+              <div className="settings-card">
+                <h3>{tr('已保存的连接')}</h3>
+                <ul className="agent-saved-list" aria-label={tr('已保存的连接')}>
+                  {providers.map(provider => (
+                    <li
+                      key={provider.id}
+                      className={provider.active ? 'is-active' : undefined}
+                      onClick={() => { if (!provider.active && !pending) void activateSaved(provider) }}
+                    >
+                      <span className="agent-saved-summary">
+                        {provider.active ? tr('使用中 · ') : ''}
+                        {provider.name} · {provider.kind} · {provider.model}
+                        {provider.coding_plan ? ' · Coding Plan' : ''}
+                        {provider.key_count && provider.key_count > 1 ? ` · ${provider.key_count} Keys` : ''}
+                        {provider.has_secret ? tr(' · 已保存密钥') : ''}
+                      </span>
+                      <span className="agent-saved-actions">
+                        <button
+                          type="button"
+                          className="agent-connection-action"
+                          disabled={provider.active || pending !== ''}
+                          aria-label={tr(provider.active ? `使用中：${provider.name}` : `用这条连接：${provider.name}`)}
+                          onClick={event => { event.stopPropagation(); void activateSaved(provider) }}
+                        >
+                          {tr(provider.active ? '使用中' : '用这条连接')}
+                        </button>
+                        {canDelete(provider) && (
+                          <button
+                            type="button"
+                            className="agent-connection-action danger"
+                            disabled={pending !== ''}
+                            aria-label={tr(`删除连接：${provider.name}`)}
+                            onClick={event => { event.stopPropagation(); void removeSaved(provider) }}
+                          >
+                            {tr('删除')}
+                          </button>
+                        )}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            <div className="settings-card">
+              <h3>{tr('模型连接')}（支持 {PROVIDER_PRESETS.length - 1} 种官方预设与 {codingPlanCount} 种 Coding Plan 套餐）</h3>
+
+              <div className="nomi-preset-toolbar">
+                <div className="nomi-preset-tabs" role="tablist" aria-label="预设分类">
+                  <button type="button" className={`nomi-preset-tab${presetFilter === 'all' ? ' is-active' : ''}`} onClick={() => setPresetFilter('all')}>
+                    全部 ({PROVIDER_PRESETS.length})
+                  </button>
+                  <button type="button" className={`nomi-preset-tab${presetFilter === 'coding_plan' ? ' is-active' : ''}`} onClick={() => setPresetFilter('coding_plan')}>
+                    Coding Plan 套餐 ({codingPlanCount})
+                  </button>
+                  <button type="button" className={`nomi-preset-tab${presetFilter === 'vendor' ? ' is-active' : ''}`} onClick={() => setPresetFilter('vendor')}>
+                    模型厂商
+                  </button>
+                  <button type="button" className={`nomi-preset-tab${presetFilter === 'platform' ? ' is-active' : ''}`} onClick={() => setPresetFilter('platform')}>
+                    聚合 / 本地
+                  </button>
+                </div>
+                <input
+                  type="search"
+                  className="nomi-preset-search"
+                  aria-label="搜索供应商预设"
+                  placeholder="搜索 GLM / 百炼 / DeepSeek / Kimi / Ollama…"
+                  value={presetQuery}
+                  onChange={event => setPresetQuery(event.target.value)}
+                />
+              </div>
+
+              <div className="nomi-preset-grid" aria-label="供应商与套餐预设">
+                {visiblePresets.map(preset => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    data-preset-id={preset.id}
+                    className={`nomi-preset-card${selectedPresetId === preset.id ? ' is-selected' : ''}`}
+                    onClick={() => applyPreset(preset)}
+                  >
+                    <span className="nomi-preset-head">
+                      <span>{locale === 'en' ? preset.nameEn : preset.name}</span>
+                      {preset.codingPlan ? (
+                        <span className="nomi-preset-badge">套餐</span>
+                      ) : !preset.requiresApiKey && preset.id !== 'custom' ? (
+                        <span className="nomi-preset-badge">本地</span>
+                      ) : null}
+                    </span>
+                    {preset.hint && <span className="nomi-preset-hint">{locale === 'en' ? (preset.hintEn || preset.hint) : preset.hint}</span>}
+                  </button>
+                ))}
+              </div>
+
+              <div className="agent-settings-grid">
+                <label>{tr('类型')}
+                  <select aria-label={tr('连接类型')} value={kind} onChange={event => setKind(event.target.value as typeof kind)}>
+                    <option value="api">API</option>
+                    <option value="token_plan">Token plan / Coding Plan</option>
+                    <option value="ccswitch">CC Switch</option>
+                  </select>
+                </label>
+                <label>{tr('名称')}
+                  <input aria-label={tr('连接名称')} value={name} onChange={event => setName(event.target.value)} />
+                </label>
+                <label>{tr('上游协议')}
+                  <select aria-label={tr('上游协议')} value={wire} onChange={event => setWire(event.target.value as ProviderWire)}>
+                    {PROTOCOL_OPTIONS.map(opt => (
+                      <option key={opt.value} value={opt.value}>{opt.label}</option>
+                    ))}
+                  </select>
+                </label>
+                <label>{tr('模型')}
+                  <input aria-label={tr('模型名')} placeholder="如 glm-5.3 / deepseek-v4-pro / claude-sonnet-4-5" value={model} onChange={event => setModel(event.target.value)} />
+                </label>
+                <label className="is-wide">{tr('地址')}
+                  <input aria-label={tr('接口地址')} placeholder={kind === 'ccswitch' ? 'http://127.0.0.1:15721/v1' : 'https://…/v1'} value={baseUrl} onChange={event => setBaseUrl(event.target.value)} />
+                </label>
+                <label className="is-wide">
+                  {kind === 'token_plan' ? 'Plan token / Coding Plan Key' : 'API key'}
+                  <input aria-label={tr('密钥')} type="password" autoComplete="off" value={secret} onChange={event => setSecret(event.target.value)} />
+                </label>
+              </div>
+
+              {candidateModels.length > 0 && (
+                <div className="nomi-model-chips" aria-label="推荐与已拉取模型">
+                  {candidateModels.slice(0, 16).map(m => {
+                    const meta = findModelMeta(selectedPresetId, m)
+                    const tags = [
+                      meta?.ctx ? formatTokenCount(meta.ctx) : '',
+                      meta?.vision ? '视觉' : '',
+                      meta?.reasoning ? '思考' : '',
+                    ].filter(Boolean).join('·')
+                    return (
+                      <button
+                        key={m}
+                        type="button"
+                        className={`nomi-model-chip${model === m ? ' is-active' : ''}`}
+                        onClick={() => setModel(m)}
+                      >
+                        {m}{tags ? ` (${tags})` : ''}
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+
+              <details className="dialog-details" style={{ marginTop: 8 }}>
+                <summary>高级选项（多 Key 自动轮询 / 完整 URL）</summary>
+                <div className="dialog-details-body" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <label className="nomi-inline-check">
+                    <input type="checkbox" checked={fullUrl} onChange={event => setFullUrl(event.target.checked)} />
+                    <span>完整 URL 模式（原样发送接口地址，不再自动拼接 /chat/completions 或 /v1/messages）</span>
+                  </label>
+                  <label>
+                    备用 API Key 池（每行一个，遇到 401/402/403/429 在首字前自动静默切换）
+                    <textarea
+                      aria-label="备用密钥池"
+                      placeholder="可选：每行填一个备用 Key"
+                      value={extraSecrets}
+                      onChange={event => setExtraSecrets(event.target.value)}
+                    />
+                  </label>
+                </div>
+              </details>
+
+              <div className="design-ai-actions">
+                <button type="button" className="primary" disabled={pending !== ''} onClick={() => void save()}>{tr('保存并使用')}</button>
+                {desktop?.designAgent?.probe && (
+                  <button type="button" disabled={pending !== '' || !baseUrl.trim()} onClick={() => void probeCurrent()}>探测协议</button>
+                )}
+                {desktop?.designAgent?.models && (
+                  <button type="button" disabled={pending !== '' || !baseUrl.trim()} onClick={() => void fetchModelsNow()}>拉取模型</button>
+                )}
+                <button type="button" disabled={pending !== ''} onClick={() => void useLocal()}>{tr('改用本机模式')}</button>
+              </div>
+
+              {probeDetail && <p role="status" className="settings-help">{probeDetail}</p>}
+              <p className="settings-help">{tr('支持 OpenAI Chat / Responses、Anthropic Messages、Google Gemini 四种协议与全部主流 Coding Plan 套餐；密钥仅存于本机桌面端，支持多 Key 自动故障转移。')}</p>
+            </div>
+
+            {ccswitch && (
+              <details className="dialog-details" open={!!ccswitch.providers?.length}>
+                <summary>CC Switch ({ccswitch.providers?.length ?? 0})</summary>
+                <div className="dialog-details-body">
+                  <p role="status">{locale === 'en' ? `CC Switch database ${ccswitch.present ? 'found' : 'not found'}.` : `CC Switch 数据库${ccswitch.present ? '已找到' : '未找到'}。`} {ccswitch.detail || ''}</p>
+                  {!!ccswitch.providers?.length && (
+                    <ul aria-label={tr('CC Switch 供应商')}>
+                      {ccswitch.providers.map(provider => (
+                        <li key={`${provider.app_type}:${provider.id}`} className={provider.current ? 'is-active' : undefined}>
+                          <span>{provider.current ? tr('当前 · ') : ''}{provider.name} · {provider.kind || provider.app_type} · {provider.model || tr('未写模型')}{provider.has_secret ? tr(' · 已有密钥') : tr(' · 缺少可执行地址或密钥')}</span>
+                          <button type="button" className="agent-connection-action" onClick={() => void useSwitch(provider)}>{tr('用这条连接')}</button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </details>
+            )}
+          </div>
         )}
 
-        <details className="dialog-details" style={{ marginTop: 8 }}>
-          <summary>高级选项（多 Key 自动轮询 / 完整 URL）</summary>
-          <div className="dialog-details-body" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <label className="nomi-inline-check">
-              <input type="checkbox" checked={fullUrl} onChange={event => setFullUrl(event.target.checked)} />
-              <span>完整 URL 模式（原样发送接口地址，不再自动拼接 /chat/completions 或 /v1/messages）</span>
-            </label>
-            <label>
-              备用 API Key 池（每行一个，遇到 401/402/403/429 在首字前自动静默切换）
-              <textarea
-                aria-label="备用密钥池"
-                placeholder="可选：每行填一个备用 Key"
-                value={extraSecrets}
-                onChange={event => setExtraSecrets(event.target.value)}
-              />
-            </label>
-          </div>
-        </details>
+        {section === 'routing' && (
+          <RoutingPrivacySection providers={providers} onNotify={notify} />
+        )}
 
-        <div className="design-ai-actions">
-          <button type="button" className="primary" disabled={pending !== ''} onClick={() => void save()}>{tr('保存并使用')}</button>
-          {desktop?.designAgent?.probe && (
-            <button type="button" disabled={pending !== '' || !baseUrl.trim()} onClick={() => void probeCurrent()}>探测协议</button>
-          )}
-          {desktop?.designAgent?.models && (
-            <button type="button" disabled={pending !== '' || !baseUrl.trim()} onClick={() => void fetchModelsNow()}>拉取模型</button>
-          )}
-          <button type="button" disabled={pending !== ''} onClick={() => void useLocal()}>{tr('改用本机模式')}</button>
-        </div>
+        {section === 'usage' && (
+          <UsageSection onNotify={notify} />
+        )}
 
-        {probeDetail && <p role="status" className="settings-help">{probeDetail}</p>}
-        <p className="settings-help">{tr('支持 OpenAI Chat / Responses、Anthropic Messages、Google Gemini 四种协议与全部主流 Coding Plan 套餐；密钥仅存于本机桌面端，支持多 Key 自动故障转移。')}</p>
+        {section === 'mcp' && (
+          <McpExtensionsSection servers={mcpServers} onRefresh={() => refresh(false)} onNotify={notify} />
+        )}
+
+        {section === 'skills' && (
+          <SkillsSection skills={skills} onRefresh={() => refresh(false)} onNotify={notify} />
+        )}
+
+        {section === 'memory' && (
+          <MemorySection onNotify={notify} />
+        )}
+
+        {section === 'knowledge' && (
+          <KnowledgeSection onNotify={notify} />
+        )}
       </div>
-
-      {ccswitch && (
-        <details className="dialog-details" open={!!ccswitch.providers?.length}>
-          <summary>CC Switch ({ccswitch.providers?.length ?? 0})</summary>
-          <div className="dialog-details-body">
-            <p role="status">{locale === 'en' ? `CC Switch database ${ccswitch.present ? 'found' : 'not found'}.` : `CC Switch 数据库${ccswitch.present ? '已找到' : '未找到'}。`} {ccswitch.detail || ''}</p>
-            {!!ccswitch.providers?.length && (
-              <ul aria-label={tr('CC Switch 供应商')}>
-                {ccswitch.providers.map(provider => (
-                  <li key={`${provider.app_type}:${provider.id}`} className={provider.current ? 'is-active' : undefined}>
-                    <span>{provider.current ? tr('当前 · ') : ''}{provider.name} · {provider.kind || provider.app_type} · {provider.model || tr('未写模型')}{provider.has_secret ? tr(' · 已有密钥') : tr(' · 缺少可执行地址或密钥')}</span>
-                    <button type="button" className="agent-connection-action" onClick={() => void useSwitch(provider)}>{tr('用这条连接')}</button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        </details>
-      )}
-
-      {desktop?.externalMcp && (
-        <details className="dialog-details">
-          <summary>外部 MCP 服务器 ({mcpServers.filter(s => s.connected).length}/{mcpServers.length} 已连接)</summary>
-          <div className="dialog-details-body" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            {!!mcpServers.length && (
-              <ul aria-label="外部 MCP 服务器列表">
-                {mcpServers.map(srv => (
-                  <li key={srv.name} className={srv.connected ? 'is-active' : undefined}>
-                    <span className="agent-saved-summary">
-                      {srv.name} · {srv.transport} · {srv.connected ? `已连接 (${srv.tools.length} 工具)` : srv.error || '未连接'} · 信任：{srv.trustLevel}
-                    </span>
-                    <span className="agent-saved-actions">
-                      <button type="button" className="agent-connection-action" onClick={() => void toggleMcpConnect(srv)}>
-                        {srv.connected ? '断开' : '连接'}
-                      </button>
-                      <button type="button" className="agent-connection-action danger" onClick={() => void removeMcp(srv)}>删除</button>
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            )}
-            <div className="agent-settings-grid">
-              <label>服务器名称<input placeholder="如 brand-tokens" value={mcpName} onChange={e => setMcpName(e.target.value)} /></label>
-              <label>HTTP MCP 地址<input placeholder="http://127.0.0.1:3845/mcp" value={mcpUrl} onChange={e => setMcpUrl(e.target.value)} /></label>
-            </div>
-            <div className="design-ai-actions">
-              <button type="button" disabled={!mcpName.trim() || !mcpUrl.trim()} onClick={() => void addQuickHttpMcp()}>添加 HTTP MCP</button>
-            </div>
-            <label>
-              粘贴 Claude Desktop / Cursor / Nomi `mcp.json` 一键导入（支持 stdio 与 HTTP）
-              <textarea
-                placeholder={'{"mcpServers":{"my-server":{"command":"npx","args":["-y","..."]}}}'}
-                value={mcpJsonText}
-                onChange={e => setMcpJsonText(e.target.value)}
-              />
-            </label>
-            <div className="design-ai-actions">
-              <button type="button" disabled={!mcpJsonText.trim()} onClick={() => void importMcpJson()}>导入 mcp.json</button>
-            </div>
-          </div>
-        </details>
-      )}
-
-      {desktop?.designSkills && (
-        <details className="dialog-details">
-          <summary>设计技能 SKILL.md ({skills.filter(s => s.enabled).length}/{skills.length} 已启用)</summary>
-          <div className="dialog-details-body">
-            <ul aria-label="设计技能列表">
-              {skills.map(skill => (
-                <li key={skill.name}>
-                  <span className="agent-saved-summary">
-                    {skill.title} (<code>{skill.name}</code>) · {skill.description}
-                  </span>
-                  <span className="agent-saved-actions">
-                    <button type="button" className="agent-connection-action" onClick={() => void toggleSkill(skill)}>
-                      {skill.enabled ? '已启用' : '已停用'}
-                    </button>
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        </details>
-      )}
     </div>
   )
 }

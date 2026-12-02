@@ -9,10 +9,77 @@
  */
 import type { DesktopBridge } from '../desktop'
 import { webPath } from '../web-path'
-import type { DesignMcpBridge, DesignToolGate, ToolExecutionImage } from './mcp-tool-bridge'
+import type { DesignMcpBridge, DesignToolGate, TaskPlanState, ToolExecutionImage } from './mcp-tool-bridge'
+import type { DesignChangeItem } from './design-changes'
 import type { PermissionMode } from './slash-commands'
 
 export const MAX_AGENT_STEPS = 16
+
+export interface ContextCompactionInfo {
+  beforeMessages: number
+  afterMessages: number
+  beforeTokens: number
+  afterTokens: number
+  summary: string
+}
+
+export function estimateMessageTokens(messages: LlmMessage[]): number {
+  let chars = 0
+  for (const m of messages) {
+    chars += (m.content || '').length + (m.reasoning || '').length
+    if (m.toolCalls) chars += JSON.stringify(m.toolCalls).length
+    if (m.images?.length) chars += m.images.length * 1600
+  }
+  return Math.max(1, Math.round(chars / 3.2))
+}
+
+/**
+ * Compacts older conversation turns into a concise structured summary while
+ * preserving the most recent turns verbatim (adapted from nomi-ai compact).
+ */
+export function compactLlmMessages(messages: LlmMessage[], keepRecent = 4): {
+  messages: LlmMessage[]
+  info: ContextCompactionInfo
+} | null {
+  if (messages.length <= keepRecent + 2) return null
+  const beforeTokens = estimateMessageTokens(messages)
+  const splitIdx = Math.max(2, messages.length - keepRecent)
+  const older = messages.slice(0, splitIdx)
+  const recent = messages.slice(splitIdx)
+
+  const bullets: string[] = []
+  for (const msg of older) {
+    if (msg.role === 'user' && msg.content.trim()) {
+      bullets.push(`- 用户需求：${msg.content.trim().slice(0, 140)}`)
+    } else if (msg.role === 'assistant') {
+      if (msg.toolCalls?.length) {
+        bullets.push(`- 调用工具：${msg.toolCalls.map(t => t.name).join('、')}`)
+      }
+      if (msg.content.trim()) {
+        bullets.push(`- 助手结论：${msg.content.trim().slice(0, 180)}`)
+      }
+    }
+  }
+  const summary = bullets.slice(-14).join('\n') || '已完成前序画布读取与设计对话。'
+  const compacted: LlmMessage[] = [
+    {
+      role: 'user',
+      content: `[上下文已自动压缩 · 原 ${older.length} 条历史消息摘要]\n${summary}\n[请基于以上摘要与最新画布状态继续]`,
+    },
+    ...recent,
+  ]
+  const afterTokens = estimateMessageTokens(compacted)
+  return {
+    messages: compacted,
+    info: {
+      beforeMessages: messages.length,
+      afterMessages: compacted.length,
+      beforeTokens,
+      afterTokens,
+      summary,
+    },
+  }
+}
 
 export interface StreamUsage {
   inputTokens: number
@@ -58,11 +125,21 @@ export interface LlmMessage {
 }
 
 export interface AgentLoopCallbacks {
-  onMeta?(meta: { provider: string; model: string; wire: string; keyIndex: number }): void
+  onMeta?(meta: {
+    provider: string
+    model: string
+    wire: string
+    keyIndex: number
+    fallbackFrom?: string
+    redactedCount?: number
+  }): void
   onDelta?(text: string): void
   onReasoning?(text: string): void
   onToolUpdate?(record: AgentToolRecord): void
   onUsage?(usage: StreamUsage): void
+  onTaskPlan?(plan: TaskPlanState): void
+  onChanges?(changes: DesignChangeItem[]): void
+  onCompact?(info: ContextCompactionInfo): void
   requestPermission?(prompt: PermissionPrompt): Promise<'allow' | 'allow-session' | 'deny'>
 }
 
@@ -75,6 +152,9 @@ export interface AgentLoopResult {
   usage: StreamUsage
   provider?: string
   model?: string
+  fallbackFrom?: string
+  redactedCount?: number
+  changes: DesignChangeItem[]
   cancelled?: boolean
   error?: { code: string; status?: number; message: string }
 }
@@ -114,6 +194,10 @@ async function runSingleStreamStep(
         model: outcome.model,
         wire: String(ev.wire || ''),
         keyIndex: Number(ev.key_index ?? ev.keyIndex ?? 0),
+        ...(typeof ev.fallback_from === 'string' && ev.fallback_from ? { fallbackFrom: ev.fallback_from } : {}),
+        ...(typeof ev.fallbackFrom === 'string' && ev.fallbackFrom ? { fallbackFrom: ev.fallbackFrom } : {}),
+        ...(typeof ev.redacted_count === 'number' ? { redactedCount: ev.redacted_count } : {}),
+        ...(typeof ev.redactedCount === 'number' ? { redactedCount: ev.redactedCount } : {}),
       })
     } else if (type === 'delta') {
       const text = String(ev.text || '')
@@ -261,6 +345,8 @@ export async function runStreamingAgentTurn(opts: {
   gate: DesignToolGate
   permissionMode: PermissionMode
   sessionAutoApproved?: boolean
+  useKnowledgeBase?: boolean
+  autoCompactTokens?: number
   signal: AbortSignal
   callbacks: AgentLoopCallbacks
 }): Promise<AgentLoopResult> {
@@ -277,10 +363,10 @@ export async function runStreamingAgentTurn(opts: {
     callbacks,
   } = opts
 
-  await bridge.refreshExternalAndSkills()
+  await bridge.refreshContextCaches(opts.userMessage, Boolean(opts.useKnowledgeBase))
   gate.unlockFromText(opts.userMessage)
 
-  const messages: LlmMessage[] = [
+  let messages: LlmMessage[] = [
     ...opts.priorMessages,
     {
       role: 'user',
@@ -292,15 +378,27 @@ export async function runStreamingAgentTurn(opts: {
   let sessionApproved = Boolean(opts.sessionAutoApproved)
   let sessionTainted = false
   const allTools: AgentToolRecord[] = []
+  const allChanges: DesignChangeItem[] = []
   let combinedText = ''
   let combinedReasoning = ''
   let providerName = ''
   let modelName = model || ''
+  let fallbackFrom: string | undefined
+  let redactedCount = 0
   const totalUsage: StreamUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 }
+  const compactLimit = opts.autoCompactTokens ?? 32_000
 
   for (let step = 0; step < MAX_AGENT_STEPS; step += 1) {
     if (signal.aborted) {
-      return { ok: false, text: combinedText, reasoning: combinedReasoning, tools: allTools, messages, usage: totalUsage, provider: providerName, model: modelName, cancelled: true }
+      return { ok: false, text: combinedText, reasoning: combinedReasoning, tools: allTools, messages, usage: totalUsage, provider: providerName, model: modelName, fallbackFrom, redactedCount, changes: allChanges, cancelled: true }
+    }
+
+    if (compactLimit > 0 && estimateMessageTokens(messages) > compactLimit) {
+      const compacted = compactLlmMessages(messages, 4)
+      if (compacted) {
+        messages = compacted.messages
+        callbacks.onCompact?.(compacted.info)
+      }
     }
 
     const activeTools = bridge.activeTools(gate)
@@ -325,6 +423,8 @@ export async function runStreamingAgentTurn(opts: {
         onMeta: meta => {
           providerName = meta.provider
           modelName = meta.model
+          if (meta.fallbackFrom) fallbackFrom = meta.fallbackFrom
+          if (meta.redactedCount) redactedCount += meta.redactedCount
           callbacks.onMeta?.(meta)
         },
         onDelta: delta => callbacks.onDelta?.(delta),
@@ -352,6 +452,9 @@ export async function runStreamingAgentTurn(opts: {
         usage: totalUsage,
         provider: providerName,
         model: modelName,
+        fallbackFrom,
+        redactedCount,
+        changes: allChanges,
         cancelled: stepResult.error.code === 'cancelled',
         error: stepResult.error,
       }
@@ -383,6 +486,9 @@ export async function runStreamingAgentTurn(opts: {
         usage: totalUsage,
         provider: providerName,
         model: modelName,
+        fallbackFrom,
+        redactedCount,
+        changes: allChanges,
       }
     }
 
@@ -390,7 +496,7 @@ export async function runStreamingAgentTurn(opts: {
     let cursor = 0
     while (cursor < stepResult.toolCalls.length) {
       if (signal.aborted) {
-        return { ok: false, text: combinedText, reasoning: combinedReasoning, tools: allTools, messages, usage: totalUsage, provider: providerName, model: modelName, cancelled: true }
+        return { ok: false, text: combinedText, reasoning: combinedReasoning, tools: allTools, messages, usage: totalUsage, provider: providerName, model: modelName, fallbackFrom, redactedCount, changes: allChanges, cancelled: true }
       }
 
       const firstSpec = bridge.findTool(stepResult.toolCalls[cursor].name)
@@ -429,6 +535,9 @@ export async function runStreamingAgentTurn(opts: {
             rec.images = exec.images
             rec.affectedNodeIds = exec.affectedNodeIds
             if (exec.tainted) sessionTainted = true
+            if (call.name === 'design_task_plan' && exec.ok && exec.data && typeof exec.data === 'object' && 'taskPlan' in exec.data) {
+              callbacks.onTaskPlan?.((exec.data as { taskPlan: TaskPlanState }).taskPlan)
+            }
             callbacks.onToolUpdate?.({ ...rec })
             return { call, exec }
           }),
@@ -500,6 +609,7 @@ export async function runStreamingAgentTurn(opts: {
           }
         }
 
+        const beforeSnap = !spec?.readOnly ? bridge.captureSnapshot() : null
         const exec = await bridge.executeTool(call.name, call.arguments, gate)
         rec.durationMs = Math.max(1, Date.now() - rec.startedAt)
         rec.status = exec.ok ? 'completed' : 'error'
@@ -509,6 +619,13 @@ export async function runStreamingAgentTurn(opts: {
         rec.mutated = exec.mutated
         rec.affectedNodeIds = exec.affectedNodeIds
         if (exec.tainted) sessionTainted = true
+        if (beforeSnap && exec.ok) {
+          const diff = bridge.diffSnapshot(beforeSnap, call.name)
+          if (diff.length > 0) {
+            allChanges.push(...diff)
+            callbacks.onChanges?.(diff)
+          }
+        }
         callbacks.onToolUpdate?.({ ...rec })
         messages.push({
           role: 'tool',
@@ -530,5 +647,8 @@ export async function runStreamingAgentTurn(opts: {
     usage: totalUsage,
     provider: providerName,
     model: modelName,
+    fallbackFrom,
+    redactedCount,
+    changes: allChanges,
   }
 }
