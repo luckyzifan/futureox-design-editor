@@ -43,7 +43,7 @@ export function warmFigCanvas(owner: object, request: ImportRequest) {
     finish(adopted: boolean) {
       if (pending.get(owner) !== warm) return
       if (!adopted || !request.isLatest()) retire()
-      else timeout = setTimeout(retire, 1000)
+      else timeout = setTimeout(retire, 5000)
     },
   }
 }

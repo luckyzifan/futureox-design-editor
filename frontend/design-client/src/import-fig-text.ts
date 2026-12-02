@@ -89,10 +89,14 @@ export function figTextCase(value: unknown): TextRun['textCase'] {
   }
 }
 
+const HEX_TABLE = Array.from({ length: 256 }, (_, byte) => byte.toString(16).padStart(2, '0'))
+const graphemeSegmenter = new Intl.Segmenter('und', { granularity: 'grapheme' })
+
 function digestHex(bytes: unknown): string | undefined {
   if (!(bytes instanceof Uint8Array) || bytes.length !== 20) return
-  const hex = [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('')
-  return /^[0-9a-f]{40}$/.test(hex) ? hex : undefined
+  let hex = ''
+  for (let i = 0; i < 20; i++) hex += HEX_TABLE[bytes[i]]
+  return hex
 }
 function fontKey(font: any) {
   return [font?.family, font?.style].filter(Boolean).join('\0').toLowerCase()
@@ -127,40 +131,42 @@ export function importFigTextRuns(node: DesignNode, record: any, warnings: Impor
   const digests = figFontDigests(record)
   if (node.textStyle) node.textStyle.weight = weight(record.fontName?.style)
   let previous: unknown
-  for (const segment of new Intl.Segmenter('und',{granularity:'grapheme'}).segment(node.text)) {
-    const start=segment.index, end=start+segment.segment.length, id=ids[start], style=styles.get(id)
-    if (id === 0 || !style) { previous=undefined; continue }
-    if (id === previous && runs.at(-1)?.end === start) { runs.at(-1)!.end=end; continue }
-    const run: TextRun = {start,end}
-    if (Number.isFinite(style.fontSize)) run.fontSize=style.fontSize
-    if (style.fontName) run.weight=weight(style.fontName.style)
-    const caseValue=figTextCase(style.textCase)
-    if (caseValue) run.textCase=caseValue
-    else if (style.textCase) warnings.add(`文字片段大小写 ${style.textCase} 尚需核对`)
-    const fill=style.fillPaints?.[0]
-    if (fill?.type==='SOLID' && fill.color) {
-      const {r=0,g=0,b=0,a=1}=fill.color
-      run.color=`color(${colorSpace} ${r} ${g} ${b} / ${a*(fill.opacity ?? 1)})`
-    } else if (fill) warnings.add('文字片段非纯色填充尚需核对')
-    const effectiveDecoration = style.textDecoration ?? record.textDecoration
-    if (effectiveDecoration === 'UNDERLINE') run.underline = true
-    if (effectiveDecoration === 'STRIKETHROUGH') run.strikethrough = true
-    const metricSize = Number.isFinite(style.fontSize) ? style.fontSize : node.fontSize
-    const lineHeight = lineHeightMultiplier(style.lineHeight, metricSize)
-    if (style.lineHeight !== undefined && (lineHeight === undefined || lineHeight < 0.1 || lineHeight > 10)) warnings.add('文字片段 lineHeight 尚需核对')
-    else if (lineHeight !== undefined) run.lineHeight = lineHeight
-    const tracking = letterSpacingPixels(style.letterSpacing, metricSize)
-    if (style.letterSpacing !== undefined && (tracking === undefined || Math.abs(tracking) > 1000)) warnings.add('文字片段 letterSpacing 尚需核对')
-    else if (tracking !== undefined) run.letterSpacing = tracking
-    const font=fontName(style.fontName)
-    if (font) {
-      const index = String(runs.length)
-      fonts[index]=font
-      const digest = digests.get(fontKey(style.fontName))
-      if (digest) runDigests[index] = digest
+  if (ids.length && styles.size && node.text) {
+    for (const segment of graphemeSegmenter.segment(node.text)) {
+      const start=segment.index, end=start+segment.segment.length, id=ids[start], style=styles.get(id)
+      if (id === 0 || !style) { previous=undefined; continue }
+      if (id === previous && runs.at(-1)?.end === start) { runs.at(-1)!.end=end; continue }
+      const run: TextRun = {start,end}
+      if (Number.isFinite(style.fontSize)) run.fontSize=style.fontSize
+      if (style.fontName) run.weight=weight(style.fontName.style)
+      const caseValue=figTextCase(style.textCase)
+      if (caseValue) run.textCase=caseValue
+      else if (style.textCase) warnings.add(`文字片段大小写 ${style.textCase} 尚需核对`)
+      const fill=style.fillPaints?.[0]
+      if (fill?.type==='SOLID' && fill.color) {
+        const {r=0,g=0,b=0,a=1}=fill.color
+        run.color=`color(${colorSpace} ${r} ${g} ${b} / ${a*(fill.opacity ?? 1)})`
+      } else if (fill) warnings.add('文字片段非纯色填充尚需核对')
+      const effectiveDecoration = style.textDecoration ?? record.textDecoration
+      if (effectiveDecoration === 'UNDERLINE') run.underline = true
+      if (effectiveDecoration === 'STRIKETHROUGH') run.strikethrough = true
+      const metricSize = Number.isFinite(style.fontSize) ? style.fontSize : node.fontSize
+      const lineHeight = lineHeightMultiplier(style.lineHeight, metricSize)
+      if (style.lineHeight !== undefined && (lineHeight === undefined || lineHeight < 0.1 || lineHeight > 10)) warnings.add('文字片段 lineHeight 尚需核对')
+      else if (lineHeight !== undefined) run.lineHeight = lineHeight
+      const tracking = letterSpacingPixels(style.letterSpacing, metricSize)
+      if (style.letterSpacing !== undefined && (tracking === undefined || Math.abs(tracking) > 1000)) warnings.add('文字片段 letterSpacing 尚需核对')
+      else if (tracking !== undefined) run.letterSpacing = tracking
+      const font=fontName(style.fontName)
+      if (font) {
+        const index = String(runs.length)
+        fonts[index]=font
+        const digest = digests.get(fontKey(style.fontName))
+        if (digest) runDigests[index] = digest
+      }
+      if (style.textAlignHorizontal !== undefined) warnings.add('文字片段 textAlignHorizontal 尚需核对')
+      runs.push(run); previous=id
     }
-    if (style.textAlignHorizontal !== undefined) warnings.add('文字片段 textAlignHorizontal 尚需核对')
-    runs.push(run); previous=id
   }
   if (runs.length && (record.textDecoration === 'UNDERLINE' || record.textDecoration === 'STRIKETHROUGH')) {
     const baseFlags = record.textDecoration === 'UNDERLINE' ? { underline: true } : { strikethrough: true }

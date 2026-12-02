@@ -148,7 +148,8 @@ test('one FIG image entry is Base64-encoded once for repeated fill references', 
     })),
   ])
   const data = Uint8Array.of(137, 80, 78, 71)
-  const base64 = vi.spyOn(globalThis, 'btoa')
+  const proto = Uint8Array.prototype as Uint8Array & { toBase64?: () => string }
+  const base64 = typeof proto.toBase64 === 'function' ? vi.spyOn(proto, 'toBase64') : vi.spyOn(globalThis, 'btoa')
   try {
     const { document } = importFig(buildStoredZip([{ name: 'canvas.fig', data: canvas },
       { name: `images/${'11'.repeat(20)}`, data }]))

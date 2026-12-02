@@ -749,3 +749,49 @@ test('requestClose waits for post-adoption persistence tail in replace() without
   expect(await closing).toBe(true)
   expect(f.session.closeReady).toBe(true)
 })
+
+test('replace(onAdopted) defers recovery persistence past first-frame rAFs and wakes immediately on requestClose()', async () => {
+  const rafQueue: Array<(time: number) => void> = []
+  vi.stubGlobal('window', {
+    requestAnimationFrame: (cb: (time: number) => void) => {
+      rafQueue.push(cb)
+      return rafQueue.length
+    },
+    cancelAnimationFrame: vi.fn(),
+  })
+  const f = fixture()
+  await f.session.start()
+  let adopted = false
+  const replacing = f.session.replace(blank('First Frame Priority FIG'), () => true, () => {
+    adopted = true
+  })
+  await turn()
+  expect(adopted).toBe(true)
+  expect(f.editor.state.doc.name).toBe('First Frame Priority FIG')
+  // Persistence has NOT contended with the first frame yet while rAFs are pending.
+  expect(f.bridge.writeRecovery).not.toHaveBeenCalled()
+  expect(rafQueue).toHaveLength(1)
+
+  // Calling requestClose() wakes the first-frame deferral immediately without waiting for rAF2 or timer.
+  const closing = f.session.requestClose()
+  f.confirm.mockResolvedValueOnce('discard')
+  expect(await replacing).toBe(true)
+  expect(f.bridge.writeRecovery).toHaveBeenCalledTimes(1)
+  expect(await closing).toBe(true)
+  expect(f.session.closeReady).toBe(true)
+})
+
+test('post-adoption recovery completes when the compositor stops delivering frames', async () => {
+  const f = fixture()
+  await f.session.start()
+  const raf = vi.fn(() => 1)
+  vi.stubGlobal('window', { requestAnimationFrame: raf, cancelAnimationFrame: vi.fn() })
+  vi.stubGlobal('navigator', { userAgent: 'Electron' })
+  const pending = f.session.replace(blank('Background import'), () => true, () => {})
+  try {
+    await vi.waitFor(() => expect(f.bridge.writeRecovery).toHaveBeenCalled(), { timeout: 4000 })
+    expect(await pending).toBe(true)
+  } finally {
+    f.session.dispose()
+  }
+})

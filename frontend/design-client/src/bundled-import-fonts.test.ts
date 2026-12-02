@@ -121,3 +121,36 @@ test('a matched family warning is case-insensitive, and a missing face keeps it'
     families: [], missing: [], substitutions: [{ from: 'ABeeZee-Regular' }],
   })).toEqual([])
 })
+
+test('verified font memoization isolates caller mutations and still rejects tampered bytes after warm cache', async () => {
+  const first = blank('First')
+  const t1 = node('text', 0, 0, 100, 24)
+  t1.text = 'Hello'
+  t1.textStyle = defaultTextStyle()
+  first.nodes = { [t1.id]: t1 }
+  first.designSystem = { ...emptySystem(), fontSources: { [t1.id]: { style: 'Inter Regular' } } }
+  await matchBundledImportFonts(first)
+  const fontId = t1.textStyle.fontId!
+  const originalData = first.fonts![fontId].data
+  first.fonts![fontId].data = 'mutated'
+
+  const second = blank('Second')
+  const t2 = node('text', 0, 0, 100, 24)
+  t2.text = 'World'
+  t2.textStyle = defaultTextStyle()
+  second.nodes = { [t2.id]: t2 }
+  second.designSystem = { ...emptySystem(), fontSources: { [t2.id]: { style: 'Inter Regular' } } }
+  await matchBundledImportFonts(second)
+  expect(second.fonts![fontId].data).toBe(originalData)
+
+  const tampered = blank('Tampered')
+  const t3 = node('text', 0, 0, 100, 24)
+  t3.text = 'Bad'
+  t3.textStyle = defaultTextStyle()
+  tampered.nodes = { [t3.id]: t3 }
+  tampered.designSystem = { ...emptySystem(), fontSources: { [t3.id]: { style: 'Inter Regular' } } }
+  const res = await matchBundledImportFonts(tampered, async () => new Uint8Array([1, 2, 3, 4]))
+  expect(res.changed).toBe(0)
+  expect(tampered.fonts?.[fontId]).toBeUndefined()
+  expect(res.missing).toContain('Inter Regular')
+})

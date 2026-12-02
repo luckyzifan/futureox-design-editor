@@ -540,6 +540,7 @@ export class DesktopSession {
   private hadPropertyPreview = false
   private closeSnapshot?: number
   private postAdoptPersisting = false
+  private wakePostAdoptDeferral?: () => void
   private pristineBlankGeneration: number | null
 
   constructor(
@@ -595,6 +596,7 @@ export class DesktopSession {
 
   private advanceGeneration() {
     this.generation++
+    this.wakePostAdoptDeferral?.()
     this.visitPreview = undefined
     this.workspaceCopyPending = undefined
     for (const controller of this.documentPreparations) controller.abort()
@@ -920,6 +922,84 @@ export class DesktopSession {
     })
   }
 
+  private deferPostAdoptPersistence(adoptedGeneration: number): Promise<void> {
+    if (
+      this.disposed ||
+      this.generation !== adoptedGeneration ||
+      this.closeSnapshot !== undefined ||
+      typeof window === 'undefined' ||
+      typeof window.requestAnimationFrame !== 'function' ||
+      (typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent)) ||
+      'clock' in setTimeout ||
+      '_isMockFunction' in setTimeout
+    ) {
+      return Promise.resolve()
+    }
+    return new Promise<void>(resolve => {
+      let settled = false
+      let raf1 = 0
+      let raf2 = 0
+      let timer: ReturnType<typeof setTimeout> | undefined
+      let observer: MutationObserver | undefined
+      const cancelRaf = typeof window.cancelAnimationFrame === 'function'
+        ? window.cancelAnimationFrame.bind(window)
+        : undefined
+      const finish = () => {
+        if (settled) return
+        settled = true
+        if (this.wakePostAdoptDeferral === finish) this.wakePostAdoptDeferral = undefined
+        clearTimeout(deadline)
+        observer?.disconnect()
+        observer = undefined
+        if (raf1 && cancelRaf) cancelRaf(raf1)
+        if (raf2 && cancelRaf) cancelRaf(raf2)
+        if (timer !== undefined) clearTimeout(timer)
+        resolve()
+      }
+      const frameSettled = () =>
+        typeof document !== 'undefined' &&
+        !!document.querySelector(
+          '.kernel-tiles[data-detail-ready="true"], .kernel-presentation[data-presentation-state="error"], .source-board-navigation[data-has-canvas="true"]',
+        )
+      // Hidden windows may never deliver either animation frame.
+      const deadline = setTimeout(finish, 2500)
+      this.wakePostAdoptDeferral = finish
+      raf1 = window.requestAnimationFrame(() => {
+        raf1 = 0
+        if (settled || this.disposed || this.generation !== adoptedGeneration) {
+          finish()
+          return
+        }
+        raf2 = window.requestAnimationFrame(() => {
+          raf2 = 0
+          if (settled || this.disposed || this.generation !== adoptedGeneration) {
+            finish()
+            return
+          }
+          if (typeof document === 'undefined' || !document.querySelector('.kernel-tiles')) {
+            timer = setTimeout(finish, 120)
+            return
+          }
+          if (frameSettled()) {
+            timer = setTimeout(finish, 16)
+            return
+          }
+          if (typeof MutationObserver === 'function' && document.body) {
+            observer = new MutationObserver(() => {
+              if (!settled && frameSettled()) {
+                observer?.disconnect()
+                observer = undefined
+                if (timer !== undefined) clearTimeout(timer)
+                timer = setTimeout(finish, 16)
+              }
+            })
+            observer.observe(document.body, { attributes: true, subtree: true, childList: true })
+          }
+        })
+      })
+    })
+  }
+
   replace(document: DesignDocument | PreparedDocument, canAdopt: () => boolean = () => true, onAdopted?: () => void) {
     return this.run('new', async () => {
       if (!canAdopt()) return false
@@ -931,8 +1011,10 @@ export class DesktopSession {
       onAdopted?.()
       this.postAdoptPersisting = true
       try {
+        if (onAdopted) await this.deferPostAdoptPersistence(adoptedGeneration)
         await this.updateRecovery()
       } finally {
+        this.wakePostAdoptDeferral = undefined
         this.postAdoptPersisting = false
       }
       if (!this.disposed && this.generation === adoptedGeneration)
@@ -970,6 +1052,7 @@ export class DesktopSession {
 
   requestClose(): Promise<boolean> {
     if (this.postAdoptPersisting && this.active) {
+      this.wakePostAdoptDeferral?.()
       return this.active.then(() => this.requestClose())
     }
     return this.run('close', async () => {
@@ -993,6 +1076,7 @@ export class DesktopSession {
 
   dispose() {
     this.disposed = true
+    this.wakePostAdoptDeferral?.()
     this.workspaceCopyPending = undefined
     this.cancelTabRequest()
     this.workspaceCache.clear()

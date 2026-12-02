@@ -285,6 +285,8 @@ const mayBeSingular = (transform: Matrix) =>
   transform.length === 6 && transform.every(value => Number.isFinite(value) && Math.abs(value) <= 1e7) &&
   Math.abs(transform[0] * transform[3] - transform[1] * transform[2]) < 1e-9
 const bytesData = (bytes: Uint8Array) => {
+  const native = (bytes as Uint8Array & { toBase64?: () => string }).toBase64
+  if (typeof native === 'function') return native.call(bytes)
   let binary = ''
   for (let i = 0; i < bytes.length; i += 32768)
     binary += String.fromCharCode(...bytes.subarray(i, i + 32768))
@@ -301,7 +303,7 @@ function figGeometryReader(): ReadGeometry {
     if (cached !== undefined) return cached
     const value = decode()
     if (key.length + value.length <= 8192) {
-      if (recent.size === 32) recent.delete(recent.keys().next().value!)
+      if (recent.size === 512) recent.delete(recent.keys().next().value!)
       recent.set(key, value)
     }
     return value
@@ -350,6 +352,16 @@ function guidKeyOf(id: unknown): string | undefined {
   const g = id as { sessionID?: unknown; localID?: unknown }
   if (typeof g.sessionID !== 'number' || typeof g.localID !== 'number') return undefined
   return `${g.sessionID}:${g.localID}`
+}
+
+const parsedGridTracksCache = new WeakMap<FigLayoutRecord, ParsedFigGridTracks | 'unsupported' | 'invalid'>()
+
+function cachedFigGridTracks(r: FigLayoutRecord): ParsedFigGridTracks | 'unsupported' | 'invalid' {
+  const cached = parsedGridTracksCache.get(r)
+  if (cached !== undefined) return cached
+  const parsed = parseFigGridTracks(r)
+  parsedGridTracksCache.set(r, parsed)
+  return parsed
 }
 
 function parseFigGridTracks(r: FigLayoutRecord): ParsedFigGridTracks | 'unsupported' | 'invalid' {
@@ -508,7 +520,7 @@ function importLayout(n: DesignNode, r: FigLayoutRecord, parent: FigLayoutRecord
     if (mode === 'grid') {
       const gap = spacing('gridColumnGap')
       const lineGap = spacing('gridRowGap')
-      const gridTracks = parseFigGridTracks(r)
+      const gridTracks = cachedFigGridTracks(r)
       if (gridTracks === 'invalid') return unsupported('stackMode', 'GRID')
       if (gridTracks === 'unsupported') {
         hasLayout = false
@@ -580,7 +592,7 @@ function importLayout(n: DesignNode, r: FigLayoutRecord, parent: FigLayoutRecord
   }
   const parentMode = parent?.stackMode,
     parentHasLayout = parentMode === 'HORIZONTAL' || parentMode === 'VERTICAL',
-    parentGridParsed = parentMode === 'GRID' && parent ? parseFigGridTracks(parent) : undefined,
+    parentGridParsed = parentMode === 'GRID' && parent ? cachedFigGridTracks(parent) : undefined,
     parentGrid = typeof parentGridParsed === 'object' ? parentGridParsed : undefined,
     parentIsGrid = !!parentGrid
   if ((parentHasLayout || parentIsGrid) && r.stackPositioning !== undefined) {
@@ -1465,6 +1477,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     })
     doc.nodes[n.id] = n
   }
+  const pageById = new Map(doc.pages.map((p) => [p.id, p]))
   const ordered = [...records].sort((a, b) => {
     const left = String(a[1].parentIndex?.position || ''),
       right = String(b[1].parentIndex?.position || '')
@@ -1476,7 +1489,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     if (!n) continue
     const parent = ids.get(guid(r.parentIndex?.guid))
     const children =
-      parent && (doc.nodes[parent]?.children || doc.pages.find((p) => p.id === parent)?.children)
+      parent && (doc.nodes[parent]?.children || pageById.get(parent)?.children)
     if (!children) throw new Error('FIG 图层父节点缺失')
     children.push(id)
   }
@@ -1602,56 +1615,75 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
   const instanceTextLayouts = importFigComponents(doc, records, ids, toPaint, strokesOf, warnings, receipts, effectsOf)
   // #1343: a normalized objectBoundingBox mask can carry a zero matrix.
   // Rust decides which containers may be rewritten. Positive singular layers stay invalid.
-  const parentOf = new Map<string, string>()
-  for (const parent of [...Object.values(doc.nodes), ...doc.pages]) {
-    for (const child of parent.children) parentOf.set(child, parent.id)
-  }
-  const followingOf = (id: string) => {
-    const parentId = parentOf.get(id)
-    const parent = parentId ? (doc.nodes[parentId] ?? doc.pages.find(page => page.id === parentId)) : undefined
-    const children = parent?.children ?? []
-    const index = children.indexOf(id)
-    if (index < 0) return []
-    return children.slice(index + 1).flatMap(childId => {
-      const child = doc.nodes[childId]
-      const source = sourceGeom.get(childId)
-      if (!child || !source) return []
-      return [{ mask: child.mask === true, visible: child.visible !== false, width: source.width, height: source.height, transform: source.transform }]
-    })
-  }
-  const singularFix = (layer: DesignNode, parentAdmitted: boolean) => {
+  let hasSingularCandidate = false
+  for (const layer of Object.values(doc.nodes)) {
     const source = sourceGeom.get(layer.id)
-    if (!source || !mayBeSingular(source.transform) || layer.instance || layer.booleanOperation || layer.component) return null
-    return JSON.parse(fig_singular_container_json(JSON.stringify({
-      kind: layer.kind, mask: layer.mask === true, width: source.width, height: source.height,
-      childCount: layer.children.length, name: layer.name, transform: source.transform,
-      parentAdmittedUnitMask: parentAdmitted, following: parentAdmitted ? [] : followingOf(layer.id),
-    }))) as { transform: Matrix; note: string; warning: string; role: string } | null
+    if (source && mayBeSingular(source.transform) && !layer.instance && !layer.booleanOperation && !layer.component) {
+      hasSingularCandidate = true
+      break
+    }
   }
-  const applySingular = (layer: DesignNode, parentAdmitted: boolean) => {
-    const decision = singularFix(layer, parentAdmitted)
-    if (!decision) return null
-    layer.transform = decision.transform
-    figNote(receipts, layer.id, decision.note)
-    warnings.add(decision.warning)
-    return decision.role
-  }
-  const admittedMasks = new Set<string>()
-  const fixed = new Set<string>()
-  for (const layer of Object.values(doc.nodes)) {
-    const role = applySingular(layer, false)
-    if (!role) continue
-    fixed.add(layer.id)
-    if (role === 'unit-mask') admittedMasks.add(layer.id)
-  }
-  for (const layer of Object.values(doc.nodes)) {
-    const parent = parentOf.get(layer.id)
-    if (!fixed.has(layer.id) && parent && admittedMasks.has(parent)) applySingular(layer, true)
+  if (hasSingularCandidate) {
+    const parentOf = new Map<string, string>()
+    for (const parent of [...Object.values(doc.nodes), ...doc.pages]) {
+      for (const child of parent.children) parentOf.set(child, parent.id)
+    }
+    const followingOf = (id: string) => {
+      const parentId = parentOf.get(id)
+      const parent = parentId ? (doc.nodes[parentId] ?? pageById.get(parentId)) : undefined
+      const children = parent?.children ?? []
+      const index = children.indexOf(id)
+      if (index < 0) return []
+      return children.slice(index + 1).flatMap(childId => {
+        const child = doc.nodes[childId]
+        const source = sourceGeom.get(childId)
+        if (!child || !source) return []
+        return [{ mask: child.mask === true, visible: child.visible !== false, width: source.width, height: source.height, transform: source.transform }]
+      })
+    }
+    const singularFix = (layer: DesignNode, parentAdmitted: boolean) => {
+      const source = sourceGeom.get(layer.id)
+      if (!source || !mayBeSingular(source.transform) || layer.instance || layer.booleanOperation || layer.component) return null
+      return JSON.parse(fig_singular_container_json(JSON.stringify({
+        kind: layer.kind, mask: layer.mask === true, width: source.width, height: source.height,
+        childCount: layer.children.length, name: layer.name, transform: source.transform,
+        parentAdmittedUnitMask: parentAdmitted, following: parentAdmitted ? [] : followingOf(layer.id),
+      }))) as { transform: Matrix; note: string; warning: string; role: string } | null
+    }
+    const applySingular = (layer: DesignNode, parentAdmitted: boolean) => {
+      const decision = singularFix(layer, parentAdmitted)
+      if (!decision) return null
+      layer.transform = decision.transform
+      figNote(receipts, layer.id, decision.note)
+      warnings.add(decision.warning)
+      return decision.role
+    }
+    const admittedMasks = new Set<string>()
+    const fixed = new Set<string>()
+    for (const layer of Object.values(doc.nodes)) {
+      const role = applySingular(layer, false)
+      if (!role) continue
+      fixed.add(layer.id)
+      if (role === 'unit-mask') admittedMasks.add(layer.id)
+    }
+    if (admittedMasks.size) {
+      for (const layer of Object.values(doc.nodes)) {
+        const parent = parentOf.get(layer.id)
+        if (!fixed.has(layer.id) && parent && admittedMasks.has(parent)) applySingular(layer, true)
+      }
+    }
   }
   // A FIG mask owns its following siblings through the next visible mask.
   // Identity groups preserve the imported IDs and local coordinates.
   for (const parent of [...Object.values(doc.nodes), ...doc.pages]) {
     const children = parent.children
+    if (!children.length) continue
+    let hasVisibleMask = false
+    for (let i = 0; i < children.length; i++) {
+      const child = doc.nodes[children[i]]
+      if (child?.mask && child.visible) { hasVisibleMask = true; break }
+    }
+    if (!hasVisibleMask) continue
     const masks = fig_mask_suffixes(Uint8Array.from(children, id => Number(!!doc.nodes[id]?.mask && doc.nodes[id].visible)))
     const page = !('kind' in parent)
     if (!masks.length || !page && masks.length === 1 && masks[0] === 0) continue
@@ -1702,24 +1734,48 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
   else if (prototypeImport.status === 'partial')
     warnings.add('部分原型交互已保留为来源数据，尚不能直接播放')
   for (const note of prototypeImport.notes) warnings.add(note)
-  doc.schemaVersion = Object.values(doc.nodes).some((n) =>
-    n.effects.some((e) => e.glass || e.texture),
-  )
-    ? 5
-    : 4
-  if (Object.values(doc.nodes).some(n => Object.keys(n.variableModes || {}).length || Object.values(n.instance?.overrides || {}).some(fields => !!fields && Object.hasOwn(fields, 'variableModes'))))
-    doc.schemaVersion = Math.max(6, doc.schemaVersion) as typeof doc.schemaVersion
-  if(Object.values(doc.nodes).some(n=>n.arc || n.cornerRadius))doc.schemaVersion=Math.max(7,doc.schemaVersion) as typeof doc.schemaVersion
-  if (Object.values(doc.nodes).some(n => [...n.fills, ...n.strokes.map(s => s.paint)].some(p => p.adjust) || n.effects.some(e => e.noise)))
-    doc.schemaVersion = Math.max(13, doc.schemaVersion) as typeof doc.schemaVersion
-  if(Object.values(doc.nodes).some(n=>[...n.fills,...n.strokes.map(s=>s.paint)].some(p=>p.tile)))doc.schemaVersion=Math.max(14,doc.schemaVersion) as typeof doc.schemaVersion
-  if(Object.values(doc.nodes).some(n=>n.vectorGeometry))doc.schemaVersion=16
-  else if(Object.values(doc.nodes).some(n=>n.network?.filledFaces!==undefined))doc.schemaVersion=Math.max(10,doc.schemaVersion) as typeof doc.schemaVersion
-  if (Object.values(doc.nodes).some(n=>(n.textStyle?.textCase && n.textStyle.textCase !== 'original') || n.textRuns?.some(r=>r.textCase !== undefined))) doc.schemaVersion = Math.max(15,doc.schemaVersion) as typeof doc.schemaVersion
-  if (Object.values(doc.nodes).some(n=>n.textRuns?.some(r=>r.letterSpacing !== undefined || r.lineHeight !== undefined))) doc.schemaVersion = Math.max(21, doc.schemaVersion) as typeof doc.schemaVersion
+  const nodeList = Object.values(doc.nodes)
+  let hasGlassOrTexture = false
+  let hasVarModes = false
+  let hasArcOrCorner = false
+  let hasAdjustOrNoise = false
+  let hasTile = false
+  let hasVectorGeometry = false
+  let hasFilledFaces = false
+  let hasTextCase = false
+  let hasRunSpacing = false
+  let hasLayoutGridOrOverflow = false
+  for (let i = 0; i < nodeList.length; i++) {
+    const n = nodeList[i]
+    if (!hasGlassOrTexture && n.effects.some(e => e.glass || e.texture)) hasGlassOrTexture = true
+    if (!hasVarModes && (
+      (n.variableModes && Object.keys(n.variableModes).length > 0) ||
+      (n.instance?.overrides && Object.values(n.instance.overrides).some(fields => !!fields && Object.hasOwn(fields, 'variableModes')))
+    )) hasVarModes = true
+    if (!hasArcOrCorner && (n.arc || n.cornerRadius)) hasArcOrCorner = true
+    if (!hasAdjustOrNoise && (n.fills.some(p => p.adjust) || n.strokes.some(s => s.paint.adjust) || n.effects.some(e => e.noise)))
+      hasAdjustOrNoise = true
+    if (!hasTile && (n.fills.some(p => p.tile) || n.strokes.some(s => s.paint.tile))) hasTile = true
+    if (n.vectorGeometry) hasVectorGeometry = true
+    if (n.network?.filledFaces !== undefined) hasFilledFaces = true
+    if (!hasTextCase && ((n.textStyle?.textCase && n.textStyle.textCase !== 'original') || n.textRuns?.some(r => r.textCase !== undefined)))
+      hasTextCase = true
+    if (!hasRunSpacing && n.textRuns?.some(r => r.letterSpacing !== undefined || r.lineHeight !== undefined))
+      hasRunSpacing = true
+    if (!hasLayoutGridOrOverflow && (n.layoutGrids?.length || n.prototypeOverflow !== undefined))
+      hasLayoutGridOrOverflow = true
+  }
+  doc.schemaVersion = hasGlassOrTexture ? 5 : 4
+  if (hasVarModes) doc.schemaVersion = Math.max(6, doc.schemaVersion) as typeof doc.schemaVersion
+  if (hasArcOrCorner) doc.schemaVersion = Math.max(7, doc.schemaVersion) as typeof doc.schemaVersion
+  if (hasAdjustOrNoise) doc.schemaVersion = Math.max(13, doc.schemaVersion) as typeof doc.schemaVersion
+  if (hasTile) doc.schemaVersion = Math.max(14, doc.schemaVersion) as typeof doc.schemaVersion
+  if (hasVectorGeometry) doc.schemaVersion = 16
+  else if (hasFilledFaces) doc.schemaVersion = Math.max(10, doc.schemaVersion) as typeof doc.schemaVersion
+  if (hasTextCase) doc.schemaVersion = Math.max(15, doc.schemaVersion) as typeof doc.schemaVersion
+  if (hasRunSpacing) doc.schemaVersion = Math.max(21, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasStrokeMarkers(doc) || hasLayerExports(doc)) doc.schemaVersion = Math.max(8, doc.schemaVersion) as typeof doc.schemaVersion
-  if (Object.values(doc.nodes).some(n => n.layoutGrids?.length || n.prototypeOverflow !== undefined))
-    doc.schemaVersion = Math.max(12, doc.schemaVersion) as typeof doc.schemaVersion
+  if (hasLayoutGridOrOverflow) doc.schemaVersion = Math.max(12, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasLocalTools(doc)) doc.schemaVersion = Math.max(10, doc.schemaVersion) as typeof doc.schemaVersion
   if (doc.pages.some(page => page.guides?.length)) doc.schemaVersion = Math.max(11, doc.schemaVersion) as typeof doc.schemaVersion
   if (Object.values(doc.designSystem?.styles || {}).some(style => style.strokes?.length || style.effects?.length))
@@ -1728,7 +1784,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     doc.schemaVersion = Math.max(15, doc.schemaVersion) as typeof doc.schemaVersion
   if (Object.values(doc.designSystem?.variables || {}).some(variable => variable.kind === 'timing' || variable.kind === 'easing'))
     doc.schemaVersion = Math.max(36, doc.schemaVersion) as typeof doc.schemaVersion
-  if (hasSchema20Features(doc)) doc.schemaVersion = Math.max(20, doc.schemaVersion) as typeof doc.schemaVersion
+  if (hasSchema20Features(doc, nodeList)) doc.schemaVersion = Math.max(20, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasSchema33Features(doc)) doc.schemaVersion = Math.max(33, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasSchema37Features(doc)) doc.schemaVersion = Math.max(37, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasSchema38Features(doc)) doc.schemaVersion = Math.max(INDIVIDUAL_STROKE_SCHEMA, doc.schemaVersion) as typeof doc.schemaVersion
