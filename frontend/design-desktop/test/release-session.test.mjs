@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { buildDesktopFlowReport, DESKTOP_FLOW } from '../scripts/release-desktop-flow.mjs'
-import { attachMacDmgReadonly, bundleExecutable, retainDisplayAuthority } from '../scripts/release-desktop-session.mjs'
+import { attachMacDmgReadonly, bundleExecutable, enterCanvas, retainDisplayAuthority } from '../scripts/release-desktop-session.mjs'
 import {
   assessObservedDesktopSession,
   bindInstalledDeb,
@@ -513,4 +513,41 @@ test('attachMacDmgReadonly stages a verified private DMG copy when hdiutil repor
   } finally {
     await rm(root, { recursive: true, force: true })
   }
+})
+
+test('enterCanvas tolerates a disabled home resume button detaching when open-file mounts the canvas automatically', async () => {
+  let checks = 0
+  let clicked = 0
+  const page = {
+    locator(selector) {
+      assert.equal(selector, '[data-testid="canvas"]')
+      return {
+        async isVisible() {
+          checks += 1
+          return checks >= 3
+        },
+        async waitFor() {
+          throw new Error('should not fall through to final waitFor when canvas becomes visible')
+        },
+      }
+    },
+    getByRole() {
+      return {
+        first() {
+          return {
+            async isEnabled() {
+              return false
+            },
+            async click() {
+              clicked += 1
+              throw new Error('disabled resume button should not be clicked')
+            },
+          }
+        },
+      }
+    },
+  }
+  await enterCanvas(page, { timeout: 2000, pollMs: 5 })
+  assert.equal(clicked, 0)
+  assert.ok(checks >= 3)
 })

@@ -357,14 +357,19 @@ async function launchPackaged(electron, executable, profile, extraArgs, logs, la
   }
 }
 
-async function enterCanvas(page) {
+export async function enterCanvas(page, { timeout = 30000, pollMs = 100 } = {}) {
   const canvas = page.locator('[data-testid="canvas"]')
-  const visible = await canvas.isVisible().catch(() => false)
-  if (!visible) {
-    const resume = page.getByRole('button', { name: /继续编辑/ }).first()
-    await resume.click()
+  const resume = page.getByRole('button', { name: /^(?:继续编辑|Continue editing)/i }).first()
+  const deadline = Date.now() + timeout
+  while (Date.now() < deadline) {
+    if (await canvas.isVisible().catch(() => false)) return
+    if (await resume.isEnabled().catch(() => false)) {
+      await resume.click({ timeout: 2000 }).catch(() => {})
+      if (await canvas.isVisible().catch(() => false)) return
+    }
+    await new Promise(resolve => setTimeout(resolve, pollMs))
   }
-  await canvas.waitFor({ state: 'visible', timeout: 30000 })
+  await canvas.waitFor({ state: 'visible', timeout: 5000 })
 }
 
 async function clickMenu(app, accelerator) {
