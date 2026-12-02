@@ -51,9 +51,16 @@ function checkedPageIds(path) {
   return ids
 }
 
+let readableArchives = 0
 function reopen(bytes, name) {
   const written = roundTrip(bytes, name)
   const ids = checkedPageIds(written)
+  // Sketch diff must load the native document model. It exits with an error
+  // on a valid ZIP without document.json, before its separate save path runs.
+  const patch = JSON.parse(run(tool, ['diff', written, written]))
+  assert.equal(patch._class, 'patch', name + ': native reader did not return a patch')
+  assert.ok(Array.isArray(patch.operations), name)
+  readableArchives++
   const reopened = join(scratch, name + '-reopened.sketch')
   run(tool, ['migrate', written, '--output=' + reopened])
   assert.deepEqual(checkedPageIds(reopened), ids, name + ': pages after native reopen')
@@ -121,7 +128,7 @@ try {
     })
   }
   const pixelExactArtboards = Object.values(boards).reduce((sum, count) => sum + count, 0)
-  console.log(JSON.stringify({ sketchVersion, wasmSha256, reopenedArchives, versions, boards, pixelExactArtboards, failures }))
+  console.log(JSON.stringify({ sketchVersion, wasmSha256, readableArchives, reopenedArchives, versions, boards, pixelExactArtboards, failures }))
   passed = failures.length === 0
   if (!passed) process.exitCode = 1
 } finally {

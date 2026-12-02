@@ -30,7 +30,8 @@ try {
   }
   await size(1280, 660)
   await page.getByTestId('home-new-design').click({ timeout: 90000 })
-  await page.locator('.ui-mode-switch button').filter({ hasText: 'Sketch' }).click()
+  await expect(page.locator('.local-home')).toHaveCount(0, { timeout: 90000 })
+  await page.locator('.editor-header .ui-mode-switch').getByRole('button', { name: 'Sketch', exact: true }).click()
   const shell = page.locator('.editor-shell[data-ui-mode="sketch"]')
   const canvas = shell.getByTestId('canvas')
   const tree = shell.getByRole('tree')

@@ -1,7 +1,8 @@
 // Compare the production importer with documents read and saved by the installed Sketch.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { strToU8, unzipSync, zipSync } from 'fflate'
@@ -12,13 +13,19 @@ const sketchtool = process.argv[2] || '/Applications/Sketch.app/Contents/MacOS/s
 const wasm = readFileSync(new URL('../src/generated/design-kernel/design_kernel_bg.wasm', import.meta.url))
 await init({ module_or_path: wasm })
 const version = execFileSync(sketchtool, ['--version'], { encoding: 'utf8' }).trim()
-const scratch = mkdtempSync(join(process.env.FUTUREOX_TEST_RUN_DIR || tmpdir(), 'sketch-import-'))
-const path = join(scratch, 'working.sketch')
+const evidenceDirectory = process.env.SKETCH_IMPORT_EVIDENCE_DIR
+if (evidenceDirectory) mkdirSync(evidenceDirectory, { recursive: true })
+const scratch = mkdtempSync(join(evidenceDirectory || process.env.FUTUREOX_TEST_RUN_DIR || tmpdir(), 'sketch-import-'))
+const failures = []
 
-function migrate(bytes) {
-  writeFileSync(path, bytes)
-  execFileSync(sketchtool, ['migrate', path], { timeout: 60_000 })
-  return readFileSync(path)
+function migrate(bytes, name) {
+  const input = join(scratch, name + '-source.sketch'), output = join(scratch, name + '-native.sketch')
+  writeFileSync(input, bytes)
+  execFileSync(sketchtool, ['migrate', input, '--output=' + output], { timeout: 60_000 })
+  const native = readFileSync(output)
+  const sha = createHash('sha256').update(native).digest('hex')
+  const pages = sketchPages(unzipSync(native), name + ' native resave sha256=' + sha)
+  return { native, pages }
 }
 
 function checkEditedGuides() {
@@ -33,7 +40,7 @@ function checkEditedGuides() {
   frame.verticalRulerData = ruler([-3])
   files[`pages/${page.do_objectID}.json`] = strToU8(JSON.stringify(page))
 
-  const native = migrate(zipSync(files))
+  const { native } = migrate(zipSync(files), 'edited-guides-input')
   const { document } = JSON.parse(import_sketch_json(native))
   const pageGuides = document.pages[0].guides
   const frameGuides = document.nodes[frame.do_objectID].guides
@@ -44,30 +51,53 @@ function checkEditedGuides() {
   pageGuides[1].position = 30.25
   frameGuides.splice(0, 1)
   frameGuides.push({ id: 'new-guide', axis: 'y', position: 71 })
-  const [saved] = sketchPages(unzipSync(migrate(export_sketch_json(JSON.stringify(document)))))
+  const { pages: [saved] } = migrate(export_sketch_json(JSON.stringify(document)), 'edited-guides-output')
   const savedFrame = saved.layers.find(layer => layer.do_objectID === frame.do_objectID)
   assert.deepEqual([saved.horizontalRulerData.guides, saved.verticalRulerData.guides], [[-16, 30.25], [8]])
   assert.deepEqual([savedFrame.horizontalRulerData.guides, savedFrame.verticalRulerData.guides], [[48.5], [-3, 71]])
 }
 
+function checkImport(bytes, pages, name) {
+  const { document } = JSON.parse(import_sketch_json(bytes))
+  const ids = new Set(pages.map(page => page.do_objectID))
+  const modeled = document.pages.filter(page => ids.has(page.id))
+  assert.deepEqual(modeled.map(p => [p.id, p.name, p.children]),
+    pages.map(p => [p.do_objectID, p.name, p.layers.map(layer => layer.do_objectID)]),
+    name + ': page or root layer order changed')
+}
+
 try {
-  let cases = 0, pageCount = 0, roots = 0
+  let attempted = 0, directImports = 0, cases = 0, pageCount = 0, roots = 0
   for (const { version: archiveVersion, feature, directory } of officialSketchDirectories()) {
-    const native = migrate(zipSync(archiveEntries(directory)))
-    const source = sketchPages(unzipSync(native))
-    const { document } = JSON.parse(import_sketch_json(native))
-    const ids = new Set(source.map(page => page.do_objectID))
-    const modeled = document.pages.filter(page => ids.has(page.id))
-    assert.deepEqual(modeled.map(p => [p.id, p.name, p.children]),
-      source.map(p => [p.do_objectID, p.name, p.layers.map(layer => layer.do_objectID)]),
-      `${archiveVersion}/${feature}: page or root layer order changed`)
-    cases++
-    pageCount += source.length
-    roots += source.reduce((sum, page) => sum + page.layers.length, 0)
+    const name = archiveVersion + '-' + feature
+    attempted++
+    const entries = archiveEntries(directory)
+    const bytes = zipSync(entries)
+    try {
+      checkImport(bytes, sketchPages(entries, name), name)
+      directImports++
+    } catch (error) {
+      failures.push({ name, stage: 'original import', message: error.message })
+    }
+    try {
+      const { native, pages: source } = migrate(bytes, name)
+      checkImport(native, source, name)
+      cases++
+      pageCount += source.length
+      roots += source.reduce((sum, page) => sum + page.layers.length, 0)
+    } catch (error) {
+      failures.push({ name, stage: 'native resave and import', message: error.message })
+    }
   }
-  assert.equal(cases, 74, 'complete pinned official reference corpus')
-  checkEditedGuides()
-  console.log(JSON.stringify({ version, cases, pages: pageCount, rootLayers: roots, editedGuides: 'passed' }))
+  assert.equal(attempted, 74, 'complete pinned official reference corpus')
+  let editedGuides = 'passed'
+  try { checkEditedGuides() } catch (error) {
+    editedGuides = 'failed'
+    failures.push({ name: 'edited-guides', message: error.message })
+  }
+  console.log(JSON.stringify({ version, attempted, directImports, cases, pages: pageCount, rootLayers: roots, editedGuides, failures }))
+  if (failures.length) process.exitCode = 1
 } finally {
-  rmSync(scratch, { recursive: true, force: true })
+  if (!evidenceDirectory || !failures.length) rmSync(scratch, { recursive: true, force: true })
+  else console.error('Native import evidence:', scratch)
 }
