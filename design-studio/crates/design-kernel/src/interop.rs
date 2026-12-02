@@ -1576,6 +1576,7 @@ struct Importer<'a> {
     native_archive: bool,
     legacy_transparent_artboards: bool,
     nodes: BTreeMap<String, Node>,
+    ruler_data: Map<String, Value>,
     /// do_objectID → kernel id (prototype flow destinations address the
     /// archived UUID, not our restored original id).
     uuids: BTreeMap<String, String>,
@@ -2012,6 +2013,9 @@ impl<'a> Importer<'a> {
         node.graphic = kind == "frame" && layer.get("groupBehavior").and_then(Value::as_i64) == Some(2);
         node.sketch_template = kind == "frame" && class != "symbolMaster" && bool_at(layer, "isTemplate");
         if kind == "frame" {
+            let wire_id = sketch_id(&id);
+            node.guides = crate::sketch::rulers::import(&mut node, &wire_id, layer, &mut self.ruler_data)
+                .into_iter().collect();
             // Artboards and Frames clip by default. Symbol masters only clip
             // when explicitly enabled. This is separate from sibling masks.
             node.clip = match clipping {
@@ -4224,6 +4228,7 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
         native_archive: meta.get("app").and_then(Value::as_str) == Some("com.bohemiancoding.sketch3"),
         legacy_transparent_artboards: crate::sketch::uses_legacy_transparent_artboards(meta),
         nodes: BTreeMap::new(),
+        ruler_data: Map::new(),
         uuids: BTreeMap::new(),
         flows: Vec::new(),
         has_user_prototype: std::collections::HashSet::new(),
@@ -4292,7 +4297,6 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
             Some((index, ordered.get(index)?.1.clone()))
         });
 
-    let mut ruler_pages: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
     let mut page_metadata: Map<String, Value> = Map::new();
     for (file_id, kernel_id, page_name) in ordered {
         let page_json = page_index
@@ -4307,48 +4311,7 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
             }
         }
         page_node.children = children.clone();
-        // Ruler guides (03-layer-tree.md `_horizontalRulerData`): the
-        // horizontal ruler archives vertical guide lines (x positions) and
-        // the vertical ruler horizontal ones (y positions). The kernel
-        // models {id, axis, position}; guide colors and other ruler payload
-        // survive in the raw rulerData container keyed by page id.
-        let mut guides = Vec::new();
-        let mut ruler_raw = Map::new();
-        for (data_key, axis) in [("horizontalRulerData", "x"), ("verticalRulerData", "y")] {
-            let Some(data) = page_json.get(data_key) else {
-                continue;
-            };
-            ruler_raw.insert(data_key.to_string(), data.clone());
-            let Some(list) = data.get("guides").and_then(Value::as_array) else {
-                continue;
-            };
-            for (i, guide) in list.iter().enumerate() {
-                if let Some(position) = guide
-                    .get("pos")
-                    .and_then(Value::as_f64)
-                    .filter(|p| p.is_finite() && p.abs() <= 1e7)
-                {
-                    guides.push(crate::scene::RulerGuide {
-                        id: format!("sketch-guide-{file_id}-{axis}-{i}"),
-                        axis: axis.into(),
-                        position,
-                    });
-                }
-            }
-        }
-        if guides.len() > 1000 {
-            page_node.bindings.insert(
-                "sketchGuidesTruncated".into(),
-                (guides.len() - 1000).to_string(),
-            );
-            guides.truncate(1000);
-        }
-        if !ruler_raw.is_empty() {
-            ruler_pages
-                .entry(kernel_id.clone())
-                .or_default()
-                .extend(ruler_raw);
-        }
+        let guides = crate::sketch::rulers::import(&mut page_node, &file_id, page_json, &mut importer.ruler_data);
         let fields = sketch_page_metadata(page_json);
         if !fields.is_empty() {
             page_metadata.insert(kernel_id.clone(), Value::Object(fields));
@@ -4592,17 +4555,6 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
         }
     }
     retain_sketch_asset_images(document, files, &mut sketch_containers)?;
-    if !ruler_pages.is_empty() {
-        sketch_containers.insert(
-            "rulerData".into(),
-            Value::Object(
-                ruler_pages
-                    .into_iter()
-                    .map(|(page, raw)| (page, Value::Object(raw)))
-                    .collect(),
-            ),
-        );
-    }
     if !style_fidelity.is_empty() {
         sketch_containers.insert(
             "sharedStyleFidelity".into(),
@@ -4612,6 +4564,9 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
     // P1-13: foreign symbols — the embedded symbolMaster copy becomes a
     // local master node (instances reference its symbolID as usual).
     foreign_symbol_import(&mut importer, &document, &mut sketch_containers);
+    if !importer.ruler_data.is_empty() {
+        sketch_containers.insert("rulerData".into(), Value::Object(importer.ruler_data));
+    }
     if !page_metadata.is_empty() {
         sketch_containers.insert("sketchPageMetadata".into(), Value::Object(page_metadata));
     }
@@ -4827,7 +4782,7 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
     }
     // ruler guides (scene.rs validate_guides) and pattern tiling
     // (Paint.tile) gate on schema 11 / 14 respectively
-    if doc.pages.iter().any(|p| !p.guides.is_empty()) {
+    if doc.pages.iter().any(|p| !p.guides.is_empty()) || doc.nodes.values().any(|n| !n.guides.is_empty()) {
         version = version.max(11);
     }
     if doc.nodes.values().any(|n| {
@@ -5024,6 +4979,7 @@ fn layer_style_parts(document: &Document, style: &Value) -> Result<(Value, Value
         native_archive: false,
         legacy_transparent_artboards: false,
         nodes: BTreeMap::new(),
+        ruler_data: Map::new(),
         uuids: BTreeMap::new(),
         flows: Vec::new(),
         has_user_prototype: Default::default(),
@@ -8351,6 +8307,9 @@ fn export_prepared_layer(
                                           "isProgressive": false}),
         );
         layer.insert("style".into(), Value::Object(style));
+        if n.kind == "frame" && n.instance.is_none() {
+            crate::sketch::rulers::export(doc, id, &n.guides, &mut layer);
+        }
         if n.graphic {
             layer.insert("groupBehavior".into(), json!(2));
             layer.insert("clippingBehavior".into(), json!(if n.clip { 1 } else { 2 }));
@@ -10134,46 +10093,7 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
                     "userInfo".into(),
                     json!({"com.futureox.design-kernel":{"originalId":page.id}}),
                 );
-                // Ruler guides (schema-11 Page.guides): the raw imported
-                // rulerData is authoritative while its guide count still
-                // matches the modeled guides (preserving colors and other
-                // payload); otherwise the modeled {axis, position} pairs
-                // rebuild the containers. The horizontal ruler archives
-                // vertical lines (x), the vertical one horizontal (y).
-                let raw_rulers = doc
-                    .design_system
-                    .as_ref()
-                    .and_then(|s| s.sketch_containers.get("rulerData"))
-                    .and_then(|r| r.get(&page.id));
-                let counts_match = |raw: &Value| {
-                    let raw_count = |key: &str| {
-                        raw.get(key)
-                            .and_then(|d| d.get("guides"))
-                            .and_then(Value::as_array)
-                            .map(|a| a.len())
-                            .unwrap_or(0)
-                    };
-                    raw_count("horizontalRulerData")
-                        == page.guides.iter().filter(|g| g.axis == "x").count()
-                        && raw_count("verticalRulerData")
-                            == page.guides.iter().filter(|g| g.axis == "y").count()
-                };
-                if let Some(raw) = raw_rulers.filter(|raw| counts_match(raw)) {
-                    for key in ["horizontalRulerData", "verticalRulerData"] {
-                        if let Some(value) = raw.get(key) {
-                            map.insert(key.into(), value.clone());
-                        }
-                    }
-                } else if !page.guides.is_empty() {
-                    let build = |axis: &str| {
-                        json!({"_class": "rulerData", "noLabelsOnExport": false,
-                               "guides": page.guides.iter().filter(|g| g.axis == axis)
-                                   .map(|g| json!({"_class": "rulerGuide", "pos": g.position}))
-                                   .collect::<Vec<_>>()})
-                    };
-                    map.insert("horizontalRulerData".into(), build("x"));
-                    map.insert("verticalRulerData".into(), build("y"));
-                }
+                crate::sketch::rulers::export(doc, &page.id, &page.guides, map);
                 map.remove("frame");
                 map.remove("style");
                 overlay_sketch_page_metadata(doc, &page.id, map);

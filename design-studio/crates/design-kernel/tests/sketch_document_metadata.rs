@@ -126,6 +126,72 @@ fn assert_image_references_resolve(files: &BTreeMap<String, Vec<u8>>) -> usize {
     count
 }
 
+// Sketch 2025.1.3 (203472) writes numeric positions on the page and on a
+// groupBehavior 1 frame when migrating the official format-123 groups fixture.
+#[test]
+fn native_rulers_follow_their_owner_through_import_edit_and_reopen() {
+    let ruler = |positions: Value| json!({"_class": "rulerData", "base": 0, "guides": positions});
+    let page = json!({
+        "_class": "page", "do_objectID": PAGE_A, "name": "Guided page",
+        "horizontalRulerData": ruler(json!([-16, 24.5])), "verticalRulerData": ruler(json!([8])),
+        "layers": [{
+            "_class": "group", "groupBehavior": 1, "do_objectID": "frame", "name": "Frame",
+            "frame": rect(120., 90.), "horizontalRulerData": ruler(json!([12, 48.5])),
+            "verticalRulerData": ruler(json!([-3])), "layers": []
+        }, {
+            "_class": "symbolMaster", "do_objectID": "master", "symbolID": "symbol",
+            "name": "Master", "frame": rect(20., 30.),
+            "horizontalRulerData": ruler(json!([4])), "layers": []
+        }]
+    });
+    let bytes = archive(json!({"pages": [{"_ref": format!("pages/{PAGE_A}")}]}), b"{}", &[(PAGE_A, page)]);
+    let mut doc = persist(&interop::import_sketch_report(&bytes).unwrap().document);
+    let positions = |list: &[futureox_design_kernel::scene::RulerGuide]| {
+        list.iter().map(|g| (g.axis.clone(), g.position)).collect::<Vec<_>>()
+    };
+    assert_eq!(positions(&doc.pages[0].guides), [("x".into(), -16.), ("x".into(), 24.5), ("y".into(), 8.)]);
+    assert_eq!(positions(&doc.nodes["frame"].guides), [("x".into(), 12.), ("x".into(), 48.5), ("y".into(), -3.)]);
+    assert_eq!(positions(&doc.nodes["master"].guides), [("x".into(), 4.)]);
+    doc.pages[0].guides[1].position = 30.25;
+    let frame = doc.nodes.get_mut("frame").unwrap();
+    frame.guides.remove(0);
+    frame.guides.push(futureox_design_kernel::scene::RulerGuide { id: "new".into(), axis: "y".into(), position: 71. });
+    doc.nodes.get_mut("master").unwrap().guides.clear();
+
+    let output = interop::export_sketch(&doc).unwrap();
+    let files = json_files(&output);
+    let page = pages(&files)[0];
+    let frame = named(&files, "Frame")[0];
+    assert_eq!(page["horizontalRulerData"]["guides"], json!([-16, 30.25]));
+    assert_eq!(frame["horizontalRulerData"]["guides"], json!([48.5]));
+    assert_eq!(frame["verticalRulerData"]["guides"].as_array().unwrap().iter().map(|n| n.as_f64().unwrap()).collect::<Vec<_>>(), [-3., 71.]);
+    let reopened = interop::import_sketch_report(&output).unwrap().document;
+    assert_eq!(positions(&reopened.pages[0].guides), positions(&doc.pages[0].guides));
+    assert_eq!(positions(&reopened.nodes["frame"].guides), positions(&doc.nodes["frame"].guides));
+    assert!(reopened.nodes["master"].guides.is_empty());
+}
+
+#[test]
+fn moving_a_retained_object_guide_preserves_its_fields_and_updates_its_position() {
+    let page = json!({
+        "_class": "page", "do_objectID": PAGE_A, "name": "Guided page", "layers": [],
+        "horizontalRulerData": {"_class": "rulerData", "base": 7, "guides": [
+            {"_class": "rulerGuide", "pos": 13, "color": {"red": 1}},
+            {"_class": "rulerGuide", "pos": 14, "color": {"green": 1}}
+        ]}
+    });
+    let bytes = archive(json!({"pages": [{"_ref": format!("pages/{PAGE_A}")}]}), b"{}", &[(PAGE_A, page)]);
+    let mut doc = interop::import_sketch_report(&bytes).unwrap().document;
+    doc.pages[0].guides.swap(0, 1);
+    doc.pages[0].guides[0].position = 21.25;
+    let files = export_document("moved guide", &doc);
+    let ruler = &pages(&files)[0]["horizontalRulerData"];
+    assert_eq!(ruler["base"], 7);
+    assert_eq!(ruler["guides"][0]["pos"], 21.25);
+    assert_eq!(ruler["guides"][0]["color"], json!({"green": 1}));
+    assert_eq!(ruler["guides"][1]["color"], json!({"red": 1}));
+}
+
 #[test]
 fn wfp_assets_keep_exact_archive_images_and_old_fd_drops_dangling_refs() {
     let bytes = fixture("../../../testing/fixtures/sketch-public-20261105/ui-design-kit/[Legacy] WFP Template.sketch");
