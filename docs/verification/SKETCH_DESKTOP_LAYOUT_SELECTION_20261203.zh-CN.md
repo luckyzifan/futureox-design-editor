@@ -18,7 +18,7 @@
 | 旧版 Smart Layout 和画框模板 | 设置六种方向或清除布局，选择器可以取消。模板在 Sketch 归档中使用 `isTemplate` | FD 和 .sketch 往返核对轴、锚点、子项顺序与模板标记 |
 | 普通容器原位转换 | Group、Frame、Graphic 间转换保留原 ID，两子项的顺序和世界坐标一致。包含固定边的样例收紧至 (505,5,93,68) | 原档与候选输出各由 Sketch 导出三幅图，三对 93×68 图片的 RGBA 均逐字节一致 |
 
-矩形与椭圆绘制完成后，用户下一次单击应该能选层或取消选择。旧版在此时仍处于绘制模式，会意外再增加一个图层。现有回归同时核对对象数、选择和一次撤销的结果。[画布选择用例](../../frontend/design-client/src/canvas-selection-workflows.test.tsx) · [桌面交互回放](../../frontend/design-desktop/scripts/check-sketch-layout-selection.mjs)
+在两份独立的 Sketch 空白文档中分别按 R 与 O。拖出矩形或椭圆后都只有一个选中图层，直接点击空白后仍是一个图层、选区为空。项目旧版在此时仍处于绘制模式，会意外再增加一个图层。现有回归同时核对对象数、选择和一次撤销的结果。[画布选择用例](../../frontend/design-client/src/canvas-selection-workflows.test.tsx) · [桌面交互回放](../../frontend/design-desktop/scripts/check-sketch-layout-selection.mjs)
 
 ## 文件与原生读回
 
@@ -53,7 +53,7 @@ node scripts/run-test.mjs -- node frontend/design-client/scripts/check-sketch-na
 
 逐像素用例用同一版本的 Sketch 对源档与回写档执行 `sketchtool export artboards`，选项为 `--formats=png --scales=1 --include-symbols=YES --use-id-for-name=YES`。按 ID 配对后用 Pillow 解码为 RGBA，比较尺寸与完整字节。文件位于 [回归样本目录](../../testing/fixtures/regression)。
 
-桌面交互在 Electron 44.7.0 的实际窗口验证，画布报告 `gpu`。窗口视口分别为 1280×660、1040×660，分别验证中文和英文，布局断言检查用户可点击区域及相对位置。文件工作流默认使用 library-v1，在命令末尾传入 117.sketch 的路径可复跑真实文件。记录的 release WASM SHA-256 为 `ab8d0bfbac051aa27c8e781f45cf09a6b5e00fcf404dbbdc7c66e92b2cf08509`。工作流同时核对输出改名成功及输入未改写。
+桌面交互在 Electron 44.7.0 的实际窗口验证，画布报告 `gpu`。窗口视口分别为 1280×660、1040×660，分别验证中文和英文，布局断言检查用户可点击区域及相对位置。文件工作流默认使用 library-v1，在命令末尾传入 117.sketch 的路径可复跑真实文件。验收使用生产前端、release WASM 和同一源码的 debug 本地文件后端及 design-prepare。WASM SHA-256 为 `ab8d0bfbac051aa27c8e781f45cf09a6b5e00fcf404dbbdc7c66e92b2cf08509`。工作流同时核对输出改名成功及输入未改写。
 
 联合 Rust 运行 81 项常规测试，并显式运行两项真实归档用例和一项源工作副本测试，合计 84 项通过。桌面宿主 111 项在串行复跑通过，之前有一轮插件启动等待超时。客户端 64 个测试文件首次执行 527 项，525 项通过。布尔快捷键用例在默认时限内单独复跑通过。内嵌大中文字体的 SVG 用例在默认 30 秒内多次超时，以单次命令的 120 秒上限运行后全部字节、重导入和撤销断言通过。仓库的默认测试时限保持 30 秒。追加的容器、层级和旧版菜单组合 11 项通过，其中有与前述套件重叠的用例。
 
