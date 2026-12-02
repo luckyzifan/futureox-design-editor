@@ -1,0 +1,41 @@
+{
+  "exporter": "Figma MCP PNG",
+  "fileKey": "KawVhUXCap10WDTprxYEmu",
+  "retrievedLocalDate": "2026-12-03",
+  "timeZone": "Asia/Shanghai",
+  "verification": "Node.exportAsync PNG lengths matched download_assets payload sizes. All responses had HTTP status 200, PNG signature and requested dimensions.",
+  "fixtures": [
+    {
+      "file": "BlurQA-4.png",
+      "node": "62:206",
+      "scale": 1,
+      "bytes": 1188,
+      "pngSha256": "617032e5082b9b21312c492e47ac2c68693a3e67a338d56f5cdfba805874fe71",
+      "rgbaSha256": "dc6102025aa938d67323b263651024356026f1d253dd97a54181cf99865d7e7c"
+    },
+    {
+      "file": "BlurQA-8.png",
+      "node": "62:208",
+      "scale": 1,
+      "bytes": 1570,
+      "pngSha256": "0aee527dee9f74e03185ea05936c1b7796e5f71db44d8bfd252b405cae4c065d",
+      "rgbaSha256": "9b006e43f7b9940b5ad71940a4ee425dc4c2000e213ec14caf368fdca39cb086"
+    },
+    {
+      "file": "backdrop-blur-2x.png",
+      "node": "44:27",
+      "scale": 2,
+      "bytes": 15839,
+      "pngSha256": "c147c415d9e746d833a16d7869b01da11abaa97905484912040f2f94df98d1df",
+      "rgbaSha256": "6820beaa2549e9a550d847195b04f0e1a2489fe0802f6829f5acd26c51526d9e"
+    },
+    {
+      "file": "BlurQA-4-2x.png",
+      "node": "62:206",
+      "scale": 2,
+      "bytes": 3592,
+      "pngSha256": "9b78a8ab9d8a01d50f3c0f16c51368372eceff2f3187a11579593f94193946f5",
+      "rgbaSha256": "b3c71a5e2a4c2b03b2b5ff2b67c5381e8e1690695e6e8ddfed378c2ba55a4a40"
+    }
+  ]
+}

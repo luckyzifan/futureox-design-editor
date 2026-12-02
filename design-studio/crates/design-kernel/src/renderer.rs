@@ -5322,7 +5322,7 @@ impl Painter<'_> {
                     fx.backdrop_radius() as f32,
                     scale as f32,
                     self.viewport,
-                    self.profile.is_software(),
+                    self.profile,
                 )?;
                 self.stats.backdrop_reads += reads;
             } else {
@@ -6435,6 +6435,7 @@ impl Painter<'_> {
                 let blur_filter = self.blur_filter(tent_radius);
                 let compatible = self.compatible;
                 let correct_export_ties = figma_layer_blur && authored_radius == 1.;
+                let filter_profile = self.profile;
                 let filter = |mut source: Surface, is_mask: bool| -> Result<Surface, String> {
                     if let Some(g) = &fx.gradient_blur {
                         let blurred = blur_filter.apply(&source)?;
@@ -6454,9 +6455,9 @@ impl Painter<'_> {
                     } else if correct_export_ties {
                         // Correct half-code ties on the layer before later
                         // siblings and clips composite with the device samples.
-                        effects::figma_portable_layer_blur(source)
+                        effects::figma_portable_layer_blur(source, filter_profile)
                     } else if figma_rect_export_blur {
-                        effects::figma_dithered_tent_blur(source, tent_radius)
+                        effects::figma_dithered_tent_blur(source, tent_radius, filter_profile)
                     } else {
                         let mut blurred = blur_filter.apply(&source)?;
                         if figma_uniform_dither {
@@ -6464,6 +6465,7 @@ impl Painter<'_> {
                                 &source,
                                 &mut blurred,
                                 tent_radius,
+                                filter_profile,
                             )?;
                         }
                         Ok(blurred)

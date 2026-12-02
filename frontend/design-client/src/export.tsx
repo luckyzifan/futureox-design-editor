@@ -681,7 +681,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     const isPng = format === 'png'
     if (figmaTarget && (!isPng || authored.colorManagement))
       throw new Error('Figma reference targets require an unmanaged PNG export')
-    const targetProfile = figmaTarget === 'browser' ? 'figmaBrowser' : figmaTarget === 'mcp' ? 'figma' : undefined
+    const targetProfile = figmaTarget === 'browser' ? 'figmaBrowser' : figmaTarget === 'mcp' ? 'figmaMcp' : undefined
     const cacheKey = pageRegion ? undefined : `${isPng ? 1 : 0}:${targetCacheKey(pageId, target)}`
     let resolved = cacheKey ? rasterTargetCache.get(cacheKey) : undefined
     if (!resolved) {
