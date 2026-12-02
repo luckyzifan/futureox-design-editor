@@ -36,7 +36,7 @@ type RawInferred = {
   maxSize?: unknown
 }
 
-function readRawBinding(document: DesignDocument, node: DesignNode, key: string): string | undefined {
+export function readSketchNodeBinding(document: DesignDocument, node: DesignNode, key: string): string | undefined {
   const metadata = document.designSystem?.sketchContainers?.nodeMetadata as
     Record<string, { bindings?: Record<string, unknown> }> | undefined
   const value = node.bindings?.[key] ?? metadata?.[node.id]?.bindings?.[key]
@@ -74,7 +74,7 @@ export function readSketchSmartLayoutDirection(
   document: DesignDocument,
   node: DesignNode,
 ): SketchSmartLayoutDirection {
-  const raw = readRawBinding(document, node, 'sketchInferredGroupLayout')
+  const raw = readSketchNodeBinding(document, node, 'sketchInferredGroupLayout')
   if (!raw) return 'none'
   try {
     const parsed = JSON.parse(raw) as RawInferred | null
@@ -147,7 +147,7 @@ export function applySketchSmartLayoutDirection(
   if (!spec || spec.axis === undefined || spec.anchor === undefined) return
   let minSize = 0
   let maxSize = 0
-  const existing = readRawBinding(document, node, 'sketchInferredGroupLayout')
+  const existing = readSketchNodeBinding(document, node, 'sketchInferredGroupLayout')
   if (existing) {
     try {
       const parsed = JSON.parse(existing) as RawInferred | null
