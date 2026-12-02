@@ -103,7 +103,9 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
     }
   }
   // Definitions are not painted during traversal, but must not conceal scripts.
-  for (const element of Array.from(root.getElementsByTagName('*'))) {
+  const descendants = root.getElementsByTagName('*')
+  for (let index = 0, count = descendants.length; index < count; index++) {
+    const element = descendants.item(index)!
     if (['script','foreignObject','animate','animateTransform','set'].includes(element.localName) || Array.from(element.attributes).some(a => /^on/i.test(a.name))) throw new Error('SVG 动态或活动内容不能导入')
   }
   const rootPresentation = svgRootPresentation(root)

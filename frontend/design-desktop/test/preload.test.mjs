@@ -61,6 +61,10 @@ test('preload exposes a frozen narrow API and no Node, raw IPC, filesystem, or s
       'cloud',
       'designAi',
       'designAgent',
+      'designSkills',
+      'designKnowledge',
+      'designMemory',
+      'externalMcp',
       'fonts',
       'performTextCommand',
       'renderPolicy',
@@ -519,4 +523,20 @@ test('preload transfers one pose port only from its own window and issued sessio
  assert.equal(calls.length,1);send(window,'session');send(window,'session')
  assert.equal(calls.length,2);assert.equal(calls[1][0],'native-preparation:terminal-port');assert.equal(calls[1][2][0],port)
  await api.preparation.open();await api.preparation.close('session');send(window,'session');assert.equal(calls.length,4)
+})
+
+test('local design settings expose fixed method lists and dispatch through their named IPC channels', async () => {
+  const { api, calls } = load()
+  const services = [
+    ['designSkills', 'design-skills', ['list', 'load', 'save', 'remove', 'toggle']],
+    ['designKnowledge', 'design-knowledge', ['list', 'add', 'update', 'remove', 'search']],
+    ['designMemory', 'design-memory', ['list', 'setEnabled', 'add', 'update', 'remove', 'clear', 'search']],
+    ['externalMcp', 'external-mcp', ['list', 'upsert', 'importJson', 'remove', 'setTrust', 'connect', 'disconnect', 'call']],
+  ]
+  for (const [name, route, methods] of services) {
+    assert.equal(Object.isFrozen(api[name]), true)
+    assert.deepEqual(Object.keys(api[name]).sort(), methods.sort())
+    await api[name].list()
+    assert.deepEqual(calls.at(-1), ['design-desktop:' + route + '-list', undefined])
+  }
 })
