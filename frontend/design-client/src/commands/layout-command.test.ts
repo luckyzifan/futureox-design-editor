@@ -153,11 +153,32 @@ test('explicit padding works, hidden and absolute slots persist, rotated reflect
   f.frame.transform = [0, 0, 0, 0, 0, 0]
   expect(() => prepareLayoutAdd(f.doc, [f.a.id], { mode: 'horizontal' }, { fresh: true })).toThrow('invertible')
 })
-test('remove is nonrecursive and rejects responsive parents; no caller freshness proof', () => {
+test('remove is nonrecursive and still rejects nested Hug sizing and stale geometry', () => {
   const f = fixture(); f.frame.layout = defaultLayout(); f.a.kind = 'frame'; f.a.layout = defaultLayout()
   const after = parity(f.doc, [f.frame.id], 'none'); expect(after.nodes[f.a.id].layout).toEqual(defaultLayout())
+  f.a.sizing = { ...defaultSizing(), height: 'hug' }
   expect(() => prepareLayoutRemove(f.doc, [f.a.id], { fresh: true })).toThrow('layout ancestor')
   expect(() => prepareLayoutRemove(f.doc, [f.frame.id], { fresh: false })).toThrow('Commit')
+})
+test('edit the internal auto layout of a fixed nested frame with the same UI and automation history', () => {
+  const { doc, frame, a, b } = fixture()
+  const outer = node('frame', 0, 0, 600, 320)
+  const sibling = node('rectangle', 0, 0, 32, 24)
+  outer.layout = { ...defaultLayout(), mode: 'horizontal' }
+  outer.children = [frame.id, sibling.id]
+  doc.nodes[outer.id] = outer
+  doc.nodes[sibling.id] = sibling
+  doc.pages[0].children = [outer.id]
+  const row = parity(doc, [frame.id], 'horizontal')
+  const column = parity(row, [frame.id], 'vertical')
+  expect(row.nodes[b.id].transform[4]).toBeGreaterThan(row.nodes[a.id].transform[4])
+  expect(column.nodes[b.id].transform[5]).toBeGreaterThan(column.nodes[a.id].transform[5])
+  expect(column.nodes[sibling.id]).toEqual(row.nodes[sibling.id])
+  const removed = parity(column, [frame.id], 'none')
+  expect(removed.nodes[frame.id].layout).toBeUndefined()
+  expect(removed.nodes[outer.id]).toEqual(column.nodes[outer.id])
+  expect(removed.nodes[sibling.id]).toEqual(column.nodes[sibling.id])
+  expect(removed.nodes[b.id].transform).toEqual(column.nodes[b.id].transform)
 })
 test('component and instance-origin admission is explicit; no partial target mutation', () => {
   const f = fixture()
