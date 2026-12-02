@@ -10,7 +10,7 @@ import path from 'node:path'
 import { hashReadonlyFile } from '../scripts/release-package-resources.mjs'
 import { closeTestElectron } from '../../../scripts/lib/test-scratch.mjs'
 import { stdioClient } from './runtime/packaged-mcp-transport.mjs'
-import { observePackagedFigmaHttp } from './runtime/packaged-http-facade.mjs'
+import { observePackagedFigmaHttp, observeRevokedFigmaHttp } from './runtime/packaged-http-facade.mjs'
 import { fileKeyForDocument } from '../../design-mcp/src/figma-ids.mjs'
 const require = createRequire(new URL('../../design-client/package.json', import.meta.url))
 const { _electron, expect } = require('@playwright/test')
@@ -105,9 +105,21 @@ try {
   if (http.mcpSessionId) {
     assert.equal(http.report.initialize.status, 200)
     assert.equal(http.report.initialize.protocolVersion, '2025-11-25')
+    assert.equal(http.report.sessionEnforcement.missingSessionStatus, 400)
+    assert.equal(http.report.sessionEnforcement.unknownSessionStatus, 404)
+    assert.equal(http.report.sessionEnforcement.reinitializeStatus, 400)
+    assert.equal(http.report.sessionEnforcement.distinctSessionIssued, true)
+    assert.equal(http.report.sessionEnforcement.deletedSessionStatus, 204)
+    assert.equal(http.report.sessionEnforcement.afterDeleteStatus, 404)
     assert.equal(http.report.initialized.status, 202)
     assert.equal(http.report.getDesignContext.format, 'react-tailwind')
     assert.equal(http.report.getDesignContext.mentionsCard, true)
+    assert.equal(http.report.getScreenshot.isError, false)
+    assert.equal(http.report.getScreenshot.mcpResourcePng, true)
+    assert.equal(http.report.getScreenshot.unauthenticatedAssetStatus, 401)
+    assert.equal(http.report.getScreenshot.authorizedAssetStatus, 200)
+    assert.equal(http.report.getScreenshot.authorizedAssetPng, true)
+    assert.equal(http.report.getScreenshot.bytesMatchResource, true)
     assert.equal(http.report.useFigma.isError, false)
     assert.deepEqual((await invoke('design_node_get', { id })).structuredContent.result.node.transform.slice(4), [100, 200])
     figmaMoved = true
@@ -129,6 +141,17 @@ try {
   if (figmaMoved) await invoke('design_history_undo', {}, await fence())
   await dialog.getByRole('button', { name: /^(停用|Turn off)$/ }).click()
   await expect.poll(async () => (await client.rpc('resources/read', { uri })).error?.code).toBe(-32000)
+  const httpAfterRevoke = await observeRevokedFigmaHttp({
+    url: details.figmaMcp.url,
+    token: details.token,
+    mcpSessionId: http.mcpSessionId,
+    resourceUri: http.resourceUri,
+    assetUrl: http.assetUrl,
+  })
+  assert.equal(httpAfterRevoke.sessionRejected, true)
+  assert.equal(httpAfterRevoke.initializeRejected, true)
+  if (http.assetUrl) assert.equal(httpAfterRevoke.assetRejected, true)
+  http.report.afterRevoke = httpAfterRevoke
   let revokedConfig = null
   let revokedCodex = null
   if (liveClients) {
@@ -245,6 +268,8 @@ try {
   const printed = JSON.stringify(summary)
   assert.equal(printed.includes(details.token), false)
   if (http.mcpSessionId) assert.equal(printed.includes(http.mcpSessionId), false)
+  if (http.resourceUri) assert.equal(printed.includes(http.resourceUri), false)
+  if (http.assetUrl) assert.equal(printed.includes(http.assetUrl), false)
   console.log(printed)
   if (requested && clientSessions.some(result => result.reason || Object.values(result.steps).some(status => status !== 'passed'))) process.exitCode = 1
 } finally {

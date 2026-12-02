@@ -62,7 +62,15 @@ export function electronPackageLayout(directory) {
     return { packageDir: directory, resourcesRoot: path.join(apps[0], 'Contents/Resources'), resourcesPrefix, style: 'mac-app' }
   }
   const resources = path.join(directory, 'resources')
-  if (isFile(path.join(resources, 'app.asar')) && (isFile(path.join(directory, 'version')) || isFile(path.join(directory, 'LICENSES.chromium.html')))) {
+  if (isFile(path.join(resources, 'app.asar')) && (
+    isFile(path.join(directory, 'version')) ||
+    isFile(path.join(directory, 'LICENSES.chromium.html')) ||
+    isFile(path.join(directory, 'LICENSE')) ||
+    isFile(path.join(directory, 'icudtl.dat')) ||
+    isFile(path.join(directory, 'resources.pak')) ||
+    isFile(path.join(directory, 'futureox-desgin')) ||
+    isFile(path.join(directory, 'futureox-desgin.exe'))
+  )) {
     return { packageDir: directory, resourcesRoot: resources, resourcesPrefix: 'resources', style: 'electron-directory' }
   }
   return null
@@ -226,7 +234,12 @@ function classifyApp(relative) {
     return { kind: 'unlicensed', role: 'color-fixture' }
   }
   if (lower.includes('/fidelity/') || lower.startsWith('fidelity/') || base === 'figma-blur-verify.html') return { kind: 'excluded', role: 'excluded-asset' }
-  if (/-verify\.html$/i.test(base)) return { kind: 'unlicensed', role: 'verification-page' }
+  if (lower.startsWith('src/pet/renderer/') || lower === 'src/pet/controller.mjs' || lower === 'src/pet/preload.cjs') {
+    return { kind: 'excluded', role: 'retired-host-asset' }
+  }
+  if (/(?:^|[-_.])(?:verify|check|benchmark|guide)\.html?$/i.test(base) || base.toLowerCase() === 'profile-render.html') {
+    return { kind: 'unlicensed', role: 'verification-page' }
+  }
   if (lower.endsWith('.wasm')) return { kind: 'wasm', role: 'wasm' }
   if (lower.includes('/fonts/') || lower.startsWith('fonts/')) return fontKind(relative)
   if (lower.includes('branding/') || lower.includes('/icons/')) return { kind: 'icon', role: 'icon' }
@@ -234,7 +247,11 @@ function classifyApp(relative) {
     return { kind: 'notice', role: 'license' }
   }
   if (/\.(js|mjs|cjs|css|map)$/i.test(base)) return { kind: 'javascript', role: base.endsWith('.map') ? 'sourcemap' : base.endsWith('.css') ? 'stylesheet' : 'bundle' }
-  if (base.endsWith('.html')) return { kind: 'javascript', role: 'document' }
+  if (/\.html?$/i.test(base)) {
+    if (relative === 'renderer/index.html') return { kind: 'javascript', role: 'document' }
+    if (lower.startsWith('renderer/')) return { kind: 'unlicensed', role: 'verification-page' }
+    return { kind: 'unclassified', role: 'unexpected-html' }
+  }
   if (/\.(ttf|otf|woff2?)$/i.test(base)) return fontKind(relative)
   if (/^ofl([-_.]|$)/i.test(base) || /(^|[-_.])ofl\.(txt|md)$/i.test(base)) return { kind: 'font-notice', role: 'license' }
   return { kind: 'app', role: 'app-file' }

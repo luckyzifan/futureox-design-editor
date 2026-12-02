@@ -6,8 +6,8 @@ import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
-import { packageSourceFilter } from './package-source.mjs'
-import { stageMacElectronNotices, writeUnsignedResourceList } from './release-package-resources.mjs'
+import { assertCleanRendererStaging, packageRendererFilter, packageSourceFilter } from './package-source.mjs'
+import { hashReadonlyFile, stageElectronNotices, writeUnsignedResourceList } from './release-package-resources.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(import.meta.url)
@@ -28,7 +28,12 @@ if (existsSync(path.join(root, 'dist/renderer/fidelity'))) throw new Error('Refe
 for (const name of ['figma-blur-verify.html', 'canvas-chrome-verify.html', 'sdf-shadow-verify.html']) {
   if (existsSync(path.join(root, 'dist/renderer', name))) throw new Error(`Verification page ${name} found in renderer output; rebuild before packaging`)
 }
-await cp(path.join(root, 'dist/renderer'), path.join(staging, 'renderer'), { recursive: true })
+const hasBuildManifest = existsSync(path.join(root, 'dist/build-manifest.json'))
+await cp(path.join(root, 'dist/renderer'), path.join(staging, 'renderer'), {
+  recursive: true,
+  filter: packageRendererFilter(path.join(root, 'dist/renderer')),
+})
+assertCleanRendererStaging(staging, { requireIndexHtml: hasBuildManifest })
 const metadata = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'))
 const electronZipDir = process.env.ELECTRON_ZIP_DIR
 if (electronZipDir) {
@@ -67,10 +72,24 @@ if (resourceList.formalRelease !== false || resourceList.signature !== 'not_run'
   throw new Error('Unsigned packager cannot write a formal release resource list')
 }
 // Ship the project MIT text alongside first-party binaries, host source and icons.
+const repoLicensePath = path.resolve(root, '../..', 'LICENSE')
 const projectLicense = path.join(root, 'dist/project-license')
 await rm(projectLicense, { recursive: true, force: true })
 await mkdir(projectLicense, { recursive: true })
-await cp(path.resolve(root, '../..', 'LICENSE'), path.join(projectLicense, 'LICENSE'))
+await cp(repoLicensePath, path.join(projectLicense, 'LICENSE'))
+if (hashReadonlyFile(path.join(projectLicense, 'LICENSE')).sha256 !== hashReadonlyFile(repoLicensePath).sha256) {
+  throw new Error('Staged project LICENSE does not match repository LICENSE')
+}
+if (hasBuildManifest) {
+  if (!existsSync(path.join(root, 'third-party-notices/cargo'))) {
+    throw new Error('Missing cargo third-party-notices directory for desktop packaging')
+  }
+  for (const fontAsset of ['NotoSansSC.ttf', 'OFL.txt', 'source.json']) {
+    if (!existsSync(path.join(root, 'dist/fonts', fontAsset))) {
+      throw new Error(`Missing staged font asset ${fontAsset}; run build.mjs before packaging`)
+    }
+  }
+}
 const outputs = await packager({
   dir: staging,
   name: packageName,
@@ -89,8 +108,8 @@ const outputs = await packager({
   electronVersion: metadata.devDependencies.electron,
   download: { cacheRoot: process.env.ELECTRON_CACHE || process.env.electron_config_cache },
   electronZipDir,
-  afterExtract: [({ buildPath, platform }) => {
-    if (platform === 'darwin' || platform === 'mas') stageMacElectronNotices(buildPath)
+  afterExtract: [({ buildPath, platform, electronVersion }) => {
+    stageElectronNotices(buildPath, platform, electronVersion ?? metadata.devDependencies.electron)
   }],
   appVersion: metadata.version,
   out: path.join(root, 'release', ...(local ? ['local'] : exact ? ['exact'] : preview ? ['preview'] : []), ...(buildTag ? [buildTag] : [])),

@@ -1048,6 +1048,47 @@ export function supplementalNoticeProblems(packageReport) {
   return problems
 }
 
+export function auditReleasePackageProblems(report, { releaseVerification = null } = {}) {
+  const packageProblems = []
+  if (report?.producedFrom !== 'release_package_bytes') {
+    packageProblems.push('inventory was not read from release package bytes')
+    return packageProblems
+  }
+  const verified = verifyPackageByteInventory(report.fromPackage, openAsar)
+  if (!verified.ok) packageProblems.push(`package byte verification failed (${verified.mismatches?.length ?? 0})`)
+  const supplemental = supplementalNoticeProblems(report.fromPackage)
+  if (supplemental.length) packageProblems.push(`supplemental license record mismatch: ${supplemental.slice(0, 8).join('; ')}`)
+  if (releaseVerification) {
+    const requiredCargo = new Set([report.fromPackage.target, WASM_TREE.target])
+    for (const error of report.rust?.errors ?? []) {
+      if (requiredCargo.has(error.platform)) packageProblems.push(`could not resolve the recorded Cargo target ${error.platform}`)
+    }
+  }
+  const unclassified = report.fromPackage.census?.unclassified ?? []
+  if (unclassified.length) {
+    packageProblems.push(`unclassified or excluded files in package (${unclassified.length}): ${unclassified.slice(0, 8).map(item => item.path).join('; ')}`)
+  }
+  const blocking = (report.fromPackage.gaps ?? []).filter(gap => gap.kind !== 'signature' && gap.kind !== 'platform')
+  if (blocking.length) {
+    packageProblems.push(`license or classification gaps remain (${blocking.length}): ${blocking.slice(0, 12).map(item => `${item.kind}:${item.id}:${item.gap}`).join('; ')}`)
+  }
+  const summary = report.fromPackage.summary
+  if (!summary.electronBinary) packageProblems.push('electron binary')
+  if (summary.electronNotices < 2) packageProblems.push('electron notices')
+  if (summary.javascriptBundles < 1) packageProblems.push('javascript bundles')
+  if (summary.javascriptPackagesWithNotice < 1) packageProblems.push('javascript notices')
+  if (summary.javascriptDevelopmentOnly < 1) packageProblems.push('development dependency list')
+  if (summary.javascriptDevelopmentLeaked > 0) packageProblems.push('development dependency leaked into the package')
+  if (summary.rustDistributedWithNotice < 1) packageProblems.push('rust notices')
+  if (summary.lockPackagesNotInPackage < 1) packageProblems.push('lockfile names were not distinguished from the package')
+  if (summary.nativeBinaries < 1) packageProblems.push('native binaries')
+  if (summary.wasmFiles < 1) packageProblems.push('wasm')
+  if (summary.fonts < 1) packageProblems.push('fonts')
+  if (summary.icons < 1) packageProblems.push('icons')
+  if (report.fromPackage.platform === 'linux' && report.fromPackage.arch === 'x64' && summary.vendorFfmpeg !== 'traceable') packageProblems.push('vendored ffmpeg')
+  return packageProblems
+}
+
 const invoked = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 if (invoked) {
   const option = name => {
@@ -1084,40 +1125,7 @@ if (invoked) {
   if (writeReport) writeFileSync(writeReport, `${JSON.stringify(report, null, 2)}\n`)
   const broken = report.notices.filter(item => !item.matchesInventory)
   const requirePackage = process.argv.includes('--require-package')
-  let packageProblems = []
-  if (requirePackage) {
-    if (report.producedFrom !== 'release_package_bytes') packageProblems.push('inventory was not read from release package bytes')
-    else {
-      const verified = verifyPackageByteInventory(report.fromPackage, openAsar)
-      if (!verified.ok) packageProblems.push(`package byte verification failed (${verified.mismatches?.length ?? 0})`)
-      const supplemental = supplementalNoticeProblems(report.fromPackage)
-      if (supplemental.length) packageProblems.push(`supplemental license record mismatch: ${supplemental.slice(0, 8).join('; ')}`)
-      if (releaseVerification) {
-        const requiredCargo = new Set([report.fromPackage.target, WASM_TREE.target])
-        for (const error of report.rust.errors) {
-          if (requiredCargo.has(error.platform)) packageProblems.push(`could not resolve the recorded Cargo target ${error.platform}`)
-        }
-      }
-      const blocking = (report.fromPackage.gaps ?? []).filter(gap => gap.kind !== 'signature' && gap.kind !== 'platform')
-      if (blocking.length) {
-        packageProblems.push(`license or classification gaps remain (${blocking.length}): ${blocking.slice(0, 12).map(item => `${item.kind}:${item.id}:${item.gap}`).join('; ')}`)
-      }
-      const summary = report.fromPackage.summary
-      if (!summary.electronBinary) packageProblems.push('electron binary')
-      if (summary.electronNotices < 2) packageProblems.push('electron notices')
-      if (summary.javascriptBundles < 1) packageProblems.push('javascript bundles')
-      if (summary.javascriptPackagesWithNotice < 1) packageProblems.push('javascript notices')
-      if (summary.javascriptDevelopmentOnly < 1) packageProblems.push('development dependency list')
-      if (summary.javascriptDevelopmentLeaked > 0) packageProblems.push('development dependency leaked into the package')
-      if (summary.rustDistributedWithNotice < 1) packageProblems.push('rust notices')
-      if (summary.lockPackagesNotInPackage < 1) packageProblems.push('lockfile names were not distinguished from the package')
-      if (summary.nativeBinaries < 1) packageProblems.push('native binaries')
-      if (summary.wasmFiles < 1) packageProblems.push('wasm')
-      if (summary.fonts < 1) packageProblems.push('fonts')
-      if (summary.icons < 1) packageProblems.push('icons')
-      if (report.fromPackage.platform === 'linux' && report.fromPackage.arch === 'x64' && summary.vendorFfmpeg !== 'traceable') packageProblems.push('vendored ffmpeg')
-    }
-  }
+  const packageProblems = requirePackage ? auditReleasePackageProblems(report, { releaseVerification }) : []
   console.log(JSON.stringify({
     producedFrom: report.producedFrom,
     scope: report.scope,

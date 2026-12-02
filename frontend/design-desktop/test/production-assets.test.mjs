@@ -1,12 +1,13 @@
 import test from 'node:test'
 import { execFileSync } from 'node:child_process'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, copyFile, writeFile, readFile, access, rm } from 'node:fs/promises'
+import { mkdtemp, mkdir, copyFile, cp, writeFile, readFile, access, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from '../../design-client/node_modules/vite/dist/node/index.js'
 import { productionPublicAssets, copyProductionPublic } from '../../design-client/scripts/production-public.mjs'
+import { assertCleanRendererStaging, isExcludedRendererPath, packageRendererFilter } from '../scripts/package-source.mjs'
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
 const publicDir = path.join(root, 'frontend/design-client/public')
 
@@ -90,4 +91,99 @@ test('configuration passes its actual captured WASM identity into the production
     await writeFile(path.join(from, 'kernel/design_kernel_bg.wasm'), 'different bytes')
     await assert.rejects(plugin.writeBundle(), /WASM/)
   } finally { await rm(temp, { recursive: true, force: true }) }
+})
+
+test('desktop renderer staging filter excludes verification HTML and fidelity assets while preserving runtime files', async () => {
+  assert.equal(isExcludedRendererPath('index.html'), false)
+  assert.equal(isExcludedRendererPath('assets/index-123.js'), false)
+  assert.equal(isExcludedRendererPath('licenses/NotoSansSC-OFL.txt'), false)
+  assert.equal(isExcludedRendererPath('fidelity/mcp-2026-10-06/compare.html'), true)
+  assert.equal(isExcludedRendererPath('fidelity/mcp-2026-10-06/provenance.json'), true)
+  assert.equal(isExcludedRendererPath('figma-blur-verify.html'), true)
+  assert.equal(isExcludedRendererPath('canvas-chrome-verify.html'), true)
+  assert.equal(isExcludedRendererPath('sdf-shadow-verify.html'), true)
+  assert.equal(isExcludedRendererPath('gpu-benchmark.html'), true)
+  assert.equal(isExcludedRendererPath('profile-render.html'), true)
+  assert.equal(isExcludedRendererPath('zoom-test-guide.html'), true)
+  assert.equal(isExcludedRendererPath('nested/diagnostic.htm'), true)
+
+  const temp = await mkdtemp(path.join(tmpdir(), 'futureox-renderer-stage-'))
+  try {
+    const rendererSource = path.join(temp, 'dist-renderer')
+    const stagedApp = path.join(temp, 'staged-app')
+    const retained = [
+      ['index.html', '<!doctype html><title>Futureox Design</title>\n'],
+      ['manifest.webmanifest', '{"name":"Futureox"}\n'],
+      ['assets/index.js', 'console.log("app")\n'],
+      ['assets/index.js.map', '{"version":3,"sources":[]}\n'],
+      ['assets/index.css', 'body{margin:0}\n'],
+      ['fonts/NotoSansSC.ttf', 'font-bytes'],
+      ['fonts/OFL.txt', 'OFL-1.1'],
+      ['fonts/source.json', '{"font":"NotoSansSC"}\n'],
+      ['kernel/design_kernel_bg.wasm', '\0asm\x01\0\0\0'],
+      ['branding/futureox-desgin.svg', '<svg/>\n'],
+      ['color-fixtures/p3-red-icc.png', 'png-fixture'],
+      ['color-fixtures/PROVENANCE.json', '{}\n'],
+      ['licenses/react-LICENSE.txt', 'MIT License\n'],
+      ['licenses/inventory.json', '{"packages":[]}\n'],
+    ]
+    const excluded = [
+      'fidelity/mcp-2026-10-06/compare.html',
+      'fidelity/mcp-2026-10-06/provenance.json',
+      'figma-blur-verify.html',
+      'canvas-chrome-verify.html',
+      'sdf-shadow-verify.html',
+      'canvas-check.html',
+      'gpu-benchmark.html',
+      'profile-render.html',
+      'zoom-test-guide.html',
+      'diagnostics/extra.htm',
+    ]
+    for (const [relative, contents] of retained) {
+      const target = path.join(rendererSource, relative)
+      await mkdir(path.dirname(target), { recursive: true })
+      await writeFile(target, contents)
+    }
+    for (const relative of excluded) {
+      const target = path.join(rendererSource, relative)
+      await mkdir(path.dirname(target), { recursive: true })
+      await writeFile(target, `<html>${relative}</html>\n`)
+    }
+    await mkdir(path.join(stagedApp, 'src'), { recursive: true })
+    await mkdir(path.join(stagedApp, 'assets/branding'), { recursive: true })
+    await writeFile(path.join(stagedApp, 'src/main.mjs'), 'export default 1\n')
+    await writeFile(path.join(stagedApp, 'assets/branding/mark.png'), 'png')
+    await cp(rendererSource, path.join(stagedApp, 'renderer'), {
+      recursive: true,
+      filter: packageRendererFilter(rendererSource),
+    })
+
+    assertCleanRendererStaging(stagedApp)
+    for (const [relative, contents] of retained) {
+      assert.equal(await readFile(path.join(stagedApp, 'renderer', relative), 'utf8'), contents, relative)
+    }
+    for (const relative of excluded) {
+      await assert.rejects(access(path.join(stagedApp, 'renderer', relative)), { code: 'ENOENT' }, relative)
+      // Source files in dist-renderer remain untouched.
+      await access(path.join(rendererSource, relative))
+    }
+
+    await writeFile(path.join(stagedApp, 'renderer/gpu-benchmark.html'), '<html>leaked</html>')
+    assert.throws(() => assertCleanRendererStaging(stagedApp), /Forbidden verification or excluded files.*gpu-benchmark\.html/)
+    await rm(path.join(stagedApp, 'renderer/gpu-benchmark.html'))
+
+    await writeFile(path.join(stagedApp, 'src/debug.html'), '<html>leaked</html>')
+    assert.throws(() => assertCleanRendererStaging(stagedApp), /src\/debug\.html/)
+    await rm(path.join(stagedApp, 'src/debug.html'))
+
+    await mkdir(path.join(stagedApp, 'src/pet'), { recursive: true })
+    await writeFile(path.join(stagedApp, 'src/pet/controller.mjs'), 'retired')
+    assert.throws(() => assertCleanRendererStaging(stagedApp), /src\/pet\/controller\.mjs/)
+    await rm(path.join(stagedApp, 'src/pet'), { recursive: true, force: true })
+
+    await rm(path.join(stagedApp, 'renderer/index.html'))
+    assert.throws(() => assertCleanRendererStaging(stagedApp), /missing index\.html/)
+  } finally {
+    await rm(temp, { recursive: true, force: true })
+  }
 })

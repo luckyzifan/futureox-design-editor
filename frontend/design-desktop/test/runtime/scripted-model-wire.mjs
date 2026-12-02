@@ -28,6 +28,16 @@ export function previewUri(value) {
   return JSON.stringify(value).match(/futureox-design:\/\/artifacts\/[a-f0-9-]{36}\/[A-Za-z0-9_.%~-]+/i)?.[0]
 }
 
+export function unfetchedResourceUrlBlock(value, uri) {
+  if (typeof uri !== 'string' || !uri || !value || typeof value !== 'object') return false
+  if (value.type === 'image' && value.source?.type === 'url' && value.source.url === uri) return true
+  if (value.type === 'image_url' && (value.image_url === uri || value.image_url?.url === uri)) return true
+  for (const child of Object.values(value)) {
+    if (child && typeof child === 'object' && unfetchedResourceUrlBlock(child, uri)) return true
+  }
+  return false
+}
+
 export function toolResult(messages, id) {
   for (const message of [...messages].reverse()) {
     if (message.role === 'tool' && message.tool_call_id === id) return message

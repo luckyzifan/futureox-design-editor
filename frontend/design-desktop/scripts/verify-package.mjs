@@ -4,7 +4,9 @@ import { verifyPackagedMcpTransport } from '../test/runtime/packaged-mcp-transpo
 import { verifyWasmIdentity } from './wasm-identity.mjs'
 import { buildInputs } from './build-inputs.mjs'
 import { documentChildEnvironment } from '../src/document-capacity.mjs'
-import { ELECTRON_ATTRIBUTION_FILES, MAC_ELECTRON_NOTICES, hashReadonlyFile, verifyDeclaredResourceList } from './release-package-resources.mjs'
+import { assertCleanRendererStaging, packageRendererFilter, packageSourceFilter } from './package-source.mjs'
+import { auditReleasePackageProblems, buildComponentInventory } from './release-component-inventory.mjs'
+import { verifyDeclaredResourceList, verifyPackagedAttribution } from './release-package-resources.mjs'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
@@ -42,12 +44,14 @@ const binaryName = `futureox-design-desktop-backend${process.platform === 'win32
 const binary = path.join(resources, 'sidecar', binaryName)
 const temporary = await mkdtemp(path.join(os.tmpdir(), 'forma-package-verify-'))
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex')
-async function files(directory, prefix = '') {
+async function files(directory, prefix = '', filter = null) {
   const result = []
   for (const entry of await readdir(directory, { withFileTypes: true })) {
+    const full = path.join(directory, entry.name)
+    if (filter && !filter(full)) continue
     const relative = path.join(prefix, entry.name)
     if (entry.isDirectory())
-      result.push(...(await files(path.join(directory, entry.name), relative)))
+      result.push(...(await files(full, relative, filter)))
     else if (entry.isFile()) result.push(relative)
     else throw new Error(`Unexpected non-regular package input: ${relative}`)
   }
@@ -101,12 +105,13 @@ try {
     manifest.checks.push('macOS bundle identity and .fd UTI document registration')
   }
   asar.extractAll(archive, temporary)
-  for (const [source, packaged] of [
+  assertCleanRendererStaging(temporary)
+  for (const [source, packaged, filter] of [
     [path.join(desktop, 'assets'), path.join(temporary, 'assets')],
-    [path.join(desktop, 'src'), path.join(temporary, 'src')],
-    [path.join(desktop, 'dist/renderer'), path.join(temporary, 'renderer')],
+    [path.join(desktop, 'src'), path.join(temporary, 'src'), packageSourceFilter(path.join(desktop, 'src'))],
+    [path.join(desktop, 'dist/renderer'), path.join(temporary, 'renderer'), packageRendererFilter(path.join(desktop, 'dist/renderer'))],
   ]) {
-    const names = await files(source)
+    const names = await files(source, '', filter)
     assert.deepEqual(
       await files(packaged),
       names,
@@ -209,14 +214,23 @@ try {
     arch: process.arch,
   })
   manifest.checks.push('unsigned resource list matches packaged JS, WASM and native bytes')
-  if (process.platform === 'darwin') {
-    const notices = path.join(resources, MAC_ELECTRON_NOTICES)
-    for (const name of ELECTRON_ATTRIBUTION_FILES) {
-      assert.ok(hashReadonlyFile(path.join(notices, name)).size > 0, `Empty Electron attribution file: ${name}`)
-    }
-    assert.equal((await readFile(path.join(notices, 'version'), 'utf8')).trim(), manifest.toolchain.electron)
-    manifest.checks.push('Electron and Chromium notices are present in the macOS app')
-  }
+  verifyPackagedAttribution({
+    bundle,
+    resources,
+    core,
+    desktop,
+    expectedElectronVersion: manifest.toolchain.electron,
+    platform: process.platform,
+  })
+  manifest.checks.push('Electron, Chromium, project MIT, font, and Cargo notices are present in the package')
+  const inventory = buildComponentInventory({ root: core, releaseDir: bundle })
+  const packageProblems = auditReleasePackageProblems(inventory)
+  assert.deepEqual(
+    packageProblems,
+    [],
+    `Packaged component/notice inventory failed: ${packageProblems.join('; ')}`,
+  )
+  manifest.checks.push('package byte component and notice inventory has zero blocking gaps or unclassified files')
   for (const directory of [
     'frontend/design-desktop/src',
     'frontend/design-desktop/scripts',

@@ -176,13 +176,17 @@ function formatKimiActions(tools, actions, token) {
   let summary = null
   try { summary = JSON.parse(String(actions.stdout ?? '').trim().split('\n').at(-1)) } catch { summary = null }
   const actionOutput = cleanOutput(String(actions.stderr || actions.stdout || '').trim().split('\n').slice(-12).join('\n'), token)
+  const resourceFailed = summary?.resource === false
   const actionSteps = ['read', 'edit', 'screenshot', 'undo'].map(id => {
-    const value = summary?.[id]
+    const value = id === 'screenshot' && resourceFailed ? false : summary?.[id]
     const status = value === true ? 'passed' : value === false ? 'failed' : (summary ? 'not_run' : 'failed')
+    const passedEvidence = id === 'screenshot' && summary?.resource === true
+      ? 'called through the Kimi CLI bundled fastmcp client (including resources/read)'
+      : 'called through the Kimi CLI bundled fastmcp client'
     return step(
       id,
       status,
-      status === 'passed' ? 'called through the Kimi CLI bundled fastmcp client' : status === 'failed' ? actionOutput : 'not reached',
+      status === 'passed' ? passedEvidence : status === 'failed' ? actionOutput : 'not reached',
     )
   })
   return {
@@ -193,6 +197,7 @@ function formatKimiActions(tools, actions, token) {
       ? `kimi mcp test listed ${tools} tools`
       : 'kimi mcp test listed tools, but the bundled fastmcp client actions did not report a summary',
     tools,
+    ...(typeof summary?.resource === 'boolean' ? { resourceRead: summary.resource } : {}),
     steps: [
       step('handshake', 'passed', `kimi mcp test listed ${tools} tools`),
       ...actionSteps,

@@ -29,7 +29,7 @@ async def main(config_path):
     with open(config_path, encoding="utf-8") as handle:
         config = json.load(handle)
     server = config["mcpServers"]["futureox_design"]
-    summary = {"read": None, "edit": None, "screenshot": None, "undo": None}
+    summary = {"read": None, "edit": None, "screenshot": None, "resource": None, "undo": None}
     try:
         await exercise(server, summary)
     except Exception as error:
@@ -87,6 +87,16 @@ async def exercise(server, summary):
         if image is None or not getattr(image, "data", "").startswith("iVBOR"):
             raise RuntimeError("design_preview_capture did not return PNG bytes")
         summary["screenshot"] = True
+        summary["resource"] = False
+        link = next((item for item in (getattr(capture, "content", None) or []) if getattr(item, "type", None) == "resource_link"), None)
+        uri = getattr(link, "uri", None) if link is not None else None
+        if uri is None or not str(uri).startswith("futureox-design://artifacts/"):
+            raise RuntimeError("design_preview_capture did not return a resource_link URI")
+        contents = await client.read_resource(uri)
+        blob = getattr(contents[0], "blob", None) if contents else None
+        if blob != getattr(image, "data", None):
+            raise RuntimeError("read_resource did not return the captured PNG bytes")
+        summary["resource"] = True
         summary["undo"] = False
         moved = await client.call_tool("design_batch_apply", {
             "params": {"operations": [{

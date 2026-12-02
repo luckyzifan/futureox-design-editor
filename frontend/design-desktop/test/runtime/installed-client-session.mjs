@@ -9,7 +9,7 @@ import path from 'node:path'
 import { commandPath } from './external-mcp-clients.mjs'
 import { codexConfigToml } from './external-mcp-live.mjs'
 import { exerciseCodex } from './codex-mcp-session.mjs'
-import { checkLiveResource, imageSize, inlinePngMatches, previewUri, refused, sendModelResponse, toolResult } from './scripted-model-wire.mjs'
+import { checkLiveResource, imageSize, inlinePngMatches, previewUri, refused, sendModelResponse, toolResult, unfetchedResourceUrlBlock } from './scripted-model-wire.mjs'
 
 const binaries = { claude: 'claude', 'kimi-cli': 'kimi-cli', 'kimi-code': 'kimi', dsh: 'dsh', codex: 'codex' }
 const stepsInOrder = ['read', 'edit', 'screenshot', 'undo', 'readResource', 'revoke']
@@ -109,7 +109,7 @@ export async function runExternalClientSession(id, { config, temp, observer, rev
   const initial = await observer.read(), nodeId = randomUUID(), label = 'Release acceptance ' + id
   const uploads = new Map(), requests = []
   let position = 0, pending, reason, toolCount = 0, warmups = 0
-  let uri, png, modelImage, reader, resourceBeforeRevoke, revoked = false
+  let uri, png, modelImage, reader, resourceBeforeRevoke, resourceUrlForwarded = false, revoked = false
   const credential = randomUUID()
 
   async function verify(step, value, messages) {
@@ -119,6 +119,9 @@ export async function runExternalClientSession(id, { config, temp, observer, rev
       case 'screenshot': {
         png = await observer.capture(nodeId)
         uri = previewUri(value)
+        if (uri && (unfetchedResourceUrlBlock(value, uri) || unfetchedResourceUrlBlock(messages.at(-1), uri))) {
+          resourceUrlForwarded = true
+        }
         if (inlinePngMatches(value, png)) { modelImage = 'PNG bytes'; return true }
         const expected = imageSize(png), last = JSON.stringify(messages.at(-1))
         for (const [file, image] of uploads) {
@@ -216,8 +219,17 @@ export async function runExternalClientSession(id, { config, temp, observer, rev
     if (!revoked) await revoke()
     if (steps.handshake === 'not_run') steps.handshake = 'failed'
     if (position !== stepsInOrder.length || exitCode !== 0) reason ??= 'client stopped before successful completion'
+    const resourceDelivery = resourceBeforeRevoke === true
+      ? 'mcp-resource-tool'
+      : resourceBeforeRevoke === false
+        ? 'mcp-resource-tool-failed'
+        : resourceUrlForwarded
+          ? 'client-unfetched-url-block'
+          : uri
+            ? 'uri-text-only'
+            : 'none'
     return { id, steps, discoveredDesignTools: toolCount, model: 'local scripted Messages endpoint', modelCalls: requests.length, modelImage,
-      revokeKind: resourceBeforeRevoke ? 'captured-resource' : 'old-config-read', resourceBeforeRevoke: resourceBeforeRevoke ?? null,
+      resourceDelivery, revokeKind: resourceBeforeRevoke ? 'captured-resource' : 'old-config-read', resourceBeforeRevoke: resourceBeforeRevoke ?? null,
       sourcePngSha256: png && createHash('sha256').update(png).digest('hex'), exitCode, reason }
   } finally {
     server.closeAllConnections()

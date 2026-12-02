@@ -35,6 +35,11 @@ export class TemporaryAssetStore {
     this.bytes -= entry.bytes.length
   }
 
+  clear() {
+    this.entries.clear()
+    this.bytes = 0
+  }
+
   publish({ bytes, mimeType, filename }) {
     if (!Buffer.isBuffer(bytes) || !bytes.length) throw Object.assign(new Error('Asset bytes are empty'), { code: 'artifact_unavailable' })
     if (bytes.length > this.maxBytes) throw Object.assign(new Error('Asset exceeds the export byte budget'), { code: 'artifact_unavailable' })
@@ -80,12 +85,18 @@ export function curlForAsset(url, { requiresBearer = true } = {}) {
  * Stdio clients have no MCP HTTP port of their own. This listener is loopback-only
  * and requires the desktop bearer unless unauthenticated loopback is explicitly enabled.
  */
-export function startTemporaryAssetServer({ token, store, host = '127.0.0.1', allowUnauthenticatedLoopback = false, unref = false } = {}) {
+export function startTemporaryAssetServer({
+  token, store, host = '127.0.0.1', allowUnauthenticatedLoopback = false, unref = false, terminalSignal,
+} = {}) {
   if (host !== '127.0.0.1' && host !== '::1') throw new TypeError('Temporary asset URLs listen on loopback only')
   const hasToken = typeof token === 'string' && token.length > 0
   if (hasToken && token.length < 16) throw new TypeError('An ephemeral bridge token is required')
   if (!hasToken && !allowUnauthenticatedLoopback) throw new TypeError('An ephemeral bridge token is required')
   if (!(store instanceof TemporaryAssetStore)) throw new TypeError('Temporary asset server requires a store')
+  let closing = false
+  const onAbort = () => store.clear()
+  if (terminalSignal?.aborted) store.clear()
+  else terminalSignal?.addEventListener('abort', onAbort, { once: true })
   const server = http.createServer((request, response) => {
     const remote = request.socket.remoteAddress
     if (remote !== '127.0.0.1' && remote !== '::1' && remote !== '::ffff:127.0.0.1') {
@@ -98,6 +109,11 @@ export function startTemporaryAssetServer({ token, store, host = '127.0.0.1', al
       : (hasToken && authorized(authHeader, token))
     if (!okAuth) {
       response.writeHead(401, { 'www-authenticate': 'Bearer' }).end()
+      return
+    }
+    if (closing || terminalSignal?.aborted) {
+      response.writeHead(404, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32000, message: 'The desktop authorization has ended' } }))
       return
     }
     if (request.method !== 'GET' && request.method !== 'HEAD') {
@@ -130,6 +146,9 @@ export function startTemporaryAssetServer({ token, store, host = '127.0.0.1', al
         url: `http://${urlHost}:${port}`,
         requiresBearer: !allowUnauthenticatedLoopback,
         close: () => new Promise(done => {
+          closing = true
+          terminalSignal?.removeEventListener('abort', onAbort)
+          store.clear()
           server.close(() => done())
           server.closeAllConnections?.()
         }),

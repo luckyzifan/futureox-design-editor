@@ -1,5 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import http from 'node:http'
+import { TemporaryAssetStore, startTemporaryAssetServer } from '../src/figma-assets.mjs'
 import { FigmaFacade, fileKeyForDocument } from '../src/figma-facade.mjs'
 import { DEFAULT_FIGMA_MCP_PORT, loopbackAddressAllowed, startLoopbackFigmaMcp } from '../src/figma-http.mjs'
 
@@ -449,4 +451,100 @@ test('Figma desktop local mode supports unauthenticated loopback, Origin defense
   assert.equal(wrongAuth.headers.get('www-authenticate'), 'Bearer')
   const noAuth = await post(second.url, initialize)
   assert.equal(noAuth.status, 200)
+})
+
+test('HTTP initialize emits canonical Mcp-Session-Id header and grant revocation clears both MCP resources and /assets downloads', async t => {
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')
+  const grant = new AbortController()
+  const backend = new FigmaFacade({
+    terminalSignal: grant.signal,
+    methods: ['document.get', 'page.list', 'node.find', 'preview.capture'].map(name => ({ name })),
+    scope: 'read',
+    execute: async request => ({
+      ok: true,
+      method: request.method,
+      documentId: 'doc',
+      session: 1,
+      revision: 2,
+      result: request.method === 'preview.capture'
+        ? { format: 'futureox.design-preview.v1', mimeType: 'image/png', width: 1, height: 1, naturalWidth: 10, naturalHeight: 10, dataUrl: `data:image/png;base64,${png.toString('base64')}` }
+        : request.method === 'page.list' ? { pages: [{ id: '0:1', name: 'Page' }] }
+        : request.method === 'node.find' ? { nodes: [{ id: '1:2', kind: 'rectangle' }], nextCursor: null }
+        : {},
+    }),
+  })
+  const server = await startLoopbackFigmaMcp({ backend, token, host: '127.0.0.1', port: 0 })
+  t.after(() => server.close())
+
+  // Verify exact raw wire header casing 'Mcp-Session-Id' on initialize.
+  const rawInit = await new Promise((resolve, reject) => {
+    const target = new URL(server.url)
+    const req = http.request({
+      hostname: target.hostname,
+      port: target.port,
+      path: target.pathname,
+      method: 'POST',
+      headers: {
+        authorization,
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+      },
+    }, res => {
+      const chunks = []
+      res.on('data', chunk => chunks.push(chunk))
+      res.on('end', () => resolve({
+        status: res.statusCode,
+        rawHeaders: res.rawHeaders,
+        sessionId: res.headers['mcp-session-id'],
+        body: JSON.parse(Buffer.concat(chunks).toString('utf8')),
+      }))
+    })
+    req.on('error', reject)
+    req.end(JSON.stringify(initialize))
+  })
+  assert.equal(rawInit.status, 200)
+  assert.ok(rawInit.rawHeaders.includes('Mcp-Session-Id'))
+  const sessionA = { 'mcp-session-id': rawInit.sessionId, 'mcp-protocol-version': rawInit.body.result.protocolVersion }
+  assert.equal((await post(server.url, initializedNote, authorization, sessionA)).status, 202)
+  const sessionB = await openClient(server.url)
+
+  const shotRes = await post(server.url, {
+    jsonrpc: '2.0',
+    id: 2,
+    method: 'tools/call',
+    params: { name: 'get_screenshot', arguments: { fileKey: fileKeyForDocument('doc'), nodeId: '1:2', enableBase64Response: true } },
+  }, authorization, sessionA)
+  const shotResult = (await shotRes.json()).result
+  assert.equal(shotResult.isError, false)
+  const resourceUri = shotResult.content.find(item => item.type === 'resource_link')?.uri
+  assert.match(resourceUri, /^futureox-design:\/\/artifacts\//)
+  const assetUrl = shotResult.structuredContent.result.url
+  assert.match(assetUrl, /^http:\/\/127\.0\.0\.1:\d+\/assets\//)
+
+  // Session A can read its captured MCP resource; Session B cannot read Session A's artifact URI.
+  const readOwn = await (await post(server.url, { jsonrpc: '2.0', id: 3, method: 'resources/read', params: { uri: resourceUri } }, authorization, sessionA)).json()
+  assert.equal(Buffer.from(readOwn.result.contents[0].blob, 'base64').equals(png), true)
+  const readForeign = await (await post(server.url, { jsonrpc: '2.0', id: 3, method: 'resources/read', params: { uri: resourceUri } }, authorization, sessionB)).json()
+  assert.ok(readForeign.error)
+
+  // Authorized /assets/<id> download succeeds before revocation.
+  assert.equal((await fetch(assetUrl, { headers: { authorization } })).status, 200)
+
+  // Also verify standalone startTemporaryAssetServer (used by figma-cli.mjs) revokes on terminalSignal.
+  const standaloneStore = new TemporaryAssetStore()
+  const standaloneServer = await startTemporaryAssetServer({ token, store: standaloneStore, terminalSignal: grant.signal })
+  t.after(() => standaloneServer.close())
+  const standaloneAsset = standaloneStore.publish({ bytes: png, mimeType: 'image/png', filename: 'shot.png' })
+  const standaloneUrl = `${standaloneServer.url}/assets/${standaloneAsset.id}`
+  assert.equal((await fetch(standaloneUrl, { headers: { authorization } })).status, 200)
+
+  // Revoke desktop grant: all HTTP sessions, MCP resources, and both /assets/<id> endpoints immediately reject.
+  grant.abort()
+  assert.equal((await post(server.url, { jsonrpc: '2.0', id: 4, method: 'resources/read', params: { uri: resourceUri } }, authorization, sessionA)).status, 404)
+  const revokedHttpAsset = await fetch(assetUrl, { headers: { authorization } })
+  assert.equal(revokedHttpAsset.status, 404)
+  assert.equal((await revokedHttpAsset.json()).error?.code, -32000)
+  const revokedStandaloneAsset = await fetch(standaloneUrl, { headers: { authorization } })
+  assert.equal(revokedStandaloneAsset.status, 404)
+  assert.equal((await revokedStandaloneAsset.json()).error?.code, -32000)
 })

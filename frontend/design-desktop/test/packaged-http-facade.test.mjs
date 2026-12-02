@@ -1,7 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
-import { observePackagedFigmaHttp } from './runtime/packaged-http-facade.mjs'
+import { FigmaFacade, fileKeyForDocument } from '../../design-mcp/src/figma-facade.mjs'
+import { startLoopbackFigmaMcp } from '../../design-mcp/src/figma-http.mjs'
+import { observePackagedFigmaHttp, observeRevokedFigmaHttp } from './runtime/packaged-http-facade.mjs'
 
 const token = 'ab'.repeat(16)
 const tools = [
@@ -220,4 +222,104 @@ test('a failed facade step is recorded and later steps still run', async () => {
   } finally {
     await new Promise(resolve => server.close(resolve))
   }
+})
+
+test('real LoopbackFigmaMcp passes full Mcp-Session-Id enforcement, screenshot resource parity, and post-revoke rejection without leaking secrets', async t => {
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')
+  const grant = new AbortController()
+  let position = [0, 0]
+  const backend = new FigmaFacade({
+    terminalSignal: grant.signal,
+    scope: 'write',
+    methods: ['document.get', 'page.list', 'node.find', 'context.get', 'preview.capture'].map(name => ({ name })),
+    pluginBridge: {
+      run: async input => {
+        const x = /\.x\s*=\s*(\d+)/.exec(input.code)
+        const y = /\.y\s*=\s*(\d+)/.exec(input.code)
+        position = [Number(x?.[1] ?? 0), Number(y?.[1] ?? 0)]
+        return { ok: true, method: 'use_figma', documentId: 'doc-real', session: 1, revision: 2, result: { closeMessage: 'moved' } }
+      },
+    },
+    execute: async request => {
+      const base = { ok: true, method: request.method, documentId: 'doc-real', session: 1, revision: 1 }
+      if (request.method === 'document.get') return { ...base, result: { name: 'Real HTTP Doc' } }
+      if (request.method === 'page.list') return { ...base, result: { pages: [{ id: 'page-1', name: 'Page 1' }] } }
+      if (request.method === 'node.find') {
+        return { ...base, result: { nodes: [{ id: 'card-1', name: 'External MCP card', kind: 'rectangle', parentId: 'page-1', width: 130, height: 45 }], nextCursor: null } }
+      }
+      if (request.method === 'context.get') {
+        return { ...base, result: { nodes: [{ id: 'card-1', name: 'External MCP card', kind: 'rectangle', width: 130, height: 45, x: 0, y: 0 }] } }
+      }
+      if (request.method === 'preview.capture') {
+        return { ...base, result: { format: 'futureox.design-preview.v1', mimeType: 'image/png', width: 1, height: 1, naturalWidth: 130, naturalHeight: 45, dataUrl: `data:image/png;base64,${png.toString('base64')}` } }
+      }
+      return { ok: false, method: request.method, documentId: 'doc-real', session: 1, revision: 1, error: { code: 'unsupported', message: request.method } }
+    },
+  })
+  const server = await startLoopbackFigmaMcp({ backend, token, host: '127.0.0.1', port: 0 })
+  t.after(() => server.close())
+
+  const fileKey = fileKeyForDocument('doc-real')
+  const observed = await observePackagedFigmaHttp({ url: server.url, token, fileKey, designNodeId: 'card-1' })
+  assert.ok(observed.mcpSessionId)
+  assert.match(observed.resourceUri, /^futureox-design:\/\/artifacts\//)
+  assert.match(observed.assetUrl, /^http:\/\/127\.0\.0\.1:\d+\/assets\//)
+  assert.equal(observed.report.sessionStatus, 'passed')
+  assert.equal(observed.report.sessionFailure, null)
+  assert.deepEqual(observed.report.sessionEnforcement, {
+    missingSessionStatus: 400,
+    missingSessionErrorCode: -32600,
+    unknownSessionStatus: 404,
+    unknownSessionErrorCode: -32000,
+    reinitializeStatus: 400,
+    reinitializeErrorCode: -32600,
+    distinctSessionIssued: true,
+    deletedSessionStatus: 204,
+    afterDeleteStatus: 404,
+  })
+  assert.equal(observed.report.getDesignContext.format, 'react-tailwind')
+  assert.equal(observed.report.getDesignContext.mentionsCard, true)
+  assert.deepEqual(observed.report.getScreenshot, {
+    status: 200,
+    isError: false,
+    errorCode: null,
+    mcpResourcePng: true,
+    unauthenticatedAssetStatus: 401,
+    authorizedAssetStatus: 200,
+    authorizedAssetPng: true,
+    bytesMatchResource: true,
+    message: null,
+  })
+  assert.equal(observed.report.useFigma.isError, false)
+  assert.deepEqual(position, [100, 200])
+
+  grant.abort()
+  const afterAbort = await observeRevokedFigmaHttp({
+    url: server.url,
+    token,
+    mcpSessionId: observed.mcpSessionId,
+    resourceUri: observed.resourceUri,
+    assetUrl: observed.assetUrl,
+  })
+  assert.equal(afterAbort.sessionRejected, true)
+  assert.equal(afterAbort.initializeRejected, true)
+  assert.equal(afterAbort.assetRejected, true)
+
+  await server.close()
+  const afterClose = await observeRevokedFigmaHttp({
+    url: server.url,
+    token,
+    mcpSessionId: observed.mcpSessionId,
+    resourceUri: observed.resourceUri,
+    assetUrl: observed.assetUrl,
+  })
+  assert.equal(afterClose.sessionRejected, true)
+  assert.equal(afterClose.initializeRejected, true)
+  assert.equal(afterClose.assetRejected, true)
+
+  const serialized = JSON.stringify({ report: observed.report, afterAbort, afterClose })
+  assert.equal(serialized.includes(token), false)
+  assert.equal(serialized.includes(observed.mcpSessionId), false)
+  assert.equal(serialized.includes(observed.resourceUri), false)
+  assert.equal(serialized.includes(observed.assetUrl), false)
 })
