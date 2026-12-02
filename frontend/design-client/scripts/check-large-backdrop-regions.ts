@@ -83,19 +83,23 @@ for (const [file, count] of [[file3000, 3000], [file20000, 20000]] as const) {
     const options = { pageId: page.id, width: 514, height: 514, view: { x: 453, y: 233.2, zoom: 0.08 },
       rasterProfile: 'analytic', gpuViewport: { x: 512, y: count === 3000 ? 256 : 512, w: 514, h: 514 },
       prepareViewport: { x: 0, y: 0, w: 2050, h: 2050 } }
-    const [requested, inline] = compilePackets(rotated, [true, false].map(curvePrograms =>
-      ({ ...options, frameResources: { scope: '', ranges: [], curvePrograms } })))
+    const [requested, inline, desktop] = compilePackets(rotated, [
+      { curvePrograms: true }, { curvePrograms: false }, { curvePrograms: true, sceneLz4: true, curveU16: true },
+    ].map(capabilities => ({ ...options, frameResources: { scope: '', ranges: [], ...capabilities } })))
     const metadata = decodeFrameValue(requested.subarray(24, 24 + requested.readUInt32LE(8)))
     if (count === 3000) assert.ok(metadata.curveResources?.ids.length > 0 && metadata.curveResources.ids.length <= 8192)
     else assert.ok(!metadata.curveResources, 'Oversized curve partitions must stay inline')
-    const actual = decodeScenePacket(new Uint8Array(requested)), expected = decodeScenePacket(new Uint8Array(inline))
-    for (const field of ['curves', 'vertices'] as const) {
-      const a = actual[field], b = expected[field]
-      assert.ok(a instanceof Float32Array && b instanceof Float32Array)
-      assert.ok(Buffer.from(a.buffer, a.byteOffset, a.byteLength).equals(Buffer.from(b.buffer, b.byteOffset, b.byteLength)), field)
+    const expected = decodeScenePacket(new Uint8Array(inline))
+    for (const packet of [requested, desktop]) {
+      const actual = decodeScenePacket(new Uint8Array(packet))
+      for (const field of ['curves', 'vertices'] as const) {
+        const a = actual[field], b = expected[field]
+        assert.ok(a instanceof Float32Array && b instanceof Float32Array)
+        assert.ok(Buffer.from(a.buffer, a.byteOffset, a.byteLength).equals(Buffer.from(b.buffer, b.byteOffset, b.byteLength)), field)
+      }
     }
     console.log(JSON.stringify({ nodes: count, rotation: 0.16, resources: metadata.curveResources?.ids.length ?? 0,
-      inlineWords: requested.readUInt32LE(16), packetBytes: requested.length }))
+      inlineWords: requested.readUInt32LE(16), packetBytes: requested.length, desktopTransportBytes: desktop.length }))
   }
 
 }
