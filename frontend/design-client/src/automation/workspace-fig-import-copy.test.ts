@@ -238,7 +238,13 @@ it.skipIf(!process.env.FUTUREOX_REAL_FIG_TEST_FILE || !process.env.FUTUREOX_BACK
     expect(decoded).toBeDefined()
     expect(f.commits).toHaveLength(1)
     const saved = f.commits[0].document
-    expect(saved).toEqual({ ...decoded!.document, id: saved.id })
+    // This path crosses a JSON transport. Compare every wire field, including
+    // resources and extensions; JSON omits undefined and encodes -0 as 0.
+    const wire = JSON.stringify({ ...decoded!.document, id: saved.id }, (_key, value) => {
+      if (typeof value === 'number' && !Number.isFinite(value)) throw Error('Non-finite FIG document number')
+      return value
+    })
+    expect(saved).toStrictEqual(JSON.parse(wire))
     expect(saved.id).not.toBe(decoded!.document.id)
     const opened = await f.sidecar.request('workspace.open', { id: saved.id, revision: 1 })
     expect(opened.document).toEqual(saved)
