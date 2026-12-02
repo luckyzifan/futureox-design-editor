@@ -1,4 +1,4 @@
-import { activateDocumentFonts, prepareDocumentForEditing, prepareDocumentJsonForEditing } from './kernel/picking'
+import { activateDocumentFonts, prepareDocumentForEditing, prepareDocumentJsonForEditing, registerPreparedPublicationProbes } from './kernel/picking'
 import type { DesignDocument } from './model'
 import { requestDocumentPreparation, type DocumentPreparationIdentity } from './document-preparation-worker-client'
 import { documentPreparationRuntime, sameDocumentPreparationRuntime, type DocumentPreparationRuntime } from './document-preparation-identity'
@@ -183,3 +183,8 @@ export function currentPreparedDocumentJson(document: DesignDocument): string | 
 export function forgetPreparedDocumentEncoding(document: DesignDocument) {
   currentEncodings.delete(document)
 }
+
+registerPreparedPublicationProbes({
+  validated: validatedPreparedPublication,
+  currentJson: currentPreparedDocumentJson,
+})

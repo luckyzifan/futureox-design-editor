@@ -25,8 +25,17 @@ import { loadKernelResourcePair } from './kernel-resources'
 import type { DesignNode, Point, DesignDocument, Bounds, Matrix } from '../model'
 import { defaultLayout, defaultSizing, validNodeTransform, validateVariableModes, validateDocument } from '../model'
 import { connectorIntoSubtree, hasSketchSmartLayout, pageEditScope, snapshotParent, type PageEditScope } from '../page-edit-scope'
-import { currentPreparedDocumentJson, validatedPreparedPublication } from '../prepared-document'
 import { translationOnlyChanges } from './translation-preview'
+
+type PreparedPublicationProbes = Readonly<{
+  validated: (document: DesignDocument) => boolean
+  currentJson: (document: DesignDocument) => string | undefined
+}>
+let preparedPublicationProbes: PreparedPublicationProbes | undefined
+/** One-time registration from prepared-document so worker bundles never import worker clients. */
+export function registerPreparedPublicationProbes(probes: PreparedPublicationProbes) {
+  if (!preparedPublicationProbes) preparedPublicationProbes = probes
+}
 export function kernelNoiseFillPreset(): import('../model').Paint {
   if(!ready)throw Error('编辑内核尚未就绪')
   return JSON.parse(noise_fill_preset_json()) as import('../model').Paint
@@ -338,7 +347,8 @@ function documentHasComponents(document: DesignDocument): boolean {
   return false
 }
 function scheduleComponentWarmup(input: DesignDocument) {
-  if (!ready || !layoutEngine || !validatedPreparedPublication(input)) return
+  const probes = preparedPublicationProbes
+  if (!ready || !layoutEngine || !probes?.validated(input)) return
   if (componentBase && componentBase.engine === layoutEngine &&
       (componentBase.document === input || componentBase.head === input)) return
   if (pendingComponentWarmup?.document === input) return
@@ -351,7 +361,7 @@ function scheduleComponentWarmup(input: DesignDocument) {
     if (pendingComponentWarmup?.document === input) pendingComponentWarmup = undefined
     if (!ready || layoutEngine !== targetEngine || loadedFonts !== targetFonts) return
     if (componentBase && componentBase.engine === targetEngine && componentBase.document.id === input.id) return
-    const json = currentPreparedDocumentJson(input)
+    const json = probes.currentJson(input)
     if (!json || !documentHasComponents(input)) return
     try {
       const encoded = targetEngine.resolve_components_full(json)
