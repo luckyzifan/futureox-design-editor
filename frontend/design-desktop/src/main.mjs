@@ -1809,6 +1809,23 @@ async function buildWindow() {
           { type: 'separator' },
           { label: 'Stack', submenu: [
             { label: 'Add Stack Layout', accelerator: 'CmdOrCtrl+L', registerAccelerator: false, click: () => sendCommand('auto-layout') },
+            { label: 'Direction', submenu: [
+              { label: 'Horizontal', click: () => sendCommand('sketch-stack-horizontal') },
+              { label: 'Vertical', click: () => sendCommand('sketch-stack-vertical') },
+            ] },
+            { label: 'Align Main-Axis', submenu: [
+              { label: 'Start', click: () => sendCommand('sketch-stack-main-start') },
+              { label: 'Center', click: () => sendCommand('sketch-stack-main-center') },
+              { label: 'End', click: () => sendCommand('sketch-stack-main-end') },
+              { label: 'Space Between', click: () => sendCommand('sketch-stack-main-between') },
+              { label: 'Space Evenly', click: () => sendCommand('sketch-stack-main-evenly') },
+              { label: 'Space Around', click: () => sendCommand('sketch-stack-main-around') },
+            ] },
+            { label: 'Align Cross-Axis', submenu: [
+              { label: 'Start', click: () => sendCommand('sketch-stack-cross-start') },
+              { label: 'Center', click: () => sendCommand('sketch-stack-cross-center') },
+              { label: 'End', click: () => sendCommand('sketch-stack-cross-end') },
+            ] },
             { label: 'Remove Stack Layout', accelerator: 'CmdOrCtrl+Alt+L', registerAccelerator: false, click: () => sendCommand('remove-auto-layout') },
           ] },
           { label: 'Align', submenu: [
@@ -1829,6 +1846,7 @@ async function buildWindow() {
           { type: 'separator' },
           { label: 'Hide/Show Layers', accelerator: 'CmdOrCtrl+Shift+H', registerAccelerator: false, click: () => sendCommand('toggle-visibility') },
           { label: 'Lock/Unlock Layers', accelerator: 'CmdOrCtrl+Shift+L', registerAccelerator: false, click: () => sendCommand('toggle-lock') },
+          { label: 'Ignore Stack', accelerator: 'CmdOrCtrl+Shift+I', registerAccelerator: false, click: () => sendCommand('sketch-ignore-stack') },
           { type: 'separator' },
           { label: 'Group', accelerator: 'CmdOrCtrl+G', click: () => sendCommand('group') },
           { label: 'Group as Frame', accelerator: 'CmdOrCtrl+F', click: () => sendCommand('frame-selection') },

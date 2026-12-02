@@ -42,6 +42,8 @@ const menuLabels = {
   'Align Left': '左对齐', 'Align Horizontal Center': '水平居中', 'Align Right': '右对齐',
   'Align Top': '顶部对齐', 'Align Vertical Center': '垂直居中', 'Align Bottom': '底部对齐',
   'Distribute Horizontally': '水平分布', 'Distribute Vertically': '垂直分布',
+  'Direction': '方向', 'Horizontal': '水平', 'Vertical': '垂直', 'Align Main-Axis': '主轴对齐', 'Align Cross-Axis': '交叉轴对齐',
+  'Start': '开始', 'Center': '居中对齐', 'End': '末尾', 'Space Between': '两端对齐', 'Space Evenly': '均匀对齐', 'Space Around': '分散对齐', 'Ignore Stack': '忽略层叠',
   'Stack': '层叠', 'Align': '对齐', 'Align in Frame': '与画框对齐', 'Distribute': '分布', 'Tidy': '整理',
   'Left': '左', 'Horizontally': '水平', 'Right': '右', 'Top': '顶部', 'Vertically': '垂直', 'Bottom': '底部',
   'Left in Frame': '与画框左对齐', 'Horizontally in Frame': '与画框水平', 'Right in Frame': '与画框右对齐',

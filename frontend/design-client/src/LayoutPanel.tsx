@@ -27,6 +27,7 @@ import {
 import { NumberField } from './fields'
 import { LayoutGuidePanel } from './LayoutGuidePanel'
 import { SketchSmartLayoutEditor } from './SketchSmartLayoutEditor'
+import { safeAlignment, setAbsolutePositioning, setLayoutProperties } from './layout-properties'
 import { LayoutDashboard, Rows3, Columns3, Grid2X2 } from 'lucide-react'
 const packed = ['start', 'center', 'end'] as const
 const alignments = [
@@ -37,9 +38,6 @@ const alignments = [
 ] as const
 /** Sketch stacks keep overflowing content at the leading edge, so the
  * Figma-only allow-overflow choices collapse to their safe counterparts. */
-const safeAlignment = (value: string) =>
-  value === 'unsafe-center' ? 'center' : value === 'unsafe-end' ? 'end' : value
-
 function isUnstackedFrame(node: DesignNode | undefined): node is DesignNode {
   return node?.kind === 'frame' && !node.graphic && (node.layout?.mode ?? 'none') === 'none'
 }
@@ -106,18 +104,7 @@ export function LayoutPanel({
   const gapMin = layoutGapMinimum(layout.mode, 'gap', uiMode)
   const lineGapMin = layoutGapMinimum(layout.mode, 'lineGap', uiMode)
   const updateLayout = (patch: Partial<AutoLayout>) =>
-    editor.updateProperties(
-      ids,
-      (n) => {
-        n.layout = { ...defaultLayout(), ...n.layout, ...patch }
-        if (n.layout.mode !== 'horizontal' && n.layout.align === 'baseline') n.layout.align = 'start'
-        if (sketchMode) {
-          n.layout.justify = safeAlignment(n.layout.justify) as AutoLayout['justify']
-          n.layout.align = safeAlignment(n.layout.align) as AutoLayout['align']
-        }
-      },
-      '修改自动布局',
-    )
+    editor.updateProperties(ids, target => setLayoutProperties(target, patch, sketchMode), '修改自动布局')
   const updateSize = (patch: Partial<Sizing>) =>
     editor.updateProperties(
       ids,
@@ -508,9 +495,10 @@ export function LayoutPanel({
               type="checkbox"
               aria-label={tr("忽略自动布局")}
               checked={sizing.absolute}
-              onChange={(e) =>
-                updateSize({ absolute: e.target.checked, width: 'fixed', height: 'fixed' })
-              }
+              onChange={e => {
+                const absolute = e.currentTarget.checked
+                editor.updateProperties(ids, target => setAbsolutePositioning(target, absolute), '修改响应式尺寸')
+              }}
             />{tr("忽略自动布局（绝对定位）")}</label>
           {!sizing.absolute && (
             <>

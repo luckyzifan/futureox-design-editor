@@ -251,6 +251,21 @@ test('Sketch 2025.1.3 macOS menu bar exposes full groups, keeps Figma Object int
       assert.deepEqual(state.sent, [['design-desktop:command', command]])
     }
 
+    const stack = arrange.find(item => item.label === 'Stack').submenu
+    for (const [section, choices] of [
+      ['Direction', [['Horizontal', 'horizontal'], ['Vertical', 'vertical']]],
+      ['Align Main-Axis', [['Start', 'main-start'], ['Center', 'main-center'], ['End', 'main-end'],
+        ['Space Between', 'main-between'], ['Space Evenly', 'main-evenly'], ['Space Around', 'main-around']]],
+      ['Align Cross-Axis', [['Start', 'cross-start'], ['Center', 'cross-center'], ['End', 'cross-end']]],
+    ]) {
+      const items = stack.find(item => item.label === section).submenu
+      assert.deepEqual(items.map(item => item.label), choices.map(([label]) => label))
+      state.sent = []
+      items.forEach(item => item.click())
+      assert.deepEqual(state.sent.map(([, command]) => command), choices.map(([, suffix]) => `sketch-stack-${suffix}`))
+    }
+    assert.equal(arrange.find(item => item.label === 'Ignore Stack').accelerator, 'CmdOrCtrl+Shift+I')
+
     const mask = top('Layer').submenu.find(item => item.label === 'Mask')
     assert.ok(mask?.submenu, 'Layer > Mask')
     const maskMode = mask.submenu.find(item => item.label === 'Mask Mode').submenu
