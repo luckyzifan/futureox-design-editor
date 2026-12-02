@@ -171,6 +171,15 @@
       "sha256": "ed52f9df1bc3039c4f722dfed8352993caf3a1fd7c88f3a47619b25f5c6227cb",
       "source": "https://github.com/deepfounder-ai/desigma",
       "scope": "Architecture and FIG binary geometry format reference; independent f64 implementation, no desigma runtime dependency."
+    },
+    {
+      "project": "nomi-ai",
+      "commit": "e615ff5377a996cccd03ea38889fea7beceb6463",
+      "license": "MIT",
+      "file": "nomi-ai-MIT.txt",
+      "sha256": "93d12ad55771e65d422db6171a02bfbe6e53e1209a6ce790a7f3915f0f31cf29",
+      "source": "https://github.com/Cookieboty/nomi-ai",
+      "scope": "Provider and Coding Plan preset catalog, monotonic on-demand MCP tool gating, multi-key failover semantics, slash command patterns, and React chat/timeline/permission/composer CSS styles; implemented natively on Rust futureox-design-agent and Futureox React/Electron without adding runtime npm or Cargo packages."
     }
   ]
 }

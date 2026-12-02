@@ -1,6 +1,8 @@
 import { desktopText, localizeNativeMenu } from './native-locale.mjs'
 import { createDesignAiHost } from './design-ai.mjs'
 import { createDesignAgentHost, resolveDesignAgentBinary } from './design-agent-host.mjs'
+import { createExternalMcpHost } from './external-mcp-host.mjs'
+import { createDesignSkillsHost } from './skills-host.mjs'
 import { createCloudCollaboration } from './cloud-collaboration.mjs'
 import { createRenderDiagnostics, sanitizeRecord, sanitizeBatch, PREFIX } from './render-terminal-diagnostics.mjs'
 import { createPetHost } from './pet/host.mjs'
@@ -385,6 +387,36 @@ register('design-agent-upsert', value => designAgent.upsert(value), false)
 register('design-agent-activate', value => designAgent.activate(value), false)
 register('design-agent-remove', value => designAgent.remove(value), false)
 register('design-agent-cancel', value => designAgent.cancel(value), false)
+register('design-agent-presets', () => designAgent.presets(), false)
+register('design-agent-probe', value => designAgent.probe(value), false)
+register('design-agent-models', value => designAgent.models(value), false)
+register('design-agent-stream-abort', value => designAgent.abortStream(value?.streamId), false)
+ipcMain.handle('design-desktop:design-agent-stream', async (event, value) => {
+  assertSender(event, window)
+  const streamId = typeof value?.streamId === 'string' && value.streamId ? value.streamId : randomUUID()
+  const sender = event.sender
+  return designAgent.stream({ ...(value && typeof value === 'object' ? value : {}), streamId }, ev => {
+    if (!sender.isDestroyed()) sender.send('design-desktop:design-agent-stream-event', { streamId, event: ev })
+  })
+})
+const externalMcp = createExternalMcpHost({
+  storePath: () => path.join(app.getPath('userData'), 'mcp.json'),
+})
+register('external-mcp-list', () => externalMcp.list(), false)
+register('external-mcp-upsert', value => externalMcp.upsert(value), false)
+register('external-mcp-import-json', value => externalMcp.importJson(value), false)
+register('external-mcp-remove', value => externalMcp.remove(value), false)
+register('external-mcp-connect', value => externalMcp.connect(value), false)
+register('external-mcp-disconnect', value => externalMcp.disconnect(value), false)
+register('external-mcp-call', value => externalMcp.call(value), false)
+const designSkills = createDesignSkillsHost({
+  skillsDir: () => path.join(app.getPath('userData'), 'design-skills'),
+})
+register('design-skills-list', () => designSkills.list(), false)
+register('design-skills-load', value => designSkills.load(value), false)
+register('design-skills-save', value => designSkills.save(value), false)
+register('design-skills-remove', value => designSkills.remove(value), false)
+register('design-skills-toggle', value => designSkills.toggle(value), false)
 register('set-interface-locale', value => {
   if (value !== 'en' && value !== 'zh-CN') throw new TypeError('Unsupported interface locale')
   interfaceLocale = value
@@ -1489,6 +1521,7 @@ async function buildWindow() {
   window.on('closed', () => {
     designAi.dispose()
     designAgent.dispose()
+    externalMcp.dispose()
     if (pluginUi) pluginUi.close()
     if (pluginDirectories) pluginDirectories.clear()
     pluginStorage.clear()

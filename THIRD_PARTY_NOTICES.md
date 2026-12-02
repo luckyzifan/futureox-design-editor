@@ -69,7 +69,7 @@ repository and tests. Source publication still requires their ownership/permissi
 review. See `docs/UI_ASSET_PROVENANCE.md`, including unresolved derivation claims.
 Do not remove required attribution when renaming internal implementation concepts.
 
-## Retired Nomi artwork companion
+## Retired Nomi artwork companion and Nomi AI chat/provider patterns
 
 The previous optional sprite runtime and its artwork have been removed from the
 current application source. Historical delivered archives retain their original
@@ -79,6 +79,16 @@ contributors. This retirement does not change the terms of those archives.
 No replacement artwork, upstream executable runtime, voice assets or model is
 included in this pending replacement stage. See
 `docs/NOMI_PET_INTEGRATION.zh-CN.md` for current scope and validation limits.
+
+The built-in Figma AI Design Assistant (`design-studio/crates/design-agent/src/{presets,providers,stream}.rs`,
+`frontend/design-desktop/src/{external-mcp-host,skills-host}.mjs`, and
+`frontend/design-client/src/design-ai/{provider-presets.ts,mcp-tool-bridge.ts,slash-commands.ts,ToolTimeline.tsx,PermissionCard.tsx,design-agent.css}`)
+adapts provider/Coding Plan presets, monotonic on-demand tool gating, multi-key
+failover, slash commands, external `mcp.json` danger classification, and React
+chat/timeline/permission/composer UI styles from Cookieboty/nomi-ai commit
+`e615ff5377a996cccd03ea38889fea7beceb6463` (MIT License, Copyright (c) 2026
+Cookieboty and contributors). The complete MIT license notice is shipped in
+`public/licenses/nomi-ai-MIT.txt` and recorded in `public/licenses/inventory.json`.
 
 ## Desigma architecture and FIG geometry reference
 

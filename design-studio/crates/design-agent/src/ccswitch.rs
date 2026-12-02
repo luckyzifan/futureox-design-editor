@@ -47,6 +47,7 @@ impl Profile {
             model: self.model.clone(),
             wire: self.wire,
             profile_id: self.key(),
+            ..Provider::default()
         }
     }
 }

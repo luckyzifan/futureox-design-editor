@@ -176,12 +176,67 @@ export interface VideoEncodeBridge {
 }
 export interface DesktopBridge {
   readonly designAgent?: {
-    status(): Promise<DesktopResult<{ providers: Array<{ id: string; name: string; kind: string; model: string; base_url: string; active: boolean; has_secret: boolean }>; mode?: 'local' | 'configured' | 'unavailable'; label?: string; ccswitch?: { present?: boolean; detail?: string; providers?: Array<{ id: string; name: string; app_type: string; current: boolean; kind?: string; model?: string; has_secret?: boolean }> } }>>
+    status(): Promise<DesktopResult<{
+      providers: Array<{
+        id: string
+        name: string
+        kind: string
+        model: string
+        base_url: string
+        active: boolean
+        has_secret: boolean
+        wire?: string
+        preset_id?: string
+        coding_plan?: boolean
+        full_url?: boolean
+        key_count?: number
+        models?: string[]
+      }>
+      mode?: 'local' | 'configured' | 'unavailable'
+      label?: string
+      ccswitch?: { present?: boolean; detail?: string; providers?: Array<{ id: string; name: string; app_type: string; current: boolean; kind?: string; model?: string; has_secret?: boolean }> }
+    }>>
     turn(body: unknown): Promise<DesktopResult<{ turn: unknown }>>
     upsert(body: unknown): Promise<DesktopResult>
     activate(body: { id: string; profile_id?: string }): Promise<DesktopResult>
     remove(body: { id: string }): Promise<DesktopResult>
     cancel(body: { sessionId: string }): Promise<DesktopResult>
+    presets?(): Promise<DesktopResult<{ presets: unknown[] }>>
+    probe?(body: unknown): Promise<DesktopResult<{ probe: unknown }>>
+    models?(body: unknown): Promise<DesktopResult<{ models: Array<{ id: string; name?: string; ownedBy?: string }> }>>
+    stream?(body: unknown): Promise<DesktopResult>
+    abortStream?(body: { streamId: string }): Promise<DesktopResult>
+    onStreamEvent?(callback: (payload: { streamId: string; event: Record<string, unknown> }) => void): () => void
+  }
+  readonly externalMcp?: {
+    list(): Promise<DesktopResult<{ servers: Array<{
+      name: string
+      transport: 'stdio' | 'http'
+      url?: string
+      command?: string
+      args?: string[]
+      headerKeys?: string[]
+      envKeys?: string[]
+      enabled: boolean
+      trustLevel: 'ask' | 'read-auto' | 'auto'
+      connected: boolean
+      status: string
+      error?: string
+      tools: Array<{ name: string; description: string; inputSchema: Record<string, unknown>; annotations?: Record<string, unknown>; danger: 'safe' | 'dangerous' }>
+    }> }>>
+    upsert(body: unknown): Promise<DesktopResult<{ server?: unknown }>>
+    importJson(body: { json: string }): Promise<DesktopResult<{ imported: string[]; count: number }>>
+    remove(body: { name: string }): Promise<DesktopResult>
+    connect(body: { name: string }): Promise<DesktopResult<{ server?: unknown }>>
+    disconnect(body: { name: string }): Promise<DesktopResult>
+    call(body: { server: string; tool: string; arguments: Record<string, unknown> }): Promise<DesktopResult<{ result: unknown }>>
+  }
+  readonly designSkills?: {
+    list(): Promise<DesktopResult<{ skills: Array<{ name: string; title: string; description: string; builtin: boolean; enabled: boolean }> }>>
+    load(body: { name: string }): Promise<DesktopResult<{ skill: { name: string; title: string; description: string; builtin: boolean; enabled: boolean; body: string } }>>
+    save(body: { name: string; title: string; description: string; body: string }): Promise<DesktopResult<{ name: string }>>
+    remove(body: { name: string }): Promise<DesktopResult>
+    toggle(body: { name: string; enabled: boolean }): Promise<DesktopResult<{ name: string; enabled: boolean }>>
   }
   readonly designAi?: import('./design-ai/types').DesignAiBridge
   readonly renderDiagnostics?:boolean

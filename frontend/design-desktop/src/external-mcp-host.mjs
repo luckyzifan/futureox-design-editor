@@ -1,0 +1,491 @@
+// Zero-dependency Electron host for external MCP servers configured via mcp.json
+// (stdio JSON-RPC and Streamable HTTP/SSE). Adapted from Cookieboty/nomi-ai
+// ExtensionsService & AiSdkMcpPlugin (MIT License, Copyright (c) 2026 Cookieboty
+// and contributors).
+import { spawn } from 'node:child_process'
+import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import path from 'node:path'
+
+const fail = (error, code = error?.code || 'EXTERNAL_MCP') => ({
+  status: 'error',
+  code: typeof code === 'string' && code ? code : 'EXTERNAL_MCP',
+  message: String(error?.message || '外部 MCP 操作失败').slice(0, 500),
+})
+
+const TRUST_LEVELS = new Set(['ask', 'read-auto', 'auto'])
+const NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/
+const DANGEROUS_WORD_RE = /(?:^|[_-])(write|edit|delete|remove|drop|rm|exec|run|shell|bash|cmd|spawn|kill|send|post|put|patch|create|update|insert|modify|set|apply|install|uninstall|publish|deploy|commit|push|reset|format|truncate|upload|move|rename|chmod|chown|sudo)(?:$|[_-])/i
+const READONLY_WORD_RE = /^(get|list|read|search|find|query|inspect|describe|show|fetch|check|status|ping|whoami|count|stat|info|help|preview|view|lookup|resolve)(?:$|[_-])/i
+
+/** Conservative MCP tool danger classification (nomi-ai inferToolDanger pattern). */
+export function inferToolDanger(tool) {
+  const ann = tool?.annotations
+  if (ann && typeof ann === 'object') {
+    if (ann.destructiveHint === true) return 'dangerous'
+    if (ann.readOnlyHint === true && ann.destructiveHint !== true) return 'safe'
+  }
+  const name = String(tool?.name || '')
+  if (DANGEROUS_WORD_RE.test(name)) return 'dangerous'
+  if (READONLY_WORD_RE.test(name)) return 'safe'
+  return 'dangerous'
+}
+
+/** Normalizes a server entry from either UI form or pasted `{ mcpServers: ... }` JSON. */
+export function normalizeServerEntry(name, raw) {
+  const cleanName = String(name || '').trim()
+  if (!NAME_RE.test(cleanName)) {
+    throw Object.assign(new Error(`MCP 服务器名称不合法（仅允许字母、数字、._-，最长 64 字符）：${cleanName}`), { code: 'MCP_INVALID' })
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw Object.assign(new Error(`MCP 服务器 ${cleanName} 配置必须是对象`), { code: 'MCP_INVALID' })
+  }
+  const hasUrl = typeof raw.url === 'string' && raw.url.trim().length > 0
+  const hasCommand = typeof raw.command === 'string' && raw.command.trim().length > 0
+  const transport = raw.transport === 'http' || raw.type === 'http' || raw.type === 'streamable-http' || (hasUrl && !hasCommand)
+    ? 'http'
+    : 'stdio'
+
+  if (transport === 'http') {
+    const url = String(raw.url || '').trim()
+    if (!/^https?:\/\//i.test(url) || url.length > 512) {
+      throw Object.assign(new Error(`MCP HTTP 服务器 ${cleanName} 需要合法的 http(s) URL`), { code: 'MCP_INVALID' })
+    }
+    const headers = {}
+    if (raw.headers && typeof raw.headers === 'object' && !Array.isArray(raw.headers)) {
+      for (const [k, v] of Object.entries(raw.headers)) {
+        if (typeof k === 'string' && k.trim() && typeof v === 'string') headers[k.trim()] = v
+      }
+    }
+    return {
+      name: cleanName,
+      transport: 'http',
+      url,
+      headers,
+      enabled: raw.disabled === true ? false : raw.enabled !== false,
+      trustLevel: TRUST_LEVELS.has(raw.trustLevel) ? raw.trustLevel : 'read-auto',
+    }
+  }
+
+  const command = String(raw.command || '').trim()
+  if (!command || command.length > 300 || /[\r\n\0]/.test(command)) {
+    throw Object.assign(new Error(`MCP stdio 服务器 ${cleanName} 缺少合法的 command`), { code: 'MCP_INVALID' })
+  }
+  const args = Array.isArray(raw.args) ? raw.args.map(a => String(a)).slice(0, 64) : []
+  const env = {}
+  if (raw.env && typeof raw.env === 'object' && !Array.isArray(raw.env)) {
+    for (const [k, v] of Object.entries(raw.env)) {
+      if (typeof k === 'string' && k.trim() && typeof v === 'string') env[k.trim()] = v
+    }
+  }
+  return {
+    name: cleanName,
+    transport: 'stdio',
+    command,
+    args,
+    env,
+    enabled: raw.disabled === true ? false : raw.enabled !== false,
+    trustLevel: TRUST_LEVELS.has(raw.trustLevel) ? raw.trustLevel : 'read-auto',
+  }
+}
+
+/** Parses pasted Claude Desktop / Cursor / Nomi `mcp.json` text into normalized entries. */
+export function parseMcpJsonImport(rawText) {
+  let parsed
+  try {
+    parsed = JSON.parse(String(rawText || ''))
+  } catch {
+    throw Object.assign(new Error('JSON 格式不正确，无法导入 mcp.json'), { code: 'MCP_JSON' })
+  }
+  const bag = parsed?.mcpServers && typeof parsed.mcpServers === 'object' && !Array.isArray(parsed.mcpServers)
+    ? parsed.mcpServers
+    : (parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null)
+  if (!bag) throw Object.assign(new Error('需要包含 mcpServers 对象或服务器映射表'), { code: 'MCP_JSON' })
+  const entries = Object.entries(bag).map(([name, cfg]) => normalizeServerEntry(name, cfg))
+  if (!entries.length) throw Object.assign(new Error('未在 JSON 中找到任何 MCP 服务器条目'), { code: 'MCP_JSON' })
+  return entries
+}
+
+function redactServer(entry, runtime) {
+  const base = {
+    name: entry.name,
+    transport: entry.transport,
+    enabled: entry.enabled !== false,
+    trustLevel: entry.trustLevel || 'read-auto',
+    connected: Boolean(runtime?.connected),
+    status: runtime?.status || 'idle',
+    error: runtime?.error || '',
+    tools: (runtime?.tools || []).map(t => ({
+      name: t.name,
+      description: t.description || '',
+      inputSchema: t.inputSchema || { type: 'object', properties: {} },
+      annotations: t.annotations || {},
+      danger: inferToolDanger(t),
+    })),
+  }
+  if (entry.transport === 'http') {
+    return {
+      ...base,
+      url: entry.url,
+      headerKeys: Object.keys(entry.headers || {}),
+    }
+  }
+  return {
+    ...base,
+    command: entry.command,
+    args: entry.args || [],
+    envKeys: Object.keys(entry.env || {}),
+  }
+}
+
+function createStdioClient(entry, baseEnv = process.env) {
+  let proc = null
+  let nextId = 1
+  let buffer = ''
+  const pending = new Map()
+  let closed = false
+
+  function rejectAll(err) {
+    for (const { reject, timer } of pending.values()) {
+      clearTimeout(timer)
+      reject(err)
+    }
+    pending.clear()
+  }
+
+  function sendRaw(obj) {
+    if (!proc || closed || !proc.stdin?.writable) {
+      throw new Error(`MCP 服务器 ${entry.name} 未连接`)
+    }
+    proc.stdin.write(`${JSON.stringify(obj)}\n`)
+  }
+
+  function rpc(method, params, timeoutMs = 15_000) {
+    const id = nextId++
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pending.delete(id)
+        reject(new Error(`MCP 调用 ${entry.name}/${method} 超时`))
+      }, timeoutMs)
+      pending.set(id, { resolve, reject, timer })
+      try {
+        sendRaw({ jsonrpc: '2.0', id, method, params })
+      } catch (err) {
+        clearTimeout(timer)
+        pending.delete(id)
+        reject(err)
+      }
+    })
+  }
+
+  return {
+    async connect() {
+      proc = spawn(entry.command, entry.args || [], {
+        env: { ...baseEnv, ...(entry.env || {}) },
+        stdio: ['pipe', 'pipe', 'pipe'],
+      })
+      let stderr = ''
+      proc.on('error', err => {
+        closed = true
+        rejectAll(new Error(`无法启动 MCP ${entry.name}: ${err.message}`))
+      })
+      proc.stderr?.on('data', chunk => { stderr = (stderr + chunk.toString()).slice(-600) })
+      proc.stdout?.on('data', chunk => {
+        buffer += chunk.toString('utf8')
+        let idx
+        while ((idx = buffer.indexOf('\n')) >= 0) {
+          const line = buffer.slice(0, idx).trim()
+          buffer = buffer.slice(idx + 1)
+          if (!line) continue
+          let msg
+          try { msg = JSON.parse(line) } catch { continue }
+          if (msg && msg.id !== undefined && pending.has(msg.id)) {
+            const waiter = pending.get(msg.id)
+            pending.delete(msg.id)
+            clearTimeout(waiter.timer)
+            if (msg.error) waiter.reject(new Error(msg.error.message || `MCP error ${msg.error.code}`))
+            else waiter.resolve(msg.result)
+          }
+        }
+      })
+      proc.on('close', (code, signal) => {
+        closed = true
+        rejectAll(new Error(`MCP 服务器 ${entry.name} 已退出 (${code ?? signal ?? 'closed'})${stderr ? `: ${stderr}` : ''}`))
+      })
+
+      await rpc('initialize', {
+        protocolVersion: '2025-03-26',
+        capabilities: {},
+        clientInfo: { name: 'futureox-design-agent', version: '1.0.0' },
+      }, 12_000)
+      try { sendRaw({ jsonrpc: '2.0', method: 'notifications/initialized' }) } catch {}
+      const listed = await rpc('tools/list', {}, 12_000)
+      return Array.isArray(listed?.tools) ? listed.tools : []
+    },
+    async callTool(toolName, args) {
+      return rpc('tools/call', { name: toolName, arguments: args || {} }, 30_000)
+    },
+    dispose() {
+      closed = true
+      rejectAll(new Error('MCP 连接已关闭'))
+      if (proc && proc.exitCode == null && proc.signalCode == null) {
+        try { proc.kill() } catch {}
+      }
+      proc = null
+    },
+  }
+}
+
+function createHttpClient(entry, fetchImpl = globalThis.fetch) {
+  let nextId = 1
+  let sessionId = ''
+
+  async function rpc(method, params, timeoutMs = 20_000) {
+    const id = nextId++
+    const ac = new AbortController()
+    const timer = setTimeout(() => ac.abort(), timeoutMs)
+    try {
+      const headers = {
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        ...(entry.headers || {}),
+      }
+      if (sessionId) headers['mcp-session-id'] = sessionId
+      const response = await fetchImpl(entry.url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
+        signal: ac.signal,
+      })
+      const sid = response.headers.get('mcp-session-id')
+      if (sid) sessionId = sid
+      if (!response.ok) {
+        const text = await response.text().catch(() => '')
+        throw new Error(`HTTP ${response.status}: ${text.slice(0, 200)}`)
+      }
+      const ctype = (response.headers.get('content-type') || '').toLowerCase()
+      let payload = null
+      if (ctype.includes('text/event-stream')) {
+        const raw = await response.text()
+        for (const block of raw.split(/\r?\n\r?\n/)) {
+          const dataLines = block
+            .split(/\r?\n/)
+            .filter(l => l.startsWith('data:'))
+            .map(l => l.slice(5).trim())
+          if (!dataLines.length) continue
+          try {
+            const parsed = JSON.parse(dataLines.join('\n'))
+            if (parsed.id === id || parsed.result !== undefined || parsed.error !== undefined) {
+              payload = parsed
+            }
+          } catch {}
+        }
+      } else {
+        payload = await response.json()
+      }
+      if (!payload) throw new Error('MCP HTTP 响应为空')
+      if (payload.error) throw new Error(payload.error.message || `MCP error ${payload.error.code}`)
+      return payload.result
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  return {
+    async connect() {
+      await rpc('initialize', {
+        protocolVersion: '2025-03-26',
+        capabilities: {},
+        clientInfo: { name: 'futureox-design-agent', version: '1.0.0' },
+      }, 12_000)
+      const listed = await rpc('tools/list', {}, 12_000)
+      return Array.isArray(listed?.tools) ? listed.tools : []
+    },
+    async callTool(toolName, args) {
+      return rpc('tools/call', { name: toolName, arguments: args || {} }, 30_000)
+    },
+    dispose() {
+      sessionId = ''
+    },
+  }
+}
+
+export function createExternalMcpHost({ storePath, fetchImpl = globalThis.fetch, env = process.env } = {}) {
+  const filePath = () => typeof storePath === 'function' ? storePath() : storePath
+  /** @type {Map<string, { entry: any, client: any, connected: boolean, status: string, error: string, tools: any[] }>} */
+  const runtimes = new Map()
+  let serversCache = null
+
+  async function loadConfig() {
+    if (serversCache) return serversCache
+    const file = filePath()
+    if (!file) {
+      serversCache = new Map()
+      return serversCache
+    }
+    const raw = await readFile(file, 'utf8').catch(err => (err?.code === 'ENOENT' ? '' : Promise.reject(err)))
+    const map = new Map()
+    if (raw.trim()) {
+      try {
+        const parsed = JSON.parse(raw)
+        const bag = parsed?.mcpServers && typeof parsed.mcpServers === 'object' ? parsed.mcpServers : {}
+        for (const [name, cfg] of Object.entries(bag)) {
+          try { map.set(name, normalizeServerEntry(name, cfg)) } catch {}
+        }
+      } catch {}
+    }
+    serversCache = map
+    return serversCache
+  }
+
+  async function persistConfig(map) {
+    const file = filePath()
+    if (!file) return
+    await mkdir(path.dirname(file), { recursive: true })
+    const mcpServers = {}
+    for (const [name, entry] of map.entries()) {
+      const copy = { ...entry }
+      delete copy.name
+      mcpServers[name] = copy
+    }
+    const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${Date.now()}.tmp`)
+    await writeFile(tmp, JSON.stringify({ mcpServers }, null, 2), { mode: 0o600 })
+    try {
+      await rename(tmp, file)
+      await chmod(file, 0o600).catch(() => {})
+    } catch (err) {
+      await rm(tmp, { force: true }).catch(() => {})
+      throw err
+    }
+  }
+
+  function disconnectOne(name) {
+    const rt = runtimes.get(name)
+    if (rt) {
+      try { rt.client?.dispose?.() } catch {}
+      runtimes.delete(name)
+    }
+  }
+
+  return {
+    async list() {
+      try {
+        const map = await loadConfig()
+        const servers = [...map.values()].map(entry => redactServer(entry, runtimes.get(entry.name)))
+        return { status: 'ok', servers }
+      } catch (err) {
+        return fail(err)
+      }
+    },
+
+    async upsert(value) {
+      try {
+        const map = await loadConfig()
+        const entry = normalizeServerEntry(value?.name, value)
+        // Preserve existing secrets if caller left headers/env omitted when updating metadata
+        const prev = map.get(entry.name)
+        if (prev && entry.transport === prev.transport) {
+          if (entry.transport === 'http' && Object.keys(entry.headers).length === 0 && value?.preserveSecrets !== false && Object.keys(prev.headers || {}).length > 0) {
+            entry.headers = { ...prev.headers }
+          }
+          if (entry.transport === 'stdio' && Object.keys(entry.env).length === 0 && value?.preserveSecrets !== false && Object.keys(prev.env || {}).length > 0) {
+            entry.env = { ...prev.env }
+          }
+        }
+        map.set(entry.name, entry)
+        await persistConfig(map)
+        disconnectOne(entry.name)
+        return { status: 'ok', server: redactServer(entry, undefined) }
+      } catch (err) {
+        return fail(err)
+      }
+    },
+
+    async importJson(value) {
+      try {
+        const entries = parseMcpJsonImport(value?.json ?? value)
+        const map = await loadConfig()
+        for (const entry of entries) {
+          disconnectOne(entry.name)
+          map.set(entry.name, entry)
+        }
+        await persistConfig(map)
+        return { status: 'ok', imported: entries.map(e => e.name), count: entries.length }
+      } catch (err) {
+        return fail(err)
+      }
+    },
+
+    async remove(value) {
+      try {
+        const name = String(value?.name || '').trim()
+        const map = await loadConfig()
+        disconnectOne(name)
+        map.delete(name)
+        await persistConfig(map)
+        return { status: 'ok' }
+      } catch (err) {
+        return fail(err)
+      }
+    },
+
+    async connect(value) {
+      try {
+        const name = String(value?.name || '').trim()
+        const map = await loadConfig()
+        const entry = map.get(name)
+        if (!entry) return fail(new Error(`未找到 MCP 服务器：${name}`), 'MCP_NOT_FOUND')
+        disconnectOne(name)
+        const client = entry.transport === 'http'
+          ? createHttpClient(entry, fetchImpl)
+          : createStdioClient(entry, env)
+        const rt = { entry, client, connected: false, status: 'connecting', error: '', tools: [] }
+        runtimes.set(name, rt)
+        try {
+          const tools = await client.connect()
+          rt.connected = true
+          rt.status = 'connected'
+          rt.tools = tools
+          return { status: 'ok', server: redactServer(entry, rt) }
+        } catch (err) {
+          rt.connected = false
+          rt.status = 'error'
+          rt.error = String(err?.message || '连接失败')
+          try { client.dispose() } catch {}
+          return fail(err, 'MCP_CONNECT')
+        }
+      } catch (err) {
+        return fail(err)
+      }
+    },
+
+    async disconnect(value) {
+      try {
+        const name = String(value?.name || '').trim()
+        disconnectOne(name)
+        return { status: 'ok' }
+      } catch (err) {
+        return fail(err)
+      }
+    },
+
+    async call(value) {
+      try {
+        const server = String(value?.server || '').trim()
+        const tool = String(value?.tool || '').trim()
+        const args = value?.arguments && typeof value.arguments === 'object' ? value.arguments : {}
+        const rt = runtimes.get(server)
+        if (!rt || !rt.connected) {
+          return fail(new Error(`MCP 服务器 ${server} 尚未连接`), 'MCP_DISCONNECTED')
+        }
+        const result = await rt.client.callTool(tool, args)
+        return { status: 'ok', result }
+      } catch (err) {
+        return fail(err, 'MCP_CALL')
+      }
+    },
+
+    dispose() {
+      for (const name of [...runtimes.keys()]) disconnectOne(name)
+    },
+  }
+}

@@ -43,6 +43,7 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, fetchImpl =
   let starting = null
   let tail = Promise.resolve()
   let generation = 0
+  const activeStreams = new Map()
   const root = () => `http://127.0.0.1:${port}`
   const store = () => typeof storePath === 'function' ? storePath() : storePath
   const enqueue = task => {
@@ -295,12 +296,106 @@ export function createDesignAgentHost({ bin, port = 3927, storePath, fetchImpl =
       try { await request('POST', '/v1/cancel', value); return { status: 'ok' } }
       catch (error) { return fail(error) }
     },
+    async presets() {
+      try { return { status: 'ok', ...(await request('GET', '/v1/presets')) } }
+      catch (error) { return fail(error) }
+    },
+    async probe(value) {
+      try { return { status: 'ok', probe: await request('POST', '/v1/providers/probe', value) } }
+      catch (error) { return fail(error) }
+    },
+    async models(value) {
+      try { return { status: 'ok', ...(await request('POST', '/v1/providers/models', value)) } }
+      catch (error) { return fail(error) }
+    },
+    abortStream(streamId) {
+      const controller = activeStreams.get(streamId)
+      if (controller) {
+        activeStreams.delete(streamId)
+        try { controller.abort() } catch {}
+      }
+      return { status: 'ok' }
+    },
+    async stream(value, onEvent) {
+      const streamId = typeof value?.streamId === 'string' && value.streamId ? value.streamId : `stream-${Date.now()}`
+      const payload = value && typeof value === 'object' ? { ...value } : {}
+      delete payload.streamId
+      const controller = new AbortController()
+      activeStreams.set(streamId, controller)
+      try {
+        const url = `${await ensure()}/v1/chat/stream`
+        const response = await fetchImpl(url, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
+          body: JSON.stringify(payload),
+          signal: controller.signal,
+        })
+        if (!response.ok) {
+          const errBody = await response.json().catch(() => ({}))
+          throw Object.assign(new Error(errBody.error || `设计助手流式接口返回 ${response.status}`), { code: 'AGENT' })
+        }
+        if (!response.body || typeof response.body.getReader !== 'function') {
+          const text = await response.text()
+          emitSseChunk(text, onEvent)
+          return { status: 'ok' }
+        }
+        const reader = response.body.getReader()
+        const decoder = new TextDecoder()
+        let carry = ''
+        while (true) {
+          const { done, value: chunk } = await reader.read()
+          if (done) break
+          carry += decoder.decode(chunk, { stream: true })
+          const parts = carry.split(/\r?\n\r?\n/)
+          carry = parts.pop() || ''
+          for (const block of parts) emitSseBlock(block, onEvent)
+        }
+        carry += decoder.decode()
+        if (carry.trim()) emitSseBlock(carry, onEvent)
+        return { status: 'ok' }
+      } catch (error) {
+        if (controller.signal.aborted) {
+          onEvent?.({ type: 'error', code: 'cancelled', message: '已停止生成。' })
+          return { status: 'ok' }
+        }
+        return fail(error)
+      } finally {
+        activeStreams.delete(streamId)
+      }
+    },
     dispose() {
       generation += 1
+      for (const controller of activeStreams.values()) {
+        try { controller.abort() } catch {}
+      }
+      activeStreams.clear()
       const proc = child
       child = null
       base = ''
       stop(proc)
     },
+  }
+}
+
+function emitSseBlock(block, onEvent) {
+  if (!onEvent) return
+  const dataLines = []
+  for (const line of block.split(/\r?\n/)) {
+    if (line.startsWith('data:')) {
+      const val = line.slice(5)
+      dataLines.push(val.startsWith(' ') ? val.slice(1) : val)
+    }
+  }
+  if (!dataLines.length) return
+  const raw = dataLines.join('\n').trim()
+  if (!raw || raw === '[DONE]') return
+  try {
+    onEvent(JSON.parse(raw))
+  } catch {}
+}
+
+function emitSseChunk(text, onEvent) {
+  for (const block of String(text || '').split(/\r?\n\r?\n/)) {
+    emitSseBlock(block, onEvent)
   }
 }
