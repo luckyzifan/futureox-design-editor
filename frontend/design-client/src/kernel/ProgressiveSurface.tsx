@@ -14,6 +14,7 @@ import type { SurfaceProps, PresentedFrame } from './Surface'
 import { KernelClient, renderExecutionPolicy, type TileDamage, type TileResult } from './client'
 import { takeWarmFigCanvas } from './fig-canvas-warmup'
 import { paintDamageIntersects } from './paint-damage'
+import { computeLocalizedDocumentDamage, tileOutsideDamage } from './tile-damage-reuse'
 import { recordRenderDiagnostic, renderDiagnosticError, renderDiagnostics } from './render-diagnostics'
 import type { BackendPreference } from './gpu/types'
 import type { ColorPresenter } from './color-presenter'
@@ -472,6 +473,19 @@ export function ProgressiveSurfaceImpl(
   /** Document whose patch the worker has most recently applied (confirmed by
    * a damage report or a clean render). Residents are trusted until then. */
   const syncedDoc = useRef<SurfaceProps['document'] | null>(null)
+  const lastSubmittedSyncDoc = useRef<SurfaceProps['document'] | null>(null)
+  const pendingLocalizedDamage = useRef<{
+    client: KernelClient
+    from: SurfaceProps['document']
+    to: SurfaceProps['document']
+    pageId: string
+    scope: string
+    damage: import('../model').Bounds | null
+    directTransition: boolean
+    fullInvalidated: boolean
+    workerBoundedDamage: boolean
+    workerHadDamageBounds: boolean
+  } | null>(null)
   const focusCaptureAttempt = useRef<string | undefined>(undefined)
   const progressiveWarmAttempt = useRef<string | undefined>(undefined)
   // Immutable coarse canvases are borrowed by mounted Tiles. Cache eviction
@@ -988,10 +1002,35 @@ export function ProgressiveSurfaceImpl(
     }
   }).current
   const damageHandler = useRef((damage: TileDamage) => {
+    const local = pendingLocalizedDamage.current
+    const matchesLocal = !!local && client.current === local.client &&
+      pageOwner.current.scope === local.scope && pageOwner.current.pageId === local.pageId
     // Patch damage arrives before the request's tiles: evict stale residents
     // so replacements are accepted and untouched ones keep their pixels.
-    if (damage.full) { pageResidency.clear(); coverageRetention.current.clear(); dropTiles(() => true) }
-    else dropTiles((_key, tile) => { const r=tileWorldRect(tile);return paintDamageIntersects(damage,[r.x,r.y,r.width,r.height]) })
+    if (damage.full) {
+      if (matchesLocal && local.damage && damage.reason === 'propagation-chain') {
+        coverageRetention.current.clear()
+        dropTiles((_key, tile) =>
+          tile.document !== local.from ||
+          !!tile.viewportPreview || !!tile.lod || !!tile.committedViewport ||
+          !tileOutsideDamage(tile, local.damage!))
+        return
+      }
+      if (local) local.fullInvalidated = true
+      pageResidency.clear(); coverageRetention.current.clear(); dropTiles(() => true)
+    } else {
+      if (matchesLocal && local.directTransition) {
+        local.workerBoundedDamage = true
+        if (damage.bounds || damage.rects?.length) local.workerHadDamageBounds = true
+      }
+      dropTiles((_key, tile) => {
+        const r = tileWorldRect(tile)
+        if (paintDamageIntersects(damage, [r.x, r.y, r.width, r.height])) return true
+        if (matchesLocal && local.damage &&
+            (tile.viewportPreview || tile.lod || tile.committedViewport || !tileOutsideDamage(tile, local.damage))) return true
+        return false
+      })
+    }
   }).current
   useEffect(() => {
     client.current = takeWarmFigCanvas(props.navigationInputOwner, doc.id) ?? new KernelClient()
@@ -1110,6 +1149,7 @@ export function ProgressiveSurfaceImpl(
       // A cold page may be superseded before its first worker request. An
       // unchanged document and raster scope retain the prior acknowledgement.
       syncedDoc.current = restored?.length && synchronized ? doc : null
+      lastSubmittedSyncDoc.current = syncedDoc.current
       setTiles(map)
       setDisplayed(null)
       lastIdentity.current = identity
@@ -1307,10 +1347,12 @@ export function ProgressiveSurfaceImpl(
     // A new document with no pixels gets one complete viewport preview before
     // progressive detail. Revisited cameras and edits with retained coverage
     // do not pay for a second full-scene render.
+    const hasCurrentIntersectingTile = () => [...tileRef.current.values()].some(tile =>
+      tile.document === doc && tile.revision === contract.revision &&
+      ready.current.has(tile.key) && tileIntersectsView(tile, requestedView, { width, height }))
     const needsStartupPreview = !sharpNavigation && !nativeVisibleTiles && singleCanvas && !hdrCompositing && !props.grid && !props.checkerboard &&
       !props.pixelPreview && !reusableFrame && !retainedEditViewport && startupPreviewAttempt.current !== contract &&
-      ![...tileRef.current.values()].some(tile => tile.document === doc && tile.revision === contract.revision &&
-        ready.current.has(tile.key) && tileIntersectsView(tile, requestedView, { width, height }))
+      !hasCurrentIntersectingTile()
     // After high-zoom input stops, an unfinished optional filtered capture
     // would serialize ahead of the native tile plan, then be drawn again.
     // Keep cold-start/acknowledged pixels and the original completion fence.
@@ -2579,10 +2621,22 @@ focus?: SurfaceProps['overview'],
           }, renderScale, renderPhase)
           : undefined
         const fullPlan = (bands ?? planned.viewport).map(rekey)
+        const prevSyncedDoc = syncedDoc.current
+        const canLocalizedReuse = !!prevSyncedDoc && prevSyncedDoc !== doc &&
+          pageOwner.current.scope === pageScope && pageOwner.current.pageId === pageId
+        const localizedDamage = canLocalizedReuse
+          ? computeLocalizedDocumentDamage(prevSyncedDoc, doc, pageId)
+          : null
         const restoredEdgeViewport = !edgeViewport && !displayed && syncedDoc.current === doc &&
           view.zoom < 1 && progressiveNativeRepair && residentDisplay && phaseExact &&
           renderScale === detailLevel && rejectedEdgeCrop.current !== frameKey &&
           !cameraDependent && !navigationZoom.active && !props.interaction?.active && !retainedEditViewport
+          ? { x: -Math.floor(view.x * dpr), y: -Math.floor(view.y * dpr), w: Math.ceil(width * dpr), h: Math.ceil(height * dpr) }
+          : undefined
+        const localizedEdgeViewport = !edgeViewport && !restoredEdgeViewport && !!localizedDamage &&
+          view.zoom < 1 && progressiveNativeRepair && residentDisplay && phaseExact &&
+          renderScale === detailLevel && rejectedEdgeCrop.current !== frameKey &&
+          !cameraDependent && !navigationZoom.active && !props.interaction?.active
           ? { x: -Math.floor(view.x * dpr), y: -Math.floor(view.y * dpr), w: Math.ceil(width * dpr), h: Math.ceil(height * dpr) }
           : undefined
         const plan = bands ? fullPlan : fullPlan.map((full, index) => {
@@ -2603,6 +2657,20 @@ focus?: SurfaceProps['overview'],
               const candidate = rekey(cropped)
               const cached = tileRef.current.get(candidate.key)
               if (cached?.document === doc && cached.revision === contract.revision && ready.current.has(candidate.key)) {
+                croppedVisibleTiles = true
+                return candidate
+              }
+            }
+          }
+          if (localizedEdgeViewport && localizedDamage && prevSyncedDoc) {
+            const tile = planned.viewport[index]
+            const cropped = clipAlignedTile(tile, localizedEdgeViewport)
+            if (cropped !== tile) {
+              const candidate = rekey(cropped)
+              const cached = tileRef.current.get(candidate.key)
+              if (cached?.document === prevSyncedDoc && ready.current.has(candidate.key) &&
+                  !cached.viewportPreview && !cached.lod && !cached.committedViewport &&
+                  tileOutsideDamage(cached, localizedDamage)) {
                 croppedVisibleTiles = true
                 return candidate
               }
@@ -2644,25 +2712,53 @@ focus?: SurfaceProps['overview'],
         const warmKey = warm ? JSON.stringify([pageId,props.presentationEpoch,renderCamera,width,height,warm]) : undefined
         if (!props.progressiveBlurWarm) progressiveWarmAttempt.current = undefined
         const warmCapture = warm && progressiveWarmAttempt.current !== warmKey ? warm : undefined
-        if (syncedDoc.current !== doc || captureFocus || warmCapture) {
+        if (syncedDoc.current !== doc || lastSubmittedSyncDoc.current !== doc || captureFocus || warmCapture) {
           if (captureFocus) focusCaptureAttempt.current = frameKey
           if (warmCapture) progressiveWarmAttempt.current = warmKey
           const committedKeys = new Set<string>()
-          const synchronized = await render(doc, { pageId, width: Math.ceil(width * dpr), height: Math.ceil(height * dpr),
-            view: renderCamera, transparent: false, grid: props.grid, checkerboard: props.checkerboard,
-            pixelPreview: props.pixelPreview || undefined, rasterProfile, tileViewport: [], renderIntent: 'canvas',
-            ...(captureFocus && { zoomFocusCapture: captureFocus }),
-            ...(props.progressiveBlurRepair && { progressiveBlurRepair: true }),
-            ...(warmCapture && { progressiveBlurWarm: warmCapture }),
-            ...(props.presentationEpoch === undefined ? {} : {
-              tileOwner: { documentId: doc.id, sessionEpoch: props.presentationEpoch },
-            }),
-          }, false, backend, false, false, undefined, tile => {
-            receive(tile)
-            if (tile.committedViewport) committedKeys.add(tile.key)
+          let syncDamageState: NonNullable<typeof pendingLocalizedDamage.current> | null = null
+          const synchronized = await mailbox.run(current, () => {
+            const wasDirectSyncTransition = !!prevSyncedDoc && lastSubmittedSyncDoc.current === prevSyncedDoc
+            const localState = canLocalizedReuse && prevSyncedDoc
+              ? {
+                  client: c,
+                  from: prevSyncedDoc,
+                  to: doc,
+                  pageId,
+                  scope: pageScope,
+                  damage: localizedDamage,
+                  directTransition: wasDirectSyncTransition,
+                  fullInvalidated: false,
+                  workerBoundedDamage: false,
+                  workerHadDamageBounds: false,
+                }
+              : null
+            syncDamageState = localState
+            pendingLocalizedDamage.current = localState
+            lastSubmittedSyncDoc.current = doc
+            const clearPending = () => {
+              if (pendingLocalizedDamage.current === localState) pendingLocalizedDamage.current = null
+            }
+            const job = c.render(doc, { pageId, width: Math.ceil(width * dpr), height: Math.ceil(height * dpr),
+              view: renderCamera, transparent: false, grid: props.grid, checkerboard: props.checkerboard,
+              pixelPreview: props.pixelPreview || undefined, rasterProfile, tileViewport: [], renderIntent: 'canvas',
+              ...(captureFocus && { zoomFocusCapture: captureFocus }),
+              ...(props.progressiveBlurRepair && { progressiveBlurRepair: true }),
+              ...(warmCapture && { progressiveBlurWarm: warmCapture }),
+              ...(props.presentationEpoch === undefined ? {} : {
+                tileOwner: { documentId: doc.id, sessionEpoch: props.presentationEpoch },
+              }),
+            }, false, backend, false, false, undefined, tile => {
+              receive(tile)
+              if (tile.committedViewport) committedKeys.add(tile.key)
+            })
+            job.then(clearPending, clearPending)
+            return job
           })
+          const resolvedSyncDamage = syncDamageState as NonNullable<typeof pendingLocalizedDamage.current> | null
           if (!current()) return
           syncedDoc.current = doc
+          lastSubmittedSyncDoc.current = doc
           if (synchronized.retainedCommit) {
             const committed = [...committedKeys].map(key => tileRef.current.get(key)).filter((tile): tile is PaintedTile =>
               !!tile && tile.document === doc && tile.revision === contract.revision && tile.zoom >= detailLevel * .999)
@@ -2676,6 +2772,48 @@ focus?: SurfaceProps['overview'],
               return
             }
           }
+          if (resolvedSyncDamage) {
+            if (resolvedSyncDamage.fullInvalidated || (!resolvedSyncDamage.damage && !resolvedSyncDamage.workerBoundedDamage)) {
+              dropTiles((_key, tile) => tile.document !== doc)
+            } else {
+              if (resolvedSyncDamage.damage) {
+                dropTiles((_key, tile) =>
+                  tile.document === resolvedSyncDamage.from && (
+                    !!tile.viewportPreview || !!tile.lod || !!tile.committedViewport ||
+                    !tileOutsideDamage(tile, resolvedSyncDamage.damage!)
+                  ))
+              } else if (resolvedSyncDamage.workerHadDamageBounds) {
+                dropTiles((_key, tile) =>
+                  tile.document === resolvedSyncDamage.from &&
+                  (!!tile.viewportPreview || !!tile.lod || !!tile.committedViewport))
+              }
+              const expectedColor = hdrCompositing ? doc.colorManagement : undefined
+              let restamped = false
+              for (const tile of tileRef.current.values()) {
+                if (tile.document !== resolvedSyncDamage.from || !ready.current.has(tile.key)) continue
+                if (tile.viewportPreview || tile.lod || tile.committedViewport) continue
+                if (resolvedSyncDamage.damage && !tileOutsideDamage(tile, resolvedSyncDamage.damage)) continue
+                if (tile.color !== expectedColor) continue
+                if (residentDisplay) {
+                  if (!Number.isSafeInteger(tile.gpuTile) || tile.gpuTile! <= 0) continue
+                  if (tile.residentDevice &&
+                      (previewDevice.current.client !== c || !previewDevice.current.key ||
+                        tile.residentDevice.client !== c || tile.residentDevice.key !== previewDevice.current.key)) {
+                    continue
+                  }
+                }
+                tile.document = doc
+                tile.revision = contract.revision
+                tile.viewportCache = undefined
+                tile.previewSource = undefined
+                restamped = true
+              }
+              if (restamped) {
+                previewReuseSequence.current++
+                setTiles(new Map(tileRef.current))
+              }
+            }
+          }
           commitRef.current()
         }
         const finishingCoverage = coverageFlight.current
@@ -2683,7 +2821,8 @@ focus?: SurfaceProps['overview'],
           await finishingCoverage.done
           if (!current()) return
         }
-        if (needsStartupPreview && !pendingCoverage()) {
+        const needsStartupPreviewNow = needsStartupPreview && !hasCurrentIntersectingTile()
+        if (needsStartupPreviewNow && !pendingCoverage()) {
           startupPreviewAttempt.current = contract
           const ratio = navigationPreviewDensity(dpr, width, height), scale = view.zoom * ratio
           const w = Math.max(1, Math.ceil(width * ratio)), h = Math.max(1, Math.ceil(height * ratio))
@@ -2725,7 +2864,7 @@ focus?: SurfaceProps['overview'],
             return tile?.document === doc && tile.revision === contract.revision && !!tile.gpuTile && ready.current.has(key) &&
               (!tile.residentDevice || tile.residentDevice.client === c && tile.residentDevice.key === previewDevice.current.key)
           })
-        if (!needsStartupPreview && continuityAllowed && !reusePageOverview && !revealWithNativeTiles &&
+        if (!needsStartupPreviewNow && continuityAllowed && !reusePageOverview && !revealWithNativeTiles &&
             !hasReadyCoverage() && !hasRepairBacking() && !pendingCoverage() && !plan.every(tile => tileRef.current.has(tile.key) && ready.current.has(tile.key))) {
           const target = { ...requestedView }, ratio = previewDensity
           const w = Math.max(1, Math.ceil(width * ratio)), h = Math.max(1, Math.ceil(height * ratio))
