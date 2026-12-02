@@ -75,7 +75,7 @@ describe('Figma 20 root reference CPU pixel gate (#1265)', () => {
     expect(byId.get('layer-blur')).toMatchObject({
       category: 'stochastic-dither-bounded',
       issue: '#282',
-      differentPixels: 864,
+      differentPixels: 860,
       maxChannelDelta: 1,
     })
     expect(byId.get('shadow')).toMatchObject({
@@ -87,13 +87,13 @@ describe('Figma 20 root reference CPU pixel gate (#1265)', () => {
     expect(byId.get('backdrop-blur')).toMatchObject({
       category: 'tracked-open-issue',
       issue: '#179',
-      differentPixels: 2248,
+      differentPixels: 1028,
       maxChannelDelta: 2,
     })
     expect(byId.get('blur-radii')).toMatchObject({
       category: 'tracked-open-issue',
       issue: '#282',
-      differentPixels: 2862,
+      differentPixels: 2714,
       maxChannelDelta: 2,
     })
   }, 30_000)
