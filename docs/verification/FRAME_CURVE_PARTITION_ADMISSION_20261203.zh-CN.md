@@ -6,6 +6,8 @@
 
 维护脚本对两份原始 `.fig` 重导、移动并旋转画板，同时请求资源及强制内联编码。3,000 节点的正例保留 2,642 条合法资源引用，20,000 节点的例子回退至原内联数组。两份原稿均通过。20,000 节点按桌面 LZ4 和 u16 能力发包为 8,291,172 字节，解码后全部顶点及曲线和强制内联逐字节一致。旧服务的内联场景与修复后的实际失败位置逻辑场景哈希均为 `17fdaefdf8c2c94255e06f9115fe1afed78a8ad9f98383a5a3248ab75b22ab1c`。Rust 测试另覆盖 8,192 条边界、重复区间和第 8,193 条引用。
 
+在同一份 20,000 节点 `.fig` 的正式 Electron 窗口，旋转与反向旋转松手分别在 29.80 秒和 19.46 秒后呈现匹配原生帧，拉伸也成功。随后再次移动拉伸后的画板时，窗口在 60 秒内仍在计算，未完成该轮完整验收。
+
 ```sh
 bun frontend/design-client/scripts/check-large-backdrop-regions.ts design-studio/target/desktop-dev/design-prepare /path/to/E3000.fig /path/to/E20000.fig --rotated-curves
 ```
