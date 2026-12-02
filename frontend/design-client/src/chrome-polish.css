@@ -334,6 +334,10 @@ html[data-reduced-motion="true"] .prototype-hotspot { transition: none; }
   color: white;
   box-shadow: none;
 }
+.editor-shell[data-ui-mode="sketch"] .layers-panel[data-window-inactive] .layer-row.selected {
+  background: #d2d3d5;
+  color: var(--workspace-text);
+}
 .editor-shell .layers-panel .layer-row[data-search-context=true] {
   color: var(--workspace-muted);
 }

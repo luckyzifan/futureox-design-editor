@@ -112,6 +112,15 @@ const DrawLayerThumbnail = memo(function DrawLayerThumbnail({ layer, fallback }:
     </svg> : fallback}
   </span>
 })
+function subscribeWindowFocus(update: () => void) {
+  window.addEventListener('focus', update)
+  window.addEventListener('blur', update)
+  return () => {
+    window.removeEventListener('focus', update)
+    window.removeEventListener('blur', update)
+  }
+}
+
 export function Layers({ editor, section, onSection, showPages=true, documentTitle, documents, drawThumbnails = false, railNavigation = false, onOpenLibraries }: {
   editor: Editor; section?: WorkspaceSection; onSection?: (section: WorkspaceSection) => void
   showPages?: boolean; documentTitle?: ReactNode; documents?: ReactNode; drawThumbnails?: boolean
@@ -119,6 +128,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
 }) {
   const text = useInterfaceText()
   const { uiMode, locale } = useInterfacePreferences()
+  const windowFocused = useSyncExternalStore(subscribeWindowFocus, () => document.hasFocus(), () => true)
   const devMode = useFigmaDevMode() && uiMode === 'figma'
   const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
   rememberDocumentEditor(editor)
@@ -456,7 +466,8 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
   const filterLabel = locale === 'en' ? 'Filter layers' : '筛选图层'
   const clearLabel = locale === 'en' ? 'Clear layer filters' : '清除图层筛选'
   return (
-    <aside ref={panel} className="layers-panel" aria-label={tab === 'assets' ? text.componentAssetsLabel : text.pagesAndLayersLabel}>
+    <aside ref={panel} className="layers-panel" data-window-inactive={uiMode === 'sketch' && !windowFocused || undefined}
+      aria-label={tab === 'assets' ? text.componentAssetsLabel : text.pagesAndLayersLabel}>
       {uiMode === 'sketch' && <div className="sketch-layer-search" role="search" aria-label={text.searchLayers}>
         <div className="layer-search">
           <details className="sketch-layer-filters" onBlur={event => {
