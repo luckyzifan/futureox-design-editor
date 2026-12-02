@@ -324,7 +324,7 @@ contextBridge.exposeInMainWorld(
           'set-tool-frame', 'set-tool-graphic', 'set-tool-rectangle', 'insert-rounded-rectangle', 'set-tool-ellipse', 'insert-triangle', 'set-tool-regular-polygon', 'set-tool-star', 'set-tool-line', 'set-tool-arrow',
           'set-tool-pen', 'set-tool-pencil', 'set-tool-text', 'set-tool-hotspot', 'set-tool-slice',
           'flip-horizontal', 'flip-vertical', 'create-component', 'detach-instance',
-          'mask-selection', 'flatten', 'flatten-to-bitmap', 'select-containing-symbol', 'edit-selection', 'rename',
+          'mask-selection', 'ignore-underlying-mask', 'sketch-mask-outline', 'sketch-mask-alpha', 'flatten', 'flatten-to-bitmap', 'select-containing-symbol', 'edit-selection', 'rename',
           'bring-to-front', 'bring-forward', 'send-backward', 'send-to-back',
           'hide-selection', 'lock-selection', 'toggle-visibility', 'toggle-lock',
           'auto-layout', 'remove-auto-layout', 'make-grid', 'toggle-pixel-grid', 'toggle-layout-grids', 'toggle-rulers', 'toggle-outlines', 'toggle-ui', 'tidy-up',

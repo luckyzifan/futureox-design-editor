@@ -251,6 +251,18 @@ test('Sketch 2025.1.3 macOS menu bar exposes full groups, keeps Figma Object int
       assert.deepEqual(state.sent, [['design-desktop:command', command]])
     }
 
+    const mask = top('Layer').submenu.find(item => item.label === 'Mask')
+    assert.ok(mask?.submenu, 'Layer > Mask')
+    const maskMode = mask.submenu.find(item => item.label === 'Mask Mode').submenu
+    const useMask = mask.submenu.find(item => item.label === 'Use as Mask')
+    assert.equal(useMask.accelerator, 'Control+Command+M')
+    state.sent = []
+    useMask.click()
+    mask.submenu.find(item => item.label === 'Ignore Underlying Mask').click()
+    maskMode.find(item => item.label === 'Outline Mask').click()
+    maskMode.find(item => item.label === 'Alpha Mask').click()
+    assert.deepEqual(state.sent.map(([, id]) => id), ['mask-selection', 'ignore-underlying-mask', 'sketch-mask-outline', 'sketch-mask-alpha'])
+
     // Edit > Select Matching carries ⇧⌘M in Sketch mode.
     assert.equal(top('Edit').submenu.find(item => item.label === 'Select Matching').accelerator, 'CmdOrCtrl+Shift+M')
     assert.equal(top('Edit').submenu.find(item => item.label === 'Select Inverse').accelerator, undefined)

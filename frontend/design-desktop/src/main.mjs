@@ -1769,7 +1769,14 @@ async function buildWindow() {
             { label: 'Flatten', click: () => sendCommand('flatten') },
           ] },
           { type: 'separator' },
-          { label: 'Mask', click: () => sendCommand('mask-selection') },
+          { label: 'Mask', submenu: [
+            { label: 'Use as Mask', accelerator: 'Control+Command+M', registerAccelerator: false, click: () => sendCommand('mask-selection') },
+            { label: 'Ignore Underlying Mask', click: () => sendCommand('ignore-underlying-mask') },
+            { label: 'Mask Mode', submenu: [
+              { label: 'Outline Mask', click: () => sendCommand('sketch-mask-outline') },
+              { label: 'Alpha Mask', click: () => sendCommand('sketch-mask-alpha') },
+            ] },
+          ] },
           { label: 'Flatten Selection to Bitmap', click: () => sendCommand('flatten-to-bitmap') },
           { label: 'Convert to Outlines', accelerator: 'CmdOrCtrl+Alt+O', click: () => sendCommand('outline-stroke') },
           { label: 'Convert to Vector', click: () => sendCommand('convert-vector') },

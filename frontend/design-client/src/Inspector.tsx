@@ -16,6 +16,7 @@ import { UnitNumberField } from './UnitNumberField'
 import { ScaleInspector } from './ScaleInspector'
 import { NodeExportPanel } from './NodeExportPanel'
 import { SketchInteractionPanel } from './SketchInteractionPanel'
+import { setMaskMode } from './mask-mode'
 import { SelectionColorsPanel } from './SelectionColorsPanel'
 import { PendingEditContext } from './pending-edit-context'
 import { commitPendingEdits, pendingOperationEpoch } from './pending-edits'
@@ -1291,15 +1292,10 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           <label>{tr("蒙版类型")}<select
               aria-label={tr("蒙版类型")}
               value={n.maskType || 'alpha'}
-              onChange={(e) =>
-                update((n) => {
-                  const next = e.target.value as 'alpha' | 'luminance' | 'outline' | 'shape'
-                  n.maskType = next
-                  if (uiMode === 'sketch' && next === 'alpha' && !n.maskChain) {
-                    n.maskChain = 'start'
-                  }
-                })
-              }
+              onChange={e => {
+                const mode = e.currentTarget.value as NonNullable<DesignNode['maskType']>
+                update((target, doc) => setMaskMode(doc, target, mode, uiMode === 'sketch'))
+              }}
             >
               <option value="alpha">Alpha</option>
               <option value={uiMode === 'sketch' ? (n.maskType === 'outline' ? 'outline' : 'shape') : (n.maskType === 'shape' ? 'shape' : 'outline')}>{tr("轮廓")}</option>
