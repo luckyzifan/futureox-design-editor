@@ -5,7 +5,9 @@ import { command, runProof, sha256 } from './exact-prefix-proof-utils'
 
 if (!process.env.DESIGN_FIGMA_REFERENCES) throw Error('Set DESIGN_FIGMA_REFERENCES to the directory containing cases.json')
 const rasterProfile = process.argv.find(arg => arg.startsWith('--raster-profile='))?.slice('--raster-profile='.length) ?? 'figmaSoftware'
-if (rasterProfile !== 'figma' && rasterProfile !== 'figmaSoftware') throw Error('Expected --raster-profile=figma or figmaSoftware')
+if (rasterProfile !== 'figma' && rasterProfile !== 'figmaSoftware' && rasterProfile !== 'figmaBrowser') {
+  throw Error('Expected --raster-profile=figma, figmaBrowser or figmaSoftware')
+}
 const references = resolve(process.env.DESIGN_FIGMA_REFERENCES)
 const casesFile = join(references, 'cases.json')
 const cases = JSON.parse(await readFile(casesFile, 'utf8'))
