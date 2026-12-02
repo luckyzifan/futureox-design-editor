@@ -9,7 +9,7 @@ import * as picking from './kernel/picking'
 import { documentPreparationBuild, documentPreparationRuntime, sameDocumentPreparationBuild, sameDocumentPreparationRuntime } from './document-preparation-identity'
 
 vi.mock('../../design-desktop/src/render-diagnostic-identity.mjs', () => ({ producerIdentityFields: vi.fn(() => ({ producerIdentityStatus: 2, producerBuildMode: 1, producerSourceSha256: 'a'.repeat(64), producerWasmInputSha256: 'b'.repeat(64) })) }))
-vi.mock('./kernel/picking', () => ({ activateDocumentFonts: vi.fn(), pickingPreparationResources: vi.fn(() => ({ wasmSha256: 'b'.repeat(64), fontSha256: 'c'.repeat(64), bundled: true })), prepareDocumentForEditing: vi.fn(), prepareDocumentJsonForEditing: vi.fn() }))
+vi.mock('./kernel/picking', () => ({ warmPreparedComponents: vi.fn(), activateDocumentFonts: vi.fn(), pickingPreparationResources: vi.fn(() => ({ wasmSha256: 'b'.repeat(64), fontSha256: 'c'.repeat(64), bundled: true })), prepareDocumentForEditing: vi.fn(), prepareDocumentJsonForEditing: vi.fn() }))
 pinDocumentCapacity(1024 * 1024)
 const identity = { documentId: 'current', version: 4, generation: 7, session: 2 }
 class ControlledWorker {

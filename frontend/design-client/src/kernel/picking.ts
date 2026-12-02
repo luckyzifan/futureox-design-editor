@@ -23,9 +23,10 @@ import { admitDocumentSync, admitDocumentJsonSync } from '../document-admission'
 import { InitializationGate, readKernelAsset } from './initialization'
 import { loadKernelResourcePair } from './kernel-resources'
 import type { DesignNode, Point, DesignDocument, Bounds, Matrix } from '../model'
-import { defaultLayout, defaultSizing, validateVariableModes, validateDocument } from '../model'
-import { hasSketchSmartLayout, pageEditScope, snapshotParent, type PageEditScope } from '../page-edit-scope'
+import { defaultLayout, defaultSizing, validNodeTransform, validateVariableModes, validateDocument } from '../model'
+import { connectorIntoSubtree, hasSketchSmartLayout, pageEditScope, snapshotParent, type PageEditScope } from '../page-edit-scope'
 import { translationOnlyChanges } from './translation-preview'
+
 export function kernelNoiseFillPreset(): import('../model').Paint {
   if(!ready)throw Error('编辑内核尚未就绪')
   return JSON.parse(noise_fill_preset_json()) as import('../model').Paint
@@ -150,12 +151,21 @@ export function invalidateGeometry(n: DesignNode) {
 let layoutEngine: VectorEngine | undefined
 // Exact published root + engine identity; undo/branch/font switches take the
 // full path unless they still own the native receipt. Not document metadata.
-let componentBase: {document:DesignDocument;engine:VectorEngine;receipt:number}|undefined
+let componentBase: {document:DesignDocument;head?:DesignDocument;engine:VectorEngine;receipt:number}|undefined
+let pendingComponentWarmup: {document:DesignDocument;cancel():void}|undefined
+function cancelComponentWarmup(){
+  pendingComponentWarmup?.cancel()
+  pendingComponentWarmup=undefined
+}
 /** Sharing/history may return an equal immutable root with restored identities.
  * Only complete equality renews the already native-acknowledged result. */
 export function renewComponentResolution(document:DesignDocument){
-  if(componentBase&&componentBase.engine===layoutEngine&&componentBase.document.id===document.id&&
-      equalValue(componentBase.document,document))componentBase={...componentBase,document}
+  if(!componentBase||componentBase.engine!==layoutEngine||componentBase.document.id!==document.id)return
+  if(equalValue(componentBase.document,document)){
+    componentBase={...componentBase,document,head:componentBase.head===componentBase.document?document:componentBase.head}
+  }else if(componentBase.head&&equalValue(componentBase.head,document)){
+    componentBase={...componentBase,head:document}
+  }
 }
 export function createDocumentHistory(document: DesignDocument) {
   if (!ready) throw new Error('编辑内核尚未就绪')
@@ -307,6 +317,7 @@ function prepareAdmittedDocument(original: DesignDocument, captureValidatedJson?
 export function activateDocumentFonts(input: DesignDocument) {
   if (loadedFonts !== input.fonts) {
     if (!ready || !layoutEngine) throw new Error('字体内核尚未就绪')
+    cancelComponentWarmup()
     layoutEngine.load_document_fonts(JSON.stringify(input.fonts || {}))
     // The kernel stages font resources before replacing its environment;
     // failed loads keep both the old environment and this epoch intact.
@@ -315,6 +326,149 @@ export function activateDocumentFonts(input: DesignDocument) {
     // Font identity is part of outline geometry, including unchanged text nodes.
     for (const n of Object.values(input.nodes)) invalidateGeometry(n)
   }
+}
+function documentHasComponents(document: DesignDocument): boolean {
+  if (document.designSystem || document.prototype) return true
+  for (const key in document.nodes) {
+    const n = document.nodes[key]
+    if (n.booleanOperation || n.component || n.componentSet || n.instance || n.instanceOrigin ||
+        Object.keys(n.variableModes || {}).length > 0) return true
+  }
+  return false
+}
+export function warmPreparedComponents(input: DesignDocument, currentJson: () => string | undefined) {
+  if (!ready || !layoutEngine || loadedFonts !== input.fonts) return
+  if (componentBase && componentBase.engine === layoutEngine &&
+      (componentBase.document === input || componentBase.head === input)) return
+  if (pendingComponentWarmup?.document === input) return
+  cancelComponentWarmup()
+  if (!documentHasComponents(input)) return
+  const targetEngine = layoutEngine
+  const targetFonts = loadedFonts
+  let cancelled = false
+  const run = () => {
+    if (cancelled) return
+    if (pendingComponentWarmup?.document === input) pendingComponentWarmup = undefined
+    if (!ready || layoutEngine !== targetEngine || loadedFonts !== targetFonts) return
+    if (componentBase && componentBase.engine === targetEngine && componentBase.document.id === input.id) return
+    const json = currentJson()
+    if (!json) return
+    try {
+      const encoded = targetEngine.resolve_components_full(json)
+      const changes = JSON.parse(encoded) as {
+        nodes: Record<string, DesignNode>; removed: string[]; receipt: number
+      }
+      if (Number.isSafeInteger(changes.receipt) && changes.receipt >= 1 &&
+          !Object.keys(changes.nodes).length && !changes.removed.length) {
+        componentBase = { document: input, head: input, engine: targetEngine, receipt: changes.receipt }
+      }
+    } catch {
+      // Ignore background warmup declines; synchronous kernelLayout remains authoritative.
+    }
+  }
+  if (typeof requestIdleCallback === 'function') {
+    const id = requestIdleCallback(run, { timeout: 120 })
+    pendingComponentWarmup = {
+      document: input,
+      cancel: () => {
+        cancelled = true
+        if (typeof cancelIdleCallback === 'function') cancelIdleCallback(id)
+      },
+    }
+  } else {
+    const timer = setTimeout(run, 40)
+    ;(timer as { unref?: () => void }).unref?.()
+    pendingComponentWarmup = {
+      document: input,
+      cancel: () => {
+        cancelled = true
+        clearTimeout(timer)
+      },
+    }
+  }
+}
+function frameResizeNeedsNoChildLayout(previous: DesignDocument, next: DesignDocument): readonly string[] | undefined {
+  if (previous.id !== next.id || previous.animations?.length || next.animations?.length) return
+  if (previous.designSystem !== next.designSystem || previous.prototype !== next.prototype ||
+      previous.fonts !== next.fonts) return
+  const docKeys = Object.keys(next) as (keyof DesignDocument)[]
+  if (docKeys.length !== Object.keys(previous).length || docKeys.some(key =>
+    !Object.hasOwn(previous, key) || (key !== 'nodes' && key !== 'pages' && !Object.is(next[key], previous[key])))) return
+  if (previous.pages !== next.pages) {
+    if (previous.pages.length !== next.pages.length) return
+    let changedPages = 0
+    for (let i = 0; i < previous.pages.length; i++) {
+      const left = previous.pages[i], right = next.pages[i]
+      if (left === right) continue
+      changedPages++
+      if (changedPages > 1 || left.id !== right.id || left.name !== right.name || left.background !== right.background ||
+          left.children.length !== right.children.length ||
+          left.children.some((child, idx) => child !== right.children[idx])) return
+    }
+  }
+  const changed = peekChangedNodes(previous, next)
+  const ids = Object.keys(changed)
+  if (!ids.length || ids.length > 16) return
+  if (connectorIntoSubtree(previous, ids)) return
+  const pageIds = new Set(previous.pages.map(page => page.id))
+  let targetPageId: string | undefined
+  for (const id of ids) {
+    const before = previous.nodes[id], after = changed[id]
+    if (!before || !after || before.kind !== 'frame' || after.kind !== 'frame') return
+    const nodeKeys = Object.keys(before)
+    if (nodeKeys.length !== Object.keys(after).length) return
+    for (const key of nodeKeys) {
+      if (!Object.hasOwn(after, key)) return
+      if (key === 'width' || key === 'height' || key === 'transform') continue
+      if (!Object.is(after[key as keyof DesignNode], before[key as keyof DesignNode])) return
+    }
+    if (typeof after.width !== 'number' || !Number.isFinite(after.width) || after.width < 0.01 || after.width > 1e7) return
+    if (typeof after.height !== 'number' || !Number.isFinite(after.height) || after.height < 0.01 || after.height > 1e7) return
+    if (!Array.isArray(after.transform) || after.transform.length !== 6 || !validNodeTransform(after.transform)) return
+    if (after.mask || after.graphic || after.component || after.componentSet || after.componentKey != null ||
+        after.instance || after.instanceOrigin || after.booleanOperation || after.connector || after.repeat ||
+        after.textPath || after.board || after.network || after.vectorGeometry || after.spatial ||
+        after.pathOffset || after.vectorBrush || after.dynamicStroke ||
+        Object.keys(after.bindings || {}).length || Object.keys(after.styleRefs || {}).length ||
+        Object.keys(after.variableModes || {}).length) return
+    if ((after.layout && after.layout.mode !== 'none') || hasSketchSmartLayout(next, after)) return
+    if (after.sizing) {
+      if (after.sizing.width !== 'fixed' || after.sizing.height !== 'fixed' ||
+          after.sizing.widthRatio != null || after.sizing.heightRatio != null) return
+      const minW = after.sizing.minWidth ?? 0, maxW = after.sizing.maxWidth ?? Infinity
+      const minH = after.sizing.minHeight ?? 0, maxH = after.sizing.maxHeight ?? Infinity
+      if (!(after.width >= minW && after.width <= maxW && after.height >= minH && after.height <= maxH)) return
+    }
+    const directParent = snapshotParent(previous, id)
+    if (!directParent) return
+    if (!pageIds.has(directParent) && after.constraints) return
+    let cursor: string | undefined = directParent
+    const seen = new Set<string>([id])
+    let ownerPage: string | undefined
+    while (cursor && !seen.has(cursor)) {
+      if (pageIds.has(cursor)) { ownerPage = cursor; break }
+      seen.add(cursor)
+      const anc = next.nodes[cursor]
+      if (!anc || anc.graphic || anc.component || anc.componentSet || anc.componentKey != null ||
+          anc.instance || anc.instanceOrigin || anc.booleanOperation || anc.connector || anc.repeat ||
+          anc.textPath || anc.board || Object.keys(anc.bindings || {}).length ||
+          Object.keys(anc.styleRefs || {}).length || Object.keys(anc.variableModes || {}).length ||
+          (anc.layout && anc.layout.mode !== 'none') ||
+          (anc.sizing && (anc.sizing.width !== 'fixed' || anc.sizing.height !== 'fixed')) ||
+          hasSketchSmartLayout(next, anc)) return
+      cursor = snapshotParent(previous, cursor)
+    }
+    if (!ownerPage) return
+    if (!targetPageId) targetPageId = ownerPage
+    else if (targetPageId !== ownerPage) return
+    for (const childId of after.children) {
+      const child = next.nodes[childId]
+      if (!child || child.constraints) return
+      if (child.sizing && (child.sizing.width === 'relative' || child.sizing.height === 'relative' ||
+          child.sizing.widthRatio != null || child.sizing.heightRatio != null)) return
+    }
+  }
+  return ids
 }
 const layoutDefaultKeys = Object.keys(defaultLayout())
 const sizingDefaultKeys = Object.keys(defaultSizing())
@@ -542,7 +696,7 @@ export function booleanPoseUnchanged(doc:DesignDocument,roots:ReadonlySet<string
 
 export function kernelLayout(input: DesignDocument, previous?: DesignDocument, residentDiff=false): DesignDocument {
   if(import.meta.env.VITE_DESIGN_COMPONENT_POSE!=='0'&&previous&&ready&&layoutEngine&&componentBase?.engine===layoutEngine&&
-      (componentBase.document===previous||residentDiff&&componentBase.document.id===input.id)){
+      (componentBase.document===previous||componentBase.head===previous||residentDiff&&componentBase.document.id===input.id)){
     const base=componentBase
     if(base?.engine===layoutEngine){
       // The native receipt owns the complete validated model. Its exact pose
@@ -567,7 +721,7 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
             const result=JSON.parse(encoded) as {receipt:number;nodes:Record<string,unknown>;removed:string[];stats:{pose?:boolean}}
             if(!Number.isSafeInteger(result.receipt)||result.receipt<1||result.stats?.pose!==true||
                 Object.keys(result.nodes).length||result.removed.length)throw Error('无效的变换派生回执')
-            componentBase={document:input,engine:layoutEngine,receipt:result.receipt}
+            componentBase={document:input,head:input,engine:layoutEngine,receipt:result.receipt}
             return input
           }
         }catch(error){if(String(error)!=='DERIVED_STATE_STALE')throw error;componentBase=undefined}
@@ -585,6 +739,18 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
     if (scope?.layout && !plainTranslation(previous, input, scope.ids)) {
       const island = layoutPageIsland(previous, normalizeIds(input, scope.ids), scope)
       if (island) return island
+    }
+    const plainFrameIds = frameResizeNeedsNoChildLayout(previous, input)
+    if (plainFrameIds) {
+      activateDocumentFonts(input)
+      const document = normalizeIds(input, plainFrameIds)
+      retainPoseGeometry(previous, document, plainFrameIds)
+      if (componentBase && componentBase.engine === layoutEngine &&
+          (componentBase.document === previous || componentBase.head === previous ||
+            (residentDiff && componentBase.document.id === input.id))) {
+        componentBase = { ...componentBase, head: document }
+      }
+      return limitPage(document, plainFrameIds)
     }
   }
   validateVariableModes(input)
@@ -795,7 +961,7 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
     }
     let encoded:string
     if(previous&&componentBase&&componentBase.engine===layoutEngine&&
-        (componentBase.document===previous||residentDiff&&componentBase.document.id===document.id)){
+        (componentBase.document===previous||componentBase.head===previous||residentDiff&&componentBase.document.id===document.id)){
       const base=componentBase
       // Editor-owned immutable histories can return to an older branch after
       // a pose-only preview. Diff the complete known resident model, not merely
@@ -809,7 +975,7 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
       nodes: Record<string, DesignNode>;removed:string[];receipt:number
     }
     if(!Number.isSafeInteger(changes.receipt)||changes.receipt<1)throw Error('无效的组件派生回执')
-    const bind=(result:DesignDocument)=>{componentBase={document:result,engine:layoutEngine!,receipt:changes.receipt};return result}
+    const bind=(result:DesignDocument)=>{componentBase={document:result,head:result,engine:layoutEngine!,receipt:changes.receipt};return result}
     if (!Object.keys(changes.nodes).length && !changes.removed.length) {
       if (admittedJson) layoutWire.set(document, admittedJson)
       return bind(document)

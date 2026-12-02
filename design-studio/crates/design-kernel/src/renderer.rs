@@ -773,6 +773,7 @@ pub struct Engine {
     animation_base: Option<SharedDocument>,
     animation_sample: Option<crate::animation::Sample>,
     layout_dirty: bool,
+    layout_noop_verified: bool,
     pub(crate) doc: Option<SharedDocument>,
     pub fonts: Fonts,
     images: Images,
@@ -819,13 +820,19 @@ pub struct Engine {
     pub(crate) source_compile_context: Option<crate::gpu::SourceCompileContext>,
     // Move, never duplicate, the prior camera until the new derived document
     // is known. Only identical topology/configuration can retain its clean nodes.
-    pending_camera: Option<(SharedDocument, crate::gpu::CameraPrepare, bool)>,
+    pending_camera: Option<(
+        SharedDocument,
+        Option<crate::gpu::CameraPrepare>,
+        Option<crate::world_support::Cache>,
+        Option<crate::dirty_region::PageSupportCache>,
+        bool,
+    )>,
     // Layout dependency proof does not require a warm camera. The old source
     // must already equal its resolved document; otherwise retain full resolve.
     pending_layout: Option<SharedDocument>,
     pub(crate) camera_residency: crate::gpu::CameraResidency,
     pub(crate) frame_scene: crate::gpu::FrameSceneContext,
-    pub(crate) page_support: Option<((u64,String,u64,bool),Option<Vec<[f64;4]>>)>,
+    pub(crate) page_support: Option<crate::dirty_region::PageSupportCache>,
     render_index: Option<Arc<crate::render_index::RenderIndex>>,
     /// Sketch-parity tiled renderer state (tile residency, instructions,
     /// caches, telemetry). Lazily created so export-only engines pay nothing.
@@ -864,6 +871,7 @@ impl Engine {
             animation_base: None,
             animation_sample: None,
             layout_dirty: true,
+            layout_noop_verified: false,
             doc: None,
             fonts,
             images: Images::default(),
@@ -907,6 +915,7 @@ impl Engine {
         self.fonts.load(data)?;
         if self.has_sketch_masks() { self.doc = self.source_doc.clone(); }
         self.layout_dirty = true;
+        self.layout_noop_verified = false;
         self.pending_camera = None;
         self.pending_layout = None;
         self.paths.clear();
@@ -916,6 +925,7 @@ impl Engine {
         self.camera_prepare = None;
         self.camera_residency.clear();
         self.world_support = None;
+        self.page_support = None;
         self.source_compile_context = None;
         Ok(())
     }
@@ -927,6 +937,7 @@ impl Engine {
         }
         self.text_base = None;
         self.layout_dirty = true;
+        self.layout_noop_verified = false;
         self.pending_camera = None;
         self.pending_layout = None;
         self.paths.clear();
@@ -936,6 +947,7 @@ impl Engine {
         self.camera_prepare = None;
         self.camera_residency.clear();
         self.world_support = None;
+        self.page_support = None;
         self.source_compile_context = None;
         self.invalidate_frame_scene_request();
         Ok(count)
@@ -1035,7 +1047,7 @@ impl Engine {
         // An immutable source still owns every record on disk. Retire only
         // materialized CPU authority; keep the one live transfer/resource scope.
         self.source_doc=None;self.doc=None;self.source_doc_bytes=None;self.retained_source_size=None;
-        self.text_base=None;self.animation_base=None;self.animation_sample=None;self.layout_dirty=true;
+        self.text_base=None;self.animation_base=None;self.animation_sample=None;self.layout_dirty=true;self.layout_noop_verified=false;
         self.pending_camera=None;self.pending_layout=None;self.render_index=None;self.tiled=None;
         self.linear_tiles.clear();self.linear_tiles_order.clear();self.linear_tiles_options=None;
         self.release_source_compile_caches();
@@ -1116,7 +1128,7 @@ impl Engine {
             id:source.id.clone(),name:source.name.clone(),pages:vec![page],nodes,fonts:Default::default(),animations:vec![]};
         let mut compiler=Engine::new();compiler.fonts=self.fonts.clone();compiler.images=self.images.clone();
         let document=SharedDocument::from(document);compiler.source_doc=Some(document.clone());compiler.doc=Some(document);
-        compiler.layout_dirty=false;compiler.geo_revision=revision;Ok(compiler)
+        compiler.layout_dirty=false;compiler.layout_noop_verified=false;compiler.geo_revision=revision;Ok(compiler)
     }
     pub fn apply_document_patch(
         &mut self,
@@ -1167,7 +1179,7 @@ impl Engine {
                     bounds:None,rects:None,translation_only:Some(true) });
             }
         }
-        if let Some(damage) = self.apply_clipped_root_translation(patch, translation)? { return Ok(damage); }
+        if let Some(damage) = self.apply_clipped_root_patch(patch, pose)? { return Ok(damage); }
         let nested_translation = if self.layout_dirty { None } else {
             let fonts = &self.fonts;
             self.source_doc.as_ref().zip(self.doc.as_ref()).zip(self.render_index.as_ref()).and_then(|((source, resolved), index)| {
@@ -1247,9 +1259,22 @@ impl Engine {
             self.source_doc = Some(SharedDocument::from_edit(next));
             self.source_doc_bytes = None;
             self.retained_source_size = Some(RetainedSourceSize::new(self.source_doc.as_ref().unwrap(), next_bytes));
+            let prior_revision = self.geo_revision;
             self.geo_revision += 1;
+            let parents = &self.render_index.as_ref().unwrap().parents;
+            if self.source_compile_context.is_none()
+                && let Some(cache) = &mut self.world_support
+                && cache.revision == prior_revision
+                && let Some(support) = Arc::get_mut(&mut cache.index)
+            {
+                support.invalidate_rigid_translation(self.doc.as_ref().unwrap(), patch.nodes.keys(), parents);
+                cache.revision = self.geo_revision;
+            }
+            if let Some(pcache) = &mut self.page_support {
+                pcache.invalidate_nodes(prior_revision, self.geo_revision, patch.nodes.keys(), parents, false);
+            }
             if let Some(cache) = &mut self.camera_prepare {
-                cache.translated(self.doc.as_ref().unwrap(), patch.nodes.keys().cloned(), self.geo_revision, &self.render_index.as_ref().unwrap().parents, None);
+                cache.translated(self.doc.as_ref().unwrap(), patch.nodes.keys().cloned(), self.geo_revision, parents, None);
             }
             damage.translation_only = Some(true);
         } else if let Some((bounds_dirty, focus_only)) = retained_paint {
@@ -1268,6 +1293,7 @@ impl Engine {
             self.retained_source_size = Some(RetainedSourceSize::new(self.source_doc.as_ref().unwrap(), next_bytes));
             let prior_revision = self.geo_revision;
             self.geo_revision += 1;
+            let parents = &self.render_index.as_ref().unwrap().parents;
             if focus_only {
                 self.camera_residency.retain_zoom_focus(prior_revision, self.geo_revision);
                 if let Some(support) = &mut self.world_support
@@ -1275,12 +1301,19 @@ impl Engine {
                 {
                     support.revision = self.geo_revision;
                 }
+                if let Some(pcache) = &mut self.page_support
+                    && pcache.revision == prior_revision
+                {
+                    pcache.revision = self.geo_revision;
+                }
+            } else if let Some(pcache) = &mut self.page_support {
+                pcache.invalidate_nodes(prior_revision, self.geo_revision, patch.nodes.keys(), parents, true);
             }
             if let Some(cache) = &mut self.camera_prepare {
                 if !bounds_dirty.is_empty() {
-                    cache.translated(self.doc.as_ref().unwrap(), bounds_dirty.into_iter(), self.geo_revision, &self.render_index.as_ref().unwrap().parents, None);
+                    cache.translated(self.doc.as_ref().unwrap(), bounds_dirty.into_iter(), self.geo_revision, parents, None);
                 }
-                cache.paint_changed(self.geo_revision,self.doc.as_ref().unwrap(),patch.nodes.keys().cloned(),&self.render_index.as_ref().unwrap().parents,focus_only);
+                cache.paint_changed(self.geo_revision,self.doc.as_ref().unwrap(),patch.nodes.keys().cloned(),parents,focus_only);
             }
         } else if !damage.full && let Some(proof) = pose {
             // Leaf certificates decline when any backdrop shares the page, even
@@ -1592,6 +1625,9 @@ if retain_translated_roots {
                 }
             }
         }
+        if let Some(pcache) = &mut self.page_support {
+            pcache.invalidate_nodes(previous_revision, self.geo_revision, transforms.keys(), parents, false);
+        }
         if let Some(cache) = &mut self.camera_prepare {
             if affine {
                 cache.transformed(self.doc.as_ref().unwrap(), transforms.keys().cloned(), self.geo_revision, parents);
@@ -1726,69 +1762,358 @@ if retain_translated_roots {
         self.geo_revision += 1;
         self.interaction_transform_revision = Some((previous_revision, self.geo_revision, moves.keys().cloned().collect()));
         let parents = &self.render_index.as_ref().unwrap().parents;
+        if self.source_compile_context.is_none()
+            && let Some(cache) = &mut self.world_support
+            && cache.revision == previous_revision
+            && let Some(support) = Arc::get_mut(&mut cache.index)
+        {
+            support.invalidate_rigid_translation(self.doc.as_ref().unwrap(), moves.keys(), parents);
+            cache.revision = self.geo_revision;
+        }
+        if let Some(pcache) = &mut self.page_support {
+            pcache.invalidate_nodes(previous_revision, self.geo_revision, moves.keys(), parents, false);
+        }
         if let Some(cache) = &mut self.camera_prepare {
             cache.translated(self.doc.as_ref().unwrap(), moves.keys().cloned(), self.geo_revision, parents, None);
         }
         Ok(true)
     }
-    fn apply_clipped_root_translation(&mut self, patch: &crate::editing::DocumentPatch, translation: bool)
-        -> Result<Option<crate::dirty_region::PatchDamage>, String> {
-        if self.source_doc_bytes.is_none() || !translation { return Ok(None); }
-        if !patch.nodes.keys().all(|id| self.render_index.as_ref().unwrap().page_roots.contains(id)) { return Ok(None); }
-        let source = self.source_doc.as_ref().unwrap();
-        if crate::spatial::has_spatial(source) { return Ok(None); }
-        if !patch.nodes.keys().all(|id| {
-            let authored=&source.nodes[id];let resolved=&self.doc.as_ref().unwrap().nodes[id];
-            authored.width==resolved.width&&authored.height==resolved.height
-        }) { return Ok(None); }
-        if !patch.nodes.values().all(|node| node.as_ref().is_some_and(|node|
-            node.kind == "frame" && node.clip && !node.mask && node.network.is_none() && node.derived_path.is_none()
-                && !crate::individual_stroke::node_has_visible_stroke(node)
-                && node.effects.iter().all(|effect| !effect.visible || effect.kind == "background-blur"))) {
+    #[cfg(test)]
+    fn apply_clipped_root_translation(
+        &mut self,
+        patch: &crate::editing::DocumentPatch,
+        retain_pose: bool,
+    ) -> Result<Option<crate::dirty_region::PatchDamage>, String> {
+        if !retain_pose {
             return Ok(None);
         }
-        // Graph, styles and resources are unchanged by the translation proof.
-        // Validate changed nodes with the same schema checks as normal edits,
-        // and update the exact serialized-size accounting before any mutation.
+        let pose = self.retained_pose(patch, false);
+        self.apply_clipped_root_patch(patch, pose)
+    }
+    fn apply_clipped_root_patch(
+        &mut self,
+        patch: &crate::editing::DocumentPatch,
+        pose: Option<RetainedPose<'_>>,
+    ) -> Result<Option<crate::dirty_region::PatchDamage>, String> {
+        if !patch.fields.is_empty()
+            || patch.nodes.is_empty()
+            || patch.nodes.len() > 16
+            || (self.layout_dirty && !self.layout_noop_verified)
+            || self.animation_base.is_some()
+            || self.animation_sample.is_some()
+        {
+            return Ok(None);
+        }
+        let (Some(source), Some(resolved), Some(index)) =
+            (&self.source_doc, &self.doc, &self.render_index)
+        else {
+            return Ok(None);
+        };
+        let Some(mut bytes) = self.source_doc_bytes else {
+            return Ok(None);
+        };
+        if !source.animations.is_empty()
+            || index.has_repeats
+            || index.has_connectors
+            || index.has_instance_slots
+            || !index.sketch_mask_owners.is_empty()
+            || crate::spatial::has_spatial(source)
+            || crate::repeat::has_repeats(source)
+        {
+            return Ok(None);
+        }
+        if !patch
+            .nodes
+            .keys()
+            .all(|id| index.page_roots.contains(id) && !index.in_sketch_mask_chain(id))
+        {
+            return Ok(None);
+        }
+        let clipped_box_frame = |node: &crate::scene::Node| {
+            node.kind == "frame"
+                && node.clip
+                && !node.mask
+                && node.network.is_none()
+                && node.vector_geometry.is_none()
+                && node.derived_path.is_none()
+                && node.path_offset == 0.
+                && node.vector_brush.is_none()
+                && node.dynamic_stroke.is_none()
+                && !crate::individual_stroke::node_has_visible_stroke(node)
+                && node
+                    .effects
+                    .iter()
+                    .all(|effect| !effect.visible || effect.kind == "background-blur")
+        };
+        let mut all_identical = true;
+        for (id, next_opt) in &patch.nodes {
+            let Some(next) = next_opt.as_ref() else {
+                return Ok(None);
+            };
+            let (Some(authored), Some(res_node)) =
+                (source.nodes.get(id), resolved.nodes.get(id))
+            else {
+                return Ok(None);
+            };
+            if authored.width.to_bits() != res_node.width.to_bits()
+                || authored.height.to_bits() != res_node.height.to_bits()
+                || authored.transform.0.iter().zip(res_node.transform.0).any(|(a, b)| a.to_bits() != b.to_bits())
+                || authored.children != res_node.children
+                || res_node.derived_text_paint
+            {
+                return Ok(None);
+            }
+            if !clipped_box_frame(authored) || !clipped_box_frame(next) {
+                return Ok(None);
+            }
+            if authored != next {
+                all_identical = false;
+            }
+            if pose.is_none() {
+                let mut probe = authored.clone();
+                probe.width = next.width;
+                probe.height = next.height;
+                probe.transform = next.transform;
+                if &probe != next {
+                    return Ok(None);
+                }
+                if next.graphic
+                    || next.component.is_some()
+                    || next.component_set
+                    || next.component_key.is_some()
+                    || next.instance.is_some()
+                    || next.instance_origin.is_some()
+                    || next.boolean_operation.is_some()
+                    || next.connector.is_some()
+                    || next.repeat.is_some()
+                    || next.text_path.is_some()
+                    || next.board.is_some()
+                    || !next.bindings.is_empty()
+                    || !next.style_refs.is_empty()
+                    || !next.variable_modes.is_empty()
+                    || next.layout.as_ref().is_some_and(|l| l.mode != crate::layout::Flow::None)
+                    || crate::sketch_smart_layout::has_model(source, next)
+                {
+                    return Ok(None);
+                }
+                let s = next.sizing_value();
+                if s.width != crate::layout::SizeMode::Fixed
+                    || s.height != crate::layout::SizeMode::Fixed
+                    || !next.width.is_finite()
+                    || !next.height.is_finite()
+                    || !(0.01..=1e7).contains(&next.width)
+                    || !(0.01..=1e7).contains(&next.height)
+                    || next.width.clamp(s.min_width, s.max_width).to_bits() != next.width.to_bits()
+                    || next.height.clamp(s.min_height, s.max_height).to_bits() != next.height.to_bits()
+                {
+                    return Ok(None);
+                }
+                for cid in &next.children {
+                    let Some(child) = resolved.nodes.get(cid) else {
+                        return Ok(None);
+                    };
+                    if child.constraints.is_some()
+                        || child
+                            .sizing
+                            .as_ref()
+                            .is_some_and(crate::layout::Sizing::has_relative_sizing)
+                    {
+                        return Ok(None);
+                    }
+                }
+            }
+        }
+        if all_identical {
+            return Ok(None);
+        }
         source.validate_nodes(patch.nodes.iter().map(|(id, node)| (id, node.as_ref().unwrap())))?;
-        if patch.nodes.values().any(|node| {
-            let node = node.as_ref().unwrap();
-            [Point::new(0., 0.), Point::new(node.width, 0.), Point::new(node.width, node.height), Point::new(0., node.height)]
-                .into_iter().map(|point| node.transform.point(point))
-                .any(|point| !point.finite() || point.x.abs() > 16_000_000. || point.y.abs() > 16_000_000.)
-        }) { return Ok(None); }
-        let mut bytes = self.source_doc_bytes.unwrap();
-        for (id, next) in &patch.nodes {
-            let old = crate::editing::serialized_size(&source.nodes[id].transform).map_err(|e| e.to_string())?;
-            let new = crate::editing::serialized_size(&next.as_ref().unwrap().transform).map_err(|e| e.to_string())?;
-            bytes = bytes - old + new;
+        let corners_ok = |node: &crate::scene::Node| {
+            [
+                Point::new(0., 0.),
+                Point::new(node.width, 0.),
+                Point::new(node.width, node.height),
+                Point::new(0., node.height),
+            ]
+            .into_iter()
+            .map(|point| node.transform.point(point))
+            .all(|point| point.finite() && point.x.abs() <= 16_000_000. && point.y.abs() <= 16_000_000.)
+        };
+        if patch.nodes.iter().any(|(id, next)| {
+            !corners_ok(&source.nodes[id]) || !corners_ok(next.as_ref().unwrap())
+        }) {
+            return Ok(None);
+        }
+        let mut pure_translation = true;
+        let mut any_affine = false;
+        let mut own_only_ids = Vec::new();
+        let mut subtree_ids = Vec::new();
+        for (id, next_opt) in &patch.nodes {
+            let old_node = &source.nodes[id];
+            let next_node = next_opt.as_ref().unwrap();
+            let same_size = old_node.width.to_bits() == next_node.width.to_bits()
+                && old_node.height.to_bits() == next_node.height.to_bits();
+            let same_transform = old_node
+                .transform
+                .0
+                .iter()
+                .zip(next_node.transform.0)
+                .all(|(a, b)| a.to_bits() == b.to_bits());
+            let same_linear = old_node.transform.0[..4]
+                .iter()
+                .zip(&next_node.transform.0[..4])
+                .all(|(a, b)| a.to_bits() == b.to_bits());
+            pure_translation &= same_size && same_linear;
+            any_affine |= !same_linear;
+            if same_transform {
+                own_only_ids.push(id.clone());
+            } else {
+                subtree_ids.push(id.clone());
+            }
+            let old_sz = crate::editing::serialized_size(&old_node.transform)
+                .and_then(|t| Ok(t + if same_size { 0 } else {
+                    crate::editing::serialized_size(&old_node.width)?
+                        + crate::editing::serialized_size(&old_node.height)?
+                }))
+                .map_err(|e| e.to_string())?;
+            let new_sz = crate::editing::serialized_size(&next_node.transform)
+                .and_then(|t| Ok(t + if same_size { 0 } else {
+                    crate::editing::serialized_size(&next_node.width)?
+                        + crate::editing::serialized_size(&next_node.height)?
+                }))
+                .map_err(|e| e.to_string())?;
+            bytes = bytes - old_sz + new_sz;
         }
         crate::capacity::check_document_bytes(bytes)?;
         let rect = |node: &crate::scene::Node| {
-            let bounds = Rect::from_points([
-                Point::new(0., 0.), Point::new(node.width, 0.),
-                Point::new(node.width, node.height), Point::new(0., node.height),
-            ].into_iter().map(|point| node.transform.point(point))).expand(2);
+            let bounds = Rect::from_points(
+                [
+                    Point::new(0., 0.),
+                    Point::new(node.width, 0.),
+                    Point::new(node.width, node.height),
+                    Point::new(0., node.height),
+                ]
+                .into_iter()
+                .map(|point| node.transform.point(point)),
+            )
+            .expand(2);
             [bounds.x as f64, bounds.y as f64, bounds.w as f64, bounds.h as f64]
         };
-        let rects: Vec<_> = patch.nodes.iter().flat_map(|(id, next)|
-            [rect(&source.nodes[id]), rect(next.as_ref().unwrap())]).collect();
+        let rects: Vec<_> = patch
+            .nodes
+            .iter()
+            .flat_map(|(id, next)| [rect(&source.nodes[id]), rect(next.as_ref().unwrap())])
+            .collect();
+        let device_shift = if pure_translation {
+            let transforms: std::collections::BTreeMap<_, _> = patch
+                .nodes
+                .iter()
+                .map(|(id, next)| (id.clone(), next.as_ref().unwrap().transform))
+                .collect();
+            integer_page_root_device_shift(
+                source,
+                &transforms,
+                &index.page_roots,
+                self.camera_prepare.as_ref().map(|cache| cache.key.2.2),
+            )
+        } else {
+            None
+        };
         self.pose_prefix = None;
         self.clear_settled_cuts();
         self.retained_source_size = None;
-        for (id, next) in &patch.nodes {
-            let transform = next.as_ref().unwrap().transform;
-            self.source_doc.as_mut().unwrap().nodes.get_mut(id).unwrap().transform = transform;
-            self.doc.as_mut().unwrap().nodes.get_mut(id).unwrap().transform = transform;
-            if let Some(node) = self.text_base.as_mut().and_then(|doc| doc.nodes.get_mut(id)) { node.transform = transform; }
+        self.source_doc.as_mut().unwrap().nodes.share();
+        for (id, next_opt) in &patch.nodes {
+            let next_node = next_opt.as_ref().unwrap();
+            let old_node = &self.source_doc.as_ref().unwrap().nodes[id];
+            let size_changed = old_node.width.to_bits() != next_node.width.to_bits()
+                || old_node.height.to_bits() != next_node.height.to_bits();
+            if size_changed {
+                self.paths.remove(id);
+            }
+            for doc_opt in [
+                self.source_doc.as_mut(),
+                self.doc.as_mut(),
+                self.text_base.as_mut(),
+            ] {
+                if let Some(target) = doc_opt.and_then(|d| d.nodes.get_mut(id)) {
+                    target.transform = next_node.transform;
+                    target.width = next_node.width;
+                    target.height = next_node.height;
+                }
+            }
         }
         self.source_doc_bytes = Some(bytes);
+        let previous_revision = self.geo_revision;
         self.geo_revision += 1;
-        if let Some(cache) = &mut self.camera_prepare {
-            cache.translated(self.doc.as_ref().unwrap(), patch.nodes.keys().cloned(), self.geo_revision, &self.render_index.as_ref().unwrap().parents, None);
+        if pose.is_some() {
+            self.layout_dirty = false;
+            self.layout_noop_verified = false;
+            self.interaction_transform_revision = Some((
+                previous_revision,
+                self.geo_revision,
+                patch.nodes.keys().cloned().collect(),
+            ));
+        } else {
+            self.layout_dirty = true;
+            self.layout_noop_verified = true;
+            self.interaction_transform_revision = None;
         }
-        Ok(Some(crate::dirty_region::clipped_translation_damage(
-            self.doc.as_ref().unwrap(), rects, patch.nodes.keys().cloned().collect(), &self.fonts)))
+        let index = self.render_index.as_ref().unwrap();
+        if self.source_compile_context.is_none()
+            && let Some(cache) = &mut self.world_support
+            && cache.revision == previous_revision
+            && let Some(support) = Arc::get_mut(&mut cache.index)
+        {
+            if !own_only_ids.is_empty() {
+                support.invalidate_leaf_transforms(own_only_ids.iter(), &index.parents);
+            }
+            if !subtree_ids.is_empty() {
+                support.invalidate_translated_roots(
+                    self.doc.as_deref().unwrap(),
+                    subtree_ids.iter().map(String::as_str),
+                );
+            }
+            if any_affine || (!subtree_ids.is_empty() && self.frame_scene.clipped_pose_transport()) {
+                cache.margin = None;
+            }
+            cache.revision = self.geo_revision;
+        }
+        if let Some(pcache) = &mut self.page_support {
+            pcache.invalidate_nodes(
+                previous_revision,
+                self.geo_revision,
+                patch.nodes.keys(),
+                &index.parents,
+                false,
+            );
+        }
+        if let Some(cache) = &mut self.camera_prepare {
+            if pure_translation {
+                cache.translated(
+                    self.doc.as_ref().unwrap(),
+                    patch.nodes.keys().cloned(),
+                    self.geo_revision,
+                    &index.parents,
+                    device_shift,
+                );
+            } else {
+                cache.geometry_patched(
+                    self.doc.as_ref().unwrap(),
+                    own_only_ids.into_iter(),
+                    subtree_ids.into_iter(),
+                    self.geo_revision,
+                    &index.parents,
+                    any_affine,
+                );
+            }
+        }
+        Ok(Some(crate::dirty_region::clipped_root_patch_damage(
+            self.doc.as_ref().unwrap(),
+            rects,
+            patch.nodes.keys().cloned().collect(),
+            &self.fonts,
+            pure_translation.then_some(true),
+        )))
     }
     fn install_document(&mut self, doc: impl Into<Document>) -> Result<(), String> {
         self.install_document_policy(DocumentInstall::Load { document: doc.into(), measure_size: true })
@@ -1821,9 +2146,31 @@ if retain_translated_roots {
             && old.id==doc.id && old.pages==doc.pages && old.fonts==doc.fonts
             && old.color_management==doc.color_management && old.raster_profile==doc.raster_profile
             && old.animations.is_empty() && doc.animations.is_empty()).cloned();
-        let resolved_source=previous.is_some() && self.source_doc.as_ref().zip(self.doc.as_ref()).is_some_and(|(source,resolved)|source==resolved);
-        self.pending_layout = resolved_source.then(|| previous.clone()).flatten();
-        self.pending_camera = previous.zip(self.camera_prepare.take()).map(|(doc,cache)|(doc,cache,resolved_source));
+        let pre_rich_base = self.text_base.as_ref().or(self.doc.as_ref());
+        let resolved_source = previous.is_some()
+            && self
+                .source_doc
+                .as_ref()
+                .zip(pre_rich_base)
+                .is_some_and(|(source, resolved)| {
+                    source == resolved
+                        && !self.has_sketch_masks()
+                        && !crate::repeat::has_repeats(source)
+                        && !crate::vector_brush::has_layered_brushes(source)
+                        && !crate::spatial::has_spatial(source)
+                });
+        self.pending_layout = resolved_source.then(|| pre_rich_base.cloned()).flatten();
+        let stashed_camera = self.camera_prepare.take();
+        let stashed_world = self.world_support.take();
+        let stashed_page = self.page_support.take();
+        self.pending_camera = if stashed_camera.is_some()
+            || stashed_world.is_some()
+            || stashed_page.is_some()
+        {
+            previous.map(|doc| (doc, stashed_camera, stashed_world, stashed_page, resolved_source))
+        } else {
+            None
+        };
         self.images.set_color_settings(doc.color_management);
         if !stable_images { self.images.retain_document(&doc); }
         if self.doc.as_ref().is_some_and(|old| old.fonts != doc.fonts) {
@@ -1858,10 +2205,12 @@ if retain_translated_roots {
         self.animation_base = None;
         self.animation_sample = None;
         self.layout_dirty = true;
+        self.layout_noop_verified = false;
         self.geo_revision += 1;
         self.camera_prepare = None;
         self.camera_residency.clear();
         self.world_support = None;
+        self.page_support = None;
         self.source_compile_context = None;
         self.pose_prefix = None;
         self.clear_settled_cuts();
@@ -2026,6 +2375,7 @@ if retain_translated_roots {
             // sample_validated and restored tracked poses. Do not solve layout
             // again: that would overwrite interpolated position tracks.
             self.layout_dirty = false;
+            self.layout_noop_verified = false;
             self.animation_sample = Some(request.clone());
         } else if let Some(mut base) = self.animation_base.take() {
             self.paths.retain(|id, _| {
@@ -2043,26 +2393,117 @@ if retain_translated_roots {
             self.doc = Some(base);
             self.animation_sample = None;
             self.layout_dirty = false;
+            self.layout_noop_verified = false;
         }
         Ok(())
     }
     fn restore_resolved_camera(&mut self) {
-        let Some((before,mut cache,_))=self.pending_camera.take() else{return};
-        let Some(after)=self.doc.as_ref() else{return};
+        let Some((before, camera_cache, world_cache, page_cache, _)) = self.pending_camera.take() else { return };
+        let Some(after) = self.doc.as_ref() else { return };
         // Reparenting, generated-node insertion/removal and order changes need
         // the old full rebuild. Never infer unchanged topology from a patch hint.
-        if before.nodes.len()!=after.nodes.len() || before.nodes.iter().any(|(id,n)|
-            after.nodes.get(id).is_none_or(|next|n.children!=next.children)) {return;}
-        let changed=after.nodes.iter().filter(|(id,n)|before.nodes.get(*id)!=Some(*n)).map(|(id,_)|id.clone()).collect::<Vec<_>>();
-        let parents=crate::render_index::Parents::new(after);
-        cache.transformed(after,changed.into_iter(),self.geo_revision,&parents);
-        self.camera_prepare=Some(cache);
+        if before.nodes.len() != after.nodes.len()
+            || before
+                .nodes
+                .iter()
+                .any(|(id, n)| after.nodes.get(id).is_none_or(|next| n.children != next.children))
+        {
+            return;
+        }
+        let mut own_only = Vec::new();
+        let mut subtree = Vec::new();
+        let mut clear_metadata = false;
+        let mut properties_dirty = false;
+        for (id, next) in &after.nodes {
+            let old = &before.nodes[id];
+            if old == next {
+                continue;
+            }
+            let same_transform = old
+                .transform
+                .0
+                .iter()
+                .zip(next.transform.0)
+                .all(|(a, b)| a.to_bits() == b.to_bits());
+            let same_linear = old.transform.0[..4]
+                .iter()
+                .zip(&next.transform.0[..4])
+                .all(|(a, b)| a.to_bits() == b.to_bits());
+            if old.visible != next.visible
+                || old.effects != next.effects
+                || old.blend != next.blend
+                || old.mask != next.mask
+                || old.clip != next.clip
+            {
+                clear_metadata = true;
+                properties_dirty = true;
+            } else if !same_linear {
+                clear_metadata = true;
+            }
+            if same_transform
+                && !old.derived_text_paint
+                && !next.derived_text_paint
+                && old.visible == next.visible
+                && old.mask == next.mask
+            {
+                own_only.push(id.clone());
+            } else {
+                subtree.push(id.clone());
+            }
+        }
+        let parents = crate::render_index::Parents::new(after);
+        let quantized = self.fonts.glyph_origin_quantization();
+        if !properties_dirty
+            && self.source_compile_context.is_none()
+            && let Some(mut support_cache) = world_cache
+            && support_cache.quantized == quantized
+            && let Some(support) = Arc::get_mut(&mut support_cache.index)
+        {
+            if !own_only.is_empty() {
+                support.invalidate_leaf_transforms(own_only.iter(), &parents);
+            }
+            if !subtree.is_empty() {
+                support.invalidate_rigid_translation(after, subtree.iter(), &parents);
+            }
+            if clear_metadata {
+                support_cache.margin = None;
+            }
+            support_cache.revision = self.geo_revision;
+            self.world_support = Some(support_cache);
+        }
+        if let Some(mut pcache) = page_cache {
+            let prev_rev = pcache.revision;
+            pcache.invalidate_nodes(
+                prev_rev,
+                self.geo_revision,
+                own_only.iter().chain(subtree.iter()),
+                &parents,
+                properties_dirty,
+            );
+            self.page_support = Some(pcache);
+        }
+        if let Some(mut cache) = camera_cache {
+            cache.geometry_patched(
+                after,
+                own_only.into_iter(),
+                subtree.into_iter(),
+                self.geo_revision,
+                &parents,
+                clear_metadata,
+            );
+            self.camera_prepare = Some(cache);
+        }
     }
     fn has_sketch_masks(&self) -> bool {
         self.render_index.as_ref().is_some_and(|index| !index.sketch_mask_owners.is_empty())
     }
     pub(crate) fn resolve_layout(&mut self) -> Result<(), String> {
         if !self.layout_dirty {
+            return Ok(());
+        }
+        if self.layout_noop_verified {
+            self.layout_noop_verified = false;
+            self.layout_dirty = false;
             return Ok(());
         }
         let scope=match (&self.pending_layout,&self.doc){
@@ -2120,6 +2561,45 @@ if retain_translated_roots {
                         })
                         .then(|| doc.clone());
                     if sketch_masks { crate::sketch_masks::resolve(doc)?; }
+                    if scope.is_some()
+                        && !sketch_masks
+                        && let (Some(old_pre_rich), Some((old_resolved, _, _, _, _))) =
+                            (&self.pending_layout, &self.pending_camera)
+                    {
+                        let reusable_ids: Vec<String> = doc
+                            .nodes
+                            .values()
+                            .filter(|n| {
+                                n.kind == "text"
+                                    && n.text_runs
+                                        .iter()
+                                        .any(|r| r.color.is_some() || r.underline || r.strikethrough)
+                                    && old_pre_rich.nodes.get(&n.id) == Some(*n)
+                                    && old_resolved.nodes.get(&n.id).is_some_and(|exp| {
+                                        exp.derived_text_paint
+                                            && exp.kind == "group"
+                                            && exp
+                                                .children
+                                                .iter()
+                                                .all(|cid| old_resolved.nodes.contains_key(cid))
+                                    })
+                            })
+                            .map(|n| n.id.clone())
+                            .collect();
+                        for id in reusable_ids {
+                            let expanded = old_resolved.nodes[&id].clone();
+                            for cid in &expanded.children {
+                                crate::capacity::check_document_counts(
+                                    doc.nodes
+                                        .len()
+                                        .saturating_add(usize::from(!doc.nodes.contains_key(cid))),
+                                    doc.pages.len(),
+                                )?;
+                                doc.nodes.insert(cid.clone(), old_resolved.nodes[cid].clone());
+                            }
+                            doc.nodes.insert(id, expanded);
+                        }
+                    }
                     crate::font::expand_rich_text(doc, &self.fonts)?;
                     crate::spatial::resolve_with_fonts(doc, &self.fonts)
                 })
@@ -2127,8 +2607,12 @@ if retain_translated_roots {
                 *doc = before;
                 return Err(error);
             }
+            let path_baseline = self
+                .pending_camera
+                .as_ref()
+                .map_or(&before, |(old_resolved, _, _, _, _)| old_resolved);
             self.paths.retain(|id, _| {
-                before
+                path_baseline
                     .nodes
                     .get(id)
                     .zip(doc.nodes.get(id))
@@ -4029,6 +4513,7 @@ impl Engine {
             animation_base: self.animation_base.clone(),
             animation_sample: self.animation_sample.clone(),
             layout_dirty: self.layout_dirty,
+            layout_noop_verified: self.layout_noop_verified,
             doc: self.doc.clone(),
             fonts: self.fonts.clone(),
             images: self.images.clone(),
@@ -4071,11 +4556,19 @@ impl Engine {
     }
 
     /// Static interaction lanes may share immutable font/image/path resources
-    /// after the host proves the complete source document is identical.
+    /// and COW-shared prepared geometry/world support after the host proves the
+    /// complete source document is identical.
     pub(crate) fn snapshot_static_worker(&self) -> Option<Engine> {
         let source = self.source_doc.as_ref()?;
         if !source.animations.is_empty() || self.animation_sample.is_some() { return None; }
-        Some(self.snapshot_worker())
+        let mut forked = self.snapshot_worker();
+        forked.camera_prepare = self
+            .camera_prepare
+            .as_ref()
+            .map(crate::gpu::CameraPrepare::fork_without_programs);
+        forked.world_support = self.world_support.clone();
+        forked.page_support = self.page_support.clone();
+        Some(forked)
     }
     /// Render-only root scope over the same authoritative document. The
     /// existing COW snapshot and patch admission keep component dependencies

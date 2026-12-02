@@ -98,13 +98,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // The bounded reader remains available while Rust computes. A stateless
     // packet and an in-flight CPU frame can be cancelled; ordered edits and
     // exact exports cannot. A cancelled frame keeps tiles it already committed.
+    let in_flight: Arc<std::sync::Mutex<std::collections::HashMap<u32, Arc<AtomicBool>>>> =
+        Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+    let reader_in_flight = Arc::clone(&in_flight);
+    // The host sends one active request at a time. Keep native lookahead bounded
+    // to one decoded payload; the registry also covers the active request.
     let (sender, receiver) = mpsc::sync_channel::<Result<(Request, Arc<AtomicBool>), String>>(1);
     std::thread::spawn(move || {
         let run = || -> Result<(), String> {
             #[derive(Deserialize)] #[serde(deny_unknown_fields)] struct Cancel { cancel:u32 }
             let stdin=io::stdin();let mut input=stdin.lock();
             let mut assembler=transport::Assembler::default();
-            let mut last:Option<(u32,Arc<AtomicBool>)>=None;
             loop {
                 let mut frame=Vec::new();
                 let n=std::io::Read::take(&mut input,68*1024*1024+1).read_until(b'\n',&mut frame).map_err(|e|e.to_string())?;
@@ -112,7 +116,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if n>68*1024*1024||frame.last()!=Some(&b'\n'){return Err("Invalid preparation frame size".into())}
                 if frame.len()<=64 {
                     if let Ok(cancel)=serde_json::from_slice::<Cancel>(&frame){
-                        if let Some((id,flag))=&last {if *id==cancel.cancel{flag.store(true,Ordering::Release)}}
+                        if let Some(flag)=reader_in_flight.lock().unwrap_or_else(|e|e.into_inner()).get(&cancel.cancel){
+                            flag.store(true,Ordering::Release);
+                        }
                         continue
                     }
                 }
@@ -120,8 +126,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let request:Request=serde_json::from_slice(&frame).map_err(|e|e.to_string())?;
                 if request.id==0||request.args.len()>3{return Err("Invalid preparation request".into())}
                 let flag=Arc::new(AtomicBool::new(false));
-                last = matches!(request.method.as_str(), "compile_gpu_packet" | "render_cpu_frame")
-                    .then(|| (request.id, flag.clone()));
+                if matches!(request.method.as_str(), "compile_gpu_packet" | "render_cpu_frame") {
+                    reader_in_flight.lock().unwrap_or_else(|e|e.into_inner()).insert(request.id, flag.clone());
+                }
                 if sender.send(Ok((request,flag))).is_err(){return Ok(())}
             }
         };
@@ -141,6 +148,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Ok(reply) => (reply.metadata, reply.bytes),
                 Err(error) => (json!({"error":error}), Vec::new()),
             };
+        in_flight.lock().unwrap_or_else(|e|e.into_inner()).remove(&request.id);
         let pack = metadata.as_object_mut().and_then(|fields| fields.remove("packPose"))
             .and_then(|value| value.as_bool()) == Some(true);
         if pack && !cancelled.load(Ordering::Acquire) && (262_144..=33_554_432).contains(&bytes.len()) {

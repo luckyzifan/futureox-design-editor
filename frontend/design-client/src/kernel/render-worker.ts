@@ -1143,8 +1143,8 @@ const compileStarted=performance.now()
             // Same-transform release keeps the in-flight packet. The native
             // channel stays ordered: cancel drains, then the terminal pose is
             // applied and compiled once.
-            const absoluteTranslation = !affine && (fullNativePose || viewportPatch)
-            const superseded = !pose.terminal && (bitmapTerminal || absoluteTranslation || clippedTranslation)
+            const nativeViewportPose = fullNativePose || viewportPatch
+            const superseded = !pose.terminal && (bitmapTerminal || nativeViewportPose || clippedTranslation)
               ? new AbortController() : undefined
             const signal = superseded ? AbortSignal.any([session.controller.signal, superseded.signal]) : session.controller.signal
             if (superseded) prioritizeTerminalPose = terminal => {
@@ -1743,7 +1743,7 @@ if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask
       (request.document !== undefined || request.documentPatch !== undefined ||
         request.deriveFrom !== undefined || request.sourceSnapshot !== undefined)) {
     for (const wait of canvasTilePreparations) if (!wait.controller.signal.aborted) wait.controller.abort()
-    for (const wait of packetWaits) if (wait.channel === 'canvas' && wait.tiled) wait.controller.abort()
+    for (const wait of packetWaits) if (wait.channel === 'interaction' || (wait.channel === 'canvas' && wait.tiled)) wait.controller.abort()
   }
   const generation = previewGenerations[channel]
   const fillGeneration = tileFillGeneration
