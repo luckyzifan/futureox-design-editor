@@ -24,7 +24,10 @@ const regressionBoards = [
   ['sketch-text-layout-flow/library-v1.sketch', 1],
   ['sketch-text-layout-flow/library-v2.sketch', 1],
 ]
-const scratch = mkdtempSync(join(process.env.FUTUREOX_TEST_RUN_DIR || tmpdir(), 'sketch-export-'))
+// Passing an evidence directory keeps the inputs and native results of a failed run.
+const evidenceDirectory = process.env.SKETCH_EXPORT_EVIDENCE_DIR
+if (evidenceDirectory) mkdirSync(evidenceDirectory, { recursive: true })
+const scratch = mkdtempSync(join(evidenceDirectory || process.env.FUTUREOX_TEST_RUN_DIR || tmpdir(), 'sketch-export-'))
 
 function roundTrip(input, name) {
   const path = join(scratch, name + '.sketch')
@@ -39,7 +42,9 @@ function roundTrip(input, name) {
 
 function checkedPageIds(path) {
   run('/usr/bin/unzip', ['-tqq', path])
-  const pages = sketchPages(unzipSync(readFileSync(path)), path)
+  const bytes = readFileSync(path)
+  const identity = basename(path) + ' sha256=' + createHash('sha256').update(bytes).digest('hex')
+  const pages = sketchPages(unzipSync(bytes), identity)
   assert.ok(pages.length > 0 && pages.every(page => page._class === 'page' && page.do_objectID), path)
   const ids = pages.map(page => page.do_objectID)
   assert.equal(new Set(ids).size, ids.length, `Duplicate page reference in ${path}`)
@@ -48,9 +53,10 @@ function checkedPageIds(path) {
 
 function reopen(bytes, name) {
   const written = roundTrip(bytes, name)
+  const ids = checkedPageIds(written)
   const reopened = join(scratch, name + '-reopened.sketch')
   run(tool, ['migrate', written, '--output=' + reopened])
-  assert.deepEqual(checkedPageIds(reopened), checkedPageIds(written), name + ': pages after native reopen')
+  assert.deepEqual(checkedPageIds(reopened), ids, name + ': pages after native reopen')
 }
 
 function renderBoards(path, output) {
@@ -73,31 +79,52 @@ for source in sorted(reference.glob('*.png')):
             raise ValueError(f'{candidate.name}/{source.name}: decoded RGBA differs')
 `
 
+const failures = []
+function checkFixture(name, check) {
+  try {
+    check()
+    return true
+  } catch (error) {
+    const message = error.cause ? `${error.message}: ${error.cause.message ?? error.cause}` : error.message
+    failures.push({ name, message })
+    console.error(name, message)
+    return false
+  }
+}
+
+let passed = false
 try {
   const versions = {}
+  let reopenedArchives = 0
   for (const { version, feature, directory } of officialSketchDirectories()) {
-    reopen(zipSync(archiveEntries(directory)), version + '-' + feature)
+    const name = version + '-' + feature
     versions[version] = (versions[version] || 0) + 1
+    if (checkFixture(name, () => reopen(zipSync(archiveEntries(directory)), name))) reopenedArchives++
   }
   assert.deepEqual(versions, { 118: 14, 119: 14, 120: 14, 121: 16, 123: 16 })
-  reopen(readFileSync(join(sketchFixtures, 'sketch-official/file-format-series/color-library.sketch')), 'color-library')
+  const library = join(sketchFixtures, 'sketch-official/file-format-series/color-library.sketch')
+  if (checkFixture('color-library', () => reopen(readFileSync(library), 'color-library'))) reopenedArchives++
 
   const boards = {}
   for (const [fixture, expectedCount] of regressionBoards) {
-    const source = join(sketchFixtures, 'regression', fixture)
-    const name = basename(fixture, '.sketch')
-    const reference = join(scratch, name + '-source')
-    const candidate = join(scratch, name + '-export')
-    const inputIds = renderBoards(source, reference)
-    const outputIds = renderBoards(roundTrip(readFileSync(source), name), candidate)
-    assert.equal(inputIds.length, expectedCount, fixture + ': source board count')
-    assert.deepEqual(outputIds, inputIds, fixture + ': native board IDs')
-    run(process.env.PYTHON || 'python3', ['-c', comparePixels, reference, candidate])
-    boards[name] = inputIds.length
+    checkFixture(fixture, () => {
+      const source = join(sketchFixtures, 'regression', fixture)
+      const name = basename(fixture, '.sketch')
+      const reference = join(scratch, name + '-source')
+      const candidate = join(scratch, name + '-export')
+      const inputIds = renderBoards(source, reference)
+      const outputIds = renderBoards(roundTrip(readFileSync(source), name), candidate)
+      assert.equal(inputIds.length, expectedCount, fixture + ': source board count')
+      assert.deepEqual(outputIds, inputIds, fixture + ': native board IDs')
+      run(process.env.PYTHON || 'python3', ['-c', comparePixels, reference, candidate])
+      boards[name] = inputIds.length
+    })
   }
-  const reopenedArchives = Object.values(versions).reduce((sum, count) => sum + count, 1)
   const pixelExactArtboards = Object.values(boards).reduce((sum, count) => sum + count, 0)
-  console.log(JSON.stringify({ sketchVersion, wasmSha256, reopenedArchives, versions, boards, pixelExactArtboards }))
+  console.log(JSON.stringify({ sketchVersion, wasmSha256, reopenedArchives, versions, boards, pixelExactArtboards, failures }))
+  passed = failures.length === 0
+  if (!passed) process.exitCode = 1
 } finally {
-  rmSync(scratch, { recursive: true, force: true })
+  if (evidenceDirectory && !passed) console.error('Native export evidence:', scratch)
+  else rmSync(scratch, { recursive: true, force: true })
 }
