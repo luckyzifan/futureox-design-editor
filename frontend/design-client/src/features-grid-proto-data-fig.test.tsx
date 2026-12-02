@@ -698,4 +698,13 @@ test('exported FIG conditions execute both destinations with the remapped variab
     const guarded = prototypeEvent(reopened, { ...start, values: { [variable]: enabled } }, start.current, 'mouse-down')
     expect(reopened.nodes[guarded.current].name).toBe(enabled ? 'Enabled' : 'Start')
   }
+  const actions = doc.prototype.interactions[frames[0].id][0].actions
+  let alternative: typeof actions[number] = { kind: 'navigate', target: frames[2].id }
+  for (let depth = 0; depth < 16; depth++)
+    alternative = { kind: 'if', expression: { kind: 'literal', value: false },
+      thenActions: [{ kind: 'navigate', target: frames[1].id }], elseActions: [alternative] }
+  actions.splice(0, actions.length, alternative)
+  const deep = importFig(export_fig_json(JSON.stringify(doc))).document
+  const initial = initialPrototype(deep)
+  expect(deep.nodes[prototypeEvent(deep, initial, initial.current, 'click').current].name).toBe('Disabled')
 })

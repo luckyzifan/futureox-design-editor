@@ -52,6 +52,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     return { x: String(b.x), y: String(b.y), width: String(b.width), height: String(b.height) }
   })
   const [format, setFormat] = useState<'png'|'jpeg'|'webp'|'tiff'|'heic'|'pdf'|'pdf-vector'|'svg'|'sketch'|'fig'>('png')
+  const [figmaTarget, setFigmaTarget] = useState<'document' | import('./export').FigmaPngTarget>('document')
   const [gamut, setGamut] = useState<'srgb' | 'display-p3'>('srgb')
   const [svgScale, setSvgScale] = useState('1')
   const [embedFonts, setEmbedFonts] = useState(false)
@@ -286,15 +287,12 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       if ('bindExportSource' in exportModule) exportModule.bindExportSource?.(document, committed.doc)
       const { exportRasterBatch } = exportModule
       const colorOutput = gamut === 'display-p3' ? { space: 'display-p3' as const, toneMap: 'clip' as const } : undefined
-      const results = await exportRasterBatch(
-        document,
-        page,
-        [...scales].sort((a, b) => a - b),
-        target,
-        colorOutput,
-        controller.signal,
-        format,
-      )
+      const args: Parameters<typeof exportRasterBatch> = [
+        document, page, [...scales].sort((a, b) => a - b), target, colorOutput, controller.signal, format,
+      ]
+      if (format === 'png' && !document.colorManagement && figmaTarget !== 'document')
+        args.push(undefined, figmaTarget)
+      const results = await exportRasterBatch(...args)
       if (controller.signal.aborted || request.current !== controller) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); return }
       const next = results.map((asset) => {
         const url = URL.createObjectURL(asset.blob)
@@ -516,6 +514,17 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                     <option value="pdf-vector" disabled={vectorIssues.length>0}>{tx('PDF（矢量）', 'PDF (vector)')}</option>
                   </select>
                 </label>
+                {format === 'png' && !s.doc.colorManagement && (
+                  <label className="dialog-field">
+                    <span>{tx('渲染参考', 'Rendering reference')}</span>
+                    <select aria-label={tx('PNG 渲染参考', 'PNG rendering reference')} value={figmaTarget} disabled={busy}
+                      onChange={event => { setFigmaTarget(event.target.value as typeof figmaTarget); release(); setAssets([]); setStatus('') }}>
+                      <option value="document">{tx('跟随文档', 'Document setting')}</option>
+                      <option value="browser">{tx('Figma 浏览器导出', 'Figma browser export')}</option>
+                      <option value="mcp">{tx('Figma MCP 导出', 'Figma MCP export')}</option>
+                    </select>
+                  </label>
+                )}
                 {(format === 'png' || format === 'jpeg' || format === 'webp' || format === 'tiff' || format === 'heic' || format === 'pdf') && (
                   <label className="dialog-field">
                     <span>{tx('色彩空间', 'Color space')}</span>

@@ -278,7 +278,7 @@ impl Engine {
                         && region_correlated_samples(doc, page_index, options.raster_profile, request.bounds, plan.view.zoom);
                     let (tile_width, rows) = if options.raster_profile == RasterProfile::Analytic {
                         analytic_png_tile_shape(options.width)
-                    } else if options.raster_profile == RasterProfile::Figma
+                    } else if options.raster_profile.is_device_export()
                         && options.width <= 1024 && options.height <= 1024
                         && crate::renderer::clipped_opaque_frame(doc, &doc.pages[page_index].children)
                             .is_some_and(|frame| {
@@ -474,7 +474,7 @@ fn region_correlated_samples(doc: &crate::scene::Document, page_index: usize, pr
     // in the software region renderer as in a full PNG. Other software
     // single-paint exports keep their existing resolve.
     let correlated_single = count == 1
-        && (profile == RasterProfile::Figma
+        && (profile.is_device_export()
             || profile == RasterProfile::FigmaSoftware
                 && single_opaque_rounded_rectangle(doc, roots));
     progressive_backdrop || supported && (backdrop || count > 1 || correlated_single)
@@ -1457,7 +1457,7 @@ fn render_tiles(
     // strip avoids re-rasterizing the same layer halos at each horizontal edge.
     let tile_width = if padding.is_some() && options.width > 4096 { 2048 } else { tile_width };
     let mut output = Vec::new();
-    let compact_backdrop = options.raster_profile == RasterProfile::Figma
+    let compact_backdrop = options.raster_profile.is_device_export()
         && space == crate::color::ColorSpace::Srgb
         && engine.doc.as_ref().is_some_and(|doc| crate::fidelity::has_full_frame_vector_backdrop(doc, options));
     let mut writer = begin_tagged_png(&mut output, options.width, options.height, space, compact_backdrop)?;

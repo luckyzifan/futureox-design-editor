@@ -311,7 +311,7 @@ export type KernelOptions = {
   exportRegion?: { bounds: import('../model').Bounds; scale: number; nodeIds?: string[] }
   colorOutput?: import('../color').ColorOutput
   animation?: import('../animation').AnimationSample
-  rasterProfile?: 'analytic' | 'figma' | 'figmaSubpixel' | 'figmaSoftware'
+  rasterProfile?: 'analytic' | 'figma' | 'figmaSubpixel' | 'figmaSoftware' | 'figmaBrowser'
   pixelPreview?: 1 | 2
   pageId: string
   width: number
