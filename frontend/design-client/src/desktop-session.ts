@@ -948,6 +948,7 @@ export class DesktopSession {
         if (settled) return
         settled = true
         if (this.wakePostAdoptDeferral === finish) this.wakePostAdoptDeferral = undefined
+        clearTimeout(deadline)
         observer?.disconnect()
         observer = undefined
         if (raf1 && cancelRaf) cancelRaf(raf1)
@@ -960,6 +961,8 @@ export class DesktopSession {
         !!document.querySelector(
           '.kernel-tiles[data-detail-ready="true"], .kernel-presentation[data-presentation-state="error"], .source-board-navigation[data-has-canvas="true"]',
         )
+      // Hidden windows may never deliver either animation frame.
+      const deadline = setTimeout(finish, 2500)
       this.wakePostAdoptDeferral = finish
       raf1 = window.requestAnimationFrame(() => {
         raf1 = 0
@@ -992,7 +995,6 @@ export class DesktopSession {
             })
             observer.observe(document.body, { attributes: true, subtree: true, childList: true })
           }
-          timer = setTimeout(finish, 2500)
         })
       })
     })

@@ -780,3 +780,18 @@ test('replace(onAdopted) defers recovery persistence past first-frame rAFs and w
   expect(await closing).toBe(true)
   expect(f.session.closeReady).toBe(true)
 })
+
+test('post-adoption recovery completes when the compositor stops delivering frames', async () => {
+  const f = fixture()
+  await f.session.start()
+  const raf = vi.fn(() => 1)
+  vi.stubGlobal('window', { requestAnimationFrame: raf, cancelAnimationFrame: vi.fn() })
+  vi.stubGlobal('navigator', { userAgent: 'Electron' })
+  const pending = f.session.replace(blank('Background import'), () => true, () => {})
+  try {
+    await vi.waitFor(() => expect(f.bridge.writeRecovery).toHaveBeenCalled(), { timeout: 4000 })
+    expect(await pending).toBe(true)
+  } finally {
+    f.session.dispose()
+  }
+})
