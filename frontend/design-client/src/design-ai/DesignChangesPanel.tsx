@@ -27,19 +27,23 @@ import { formatTokenCount } from './provider-presets'
 export function DesignChangesPanel({
   changes,
   onSelectNode,
+  onRevertItem,
   onUndo,
   onClear,
   onClose,
 }: {
   changes: DesignChangeItem[]
   onSelectNode: (nodeId: string) => void
+  onRevertItem?: (item: DesignChangeItem) => void
   onUndo: () => void
   onClear: () => void
   onClose: () => void
 }) {
+  const [filter, setFilter] = useState<'all' | 'added' | 'modified' | 'deleted'>('all')
   const added = changes.filter(c => c.changeType === 'added').length
   const modified = changes.filter(c => c.changeType === 'modified').length
   const deleted = changes.filter(c => c.changeType === 'deleted').length
+  const visible = filter === 'all' ? changes : changes.filter(c => c.changeType === filter)
 
   return (
     <section className="nomi-changes-drawer" aria-label="AI 画布变更对比">
@@ -55,7 +59,7 @@ export function DesignChangesPanel({
         </div>
         <div className="nomi-changes-actions">
           <button type="button" className="nomi-mini-btn" onClick={onUndo} title="撤销上一步画布修改">
-            <RotateCcw size={11} /> 撤销
+            <RotateCcw size={11} /> 撤销上步
           </button>
           {changes.length > 0 && (
             <button type="button" className="nomi-mini-btn" onClick={onClear} title="清空变更列表">
@@ -66,17 +70,26 @@ export function DesignChangesPanel({
         </div>
       </div>
 
-      {changes.length === 0 ? (
-        <div className="nomi-changes-empty">本会话暂无 AI 画布图层变更。当助手创建或修改图层时，将在此实时记录属性差异。</div>
+      {changes.length > 0 && (
+        <div className="nomi-changes-filters" role="tablist" aria-label="按变更类型筛选">
+          <button type="button" className={`nomi-mini-btn${filter === 'all' ? ' is-active' : ''}`} onClick={() => setFilter('all')}>全部 ({changes.length})</button>
+          {added > 0 && <button type="button" className={`nomi-mini-btn${filter === 'added' ? ' is-active' : ''}`} onClick={() => setFilter('added')}>新增 ({added})</button>}
+          {modified > 0 && <button type="button" className={`nomi-mini-btn${filter === 'modified' ? ' is-active' : ''}`} onClick={() => setFilter('modified')}>修改 ({modified})</button>}
+          {deleted > 0 && <button type="button" className={`nomi-mini-btn${filter === 'deleted' ? ' is-active' : ''}`} onClick={() => setFilter('deleted')}>删除 ({deleted})</button>}
+        </div>
+      )}
+
+      {visible.length === 0 ? (
+        <div className="nomi-changes-empty">本会话暂无匹配的 AI 画布图层变更。当助手创建或修改图层时，将在此实时记录属性差异。</div>
       ) : (
         <ul className="nomi-changes-list">
-          {changes.map(item => (
-            <li key={item.id} className={`nomi-change-row is-${item.changeType}`}>
+          {visible.map(item => (
+            <li key={item.id} className={`nomi-change-row is-${item.changeType}${item.reverted ? ' is-reverted' : ''}`}>
               <div className="nomi-change-row-head">
                 <span className={`nomi-change-tag is-${item.changeType}`}>
                   {item.changeType === 'added' ? '新增' : item.changeType === 'deleted' ? '删除' : '修改'}
                 </span>
-                {item.changeType !== 'deleted' ? (
+                {item.changeType !== 'deleted' || item.reverted ? (
                   <button
                     type="button"
                     className="nomi-change-node-btn"
@@ -92,6 +105,21 @@ export function DesignChangesPanel({
                     {item.name} <code>{item.nodeKind}</code>
                   </span>
                 )}
+                <span className="nomi-change-row-tail">
+                  {item.reverted ? (
+                    <span className="nomi-badge-ok">已撤销</span>
+                  ) : onRevertItem ? (
+                    <button
+                      type="button"
+                      className="nomi-mini-btn"
+                      aria-label={`撤销图层 ${item.name}`}
+                      title="仅还原这一个图层的改动，不影响其他图层"
+                      onClick={() => onRevertItem(item)}
+                    >
+                      <RotateCcw size={10} /> 撤销此图层
+                    </button>
+                  ) : null}
+                </span>
               </div>
               {item.props.length > 0 && (
                 <div className="nomi-change-props">
