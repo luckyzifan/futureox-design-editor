@@ -469,7 +469,8 @@ struct FigExporter<'a> {
     var_guids: HashMap<String, (u32, u32)>,
     prop_guids: HashMap<(String, String), (u32, u32)>,
     grid_track_guids: HashMap<(String, bool, usize), (u32, u32)>,
-    next_local: u32,
+    used_guids: HashSet<(u32, u32)>,
+    next_local_by_session: HashMap<u32, u32>,
     images: BTreeMap<String, Vec<u8>>,
     blobs: Vec<Vec<u8>>,
 }
@@ -484,68 +485,52 @@ impl<'a> FigExporter<'a> {
             var_guids: HashMap::new(),
             prop_guids: HashMap::new(),
             grid_track_guids: HashMap::new(),
-            next_local: 1,
+            used_guids: HashSet::from([(0, 0)]),
+            next_local_by_session: HashMap::new(),
             images: BTreeMap::new(),
             blobs: Vec::new(),
         };
-        let mut used: HashSet<(u32, u32)> = HashSet::from([(0, 0)]);
-        for (i, page) in doc.pages.iter().enumerate() {
-            let gid = (0, (i + 1) as u32);
-            used.insert(gid);
-            exp.node_guids.insert(page.id.clone(), gid);
-        }
         let mut sorted_ids: Vec<&String> = doc.nodes.keys().collect();
         sorted_ids.sort();
-        for id in sorted_ids {
-            if exp.node_guids.contains_key(id.as_str()) {
-                continue;
-            }
+        // Reserve every imported layer and page before allocating IDs to new content.
+        let owners = doc.pages.iter().map(|page| (&page.id, 0))
+            .chain(sorted_ids.iter().map(|&id| (id, 1)));
+        let mut needs_guid = Vec::new();
+        for (id, session) in owners {
             let parsed = id
                 .strip_prefix("fig-")
                 .and_then(|rest| rest.split_once('-'))
                 .and_then(|(s, l)| Some((s.parse::<u32>().ok()?, l.parse::<u32>().ok()?)))
-                .filter(|&(s, l)| !(s == 0 && l == 0) && (s != u32::MAX || l != u32::MAX));
-            let gid = if let Some(pair) = parsed.filter(|p| !used.contains(p)) {
-                pair
+                .filter(|&pair| pair != (u32::MAX, u32::MAX));
+            if let Some(pair) = parsed.filter(|pair| exp.used_guids.insert(*pair)) {
+                exp.node_guids.insert(id.clone(), pair);
             } else {
-                loop {
-                    let cand = (1, exp.next_local);
-                    exp.next_local += 1;
-                    if !used.contains(&cand) {
-                        break cand;
-                    }
-                }
-            };
-            used.insert(gid);
-            exp.node_guids.insert(id.clone(), gid);
+                needs_guid.push((id, session));
+            }
+        }
+        for (id, session) in needs_guid {
+            let guid = exp.alloc_guid(session);
+            exp.node_guids.insert(id.clone(), guid);
         }
         if let Some(ds) = &doc.design_system {
-            let mut next_var = 1u32;
             for (col_id, col) in &ds.collections {
-                let c_gid = (9, next_var);
-                next_var += 1;
+                let c_gid = exp.alloc_guid(9);
                 exp.var_col_guids.insert(col_id.clone(), c_gid);
                 for mode in &col.modes {
-                    let m_gid = (9, next_var);
-                    next_var += 1;
+                    let m_gid = exp.alloc_guid(9);
                     exp.var_mode_guids.insert((col_id.clone(), mode.clone()), m_gid);
                 }
             }
             for var_id in ds.variables.keys() {
-                let v_gid = (9, next_var);
-                next_var += 1;
+                let v_gid = exp.alloc_guid(9);
                 exp.var_guids.insert(var_id.clone(), v_gid);
             }
         }
-        let mut next_prop = 1u32;
-        let mut comp_ids: Vec<&String> = doc.nodes.keys().collect();
-        comp_ids.sort();
-        for cid in comp_ids {
+        for cid in sorted_ids {
             if let Some(comp) = &doc.nodes[cid].component {
                 for prop_id in comp.properties.keys() {
-                    exp.prop_guids
-                        .insert((cid.clone(), prop_id.clone()), (7, next_prop));
-                    next_prop += 1;
+                    let gid = exp.alloc_guid(7);
+                    exp.prop_guids.insert((cid.clone(), prop_id.clone()), gid);
                 }
             }
             if let Some(l) = &doc.nodes[cid].layout
@@ -553,8 +538,7 @@ impl<'a> FigExporter<'a> {
             {
                 let cols = l.columns.max(1);
                 for c in 0..cols {
-                    let gid = (8, next_prop);
-                    next_prop += 1;
+                    let gid = exp.alloc_guid(8);
                     exp.grid_track_guids.insert((cid.clone(), false, c), gid);
                 }
                 let max_row = doc.nodes[cid]
@@ -570,8 +554,7 @@ impl<'a> FigExporter<'a> {
                     .max(doc.nodes[cid].children.len().div_ceil(cols).max(1))
                     .max(l.grid_rows.len());
                 for r in 0..max_row.min(64) {
-                    let gid = (8, next_prop);
-                    next_prop += 1;
+                    let gid = exp.alloc_guid(8);
                     exp.grid_track_guids.insert((cid.clone(), true, r), gid);
                 }
             }
@@ -579,10 +562,15 @@ impl<'a> FigExporter<'a> {
         exp
     }
 
-    fn alloc_aux_guid(&mut self) -> (u32, u32) {
-        let gid = (2, self.next_local);
-        self.next_local += 1;
-        gid
+    fn alloc_guid(&mut self, session: u32) -> (u32, u32) {
+        let next = self.next_local_by_session.entry(session).or_insert(1);
+        loop {
+            let guid = (session, *next);
+            *next += 1;
+            if self.used_guids.insert(guid) {
+                return guid;
+            }
+        }
     }
 
     fn push_blob(&mut self, bytes: Vec<u8>) -> u64 {
@@ -1688,7 +1676,7 @@ impl<'a> FigExporter<'a> {
                             .grid_track_guids
                             .get(&(node_id.to_string(), false, ci))
                             .copied()
-                            .unwrap_or_else(|| self.alloc_aux_guid());
+                            .unwrap_or_else(|| self.alloc_guid(2));
                         col_pos.push(json!({ "id": guid_json(tgid), "position": position_key(ci) }));
                         col_sz.push(json!({ "id": guid_json(tgid), "trackSize": track_size_json(ct) }));
                     }
@@ -1721,7 +1709,7 @@ impl<'a> FigExporter<'a> {
                             .grid_track_guids
                             .get(&(node_id.to_string(), true, ri))
                             .copied()
-                            .unwrap_or_else(|| self.alloc_aux_guid());
+                            .unwrap_or_else(|| self.alloc_guid(2));
                         row_pos.push(json!({ "id": guid_json(tgid), "position": position_key(ri) }));
                         row_sz.push(json!({ "id": guid_json(tgid), "trackSize": track_size_json(rt) }));
                     }
@@ -2027,7 +2015,7 @@ impl<'a> FigExporter<'a> {
                     "condition": self.prototype_expr(&expr)?, "actions": actions
                 }] })];
             }
-            let igid = self.alloc_aux_guid();
+            let igid = self.alloc_guid(2);
             out.push(json!({
                 "id": guid_json(igid),
                 "event": Value::Object(event),
@@ -3025,7 +3013,7 @@ pub fn export_fig(doc: &Document) -> Result<Vec<u8>, Error> {
                 .guides
                 .iter()
                 .map(|g| {
-                    let ggid = exporter.alloc_aux_guid();
+                    let ggid = exporter.alloc_guid(2);
                     json!({
                         "axis": if g.axis == "y" { "Y" } else { "X" },
                         "offset": g.position,
