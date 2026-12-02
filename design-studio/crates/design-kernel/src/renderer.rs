@@ -4555,11 +4555,19 @@ impl Engine {
     }
 
     /// Static interaction lanes may share immutable font/image/path resources
-    /// after the host proves the complete source document is identical.
+    /// and COW-shared prepared geometry/world support after the host proves the
+    /// complete source document is identical.
     pub(crate) fn snapshot_static_worker(&self) -> Option<Engine> {
         let source = self.source_doc.as_ref()?;
         if !source.animations.is_empty() || self.animation_sample.is_some() { return None; }
-        Some(self.snapshot_worker())
+        let mut forked = self.snapshot_worker();
+        forked.camera_prepare = self
+            .camera_prepare
+            .as_ref()
+            .map(crate::gpu::CameraPrepare::fork_without_programs);
+        forked.world_support = self.world_support.clone();
+        forked.page_support = self.page_support.clone();
+        Some(forked)
     }
     /// Render-only root scope over the same authoritative document. The
     /// existing COW snapshot and patch admission keep component dependencies

@@ -158,6 +158,28 @@ impl CameraPrepare {
         }
         bytes
     }
+    /// Share prepared contours (`Arc::make_mut` copy-on-write) across a derived
+    /// static interaction lane without duplicating transient GPU program caches.
+    pub(crate) fn fork_without_programs(&self) -> Self {
+        Self {
+            key: self.key.clone(),
+            prepared: Arc::clone(&self.prepared),
+            programs: ProgramCache::default(),
+            program_guard: None,
+            fragments: fragments::FragmentCache::default(),
+            metadata: self.metadata,
+            cull_revision: self.cull_revision,
+            zoom_bounds: self.zoom_bounds.clone(),
+            reuses: 0,
+            incomplete: self.incomplete,
+            retained_nodes: self.retained_nodes,
+            incremental: self.incremental,
+            leaf_root_segments: self.leaf_root_segments,
+            missing_leaf_roots: self.missing_leaf_roots.clone(),
+            root_prepares: 0,
+            device_shift: None,
+        }
+    }
     pub(crate) fn paint_changed(&mut self, revision: u64, doc:&Document, ids:impl Iterator<Item=String>,
         parents:&impl crate::render_index::ParentLookup, focus_only: bool) {
         self.key.0 = revision;

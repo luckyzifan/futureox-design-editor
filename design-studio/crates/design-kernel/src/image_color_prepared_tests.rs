@@ -36,7 +36,7 @@ fn legacy_to_working(
             );
         }
         let mut target = ColorProfile::new_srgb();
-        let linear = Some(ToneReprCurve::Parametric(vec![1.]));
+        let linear = Some(ToneReprCurve::Lut(Vec::new()));
         target.red_trc = linear.clone();
         target.green_trc = linear.clone();
         target.blue_trc = linear;
@@ -109,4 +109,16 @@ fn prepared_colour_keeps_profile_precedence_and_invalid_sample_failures() {
         let mut a=Rgba32FImage::from_raw(1,1,vec![value,0.,0.,1.]).unwrap();let mut b=a.clone();
         assert_eq!(legacy_to_working(&mut a,settings,Some(ColorSpace::LinearSrgb),None).unwrap_err(),WorkingTransform::new(settings,Some(ColorSpace::LinearSrgb),None).unwrap().apply(&mut b).unwrap_err());
     }
+}
+
+#[test]
+fn display_p3_icc_preserves_negative_extended_srgb_without_nan() {
+    let settings = ColorSettings::default();
+    let icc = moxcms::ColorProfile::new_display_p3().encode().unwrap();
+    let mut image = Rgba32FImage::from_raw(2, 1, vec![1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0]).unwrap();
+    let mut prepared = WorkingTransform::new(settings, None, Some(icc.as_slice())).unwrap();
+    prepared.apply(&mut image).unwrap();
+    let raw = image.as_raw();
+    assert!(raw.iter().all(|v| v.is_finite()), "wide-gamut ICC output must be finite: {raw:?}");
+    assert!(raw[0] > 1.0 && raw[1] < 0.0 && raw[4] < 0.0 && raw[5] > 1.0, "expected extended linear sRGB primaries: {raw:?}");
 }
