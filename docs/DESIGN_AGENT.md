@@ -34,7 +34,17 @@ CC Switch 在这里只做切换：本机 Grok、已保存的 API、Token plan，
 
 其他可选变量：`GROK_ASSISTANT_MODEL`、`DESIGN_AGENT_API_BASE_URL`、`DESIGN_AGENT_API_KEY`、`DESIGN_AGENT_API_MODEL`、`DESIGN_AGENT_TOKEN_PLAN_URL`、`DESIGN_AGENT_TOKEN_PLAN_TOKEN`、`DESIGN_AGENT_TOKEN_PLAN_MODEL`、`CCSWITCH_PROXY_URL`、`CCSWITCH_PROXY_TOKEN`、`CCSWITCH_MODEL`、`DESIGN_AGENT_BIND`。
 
-Anthropic Messages 把连接的 `wire` 设为 `anthropic`。
+Anthropic Messages 把连接的 `wire` 设为 `anthropic`，OpenAI Responses 设为 `openai_responses`，Google Gemini 原生协议设为 `gemini`。
+
+## 多协议流式引擎、预设套餐与实时 MCP 工具闭环
+
+本机 Rust + Tokio 服务 `futureox-design-agent` 新增了零额外依赖的高性能流式引擎与统一供应商预设层（参考 `Cookieboty/nomi-ai` MIT 实现，详见 `THIRD_PARTY_NOTICES.md` 与 `public/licenses/nomi-ai-MIT.txt`）：
+
+- **4 种上游流式协议**：`POST /v1/chat/stream`（Axum SSE）原生支持 OpenAI Chat Completions、OpenAI Responses、Anthropic Messages 与 Google Gemini 流式解析、思考过程（`reasoning_content` / `thinking_delta`）流式输出、推理回传（`reasoningPassback`）与多模态图片输入，全部在 Tokio 原生进程完成，不阻塞 Electron 主进程。
+- **21 套内置预设与 5 种 Coding Plan 套餐**（`GET /v1/presets`）：覆盖 OpenAI、Anthropic、Google Gemini、DeepSeek、Kimi、Zhipu GLM、通义千问百炼、豆包火山方舟、MiniMax、xAI Grok、OpenRouter、SiliconFlow、Amux AI、Ollama、LM Studio，以及 **GLM Coding Plan**、**百炼 Coding Plan**、**Kimi Coding Plan**、**MiniMax Coding Plan**、**火山方舟 Coding Plan**，并自动携带厂商 Quirks（如 `maxTools`、`dropParams`、`reasoningPassback`、`extraBody`）。
+- **多 Key 自动故障转移 & 并行协议探测**：单条连接支持配置备用 Key 池（`secrets`），遇到 HTTP `401/402/403/429` 在首字输出前自动静默切换下一个 Key；`POST /v1/providers/probe` 并行探测可用协议并自动拉取 `POST /v1/providers/models`。
+- **实时 MCP 工具发现与按需单调门控**：对话框直接接入 `OperationBackend`（全部 147 项真实 `design_*` Design API 操作）、Figma Facade 语义读/截图工具（`get_selection`、`get_metadata`、`get_design_context`、`get_screenshot`、`get_variable_defs`、`search_design_system`）、Seedream 生图/拆图、外接 `mcp.json`（stdio / Streamable HTTP）与 `SKILL.md` 技能库。采用单调只增工具门控（初始约 12 个核心工具，支持 `design_tool_search` 按需解锁），避免上下文膨胀并保持 Prompt KV 缓存命中。
+- **Nomi 风格 React 对话 UI**：包含流式 Markdown 与可点击定位图层 ID、折叠思考块、紧凑分组 `ToolTimeline`（支持单步撤销与内联截图放大）、写入权限确认 `PermissionCard`（`plan` / `ask` / `auto` 三态切换）、`/` 斜杠命令面板（`/mcp`、`/context`、`/screenshot`、`/model`、`/mode`、`/skills`、`/new`、`/help`）、粘贴/拖拽/选区截图多模态附件与历史会话切换。
 
 ## 对话里会做什么
 

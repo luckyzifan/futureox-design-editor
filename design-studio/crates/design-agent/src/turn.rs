@@ -287,6 +287,7 @@ mod tests {
             model: "grok-local".into(),
             wire: Wire::OpenaiChat,
             profile_id: String::new(),
+            ..Provider::default()
         }
     }
 
@@ -347,6 +348,7 @@ mod tests {
             model: "m".into(),
             wire: Wire::OpenaiChat,
             profile_id: String::new(),
+            ..Provider::default()
         };
         let plan = Provider {
             id: "plan".into(),
@@ -357,6 +359,7 @@ mod tests {
             model: "m".into(),
             wire: Wire::OpenaiChat,
             profile_id: String::new(),
+            ..Provider::default()
         };
         let empty = DesignContext::default();
         let cancel_a = AtomicBool::new(false);
@@ -409,6 +412,7 @@ mod tests {
             id: "ccswitch".into(), name: "CC Switch".into(), kind: ProviderKind::CcSwitch,
             base_url: String::new(), secret: String::new(), model: "unused".into(),
             wire: Wire::OpenaiChat, profile_id: "codex:api".into(),
+            ..Provider::default()
         };
         let http = reqwest::Client::new();
         let empty = DesignContext::default();
@@ -431,6 +435,7 @@ mod tests {
         Provider {
             id: "api".into(), name: "API".into(), kind: ProviderKind::Api, base_url: base,
             secret: "k".into(), model: "m".into(), wire: Wire::OpenaiChat, profile_id: String::new(),
+            ..Provider::default()
         }
     }
 

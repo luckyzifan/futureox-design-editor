@@ -1,0 +1,1871 @@
+//! High-performance multi-protocol SSE streaming LLM step engine.
+//!
+//! Runs natively in Tokio (never blocking the Electron main thread) using
+//! `reqwest::Response::chunk()` and emits typed SSE events (`meta`, `delta`,
+//! `reasoning`, `tool_call`, `usage`, `done`, `error`) over `axum::response::Sse`.
+//!
+//! Supports all 4 wire protocols:
+//! - OpenAI Chat Completions (`POST {base}/chat/completions`)
+//! - OpenAI Responses (`POST {base}/responses`)
+//! - Anthropic Messages (`POST {base}/v1/messages`)
+//! - Google Gemini (`POST {base}/models/{model}:streamGenerateContent?alt=sse`)
+//!
+//! Includes sequential multi-key failover (401/402/403/429 before first byte),
+//! CC Switch database resolution, multimodal image attachments, and provider
+//! quirks (`maxTools`, `dropParams`, `reasoningPassback`, `extraBody`) adapted
+//! from Cookieboty/nomi-ai (MIT License, Copyright (c) 2026 Cookieboty and contributors).
+
+use std::collections::{BTreeMap, HashMap};
+use std::convert::Infallible;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::task::{Context, Poll};
+
+use axum::response::sse::Event;
+use futures_core::Stream;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tokio::sync::mpsc;
+
+use crate::presets::ProviderQuirks;
+use crate::providers::{
+    anthropic_url_opts, chat_url_opts, gemini_url, responses_url, Provider, ProviderKind, Wire,
+};
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageAttachment {
+    pub mime_type: String,
+    /// Raw base64 payload (without `data:...;base64,` prefix) or full data URL.
+    pub data: String,
+}
+
+impl ImageAttachment {
+    fn clean_base64(&self) -> (&str, &str) {
+        if let Some(rest) = self.data.strip_prefix("data:") {
+            if let Some((meta, payload)) = rest.split_once(",") {
+                let mime = meta.split(';').next().filter(|m| !m.is_empty()).unwrap_or(&self.mime_type);
+                return (mime, payload);
+            }
+        }
+        let mime = if self.mime_type.is_empty() { "image/png" } else { self.mime_type.as_str() };
+        (mime, self.data.as_str())
+    }
+
+    fn as_data_url(&self) -> String {
+        if self.data.starts_with("data:") {
+            self.data.clone()
+        } else {
+            let (mime, b64) = self.clean_base64();
+            format!("data:{mime};base64,{b64}")
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamToolCall {
+    pub id: String,
+    pub name: String,
+    pub arguments: Value,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatMessage {
+    /// `"user"` | `"assistant"` | `"tool"` | `"system"`
+    pub role: String,
+    #[serde(default)]
+    pub content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ImageAttachment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<StreamToolCall>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolSpec {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default = "default_object_schema")]
+    pub input_schema: Value,
+}
+
+fn default_object_schema() -> Value {
+    json!({ "type": "object", "properties": {} })
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatStreamRequest {
+    pub session_id: String,
+    #[serde(default)]
+    pub provider_id: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub system: String,
+    #[serde(default)]
+    pub messages: Vec<ChatMessage>,
+    #[serde(default)]
+    pub tools: Vec<ToolSpec>,
+    #[serde(default)]
+    pub temperature: Option<f64>,
+    #[serde(default)]
+    pub max_tokens: Option<u32>,
+    #[serde(default)]
+    pub thinking: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamUsage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub total_tokens: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_read_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_write_tokens: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum StreamEvent {
+    Meta {
+        provider: String,
+        model: String,
+        wire: Wire,
+        key_index: usize,
+    },
+    Delta {
+        text: String,
+    },
+    Reasoning {
+        text: String,
+    },
+    ToolCall {
+        id: String,
+        name: String,
+        arguments: Value,
+    },
+    Usage {
+        usage: StreamUsage,
+    },
+    Done {
+        finish_reason: String,
+        text: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reasoning: Option<String>,
+        tool_calls: Vec<StreamToolCall>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        usage: Option<StreamUsage>,
+    },
+    Error {
+        code: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        status: Option<u16>,
+        message: String,
+    },
+}
+
+/// Thin zero-dependency `futures_core::Stream` adapter over a Tokio mpsc receiver.
+pub struct SseChannelStream {
+    rx: mpsc::Receiver<Result<Event, Infallible>>,
+}
+
+impl SseChannelStream {
+    pub fn new(rx: mpsc::Receiver<Result<Event, Infallible>>) -> Self {
+        Self { rx }
+    }
+}
+
+impl Stream for SseChannelStream {
+    type Item = Result<Event, Infallible>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.rx.poll_recv(cx)
+    }
+}
+
+async fn emit(tx: &mpsc::Sender<Result<Event, Infallible>>, ev: &StreamEvent) -> bool {
+    let Ok(data) = serde_json::to_string(ev) else {
+        return false;
+    };
+    tx.send(Ok(Event::default().data(data))).await.is_ok()
+}
+
+fn is_failover_status(status: u16) -> bool {
+    matches!(status, 401 | 402 | 403 | 429)
+}
+
+fn format_http_error(status: u16, detail: &str) -> (String, String) {
+    let (code, head) = match status {
+        401 => ("unauthorized", "模型服务拒绝访问（HTTP 401），请检查 API Key"),
+        402 => ("billing", "账户余额不足或套餐额度已用尽（HTTP 402）"),
+        403 => ("forbidden", "无权限访问该模型或套餐端点（HTTP 403）"),
+        404 => ("not_found", "接口路径或模型不存在（HTTP 404），请检查协议与地址"),
+        429 => ("rate_limited", "模型服务限流（HTTP 429）"),
+        503 => ("unavailable", "模型服务暂时不可用（HTTP 503）"),
+        _ => ("http_error", "模型服务返回错误"),
+    };
+    let snippet = detail.trim();
+    let msg = if snippet.is_empty() {
+        format!("{head}（HTTP {status}）。")
+    } else {
+        format!("{head}：{}", snippet.chars().take(280).collect::<String>())
+    };
+    (code.to_string(), msg)
+}
+
+fn extract_upstream_error_detail(body: &str) -> String {
+    if let Ok(val) = serde_json::from_str::<Value>(body) {
+        if let Some(msg) = val
+            .pointer("/error/message")
+            .or_else(|| val.get("message"))
+            .or_else(|| val.pointer("/error/msg"))
+            .or_else(|| val.get("detail"))
+            .and_then(Value::as_str)
+        {
+            return msg.to_string();
+        }
+    }
+    body.trim().chars().take(240).collect()
+}
+
+/// Runs one streaming model step with multi-key failover, emitting SSE events into `tx`.
+pub async fn run_stream_step(
+    http: reqwest::Client,
+    provider: Provider,
+    request: ChatStreamRequest,
+    cancel: Arc<AtomicBool>,
+    switch_db: std::path::PathBuf,
+    tx: mpsc::Sender<Result<Event, Infallible>>,
+) {
+    let resolved = if provider.kind == ProviderKind::CcSwitch {
+        let candidates = crate::ccswitch::candidate_providers(&provider, &switch_db);
+        match candidates.into_iter().next() {
+            Some(candidate) => candidate,
+            None => {
+                let _ = emit(&tx, &StreamEvent::Error {
+                    code: "not_configured".into(),
+                    status: None,
+                    message: "未找到可用的 CC Switch 上游配置（需要有效的地址和密钥）。".into(),
+                }).await;
+                return;
+            }
+        }
+    } else {
+        provider
+    };
+
+    if resolved.kind == ProviderKind::Local || resolved.base_url.trim().is_empty() {
+        let _ = emit(&tx, &StreamEvent::Error {
+            code: "local_mode".into(),
+            status: None,
+            message: "当前处于本机规则模式，请在设置中配置或启用一个云端/本地模型以使用实时流式对话与 MCP 工具调用。".into(),
+        }).await;
+        return;
+    }
+
+    let model = request
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .unwrap_or(&resolved.model)
+        .to_string();
+
+    if model.is_empty() {
+        let _ = emit(&tx, &StreamEvent::Error {
+            code: "invalid_model".into(),
+            status: None,
+            message: "未指定模型名称，请先在模型选择器或设置中填写模型 ID。".into(),
+        }).await;
+        return;
+    }
+
+    let quirks = resolved.effective_quirks();
+    let tools: &[ToolSpec] = match quirks.max_tools {
+        Some(limit) if request.tools.len() > limit => &request.tools[..limit],
+        _ => &request.tools,
+    };
+
+    let keys = resolved.effective_secrets();
+    let total_keys = keys.len();
+
+    for (key_index, secret) in keys.into_iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = emit(&tx, &StreamEvent::Error {
+                code: "cancelled".into(),
+                status: None,
+                message: "已停止生成。".into(),
+            }).await;
+            return;
+        }
+
+        let wire = resolved.wire;
+        let result = match wire {
+            Wire::OpenaiChat => {
+                stream_openai_chat(&http, &resolved, &model, &secret, key_index, &request, tools, &quirks, &cancel, &tx).await
+            }
+            Wire::OpenaiResponses => {
+                stream_openai_responses(&http, &resolved, &model, &secret, key_index, &request, tools, &quirks, &cancel, &tx).await
+            }
+            Wire::Anthropic => {
+                stream_anthropic(&http, &resolved, &model, &secret, key_index, &request, tools, &quirks, &cancel, &tx).await
+            }
+            Wire::Gemini => {
+                stream_gemini(&http, &resolved, &model, &secret, key_index, &request, tools, &quirks, &cancel, &tx).await
+            }
+        };
+
+        match result {
+            Ok(()) => return,
+            Err(StepError { status, code, message, emitted_any }) => {
+                let has_more_keys = key_index + 1 < total_keys;
+                let can_failover = !emitted_any
+                    && has_more_keys
+                    && !cancel.load(Ordering::Relaxed)
+                    && status.is_some_and(is_failover_status);
+                if can_failover {
+                    continue;
+                }
+                let _ = emit(&tx, &StreamEvent::Error { code, status, message }).await;
+                return;
+            }
+        }
+    }
+}
+
+struct StepError {
+    status: Option<u16>,
+    code: String,
+    message: String,
+    emitted_any: bool,
+}
+
+impl StepError {
+    fn transport(err: reqwest::Error, emitted_any: bool) -> Self {
+        if err.is_timeout() {
+            Self {
+                status: None,
+                code: "timeout".into(),
+                message: "模型服务响应超时，请稍后重试。".into(),
+                emitted_any,
+            }
+        } else {
+            Self {
+                status: None,
+                code: "network".into(),
+                message: format!("无法连接模型服务：{err}"),
+                emitted_any,
+            }
+        }
+    }
+}
+
+fn apply_quirks_to_body(body: &mut Value, wire: Wire, quirks: &ProviderQuirks) {
+    if let Some(obj) = body.as_object_mut() {
+        for drop in &quirks.drop_params {
+            obj.remove(drop);
+        }
+        if let Some(extra) = quirks.extra_body.get(wire.key()).and_then(Value::as_object) {
+            for (k, v) in extra {
+                obj.insert(k.clone(), v.clone());
+            }
+        }
+    }
+}
+
+fn attach_custom_headers(mut req: reqwest::RequestBuilder, headers: &HashMap<String, String>) -> reqwest::RequestBuilder {
+    for (k, v) in headers {
+        if !k.trim().is_empty() && !k.eq_ignore_ascii_case("authorization") && !k.eq_ignore_ascii_case("x-api-key") {
+            req = req.header(k.trim(), v.trim());
+        }
+    }
+    req
+}
+
+// ============================================================================
+// 1. OpenAI Chat Completions Streaming
+// ============================================================================
+
+fn build_openai_chat_messages(system: &str, messages: &[ChatMessage], reasoning_passback: bool) -> Vec<Value> {
+    let mut out = Vec::new();
+    if !system.trim().is_empty() {
+        out.push(json!({ "role": "system", "content": system }));
+    }
+    for msg in messages {
+        match msg.role.as_str() {
+            "system" => {
+                out.push(json!({ "role": "system", "content": msg.content }));
+            }
+            "user" => {
+                if msg.images.is_empty() {
+                    out.push(json!({ "role": "user", "content": msg.content }));
+                } else {
+                    let mut parts = Vec::new();
+                    if !msg.content.is_empty() {
+                        parts.push(json!({ "type": "text", "text": msg.content }));
+                    }
+                    for img in &msg.images {
+                        parts.push(json!({
+                            "type": "image_url",
+                            "image_url": { "url": img.as_data_url() }
+                        }));
+                    }
+                    out.push(json!({ "role": "user", "content": parts }));
+                }
+            }
+            "assistant" => {
+                let mut entry = json!({
+                    "role": "assistant",
+                    "content": if msg.content.is_empty() && !msg.tool_calls.is_empty() { Value::Null } else { json!(msg.content) }
+                });
+                if !msg.tool_calls.is_empty() {
+                    entry["tool_calls"] = Value::Array(
+                        msg.tool_calls
+                            .iter()
+                            .map(|call| json!({
+                                "id": call.id,
+                                "type": "function",
+                                "function": {
+                                    "name": call.name,
+                                    "arguments": call.arguments.to_string(),
+                                }
+                            }))
+                            .collect(),
+                    );
+                }
+                if reasoning_passback {
+                    if let Some(reasoning) = &msg.reasoning {
+                        if !reasoning.is_empty() {
+                            entry["reasoning_content"] = json!(reasoning);
+                        }
+                    }
+                }
+                out.push(entry);
+            }
+            "tool" => {
+                out.push(json!({
+                    "role": "tool",
+                    "tool_call_id": msg.tool_call_id.as_deref().unwrap_or("call"),
+                    "content": msg.content,
+                }));
+                // If a tool (such as get_screenshot) also produced visual images, follow up
+                // with a user multimodal frame so OpenAI-compatible vision models can inspect it.
+                if !msg.images.is_empty() {
+                    let mut parts = vec![json!({
+                        "type": "text",
+                        "text": format!("[Tool {} visual screenshot attached]", msg.tool_name.as_deref().unwrap_or("screenshot"))
+                    })];
+                    for img in &msg.images {
+                        parts.push(json!({
+                            "type": "image_url",
+                            "image_url": { "url": img.as_data_url() }
+                        }));
+                    }
+                    out.push(json!({ "role": "user", "content": parts }));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn stream_openai_chat(
+    http: &reqwest::Client,
+    provider: &Provider,
+    model: &str,
+    secret: &str,
+    key_index: usize,
+    request: &ChatStreamRequest,
+    tools: &[ToolSpec],
+    quirks: &ProviderQuirks,
+    cancel: &AtomicBool,
+    tx: &mpsc::Sender<Result<Event, Infallible>>,
+) -> Result<(), StepError> {
+    let url = chat_url_opts(provider.base_for_wire(Wire::OpenaiChat), provider.full_url);
+    let messages = build_openai_chat_messages(&request.system, &request.messages, quirks.reasoning_passback);
+    let mut body = json!({
+        "model": model,
+        "messages": messages,
+        "stream": true,
+        "stream_options": { "include_usage": true },
+    });
+    if let Some(temp) = request.temperature {
+        body["temperature"] = json!(temp);
+    }
+    if let Some(max_tokens) = request.max_tokens {
+        body["max_tokens"] = json!(max_tokens);
+    }
+    if !tools.is_empty() {
+        body["tools"] = Value::Array(
+            tools
+                .iter()
+                .map(|t| json!({
+                    "type": "function",
+                    "function": {
+                        "name": t.name,
+                        "description": t.description,
+                        "parameters": t.input_schema,
+                    }
+                }))
+                .collect(),
+        );
+        body["tool_choice"] = json!("auto");
+    }
+    apply_quirks_to_body(&mut body, Wire::OpenaiChat, quirks);
+
+    let mut req = http.post(&url).json(&body);
+    if !secret.is_empty() {
+        req = req.bearer_auth(secret);
+    }
+    req = attach_custom_headers(req, &provider.headers);
+
+    let mut resp = req.send().await.map_err(|e| StepError::transport(e, false))?;
+    if !resp.status().is_success() {
+        let status = resp.status().as_u16();
+        let text = resp.text().await.unwrap_or_default();
+        let detail = extract_upstream_error_detail(&text);
+        let (code, message) = format_http_error(status, &detail);
+        return Err(StepError { status: Some(status), code, message, emitted_any: false });
+    }
+
+    let content_type = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    let _ = emit(tx, &StreamEvent::Meta {
+        provider: provider.name.clone(),
+        model: model.to_string(),
+        wire: Wire::OpenaiChat,
+        key_index,
+    }).await;
+
+    // Graceful fallback if an OpenAI-compatible proxy returns plain JSON instead of SSE.
+    if content_type.contains("application/json") && !content_type.contains("event-stream") {
+        let val: Value = resp.json().await.map_err(|_| StepError {
+            status: None,
+            code: "invalid_response".into(),
+            message: "模型返回的 JSON 无法解析。".into(),
+            emitted_any: false,
+        })?;
+        let msg = val.pointer("/choices/0/message").cloned().unwrap_or(json!({}));
+        let text = msg.get("content").and_then(Value::as_str).unwrap_or("").to_string();
+        let reasoning = msg
+            .get("reasoning_content")
+            .or_else(|| msg.get("reasoning"))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .filter(|s| !s.is_empty());
+        if let Some(r) = &reasoning {
+            let _ = emit(tx, &StreamEvent::Reasoning { text: r.clone() }).await;
+        }
+        if !text.is_empty() {
+            let _ = emit(tx, &StreamEvent::Delta { text: text.clone() }).await;
+        }
+        let tool_calls: Vec<StreamToolCall> = msg
+            .get("tool_calls")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| {
+                        let name = item.pointer("/function/name")?.as_str()?.to_string();
+                        let id = item.get("id").and_then(Value::as_str).unwrap_or("call").to_string();
+                        let args = item
+                            .pointer("/function/arguments")
+                            .and_then(Value::as_str)
+                            .and_then(|s| serde_json::from_str(s).ok())
+                            .unwrap_or_else(|| json!({}));
+                        Some(StreamToolCall { id, name, arguments: args })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        for tc in &tool_calls {
+            let _ = emit(tx, &StreamEvent::ToolCall {
+                id: tc.id.clone(),
+                name: tc.name.clone(),
+                arguments: tc.arguments.clone(),
+            }).await;
+        }
+        let usage = parse_openai_usage(val.get("usage"));
+        if let Some(u) = &usage {
+            let _ = emit(tx, &StreamEvent::Usage { usage: u.clone() }).await;
+        }
+        let finish_reason = val
+            .pointer("/choices/0/finish_reason")
+            .and_then(Value::as_str)
+            .unwrap_or(if tool_calls.is_empty() { "stop" } else { "tool_calls" })
+            .to_string();
+        let _ = emit(tx, &StreamEvent::Done { finish_reason, text, reasoning, tool_calls, usage }).await;
+        return Ok(());
+    }
+
+    let mut parser = SseLineParser::default();
+    let mut full_text = String::new();
+    let mut full_reasoning = String::new();
+    let mut partial_calls: BTreeMap<usize, (String, String, String)> = BTreeMap::new();
+    let mut usage: Option<StreamUsage> = None;
+    let mut finish_reason = String::new();
+    let mut emitted_any = false;
+
+    while let Some(chunk) = resp.chunk().await.map_err(|e| StepError::transport(e, emitted_any))? {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(StepError { status: None, code: "cancelled".into(), message: "已停止生成。".into(), emitted_any });
+        }
+        for (_event, data) in parser.push(&chunk) {
+            let trimmed = data.trim();
+            if trimmed.is_empty() || trimmed == "[DONE]" {
+                continue;
+            }
+            let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+                continue;
+            };
+            if let Some(u) = parse_openai_usage(val.get("usage")) {
+                usage = Some(u.clone());
+                let _ = emit(tx, &StreamEvent::Usage { usage: u }).await;
+            }
+            if let Some(choice) = val.pointer("/choices/0") {
+                if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str) {
+                    if !reason.is_empty() {
+                        finish_reason = reason.to_string();
+                    }
+                }
+                if let Some(delta) = choice.get("delta") {
+                    if let Some(r) = delta
+                        .get("reasoning_content")
+                        .or_else(|| delta.get("reasoning"))
+                        .and_then(Value::as_str)
+                    {
+                        if !r.is_empty() {
+                            emitted_any = true;
+                            full_reasoning.push_str(r);
+                            let _ = emit(tx, &StreamEvent::Reasoning { text: r.to_string() }).await;
+                        }
+                    }
+                    if let Some(content) = delta.get("content").and_then(Value::as_str) {
+                        if !content.is_empty() {
+                            emitted_any = true;
+                            full_text.push_str(content);
+                            let _ = emit(tx, &StreamEvent::Delta { text: content.to_string() }).await;
+                        }
+                    }
+                    if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
+                        for tc in calls {
+                            let idx = tc.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                            let entry = partial_calls
+                                .entry(idx)
+                                .or_insert_with(|| (format!("call_{idx}"), String::new(), String::new()));
+                            if let Some(id) = tc.get("id").and_then(Value::as_str) {
+                                if !id.is_empty() {
+                                    entry.0 = id.to_string();
+                                }
+                            }
+                            if let Some(name) = tc.pointer("/function/name").and_then(Value::as_str) {
+                                entry.1.push_str(name);
+                            }
+                            if let Some(args) = tc.pointer("/function/arguments").and_then(Value::as_str) {
+                                entry.2.push_str(args);
+                            }
+                            emitted_any = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let tool_calls: Vec<StreamToolCall> = partial_calls
+        .into_values()
+        .filter(|(_, name, _)| !name.is_empty())
+        .map(|(id, name, args_str)| {
+            let arguments = serde_json::from_str::<Value>(&args_str).unwrap_or_else(|_| json!({}));
+            StreamToolCall { id, name, arguments }
+        })
+        .collect();
+
+    for tc in &tool_calls {
+        let _ = emit(tx, &StreamEvent::ToolCall {
+            id: tc.id.clone(),
+            name: tc.name.clone(),
+            arguments: tc.arguments.clone(),
+        }).await;
+    }
+
+    if finish_reason.is_empty() {
+        finish_reason = if tool_calls.is_empty() { "stop".into() } else { "tool_calls".into() };
+    }
+    let _ = emit(tx, &StreamEvent::Done {
+        finish_reason,
+        text: full_text,
+        reasoning: (!full_reasoning.is_empty()).then_some(full_reasoning),
+        tool_calls,
+        usage,
+    }).await;
+    Ok(())
+}
+
+fn parse_openai_usage(value: Option<&Value>) -> Option<StreamUsage> {
+    let u = value?.as_object()?;
+    let input = u.get("prompt_tokens").or_else(|| u.get("input_tokens")).and_then(Value::as_u64).unwrap_or(0);
+    let output = u.get("completion_tokens").or_else(|| u.get("output_tokens")).and_then(Value::as_u64).unwrap_or(0);
+    let total = u.get("total_tokens").and_then(Value::as_u64).unwrap_or(input + output);
+    if input == 0 && output == 0 && total == 0 {
+        return None;
+    }
+    let cache_read = u
+        .get("prompt_tokens_details")
+        .or_else(|| u.get("input_tokens_details"))
+        .and_then(|d| d.get("cached_tokens"))
+        .and_then(Value::as_u64);
+    Some(StreamUsage {
+        input_tokens: input,
+        output_tokens: output,
+        total_tokens: total,
+        cache_read_tokens: cache_read,
+        cache_write_tokens: None,
+    })
+}
+
+// ============================================================================
+// 2. OpenAI Responses API Streaming
+// ============================================================================
+
+fn build_openai_responses_input(messages: &[ChatMessage]) -> Vec<Value> {
+    let mut input = Vec::new();
+    for msg in messages {
+        match msg.role.as_str() {
+            "user" => {
+                if msg.images.is_empty() {
+                    input.push(json!({ "role": "user", "content": msg.content }));
+                } else {
+                    let mut parts = Vec::new();
+                    if !msg.content.is_empty() {
+                        parts.push(json!({ "type": "input_text", "text": msg.content }));
+                    }
+                    for img in &msg.images {
+                        parts.push(json!({ "type": "input_image", "image_url": img.as_data_url() }));
+                    }
+                    input.push(json!({ "role": "user", "content": parts }));
+                }
+            }
+            "assistant" => {
+                if !msg.content.is_empty() {
+                    input.push(json!({
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [{ "type": "output_text", "text": msg.content }]
+                    }));
+                }
+                for tc in &msg.tool_calls {
+                    input.push(json!({
+                        "type": "function_call",
+                        "call_id": tc.id,
+                        "name": tc.name,
+                        "arguments": tc.arguments.to_string(),
+                    }));
+                }
+            }
+            "tool" => {
+                input.push(json!({
+                    "type": "function_call_output",
+                    "call_id": msg.tool_call_id.as_deref().unwrap_or("call"),
+                    "output": msg.content,
+                }));
+                if !msg.images.is_empty() {
+                    let mut parts = vec![json!({
+                        "type": "input_text",
+                        "text": format!("[Tool {} visual screenshot attached]", msg.tool_name.as_deref().unwrap_or("screenshot"))
+                    })];
+                    for img in &msg.images {
+                        parts.push(json!({ "type": "input_image", "image_url": img.as_data_url() }));
+                    }
+                    input.push(json!({ "role": "user", "content": parts }));
+                }
+            }
+            _ => {}
+        }
+    }
+    input
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn stream_openai_responses(
+    http: &reqwest::Client,
+    provider: &Provider,
+    model: &str,
+    secret: &str,
+    key_index: usize,
+    request: &ChatStreamRequest,
+    tools: &[ToolSpec],
+    quirks: &ProviderQuirks,
+    cancel: &AtomicBool,
+    tx: &mpsc::Sender<Result<Event, Infallible>>,
+) -> Result<(), StepError> {
+    let url = responses_url(provider.base_for_wire(Wire::OpenaiResponses), provider.full_url);
+    let mut body = json!({
+        "model": model,
+        "input": build_openai_responses_input(&request.messages),
+        "stream": true,
+    });
+    if !request.system.trim().is_empty() {
+        body["instructions"] = json!(request.system);
+    }
+    if let Some(temp) = request.temperature {
+        body["temperature"] = json!(temp);
+    }
+    if let Some(max_tokens) = request.max_tokens {
+        body["max_output_tokens"] = json!(max_tokens);
+    }
+    if !tools.is_empty() {
+        body["tools"] = Value::Array(
+            tools
+                .iter()
+                .map(|t| json!({
+                    "type": "function",
+                    "name": t.name,
+                    "description": t.description,
+                    "parameters": t.input_schema,
+                }))
+                .collect(),
+        );
+    }
+    apply_quirks_to_body(&mut body, Wire::OpenaiResponses, quirks);
+
+    let mut req = http.post(&url).json(&body);
+    if !secret.is_empty() {
+        req = req.bearer_auth(secret);
+    }
+    req = attach_custom_headers(req, &provider.headers);
+
+    let mut resp = req.send().await.map_err(|e| StepError::transport(e, false))?;
+    if !resp.status().is_success() {
+        let status = resp.status().as_u16();
+        let text = resp.text().await.unwrap_or_default();
+        let (code, message) = format_http_error(status, &extract_upstream_error_detail(&text));
+        return Err(StepError { status: Some(status), code, message, emitted_any: false });
+    }
+
+    let _ = emit(tx, &StreamEvent::Meta {
+        provider: provider.name.clone(),
+        model: model.to_string(),
+        wire: Wire::OpenaiResponses,
+        key_index,
+    }).await;
+
+    let mut parser = SseLineParser::default();
+    let mut full_text = String::new();
+    let mut full_reasoning = String::new();
+    let mut calls_by_item: BTreeMap<String, (String, String, String)> = BTreeMap::new();
+    let mut usage: Option<StreamUsage> = None;
+    let mut emitted_any = false;
+
+    while let Some(chunk) = resp.chunk().await.map_err(|e| StepError::transport(e, emitted_any))? {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(StepError { status: None, code: "cancelled".into(), message: "已停止生成。".into(), emitted_any });
+        }
+        for (event_name, data) in parser.push(&chunk) {
+            let trimmed = data.trim();
+            if trimmed.is_empty() || trimmed == "[DONE]" {
+                continue;
+            }
+            let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+                continue;
+            };
+            let kind = val.get("type").and_then(Value::as_str).unwrap_or(event_name.as_str());
+            match kind {
+                "response.output_text.delta" => {
+                    if let Some(delta) = val.get("delta").and_then(Value::as_str) {
+                        if !delta.is_empty() {
+                            emitted_any = true;
+                            full_text.push_str(delta);
+                            let _ = emit(tx, &StreamEvent::Delta { text: delta.to_string() }).await;
+                        }
+                    }
+                }
+                "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
+                    if let Some(delta) = val.get("delta").and_then(Value::as_str) {
+                        if !delta.is_empty() {
+                            emitted_any = true;
+                            full_reasoning.push_str(delta);
+                            let _ = emit(tx, &StreamEvent::Reasoning { text: delta.to_string() }).await;
+                        }
+                    }
+                }
+                "response.output_item.added" => {
+                    if let Some(item) = val.get("item") {
+                        if item.get("type").and_then(Value::as_str) == Some("function_call") {
+                            let item_id = item.get("id").and_then(Value::as_str).unwrap_or("fc").to_string();
+                            let call_id = item.get("call_id").and_then(Value::as_str).unwrap_or(&item_id).to_string();
+                            let name = item.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+                            let args = item.get("arguments").and_then(Value::as_str).unwrap_or("").to_string();
+                            calls_by_item.insert(item_id, (call_id, name, args));
+                            emitted_any = true;
+                        }
+                    }
+                }
+                "response.function_call_arguments.delta" => {
+                    if let Some(item_id) = val.get("item_id").and_then(Value::as_str) {
+                        if let Some(delta) = val.get("delta").and_then(Value::as_str) {
+                            let entry = calls_by_item
+                                .entry(item_id.to_string())
+                                .or_insert_with(|| (item_id.to_string(), String::new(), String::new()));
+                            entry.2.push_str(delta);
+                            emitted_any = true;
+                        }
+                    }
+                }
+                "response.function_call_arguments.done" => {
+                    if let Some(item_id) = val.get("item_id").and_then(Value::as_str) {
+                        if let Some(args) = val.get("arguments").and_then(Value::as_str) {
+                            if let Some(entry) = calls_by_item.get_mut(item_id) {
+                                entry.2 = args.to_string();
+                            }
+                        }
+                    }
+                }
+                "response.completed" => {
+                    if let Some(u) = parse_openai_usage(val.pointer("/response/usage")) {
+                        usage = Some(u.clone());
+                        let _ = emit(tx, &StreamEvent::Usage { usage: u }).await;
+                    }
+                }
+                "error" | "response.failed" => {
+                    let msg = val
+                        .pointer("/error/message")
+                        .or_else(|| val.pointer("/response/error/message"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("Responses 流返回错误")
+                        .to_string();
+                    return Err(StepError { status: None, code: "upstream_error".into(), message: msg, emitted_any });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let tool_calls: Vec<StreamToolCall> = calls_by_item
+        .into_values()
+        .filter(|(_, name, _)| !name.is_empty())
+        .map(|(id, name, args_str)| StreamToolCall {
+            id,
+            name,
+            arguments: serde_json::from_str(&args_str).unwrap_or_else(|_| json!({})),
+        })
+        .collect();
+
+    for tc in &tool_calls {
+        let _ = emit(tx, &StreamEvent::ToolCall {
+            id: tc.id.clone(),
+            name: tc.name.clone(),
+            arguments: tc.arguments.clone(),
+        }).await;
+    }
+
+    let finish_reason = if tool_calls.is_empty() { "stop".into() } else { "tool_calls".into() };
+    let _ = emit(tx, &StreamEvent::Done {
+        finish_reason,
+        text: full_text,
+        reasoning: (!full_reasoning.is_empty()).then_some(full_reasoning),
+        tool_calls,
+        usage,
+    }).await;
+    Ok(())
+}
+
+// ============================================================================
+// 3. Anthropic Messages API Streaming
+// ============================================================================
+
+fn build_anthropic_messages(messages: &[ChatMessage]) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    let push_blocks = |out: &mut Vec<Value>, role: &str, mut blocks: Vec<Value>| {
+        if blocks.is_empty() {
+            return;
+        }
+        if let Some(last) = out.last_mut() {
+            if last.get("role").and_then(Value::as_str) == Some(role) {
+                if let Some(arr) = last.get_mut("content").and_then(Value::as_array_mut) {
+                    arr.append(&mut blocks);
+                    return;
+                }
+            }
+        }
+        out.push(json!({ "role": role, "content": blocks }));
+    };
+
+    for msg in messages {
+        match msg.role.as_str() {
+            "user" => {
+                let mut blocks = Vec::new();
+                for img in &msg.images {
+                    let (mime, b64) = img.clean_base64();
+                    blocks.push(json!({
+                        "type": "image",
+                        "source": { "type": "base64", "media_type": mime, "data": b64 }
+                    }));
+                }
+                if !msg.content.is_empty() || blocks.is_empty() {
+                    blocks.push(json!({ "type": "text", "text": msg.content }));
+                }
+                push_blocks(&mut out, "user", blocks);
+            }
+            "assistant" => {
+                let mut blocks = Vec::new();
+                if !msg.content.is_empty() {
+                    blocks.push(json!({ "type": "text", "text": msg.content }));
+                }
+                for tc in &msg.tool_calls {
+                    blocks.push(json!({
+                        "type": "tool_use",
+                        "id": tc.id,
+                        "name": tc.name,
+                        "input": tc.arguments,
+                    }));
+                }
+                push_blocks(&mut out, "assistant", blocks);
+            }
+            "tool" => {
+                let content_val = if msg.images.is_empty() {
+                    json!(msg.content)
+                } else {
+                    let mut parts = vec![json!({ "type": "text", "text": msg.content })];
+                    for img in &msg.images {
+                        let (mime, b64) = img.clean_base64();
+                        parts.push(json!({
+                            "type": "image",
+                            "source": { "type": "base64", "media_type": mime, "data": b64 }
+                        }));
+                    }
+                    Value::Array(parts)
+                };
+                push_blocks(&mut out, "user", vec![json!({
+                    "type": "tool_result",
+                    "tool_use_id": msg.tool_call_id.as_deref().unwrap_or("tool"),
+                    "content": content_val,
+                })]);
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn stream_anthropic(
+    http: &reqwest::Client,
+    provider: &Provider,
+    model: &str,
+    secret: &str,
+    key_index: usize,
+    request: &ChatStreamRequest,
+    tools: &[ToolSpec],
+    quirks: &ProviderQuirks,
+    cancel: &AtomicBool,
+    tx: &mpsc::Sender<Result<Event, Infallible>>,
+) -> Result<(), StepError> {
+    let url = anthropic_url_opts(provider.base_for_wire(Wire::Anthropic), provider.full_url);
+    let max_tokens = request.max_tokens.unwrap_or(4096);
+    let mut body = json!({
+        "model": model,
+        "max_tokens": max_tokens,
+        "messages": build_anthropic_messages(&request.messages),
+        "stream": true,
+    });
+    if !request.system.trim().is_empty() {
+        body["system"] = json!(request.system);
+    }
+    if let Some(temp) = request.temperature {
+        body["temperature"] = json!(temp);
+    }
+    if !tools.is_empty() {
+        body["tools"] = Value::Array(
+            tools
+                .iter()
+                .map(|t| json!({
+                    "name": t.name,
+                    "description": t.description,
+                    "input_schema": t.input_schema,
+                }))
+                .collect(),
+        );
+    }
+    apply_quirks_to_body(&mut body, Wire::Anthropic, quirks);
+
+    let mut req = http
+        .post(&url)
+        .header("anthropic-version", "2023-06-01")
+        .json(&body);
+    if !secret.is_empty() {
+        req = req.header("x-api-key", secret);
+    }
+    req = attach_custom_headers(req, &provider.headers);
+
+    let mut resp = req.send().await.map_err(|e| StepError::transport(e, false))?;
+    if !resp.status().is_success() {
+        let status = resp.status().as_u16();
+        let text = resp.text().await.unwrap_or_default();
+        let (code, message) = format_http_error(status, &extract_upstream_error_detail(&text));
+        return Err(StepError { status: Some(status), code, message, emitted_any: false });
+    }
+
+    let _ = emit(tx, &StreamEvent::Meta {
+        provider: provider.name.clone(),
+        model: model.to_string(),
+        wire: Wire::Anthropic,
+        key_index,
+    }).await;
+
+    let content_type = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    if content_type.contains("application/json") && !content_type.contains("event-stream") {
+        let val: Value = resp.json().await.map_err(|_| StepError {
+            status: None,
+            code: "invalid_response".into(),
+            message: "Anthropic 响应不是合法 JSON。".into(),
+            emitted_any: false,
+        })?;
+        let mut text = String::new();
+        let mut reasoning = String::new();
+        let mut tool_calls = Vec::new();
+        for block in val.get("content").and_then(Value::as_array).into_iter().flatten() {
+            match block.get("type").and_then(Value::as_str).unwrap_or("") {
+                "text" => {
+                    if let Some(t) = block.get("text").and_then(Value::as_str) {
+                        text.push_str(t);
+                    }
+                }
+                "thinking" => {
+                    if let Some(t) = block.get("thinking").and_then(Value::as_str) {
+                        reasoning.push_str(t);
+                    }
+                }
+                "tool_use" => {
+                    let id = block.get("id").and_then(Value::as_str).unwrap_or("toolu").to_string();
+                    let name = block.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+                    let arguments = block.get("input").cloned().unwrap_or_else(|| json!({}));
+                    if !name.is_empty() {
+                        tool_calls.push(StreamToolCall { id, name, arguments });
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !reasoning.is_empty() {
+            let _ = emit(tx, &StreamEvent::Reasoning { text: reasoning.clone() }).await;
+        }
+        if !text.is_empty() {
+            let _ = emit(tx, &StreamEvent::Delta { text: text.clone() }).await;
+        }
+        for tc in &tool_calls {
+            let _ = emit(tx, &StreamEvent::ToolCall { id: tc.id.clone(), name: tc.name.clone(), arguments: tc.arguments.clone() }).await;
+        }
+        let finish_reason = val.get("stop_reason").and_then(Value::as_str).unwrap_or("end_turn").to_string();
+        let _ = emit(tx, &StreamEvent::Done {
+            finish_reason,
+            text,
+            reasoning: (!reasoning.is_empty()).then_some(reasoning),
+            tool_calls,
+            usage: None,
+        }).await;
+        return Ok(());
+    }
+
+    let mut parser = SseLineParser::default();
+    let mut full_text = String::new();
+    let mut full_reasoning = String::new();
+    let mut blocks: BTreeMap<usize, (String, String, String)> = BTreeMap::new();
+    let mut usage = StreamUsage::default();
+    let mut has_usage = false;
+    let mut finish_reason = String::new();
+    let mut emitted_any = false;
+
+    while let Some(chunk) = resp.chunk().await.map_err(|e| StepError::transport(e, emitted_any))? {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(StepError { status: None, code: "cancelled".into(), message: "已停止生成。".into(), emitted_any });
+        }
+        for (event_name, data) in parser.push(&chunk) {
+            let trimmed = data.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+                continue;
+            };
+            let kind = val.get("type").and_then(Value::as_str).unwrap_or(event_name.as_str());
+            match kind {
+                "message_start" => {
+                    if let Some(u) = val.pointer("/message/usage") {
+                        usage.input_tokens = u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
+                        usage.cache_read_tokens = u.get("cache_read_input_tokens").and_then(Value::as_u64);
+                        usage.cache_write_tokens = u.get("cache_creation_input_tokens").and_then(Value::as_u64);
+                        usage.total_tokens = usage.input_tokens + usage.output_tokens;
+                        has_usage = true;
+                    }
+                }
+                "content_block_start" => {
+                    let idx = val.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                    if let Some(cb) = val.get("content_block") {
+                        if cb.get("type").and_then(Value::as_str) == Some("tool_use") {
+                            let id = cb.get("id").and_then(Value::as_str).unwrap_or("toolu").to_string();
+                            let name = cb.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+                            blocks.insert(idx, (id, name, String::new()));
+                            emitted_any = true;
+                        }
+                    }
+                }
+                "content_block_delta" => {
+                    let idx = val.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                    if let Some(delta) = val.get("delta") {
+                        match delta.get("type").and_then(Value::as_str).unwrap_or("") {
+                            "text_delta" => {
+                                if let Some(text) = delta.get("text").and_then(Value::as_str) {
+                                    if !text.is_empty() {
+                                        emitted_any = true;
+                                        full_text.push_str(text);
+                                        let _ = emit(tx, &StreamEvent::Delta { text: text.to_string() }).await;
+                                    }
+                                }
+                            }
+                            "thinking_delta" => {
+                                if let Some(text) = delta.get("thinking").and_then(Value::as_str) {
+                                    if !text.is_empty() {
+                                        emitted_any = true;
+                                        full_reasoning.push_str(text);
+                                        let _ = emit(tx, &StreamEvent::Reasoning { text: text.to_string() }).await;
+                                    }
+                                }
+                            }
+                            "input_json_delta" => {
+                                if let Some(part) = delta.get("partial_json").and_then(Value::as_str) {
+                                    if let Some(entry) = blocks.get_mut(&idx) {
+                                        entry.2.push_str(part);
+                                    }
+                                    emitted_any = true;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                "message_delta" => {
+                    if let Some(reason) = val.pointer("/delta/stop_reason").and_then(Value::as_str) {
+                        finish_reason = reason.to_string();
+                    }
+                    if let Some(out) = val.pointer("/usage/output_tokens").and_then(Value::as_u64) {
+                        usage.output_tokens = out;
+                        usage.total_tokens = usage.input_tokens + usage.output_tokens;
+                        has_usage = true;
+                    }
+                }
+                "error" => {
+                    let msg = val
+                        .pointer("/error/message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Anthropic 流返回错误")
+                        .to_string();
+                    return Err(StepError { status: None, code: "upstream_error".into(), message: msg, emitted_any });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let tool_calls: Vec<StreamToolCall> = blocks
+        .into_values()
+        .filter(|(_, name, _)| !name.is_empty())
+        .map(|(id, name, raw)| StreamToolCall {
+            id,
+            name,
+            arguments: if raw.trim().is_empty() { json!({}) } else { serde_json::from_str(&raw).unwrap_or_else(|_| json!({})) },
+        })
+        .collect();
+
+    for tc in &tool_calls {
+        let _ = emit(tx, &StreamEvent::ToolCall {
+            id: tc.id.clone(),
+            name: tc.name.clone(),
+            arguments: tc.arguments.clone(),
+        }).await;
+    }
+
+    let final_usage = has_usage.then_some(usage);
+    if let Some(u) = &final_usage {
+        let _ = emit(tx, &StreamEvent::Usage { usage: u.clone() }).await;
+    }
+    if finish_reason.is_empty() {
+        finish_reason = if tool_calls.is_empty() { "end_turn".into() } else { "tool_use".into() };
+    }
+    let _ = emit(tx, &StreamEvent::Done {
+        finish_reason,
+        text: full_text,
+        reasoning: (!full_reasoning.is_empty()).then_some(full_reasoning),
+        tool_calls,
+        usage: final_usage,
+    }).await;
+    Ok(())
+}
+
+// ============================================================================
+// 4. Google Gemini Native SSE Streaming
+// ============================================================================
+
+fn build_gemini_contents(messages: &[ChatMessage]) -> Vec<Value> {
+    let mut contents = Vec::new();
+    for msg in messages {
+        match msg.role.as_str() {
+            "user" => {
+                let mut parts = Vec::new();
+                if !msg.content.is_empty() {
+                    parts.push(json!({ "text": msg.content }));
+                }
+                for img in &msg.images {
+                    let (mime, b64) = img.clean_base64();
+                    parts.push(json!({ "inlineData": { "mimeType": mime, "data": b64 } }));
+                }
+                if !parts.is_empty() {
+                    contents.push(json!({ "role": "user", "parts": parts }));
+                }
+            }
+            "assistant" => {
+                let mut parts = Vec::new();
+                if !msg.content.is_empty() {
+                    parts.push(json!({ "text": msg.content }));
+                }
+                for tc in &msg.tool_calls {
+                    parts.push(json!({ "functionCall": { "name": tc.name, "args": tc.arguments } }));
+                }
+                if !parts.is_empty() {
+                    contents.push(json!({ "role": "model", "parts": parts }));
+                }
+            }
+            "tool" => {
+                let response_obj = serde_json::from_str::<Value>(&msg.content)
+                    .ok()
+                    .filter(|v| v.is_object())
+                    .unwrap_or_else(|| json!({ "output": msg.content }));
+                let mut parts = vec![json!({
+                    "functionResponse": {
+                        "name": msg.tool_name.as_deref().unwrap_or("tool"),
+                        "response": response_obj,
+                    }
+                })];
+                for img in &msg.images {
+                    let (mime, b64) = img.clean_base64();
+                    parts.push(json!({ "inlineData": { "mimeType": mime, "data": b64 } }));
+                }
+                contents.push(json!({ "role": "user", "parts": parts }));
+            }
+            _ => {}
+        }
+    }
+    contents
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn stream_gemini(
+    http: &reqwest::Client,
+    provider: &Provider,
+    model: &str,
+    secret: &str,
+    key_index: usize,
+    request: &ChatStreamRequest,
+    tools: &[ToolSpec],
+    quirks: &ProviderQuirks,
+    cancel: &AtomicBool,
+    tx: &mpsc::Sender<Result<Event, Infallible>>,
+) -> Result<(), StepError> {
+    let url = gemini_url(provider.base_for_wire(Wire::Gemini), model, true, provider.full_url);
+    let mut body = json!({
+        "contents": build_gemini_contents(&request.messages),
+    });
+    if !request.system.trim().is_empty() {
+        body["systemInstruction"] = json!({ "parts": [{ "text": request.system }] });
+    }
+    let mut gen_cfg = serde_json::Map::new();
+    if let Some(temp) = request.temperature {
+        gen_cfg.insert("temperature".into(), json!(temp));
+    }
+    if let Some(max_tokens) = request.max_tokens {
+        gen_cfg.insert("maxOutputTokens".into(), json!(max_tokens));
+    }
+    if !gen_cfg.is_empty() {
+        body["generationConfig"] = Value::Object(gen_cfg);
+    }
+    if !tools.is_empty() {
+        body["tools"] = json!([{
+            "functionDeclarations": tools.iter().map(|t| json!({
+                "name": t.name,
+                "description": t.description,
+                "parameters": sanitize_gemini_schema(&t.input_schema),
+            })).collect::<Vec<_>>()
+        }]);
+    }
+    apply_quirks_to_body(&mut body, Wire::Gemini, quirks);
+
+    let mut req = http.post(&url).json(&body);
+    if !secret.is_empty() {
+        req = req.header("x-goog-api-key", secret);
+    }
+    req = attach_custom_headers(req, &provider.headers);
+
+    let mut resp = req.send().await.map_err(|e| StepError::transport(e, false))?;
+    if !resp.status().is_success() {
+        let status = resp.status().as_u16();
+        let text = resp.text().await.unwrap_or_default();
+        let (code, message) = format_http_error(status, &extract_upstream_error_detail(&text));
+        return Err(StepError { status: Some(status), code, message, emitted_any: false });
+    }
+
+    let _ = emit(tx, &StreamEvent::Meta {
+        provider: provider.name.clone(),
+        model: model.to_string(),
+        wire: Wire::Gemini,
+        key_index,
+    }).await;
+
+    let mut parser = SseLineParser::default();
+    let mut full_text = String::new();
+    let mut full_reasoning = String::new();
+    let mut tool_calls = Vec::new();
+    let mut usage: Option<StreamUsage> = None;
+    let mut emitted_any = false;
+
+    while let Some(chunk) = resp.chunk().await.map_err(|e| StepError::transport(e, emitted_any))? {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(StepError { status: None, code: "cancelled".into(), message: "已停止生成。".into(), emitted_any });
+        }
+        for (_event, data) in parser.push(&chunk) {
+            let trimmed = data.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+                continue;
+            };
+            if let Some(meta) = val.get("usageMetadata") {
+                let input = meta.get("promptTokenCount").and_then(Value::as_u64).unwrap_or(0);
+                let output = meta.get("candidatesTokenCount").and_then(Value::as_u64).unwrap_or(0);
+                let total = meta.get("totalTokenCount").and_then(Value::as_u64).unwrap_or(input + output);
+                let cached = meta.get("cachedContentTokenCount").and_then(Value::as_u64);
+                let u = StreamUsage { input_tokens: input, output_tokens: output, total_tokens: total, cache_read_tokens: cached, cache_write_tokens: None };
+                usage = Some(u.clone());
+                let _ = emit(tx, &StreamEvent::Usage { usage: u }).await;
+            }
+            if let Some(parts) = val.pointer("/candidates/0/content/parts").and_then(Value::as_array) {
+                for part in parts {
+                    if let Some(text) = part.get("text").and_then(Value::as_str) {
+                        if !text.is_empty() {
+                            emitted_any = true;
+                            if part.get("thought").and_then(Value::as_bool) == Some(true) {
+                                full_reasoning.push_str(text);
+                                let _ = emit(tx, &StreamEvent::Reasoning { text: text.to_string() }).await;
+                            } else {
+                                full_text.push_str(text);
+                                let _ = emit(tx, &StreamEvent::Delta { text: text.to_string() }).await;
+                            }
+                        }
+                    }
+                    if let Some(fc) = part.get("functionCall") {
+                        if let Some(name) = fc.get("name").and_then(Value::as_str) {
+                            emitted_any = true;
+                            let id = format!("gem_{}", tool_calls.len() + 1);
+                            let arguments = fc.get("args").cloned().unwrap_or_else(|| json!({}));
+                            let tc = StreamToolCall { id: id.clone(), name: name.to_string(), arguments: arguments.clone() };
+                            let _ = emit(tx, &StreamEvent::ToolCall { id, name: name.to_string(), arguments }).await;
+                            tool_calls.push(tc);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let finish_reason = if tool_calls.is_empty() { "stop".into() } else { "tool_calls".into() };
+    let _ = emit(tx, &StreamEvent::Done {
+        finish_reason,
+        text: full_text,
+        reasoning: (!full_reasoning.is_empty()).then_some(full_reasoning),
+        tool_calls,
+        usage,
+    }).await;
+    Ok(())
+}
+
+/// Strips JSON Schema keywords rejected by Gemini function declarations (`additionalProperties`, `$schema`).
+fn sanitize_gemini_schema(schema: &Value) -> Value {
+    match schema {
+        Value::Object(map) => {
+            let mut next = serde_json::Map::new();
+            for (k, v) in map {
+                if matches!(k.as_str(), "additionalProperties" | "$schema" | "default" | "examples") {
+                    continue;
+                }
+                next.insert(k.clone(), sanitize_gemini_schema(v));
+            }
+            Value::Object(next)
+        }
+        Value::Array(arr) => Value::Array(arr.iter().map(sanitize_gemini_schema).collect()),
+        other => other.clone(),
+    }
+}
+
+// ============================================================================
+// Incremental UTF-8 SSE Parser
+// ============================================================================
+
+#[derive(Default)]
+struct SseLineParser {
+    bytes: Vec<u8>,
+    event_name: String,
+    data_lines: Vec<String>,
+}
+
+impl SseLineParser {
+    fn push(&mut self, chunk: &[u8]) -> Vec<(String, String)> {
+        self.bytes.extend_from_slice(chunk);
+        let mut events = Vec::new();
+        while let Some(pos) = self.bytes.iter().position(|&b| b == b'\n') {
+            let mut line_bytes: Vec<u8> = self.bytes.drain(..=pos).collect();
+            if line_bytes.ends_with(b"\n") {
+                line_bytes.pop();
+            }
+            if line_bytes.ends_with(b"\r") {
+                line_bytes.pop();
+            }
+            let line = String::from_utf8_lossy(&line_bytes);
+            if line.is_empty() {
+                if !self.data_lines.is_empty() {
+                    let ev = std::mem::take(&mut self.event_name);
+                    let data = self.data_lines.join("\n");
+                    self.data_lines.clear();
+                    events.push((ev, data));
+                } else {
+                    self.event_name.clear();
+                }
+            } else if let Some(rest) = line.strip_prefix("event:") {
+                self.event_name = rest.trim().to_string();
+            } else if let Some(rest) = line.strip_prefix("data:") {
+                let value = rest.strip_prefix(' ').unwrap_or(rest);
+                self.data_lines.push(value.to_string());
+            }
+        }
+        events
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{routing::post, Router};
+    use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn sse_parser_handles_fragmented_utf8_and_multiline_events() {
+        let mut parser = SseLineParser::default();
+        let raw = "event: delta\ndata: {\"text\":\"你好\"}\n\ndata: {\"text\":\"世界\"}\n\n".as_bytes();
+        let mut out = Vec::new();
+        for chunk in raw.chunks(5) {
+            out.extend(parser.push(chunk));
+        }
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].0, "delta");
+        assert!(out[0].1.contains("你好"));
+        assert!(out[1].1.contains("世界"));
+    }
+
+    #[tokio::test]
+    async fn openai_chat_stream_assembles_reasoning_text_tool_calls_and_fails_over_keys() {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let seen = attempts.clone();
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move |headers: axum::http::HeaderMap| {
+                let seen = seen.clone();
+                async move {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                    let auth = headers
+                        .get(axum::http::header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    if auth == "Bearer bad-key" {
+                        return (
+                            axum::http::StatusCode::UNAUTHORIZED,
+                            [(axum::http::header::CONTENT_TYPE, "application/json")],
+                            r#"{"error":{"message":"invalid key"}}"#.to_string(),
+                        );
+                    }
+                    let sse = concat!(
+                        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"先检查选中图层。\"},\"finish_reason\":null}]}\n\n",
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"我先读取\"},\"finish_reason\":null}]}\n\n",
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"当前选择。\"},\"finish_reason\":null}]}\n\n",
+                        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"get_selection\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+                        "data: {\"usage\":{\"prompt_tokens\":120,\"completion_tokens\":35,\"total_tokens\":155}}\n\n",
+                        "data: [DONE]\n\n"
+                    );
+                    (
+                        axum::http::StatusCode::OK,
+                        [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                        sse.to_string(),
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let provider = Provider {
+            id: "multi".into(),
+            name: "MultiKey".into(),
+            kind: ProviderKind::Api,
+            base_url: format!("http://{addr}/v1"),
+            secret: "bad-key".into(),
+            secrets: vec!["bad-key".into(), "good-key".into()],
+            model: "deepseek-v4-pro".into(),
+            wire: Wire::OpenaiChat,
+            ..Provider::default()
+        };
+        let req = ChatStreamRequest {
+            session_id: "s1".into(),
+            provider_id: None,
+            model: None,
+            system: "design helper".into(),
+            messages: vec![ChatMessage {
+                role: "user".into(),
+                content: "看看选中了什么".into(),
+                reasoning: None,
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: None,
+                tool_name: None,
+            }],
+            tools: vec![ToolSpec {
+                name: "get_selection".into(),
+                description: "Read current selection".into(),
+                input_schema: json!({ "type": "object", "properties": {} }),
+            }],
+            temperature: Some(0.3),
+            max_tokens: Some(512),
+            thinking: Some(true),
+        };
+
+        let core = crate::AgentCore::from_providers(crate::providers::ProviderSet {
+            items: vec![provider],
+            active: "multi".into(),
+        });
+        let agent_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let agent_addr = agent_listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(agent_listener, core.router()).await.unwrap() });
+
+        let resp = reqwest::Client::new()
+            .post(format!("http://{agent_addr}/v1/chat/stream"))
+            .json(&json!({
+                "sessionId": req.session_id,
+                "system": req.system,
+                "messages": req.messages,
+                "tools": req.tools,
+                "temperature": req.temperature,
+                "maxTokens": req.max_tokens,
+                "thinking": req.thinking,
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert!(resp.status().is_success());
+        let joined = resp.text().await.unwrap();
+        assert_eq!(attempts.load(Ordering::SeqCst), 2, "must failover from bad-key to good-key");
+        assert!(joined.contains("先检查选中图层"), "{joined}");
+        assert!(joined.contains("我先读取"), "{joined}");
+        assert!(joined.contains("get_selection"), "{joined}");
+        assert!(joined.contains("155"), "{joined}");
+        assert!(joined.contains("\"key_index\":1"), "{joined}");
+        assert!(joined.contains("\"type\":\"done\""), "{joined}");
+    }
+
+    #[tokio::test]
+    async fn anthropic_stream_parses_thinking_text_and_tool_use() {
+        let app = Router::new().route(
+            "/v1/messages",
+            post(|| async {
+                let sse = concat!(
+                    "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":88}}}\n\n",
+                    "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n",
+                    "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"分析排版\"}}\n\n",
+                    "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+                    "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"马上调整按钮圆角。\"}}\n\n",
+                    "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"design_batch_apply\",\"input\":{}}}\n\n",
+                    "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"params\\\":{}}\"}}\n\n",
+                    "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":42}}\n\n"
+                );
+                (
+                    axum::http::StatusCode::OK,
+                    [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                    sse.to_string(),
+                )
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let provider = Provider {
+            id: "ant".into(),
+            name: "Anthropic".into(),
+            kind: ProviderKind::TokenPlan,
+            base_url: format!("http://{addr}"),
+            secret: "sk-ant".into(),
+            model: "claude-sonnet-4-5".into(),
+            wire: Wire::Anthropic,
+            ..Provider::default()
+        };
+        let req = ChatStreamRequest {
+            session_id: "s-ant".into(),
+            provider_id: None,
+            model: None,
+            system: "sys".into(),
+            messages: vec![ChatMessage {
+                role: "user".into(),
+                content: "把圆角改大".into(),
+                reasoning: None,
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: None,
+                tool_name: None,
+            }],
+            tools: vec![ToolSpec {
+                name: "design_batch_apply".into(),
+                description: "Apply batch".into(),
+                input_schema: json!({ "type": "object", "properties": {} }),
+            }],
+            temperature: None,
+            max_tokens: Some(1024),
+            thinking: None,
+        };
+        let core = crate::AgentCore::from_providers(crate::providers::ProviderSet {
+            items: vec![provider],
+            active: "ant".into(),
+        });
+        let agent_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let agent_addr = agent_listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(agent_listener, core.router()).await.unwrap() });
+
+        let resp = reqwest::Client::new()
+            .post(format!("http://{agent_addr}/v1/chat/stream"))
+            .json(&json!({
+                "sessionId": req.session_id,
+                "system": req.system,
+                "messages": req.messages,
+                "tools": req.tools,
+                "maxTokens": req.max_tokens,
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert!(resp.status().is_success());
+        let joined = resp.text().await.unwrap();
+        assert!(joined.contains("分析排版"), "{joined}");
+        assert!(joined.contains("马上调整按钮圆角"), "{joined}");
+        assert!(joined.contains("design_batch_apply"), "{joined}");
+        assert!(joined.contains("130"), "{joined}");
+    }
+
+    #[tokio::test]
+    async fn openai_responses_and_gemini_streams_work_end_to_end() {
+        let app = Router::new()
+            .route(
+                "/v1/responses",
+                post(|| async {
+                    let sse = concat!(
+                        "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Responses OK\"}\n\n",
+                        "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":10,\"output_tokens\":5,\"total_tokens\":15}}}\n\n"
+                    );
+                    (axum::http::StatusCode::OK, [(axum::http::header::CONTENT_TYPE, "text/event-stream")], sse.to_string())
+                }),
+            )
+            .route(
+                "/v1beta/models/{model_action}",
+                post(|| async {
+                    let sse = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Gemini OK\"}]}}],\"usageMetadata\":{\"promptTokenCount\":9,\"candidatesTokenCount\":4,\"totalTokenCount\":13}}\n\n";
+                    (axum::http::StatusCode::OK, [(axum::http::header::CONTENT_TYPE, "text/event-stream")], sse.to_string())
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let base_req = ChatStreamRequest {
+            session_id: "s-proto".into(),
+            provider_id: None,
+            model: None,
+            system: "sys".into(),
+            messages: vec![ChatMessage {
+                role: "user".into(),
+                content: "hello".into(),
+                reasoning: None,
+                images: vec![],
+                tool_calls: vec![],
+                tool_call_id: None,
+                tool_name: None,
+            }],
+            tools: vec![],
+            temperature: None,
+            max_tokens: None,
+            thinking: None,
+        };
+
+        let resp_provider = Provider {
+            id: "oai".into(),
+            name: "OpenAI".into(),
+            kind: ProviderKind::Api,
+            base_url: format!("http://{addr}/v1"),
+            secret: "sk-1".into(),
+            model: "gpt-5".into(),
+            wire: Wire::OpenaiResponses,
+            ..Provider::default()
+        };
+        let (tx, mut rx) = mpsc::channel(16);
+        run_stream_step(reqwest::Client::new(), resp_provider, base_req.clone(), Arc::new(AtomicBool::new(false)), std::path::PathBuf::new(), tx).await;
+        let mut out1 = String::new();
+        while let Some(Ok(ev)) = rx.recv().await { out1.push_str(&format!("{ev:?}")); }
+        assert!(out1.contains("Responses OK"), "{out1}");
+
+        let gem_provider = Provider {
+            id: "gem".into(),
+            name: "Gemini".into(),
+            kind: ProviderKind::Api,
+            base_url: format!("http://{addr}/v1beta"),
+            secret: "gem-key".into(),
+            model: "gemini-2.5-pro".into(),
+            wire: Wire::Gemini,
+            ..Provider::default()
+        };
+        let (tx2, mut rx2) = mpsc::channel(16);
+        run_stream_step(reqwest::Client::new(), gem_provider, base_req, Arc::new(AtomicBool::new(false)), std::path::PathBuf::new(), tx2).await;
+        let mut out2 = String::new();
+        while let Some(Ok(ev)) = rx2.recv().await { out2.push_str(&format!("{ev:?}")); }
+        assert!(out2.contains("Gemini OK"), "{out2}");
+    }
+}

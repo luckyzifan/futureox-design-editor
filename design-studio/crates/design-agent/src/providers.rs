@@ -1,40 +1,160 @@
-//! Multiple model endpoints. API keys and token-plan tokens use the same
-//! outbound HTTP client with different `kind` values. CC Switch
-//! (https://github.com/farion1231/cc-switch) is read from `~/.cc-switch/cc-switch.db`
-//! and its local router, default `http://127.0.0.1:15721`.
+//! Multiple model endpoints, multi-protocol URL resolution, multi-key pools,
+//! upstream model listing, and parallel protocol auto-probing.
+//!
+//! Protocol URL rules, model list parsing, and multi-key failover semantics are
+//! adapted from Cookieboty/nomi-ai (MIT License, Copyright (c) 2026 Cookieboty
+//! and contributors). CC Switch (https://github.com/farion1231/cc-switch) is
+//! read from `~/.cc-switch/cc-switch.db`.
+
+use std::collections::{BTreeSet, HashMap};
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+use crate::presets::{find_preset, ProviderQuirks};
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderKind {
+    #[default]
     Api,
     TokenPlan,
     CcSwitch,
     Local,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum Wire {
+    #[default]
     OpenaiChat,
+    OpenaiResponses,
     Anthropic,
+    Gemini,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+impl Wire {
+    pub fn key(self) -> &'static str {
+        match self {
+            Wire::OpenaiChat => "chat",
+            Wire::OpenaiResponses => "responses",
+            Wire::Anthropic => "messages",
+            Wire::Gemini => "gemini",
+        }
+    }
+
+    pub fn from_wire_str(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "openai_chat" | "openai-chat" | "chat" => Some(Wire::OpenaiChat),
+            "openai_responses" | "openai-responses" | "responses" => Some(Wire::OpenaiResponses),
+            "anthropic" | "messages" => Some(Wire::Anthropic),
+            "gemini" | "google" => Some(Wire::Gemini),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Provider {
     pub id: String,
     pub name: String,
+    #[serde(default)]
     pub kind: ProviderKind,
+    #[serde(default)]
     pub base_url: String,
     #[serde(default)]
     pub secret: String,
+    /// Optional multi-key failover pool (sequential fallback on 401/402/403/429 before first byte).
+    #[serde(default)]
+    pub secrets: Vec<String>,
+    #[serde(default)]
     pub model: String,
+    #[serde(default)]
     pub wire: Wire,
     /// `app_type:provider_id` inside a CC Switch database. Empty for API and token-plan rows saved here.
     #[serde(default)]
     pub profile_id: String,
+    /// Optional preset id (e.g. `deepseek`, `zhipu-coding`, `qwen-coding`).
+    #[serde(default)]
+    pub preset_id: String,
+    /// When true, `base_url` is sent verbatim without appending protocol path suffixes.
+    #[serde(default)]
+    pub full_url: bool,
+    /// Optional multi-protocol endpoint map (`chat` / `responses` / `messages` / `gemini`).
+    #[serde(default)]
+    pub urls: HashMap<String, String>,
+    /// Optional provider quirks (`maxTools`, `dropParams`, `reasoningPassback`, `extraBody`).
+    #[serde(default)]
+    pub quirks: Option<ProviderQuirks>,
+    /// Cached or configured model IDs for quick switching in the composer model picker.
+    #[serde(default)]
+    pub models: Vec<String>,
+    /// Whether this entry uses a Coding Plan subscription key.
+    #[serde(default)]
+    pub coding_plan: bool,
+    /// Optional custom HTTP headers.
+    #[serde(default)]
+    pub headers: HashMap<String, String>,
+}
+
+impl Provider {
+    /// Returns all non-empty API keys in priority order. If no key is set (e.g. Ollama / LM Studio),
+    /// returns a single empty string so keyless requests still execute once.
+    pub fn effective_secrets(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for key in &self.secrets {
+            let trimmed = key.trim();
+            if !trimmed.is_empty() && !out.iter().any(|existing: &String| existing == trimmed) {
+                out.push(trimmed.to_string());
+            }
+        }
+        let primary = self.secret.trim();
+        if !primary.is_empty() && !out.iter().any(|existing| existing == primary) {
+            out.insert(0, primary.to_string());
+        }
+        if out.is_empty() {
+            out.push(String::new());
+        }
+        out
+    }
+
+    pub fn has_any_secret(&self) -> bool {
+        !self.secret.trim().is_empty() || self.secrets.iter().any(|k| !k.trim().is_empty())
+    }
+
+    pub fn secret_count(&self) -> usize {
+        if !self.has_any_secret() {
+            0
+        } else {
+            self.effective_secrets().len()
+        }
+    }
+
+    /// Resolves quirks explicitly stored on the provider, falling back to preset metadata if linked.
+    pub fn effective_quirks(&self) -> ProviderQuirks {
+        if let Some(quirks) = &self.quirks {
+            return quirks.clone();
+        }
+        if !self.preset_id.is_empty() {
+            if let Some(preset) = find_preset(&self.preset_id) {
+                if let Some(quirks) = preset.quirks {
+                    return quirks;
+                }
+            }
+        }
+        ProviderQuirks::default()
+    }
+
+    /// Resolves base URL for the active wire protocol, honoring multi-protocol `urls` overrides.
+    pub fn base_for_wire(&self, wire: Wire) -> &str {
+        if !self.full_url {
+            if let Some(specific) = self.urls.get(wire.key()).map(String::as_str).filter(|u| !u.trim().is_empty()) {
+                return specific;
+            }
+        }
+        &self.base_url
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -46,6 +166,14 @@ pub struct ProviderView {
     pub base_url: String,
     pub active: bool,
     pub has_secret: bool,
+    pub wire: Wire,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub preset_id: String,
+    pub coding_plan: bool,
+    pub full_url: bool,
+    pub key_count: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -63,7 +191,7 @@ pub(crate) fn local_provider() -> Provider {
         secret: String::new(),
         model: "本机规则".into(),
         wire: Wire::OpenaiChat,
-        profile_id: String::new(),
+        ..Provider::default()
     }
 }
 
@@ -120,14 +248,18 @@ impl ProviderSet {
             secret: std::env::var("CCSWITCH_PROXY_TOKEN").unwrap_or_default(),
             model: std::env::var("CCSWITCH_MODEL").unwrap_or_else(|_| "gpt-5.4".into()),
             wire: Wire::OpenaiChat,
-            profile_id: String::new(),
+            ..Provider::default()
         });
         let active = startup_active(&items).to_string();
-        Self { items, active: active.into() }
+        Self { items, active }
     }
 
     pub fn active(&self) -> Option<&Provider> {
         self.items.iter().find(|item| item.id == self.active)
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Provider> {
+        self.items.iter().find(|item| item.id == id)
     }
 
     pub fn views(&self) -> Vec<ProviderView> {
@@ -140,21 +272,46 @@ impl ProviderSet {
                 model: item.model.clone(),
                 base_url: item.base_url.clone(),
                 active: item.id == self.active,
-                has_secret: !item.secret.is_empty(),
+                has_secret: item.has_any_secret(),
+                wire: item.wire,
+                preset_id: item.preset_id.clone(),
+                coding_plan: item.coding_plan,
+                full_url: item.full_url,
+                key_count: item.secret_count(),
+                models: item.models.clone(),
             })
             .collect()
     }
 
     pub fn upsert(&mut self, mut provider: Provider) -> Result<(), String> {
+        // Hydrate preset defaults (urls, quirks, coding_plan) when preset_id is supplied
+        if !provider.preset_id.is_empty() {
+            if let Some(preset) = find_preset(&provider.preset_id) {
+                if provider.urls.is_empty() && !preset.urls.is_empty() {
+                    provider.urls = preset.urls;
+                }
+                if provider.quirks.is_none() {
+                    provider.quirks = preset.quirks;
+                }
+                if preset.coding_plan {
+                    provider.coding_plan = true;
+                }
+            }
+        }
         validate(&provider)?;
         if provider.kind == ProviderKind::Local {
             provider.secret.clear();
+            provider.secrets.clear();
             provider.base_url.clear();
         }
         let id = provider.id.clone();
         if let Some(existing) = self.items.iter_mut().find(|item| item.id == id) {
-            if provider.secret.is_empty() {
+            if provider.secret.is_empty() && provider.secrets.is_empty() {
                 provider.secret = existing.secret.clone();
+                provider.secrets = existing.secrets.clone();
+            }
+            if provider.models.is_empty() && !existing.models.is_empty() {
+                provider.models = existing.models.clone();
             }
             *existing = provider;
         } else {
@@ -219,7 +376,7 @@ fn env_provider(id: &str, name: &str, kind: ProviderKind, url_key: &str, secret_
         secret,
         model: std::env::var(model_key).unwrap_or_else(|_| default_model.into()),
         wire: Wire::OpenaiChat,
-        profile_id: String::new(),
+        ..Provider::default()
     })
 }
 
@@ -234,29 +391,482 @@ pub fn validate(provider: &Provider) -> Result<(), String> {
     if provider.name.trim().is_empty() || provider.name.chars().count() > 80 {
         return Err("provider name must be 1–80 characters".into());
     }
-    if provider.model.trim().is_empty() || provider.model.len() > 120 {
-        return Err("model name must be 1–120 characters".into());
+    if provider.model.trim().is_empty() || provider.model.len() > 160 {
+        return Err("model name must be 1–160 characters".into());
     }
     if provider.secret.len() > 512 || provider.secret.chars().any(|ch| ch.is_control()) {
         return Err("secret must be a single line of at most 512 characters".into());
     }
+    if provider.secrets.len() > 16 {
+        return Err("at most 16 fallback keys are supported".into());
+    }
+    for key in &provider.secrets {
+        if key.len() > 512 || key.chars().any(|ch| ch.is_control()) {
+            return Err("each fallback secret must be a single line of at most 512 characters".into());
+        }
+    }
     if provider.kind != ProviderKind::Local {
         let url = &provider.base_url;
-        if !(url.starts_with("http://") || url.starts_with("https://")) || url.len() > 300 || url.chars().any(|ch| ch.is_control()) {
+        if !(url.starts_with("http://") || url.starts_with("https://")) || url.len() > 360 || url.chars().any(|ch| ch.is_control()) {
             return Err("base URL must be an http(s) URL".into());
         }
     }
     Ok(())
 }
 
+/// OpenAI Chat Completions endpoint resolution.
+/// Preserves versioned paths like `/api/paas/v4`, `/api/v3`, `/compatible-mode/v1`, `/v1`.
 pub fn chat_url(base: &str) -> String {
-    let base = base.trim_end_matches('/');
-    if base.ends_with("/v1") { format!("{base}/chat/completions") } else { format!("{base}/v1/chat/completions") }
+    chat_url_opts(base, false)
+}
+
+pub fn chat_url_opts(base: &str, full_url: bool) -> String {
+    let base = base.trim().trim_end_matches('/');
+    if full_url || base.ends_with("/chat/completions") {
+        return base.to_string();
+    }
+    if has_version_or_api_suffix(base) {
+        format!("{base}/chat/completions")
+    } else {
+        format!("{base}/v1/chat/completions")
+    }
+}
+
+pub fn responses_url(base: &str, full_url: bool) -> String {
+    let base = base.trim().trim_end_matches('/');
+    if full_url || base.ends_with("/responses") {
+        return base.to_string();
+    }
+    if has_version_or_api_suffix(base) {
+        format!("{base}/responses")
+    } else {
+        format!("{base}/v1/responses")
+    }
 }
 
 pub fn anthropic_url(base: &str) -> String {
-    let base = base.trim_end_matches('/');
-    if base.ends_with("/v1") { format!("{base}/messages") } else { format!("{base}/v1/messages") }
+    anthropic_url_opts(base, false)
+}
+
+pub fn anthropic_url_opts(base: &str, full_url: bool) -> String {
+    let base = base.trim().trim_end_matches('/');
+    if full_url || base.ends_with("/messages") {
+        return base.to_string();
+    }
+    if base.ends_with("/v1") {
+        format!("{base}/messages")
+    } else {
+        format!("{base}/v1/messages")
+    }
+}
+
+pub fn gemini_url(base: &str, model: &str, stream: bool, full_url: bool) -> String {
+    let base = base.trim().trim_end_matches('/');
+    if full_url {
+        return base.to_string();
+    }
+    let clean_model = model.trim().trim_start_matches("models/");
+    let root = if base.ends_with("/v1beta") || base.ends_with("/v1") {
+        base.to_string()
+    } else if base.ends_with("/v1beta/openai") {
+        base.trim_end_matches("/openai").to_string()
+    } else {
+        format!("{base}/v1beta")
+    };
+    if stream {
+        format!("{root}/models/{clean_model}:streamGenerateContent?alt=sse")
+    } else {
+        format!("{root}/models/{clean_model}:generateContent")
+    }
+}
+
+pub fn models_url(wire: Wire, base: &str, full_url: bool) -> String {
+    let mut base = base.trim().trim_end_matches('/').to_string();
+    if full_url {
+        for suffix in ["/chat/completions", "/responses", "/messages"] {
+            if base.to_ascii_lowercase().ends_with(suffix) {
+                base.truncate(base.len() - suffix.len());
+                break;
+            }
+        }
+    }
+    match wire {
+        Wire::Anthropic => {
+            if base.ends_with("/v1") {
+                format!("{base}/models")
+            } else {
+                format!("{base}/v1/models")
+            }
+        }
+        Wire::Gemini => {
+            let root = if base.ends_with("/v1beta") || base.ends_with("/v1") {
+                base
+            } else if base.ends_with("/v1beta/openai") {
+                base.trim_end_matches("/openai").to_string()
+            } else {
+                format!("{base}/v1beta")
+            };
+            format!("{root}/models")
+        }
+        Wire::OpenaiChat | Wire::OpenaiResponses => {
+            if has_version_or_api_suffix(&base) {
+                format!("{base}/models")
+            } else {
+                format!("{base}/v1/models")
+            }
+        }
+    }
+}
+
+fn has_version_or_api_suffix(base: &str) -> bool {
+    let lower = base.to_ascii_lowercase();
+    if lower.ends_with("/openai") {
+        return true;
+    }
+    if let Some(last) = lower.rsplit('/').next() {
+        if last.starts_with('v') && last.len() >= 2 && last[1..].chars().next().is_some_and(|c| c.is_ascii_digit()) {
+            return true;
+        }
+    }
+    false
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FetchedModel {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owned_by: Option<String>,
+}
+
+/// Parses model lists across OpenAI, Anthropic, Ollama, Gemini, and bare array responses.
+pub fn parse_model_list(json: &Value) -> Vec<FetchedModel> {
+    let items: &[Value] = if let Some(arr) = json.as_array() {
+        arr
+    } else if let Some(arr) = json.get("data").and_then(Value::as_array) {
+        arr
+    } else if let Some(arr) = json.get("models").and_then(Value::as_array) {
+        arr
+    } else {
+        return Vec::new();
+    };
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for item in items {
+        let raw_id = if let Some(s) = item.as_str() {
+            s.trim().to_string()
+        } else {
+            ["id", "model", "name"]
+                .iter()
+                .find_map(|key| item.get(*key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()))
+                .unwrap_or("")
+                .to_string()
+        };
+        if raw_id.is_empty() {
+            continue;
+        }
+        let id = raw_id.strip_prefix("models/").unwrap_or(&raw_id).to_string();
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let name = item
+            .get("display_name")
+            .or_else(|| item.get("displayName"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let owned_by = item
+            .get("owned_by")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        out.push(FetchedModel { id, name, owned_by });
+    }
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    out
+}
+
+pub async fn fetch_upstream_models(
+    http: &reqwest::Client,
+    wire: Wire,
+    base_url: &str,
+    secret: &str,
+    full_url: bool,
+) -> Result<Vec<FetchedModel>, String> {
+    if !(base_url.starts_with("http://") || base_url.starts_with("https://")) {
+        return Err("base URL must be an http(s) URL".into());
+    }
+    let url = models_url(wire, base_url, full_url);
+    let mut req = http.get(&url).header("accept", "application/json");
+    if !secret.trim().is_empty() {
+        match wire {
+            Wire::Anthropic => {
+                req = req.header("x-api-key", secret.trim()).header("anthropic-version", "2023-06-01");
+            }
+            Wire::Gemini => {
+                req = req.header("x-goog-api-key", secret.trim());
+            }
+            Wire::OpenaiChat | Wire::OpenaiResponses => {
+                req = req.bearer_auth(secret.trim());
+            }
+        }
+    } else if wire == Wire::Anthropic {
+        req = req.header("anthropic-version", "2023-06-01");
+    }
+    let resp = req
+        .timeout(std::time::Duration::from_secs(12))
+        .send()
+        .await
+        .map_err(|e| format!("拉取模型列表失败：{e}"))?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(format!("模型列表接口返回 HTTP {}", status.as_u16()));
+    }
+    let body: Value = resp.json().await.map_err(|_| "模型列表响应不是合法 JSON".to_string())?;
+    Ok(parse_model_list(&body))
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeRequest {
+    #[serde(default)]
+    pub provider_id: Option<String>,
+    #[serde(default)]
+    pub preset_id: Option<String>,
+    #[serde(default)]
+    pub base_url: Option<String>,
+    #[serde(default)]
+    pub secret: Option<String>,
+    #[serde(default)]
+    pub wire: Option<Wire>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub full_url: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WireProbeResult {
+    pub wire: Wire,
+    pub url: String,
+    pub reachable: bool,
+    pub authenticated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    pub latency_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeResponse {
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recommended_wire: Option<Wire>,
+    pub detected_urls: HashMap<String, String>,
+    pub results: Vec<WireProbeResult>,
+    pub models: Vec<FetchedModel>,
+    pub detail: String,
+}
+
+/// Probes candidate protocol routes in parallel (inspired by nomi-ai `gateway/probe/detect.go`)
+/// and fetches upstream `/models` when available.
+pub async fn probe_endpoint(http: &reqwest::Client, req: &ProbeRequest, fallback_provider: Option<&Provider>) -> ProbeResponse {
+    let base = req
+        .base_url
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| fallback_provider.map(|p| p.base_url.as_str()))
+        .unwrap_or("")
+        .trim();
+    let secret = req
+        .secret
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| fallback_provider.map(|p| p.secret.as_str()))
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let preset = req
+        .preset_id
+        .as_deref()
+        .or_else(|| fallback_provider.map(|p| p.preset_id.as_str()))
+        .and_then(|id| if id.is_empty() { None } else { find_preset(id) });
+
+    if !(base.starts_with("http://") || base.starts_with("https://")) {
+        return ProbeResponse {
+            ok: false,
+            recommended_wire: None,
+            detected_urls: HashMap::new(),
+            results: vec![],
+            models: vec![],
+            detail: "请填写 http:// 或 https:// 接口地址".into(),
+        };
+    }
+
+    let mut candidates: Vec<(Wire, String)> = Vec::new();
+    let mut add_candidate = |wire: Wire, base_candidate: String| {
+        if !base_candidate.trim().is_empty() && !candidates.iter().any(|(w, _)| *w == wire) {
+            candidates.push((wire, base_candidate));
+        }
+    };
+    if let Some(w) = req.wire {
+        add_candidate(w, base.to_string());
+    }
+    if let Some(p) = &preset {
+        for (k, v) in &p.urls {
+            if let Some(w) = Wire::from_wire_str(k) {
+                add_candidate(w, v.clone());
+            }
+        }
+    }
+    if !req.full_url {
+        add_candidate(Wire::OpenaiChat, base.to_string());
+        add_candidate(Wire::OpenaiResponses, base.to_string());
+        add_candidate(Wire::Anthropic, base.to_string());
+        if base.contains("generativelanguage.googleapis.com") || req.wire == Some(Wire::Gemini) {
+            add_candidate(Wire::Gemini, base.to_string());
+        }
+    }
+
+    let test_model = req
+        .model
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| fallback_provider.map(|p| p.model.as_str()).filter(|s| !s.is_empty()))
+        .or_else(|| preset.as_ref().map(|p| p.default_model.as_str()).filter(|s| !s.is_empty()))
+        .unwrap_or("probe-check")
+        .to_string();
+
+    let mut set = tokio::task::JoinSet::new();
+    for (idx, (wire, candidate_base)) in candidates.into_iter().enumerate() {
+        let http = http.clone();
+        let secret = secret.clone();
+        let test_model = test_model.clone();
+        let full_url = req.full_url;
+        set.spawn(async move {
+            let result = probe_one_wire(&http, wire, &candidate_base, &secret, &test_model, full_url).await;
+            (idx, candidate_base, result)
+        });
+    }
+
+    let mut collected = Vec::new();
+    while let Some(joined) = set.join_next().await {
+        if let Ok(item) = joined {
+            collected.push(item);
+        }
+    }
+    collected.sort_by_key(|(idx, _, _)| *idx);
+
+    let mut results = Vec::new();
+    let mut detected_urls = HashMap::new();
+    let mut recommended_wire: Option<Wire> = None;
+
+    for (_, candidate_base, result) in collected {
+        if result.reachable {
+            detected_urls.entry(result.wire.key().to_string()).or_insert(candidate_base);
+            if recommended_wire.is_none() || (result.authenticated && !results.iter().any(|r: &WireProbeResult| r.authenticated)) {
+                recommended_wire = Some(result.wire);
+            }
+        }
+        results.push(result);
+    }
+
+    let fetch_wire = recommended_wire.or(req.wire).unwrap_or(Wire::OpenaiChat);
+    let fetch_base = detected_urls.get(fetch_wire.key()).map(String::as_str).unwrap_or(base);
+    let models = fetch_upstream_models(http, fetch_wire, fetch_base, &secret, req.full_url)
+        .await
+        .unwrap_or_default();
+
+    let any_auth = results.iter().any(|r| r.authenticated);
+    let any_reach = results.iter().any(|r| r.reachable);
+    let ok = any_auth || !models.is_empty() || (secret.is_empty() && any_reach);
+    let detail = if any_auth {
+        format!(
+            "探测成功：已识别 {} 条可用协议，拉取到 {} 个模型。",
+            detected_urls.len(),
+            models.len()
+        )
+    } else if any_reach && !secret.is_empty() {
+        "端点可达，但鉴权被拒绝（请检查 API Key 或套餐额度）。".into()
+    } else if any_reach {
+        format!("端点可达（未填写密钥），已识别 {} 条协议。", detected_urls.len())
+    } else {
+        "未探测到可用协议，请检查地址与网络连接。".into()
+    };
+
+    ProbeResponse { ok, recommended_wire, detected_urls, results, models, detail }
+}
+
+async fn probe_one_wire(
+    http: &reqwest::Client,
+    wire: Wire,
+    base: &str,
+    secret: &str,
+    model: &str,
+    full_url: bool,
+) -> WireProbeResult {
+    let started = Instant::now();
+    let url = match wire {
+        Wire::OpenaiChat => chat_url_opts(base, full_url),
+        Wire::OpenaiResponses => responses_url(base, full_url),
+        Wire::Anthropic => anthropic_url_opts(base, full_url),
+        Wire::Gemini => gemini_url(base, model, false, full_url),
+    };
+    let payload = match wire {
+        Wire::OpenaiChat => json!({ "model": model, "messages": [{ "role": "user", "content": "hi" }], "max_tokens": 1 }),
+        Wire::OpenaiResponses => json!({ "model": model, "input": "hi", "max_output_tokens": 1 }),
+        Wire::Anthropic => json!({ "model": model, "max_tokens": 1, "messages": [{ "role": "user", "content": "hi" }] }),
+        Wire::Gemini => json!({ "contents": [{ "role": "user", "parts": [{ "text": "hi" }] }], "generationConfig": { "maxOutputTokens": 1 } }),
+    };
+    let mut req = http.post(&url).json(&payload).timeout(std::time::Duration::from_secs(6));
+    if !secret.is_empty() {
+        match wire {
+            Wire::Anthropic => {
+                req = req.header("x-api-key", secret).header("anthropic-version", "2023-06-01");
+            }
+            Wire::Gemini => {
+                req = req.header("x-goog-api-key", secret);
+            }
+            Wire::OpenaiChat | Wire::OpenaiResponses => {
+                req = req.bearer_auth(secret);
+            }
+        }
+    } else if wire == Wire::Anthropic {
+        req = req.header("anthropic-version", "2023-06-01");
+    }
+
+    match req.send().await {
+        Ok(resp) => {
+            let status = resp.status().as_u16();
+            let _ = resp.bytes().await;
+            // 200 = live + authed; 400/422 = route exists + authed (often just placeholder model);
+            // 429 = route exists + authed (rate limited); 401/402/403 = route exists, auth/quota issue;
+            // 404/405/5xx = route absent or unavailable.
+            let reachable = matches!(status, 200..=299 | 400 | 401 | 402 | 403 | 422 | 429);
+            let authenticated = matches!(status, 200..=299 | 400 | 422 | 429);
+            WireProbeResult {
+                wire,
+                url,
+                reachable,
+                authenticated,
+                status: Some(status),
+                latency_ms: started.elapsed().as_millis() as u64,
+            }
+        }
+        Err(_) => WireProbeResult {
+            wire,
+            url,
+            reachable: false,
+            authenticated: false,
+            status: None,
+            latency_ms: started.elapsed().as_millis() as u64,
+        },
+    }
 }
 
 pub fn tool_schema() -> Value {
@@ -284,16 +894,25 @@ mod tests {
             kind: ProviderKind::TokenPlan,
             base_url: "https://plan.example.test/v1".into(),
             secret: "super-secret-token".into(),
+            secrets: vec!["super-secret-token".into(), "backup-secret-token".into()],
             model: "plan-model".into(),
             wire: Wire::OpenaiChat,
-            profile_id: String::new(),
+            ..Provider::default()
         })
         .unwrap();
         let json = serde_json::to_string(&set.views()).unwrap();
         assert!(!json.contains("super-secret-token"));
+        assert!(!json.contains("backup-secret-token"));
         assert!(json.contains("\"has_secret\":true"));
+        assert!(json.contains("\"key_count\":2"));
         assert_eq!(chat_url("http://127.0.0.1:15721/v1"), "http://127.0.0.1:15721/v1/chat/completions");
         assert_eq!(chat_url("https://api.example.test"), "https://api.example.test/v1/chat/completions");
+        assert_eq!(chat_url("https://open.bigmodel.cn/api/paas/v4"), "https://open.bigmodel.cn/api/paas/v4/chat/completions");
+        assert_eq!(chat_url("https://ark.cn-beijing.volces.com/api/v3"), "https://ark.cn-beijing.volces.com/api/v3/chat/completions");
+        assert_eq!(chat_url("https://generativelanguage.googleapis.com/v1beta/openai"), "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions");
+        assert_eq!(responses_url("https://api.openai.com/v1", false), "https://api.openai.com/v1/responses");
+        assert_eq!(anthropic_url("https://api.anthropic.com"), "https://api.anthropic.com/v1/messages");
+        assert_eq!(gemini_url("https://generativelanguage.googleapis.com/v1beta", "gemini-2.5-pro", true, false), "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse");
         assert_eq!(startup_active(&set.items), "local");
         let (mode, label) = availability(&ProviderSet { items: vec![super::local_provider()], active: "local".into() });
         assert_eq!(mode, "local");
@@ -301,10 +920,20 @@ mod tests {
         let local = super::local_provider();
         assert!(local.secret.is_empty());
         assert_eq!(local.name, "本机模式");
-        set.items.insert(1, Provider { id: "grok".into(), name: "Grok".into(), kind: ProviderKind::Api, base_url: "https://grok.example/v1".into(), secret: "g".into(), model: "grok-4".into(), wire: Wire::OpenaiChat, profile_id: String::new() });
+        set.items.insert(1, Provider { id: "grok".into(), name: "Grok".into(), kind: ProviderKind::Api, base_url: "https://grok.example/v1".into(), secret: "g".into(), model: "grok-4".into(), wire: Wire::OpenaiChat, ..Provider::default() });
         assert_eq!(startup_active(&set.items), "grok");
         let configured = ProviderSet { items: set.items.clone(), active: "grok".into() };
         assert_eq!(availability(&configured).0, "configured");
+    }
+
+    #[test]
+    fn parse_model_list_supports_openai_anthropic_ollama_and_gemini() {
+        let openai = parse_model_list(&json!({ "object": "list", "data": [{ "id": "gpt-5", "owned_by": "openai" }, { "id": "gpt-4.1" }] }));
+        assert_eq!(openai.len(), 2);
+        assert_eq!(openai[0].id, "gpt-4.1");
+        let ollama = parse_model_list(&json!({ "models": [{ "name": "qwen2.5:14b" }, { "name": "models/gemini-2.5-pro" }] }));
+        assert_eq!(ollama[0].id, "gemini-2.5-pro");
+        assert_eq!(ollama[1].id, "qwen2.5:14b");
     }
 
     #[test]
@@ -332,11 +961,8 @@ INSERT INTO proxy_config VALUES ('codex','127.0.0.1',15721,1,1);"#;
             id: "local".into(),
             name: "local".into(),
             kind: ProviderKind::Local,
-            base_url: String::new(),
-            secret: String::new(),
             model: "grok-local".into(),
-            wire: Wire::OpenaiChat,
-            profile_id: String::new(),
+            ..Provider::default()
         }
     }
 
@@ -349,7 +975,7 @@ INSERT INTO proxy_config VALUES ('codex','127.0.0.1',15721,1,1);"#;
             secret: format!("synthetic-{id}-key"),
             model: format!("{id}-model"),
             wire: Wire::OpenaiChat,
-            profile_id: String::new(),
+            ..Provider::default()
         }
     }
 
@@ -371,5 +997,29 @@ INSERT INTO proxy_config VALUES ('codex','127.0.0.1',15721,1,1);"#;
         assert_eq!(set.active, "local");
         assert!(set.views().iter().any(|item| item.id == "local" && item.active));
         assert!(set.views().iter().all(|item| item.id != "qa-a"));
+    }
+
+    #[tokio::test]
+    async fn probe_detects_available_wires_and_fetches_models() {
+        let app = axum::Router::new()
+            .route("/v1/chat/completions", axum::routing::post(|| async { axum::Json(json!({"choices":[{"message":{"content":"ok"}}]})) }))
+            .route("/v1/models", axum::routing::get(|| async { axum::Json(json!({"data":[{"id":"demo-model-a"},{"id":"demo-model-b"}]})) }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let http = reqwest::Client::new();
+        let res = probe_endpoint(&http, &ProbeRequest {
+            provider_id: None,
+            preset_id: None,
+            base_url: Some(format!("http://{addr}/v1")),
+            secret: Some("sk-test".into()),
+            wire: None,
+            model: Some("demo-model-a".into()),
+            full_url: false,
+        }, None).await;
+        assert!(res.ok, "{}", res.detail);
+        assert_eq!(res.recommended_wire, Some(Wire::OpenaiChat));
+        assert_eq!(res.models.len(), 2);
+        assert_eq!(res.models[0].id, "demo-model-a");
     }
 }

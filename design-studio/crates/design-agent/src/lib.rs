@@ -1,30 +1,40 @@
-//! Futureox page-agent core. Tokio runs the turn loop, provider probes, and
-//! CC Switch reads. The browser/Electron shell only displays the dialog and
-//! commits the returned operation batch.
+//! Futureox page-agent core. Tokio runs the streaming LLM engine, provider
+//! probes, preset catalog, multi-key failover, and CC Switch reads without
+//! blocking the Electron main thread.
 
 mod assistant;
 mod ccswitch;
 mod compact;
 mod items;
 mod operations;
+pub mod presets;
 mod providers;
 mod skills;
+pub mod stream;
 mod turn;
 
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::time::Duration;
 
-use axum::{extract::State, routing::{get, post}, Json, Router};
+use axum::{
+    extract::{DefaultBodyLimit, State},
+    response::{sse::{KeepAlive, Sse}, IntoResponse, Response},
+    routing::{get, post},
+    Json, Router,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tokio::sync::RwLock;
+use tokio::sync::{mpsc, RwLock};
 
+pub use ccswitch::SwitchSnapshot as CcSwitchSnapshot;
 pub use items::TurnItem;
 pub use operations::{DesignContext, Operation};
-pub use ccswitch::SwitchSnapshot as CcSwitchSnapshot;
-pub use providers::{Provider, ProviderKind, ProviderView, Wire};
+pub use presets::{provider_presets, PresetCategory, PresetModel, ProviderPreset, ProviderQuirks};
+pub use providers::{FetchedModel, ProbeRequest, ProbeResponse, Provider, ProviderKind, ProviderView, Wire};
 pub use skills::SkillId;
+pub use stream::{ChatMessage, ChatStreamRequest, ImageAttachment, SseChannelStream, StreamEvent, StreamToolCall, StreamUsage, ToolSpec};
 
 use providers::ProviderSet;
 use turn::run_turn;
@@ -39,6 +49,7 @@ struct Inner {
     sessions: RwLock<HashMap<String, Vec<TurnItem>>>,
     cancels: RwLock<HashMap<String, Arc<std::sync::atomic::AtomicBool>>>,
     http: reqwest::Client,
+    stream_http: reqwest::Client,
 }
 
 #[derive(Debug, Deserialize)]
@@ -73,48 +84,79 @@ pub struct TurnResponse {
     pub failure: Option<crate::assistant::ProviderFailure>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ModelsFetchRequest {
+    #[serde(default)]
+    provider_id: Option<String>,
+    #[serde(default)]
+    base_url: Option<String>,
+    #[serde(default)]
+    secret: Option<String>,
+    #[serde(default)]
+    wire: Option<Wire>,
+    #[serde(default)]
+    full_url: bool,
+}
+
+fn build_clients() -> (reqwest::Client, reqwest::Client) {
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(45))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
+    let stream_http = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
+    (http, stream_http)
+}
+
 impl AgentCore {
     pub fn from_providers(set: ProviderSet) -> Self {
-        let http = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(45))
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+        let (http, stream_http) = build_clients();
         Self {
             inner: Arc::new(Inner {
                 providers: RwLock::new(set),
                 sessions: RwLock::new(HashMap::new()),
                 cancels: RwLock::new(HashMap::new()),
                 http,
+                stream_http,
             }),
         }
     }
 
     pub fn from_env() -> Self {
-        let http = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(45))
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+        let (http, stream_http) = build_clients();
         Self {
             inner: Arc::new(Inner {
                 providers: RwLock::new(ProviderSet::from_env()),
                 sessions: RwLock::new(HashMap::new()),
                 cancels: RwLock::new(HashMap::new()),
                 http,
+                stream_http,
             }),
         }
     }
 
     pub fn router(self) -> Router {
-        Router::new()
+        let standard = Router::new()
             .route("/health", get(health))
             .route("/v1/turn", post(turn_handler))
             .route("/v1/cancel", post(cancel_handler))
+            .route("/v1/presets", get(list_presets))
             .route("/v1/providers", get(list_providers).post(upsert_provider))
             .route("/v1/providers/activate", post(activate_provider))
             .route("/v1/providers/remove", post(remove_provider))
+            .route("/v1/providers/probe", post(probe_provider))
+            .route("/v1/providers/models", post(fetch_models_handler))
             .route("/v1/ccswitch", get(ccswitch_handler))
-            .layer(axum::extract::DefaultBodyLimit::max(256 * 1024))
-            .with_state(self)
+            .layer(DefaultBodyLimit::max(512 * 1024));
+
+        let streaming = Router::new()
+            .route("/v1/chat/stream", post(chat_stream_handler))
+            .layer(DefaultBodyLimit::max(16 * 1024 * 1024));
+
+        standard.merge(streaming).with_state(self)
     }
 
     pub async fn turn(&self, request: TurnRequest) -> Result<TurnResponse, String> {
@@ -126,10 +168,14 @@ impl AgentCore {
         let earlier = if prior.is_empty() {
             request.history.join("\n")
         } else {
-            prior.iter().filter_map(|item| match item {
-                TurnItem::UserMessage { text, .. } => Some(text.as_str()),
-                _ => None,
-            }).collect::<Vec<_>>().join("\n")
+            prior
+                .iter()
+                .filter_map(|item| match item {
+                    TurnItem::UserMessage { text, .. } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
         };
         let cancel = turn::new_cancel();
         self.inner.cancels.write().await.insert(request.session_id.clone(), Arc::clone(&cancel));
@@ -176,6 +222,8 @@ fn health_body(set: &providers::ProviderSet) -> Value {
         "mode": mode,
         "active": set.active,
         "label": label,
+        "streaming": true,
+        "protocols": ["openai_chat", "openai_responses", "anthropic", "gemini"],
     })
 }
 
@@ -184,8 +232,42 @@ async fn health(State(core): State<AgentCore>) -> Json<Value> {
     Json(health_body(&set))
 }
 
+async fn list_presets() -> Json<Value> {
+    Json(json!({ "presets": presets::provider_presets() }))
+}
+
 async fn turn_handler(State(core): State<AgentCore>, Json(request): Json<TurnRequest>) -> Result<Json<TurnResponse>, ApiError> {
     core.turn(request).await.map(Json).map_err(ApiError)
+}
+
+async fn chat_stream_handler(
+    State(core): State<AgentCore>,
+    Json(request): Json<ChatStreamRequest>,
+) -> Result<Response, ApiError> {
+    if !valid_session(&request.session_id) {
+        return Err(ApiError("session id must be 1–64 letters, numbers, - or _".into()));
+    }
+    let provider = {
+        let set = core.inner.providers.read().await;
+        if let Some(id) = request.provider_id.as_deref().filter(|id| !id.trim().is_empty()) {
+            set.get(id).cloned().ok_or_else(|| ApiError(format!("unknown provider {id}")))?
+        } else {
+            set.active().cloned().ok_or_else(|| ApiError("no active provider".into()))?
+        }
+    };
+    let cancel = turn::new_cancel();
+    let session_id = request.session_id.clone();
+    core.inner.cancels.write().await.insert(session_id.clone(), Arc::clone(&cancel));
+    let (tx, rx) = mpsc::channel(64);
+    let http = core.inner.stream_http.clone();
+    let core_cleanup = core.clone();
+    tokio::spawn(async move {
+        stream::run_stream_step(http, provider, request, cancel, ccswitch::default_db(), tx).await;
+        core_cleanup.inner.cancels.write().await.remove(&session_id);
+    });
+    Ok(Sse::new(SseChannelStream::new(rx))
+        .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+        .into_response())
 }
 
 async fn cancel_handler(State(core): State<AgentCore>, Json(body): Json<Value>) -> Json<Value> {
@@ -219,6 +301,40 @@ async fn remove_provider(State(core): State<AgentCore>, Json(body): Json<Value>)
     let mut providers = core.inner.providers.write().await;
     let active = providers.remove(id).map_err(ApiError)?;
     Ok(Json(json!({ "ok": true, "active": active })))
+}
+
+async fn probe_provider(State(core): State<AgentCore>, Json(req): Json<ProbeRequest>) -> Json<ProbeResponse> {
+    let fallback = {
+        let set = core.inner.providers.read().await;
+        req.provider_id.as_deref().and_then(|id| set.get(id)).cloned()
+    };
+    let result = providers::probe_endpoint(&core.inner.http, &req, fallback.as_ref()).await;
+    Json(result)
+}
+
+async fn fetch_models_handler(State(core): State<AgentCore>, Json(req): Json<ModelsFetchRequest>) -> Result<Json<Value>, ApiError> {
+    let saved = {
+        let set = core.inner.providers.read().await;
+        req.provider_id.as_deref().and_then(|id| set.get(id)).cloned()
+    };
+    let wire = req.wire.or_else(|| saved.as_ref().map(|p| p.wire)).unwrap_or(Wire::OpenaiChat);
+    let base = req
+        .base_url
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| saved.as_ref().map(|p| p.base_for_wire(wire)))
+        .unwrap_or("");
+    let secret = req
+        .secret
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| saved.as_ref().map(|p| p.secret.as_str()))
+        .unwrap_or("");
+    let full_url = req.full_url || saved.as_ref().is_some_and(|p| p.full_url);
+    let models = providers::fetch_upstream_models(&core.inner.http, wire, base, secret, full_url)
+        .await
+        .map_err(ApiError)?;
+    Ok(Json(json!({ "models": models })))
 }
 
 async fn ccswitch_handler() -> Json<CcSwitchSnapshot> {
@@ -255,18 +371,42 @@ mod session_tests {
     use std::sync::{Arc, Mutex};
 
     fn provider(kind: ProviderKind, wire: Wire, base: String) -> Provider {
-        Provider { id: "remote".into(), name: "remote".into(), kind, base_url: base, secret: "secret".into(), model: "m".into(), wire, profile_id: String::new() }
+        Provider {
+            id: "remote".into(),
+            name: "remote".into(),
+            kind,
+            base_url: base,
+            secret: "secret".into(),
+            model: "m".into(),
+            wire,
+            profile_id: String::new(),
+            ..Provider::default()
+        }
     }
 
     async fn serve_script(wire: Wire, bodies: Arc<Mutex<Vec<Value>>>) -> String {
         let recorded = bodies.clone();
-        let app = Router::new().route("/v1/chat/completions", post(move |Json(body): Json<Value>| {
-            let recorded = recorded.clone();
-            async move { recorded.lock().expect("bodies").push(body); axum::Json(scripted_openai(&recorded)) }
-        })).route("/v1/messages", post(move |Json(body): Json<Value>| {
-            let recorded = bodies.clone();
-            async move { recorded.lock().expect("bodies").push(body); axum::Json(scripted_anthropic(&recorded)) }
-        }));
+        let app = Router::new()
+            .route(
+                "/v1/chat/completions",
+                post(move |Json(body): Json<Value>| {
+                    let recorded = recorded.clone();
+                    async move {
+                        recorded.lock().expect("bodies").push(body);
+                        axum::Json(scripted_openai(&recorded))
+                    }
+                }),
+            )
+            .route(
+                "/v1/messages",
+                post(move |Json(body): Json<Value>| {
+                    let recorded = bodies.clone();
+                    async move {
+                        recorded.lock().expect("bodies").push(body);
+                        axum::Json(scripted_anthropic(&recorded))
+                    }
+                }),
+            );
         let _ = wire;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -319,8 +459,27 @@ mod session_tests {
                 target_page_id: Some("page-1".into()),
                 pages: vec![operations::PageRef { id: "page-1".into(), name: "秋日特惠".into() }],
                 nodes: vec![operations::NodeRef {
-                    id: "title".into(), page_id: "page-1".into(), parent_id: None, name: "标题".into(), kind: "text".into(),
-                    x: 0.0, y: 0.0, width: 80.0, height: 40.0, text: Some("秋日特惠".into()), fill: None, stroke: None, stroke_width: None, stroke_align: None, stroke_cap: None, stroke_join: None, stroke_dash: None, opacity: None, corner_radius: None, font_size: Some(32.0), font_id: Some("sans".into()),
+                    id: "title".into(),
+                    page_id: "page-1".into(),
+                    parent_id: None,
+                    name: "标题".into(),
+                    kind: "text".into(),
+                    x: 0.0,
+                    y: 0.0,
+                    width: 80.0,
+                    height: 40.0,
+                    text: Some("秋日特惠".into()),
+                    fill: None,
+                    stroke: None,
+                    stroke_width: None,
+                    stroke_align: None,
+                    stroke_cap: None,
+                    stroke_join: None,
+                    stroke_dash: None,
+                    opacity: None,
+                    corner_radius: None,
+                    font_size: Some(32.0),
+                    font_id: Some("sans".into()),
                 }],
                 selection: vec!["title".into()],
                 ..DesignContext::default()
@@ -367,6 +526,7 @@ mod session_tests {
         assert_eq!(body["mode"], "local");
         assert_eq!(body["label"], "本机模式");
         assert_eq!(body["active"], "local");
+        assert_eq!(body["streaming"], true);
         assert!(body["skills"].as_array().unwrap().iter().any(|skill| skill == "one-click-generate"));
         let denied = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied");
         assert!(bind_failure("127.0.0.1:1", &denied).starts_with("AGENT_BIND 127.0.0.1:1 "));

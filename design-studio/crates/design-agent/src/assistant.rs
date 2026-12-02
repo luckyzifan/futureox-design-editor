@@ -111,7 +111,7 @@ pub async fn remote_turn(http: &reqwest::Client, provider: &Provider, latest: &s
     );
     let _ = latest;
     match provider.wire {
-        Wire::OpenaiChat => openai_turn(http, provider, &system, latest, items).await,
+        Wire::OpenaiChat | Wire::OpenaiResponses | Wire::Gemini => openai_turn(http, provider, &system, latest, items).await,
         Wire::Anthropic => anthropic_turn(http, provider, &system, latest, items).await,
     }
 }

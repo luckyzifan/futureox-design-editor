@@ -1,0 +1,58 @@
+/**
+ * Write-confirmation PermissionCard with auto-deny countdown.
+ * Adapted directly from Cookieboty/nomi-ai (`packages/ai-chat/src/components/Conversation/PermissionCard.tsx`,
+ * MIT License, Copyright (c) 2026 Cookieboty and contributors).
+ */
+import { useEffect, useState } from 'react'
+import { ShieldAlert } from 'lucide-react'
+import type { PermissionPrompt } from './agent-loop'
+
+export function PermissionCard({
+  prompt,
+  onDecide,
+}: {
+  prompt: PermissionPrompt
+  onDecide: (decision: 'allow' | 'allow-session' | 'deny') => void
+}) {
+  const [leftSec, setLeftSec] = useState(() => Math.max(0, Math.ceil((prompt.expiresAt - Date.now()) / 1000)))
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const remaining = Math.max(0, Math.ceil((prompt.expiresAt - Date.now()) / 1000))
+      setLeftSec(remaining)
+      if (remaining <= 0) {
+        window.clearInterval(timer)
+        onDecide('deny')
+      }
+    }, 500)
+    return () => window.clearInterval(timer)
+  }, [prompt.id, prompt.expiresAt, onDecide])
+
+  const summary = JSON.stringify(prompt.arguments || {}, null, 2).slice(0, 600)
+
+  return (
+    <div className="nomi-perm" role="region" aria-label="确认设计操作权限">
+      <div className="nomi-perm-head">
+        <ShieldAlert size={16} />
+        <span className="nomi-perm-title">{prompt.reason}</span>
+        <span className="nomi-perm-source">{prompt.server}</span>
+        <span className="nomi-perm-timer">{leftSec}s</span>
+      </div>
+      <code className="nomi-perm-summary">
+        {prompt.toolName}
+        {summary && summary !== '{}' ? `\n${summary}` : ''}
+      </code>
+      <div className="nomi-perm-actions">
+        <button type="button" className="nomi-perm-allow" onClick={() => onDecide('allow')}>
+          允许此次
+        </button>
+        <button type="button" className="nomi-perm-deny" onClick={() => onDecide('allow-session')}>
+          本会话自动允许
+        </button>
+        <button type="button" className="nomi-perm-deny" onClick={() => onDecide('deny')}>
+          拒绝
+        </button>
+      </div>
+    </div>
+  )
+}
