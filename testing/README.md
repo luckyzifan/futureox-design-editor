@@ -87,9 +87,13 @@ node scripts/run-test.mjs -- node frontend/design-desktop/scripts/check-real-can
 ```sh
 node scripts/run-test.mjs -- bun run --cwd frontend/design-client --silent test:figma-pixels
 node scripts/run-test.mjs -- bun run --cwd frontend/design-client --silent test:figma-pixels --root-only
+node scripts/run-test.mjs -- bun run --cwd frontend/design-client --silent test:figma-pixels --by-exporter
 DESIGN_FIGMA_REFERENCES=/absolute/optional-pack \
   node scripts/run-test.mjs -- bun run --cwd frontend/design-client --silent test:figma-pixels
 ```
+
+`--by-exporter` 读取参考包自身的 PNG 导出来源。已确认的 Chrome 界面导出使用 `figmaBrowser`，MCP 下载使用 `figma`。报告的 `countsByExporter` 分别给出两端结果，重复出现的原图可按完全相同的 PNG 字节追溯来源，其余未归属项列为 `unattributed`。每项仍校验原 PNG 哈希并比较全部 RGBA 字节。桌面导出对话框中的「PNG 渲染参考」可选择同一目标，默认跟随文档。
+
 
 命令用生产 WASM 的 CPU `figma` 路径，与 Pillow 解码的原始 RGBA 逐字节比较。JSON 输出包含每个案例的状态、差异像素数、第一个差异及双方 RGBA 哈希。像素差异、缺图、校验失败或渲染错误使退出码为 1。标记为不可比较的映射和未配置案例的 PNG 会列出原因。仓库文字模板缺少引用 PNG 时逐项显示为 `missing`。外部参考包是额外输入，保留它的 `cases.json` 格式。
 

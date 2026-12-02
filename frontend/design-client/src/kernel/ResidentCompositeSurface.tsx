@@ -651,10 +651,10 @@ const captureHistory = bitmapApplied && projected?.allowed && source ? cameraPro
         const camera = { view: p.view, width: p.width, height: p.height, dpr: p.dpr }
         if (renderer.promotePreparedBoard(p.interaction, document, p.pageId, p.view, p.width, p.height, p.dpr))
           return renderer.control.apply(document, patches, undefined, guides)
-        const clipped = pageTranslation.current?.ownsClippedSource(displayed, p.pageId, camera) &&
+        const clipped = pageTranslation.current?.ownsBoardHandoffSource(displayed, p.pageId, camera) &&
           p.rasterProfile === 'analytic' && p.backend === 'webgpu'
         // Keep the original capture and sample origin for the native pose.
-        // A certified clipped board already has complete canvas coverage.
+        // The certified source already has the required canvas coverage.
         if (clipped) p.client.cancelTileFill()
         renderer.prepare({ ...p.interaction, document: displayed,
           ...(clipped ? { clippedBoardHandoff: true } : {}) }, p.pageId, p.view, p.dpr,
@@ -741,7 +741,7 @@ if (p.overviewPresentation) p.overviewPresentation.current = undefined
       const camera = { view: p.view, width: p.width, height: p.height, dpr: p.dpr }
       const retainedBoard = canPrepareBoard &&
         pageTranslation.current?.ownsExactBoardPreparation(p.sourceDocument, p.pageId, camera)
-      const clipped = canPrepareBoard && pageTranslation.current?.ownsClippedSource(p.sourceDocument, p.pageId, camera)
+      const clipped = canPrepareBoard && pageTranslation.current?.ownsBoardHandoffSource(p.sourceDocument, p.pageId, camera)
       const keepStandby = !!p.interaction && p.interaction.active &&
         interaction.current?.keepsRetainedBoardStandby(p.interaction, p.pageId, p.view, p.width, p.height, p.dpr)
       if ((retainedBoard || clipped) && p.settledDocument === p.sourceDocument && p.interaction &&

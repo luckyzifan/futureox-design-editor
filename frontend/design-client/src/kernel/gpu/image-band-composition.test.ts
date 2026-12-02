@@ -33,6 +33,7 @@ function fixture(height = 130) {
     blend: 'normal', childrenInputBox: [-20, 12, 24, height], postCompositeBox: [-20, 12, 24, height] } as unknown as GpuNode
   renderer.scene = { extent: bounds, coherentSamples: true, rootInputBox: [-20, 12, 24, height], nodes: { image: node, group: parent } }
   renderer.configurePaint = vi.fn((u: Float32Array) => { u[184] = renderer.sampleIndex; u[185] = 99 })
+  renderer.imageDims.set(node.fills[0].image, [image.texture.width, image.texture.height])
   renderer.imageFor = vi.fn(() => image)
   const field = { texture: create(130, 2), rect: { ...bounds } }
   renderer.imageGrid = vi.fn(() => field)

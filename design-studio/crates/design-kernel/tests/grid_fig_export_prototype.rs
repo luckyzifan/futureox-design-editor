@@ -814,3 +814,26 @@ fn fig_conditional_branches_keep_variables_nested_actions_and_destinations() {
     actions[0].else_actions = Some(vec![Action { kind: "set-visibility".into(), target: Some("No".into()), value: Some(json!("hide")), ..Default::default() }]);
     assert!(fig::export_fig(&doc).unwrap_err().to_string().contains("set-visibility"));
 }
+
+#[test]
+fn conditional_else_does_not_consume_an_extra_level_of_the_fig_action_budget() {
+    let mut doc = base_doc();
+    let start = sample_node("start", "frame");
+    doc.pages[0].children.push(start.id.clone());
+    doc.nodes.insert(start.id.clone(), start);
+    let mut last = json!({"kind":"back"});
+    for _ in 0..16 {
+        last = json!({"kind":"if","expression":{"kind":"literal","value":false},
+            "thenActions":[{"kind":"back"}],"elseActions":[last]});
+    }
+    doc.prototype = Some(serde_json::from_value(json!({"interactions":{
+        "start":[{"trigger":"click","actions":[last]}]}})).unwrap());
+    let reopened = fig::import_fig_native(&fig::export_fig(&doc).unwrap()).unwrap();
+    let scene = reopened.prototype.unwrap();
+    let mut action = &scene.interactions.values().next().unwrap()[0].actions[0];
+    for _ in 0..16 {
+        assert_eq!(action.kind, "if");
+        action = &action.else_actions.as_ref().unwrap()[0];
+    }
+    assert_eq!(action.kind, "back");
+}

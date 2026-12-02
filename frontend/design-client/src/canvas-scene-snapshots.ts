@@ -156,11 +156,19 @@ export class CanvasSceneSnapshots {
       : this.displayed && matches(this.displayed.key, next) ? this.displayed : undefined
   }
 
-  currentScene(document: DesignDocument, pageId: string) {
+  currentScene(document: DesignDocument, pageId: string, displayed?: DesignDocument | null) {
     const next = key(document, pageId)
     // Publish only a completely built scene. A throwing build leaves no partial
     // scene or index available to another owner.
-    return this.current = this.find(next) ?? new CanvasSceneSnapshot(next,this.current)
+    const cached = this.find(next)
+    if (cached) return this.current = cached
+    const previous = this.current
+    const current = new CanvasSceneSnapshot(next, previous)
+    // At commit the screen can still show the previous revision. Transfer its
+    // existing index to the display slot before replacing the current owner.
+    if (previous && displayed === previous.key.document && matches(previous.key, key(displayed, pageId)))
+      this.displayed = previous
+    return this.current = current
   }
 
   /** Borrow only a scene already built for this published current document.

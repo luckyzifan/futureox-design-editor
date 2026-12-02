@@ -2654,12 +2654,7 @@ if retain_translated_roots {
         if self.display_degrade || options.pixel_preview.is_some() {
             return false;
         }
-        if matches!(
-            options.raster_profile,
-            crate::fidelity::RasterProfile::Figma
-                | crate::fidelity::RasterProfile::FigmaSubpixel
-                | crate::fidelity::RasterProfile::FigmaSoftware
-        ) {
+        if options.raster_profile != crate::fidelity::RasterProfile::Analytic {
             return false;
         }
         if self.doc.as_ref().is_some_and(|d| d.color_management.is_some()) {
@@ -3159,12 +3154,7 @@ if retain_translated_roots {
             let source = self.render_unretained(&plan.source)?;
             return Ok(crate::preview::resample(&source, &plan));
         }
-        if matches!(
-            options.raster_profile,
-            crate::fidelity::RasterProfile::Figma
-                | crate::fidelity::RasterProfile::FigmaSubpixel
-                | crate::fidelity::RasterProfile::FigmaSoftware
-        ) {
+        if options.raster_profile != crate::fidelity::RasterProfile::Analytic {
             if options.width == 0
                 || options.height == 0
                 || options.width > 8192
@@ -3451,7 +3441,7 @@ if retain_translated_roots {
         // Outside its coverage the backdrop is transparent for every sample,
         // so those target texels need no storage even with a large filter halo.
         let clipped_export_target = if extended_target && compatible && coherent
-            && options.raster_profile == crate::fidelity::RasterProfile::Figma
+            && options.raster_profile.is_device_export()
             && options.transparent && !self.display_degrade
         {
             clipped_opaque_frame(doc, &page.children).and_then(|frame| prepared.get(&frame.id).map(|p| p.fill_program_bounds))
@@ -3590,7 +3580,7 @@ if retain_translated_roots {
             // Figma profile's direct render used the clamped capture and kept
             // that edge at alpha 255. Software export stays on its PNG gate.
             flush_backdrop_frame: (compatible
-                && (options.raster_profile == crate::fidelity::RasterProfile::Figma
+                && (options.raster_profile.is_device_export()
                     || (self.rendering_png_region && options.raster_profile.is_export())))
                 .then(|| match page.children.as_slice() {
                     [id] => doc.nodes.get(id).filter(|n| n.kind == "frame" && !n.clip && !n.mask
@@ -4045,7 +4035,7 @@ if retain_translated_roots {
         let result = crate::export::backdrop_padding(self, options, tile).and_then(|padding| {
             self.export_tile_with_padding(options, coherent, tile, ExportPadding::Extra(padding))
         });
-        if options.raster_profile == crate::fidelity::RasterProfile::Figma
+        if options.raster_profile.is_device_export()
             && options.animation.is_none() && !self.rendering_png_region
             && result.as_ref().is_err_and(|error| matches!(error.as_str(),
                 crate::export::BACKDROP_PADDING_BUDGET_ERROR | "Compositing memory budget exceeded"))
@@ -4114,7 +4104,7 @@ if retain_translated_roots {
                 } else {
                     crate::fidelity::resolve_sample_planes_2x(samples, w, h)
                 };
-                if source.raster_profile == crate::fidelity::RasterProfile::Figma {
+                if source.raster_profile.is_device_export() {
                     crate::fidelity::apply_false_half_fixes(
                         &mut bytes,
                         [&planes[0], &planes[1], &planes[2], &planes[3]],
@@ -5281,7 +5271,7 @@ impl Painter<'_> {
                     && frame.render_children().iter().any(|child| child == id)
             }).and_then(|frame| self.prepared[&frame.id].fill_bounds);
             let dither_frame_pre = covering_frame_pre.filter(|frame| {
-                self.profile == crate::fidelity::RasterProfile::Figma
+                self.profile.is_device_export()
                     && (frame.x - frame.x.round()).abs() <= 1e-8
                     && (frame.y - frame.y.round()).abs() <= 1e-8
                     && prepared.fill_bounds.is_some_and(|b| {
@@ -5408,7 +5398,7 @@ impl Painter<'_> {
                             && crate::coverage::rectangle(&prepared.fill).is_some_and(|b| b[2] == right))
                             .then_some(edge);
                         let dither_frame = covering_frame.filter(|frame| {
-                            self.profile == crate::fidelity::RasterProfile::Figma
+                            self.profile.is_device_export()
                                 && (frame.x - frame.x.round()).abs() <= 1e-8
                                 && (frame.y - frame.y.round()).abs() <= 1e-8
                                 && prepared.fill_bounds.is_some_and(|bounds| {
@@ -5615,7 +5605,7 @@ impl Painter<'_> {
                     layers[sample].quantize_rgba8();
                 }
             }
-        } else if self.profile == crate::fidelity::RasterProfile::Figma
+        } else if self.profile.is_device_export()
             && let Some(stroke) = n.projected_inset_stroke.as_deref()
         {
             self.paint_projected_inset_stroke(stroke, m, &mut layers)?;
@@ -5704,7 +5694,10 @@ impl Painter<'_> {
         // same UNORM weight as official WebGPU mode 29: round(opacity*65535).
         // Keeping an authored 0.5 exact and quantizing only the final composite
         // is one code above that contract (128 instead of 127 over white).
-        let byte_opacity=self.compatible && matches!(blend_mode,crate::blend::BlendMode::Normal|crate::blend::BlendMode::Multiply|crate::blend::BlendMode::Screen)
+        let browser_mask = self.profile == crate::fidelity::RasterProfile::FigmaBrowser &&
+            n.mask && matches!(n.mask_type.as_deref(), None | Some("alpha")) && n.opacity < 1. &&
+            blend_mode == crate::blend::BlendMode::Normal && backdrop.is_none();
+        let byte_opacity=self.compatible && !browser_mask && matches!(blend_mode,crate::blend::BlendMode::Normal|crate::blend::BlendMode::Multiply|crate::blend::BlendMode::Screen)
             && n.opacity<1. && backdrop.is_none();
         let backdrop_base = backdrop.as_ref().and_then(|_| self.clipped_backdrop_base(n));
         for sample in 0..4 {
@@ -5741,7 +5734,7 @@ impl Painter<'_> {
                         }
                     }
                     target.pixels[target.rect.index(x, y).expect("composite")] =
-                        if self.compatible {
+                        if self.compatible && !browser_mask {
                             value.rgba8_quantized()
                         } else {
                             value
@@ -5812,7 +5805,7 @@ impl Painter<'_> {
         // The frozen SDR reference establishes only a four-output-pixel
         // outer shadow, without spread, on the 2× Figma export grid.
         self.compatible && !inner && radius == 8. && spread == 0.
-            && self.profile == crate::fidelity::RasterProfile::Figma
+            && self.profile.is_device_export()
     }
     fn shadow_mask(
         &self,
@@ -5886,18 +5879,15 @@ impl Painter<'_> {
                     node.children.iter().any(|child| contains(doc, child, target))
                 })
         }
-        for page in &self.doc.pages {
-            for root_id in &page.children {
-                if root_id != id
-                    && contains(self.doc, root_id, id)
-                    && let Some(root) = self.prepared.get(root_id)
-                {
-                    return [
-                        root.matrix.0[4].floor() as i32,
-                        root.matrix.0[5].floor() as i32,
-                    ];
-                }
-            }
+        let root_id = if let Some(parents) = self.parents {
+            parents.ancestors(id).last()
+        } else {
+            self.doc.pages.iter().flat_map(|page| &page.children)
+                .find(|root| root.as_str() != id && contains(self.doc, root, id))
+                .map(String::as_str)
+        };
+        if let Some(root) = root_id.and_then(|root| self.prepared.get(root)) {
+            return [root.matrix.0[4].floor() as i32, root.matrix.0[5].floor() as i32];
         }
         if let Ok(inv) = n.transform.inverse() {
             let camera = m.concat(inv);
@@ -6430,7 +6420,7 @@ impl Painter<'_> {
                 let authored_radius = fx.blur_radius() * scale;
                 let figma_layer_blur = fx.gradient_blur.is_none()
                     && self.compatible
-                    && self.profile == crate::fidelity::RasterProfile::Figma;
+                    && self.profile.is_device_export();
                 let figma_uniform_dither =
                     figma_layer_blur && n.blend != "pass-through" && n.opacity == 1.;
                 let figma_rect_export_blur =
@@ -6816,7 +6806,7 @@ impl Painter<'_> {
     /// Isolating opacity around one opaque measured linear gradient.
     /// The Chrome phase control quantizes that gradient, then scales the bytes.
     fn direct_isolated_gradient_opacity(&self, n: &Node) -> bool {
-        if !self.compatible || self.profile != crate::fidelity::RasterProfile::Figma {
+        if !self.compatible || !self.profile.is_device_export() {
             return false;
         }
         if !(n.opacity > 0. && n.opacity < 1.)
@@ -6861,7 +6851,7 @@ impl Painter<'_> {
             && crate::figma_gradient::supported(paint, prepared.matrix)
     }
     fn direct_partial_gradient(&self, n: &Node, matrix: Transform) -> bool {
-        if !self.compatible || self.profile != crate::fidelity::RasterProfile::Figma {
+        if !self.compatible || !self.profile.is_device_export() {
             return false;
         }
         if n.kind != "rectangle"

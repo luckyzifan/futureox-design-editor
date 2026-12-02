@@ -101,10 +101,11 @@ private tracking = false
     private releasePreparedBoard?: (document: DesignDocument, id: string, transform: Matrix) => void,
     private enableRetainedBoardPreparation = false) {}
   get handingOff() { return this.phaseRevoked }
-  ownsClippedSource(document: DesignDocument, pageId: string, camera: BoardViewport) {
-    const clipped = this.srgbBoard?.clipped
-    return !!clipped && !this.clippedInputClosed && this.plan?.document === document &&
-      this.plan.pageId === pageId && sameBoardViewport(clipped.camera, camera)
+  ownsBoardHandoffSource(document: DesignDocument, pageId: string, camera: BoardViewport) {
+    const board = this.srgbBoard
+    const captured = board?.clipped?.camera ?? (board?.snapMotion ? board.camera : undefined)
+    return !!captured && !this.clippedInputClosed && this.plan?.document === document &&
+      this.plan.pageId === pageId && sameBoardViewport(captured, camera)
   }
   ownsExactBoardPreparation(document: DesignDocument, pageId: string, camera: BoardViewport) {
     const board = this.srgbBoard, plan = this.plan
@@ -209,9 +210,10 @@ if (this.clippedInputClosed) return null
         error=Math.max(error,Math.abs(shift-Math.round(shift)))
       this.reportPhase({retainedPhaseRejects:1,retainedPhaseSamples:this.residents.length*2,retainedPhaseError:error})
     }
-    // The clipped gesture still displays its last native texture while the
-    // renderer takes over. Use the original authored snapshot for derivation.
-    const source = this.srgbBoard?.clipped || this.handoffSnap ? this.plan!.document : this.displayedDocument()
+    // Both the clipped window and a fully covered board retain original
+    // page pixels. Hand the native compiler their immutable source receipt.
+    const source = this.srgbBoard?.clipped || this.srgbBoard?.snapMotion || this.handoffSnap
+      ? this.plan!.document : this.displayedDocument()
     return this.fractionalPose?.(document, patches, source, guides) ?? null
   }
   private displayedDocument() {

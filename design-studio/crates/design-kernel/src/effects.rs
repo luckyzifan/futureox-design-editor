@@ -418,15 +418,11 @@ pub(crate) fn figma_dithered_tent_blur(
     radius: f64,
 ) -> Result<Surface, String> {
     let radius = f64::from(radius as f32);
-    tent_blur_impl_core(
-        surface,
-        radius,
-        false,
-        radius > 0. && radius <= 512. && radius.fract() != 0.,
-        false,
-        true,
-        [None; 2],
-    )
+    // Preserve the intermediate coverage of wide separable filters. Rounding
+    // the horizontal pass to a byte biases the vertical edge and tail samples.
+    let wide = radius > 4.;
+    tent_blur_impl_core(surface, radius, false, !wide && radius.fract() != 0. && radius > 0.,
+        wide, true, [None; 2])
 }
 
 /// The first tap across a flush frame edge may sample backing coverage.
@@ -653,7 +649,12 @@ fn tent_blur_impl_core(
                     at as usize * rect.w as usize + line as usize
                 };
                 if linear {
-                    current.pixels[index] = Pixel(value.map(|v| v as f32));
+                    let filtered = Pixel(value.map(|v| v as f32));
+                    current.pixels[index] = if dither_pass2 && !horizontal {
+                        figma_dithered_pixel(filtered, rect.x + line, rect.y + at)?
+                    } else {
+                        filtered
+                    };
                     continue;
                 }
                 let bytes = value.map(|v| {
@@ -703,7 +704,7 @@ fn tent_blur_impl_core(
                         let scale = 255. * f64::from(TENT_WEIGHT_SCALE);
                         let unit = exact.map(|n| (f64::from(n) / scale) as f32);
                         current.pixels[index] =
-                            dither_figma_layer_pixel(Pixel(unit), rect.x + line, rect.y + at)?;
+                            figma_dithered_pixel(Pixel(unit), rect.x + line, rect.y + at)?;
                     } else {
                         // sum(weights) == 2^24; max total == 255*2^24 < u32::MAX.
                         current.pixels[index] = Pixel(exact.map(|n| {
@@ -715,7 +716,7 @@ fn tent_blur_impl_core(
                 } else if dither_pass2 && !horizontal {
                     let unit = bytes.map(|b| (b / 255.) as f32);
                     current.pixels[index] =
-                        dither_figma_layer_pixel(Pixel(unit), rect.x + line, rect.y + at)?;
+                        figma_dithered_pixel(Pixel(unit), rect.x + line, rect.y + at)?;
                 } else {
                     current.pixels[index] = Pixel(bytes.map(|b| b.round_ties_even() as f32 / 255.));
                 }
@@ -725,7 +726,7 @@ fn tent_blur_impl_core(
     Ok(current)
 }
 
-fn dither_figma_layer_pixel(pixel: Pixel, px: i32, py: i32) -> Result<Pixel, String> {
+pub(crate) fn figma_dithered_pixel(pixel: Pixel, px: i32, py: i32) -> Result<Pixel, String> {
     let alpha = pixel.0[3];
     if !(alpha > 0.) {
         return Ok(Pixel::default());
@@ -797,7 +798,7 @@ pub(crate) fn apply_figma_uniform_opaque_dither(
                     let base = Pixel(p);
                     for (px, py) in [(px0, py0), (px0 + 1, py0), (px0, py0 + 1), (px0 + 1, py0 + 1)] {
                         let index = rect.index(px, py).expect("complete export pair");
-                        target.pixels[index] = dither_figma_layer_pixel(base, px, py)?;
+                        target.pixels[index] = figma_dithered_pixel(base, px, py)?;
                     }
                 }
             }
@@ -853,7 +854,7 @@ pub(crate) fn figma_portable_layer_blur(source: Surface) -> Result<Surface, Stri
                     let base = taps[0][0];
                     for (px, py) in [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)] {
                         let index = rect.index(px, py).expect("complete export pair");
-                        quantized.pixels[index] = dither_figma_layer_pixel(base, px, py)?;
+                        quantized.pixels[index] = figma_dithered_pixel(base, px, py)?;
                     }
                 }
                 continue;

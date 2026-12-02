@@ -1996,6 +1996,11 @@ impl<'a> FigExporter<'a> {
             let mut actions = self.prototype_actions(&inter.actions)?;
             if actions.is_empty() { continue; }
             if let Some(guard) = &inter.condition {
+                // The wire representation adds an if and three expression
+                // nodes. Report an unrepresentable guard before encoding it.
+                let mut nodes = 4;
+                crate::prototype_logic::validate_actions(self.doc, &inter.actions, 1, &mut nodes)
+                    .map_err(|message| Error::Unsupported(format!("FIG prototype guard: {message}")))?;
                 let expr = Expr::Binary {
                     op: "eq".into(),
                     left: Box::new(Expr::Variable { id: guard.variable.clone() }),

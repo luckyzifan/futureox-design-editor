@@ -939,7 +939,11 @@ fn playable_conditional(
         .and_then(Value::as_array)
         .filter(|b| !b.is_empty())
         .ok_or("missing conditionalActions")?;
-    if blocks.len() > 16 || depth + blocks.len() > 16 {
+    // Figma's final unconditional block shares the depth of the last then
+    // branch. Only a condition introduces an if node in the native tree.
+    let has_else = blocks.last().is_some_and(|b| b.get("condition").is_none_or(Value::is_null));
+    let arms = blocks.len() - usize::from(has_else);
+    if depth + arms > 16 {
         return Err("conditional branch depth exceeded");
     }
     let mut conditional_arms: Vec<(crate::prototype_logic::Expr, Vec<Action>)> = Vec::new();
@@ -962,7 +966,7 @@ fn playable_conditional(
             if idx + 1 != blocks.len() || conditional_arms.is_empty() {
                 return Err("invalid unconditional else placement");
             }
-            else_actions = playable_action_list(raw_actions, ctx, depth + 1 + idx, action_nodes)?;
+            else_actions = playable_action_list(raw_actions, ctx, depth + idx, action_nodes)?;
         }
     }
     if conditional_arms.is_empty() {
