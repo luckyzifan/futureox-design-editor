@@ -3352,7 +3352,9 @@ impl Engine {
         // Only an analytic SDR canvas tile may replace a wide isolated image
         // filter by a projected basis. Exports, HDR, readback and whole-frame
         // compatibility captures keep their established filter admission.
-        let project_images = analytic_regions && unmanaged_tile && options.view.zoom >= 32.
+        // An image projection requires a visible, constant-radius Gaussian.
+        // Without one, even computing the page's camera-space bounds is wasted.
+        let project_images = properties.has_gaussian_blur && analytic_regions && unmanaged_tile && options.view.zoom >= 32.
             && options.raster_profile == crate::fidelity::RasterProfile::Analytic;
         let mut zoom_bounds_for_prepare = None;
         let (zoom_extent, zoom_prepare, wide_image_gaussians) = if properties.has_zoom || project_images {
