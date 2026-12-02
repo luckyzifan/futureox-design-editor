@@ -2989,14 +2989,17 @@ mod parent_map_reuse_tests {
     }
 
     #[test]
-    fn standalone_clipped_translation_keeps_its_owned_maps() {
+    fn standalone_clipped_translation_reuses_one_scoped_parent_map() {
         let document = source();
         let fonts = Fonts::new();
         reset_constructions();
         let damage = clipped_translation_damage(&document, vec![[0., 0., 30., 30.]],
             vec!["frame".into()], &fonts);
         assert!(!damage.full);
-        assert_eq!(constructions(), 2, "the standalone entry has no supplied maps");
+        assert_eq!(constructions(), 1, "before and after use the same document hierarchy");
+        let bounds = damage.bounds.unwrap();
+        assert!(bounds[0] <= 0. && bounds[0] + bounds[2] >= 68.,
+            "damage includes the overlapping backdrop reader: {bounds:?}");
     }
 
     #[test]

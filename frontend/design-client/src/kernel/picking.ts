@@ -27,15 +27,6 @@ import { defaultLayout, defaultSizing, validNodeTransform, validateVariableModes
 import { connectorIntoSubtree, hasSketchSmartLayout, pageEditScope, snapshotParent, type PageEditScope } from '../page-edit-scope'
 import { translationOnlyChanges } from './translation-preview'
 
-type PreparedPublicationProbes = Readonly<{
-  validated: (document: DesignDocument) => boolean
-  currentJson: (document: DesignDocument) => string | undefined
-}>
-let preparedPublicationProbes: PreparedPublicationProbes | undefined
-/** One-time registration from prepared-document so worker bundles never import worker clients. */
-export function registerPreparedPublicationProbes(probes: PreparedPublicationProbes) {
-  if (!preparedPublicationProbes) preparedPublicationProbes = probes
-}
 export function kernelNoiseFillPreset(): import('../model').Paint {
   if(!ready)throw Error('编辑内核尚未就绪')
   return JSON.parse(noise_fill_preset_json()) as import('../model').Paint
@@ -335,7 +326,6 @@ export function activateDocumentFonts(input: DesignDocument) {
     // Font identity is part of outline geometry, including unchanged text nodes.
     for (const n of Object.values(input.nodes)) invalidateGeometry(n)
   }
-  scheduleComponentWarmup(input)
 }
 function documentHasComponents(document: DesignDocument): boolean {
   if (document.designSystem || document.prototype) return true
@@ -346,13 +336,13 @@ function documentHasComponents(document: DesignDocument): boolean {
   }
   return false
 }
-function scheduleComponentWarmup(input: DesignDocument) {
-  const probes = preparedPublicationProbes
-  if (!ready || !layoutEngine || !probes?.validated(input)) return
+export function warmPreparedComponents(input: DesignDocument, currentJson: () => string | undefined) {
+  if (!ready || !layoutEngine || loadedFonts !== input.fonts) return
   if (componentBase && componentBase.engine === layoutEngine &&
       (componentBase.document === input || componentBase.head === input)) return
   if (pendingComponentWarmup?.document === input) return
   cancelComponentWarmup()
+  if (!documentHasComponents(input)) return
   const targetEngine = layoutEngine
   const targetFonts = loadedFonts
   let cancelled = false
@@ -361,8 +351,8 @@ function scheduleComponentWarmup(input: DesignDocument) {
     if (pendingComponentWarmup?.document === input) pendingComponentWarmup = undefined
     if (!ready || layoutEngine !== targetEngine || loadedFonts !== targetFonts) return
     if (componentBase && componentBase.engine === targetEngine && componentBase.document.id === input.id) return
-    const json = probes.currentJson(input)
-    if (!json || !documentHasComponents(input)) return
+    const json = currentJson()
+    if (!json) return
     try {
       const encoded = targetEngine.resolve_components_full(json)
       const changes = JSON.parse(encoded) as {

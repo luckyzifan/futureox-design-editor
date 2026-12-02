@@ -1,4 +1,4 @@
-import { activateDocumentFonts, prepareDocumentForEditing, prepareDocumentJsonForEditing, registerPreparedPublicationProbes } from './kernel/picking'
+import { activateDocumentFonts, prepareDocumentForEditing, prepareDocumentJsonForEditing, warmPreparedComponents } from './kernel/picking'
 import type { DesignDocument } from './model'
 import { requestDocumentPreparation, type DocumentPreparationIdentity } from './document-preparation-worker-client'
 import { documentPreparationRuntime, sameDocumentPreparationRuntime, type DocumentPreparationRuntime } from './document-preparation-identity'
@@ -164,7 +164,11 @@ export function preparedDocumentEncoding(value: unknown) {
     bindCurrent(candidate: DesignDocument, current: () => boolean) {
       // Only this private one-use certificate can supply the bytes. The editor
       // also binds its exact version/session, including reentrant subscribers.
-      if (adopted(candidate) && current()) currentEncodings.set(candidate, { json, current })
+      if (adopted(candidate) && current()) {
+        currentEncodings.set(candidate, { json, current })
+        if (validatedPreparedPublication(candidate))
+          warmPreparedComponents(candidate, () => currentPreparedDocumentJson(candidate))
+      }
     } }
 }
 
@@ -183,8 +187,3 @@ export function currentPreparedDocumentJson(document: DesignDocument): string | 
 export function forgetPreparedDocumentEncoding(document: DesignDocument) {
   currentEncodings.delete(document)
 }
-
-registerPreparedPublicationProbes({
-  validated: validatedPreparedPublication,
-  currentJson: currentPreparedDocumentJson,
-})
