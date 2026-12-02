@@ -3,23 +3,26 @@ import { emptySystem } from './design-system'
 import { cloneValue } from './draft'
 import { validateDocument, type DesignDocument } from './model'
 
-const fontBindings = ['sketchSourceFonts', 'sketchSourceStyleFontDescriptor'] as const
+const layerBindings = ['sketchExportFormatFields', 'sketchOmitFrameFillInExport', 'sketchSourceBitmap'] as const
+const textBindings = [...layerBindings, 'sketchSourceFonts', 'sketchSourceStyleFontDescriptor'] as const
 type SketchNodeMetadata = Record<string, { bindings?: Record<string, unknown> }>
 
-/** Keep source font identities on the text nodes emitted by Sketch export. */
+/** Project the native fields needed to export the selected layers and their component definitions. */
 export function selectedSketchDocument(source: DesignDocument, nodeIds: string[], name: string) {
-  const { document } = selectedDocument(source, nodeIds, name)
+  const remappedSources = new Map<string, string>()
+  const { document } = selectedDocument(source, nodeIds, name, undefined, remappedSources)
   const sourceSystem = source.designSystem
   if (!sourceSystem) return document
   const sourceMetadata = sourceSystem.sketchContainers?.nodeMetadata as SketchNodeMetadata | undefined
   for (const [id, exported] of Object.entries(document.nodes)) {
-    // The projection reserves all source IDs when remapping a dependency.
-    // An emitted text node with the same ID still refers to the source text.
-    if (exported.kind !== 'text' || source.nodes[id]?.kind !== 'text') continue
-    const sourceFont = sourceSystem.fontSources?.[id]
+    const sourceId = remappedSources.get(id) ?? id
+    const original = source.nodes[sourceId]
+    if (!original) continue
+    const isText = exported.kind === 'text' && original.kind === 'text'
+    const sourceFont = isText ? sourceSystem.fontSources?.[sourceId] : undefined
     const bindings: Record<string, string> = {}
-    for (const key of fontBindings) {
-      const value = sourceMetadata?.[id]?.bindings?.[key]
+    for (const key of isText ? textBindings : layerBindings) {
+      const value = sourceMetadata?.[sourceId]?.bindings?.[key]
       if (typeof value === 'string') bindings[key] = value
     }
     const hasBindings = Object.keys(bindings).length > 0
