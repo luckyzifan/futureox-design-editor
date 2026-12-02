@@ -2712,36 +2712,36 @@ html[data-reduced-motion=true] .animation-modal * {
   color: var(--workspace-text); font-size: 13px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .layers-document-title input { display: block; width: 100%; padding: 1px 0; border: 0; background: transparent; color: inherit;
   font: inherit; text-overflow: ellipsis; }
-.sketch-layer-search {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 8px;
-  flex: none;
-  border-top: 1px solid var(--workspace-border);
-}
-/* Sketch 2025.1.3 AX search field is 29pt. The shared 7px input padding made this box 33.94px. */
-.editor-shell[data-ui-mode="sketch"] .sketch-layer-search {
-  height: 29px;
-  padding: 0 8px;
+.sketch-layer-search { flex: none; padding: 0 7px 4px; }
+.sketch-layer-search .layer-search {
+  position: relative;
   box-sizing: border-box;
-}
-.editor-shell[data-ui-mode="sketch"] .sketch-layer-search .layer-search {
   height: 29px;
-  padding: 0 7px;
-  box-sizing: border-box;
-}
-.editor-shell[data-ui-mode="sketch"] .sketch-layer-search .layer-search input {
-  height: 27px;
+  min-width: 0;
+  margin: 0;
   padding: 0 4px;
-  box-sizing: border-box;
 }
-.sketch-layer-search .layer-search { flex: 1; min-width: 0; margin: 0; }
-.sketch-layer-search button {
-  display: grid; place-items: center; flex: none; width: 26px; height: 26px;
-  border-radius: 5px; color: var(--workspace-muted);
+.sketch-layer-search .layer-search input { flex: 1; min-width: 0; height: 27px; padding: 0 3px; }
+.sketch-layer-filters > summary, .sketch-layer-filter-clear {
+  display: inline-flex; align-items: center; justify-content: center;
+  height: 25px; padding: 0 3px; border-radius: 4px; cursor: pointer;
 }
-.sketch-layer-search button[aria-pressed=true] { color: var(--workspace-accent); background: var(--workspace-selected); }
+.sketch-layer-filters > summary::-webkit-details-marker { display: none; }
+.sketch-layer-filters > summary[data-active], .sketch-layer-filter-options button[aria-pressed=true] {
+  color: var(--workspace-selected-ink, var(--workspace-text)); background: var(--workspace-selected);
+}
+.sketch-layer-filter-options {
+  position: absolute; z-index: 4; top: 100%; left: 0; right: 0;
+  display: grid; gap: 2px; padding: 4px; max-height: min(45vh, 20rem); overflow: auto;
+  background: var(--workspace-panel); color: var(--workspace-text);
+  border: 1px solid var(--workspace-border); border-radius: 6px; box-shadow: 0 4px 12px #0002;
+}
+.sketch-layer-filters:not([open]) > .sketch-layer-filter-options { display: none; }
+.sketch-layer-filter-options button {
+  display: flex; align-items: center; gap: 4px; padding: 4px 7px; min-height: 24px;
+  border-radius: 4px; text-align: start;
+}
+.sketch-layer-filter-options button:hover:not(:disabled) { background: var(--workspace-selected); }
 .pages-actions { flex: none; }
 .pages-actions button { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; white-space: nowrap; }
 .workspace-title > div { min-width: 0; }
@@ -3270,8 +3270,10 @@ html[data-reduced-motion=true] .animation-modal * {
   bottom: auto;
 }
 .editor-shell[data-ui-mode="sketch"] .layers-pages { background: var(--workspace-panel); }
+.editor-shell[data-ui-mode="sketch"] .layers-pages > .pages-heading {
+  box-sizing: border-box; min-height: 30px; height: 30px; padding: 0 7px;
+}
 .editor-shell[data-ui-mode="sketch"] .pages .page { height: 27px; min-height: 27px; }
-.editor-shell[data-ui-mode="sketch"] .layer-heading { background: #ececec; }
 .editor-shell[data-ui-mode="sketch"] .properties-workspace { background: #ececec; padding-top: 0; grid-row: 3; }
 @media (max-width: 900px) {
   .editor-shell[data-ui-mode="sketch"] { grid-template-columns: 0 0 minmax(0, 1fr) 0 !important; }
