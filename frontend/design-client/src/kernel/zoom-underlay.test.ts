@@ -106,3 +106,35 @@ test('a partial finer tile improves the underlay and a same-density tile does no
   expect(zoomUnderlayImproves(previous, [{ ...narrow, zoom: 1 }], target, size, [old])).toBe(false)
   expect(zoomUnderlayImproves(previous, [], target, size, [old])).toBe(false)
 })
+
+test('multi-octave zoom-in culls completely covered intermediate underlay tiles while keeping uncovered margins', () => {
+  const display = { width: 320, height: 320, dpr: 2 }
+  const picture = tile('picture-1x', 2, -1, -1, 4098)
+  const octave4x = tile('octave-4x', 8, -1, -1, 2562)
+  const focal16x = tile('focal-16x', 32, -1, -1, 162)
+
+  // At 8x zoom (visible world 40x40), focal16x covers [0..5]x[0..5], leaving
+  // the rest of octave4x visible in the margin -> both must stay on screen.
+  const partialView = { x: 0, y: 0, zoom: 8 }
+  const withMargin = zoomInPartialTiles(
+    [picture, octave4x, focal16x],
+    [octave4x],
+    partialView,
+    display,
+    2,
+  )?.map(item => item.key)
+  expect(withMargin).toEqual(['octave-4x', 'focal-16x'])
+
+  // Once continuous zoom reaches 32x and a full 16x/32x tile covers the entire
+  // 10x10 visible world window, octave4x is 100% occluded and pruned.
+  const deepView = { x: 0, y: 0, zoom: 32 }
+  const covering16x = tile('covering-16x', 32, -1, -1, 514)
+  const pruned = zoomInPartialTiles(
+    [picture, octave4x, covering16x],
+    [octave4x],
+    deepView,
+    display,
+    2,
+  )?.map(item => item.key)
+  expect(pruned).toEqual(['covering-16x'])
+})

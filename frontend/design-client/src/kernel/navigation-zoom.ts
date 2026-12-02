@@ -13,14 +13,16 @@ export const NAVIGATION_ZOOM_QUIET_MS = 160
 // exact final tiles. Three recent input intervals tolerate skipped frames;
 // the floor also keeps short irregular gaps within the same gesture.
 export const NAVIGATION_ZOOM_DENSE_QUIET_MS = 48
+export const NAVIGATION_ZOOM_OCTAVE_RATIO = MAX_PREVIEW_SCALE_RATIO
 const CADENCE_INTERVALS = 8
 // Require the whole window before inferring dense input; a five-event wheel
 // packet is not enough evidence to speculate about the next packet gap.
 const CADENCE_REQUIRED_INTERVALS = CADENCE_INTERVALS
 const CADENCE_QUIET_MULTIPLIER = 3
-/** Filtered native repair adapts for inward zoom and pan after zoom-out. */
+/** Filtered native repair adapts for inward/outward dense zoom and pan after zoom-out. */
 export type NavigationZoomOptions = {
   adaptiveQuiet?: boolean | 'filtered'
+  adaptiveSample?: boolean
   includeTranslation?: boolean
   sampleOnFrame?: boolean
   settleAtMaximumZoom?: boolean
@@ -34,6 +36,8 @@ export class NavigationZoom {
   private intervals: number[] = []
   private resumedBeforeQuiet = false
   private direction?: 'in' | 'out' | 'pan-after-out'
+  private lastZoomDirection?: 'in' | 'out'
+  private sampledDirection?: 'in' | 'out'
   private panning = false
   private held = false
   sample: NavigationZoomSample
@@ -76,8 +80,12 @@ export class NavigationZoom {
     const released = this.held && !held
     const changed = this.inputChanged(view) || held && !this.held
     const translated = view.x !== this.target.x || view.y !== this.target.y
+    let reversedZoomDirection = false
     if (view.zoom !== this.target.zoom) {
-      this.direction = view.zoom < this.target.zoom ? 'out' : 'in'
+      const nextDirection = view.zoom < this.target.zoom ? 'out' : 'in'
+      reversedZoomDirection = this.active && this.lastZoomDirection !== undefined && this.lastZoomDirection !== nextDirection
+      this.direction = nextDirection
+      this.lastZoomDirection = nextDirection
       this.panning = false
     } else {
       // A same-scale wheel pan ends inward refinement even when translation
@@ -105,7 +113,7 @@ export class NavigationZoom {
       // completes faster than the next burst. Only a real quiet gap resets it.
       if (now - this.changedAt >= NAVIGATION_ZOOM_QUIET_MS) this.resumedBeforeQuiet = false
       else if (!this.active) this.resumedBeforeQuiet = true
-      if (!this.active) this.intervals = []
+      if (!this.active || reversedZoomDirection) this.intervals = []
       else if (now > this.changedAt) {
         this.intervals.push(now - this.changedAt)
         if (this.intervals.length > CADENCE_INTERVALS) this.intervals.shift()
@@ -113,8 +121,7 @@ export class NavigationZoom {
       this.changedAt = now; this.stableFrames = 0
       if (!this.active) return this.publish(true, now)
     }
-    if (!this.options.sampleOnFrame && this.active && this.hasUnsampledView() &&
-        now - this.sampledAt >= NAVIGATION_ZOOM_SAMPLE_MS) return this.publish(true, now)
+    if (!this.options.sampleOnFrame && this.active && this.shouldSample(now)) return this.publish(true, now)
     return this.sample
   }
   frame(now: number): NavigationZoomSample {
@@ -124,11 +131,14 @@ export class NavigationZoom {
     if (now > this.changedAt) this.stableFrames++
     // A wheel pan after zoom-out has one sampling density and can reuse its
     // accepted backing. Let two missing input intervals start native repair.
-    // An inward zoom allows the same exact phase once dense input goes quiet.
-    // Reversals keep the outward guard and a short resume restores the full guard.
+    // Dense inward/outward zoom bursts allow the same exact phase once input
+    // establishes a full cadence window in the current direction. Short
+    // reversals keep the outward guard via interval reset; short resumes keep
+    // the full guard for the entire logical gesture.
     const filtered = this.options.adaptiveQuiet === 'filtered'
     const outwardPan = filtered && this.direction === 'pan-after-out' && this.panning
-    const adaptive = this.options.adaptiveQuiet === true || outwardPan || filtered && this.direction === 'in'
+    const adaptive = this.options.adaptiveQuiet === true || outwardPan ||
+      filtered && (this.direction === 'in' || this.direction === 'out')
     const quiet = !adaptive || this.resumedBeforeQuiet || this.intervals.length < CADENCE_REQUIRED_INTERVALS ? NAVIGATION_ZOOM_QUIET_MS :
       Math.min(NAVIGATION_ZOOM_QUIET_MS,
         Math.max(NAVIGATION_ZOOM_DENSE_QUIET_MS, ...this.intervals.map(interval =>
@@ -137,9 +147,22 @@ export class NavigationZoom {
       this.direction = undefined
       return this.publish(false, now)
     }
-    if ((this.options.sampleOnFrame || now - this.sampledAt >= NAVIGATION_ZOOM_SAMPLE_MS) && this.hasUnsampledView())
+    if ((this.options.sampleOnFrame || this.shouldSample(now)) && this.hasUnsampledView())
       return this.publish(true, now)
     return this.sample
+  }
+  private shouldSample(now: number) {
+    if (!this.hasUnsampledView()) return false
+    const elapsed = now - this.sampledAt
+    if (elapsed >= NAVIGATION_ZOOM_SAMPLE_MS) return true
+    if (elapsed < NAVIGATION_ZOOM_DENSE_QUIET_MS) return false
+    const reversed =
+      this.sampledDirection === 'in' && this.direction === 'out' && this.target.zoom < this.sample.view.zoom ||
+      this.sampledDirection === 'out' && this.direction === 'in' && this.target.zoom > this.sample.view.zoom
+    if (reversed) return true
+    const adaptive = this.options.adaptiveSample ?? Boolean(this.options.adaptiveQuiet)
+    return adaptive && this.target.zoom !== this.sample.view.zoom &&
+      !previewCameraScaleWithinLimit(this.sample.view.zoom, this.target.zoom)
   }
   private hasUnsampledView() {
     const a = this.target, b = this.sample.view
@@ -147,6 +170,8 @@ export class NavigationZoom {
   }
   private publish(active: boolean, now: number) {
     this.sampledAt = now
+    this.sampledDirection = active && (this.direction === 'in' || this.direction === 'out') ? this.direction : undefined
+    if (!active) this.lastZoomDirection = undefined
     return this.sample = { active, view: { ...this.target }, sequence: this.sample.sequence + 1 }
   }
 }

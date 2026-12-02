@@ -4,7 +4,7 @@ import { expect, test } from 'vitest'
 import { zoom_refine_admit } from '../generated/design-kernel/design_kernel'
 import { navigationOverview } from './navigation-overview'
 import {
-  admitAction, admitPreparedTile, admitReason, scheduleZoomRefine, takeScheduleCalls,
+  admitAction, admitPreparedTile, admitReason, isReversedOutOfBandDensity, scheduleZoomRefine, takeScheduleCalls,
   type RefineFacts, type RefineHooks,
 } from './zoom-refine-schedule'
 
@@ -203,4 +203,63 @@ test('skipping the page-range plan is faster than building it for the same large
   const scheduleMs = time(scheduled)
   expect(overviewMs).toBeGreaterThan(scheduleMs * 2)
   expect(scheduled().trace).toBe('exact-viewport')
+})
+
+test('continuous outward reversal suppresses full-viewport prepare on single-tile turns while keeping settled and pure-pan prepare', () => {
+  const reversedOutward = scheduleZoomRefine(facts({
+    moving: true, continuousZoom: true, zoomingIn: false, exactMissing: 6, materialKeys: true, hasBacking: true,
+    rasterScale: 14,
+  }), none)
+  expect(reversedOutward.gate).toBe('schedule')
+  expect(reversedOutward.cohort).toBe('exact')
+  expect(reversedOutward.batchLimit).toBe(1)
+  expect(reversedOutward.suppressPrepare).toBe(true)
+  expect(reversedOutward.releaseCachedTiles).toBe(false)
+  expect(reversedOutward.releaseInUseResources).toBe(false)
+
+  // Same-scale pan (continuousZoom: false) and settled exact viewport keep multi-tile prepare reuse.
+  const sameScalePan = scheduleZoomRefine(facts({
+    moving: true, continuousZoom: false, zoomingIn: false, panned: true, exactMissing: 4, hasBacking: true,
+  }), none)
+  expect(sameScalePan.batchLimit).toBe(1)
+  expect(sameScalePan.suppressPrepare).toBe(false)
+
+  const settledExact = scheduleZoomRefine(facts({
+    moving: false, continuousZoom: false, zoomingIn: false, exactMissing: 4, materialKeys: true, hasBacking: true,
+  }), none)
+  expect(settledExact.batchLimit).toBe(2)
+  expect(settledExact.suppressPrepare).toBe(false)
+})
+
+test('zoom reversal prunes superseded out-of-band high-zoom tiles while preserving nearby cover-gap and abort priority', () => {
+  const staleHighZoom = { tileDensity: 64, targetDensity: 2, zoomingOut: true }
+  const nearbyOutward = { tileDensity: 3, targetDensity: 2, zoomingOut: true }
+
+  expect(isReversedOutOfBandDensity(staleHighZoom)).toBe(true)
+  expect(isReversedOutOfBandDensity(nearbyOutward)).toBe(false)
+  expect(isReversedOutOfBandDensity({ tileDensity: 64, targetDensity: 2, zoomingOut: false })).toBe(false)
+
+  // Even if fill_current (4) or cover-gap (32 | 64) is set on canvas (16), a 32x tile at 1x reversal cancels immediately.
+  const liveCanvasWord = admitPreparedTile(2 | 4 | 8 | 16, staleHighZoom)
+  expect(liveCanvasWord & ~0b1111).toBe(0)
+  expect(admitAction(liveCanvasWord)).toBe('cancel')
+  expect(admitReason(liveCanvasWord)).toBe('fill')
+
+  const gapCanvasWord = admitPreparedTile(2 | 8 | 16 | 32 | 64, staleHighZoom)
+  expect(gapCanvasWord & ~0b1111).toBe(0)
+  expect(admitAction(gapCanvasWord)).toBe('cancel')
+  expect(admitReason(gapCanvasWord)).toBe('fill')
+  expect(admitAction(admitPreparedTile(2 | 8 | 16 | 32 | 64), staleHighZoom)).toBe('cancel')
+
+  // Within the 2x preview band, outward tiles still continue / cover visible gaps.
+  expect(admitAction(admitPreparedTile(2 | 4 | 8 | 16, nearbyOutward))).toBe('continue')
+  expect(admitAction(admitPreparedTile(2 | 8 | 16 | 32 | 64, nearbyOutward))).toBe('cover-gap')
+
+  // Abort and generation fences strictly outrank fill reversal pruning.
+  const aborted = admitPreparedTile(1 | 2 | 4 | 8 | 16, staleHighZoom)
+  expect(admitAction(aborted)).toBe('cancel')
+  expect(admitReason(aborted)).toBe('aborted')
+  const staleGen = admitPreparedTile(4 | 8 | 16, staleHighZoom)
+  expect(admitAction(staleGen)).toBe('cancel')
+  expect(admitReason(staleGen)).toBe('generation')
 })
