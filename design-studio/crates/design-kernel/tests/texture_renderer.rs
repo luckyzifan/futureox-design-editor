@@ -312,3 +312,112 @@ fn tiny_and_halo_only_sources_fall_back_before_partial_replay() {
         assert!(crop_stats.peak_compositing_bytes < 2 * 1024 * 1024 * 4);
     }
 }
+
+fn imported_diagonal_gradient() -> futureox_design_kernel::scene::Paint {
+    let captures: Value = serde_json::from_str(include_str!(
+        "../../../../frontend/design-client/public/fidelity/browser-2026-10-07/provenance.json"
+    ))
+    .unwrap();
+    let capture = captures["frames"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|frame| frame["nodeId"] == "44:50")
+        .unwrap();
+    let fill = &capture["children"][0]["fills"][0];
+    let matrix = &fill["gradientTransform"];
+    let changes = json!({"nodeChanges":[
+        {"guid":{"sessionID":44,"localID":1},"type":"DOCUMENT","name":"Texture reference"},
+        {"guid":{"sessionID":44,"localID":2},"type":"CANVAS","name":"Page",
+         "parentIndex":{"guid":{"sessionID":44,"localID":1},"position":"a"}},
+        {"guid":{"sessionID":44,"localID":51},"type":"RECTANGLE","name":"Imported diagonal",
+         "parentIndex":{"guid":{"sessionID":44,"localID":2},"position":"a"},
+         "size":{"x":88,"y":88},"fillPaints":[{"type":"GRADIENT_LINEAR","stops":fill["gradientStops"],
+         "transform":{"m00":matrix[0][0],"m01":matrix[0][1],"m02":matrix[0][2],
+                      "m10":matrix[1][0],"m11":matrix[1][1],"m12":matrix[1][2]}}]}
+    ]});
+    let doc =
+        futureox_design_kernel::fig::document_from_canvas(&changes, Default::default(), vec![])
+            .unwrap();
+    doc.nodes
+        .values()
+        .find(|n| n.name == "Imported diagonal")
+        .unwrap()
+        .fills[0]
+        .clone()
+}
+
+fn pixel_mismatches(a: &[u8], b: &[u8]) -> usize {
+    assert_eq!(a.len(), b.len());
+    a.chunks_exact(4)
+        .zip(b.chunks_exact(4))
+        .filter(|(a, b)| a != b)
+        .count()
+}
+
+#[test]
+fn imported_diagonal_matches_the_browser_texture_and_ordinary_gradient() {
+    let cases: Vec<Value> = serde_json::from_str(include_str!(
+        "../../../../frontend/design-client/public/fidelity/browser-2026-10-07/cases.json"
+    ))
+    .unwrap();
+    let case = cases.iter().find(|case| case["id"] == "texture").unwrap();
+    let imported = imported_diagonal_gradient();
+    assert!(imported.transform.is_some());
+    let mut doc = case["document"].clone();
+    doc["nodes"]["frame"]["transform"] = json!([1, 0, 0, 1, 2496, 96]);
+    let mut options = case["options"].clone();
+    options["view"] = json!({"x":-2496,"y":-96,"zoom":1});
+    options["rasterProfile"] = json!("figmaBrowser");
+    let mut engine = Engine::new();
+    let options = engine.parse_options(options).unwrap();
+    let render = |engine: &mut Engine, doc: &Value| {
+        engine.load_document(&doc.to_string()).unwrap();
+        engine.render(&options).unwrap()
+    };
+    let reference = image::load_from_memory(include_bytes!(
+        "../../../../frontend/design-client/public/fidelity/browser-2026-10-07/texture.png"
+    ))
+    .unwrap()
+    .into_rgba8()
+    .into_raw();
+    assert_eq!(render(&mut engine, &doc), reference);
+    doc["nodes"]["a"]["fills"][0] = serde_json::to_value(&imported).unwrap();
+    let actual = render(&mut engine, &doc);
+    let texture_difference = pixel_mismatches(&actual, &reference);
+    doc["nodes"]["a"]["effects"] = json!([]);
+    doc["nodes"]["a"]["height"] = json!(52);
+    let actual = render(&mut engine, &doc);
+    doc["nodes"]["a"]["fills"][0] = case["document"]["nodes"]["a"]["fills"][0].clone();
+    let gradient_difference = pixel_mismatches(&actual, &render(&mut engine, &doc));
+    assert_eq!(
+        (texture_difference, gradient_difference),
+        (0, 0),
+        "Figma browser texture and untextured gradient"
+    );
+}
+
+#[test]
+fn diagonal_admission_keeps_shifted_rotated_singular_and_radial_cases_separate() {
+    use futureox_design_kernel::figma_gradient::supported;
+    let authored = imported_diagonal_gradient();
+    let m = authored.transform.unwrap();
+    assert!(supported(&authored, Transform::default()));
+    for altered in [
+        Transform([1.0_f64.next_up(), 1., m.0[2], m.0[3], m.0[4], m.0[5]]),
+        Transform([1., 1., m.0[2], m.0[3], m.0[4] + 0.001, m.0[5]]),
+        Transform([1., 1., m.0[2] * 0.5, m.0[3], m.0[4], m.0[5]]),
+        Transform([1., 1., 0., 0., 0., 0.]),
+    ] {
+        let mut paint = authored.clone();
+        paint.transform = Some(altered);
+        assert!(!supported(&paint, Transform::default()), "{altered:?}");
+    }
+    let mut radial = authored.clone();
+    radial.kind = "radial".into();
+    assert!(!supported(&radial, Transform::default()));
+    assert!(!supported(
+        &authored,
+        Transform([0., 1., -1., 0., 20., 30.])
+    ));
+}

@@ -20,13 +20,21 @@ use crate::{
 };
 use std::fmt;
 
-/// Exact normalized axis matrices are another encoding of these angles.
+/// Exact normalized axis and diagonal matrices can encode the same scalar gradient.
 /// Keep authored matrices intact; only the sampling plan reads this value.
 pub(crate) fn canonical_angle(paint: &Paint) -> Option<f64> {
     match paint.transform {
         None if paint.angle.is_finite() && paint.angle.rem_euclid(45.) == 0. => Some(paint.angle),
         Some(m) if m.0 == [1., 0., 0., 1., 0., 0.] => Some(0.),
         Some(m) if m.0 == [0., 1., -1., 0., 1., 0.] => Some(90.),
+        Some(m) if paint.kind == "linear" => {
+            // The stored matrix maps gradient (t, s) to node (u, v). For
+            // u = t + c*s + x and v = t - c*s - x, t is exactly (u + v)/2.
+            // The perpendicular handle does not affect a linear gradient.
+            let [a, b, c, d, x, y] = m.0;
+            (a == 1. && b == 1. && c == -d && x == -y && x.is_finite() && m.inverse().is_ok())
+                .then_some(45.)
+        }
         _ => None,
     }
 }
