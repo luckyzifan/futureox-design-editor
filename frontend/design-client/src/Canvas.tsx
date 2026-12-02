@@ -55,12 +55,12 @@ import {createSmartGuidesIndex, placedSmartGuides, type SmartGuideSegment, type 
 import {useCanvasColorPicker} from './canvas-color-picker'
 import { captureContentPlane } from './kernel/content-plane'
 import { useUtilityTools, translateVertices } from './utility-tools'
-import { resolveShortcut, shortcutProfileForUiMode, shortcutPlatform } from './shortcut-profiles'
+import { shortcutProfileForUiMode, shortcutPlatform } from './shortcut-profiles'
 import { closeShortcutReference, recordShortcutUse, shortcutReferenceOpen } from './shortcut-reference-session'
 import { isSketchBooleanCommand } from './sketch-boolean-commands'
 import { requestCommandSearch } from './command-search-session'
 import { closeLayerFind, layerFindSnapshot, requestLayerFind } from './layer-find-session'
-import { dispatchEditorShortcut, shortcutTargetOwnsKeyboard } from './editor-shortcuts'
+import { dispatchEditorShortcut, resolveEditorShortcut, shortcutTargetOwnsKeyboard } from './editor-shortcuts'
 import { createPortal, flushSync } from 'react-dom'
 import { scheduleCanvasView } from './canvas-view-schedule'
 import { gridOverlayCells, gridOverlayPlan, layoutGridRectangles } from './grid-overlay'
@@ -1990,7 +1990,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         if (editor.beginTemporaryZoom(anchor)) temporaryZoomKey.current = e.code || e.key
         return
       }
-      const shortcut = resolveShortcut(e, shortcutContext)
+      const shortcut = resolveEditorShortcut(editor, e, shortcutContext)
       if (shortcut?.command === 'keyboard-box-select') {
         const canvas = host.current
         if (!canvas || e.target !== canvas || e.repeat || drag.current || penRef.current || pencil.current || space.current ||

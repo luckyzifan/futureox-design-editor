@@ -227,6 +227,11 @@ test('Sketch 2025.1.3 macOS menu bar exposes full groups, keeps Figma Object int
 
     // Installed Sketch 2025.1.3 exposes selection alignment and frame alignment as separate leaves.
     const arrange = top('Arrange').submenu
+    assert.equal(arrange.find(item => item.label === 'Move Up').accelerator, 'CmdOrCtrl+Alt+Shift+Up')
+    state.sent = []
+    arrange.find(item => item.label === 'Move Up').click()
+    arrange.find(item => item.label === 'Move to Top').click()
+    assert.deepEqual(state.sent.map(([, id]) => id), ['sketch-move-up', 'sketch-move-to-top'])
     const align = arrange.find(item => item.label === 'Align')
     assert.ok(align?.submenu, 'Arrange > Align')
     const inFrame = align.submenu.find(item => item.label === 'Align in Frame')

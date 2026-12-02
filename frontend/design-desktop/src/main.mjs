@@ -1806,6 +1806,8 @@ async function buildWindow() {
           { label: 'Bring to Front', accelerator: 'CmdOrCtrl+Alt+]', click: () => sendCommand('bring-to-front') },
           { label: 'Send Backward', accelerator: 'CmdOrCtrl+[', click: () => sendCommand('send-backward') },
           { label: 'Send to Back', accelerator: 'CmdOrCtrl+Alt+[', click: () => sendCommand('send-to-back') },
+          { label: 'Move Up', accelerator: 'CmdOrCtrl+Alt+Shift+Up', registerAccelerator: false, click: () => sendCommand('sketch-move-up') },
+          { label: 'Move to Top', click: () => sendCommand('sketch-move-to-top') },
           { type: 'separator' },
           { label: 'Stack', submenu: [
             { label: 'Add Stack Layout', accelerator: 'CmdOrCtrl+L', registerAccelerator: false, click: () => sendCommand('auto-layout') },

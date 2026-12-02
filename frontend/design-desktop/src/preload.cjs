@@ -325,7 +325,7 @@ contextBridge.exposeInMainWorld(
           'set-tool-pen', 'set-tool-pencil', 'set-tool-text', 'set-tool-hotspot', 'set-tool-slice',
           'flip-horizontal', 'flip-vertical', 'create-component', 'detach-instance',
           'mask-selection', 'ignore-underlying-mask', 'sketch-mask-outline', 'sketch-mask-alpha', 'flatten', 'flatten-to-bitmap', 'select-containing-symbol', 'edit-selection', 'rename',
-          'bring-to-front', 'bring-forward', 'send-backward', 'send-to-back',
+          'bring-to-front', 'bring-forward', 'send-backward', 'send-to-back', 'sketch-move-up', 'sketch-move-to-top',
           'hide-selection', 'lock-selection', 'toggle-visibility', 'toggle-lock',
           'sketch-stack-horizontal', 'sketch-stack-vertical', 'sketch-stack-main-start', 'sketch-stack-main-center', 'sketch-stack-main-end',
           'sketch-stack-main-between', 'sketch-stack-main-evenly', 'sketch-stack-main-around', 'sketch-stack-cross-start', 'sketch-stack-cross-center', 'sketch-stack-cross-end', 'sketch-ignore-stack',
