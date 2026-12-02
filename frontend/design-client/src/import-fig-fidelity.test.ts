@@ -2,12 +2,13 @@ import { readFileSync } from 'node:fs'
 import { expect, test, vi } from 'vitest'
 import { compileSchema, decodeBinarySchema } from 'kiwi-schema'
 import { deflateSync, inflateSync } from 'fflate'
-import { figArchive, importFig } from './import-fig'
+import { decodeFig, figArchive, importFig } from './import-fig'
 import { uid, validateDocument } from './model'
 import { kernelSvgPaths, prepareDocumentForEditing } from './kernel/picking'
 import { edit_vector_corners_json, export_sketch_json, import_sketch_json, forma_decode_json, forma_encode_json, VectorEngine } from './generated/design-kernel/design_kernel'
 import { createImportedCopy } from './import-identity'
 import { Editor } from './engine'
+import { assignFixedToViewport, prototypeFixedViews } from './prototype'
 import * as geometryKernel from './generated/design-kernel/design_kernel'
 
 // Generated regression files use the schema from a real Figma local export.
@@ -49,6 +50,44 @@ function subject(layer: Record<string, unknown>) {
 const publicFig = (name: string) => new Uint8Array(readFileSync(new URL(
   `../../../testing/fixtures/fig-tools-public-20261106/fig2sketch/tests/data/${name}.fig`, import.meta.url,
 )))
+
+test('Figma frame clipping and two-axis scrolling stay editable across .fig export', () => {
+  const header = {
+    type: 'RECTANGLE', name: 'Header', guid: guid(4), parentIndex: { guid: guid(3), position: 'a' },
+    size: { x: 8, y: 8 }, scrollBehavior: 'FIXED_WHEN_CHILD_OF_SCROLLING_FRAME',
+  }
+  const input = encoded({ type: 'FRAME', frameMaskDisabled: true, scrollDirection: 'BOTH' }, {}, [], [header])
+  const editor = new Editor(importFig(input).document)
+  const frame = Object.values(editor.authoredDocument.nodes).find(n => n.name === 'Subject')!
+  const pinned = frame.children[0]
+  const check = (expectedPin: boolean, expectedClip: boolean) => {
+    const doc = editor.authoredDocument
+    expect(prototypeFixedViews(doc, frame.id, true)?.topIds ?? []).toEqual(expectedPin ? [pinned] : [])
+    const bytes = geometryKernel.export_fig_json(JSON.stringify(doc))
+    const changes = decodeFig(bytes).data.nodeChanges
+    const rawFrame = changes.find((n: { name?: string }) => n.name === 'Subject')
+    expect(rawFrame).toMatchObject({ frameMaskDisabled: !expectedClip, scrollDirection: 'BOTH' })
+    const reopened = validateDocument(importFig(bytes).document)
+    const reframe = Object.values(reopened.nodes).find(n => n.name === 'Subject')!
+    expect(reframe.clip).toBe(expectedClip)
+    expect(reframe.prototypeOverflow).toBe('both')
+    expect(!!reopened.nodes[reframe.children[0]].fixedToViewport).toBe(expectedPin)
+  }
+  try {
+    check(true, false)
+    editor.change('Edit scrolling frame', draft => {
+      draft.nodes[frame.id].clip = true
+      assignFixedToViewport(draft.nodes[pinned], false)
+    })
+    check(false, true)
+    editor.undo()
+    check(true, false)
+    editor.redo()
+    check(false, true)
+  } finally {
+    editor.dispose()
+  }
+})
 
 test('FIG scroll behavior and unrendered noise stay readable in inert source receipts', () => {
   const prototype = importFig(publicFig('prototyping'))

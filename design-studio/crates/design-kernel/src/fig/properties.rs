@@ -98,7 +98,7 @@ pub(super) fn prototype_overflow(value: &Value) -> Option<Overflow> {
         "NONE" | "NO_SCROLLING" => Some(Overflow::None),
         "HORIZONTAL" | "HORIZONTAL_SCROLLING" => Some(Overflow::Horizontal),
         "VERTICAL" | "VERTICAL_SCROLLING" => Some(Overflow::Vertical),
-        "BOTH" | "HORIZONTAL_AND_VERTICAL" | "HORIZONTAL_AND_VERTICAL_SCROLLING" => Some(Overflow::Both),
+        "BOTH" | "BOTH_DIRECTIONS" | "HORIZONTAL_AND_VERTICAL" | "HORIZONTAL_AND_VERTICAL_SCROLLING" => Some(Overflow::Both),
         _ => None,
     }
 }

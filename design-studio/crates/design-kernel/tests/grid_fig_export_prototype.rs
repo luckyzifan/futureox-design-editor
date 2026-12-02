@@ -598,6 +598,9 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
 
     let fig_bytes = interop::export_fig(&doc).expect("export_fig succeeds");
     assert!(fig_bytes.starts_with(b"PK\x03\x04"), "must be a valid ZIP archive");
+    let (message, _, _) = fig::read_fig(&fig_bytes).unwrap();
+    let avatar = message["nodeChanges"].as_array().unwrap().iter().find(|n| n["name"] == "Avatar").unwrap();
+    assert_eq!(avatar["fillPaints"][0]["imageScaleMode"], "STRETCH", "native v106 crop uses the paint transform");
 
     // Roundtrip back through native .fig report importer!
     let report = interop::import_fig_report(&fig_bytes).expect("re-import exported .fig");
@@ -710,7 +713,7 @@ fn fig_export_reports_unrepresentable_paints_prototype_and_stroke_geometry() {
         "kind":"image","color":"#000000","image":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
         "video":"data:video/webm;base64,GkXfo4EBAQEB"
     })).unwrap()];
-    assert!(fig::export_fig(&doc).unwrap_err().to_string().contains("video or pattern"));
+    assert!(fig::export_fig(&doc).unwrap_err().to_string().contains("video paint"));
     doc.nodes.get_mut("node").unwrap().fills.clear();
     doc.prototype = Some(Prototype {
         interactions: BTreeMap::from([("node".into(), vec![Interaction {

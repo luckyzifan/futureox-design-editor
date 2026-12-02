@@ -601,8 +601,8 @@ impl<'a> FigExporter<'a> {
     }
 
     fn encode_paint(&mut self, p: &Paint, bound_var: Option<&str>) -> Result<Value, Error> {
-        if p.video.is_some() || p.tile.is_some() {
-            return Err(Error::Unsupported("FIG export cannot preserve video or pattern paint".into()));
+        if p.video.is_some() {
+            return Err(Error::Unsupported("FIG export cannot preserve a video paint".into()));
         }
         let mut m = Map::new();
         m.insert("visible".into(), json!(p.visible));
@@ -676,13 +676,32 @@ impl<'a> FigExporter<'a> {
                 let hash = self.register_image(src)?;
                 m.insert("type".into(), json!("IMAGE"));
                 m.insert("image".into(), json!({ "hash": hash }));
-                let scale_mode = if let Some(matrix) = p.transform {
+                let scale_mode = if let Some(tile) = &p.tile {
+                    use crate::pattern_fill::{GRID, STAGGER_HORIZONTAL, STAGGER_VERTICAL};
+                    if tile.size != [0., 0.] || tile.offset != [0., 0.] || p.transform.is_some() || p.fit != "cover" {
+                        return Err(Error::Unsupported("FIG export cannot preserve a custom tile size, offset or image placement".into()));
+                    }
+                    let mode = match tile.mode.as_str() {
+                        GRID => "RECTANGULAR",
+                        STAGGER_HORIZONTAL => "HORIZONTAL_HEXAGONAL",
+                        STAGGER_VERTICAL => "VERTICAL_HEXAGONAL",
+                        _ => return Err(Error::Unsupported("FIG export cannot preserve disabled tile settings".into())),
+                    };
+                    m.insert("patternTileType".into(), json!(mode));
+                    m.insert("scale".into(), json!(tile.scale));
+                    m.insert("rotation".into(), json!(tile.rotation));
+                    m.insert("patternSpacing".into(), json!({ "x": tile.spacing[0], "y": tile.spacing[1] }));
+                    m.insert("horizontalAlignment".into(), json!(tile.alignment[0].to_ascii_uppercase()));
+                    m.insert("verticalAlignment".into(), json!(tile.alignment[1].to_ascii_uppercase()));
+                    "TILE"
+                } else if let Some(matrix) = p.transform {
                     if !matches!(p.fit.as_str(), "stretch" | "fill") {
                         return Err(Error::Unsupported("FIG export cannot preserve this image fit and transform together".into()));
                     }
                     let inverse = matrix.inverse().map_err(|_| Error::Unsupported("singular FIG crop transform".into()))?;
                     m.insert("transform".into(), matrix_json(inverse));
-                    "CROP"
+                    // v106 stores a crop as STRETCH with a node-to-image transform.
+                    "STRETCH"
                 } else {
                     match p.fit.as_str() {
                         "contain" => "FIT",
@@ -992,7 +1011,7 @@ impl<'a> FigExporter<'a> {
             m.insert("proportionsConstrained".into(), json!(true));
         }
         if matches!(fig_type, "FRAME" | "SYMBOL" | "INSTANCE" | "SECTION") {
-            m.insert("clipsContent".into(), json!(n.clip));
+            m.insert("frameMaskDisabled".into(), json!(!n.clip));
         }
         if n.component_set {
             m.insert("isStateGroup".into(), json!(true));
@@ -1010,14 +1029,14 @@ impl<'a> FigExporter<'a> {
             use crate::prototype::Overflow;
             let scroll = match overflow {
                 Overflow::None => "NONE",
-                Overflow::Horizontal => "HORIZONTAL_SCROLLING",
-                Overflow::Vertical => "VERTICAL_SCROLLING",
-                Overflow::Both => "BOTH_DIRECTIONS",
+                Overflow::Horizontal => "HORIZONTAL",
+                Overflow::Vertical => "VERTICAL",
+                Overflow::Both => "BOTH",
             };
             m.insert("scrollDirection".into(), json!(scroll));
         }
         if n.fixed_to_viewport == Some(true) {
-            m.insert("scrollBehavior".into(), json!("FIXED_WHEN_SCROLLING"));
+            m.insert("scrollBehavior".into(), json!("FIXED_WHEN_CHILD_OF_SCROLLING_FRAME"));
         }
 
         // Corner radii & smoothing
@@ -1927,11 +1946,14 @@ impl<'a> FigExporter<'a> {
         for (path, fields) in overrides {
             let guids = self.resolve_override_guid_path(comp_id, path)
                 .ok_or_else(|| Error::Unsupported(format!("FIG cannot locate component override {path}")))?;
-            if let Some(key) = fields.keys().find(|k| !matches!(k.as_str(), "visible" | "opacity" | "text" | "swapComponent" | "fills")) {
+            if let Some(key) = fields.keys().find(|k| !matches!(k.as_str(), "name" | "visible" | "opacity" | "text" | "swapComponent" | "fills")) {
                 return Err(Error::Unsupported(format!("FIG cannot preserve component override {path}.{key}")));
             }
             let mut ov = Map::new();
             ov.insert("guidPath".into(), json!({ "guids": guids }));
+            if let Some(name) = fields.get("name").and_then(Value::as_str) {
+                ov.insert("name".into(), json!(name));
+            }
             if let Some(vis) = fields.get("visible").and_then(Value::as_bool) {
                 ov.insert("visible".into(), json!(vis));
             }
@@ -2308,8 +2330,10 @@ fn build_export_schema() -> Vec<TypeDef> {
         (
             "ImageScaleMode",
             0,
-            vec![("STRETCH", "", false), ("FIT", "", false), ("FILL", "", false), ("TILE", "", false), ("CROP", "", false)],
+            vec![("STRETCH", "", false), ("FIT", "", false), ("FILL", "", false), ("TILE", "", false)],
         ),
+        ("PatternTileType", 0, vec![("RECTANGULAR", "", false), ("HORIZONTAL_HEXAGONAL", "", false), ("VERTICAL_HEXAGONAL", "", false)]),
+        ("PatternAlignment", 0, vec![("START", "", false), ("CENTER", "", false), ("END", "", false)]),
         (
             "EffectType",
             0,
@@ -2401,8 +2425,8 @@ fn build_export_schema() -> Vec<TypeDef> {
         ("LayoutGridPattern", 0, vec![("STRIPES", "", false), ("GRID", "", false)]),
         ("ImageType", 0, vec![("PNG", "", false), ("JPG", "", false), ("SVG", "", false), ("PDF", "", false)]),
         ("ExportConstraintType", 0, vec![("CONTENT_SCALE", "", false), ("CONTENT_WIDTH", "", false), ("CONTENT_HEIGHT", "", false)]),
-        ("ScrollDirection", 0, vec![("NONE", "", false), ("HORIZONTAL_SCROLLING", "", false), ("VERTICAL_SCROLLING", "", false), ("BOTH_DIRECTIONS", "", false)]),
-        ("ScrollBehavior", 0, vec![("SCROLLS_WITH_PARENT", "", false), ("FIXED_WHEN_SCROLLING", "", false)]),
+        ("ScrollDirection", 0, vec![("NONE", "", false), ("HORIZONTAL", "", false), ("VERTICAL", "", false), ("BOTH", "", false)]),
+        ("ScrollBehavior", 0, vec![("SCROLLS", "", false), ("FIXED_WHEN_CHILD_OF_SCROLLING_FRAME", "", false), ("STICKY_SCROLLS", "", false)]),
         ("ComponentPropType", 0, vec![("BOOL", "", false), ("TEXT", "", false), ("INSTANCE_SWAP", "", false), ("VARIANT", "", false)]),
         ("ComponentPropNodeField", 0, vec![("VISIBLE", "", false), ("TEXT_DATA", "", false), ("OVERRIDDEN_SYMBOL_ID", "", false)]),
         ("VariableDataType", 0, vec![("BOOLEAN", "", false), ("FLOAT", "", false), ("STRING", "", false), ("ALIAS", "", false), ("COLOR", "", false), ("EXPRESSION", "", false)]),
@@ -2590,6 +2614,11 @@ fn build_export_schema() -> Vec<TypeDef> {
                 ("scale", "float", false),
                 ("paintFilter", "PaintFilterMessage", false),
                 ("colorVar", "VariableData", false),
+                ("rotation", "float", false),
+                ("patternSpacing", "Vector", false),
+                ("patternTileType", "PatternTileType", false),
+                ("horizontalAlignment", "PatternAlignment", false),
+                ("verticalAlignment", "PatternAlignment", false),
             ],
         ),
         (
@@ -2720,7 +2749,7 @@ fn build_export_schema() -> Vec<TypeDef> {
                 ("size", "Vector", false),
                 ("transform", "Matrix", false),
                 ("proportionsConstrained", "bool", false),
-                ("clipsContent", "bool", false),
+                ("frameMaskDisabled", "bool", false),
                 ("isStateGroup", "bool", false),
                 ("mask", "bool", false),
                 ("maskType", "MaskType", false),

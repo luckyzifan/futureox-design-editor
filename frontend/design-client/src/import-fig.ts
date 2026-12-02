@@ -30,6 +30,7 @@ import {
   supportsIndividualStrokes,
   hasExtendedPrototypeTriggers,
   PROTOTYPE_FLOW_SCHEMA,
+  PROTOTYPE_FIXED_SCHEMA,
   PROTOTYPE_TRIGGER_SCHEMA,
   hasGradientBlur,
   type Blend,
@@ -1270,7 +1271,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     if (n.mask && r.maskType !== undefined && !['ALPHA', 'LUMINANCE', 'OUTLINE'].includes(r.maskType))
       throw new Error(`FIG 蒙版 ${r.maskType} 暂不支持；原文件未修改`)
     n.maskType = r.maskType === 'OUTLINE' ? 'outline' : r.maskType === 'LUMINANCE' ? 'luminance' : 'alpha'
-    n.clip = kind === 'frame' && !r.frameMaskDisabled
+    n.clip = kind === 'frame' && (typeof r.frameMaskDisabled === 'boolean' ? !r.frameMaskDisabled : r.clipsContent !== false)
     if (r.layoutGrids !== undefined) {
       const { grids, incomplete } = figLayoutGrids(r.layoutGrids)
       if (kind === 'frame' && grids.length) n.layoutGrids = grids
@@ -1332,11 +1333,13 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     ]
     n.smoothing = r.cornerSmoothing || 0
     n.effects = effectsOf(r, message => figNote(receipts, n.id, message), [n.width, n.height])
-    if (typeof r.scrollBehavior === 'string' && r.scrollBehavior !== 'SCROLLS') {
+    if (typeof r.scrollBehavior === 'string' && !['SCROLLS', 'SCROLLS_WITH_PARENT'].includes(r.scrollBehavior)) {
       const kept = receipts.get(n.id) ?? {}
       kept.figScrollBehavior = r.scrollBehavior
       receipts.set(n.id, kept)
-      figNote(receipts, n.id, `scrollBehavior=${r.scrollBehavior} 已保留为源元数据`)
+      if (r.scrollBehavior === 'FIXED_WHEN_CHILD_OF_SCROLLING_FRAME' || r.scrollBehavior === 'FIXED_WHEN_SCROLLING')
+        n.fixedToViewport = true
+      else figNote(receipts, n.id, `scrollBehavior=${r.scrollBehavior} 已保留为源元数据`)
     }
     const mixedRegions = figMixedVectorRegions(r, n, getBlob, readCommands, toPaint)
     if (mixedRegions) {
@@ -1787,6 +1790,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
   if (hasSchema20Features(doc, nodeList)) doc.schemaVersion = Math.max(20, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasSchema33Features(doc)) doc.schemaVersion = Math.max(33, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasSchema37Features(doc)) doc.schemaVersion = Math.max(37, doc.schemaVersion) as typeof doc.schemaVersion
+  if (nodeList.some(n => n.fixedToViewport)) doc.schemaVersion = Math.max(PROTOTYPE_FIXED_SCHEMA, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasSchema38Features(doc)) doc.schemaVersion = Math.max(INDIVIDUAL_STROKE_SCHEMA, doc.schemaVersion) as typeof doc.schemaVersion
   if (hasGradientBlur(doc)) doc.schemaVersion = Math.max(9, doc.schemaVersion) as typeof doc.schemaVersion
   if (reverseZ.size && doc.schemaVersion < 31) doc.schemaVersion = 31
