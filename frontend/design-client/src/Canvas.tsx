@@ -2283,11 +2283,11 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         }
         return
       }
-      if (e.key === 'Tab' && !mod && !e.altKey && editor.state.selection.length &&
-        e.target === host.current) {
-        e.preventDefault()
-        if (penRef.current) { finishPen(); return }
-        editor.selectSibling(e.shiftKey ? -1 : 1)
+      if (e.key === 'Tab' && !mod && !e.altKey && e.target === host.current) {
+        const hasSelection = editor.state.selection.length > 0
+        if (!hasSelection && (mode !== 'sketch' || editor.state.tool !== 'select' || drag.current || editor.state.busy)) return
+        if (penRef.current) { e.preventDefault(); finishPen(); return }
+        if (editor.selectSibling(e.shiftKey ? -1 : 1) || hasSelection) e.preventDefault()
         return
       }
       if (penRef.current && mod && !e.shiftKey && e.key.toLowerCase() === 'z') {
