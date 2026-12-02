@@ -63,7 +63,7 @@ fn gpu_export_marks_only_single_partial_gradient_leaves_for_direct_blending() {
     for (key, value) in [
         ("kind", serde_json::json!("ellipse")),
         ("opacity", serde_json::json!(0.5)),
-        ("effects", serde_json::json!([{"kind":"blur","radius":3}])),
+        ("effects", serde_json::json!([{"kind":"blur","radius":3,"color":"#000000"}])),
         ("fills", serde_json::json!([document["nodes"]["a"]["fills"][0], {"kind":"solid","color":"#ff0000"}])),
     ] {
         let mut doc = document.clone();
