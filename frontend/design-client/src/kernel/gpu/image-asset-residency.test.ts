@@ -459,3 +459,40 @@ test.each([
  expect(f.driver.uploadLinear).not.toHaveBeenCalled()
  f.renderer.dispose()
 })
+
+test('same-frame sequential image admission checkpoints unpinned earlier uploads without exceeding the hard budget', async () => {
+  const f = fixture()
+  vi.stubEnv('VITE_DESIGN_IMAGE_ASSET_RESIDENCY', '0')
+  f.renderer.residentImageRequest = true
+  f.renderer.frameBudget = 64
+  await f.region([A, B])
+  const a = f.renderer.imageFor(A)
+  expect(f.renderer.used.has(a.texture)).toBe(true)
+  expect(f.renderer.bytes).toBe(64)
+  // Without an admission checkpoint, synchronous imageFor cannot evict an in-use upload.
+  expect(() => f.renderer.imageFor(B)).toThrow('GPU 浮点图片内存预算超限')
+  // Admitted leaf paint submits a real checkpoint, evicts completed unpinned A, and uploads B within 64B.
+  const b = await f.renderer.admitImageFor(B)
+  expect(f.driver.checkpoint).toHaveBeenCalledTimes(1)
+  expect(f.driver.destroy).toHaveBeenCalledWith(a.texture)
+  expect(f.renderer.images.has(A)).toBe(false)
+  expect(f.renderer.images.get(B)).toBe(b)
+  expect(f.renderer.bytes).toBe(64)
+  // Pinned sources still reject rather than exceeding the hard budget.
+  f.renderer.pendingImageTableSources.add(b.texture)
+  await expect(Promise.resolve(f.renderer.admitImageFor(A))).rejects.toThrow('GPU 浮点图片内存预算超限')
+  expect(f.renderer.bytes).toBe(64)
+  f.renderer.dispose()
+})
+
+test('sourceImageWindow admits bounded visible windows from oversize source dimensions while enforcing maxDimension', async () => {
+  const { sourceImageWindow } = await import('./source-image-window')
+  const axes = new Float32Array(512 * 8)
+  for (let i = 0; i < 512; i++) {
+    axes.set([100 + i, 0, 1, -1], i * 4)
+    axes.set([18_000 + i, 0, 1, -1], (512 + i) * 4)
+  }
+  const win = sourceImageWindow(axes, { x: 0, y: 0, w: 512, h: 512 }, 3840, 19_686, 256, 4_194_304, 16_384)
+  expect(win).toEqual({ x: 0, y: 17_920, w: 768, h: 768 })
+  expect(sourceImageWindow(axes, { x: 0, y: 0, w: 512, h: 512 }, 3840, 19_686, 256, 4_194_304, 512)).toBeUndefined()
+})
