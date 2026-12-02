@@ -167,6 +167,53 @@ impl RotatedBackdrop {
         top.interpolate(bottom, phase[1] as f32, false)
     }
 
+    pub(crate) fn local_matrix(self) -> Transform {
+        Transform([self.density[0], 0., 0., self.density[1], 0., 0.])
+    }
+
+    pub(crate) fn local_capture_rect(self, output: Rect, reach: i32) -> Option<Rect> {
+        rotated_local_capture_rect(self.world, self.inverse, self.size, output, reach)
+    }
+
+    #[inline]
+    pub(crate) fn sample_world(self, ix: i32, iy: i32, backdrop: &Surface) -> Pixel {
+        let local_x = ((f64::from(ix) + 0.5) / self.density[0])
+            .clamp(self.inset[0], self.size[0] - self.inset[0]);
+        let local_y = ((f64::from(iy) + 0.5) / self.density[1])
+            .clamp(self.inset[1], self.size[1] - self.inset[1]);
+        let at = self.world.point(Point::new(local_x, local_y));
+        backdrop.sample_linear(at.x, at.y)
+    }
+
+    #[inline]
+    pub(crate) fn sample_local(self, point: Point, filtered: &Surface) -> Pixel {
+        let local = self.inverse.point(point);
+        let gx = local.x.clamp(self.inset[0], self.size[0] - self.inset[0]) * self.density[0];
+        let gy = local.y.clamp(self.inset[1], self.size[1] - self.inset[1]) * self.density[1];
+        let sx = gx.clamp(
+            f64::from(filtered.rect.x) + 0.5,
+            f64::from(filtered.rect.right()) - 0.5,
+        );
+        let sy = gy.clamp(
+            f64::from(filtered.rect.y) + 0.5,
+            f64::from(filtered.rect.bottom()) - 0.5,
+        );
+        filtered.sample_linear(sx, sy)
+    }
+
+    pub(crate) fn world_outset(self, effect: &crate::scene::Effect) -> f64 {
+        let Some(ramp) = effect.sketch_ramp() else {
+            return 5.;
+        };
+        let scale = self.density[0].max(self.density[1]);
+        let sigma = effect.sketch_backdrop_sigma(scale);
+        let reach = f64::from(plate_read_reach(ramp, sigma, true)) + 2.;
+        let [a, b, c, d, _, _] = self.world.0;
+        let l1 = ((a / self.density[0]).abs() + (c / self.density[1]).abs())
+            .max((b / self.density[0]).abs() + (d / self.density[1]).abs());
+        reach * l1 + 3.
+    }
+
     pub(crate) fn limits(self) -> [f64; 4] {
         [
             self.inset[0],
@@ -189,15 +236,79 @@ impl RotatedBackdrop {
     }
 }
 
+/// Local device-pixel window of a rotated rectangular Sketch backdrop needed
+/// to filter `output` with multi-stage support `reach` while matching a full
+/// lens capture bit-for-bit at every clamped edge.
+pub fn rotated_local_capture_rect(
+    matrix: Transform,
+    inverse: Transform,
+    size: [f64; 2],
+    output: Rect,
+    reach: i32,
+) -> Option<Rect> {
+    if output.empty() {
+        return None;
+    }
+    let [a, b, c, d, _, _] = matrix.0;
+    let [sx, sy] = [a.hypot(b), c.hypot(d)];
+    if !(sx.is_finite() && sy.is_finite() && sx > 0. && sy > 0.) {
+        return None;
+    }
+    let extent = |length: f64| -> Option<i32> {
+        if !(length.is_finite() && length > 0.) {
+            return None;
+        }
+        let integer = length.round();
+        let value = if integer >= 1. && (length - integer).abs() <= 1e-6 * length.abs().max(1.) {
+            integer
+        } else {
+            length.ceil()
+        };
+        (value >= 1. && value <= 16384.).then_some(value as i32)
+    };
+    let full_w = extent(size[0] * sx)?;
+    let full_h = extent(size[1] * sy)?;
+    let corners = [
+        Point::new(f64::from(output.x), f64::from(output.y)),
+        Point::new(f64::from(output.right()), f64::from(output.y)),
+        Point::new(f64::from(output.x), f64::from(output.bottom())),
+        Point::new(f64::from(output.right()), f64::from(output.bottom())),
+    ];
+    let (mut min_gx, mut max_gx) = (f64::INFINITY, f64::NEG_INFINITY);
+    let (mut min_gy, mut max_gy) = (f64::INFINITY, f64::NEG_INFINITY);
+    for corner in corners {
+        let p = inverse.point(corner);
+        let gx = p.x * sx - 0.5;
+        let gy = p.y * sy - 0.5;
+        if !(gx.is_finite() && gy.is_finite()) {
+            return None;
+        }
+        min_gx = min_gx.min(gx);
+        max_gx = max_gx.max(gx);
+        min_gy = min_gy.min(gy);
+        max_gy = max_gy.max(gy);
+    }
+    let pad = reach.saturating_add(1).max(1);
+    let ox0 = (min_gx.floor() as i32).clamp(0, full_w - 1);
+    let ox1 = (max_gx.floor() as i32 + 1).clamp(0, full_w - 1);
+    let oy0 = (min_gy.floor() as i32).clamp(0, full_h - 1);
+    let oy1 = (max_gy.floor() as i32 + 1).clamp(0, full_h - 1);
+    let ix0 = (ox0 - pad).max(0);
+    let ix1 = (ox1 + pad).min(full_w - 1);
+    let iy0 = (oy0 - pad).max(0);
+    let iy1 = (oy1 + pad).min(full_h - 1);
+    Some(Rect::new(ix0, iy0, (ix1 - ix0 + 1) as u32, (iy1 - iy0 + 1) as u32))
+}
+
 /// An opaque clipped board remains underneath a rotated progressive capture
 /// that reaches outside it. Sample the authored solid; transparent boards
 /// must still reveal a transparent edge. Coordinates here are parent-local.
 pub(crate) fn clipped_backdrop_base(
     doc: &crate::scene::Document, parent: &crate::scene::Node, lens: &crate::scene::Node,
 ) -> Option<Pixel> {
+    let fx = lens.backdrop_effect().filter(|fx| fx.radius > 0. && fx.sketch_ramp().is_some())?;
     if doc.color_management.is_some() || parent.kind != "frame" || !parent.clip || parent.mask
         || parent.radii != [0.; 4] || lens.transform.0[1] == 0. || lens.transform.0[2] == 0.
-        || !lens.backdrop_effect().is_some_and(|fx| fx.radius > 0. && fx.sketch_ramp().is_some())
     { return None; }
     let mut backgrounds = parent.background_fills();
     let paint = backgrounds.next()?;
@@ -208,8 +319,18 @@ pub(crate) fn clipped_backdrop_base(
         .into_iter().map(|[x, y]| lens.transform.point(Point::new(x, y)))
         .any(|p| p.x < 0. || p.y < 0. || p.x > parent.width || p.y > parent.height);
     if !crosses { return None; }
-    let color = crate::color::pixel(None, &paint.color, 1.).ok()?;
-    (color.0[3] == 1.).then_some(color)
+    let mut color = crate::color::pixel(None, &paint.color, 1.).ok()?;
+    if color.0[3] != 1. { return None; }
+    if let Some(controls) = fx.color_controls.as_ref().filter(|c| !c.is_identity()) {
+        color = crate::color_controls::apply_matrix(color, &controls.matrix());
+        color = Pixel([
+            color.0[0].clamp(0., 1.),
+            color.0[1].clamp(0., 1.),
+            color.0[2].clamp(0., 1.),
+            1.,
+        ]);
+    }
+    Some(color)
 }
 
 struct Field {
@@ -1386,5 +1507,250 @@ mod tests {
         )
         .unwrap();
         assert_eq!(shifted.pixels, full.pixels);
+    }
+
+    #[test]
+    fn rotated_local_capture_rect_keeps_integer_extents_and_crop_invariance() {
+        for (angle_deg, scale) in [(22_f64, 1_f64), (22., 2.), (-17., 1.), (-17., 2.)] {
+            let (sin, cos) = angle_deg.to_radians().sin_cos();
+            let matrix = Transform([
+                scale * cos,
+                scale * sin,
+                -scale * sin,
+                scale * cos,
+                38.4 * scale,
+                -11.2 * scale,
+            ]);
+            let inverse = matrix.inverse().unwrap();
+            let size = [144., 92.];
+            let full = rotated_local_capture_rect(
+                matrix,
+                inverse,
+                size,
+                Rect::new(-512, -512, 2048, 2048),
+                24,
+            )
+            .unwrap();
+            assert_eq!(
+                (full.x, full.y, full.w, full.h),
+                (0, 0, (144. * scale) as u32, (92. * scale) as u32),
+                "angle={angle_deg} scale={scale} must not round hypot noise up by 1px"
+            );
+        }
+
+        let doc: crate::scene::Document = serde_json::from_value(json!({
+            "schemaVersion": 19,
+            "id": "d",
+            "name": "rot-local",
+            "pages": [{"id": "p", "name": "p", "children": ["lens"], "background": "#ffffff"}],
+            "nodes": {
+                "lens": {
+                    "id": "lens",
+                    "kind": "rectangle",
+                    "width": 240,
+                    "height": 160,
+                    "transform": [
+                        22_f64.to_radians().cos(),
+                        22_f64.to_radians().sin(),
+                        -22_f64.to_radians().sin(),
+                        22_f64.to_radians().cos(),
+                        52.37,
+                        14.63
+                    ],
+                    "effects": [{
+                        "kind": "background-blur",
+                        "radius": 6,
+                        "color": "#000000",
+                        "sketchBackdrop": true,
+                        "gradientBlur": {
+                            "start": [0., 80.],
+                            "end": [240., 80.],
+                            "startCount": 0,
+                            "endCount": 1,
+                            "smooth": true,
+                            "sketch": {
+                                "shape": "linear",
+                                "ellipse": 0.,
+                                "stops": [
+                                    {"offset": 0., "strength": 0.},
+                                    {"offset": 0.45, "strength": 0.35},
+                                    {"offset": 1., "strength": 1.}
+                                ]
+                            }
+                        }
+                    }]
+                }
+            }
+        }))
+        .unwrap();
+        let node = &doc.nodes["lens"];
+        let fx = node.backdrop_effect().unwrap();
+        let ramp = fx.sketch_ramp().unwrap();
+        let sigma = fx.sketch_backdrop_sigma(1.);
+        let reach = read_reach(ramp, sigma);
+        let rot = RotatedBackdrop::for_node(&doc, node, fx, node.transform).unwrap();
+
+        let mut world = Surface::new(Rect::new(0, 0, 320, 260)).unwrap();
+        for y in 0..260i32 {
+            for x in 0..320i32 {
+                let idx = world.rect.index(x, y).unwrap();
+                world.pixels[idx] = if (x / 16) % 2 == 0 {
+                    Pixel([0.92, 0.16, 0.28, 1.])
+                } else {
+                    Pixel([0.12, 0.42, 0.90, 1.])
+                };
+            }
+        }
+
+        let full_out = Rect::new(0, 0, 320, 260);
+        let full_local = rot.local_capture_rect(full_out, reach).unwrap();
+        assert_eq!(full_local, Rect::new(0, 0, 240, 160));
+        let mut full_cap = Surface::new(full_local).unwrap();
+        for iy in full_local.y..full_local.bottom() {
+            for ix in full_local.x..full_local.right() {
+                let idx = full_cap.rect.index(ix, iy).unwrap();
+                full_cap.pixels[idx] = rot.sample_world(ix, iy, &world);
+            }
+        }
+        let full_filtered = apply(
+            full_cap,
+            ramp,
+            rot.local_matrix(),
+            Point::default(),
+            sigma,
+            true,
+            false,
+            false,
+        )
+        .unwrap();
+
+        // Near the x_local = 0 edge where strength == 0, an interior pixel over the middle of a
+        // 16px world stripe must preserve the crisp stripe color without fractional AABB smear.
+        let sharp_world = node.transform.point(Point::new(1.5, 80.));
+        let sharp_px = Point::new(sharp_world.x.floor() + 0.5, sharp_world.y.floor() + 0.5);
+        let expected_stripe = world.sample_linear(sharp_px.x, sharp_px.y);
+        let actual_sharp = rot.sample_local(sharp_px, &full_filtered);
+        for c in 0..4 {
+            assert!(
+                (actual_sharp.0[c] - expected_stripe.0[c]).abs() < 1e-4,
+                "zero-strength rotated edge smeared channel {c}: got {:?} vs {:?}",
+                actual_sharp.0,
+                expected_stripe.0
+            );
+        }
+
+        // Cropped local windows (both clamped lens-edge and interior) must reconstruct identically.
+        for crop in [
+            Rect::new(16, 20, 36, 32),
+            Rect::new(112, 88, 36, 32),
+            Rect::new(210, 164, 40, 36),
+        ] {
+            let local_rect = rot.local_capture_rect(crop, reach).unwrap();
+            assert!(
+                local_rect.w < full_local.w && local_rect.h < full_local.h,
+                "crop {crop:?} did not narrow local_rect {local_rect:?} inside {full_local:?} (reach={reach})"
+            );
+            let mut sub_cap = Surface::new(local_rect).unwrap();
+            for iy in local_rect.y..local_rect.bottom() {
+                for ix in local_rect.x..local_rect.right() {
+                    let idx = sub_cap.rect.index(ix, iy).unwrap();
+                    sub_cap.pixels[idx] = rot.sample_world(ix, iy, &world);
+                }
+            }
+            let sub_filtered = apply(
+                sub_cap,
+                ramp,
+                rot.local_matrix(),
+                Point::default(),
+                sigma,
+                true,
+                false,
+                false,
+            )
+            .unwrap();
+            for py in crop.y..crop.bottom() {
+                for px in crop.x..crop.right() {
+                    let p = Point::new(f64::from(px) + 0.5, f64::from(py) + 0.5);
+                    let a = rot.sample_local(p, &sub_filtered);
+                    let b = rot.sample_local(p, &full_filtered);
+                    assert_eq!(a, b, "crop {crop:?} diverged at ({px}, {py})");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn clipped_backdrop_base_applies_color_controls_and_clamps_sdr_channels() {
+        let make_doc = |saturation: f64, clip: bool| -> crate::scene::Document {
+            let (sin, cos) = 22_f64.to_radians().sin_cos();
+            serde_json::from_value(json!({
+                "schemaVersion": 19,
+                "id": "d",
+                "name": "clipped-base",
+                "pages": [{"id": "p", "name": "p", "children": ["board"], "background": "#ffffff"}],
+                "nodes": {
+                    "board": {
+                        "id": "board",
+                        "kind": "frame",
+                        "width": 192,
+                        "height": 144,
+                        "clip": clip,
+                        "fills": [{"kind": "solid", "color": "#f59e0b"}],
+                        "children": ["lens"]
+                    },
+                    "lens": {
+                        "id": "lens",
+                        "kind": "rectangle",
+                        "width": 160,
+                        "height": 110,
+                        "transform": [cos, sin, -sin, cos, 34., -12.],
+                        "effects": [{
+                            "kind": "background-blur",
+                            "radius": 14,
+                            "color": "#000000",
+                            "sketchBackdrop": true,
+                            "colorControls": {
+                                "brightness": 0.,
+                                "contrast": 1.,
+                                "saturation": saturation,
+                                "hue": 0.
+                            },
+                            "gradientBlur": {
+                                "start": [0., 55.],
+                                "end": [160., 55.],
+                                "startCount": 0,
+                                "endCount": 1,
+                                "smooth": true,
+                                "sketch": {
+                                    "shape": "linear",
+                                    "ellipse": 0.,
+                                    "stops": [{"offset": 0., "strength": 0.}, {"offset": 1., "strength": 1.}]
+                                }
+                            }
+                        }]
+                    }
+                }
+            }))
+            .unwrap()
+        };
+
+        let raw_doc = make_doc(1.0, true);
+        let raw = clipped_backdrop_base(&raw_doc, &raw_doc.nodes["board"], &raw_doc.nodes["lens"]).unwrap();
+        let gray_doc = make_doc(0.0, true);
+        let gray = clipped_backdrop_base(&gray_doc, &gray_doc.nodes["board"], &gray_doc.nodes["lens"]).unwrap();
+        assert!(raw.0[0] - raw.0[2] > 0.7, "identity saturation keeps amber chroma: {raw:?}");
+        assert!(
+            (gray.0[0] - gray.0[1]).abs() < 1e-5 && (gray.0[1] - gray.0[2]).abs() < 1e-5,
+            "zero saturation must desaturate clipped artboard base: {gray:?}"
+        );
+
+        let super_doc = make_doc(2.2, true);
+        let clamped = clipped_backdrop_base(&super_doc, &super_doc.nodes["board"], &super_doc.nodes["lens"]).unwrap();
+        assert_eq!(clamped.0[0], 1.0, "super-saturated red clamps to 1.0");
+        assert_eq!(clamped.0[2], 0.0, "super-saturated negative blue clamps to 0.0");
+        assert_eq!(clamped.0[3], 1.0);
+
+        let unclipped = make_doc(0.3, false);
+        assert!(clipped_backdrop_base(&unclipped, &unclipped.nodes["board"], &unclipped.nodes["lens"]).is_none());
     }
 }

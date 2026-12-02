@@ -694,7 +694,12 @@ pub(crate) fn visit_backdrops(
         if let Some(fx) = n.backdrop_effect() {
             let (path, _) = n.paths()?;
             let mut support = fx.backdrop_outset(matrix.max_scale());
-            if projected_color_capture
+            if let Some(rotated) = projected_color_capture
+                .then(|| crate::sketch_progressive_blur::RotatedBackdrop::for_node(doc, n, fx, matrix))
+                .flatten()
+            {
+                support = support.max(rotated.world_outset(fx));
+            } else if projected_color_capture
                 && crate::sketch_progressive_blur::RotatedBackdrop::for_color_only(doc, n, fx, matrix).is_some()
             {
                 // Bound the capture and output bilinear samples in device pixels,
