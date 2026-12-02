@@ -5,8 +5,10 @@ import { validateDocument, type DesignDocument } from './model'
 
 const layerBindings = [
   'sketchExportFormatFields', 'sketchOmitFrameFillInExport', 'sketchSourceBitmap', 'sketchTrimTransparentPixels',
+  'sketchInferredGroupLayout', 'sketchSmartLayout', 'sketchLayerFlags', 'sketchLayerFromLibraryObjectID',
 ] as const
 const textBindings = [...layerBindings, 'sketchSourceFonts', 'sketchSourceStyleFontDescriptor'] as const
+const symbolBindings = [...layerBindings, 'sketchIncludeBackgroundInInstance', 'sketchOverrideProperties'] as const
 type SketchNodeMetadata = Record<string, { bindings?: Record<string, unknown> }>
 
 /** Project the native fields needed to export the selected layers and their component definitions. */
@@ -23,10 +25,19 @@ export function selectedSketchDocument(source: DesignDocument, nodeIds: string[]
     const isText = exported.kind === 'text' && original.kind === 'text'
     const sourceFont = isText ? sourceSystem.fontSources?.[sourceId] : undefined
     const bindings: Record<string, string> = {}
-    for (const key of isText ? textBindings : layerBindings) {
-      const value = sourceMetadata?.[sourceId]?.bindings?.[key]
+    const native = sourceMetadata?.[sourceId]?.bindings
+    const keys = exported.component ? symbolBindings : isText ? textBindings : layerBindings
+    for (const key of keys) {
+      const value = native?.[key]
       if (typeof value === 'string') bindings[key] = value
     }
+    if (id !== sourceId) {
+      // A separately selected template child and the cloned definition can both be present.
+      bindings.sketchLayerFromLibraryObjectID ??= sourceId
+    } else if (exported.component && typeof native?.symbolID === 'string') {
+      bindings.symbolID = native.symbolID
+    }
+    if (bindings.sketchOverrideProperties && remappedSources.size) bindings.sketchRemapOverrideProperties = 'true'
     const hasBindings = Object.keys(bindings).length > 0
     if (!sourceFont && !hasBindings) continue
     const system = document.designSystem ??= emptySystem()

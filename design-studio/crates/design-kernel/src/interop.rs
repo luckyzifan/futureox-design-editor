@@ -5119,7 +5119,7 @@ fn native_override_target<'a>(
             };
             if id.eq_ignore_ascii_case(part) ||
                 sketch_binding(document, node, "sketchLayerFromLibraryObjectID")
-                    .is_some_and(|wire| wire.eq_ignore_ascii_case(part)) {
+                    .is_some_and(|wire| wire.eq_ignore_ascii_case(part) || sketch_id(wire).eq_ignore_ascii_case(part)) {
                 found = Some(node);
                 break;
             }
@@ -8487,7 +8487,21 @@ fn export_prepared_layer(
                         .and_then(|s| serde_json::from_str::<Value>(s).ok())
                         .filter(|v| v.is_array());
                     match stored_properties {
-                        Some(properties) => {
+                        Some(mut properties) => {
+                            if n.bindings.get("sketchRemapOverrideProperties").is_some_and(|flag| flag == "true")
+                                && let Some(entries) = properties.as_array_mut()
+                            {
+                                for property in entries {
+                                    let Some((path, field)) = property["overrideName"].as_str()
+                                        .and_then(|name| name.rsplit_once('_')) else { continue };
+                                    if let Ok(key) = native_override_path(doc, id, path)
+                                        && let Some(native) = exported_override_path(doc, id, &key)
+                                        && native != path
+                                    {
+                                        property["overrideName"] = json!(format!("{native}_{field}"));
+                                    }
+                                }
+                            }
                             layer.insert("overrideProperties".into(), properties);
                         }
                         None => {
