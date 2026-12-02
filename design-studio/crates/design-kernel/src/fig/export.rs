@@ -10,6 +10,7 @@ use crate::layout::{Align, Anchor, Flow, GridTrack, SizeMode, StackingOrder};
 use crate::math::{Point, Transform};
 use crate::path::{Command, Path};
 use crate::prototype::{Action, Interaction};
+use crate::prototype_logic::Expr;
 use crate::scene::{Document, Effect, Network, Node, Paint};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use serde_json::{Map, Value, json};
@@ -20,6 +21,16 @@ const FIG_KIWI_VERSION: u32 = 106;
 
 fn guid_json(pair: (u32, u32)) -> Value {
     json!({ "sessionID": pair.0, "localID": pair.1 })
+}
+
+fn prototype_literal(value: &Value) -> Option<Value> {
+    let (data_type, payload) = match value {
+        Value::Bool(b) => ("BOOLEAN", json!({ "boolValue": b })),
+        Value::Number(n) => ("FLOAT", json!({ "floatValue": n })),
+        Value::String(s) => ("STRING", json!({ "textValue": s })),
+        _ => return None,
+    };
+    Some(json!({ "dataType": data_type, "resolvedDataType": data_type, "value": payload }))
 }
 
 fn position_key(idx: usize) -> String {
@@ -1956,8 +1967,8 @@ impl<'a> FigExporter<'a> {
     fn encode_prototype_interactions(&mut self, interactions: &[Interaction]) -> Result<Vec<Value>, Error> {
         let mut out = Vec::new();
         for inter in interactions {
-            if inter.condition.is_some() || inter.end_actions.as_ref().is_some_and(|a| !a.is_empty()) || inter.key.is_some() {
-                return Err(Error::Unsupported("FIG export cannot preserve this prototype condition, key or end action".into()));
+            if inter.end_actions.as_ref().is_some_and(|a| !a.is_empty()) || inter.key.is_some() {
+                return Err(Error::Unsupported("FIG export cannot preserve this prototype key or end action".into()));
             }
             let (itype, maintained) = match inter.trigger.as_str() {
                 "click" => ("ON_CLICK", false),
@@ -1982,14 +1993,17 @@ impl<'a> FigExporter<'a> {
                     json!(inter.delay_ms as f64 / 1000.0),
                 );
             }
-            let actions: Vec<Value> = inter
-                .actions
-                .iter()
-                .map(|a| self.encode_prototype_action(a)
-                    .ok_or_else(|| Error::Unsupported(format!("FIG export cannot preserve {} prototype action", a.kind))))
-                .collect::<Result<_, _>>()?;
-            if actions.is_empty() {
-                continue;
+            let mut actions = self.prototype_actions(&inter.actions)?;
+            if actions.is_empty() { continue; }
+            if let Some(guard) = &inter.condition {
+                let expr = Expr::Binary {
+                    op: "eq".into(),
+                    left: Box::new(Expr::Variable { id: guard.variable.clone() }),
+                    right: Box::new(Expr::Literal { value: guard.equals.clone() }),
+                };
+                actions = vec![json!({ "connectionType": "CONDITIONAL", "conditionalActions": [{
+                    "condition": self.prototype_expr(&expr)?, "actions": actions
+                }] })];
             }
             let igid = self.alloc_aux_guid();
             out.push(json!({
@@ -1999,6 +2013,62 @@ impl<'a> FigExporter<'a> {
             }));
         }
         Ok(out)
+    }
+
+    fn prototype_actions(&self, actions: &[Action]) -> Result<Vec<Value>, Error> {
+        actions.iter().map(|action| {
+            if action.kind == "if" {
+                let expr = action.expression.as_ref()
+                    .ok_or_else(|| Error::Malformed("Missing prototype branch condition".into()))?;
+                let mut blocks = vec![json!({
+                    "condition": self.prototype_expr(expr)?,
+                    "actions": self.prototype_actions(action.then_actions.as_deref().unwrap_or_default())?
+                })];
+                if let Some(alternative) = action.else_actions.as_deref().filter(|a| !a.is_empty()) {
+                    blocks.push(json!({ "actions": self.prototype_actions(alternative)? }));
+                }
+                Ok(json!({ "connectionType": "CONDITIONAL", "conditionalActions": blocks }))
+            } else {
+                self.encode_prototype_action(action)
+                    .ok_or_else(|| Error::Unsupported(format!("FIG export cannot preserve {} prototype action", action.kind)))
+            }
+        }).collect()
+    }
+
+    fn prototype_expr(&self, expr: &Expr) -> Result<Value, Error> {
+        let invalid = || Error::Unsupported("FIG export cannot preserve prototype expression".into());
+        let (function, resolved, arguments) = match expr {
+            Expr::Literal { value } => return prototype_literal(value).ok_or_else(invalid),
+            Expr::Variable { id } => {
+                let guid = self.var_guids.get(id).ok_or_else(invalid)?;
+                let variable = self.doc.design_system.as_ref().and_then(|s| s.variables.get(id)).ok_or_else(invalid)?;
+                let resolved = match variable.kind.as_str() {
+                    "number" => "FLOAT", "string" => "STRING", "boolean" => "BOOLEAN", _ => return Err(invalid()),
+                };
+                return Ok(json!({ "dataType": "ALIAS", "resolvedDataType": resolved, "value": { "alias": { "guid": guid_json(*guid) } } }));
+            }
+            Expr::Unary { op, arg } => {
+                let (name, kind) = match op.as_str() {
+                    "not" => ("NOT", "BOOLEAN"), "negate" => ("NEGATE", "FLOAT"), _ => return Err(invalid()),
+                };
+                (name, kind, vec![self.prototype_expr(arg)?])
+            }
+            Expr::Binary { op, left, right } => {
+                let (name, kind) = match op.as_str() {
+                    "add" => ("ADDITION", "FLOAT"), "concat" => ("ADDITION", "STRING"),
+                    "subtract" => ("SUBTRACTION", "FLOAT"), "multiply" => ("MULTIPLY", "FLOAT"),
+                    "divide" => ("DIVIDE", "FLOAT"), "eq" => ("EQUALS", "BOOLEAN"),
+                    "ne" => ("NOT_EQUAL", "BOOLEAN"), "lt" => ("LESS_THAN", "BOOLEAN"),
+                    "lte" => ("LESS_THAN_OR_EQUAL", "BOOLEAN"), "gt" => ("GREATER_THAN", "BOOLEAN"),
+                    "gte" => ("GREATER_THAN_OR_EQUAL", "BOOLEAN"), "and" => ("AND", "BOOLEAN"),
+                    "or" => ("OR", "BOOLEAN"), _ => return Err(invalid()),
+                };
+                (name, kind, vec![self.prototype_expr(left)?, self.prototype_expr(right)?])
+            }
+        };
+        Ok(json!({ "dataType": "EXPRESSION", "resolvedDataType": resolved, "value": {
+            "expressionValue": { "expressionFunction": function, "expressionArguments": arguments }
+        } }))
     }
 
     fn encode_prototype_action(&self, a: &Action) -> Option<Value> {
@@ -2069,13 +2139,16 @@ impl<'a> FigExporter<'a> {
                 }
             }
             "set-variable" => {
-                let var_id = a.target_variable.as_deref().or(a.target.as_deref());
+                let var_id = a.target_variable.as_deref()
+                    .or_else(|| a.target_variable_data.as_ref()?.get("id")?.as_str()).or(a.target.as_deref());
+                let mode = a.target_variable_mode_id.as_deref()
+                    .or_else(|| a.target_variable_data.as_ref()?.get("modeId")?.as_str());
                 if var_id.is_none()
                     && let Some(col_id) = a
                         .target_variable_set_id
                         .as_deref()
                         .or(a.target_variable_set_key.as_deref())
-                    && let Some(mode) = a.target_variable_mode_id.as_deref()
+                    && let Some(mode) = mode
                     && let (Some(&cgid), Some(&mgid)) = (
                         self.var_col_guids.get(col_id),
                         self.var_mode_guids.get(&(col_id.to_string(), mode.to_string())),
@@ -2086,16 +2159,18 @@ impl<'a> FigExporter<'a> {
                     m.insert("targetVariableModeID".into(), guid_json(mgid));
                 } else if let Some(vid) = var_id
                     && let Some(&vgid) = self.var_guids.get(vid)
-                    && let Some(val) = &a.value
                 {
                     m.insert("connectionType".into(), json!("SET_VARIABLE"));
                     m.insert("targetVariableID".into(), guid_json(vgid));
-                    let vdata = if let Some(b) = val.as_bool() {
-                        json!({ "dataType": "BOOLEAN", "resolvedDataType": "BOOLEAN", "value": { "boolValue": b } })
-                    } else if let Some(num) = val.as_f64() {
-                        json!({ "dataType": "FLOAT", "resolvedDataType": "FLOAT", "value": { "floatValue": num } })
+                    if let Some(mode) = mode {
+                        let variable = self.doc.design_system.as_ref()?.variables.get(vid)?;
+                        let mode_guid = self.var_mode_guids.get(&(variable.collection.clone(), mode.to_owned()))?;
+                        m.insert("targetVariableModeID".into(), guid_json(*mode_guid));
+                    }
+                    let vdata = if let Some(expr) = &a.expression {
+                        self.prototype_expr(expr).ok()?
                     } else {
-                        json!({ "dataType": "STRING", "resolvedDataType": "STRING", "value": { "textValue": val.as_str().unwrap_or("") } })
+                        prototype_literal(a.value.as_ref()?)?
                     };
                     m.insert("targetVariableData".into(), vdata);
                 } else {
@@ -2330,7 +2405,7 @@ fn build_export_schema() -> Vec<TypeDef> {
         ("ScrollBehavior", 0, vec![("SCROLLS_WITH_PARENT", "", false), ("FIXED_WHEN_SCROLLING", "", false)]),
         ("ComponentPropType", 0, vec![("BOOL", "", false), ("TEXT", "", false), ("INSTANCE_SWAP", "", false), ("VARIANT", "", false)]),
         ("ComponentPropNodeField", 0, vec![("VISIBLE", "", false), ("TEXT_DATA", "", false), ("OVERRIDDEN_SYMBOL_ID", "", false)]),
-        ("VariableDataType", 0, vec![("BOOLEAN", "", false), ("FLOAT", "", false), ("STRING", "", false), ("ALIAS", "", false), ("COLOR", "", false)]),
+        ("VariableDataType", 0, vec![("BOOLEAN", "", false), ("FLOAT", "", false), ("STRING", "", false), ("ALIAS", "", false), ("COLOR", "", false), ("EXPRESSION", "", false)]),
         ("VariableResolvedDataType", 0, vec![("BOOLEAN", "", false), ("FLOAT", "", false), ("STRING", "", false), ("COLOR", "", false)]),
         (
             "VariableField",
@@ -2389,6 +2464,7 @@ fn build_export_schema() -> Vec<TypeDef> {
                 ("CLOSE", "", false),
                 ("SET_VARIABLE", "", false),
                 ("UPDATE_MEDIA_RUNTIME", "", false),
+                ("CONDITIONAL", "", false),
                 ("SET_VARIABLE_MODE", "", false),
             ],
         ),
@@ -2463,6 +2539,15 @@ fn build_export_schema() -> Vec<TypeDef> {
         ),
         ("VariableID", 2, vec![("guid", "GUID", false)]),
         ("VariableSetID", 2, vec![("guid", "GUID", false)]),
+        ("ExpressionFunction", 0, vec![
+            ("ADDITION", "", false), ("SUBTRACTION", "", false), ("RESOLVE_VARIANT", "", false),
+            ("MULTIPLY", "", false), ("DIVIDE", "", false), ("EQUALS", "", false), ("NOT_EQUAL", "", false),
+            ("LESS_THAN", "", false), ("LESS_THAN_OR_EQUAL", "", false), ("GREATER_THAN", "", false),
+            ("GREATER_THAN_OR_EQUAL", "", false), ("AND", "", false), ("OR", "", false), ("NOT", "", false),
+            ("STRINGIFY", "", false), ("TERNARY", "", false), ("VAR_MODE_LOOKUP", "", false), ("NEGATE", "", false),
+        ]),
+        ("Expression", 2, vec![("expressionFunction", "ExpressionFunction", false), ("expressionArguments", "VariableData", true)]),
+        ("ConditionalActions", 2, vec![("actions", "PrototypeAction", true), ("condition", "VariableData", false)]),
         (
             "VariableAnyValue",
             2,
@@ -2472,6 +2557,7 @@ fn build_export_schema() -> Vec<TypeDef> {
                 ("floatValue", "float", false),
                 ("alias", "VariableID", false),
                 ("colorValue", "Color", false),
+                ("expressionValue", "Expression", false),
             ],
         ),
         (
@@ -2614,6 +2700,7 @@ fn build_export_schema() -> Vec<TypeDef> {
                 ("mediaAction", "MediaAction", false),
                 ("mediaSkipToTime", "float", false),
                 ("mediaSkipByAmount", "float", false),
+                ("conditionalActions", "ConditionalActions", true),
             ],
         ),
         ("PrototypeInteraction", 2, vec![("id", "GUID", false), ("event", "PrototypeEvent", false), ("actions", "PrototypeAction", true)]),

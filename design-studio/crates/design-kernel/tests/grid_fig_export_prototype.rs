@@ -766,3 +766,51 @@ fn wrapped_baseline_rows_use_first_text_line_and_fit_both_sides_of_the_baseline(
     assert!((doc.nodes["badge"].transform.0[5] - bottom - 7.).abs() < 1e-8);
     assert!((doc.nodes["row"].height - bottom - 7. - 20. - 4.).abs() < 1e-8);
 }
+
+#[test]
+fn fig_conditional_branches_keep_variables_nested_actions_and_destinations() {
+    let mut doc = base_doc();
+    for id in ["Start", "Yes", "No"] {
+        let mut frame = sample_node(id, "frame");
+        frame.name = id.into();
+        doc.nodes.insert(id.into(), frame);
+        doc.pages[0].children.push(id.into());
+    }
+    doc.design_system = Some(serde_json::from_value(json!({
+        "collections": {"c": {"name":"Modes", "modes":["Day","Night"], "defaultMode":"Day"}},
+        "variables": {"count": {"name":"Count","collection":"c","kind":"number","values":{"Day":1,"Night":2}}}
+    })).unwrap());
+    let expr = json!({"kind":"binary","op":"gt","left":{"kind":"variable","id":"count"},"right":{"kind":"literal","value":0}});
+    let increment = json!({"kind":"binary","op":"add","left":{"kind":"variable","id":"count"},"right":{"kind":"literal","value":1}});
+    doc.prototype = Some(serde_json::from_value(json!({
+        "startNode":"Start","interactions":{"Start":[{"trigger":"click","actions":[{
+            "kind":"if","expression":expr, "thenActions":[
+                {"kind":"set-variable","targetVariable":"count","targetVariableModeId":"Night","expression":increment},
+                {"kind":"navigate","target":"Yes"}],
+            "elseActions":[{"kind":"if","expression":{"kind":"unary","op":"not","arg":{"kind":"literal","value":false}},
+                "thenActions":[{"kind":"navigate","target":"No"}],"elseActions":[]}]
+        }]}]}})).unwrap());
+    let bytes = fig::export_fig(&doc).unwrap();
+    let reopened = fig::import_fig_native(&bytes).unwrap();
+    let id = |name: &str| reopened.nodes.values().find(|n| n.name == name).unwrap().id.as_str();
+    let variable = reopened.design_system.as_ref().unwrap().variables.iter().find(|(_,v)|v.name=="Count").unwrap().0;
+    let p = reopened.prototype.as_ref().unwrap();
+    let branch = &p.interactions[id("Start")][0].actions[0];
+    assert_eq!(branch.kind, "if");
+    let condition = serde_json::to_value(&branch.expression).unwrap();
+    assert_eq!(condition["op"], "gt");
+    assert_eq!(condition["left"]["id"], variable.as_str());
+    let yes = branch.then_actions.as_ref().unwrap();
+    assert_eq!(yes.len(), 2);
+    assert_eq!(yes[0].kind, "set-variable");
+    assert_eq!(yes[0].target_variable_mode_id.as_deref(), Some("Night"));
+    assert_eq!(serde_json::to_value(&yes[0].expression).unwrap()["op"], "add");
+    assert_eq!(yes[1].target.as_deref(), Some(id("Yes")));
+    let nested = &branch.else_actions.as_ref().unwrap()[0];
+    assert_eq!(serde_json::to_value(&nested.expression).unwrap()["op"], "not");
+    assert_eq!(nested.then_actions.as_ref().unwrap()[0].target.as_deref(), Some(id("No")));
+    assert!(nested.else_actions.as_ref().unwrap().is_empty());
+    let actions = &mut doc.prototype.as_mut().unwrap().interactions.get_mut("Start").unwrap()[0].actions;
+    actions[0].else_actions = Some(vec![Action { kind: "set-visibility".into(), target: Some("No".into()), value: Some(json!("hide")), ..Default::default() }]);
+    assert!(fig::export_fig(&doc).unwrap_err().to_string().contains("set-visibility"));
+}
