@@ -2,7 +2,7 @@ import { emptySystem } from './design-system'
 import { produceDocumentDraft } from './document-patch'
 import type { DesignDocument, DesignNode } from './model'
 
-export function readSketchLayoutBinding(document: DesignDocument, node: DesignNode, key: string): string | undefined {
+export function readSketchNodeBinding(document: DesignDocument, node: DesignNode, key: string): string | undefined {
   const metadata = document.designSystem?.sketchContainers?.nodeMetadata as
     Record<string, { bindings?: Record<string, unknown> }> | undefined
   const value = node.bindings?.[key] ?? metadata?.[node.id]?.bindings?.[key]
@@ -75,7 +75,7 @@ export function rebasePausedSmartLayouts(before: DesignDocument, after: DesignDo
     const prior = before.nodes[group.id]
     if (!prior || group.graphic || group.instanceOrigin || (group.kind !== 'group' && group.kind !== 'frame')) continue
     if (group === prior && group.children.every(id => before.nodes[id] === after.nodes[id])) continue
-    const raw = readSketchLayoutBinding(after, group, 'sketchSmartLayout')
+    const raw = readSketchNodeBinding(after, group, 'sketchSmartLayout')
     if (!raw) continue
     let model
     try { model = JSON.parse(raw) } catch { continue }

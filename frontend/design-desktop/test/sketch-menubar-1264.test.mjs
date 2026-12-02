@@ -282,9 +282,12 @@ test('Sketch 2025.1.3 macOS menu bar exposes full groups, keeps Figma Object int
     assert.equal((await state.invoke('set-sketch-smart-layout-pause', 'true')).status, 'error')
     state.sent = []
     smartItems().forEach(item => item.click(item))
-    arrange.find(item => item.label === 'Container').submenu.find(item => item.label === 'Set as Template').click()
+    const containerMenu = arrange.find(item => item.label === 'Container').submenu
+    assert.deepEqual(containerMenu.filter(item => item.click).map(item => item.label), ['Frame', 'Graphic', 'Group', 'Set as Template'])
+    containerMenu.filter(item => item.click).forEach(item => item.click())
     assert.deepEqual(state.sent.map(([, id]) => id), ['sketch-smart-none', 'sketch-smart-ttb', 'sketch-smart-v-center', 'sketch-smart-btt',
-      'sketch-smart-ltr', 'sketch-smart-h-center', 'sketch-smart-rtl', 'sketch-choose-smart-layout', 'sketch-toggle-smart-layout-pause', 'sketch-toggle-template'])
+      'sketch-smart-ltr', 'sketch-smart-h-center', 'sketch-smart-rtl', 'sketch-choose-smart-layout', 'sketch-toggle-smart-layout-pause',
+      'sketch-container-frame', 'sketch-container-graphic', 'sketch-container-group', 'sketch-toggle-template'])
 
     const mask = top('Layer').submenu.find(item => item.label === 'Mask')
     assert.ok(mask?.submenu, 'Layer > Mask')

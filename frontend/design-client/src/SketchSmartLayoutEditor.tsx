@@ -1,4 +1,5 @@
-import { buildSmartLayoutModelJson, readSketchLayoutBinding, setSketchNodeBinding } from './sketch-smart-layout-baseline'
+import { buildSmartLayoutModelJson, readSketchNodeBinding, setSketchNodeBinding } from './sketch-smart-layout-baseline'
+export { readSketchNodeBinding } from './sketch-smart-layout-baseline'
 import type { Editor } from './engine'
 import type { DesignDocument, DesignNode } from './model'
 import { usePropertyText } from './property-interface-messages'
@@ -54,7 +55,7 @@ export function readSketchSmartLayoutDirection(
   document: DesignDocument,
   node: DesignNode,
 ): SketchSmartLayoutDirection {
-  const raw = readSketchLayoutBinding(document, node, 'sketchInferredGroupLayout')
+  const raw = readSketchNodeBinding(document, node, 'sketchInferredGroupLayout')
   if (!raw) return 'none'
   try {
     const parsed = JSON.parse(raw) as RawInferred | null
@@ -83,7 +84,7 @@ export function applySketchSmartLayoutDirection(
   if (!spec || spec.axis === undefined || spec.anchor === undefined) return
   let minSize = 0
   let maxSize = 0
-  const existing = readSketchLayoutBinding(document, node, 'sketchInferredGroupLayout')
+  const existing = readSketchNodeBinding(document, node, 'sketchInferredGroupLayout')
   if (existing) {
     try {
       const parsed = JSON.parse(existing) as RawInferred | null

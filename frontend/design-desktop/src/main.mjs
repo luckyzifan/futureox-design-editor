@@ -1878,6 +1878,10 @@ async function buildWindow() {
           { label: 'Lock/Unlock Layers', accelerator: 'CmdOrCtrl+Shift+L', registerAccelerator: false, click: () => sendCommand('toggle-lock') },
           { label: 'Ignore Stack', accelerator: 'CmdOrCtrl+Shift+I', registerAccelerator: false, click: () => sendCommand('sketch-ignore-stack') },
           { label: 'Container', submenu: [
+            { label: 'Frame', click: () => sendCommand('sketch-container-frame') },
+            { label: 'Graphic', click: () => sendCommand('sketch-container-graphic') },
+            { label: 'Group', click: () => sendCommand('sketch-container-group') },
+            { type: 'separator' },
             { label: 'Set as Template', click: () => sendCommand('sketch-toggle-template') },
           ] },
           { type: 'separator' },
