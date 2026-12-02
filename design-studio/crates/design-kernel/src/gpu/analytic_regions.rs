@@ -663,6 +663,26 @@ mod tests {
     }
 
     #[test]
+    fn sketch_backdrop_keeps_the_sources_used_by_its_separate_gpu_filter() {
+        let (mut doc, mut req) = stacked_frost();
+        doc["nodes"]["top"]["effects"] = json!([{"kind":"background-blur", "radius":16,
+            "color":"#000000", "sketchBackdrop":true}]);
+        doc["nodes"]["bottom"] = json!({"id":"bottom", "kind":"ellipse", "width":3, "height":3,
+            "transform":[1,0,0,1,3673.375,1020.875], "fills":[{"kind":"solid","color":"#bdaa66"}],
+            "effects":[{"kind":"shadow","radius":12,"x":2,"y":3,"color":"#000000"},
+                       {"kind":"blur","radius":12,"color":"#000000"}]});
+        req["width"] = json!(17);
+        req["height"] = json!(17);
+        req["gpuViewport"] = json!({"x":2200,"y":-3000,"w":17,"h":17});
+        let mut engine = crate::Engine::new();
+        engine.load_document(&doc.to_string()).unwrap();
+        let scene = engine.compile_gpu_request(&req.to_string()).unwrap();
+        let plan = &scene.nodes["top"].analytic_region.as_ref().unwrap().backdrop;
+        let wire = serde_json::to_value(plan).unwrap();
+        assert_eq!(wire["axes"].as_array().unwrap().len(), 6);
+    }
+
+    #[test]
     fn normalized_box_preserves_the_uniform_premultiplied_source() {
         let radii = effects::gaussian_box_radii(512.).unwrap();
         for original in [0., 1., 0.105882355_f32, 0.92156863, 0.9607843] {
