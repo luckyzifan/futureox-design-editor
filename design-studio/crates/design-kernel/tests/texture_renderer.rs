@@ -421,3 +421,39 @@ fn diagonal_admission_keeps_shifted_rotated_singular_and_radial_cases_separate()
         Transform([0., 1., -1., 0., 20., 30.])
     ));
 }
+
+#[test]
+fn imported_texture_stop_aliases_keep_the_opaque_byte_replay_boundary() {
+    let paint = imported_diagonal_gradient();
+    let original = &paint.stops[0].color;
+    assert!(original.starts_with("color(srgb "));
+    let input = scene(true, 2.);
+    let mut doc: Document = serde_json::from_value(input).unwrap();
+    doc.nodes.get_mut("leaf").unwrap().fills = vec![paint.clone()];
+    let replay = |doc: &Document| {
+        let leaf = &doc.nodes["leaf"];
+        let matrix = doc.nodes["frame"].transform.concat(leaf.transform);
+        texture_replay::recipe(doc, leaf, matrix, &leaf.effects[0]).unwrap()
+    };
+    let plan = replay(&doc).expect("bounded imported byte stops");
+    assert_eq!(&plan.paint.stops[0].color, "#4477dd");
+    assert_eq!(&plan.paint.stops[1].color, "#dd7744");
+    assert_eq!(&doc.nodes["leaf"].fills[0].stops[0].color, original);
+    doc.nodes.get_mut("leaf").unwrap().fills[0].stops[1]
+        .color
+        .clone_from(original);
+    let solid = replay(&doc).expect("equivalent constant stops").paint;
+    assert_eq!(
+        (solid.kind.as_str(), solid.color.as_str()),
+        ("solid", "#4477dd")
+    );
+    for unsupported in [
+        "color(srgb 0.501 0.5 0.5 / 1)",
+        "color(display-p3 1 0 0 / 1)",
+        "color(srgb 1.2 0 0 / 1)",
+        "color(srgb 1 0 0 / 0.99999999)",
+    ] {
+        doc.nodes.get_mut("leaf").unwrap().fills[0].stops[0].color = unsupported.into();
+        assert!(replay(&doc).is_none(), "{unsupported}");
+    }
+}
