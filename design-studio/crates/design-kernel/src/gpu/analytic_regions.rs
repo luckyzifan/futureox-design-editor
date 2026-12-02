@@ -157,6 +157,29 @@ pub(super) fn solid_shadow(
     Some(NodeRegion { input, output, effects: vec![EffectRegion {output, filter, small_gaussian_sigma: None}], backdrop: None, omit_shadow: false })
 }
 
+/// Interior where an isolated frame contributes the same opaque color at every
+/// texel before its children paint. Equal samples are a fixed point of each
+/// correctly rounded normalized box pass.
+fn solid_frame_interior(n: &Node, p: &Prepared) -> Option<Rect> {
+    if n.kind != "frame" || !n.clip || n.opacity != 1. || n.blend != "normal" || n.mask ||
+        n.boolean_operation.is_some() || n.spatial.is_some() || n.repeat.is_some() || n.corner_radius != 0. ||
+        n.radii.iter().any(|r| *r != 0.) || n.smoothing != 0. ||
+        p.matrix.0[1] != 0. || p.matrix.0[2] != 0. ||
+        n.effects.iter().any(|e| e.visible) || n.strokes.iter().any(|s| s.visible && s.width > 0.) {
+        return None;
+    }
+    let mut paints = n.background_fills().filter(|p| p.visible);
+    let color = paints.next()?;
+    if paints.next().is_some() || color.kind != "solid" || color.opacity != 1. || color.blend != "normal" ||
+        !crate::color::parse(&color.color, crate::color::ColorSpace::Srgb)
+            .is_ok_and(|(_, _, alpha)| alpha == 1.) {
+        return None;
+    }
+    // Use the full primitive hull rather than a geometry program cropped to
+    // this tile. Exclude silhouette cells that can contain partial coverage.
+    Some(crate::geometry_support::primitive_device_box(n, p.matrix)?.expand(-2))
+}
+
 struct Walk<'a> {
     doc: &'a Document,
     prepared: &'a HashMap<String, Prepared>,
@@ -165,13 +188,13 @@ struct Walk<'a> {
 }
 
 impl Walk<'_> {
-    fn list(&mut self, ids: &[String], mut demand: Rect, parent: Rect) -> Option<Rect> {
-        for id in ids.iter().rev() {
+    fn list(&mut self, ids: &[String], mut demand: Rect, parent: Rect, uniform: Option<Rect>) -> Option<Rect> {
+        for (rank, id) in ids.iter().enumerate().rev() {
             let n = &self.doc.nodes[id];
             if !n.visible || n.opacity == 0. { continue; }
             let Some(p) = self.prepared.get(id) else { continue; };
             if p.bounds.intersect(demand).empty() { continue; }
-            if let Some(region) = self.node(n, p, demand)? {
+            if let Some(region) = self.node(n, p, demand, uniform.filter(|_| rank == 0))? {
                 if let Some(capture) = &region.backdrop { demand = demand.union(capture.input.intersect(parent)); }
                 if !bounded(demand) { return None; }
                 self.nodes.insert(id.clone(), region);
@@ -180,7 +203,7 @@ impl Walk<'_> {
         Some(demand)
     }
 
-    fn node(&mut self, n: &Node, p: &Prepared, demand: Rect) -> Option<Option<NodeRegion>> {
+    fn node(&mut self, n: &Node, p: &Prepared, demand: Rect, uniform: Option<Rect>) -> Option<Option<NodeRegion>> {
         if n.mask || n.passes_backdrop() || n.tint_paint().is_some() || self.doc.mask_child(n).is_some()
             || !n.background_fills().all(bounded_paint)
             || !n.strokes.iter().all(|s| !s.visible || bounded_paint(&s.paint)) { return None; }
@@ -190,7 +213,7 @@ impl Walk<'_> {
         let visible: Vec<_> = n.effects.iter().filter(|e| e.visible).collect();
         if !n.render_children().is_empty() {
             if !visible.is_empty() { return None; }
-            let input = self.list(n.render_children(), output, domain)?;
+            let input = self.list(n.render_children(), output, domain, solid_frame_interior(n, p))?;
             return bounded(input).then_some(Some(NodeRegion {
                 input, output, effects: Vec::new(), backdrop: None, omit_shadow: false,
             }));
@@ -259,7 +282,20 @@ impl Walk<'_> {
         // before foreground effects. Earlier siblings must supply the whole
         // capture used by those stages, including pixels outside the tile.
         let backdrop = match background {
-            Some(effect) => Some(box_region(radii(effect, scale)?, domain, need, domain)?),
+            Some(effect) => {
+                // Sketch captures use their own GPU filter and input footprint.
+                let uniform = uniform.filter(|_| !effect.sketch_backdrop);
+                let weights = radii(effect, scale)?;
+                let reach = weights.into_iter().filter(|r| *r > 0).map(|r| r + 1).sum::<u32>();
+                let support = need.expand(reach as i32);
+                // Include the adjacent sample of all six passes and the original
+                // logical zero boundary, even where a bilinear weight is zero.
+                if domain.intersect(support) == support && uniform.is_some_and(|r| r.intersect(support) == support) {
+                    Some(BoxRegion { input: need, output: need, axes: Vec::new() })
+                } else {
+                    Some(box_region(weights, domain, need, domain)?)
+                }
+            },
             None => None,
         };
         Some(Some(NodeRegion { input: need, output, effects, backdrop, omit_shadow }))
@@ -269,7 +305,7 @@ impl Walk<'_> {
 pub(super) fn plan(doc: &Document, roots: &[String], viewport: Rect, legacy: Rect,
     prepared: &HashMap<String, Prepared>) -> Option<Plan> {
     let mut walk = Walk { doc, prepared, legacy, nodes: HashMap::new() };
-    let root = walk.list(roots, viewport.expand(2).intersect(legacy), legacy)?;
+    let root = walk.list(roots, viewport.expand(2).intersect(legacy), legacy, None)?;
     Some(Plan { root, nodes: walk.nodes })
 }
 
@@ -395,6 +431,97 @@ mod tests {
             doc["nodes"]["frost"]["effects"] = effects;
             engine.load_document(&doc.to_string()).unwrap();
             assert_eq!(engine.compile_gpu_request(&request.to_string()).err().as_deref(), Some("GPU surface budget exceeded"));
+        }
+    }
+
+    fn stacked_frost() -> (serde_json::Value, serde_json::Value) {
+        let effects = json!([
+            {"kind":"shadow","radius":4,"x":1.25,"y":2.125,"color":"#741934","opacity":0.72},
+            {"kind":"background-blur","radius":16,"color":"#000000"},
+            {"kind":"blur","radius":8,"color":"#000000"}
+        ]);
+        let frost = |y: f64, h: f64| json!({
+            "id": if y > 1060. { "bottom" } else { "top" }, "kind":"rectangle",
+            "transform":[1,0,0,1,3672.375,y], "width":38, "height":h,
+            "fills":[{"kind":"solid","color":"#2582a6","opacity":0.47}],"effects":effects
+        });
+        let doc = json!({"schemaVersion":20,"id":"d","name":"stacked frost",
+            "pages":[{"id":"p","name":"P","background":"#231b39","children":["board"]}],
+            "nodes":{
+                "board":{"id":"board","kind":"frame","width":7300,"height":2160,"clip":true,"blend":"normal",
+                    "fills":[{"kind":"solid","color":"color(srgb 0.9215686321258545 0.9372549057006836 0.9607843160629272 / 1)"}],
+                    "children":["top","bottom"]},
+                "top":frost(1019.875,33.), "bottom":frost(1087.875,28.)
+            }
+        });
+        let request=json!({"pageId":"p","width":33,"height":64,"view":{"x":-232855.,"y":-68337.99999999999,"zoom":64.},
+            "gpuViewport":{"x":1097,"y":781,"w":33,"h":64},"prepareViewport":{"x":-408,"y":-243,"w":2050,"h":2050},
+            "rasterProfile":"analytic","gpuAnalyticRegions":true});
+        (doc, request)
+    }
+
+    #[test]
+    fn only_the_first_backdrop_inside_a_solid_frame_skips_the_normalized_passes() {
+        let (mut doc, mut request) = stacked_frost();
+        doc["nodes"]["board"]["children"] = json!(["top"]);
+        doc["nodes"].as_object_mut().unwrap().remove("bottom");
+        request["width"] = json!(65);
+        request["height"] = json!(65);
+        request["gpuViewport"] = json!({"x": 1650, "y": -3540, "w": 65, "h": 65});
+        let mut engine = crate::Engine::new();
+        let mut capture = |doc: &serde_json::Value| {
+            engine.load_document(&doc.to_string()).unwrap();
+            let scene = engine.compile_gpu_request(&request.to_string()).unwrap();
+            let region = scene.nodes["top"].analytic_region.as_ref().unwrap();
+            assert_eq!(region.effects.len(), 2);
+            region.backdrop.as_ref().unwrap().clone()
+        };
+        let flat = capture(&doc);
+        assert!(flat.axes.is_empty());
+        assert_eq!(flat.input, flat.output);
+
+        let mut gradient = doc.clone();
+        gradient["nodes"]["board"]["fills"] = json!([{"kind": "linear", "color": "#ffffff",
+            "stops": [{"offset": 0, "color": "#ffffff"}, {"offset": 1, "color": "#111111"}]}]);
+        assert_eq!(capture(&gradient).axes.len(), 6);
+
+        let mut earlier = doc;
+        earlier["nodes"]["ink"] = json!({"id": "ink", "kind": "rectangle", "width": 2, "height": 2,
+            "transform": [1, 0, 0, 1, 3671, 1018], "fills": [{"kind": "solid", "color": "#aa2222"}]});
+        earlier["nodes"]["board"]["children"] = json!(["ink", "top"]);
+        assert_eq!(capture(&earlier).axes.len(), 6);
+    }
+
+    #[test]
+    fn sketch_backdrop_keeps_the_sources_used_by_its_separate_gpu_filter() {
+        let (mut doc, mut req) = stacked_frost();
+        doc["nodes"]["top"]["effects"] = json!([{"kind":"background-blur", "radius":16,
+            "color":"#000000", "sketchBackdrop":true}]);
+        doc["nodes"]["bottom"] = json!({"id":"bottom", "kind":"ellipse", "width":3, "height":3,
+            "transform":[1,0,0,1,3673.375,1020.875], "fills":[{"kind":"solid","color":"#bdaa66"}],
+            "effects":[{"kind":"shadow","radius":12,"x":2,"y":3,"color":"#000000"},
+                       {"kind":"blur","radius":12,"color":"#000000"}]});
+        req["width"] = json!(17);
+        req["height"] = json!(17);
+        req["gpuViewport"] = json!({"x":2200,"y":-3000,"w":17,"h":17});
+        let mut engine = crate::Engine::new();
+        engine.load_document(&doc.to_string()).unwrap();
+        let scene = engine.compile_gpu_request(&req.to_string()).unwrap();
+        let plan = &scene.nodes["top"].analytic_region.as_ref().unwrap().backdrop;
+        let wire = serde_json::to_value(plan).unwrap();
+        assert_eq!(wire["axes"].as_array().unwrap().len(), 6);
+    }
+
+    #[test]
+    fn normalized_box_preserves_the_uniform_premultiplied_source() {
+        let radii = effects::gaussian_box_radii(512.).unwrap();
+        for original in [0., 1., 0.105882355_f32, 0.92156863, 0.9607843] {
+            let mut value=original;
+            for radius in radii {
+                let filter=crate::rational_filter::RationalKernel::uniform_box(radius).unwrap();
+                for _ in 0..2 { value=filter.convolve(&vec![value;radius as usize*2+1]).unwrap(); }
+            }
+            assert_eq!(value.to_bits(), original.to_bits());
         }
     }
 
