@@ -30,7 +30,9 @@ pub struct BackdropRegion {
     #[serde(flatten)]
     pub filter: BoxRegion,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub uniform_source: Option<String>,
+    pub base_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_patch: Option<Rect>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tiles: Vec<BoxRegion>,
 }
@@ -226,9 +228,9 @@ fn prior_paint_bounds(n: &Node, p: &Prepared) -> Option<Rect> {
     Some(bounds)
 }
 
-/// With a certified solid source each output rectangle can independently use
-/// the original six rounded box passes and its original logical zero domain.
-fn uniform_box_tiles(weights: [u32; 3], domain: Rect, output: Rect) -> Option<Vec<BoxRegion>> {
+/// Each input is reconstructed from the solid frame and the supplied painter
+/// patch. Keep the original six rounded passes and the original zero domain.
+fn backdrop_tiles(weights: [u32; 3], domain: Rect, output: Rect) -> Option<Vec<BoxRegion>> {
     let mut pending = vec![output];
     let mut tiles = Vec::new();
     while let Some(r) = pending.pop() {
@@ -258,14 +260,18 @@ struct Walk<'a> {
 }
 
 impl Walk<'_> {
-    fn constant_prefix(&self, support: Rect, uniform: Rect, previous: &[String], work: &mut usize) -> bool {
-        if uniform.intersect(support) != support || previous.len() > *work { return false; }
+    fn painted_prefix(&self, support: Rect, uniform: Rect, previous: &[String], work: &mut usize) -> Option<Rect> {
+        if uniform.intersect(support) != support || previous.len() > *work { return None; }
         *work -= previous.len();
-        previous.iter().all(|id| {
+        let mut patch = Rect::default();
+        for id in previous {
             let n = &self.doc.nodes[id];
-            !n.visible || n.opacity == 0. || self.prepared.get(id).and_then(|p|
-                prior_paint_bounds(n, p)).is_some_and(|bounds| bounds.intersect(support).empty())
-        })
+            if n.visible && n.opacity > 0. {
+                let bounds = prior_paint_bounds(n, self.prepared.get(id)?)?;
+                patch = patch.union(bounds.intersect(support));
+            }
+        }
+        Some(patch)
     }
 
     fn list(&mut self, ids: &[String], mut demand: Rect, parent: Rect, uniform: Option<(Rect, &str)>) -> Option<Rect> {
@@ -277,8 +283,10 @@ impl Walk<'_> {
             let Some(p) = self.prepared.get(id) else { continue; };
             if p.bounds.intersect(demand).empty() { continue; }
             if let Some(region) = self.node(n, p, demand, uniform, &ids[..rank], &mut proof_work)? {
-                if let Some(capture) = &region.backdrop && capture.uniform_source.is_none() {
-                    demand = demand.union(capture.filter.input.intersect(parent));
+                if let Some(capture) = &region.backdrop {
+                    let input = if capture.base_color.is_some() { capture.source_patch.unwrap_or_default() }
+                        else { capture.filter.input };
+                    demand = demand.union(input.intersect(parent));
                 }
                 if !bounded(demand) { return None; }
                 self.nodes.insert(id.clone(), region);
@@ -378,21 +386,28 @@ impl Walk<'_> {
                 let support = need.expand(reach + neighbours);
                 let captured = support.intersect(domain);
                 let prove = previous.is_empty() || !bounded(demand.union(captured));
-                let uniform = uniform.filter(|(solid, _)| prove &&
-                    self.constant_prefix(captured, *solid, previous, proof_work));
+                let prefix = uniform.filter(|_| prove).and_then(|(solid, color)| {
+                    let patch = self.painted_prefix(captured, solid, previous, proof_work)?;
+                    (patch.pixels() < captured.pixels() && bounded(demand.union(patch))).then_some((color, patch))
+                });
                 let identity = || BoxRegion { input: need, output: need, axes: Vec::new() };
-                let (filter, uniform_source, tiles) = match uniform {
-                    Some(_) if captured == support => (identity(), None, Vec::new()),
-                    // At the legacy edge, the original zero taps participate
-                    // in every pass. Synthesize just this independently proved
-                    // input so the preceding parent needn't span both captures.
-                    Some((_, color)) => match box_region(weights, domain, need, domain) {
-                        Some(filter) => (filter, Some(color.to_owned()), Vec::new()),
-                        None => (identity(), Some(color.to_owned()), uniform_box_tiles(weights, domain, need)?),
+                let (filter, base_color, source_patch, tiles) = match prefix {
+                    Some((_, patch)) if patch.empty() && captured == support && bounded(demand.union(need)) =>
+                        (identity(), None, None, Vec::new()),
+                    // Earlier paint is read from the actual composited parent.
+                    // Outside its complete write bound the source is the same
+                    // frame color. Zero taps at the legacy edge still participate.
+                    Some((color, patch)) => {
+                        let patch = (!patch.empty()).then_some(patch);
+                        let (filter, tiles) = match box_region(weights, domain, need, domain) {
+                            Some(filter) => (filter, Vec::new()),
+                            None => (identity(), backdrop_tiles(weights, domain, need)?),
+                        };
+                        (filter, Some(color.to_owned()), patch, tiles)
                     },
-                    None => (box_region(weights, domain, need, domain)?, None, Vec::new()),
+                    None => (box_region(weights, domain, need, domain)?, None, None, Vec::new()),
                 };
-                Some(BackdropRegion { filter, uniform_source, tiles })
+                Some(BackdropRegion { filter, base_color, source_patch, tiles })
             },
             None => None,
         };
@@ -570,14 +585,23 @@ mod tests {
         assert!(bounded(scene.extent));
         let top=scene.nodes["top"].analytic_region.as_ref().unwrap();
         let constant=top.backdrop.as_ref().unwrap();
-        assert_eq!(constant.uniform_source.as_deref(), doc["nodes"]["board"]["fills"][0]["color"].as_str());
+        assert_eq!(constant.base_color.as_deref(), doc["nodes"]["board"]["fills"][0]["color"].as_str());
         assert!(constant.filter.axes.len() == 6 || !constant.tiles.is_empty());
         assert_eq!(top.effects.len(),2);
         let bottom=scene.nodes["bottom"].analytic_region.as_ref().unwrap();
         assert_eq!(bottom.effects.len(),2);
         let lower=bottom.backdrop.as_ref().unwrap();
         assert_eq!(lower.filter.axes.len(),6);
-        assert!(lower.uniform_source.is_none());
+        assert!(lower.base_color.is_none());
+
+        let mut single_pixel=request.clone();
+        single_pixel["width"]=json!(1);
+        single_pixel["height"]=json!(1);
+        single_pixel["gpuViewport"]=json!({"x":2049,"y":1537,"w":1,"h":1});
+        let edge=engine.compile_gpu_request(&single_pixel.to_string()).unwrap();
+        let prior_ink=edge.nodes["bottom"].analytic_region.as_ref().unwrap().backdrop.as_ref().unwrap();
+        assert!(prior_ink.source_patch.is_some_and(|patch| !patch.empty()));
+        assert!(prior_ink.tiles.len()>1);
 
         let mut single=doc.clone();
         single["nodes"]["board"]["children"]=json!(["top"]);
@@ -589,7 +613,7 @@ mod tests {
         interior["gpuViewport"]=json!({"x":1650,"y":-3540,"w":65,"h":65});
         let control=engine.compile_gpu_request(&interior.to_string()).unwrap();
         let identity=control.nodes["top"].analytic_region.as_ref().unwrap().backdrop.as_ref().unwrap();
-        assert!(identity.filter.axes.is_empty() && identity.uniform_source.is_none());
+        assert!(identity.filter.axes.is_empty() && identity.base_color.is_none());
         assert_eq!(identity.filter.input,identity.filter.output);
 
         let mut blocked=doc.clone();
@@ -603,7 +627,10 @@ mod tests {
             "transform":[1,0,0,1,3660.,1030.],"fills":[{"kind":"solid","color":"#ee1122"}]});
         earlier["nodes"]["board"]["children"]=json!(["ink","top","bottom"]);
         engine.load_document(&earlier.to_string()).unwrap();
-        assert_eq!(engine.compile_gpu_request(&request.to_string()).err().unwrap(), "GPU surface budget exceeded");
+        let layered = engine.compile_gpu_request(&request.to_string()).unwrap();
+        let top_capture = layered.nodes["top"].analytic_region.as_ref().unwrap().backdrop.as_ref().unwrap();
+        assert!(top_capture.source_patch.is_some_and(|patch| !patch.empty()));
+        assert!(top_capture.filter.axes.len() == 6 || !top_capture.tiles.is_empty());
 
         // An isolated outer frame cannot certify a gradient painted inside a nested frame.
         blocked["nodes"]["outer"]=json!({"id":"outer","kind":"frame","width":7300,"height":2160,"clip":true,"blend":"normal",
@@ -651,7 +678,7 @@ mod tests {
         let domain = Rect::new(-4096, -4096, 8192, 8192);
         let output = Rect::new(-512, -1536, 4000, 1200);
         assert!(box_region(weights, domain, output, domain).is_none());
-        let tiles = uniform_box_tiles(weights, domain, output).unwrap();
+        let tiles = backdrop_tiles(weights, domain, output).unwrap();
         assert!(tiles.len() > 1);
         assert_eq!(tiles.iter().map(|t| t.output.pixels()).sum::<usize>(), output.pixels());
         for (i, t) in tiles.iter().enumerate() {
