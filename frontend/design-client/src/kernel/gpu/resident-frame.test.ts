@@ -2,7 +2,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 import {compositeDrawPlan} from './composite-draw-plan'
 import { opaquePageClear } from '../../color'
 import { anchorPlacementBox, measureAnchors } from '../../canvas-measurements'
-import { overlayVertices } from './canvas-overlay'
+import { overlayVertices, translateOverlay } from './canvas-overlay'
 import { opaqueByteClear, residentFrameMessage, residentFrameSignature } from './resident-frame'
 import type { ResidentFrame } from './resident-presenter'
 afterEach(()=>vi.unstubAllEnvs())
@@ -129,4 +129,28 @@ test('the display wire preserves an opaque Figma measurement band', () => {
   const wire = residentFrameMessage(frame)
   expect(wire.overlay?.crispMeasurements).toBe(true)
   expect(overlayVertices(wire.overlay!, view, frame.width, frame.height)[7]).toBe(-1)
+})
+
+test('Sketch outlines and neutral handles survive the display-worker handoff and pose changes', () => {
+  const corners = [{ x: 10, y: 10 }, { x: 60, y: 10 }, { x: 60, y: 50 }, { x: 10, y: 50 }]
+  const view = { x: 0, y: 0, zoom: 1 }
+  const base: ResidentFrame = { view, width: 200, height: 200, dpr: 1, items: [] }
+  const selection = { corners, handles: true, owners: ['shape'] }
+  const figma = residentFrameMessage({ ...base, overlay: { pixelGrid: false, selection } })
+  const sketch = residentFrameMessage({ ...base, overlay: { pixelGrid: false, selection: { ...selection, uiMode: 'sketch' } } })
+  const colors = (wire: typeof sketch) => {
+    const vertices = overlayVertices(wire.overlay!, view, 200, 200)
+    const color = (quad: number) => Array.from(vertices.slice(quad * 48 + 2, quad * 48 + 5), c => Math.round(c * 255))
+    return [color(0), color(4), color(5)]
+  }
+  expect(colors(figma)).toEqual([[69, 151, 247], [69, 151, 247], [255, 255, 255]])
+  const [stroke, edge, center] = colors(sketch)
+  expect(stroke).toEqual([255, 91, 0])
+  expect(new Set(edge).size).toBe(1)
+  expect(edge[0]).toBeLessThan(center[0])
+  expect(center).toEqual([255, 255, 255])
+  const moved = residentFrameMessage({ ...sketch, overlay: translateOverlay(sketch.overlay!, new Map([['shape', { x: 7, y: 11 }]])) })
+  expect(moved.overlay?.selection?.corners[0]).toEqual({ x: 17, y: 21 })
+  expect(colors(moved)).toEqual(colors(sketch))
+  expect(residentFrameSignature(sketch)).not.toBe(residentFrameSignature(figma))
 })

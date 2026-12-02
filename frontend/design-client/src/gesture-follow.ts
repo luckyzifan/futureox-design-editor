@@ -101,6 +101,7 @@ export function mountGestureFollow(host: HTMLElement, options: {
   corners: readonly Point[]
   hole: string
   drawSelection: boolean
+  selectionColor?: string
   ids: readonly string[]
   onDestroy?: () => void
 }): GestureFollowLayer | null {
@@ -137,7 +138,7 @@ export function mountGestureFollow(host: HTMLElement, options: {
     Object.assign(svg.style, { position: 'absolute', inset: '0', overflow: 'visible' })
     polygon = document.createElementNS('http://www.w3.org/2000/svg', 'polygon')
     polygon.setAttribute('fill', 'none')
-    polygon.setAttribute('stroke', SELECTION_BLUE)
+    polygon.setAttribute('stroke', options.selectionColor ?? SELECTION_BLUE)
     polygon.setAttribute('stroke-width', String(SELECTION_UNION_STROKE_PX))
     svg.append(polygon)
     root.append(svg)

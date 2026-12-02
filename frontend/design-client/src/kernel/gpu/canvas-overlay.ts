@@ -1,18 +1,19 @@
 import type { CanvasCamera } from '../../canvas-camera'
 import type { Point, Matrix } from '../../model'
+import type { UiMode } from '../../interface-preference'
 import { apply, multiply } from '../../geometry'
 import { measurementTicks, SPACING_RED, type MeasurementAxis } from '../../canvas-measurements'
-import { SELECTION_BLUE, SELECTION_HANDLE_PX, SELECTION_UNION_STROKE_PX, srgbUnit } from '../../selection-blue'
+import { SELECTION_BLUE, SKETCH_SELECTION_ORANGE, SKETCH_HANDLE_BORDER, SELECTION_HANDLE_PX, SELECTION_UNION_STROKE_PX, srgbUnit } from '../../selection-blue'
 import { CanvasLabels, type CanvasLabel } from './canvas-labels'
 
 /** Move alignment guide. The DOM path and the GPU overlay both use this hex. */
 export const ALIGNMENT_GUIDE = '#ed6996'
 
 export type CanvasGuide = { axis:'x'|'y'; position:number; start:number; end:number }
-export type CanvasOverlay = { selection?: { corners: Point[]; handles: boolean; owners?: string[] }; pixelGrid: boolean
+export type CanvasOverlay = { selection?: { corners: Point[]; handles: boolean; owners?: string[]; uiMode?: UiMode }; pixelGrid: boolean
   guides?: readonly CanvasGuide[]; crispMeasurements?: boolean
   labels?: CanvasLabel[]; measurements?: {from:Point;to:Point;axis?:MeasurementAxis;tick?:boolean;dash?:boolean}[]; transforms?:Record<string,Matrix> }
-const blue = srgbUnit(SELECTION_BLUE), white = [1, 1, 1, 1], spacingRed = srgbUnit(SPACING_RED),
+const blue = srgbUnit(SELECTION_BLUE), orange = srgbUnit(SKETCH_SELECTION_ORANGE), handleGray = srgbUnit(SKETCH_HANDLE_BORDER), white = [1, 1, 1, 1], spacingRed = srgbUnit(SPACING_RED),
   alignmentGuide = srgbUnit(ALIGNMENT_GUIDE)
 
 export function translateOverlay(overlay: CanvasOverlay, offsets: Map<string, Point>): CanvasOverlay {
@@ -122,8 +123,10 @@ export function overlayVertices(overlay: CanvasOverlay, view: CanvasCamera, widt
   }
   if (overlay.selection) {
     const points = overlay.selection.corners.map(p => ({ x: p.x * view.zoom + view.x, y: p.y * view.zoom + view.y }))
-    // Mac Figma gaps5: 1 CSS px of solid selection blue, snapped onto the pixel grid.
-    for (let i = 0; i < points.length; i++) solidLine(points[i], points[(i + 1) % points.length], SELECTION_UNION_STROKE_PX, blue)
+    const sketch = overlay.selection.uiMode === 'sketch'
+    const stroke = sketch ? orange : blue
+    const handleStroke = sketch ? handleGray : blue
+    for (let i = 0; i < points.length; i++) solidLine(points[i], points[(i + 1) % points.length], SELECTION_UNION_STROKE_PX, stroke)
     if (overlay.selection.handles) for (let i = 0; i < points.length; i++) {
       const point = points[i], next = points[(i + 1) % points.length], previous = points[(i + points.length - 1) % points.length]
       const unit = (p: Point) => { const length = Math.hypot(p.x-point.x,p.y-point.y); return length > 1e-10 ? {x:(p.x-point.x)/length,y:(p.y-point.y)/length} : undefined }
@@ -132,7 +135,7 @@ export function overlayVertices(overlay: CanvasOverlay, view: CanvasCamera, widt
         x: point.x + u.x * x + v.x * y,
         y: point.y + u.y * x + v.y * y }))
       const half = SELECTION_HANDLE_PX / 2
-      quad(square(half), blue); quad(square(half - 1), white)
+      quad(square(half), handleStroke); quad(square(half - 1), white)
     }
   }
   const project = (point: Point) => ({ x: point.x * view.zoom + view.x, y: point.y * view.zoom + view.y })

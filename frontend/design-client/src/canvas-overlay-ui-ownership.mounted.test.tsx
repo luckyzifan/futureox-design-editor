@@ -240,3 +240,32 @@ test('local rotation keeps its outline through the exact frame handoff', async (
   expect(local?.isConnected).toBe(false)
   expect(outline().style.visibility).toBe('')
 })
+
+test('switching presentation presets updates selected rectangles and retires the previous GPU selection', async () => {
+  const { interfacePreference } = await import('./interface-preference')
+  const previous = interfacePreference.getSnapshot().uiMode
+  const shape = node('rectangle', 20, 20, 50, 50)
+  try {
+    interfacePreference.set({ uiMode: 'figma' })
+    await render([shape])
+    await act(async () => editor.select([shape.id]))
+    const figma = boundary.props.overlay
+    const outline = () => mount.querySelector('[data-testid="canvas-selection-outline"]')!
+    const handle = () => mount.querySelector('[data-testid="resize-0"]')!
+    expect(outline().getAttribute('stroke')).toBe('#4597f7')
+    await present(figma)
+    await act(async () => { interfacePreference.set({ uiMode: 'sketch' }) })
+    expect(outline().getAttribute('stroke')).toBe('#ff5b00')
+    expect(outline().getAttribute('opacity')).toBe('1')
+    expect(handle().getAttribute('fill')).toBe('white')
+    expect(handle().getAttribute('stroke')).toMatch(/^#([0-9a-f]{2})\1\1$/)
+    expect(boundary.props.overlay.selectionIdentity).not.toBe(figma.selectionIdentity)
+    expect(boundary.props.overlay.uiIdentity).not.toBe(figma.uiIdentity)
+    await present(figma)
+    expect(outline().getAttribute('opacity')).toBe('1')
+    await present()
+    expect(outline().getAttribute('opacity')).toBe('0')
+  } finally {
+    await act(async () => { interfacePreference.set({ uiMode: previous }) })
+  }
+})

@@ -55,7 +55,8 @@ export function canvasOverlayCommands(input: CanvasOverlayInputs): CanvasOverlay
       color:chrome.color, kind:chrome.kind, ...(chrome.chip ? {chip:chrome.chip} : {}), owners:[...entry.ancestors,entry.id]}] : []
   })
   const titleIdentity = labels.map(label => [label.owners, label.text, label.color, label.kind, label.chip])
-  const selectionIdentity = showSelection ? [owners, input.canTransform] : null
+  const uiMode = input.uiMode ?? 'figma'
+  const selectionIdentity = showSelection ? [owners, input.canTransform, uiMode] : null
   const selectionName = showSelection && selected.length === 1 ? document.nodes[selected[0].id]?.name ?? '' : ''
   const targetIdentity = measurementTarget ? [measurementTarget.id, measurementTarget.bounds.x, measurementTarget.bounds.y,
     measurementTarget.bounds.width, measurementTarget.bounds.height] : null
@@ -92,7 +93,7 @@ export function canvasOverlayCommands(input: CanvasOverlayInputs): CanvasOverlay
     selectionIdentity:selectionIdentity ? JSON.stringify(selectionIdentity) : undefined,
     commands:{pixelGrid:input.pixelGrid,labels,measurements,...(crispMeasurements ? { crispMeasurements } : {}),
     transforms:Object.fromEntries(owners.map(id=>[id,document.nodes[id].transform])),
-    selection:showSelection?{corners:selectionCorners,handles:input.canTransform,owners}:undefined}}
+    selection:showSelection?{corners:selectionCorners,handles:input.canTransform,owners,uiMode}:undefined}}
 }
 
 /** A late ACK for the same document must not hide a newer UI state. */
