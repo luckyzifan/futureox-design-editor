@@ -2,35 +2,20 @@
 // or claim that these passes match a Sketch CLI or Metal readback.
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { registerHooks } from 'node:module'
+import { rendererKernelStubNames } from './renderer-test-plan.mjs'
 import { loadRendererTestModule } from './renderer-test-types.mjs'
 
 const rendererUrl = new URL('./renderer.ts', import.meta.url)
-function files(dir, out = []) {
-  for (const name of readdirSync(dir)) {
-    const path = `${dir}/${name}`
-    if (statSync(path).isDirectory()) files(path, out)
-    else if (/\.(ts|mjs)$/.test(name)) out.push(path)
-  }
-  return out
-}
-const kernelNames = new Set()
-for (const path of files(new URL('..', import.meta.url).pathname)) {
-  const source = readFileSync(path, 'utf8')
-  for (const match of source.matchAll(/(?:import|export)\s*\{([^}]+)\}\s*from\s*['"][^'"]*generated\/design-kernel\/design_kernel['"]/g)) {
-    for (const part of match[1].split(',')) {
-      const name = part.trim().split(/\s+as\s+/)[0].trim()
-      if (name) kernelNames.add(name)
-    }
-  }
-}
-const kernelSource = [...kernelNames].map(name => name.endsWith('Builder')
+const kernelSource = rendererKernelStubNames.filter(name => name !== 'gaussian_box_radii').map(name => name.endsWith('Builder')
   ? `export class ${name} {}`
-  : `export function ${name}(){ return new Uint8Array(16) }`).join('\n')
+  : `export function ${name}(){ return new Uint8Array(16) }`).join('\n') +
+  '\nexport {compiled_scene_plan_json, gaussian_box_radii} from ' +
+  JSON.stringify(new URL('../../generated/design-kernel/design_kernel.js', import.meta.url).href)
 const hooks = registerHooks({
   resolve(specifier, context, next) {
-    if (specifier.includes('generated/design-kernel/design_kernel'))
+    if (specifier.endsWith('/generated/design-kernel/design_kernel'))
       return { url: 'shadow-basis-test:kernel', shortCircuit: true }
     if (context.parentURL === rendererUrl.href && specifier === '../../geometry')
       return { url: 'shadow-basis-test:geometry', shortCircuit: true }
@@ -83,7 +68,7 @@ function recorder() {
       assert.ok(live.has(target)); assert.ok(!inputs.includes(target))
       for (const input of inputs) assert.ok(live.has(input) && values.has(input))
       const expression = { mode: uniforms[16], inputs: inputs.map(input => values.get(input)) }
-      passes.push({ expression })
+      passes.push({ expression, scalar: !!target.scalarCoverage })
       values.set(target, expression)
       pending.add(target)
       for (const input of inputs) pending.add(input)
@@ -238,6 +223,59 @@ test('the single-plane painter blurs the pre-shadow layer for every later drop s
     assert.equal(h.renderer.busy.size, 0)
     assertPool(h.renderer)
   } finally { await dispose(h) }
+})
+
+test('a single bounded leaf fuses shadow-over and retains the separate passes for other shadow semantics', async () => {
+  const cases = [
+    { effects: [effect('shadow', { x: .25, y: 2 })], fused: true },
+    { effects: [effect('inner-shadow', { x: 3, y: 1 })], fused: true },
+    { effects: [effect('shadow', { blend: 'multiply' })] },
+    { effects: [effect('shadow', { shadowKnockout: true })] },
+    { effects: [effect('shadow'), effect('inner-shadow')] },
+    { effects: [effect('shadow')], hdr: true },
+  ]
+  for (const { effects, hdr, fused } of cases) {
+    const h = setup(effects)
+    h.rec.driver.exactShadowOver = true
+    h.rec.driver.hdr = !!hdr
+    const backdrop = h.renderer.acquire(h.n.rect)
+    h.rec.values.set(backdrop.texture, { backdrop: true })
+    h.renderer.release(...h.planes)
+    try {
+      const result = await h.renderer.node(h.n.id, backdrop)
+      assert.equal(shadowsOf(h, 50).length, fused ? 1 : 0)
+      assert.equal(shadowsOf(h, 6).length, fused ? 0 : effects.length)
+      h.renderer.release(result, backdrop)
+      assert.equal(h.renderer.busy.size, 0)
+      assertPool(h.renderer)
+    } finally { await dispose(h) }
+  }
+})
+
+test('small direct shadow boxes retain all six filter axes on scalar f32 targets', async () => {
+  for (const [sigma, alphaOnly, hdr, forceGaussian, scalar] of [
+    [4, true, false, false, true],
+    [4, false, false, false, false],
+    [4, true, true, false, false],
+    [4, true, false, true, false],
+    [32, true, false, false, false],
+  ]) {
+    const h = setup([])
+    const [source, kernel, ...remaining] = h.planes
+    h.renderer.scene.integratedBlur = false
+    h.rec.driver.scalarAlphaFilter = true
+    h.rec.driver.hdr = hdr
+    h.rec.driver.createScalarCoverage = (width, height) =>
+      Object.assign(h.rec.driver.create(width, height, 1), { scalarCoverage: true })
+    h.renderer.filterKernel = () => kernel
+    try {
+      const result = h.renderer.blur(source, sigma, false, alphaOnly, false, false, false, forceGaussian)
+      assert.deepEqual(shadowsOf(h, 22).map(pass => pass.scalar), Array(6).fill(scalar))
+      h.renderer.release(result, source, kernel, ...remaining)
+      assert.equal(h.renderer.busy.size, 0)
+      assertPool(h.renderer)
+    } finally { await dispose(h) }
+  }
 })
 
 test('analytic shadow stages keep filtering the pre-shadow silhouette', async () => {

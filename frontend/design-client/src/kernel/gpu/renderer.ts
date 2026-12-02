@@ -4479,6 +4479,24 @@ export class GpuRenderer {
     this.interactionCapturing=true
     try{return this.copy(source)}finally{this.interactionCapturing=previous}
   }
+  /** Transparent isolation, bounded solid paints, coverage, and positive blur
+   * weights keep every source texel finite. At integer centers the zero-weight
+   * neighbors can therefore only canonicalize signed zero. */
+  private boundedShadowLeaf(n: GpuNode, effect: Effect) {
+    if (this.driver.hdr || this.scene.colorManagement || n.children.length || n.mask || n.maskId ||
+        n.passthrough || n.captureReplay || n.textureReplay || n.sourceFilterField ||
+        n.effects.some(fx => fx.visible && fx !== effect))
+      return false
+    const [a, b, c, d] = n.matrix
+    if (![a * effect.x + c * effect.y, b * effect.x + d * effect.y, effect.radius, effect.spread].every(Number.isFinite))
+      return false
+    const unit = (value: number) => value >= 0 && value <= 1
+    const boundedColor = (color: string) => this.color(color).every(unit) && unit(this.alpha(color))
+    const solid = (paint: GpuPaint) => !paint.visible ||
+      paint.kind === 'solid' && paint.blend === 'normal' && unit(paint.opacity) && boundedColor(paint.color)
+    return unit(effect.opacity) && boundedColor(effect.color) && n.fills.every(solid) &&
+      n.strokes.every(stroke => solid(stroke.paint))
+  }
   private shadow(source: Surface, blurredAlpha: Surface, n: GpuNode, fx: Effect, composite = false, boundedCorners = false, second?:{effect:Effect;alpha:Surface}) {
     return this.run(composite ? 50 : 6, n.rect, second ? [source,blurredAlpha,second.alpha] : [source,blurredAlpha], (u) => {
       if (boundedCorners) u[40] = 1
@@ -8165,8 +8183,12 @@ export class GpuRenderer {
     const integrated = this.scene.integratedBlur && !forceGaussian
     const channels = this.optimized && this.driver.managed && alphaOnly ? 8 : 15
     const displayFilter = !forceGaussian && this.displayFilterActive(sigma * 2, channels)
+    // The direct box reducer writes only alpha and uses the same channel-3
+    // shader for R32F. Keep prefix and display-filter admission independent.
+    const directShadowBoxes = !forceGaussian && !this.driver.hdr && !this.driver.displayMath &&
+      sigma > 0 && sigma < PREFIX_MIN_RADIUS
     const scalarAlpha = this.optimized && alphaOnly && this.driver.managed &&
-      this.driver.scalarAlphaFilter && integrated && !displayFilter
+      this.driver.scalarAlphaFilter && (integrated || directShadowBoxes) && !displayFilter
     if ((input.texture.uniformColor || input.texture.scalarCoverage && !scalarAlpha) && sigma > 0) {
       // Filter kernels have independent layouts. Expand losslessly before
       // entering them rather than letting R32F's default alpha become one.
@@ -8247,7 +8269,7 @@ export class GpuRenderer {
         const certified = this.certifiedKernel(r, true); if (certified) kernels.push(certified)
       }
       if (kernels.length) {
-        const pending = this.admitSurface(input.rect, 2, false, false, [input, ...kernels],
+        const pending = this.admitSurface(input.rect, 2, false, !!scalarAlpha, [input, ...kernels],
           () => this.blur(input, sigma, clampEdges, alphaOnly, displayEligible, false, largeExactSourceAllowed, forceGaussian))
         if (pending) return pending
       }
@@ -8260,7 +8282,9 @@ export class GpuRenderer {
       const kernel = this.filterKernel('rational-box', r, () => rational_box_kernel_rgba(r))
       const certified = this.certifiedKernel(r, true)
       for (const axis of [0, 1]) {
-        const next = this.run(22, input.rect, [current, kernel, ...(certified ? [certified] : [])], (u) => u.set([r, axis, Number(clampEdges && forceGaussian), forceGaussian ? 2 : displayBox ? 3 : 1], 36), channels)
+        const next = this.run(22, input.rect, [current, kernel, ...(certified ? [certified] : [])], (u) =>
+          u.set([r, axis, Number(clampEdges && forceGaussian), forceGaussian ? 2 : displayBox ? 3 : 1], 36),
+        channels, undefined, scalarAlpha)
         if (current !== input) this.release(current)
         current = next
       }
@@ -9363,24 +9387,15 @@ export class GpuRenderer {
         const blur = cast === undefined
           ? await this.foregroundBlur(alpha, n, fx, fx.radius * sc / 2, true)
           : await this.blur(alpha, fx.radius * sc / 2, false, true, false, true, false, true)
-        const shadow = this.run(6, n.rect, [inner || fx.shadowKnockout ? silhouette : layer, blur], (u) => {
-          u.set([0, ...this.color(fx.color)], 28)
-          u[32] = fx.opacity * this.alpha(fx.color)
-          if (fx.shadowKnockout) u[41] = 1 / (n.shadowPaintAlpha ?? 1)
-          u.set(
-            [
-              this.scene.integratedBlur ? 1 : 0,
-              n.matrix[0] * fx.x + n.matrix[2] * fx.y,
-              n.matrix[1] * fx.x + n.matrix[3] * fx.y,
-              inner ? 1 : 0,
-            ],
-            36,
-          )
-        })
         const fxBlend = fx.blend ?? 'normal'
+        const fused = this.optimized && this.driver.exactShadowOver && this.driver.managed && !this.driver.displayMath &&
+          !fx.shadowKnockout && !separateOuterShadows && fxBlend === 'normal' && (!inner || silhouette === layer) &&
+          exactBlendLattice([n.rect, layer.rect, blur.rect]) &&
+          (!inner || containsRect(n.rect, layer.rect) && containsRect(layer.rect, n.rect)) && this.boundedShadowLeaf(n, fx)
+        const shadow = this.shadow(inner || fx.shadowKnockout ? silhouette : layer, blur, n, fx, fused, fused)
         if (inner) {
-          const next = this.compose(shadow, layer, fxBlend)
-          const retiring: Surface[] = [layer, shadow]
+          const next = fused ? shadow : this.compose(shadow, layer, fxBlend)
+          const retiring: Surface[] = fused ? [layer] : [layer, shadow]
           if (alpha !== shadowBasis) retiring.push(alpha)
           if (shape !== silhouette && shape !== alpha) retiring.push(shape)
           if (blur !== alpha && blur !== shadowBasis) retiring.push(blur)
@@ -9394,8 +9409,8 @@ export class GpuRenderer {
           if (blur !== alpha && blur !== shadowBasis && blur !== layer) retiring.push(blur)
           this.release(...retiring)
         } else {
-          const next = this.compose(layer, shadow)
-          const retiring: Surface[] = [layer, shadow]
+          const next = fused ? shadow : this.compose(layer, shadow)
+          const retiring: Surface[] = fused ? [layer] : [layer, shadow]
           if (alpha !== shadowBasis) retiring.push(alpha)
           if (shape !== silhouette && shape !== alpha) retiring.push(shape)
           if (blur !== alpha && blur !== shadowBasis) retiring.push(blur)
