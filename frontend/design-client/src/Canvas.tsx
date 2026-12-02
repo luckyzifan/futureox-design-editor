@@ -3930,7 +3930,10 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       // Hold the filled ghost until this document is the presented frame.
       if (d.creationTool !== 'hotspot') setHeldCreation(n)
       setShapePreview(null)
-      if (!creationToolStaysArmed(editor.state.tool)) editor.set({ tool: 'select' })
+      if (created.status === 'committed' && d.session === editor.sessionGeneration && d.page === editor.state.page &&
+          editor.state.tool === d.creationTool && !creationToolStaysArmed(d.creationTool, uiMode)) {
+        editor.set({ tool: 'select' })
+      }
     } else if(d.kind==='zoom') {
       const area=createBox(d.start,screenToWorld(d.view,release),false)
       editor.set({view:area.width*d.view.zoom>=3&&area.height*d.view.zoom>=3

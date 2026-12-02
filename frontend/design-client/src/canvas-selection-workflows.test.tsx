@@ -80,6 +80,23 @@ function unchanged(doc: typeof editor.state.doc) {
 }
 const ordered = (values: string[]) => [...values].sort()
 
+test.each([['r', 'rectangle'], ['o', 'ellipse']])('Sketch %s returns to selection after drawing a shape', async (shortcut, kind) => {
+  await render([])
+  await act(async () => { key(shortcut) })
+  await marquee([100, 100], [170, 150])
+  const [id] = editor.state.selection
+  expect(editor.state.doc.nodes[id].kind).toBe(kind)
+  expect(editor.state.tool).toBe('select')
+  await act(async () => {
+    pointer('pointerdown', 300, 200)
+    pointer('pointerup', 300, 200)
+  })
+  expect(editor.state.selection).toEqual([])
+  expect(editor.state.doc.pages[0].children).toEqual([id])
+  await act(async () => editor.undo())
+  expect(editor.state.doc.pages[0].children).toEqual([])
+})
+
 test('Sketch canvas Tab starts at the page edges, cycles siblings, and stays off other pages', async () => {
   const back = node('group'), middle = node('ellipse'), front = node('rectangle'), elsewhere = node('frame')
   const first = node('rectangle'), second = node('ellipse')
