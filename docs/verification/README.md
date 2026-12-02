@@ -11,6 +11,7 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
+- [2026-12-03 Figma 桌面文件往返、自动布局、复杂操作与渲染对照](FIGMA_DESKTOP_FUNCTIONAL_PARITY_20261203.zh-CN.md)
 - [2026-12-02 FIG 重复矢量与连续缩放焦点验证](FIG_GEOMETRY_AND_WHEEL_FOCUS_20261202.zh-CN.md)
 - [2026-12-01 框选、开发交付列表与批量导出规划](MARQUEE_HANDOFF_ASSET_PLANNING_20261201.zh-CN.md)
 - [2026-12-02 Sketch 渐进模糊的固定高斯层、停靠坐标和旋转画板边缘](SKETCH_PROGRESSIVE_OPTICAL_SAMPLING_20261202.zh-CN.md)
