@@ -101,7 +101,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let in_flight: Arc<std::sync::Mutex<std::collections::HashMap<u32, Arc<AtomicBool>>>> =
         Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
     let reader_in_flight = Arc::clone(&in_flight);
-    let (sender, receiver) = mpsc::sync_channel::<Result<(Request, Arc<AtomicBool>), String>>(64);
+    // The host sends one active request at a time. Keep native lookahead bounded
+    // to one decoded payload; the registry also covers the active request.
+    let (sender, receiver) = mpsc::sync_channel::<Result<(Request, Arc<AtomicBool>), String>>(1);
     std::thread::spawn(move || {
         let run = || -> Result<(), String> {
             #[derive(Deserialize)] #[serde(deny_unknown_fields)] struct Cancel { cancel:u32 }
