@@ -22,6 +22,7 @@ function decompressLz4Prepended(src) {
 }
 
 function decompressLz4Block(src, dst) {
+  const words = new DataView(dst.buffer, dst.byteOffset, dst.byteLength)
   const limit = src.length, output = dst.length
   let read = 0, written = 0
   while (written < output) {
@@ -66,7 +67,14 @@ function decompressLz4Block(src, dst) {
     if (match > output - written) throw Error('Invalid GPU scene packet length')
     const from = written - offset
     if (match < 32) {
-      for (let index = 0; index < match; index++) dst[written + index] = dst[from + index]
+      let index = 0
+      // Four source bytes already exist even in an overlapping match. Later
+      // reads may then consume the word just written, as required by LZ4.
+      if (offset >= 4) {
+        for (; index + 4 <= match; index += 4)
+          words.setUint32(written + index, words.getUint32(from + index, true), true)
+      }
+      for (; index < match; index++) dst[written + index] = dst[from + index]
     } else if (offset === 1) {
       dst.fill(dst[from], written, written + match)
     } else {
