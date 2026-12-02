@@ -3036,8 +3036,7 @@ export class Editor {
   }
   /** Read-only projection for a move query, never published, serialized or
    * admitted as a document. The fixed gesture index supplies complete topology. */
-  private moveQuery(base:DesignDocument,patches:Record<string,Partial<DesignNode>>,ids:readonly string[]){
-    if(ids.length>1)return {...base,nodes:{...base.nodes,...Object.fromEntries(Object.entries(patches).map(([id,p])=>[id,{...base.nodes[id],...p}]))}}
+  private moveQuery(base:DesignDocument,patches:Record<string,Partial<DesignNode>>){
     const nodes=Object.create(base.nodes) as DesignDocument['nodes']
     for(const [id,patch] of Object.entries(patches))Object.defineProperty(nodes,id,{value:{...base.nodes[id],...patch},enumerable:true})
     return {...base,nodes}
@@ -3048,8 +3047,8 @@ export class Editor {
         cache.epoch!==pickingGeometryEpoch()||tx.copy||tx.flow||move.ids.length!==1||
         Object.keys(patches).length!==move.ids.length||move.ids.some(id=>!source.nodes[id]||!patches[id]?.transform||Object.keys(patches[id]).some(key=>key!=='transform')))return
     const index=tx.dropIndex??=createCanvasDropIndex(source,this.state.page,pruneClippedRoots?this.parentMap(source):undefined)
-    const query=this.moveQuery(source,patches,move.ids)
-    const plan=this.movePlacement(query, move, index, pruneClippedRoots)
+    const query=this.moveQuery(source,patches)
+    const plan=this.movePlacement(query, move, index, pruneClippedRoots, source)
     if(plan.key!==cache.key)return
     const poses:Record<string,Partial<DesignNode>>={}
     for(const id of move.ids){
@@ -3069,7 +3068,7 @@ export class Editor {
     const base=tx.previewBase||tx.doc
     const topology=pruneClippedRoots&&base===this.state.doc?this.pickContext(base).parents:undefined
     const index=tx.dropIndex??=createCanvasDropIndex(base,this.state.page,topology)
-    const plan=this.movePlacement(this.moveQuery(base,patches,move.ids), move, index, pruneClippedRoots)
+    const plan=this.movePlacement(this.moveQuery(base,patches), move, index, pruneClippedRoots, base)
     const current=topology??this.parentMap()
     const retainsParents=plan.moving.length===0&&move.ids.every(id=>current.get(id)===index.parents.get(id))
     if(retainsParents&&base===this.state.doc&&!tx.copy&&!tx.flow&&move.ids.length===1){
@@ -3082,12 +3081,12 @@ export class Editor {
     }
     return {patches,retainsParents}
   }
-  private movePlacement(source:DesignDocument,move:CanvasMoveIntent,index?:CanvasDropIndex,pruneClippedRoots=false){
+  private movePlacement(source:DesignDocument,move:CanvasMoveIntent,index?:CanvasDropIndex,pruneClippedRoots=false, projectionBase?:DesignDocument){
     const { ids, point, force, preserveParent, allowOversize } = move
     const tx=this.transaction
     index??=tx?(tx.dropIndex??=createCanvasDropIndex(tx.previewBase||tx.doc,this.state.page)):createCanvasDropIndex(source,this.state.page)
     const parents=index.parents
-    const retained=tx&&!preserveParent?this.retainContainedMoveParents(source, ids, point, force, allowOversize):null
+    const retained=tx&&!preserveParent?this.retainContainedMoveParents(source, ids, point, force, allowOversize, projectionBase, index):null
     const frame=tx&&!preserveParent&&!retained?canvasDropFrame(source, this.state.page, ids, point, force, index, { pruneClippedRoots, allowOversize }):undefined,target=frame||this.state.page
     let moving=tx&&!preserveParent&&!retained?ids.filter(id=>!canvasMoveKeepsContainer(source,id,force,parents)&&(frame?containingFrame(source,id,parents)!==frame:!!containingFrame(source,id,parents))&&parents.get(id)!==target):[]
     const animated=new Set(source.animations?.flatMap(c=>c.tracks.map(t=>t.nodeId))||[])
@@ -3098,10 +3097,10 @@ export class Editor {
    * their own original frames must not all adopt the frame under one pointer.
    * Other placement intents (including groups, overlap and auto layout) retain
    * the existing drop path. A null result means this exception is inapplicable. */
-  private retainContainedMoveParents(source: DesignDocument, ids: string[], point: Point, force: boolean, allowOversize = false): DesignDocument | null {
+  private retainContainedMoveParents(source: DesignDocument, ids: string[], point: Point, force: boolean, allowOversize = false, projectionBase?: DesignDocument, dropIndex?: CanvasDropIndex): DesignDocument | null {
     const tx = this.transaction
     if (!tx || force || tx.copy || ids.length < 2 || source.id !== tx.doc.id || this.state.page !== tx.page) return null
-    const original = this.parentMap(tx.doc), current = this.parentMap(source), roots = new Set(ids)
+    const original = this.parentMap(tx.doc), current = this.parentMap(projectionBase ?? source), roots = new Set(ids)
     if (roots.size !== ids.length) return null
     const frames = new Set<string>(), worlds = new Map<string, Matrix>()
     const animated = new Set(source.animations?.flatMap(clip => clip.tracks.map(track => track.nodeId)) || [])
@@ -3137,10 +3136,12 @@ export class Editor {
       const a = boxes[i], b = boxes[j]
       if (a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height) return null
     }
-    const target = canvasDropFrame(source, tx.page, ids, point, false, undefined, { allowOversize })
+    const target = canvasDropFrame(source, tx.page, ids, point, false, projectionBase ? dropIndex : undefined, { allowOversize })
     if (!target || !frames.has(target)) return null
     const moving = ids.filter(id => current.get(id) !== original.get(id))
-    if (!moving.length) return source
+    // The projected transform view is query-only. A caller that commits a
+    // visible reparented preview below needs the complete document.
+    if (!moving.length || projectionBase) return source
     // A caller may supply a visible reparented preview. Restore the transaction's
     // original membership, not that transient parent map, while keeping world pose.
     return produceDraft(source, draft => {

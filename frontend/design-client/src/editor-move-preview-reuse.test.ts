@@ -78,3 +78,50 @@ test('undo followed by another ordinary reparent uses a complete resident delta'
   expect(full).not.toHaveBeenCalled();e.cancel();expect(e.state.doc).toEqual(original)
  }finally{full.mockRestore();e.dispose()}
 })
+
+test('two-layer drag queries reuse fixed topology without enumerating the document', () => {
+  const document = blank()
+  const count = Number(process.env.FUTUREOX_DRAG_BENCH_NODES || 300)
+  for (let i = 0; i < count; i++) {
+    const layer = node('rectangle', i * 4, 0, 3, 3)
+    document.nodes[layer.id] = layer
+    document.pages[0].children.push(layer.id)
+  }
+  const editor = new Editor(document)
+  try {
+    let scans = 0
+    const base = editor.state.doc
+    const nodes = new Proxy(base.nodes, {
+      ownKeys(target) { scans++; return Reflect.ownKeys(target) },
+    })
+    editor.set({ doc: { ...base, nodes } })
+    const ids = base.pages[0].children.slice(0, 2)
+    editor.select(ids)
+    editor.begin('Move')
+    const source = editor.state.doc
+    const move = (dx: number) => {
+      const patches = Object.fromEntries(ids.map(id => {
+        const transform = [...source.nodes[id].transform] as typeof source.nodes[string]['transform']
+        transform[4] += dx
+        return [id, { transform }]
+      }))
+      return editor.canvasMovePreview(patches, { ids, point: { x: dx, y: 2 }, force: false, preserveParent: false }, true)
+    }
+    for (let i = 0; i < 4; i++) move(i)
+    scans = 0
+    const durations: number[] = []
+    for (let i = 0; i < 32; i++) {
+      const start = performance.now()
+      const result = move(i % 2 === 0 ? i : -i)
+      durations.push(performance.now() - start)
+      expect(result.retainsParents).toBe(true)
+    }
+    if (process.env.FUTUREOX_DRAG_BENCH_NODES) {
+      durations.sort((a, b) => a - b)
+      console.log('multi-drag-query', JSON.stringify({ count, scans, samples: durations.length, medianMs: durations[16], p95Ms: durations[30] }))
+    }
+    expect(scans).toBe(0)
+    expect(editor.state.doc).toBe(source)
+    editor.cancel()
+  } finally { editor.dispose() }
+})

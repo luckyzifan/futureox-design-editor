@@ -2178,8 +2178,10 @@ mod wasm {
                 serde_json::from_str(document).map_err(|e| JsValue::from_str(&e.to_string()))?;
             let request: animation::Sample =
                 serde_json::from_str(request).map_err(|e| JsValue::from_str(&e.to_string()))?;
-            let (sampled, _) =
-                animation::sample(&doc, &request).map_err(|e| JsValue::from_str(&e))?;
+            doc.validate().map_err(|e| JsValue::from_str(&e))?;
+            let fonts = self.inner.fonts.with_resources(&doc.fonts).map_err(|e| JsValue::from_str(&e))?;
+            let (sampled, _) = animation::sample_validated(&doc, &request, Some(&fonts))
+                .map_err(|e| JsValue::from_str(&e))?;
             serde_json::to_string(&sampled).map_err(|e| JsValue::from_str(&e.to_string()))
         }
         pub fn render_rgba(&mut self, options: &str) -> Result<Vec<u8>, JsValue> {

@@ -261,7 +261,7 @@ export function exportDesignCode(document: DesignDocument, input: CodeExportOpti
     warn('UNSUPPORTED_GRADIENT', `${paint.kind} gradients are not supported in semantic HTML export.`, nodeId)
     return {}
   }
-  const align: Record<string, string> = { start: 'flex-start', end: 'flex-end', center: 'center', 'unsafe-center': 'unsafe center', 'unsafe-end': 'unsafe end', stretch: 'stretch', 'space-between': 'space-between', 'space-around': 'space-around', 'space-evenly': 'space-evenly' }
+  const align: Record<string, string> = { start: 'flex-start', end: 'flex-end', center: 'center', baseline: 'baseline', 'unsafe-center': 'unsafe center', 'unsafe-end': 'unsafe end', stretch: 'stretch', 'space-between': 'space-between', 'space-around': 'space-around', 'space-evenly': 'space-evenly' }
   const reversesFlex = (layout: DesignNode['layout']) =>
     (layout?.mode === 'horizontal' || layout?.mode === 'vertical') && stackOrder(layout) === 'first-on-top'
   const rootSet = new Set(roots)

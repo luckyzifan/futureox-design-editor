@@ -1149,6 +1149,8 @@ pub struct TextLayout {
     #[serde(skip)]
     pub path: Path,
     #[serde(skip)]
+    first_baseline: Option<f64>,
+    #[serde(skip)]
     measurement: Option<TextVerticalMeasurement>,
     #[serde(skip)]
     #[cfg_attr(not(test), allow(dead_code))]
@@ -2717,6 +2719,14 @@ impl Fonts {
     pub fn node_layout(&self, node: &Node, width: Option<f64>) -> Result<TextLayout, String> {
         self.node_outline_layout(node, width, OutlineOutput::Svg)
     }
+    pub(crate) fn first_text_baseline(&self, node: &Node) -> Result<Option<f64>, String> {
+        if node.kind != "text" || node.text_path.is_some()
+            || node.text_style.as_ref().is_some_and(|s| s.writing_mode == "vertical")
+        {
+            return Ok(None);
+        }
+        Ok(self.node_outline_layout(node, Some(node.width), OutlineOutput::None)?.first_baseline)
+    }
     pub fn node_text_measurement(&self, node: &Node) -> Result<Option<TextVerticalMeasurement>, String> {
         if node.kind != "text" || node.text_path.is_some()
             || node.text_style.as_ref().is_some_and(|style| style.writing_mode == "vertical")
@@ -2878,6 +2888,9 @@ impl Fonts {
                 }
                 for line in &mut result.lines {
                     line.y += offset;
+                }
+                if let Some(baseline) = &mut result.first_baseline {
+                    *baseline += offset;
                 }
                 if let Some(measurement) = &mut result.measurement {
                     measurement.cap_y = measurement.cap_y.map(|y| y + offset);
@@ -3523,6 +3536,7 @@ impl Fonts {
         let mut y = 0.;
         let mut previous_figma_line = None;
         let mut measurement: Option<TextVerticalMeasurement> = None;
+        let mut first_baseline = None;
         // Pen for vertical wrapping: filled columns advance in +x with no
         // gap (the column width is the tallest glyph size).
         let mut column_x = 0.;
@@ -4058,6 +4072,7 @@ impl Fonts {
                     .unwrap_or(0.);
                 let line_width = (shaped.iter().map(|g| g.advance).sum::<f64>() - trailing).max(0.);
                 let baseline_y = y + ascent;
+                first_baseline.get_or_insert(baseline_y);
                 // Figma snaps the ink baseline in text-local points. Keep
                 // fractional layout, diacritic offsets and line advances.
                 let ink_y = if snap_figma_ink && attributes.is_none() {
@@ -4369,6 +4384,7 @@ impl Fonts {
                 None
             },
             path,
+            first_baseline,
             measurement,
             list_markers,
         })

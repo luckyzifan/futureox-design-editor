@@ -748,7 +748,7 @@ function applyLayout(fields: Record<string, unknown>, override: any, target: any
       return
     }
     const justify = { MIN: 'start', CENTER: 'unsafe-center', MAX: 'unsafe-end', SPACE_BETWEEN: 'space-between', SPACE_EVENLY: 'space-evenly', SPACE_AROUND: 'space-around' } as Record<string, string>
-    const counterAlign = { MIN: 'start', CENTER: 'unsafe-center', MAX: 'unsafe-end' } as Record<string, string>
+    const counterAlign = { MIN: 'start', CENTER: 'unsafe-center', MAX: 'unsafe-end', ...(mode === 'horizontal' ? { BASELINE: 'baseline' } : {}) } as Record<string, string>
     const layout = {
       ...defaultLayout(),
       ...(target.layout ?? {}),

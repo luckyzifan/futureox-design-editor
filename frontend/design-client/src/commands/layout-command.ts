@@ -81,6 +81,7 @@ export function prepareLayoutAdd(doc: DesignDocument, ids: readonly string[], op
   if (inplace && (target.booleanOperation || target.mask)) reject('unsupported_layout_topology', 'Boolean and mask groups cannot be converted to layout frames')
   if (inplace && (options.id !== undefined || options.name !== undefined)) reject('invalid_params', 'id and name apply only to newly created wrappers')
   const layout = { ...defaultLayout(), ...(inplace ? target.layout : undefined), mode: options.mode }
+  if (layout.mode !== 'horizontal' && layout.align === 'baseline') layout.align = 'start'
   if (options.gap !== undefined) {
     if (!Number.isFinite(options.gap) || Math.abs(options.gap) > LAYOUT_GAP_LIMIT)
       reject('invalid_params', 'Gap must be within -100000 to 100000')

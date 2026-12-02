@@ -4,7 +4,7 @@ use futureox_design_kernel::{
     fig,
     font::{FontResource, Fonts, TextCase, TextRun, TextStyle},
     interop,
-    layout::{self, Flow, GridTrack, Layout, SizeMode, Sizing},
+    layout::{self, Align, Flow, GridTrack, Layout, SizeMode, Sizing},
     math::Transform,
     prototype::{Action, Flow as ProtoFlow, Interaction, Prototype},
     scene::{Document, Edge, Effect, Network, Page, Paint, Stop, Stroke, Vertex},
@@ -719,4 +719,50 @@ fn fig_export_reports_unrepresentable_paints_prototype_and_stroke_geometry() {
         }])]), ..Prototype::default()
     });
     assert!(fig::export_fig(&doc).unwrap_err().to_string().contains("set-visibility"));
+}
+
+#[test]
+fn wrapped_baseline_rows_use_first_text_line_and_fit_both_sides_of_the_baseline() {
+    let mut doc = base_doc();
+    let mut fonts = Fonts::new();
+    fonts.load(include_bytes!("../../../../frontend/design-client/public/fonts/poppins/v2.000/Poppins-Bold.ttf")).unwrap();
+    let mut row = sample_node("row", "frame");
+    row.width = 110.;
+    row.layout = Some(Box::new(Layout {
+        mode: Flow::Horizontal,
+        align: Align::Baseline,
+        wrap: true,
+        gap: 0.,
+        line_gap: 7.,
+        padding: [3., 0., 4., 0.],
+        ..Layout::default()
+    }));
+    row.sizing = Some(Sizing { height: SizeMode::Hug, ..Sizing::default() });
+    row.children = ["price", "unit", "badge"].map(String::from).to_vec();
+    doc.pages[0].children.push(row.id.clone());
+    doc.nodes.insert(row.id.clone(), row);
+    for (id, size, text) in [("price", 32., "99\n99"), ("unit", 12., "up")] {
+        let mut n = sample_node(id, "text");
+        n.width = 55.;
+        n.height = if id == "price" { 90. } else { 32. };
+        n.font_size = size;
+        n.text = text.into();
+        n.text_style = Some(Box::new(TextStyle::default()));
+        doc.nodes.insert(n.id.clone(), n);
+    }
+    let mut badge = sample_node("badge", "rectangle");
+    badge.width = 60.;
+    badge.height = 20.;
+    doc.nodes.insert(badge.id.clone(), badge);
+    layout::resolve(&mut doc, &fonts).unwrap();
+    let baseline = |id: &str| {
+        let n = &doc.nodes[id];
+        n.transform.0[5] + fonts.node_layout(n, Some(n.width)).unwrap().glyphs[0].y
+    };
+    assert!((baseline("price") - baseline("unit")).abs() < 1e-8);
+    let a = &doc.nodes["price"];
+    let b = &doc.nodes["unit"];
+    let bottom = (a.transform.0[5] + a.height).max(b.transform.0[5] + b.height);
+    assert!((doc.nodes["badge"].transform.0[5] - bottom - 7.).abs() < 1e-8);
+    assert!((doc.nodes["row"].height - bottom - 7. - 20. - 4.).abs() < 1e-8);
 }

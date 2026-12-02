@@ -788,11 +788,12 @@ pub(crate) fn interpolate(
 }
 pub fn sample(doc: &Document, request: &Sample) -> Result<(Document, SampleState), String> {
     doc.validate()?;
-    sample_validated(doc, request)
+    sample_validated(doc, request, None)
 }
 pub(crate) fn sample_validated(
     doc: &Document,
     request: &Sample,
+    fonts: Option<&crate::font::Fonts>,
 ) -> Result<(Document, SampleState), String> {
     if !request.time_ms.is_finite() || !(0. ..=1e12).contains(&request.time_ms) {
         return Err("Invalid animation time".into());
@@ -860,7 +861,7 @@ pub(crate) fn sample_validated(
                 )
             })
             .collect();
-        crate::layout::reflow_animated_stacks(&mut result, &spacing_ids)?;
+        crate::layout::reflow_animated_stacks(&mut result, &spacing_ids, fonts)?;
         for (id, node) in saved {
             result.nodes.insert(id, node);
         }

@@ -97,7 +97,7 @@ export const PLUGIN_API_COVERAGE: readonly PluginApiEntry[] = [
   { api: 'FrameNode.paddingBottom', status: 'partial', notes: 'Auto-layout padding.' },
   { api: 'FrameNode.paddingLeft', status: 'partial', notes: 'Auto-layout padding.' },
   { api: 'FrameNode.primaryAxisAlignItems', status: 'partial', notes: 'MIN, CENTER, MAX, or SPACE_BETWEEN.' },
-  { api: 'FrameNode.counterAxisAlignItems', status: 'partial', notes: 'MIN, CENTER, or MAX. BASELINE throws.' },
+  { api: 'FrameNode.counterAxisAlignItems', status: 'partial', notes: 'MIN, CENTER, MAX and horizontal text BASELINE.' },
   { api: 'FrameNode.primaryAxisSizingMode', status: 'partial', notes: 'FIXED or AUTO after layoutMode. AUTO preserves the authored Hug mode. Wrapped lines use the current main-axis size when laying out their children. https://www.figma.com/plugin-docs/api/properties/nodes-primaryaxissizingmode/' },
   { api: 'FrameNode.counterAxisSizingMode', status: 'partial', notes: 'FIXED or AUTO after layoutMode. AUTO hugs the counter axis.' },
   { api: 'FrameNode.layoutWrap', status: 'partial', notes: 'NONE or WRAP after layoutMode. Wrapped lines use the current main-axis size and preserve the authored sizing mode.' },

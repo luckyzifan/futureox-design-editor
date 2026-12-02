@@ -95,12 +95,13 @@ fn stack_justify_enum(align: Align) -> &'static str {
         Align::SpaceBetween => "SPACE_BETWEEN",
         Align::SpaceAround => "SPACE_AROUND",
         Align::SpaceEvenly => "SPACE_EVENLY",
-        Align::Stretch => "MIN",
+        Align::Stretch | Align::Baseline => "MIN",
     }
 }
 
 fn stack_align_enum(align: Align) -> &'static str {
     match align {
+        Align::Baseline => "BASELINE",
         Align::Center | Align::UnsafeCenter => "CENTER",
         Align::End | Align::UnsafeEnd => "MAX",
         _ => "MIN",

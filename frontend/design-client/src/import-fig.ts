@@ -555,7 +555,7 @@ function importLayout(n: DesignNode, r: FigLayoutRecord, parent: FigLayoutRecord
           'start',
         ),
         align: r.stackCounterAlignItems === 'BASELINE'
-          ? (note?.('stackCounterAlignItems=BASELINE'), 'start')
+          ? (mode === 'horizontal' ? 'baseline' : (note?.('stackCounterAlignItems=BASELINE'), 'start'))
           : choice('stackCounterAlignItems', stackAlign, 'start'),
       }
     }

@@ -385,7 +385,7 @@ export type AutoLayout = {
   stackingOrder?: StackingOrder
   alignContent?: 'space-between'
   justify: LayoutAlign
-  align: LayoutAlign
+  align: LayoutAlign | 'baseline'
   columns: number
   fillRows: boolean
   gridColumns?: GridTrack[]
@@ -1533,7 +1533,8 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
           'space-around',
           'space-evenly', 'unsafe-center', 'unsafe-end',
         ].includes(l.justify) ||
-        !['start', 'center', 'end', 'stretch', 'unsafe-center', 'unsafe-end'].includes(l.align)
+        !(['start', 'center', 'end', 'stretch', 'unsafe-center', 'unsafe-end'].includes(l.align) ||
+          l.align === 'baseline' && l.mode === 'horizontal')
       )
         throw new Error('自动布局参数无效')
     }
