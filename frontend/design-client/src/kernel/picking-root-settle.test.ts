@@ -234,7 +234,8 @@ test('plain-frame resize fast path declines when direct children carry constrain
 
 const figma817Path = process.env.FIGMA817_PREPARED_JSON
 test.runIf(!!figma817Path)('Figma-817 02_E-Commerce_Products settle kernelLayout stays sub-15ms across all stages', () => {
-  vi.useFakeTimers()
+  // Control the idle warm-up while measuring layout with the real monotonic clock.
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   const raw = readFileSync(figma817Path!, 'utf8')
   const parsed = JSON.parse(raw) as { document?: DesignDocument } & DesignDocument
   const sourceDoc: DesignDocument = parsed.document ?? parsed
