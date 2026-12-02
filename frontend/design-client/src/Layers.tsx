@@ -457,7 +457,6 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
   const clearLabel = locale === 'en' ? 'Clear layer filters' : '清除图层筛选'
   return (
     <aside ref={panel} className="layers-panel" aria-label={tab === 'assets' ? text.componentAssetsLabel : text.pagesAndLayersLabel}>
-      {documents}
       {uiMode === 'sketch' && <div className="sketch-layer-search" role="search" aria-label={text.searchLayers}>
         <div className="layer-search">
           <details className="sketch-layer-filters" onBlur={event => {
@@ -789,6 +788,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
         </div>
       </div>}
       </div>
+      {documents}
       {context && s.doc.nodes[context.id] && <CanvasContextMenu editor={editor} x={context.x} y={context.y}
         origin="layers" worldPoint={editor.selectionBounds()} onClose={() => setContext(null)} />}
     </aside>
