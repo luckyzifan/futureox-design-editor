@@ -3,7 +3,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest'
 import { Editor } from './engine'
 import { blank, node } from './model'
 import { desktopBridge, type DesktopBridge, type DesktopFile, type DesktopResult } from './desktop'
-import { DesktopSession, workspaceTabSwitchPlan, type LeaveDecision } from './desktop-session'
+import { DesktopSession, workspaceTabSwitchPlan, type DesktopStatus, type LeaveDecision } from './desktop-session'
 import { Backend } from './persistence'
 import { registerPendingEdit } from './pending-edits'
 import type { CodecDelta } from './resident-document-encoder'
@@ -20,7 +20,7 @@ function deferred<T>() {
 }
 const turn = async () => { for (let i = 0; i < 12; i++) await Promise.resolve() }
 const sessions: DesktopSession[] = []
-function fixture(decision: LeaveDecision = 'discard', initial = blank('Original')) {
+function fixture(decision: LeaveDecision = 'discard', initial = blank('Original'), onStatus?: (status: DesktopStatus) => void) {
   const editor = new Editor(initial)
   const bridge = {
     version: 1,
@@ -42,7 +42,7 @@ function fixture(decision: LeaveDecision = 'discard', initial = blank('Original'
     respondToClose: vi.fn<DesktopBridge['respondToClose']>().mockResolvedValue({ accepted: true }),
   } satisfies DesktopBridge
   const confirm = vi.fn<(reason: string) => Promise<LeaveDecision>>().mockResolvedValue(decision)
-  const session = new DesktopSession(bridge, editor, confirm)
+  const session = new DesktopSession(bridge, editor, confirm, onStatus)
   sessions.push(session)
   const edit = (name: string) => editor.change('Rename', (doc) => { doc.name = name })
   const opening = (name = 'Opened') => ({ ...savedFile, documentJson: JSON.stringify(blank(name)) })
@@ -794,4 +794,36 @@ test('post-adoption recovery completes when the compositor stops delivering fram
   } finally {
     f.session.dispose()
   }
+})
+
+test('an adopted canvas accepts edits before its first recovery write completes', async () => {
+  const statuses: DesktopStatus[] = []
+  const f = fixture('discard', blank(), status => statuses.push(status))
+  await f.session.start()
+  const doc = blank('Imported'), a = node('rectangle'), b = node('rectangle')
+  doc.nodes = { [a.id]: a, [b.id]: b }
+  doc.pages[0].children = [a.id, b.id]
+  const receipt = deferred<DesktopResult>()
+  f.bridge.writeRecovery.mockReturnValueOnce(receipt.promise)
+  let displayedStatus: DesktopStatus | undefined
+  const opening = f.session.replace(doc, () => true, () => { displayedStatus = statuses.at(-1) })
+  expect(f.session.status).toMatchObject({ transitioning: true, persistingAdoptedDocument: false })
+  try {
+    await vi.waitFor(() => expect(f.bridge.writeRecovery).toHaveBeenCalled())
+    expect(displayedStatus).toMatchObject({ operation: 'new', busy: true, transitioning: true, persistingAdoptedDocument: true })
+    expect(await f.session.replace(blank('Overlapping file switch'))).toBe(false)
+    const original = JSON.parse(f.bridge.writeRecovery.mock.calls[0][0].documentJson)
+    f.editor.change('Move both rectangles', draft => {
+      draft.nodes[a.id].transform[4] += 24
+      draft.nodes[b.id].transform[4] += 24
+    })
+    expect(original.nodes[a.id].transform[4]).toBe(a.transform[4])
+    receipt.resolve(ok)
+    expect(await opening).toBe(true)
+    expect(f.session.status.persistingAdoptedDocument).toBe(false)
+    expect(await f.session.save()).toBe(true)
+    const saved = JSON.parse(f.bridge.saveDocument.mock.calls.at(-1)![0].documentJson)
+    for (const layer of [a, b]) expect(saved.nodes[layer.id].transform[4]).toBe(layer.transform[4] + 24)
+    expect(f.editor.canUndo).toBe(true)
+  } finally { receipt.resolve(ok); await opening }
 })
