@@ -9072,14 +9072,15 @@ export class GpuRenderer {
 
   private async analyticBackdrop(backdrop: Surface, plan: BackdropRegion): Promise<Surface> {
     if (!plan.input.w || !plan.input.h) return this.empty(plan.output)
+    const color = plan.baseColor ?? plan.uniformSource
     if (plan.tiles?.length) {
       const copy = this.driver.copyColorRegion
-      if (!copy || !plan.uniformSource) throw Error('Unsupported tiled analytic backdrop')
+      if (!copy || !color) throw Error('Unsupported tiled analytic backdrop')
       await this.reclaimForSurface(plan.output)
       const result = this.acquire(plan.output)
       try {
         for (const tile of plan.tiles) {
-          const filtered = await this.analyticBackdrop(backdrop, { ...tile, uniformSource: plan.uniformSource })
+          const filtered = await this.analyticBackdrop(backdrop, { ...tile, baseColor: color, sourcePatch: plan.sourcePatch })
           try {
             const { x, y, w, h } = tile.output
             copy.call(this.driver, result.texture, filtered.texture, rect(0, 0, w, h), [x - plan.output.x, y - plan.output.y])
@@ -9091,12 +9092,22 @@ export class GpuRenderer {
     await this.reclaimForSurface(plan.input)
     // This is the same opaque solid paint as the isolated parent. The region
     // retains the original logical zero boundary and each filter rounding step.
-    const color = plan.uniformSource
     const captured = color
       ? this.run(12, plan.input, [], u => u.set([...this.color(color), 1], 48))
       : this.copy(backdrop, plan.input)
     let filtered: Surface | undefined
     try {
+      const patch = plan.sourcePatch && intersect(plan.sourcePatch, plan.input)
+      if (patch?.w && patch.h) {
+        const copy = this.driver.copyColorRegion
+        if (!copy || !color) throw Error('Unsupported analytic backdrop patch')
+        await this.reclaimForSurface(patch)
+        const pixels = this.copy(backdrop, patch)
+        try {
+          copy.call(this.driver, captured.texture, pixels.texture, rect(0, 0, patch.w, patch.h),
+            [patch.x - plan.input.x, patch.y - plan.input.y])
+        } finally { this.release(pixels) }
+      }
       filtered = await this.filterBoxRegion(captured, plan)
       return filtered
     } finally {

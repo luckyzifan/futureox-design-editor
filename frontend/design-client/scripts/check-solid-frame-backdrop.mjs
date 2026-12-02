@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { withMatrixPage } from './render-matrix-browser.mjs'
 
-const prepare = process.argv[2] || fileURLToPath(new URL('../../design-desktop/dist/bin/design-prepare', import.meta.url))
+const prepare = process.argv.slice(2).find(arg => !arg.startsWith('--')) || fileURLToPath(new URL('../../design-desktop/dist/bin/design-prepare', import.meta.url))
 const font = fileURLToPath(new URL('../public/fonts/NotoSansSC.ttf', import.meta.url))
 const baseColor = 'color(srgb 0.9215686321258545 0.9372549057006836 0.9607843160629272 / 1)'
 const document = { schemaVersion: 20, id: 'doc', name: 'Frost', pages: [{ id: 'p', name: 'P',
@@ -74,3 +74,12 @@ for (let i = 0; i < rows.length; i += 2) {
   assert.ok(rows[i + 1].passPixels < rows[i].passPixels)
 }
 console.log(JSON.stringify(rows, null, 2))
+
+if (process.argv.includes('--painted-patch')) {
+  const { checkPaintedBackdrop } = await import('./analytic-backdrop-patch-check.mjs')
+  const painted = structuredClone(document)
+  painted.nodes.ink = { id: 'ink', kind: 'rectangle', width: 6, height: 4, transform: [1, 0, 0, 1, 3674.375, 1021.875],
+    fills: [{ kind: 'solid', color: '#e51428' }] }
+  painted.nodes.board.children.unshift('ink')
+  console.log(JSON.stringify(await checkPaintedBackdrop(compile(painted, 1950, -3540)), null, 2))
+}
