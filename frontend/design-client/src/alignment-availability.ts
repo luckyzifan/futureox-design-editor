@@ -15,6 +15,20 @@ export const alignmentCommands = {
   'distribute-horizontal': { axis: 'x', mode: 'distribute', label: ['水平分布', 'Distribute Horizontally'] },
   'distribute-vertical': { axis: 'y', mode: 'distribute', label: ['垂直分布', 'Distribute Vertically'] },
 } as const
+export const sketchFrameAlignments = {
+  'align-left-in-frame': 'align-left',
+  'align-horizontal-center-in-frame': 'align-horizontal-center',
+  'align-right-in-frame': 'align-right',
+  'align-top-in-frame': 'align-top',
+  'align-vertical-center-in-frame': 'align-vertical-center',
+  'align-bottom-in-frame': 'align-bottom',
+} as const
+export type SketchFrameAlignmentCommand = keyof typeof sketchFrameAlignments
+export const sketchFrameAlignmentIds = Object.keys(sketchFrameAlignments) as SketchFrameAlignmentCommand[]
+export function isSketchFrameAlignment(command: string): command is SketchFrameAlignmentCommand {
+  return Object.hasOwn(sketchFrameAlignments, command)
+}
+
 export type AlignmentCommand = keyof typeof alignmentCommands
 export const alignmentCommandIds = Object.keys(alignmentCommands) as AlignmentCommand[]
 export function isAlignmentCommand(command: string): command is AlignmentCommand {
