@@ -119,7 +119,7 @@ export function hasClipboardSemantics(semantics: ClipboardSemantics) {
 export function applyClipboardSemantics(
   target: DesignDocument, source: DesignDocument, roots: string[], ids: Map<string, string>,
   design: DesignDependencyMap, semantics: ClipboardSemantics, pageId: string, offset: number | Point,
-  { internal = false }: { internal?: boolean } = {},
+  { internal = false, wrapAnimatedRoots = false }: { internal?: boolean; wrapAnimatedRoots?: boolean } = {},
 ) {
   for (const id of semantics.retainedTargets) {
     if (!internal) throw new Error('外部剪贴板不能引用未复制的原型目标')
@@ -158,7 +158,7 @@ export function applyClipboardSemantics(
     const parent = parents.get(root)
     const parentWorld: Matrix = parent && source.nodes[parent] ? worldMatrix(source, parent, parents) : [1, 0, 0, 1, 0, 0]
     const transform = multiply(translate(delta.x, delta.y), parentWorld)
-    if (transform.every((value, index) => value === [1, 0, 0, 1, 0, 0][index])) continue
+    if (!wrapAnimatedRoots && transform.every((value, index) => value === [1, 0, 0, 1, 0, 0][index])) continue
     const localId = ids.get(root)!, local = target.nodes[localId]
     const wrapper = node('group', 0, 0, local.width, local.height)
     wrapper.name = `${local.name} · 动画变换`.slice(0, 200)

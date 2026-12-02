@@ -423,7 +423,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
               y: Math.round((height / 2 - view.y) / zoom - pastedPlainText.height / 2),
             }
           })()
-        editor.paste(false, point)
+        editor.paste(false, point, false)
         return
       }
       if(command==='paste' || command==='paste-to-replace') editor.pasteToSelection(command==='paste-to-replace')
