@@ -669,7 +669,7 @@ test.each([
     const repairBatch = navHarness.pending.slice(beforeCalls + 1).find(j => j.options.tileViewport?.length > 0)!
     // The native damage hint covers one tile. The authored old/new union may be wider.
     expect(repairBatch.options.tileViewport).toHaveLength(expectedTiles)
-    expect(repairBatch.options.tileViewport.every(tile => !tile.prefetch)).toBe(true)
+    expect(repairBatch.options.tileViewport.every((tile: { prefetch?: boolean }) => !tile.prefetch)).toBe(true)
     const preparedWidth = repairBatch.options.tilePrepareViewport.w
     if (expectedTiles === 1) expect(preparedWidth).toBeLessThanOrEqual(514)
     else expect(preparedWidth).toBeGreaterThanOrEqual(oldWidth)
