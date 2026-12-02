@@ -926,30 +926,150 @@ pub(crate) fn root_paint_rect(doc:&Document,id:&str,fonts:&Fonts,camera:Transfor
         .filter(|b|b.iter().all(|v|v.is_finite()&&v.abs()<=16_000_000.))
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct PageSupportCache {
+    pub(crate) revision: u64,
+    pub(crate) page: String,
+    pub(crate) zoom_bits: u64,
+    pub(crate) quantized: bool,
+    pub(crate) known: Option<bool>,
+    pub(crate) root_rects: HashMap<String, [f64; 4]>,
+    pub(crate) resolved: Option<Option<Vec<[f64; 4]>>>,
+}
+
+impl PageSupportCache {
+    pub(crate) fn invalidate_nodes<'a>(
+        &mut self,
+        expected_revision: u64,
+        next_revision: u64,
+        ids: impl Iterator<Item = &'a String>,
+        parents: &impl crate::render_index::ParentLookup,
+        clear_known: bool,
+    ) {
+        if self.revision != expected_revision {
+            return;
+        }
+        for id in ids {
+            self.root_rects.remove(id);
+            parents.for_each_ancestor(id, |ancestor| {
+                self.root_rects.remove(ancestor);
+            });
+        }
+        if clear_known {
+            self.known = None;
+        }
+        self.resolved = None;
+        self.revision = next_revision;
+    }
+
+    pub(crate) fn resolve(
+        &mut self,
+        doc: &Document,
+        page_id: &str,
+        fonts: &Fonts,
+        zoom: f64,
+        quantized: bool,
+        revision: u64,
+        path_cache: Option<&HashMap<String, SharedPaths>>,
+    ) -> Option<&[ [f64; 4] ]> {
+        let zoom_bits = zoom.to_bits();
+        if self.revision != revision
+            || self.page != page_id
+            || self.zoom_bits != zoom_bits
+            || self.quantized != quantized
+        {
+            self.revision = revision;
+            self.page = page_id.to_owned();
+            self.zoom_bits = zoom_bits;
+            self.quantized = quantized;
+            self.known = None;
+            self.root_rects.clear();
+            self.resolved = None;
+        }
+        if self.resolved.is_none() {
+            let known = *self.known.get_or_insert_with(|| page_paint_support_known(doc));
+            let computed = if !known {
+                None
+            } else {
+                let camera = Transform([zoom, 0., 0., zoom, 0., 0.]);
+                page_paint_rects_cached(doc, page_id, fonts, camera, path_cache, Some(&mut self.root_rects))
+            };
+            if crate::render_cancellation::checkpoint().is_err() {
+                return None;
+            }
+            self.resolved = Some(computed);
+        }
+        self.resolved.as_ref().and_then(|opt| opt.as_deref())
+    }
+}
+
+fn page_paint_rects_cached(
+    doc: &Document,
+    page: &str,
+    fonts: &Fonts,
+    camera: Transform,
+    path_cache: Option<&HashMap<String, SharedPaths>>,
+    mut root_cache: Option<&mut HashMap<String, [f64; 4]>>,
+) -> Option<Vec<[f64; 4]>> {
+    let page = doc.pages.iter().find(|p| p.id == page)?;
+    let mut rects = Vec::new();
+    let mut pending: Vec<_> = page
+        .children
+        .iter()
+        .rev()
+        .map(|id| (id.as_str(), camera, true))
+        .collect();
+    let mut visited = 0usize;
+    while let Some((id, matrix, top_level)) = pending.pop() {
+        crate::render_cancellation::checkpoint().ok()?;
+        visited += 1;
+        if visited > doc.nodes.len() {
+            return None;
+        }
+        let node = doc.nodes.get(id)?;
+        if sparse_paint_container(node) && rects.len() + pending.len() + node.children.len() <= 4096 {
+            let next = matrix.concat(node.transform);
+            if !next.0.iter().all(|v| v.is_finite()) {
+                return None;
+            }
+            pending.extend(node.children.iter().rev().map(|id| (id.as_str(), next, false)));
+        } else if top_level
+            && let Some(cached) = root_cache.as_deref().and_then(|cache| cache.get(id)).copied()
+        {
+            rects.push(cached);
+        } else {
+            let b = subtree_bounds_node_observed(
+                doc,
+                id,
+                matrix,
+                Some(fonts),
+                true,
+                true,
+                &mut |_, _| crate::render_cancellation::checkpoint().is_ok(),
+                None,
+                path_cache,
+            )?;
+            if top_level
+                && b.iter().all(|v| v.is_finite() && v.abs() <= 16_000_000.)
+                && let Some(cache) = root_cache.as_deref_mut()
+            {
+                cache.insert(id.to_owned(), b);
+            }
+            rects.push(b);
+        }
+    }
+    rects
+        .iter()
+        .all(|b| b.iter().all(|v| v.is_finite() && v.abs() <= 16_000_000.))
+        .then_some(rects)
+}
+
 /// Complete conservative page paint support at this exact physical sampling
 /// scale. No viewport culling; unknown effects decline the certificate.
 /// Extra device pixels cover rounding/filter neighbours through every ancestor.
 pub(crate) fn page_paint_rects(doc:&Document,page:&str,fonts:&Fonts,camera:Transform)->Option<Vec<[f64;4]>> {
     if !page_paint_support_known(doc){return None}
-    let page=doc.pages.iter().find(|p|p.id==page)?;
-    let mut rects = Vec::new();
-    let mut pending: Vec<_> = page.children.iter().rev().map(|id|(id.as_str(),camera)).collect();
-    let mut visited = 0usize;
-    while let Some((id, matrix)) = pending.pop() {
-        crate::render_cancellation::checkpoint().ok()?;
-        visited += 1;
-        if visited > doc.nodes.len() { return None; }
-        let node = doc.nodes.get(id)?;
-        if sparse_paint_container(node) && rects.len()+pending.len()+node.children.len()<=4096 {
-            let next = matrix.concat(node.transform);
-            if !next.0.iter().all(|v|v.is_finite()) { return None; }
-            pending.extend(node.children.iter().rev().map(|id|(id.as_str(),next)));
-        } else {
-            rects.push(subtree_bounds_observed(doc,id,matrix,Some(fonts),true,true,
-                &mut|_,_|crate::render_cancellation::checkpoint().is_ok())?);
-        }
-    }
-    rects.iter().all(|b|b.iter().all(|v|v.is_finite()&&v.abs()<=16_000_000.)).then_some(rects)
+    page_paint_rects_cached(doc, page, fonts, camera, None, None)
 }
 
 type BoundsCache = BTreeMap<String, Option<[f64; 4]>>;
@@ -1181,25 +1301,75 @@ fn subtree_effect_unbounded(doc: &Document, id: &str) -> bool {
     false
 }
 
-pub(crate) fn clipped_translation_damage(doc: &Document, rects: Vec<[f64;4]>, ids: Vec<String>, fonts: &Fonts) -> PatchDamage {
-    let full=|reason|PatchDamage{translation_only:Some(true),full:true,reason:Some(reason),bounds:None,rects:None};
-    if doc.pages.iter().flat_map(|p|&p.children).any(|id|doc.nodes[id].mask)
-        || doc.nodes.values().any(|n|n.backdrop_effect().is_some_and(|e|e.kind!="background-blur")) {
+pub(crate) fn clipped_root_patch_damage(
+    doc: &Document,
+    rects: Vec<[f64; 4]>,
+    ids: Vec<String>,
+    fonts: &Fonts,
+    translation_only: Option<bool>,
+) -> PatchDamage {
+    let full = |reason| PatchDamage {
+        translation_only,
+        full: true,
+        reason: Some(reason),
+        bounds: None,
+        rects: None,
+    };
+    if doc.pages.iter().flat_map(|p| &p.children).any(|id| doc.nodes[id].mask)
+        || doc.nodes.values().any(|n| n.backdrop_effect().is_some_and(|e| e.kind != "background-blur"))
+    {
         return full("unbounded-root-backdrop-dependency");
     }
-    let mut region=DirtyRegion{full:false,reason:None,world_bounds:Some([f64::INFINITY,f64::INFINITY,f64::NEG_INFINITY,f64::NEG_INFINITY]),world_rects:Vec::new(),tiles:Vec::new()};
+    let mut region = DirtyRegion {
+        full: false,
+        reason: None,
+        world_bounds: Some([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY]),
+        world_rects: Vec::new(),
+        tiles: Vec::new(),
+    };
     for r in rects {
-        let b=[r[0],r[1],r[0]+r[2],r[1]+r[3]];
-        add_paint_rect(&mut region,b);union_box(region.world_bounds.as_mut().unwrap(),b);
+        let b = [r[0], r[1], r[0] + r[2], r[1] + r[3]];
+        add_paint_rect(&mut region, b);
+        union_box(region.world_bounds.as_mut().unwrap(), b);
     }
-    if doc.nodes.values().any(|n|n.backdrop_effect().is_some()) {
-        let ops:Vec<_>=ids.into_iter().map(|id|Op::SetTransform{id,matrix:Transform::default().0}).collect();
-        if !propagate_background_reads(doc,doc,&mut region,Some(fonts),&ops,&mut Default::default(),None,None) {
+    if doc.nodes.values().any(|n| n.backdrop_effect().is_some()) {
+        let scoped_pages: std::collections::BTreeSet<&str> = doc
+            .pages
+            .iter()
+            .filter(|page| page.children.iter().any(|root| ids.iter().any(|id| id == root)))
+            .map(|page| page.id.as_str())
+            .collect();
+        let pages_ref = (!scoped_pages.is_empty()).then_some(&scoped_pages);
+        let pmap = parent_map_pages(doc, pages_ref);
+        let ops: Vec<_> = ids
+            .into_iter()
+            .map(|id| Op::SetTransform { id, matrix: Transform::default().0 })
+            .collect();
+        if !propagate_background_reads(
+            doc,
+            doc,
+            &mut region,
+            Some(fonts),
+            &ops,
+            &mut Default::default(),
+            Some([&pmap, &pmap]),
+            pages_ref,
+        ) {
             return full("unbounded-background-read");
         }
     }
-    let b=region.world_bounds.unwrap();
-    PatchDamage{translation_only:Some(true),full:false,reason:None,bounds:Some([b[0],b[1],b[2]-b[0],b[3]-b[1]]),rects:Some(region.world_rects)}
+    let b = region.world_bounds.unwrap();
+    PatchDamage {
+        translation_only,
+        full: false,
+        reason: None,
+        bounds: Some([b[0], b[1], b[2] - b[0], b[3] - b[1]]),
+        rects: Some(region.world_rects),
+    }
+}
+
+pub(crate) fn clipped_translation_damage(doc: &Document, rects: Vec<[f64;4]>, ids: Vec<String>, fonts: &Fonts) -> PatchDamage {
+    clipped_root_patch_damage(doc, rects, ids, fonts, Some(true))
 }
 
 /// Ops that can move siblings inside an autolayout parent.

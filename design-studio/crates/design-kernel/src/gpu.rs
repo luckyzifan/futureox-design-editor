@@ -161,6 +161,13 @@ impl CameraPrepare {
     pub(crate) fn paint_changed(&mut self, revision: u64, doc:&Document, ids:impl Iterator<Item=String>,
         parents:&impl crate::render_index::ParentLookup, focus_only: bool) {
         self.key.0 = revision;
+        if self.device_shift.is_some() {
+            self.programs.discard_shift_sources();
+            self.device_shift = None;
+        }
+        if !self.incomplete {
+            self.cull_revision = self.cull_revision.map(|(_, q, m)| (revision, q, m));
+        }
         // Opacity and other effects can change backdrop/geometry predicates.
         // Radial focus alone changes neither this metadata nor the outset map.
         if !focus_only {
@@ -179,6 +186,86 @@ impl CameraPrepare {
     pub(crate) fn transformed(&mut self, doc: &Document, ids: impl Iterator<Item = String>, revision: u64, parents: &impl crate::render_index::ParentLookup) {
         self.translated(doc, ids, revision, parents, None);
         self.metadata = None;
+    }
+    /// Patch invalidation when some containers change only own geometry (such
+    /// as width/height on a plain frame whose transform is bit-identical) while
+    /// others may also change transform/subtree placement. Unchanged children
+    /// under an own-geometry-only container keep their composed device matrix,
+    /// flattened contours, and exact-crop coverage programs.
+    pub(crate) fn geometry_patched(
+        &mut self,
+        doc: &Document,
+        own_only_ids: impl Iterator<Item = String>,
+        subtree_ids: impl Iterator<Item = String>,
+        revision: u64,
+        parents: &impl crate::render_index::ParentLookup,
+        clear_metadata: bool,
+    ) {
+        let mut dirty_geometry = std::collections::HashSet::new();
+        let mut dirty_fragments = std::collections::HashSet::new();
+        let mut fragment_stack: Vec<String> = Vec::new();
+        for id in own_only_ids {
+            parents.for_each_ancestor(&id, |anc| {
+                dirty_geometry.insert(anc.to_owned());
+                dirty_fragments.insert(anc.to_owned());
+            });
+            dirty_geometry.insert(id.clone());
+            fragment_stack.push(id);
+        }
+        for id in subtree_ids {
+            parents.for_each_ancestor(&id, |anc| {
+                dirty_geometry.insert(anc.to_owned());
+                dirty_fragments.insert(anc.to_owned());
+            });
+            let mut stack = vec![id];
+            while let Some(cur) = stack.pop() {
+                if let Some(n) = doc.nodes.get(&cur) {
+                    stack.extend(n.render_children().iter().cloned());
+                }
+                dirty_geometry.insert(cur.clone());
+                dirty_fragments.insert(cur);
+            }
+        }
+        while let Some(cur) = fragment_stack.pop() {
+            if let Some(n) = doc.nodes.get(&cur) {
+                fragment_stack.extend(n.render_children().iter().cloned());
+            }
+            dirty_fragments.insert(cur);
+        }
+        let prepared = Arc::make_mut(&mut self.prepared);
+        for id in &dirty_geometry {
+            let previous = prepared.remove(id);
+            let mut has_ancestor = false;
+            parents.for_each_ancestor(id, |_| has_ancestor = true);
+            if has_ancestor {
+                self.leaf_root_segments = None;
+            } else if let Some(total) = self.leaf_root_segments {
+                if let Some(previous) = previous {
+                    self.leaf_root_segments = total.checked_sub(previous.segments);
+                    self.missing_leaf_roots.insert(id.clone());
+                } else if !self.missing_leaf_roots.contains(id) {
+                    self.leaf_root_segments = None;
+                }
+            }
+        }
+        if self.leaf_root_segments.is_none() {
+            self.missing_leaf_roots.clear();
+        }
+        if self.device_shift.is_some() {
+            self.programs.discard_shift_sources();
+        }
+        self.device_shift = None;
+        self.programs.retain_nodes(&dirty_geometry);
+        self.fragments.invalidate(&dirty_fragments);
+        self.programs.reserve(self.fragments.bytes);
+        self.key.0 = revision;
+        self.zoom_bounds = None;
+        if clear_metadata {
+            self.metadata = None;
+        }
+        self.incomplete = true;
+        self.incremental = true;
+        self.retained_nodes = self.prepared.len();
     }
     /// Only called after a validated pure-translation edit. The exact camera,
     /// guard, styles and resource lineage are unchanged. Descendants need new
@@ -397,7 +484,7 @@ impl CameraResidency {
 /// conservative flags below hidden nodes and raw-child backdrop dependencies.
 #[derive(Clone, Copy)]
 pub(crate) struct PageProperties {
-    backdrop_chain:bool,foreground_only:bool,noise_extra:Option<i32>,has_zoom:bool,
+    backdrop_chain:bool,foreground_only:bool,noise_extra:Option<i32>,has_zoom:bool,has_gaussian_blur:bool,
 }
 impl PageProperties {
     #[cfg(all(not(target_arch="wasm32"),feature="mapped-source-snapshot"))]
@@ -420,13 +507,18 @@ impl PageProperties {
             let extra=page_nodes.len().saturating_mul(2).saturating_add(page_nodes.iter().map(|n|n.effects.len()).max().unwrap_or(0));
             i32::try_from(extra).unwrap_or(i32::MAX)
         });
+        let has_gaussian_blur = page_nodes.iter().any(|n| {
+            n.effects
+                .iter()
+                .any(|e| e.visible && e.kind == "gaussian-blur" && e.gradient_blur.is_none())
+        });
         Self {backdrop_chain:single_backdrop_support_chain(doc,roots),
             foreground_only:doc.color_management.is_some()&&page_nodes.iter().all(|n|{
                 let phase_safe=noise_extra.is_none()||n.fills.iter().all(|p|!p.visible||p.kind=="solid")
                     &&n.strokes.iter().all(|s|!crate::individual_stroke::stroke_has_ink(n,s)||s.paint.kind=="solid")
                     &&n.effects.iter().all(|e|!e.visible||e.gradient_blur.is_none()&&(!matches!(e.kind.as_str(),"shadow"|"inner-shadow")||e.x==0.&&e.y==0.));
                 phase_safe&&n.effects.iter().all(|e|!e.visible||(e.kind!="shadow"||e.effective_blend()=="normal")&&matches!(e.kind.as_str(),"blur"|"shadow"|"inner-shadow"|"noise"))
-            }),noise_extra,has_zoom:crate::zoom_support::has_zoom(doc,roots)}
+            }),noise_extra,has_zoom:crate::zoom_support::has_zoom(doc,roots),has_gaussian_blur}
     }
 }
 
@@ -450,8 +542,25 @@ struct CameraMetadata {
     unmanaged_large_gaussian: Option<bool>,
 }
 
-type ProgramShape = (usize, i32, i32, u32, u32, bool, bool);
+type ProgramShape = (usize, i32, i32, u32, u32, (i32, i32, u32, u32), bool, bool);
 type ProgramKey = (String, ProgramShape);
+
+fn canonical_guard_key(
+    entry: Option<&crate::geometry_snapshot::Prepared>,
+    emission_guard: (i32, i32, u32, u32),
+) -> (i32, i32, u32, u32) {
+    if let Some(sb) = entry.and_then(|p| p.leaf_guard_bounds)
+        && !sb.empty()
+        && i64::from(sb.x) >= i64::from(emission_guard.0)
+        && i64::from(sb.y) >= i64::from(emission_guard.1)
+        && i64::from(sb.x) + i64::from(sb.w) <= i64::from(emission_guard.0) + i64::from(emission_guard.2)
+        && i64::from(sb.y) + i64::from(sb.h) <= i64::from(emission_guard.1) + i64::from(emission_guard.3)
+    {
+        (0, 0, 0, 0)
+    } else {
+        emission_guard
+    }
+}
 struct CachedProgram {
     program: crate::area_program::AreaProgram,
     fingerprint: u64,
@@ -515,6 +624,7 @@ struct ProgramCache {
     hits: u64,
     builds: u64,
     shifts: u64,
+    active_guard: (i32, i32, u32, u32),
 }
 struct ProgramEntry { order: u64, program: Arc<CachedProgram>, shift_source: bool }
 impl ProgramCache {
@@ -680,6 +790,7 @@ fn warm_pose_area_programs(
     prepared: &HashMap<String, crate::geometry_snapshot::Prepared>,
     programs: &mut ProgramCache,
     extent: Rect,
+    emission_guard: (i32, i32, u32, u32),
     samples: bool,
     keep_phase: bool,
     device_shift: Option<(i32, i32)>,
@@ -691,9 +802,10 @@ fn warm_pose_area_programs(
         if !node.visible { continue; }
         let limit = entry.bounds.intersect(extent);
         if limit.empty() { continue; }
+        let guard_key = canonical_guard_key(Some(entry), emission_guard);
         let mut push = |slot: usize, bounds: Rect, contours: Arc<Vec<crate::path::Contour>>, even_odd: bool| {
             let Ok(crop) = crate::area_program::clip_bounds(bounds, limit) else { return; };
-            let shape = (slot, crop.x, crop.y, crop.w, crop.h, even_odd, samples);
+            let shape = (slot, crop.x, crop.y, crop.w, crop.h, guard_key, even_odd, samples);
             if programs.contains(id, &shape) { return; }
             if reuse_axis_aligned_rectangle(programs, doc, id, shape, &contours, device_shift).is_some() { return; }
             jobs.push(PoseAreaJob { id: id.clone(), shape, contours, crop, even_odd, samples });
@@ -2244,7 +2356,8 @@ impl Compiler<'_> {
         // identical interval program. Key the actual compiler crop, so moving
         // a neighbouring effect's extent does not invalidate this path.
         let crop=match bounds{Some(b)=>crate::area_program::clip_bounds(b,limit)?,None=>crate::area_program::clipped_rect(contours,limit)?};
-        let input = (slot.1,crop.x,crop.y,crop.w,crop.h,even_odd,self.compatible);
+        let guard_key = canonical_guard_key(self.prepared.get(slot.0), self.programs.active_guard);
+        let input = (slot.1,crop.x,crop.y,crop.w,crop.h,guard_key,even_odd,self.compatible);
         let program = if let Some(program) = self.programs.get(slot.0, &input) { program }
         else if let Some(program) = phase_contours.and_then(|phase| self.shifted_program(slot.0, input, phase)) { program }
         else {
@@ -2444,6 +2557,16 @@ impl Compiler<'_> {
         {
             return Ok(Rect::default());
         }
+        if !geometric
+            && requested.is_none()
+            && self.stages.is_none()
+            && self.analytic_regions.is_none()
+            && self.wide_image_gaussians.is_empty()
+            && !self.source_filter_fields
+            && prepared.is_some_and(|p| p.subtree_cullable && p.bounds.intersect(extent).empty())
+        {
+            return Ok(Rect::default());
+        }
         if self.prune_backdrop_output && prepared.as_ref().is_some_and(|p|
             backdrop_output_bounds(n, p).intersect(extent).empty()) {
             return Ok(Rect::default());
@@ -2458,9 +2581,17 @@ impl Compiler<'_> {
         }
         let cached = Arc::clone(&self.paths[id]);
         let (fill_path, stroke_path) = cached.pair();
-        let mut rect = fill_path
-            .control_bounds(matrix)
-            .union(stroke_path.control_bounds(matrix));
+        let needs_own = prepared.is_none()
+            || n.clip
+            || (self.profile == crate::fidelity::RasterProfile::Analytic
+                && n.effects.iter().any(|e| e.visible && e.zoom_blur.is_some()));
+        let mut rect = if needs_own {
+            fill_path
+                .control_bounds(matrix)
+                .union(stroke_path.control_bounds(matrix))
+        } else {
+            Rect::default()
+        };
         let own = rect;
         let children=if source_filter_field.as_ref().is_some_and(|f|f.gaussian){&[][..]}else{n.render_children()};
         let start=if self.source_filter_fields && self.stages.is_none() && !geometric {
@@ -2483,20 +2614,25 @@ impl Compiler<'_> {
             }
             rect = rect.union(b);
         }
-        let margin = (if self.profile == crate::fidelity::RasterProfile::Analytic {
-            crate::geometry_snapshot::effect_read_halo(self.doc, n, matrix)
-        } else { halo(n, matrix) })
-            + (n.strokes
-                .iter()
-                .filter(|s| s.visible)
-                .map(|s| stroke::maximum_width(s) * stroke::allowance_scale(s) * scale)
-                .fold(0., f64::max))
-            .ceil() as i32
-            + 2;
-        rect = prepared
-            .as_ref()
-            .map_or_else(|| rect.expand(margin), |p| p.bounds)
-            .intersect(extent);
+        rect = match prepared.as_ref() {
+            Some(p) => p.bounds,
+            None => {
+                let margin = (if self.profile == crate::fidelity::RasterProfile::Analytic {
+                    crate::geometry_snapshot::effect_read_halo(self.doc, n, matrix)
+                } else {
+                    halo(n, matrix)
+                }) + (n
+                    .strokes
+                    .iter()
+                    .filter(|s| s.visible)
+                    .map(|s| stroke::maximum_width(s) * stroke::allowance_scale(s) * scale)
+                    .fold(0., f64::max))
+                .ceil() as i32
+                    + 2;
+                rect.expand(margin)
+            }
+        }
+        .intersect(extent);
         let rect = if self.profile == crate::fidelity::RasterProfile::Analytic {
             crate::zoom_support::isolated_leaf_extent(n, matrix, own, rect)
         } else { rect };
@@ -2881,16 +3017,36 @@ impl Engine {
 
     pub(crate) fn complete_page_paint_rects(&mut self,options:&RenderOptions,output:Rect)->Result<Option<Vec<[f64;4]>>,String> {
         let camera=Transform([options.view.zoom,0.,0.,options.view.zoom,0.,0.]);
-        if !self.doc.as_ref().is_some_and(|doc|crate::dirty_region::page_background_can_sample(doc,&options.page_id,
-            camera,[options.view.x,options.view.y],output)) {return Ok(None)}
-        let key=(self.geo_revision,options.page_id.clone(),options.view.zoom.to_bits(),self.fonts.glyph_origin_quantization());
-        if self.page_support.as_ref().is_none_or(|(old,_)|old!=&key) {
-            let bounds=self.doc.as_ref().and_then(|doc|crate::dirty_region::page_paint_rects(doc,&options.page_id,&self.fonts,camera));
-            crate::render_cancellation::checkpoint()?;
-            self.page_support=Some((key,bounds));
-        }
-        Ok(self.page_support.as_ref().and_then(|(_,bounds)|bounds.as_ref()).map(|bounds|bounds.iter()
-            .map(|b|[b[0]+options.view.x,b[1]+options.view.y,b[2]+options.view.x,b[3]+options.view.y]).collect()))
+        let Some(doc) = self.doc.as_ref() else { return Ok(None); };
+        if !crate::dirty_region::page_background_can_sample(doc,&options.page_id,
+            camera,[options.view.x,options.view.y],output) {return Ok(None)}
+        let quantized = self.fonts.glyph_origin_quantization();
+        let cache = self.page_support.get_or_insert_with(Default::default);
+        let bounds = cache
+            .resolve(
+                doc,
+                &options.page_id,
+                &self.fonts,
+                options.view.zoom,
+                quantized,
+                self.geo_revision,
+                Some(&self.paths),
+            )
+            .map(|rects| {
+                rects
+                    .iter()
+                    .map(|b| {
+                        [
+                            b[0] + options.view.x,
+                            b[1] + options.view.y,
+                            b[2] + options.view.x,
+                            b[3] + options.view.y,
+                        ]
+                    })
+                    .collect()
+            });
+        crate::render_cancellation::checkpoint()?;
+        Ok(bounds)
     }
 
     pub fn compile_gpu(&mut self, options: &RenderOptions) -> Result<GpuScene, String> {
@@ -3070,6 +3226,16 @@ impl Engine {
         let world_support=self.world_support.as_ref().map(|c|c.index.clone());
         let cull_revision = world_revision.filter(|_| self.source_compile_context.is_none()
             && world_support.as_ref().is_some_and(|index| index.has_certificates()));
+        if self.source_compile_context.is_none()
+            && let Some(cache) = self.world_support.as_mut()
+            && cache.margin.is_none()
+        {
+            let allowance = (64 * 1024 * 1024_usize)
+                .saturating_sub(self.frame_scene.bytes())
+                .saturating_sub(cache.index.bytes());
+            cache.margin = crate::margin_index::MarginIndex::build(doc, &page.children, allowance)?
+                .map(std::sync::Arc::new);
+        }
         self.camera_residency.reserve_frame_resources(self.frame_scene.bytes().saturating_add(self.world_support.as_ref().map_or(0,|c|c.bytes())).saturating_add(self.source_compile_context.as_ref().map_or(0,|c|c.reserved_bytes)));
         let properties=self.source_compile_context.as_ref().map(|c|c.properties).or_else(||self.world_support.as_ref().map(|c|c.properties)).unwrap_or_else(||PageProperties::build(doc,&page.children));
         let margin_index=self.world_support.as_ref().and_then(|c|c.margin.clone());
@@ -3118,6 +3284,7 @@ impl Engine {
         // the current tile. The existing metadata invalidation also covers
         // its effects and affine-transform dependencies.
         let unmanaged_tile = has_region && doc.color_management.is_none()
+            && properties.has_gaussian_blur
             && metadata.noise_guard.is_none() && options.pixel_preview.is_none()
             && options.animation.is_none() && !options.raster_profile.is_export()
             && if self.source_compile_context.is_none() {
@@ -3294,6 +3461,11 @@ impl Engine {
                 if partial {
                     let cache = self.camera_prepare.as_mut().unwrap();
                     cache.prepared = prepared.clone(); cache.metadata = Some(metadata); cache.incomplete = false;
+                    cache.cull_revision = cache
+                        .cull_revision
+                        .zip(cull_revision)
+                        .filter(|(old, new)| old.1 == new.1)
+                        .map(|(_, new)| new);
                     cache.leaf_root_segments = leaf_root_segments;
                     cache.root_prepares = root_prepares;
                 } else {
@@ -3331,7 +3503,7 @@ impl Engine {
                     && i64::from(built_guard.y) + i64::from(built_guard.h) >= i64::from(tile_guard.y) + i64::from(tile_guard.h);
                 let enclosing_geometry = (tile_inside && cull_revision.is_some()
                     && self.camera_prepare.as_ref().is_some_and(|cache| {
-                        !cache.incremental && !cache.incomplete && cache.cull_revision == cull_revision
+                        !cache.incomplete && cache.cull_revision == cull_revision
                     })).then_some(prepared.as_ref());
                 if tile_inside && enclosing_geometry.is_none()
                     && let Some(support) = world_support.as_deref()
@@ -3568,14 +3740,11 @@ impl Engine {
         let emission_guard=(emitted_guard.x,emitted_guard.y,emitted_guard.w,emitted_guard.h);
         let (mut programs, device_shift) = if cache_key.is_some() {
             self.camera_prepare.as_mut().map(|cache|{
-                if cache.program_guard!=Some(emission_guard) {
-                    cache.programs=ProgramCache::default();
-                    cache.program_guard=Some(emission_guard);
-                    cache.device_shift=None;
-                }
-                (std::mem::take(&mut cache.programs), cache.device_shift.take())
+                cache.program_guard = Some(emission_guard);
+                (std::mem::take(&mut cache.programs), cache.device_shift)
             }).unwrap_or_default()
         } else { (ProgramCache::default(), None) };
+        programs.active_guard = emission_guard;
         let PainterSupport { backdrop_outputs, shadow_outputs, stages, .. } = painter_support.unwrap_or_else(||
             PainterSupport { extent, backdrop_outputs: HashMap::new(), shadow_outputs: HashMap::new(), stages: None });
         let root_input_box = stages.as_ref().map(|s| device_box(s.root_input));
@@ -3601,7 +3770,7 @@ impl Engine {
             && !gaussian_regions && gaussian_reduction == 0 && !source_filter_fields;
         let keep_program_phase = cache_key.is_some() && self.source_compile_context.is_none();
         if pose_samples {
-            warm_pose_area_programs(doc, &prepared, &mut programs, extent,
+            warm_pose_area_programs(doc, &prepared, &mut programs, extent, emission_guard,
                 options.raster_profile != crate::fidelity::RasterProfile::Analytic, keep_program_phase, device_shift)?;
         }
         // A whole-frame compile still visits every offscreen root only to
@@ -3684,7 +3853,6 @@ impl Engine {
         }
         if cache_key.is_some() {
             if let Some(cache) = self.camera_prepare.as_mut() {
-                if device_shift.is_some() { compiler.programs.discard_shift_sources(); }
                 cache.programs = compiler.programs;
                 cache.program_guard=Some(emission_guard);
                 cache.fragments=compiler.fragments;
@@ -4605,7 +4773,7 @@ mod program_cache_invalidation_tests {
     use super::*;
     use std::collections::HashSet;
 
-    fn shape(slot: usize) -> ProgramShape { (slot, 0, 0, 1, 1, false, true) }
+    fn shape(slot: usize) -> ProgramShape { (slot, 0, 0, 1, 1, (0, 0, 0, 0), false, true) }
     fn program(value: f32, words: usize) -> Arc<CachedProgram> {
         Arc::new(CachedProgram::new(crate::area_program::AreaProgram {
             rect: Rect::new(0, 0, 1, 1), data: vec![value; words],
@@ -4806,7 +4974,7 @@ mod integrated_leaf_culling_tests {
             "fills":[{"kind":"solid","color":"#fff"}],
             "effects":[{"kind":"shadow","radius":35,"x":10,"y":15,"spread":0,"color":"#fff"}]})).unwrap();
         let fill=Rect::new(-2985,-10325,7691,4330);
-        let prepared=crate::geometry_snapshot::Prepared{support_culled:false,fill_bounds:None,matrix:Transform([64.,0.,0.,64.,0.,0.]),
+        let prepared=crate::geometry_snapshot::Prepared{support_culled:false,subtree_cullable:false,leaf_guard_bounds:None,fill_bounds:None,matrix:Transform([64.,0.,0.,64.,0.,0.]),
             fill:Arc::new(Vec::new()),fill_program_bounds:fill,strokes:Vec::new(),stroke_program_bounds:Vec::new(),
             bounds:fill.expand(6080),halo:6080,segments:0};
         (node,prepared)

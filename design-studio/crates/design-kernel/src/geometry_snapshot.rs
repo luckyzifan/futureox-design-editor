@@ -30,9 +30,26 @@ pub(crate) fn effect_halo(n: &Node, m: Transform) -> i32 {
 pub(crate) fn effect_read_halo(doc: &Document, n: &Node, m: Transform) -> i32 {
     crate::spatial_blur::read_outset(doc, n, m, m.max_scale()).ceil() as i32
 }
+fn node_subtree_cullable(doc: &Document, n: &Node) -> bool {
+    !n.mask
+        && n.outline_mask_node(false).is_none()
+        && doc.mask_child(n).is_none()
+        && n.boolean_operation.is_none()
+        && (!n.clip || (n.kind == "frame" && n.blend == "normal"))
+        && n.effects.iter().all(|e| {
+            !e.visible
+                || matches!(
+                    e.kind.as_str(),
+                    "shadow" | "inner-shadow" | "blur" | "gaussian-blur" | "background-blur"
+                )
+        })
+}
+
 #[derive(Clone)]
 pub(crate) struct Prepared {
     pub(crate) support_culled: bool,
+    pub(crate) subtree_cullable: bool,
+    pub(crate) leaf_guard_bounds: Option<Rect>,
     pub(crate) fill_bounds: Option<crate::bounds::Bounds>,
     pub(crate) matrix: Transform,
     pub(crate) fill: Arc<Vec<Contour>>,
@@ -46,7 +63,7 @@ pub(crate) struct Prepared {
 }
 impl Prepared {
     pub(crate) fn culled(matrix: Transform, fill: Arc<Vec<Contour>>) -> Self {
-        Self { support_culled: false, fill_bounds: None, matrix, fill,
+        Self { support_culled: false, subtree_cullable: false, leaf_guard_bounds: None, fill_bounds: None, matrix, fill,
             fill_program_bounds: Rect::default(), strokes: Vec::new(), stroke_program_bounds: Vec::new(),
             bounds: Rect::default(), halo: 0, segments: 0 }
     }
@@ -134,6 +151,68 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
     if !n.visible {
         return Ok(Rect::default());
     }
+    if n.render_children().is_empty()
+        && let Some(leaf) = enclosing
+        && let Some(sb) = leaf.leaf_guard_bounds
+    {
+        if sb.intersect(guard).empty() {
+            prepared.insert(
+                id.to_owned(),
+                Prepared {
+                    support_culled: false,
+                    subtree_cullable: leaf.subtree_cullable,
+                    leaf_guard_bounds: Some(sb),
+                    fill_bounds: None,
+                    matrix: leaf.matrix,
+                    fill: Arc::new(Vec::new()),
+                    fill_program_bounds: Rect::default(),
+                    strokes: Vec::new(),
+                    stroke_program_bounds: Vec::new(),
+                    bounds: Rect::default(),
+                    halo: 0,
+                    segments: 0,
+                },
+            );
+            return Ok(Rect::default());
+        }
+        if !sb.empty()
+            && i64::from(sb.x) >= i64::from(guard.x)
+            && i64::from(sb.y) >= i64::from(guard.y)
+            && i64::from(sb.x) + i64::from(sb.w) <= i64::from(guard.x) + i64::from(guard.w)
+            && i64::from(sb.y) + i64::from(sb.h) <= i64::from(guard.y) + i64::from(guard.h)
+        {
+            account_segments(segments, leaf.segments)?;
+            prepared.insert(id.to_owned(), leaf.clone());
+            return Ok(leaf.bounds);
+        }
+    }
+    if !n.render_children().is_empty()
+        && let Some(wide) = enclosing
+        && wide.subtree_cullable
+        && !n.clip
+        && n.fills.iter().all(|f| !f.visible)
+        && n.strokes.iter().all(|s| !s.visible)
+        && wide.bounds.intersect(guard).empty()
+    {
+        prepared.insert(
+            id.to_owned(),
+            Prepared {
+                support_culled: false,
+                subtree_cullable: true,
+                leaf_guard_bounds: None,
+                fill_bounds: wide.fill_bounds,
+                matrix: wide.matrix,
+                fill: Arc::clone(&wide.fill),
+                fill_program_bounds: wide.fill_program_bounds,
+                strokes: wide.strokes.clone(),
+                stroke_program_bounds: wide.stroke_program_bounds.clone(),
+                bounds: Rect::default(),
+                halo: 0,
+                segments: 0,
+            },
+        );
+        return Ok(Rect::default());
+    }
     let leaf_outside = if let Some((index, camera)) = support
         && let Some(leaf) = enclosing.filter(|_| n.render_children().is_empty())
     {
@@ -159,9 +238,10 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
         prepared.insert(id.to_owned(), hit);
         return Ok(bounds);
     }
+    let own_cullable = node_subtree_cullable(doc, n);
     let culled = leaf_outside.unwrap_or_else(|| support.is_some_and(|(index, camera)| index.culls(id, camera, guard)));
     if culled {
-        prepared.insert(id.to_owned(),Prepared{support_culled:true,fill_bounds:None,matrix,fill:Arc::new(Vec::new()),
+        prepared.insert(id.to_owned(),Prepared{support_culled:true,subtree_cullable:own_cullable,leaf_guard_bounds:None,fill_bounds:None,matrix,fill:Arc::new(Vec::new()),
             fill_program_bounds:Rect::default(),strokes:Vec::new(),stroke_program_bounds:Vec::new(),bounds:Rect::default(),halo:0,segments:0});
         return Ok(Rect::default());
     }
@@ -173,8 +253,15 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
                 .map(|s|crate::individual_stroke::node_max_stroke_width(n,s)*stroke::allowance_scale(s)*scale).fold(0.,f64::max);
             if halo.is_finite() && halo.ceil() <= 16_000_000. && stroke.is_finite() {
                 let padding=(halo.ceil() as i32).saturating_add(stroke.ceil() as i32).saturating_add(2);
-                if bounds.expand(padding).intersect(guard).empty() {
-                    prepared.insert(id.to_owned(),Prepared{support_culled:false,fill_bounds:None,matrix,fill:Arc::new(Vec::new()),
+                let early_bounds = bounds.expand(padding);
+                if early_bounds.intersect(guard).empty() {
+                    let cached_sb = (!bounds.empty()
+                        && bounds.x.abs() < 536_000_000
+                        && bounds.y.abs() < 536_000_000
+                        && i64::from(bounds.w) < 536_000_000
+                        && i64::from(bounds.h) < 536_000_000)
+                        .then_some(early_bounds);
+                    prepared.insert(id.to_owned(),Prepared{support_culled:false,subtree_cullable:own_cullable,leaf_guard_bounds:cached_sb,fill_bounds:None,matrix,fill:Arc::new(Vec::new()),
                         fill_program_bounds:Rect::default(),strokes:Vec::new(),stroke_program_bounds:Vec::new(),
                         bounds:Rect::default(),halo:0,segments:0});
                     return Ok(Rect::default());
@@ -201,7 +288,7 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
                     let reach = subtree_effect_halo(doc, n, matrix);
                     if bounds.expand(padding.saturating_add(reach)).intersect(guard).empty() {
                         if FRAME && let Some(cache) = reuse.as_deref_mut() { cache.cull(n, matrix, bounds); }
-                        prepared.insert(id.to_owned(), Prepared { support_culled:false,fill_bounds: None, matrix,
+                        prepared.insert(id.to_owned(), Prepared { support_culled:false, subtree_cullable: own_cullable, leaf_guard_bounds: None, fill_bounds: None, matrix,
                             fill: Arc::new(Vec::new()), fill_program_bounds:Rect::default(),strokes: Vec::new(),stroke_program_bounds:Vec::new(), bounds: Rect::default(), halo: 0, segments: 0 });
                         return Ok(Rect::default());
                     }
@@ -222,7 +309,7 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
             .expand(padding.saturating_add(2));
         if bound.intersect(guard).empty() {
             if FRAME && let Some(cache) = reuse.as_deref_mut() { cache.cull(n, matrix, bound); }
-            prepared.insert(id.to_owned(), Prepared { support_culled:false,fill_bounds: None, matrix,
+            prepared.insert(id.to_owned(), Prepared { support_culled:false, subtree_cullable: own_cullable, leaf_guard_bounds: None, fill_bounds: None, matrix,
                 fill: Arc::new(Vec::new()), fill_program_bounds:Rect::default(),strokes: Vec::new(),stroke_program_bounds:Vec::new(), bounds: Rect::default(), halo: 0, segments: 0 });
             return Ok(Rect::default());
         }
@@ -260,12 +347,21 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
         )
         .saturating_add(2);
     let support_bounds = if n.children.is_empty() { conservative.expand(padding) } else { Rect::default() };
+    let leaf_guard_bounds = (n.children.is_empty()
+        && !conservative.empty()
+        && conservative.x.abs() < 536_000_000
+        && conservative.y.abs() < 536_000_000
+        && i64::from(conservative.w) < 536_000_000
+        && i64::from(conservative.h) < 536_000_000)
+        .then_some(support_bounds);
     if n.children.is_empty() && support_bounds.intersect(guard).empty() {
         if FRAME && let Some(cache) = reuse.as_deref_mut() { cache.cull(n, matrix, support_bounds); }
         prepared.insert(
             id.to_owned(),
             Prepared {
                 support_culled:false,
+                subtree_cullable: own_cullable,
+                leaf_guard_bounds,
                 fill_bounds: None,
                 matrix,
                 fill: Arc::new(Vec::new()),
@@ -326,7 +422,7 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
             stroke_tol.min(1.),
             stroke_tol,
         )?;
-        let mut outline = {
+        let outline = {
             let _span = crate::drag_profile::Span::stroke_transform();
             let mut outline = (*local).clone();
             for c in &mut outline {
@@ -391,10 +487,16 @@ fn prepare_node_geometry_supported<const FRAME: bool>(
     if halo > 16_000_000 {
         return Err("Nested effect expansion exceeds device coordinate budget".into());
     }
+    let subtree_cullable = own_cullable
+        && n.render_children().iter().all(|cid| {
+            !doc.nodes[cid].visible || prepared.get(cid).is_some_and(|p| p.subtree_cullable)
+        });
     prepared.insert(
         id.to_owned(),
         Prepared {
             support_culled:false,
+            subtree_cullable,
+            leaf_guard_bounds,
             fill_bounds,
             matrix,
             fill: Arc::new(fill),
