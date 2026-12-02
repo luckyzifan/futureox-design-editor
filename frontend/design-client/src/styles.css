@@ -3274,6 +3274,12 @@ html[data-reduced-motion=true] .animation-modal * {
   box-sizing: border-box; min-height: 30px; height: 30px; padding: 0 7px;
 }
 .editor-shell[data-ui-mode="sketch"] .pages .page { height: 27px; min-height: 27px; }
+[data-workspace-host="sketch-inspector"] .sketch-document-field {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.sketch-document-field > button { min-height: 26px; }
+.sketch-document-view-options { margin-top: 10px; }
+.sketch-document-view-options > summary { cursor: pointer; color: var(--workspace-muted); }
 .editor-shell[data-ui-mode="sketch"] .properties-workspace { background: #ececec; padding-top: 0; grid-row: 3; }
 @media (max-width: 900px) {
   .editor-shell[data-ui-mode="sketch"] { grid-template-columns: 0 0 minmax(0, 1fr) 0 !important; }

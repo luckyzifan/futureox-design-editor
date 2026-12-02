@@ -611,13 +611,14 @@ function PencilCapSection({ editor, cap }: { editor: Editor; cap: PencilCap }) {
 }
 // Camera presentation updates re-render the parent shell. The controls consume
 // the editor's independent panel snapshot and must not rebuild for those frames.
-export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blurStopIndex, onSelectBlurStop, onEditBlur, allowSpatial = true, onOpenPageStyles, onOpenPageExport }: {
+export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blurStopIndex, onSelectBlurStop, onEditBlur, allowSpatial = true, onOpenDocumentColors, onOpenPageStyles, onOpenPageExport }: {
   editor: Editor
   blurEffectIndex?: number
   blurStopIndex?: number
   onSelectBlurStop?: (index: number) => void
   onEditBlur?: (index: number | null) => void
   allowSpatial?: boolean
+  onOpenDocumentColors?: () => void
   onOpenPageStyles?: () => void
   onOpenPageExport?: () => void
 }) {
@@ -640,15 +641,39 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   if (sketchStyles && s.tool === 'graphic') return <GraphicTemplatePanel editor={editor} />
   if (s.tool === 'scale') return <ScaleInspector key={`${editor.sessionGeneration}:${s.page}:${s.selection.join(',')}`} editor={editor} />
   if (ids.length > 1) return <MultiSelectionInspector editor={editor} nodes={ids.map((id) => s.doc.nodes[id]).filter(Boolean)} />
-  if (!n)
+  if (!n) {
+    const space = s.doc.colorManagement?.documentSpace
+    const defaultProfile = s.doc.designSystem?.sketchContainers?.sketchDocumentColorSpace === 1 ? 'sRGB' : tr('sRGB（默认）')
+    const profile = space === 'display-p3' ? 'Display P3' : space === 'srgb' ? 'sRGB' : (space ?? defaultProfile)
+    const PageColorRow = onOpenDocumentColors ? 'div' : 'label'
+    const viewOptions = <>
+      <label className="check-row">
+        <input type="checkbox" checked={s.grid} onChange={event => editor.set({ grid: event.target.checked })} />
+        {tr('显示网格')}
+      </label>
+      <label className="check-row">
+        <input type="checkbox" checked={s.snap} onChange={event => editor.set({ snap: event.target.checked })} />
+        {tr('智能吸附')}
+      </label>
+    </>
     return (
       <aside className={uiMode === 'figma' ? 'inspector page-inspector' : 'inspector'} data-geometry-mode={uiMode} aria-label={tr('页面')}>
         <div className={uiMode === 'figma' ? 'inspector-scroll' : 'sketch-page-properties'}>
+        {onOpenDocumentColors && <section data-property-section="document">
+          <h3>{tr('文档')}</h3>
+          <div className="sketch-document-field">
+            <span>{tr('色彩配置文件')}</span>
+            <button type="button" aria-label={tr('色彩配置文件')} aria-haspopup="dialog" onClick={onOpenDocumentColors}>
+              {profile}
+            </button>
+          </div>
+        </section>}
         <section data-property-section="page">
           <h3>{tr("页面")}</h3>
-          <label className="paint-row">
+          <PageColorRow className={onOpenDocumentColors ? 'sketch-document-field' : 'paint-row'}>
+            {onOpenDocumentColors && <span>{tr('画布颜色')}</span>}
             <ColorInput
-              label={tr("页面背景")}
+              label={tr(onOpenDocumentColors ? "画布颜色" : "页面背景")}
               value={s.doc.pages.find((p) => p.id === s.page)!.background}
               onChange={(color) =>
                 editor.change('页面背景', (d) => {
@@ -656,20 +681,11 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 })
               }
             />
-            <span>{tr("画布背景")}</span>
-          </label>
-          <label className="check-row">
-            <input
-              type="checkbox"
-              checked={s.grid}
-              onChange={(e) => editor.set({ grid: e.target.checked })}
-            />{tr("显示网格")}</label>
-          <label className="check-row">
-            <input
-              type="checkbox"
-              checked={s.snap}
-              onChange={(e) => editor.set({ snap: e.target.checked })}
-            />{tr("智能吸附")}</label>
+            {!onOpenDocumentColors && <span>{tr("画布背景")}</span>}
+          </PageColorRow>
+          {onOpenDocumentColors ? <details className="sketch-document-view-options">
+            <summary>{tr('视图选项')}</summary>{viewOptions}
+          </details> : viewOptions}
         </section>
         {uiMode === 'figma' && s.tool === 'pencil' && <PencilCapSection editor={editor} cap={s.pencil.cap ?? 'round'} />}
         {onOpenPageStyles && <section data-property-section="styles" className="page-inspector-action">
@@ -686,11 +702,12 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             </button>
           </h3>
         </section>}
-        {uiMode === 'sketch' && <section className="empty-inspector"><p>{tr("选中图层后，在这里编辑颜色、形状与约束。")}</p></section>}
+        {uiMode === 'sketch' && !onOpenDocumentColors && <section className="empty-inspector"><p>{tr("选中图层后，在这里编辑颜色、形状与约束。")}</p></section>}
         </div>
-        {uiMode === 'sketch' && <div className="local-badge">{tr("独立工作空间 · 本地优先")}</div>}
+        {uiMode === 'sketch' && !onOpenDocumentColors && <div className="local-badge">{tr("独立工作空间 · 本地优先")}</div>}
       </aside>
     )
+  }
   const layerKind = tr(n.graphic ? '图形容器' : uiMode === 'figma' && n.instance ? '实例' : uiMode === 'figma' && n.componentSet ? '组件集' : uiMode === 'figma' && n.component ? '组件' : {
     slice: '切片', frame: '画板', section: '分区', group: '编组', rectangle: '矩形', ellipse: '椭圆',
     polygon: '多边形', star: '星形', line: '直线', vector: '矢量', text: '文字',

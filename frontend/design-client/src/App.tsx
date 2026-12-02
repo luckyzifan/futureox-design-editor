@@ -626,6 +626,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   }, [editor, variablesExpanded, returnFromVariables])
   const sketchHotspotArmed = uiMode === 'sketch' && s.tool === 'hotspot'
   const activeProperties = uiMode === 'figma' ? propertiesTab : sketchHotspotArmed ? 'prototype' : sketchPropertiesTab
+  const sketchDocumentInspector = uiMode === 'sketch' && !source && !s.selection.length &&
+    (s.tool === 'select' || s.tool === 'hand')
   useEffect(() => {
     if (sketchHotspotArmed) setSketchPropertiesTab('prototype')
   }, [sketchHotspotArmed])
@@ -1688,7 +1690,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     : uiMode === 'figma' && activeProperties === 'prototype' ?
       <DesignTools editor={editor} initialTab="prototype" embedded onClose={() => setPropertiesTab('design')} />
     : <PendingEditContext.Provider value={editor} key={`${editor.sessionGeneration}:${s.selection.join(',')}`}>
-        {activeProperties === 'prototype'
+        {activeProperties === 'prototype' && !sketchDocumentInspector
           ? <aside className="inspector sketch-prototype-inspector">
               <div className="inspector-scroll">
                 {sketchHotspotArmed || s.selection.length === 1
@@ -1698,6 +1700,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             </aside>
           : <Inspector editor={editor} allowSpatial={!source} blurEffectIndex={blurEffectIndex} blurStopIndex={blurStopIndex}
               onSelectBlurStop={selectBlurStop} onEditBlur={editBlur}
+              onOpenDocumentColors={sketchDocumentInspector ? () => { if (commitPendingEdits(editor)) setShowColor(true) } : undefined}
               onOpenPageStyles={uiMode === 'figma' && !source ? () => setShowTools('styles') : undefined}
               onOpenPageExport={uiMode === 'figma' && !source ? () => openExportPanel() : undefined} />}
       </PendingEditContext.Provider>
@@ -2395,7 +2398,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               actions={figmaInspectorDocked && <><span className="avatar figma-local-avatar" aria-hidden="true">{translateProfessional('我', locale)}</span>{previewPrototype}{presentationChoices}{workspaceExport}</>}>
               {inspectorContent}
             </FigmaPropertiesWorkspace>
-          : <SketchPropertiesWorkspace {...propertyHost} tab={activeProperties} onTab={switchSketchProperties} titles={panelText}>
+          : <SketchPropertiesWorkspace {...propertyHost} documentView={sketchDocumentInspector} tab={activeProperties} onTab={switchSketchProperties} titles={panelText}>
               {inspectorContent}
             </SketchPropertiesWorkspace>}
         {variablesVisible && <VariablesWorkspace editor={editor} floating={!variablesExpanded}
