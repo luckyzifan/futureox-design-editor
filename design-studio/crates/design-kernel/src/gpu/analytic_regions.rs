@@ -368,6 +368,8 @@ impl Walk<'_> {
         // capture used by those stages, including pixels outside the tile.
         let backdrop = match background {
             Some(effect) => {
+                // Sketch captures use their own GPU filter and input footprint.
+                let uniform = uniform.filter(|_| !effect.sketch_backdrop);
                 let weights = radii(effect, scale)?;
                 let reach = weights.into_iter().sum::<u32>() as i32;
                 // An empty prefix is free to prove. Scan a nonempty one only
