@@ -38,6 +38,7 @@ export function SketchStackControls({layout,units,suggestions,update,setOrder,re
   const Cross = vertical ? AlignHorizontalJustifyStart : AlignVerticalJustifyStart
   const id = useId()
   const dialog = useRef<HTMLDivElement>(null)
+  const [opened, setOpened] = useState(false)
   const [individual,setIndividual] = useState(false)
   const [link,setLink] = useState(false)
   const [top,right,bottom,left] = layout.padding
@@ -67,7 +68,8 @@ export function SketchStackControls({layout,units,suggestions,update,setOrder,re
       }}><Hexagon size={15}/></button>
       <button type="button" onClick={remove} aria-label={t('移除层叠','Remove Stack')} title={t('移除层叠 · ⌥⌘L','Remove Stack · ⌥⌘L')}><MinusCircle size={15}/></button>
     </h4>
-    <div popover="auto" id={id} ref={dialog} className="sketch-stack-settings" role="dialog" aria-label={settings}>
+    <div popover="auto" id={id} ref={dialog} className="sketch-stack-settings" role={opened ? 'dialog' : undefined}
+      aria-label={opened ? settings : undefined} onToggle={event=>setOpened(event.currentTarget.matches(':popover-open'))}>
       <h4>{settings}<button type="button" popoverTarget={id} popoverTargetAction="hide" aria-label={t('关闭','Close')}><X size={13}/></button></h4>
       <label className="sketch-stack-borders">
         <span>{tr('边框计入布局')}</span>

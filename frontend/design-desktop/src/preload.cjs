@@ -348,7 +348,7 @@ contextBridge.exposeInMainWorld(
           'text-bold', 'text-italic', 'text-underline', 'text-strikethrough', 'text-align-left', 'text-align-center', 'text-align-right',
           'close-path', 'join-paths', 'reverse-order', 'rotate-copies', 'outline-stroke', 'convert-vector', 'boolean-add',
           'boolean-union', 'boolean-subtract', 'boolean-intersect', 'boolean-exclude', 'next-page', 'previous-page', 'command-search', 'shortcut-reference',
-          'sketch-trigger-tap', 'sketch-trigger-hover', 'sketch-trigger-press', 'sketch-animation-instant',
+          'sketch-trigger-tap', 'sketch-trigger-toggle', 'sketch-trigger-hover', 'sketch-trigger-press', 'sketch-animation-instant',
           'sketch-animation-dissolve', 'sketch-animation-smart', 'sketch-slide-right', 'sketch-slide-bottom',
           'sketch-slide-left', 'sketch-slide-top', 'sketch-easing-linear', 'sketch-easing-in',
           'sketch-easing-out', 'sketch-easing-in-out', 'sketch-easing-back-in', 'sketch-easing-back-out', 'sketch-easing-back-both', 'sketch-preserve-scroll', 'sketch-go-to-target',
