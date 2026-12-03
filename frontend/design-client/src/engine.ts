@@ -1206,7 +1206,10 @@ export class Editor {
     }
     const p = n.fills[target.fillIndex]
     return p?.kind === 'solid' && p.id === target.fillId &&
-      !n.styleRefs?.fills && !Object.keys(n.bindings ?? {}).some(path =>
+      (!n.styleRefs?.fills || (interfacePreference.getSnapshot().uiMode==='sketch' &&
+        !n.instance && !n.instanceOrigin && !n.locked &&
+        document.designSystem?.styles[n.styleRefs.fills]?.kind==='paint')) &&
+      !Object.keys(n.bindings ?? {}).some(path =>
         path === 'fills' || path === `fills.${target.fillIndex}` || path.startsWith(`fills.${target.fillIndex}.`))
   }
   isPropertyPreviewCurrent(lease: PropertyPreviewLease): boolean {
@@ -1254,6 +1257,8 @@ export class Editor {
             if (target.kind === 'solid-fill') clearWholeTextRunColor(n)
           }
           if (draft.opacity !== undefined) p.opacity = draft.opacity
+          if (interfacePreference.getSnapshot().uiMode === 'sketch')
+            keepSketchLayerStyleEdit(document,n,owner.history.doc.nodes[n.id])
         }
       })
       if (this.propertyPreview !== owner || !this.isPropertyPreviewCurrent(lease)) return 'stale'

@@ -7,6 +7,7 @@ import { variantOwner } from './sketch-variants'
 import { allParents } from './geometry'
 import { placeAsset, assetTree } from './sketch-asset-actions'
 import { cloneValue } from './draft'
+import { captureLayerStyle } from './sketch-layer-style'
 import { createSketchSwatch } from './sketch-swatch'
 
 export type LinkedAsset = { library: string; category: Category; id: string; remote?: string }
@@ -135,7 +136,7 @@ function unlinkSymbol(draft: DesignDocument, link: LinkedAsset, en: boolean) {
   return node.id
 }
 
-export function unlinkAsset(editor: Editor, base: DesignDocument, link: LinkedAsset) {
+export function unlinkAsset(editor: Editor, base: DesignDocument, link: LinkedAsset, updateFrom?: string) {
   if (
     editor.authoredDocument !== base ||
     interfacePreference.getSnapshot().uiMode !== 'sketch' ||
@@ -145,6 +146,20 @@ export function unlinkAsset(editor: Editor, base: DesignDocument, link: LinkedAs
   )
     return
   const en = interfacePreference.getSnapshot().locale === 'en'
+  const original = updateFrom && base.nodes[updateFrom]
+  if (
+    updateFrom &&
+    (!original ||
+      original.locked ||
+      original.instance ||
+      original.instanceOrigin ||
+      link.category !== 'layer' ||
+      !original.sketchLayerStyleOverridden ||
+      original.styleRefs?.fills !== link.id ||
+      original.styleRefs.strokes ||
+      original.styleRefs.effects)
+  )
+    return
   let resultId = ''
   const result = editor.change('与组件库取消关联', draft => {
     if (link.category === 'symbols') {
@@ -166,7 +181,8 @@ export function unlinkAsset(editor: Editor, base: DesignDocument, link: LinkedAs
       if (v.description) s.variables[resultId].description = v.description
     } else if (link.category === 'text' || link.category === 'layer') {
       resultId = uid().toUpperCase()
-      s.styles[resultId] = cloneValue(s.styles[key])
+      s.styles[resultId] = original ? captureLayerStyle(original, s.styles[key].name) : cloneValue(s.styles[key])
+      if (original) delete draft.nodes[original.id].sketchLayerStyleOverridden
       const fidelity = fields.sharedStyleFidelity as Record<string, unknown> | undefined
       if (fidelity?.[key]) fidelity[resultId] = cloneValue(fidelity[key])
     } else throw Error('不支持此资源')
