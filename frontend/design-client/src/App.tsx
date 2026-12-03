@@ -90,7 +90,7 @@ import { modalOwnsKeyboard } from './modal-keyboard'
 import { DesignTools, type DesignToolsTab } from './DesignTools'
 import { VariablesWorkspace } from './VariablesWorkspace'
 import { sketchPreviewStart } from './sketch-prototype-actions'
-import { SketchInteractionPanel } from './SketchInteractionPanel'
+import { SketchPrototypePopup } from './SketchPrototypePopup'
 import { WorkspaceRail, DesignToolbar, ToolPopover, type WorkspaceSection } from './EditorChrome'
 import { WorkspaceTools, type WorkspaceToolGroup } from './WorkspaceTools'
 import { SketchDesktopPreview } from './SketchDesktopPreview'
@@ -456,7 +456,18 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       } else {
         editor.notify('Sketch 兼容文件已生成；完整编辑信息请同时保留 .fd 文件', { key: 'sketchExportReadyCompatibility' })
       }
-    } catch (error) { trace.result(ActionOutcome.rejected, ActionReason.validation); if (request.isCurrent()) { desktopPet.event('error'); editor.notify(String(error)) } }
+    } catch (error) {
+      trace.result(ActionOutcome.rejected, ActionReason.validation)
+      if (request.isCurrent()) {
+        desktopPet.event('error')
+        const message = String(error)
+        const slot = /Sketch export cannot preserve assigned component slots on instance `([^`]+)`/.exec(message)
+        const layer = slot && request.document.nodes[slot[1]]
+        editor.notify(!layer ? message : locale === 'en'
+          ? `Sketch cannot save the content assigned to a slot in “${layer.name}”. Save a .fd copy to keep it.`
+          : `Sketch 文件无法保存“${layer.name}”的插槽内容。请保存 .fd 副本以保留这些图层。`)
+      }
+    }
     finally { exports.finish(request) }
     } finally { trace.finish() }
   }
@@ -2511,17 +2522,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           {source&&<SourceDocumentStatus source={source}/>}
           {importReport?.documentId === s.doc.id && <ImportNotice warnings={importReport.warnings} onClose={() => setImportReport(null)} />}
           {uiMode === 'sketch' && activeProperties === 'prototype' && !showHome && !source && !uiMinimized &&
-            <aside className="sketch-prototype-inspector sketch-prototype-popup" aria-label={english ? 'Prototyping' : '原型设计'}>
-              <header>
-                <strong>{english ? 'Prototyping' : '原型设计'}</strong>
-                <button type="button" aria-label={english ? 'Preview Prototype' : '预览交互原型'} disabled={!sketchStart}
-                  title="⌘P" onClick={() => requestSketchPreview()}><Play size={14}/></button>
-                <button type="button" aria-label={english ? 'Close Prototyping' : '关闭原型设计'}
-                  onClick={() => switchSketchProperties('design')}>×</button>
-              </header>
-              <SketchInteractionPanel key={s.selection.join(',')} editor={editor} doc={s.doc}
-                selection={s.selection} armed={sketchHotspotArmed} floating />
-            </aside>}
+            <SketchPrototypePopup key={s.selection.join(',')} editor={editor} armed={sketchHotspotArmed} english={english}
+              preview={sketchStart ? () => requestSketchPreview() : undefined} close={() => switchSketchProperties('design')} />}
           <HomeCanvasGate home={showHome}><Canvas sketchPrototype={uiMode === 'sketch' && activeProperties === 'prototype'} editor={editor} peers={localWindows.peers} compactChrome loading={!ready||!!source&&!source.ready}
             editTextRef={editText} onToggleUi={toggleUi} onPreviewFlow={startNode => setShowPrototype({ kind: 'inline', startNode })}
             blurEffectIndex={blurEffectIndex} blurStopIndex={blurStopIndex} onSelectBlurStop={selectBlurStop} onExitBlurEdit={exitBlurEdit}
@@ -2656,7 +2658,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       {showAutomation && desktop?.automation && !source && !largeDocument && <NativeAutomationDialog editor={editor} desktop={desktop} onDismiss={()=>setShowAutomation(false)} onHistory={()=>setShowHistory(true)} />}
       <footer key={uiMode === 'sketch' ? `sketch-status-${s.message}` : 'status'}
         data-dismiss={uiMode === 'sketch' && !s.busy &&
-          (s.messagePresentation?.status.key === 'designImportComplete' || /^(撤销|重做)：/.test(s.message) || ['调整淡化', '调整层叠顺序', '隐藏时留白', '修改选区颜色不透明度'].includes(s.message))}
+          (s.messagePresentation?.status.key === 'designImportComplete' || /^(撤销|重做)：/.test(s.message) || ['调整淡化', '调整层叠顺序', '隐藏时留白', '修改选区颜色不透明度', '修改自动布局', '修改重叠顺序'].includes(s.message))}
         hidden={!s.busy && (!s.message || ['就绪', '设计已打开', '已打开示例画布', '已加载示例设计', '示例设计已加载'].includes(s.message))}>
         <span>
           {s.busy ? <span className="spinner" /> : <span className="footer-dot" />}

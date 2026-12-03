@@ -61,7 +61,7 @@ function Color({ paint: p, id, n }: { paint: Paint; id: string; n: DesignNode })
     return (
       <linearGradient id={id} {...(p.transform?{x1:0,y1:0,x2:1,y2:0}:gradientLine(p.angle))} gradientTransform={p.transform?matrixString(p.transform):undefined} colorInterpolation="sRGB">
         {p.stops.map((s, i) => (
-          <stop key={i} offset={s.offset} stopColor={s.color} />
+          <stop key={i} offset={s.offset} {...svgStop(s.color)} />
         ))}
       </linearGradient>
     )
@@ -69,7 +69,7 @@ function Color({ paint: p, id, n }: { paint: Paint; id: string; n: DesignNode })
     return (
       <radialGradient id={id} gradientTransform={p.transform?matrixString(p.transform):undefined} colorInterpolation="sRGB">
         {p.stops.map((s, i) => (
-          <stop key={i} offset={s.offset} stopColor={s.color} />
+          <stop key={i} offset={s.offset} {...svgStop(s.color)} />
         ))}
       </radialGradient>
     )
@@ -88,7 +88,26 @@ function Color({ paint: p, id, n }: { paint: Paint; id: string; n: DesignNode })
     )
   return null
 }
-const color = (p: Paint, id: string) => (p.kind === 'solid' ? p.color : `url(#${id})`)
+// Sketch keeps fractional sRGB components in color(srgb ...). Older
+// SVG readers treat that CSS Color 4 spelling as black. Percentage RGB
+// carries the same precision without quantizing the channels to hex.
+function svgColor(value: string) {
+  const match = /^color\(srgb\s+(\S+)\s+(\S+)\s+([^\s/)]+)(?:\s*\/\s*([^)]*))?\)$/.exec(value)
+  if (!match) return value
+  const rgb = match.slice(1,4).map(Number)
+  const alpha = Number(match[4] ?? 1)
+  if (![...rgb,alpha].every(c => c >= 0 && c <= 1)) return value
+  const components = rgb.map(c => (100 * c) + '%').join(',')
+  return alpha === 1 ? `rgb(${components})` : `rgba(${components},${alpha})`
+}
+// Preserve the straight RGB of a fully transparent color stop. SVG
+// interpolates stop-color and stop-opacity separately.
+function svgStop(value: string) {
+  const parts = /^(color\(srgb\s+[^/]+)\/([^)]*)\)$/.exec(value)
+  return parts ? {stopColor:svgColor(parts[1].trimEnd()+')'), stopOpacity:Number(parts[2])}
+    : {stopColor:svgColor(value)}
+}
+const color = (p: Paint, id: string) => (p.kind === 'solid' ? svgColor(p.color) : `url(#${id})`)
 function colorControlValues(controls: NonNullable<Effect['colorControls']>) {
   const m = color_controls_matrix(JSON.stringify(controls))
   return [m[0],m[1],m[2],0,m[3],m[4],m[5],m[6],0,m[7],m[8],m[9],m[10],0,m[11],0,0,0,1,0].join(' ')
@@ -311,7 +330,8 @@ const Surface = React.memo(function Surface({ n, fonts, textMode }: { n: DesignN
 })
 type Props = { doc: DesignDocument; pageId: string; viewport?: Bounds; exportViewport?: Bounds; exporting?: boolean; retainedNodeId?: string; textMode?: 'outlines' | 'editable' }
 export function Scene({ doc, pageId, viewport, exportViewport, exporting = false, retainedNodeId, textMode = 'outlines' }: Props) {
-  doc = useMemo(() => sketchMaskScene(expandRepeats(doc)), [doc])
+  const expanded = useMemo(() => expandRepeats(doc), [doc])
+  doc = useMemo(() => sketchMaskScene(expanded), [expanded])
   const page = doc.pages.find((p) => p.id === pageId)!
   const definitions = useRef(new Map<string, {node:DesignNode; children:string; mask:DesignNode|undefined; fonts:DesignDocument['fonts']; textMode: 'outlines' | 'editable'; element:React.ReactNode}>())
   const parents = useMemo(() => allParents(doc), [doc])
@@ -415,9 +435,14 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
           const old = definitions.current.get(id)
           // Ordinary definitions use local geometry and references to child
           // definitions. A parent translation does not change either.
-          const fadeBox = n.sketchFade?.enabled && !n.mask && fadeViewport
+          const fadeBox = n.sketchFade?.enabled && (!n.mask || n.maskType === 'alpha') && fadeViewport
             ? bounds(boxPoints(fadeViewport).map(p => apply(inverse(matrix), p))) : undefined
-          if (!background && !fadeBox && old?.node === n && old.children === children && old.mask === mask && old.fonts === doc.fonts && old.textMode === textMode) return old.element
+          // Generated intervals keep their original parent coordinates,
+          // even on a distant page. A fixed mask rectangle can cut off
+          // the entire clipped layer outside that rectangle.
+          const maskBox = mask && !expanded.nodes[id] && exportViewport
+            ? bounds(boxPoints(exportViewport).map(p => apply(inverse(matrix), p))) : undefined
+          if (!background && !fadeBox && !maskBox && old?.node === n && old.children === children && old.mask === mask && old.fonts === doc.fonts && old.textMode === textMode) return old.element
           const element = (
             <React.Fragment key={id}>
               {fadeBox && <FadeMask n={n} box={fadeBox} />}
@@ -452,10 +477,7 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
                 <mask
                   id={`mask-${id}`}
                   maskUnits="userSpaceOnUse"
-                  x={-1e5}
-                  y={-1e5}
-                  width={2e5}
-                  height={2e5}
+                  {...(maskBox ?? {x:-1e5, y:-1e5, width:2e5, height:2e5})}
                   style={{ maskType: mask.maskType === 'luminance' ? 'luminance' : 'alpha' }}
                 >
                   <use href={`#visual-${mask.id}`} />
@@ -510,7 +532,7 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
                 data-edit-node={id}
                 mask={fadeBox ? `url(#fade-${id})` : undefined}
                 transform={matrixString(n.transform)}
-                opacity={n.opacity}
+                opacity={fadeBox ? 1 : n.opacity}
                 style={{
                   mixBlendMode: cssBlend(n.blend),
                   isolation: n.blend === 'pass-through' ? 'auto' : 'isolate',

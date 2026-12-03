@@ -670,8 +670,8 @@ fn native_max_radius_is_reversible_and_propagates_without_overflow() {
 }
 
 // Identify the native AA operator independently. A byte-exact CoreGraphics
-// reference does not license changing the editor's path precision. Record the
-// CPU residual over every pixel separately, including antialiased edges.
+// reference calibrates only the device fill for an aligned Sketch rectangle.
+// Include antialiased edges and compare against the actual archive on disk.
 #[cfg(target_os = "macos")]
 #[test]
 #[ignore = "requires SKETCHTOOL 238420, swift and scripts/run-test.mjs"]
@@ -755,8 +755,7 @@ fn rounded_rectangle_quartz_and_kernel_alpha_comparison() {
             "Sketch vs Quartz byte-equal {scale}x. CPU alpha different={} gt16={} max={max}",
             counts[0], counts[1]
         );
-        // Keep the independently observed defects visible as they shrink.
-        assert!(counts[1] <= if scale == 1 { 128 } else { 102 });
-        assert!(max <= 43);
+        assert_eq!(counts[1], 0);
+        assert!(max <= 2);
     }
 }

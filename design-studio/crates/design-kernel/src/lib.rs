@@ -91,6 +91,7 @@ mod world_support;
 mod margin_index;
 mod render_index;
 mod sketch_masks;
+mod sketch_round;
 mod resident_strokes;
 mod derived_invalidation;
 mod text_case;
@@ -2809,6 +2810,13 @@ mod wasm {
     #[wasm_bindgen]
     pub fn import_sketch_json(bytes: &[u8]) -> Result<String, JsValue> {
         let report = interop::import_sketch_report(bytes)
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
+    #[wasm_bindgen]
+    pub fn import_sketch_library_json(bytes: &[u8]) -> Result<String, JsValue> {
+        let report = interop::import_sketch_library_report(bytes)
             .map_err(|e| JsValue::from_str(&e.to_string()))?;
         serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
     }

@@ -280,3 +280,72 @@ fn nested_sections_share_the_parent_catalog_and_uniqueness_check() {
         .insert("State".into(), "Off".into());
     assert!(doc.validate().unwrap_err().contains("unique"));
 }
+
+// Sketch 2026.4.1 stores external variants outside both page.layers and
+// foreignSymbols. The original set is an update baseline, not a second
+// definition that may participate in identity resolution.
+#[test]
+fn foreign_variant_sets_are_resolved_once_and_preserve_the_native_library_record() {
+    let mut outer=section();
+    let set=outer["layers"].as_array_mut().unwrap().remove(0);
+    let mut foreign=json!({"_class":"MSImmutableForeignVariantSet",
+        "do_objectID":"15799DFC-26B1-446F-A114-7CD34D602E15",
+        "libraryID":"5B5A5B40-BCA3-41EC-9458-EFECC8C1724B","sourceLibraryName":"Controls",
+        "originalVariantSet":set,"variantSet":set,"remoteToLocalIDMap":{},"custom":42});
+    let package=|entry:&Value| {
+        let mut files=read_zip_public(&archive(&outer)).unwrap();
+        let mut doc:Value=serde_json::from_slice(&files["document.json"]).unwrap();
+        doc["foreignVariantSets"]=json!([entry]);
+        files.insert("document.json".into(),serde_json::to_vec(&doc).unwrap());
+        let mut zip=zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for (name,bytes) in files {
+            zip.start_file(name,zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(&bytes).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    };
+    let imported=import_sketch_report(&package(&foreign)).unwrap().document;
+    assert!(imported.nodes["buttons"].component_set);
+    assert_eq!(imported.nodes["use"].instance.as_ref().unwrap().component_id,"b");
+    let bytes=export_sketch(&imported).unwrap();
+    let files=read_zip_public(&bytes).unwrap();
+    let doc:Value=serde_json::from_slice(&files["document.json"]).unwrap();
+    assert_eq!(doc["pages"].as_array().unwrap().len(),1);
+    assert!(doc.get("sketchAuxiliaryPages").is_none());
+    let item=&doc["foreignVariantSets"][0];
+    assert_eq!(item["libraryID"],foreign["libraryID"]);
+    assert_eq!(item["custom"],42);
+    assert_eq!(item["originalVariantSet"],set);
+    assert_eq!(item["variantSet"]["groupBehavior"],3);
+    assert_eq!(item["variantSet"]["layers"][1]["variantSpecs"][STATE],ON);
+    assert!(doc["foreignSymbols"].is_null() || doc["foreignSymbols"].as_array().unwrap().is_empty());
+    let again=import_sketch_report(&bytes).unwrap().document;
+    assert_eq!(again.nodes["use"].instance.as_ref().unwrap().component_id,"b");
+    let mut ordered=imported.clone();
+    let mut user=ordered.pages[1].clone();
+    user.id="user-page".into();
+    user.children.clear();
+    ordered.pages.swap(0,1);
+    ordered.pages.insert(0,user);
+    let active=ordered.pages[2].id.clone();
+    ordered.design_system.as_mut().unwrap().sketch_containers.insert("sketchCurrentPageId".into(),json!(active));
+    let inspect=|d:&futureox_design_kernel::scene::Document|{
+        let files=read_zip_public(&export_sketch(d).unwrap()).unwrap();
+        let meta:Value=serde_json::from_slice(&files["document.json"]).unwrap();
+        let pages:Vec<Value>=meta["pages"].as_array().unwrap().iter().map(|p|
+            serde_json::from_slice(&files[&format!("{}.json",p["_ref"].as_str().unwrap())]).unwrap()).collect();
+        (meta,pages)
+    };
+    let (meta,pages)=inspect(&ordered);
+    assert_eq!(pages.len(),2);
+    assert_eq!(pages[0]["name"],"Library Symbols");
+    assert_eq!(pages[0]["userInfo"]["com.futureox.design-kernel"]["originalId"],"user-page");
+    assert_eq!(pages[1]["userInfo"]["com.futureox.design-kernel"]["originalId"],active);
+    assert_eq!(meta["currentPageIndex"],1);
+    ordered.pages[1].background="#123456".into();
+    let (meta,pages)=inspect(&ordered);
+    assert_eq!(pages.len(),3,"an edited auxiliary page must be retained");
+    assert_eq!(meta["currentPageIndex"],2);
+    foreign.as_object_mut().unwrap().remove("variantSet");
+    assert!(import_sketch_report(&package(&foreign)).is_err(),"original-only snapshots must not supply instances");
+}

@@ -12,7 +12,7 @@ import { scene, unionBounds, boxPoints, apply, bounds as pointBounds, inverse, m
 import { individualStrokeWeights } from './stroke-profile'
 import { maskChild, container, type DesignDocument, type Bounds } from './model'
 import { KernelClient } from './kernel/client'
-import { clippedSiblingBounds, isSketchFrameFillIncludedInExport, outwardDocumentEdge, pdfVectorIssues, sketchGroupPngBounds, sketchSiblingClip, sketchTrimsExport, vectorFadeIssue, type ExportTarget } from './export-metadata'
+import { clippedSiblingBounds, isSketchFrameFillIncludedInExport, orderedSketchMask, outwardDocumentEdge, pdfVectorIssues, sketchGroupPngBounds, sketchSiblingClip, sketchTrimsExport, unsupportedMaskBlend, vectorFadeIssue, withSketchMaskCoverage, type ExportTarget } from './export-metadata'
 // Keep the existing synchronous public exports; UI-only metadata callers can
 // use the light module without pulling React's SVG serializer into startup.
 export { pdfVectorIssues, sliceExportTarget, type ExportTarget } from './export-metadata'
@@ -242,9 +242,9 @@ function paintBounds(doc: DesignDocument, pageId: string, padding: number, vecto
   for (const e of entries) {
     const n = doc.nodes[e.id]
     if (
-      (!vectorTrim && n.opacity <= 0) ||
+      (!vectorTrim && n.opacity <= 0 && !n.sketchFade?.enabled) ||
       masks.has(e.id) ||
-      e.ancestors.some((id) => masks.has(id) || (!vectorTrim && doc.nodes[id].opacity <= 0))
+      e.ancestors.some((id) => masks.has(id) || (!vectorTrim && doc.nodes[id].opacity <= 0 && !doc.nodes[id].sketchFade?.enabled))
     )
       continue
     if (n.kind === 'group' && !n.fills.some((p) => p.visible) && !n.strokes.some((s) => s.visible))
@@ -449,24 +449,30 @@ export function filename(name: string) {
   )
 }
 export function svgExportIssues(doc: DesignDocument, pageId: string) {
+  doc = withSketchMaskCoverage(doc)
   const issues = new Set<string>()
   if (doc.colorManagement) issues.add('线性光广色域/HDR 合成')
   if (doc.rasterProfile === 'figmaSoftware' && !doc.colorManagement)
     issues.add('软件渲染的精确像素取整')
+  let hasFade = false, dependentBlend = false
   for (const { id } of scene(doc, pageId)) {
     const n = doc.nodes[id]
     if (vectorFadeIssue(n)) issues.add('Sketch Fade')
-    if (n.opacity <= 0) continue
+    if (n.opacity <= 0 && !n.sketchFade?.enabled) continue
+    if (n.sketchFade?.enabled) hasFade = true
+    if (unsupportedMaskBlend(doc,n)) dependentBlend = true
     if (n.effects.some((e) => e.visible)) issues.add('滤镜效果')
     if (
       [...n.fills, ...n.strokes.map((s) => s.paint)].some(
-        (p) => p.kind === 'angular' || p.kind === 'diamond' || ((p.kind === 'linear' || p.kind === 'radial') && p.colorInterpolation) || p.kind === 'mesh' || (p.kind === 'image' && p.transform),
+        (p) => p.kind === 'angular' || p.kind === 'diamond' || ((p.kind === 'linear' || p.kind === 'radial') && p.colorInterpolation && p.colorInterpolation !== 'rgb') || p.kind === 'mesh' || (p.kind === 'image' && p.transform),
       )
     )
       issues.add('扩展渐变或图片裁切')
-    if (n.blend === 'pass-through' && (n.opacity < 1 || maskChild(doc, n)))
+    const mask = maskChild(doc, n)
+    if (n.blend === 'pass-through' && (n.opacity < 1 || mask && !orderedSketchMask(mask)))
       issues.add('带透明度或蒙版的穿透组')
   }
+  if (hasFade && dependentBlend) issues.add('蒙版混合效果')
   return [...issues]
 }
 /** Explicit visual exchange mode. SVG embeds a tagged PNG when its vector
@@ -827,15 +833,20 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
   ) => {
     const { authored, repeatedVisual } = await ensurePrepared()
     const originalTarget = target
+    const output = authored.colorManagement?.compositingSpace === 'display-p3'
+      ? {space:'display-p3',toneMap:'none'} as const : undefined
     if (requiresSpatialRaster(authored, target.kind === 'selection' ? target.nodeIds : [])) {
-      const bitmap = (await runRasterBatch(pageId, [1], originalTarget, undefined, 'pdf'))[0]
+      const bitmap = (await runRasterBatch(pageId, [1], originalTarget, output, 'pdf'))[0]
       return { ...bitmap, scale: 1, vector: true, fallback: true }
     }
     let doc: DesignDocument
     ;({ doc, target } = repeatExport(kernelSpatialDocument(authored), target))
     doc = cachedProjectSlice(doc, pageId, target)
-    if (pdfVectorIssues(doc, pageId, target).length) {
-      const bitmap = (await runRasterBatch(pageId, [1], originalTarget, undefined, 'pdf'))[0]
+    const issues = pdfVectorIssues(doc, pageId, target)
+    if (issues.includes('线性光广色域/HDR 合成'))
+      throw new Error('矢量 PDF 无法保留广色域或 HDR 的蒙版合成，请选择输出编码并导出 PNG 或位图 PDF')
+    if (issues.length) {
+      const bitmap = (await runRasterBatch(pageId, [1], originalTarget, output, 'pdf'))[0]
       return { ...bitmap, scale: 1, vector: true, fallback: true }
     }
     const viewport = targetBoundsWithCache(doc, pageId, target, sessionScenes)
@@ -851,13 +862,14 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     // are isolated from unselected siblings and ancestor effects exactly like
     // the native selection PNG/SVG export.
     const selected = target.kind === 'selection' ? new Set(target.nodeIds) : undefined
-    const roots = scene(doc, pageId).filter((entry) =>
-      selected
-        ? selected.has(entry.id) && !entry.ancestors.some((id) => selected.has(id))
-        : entry.ancestors.length === 0,
-    )
-    if (selected && !roots.length) throw new Error('请选择当前页面的可见图层')
     const page = doc.pages.find((p) => p.id === pageId)!
+    const roots = selected
+      ? scene(doc, pageId).filter(e => selected.has(e.id) && !e.ancestors.some(id => selected.has(id)))
+      // Hidden ordered masks are still geometric/alpha coverage. Retain
+      // them in order when shifting the whole page to the PDF origin.
+      : page.children.filter(id => doc.nodes[id].visible || orderedSketchMask(doc.nodes[id]))
+        .map(id => ({id, matrix:doc.nodes[id].transform}))
+    if (selected && !roots.length) throw new Error('请选择当前页面的可见图层')
     const shifted: DesignDocument = {
       ...doc,
       pages: [{ ...page, children: roots.map((entry) => entry.id) }],
@@ -889,7 +901,11 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
   ) => {
     if (!['png', 'svg', 'jpeg', 'webp', 'pdf', 'pdf-vector', 'tiff', 'heic'].includes(format))
       throw new Error(`不支持的导出格式 ${String(format)}`)
-    if (format === 'pdf-vector') return runPdfVector(pageId, target)
+    if (format === 'pdf-vector') {
+      if (inputDoc.colorManagement?.compositingSpace === 'display-p3' && colorOutput && colorOutput.space !== 'display-p3')
+        throw new Error('矢量 PDF 保留文档的 Display P3 配置，请选择 Display P3 或导出位图 PDF')
+      return runPdfVector(pageId, target)
+    }
     if (format !== 'svg')
       return (await runRasterBatch(pageId, [scale], target, colorOutput, format))[0]
     const { authored } = await ensurePrepared()

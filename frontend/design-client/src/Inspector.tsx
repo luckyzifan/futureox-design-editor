@@ -5,7 +5,7 @@ import { RepeatPanel } from './RepeatPanel'
 import {BoardPanel} from './BoardPanel'
 import { AlignmentControls, FlipControls } from './AlignmentControls'
 import { canChangeSketchContainer } from './sketch-sections'
-import { Settings as DocumentSettings, Maximize, LockKeyhole, UnlockKeyhole } from 'lucide-react'
+import { Settings as DocumentSettings, Frame as FrameGlyph, Maximize, LockKeyhole, UnlockKeyhole } from 'lucide-react'
 import { SketchLayerStyle } from './SketchLayerStyle'
 import { SketchStyleSections } from './SketchStyleSections'
 import { BlurEffectPanel } from './BlurEffectPanel'
@@ -760,9 +760,10 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const presetGate = frameSizePresetGate(s.doc, s.page, ids, parents)
   const showFramePreset = presetGate === 'ready' || presetGate === 'locked' || presetGate === 'instance'
   const framePresetButton = showFramePreset ? <button type="button" className="frame-size-preset"
+    title={uiMode === 'sketch' ? tr('选择模板') : undefined}
     disabled={presetGate !== 'ready' || s.busy || editor.interactionActive}
     onClick={() => { if (commitPendingEdits(editor) && frameSizePresetGate(editor.state.doc, editor.state.page, editor.state.selection, editor.parentMap()) === 'ready') setPresetFrameId(n.id) }}>
-    {tr(uiMode === 'sketch' ? '选择模板' : '画框尺寸预设')}
+    {uiMode === 'sketch' ? <><FrameGlyph size={15} aria-hidden/><span className="sr-only">{tr('选择模板')}</span></> : tr('画框尺寸预设')}
   </button> : null
   const units = propertyUnits(s.doc, n.id, parents)
   const blurReadout = liveBlur && editor.interactionActive
@@ -906,7 +907,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     </div>
     {uiMode === 'figma' && primitiveShape && <div className="geometry-primitive-fields" role="group"
       aria-label={locale === 'en' ? 'Shape' : '形状'}>{primitiveCount}{primitiveRatio}{primitiveCorner}</div>}
-    {container(n) && <label className="check-row geometry-clip">
+    {container(n) && !(uiMode === 'sketch' && (n.layout?.mode === 'horizontal' || n.layout?.mode === 'vertical')) &&
+      <label className="check-row geometry-clip">
       <input type="checkbox" checked={n.clip} onChange={event => update(node => { node.clip = event.target.checked })} />
       {tr("裁剪超出内容")}
     </label>}

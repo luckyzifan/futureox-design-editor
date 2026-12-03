@@ -16,7 +16,9 @@ const client = createRequire(path.join(desktop, '../design-client/package.json')
 const { _electron, expect: assertions } = client('@playwright/test')
 const expect = assertions.configure({timeout:10000})
 
-export async function withGhentWindow(run) {
+export async function withGhentWindow(run, {
+  fixture=ghentUIFixture, id=layerId, filename='Atelier.sketch', readyLayer=10, bounds=[645,496],
+} = {}) {
   const scratch = await createTestScratch('ghent-ui-')
   const shots = process.env.SKETCH_SCREENSHOT_DIR
   let app, page
@@ -24,8 +26,8 @@ export async function withGhentWindow(run) {
     if (shots && page) await page.screenshot({ path:path.join(shots, name + '.png'), scale:'css' })
   }
   try {
-    const file = path.join(scratch.root, 'Atelier.sketch')
-    const source = await ghentUIFixture()
+    const file = path.join(scratch.root, filename)
+    const source = await fixture()
     await writeFile(file, source)
     const profile = path.join(scratch.root, 'profile')
     await mkdir(profile)
@@ -46,7 +48,7 @@ export async function withGhentWindow(run) {
     const canvas = page.getByTestId('canvas')
     const inspector = page.locator('[data-workspace-host=sketch-inspector] .properties-content')
     const tree = page.getByRole('tree')
-    const row = i => tree.locator('[data-layer-id="'+layerId(i)+'"]')
+    const row = i => tree.locator('[data-layer-id="'+id(i)+'"]')
     const sel = i => expect(row(i)).toHaveAttribute('aria-selected','true')
     const press = async key => { await canvas.focus(); await page.keyboard.press(key) }
     async function native(label) {
@@ -76,7 +78,7 @@ export async function withGhentWindow(run) {
       return (x,y) => [rect.x+Number(visible.cameraX)+x*Number(visible.cameraZoom),
         rect.y+Number(visible.cameraY)+y*Number(visible.cameraZoom)]
     }
-    await expect(row(10)).toBeVisible({timeout:90000})
+    await expect(row(readyLayer)).toBeVisible({timeout:90000})
     await expect(page.locator('.document-transition')).toHaveCount(0,{timeout:90000})
     await camera()
     const notice = page.locator('.import-notice button')
@@ -85,8 +87,8 @@ export async function withGhentWindow(run) {
     const fitZoom = (await canvas.boundingBox()).width
     assert.equal(fitZoom, 786)
     await expect.poll(async () => Number(await canvas.locator('.kernel-presentation').getAttribute('data-camera-zoom')))
-      .toBeCloseTo(Math.min(fitZoom/(645+50),(660-52)/(496+50)),3)
-    await run({client, scratch, expect, app, page, canvas, inspector, tree, row, sel, camera, native, press, shot})
+      .toBeCloseTo(Math.min(fitZoom/(bounds[0]+50),(660-52)/(bounds[1]+50)),3)
+    await run({client, file, scratch, expect, app, page, canvas, inspector, tree, row, sel, camera, native, press, shot})
     assert.deepEqual(await readFile(file), Buffer.from(source))
     assert.deepEqual(errors, [])
   } catch (error) {

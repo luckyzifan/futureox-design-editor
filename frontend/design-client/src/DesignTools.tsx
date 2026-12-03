@@ -26,6 +26,7 @@ import { PrototypeFlowsPanel } from './PrototypeFlowsPanel'
 import { addPrototypeFlow, outerPrototypeFrame, prototypeFlowsOnPage } from './prototype-flows'
 import { jumpToNode } from './canvas-navigation'
 import { ImportOwner, importStep } from './import-ownership'
+import { SketchLibraryReplacement } from './SketchLibraryReplacement'
 
 export type DesignToolsTab = 'variables' | 'styles' | 'libraries' | 'prototype'
 export function DesignTools({ editor, onClose, initialTab = 'variables', embedded = false, allowPrototype = true }: { editor: Editor; onClose: () => void; initialTab?: DesignToolsTab; embedded?: boolean; allowPrototype?: boolean }) {
@@ -257,6 +258,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                   <button type="button" className="dialog-btn" onClick={() => { imports.invalidate(); file.current?.click() }}>
                     {tr('导入 / 更新组件库')}
                   </button>
+                  <SketchLibraryReplacement editor={editor}/>
                 </div>
               </div>
               <input
@@ -275,7 +277,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                     let warnings: string[] = []
                     const p = f.name.toLowerCase().endsWith('.sketch')
                       ? await importStep(request, async () => {
-                          const imported = await importFileInWorker(f, '', 'sketch-library', request.signal)
+                          const imported = await importFileInWorker(f, f.name.replace(/\.sketch$/i,''), 'sketch-library', request.signal)
                           warnings = imported.warnings
                           return prepareSketchLibrary(imported.document, target)
                         })

@@ -947,6 +947,14 @@ pub fn display_snapshot(session: &Session, page_id: &str) -> Result<DisplaySnaps
         .chars()
         .take(200)
         .collect();
+    let mut round_receipts = serde_json::Map::new();
+    for (id, node) in p.nodes.iter_mut() {
+        if node.bindings.remove(crate::sketch_round::RECEIPT).is_some() {
+            round_receipts.insert(id.clone(), serde_json::json!({
+                "bindings": { (crate::sketch_round::RECEIPT): "true" }
+            }));
+        }
+    }
     let mut document = DisplayDocument {
         fd_compatibility: None,
         schema_version: if p.nodes.values().any(|n| {
@@ -980,7 +988,10 @@ pub fn display_snapshot(session: &Session, page_id: &str) -> Result<DisplaySnaps
         } else {
             crate::fidelity::RasterProfile::Analytic
         }),
-        design_system: None,
+        design_system: (!round_receipts.is_empty()).then(|| crate::design_system::DesignSystem {
+            sketch_containers: BTreeMap::from([("nodeMetadata".into(), round_receipts.into())]),
+            ..Default::default()
+        }),
         prototype: None,
         animations: vec![],
         reviews: vec![],

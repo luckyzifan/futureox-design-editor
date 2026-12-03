@@ -122,3 +122,79 @@
 .prototype-native .prototype-player [data-sketch-hints=true] [data-testid="prototype-scroll"] .prototype-hotspot:not(:disabled) {
   opacity: .35;
 }
+.sketch-prototype-popup > header strong { margin-right: auto; }
+.sketch-prototype-popup > header button:first-child { margin-right: 0; }
+.sketch-prototype-popup .sketch-overlay-button {
+  width: 100%; display: flex; align-items: center; gap: 7px; padding: 0 7px;
+  height: 28px; border: 0; border-radius: 7px; background: var(--workspace-field);
+  color: inherit; font: inherit;
+}
+.sketch-overlay-button > svg:last-child { margin-left: auto; }
+.sketch-prototype-popup .sketch-overlay-options { margin-top: 7px; gap: 10px; }
+.sketch-overlay-inclusion, .overlay-switch { display: flex; align-items: center; gap: 10px; }
+.sketch-overlay-inclusion > span { margin-left: auto; color: var(--workspace-muted); }
+.sketch-prototype-popup input[type=checkbox] {
+  position: relative; margin: 0; width: 17px; min-width: 17px; height: 11px;
+  border: 0; border-radius: 10px; appearance: none; background: #bdbdc1;
+}
+.sketch-prototype-popup input[type=checkbox]:checked { background: var(--workspace-accent); }
+.sketch-prototype-popup input[type=checkbox]::after {
+  content: ''; position: absolute; top: 2px; left: 2px; width: 7px; height: 7px;
+  border-radius: 50%; background: white;
+}
+.sketch-prototype-popup input[type=checkbox]:checked::after { left: 8px; }
+.sketch-prototype-popup .sketch-overlay-options > label,
+.sketch-overlay-row {
+  display: grid; grid-template-columns: 68px minmax(0, 1fr); gap: 7px; align-items: center;
+}
+.sketch-overlay-row:has(.sketch-overlay-origin) { align-items: start; }
+.sketch-prototype-popup .sketch-overlay-options h3 { margin: 5px 0; }
+.sketch-overlay-options .sketch-scroll-directions { overflow: visible; }
+.sketch-overlay-options .sketch-scroll-directions [aria-checked=true] { box-shadow: 0 2px 6px #0002; }
+.sketch-overlay-origin {
+  height: 90px; position: relative; border-radius: 6px; display: grid;
+  grid-template: repeat(3, 1fr) / repeat(3, 1fr);
+  background: color-mix(in srgb, var(--workspace-field) 60%, transparent);
+}
+.sketch-overlay-origin[data-layer=true] {
+  grid-template: 1fr 11px 10px 11px 1fr / 1fr 11px 10px 11px 1fr;
+}
+.sketch-overlay-origin > button {
+  position: relative; padding: 0; border: 0; min-width: 0; min-height: 0; background: transparent;
+}
+.sketch-overlay-origin > button:hover:not(:disabled) { background: #6869e915; }
+.sketch-overlay-origin[data-layer=false] button::before {
+  content: ''; position: absolute; left: 50%; top: 50%; width: 2px; height: 2px;
+  border-radius: 2px; background: #999; transform: translate(-50%, -50%);
+}
+.sketch-overlay-origin[data-layer=false] button:nth-of-type(3n+1)::before { left: 4px; }
+.sketch-overlay-origin[data-layer=false] button:nth-of-type(3n)::before { left: calc(100% - 4px); }
+.sketch-overlay-origin[data-layer=false] button:nth-of-type(-n+3)::before { top: 4px; }
+.sketch-overlay-origin[data-layer=false] button:nth-of-type(n+7)::before { top: calc(100% - 4px); }
+.sketch-overlay-origin .origin-layer, .sketch-overlay-origin .origin-card, .sketch-overlay-origin .origin-cross {
+  position: absolute; pointer-events: none;
+}
+.sketch-overlay-origin .origin-layer {
+  z-index: 1; width: 15px; height: 15px; left: 50%; top: 50%; transform: translate(-50%, -50%); border: 1px solid #0003;
+}
+.sketch-overlay-origin .origin-card {
+  width: 25px; height: 25px; background: white; box-shadow: 0 1px 3px #0002; border-radius: 5px;
+}
+.sketch-overlay-origin .origin-cross { z-index: 2; transform: translate(-50%, -50%); color: var(--workspace-accent); }
+.sketch-overlay-options .overlay-pair { display: flex; gap: 10px; }
+.sketch-overlay-options .overlay-pair > div { position: relative; min-width: 0; flex: 1; }
+.sketch-overlay-options .overlay-pair svg {
+  position: absolute; left: 6px; top: 7px; color: var(--workspace-muted); pointer-events: none;
+}
+.sketch-overlay-options .overlay-pair input { text-align: right; padding-left: 18px; }
+.sketch-overlay-options .overlay-switch input[type=color] {
+  width: 19px; height: 19px; border-radius: 50%; padding: 0; overflow: hidden;
+}
+.sketch-overlay-options input[type=color]::-webkit-color-swatch-wrapper { padding: 0; }
+.sketch-overlay-options input[type=color]::-webkit-color-swatch { border: 0; border-radius: 50%; }
+.sketch-canvas-overlay {
+  position: absolute; cursor: grab; opacity: .65; pointer-events: auto;
+  outline: 1px dashed #0d99ff; touch-action: none;
+}
+.sketch-canvas-overlay:active { cursor: grabbing; }
+.sketch-canvas-overlay > img { display: block; pointer-events: none; }

@@ -1,9 +1,9 @@
-import { sketchOverlay } from './sketch-overlay'
+import { sketchFlowOverlay, sketchOverlay } from './sketch-overlay'
 import { isSketchVisibility, sketchVisibility } from './sketch-visibility'
 import { resolveSketchAutoLinks } from './sketch-auto-link'
 import { animation_plan_json } from './generated/design-kernel/design_kernel'
 import { resolvePrototypeMotion } from './prototype-motion'
-import type { ComponentInstance, DesignDocument, DesignNode } from './model'
+import type { Bounds, ComponentInstance, DesignDocument, DesignNode } from './model'
 import { variableValue } from './design-system'
 import { evaluate, tick, validateLogicActions, type Expr } from './prototype-logic'
 import { defaultPrototypeStart, invalidatedFlowStarts, type PrototypeFlow } from './prototype-flows'
@@ -251,7 +251,9 @@ export type PrototypePendingLink = {
   openInNewTab: boolean
   serial: number
 }
+export type SketchOverlayMotion = { style: PrototypeTransitionStyle; duration: number; easing?: PrototypeEasing; serial: number }
 export type PrototypeState = {
+  sketch?: true
   /** Self-visibility must preserve a hit region in the Sketch player. */
   sketchSelfVisibility?: Record<string, boolean>
   /** Preview-session circuit breaker for timer/navigation cycles. Restart preview to reset. */
@@ -282,7 +284,8 @@ export type PrototypeState = {
   maintainedInteractions?: Record<string, { trigger: PrototypeTrigger; endActions: PrototypeAction[] }[]>
   /** Controlled external URL awaiting explicit user confirmation in PrototypePlayer. */
   pendingLink?: PrototypePendingLink
-  overlayPositions?: (OverlayPosition | undefined)[]
+  overlayPositions?: ((OverlayPosition & { sketchSource?: string; sketchAnchor?: Bounds; motion?: SketchOverlayMotion
+    sketchHold?: 'while-hovering' | 'while-pressing'; toggle?: boolean }) | undefined)[]
   navigation?: { serial: number; preserveScroll: boolean }
   scrollTarget?: string
   scrollRequest?: number
@@ -774,6 +777,13 @@ export function endPrototypeMaintainedTrigger(
   id: string,
   trigger: 'while-hovering' | 'while-pressing',
 ): PrototypeState {
+  // The same hover/press trigger navigates permanently to a screen, but
+  // presents a Sketch overlay only for the lifetime of that gesture.
+  if (state.sketch) {
+    const slot = state.overlayPositions?.findIndex(p => p?.sketchSource === id && p.sketchHold === trigger) ?? -1
+    if (slot >= 0) state = { ...state, overlays: state.overlays.filter((_, i) => i !== slot),
+      overlayPositions: state.overlayPositions!.filter((_, i) => i !== slot) }
+  }
   const recorded = state.maintainedInteractions?.[id]?.filter(entry => entry.trigger === trigger)
   const fallback = !recorded?.length
     ? effectivePrototypeInteractions(prototypeDocument(doc, state), id)
@@ -799,6 +809,7 @@ export function initialPrototype(doc: DesignDocument, preferred?: string, pageId
   const current = defaultPrototypeStart(doc, preferred, pageId)
   if (!current || !doc.nodes[current]) throw new Error('请先创建画板并设置原型起点')
   const state: PrototypeState = { current, history: [], overlays: [], values: {}, transitionMs: 0 }
+  if (sketch) state.sketch = true
   if (sketch && doc.prototype) {
     for (const node of Object.values(doc.nodes)) {
       const id = node.id
@@ -904,6 +915,29 @@ export function prototypeEvent(
         throw new Error('原型目标已删除')
       if (a.kind === 'media' && a.target && !doc.nodes[a.target])
         throw new Error('原型目标已删除')
+      const openSketchOverlay = () => {
+        const options = next.sketch ? sketchFlowOverlay(doc, doc.nodes[id]) : undefined
+        const toggle = trigger === 'click' && options?.toggle === true
+        const hold = trigger === 'hover' ? 'while-hovering' : trigger === 'mouse-down' ? 'while-pressing' : undefined
+        const index = next.overlays.findIndex((target, i) =>
+          target === a.target && next.overlayPositions?.[i]?.sketchSource === id)
+        if (index !== -1 && toggle) {
+          next.overlays.splice(index, 1); next.overlayPositions!.splice(index, 1)
+          return
+        }
+        if (index !== -1 && hold) return
+        if (options?.closeExisting === true) {
+          next.overlays = []; next.overlayPositions = []
+        }
+        if (next.overlays.length >= 16) throw new Error('弹层超过 16 层')
+        next.overlays.push(a.target!)
+        ;(next.overlayPositions ??= []).push({ origin: 'center', padding: 0, background: false,
+          ...(next.sketch && { sketchSource: id, sketchHold: hold, toggle, motion: {
+            style: a.transitionStyle ?? 'dissolve', duration: next.transitionMs,
+            easing: next.transitionEasing, serial: next.eventCount ?? 0,
+          } }),
+        })
+      }
       switch (a.kind) {
         case 'media':
           applyPrototypeMediaCommand(doc, next, id, a)
@@ -930,9 +964,7 @@ export function prototypeEvent(
           // Opening a Sketch overlay is a property of the destination. A
           // manually chosen preview frame (only) still opens as a screen.
           if (!only && sketchOverlay(doc, doc.nodes[a.target!])) {
-            if (next.overlays.length >= 16) throw new Error('弹层超过 16 层')
-            next.overlays.push(a.target!)
-            ;(next.overlayPositions ??= []).push({ origin: 'center', padding: 0, background: false })
+            openSketchOverlay()
             break
           }
           if (next.history.length >= 256) throw new Error('Prototype navigation history budget exceeded')
@@ -954,6 +986,11 @@ export function prototypeEvent(
           next.overlayPositions = []
           break
         case 'overlay':
+          if (next.sketch && !a.overlayPosition &&
+              (sketchOverlay(doc, doc.nodes[a.target!]) || sketchFlowOverlay(doc, doc.nodes[id])?.settings)) {
+            openSketchOverlay()
+            break
+          }
           if (next.overlays.length >= 16) throw new Error('弹层超过 16 层')
           if (a.transitionResetInteractiveComponents === true) resetFrameInteractiveStates(doc, next, [a.target!])
           next.overlays.push(a.target!)

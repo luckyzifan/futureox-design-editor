@@ -150,6 +150,10 @@ fn ghent_pixel_comparison() {
 }
 
 fn native(name: &str, bytes: &[u8], scale: u32) -> image::RgbaImage {
+    native_region(name, bytes, scale, 192, 64)
+}
+
+fn native_region(name: &str, bytes: &[u8], scale: u32, width: u32, height: u32) -> image::RgbaImage {
     let tool = env::var_os("SKETCHTOOL").unwrap();
     let dir = PathBuf::from(env::var_os("FUTUREOX_TEST_RUN_DIR").unwrap());
     let output = dir.join(format!("{name}-{scale}"));
@@ -160,7 +164,8 @@ fn native(name: &str, bytes: &[u8], scale: u32) -> image::RgbaImage {
         .args(["export", "pages"])
         .arg(&file)
         .arg(format!("--output={}", output.display()))
-        .args(["--bounds=0,0,192,64", "--formats=png"])
+        .arg(format!("--bounds=0,0,{width},{height}"))
+        .arg("--formats=png")
         .arg(format!("--scales={scale}"))
         .output()
         .unwrap();
@@ -206,7 +211,9 @@ fn native_fade_survives_an_unrelated_opacity_edit() {
     let report = interop::import_sketch_report(&fade_panel()).unwrap();
     assert!(!report.warnings.iter().any(|w| w.contains("Sketch Fade")));
     let mut doc = report.document;
+    let before = render(&doc, 1);
     doc.nodes.get_mut(&id(10)).unwrap().opacity = 0.75;
+    assert_eq!(render(&doc, 1), before);
     let files = interop::read_zip_public(&interop::export_sketch(&doc).unwrap()).unwrap();
     let page: Value = serde_json::from_slice(&files[&format!("pages/{}.json", id(2))]).unwrap();
     for i in 0..3 {
@@ -645,6 +652,8 @@ fn alpha_mask_fade() -> Vec<u8> {
     let mut mask = page["layers"][0].clone();
     mask["hasClippingMask"] = json!(true);
     mask["clippingMaskMode"] = json!(1);
+    // Native progressive opacity replaces even an inactive zero opacity.
+    mask["style"]["contextSettings"]["opacity"] = json!(0.);
     let mut ink = page["layers"][2].clone();
     ink["frame"] = json!({"_class":"rect","x":12,"y":12,"width":40,"height":40});
     ink["style"]["fills"][0]["color"] =
@@ -761,12 +770,11 @@ fn shape_mask_fades_one_completed_interval_but_not_independent_sibling_exports()
         "pageId": id(2), "width": 192, "height": 64, "view":{"x":0,"y":0,"zoom":1}
     }))
     .unwrap();
-    assert!(
-        engine
-            .export_pdf_vector(&vector_options)
-            .unwrap_err()
-            .contains("raster PDF")
-    );
+    let bytes = engine.export_pdf_vector(&vector_options).unwrap();
+    let pdf = String::from_utf8_lossy(&bytes);
+    assert_eq!(pdf.matches("/SMask << /S /Alpha").count(), 3);
+    assert_eq!(pdf.matches("/SMask << /S /Luminosity").count(), 2);
+    assert!(!pdf.contains("/Subtype /Image"));
     let alone = isolated_fade_layer(&mut engine, &[id(10)]);
     assert_eq!(&alone.get_pixel(32, 16).0[..3], &[255, 0, 0]);
     assert!(alone.get_pixel(32, 16)[3].abs_diff(125) <= 2);
@@ -854,4 +862,147 @@ fn native_shape_mask_and_fade_match_page_and_layer_exports() {
             assert_eq!(&p.0[..3], &q.0[..3]);
         }
     }
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+#[ignore = "Requires Quartz, SKETCHTOOL 2026.4.1 and scripts/run-test.mjs"]
+fn quartz_vector_mask_intervals_match_sketch_png_without_embedded_images() {
+    let dir = PathBuf::from(env::var_os("FUTUREOX_TEST_RUN_DIR").unwrap());
+    for (name, source) in [("shape", shape_mask_fade()), ("alpha", alpha_mask_fade())] {
+        let reference = native(name, &source, 1);
+        let doc = interop::import_sketch_report(&source).unwrap().document;
+        let bytes = futureox_design_kernel::pdf_export::encode_pdf_vector(
+            &doc, &id(2), 192., 64., None,
+        ).unwrap();
+        let pdf = String::from_utf8_lossy(&bytes);
+        assert!(!pdf.contains("/Subtype /Image"));
+        assert!(pdf.contains("/SMask << /S /Alpha"));
+        assert!(pdf.contains("/SMask << /S /Luminosity"));
+        let input = dir.join(format!("{name}.pdf"));
+        let output = dir.join(format!("quartz-{name}.png"));
+        fs::write(&input, bytes).unwrap();
+        let result = Command::new("/usr/bin/sips")
+            .args(["-s", "format", "png"])
+            .arg(input)
+            .arg("--out")
+            .arg(&output)
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        let actual = image::open(output).unwrap().into_rgba8();
+        assert_eq!(reference.dimensions(), actual.dimensions());
+        let difference = reference.pixels().zip(actual.pixels())
+            .map(|(a, b)| a[3].abs_diff(b[3])).max().unwrap();
+        eprintln!("Quartz vector PDF vs Sketch {name} mask max alpha {difference}");
+        assert!(difference <= 5);
+    }
+}
+
+#[test]
+fn pdf_opacity_groups_reject_dependent_blends_and_unrepresentable_color() {
+    use futureox_design_kernel::pdf_export::encode_pdf_vector;
+    let mut doc = interop::import_sketch_report(&shape_mask_fade()).unwrap().document;
+    doc.nodes.get_mut(&id(11)).unwrap().blend = "color-dodge".into();
+    assert!(encode_pdf_vector(&doc, &id(2), 192., 64., None).unwrap_err().contains("masking"));
+    doc.nodes.get_mut(&id(11)).unwrap().blend = "normal".into();
+    doc.color_management = Some(Default::default());
+    doc.nodes.get_mut(&id(11)).unwrap().fills[0].color = "color(display-p3 1.4 0 0)".into();
+    assert!(encode_pdf_vector(&doc, &id(2), 192., 64., None).unwrap_err().contains("color-managed"));
+}
+
+#[test]
+fn p3_mask_groups_keep_the_profile_and_reject_hdr_highlights() {
+    use futureox_design_kernel::{export::{display_p3_icc_profile, pdf_icc_based_object}, pdf_export::encode_pdf_vector};
+    let files = interop::read_zip_public(&shape_mask_fade()).unwrap();
+    let page: Value = serde_json::from_slice(&files[&format!("pages/{}.json", id(2))]).unwrap();
+    let source = archive_space(page["layers"].as_array().unwrap().clone(), 2);
+    let mut doc = interop::import_sketch_report(&source).unwrap().document;
+    let bytes = encode_pdf_vector(&doc, &id(2), 192., 64., None).unwrap();
+    let object = pdf_icc_based_object(&display_p3_icc_profile().unwrap()).unwrap();
+    assert_eq!(bytes.windows(object.len()).filter(|window| *window == object).count(), 1);
+    assert!(!String::from_utf8_lossy(&bytes).contains("/Subtype /Image"));
+    for channel in ["-0.01", "1.01"] {
+        doc.nodes.get_mut(&id(11)).unwrap().fills[0].color = format!("color(display-p3 0 {channel} 0)");
+        assert!(encode_pdf_vector(&doc, &id(2), 192., 64., None).unwrap_err().contains("HDR"));
+    }
+}
+
+#[test]
+fn classic_rgb_transparent_gradients_are_vector_color_and_alpha_shadings() {
+    use futureox_design_kernel::pdf_export::encode_pdf_vector;
+    for profile in [1, 2] {
+        let mut doc = interop::import_sketch_report(&multi_stop(profile)).unwrap().document;
+        // Other interpolation modes cannot be represented by a two-endpoint
+        // PDF function. They must fail explicitly, never approximate RGB.
+        assert!(encode_pdf_vector(&doc, &id(2), 192., 64., None).unwrap_err().contains("interpolation"));
+        for n in [11, 12] { doc.nodes.get_mut(&id(n)).unwrap().visible = false; }
+        let bytes = encode_pdf_vector(&doc, &id(2), 192., 64., None).unwrap();
+        let pdf = String::from_utf8_lossy(&bytes);
+        assert!(!pdf.contains("/Subtype /Image"));
+        assert!(pdf.contains("/ShadingType 2 /ColorSpace /DeviceGray"));
+        assert!(pdf.contains("/SMask << /S /Luminosity"));
+        assert!(pdf.contains("/C0 [1 0 0] /C1 [0 1 0]"));
+        assert!(pdf.contains("/C0 [0] /C1 [1]"));
+        assert!(pdf.contains("/C0 [1] /C1 [0.5]"));
+    }
+}
+
+#[test]
+#[ignore = "Requires SKETCHTOOL 2026.4.1 and scripts/run-test.mjs"]
+fn sketch_fade_blends_the_complete_mask_interval_in_document_space() {
+    let files = interop::read_zip_public(&shape_mask_fade()).unwrap();
+    let page: Value = serde_json::from_slice(&files[&format!("pages/{}.json", id(2))]).unwrap();
+    let modes = [1, 2, 4, 5, 7, 9, 10, 11, 12, 13, 14, 15];
+    let mut layers = Vec::new();
+    for (row, mode) in modes.into_iter().enumerate() {
+        // Unmasked layer, shape mask, alpha mask, blended lone sibling.
+        for role in 0..4 {
+            let mut panel = page["layers"][0].clone();
+            let base = (10 + row * 20 + role * 5) as u8;
+            panel["do_objectID"] = json!(id(base));
+            panel["frame"]["x"] = json!(64*role);
+            panel["frame"]["y"] = json!(64*row);
+            let children = panel["layers"].as_array_mut().unwrap();
+            let mut background = children[1].clone();
+            background["frame"] = json!({"_class":"rect","x":0,"y":0,"width":64,"height":64});
+            children.insert(0, background);
+            for (i, layer) in children.iter_mut().enumerate() {
+                layer["do_objectID"] = json!(id(base+1+i as u8));
+            }
+            for (i, [r,g,b,a]) in [[0.24,0.73,0.37,0.8],[0.78,0.34,0.61,0.73],[0.24,0.07,0.98,0.49]].into_iter().enumerate() {
+                children[i]["style"]["fills"][0]["color"] = json!({"_class":"color","red":r,"green":g,"blue":b,"alpha":a});
+            }
+            children[1]["hasClippingMask"] = json!(role!=0);
+            children[1]["clippingMaskMode"] = json!(u8::from(role==2));
+            children[1+usize::from(role==3)]["style"]["contextSettings"]["blendMode"] = json!(mode);
+            layers.push(panel);
+        }
+    }
+    let archive = archive(layers);
+    let expected = native_region("blend-masks", &archive, 1, 256, 768);
+    let doc = interop::import_sketch_report(&archive).unwrap().document;
+    let mut engine = Engine::new();
+    engine.load_document(&serde_json::to_string(&doc).unwrap()).unwrap();
+    let options = serde_json::from_value(json!({"pageId":id(2),"scale":1,
+        "bounds":{"x":0,"y":0,"width":256,"height":768}})).unwrap();
+    let actual = image::load_from_memory(&engine.render_region_png(&options).unwrap()).unwrap().into_rgba8();
+    assert_eq!(actual.dimensions(),expected.dimensions());
+    let mut worst = [0u8;4];
+    for (x,y,p) in expected.enumerate_pixels() {
+        let q = actual.get_pixel(x,y);
+        let max = &mut worst[x as usize / 64];
+        *max = (*max).max(p[3].abs_diff(q[3]));
+        for c in 0..3 {
+            let premul = |p:&image::Rgba<u8>| ((u32::from(p[c]) * u32::from(p[3]) + 127) / 255) as u8;
+            *max = (*max).max(premul(p).abs_diff(premul(q)));
+        }
+    }
+    eprintln!("12 Sketch blends vs CPU by role {worst:?}");
+    assert!(worst.iter().all(|d| *d <= 4));
+    let bytes = futureox_design_kernel::pdf_export::encode_pdf_vector(&doc,&id(2),256.,768.,None).unwrap();
+    let pdf = String::from_utf8_lossy(&bytes);
+    assert_eq!(pdf.matches("/BM /Multiply /SMask").count(),4);
+    assert_eq!(pdf.matches("/BM /Difference /SMask").count(),4);
+    assert!(!pdf.contains("/Subtype /Image"));
 }

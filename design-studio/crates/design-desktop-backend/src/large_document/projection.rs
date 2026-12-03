@@ -156,6 +156,20 @@ pub(super) fn sketch_save_metadata(path: &Path, bytes: u64) -> Value {
         _ => Value::Null,
     }
 }
+// Nested replacements may be the only reference to a real local master.
+// Include them in the same bounded closure as the default symbol. Otherwise
+// a cold-but-present replacement can be mistaken for a stale historical ID.
+fn instance_symbols(layer:&Value,symbols:&mut HashSet<String>) {
+    if let Some(id)=layer["symbolID"].as_str(){symbols.insert(id.to_owned());}
+    if let Some(values)=layer["overrideValues"].as_array() {
+        for value in values {
+            if value["overrideName"].as_str().is_some_and(|key|key.ends_with("_symbolID"))
+                && let Some(id)=value["value"].as_str().filter(|id|!id.is_empty()){
+                symbols.insert(id.to_owned());
+            }
+        }
+    }
+}
 #[derive(Default, Debug, PartialEq)]
 struct RootFacts {
     symbols: HashSet<String>,
@@ -177,7 +191,7 @@ impl RootFacts {
                 Value::Object(map) => {
                     let class = map.get("_class").and_then(Value::as_str);
                     if class == Some("symbolInstance") {
-                        if let Some(id) = map.get("symbolID").and_then(Value::as_str) { result.symbols.insert(id.into()); }
+                        instance_symbols(value,&mut result.symbols);
                     }
                     if let Some(reference) = map.get("_ref").and_then(Value::as_str).filter(|r| r.starts_with("images/")) {
                         result.images.insert(reference.into());
@@ -214,7 +228,7 @@ fn legacy_refs(value: &Value, symbols: &mut HashSet<String>, images: &mut HashSe
     match value {
         Value::Object(map) => {
             if map.get("_class").and_then(Value::as_str) == Some("symbolInstance") {
-                if let Some(id) = map.get("symbolID").and_then(Value::as_str) { symbols.insert(id.into()); }
+                instance_symbols(value,symbols);
             }
             if let Some(reference) = map.get("_ref").and_then(Value::as_str).filter(|r| r.starts_with("images/")) {
                 images.insert(reference.into());

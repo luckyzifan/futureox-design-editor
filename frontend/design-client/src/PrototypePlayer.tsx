@@ -9,16 +9,18 @@ import {
   prototypeFixedViews,
   prototypeFrameView,
   type Interaction,
-  type PrototypeMediaRuntime,
+  type PrototypeMediaRuntime, type SketchOverlayMotion,
 } from './prototype'
 import { Flag, ChevronLeft, CircleArrowRight, Ellipsis, RotateCcw, X } from 'lucide-react'
 import { nestedPrototypeView, nestedPrototypeScroll, nestedPrototypeClip } from './prototype-nested-scroll'
-import { sketchOverlay } from './sketch-overlay'
+import { layoutSketchOverlay, overlayAlignment, sketchBackdrop, sketchFlowOverlay, sketchOverlay } from './sketch-overlay'
+import { isSketchFrameFillIncludedInExport } from './export-metadata'
+import { TransparentOverlay } from './TransparentOverlay'
 import { sketchViewport } from './sketch-prototype-viewport'
 import { sketchFrameTargets } from './sketch-prototype-actions'
 import { animation_plan_sample_json } from './generated/design-kernel/design_kernel'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type DOMAttributes, type PointerEvent } from 'react'
-import { uid, type DesignDocument, type DesignNode } from './model'
+import { uid, type Bounds, type DesignDocument, type DesignNode } from './model'
 import { KernelSurface } from './kernel/Surface'
 import { KernelClient } from './kernel/client'
 import { desktopBridge } from './desktop'
@@ -260,7 +262,15 @@ export function PrototypePlayer({
     const layer = layers.find(e => e.id === id)
     return layer ? [{ id, index, pageId, layers, box: layer.bounds }] : []
   })
-  const blocked = visibleOverlays.some(({ id }) => sketchOverlay(doc, doc.nodes[id])?.interaction !== 2)
+  const blockers = visibleOverlays.filter(({ id }) => sketchOverlay(doc, doc.nodes[id])?.interaction !== 2)
+  const blocked = blockers.length > 0
+  const blockedOwner = (id: string, index = -1) => blockers.some(layer => {
+    if (layer.index <= index) return false
+    const position = state.overlayPositions?.[layer.index]
+    // Leave only the opening layer active for toggle, pointer leave or
+    // release. A modal backdrop still disables unrelated links below it.
+    return position?.sketchSource !== id || !(position.toggle || position.sketchHold)
+  })
   const descendants = new Set<string>()
   const visit = (id: string) => {
     descendants.add(id)
@@ -367,6 +377,12 @@ export function PrototypePlayer({
       const next = reduce(state)
       if (next === state) return
       previousScroll.current = { left: scroll.current?.scrollLeft ?? 0, top: scroll.current?.scrollTop ?? 0 }
+      // Remember the rendered anchor when the opening link belongs to
+      // an overlay which the same interaction removes.
+      if (sketch) for (const position of next.overlayPositions ?? []) {
+        if (position?.sketchSource && !position.sketchAnchor)
+          position.sketchAnchor = overlayAnchor(position.sketchSource)
+      }
       setState(next)
       setError('')
     } catch (e) {
@@ -432,9 +448,12 @@ export function PrototypePlayer({
     return () => cancelAnimationFrame(frame)
   }, [watchesGamepad])
   const hotspotEvents = (id: string) => ({
-    onPointerEnter: () => runPointer({ type: 'enter', id }),
+    onPointerEnter: (event: PointerEvent<HTMLButtonElement>) => {
+      if (!event.currentTarget.disabled) runPointer({ type: 'enter', id })
+    },
     onPointerLeave: () => runPointer({ type: 'leave', id }),
     onPointerDown: (event: PointerEvent<HTMLButtonElement>) => {
+      if (event.currentTarget.disabled) return
       event.currentTarget.setPointerCapture?.(event.pointerId)
       runPointer({ type: 'down', id, x: event.clientX, y: event.clientY })
     },
@@ -493,6 +512,28 @@ export function PrototypePlayer({
     [doc, current, scrollX, scrollY, scrolls, sketch],
   )
   const fixedIds = useMemo(() => new Set(fixedViews?.ids ?? []), [fixedViews])
+  // Layout in design units. A trigger may live in the scrolling content, a
+  // pinned subtree, or a previously positioned overlay on another page.
+  const placed: { layer: typeof visibleOverlays[number]; x: number; y: number }[] = []
+  const overlayAnchor = (id: string): Bounds | undefined => {
+    for (let i = placed.length - 1; i >= 0; i--) {
+      const { layer, x, y } = placed[i]
+      const hit = layer.layers.find(item => item.id === id && (item.id === layer.id || item.ancestors.includes(layer.id)))
+      if (hit) return { ...hit.bounds, x: x + hit.bounds.x - layer.box.x, y: y + hit.bounds.y - layer.box.y }
+    }
+    const bounds = descendants.has(id) && entries.find(e => e.id === id)?.bounds
+    if (bounds) return { ...bounds,
+      x: bounds.x - frame.x - (fixedIds.has(id) ? 0 : scrollPosition.left / zoom),
+      y: bounds.y - frame.y - (fixedIds.has(id) ? 0 : scrollPosition.top / zoom) }
+  }
+  if (sketch) for (const layer of visibleOverlays) {
+    const position = state.overlayPositions?.[layer.index]
+    if (!position?.sketchSource) continue
+    const anchor = overlayAnchor(position.sketchSource) ?? position.sketchAnchor
+    const override = sketchFlowOverlay(doc, doc.nodes[position.sketchSource])
+    const align = overlayAlignment(override?.settings ?? sketchOverlay(doc, doc.nodes[layer.id])?.settings)
+    placed.push({ layer, ...layoutSketchOverlay(align, { width: width / zoom, height: height / zoom }, layer.box, anchor) })
+  }
   const renderedDoc = fixedViews?.main ?? visibleDoc
   useEffect(() => () => {
     if (videoAsset) URL.revokeObjectURL(videoAsset.url)
@@ -683,6 +724,15 @@ export function PrototypePlayer({
         )}
         <div data-sketch-hints={native && !hideHints && !!hint || undefined}
           style={{ position: 'relative', marginTop: hideToolbar ? 'auto' : undefined }}
+          onClickCapture={sketch ? event => {
+            const top = visibleOverlays.at(-1)
+            if (!top || sketchOverlay(doc, doc.nodes[top.id])?.interaction !== 1) return
+            const p = state.overlayPositions?.[top.index], hit = event.target as HTMLElement
+            if (!p?.toggle || hit.closest<HTMLElement>('[data-prototype-owner]')?.dataset.prototypeOwner === p.sketchSource ||
+                hit.closest<HTMLElement>('[data-prototype-overlay]')?.dataset.prototypeOverlay === top.id) return
+            event.stopPropagation()
+            dispatch(current, 'click', { trigger: 'click', actions: [{ kind: 'close-overlay' }] })
+          } : undefined}
           onClick={native ? event => {
             if (!hideHints && !(event.target as HTMLElement).closest('.prototype-hotspot')) setHint(n => n + 1)
           } : undefined}>
@@ -770,7 +820,7 @@ export function PrototypePlayer({
                         zIndex: 2,
                         clipPath: nestedEntries && nestedPrototypeClip(nested, nestedEntries, e, zoom),
                       }}
-                      disabled={blocked || (!!state.transitionFrom && progress < 1)}
+                      disabled={blockedOwner(e.id) || (!!state.transitionFrom && progress < 1)}
                       {...hotspotEvents(e.id)}
                     />
                   )
@@ -788,6 +838,7 @@ export function PrototypePlayer({
                 <button
                   type="button"
                   key={`fixed-${e.id}`}
+                  data-prototype-owner={e.id}
                   aria-label={doc.nodes[e.id].name || tr('交互区域')}
                   className="prototype-hotspot"
                   style={{
@@ -799,7 +850,7 @@ export function PrototypePlayer({
                     pointerEvents: 'auto',
                     zIndex: 2,
                   }}
-                  disabled={blocked || (!!state.transitionFrom && progress < 1)}
+                  disabled={blockedOwner(e.id) || (!!state.transitionFrom && progress < 1)}
                   {...hotspotEvents(e.id)}
                 />
               ))}
@@ -808,9 +859,11 @@ export function PrototypePlayer({
             const overlay = sketchOverlay(doc, doc.nodes[id])
             const position = state.overlayPositions?.[index]
             const origin = position?.origin || 'center', padding = (position?.padding || 0) * zoom
-            const left = origin === 'manual' ? (position?.x || 0) * zoom : origin.endsWith('left') ? padding : origin.endsWith('right')
+            const tint = sketchBackdrop(sketch ? overlay?.backdrop : undefined)
+            const anchored = placed.find(p => p.layer.index === index)
+            const left = anchored ? anchored.x * zoom : origin === 'manual' ? (position?.x || 0) * zoom : origin.endsWith('left') ? padding : origin.endsWith('right')
               ? frame.width * zoom - box.width * zoom - padding : (frame.width - box.width) * zoom / 2
-            const top = origin === 'manual' ? (position?.y || 0) * zoom : origin.startsWith('top') ? padding : origin.startsWith('bottom')
+            const top = anchored ? anchored.y * zoom : origin === 'manual' ? (position?.y || 0) * zoom : origin.startsWith('top') ? padding : origin.startsWith('bottom')
               ? height - box.height * zoom - padding : (height - box.height * zoom) / 2
             return (
             <div
@@ -823,12 +876,20 @@ export function PrototypePlayer({
               style={{
                 position: 'absolute',
                 inset: 0,
-                background: position?.background === false ? 'transparent' : '#0005',
-                pointerEvents: overlay?.interaction === 2 ? 'none' : 'auto',
+                overflow: sketch ? 'hidden' : undefined,
+                background: tint.enabled ? tint.color + Math.round(tint.opacity * 255).toString(16).padStart(2, '0')
+                  : position?.background === false ? 'transparent' : '#0005',
+                backdropFilter: tint.blur ? `blur(${tint.radius * zoom}px) saturate(${tint.saturation})` : undefined,
+                pointerEvents: overlay?.interaction === 2 || position?.toggle || position?.sketchHold ? 'none' : 'auto',
                 zIndex: index + (sketch ? 4 : 1),
               }}
             >
-              <div style={{ position: 'absolute', left, top, pointerEvents: 'auto' }}><Overlay doc={doc} id={id} pageId={pageId} entries={layers} box={box} zoom={zoom} valuesKey={valuesKey} inactive={visibleOverlays.slice(visibleIndex + 1).some(({ id }) => sketchOverlay(doc, doc.nodes[id])?.interaction !== 2)} dispatch={dispatch} hotspotEvents={hotspotEvents} /></div>
+              <div style={{ position: 'absolute', left, top, pointerEvents: position?.sketchHold ? 'none' : 'auto' }}>
+                <Overlay sketch={sketch} motion={position?.motion} doc={doc} id={id} pageId={pageId}
+                  entries={layers} box={box} zoom={zoom} valuesKey={valuesKey}
+                  inactive={blockers.some(layer => layer.index > index)} blocked={owner => blockedOwner(owner, index)}
+                  dispatch={dispatch} hotspotEvents={hotspotEvents} />
+              </div>
             </div>
           )})}
         </div>
@@ -931,6 +992,8 @@ function PrototypeVideoLayer({
 }
 
 function Overlay({
+  sketch,
+  motion,
   doc,
   id,
   pageId,
@@ -939,9 +1002,12 @@ function Overlay({
   zoom,
   valuesKey,
   inactive = false,
+  blocked,
   dispatch,
   hotspotEvents,
 }: {
+  sketch: boolean
+  motion?: SketchOverlayMotion
   doc: DesignDocument
   id: string
   pageId: string
@@ -950,6 +1016,7 @@ function Overlay({
   zoom: number
   valuesKey: string
   inactive?: boolean
+  blocked: (id: string) => boolean
   dispatch: (id: string, trigger: Interaction['trigger'], only?: Interaction) => void
   hotspotEvents: (id: string) => DOMAttributes<HTMLButtonElement>
 }) {
@@ -962,6 +1029,25 @@ function Overlay({
     doc.nodes[id].children.forEach(visit)
   }
   visit(id)
+  const omit = sketch && !isSketchFrameFillIncludedInExport(doc, nodes[id])
+  const transparent = sketch && (omit || nodes[id].opacity !== 1 || nodes[id].radii.some(v => v > 0) ||
+    !nodes[id].fills.some(fill => fill.kind === 'solid' && fill.visible && fill.opacity === 1 && fill.color.length === 7))
+  const element = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const el = element.current, host = el?.closest<HTMLElement>('[data-prototype-overlay]')
+    if (!el?.animate || !host || !motion?.duration || motion.style === 'none' || reducedMotionRequested()) return
+    const { style, duration, easing } = motion
+    const own = el.getBoundingClientRect(), view = host.getBoundingClientRect()
+    const x = style === 'slide-left' ? view.left - own.right : style === 'slide-right' ? view.right - own.left : 0
+    const y = style === 'slide-top' ? view.top - own.bottom : style === 'slide-bottom' ? view.bottom - own.top : 0
+    const frames = Array.from({ length: 61 }, (_, i) => {
+      const progress = prototypeEase(easing, i / 60)
+      return style === 'dissolve' ? { opacity: Math.max(0, Math.min(1, progress)) }
+        : { transform: `translate(${x * (1 - progress)}px, ${y * (1 - progress)}px)` }
+    })
+    const animation = el.animate(frames, { duration })
+    return () => animation.cancel()
+  }, [id, motion?.serial])
   let at = id
   while (parents.has(at)) {
     const parent = parents.get(at)!,
@@ -982,14 +1068,16 @@ function Overlay({
   return (
     <div
       className="prototype-overlay"
+      ref={element}
       style={{
         position: 'relative',
         width: box.width * zoom,
         height: box.height * zoom,
-        background: 'white',
-        boxShadow: '0 8px 40px #0005',
+        background: sketch ? 'transparent' : 'white',
+        boxShadow: sketch ? undefined : '0 8px 40px #0005',
       }}
     >
+      {transparent ? <TransparentOverlay doc={doc} id={id} pageId={pageId} box={box} zoom={zoom} /> :
       <KernelSurface
         document={{ ...doc, nodes }}
         pageId={pageId}
@@ -997,7 +1085,7 @@ function Overlay({
         height={Math.ceil(box.height * zoom)}
         view={{ x: -box.x * zoom, y: -box.y * zoom, zoom }}
         grid={false}
-      />
+      />}
       {entries
         .filter((e) => children.has(e.id) && effectivePrototypeInteractions(doc, e.id).length > 0)
         .map((e) => {
@@ -1008,7 +1096,8 @@ function Overlay({
               key={e.id}
               className="prototype-hotspot"
               aria-label={doc.nodes[e.id].name || tr('弹层交互')}
-              disabled={inactive}
+              data-prototype-owner={e.id}
+              disabled={blocked(e.id)}
               style={{
                 position: 'absolute',
                 left: 0,

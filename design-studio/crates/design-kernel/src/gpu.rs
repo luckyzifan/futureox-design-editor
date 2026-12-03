@@ -2685,7 +2685,14 @@ impl Compiler<'_> {
         }else{None};
         let fill_contours = match &reduced {
             Some((_,contours))=>Arc::clone(contours),
-            None=>match prepared.as_ref(){Some(p)=>Arc::clone(&p.fill),None=>Arc::new(fill_path.flatten(matrix,0.015625)?)},
+            None=>match prepared.as_ref() {
+                Some(p) => Arc::clone(&p.fill),
+                None => {
+                    let fill = fill_path.flatten(matrix,0.015625)?;
+                    let round = if self.compatible { None } else { crate::sketch_round::fill(self.doc, n, matrix) };
+                    Arc::new(round.unwrap_or(fill))
+                }
+            },
         };
         let fill_rect=reduced.as_ref().map_or(rect,|(plan,_)|plan.source);
         let rule =

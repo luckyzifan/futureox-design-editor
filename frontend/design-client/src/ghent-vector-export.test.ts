@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest'
-import { blank, node, paint } from './model'
+import { defaultColorSettings } from './color'
+import { blank, effect, node, paint } from './model'
 import { setSketchExportTrim, setSketchFrameFillIncludedInExport } from './export-metadata'
 import { exportImage, exportPdfVector, pdfVectorIssues, rasterExportBounds, svgExportIssues, svgSource } from './export'
 
@@ -116,8 +117,48 @@ test('a faded shape mask preserves the clipped sibling viewport in PNG, SVG and 
   const sibling = {kind:'selection' as const, nodeIds:[ink.id]}
   const pngBox = () => rasterExportBounds(structuredClone(doc), page.id, sibling)
   expect(pngBox()).toEqual({x:20,y:28,width:48,height:24})
-  expect(pdfVectorIssues(doc,page.id,target)).toContain('Sketch Fade')
-  expect(svgExportIssues(doc,page.id)).toContain('Sketch Fade')
+  expect(pdfVectorIssues(doc,page.id,target)).toEqual([])
+  const combined = await exportPdfVector(doc,page.id,target)
+  expect(combined.fallback).toBeFalsy()
+  const source = await combined.blob.text()
+  expect(source).toContain('/SMask << /S /Alpha')
+  expect(source).toContain('/SMask << /S /Luminosity')
+  expect(source).not.toContain('/Subtype /Image')
+  expect(svgExportIssues(doc,page.id)).toEqual([])
+  const composite = await (await exportImage(doc,page.id,'svg',1,undefined,undefined,target)).blob.text()
+  expect(composite).not.toContain('<image')
+  expect(composite.match(/<linearGradient id="fade-stops-/g)).toHaveLength(1)
+  expect(composite.match(/mask="url\(#fade-/g)).toHaveLength(1)
+  expect(composite).toContain('mask="url(#mask-')
+  const dependent = structuredClone(doc)
+  const multiply = structuredClone(doc)
+  multiply.nodes[mask.id].blend = 'multiply'
+  expect(svgExportIssues(multiply,page.id)).toEqual([])
+  expect(pdfVectorIssues(multiply,page.id,target)).toEqual([])
+  const blended = await exportPdfVector(multiply,page.id,target)
+  expect(await blended.blob.text()).toContain('/BM /Multiply /SMask << /S /Luminosity')
+  dependent.nodes[mask.id].blend = 'color-dodge'
+  expect(svgExportIssues(dependent,page.id)).toContain('Sketch Fade')
+  expect(pdfVectorIssues(dependent,page.id,target)).toContain('蒙版混合效果')
+  const wide = structuredClone(doc)
+  wide.rasterProfile = 'figma'
+  wide.colorManagement = {...defaultColorSettings(), documentSpace:'display-p3'}
+  wide.nodes[ink.id].fills[0].color = 'color(display-p3 1.4 0 0)'
+  expect(pdfVectorIssues(wide,page.id,target)).toContain('线性光广色域/HDR 合成')
+  await expect(exportPdfVector(wide,page.id,target)).rejects.toThrow('HDR')
+  const p3 = structuredClone(wide)
+  p3.colorManagement!.compositingSpace = 'display-p3'
+  expect(pdfVectorIssues(p3,page.id,target)).toContain('线性光广色域/HDR 合成')
+  p3.nodes[ink.id].fills[0].color = 'color(display-p3 0 1 0)'
+  const bounded = structuredClone(p3)
+  expect(pdfVectorIssues(bounded,page.id,target)).toEqual([])
+  await expect(exportImage(bounded,page.id,'pdf-vector',1,{space:'srgb',toneMap:'clip'},undefined,target))
+    .rejects.toThrow('Display P3')
+  const tagged = await exportPdfVector(bounded,page.id,target)
+  expect(tagged.fallback).toBeFalsy()
+  const taggedSource = await tagged.blob.text()
+  expect(taggedSource).toContain('/Group << /S /Transparency /CS [/ICCBased')
+  expect(taggedSource).toContain('0 1 0 rg')
   const svg = await (await exportImage(doc, page.id, 'svg', 2, undefined, undefined, sibling)).blob.text()
   expect(svg).toContain('width="48" height="24" viewBox="0 0 48 24"')
   expect(svg).not.toContain('<image')
@@ -147,4 +188,84 @@ test('a faded shape mask preserves the clipped sibling viewport in PNG, SVG and 
   doc.nodes[frame.id] = frame
   expect(pngBox()).toEqual({x:8,y:12,width:48,height:24})
   expect(svgSource(structuredClone(doc),page.id,sibling).box).toEqual(pngBox())
+})
+
+test('SVG retains an alpha mask with its own opacity ramp even when its underpaint is hidden', async () => {
+  const { doc,page,frame,ink,target } = fixture()
+  doc.schemaVersion = 38
+  const mask = node('rectangle',0,0,60,60)
+  mask.mask = true
+  mask.maskType = 'alpha'
+  mask.maskChain = 'start'
+  mask.visible = false
+  mask.opacity = 0
+  mask.sketchFade = { enabled:true, radial:true, ellipse:0.7, from:[.5,.5], to:[1,.5],
+    stops:[{position:0,alpha:1},{position:1,alpha:0}] }
+  ink.fills = [paint('color(srgb 0 0 1 / 1)')]
+  doc.nodes[mask.id] = mask
+  frame.children.unshift(mask.id)
+  const before = structuredClone(doc)
+  const svg = await (await exportImage(doc,page.id,'svg',1,undefined,undefined,target)).blob.text()
+  expect(svg).toContain('fill="rgb(0%,0%,100%)"')
+  expect(svg.match(/<radialGradient id="fade-stops-/g)).toHaveLength(1)
+  expect(svg).toContain('mask="url(#mask-')
+  expect(svg).not.toContain('<image')
+  expect(doc).toEqual(before)
+  const vector = await exportPdfVector(doc,page.id,target)
+  expect(vector.fallback).toBeFalsy()
+  expect(await vector.blob.text()).toContain('/SMask << /S /Alpha')
+  mask.effects.push(effect('blur'))
+  expect(pdfVectorIssues(structuredClone(doc), page.id, target)).toContain('滤镜效果')
+  expect(svgExportIssues(structuredClone(doc), page.id)).toContain('滤镜效果')
+})
+
+test('Classic transparent stops remain vector paint; unsupported interpolation stays disabled', async () => {
+  const { doc,page,frame,ink,target } = fixture()
+  doc.schemaVersion = 38
+  setSketchExportTrim(doc,frame,false)
+  const gradient = paint('#000000','linear')
+  gradient.colorInterpolation = 'rgb'
+  gradient.transform = [1,0,0,1,0,0]
+  gradient.stops = [
+    {offset:0,color:'color(srgb 1 0 0 / 0)'},
+    {offset:0.5,color:'#00ff00'},
+    {offset:1,color:'color(srgb 0 0 1 / 0.5)'},
+  ]
+  ink.fills = [gradient]
+  expect(svgExportIssues(doc,page.id)).toEqual([])
+  const svg = await (await exportImage(doc,page.id,'svg',1,undefined,undefined,target)).blob.text()
+  expect(svg).toContain('stop-color="rgb(100%,0%,0%)" stop-opacity="0"')
+  expect(svg).toContain('stop-color="rgb(0%,0%,100%)" stop-opacity="0.5"')
+  expect(pdfVectorIssues(doc,page.id,target)).toEqual([])
+  const vector = await exportPdfVector(doc,page.id,target)
+  const bytes = await vector.blob.text()
+  expect(vector.fallback).toBeFalsy()
+  expect(bytes).toContain('/ShadingType 2 /ColorSpace /DeviceGray')
+  expect(bytes).toContain('/C0 [1 0 0] /C1 [0 1 0]')
+  expect(bytes).not.toContain('/Subtype /Image')
+  for (const mode of ['oklab','oklch'] as const) {
+    const unsupported = structuredClone(doc)
+    unsupported.nodes[ink.id].fills[0].colorInterpolation = mode
+    expect(pdfVectorIssues(unsupported,page.id,target)).toContain('Sketch gradient interpolation')
+    expect(svgExportIssues(unsupported,page.id)).toContain('扩展渐变或图片裁切')
+  }
+})
+
+test('ordered SVG masks use their local viewport for distant page coordinates', () => {
+  const doc = blank()
+  doc.schemaVersion = 38
+  const region = { x:234567, y:-123456, width:64, height:64 }
+  const mask = node('rectangle',region.x+8,region.y+8,48,48)
+  mask.mask = true
+  mask.maskType = 'shape'
+  mask.maskChain = 'start'
+  mask.sketchFade = {enabled:true,radial:false,ellipse:0,from:[0,0.5],to:[1,0.5],
+    stops:[{position:0,alpha:1},{position:1,alpha:0}]}
+  const ink = node('rectangle',region.x,region.y,64,64)
+  doc.nodes[mask.id] = mask
+  doc.nodes[ink.id] = ink
+  doc.pages[0].children = [mask.id,ink.id]
+  const {source, issues} = svgSource(doc,doc.pages[0].id,{kind:'slice',bounds:region})
+  expect(issues).toEqual([])
+  expect(source).toMatch(/<mask id="mask-[^"]+" maskUnits="userSpaceOnUse" x="234567" y="-123456" width="64" height="64"/)
 })

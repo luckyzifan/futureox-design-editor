@@ -83,5 +83,8 @@ test.each([
 ] as const)('Sketch skips the Smart Layout readback for a %s', async (_, receipt, active) => {
   await mount(receipt, active)
   expect(readout()).toBeNull()
-  expect(document.querySelector('[role="radio"][aria-label="自由布局"]')).not.toBeNull()
+  if (active) {
+    expect(document.querySelector('[aria-label="移除层叠"]')).not.toBeNull()
+    expect(document.querySelector('[data-testid="sketch-stack-controls"]')).not.toBeNull()
+  } else expect(document.querySelector('[role="radio"][aria-label="自由布局"]')).not.toBeNull()
 })

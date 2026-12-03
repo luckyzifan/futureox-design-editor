@@ -1,0 +1,143 @@
+import { ArrowLeftRight, ArrowUpDown, Blend, CircleHelp, Droplet, Plus } from 'lucide-react'
+import { DraftInput } from './DraftInput'
+import type { Editor } from './engine'
+import { isSketchFrameFillIncludedInExport, setSketchFrameFillIncludedInExport } from './export-metadata'
+import type { DesignDocument, DesignNode, Point } from './model'
+import { interactivePath } from './selection-hierarchy'
+import {
+  overlayAlignment, sketchBackdrop, sketchFlowOverlay, sketchOverlay, setSketchOverlay, writeSketchAlignment,
+  writeSketchBackdrop, type BackgroundInteraction, type SketchOverlayAlignment, type SketchBackdrop,
+} from './sketch-overlay'
+import { sketchWireSources } from './sketch-prototype-actions'
+
+function Origin({ align, english, set, disabled }: {
+  align: SketchOverlayAlignment; english: boolean; disabled: boolean; set: (value: Partial<SketchOverlayAlignment>) => void
+}) {
+  // Layer mode adds an outside edge to each side of the three inside
+  // anchors. The little white card and cross show both authored origins.
+  const stops = align.layer ? [[0, 1], [0, 0], [.5, .5], [1, 1], [1, 0]] : [[0, 0], [.5, .5], [1, 1]]
+  const xyNames = english ? [['Before', 'Left', 'Center', 'Right', 'After'], ['Above', 'Top', 'Middle', 'Bottom', 'Below']]
+    : [['左侧', '左', '居中', '右', '右侧'], ['上方', '上', '中间', '下', '下方']]
+  const point = (i: number, j: number, side: number) => ({ x: stops[i][side], y: stops[j][side] })
+  const same = (a: Point, b: Point) => a.x === b.x && a.y === b.y
+  const base = align.layer ? align.source : align.overlay
+  const anchor = (n: number) => align.layer ? 'calc(50% + ' + (n - .5) * 15 + 'px)'
+    : 'calc(' + n * 100 + '% + ' + (0.5 - n) * 8 + 'px)'
+  const x = anchor(base.x), y = anchor(base.y)
+  return <div className="sketch-overlay-origin" data-layer={align.layer}
+    role="radiogroup" aria-label={english ? 'Origin' : '原点'}>
+    {align.layer && <span className="origin-layer" />}
+    <span className="origin-card" style={{ left: x, top: y,
+      transform: 'translate(-' + align.overlay.x * 100 + '%,-' + align.overlay.y * 100 + '%)' }} />
+    <Plus size={12} className="origin-cross" style={{ left: x, top: y }} />
+    {stops.map((_, j) => stops.map((_, i) => {
+      const source = point(i, j, 0), overlay = point(i, j, 1), inset = align.layer ? 0 : 1
+      const name = xyNames[1][j + inset] + ' ' + xyNames[0][i + inset]
+      return <button type="button" role="radio" key={j + '-' + i} disabled={disabled}
+        aria-checked={same(overlay, align.overlay) && (!align.layer || same(source, align.source))}
+        title={name} aria-label={name} onClick={() => set({
+          source: align.layer ? source : align.source, overlay, offset: { x: 0, y: 0 },
+        })} />
+    }))}
+  </div>
+}
+
+export function SketchOverlayOptions({ editor, frame, source, english }: {
+  editor: Editor; frame: DesignNode; source?: DesignNode; english: boolean
+}) {
+  const { doc } = editor.state, owner = source ?? frame
+  const options = sketchOverlay(doc, frame)!
+  const alignment = (doc: DesignDocument) => overlayAlignment(
+    (source && sketchFlowOverlay(doc, doc.nodes[source.id])?.settings) ?? sketchOverlay(doc, doc.nodes[frame.id])?.settings)
+  const align = alignment(doc), backdrop = sketchBackdrop(options.backdrop)
+  const disabled = !sketchWireSources(editor).includes(owner.id)
+  const update = (write: (doc: DesignDocument, target: DesignNode) => void) =>
+    editor.change('修改覆盖层选项', draft => {
+      if (sketchWireSources(editor).includes(owner.id) && sketchOverlay(draft, draft.nodes[frame.id]))
+        write(draft, draft.nodes[frame.id])
+    })
+  const place = (change: Partial<SketchOverlayAlignment>) =>
+    update((doc, target) => writeSketchAlignment(doc, target, source && doc.nodes[source.id], { ...alignment(doc), ...change }))
+  const tint = (change: Partial<SketchBackdrop>) =>
+    update((doc, target) => writeSketchBackdrop(doc, target, change))
+  const field = (label: string, value: number, min: number, max: number,
+    set: (value: number) => void, percent = false, autofocus = false) => {
+    const parse = (s: string) => Number(percent ? s.replace(/%$/, '') : s)
+    return <DraftInput editor={editor} autoFocus={autofocus} onFocus={e => e.target.select()}
+      value={String(+value.toFixed(5)) + (percent ? '%' : '')}
+      aria-label={label} title={label} inputMode="decimal" disabled={disabled}
+      validate={s => !!s.trim() && parse(s) >= min && parse(s) <= max}
+      onCommit={s => set(parse(s))} />
+  }
+  let page = frame.id
+  const parents = editor.parentMap()
+  while (parents.has(page)) page = parents.get(page)!
+  const frameDisabled = disabled || !interactivePath(doc, page, frame.id, false, parents).length
+  const fillHelp = english ? 'Include frame fills in instances, exports and prototypes' : '实例、导出和原型中将包含画框填充'
+  return <section className="sketch-interaction-panel sketch-overlay-options">
+    <div className="sketch-overlay-inclusion">
+      <label>{english ? 'Include fills as content' : '包含于导出项'}
+        <input type="checkbox" checked={isSketchFrameFillIncludedInExport(doc, frame)} disabled={frameDisabled}
+          onChange={e => {
+            const enabled = e.target.checked
+            update((doc, target) => setSketchFrameFillIncludedInExport(doc, target, enabled))
+          }} />
+      </label>
+      <span title={fillHelp} aria-label={fillHelp}><CircleHelp size={15}/></span>
+    </div>
+    <div className="sketch-overlay-row"><span>{english ? 'Align to' : '对齐于'}</span>
+      <div className="sketch-scroll-directions" role="radiogroup" aria-label={english ? 'Align to' : '对齐于'}>
+        {[false, true].map(layer => <button type="button" disabled={disabled} key={String(layer)}
+          role="radio" aria-checked={align.layer === layer} onClick={() => place({ layer })}>
+          {layer ? english ? 'Layer' : '图层' : english ? 'View' : '视图'}</button>)}
+      </div>
+    </div>
+    <div className="sketch-overlay-row"><span>{english ? 'Origin' : '原点'}</span>
+      <Origin align={align} english={english} set={place} disabled={disabled} />
+    </div>
+    <div className="sketch-overlay-row"><span>{english ? 'Offset' : '偏置'}</span>
+      <div className="overlay-pair">
+        {(['x', 'y'] as const).map(axis => <div key={axis}>
+          {axis === 'x' ? <ArrowLeftRight size={12} /> : <ArrowUpDown size={12} />}
+          {field(axis === 'x' ? english ? 'Horizontal' : '水平' : english ? 'Vertical' : '垂直',
+            align.offset[axis], -1e6, 1e6, value =>
+              place({ offset: { ...alignment(editor.state.doc).offset, [axis]: value } }), false, axis === 'x')}
+        </div>)}
+      </div>
+    </div>
+    {!source && <>
+      <h3>{english ? 'Backdrop' : '遮罩层'}</h3>
+      <div className="sketch-overlay-row">
+        <div className="overlay-switch">
+          <input type="checkbox" checked={backdrop.enabled} disabled={disabled} aria-label={english ? 'Backdrop color' : '遮罩层颜色'}
+            onChange={e => tint({ enabled: e.currentTarget.checked })} />
+          <input type="color" value={backdrop.color} disabled={disabled} aria-label={english ? 'Color' : '颜色'}
+            onChange={e => tint({ color: e.currentTarget.value, enabled: true })} />
+        </div>
+        <div className="overlay-pair"><div><Blend size={12} />{field(english ? 'Opacity' : '不透明度',
+          backdrop.opacity * 100, 0, 100, value => tint({ opacity: value / 100, enabled: true }), true)}</div></div>
+      </div>
+      <div className="sketch-overlay-row">
+        <div className="overlay-switch"><input type="checkbox" disabled={disabled} checked={backdrop.blur}
+          aria-label={english ? 'Backdrop blur' : '遮罩层模糊'} onChange={e => tint({ blur: e.currentTarget.checked })} /><Droplet size={17}/></div>
+        <div className="overlay-pair">
+          <div><Blend size={12} />{field(english ? 'Blur saturation' : '模糊饱和度', (backdrop.saturation - 1) * 100,
+            -100, 100, value => tint({ saturation: 1 + value / 100, blur: true }), true)}</div>
+          <div><Droplet size={12} />{field(english ? 'Blur radius' : '模糊半径', backdrop.radius, 0, 1000,
+            radius => tint({ radius, blur: true }))}</div>
+        </div>
+      </div>
+      <label>{english ? 'Interaction' : '交互行为'}
+        <select data-testid="sketch-overlay-background" disabled={disabled} value={options.interaction}
+          onChange={e => {
+            const behavior = Number(e.currentTarget.value) as BackgroundInteraction
+            update((doc, target) => setSketchOverlay(doc, target.id, behavior))
+          }}>
+          <option value="0">{english ? 'None' : '无'}</option>
+          <option value="1">{english ? 'Close Overlay' : '关闭覆盖层'}</option>
+          <option value="2">{english ? 'Allow All' : '允许所有'}</option>
+        </select>
+      </label>
+    </>}
+  </section>
+}

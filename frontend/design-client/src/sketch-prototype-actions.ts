@@ -1,4 +1,4 @@
-import { sketchOverlay } from './sketch-overlay'
+import { sketchOverlay, setSketchFlowOverlay } from './sketch-overlay'
 import { isSketchVisibility } from './sketch-visibility'
 import { SKETCH_AUTO_LINK } from './sketch-auto-link'
 import { userPages } from './fig-document'
@@ -98,7 +98,10 @@ export function removePrototypeLinks(editor: Editor) {
   const result = editor.change('移除链接', draft => {
     const prototype = draft.prototype
     if (!prototype) return
-    for (const id of ids) delete prototype.interactions[id]
+    for (const id of ids) {
+      delete prototype.interactions[id]
+      setSketchFlowOverlay(draft, draft.nodes[id])
+    }
     if (!Object.keys(prototype.interactions).length && !prototype.startNode && !prototype.flows?.length)
       delete draft.prototype
   })
@@ -161,6 +164,7 @@ export function setSketchNavigation(doc: DesignDocument, ids: readonly string[],
       events.push(event)
     }
     const index = sketchNavigationIndex(event)
+    if (event.actions[index]?.target !== (automatic ? id : target)) setSketchFlowOverlay(doc, doc.nodes[id])
     if (!automatic && target === '') {
       if (index >= 0) event.actions.splice(index, 1)
       continue

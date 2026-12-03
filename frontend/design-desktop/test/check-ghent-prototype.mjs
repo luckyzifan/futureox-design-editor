@@ -1,5 +1,6 @@
 // Real Electron, isolated profile, synthetic document, no workspace access.
 import edits from '../src/sketch-prototype-menu.json' with { type: 'json' }
+import { exerciseOverlayDrag } from './sketch-overlay-drag.mjs'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { mkdir, readFile } from 'node:fs/promises'
@@ -334,7 +335,6 @@ try {
   await menu('sketch-remove-interaction', () => expect(choice(/链接到|Link to/)).toHaveCount(0))
   await shortcut('Meta+z')
   await expect(choice(/链接到|Link to/)).toHaveValue('__automatic_frame__')
-  assert.deepEqual([...verified].sort(), Object.keys(edits).sort())
   await select(c)
   const size = async (axis, value) => {
     const field = shell.locator(`.inspector input[aria-label="${axis}"]`)
@@ -347,11 +347,16 @@ try {
   await expect(popup.getByRole('checkbox', { name: /起点|Start point/ })).toBeDisabled()
   await select(a)
   await getTarget().selectOption(c)
+  await menu('sketch-trigger-toggle', () => expect(choice(/^(触发方式|Trigger On)$/)).toHaveValue('toggle-on-tap'))
+  assert.deepEqual([...verified].sort(), Object.keys(edits).sort())
   await choice(/^(触发方式|Trigger On)$/).selectOption('click')
   await choice(/动画类型|Animation Type/).selectOption('none')
+  await exerciseOverlayDrag({ app, page, expect, scratch, width: 45, initial: [0, 0] })
   for (const value of ['0','1','2']) {
     await select(c)
+    await popup.getByTestId('overlay-frame-options').click()
     await popup.getByTestId('sketch-overlay-background').selectOption(value)
+    await popup.getByTestId('overlay-back').click()
     await select(a)
     const overlay = await open(a)
     const link = overlay.locator(`[data-prototype-owner="${a}"]`)

@@ -1624,10 +1624,9 @@ fn source_set_under_an_outer_section_is_not_also_a_dependency_page_root() {
     assert!(doc.pages[1].children.is_empty());
 }
 
-#[test]
-fn ghent_source_cross_set_swap_requires_complete_local_families() {
-    const TARGET:&str = "10000000-0000-4000-8000-000000000801";
-    const SYMBOL:&str = "10000000-0000-4000-8000-000000000802";
+const TARGET:&str = "10000000-0000-4000-8000-000000000801";
+const SYMBOL:&str = "10000000-0000-4000-8000-000000000802";
+fn two_local_sets() -> Value {
     let mut page=ghent_variants_page();
     let mut target=page["layers"][0].clone();
     target["do_objectID"]=json!("second-set");
@@ -1641,6 +1640,12 @@ fn ghent_source_cross_set_swap_requires_complete_local_families() {
     target["layers"][0]["do_objectID"]=json!(TARGET);
     target["layers"][0]["symbolID"]=json!(SYMBOL);
     page["layers"].as_array_mut().unwrap().insert(2,target);
+    page
+}
+
+#[test]
+fn ghent_source_cross_set_swap_requires_complete_local_families() {
+    let page=two_local_sets();
     let (f,opened)=Fixture::with_metadata(&page.to_string(),br#"{"version":197,"app":"com.bohemiancoding.sketch3","appVersion":"2026.4.1"}"#);
     let key=f.key(PAGE);
     f.call(&opened,"large.scene",json!({"key":key,"limit":2})).unwrap();
@@ -1656,4 +1661,108 @@ fn ghent_source_cross_set_swap_requires_complete_local_families() {
     assert_eq!(saved["layers"][1]["symbolID"],SYMBOL);
     let undo=f.call(&updated,"large.undo",json!({"requestId":"undo-swap"})).unwrap();
     assert_eq!(f.export_members(&undo,"undo-swap.sketch"),f.members);
+}
+
+#[test]
+fn ghent_source_swaps_preserve_raw_overrides_and_refuse_ambiguous_or_disabled_targets() {
+    const TEXT:&str="10000000-0000-4000-8000-000000000901";
+    const LABEL:&str="10000000-0000-4000-8000-000000000902";
+    const FIRST:&str="10000000-0000-4000-8000-000000000903";
+    const SECOND:&str="10000000-0000-4000-8000-000000000904";
+    let mut page=two_local_sets();
+    for (i,group,child) in [(0,FIRST,TEXT),(2,SECOND,LABEL)] {
+        let master=&mut page["layers"][i]["layers"][0];
+        master["layers"]=json!([{"_class":"group","name":"Body","do_objectID":group,
+            "frame":master["frame"],"layers":[{"_class":"text","name":"Label","do_objectID":child,
+            "frame":master["frame"],"attributedString":{"_class":"attributedString","string":"Base","attributes":[]}}]}]);
+    }
+    page["layers"][1]["overrideValues"]=json!([
+        {"_class":"overrideValue","overrideName":format!("{FIRST}_isVisible"),"value":false,"vendor":999},
+        {"_class":"overrideValue","overrideName":format!("{TEXT}_stringValue"),"value":"Ada"}]);
+    let swap=|key:&String, label:&str| json!({"key":key,"requestId":"with-overrides","json":json!({
+        USE:{"patch":{"instance":{"componentId":TARGET,"overrides":{SECOND:{"visible":false},LABEL:{"text":label}}}}}
+    }).to_string()});
+    for case in ["local", "numeric", "missing", "disabled", "disabled field", "same name twice", "different path", "changed value"] {
+        let mut input=page.clone();
+        if case=="numeric" {input["layers"][1]["overrideValues"][0]["value"]=json!(0);}
+        let master=&mut input["layers"][2]["layers"][0];
+        match case {
+            "missing"=>master["layers"][0]["layers"]=json!([]),
+            "disabled"=>master["allowsOverrides"]=json!(false),
+            "disabled field"=>master["overrideProperties"]=json!([{"overrideName":format!("{LABEL}_stringValue"),"canOverride":false}]),
+            "same name twice"=>{
+                let mut extra=master["layers"][0]["layers"][0].clone();
+                extra["do_objectID"]=json!("10000000-0000-4000-8000-000000000905");
+                master["layers"][0]["layers"].as_array_mut().unwrap().push(extra);
+            }
+            "different path"=>master["layers"][0]["name"]=json!("Other"),
+            _=>{}
+        }
+        let raw=input.to_string().replace("\"vendor\":999","\"vendor\":9.99e+2");
+        let (f,opened)=Fixture::with_metadata(&raw,br#"{"version":197,"app":"com.bohemiancoding.sketch3","appVersion":"2026.4.1"}"#);
+        let key=f.key(PAGE);
+        f.call(&opened,"large.scene",json!({"key":key,"limit":3})).unwrap();
+        let before=f.snapshot();
+        let change=f.call(&opened,"large.sceneCommit",swap(&key,if case=="changed value"{"Other"}else{"Ada"}));
+        if case!="local" && case!="numeric" {
+            assert!(change.is_err(),"{case}");
+            assert_eq!(before,f.snapshot());
+            continue;
+        }
+        let updated=change.unwrap();
+        let members=f.export_members(&updated,"swapped.sketch");
+        let text=std::str::from_utf8(&members[&format!("pages/{PAGE}.json")]).unwrap();
+        assert!(text.contains("9.99e+2"));
+        let saved:Value=serde_json::from_str(text).unwrap();
+        let overrides=&saved["layers"][1]["overrideValues"];
+        assert_eq!(overrides[0]["overrideName"],format!("{SECOND}_isVisible"));
+        assert_eq!(overrides[0]["value"],input["layers"][1]["overrideValues"][0]["value"]);
+        assert_eq!(overrides[1]["overrideName"],format!("{LABEL}_stringValue"));
+        assert_eq!(overrides[1]["value"],"Ada");
+        assert_eq!(saved["layers"][1]["symbolID"],SYMBOL);
+        for i in [0,2,3]{assert_eq!(saved["layers"][i],page["layers"][i]);}
+        let undo=f.call(&updated,"large.undo",json!({"requestId":"undo-overrides"})).unwrap();
+        assert_eq!(f.export_members(&undo,"before.sketch"),f.members);
+    }
+}
+
+#[test]
+fn ghent_source_swap_rebases_nested_overrides_only_with_locally_owned_dependencies() {
+    let id=|n:u32|format!("11000000-0000-4000-8000-{n:012}");
+    let mut page=two_local_sets();
+    let frame=&json!({"x":0,"y":0,"width":28,"height":10});
+    for (set,child) in [(0,75),(2,77)] {
+        page["layers"][set]["layers"][0]["layers"]=json!([{
+            "_class":"symbolInstance","do_objectID":id(child),"name":"Badge","symbolID":id(161),"frame":frame
+        }]);
+    }
+    for n in [160,170] {
+        let component=json!({"_class":"symbolMaster","do_objectID":id(n),"name":if n==160 {"Badge"} else {"Accent"},
+            "symbolID":id(n+1),"frame":frame,"layers":[{"_class":"text","do_objectID":id(n+2),
+            "name":"Code","frame":frame,"attributedString":{"_class":"attributedString","string":"Base","attributes":[]}}]});
+        page["layers"].as_array_mut().unwrap().push(component);
+    }
+    let overrides=|n|json!([
+        {"_class":"overrideValue","overrideName":format!("{}_symbolID",id(n)),"value":id(171)},
+        {"_class":"overrideValue","overrideName":format!("{}/{}_stringValue",id(n),id(172)),"value":"Tag"},
+    ]);
+    page["layers"][1]["overrideValues"]=overrides(75);
+    let (f,opened)=Fixture::with_metadata(&page.to_string(),br#"{"version":197,"app":"com.bohemiancoding.sketch3","appVersion":"2026.4.1"}"#);
+    let key=f.key(PAGE);
+    let nested=id(77);
+    let path=format!("{nested}/{}",id(172));
+    let request=json!({"requestId":"nested","key":key,"json":json!({USE:{"patch":{
+        "instance":{"componentId":TARGET,"overrides":{nested:{"swapComponent":id(170)},path:{"text":"Tag"}}}
+    }}}).to_string()});
+    f.call(&opened,"large.scene",json!({"key":key,"limit":3})).unwrap();
+    let before=f.snapshot();
+    assert!(f.call(&opened,"large.sceneCommit",request.clone()).is_err());
+    assert_eq!(f.snapshot(),before);
+    f.call(&opened,"large.scene",json!({"key":key,"limit":6})).unwrap();
+    let updated=f.call(&opened,"large.sceneCommit",request).unwrap();
+    let members=f.export_members(&updated,"nested-override.sketch");
+    let saved:Value=serde_json::from_slice(&members[&format!("pages/{PAGE}.json")]).unwrap();
+    assert_eq!(saved["layers"][1]["overrideValues"],overrides(77));
+    assert_eq!(saved["layers"][1]["symbolID"],SYMBOL);
+    for i in [0,2,3,4,5]{assert_eq!(saved["layers"][i],page["layers"][i]);}
 }

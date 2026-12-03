@@ -25,26 +25,36 @@ export function nextSketchFrame(doc: DesignDocument, source: string): string | u
     const frame = doc.nodes[id], matrix = worldMatrix(doc, id, parents)
     return bounds(boxPoints({ x: 0, y: 0, width: frame.width, height: frame.height }).map(point => apply(matrix, point)))
   }
-  const box = rectangle(anchor)
-  let next: { id: string; axis: number; gap: number; offset: number } | undefined
+  const frames: (Bounds & { id: string; row: number })[] = []
   const visit = (ids: string[]) => {
     for (const id of ids) {
       const node = doc.nodes[id]
-      if (!node.visible || node.instanceOrigin || id === anchor) continue
-      if (node.kind === 'section') { visit(node.children); continue }
-      if (node.kind !== 'frame') continue
-      const other = rectangle(id)
-      const horizontal = other.x > box.x && other.y < box.y + box.height && other.y + other.height > box.y
-      if (!horizontal && other.y < box.y + box.height) continue
-      const axis = horizontal ? 0 : 1
-      const gap = horizontal ? other.x - box.x : other.y - box.y
-      const offset = Math.abs(horizontal ? other.y - box.y : other.x - box.x)
-      if (!next || axis < next.axis || axis === next.axis && (gap < next.gap || gap === next.gap && offset < next.offset))
-        next = { id, axis, gap, offset }
+      if (!node.visible || node.instanceOrigin) continue
+      if (node.kind === 'section') visit(node.children)
+      if (node.kind === 'frame') frames.push({ id, ...rectangle(id), row: 0 })
     }
   }
   visit(page.children)
-  return next?.id
+  // In 2026.4.1, two 260-high frames on y=0 and y=207 share a row,
+  // but y=208 starts a new one. A short frame can join a tall one and
+  // another member can extend the row. Track both bottom edges to test
+  // for overlap of more than 20% of the shorter height in a single sweep.
+  frames.sort((a, b) => a.y - b.y)
+  let row = 0, bottom = -Infinity, insetBottom = -Infinity
+  for (const f of frames) {
+    if (f.y >= insetBottom && f.y + f.height / 5 >= bottom) {
+      row++
+      bottom = insetBottom = -Infinity
+    }
+    f.row = row
+    bottom = Math.max(bottom, f.y + f.height)
+    insetBottom = Math.max(insetBottom, f.y + f.height * 4 / 5)
+  }
+  // Equal coordinates retain canvas order. The first item in the row
+  // below is its leftmost, even if the source is in another column.
+  frames.sort((a, b) => a.row - b.row || a.x - b.x || a.y - b.y)
+  const index = frames.findIndex(f => f.id === anchor)
+  return index < 0 ? undefined : frames[index + 1]?.id
 }
 
 /** Resolve only at display/playback time, never by rewriting the document

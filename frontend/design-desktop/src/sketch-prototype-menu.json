@@ -2,6 +2,7 @@
   "sketch-trigger-tap": ["trigger", "轻触", "Tap"],
   "sketch-trigger-hover": ["trigger", "悬停时", "Hover"],
   "sketch-trigger-press": ["trigger", "按下时", "Press"],
+  "sketch-trigger-toggle": ["trigger", "点按切换", "Toggle on Tap"],
   "sketch-animation-instant": ["animation", "即时", "Instant"],
   "sketch-animation-dissolve": ["animation", "叠化", "Dissolve"],
   "sketch-animation-smart": ["animation", "智能动画", "Smart Animate"],

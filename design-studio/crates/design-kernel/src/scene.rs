@@ -2111,7 +2111,8 @@ impl Document {
             if self.schema_version < 31 && n.layout.as_ref().is_some_and(|layout| layout.stacking_order.is_some()) {
                 return Err("Stacking order requires schema 31".into());
             }
-            if self.schema_version < 38 && n.layout.as_ref().is_some_and(|layout| layout.align_content.is_some()) {
+            if self.schema_version < 38 && n.layout.as_ref().is_some_and(|layout|
+                layout.align_content.is_some() || layout.sketch_wrap_alignment.is_some()) {
                 return Err("Wrapped alignContent requires schema 38".into());
             }
             if self.schema_version < 38
@@ -2211,7 +2212,10 @@ impl Document {
     }
     pub fn requires_schema38(&self) -> bool {
         self.has_cut_corners() || crate::individual_stroke::requires_schema38(self)
-            || self.nodes.values().any(|n| n.sketch_fade.is_some())
+            || self.nodes.values().any(|n| n.sketch_fade.is_some() ||
+                n.layout.as_ref().is_some_and(|l| l.sketch_wrap_alignment.is_some()) ||
+                n.instance.as_ref().is_some_and(|i| i.overrides.values().any(|o|
+                    o.get("layout").is_some_and(|layout| layout.get("sketchWrapAlignment").is_some()))))
             || crate::gradient_color::requires_schema38(self)
             || crate::mesh_gradient::requires_schema38(self)
             || crate::vector_brush::requires_schema38(self)

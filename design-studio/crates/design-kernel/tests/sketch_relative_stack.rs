@@ -97,7 +97,10 @@ fn sketch_round_trip_persists_relative_modes_and_fd_admission_checks_ratios() {
     assert_eq!(fields["verticalSizing"], json!(3));
     assert_eq!(fields["percentageSize"], json!("{0.5, 0.4}"));
     let reopened = import_sketch_report(&export_sketch(&doc).unwrap()).unwrap().document;
-    assert_eq!(reopened.schema_version, 29);
+    // The explicit last-on-top order prevents Sketch reversing the flow.
+    assert_eq!(reopened.schema_version, 31);
+    assert_eq!(reopened.nodes["stack"].layout.as_ref().unwrap().stacking_order,
+        Some(layout::StackingOrder::LastOnTop));
     assert_eq!(reopened.nodes["half"].sizing, doc.nodes["half"].sizing);
 
     doc.schema_version = 28;
@@ -159,7 +162,10 @@ fn relative_stack_border_option_counts_the_largest_protruding_border_and_round_t
     assert_eq!(fields["groupLayout"]["bordersAffectLayout"], true);
     let reopened = import_sketch_report(&export_sketch(&doc).unwrap()).unwrap().document;
     assert!(reopened.nodes["stack"].layout.as_ref().unwrap().borders_affect_layout);
-    assert_eq!(reopened.schema_version, 30);
+    // The explicit last-on-top order prevents Sketch reversing the flow.
+    assert_eq!(reopened.schema_version, 31);
+    assert_eq!(reopened.nodes["stack"].layout.as_ref().unwrap().stacking_order,
+        Some(layout::StackingOrder::LastOnTop));
     doc.schema_version = 29;
     assert!(doc.validate().is_err());
 }
@@ -205,4 +211,62 @@ fn sketch_stacking_order_matches_native_overlap_without_moving_flow_items() {
         let offset = 4 * (30 * 140 + 55);
         assert_eq!(&pixels[offset..offset + 4], &pixel);
     }
+}
+
+#[test]
+fn wrapped_lines_align_independently_of_their_items_and_reopen_in_the_same_order() {
+    use layout::Align::*;
+    let mut doc = stack();
+    doc.schema_version = 38;
+    for id in ["quarter", "fill", "half", "fixed"] {
+        let n = doc.nodes.get_mut(id).unwrap();
+        n.width = 60.;
+        n.height = 40.;
+        n.sizing = None;
+    }
+    let frame = doc.nodes.get_mut("stack").unwrap();
+    frame.width = 154.;
+    frame.height = 136.;
+    let flow = frame.layout.as_mut().unwrap();
+    flow.gap = 14.;
+    flow.line_gap = 12.;
+    flow.padding = [10.;4];
+    flow.align = End;
+    flow.wrap = true;
+    // Free space is 24 after subtracting the padding, rows and fixed gap.
+    for (code, mode, first, second) in [
+        (0,Start,10.,62.), (1,Center,22.,74.), (2,End,34.,86.),
+        (3,SpaceBetween,10.,86.), (4,SpaceAround,16.,80.), (5,SpaceEvenly,18.,78.),
+    ] {
+        doc.nodes.get_mut("stack").unwrap().layout.as_mut().unwrap().sketch_wrap_alignment = Some(mode);
+        layout::resolve(&mut doc, &Fonts::new()).unwrap();
+        assert_box(&doc, "fill", [10.,first,60.,40.]);
+        assert_box(&doc, "fixed", [84.,second,60.,40.]);
+        let fields = export_sketch_layer_fields(&doc, "stack").unwrap();
+        assert_eq!(fields["groupLayout"]["alignContent"], code);
+        assert_eq!(fields["groupLayout"]["stackingOrder"], 1);
+        let mut reopened = import_sketch_report(&export_sketch(&doc).unwrap()).unwrap().document;
+        assert_eq!(reopened.nodes["stack"].layout.as_ref().unwrap().sketch_wrap_alignment, Some(mode));
+        assert_eq!(reopened.nodes["stack"].children, doc.nodes["stack"].children);
+        layout::resolve(&mut reopened, &Fonts::new()).unwrap();
+        assert_box(&reopened, "fill", [10.,first,60.,40.]);
+        assert_box(&reopened, "fixed", [84.,second,60.,40.]);
+    }
+    // Single-line, overflowing and legacy automatic gap cases must stay distinct.
+    doc.nodes.get_mut("stack").unwrap().width = 400.;
+    doc.nodes.get_mut("stack").unwrap().layout.as_mut().unwrap().sketch_wrap_alignment = Some(Center);
+    layout::resolve(&mut doc, &Fonts::new()).unwrap();
+    assert_box(&doc, "fill", [10.,48.,60.,40.]);
+    doc.nodes.get_mut("stack").unwrap().width = 154.;
+    doc.nodes.get_mut("stack").unwrap().height = 100.;
+    layout::resolve(&mut doc, &Fonts::new()).unwrap();
+    assert_box(&doc, "fill", [10.,4.,60.,40.]);
+    doc.nodes.get_mut("stack").unwrap().layout.as_mut().unwrap().sketch_wrap_alignment = Some(SpaceBetween);
+    layout::resolve(&mut doc, &Fonts::new()).unwrap();
+    assert_box(&doc, "fixed", [84.,62.,60.,40.]);
+    doc.nodes.get_mut("stack").unwrap().layout.as_mut().unwrap().align_content = Some(SpaceBetween);
+    layout::resolve(&mut doc, &Fonts::new()).unwrap();
+    assert_box(&doc, "fixed", [84.,50.,60.,40.]);
+    doc.nodes.get_mut("stack").unwrap().layout.as_mut().unwrap().sketch_wrap_alignment = Some(Stretch);
+    assert!(doc.validate().is_err());
 }

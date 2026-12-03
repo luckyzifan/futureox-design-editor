@@ -11,6 +11,8 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
+- [2026-12-04 Sketch 2026.4.1 换行、库、原型和渲染复测](SKETCH_PARITY_20261204.zh-CN.md)
+
 - [2026-12-03 Sketch 2026.4.1 的第二轮实窗对照与 #1696 验收](SKETCH_GHENT_FOLLOWUP_1696.zh-CN.md)
 - [2026-12-03 Sketch 2026.4.1 的界面、选区、文件和渲染对照](SKETCH_GHENT_20261203.zh-CN.md)
 - [2026-12-03 统一六阶段分层端到端回归测试流水线验证](FULL_E2E_REGRESSION_PIPELINE_20261203.zh-CN.md)

@@ -16,6 +16,7 @@ use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 mod boolean_worksets;
+mod foreign_sets;
 mod sections;
 #[cfg(not(target_arch="wasm32"))]
 pub use sections::sketch_variant_source_changes;
@@ -731,6 +732,11 @@ fn sketch_corner_code(node: &Node, point: bool) -> u8 {
 }
 
 pub(crate) fn sketch_rectangle_style(node: &mut Node, layer: &Value, style: &Value, notes: &mut Vec<String>) {
+    if style.pointer("/corners/style").and_then(Value::as_i64) == Some(0)
+        && node.radii.iter().any(|r| *r > 0.)
+    {
+        node.bindings.insert(crate::sketch_round::RECEIPT.into(), "true".into());
+    }
     node.smoothing = sketch_smooth_corner_value(layer, style);
     node.auto_corners = sketch_bool(style.pointer("/corners/prefersConcentric")) == Some(true);
     if let Some(points) = layer["points"].as_array().filter(|p| p.len() == 4) {
@@ -1349,6 +1355,17 @@ pub(crate) fn sketch_point(value: &Value) -> Option<[f64; 2]> {
         _ => return None,
     };
     (x.is_finite() && y.is_finite()).then_some([x, y])
+}
+
+fn sketch_overlay_placement(settings: &Value) -> bool {
+    settings["_class"] == "MSImmutableFlowOverlaySettings"
+        && matches!(settings["overlayType"].as_i64(), Some(0 | 1))
+        && ["sourceAnchor", "overlayAnchor"].iter().all(|field| {
+            sketch_point(&settings[*field]).is_some_and(|point|
+                point.iter().all(|n| (0. ..=1.).contains(n)))
+        })
+        && sketch_point(&settings["offset"]).is_some_and(|point|
+            point.iter().all(|n| n.abs() <= 1_000_000.))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2324,6 +2341,21 @@ impl<'a> Importer<'a> {
         }
 
         let style = layer.get("style").unwrap_or(&Value::Null);
+        // An overlay backdrop lives beside the frame's ordinary fill and
+        // blur in the archive. It is only drawn in prototype playback.
+        let mut backdrop = Map::new();
+        let mut visual_style = std::borrow::Cow::Borrowed(style);
+        if kind == "frame" && layer["presentationStyle"] == 1 {
+            for (field, name) in [("fills", "fill"), ("blurs", "blur")] {
+                if let Some(items) = style[field].as_array()
+                    && let Some(i) = items.iter().position(|item| item["layeringType"] == 2)
+                {
+                    let part = visual_style.to_mut()[field].as_array_mut().unwrap().remove(i);
+                    backdrop.insert(name.into(), part);
+                }
+            }
+        }
+        let style = visual_style.as_ref();
         if kind == "frame" && let Some(receipt) = sketch_container_corners(&mut node, style, &mut import_lossy) {
             node.bindings.insert("sketchContainerCorners".into(), receipt.to_string());
         }
@@ -2617,6 +2649,10 @@ impl<'a> Importer<'a> {
                 borders_affect_layout: bool_at(group_layout, "bordersAffectLayout"),
                 stacking_order,
                 justify: justify(f64_at(group_layout, "justifyContent") as i64),
+                // Lines and items have separate cross-axis alignments. Older
+                // archives omit alignContent and retain their existing fallback.
+                sketch_wrap_alignment: group_layout["alignContent"].as_i64()
+                    .filter(|code| (wrap || *code != 0) && (0..=5).contains(code)).map(justify),
                 align,
                 ..crate::layout::Layout::default()
             }));
@@ -3536,6 +3572,15 @@ impl<'a> Importer<'a> {
             node.layout_grid = None;
             node.layout_grids = grids.into();
         }
+        if let Some(flow) = layer.get("flow") {
+            let settings = flow.get("overlaySettings").filter(|v| sketch_overlay_placement(v));
+            let close = flow["shouldCloseExistingOverlays"] == true;
+            let toggle = flow["interactionAction"] == 2 && flow["interactionTrigger"] == 1;
+            if settings.is_some() || close || toggle {
+                node.bindings.insert("sketchFlowOverlay".into(),
+                    json!({"settings": settings, "closeExisting": close, "toggle": toggle}).to_string());
+            }
+        }
         if node.kind == "frame" {
             use crate::prototype::Overflow;
             node.prototype_overflow = match layer["prototypeScrolling"].as_i64() {
@@ -3547,7 +3592,7 @@ impl<'a> Importer<'a> {
             if layer["presentationStyle"].as_i64() == Some(1) {
                 let overlay = json!({
                     "interaction":layer["overlayBackgroundInteraction"].as_u64().unwrap_or(0),
-                    "settings":layer.get("overlaySettings")
+                    "settings":layer.get("overlaySettings"), "backdrop":backdrop
                 });
                 node.bindings.insert("sketchOverlay".into(), overlay.to_string());
             }
@@ -4529,13 +4574,20 @@ fn foreign_symbol_import(
     importer: &mut Importer,
     document: &Value,
     sketch_containers: &mut BTreeMap<String, Value>,
+    sets: bool,
 ) {
-    let Some(entries) = document.get("foreignSymbols").and_then(Value::as_array) else {
+    let (container,embedded,binding,missing) = if sets {
+        ("foreignVariantSets","variantSet",foreign_sets::RAW,foreign_sets::UNRESOLVED)
+    } else {
+        ("foreignSymbols","symbolMaster","sketchForeignSymbolRaw","foreignSymbolsUnresolved")
+    };
+    let Some(entries) = document.get(container).and_then(Value::as_array) else {
         return;
     };
     let mut unresolved = Vec::new();
     for entry in entries {
-        let Some(master) = entry.get("symbolMaster").filter(|m| m.is_object()) else {
+        let Some(master) = entry.get(embedded).filter(|m|
+            m.is_object() && (!sets || m["_class"]=="group" && m["groupBehavior"]==3)) else {
             unresolved.push(entry.clone());
             continue;
         };
@@ -4571,7 +4623,7 @@ fn foreign_symbol_import(
             node.bindings
                 .insert("sketchForeignLibraryID".into(), library_id.into());
             if let Ok(raw) = serde_json::to_string(&source) {
-                node.bindings.insert("sketchForeignSymbolRaw".into(), raw);
+                node.bindings.insert(binding.into(), raw);
             }
             // The library link itself is static: updates published to the
             // source library never flow into the local copy.
@@ -4582,7 +4634,7 @@ fn foreign_symbol_import(
         }
     }
     if !unresolved.is_empty() {
-        sketch_containers.insert("foreignSymbolsUnresolved".into(), Value::Array(unresolved));
+        sketch_containers.insert(missing.into(), Value::Array(unresolved));
     }
 }
 
@@ -4639,6 +4691,10 @@ pub fn import_sketch(bytes: &[u8]) -> Result<Document> {
 }
 
 fn import_sketch_files(files: &BTreeMap<String, Vec<u8>>) -> Result<Document> {
+    import_sketch_file_roles(files,false)
+}
+
+fn import_sketch_file_roles(files: &BTreeMap<String, Vec<u8>>, library:bool) -> Result<Document> {
     let meta = json_part(files, "meta.json")?;
     let document = json_part(files, "document.json")?;
     let mut page_index: BTreeMap<String, Value> = BTreeMap::new();
@@ -4653,7 +4709,9 @@ fn import_sketch_files(files: &BTreeMap<String, Vec<u8>>) -> Result<Document> {
         }
     }
 
-    import_sketch_parts(files, &meta, &document, &page_index,None,&Default::default())
+    let mut doc=import_sketch_parts(files, &meta, &document, &page_index,None,&Default::default())?;
+    if library {foreign_sets::remember_library_sources(&mut doc,&page_index)?;}
+    Ok(doc)
 }
 
 // Both archive and native-source imports execute the same semantic codec.
@@ -5084,7 +5142,8 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
     }
     // P1-13: foreign symbols — the embedded symbolMaster copy becomes a
     // local master node (instances reference its symbolID as usual).
-    foreign_symbol_import(&mut importer, &document, &mut sketch_containers);
+    foreign_symbol_import(&mut importer, &document, &mut sketch_containers,false);
+    foreign_symbol_import(&mut importer, &document, &mut sketch_containers,true);
     if !importer.ruler_data.is_empty() {
         sketch_containers.insert("rulerData".into(), Value::Object(importer.ruler_data));
     }
@@ -5099,7 +5158,14 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
         .chain(importer.nodes.values().flat_map(|n|n.children.iter().map(String::as_str))).collect();
     let foreign_roots: Vec<String> = importer.nodes.values().filter(|n|n.bindings.contains_key("sketchForeignLibraryID") && !owned.contains(n.id.as_str())).map(|n|n.id.clone()).collect();
     if !foreign_roots.is_empty() {
-        doc.pages.push(Page{id:sketch_id(&format!("{}-foreign-symbols",doc.id)),name:"Library Symbols".into(),children:foreign_roots,background:"#ffffff".into(),guides:vec![]});
+        let mut id=sketch_id(&format!("{}-foreign-symbols",doc.id));
+        let mut suffix=0usize;
+        while doc.pages.iter().any(|p|p.id.eq_ignore_ascii_case(&id)) || importer.nodes.contains_key(&id) {
+            suffix+=1;
+            id=sketch_id(&format!("{}-foreign-symbols-{suffix}",doc.id));
+        }
+        sketch_containers.insert(foreign_sets::AUXILIARY_PAGES.into(),json!({&id:"Library Symbols"}));
+        doc.pages.push(Page{id,name:"Library Symbols".into(),children:foreign_roots,background:"#ffffff".into(),guides:vec![]});
     }
 
     if let Some(font_metadata)=doc.design_system.take() {
@@ -5134,6 +5200,9 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
             .insert("textSourceLayouts".into(), Value::Object(text_layouts));
     }
     let mut interactions: BTreeMap<String, Vec<crate::prototype::Interaction>> = BTreeMap::new();
+    let overlay_frames: std::collections::BTreeSet<_> = doc.nodes.values()
+        .filter(|node| node.bindings.contains_key("sketchOverlay"))
+        .map(|node| node.id.clone()).collect();
     for (node_id, payload) in &importer.flows {
         let Some(node) = doc.nodes.get_mut(node_id) else {
             continue;
@@ -5175,18 +5244,16 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
         {
             notes.push(format!("flow-actionType={action_type}"));
         }
-        for field in [
-            "shouldCloseExistingOverlays",
-            "overlayRelativePosition",
-        ] {
-            if payload.get(field).is_some_and(|v| !v.is_null() && v.as_bool() != Some(false)) {
-                notes.push(format!("flow-{field}-unmapped"));
-            }
+        if payload.get("overlayRelativePosition").is_some_and(|v| !v.is_null() && v != false) {
+            notes.push("flow-overlayRelativePosition-unmapped".into());
         }
-        let overlay = payload.get("overlaySettings").is_some_and(|s| !s.is_null());
-        if overlay {
-            // MSImmutableFlowOverlaySettings position fields have no
-            // documented archived names.
+        let settings = &payload["overlaySettings"];
+        let has_placement = sketch_overlay_placement(settings);
+        // In modern Sketch a flow overrides the destination's position.
+        // Preserve the old explicit overlay action for legacy destinations.
+        let overlay = !settings.is_null() && !automatic
+            && !destination.as_ref().is_some_and(|id| overlay_frames.contains(id));
+        if !settings.is_null() && !has_placement {
             notes.push("flow-overlaySettings-position-unmapped".into());
         }
         let modern_duration = payload.get("duration").and_then(Value::as_f64);
@@ -5679,7 +5746,8 @@ fn valid_sketch_override_syntax(full_path: &str, native_field: &str) -> bool {
 fn valid_stale_sketch_override_payload(native_field: &str, value: &Value) -> bool {
     match native_field {
         "stringValue" | "symbolID" | "textStyle" | "flowDestination" => value.is_string(),
-        "isVisible" | "canOverride" => value.is_boolean(),
+        "isVisible" => value.is_boolean() || matches!(value.as_u64(), Some(0 | 1)),
+        "canOverride" => value.is_boolean(),
         "layerStyle" => value.is_string() || is_layer_style_dict(value),
         "image" => {
             value.as_str().is_some_and(|s| s.starts_with("data:image/"))
@@ -6112,7 +6180,7 @@ fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String>> {
     // Declared dependencies and partial library reads must still block.
     let standalone = library_context.is_empty()
         && document.design_system.as_ref().is_none_or(|system|
-            ["perDocumentLibraries", "libraries", "foreignSymbolsUnresolved", "sketchCheckedLibraries"]
+            ["perDocumentLibraries", "libraries", "foreignSymbolsUnresolved", foreign_sets::UNRESOLVED, "sketchCheckedLibraries"]
                 .iter().all(|key| system.sketch_containers.get(*key)
                     .is_none_or(|v|v.as_array().is_some_and(Vec::is_empty))))
         && !document.nodes.values().any(|node| node.bindings.contains_key("sketchForeignLibraryID"));
@@ -6151,7 +6219,12 @@ fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String>> {
                 if crate::components::FIELDS.contains(&field.as_str())
                     || matches!(field.as_str(), "swapComponent" | "propertyValues")
                 {
-                    push_override(&mut overrides, path.clone(), field.clone(), value.clone())?;
+                    // Native Sketch may serialize booleans in overrideValue
+                    // and plugin dictionaries as NSNumber 0 or 1.
+                    let canonical=if field=="visible" && matches!(value.as_u64(),Some(0|1)) {
+                        json!(sketch_flag(value))
+                    } else { value.clone() };
+                    push_override(&mut overrides, path.clone(), field.clone(), canonical)?;
                     continue;
                 }
                 let raw_override_name = if path == "self" {
@@ -6267,8 +6340,8 @@ fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String>> {
                         })?;
                         push_override(&mut overrides, key, "swapComponent".into(), json!(master))?;
                     }
-                    "isVisible" if value.is_boolean() => {
-                        push_override(&mut overrides, key, "visible".into(), value.clone())?;
+                    "isVisible" if value.is_boolean() || matches!(value.as_u64(), Some(0 | 1)) => {
+                        push_override(&mut overrides, key, "visible".into(), json!(sketch_flag(value)))?;
                     }
                     "image" if value.as_str().is_some_and(|s| s.starts_with("data:image/")) => {
                         let uri = value.as_str().unwrap();
@@ -6338,6 +6411,11 @@ fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String>> {
 
 pub fn import_sketch_report(bytes: &[u8]) -> Result<SketchImportReport> {
     finish_sketch_report(import_sketch(bytes)?)
+}
+
+pub fn import_sketch_library_report(bytes: &[u8]) -> Result<SketchImportReport> {
+    let files=crate::sketch::archive::read(bytes).map_err(|e|Error::Unsupported(e.to_string()))?;
+    finish_sketch_report(import_sketch_file_roles(&files,true)?)
 }
 
 /// Admit `bytes` together with local `.sketch` libraries. Symbols and shared
@@ -6452,6 +6530,11 @@ fn attach_sketch_libraries_with(files: &mut BTreeMap<String, Vec<u8>>, libraries
                 }
             }
         }
+        if let Some(entries)=lib_doc["foreignVariantSets"].as_array(){
+            for entry in entries{
+                index_library_masters(entry["variantSet"].get("layers"),&document_id,&name,&mut masters)?;
+            }
+        }
         index_library_styles(&lib_doc, &document_id, &name, &mut styles)?;
     }
     document["sketchCheckedLibraries"] = Value::Array(checked);
@@ -6519,6 +6602,11 @@ fn attach_sketch_libraries_with(files: &mut BTreeMap<String, Vec<u8>>, libraries
 }
 
 fn collect_archive_symbols(document: &Value, pages: &[Value], defined: &mut BTreeSet<String>, needed: &mut BTreeSet<String>, styles: &mut BTreeSet<String>, referenced: &mut BTreeSet<String>) {
+    if let Some(entries)=document["foreignVariantSets"].as_array(){
+        for entry in entries{
+            if let Some(set)=entry.get("variantSet"){collect_one_layer(set,defined,needed,referenced);}
+        }
+    }
     for page in pages {
         if let Some(layers) = page.get("layers").and_then(Value::as_array) {
             for layer in layers {
@@ -7048,7 +7136,7 @@ fn finish_sketch_report(mut document: Document) -> Result<SketchImportReport> {
     if document.design_system.as_ref().is_some_and(|system| {
         system
             .sketch_containers
-            .contains_key("foreignSymbolsUnresolved")
+            .contains_key("foreignSymbolsUnresolved") || system.sketch_containers.contains_key(foreign_sets::UNRESOLVED)
     }) {
         warnings.insert(
             "Sketch: external symbols without an embedded master remain source data.".into(),
@@ -8456,6 +8544,13 @@ fn exported_symbol_id(doc: &Document, id: &str) -> String {
         .unwrap_or_else(|| if master.component.is_some() { sketch_id(id) } else { id.to_owned() })
 }
 
+/// Sketch rebuilds installed masters from the library's original snapshot
+/// on reopen. Use its real wire IDs for both the cached layers and override
+/// paths. Local editor IDs stay in originalId and in the FD library map.
+fn exported_layer_id(doc:&Document,id:&str)->String {
+    sketch_id(doc.nodes.get(id).and_then(|n|sketch_binding(doc,n,"sketchInstalledWireID")).unwrap_or(id))
+}
+
 fn exported_override_path<'a>(doc: &'a Document, component: &str, path: &str, owner: Option<&'a Node>) -> Option<String> {
     let mut placements: Vec<_> = owner.into_iter().map(|node| (node, 0)).collect();
     let mut scope = component.to_owned();
@@ -8481,7 +8576,7 @@ fn exported_override_path<'a>(doc: &'a Document, component: &str, path: &str, ow
             }
         }
         let node = found?;
-        native.push(sketch_id(&node.id));
+        native.push(exported_layer_id(doc,&node.id));
         if index + 1 < parts.len() {
             let instance = node.instance.as_ref()?;
             scope = effective_symbol_swap(&placements, &parts, index, None)
@@ -8742,7 +8837,7 @@ fn export_prepared_layer(
         }
     }
     layer.insert("_class".into(), json!(if class == "hotspot" { "MSImmutableHotspotLayer" } else { class }));
-    layer.insert("do_objectID".into(), json!(sketch_id(id)));
+    layer.insert("do_objectID".into(), json!(exported_layer_id(doc,id)));
     // Canonical base field set every real Sketch layer carries (the
     // unarchiver constructs these via initWithUnarchiver: even when default).
     layer.insert("booleanOperation".into(), json!(-1));
@@ -9291,6 +9386,7 @@ fn export_prepared_layer(
         let rounded_border = class == "rectangle" && n.radii != [0.; 4]
             && n.strokes.iter().any(|s| crate::individual_stroke::weights_for(n, s).is_some());
         if rounded_border
+            || (class == "rectangle" && sketch_binding(doc, n, crate::sketch_round::RECEIPT) == Some("true"))
             || (matches!(class, "rectangle" | "shapePath") && n.smoothing > 0.)
             || (class == "rectangle" && (n.auto_corners || n.corner_style.is_some() || n.corner_styles.is_some() || n.radii.contains(&MAX_SKETCH_RADIUS)))
         {
@@ -10158,6 +10254,11 @@ fn export_prepared_layer(
                 "justifyContent": justify, "alignItems": align,
                 "allGuttersGap": l.gap, "crossAxisGutterGap": l.line_gap, "wrappingEnabled": l.wrap
             });
+            if l.wrap || l.sketch_wrap_alignment.is_some() {
+                let alignment = l.align_content.or(l.sketch_wrap_alignment)
+                    .unwrap_or(crate::layout::Align::Start);
+                group["alignContent"] = json!(flex_justify(alignment, &mut lossy));
+            }
             if l.borders_affect_layout {
                 group["bordersAffectLayout"] = json!(true);
                 group["version"] = json!(1);
@@ -10165,7 +10266,7 @@ fn export_prepared_layer(
             // In a post-Athens archive every Frame needs groupBehavior=1.
             // A forward stack must then declare the order explicitly.
             let order = l.stacking_order.or_else(|| {
-                (images.archive_version >= 196 && class == "artboard" && !l.reverse_flow)
+                (!l.reverse_flow)
                     .then_some(crate::layout::StackingOrder::LastOnTop)
             });
             if let Some(order) = order {
@@ -10294,13 +10395,23 @@ fn export_prepared_layer(
                     flow.insert("maintainScrollPosition".into(), json!(preserve));
                 }
                 if action.kind == "overlay" {
-                    // The archived overlay position fields are not documented;
-                    // the class marker plus the userInfo payload keep the
-                    // intent identifiable.
+                    // Legacy explicit overlay actions may only carry a marker.
                     flow.insert(
                         "overlaySettings".into(),
                         json!({"_class": "MSImmutableFlowOverlaySettings"}),
                     );
+                }
+                if action.kind != "back"
+                    && let Some(raw) = sketch_binding(doc, n, "sketchFlowOverlay")
+                    && let Ok(options) = serde_json::from_str::<Value>(raw)
+                {
+                    if sketch_overlay_placement(&options["settings"]) {
+                        flow.insert("overlaySettings".into(), options["settings"].clone());
+                    }
+                    flow.insert("shouldCloseExistingOverlays".into(), json!(options["closeExisting"] == true));
+                    if first.trigger == "click" && options["toggle"] == true {
+                        flow.insert("interactionAction".into(), json!(2));
+                    }
                 }
                 layer.insert("flow".into(), Value::Object(flow));
                 let plain = crate::prototype::Action {
@@ -10498,6 +10609,9 @@ fn export_prepared_layer(
         }
         if let Some(instance) = &n.instance {
             let mut instance_val = serde_json::to_value(instance).unwrap_or(Value::Null);
+            if doc.nodes.get(&instance.component_id).and_then(|master|sketch_binding(doc,master,"sketchInstalledWireID")).is_some() {
+                instance_val["componentId"]=json!(exported_symbol_id(doc,&instance.component_id));
+            }
             externalize_userinfo_data_images(&mut instance_val, images);
             user_info.insert("instance".into(), instance_val);
             if let Some(raw_stale) = n.bindings.get("sketchStaleOverrides")
@@ -10554,6 +10668,16 @@ fn export_prepared_layer(
                     "sourceAnchor":"{0.5, 0.5}","overlayAnchor":"{0.5, 0.5}"})
             };
             layer.insert("overlaySettings".into(), settings);
+            if let Some(style) = layer.get_mut("style").and_then(Value::as_object_mut) {
+                for (field, name) in [("fills", "fill"), ("blurs", "blur")] {
+                    let part = &overlay["backdrop"][name];
+                    if part["_class"] == name && part["layeringType"] == 2 {
+                        if let Some(items) = style.entry(field).or_insert_with(|| json!([])).as_array_mut() {
+                            items.push(part.clone());
+                        }
+                    }
+                }
+            }
         }
         if n.kind == "frame" && let Some(raw) = sketch_binding(doc, n, "sketchPrototypeViewport")
             && let Ok(viewport) = serde_json::from_str::<Value>(raw)
@@ -10656,12 +10780,17 @@ pub(crate) fn restore_legacy_sketch_line_box(node: &mut Node, metadata: Option<&
         style.line_box_baseline = "sketch-font-leading".into();
     }
 }
-fn foreign_symbol_export(doc: &Document, images: &mut ExportedImages) -> Result<Vec<Value>> {
+fn foreign_symbol_export(doc: &Document, images: &mut ExportedImages, covered:&BTreeSet<String>) -> Result<Vec<Value>> {
     let mut out = Vec::new();
+    let roots:BTreeSet<_>=doc.pages.iter().flat_map(|p|&p.children).collect();
     for (id, node) in &doc.nodes {
+        if covered.contains(id){continue;}
         let Some(library_id) = sketch_binding(doc,node,"sketchForeignLibraryID") else {
             continue;
         };
+        if !roots.contains(id) {
+            return Err(Error::Unsupported("Refresh the local Sketch library to restore the complete external variant set before export".into()));
+        }
         let mut entry = sketch_binding(doc,node,"sketchForeignSymbolRaw")
             .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
             .and_then(|v| v.as_object().cloned())
@@ -10704,7 +10833,7 @@ fn foreign_symbol_export(doc: &Document, images: &mut ExportedImages) -> Result<
         }
         if let Some(map)=entry.get_mut("remoteToLocalIDMap").and_then(Value::as_object_mut) {
             for local in map.values_mut() {
-                if let Some(n)=local.as_str().and_then(|id|doc.nodes.get(id)) { *local=json!(sketch_id(&n.id)); }
+                if let Some(n)=local.as_str().and_then(|id|doc.nodes.get(id)) { *local=json!(exported_layer_id(doc,&n.id)); }
             }
         }
         if !entry.contains_key("symbolPrivate") {
@@ -11316,9 +11445,13 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
     // cause Sketch to migrate modern pins and Section layouts as artboards.
     let ghent = doc.requires_schema38() || doc.nodes.values().any(|n|
         n.kind == "section" || n.component_set || n.graphic
+            || n.layout.as_ref().is_some_and(|l| matches!(l.mode,
+                crate::layout::Flow::Horizontal | crate::layout::Flow::Vertical))
             || n.kind == "frame" && (n.smoothing > 0. || n.radii.iter().any(|v| *v > 0.))
             || sketch_binding(doc, n, "sketchModernLayout").is_some()
+            || sketch_binding(doc, n, "sketchOverlay").is_some()
             || sketch_binding(doc, n, SKETCH_FADE).is_some()
+            || sketch_binding(doc, n, crate::sketch_round::RECEIPT) == Some("true")
             || sketch_binding(doc, n, SKETCH_FIXED_UNPINNED_AXES).is_some());
     let has_glass = doc.nodes.values().any(|n| n.effects.iter().any(|e|e.glass.is_some())) ||
         doc.design_system.as_ref().is_some_and(|s|s.styles.values().any(|style|style.effects.iter().any(|e|e.glass.is_some())));
@@ -11334,7 +11467,8 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
     let mut pages_and_artboards = Map::new();
     let mut page_entries: Vec<(String, Vec<u8>)> = Vec::new();
 
-    for page in &doc.pages {
+    let (native_pages,current_index)=foreign_sets::export_pages(doc);
+    for page in native_pages {
         let page_json = {
             let mut page_layer = export_layer(doc, &page.id, &mut images)?;
             if let Value::Object(map) = &mut page_layer {
@@ -11570,7 +11704,7 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
         "do_objectID": format!("doc-{}", doc.id),
         "assets": {"_class": "assetCollection", "colors": [], "gradients": [], "images": [], "colorAssets": []},
         "colorSpace": color_space,
-        "currentPageIndex": sketch_current_page_index(doc),
+        "currentPageIndex": current_index,
         "pages": page_refs,
         "layerStyles": {"_class": "sharedStyleContainer", "objects": layer_styles},
         "layerTextStyles": {"_class": "sharedTextStyleContainer", "objects": layer_text_styles}
@@ -11622,6 +11756,8 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
                 "sharedStyleFidelity"
                     | "sharedStyleIds"
                     | "foreignSymbolsUnresolved"
+                    | "foreignVariantSetsUnresolved"
+                    | "sketchAuxiliaryPages"
                     | "nonEmbeddedFontReferences"
                     | "nodeMetadata"
                     | "textSourceLayouts"
@@ -11644,7 +11780,9 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
     }
     sync_foreign_paint_styles(&mut document, doc, &mut images)?;
     crate::interop_resources::export_fonts(doc, &mut document)?;
-    let mut foreign_symbols = foreign_symbol_export(doc, &mut images)?;
+    let (foreign_variants,covered)=foreign_sets::export(doc,&mut images)?;
+    if !foreign_variants.is_empty(){document["foreignVariantSets"]=Value::Array(foreign_variants);}
+    let mut foreign_symbols = foreign_symbol_export(doc, &mut images,&covered)?;
     if let Some(system) = &doc.design_system
         && let Some(unresolved) = system
             .sketch_containers
@@ -14277,6 +14415,38 @@ mod tests {
             assert_eq!(layer["overlaySettings"], layers[0]["overlaySettings"]);
             assert_eq!(layer["flow"]["animationTiming"], code + 4);
         }
+    }
+
+    #[test]
+    fn ghent_overlay_backdrop_and_flow_placement_roundtrip_separately() {
+        let settings = json!({"_class":"MSImmutableFlowOverlaySettings","offset":"{6, -3}",
+            "overlayAnchor":"{0, 0}","overlayType":0,"sourceAnchor":"{1, 0.5}"});
+        let fill = json!({"_class":"fill","fillType":0,"layeringType":2,"isEnabled":true,
+            "color":{"_class":"color","alpha":0.6,"red":0,"green":0,"blue":0}});
+        let blur = json!({"_class":"blur","type":3,"radius":10,"layeringType":2,"isEnabled":true});
+        let layers = json!([
+            {"_class":"rectangle","do_objectID":"source",
+             "frame":{"_class":"rect","x":0,"y":0,"width":80,"height":40},
+             "flow":{"_class":"MSImmutableFlowConnection","destinationArtboardID":"overlay",
+                "interactionTrigger":1,"interactionAction":2,"overlaySettings":settings,
+                "shouldCloseExistingOverlays":true,"animationType":4,"duration":0.4}},
+            {"_class":"group","groupBehavior":1,"do_objectID":"overlay","presentationStyle":1,
+             "frame":{"_class":"rect","x":420,"y":0,"width":30,"height":20},
+             "style":{"_class":"style","fills":[fill],"blurs":[blur]}}
+        ]);
+        let doc = import_sketch(&gap_test_files(layers, json!({}))).unwrap();
+        let overlay = &doc.nodes[&doc.pages[0].children[1]];
+        assert!(overlay.fills.is_empty() && overlay.effects.is_empty());
+        let files = read_zip(&export_sketch(&doc).unwrap()).unwrap();
+        let page: Value = serde_json::from_slice(files.iter().find(|(k, _)| k.starts_with("pages/")).unwrap().1).unwrap();
+        let flow = &page["layers"][0]["flow"];
+        assert_eq!(flow["overlaySettings"], settings);
+        assert_eq!(flow["interactionAction"], 2);
+        assert_eq!(flow["shouldCloseExistingOverlays"], true);
+        assert_eq!(flow["animationType"], 4);
+        let style = &page["layers"][1]["style"];
+        assert_eq!(style["fills"].as_array().unwrap().last(), Some(&fill));
+        assert_eq!(style["blurs"].as_array().unwrap().last(), Some(&blur));
     }
 
     #[test]

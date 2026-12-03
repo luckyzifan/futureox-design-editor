@@ -110,6 +110,10 @@ pub struct Layout {
     pub stacking_order: Option<StackingOrder>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub align_content: Option<Align>,
+    /// Ghent aligns even one wrapped line and keeps the requested minimum
+    /// spacing. The old FIG automatic line gap has different overflow rules.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sketch_wrap_alignment: Option<Align>,
     pub justify: Align,
     pub align: Align,
     pub columns: usize,
@@ -131,6 +135,7 @@ impl Default for Layout {
             borders_affect_layout: false,
             stacking_order: None,
             align_content: None,
+            sketch_wrap_alignment: None,
             justify: Align::Start,
             align: Align::Start,
             columns: 3,
@@ -227,7 +232,10 @@ impl Node {
                 || l.grid_columns.iter().any(|t| !t.is_valid())
                 || l.grid_rows.iter().any(|t| !t.is_valid())
                 || l.align_content
-                    .is_some_and(|ac| !l.wrap || ac != Align::SpaceBetween))
+                    .is_some_and(|ac| !l.wrap || ac != Align::SpaceBetween)
+                || l.sketch_wrap_alignment.is_some_and(|ac| !matches!(ac,
+                    Align::Start | Align::Center | Align::End | Align::SpaceBetween
+                    | Align::SpaceAround | Align::SpaceEvenly)))
         {
             return Err("Invalid auto layout configuration".into());
         }
@@ -806,24 +814,28 @@ fn flex(doc: &mut Document, id: &str, l: &Layout, fonts: Option<&Fonts>) -> Resu
         doc.nodes[id].height
     };
     let cross_capacity = (cross_extent - pad_start[cross] - pad_end[cross]).max(0.);
-    if lines.len() == 1 {
+    let sketch_lines = l.sketch_wrap_alignment.filter(|_| l.wrap && l.align_content.is_none());
+    if lines.len() == 1 && sketch_lines.is_none() {
         line_cross[0] = cross_capacity;
     }
-    // A single line already spans cross_capacity. Align a wrapped block once,
-    // then align each child within its own line.
-    let line_sum: f64 = line_cross.iter().sum();
-    let effective_line_gap = if lines.len() > 1 && l.align_content == Some(Align::SpaceBetween) {
-        if cross_capacity > line_sum {
-            (cross_capacity - line_sum) / (lines.len() - 1) as f64
-        } else {
-            0.
+    let free = cross_capacity - intrinsic_cross;
+    let (line_offset, effective_line_gap) = if let Some(alignment) = sketch_lines {
+        // 238420 centers or trails the whole block even on overflow.
+        // Distribution adds positive slack to the authored cross-axis gap.
+        match alignment {
+            Align::Center => (free / 2., l.line_gap),
+            Align::End => (free, l.line_gap),
+            _ => distribution(alignment, free.max(0.), lines.len(), l.line_gap, 0.),
         }
+    } else if lines.len() <= 1 {
+        (0., l.line_gap)
+    } else if l.align_content == Some(Align::SpaceBetween) {
+        let sum: f64 = line_cross.iter().sum();
+        (0., (cross_capacity - sum).max(0.) / (lines.len() - 1) as f64)
     } else {
-        l.line_gap
+        (l.align.overflow_offset(free), l.line_gap)
     };
-    let mut cross_cursor = pad_start[cross] + if lines.len() > 1 && l.align_content != Some(Align::SpaceBetween) {
-        l.align.overflow_offset(cross_capacity - intrinsic_cross)
-    } else { 0. };
+    let mut cross_cursor = pad_start[cross] + line_offset;
     for (row, (line, span)) in lines.iter().zip(line_cross).enumerate() {
         let total = line
             .iter()

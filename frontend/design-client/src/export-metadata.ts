@@ -313,31 +313,94 @@ export function sliceExportTarget(doc: DesignDocument, id: string): ExportTarget
     return {kind:'slice', ...trim, bounds:{x:m[4],y:m[5],width:n.width*sx,height:n.height*sy}}
   return {kind:'slice', ...trim, bounds:{x:0,y:0,width:n.width*sx,height:n.height*sy},transform:[m[0]/sx,m[1]/sx,m[2]/sy,m[3]/sy,m[4],m[5]]}
 }
-/** Content the true-vector PDF writer cannot preserve (its v1 scope ignores
- * effects and masks and approximates angular/diamond gradients as solid
- * fills). Targets with issues fall back to the bitmap PDF export. */
-/** Vector masks can represent a completed isolated layer. An effect or
- * dependent blend still needs the existing explicitly rasterized output. */
+export function orderedSketchMask(n: DesignNode) {
+  return n.mask && (n.maskType === 'shape' || n.maskType === 'alpha' && !!n.maskChain)
+}
+
+/** Sketch still samples an alpha mask's material when hidden. Include
+ * those fills, strokes and filters in vector fidelity checks. */
+export function withSketchMaskCoverage(doc: DesignDocument) {
+  const hidden = Object.values(doc.nodes).filter(n => !n.visible && n.maskType === 'alpha' && orderedSketchMask(n))
+  if (!hidden.length) return doc
+  const nodes = {...doc.nodes}
+  for (const n of hidden) nodes[n.id] = {...n, visible:true}
+  return {...doc, nodes}
+}
+
+// Matches the operator set in the Rust mask projection. Mask materials
+// can blend the complete interval. A lone sibling can instead blend its
+// clipped result with the shape underpaint.
+const intervalBlends = new Set(['darken','multiply','lighten','screen','overlay','hard-light',
+  'difference','exclusion','hue','saturation','color','luminosity'])
+
 export function vectorFadeIssue(n: DesignNode) {
-  return n.sketchFade?.enabled && (n.mask || n.blend !== 'normal' || n.spatial ||
-    n.repeat || n.vectorBrush || n.width <= 0 || n.height <= 0)
+  return n.sketchFade?.enabled && (n.mask && !orderedSketchMask(n) ||
+    n.blend !== 'normal' && !intervalBlends.has(n.blend) ||
+    n.spatial || n.repeat || n.vectorBrush || n.width <= 0 || n.height <= 0)
+}
+
+export function unsupportedMaskBlend(doc: DesignDocument, n: DesignNode) {
+  if (n.fills.some(p => p.visible && p.blend !== 'normal') ||
+      n.strokes.some(s => s.visible && s.paint.visible && s.paint.blend !== 'normal')) return true
+  if (n.blend === 'normal' || n.blend === 'pass-through') return false
+  if (!intervalBlends.has(n.blend)) return true
+  if (n.sketchFade?.enabled) return false
+  const mask = fadedSiblingMask(doc, n.id)
+  if (!mask?.visible || mask.blend !== 'normal') return true
+  const owner = snapshotParent(doc, n.id)
+  const siblings = owner && (doc.nodes[owner] ?? doc.pages.find(p => p.id === owner))?.children
+  if (!siblings) return true
+  const offset = siblings.indexOf(n.id)
+  const next = doc.nodes[siblings[offset + 1]]
+  return siblings[offset - 1] !== mask.id || !!next && !next.mask && next.maskChain !== 'break'
+}
+
+function stopChannels(value: string, encodedP3: boolean) {
+  if (/^#[0-9a-f]{6}$/i.test(value)) {
+    const channels = [1,3,5].map(i => Math.fround(parseInt(value.slice(i,i+2),16) / 255))
+    return [encodedP3 ? 'display-p3' : 'srgb',...channels].join(' ')
+  }
+  const [space,...channels] = value.slice(6,-1).split('/')[0].trim().split(/\s+/)
+  return [space,...channels.map(c => Math.fround(Number(c)))].join(' ')
 }
 
 export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: ExportTarget = { kind: 'page' }, scopePageRoots = false) {
+  doc = withSketchMaskCoverage(doc)
   const issues = new Set<string>()
   const selected = target.kind === 'selection' ? new Set(target.nodeIds) : undefined
   if (sketchSiblingClip(doc, target) === 'complex') issues.add('蒙版')
   const page = scopePageRoots ? doc.pages.find(page => page.id === pageId) : undefined
   const roots = page && selected && [...selected].every(id => page.children.includes(id)) ? selected : undefined
+  const encodedP3 = doc.colorManagement?.compositingSpace === 'display-p3'
+  let opacityGroup = false, dependentBlend = false, transparentRamp = false, gradientStroke = false
   const inspect = (n: DesignNode) => {
     if (!n.visible) return
     if (vectorFadeIssue(n)) issues.add('Sketch Fade')
-    if (n.opacity <= 0) return
+    if (orderedSketchMask(n) || n.sketchFade?.enabled || n.children.some(id => orderedSketchMask(doc.nodes[id]))) opacityGroup = true
+    if (n.opacity <= 0 && !n.sketchFade?.enabled) return
     if (n.effects.some(e => e.visible)) issues.add('滤镜效果')
-    if (maskChild(doc, n)?.visible) issues.add('蒙版')
-    if ([...n.fills, ...n.strokes.map(s => s.paint)].some(p =>
-      (p.kind === 'linear' || p.kind === 'radial') && p.colorInterpolation))
-      issues.add('Sketch gradient interpolation')
+    const mask = maskChild(doc, n)
+    if (mask?.visible && !orderedSketchMask(mask)) issues.add('蒙版')
+    if (n.mask && !orderedSketchMask(n) && n.sketchFade?.enabled) issues.add('蒙版')
+    if (encodedP3 && nodeColors(n).some(c => !boundedSdr(c, true)))
+      issues.add('线性光广色域/HDR 合成')
+    const paints = [...n.fills, ...n.strokes.filter(s => s.visible).map(s => s.paint)]
+    for (const p of paints.filter(p => p.visible && (p.kind === 'linear' || p.kind === 'radial'))) {
+      const stroke = !n.fills.includes(p)
+      if (stroke) gradientStroke = true
+      if (p.colorInterpolation) {
+        if (p.colorInterpolation !== 'rgb' || stroke) issues.add('Sketch gradient interpolation')
+        else opacityGroup = true
+      }
+      if (n.width <= 0 || n.height <= 0) transparentRamp = true
+      if (p.colorInterpolation === 'rgb') continue
+      // Straight and premultiplied interpolation agree if either color
+      // or alpha is constant. This includes single-color alpha masks.
+      const alpha = new Set(p.stops.map(s => Number(/\/([^)]*)\)$/.exec(s.color)?.[1] ?? 1)))
+      if (alpha.size > 1 && new Set(p.stops.map(s => stopChannels(s.color, encodedP3))).size > 1)
+        transparentRamp = true
+    }
+    if (unsupportedMaskBlend(doc,n) || paints.some(p => p.visible && p.kind === 'mesh')) dependentBlend = true
     if ([...n.fills, ...n.strokes.map(s => s.paint)].some(p => p.kind === 'angular' || p.kind === 'diamond'))
       issues.add('角向/菱形渐变')
   }
@@ -358,18 +421,28 @@ export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: Exp
       inspect(doc.nodes[entry.id])
     }
   }
+  if ((opacityGroup || encodedP3) && gradientStroke) issues.add('渐变描边')
+  if ((opacityGroup || encodedP3) && transparentRamp) issues.add('透明渐变')
+  if (opacityGroup && dependentBlend) issues.add('蒙版混合效果')
+  if (opacityGroup && doc.colorManagement && !encodedP3) issues.add('线性光广色域/HDR 合成')
   return [...issues]
 }
 
 /** `#rrggbb` and in-range `color(srgb …)` are ordinary SDR. Any other authored
  * color, or a non-sRGB document space, needs an explicit output encoding. */
 export function colorNeedsExplicitEncoding(value: string): boolean {
-  if (/^#[0-9a-f]{6}$/i.test(value)) return false
-  const match = /^color\(\s*([a-z0-9-]+)\s+([^\s/]+)\s+([^\s/]+)\s+([^\s/]+)/i.exec(value.trim())
-  if (!match || match[1].toLowerCase() !== 'srgb') return true
-  return [match[2], match[3], match[4]].some((part) => {
+  return !boundedSdr(value, false)
+}
+
+function boundedSdr(value: string, allowP3: boolean) {
+  if (/^#[0-9a-f]{6}$/i.test(value)) return true
+  const m = /^color\(\s*([a-z0-9-]+)\s+([^\s/]+)\s+([^\s/]+)\s+([^\s/)]+)/i.exec(value.trim())
+  if (!m) return false
+  const space = m[1].toLowerCase()
+  if (space !== 'srgb' && !(allowP3 && space === 'display-p3')) return false
+  return m.slice(2, 5).every(part => {
     const channel = Number(part)
-    return !Number.isFinite(channel) || channel < 0 || channel > 1
+    return Number.isFinite(channel) && channel >= 0 && channel <= 1
   })
 }
 

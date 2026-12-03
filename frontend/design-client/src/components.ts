@@ -1,9 +1,10 @@
 import { nextSketchVariantValue, sketchVariantNames, variantMembers, variantOwner } from './sketch-variants'
 import { retainSketchVariantCopy } from './sketch-variant-draft'
+import { readSketchNodeBinding } from './sketch-node-bindings'
 import { tileSketchSection, SKETCH_SECTION_PADDING } from './sketch-sections'
 import { isSlotHost } from './component-slots'
 import { cloneValue } from './draft'
-import { documentPatch } from './document-patch'
+import { documentPatch, equalValue } from './document-patch'
 import {
   node,
   uid,
@@ -484,16 +485,21 @@ export function detachMissing(before: DesignDocument, d: DesignDocument) {
   void before
   return detached
 }
-function semanticPaths(d: DesignDocument, root: string) {
+function semanticPaths(d: DesignDocument, root: string, unique = false) {
   const result = new Map<string, string>()
   const walk = (id: string, path: string) => {
     const n = d.nodes[id]
     result.set(path, id)
     const occurrences = new Map<string, number>()
-    for (const child of n.children) {
-      const c = d.nodes[child],
-        label = `${c.kind}:${c.name}`,
-        index = occurrences.get(label) || 0
+    const children=n.children.map(id=>{
+      const c=d.nodes[id]
+      return {id, label:unique ? JSON.stringify([c.kind,c.name,!!c.instance]) : `${c.kind}:${c.name}`}
+    })
+    if (unique) for (const {label} of children)
+      occurrences.set(label,(occurrences.get(label) || 0)+1)
+    for (const {id:child,label} of children) {
+      const index = occurrences.get(label) || 0
+      if (unique && (index!==1 || !d.nodes[child].name.trim())) continue
       occurrences.set(label, index + 1)
       walk(child, `${path}/${label}#${index}`)
     }
@@ -514,48 +520,91 @@ export function remapInstance(
   d: DesignDocument,
   spec: ComponentInstance,
   target: string,
+  sketch?: 'en'|'zh-CN',
 ): ComponentInstance {
   const next = cloneValue(spec),
     old = d.nodes[spec.componentId],
     fresh = d.nodes[target]
   if (!fresh?.component) throw new Error('替换目标不是主组件')
+  const fail = () => {
+    throw new Error(sketch==='en' ? 'No unique matching layer for one or more overrides, properties or slots. Kept the original component.'
+      : '部分覆写、属性或插槽找不到唯一匹配的图层。已保留原组件。')
+  }
   next.componentId = target
   if (spec.slotContents) {
     next.slotContents = {}
     for (const [id, roots] of Object.entries(spec.slotContents)) {
       const slots = fresh.component.slots || {}
       const matching = slots[id] ? [id] : Object.keys(slots).filter(k => slots[k].name === old?.component?.slots?.[id]?.name)
-      if (matching.length !== 1 || next.slotContents[matching[0]]) throw new Error('Target variant has no unambiguous matching content slot; reset or detach first')
+      if (matching.length !== 1 || next.slotContents[matching[0]]) {
+        if (sketch) fail()
+        throw new Error('Target variant has no unambiguous matching content slot; reset or detach first')
+      }
       next.slotContents[matching[0]] = [...roots]
     }
   }
   if (old?.component) {
-    const a = semanticPaths(d, old.id),
-      b = semanticPaths(d, target),
+    const a = semanticPaths(d, old.id,!!sketch),
+      b = semanticPaths(d, target,!!sketch),
+      keys = new Map<string,string>(),
       moves: { from: string; to: string; value: Record<string, unknown> }[] = []
     for (const [path, id] of a) {
       const matching = b.get(path)
       if (!matching) continue
       const from = layerKey(d, old.id, id),
         to = layerKey(d, target, matching)
+      if (sketch) keys.set(from,to)
       if (spec.overrides[from]) moves.push({ from, to, value: spec.overrides[from] })
+    }
+    if (sketch) {
+      // A nested replacement projects a different template than the
+      // original master's preview. Its descendants belong to the explicitly
+      // chosen component. Rebase just the prefix and check the real keys.
+      for(const [key,fields] of Object.entries(spec.overrides)) {
+        const replacement=fields.swapComponent
+        if(typeof replacement!=='string' || !keys.has(key)) continue
+        if(!d.nodes[replacement]?.component)fail()
+        const paths=templateMap(d,replacement)
+        const prefix=key+'/'
+        for(const [from,value] of Object.entries(spec.overrides)) {
+          if(!from.startsWith(prefix))continue
+          const suffix=from.slice(prefix.length)
+          if(!paths.has(suffix))fail()
+          const to=keys.get(key)!+'/'+suffix
+          const previous=moves.find(move=>move.from===from)
+          if(previous) previous.to=to
+          else moves.push({from,to,value})
+        }
+      }
+      if (moves.length!==Object.keys(spec.overrides).length || new Set(moves.map(m=>m.to)).size!==moves.length)
+        fail()
+      for (const id of Object.keys(spec.slotContents ?? {})) {
+        const slot = old.component.slots?.[id]
+        const compatible = Object.entries(fresh.component.slots ?? {}).filter(([,s]) =>
+          slot && s.name===slot.name && s.targetKey===keys.get(slot.targetKey))
+        if (compatible.length!==1 || !equalValue(next.slotContents?.[compatible[0][0]],spec.slotContents![id])) fail()
+      }
     }
     for (const m of moves) if (m.from !== m.to) delete next.overrides[m.from]
     for (const m of moves) next.overrides[m.to] = cloneValue(m.value)
     const properties: { from: string; to: string; value: string | boolean }[] = []
     for (const [oldId, p] of Object.entries(old.component.properties)) {
-      const targetId = Object.entries(fresh.component.properties).find(
-        ([, q]) => q.name === p.name && q.kind === p.kind,
-      )?.[0]
+      const matching = Object.entries(fresh.component.properties).filter(
+        ([, q]) => q.name === p.name && q.kind === p.kind && (!sketch || q.targetKey===keys.get(p.targetKey)),
+      )
+      const targetId = matching[0]?.[0]
+      if(sketch && Object.hasOwn(spec.propertyValues,oldId) && matching.length!==1) fail()
       if (targetId && Object.hasOwn(spec.propertyValues, oldId))
         properties.push({ from: oldId, to: targetId, value: spec.propertyValues[oldId] })
     }
+    if (sketch && (properties.length!==Object.keys(spec.propertyValues).length ||
+        new Set(properties.map(m=>m.to)).size!==properties.length)) fail()
     for (const m of properties) if (m.from !== m.to) delete next.propertyValues[m.from]
     for (const m of properties) next.propertyValues[m.to] = m.value
   }
   return next
 }
-export function swapInstance(d: DesignDocument, id: string, target: string) {
+export function swapInstance(d: DesignDocument, id: string, target: string, sketch?: 'en'|'zh-CN') {
   const n = d.nodes[id]
   if (!n?.instance) throw new Error('请选择实例')
   const effective = cloneValue(n.instance)
@@ -568,7 +617,10 @@ export function swapInstance(d: DesignDocument, id: string, target: string) {
       }
     }
   }
-  const remapped = remapInstance(d, effective, target)
+  if (sketch && target!==effective.componentId && readSketchNodeBinding(d,n,'sketchStaleOverrides'))
+    throw new Error(sketch==='en' ? 'Resolve the missing Sketch overrides before replacing this component.'
+      : '请先解决缺失的 Sketch 覆写，再替换此组件。')
+  const remapped = remapInstance(d, effective, target,sketch)
   if (n.instanceOrigin) {
     const o = n.instanceOrigin
     editInstance(d, o.owner, (i) => {
