@@ -100,6 +100,20 @@ export function PrototypePlayer({
   const native = !!nativePreview
   const [hideHints, setHideHints] = useState(() => native && sessionStorage.getItem('hide-hints') === 'true')
   const [hideToolbar, setHideToolbar] = useState(false)
+  useEffect(() => {
+    if (!native) return
+    // Removing the restore-toolbar button returns focus to document.body.
+    // In an independent window display chords belong to the entire surface.
+    const changeMode = (event: KeyboardEvent) => {
+      if (event.repeat || event.isComposing || event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented ||
+          (event.target as HTMLElement)?.matches?.('input:not([type=checkbox]),textarea,[contenteditable=true]')) return
+      const mode = event.shiftKey && event.code === 'Digit0' ? 'fit'
+        : event.shiftKey && event.code === 'Digit1' ? 'width' : !event.shiftKey && event.code === 'KeyZ' ? 'actual' : null
+      if (mode) { event.preventDefault(); event.stopPropagation(); setDisplayMode(mode) }
+    }
+    window.addEventListener('keydown', changeMode, true)
+    return () => window.removeEventListener('keydown', changeMode, true)
+  }, [native])
   const [hint, setHint] = useState(0)
   useEffect(() => {
     if (!hint) return

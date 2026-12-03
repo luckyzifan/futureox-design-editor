@@ -256,6 +256,10 @@ try {
   await visible.mouse.down()
   await expect(chipHit).toHaveAttribute('data-visible', 'true')
   await expect.poll(centerPixel).not.toBe(hiddenColor)
+  if (process.env.SKETCH_SCREENSHOT_DIR) {
+    await mkdir(process.env.SKETCH_SCREENSHOT_DIR, { recursive: true })
+    await visible.screenshot({ path: path.join(process.env.SKETCH_SCREENSHOT_DIR, 'prototype.png'), scale: 'css' })
+  }
   await visible.mouse.up()
   await expect(chipHit).toHaveAttribute('data-visible', 'false')
   await expect.poll(centerPixel).toBe(hiddenColor)
