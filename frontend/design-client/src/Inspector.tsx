@@ -4,6 +4,8 @@ import { usePropertyText, propertyOwnerLabel, blendModeLabel, booleanOperationLa
 import { RepeatPanel } from './RepeatPanel'
 import {BoardPanel} from './BoardPanel'
 import { AlignmentControls, FlipControls } from './AlignmentControls'
+import { canChangeSketchContainer } from './sketch-sections'
+import { Maximize, LockKeyhole, UnlockKeyhole } from 'lucide-react'
 import { SketchLayerStyle } from './SketchLayerStyle'
 import { SketchStyleSections } from './SketchStyleSections'
 import { BlurEffectPanel } from './BlurEffectPanel'
@@ -832,7 +834,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const proportion = <label className="geometry-proportion" title={tr("锁定宽高比")}>
     <input type="checkbox" aria-label={tr("锁定宽高比")} checked={!!n.constrainProportions}
       onChange={event => update(node => { node.constrainProportions = event.target.checked }, '锁定宽高比')} />
-    {n.constrainProportions ? <Link2 size={14} aria-hidden /> : <Unlink2 size={14} aria-hidden />}
+    {sketchStyles ? (n.constrainProportions ? <LockKeyhole size={14} /> : <UnlockKeyhole size={14} />) : n.constrainProportions ? <Link2 size={14} aria-hidden /> : <Unlink2 size={14} aria-hidden />}
   </label>
   const primitiveShape = n.kind === 'polygon' || n.kind === 'star'
   const primitiveCount = primitiveShape && <NumberField historyLabel="顶点数量" diagnosticFamily={2} unit="number"
@@ -854,9 +856,12 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         searchLabel="搜索宽度变量" filterLabel="宽度变量集合" listLabel="宽度变量" emptyLabel="没有匹配的数值变量">
         {dimensionField('width')}
       </PropertyVariableSlot> : dimensionField('width')}
-      {uiMode === 'sketch' && proportion}
       {dimensionField('height')}
-      {uiMode === 'sketch' ? <div className="geometry-actions"><FlipControls editor={editor} /></div> : proportion}
+      {proportion}
+      {sketchStyles && <button type="button" title={locale === 'en' ? 'Scale · K' : '缩放 · K'}
+        aria-label={locale === 'en' ? 'Scale' : '缩放'}
+        disabled={n.locked || s.busy || editor.interactionActive}
+        onClick={() => void dispatchEditorCommand(editor, 'set-tool-scale')}><Maximize size={14}/></button>}
     </div>
     {uiMode === 'figma' && primitiveShape && <div className="geometry-primitive-fields" role="group"
       aria-label={locale === 'en' ? 'Shape' : '形状'}>{primitiveCount}{primitiveRatio}{primitiveCorner}</div>}
@@ -989,11 +994,24 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   return (
     <>
     <aside className="inspector" data-node-id={n.id} data-node-name={n.name} data-geometry-mode={uiMode} aria-label={propertyOwnerLabel(n.name, locale)}>
-      {uiMode === 'sketch' && <div className="sketch-inspector-alignment"><AlignmentControls editor={editor} compact /></div>}
       <div className={uiMode === 'figma' ? 'panel-tabs property-selection-context' : 'panel-tabs'}>
         {uiMode === 'figma' ? <div className="property-selection-title">
           <h2 title={`${n.name} (${layerKind})`}>{layerKind}</h2>
-        </div> : <span>{layerKind}</span>}
+        </div> : (n.kind === 'group' || n.kind === 'frame' || n.kind === 'section') &&
+          !n.component && !n.componentSet && !n.instance && !n.booleanOperation ? (
+          <select className="sketch-container-type" aria-label={locale === 'en' ? 'Layer type' : '图层类型'}
+            disabled={s.busy || editor.interactionActive || !editor.topSelection().length}
+            value={n.graphic ? 'graphic' : n.kind}
+            onChange={event => {
+              const next = event.currentTarget.value
+              if (next === 'section' || next === 'frame' || next === 'graphic' || next === 'group')
+                void dispatchEditorCommand(editor, `sketch-container-${next}`)
+            }}>
+            {([['frame', '画框', 'Frame'], ['graphic', '图形', 'Graphic'], ['group', '编组', 'Group'], ['section', '分区', 'Section']] as const)
+              .map(([target, zh, en]) => <option key={target} value={target}
+                disabled={!canChangeSketchContainer(s.doc, n, constraintParent, target)}>{locale === 'en' ? en : zh}</option>)}
+          </select>
+        ) : <span>{n.componentSet ? (locale === 'en' ? 'Variant Set' : '变体集') : n.component ? tr('组件') : n.instance ? tr('实例') : layerKind}</span>}
         <div className="property-context-actions">
           {uiMode === 'figma' && <>
             <button
@@ -1029,17 +1047,18 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           }}>⋯</button>
         </div>
       </div>
+      {sketchStyles && <div className="sketch-inspector-alignment"><AlignmentControls editor={editor} compact /></div>}
       <div className="inspector-scroll">
         {activeComponent && <ComponentPanel editor={editor} node={n} ids={ids} />}
         {styleDescription && <p role="note" className="property-unit-notice">{tr('＊ 最大缩放系数换算。')}{tr(styleDescription)}</p>}
         <section className="geometry-position-section" data-property-section="position">
-          {uiMode === 'sketch' && framePresetButton}
-          {uiMode === 'sketch' ? <>
-            <div className="geometry-position">{positionFields}{angleField}</div>
+          {sketchStyles ? <div className="sketch-position-fields">
+            <div className="geometry-position">{positionFields}</div>
             {frameEdgeFields}
-            {dimensions}
-            {n.kind === 'text' && !constraintParent?.graphic && <TextSizingControls editor={editor} nodes={[n]} sketch />}
-          </> : <>
+            {n.kind !== 'section' && <div className="geometry-rotation">{angleField}
+              <div className="geometry-actions"><FlipControls editor={editor} /></div>
+            </div>}
+          </div> : <>
             <h3>{tr("位置")}</h3>
             <AlignmentControls editor={editor} compact />
             <div className="geometry-position">{positionFields}</div>
@@ -1056,9 +1075,9 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               </div>
             </div>
           </>}
-          {showConstraints && (uiMode === 'sketch' ? <SketchPinControls key={`${editor.sessionGeneration}:${n.id}`}
+          {(showConstraints || (sketchStyles && n.kind !== 'section')) && (uiMode === 'sketch' ? <SketchPinControls key={`${editor.sessionGeneration}:${n.id}`}
             editor={editor} node={n}
-            disabled={s.busy || editor.interactionActive || !constraintParent || !canAutoPinChild(constraintParent, n)} />
+            disabled={!showConstraints || s.busy || editor.interactionActive || !constraintParent || !canAutoPinChild(constraintParent, n)} />
           : (() => {
             const hAnchor = n.constraints?.horizontal || 'start'
             const vAnchor = n.constraints?.vertical || 'start'
@@ -1124,19 +1143,24 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           })())}
         </section>
         <section data-property-section="layout">
-          <h3 className={uiMode === 'figma' ? 'layout-section-heading' : undefined}>
+          <h3 className="layout-section-heading">
             {tr(uiMode === 'figma' && hasAutoLayout ? '自动布局' : '布局')}
-            {uiMode === 'figma' && <span className="layout-heading-actions">
-              {n.kind === 'frame' && <button type="button" aria-label={tr('调整尺寸以适应内容')} title={tr('调整尺寸以适应内容')}
-                disabled={n.locked || !canFitFrameContents(s.doc, n)}
+            <span className="layout-heading-actions">
+              {sketchStyles && framePresetButton}
+              {(n.kind === 'frame' || (sketchStyles && (n.kind === 'text' || n.kind === 'section'))) &&
+                <button type="button" aria-label={tr('调整尺寸以适应内容')}
+                title={tr('调整尺寸以适应内容') + (sketchStyles ? ' ' + shortcutLabel('fit-frame-content', { profile: shortcutProfile, platform: shortcutPlatform(), desktop: !!desktopBridge() }) : '')}
+                disabled={n.locked || !canFitFrameContents(s.doc, n, sketchStyles)}
                 onClick={() => void dispatchEditorCommand(editor, 'fit-frame-content')}><Minimize2 size={15} /></button>}
               {n.kind !== 'slice' && !n.graphic && <button type="button" aria-label={autoLayoutLabel} title={autoLayoutLabel}
                 disabled={n.locked || s.busy || editor.interactionActive} onClick={() => void dispatchEditorCommand(editor,
                   hasAutoLayout ? 'remove-auto-layout' : 'auto-layout')}>
                 {hasAutoLayout ? <Minus size={15} aria-hidden="true" /> : <Plus size={15} aria-hidden="true" />}
               </button>}
-            </span>}
+            </span>
           </h3>
+          {sketchStyles && dimensions}
+          {sketchStyles && n.kind === 'text' && !constraintParent?.graphic && <TextSizingControls editor={editor} nodes={[n]} sketch />}
           {uiMode === 'figma' && framePresetButton}
           {n.kind==='slice' && uiMode === 'figma' && dimensions}
           {n.kind === 'ellipse' && !n.network && (
@@ -1150,18 +1174,13 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             </div>
           )}
           {uiMode === 'sketch' && primitiveCorner}
-          {uiMode === 'sketch' && n.kind === 'frame' && ids.length === 1 && <button type="button"
-            disabled={!canFitFrameContents(s.doc, n) || !editor.topSelection().length}
-            onClick={() => void dispatchEditorCommand(editor, 'fit-frame-content')}>
-            {tr('调整尺寸以适应内容')} {shortcutLabel('fit-frame-content', { profile: shortcutProfile, platform: shortcutPlatform(), desktop: !!desktopBridge() })}
-          </button>}
           {n.kind!=='slice' && <LayoutPanel editor={editor} node={n} ids={ids} uiMode={uiMode} embedded geometry={uiMode === 'figma' ? <>
             {dimensions}
             {n.kind === 'text' && !constraintParent?.graphic && <TextSizingControls editor={editor} nodes={[n]} />}
           </> : undefined} />}
         </section>
         {n.kind!=='slice' && <section data-property-section="appearance">
-          <h3>{tr("外观")}</h3>
+          <h3>{sketchStyles ? (locale === 'en' ? 'Style' : '样式') : tr("外观")}</h3>
           {uiMode === 'figma' && <LayerVariableModes editor={editor} ids={ids} />}
           {uiMode === 'sketch' && ids.length === 1 && <SketchLayerStyle key={n.id} editor={editor} node={n} />}
           {(() => {
@@ -1245,8 +1264,9 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               </>
             }
             return <>
-              <div className="sketch-appearance-opacity">{opacityControl}</div>
-              {blendControl}
+              <div className="sketch-style-mix">{blendControl}
+                <div className="sketch-appearance-opacity">{opacityControl}</div>
+              </div>
               {hasCorners && (
                 <>
                   <CornerRadiusFields nodeId={n.id} radii={n.radii} tr={tr} update={update} unitDescription={styleDescription} unitScale={units.style} />
@@ -1350,7 +1370,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         {!n.spatial?.preserve3d && <section data-property-section="fill">
           <h3>{tr("填充")}<span className="inspector-heading-actions">{uiMode === 'figma' && <FigmaSharedStylePicker editor={editor} node={n} field="fills" />}{stackButton('fills', () => update(node => {
             if (node.fills.length < 16) {
-              node.fills.push(paint())
+              node.fills.push(paint(sketchStyles && !node.fills.length &&
+                (node.kind === 'frame' || node.kind === 'section') ? '#ffffff' : undefined))
               clearWholeTextRunColor(node)
             }
           }, '添加填充'))}</span></h3>

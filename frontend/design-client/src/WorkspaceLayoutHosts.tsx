@@ -1,3 +1,4 @@
+import { useInterfacePreferences } from './interface-preference'
 import type { ReactNode, Ref } from 'react'
 import { createPortal } from 'react-dom'
 import { AnchoredMenu } from './anchored-menu'
@@ -5,16 +6,13 @@ import type { PropertiesTab } from './prototype-chrome'
 
 type LeftPanel = { panelRef: Ref<HTMLDivElement>; rail: ReactNode; navigation: ReactNode; resize: ReactNode; children: ReactNode; inactive?: boolean }
 
-function FigmaLayersWorkspace({ panelRef, rail, navigation, resize, children, inactive }: LeftPanel) {
-  return <>{rail}<div ref={panelRef} className="adaptive-layers-shell" data-workspace-host="figma-layers" inert={inactive}>
-    {navigation}{children}{resize}
-  </div></>
-}
-
-function SketchLayersWorkspace({ panelRef, navigation, resize, children }: LeftPanel) {
-  return <div ref={panelRef} className="adaptive-layers-shell" data-workspace-host="sketch-layers">
-    {navigation}{children}{resize}
-  </div>
+function LayersWorkspace({ panelRef, rail, navigation, resize, children, inactive }: LeftPanel) {
+  const { uiMode } = useInterfacePreferences()
+  return <>{uiMode === 'figma' && rail}
+    <div ref={panelRef} className="adaptive-layers-shell" data-workspace-host={uiMode + '-layers'} inert={inactive}>
+      {navigation}{children}{resize}
+    </div>
+  </>
 }
 
 type RightPanel = {
@@ -69,14 +67,12 @@ export function FigmaPropertiesWorkspace({ panelRef, label, resize, children, ag
   </div>
 }
 
-export function SketchPropertiesWorkspace({ panelRef, label, resize, children, agent, tab, onTab, titles, documentView }:
+export function SketchPropertiesWorkspace({ panelRef, label, resize, children, agent, tab, titles, documentView }:
   RightPanel & InspectorTabs & { documentView: boolean }) {
   return <div ref={panelRef} className="properties-workspace" data-workspace-host="sketch-inspector">
     {resize}
-    {documentView ? <div className="properties-content">{children}</div> : <>
-      <div className="properties-tabs"><PropertyTabs label={label} tab={tab} onTab={onTab} titles={titles} /></div>
-      <PropertyTabContent tab={tab}>{children}</PropertyTabContent>
-    </>}
+    <div className="properties-content" role="region" id={documentView ? undefined : tab + '-properties'}
+      aria-label={documentView ? label : titles[tab]}>{children}</div>
     {agent}
   </div>
 }
@@ -98,6 +94,6 @@ function SketchFileMenu(props: FileMenuProps) {
 }
 
 export const workspaceLayoutHosts = {
-  figma: { Layers: FigmaLayersWorkspace, FileMenu: FigmaFileMenu },
-  sketch: { Layers: SketchLayersWorkspace, FileMenu: SketchFileMenu },
+  figma: { Layers: LayersWorkspace, FileMenu: FigmaFileMenu },
+  sketch: { Layers: LayersWorkspace, FileMenu: SketchFileMenu },
 }

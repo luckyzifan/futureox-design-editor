@@ -7,6 +7,7 @@ import { RenderProfilePanel } from './RenderProfilePanel'
 import './styles.css'
 import './chrome-polish.css'
 import './figma-editor-workspace.css'
+import './sketch-workspace.css'
 import './modal-system.css'
 startLocalDiagnostics()
 createRoot(document.getElementById('root')!, {

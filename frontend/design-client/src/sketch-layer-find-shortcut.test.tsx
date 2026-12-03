@@ -170,6 +170,8 @@ test('Option+Command+F from the canvas focuses find and keeps layout, page, sele
 })
 
 test('Ctrl+F still filters related layers and text editing keeps Option+Command+F', async () => {
+  const frameId = editor.state.selection[0]
+  await act(async () => { editor.select([editor.state.doc.nodes[frameId].children[0]]) })
   const before = kept()
   const related = document.querySelector<HTMLButtonElement>('[aria-keyshortcuts="Control+F"]')!
   expect(related.getAttribute('aria-pressed')).toBe('false')
@@ -179,6 +181,7 @@ test('Ctrl+F still filters related layers and text editing keeps Option+Command+
   expect(mode()).toBe('sketch')
   expect(tree()).toContain('画框')
   expect(tree()).not.toContain('其他图层')
+  expect(tree()).toContain('编组 36')
   expect(kept()).toEqual(before)
   await act(async () => { press(canvas, { key: 'f', code: 'KeyF', ctrlKey: true }) })
   expect(related.getAttribute('aria-pressed')).toBe('false')
@@ -222,7 +225,7 @@ test('layout buttons and Mod+Alt+S switch layouts while Sketch owns layer find',
   const buttons = () => [...document.querySelectorAll<HTMLButtonElement>('.ui-mode-switch button')]
   const figma = () => buttons().find(button => button.textContent === 'Figma')!
   const sketch = () => buttons().find(button => button.textContent === 'Sketch')!
-  expect(figma().getAttribute('aria-keyshortcuts')).toBeNull()
+  expect(figma().getAttribute('aria-keyshortcuts')).toBe('Mod+Alt+Shift+F')
   expect(sketch().getAttribute('aria-keyshortcuts')).toBe('Mod+Alt+S')
 
   shortcutPreference.set('figma-like')
@@ -236,7 +239,7 @@ test('layout buttons and Mod+Alt+S switch layouts while Sketch owns layer find',
   expect(search()).toBeNull()
   expect(document.querySelector('input[aria-label="搜索图层"]')).toBeNull()
   expect(kept()).toEqual(before)
-  expect(figma().getAttribute('aria-keyshortcuts')).toBe('Mod+Alt+F')
+  expect(figma().getAttribute('aria-keyshortcuts')).toBe('Mod+Alt+Shift+F')
 
   await act(async () => { press(canvas, { key: 'f', code: 'KeyF', metaKey: true }) })
   expect(mode()).toBe('figma')

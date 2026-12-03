@@ -125,7 +125,7 @@ import {
   AlignVerticalDistributeCenter,
   Check,
   HelpCircle,
-  Puzzle,
+  Puzzle, Box, Spline,
   Play,
   Clapperboard,
   Braces,
@@ -1981,14 +1981,19 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       <header className={`editor-header${uiMode === 'sketch' ? ' sketch-window-toolbar' : ''}`} data-inline-tabs={inlineFigmaTabs || undefined}>
         <span className="header-divider" />
         {uiMode === 'sketch' && <div className="sketch-workspace-switch" role="group" aria-label={panelText.sidebarContent}>
-          <button type="button" aria-label={locale === 'en' ? 'Show canvas' : '显示画布'}
-            title={locale === 'en' ? 'Show canvas' : '显示画布'} aria-pressed={!sketchComponentsVisible}
-            onClick={() => switchSketchWorkspace(false)}><PanelLeftOpen size={16} /></button>
-          <button type="button" aria-label={locale === 'en' ? 'Show components' : '显示组件'}
-            title={locale === 'en' ? 'Show components' : '显示组件'} aria-pressed={sketchComponentsVisible}
-            onClick={() => switchSketchWorkspace(true)}><Puzzle size={16} /></button>
+          <button ref={fileMenuTrigger} className="brand" aria-label={panelText.fileMenu} aria-expanded={menu}
+            onClick={() => setMenu(!menu)}>
+            <img src={webPath('/branding/futureox-desgin.svg')} width="20" height="20" alt="" />
+          </button>
+          <UiModeSwitch disabled={editor.interactionActive || s.busy} />
+          <button className="sketch-asset-switch" type="button"
+            aria-label={sketchComponentsVisible ? (locale === 'en' ? 'Show canvas' : '显示画布') : (locale === 'en' ? 'Show assets' : '显示资源')}
+            title={sketchComponentsVisible ? (locale === 'en' ? 'Show canvas · ⌃1' : '显示画布 · ⌃1') : (locale === 'en' ? 'Show assets · ⌃2' : '显示资源 · ⌃2')}
+            aria-pressed={sketchComponentsVisible} onClick={() => switchSketchWorkspace(!sketchComponentsVisible)}>
+            {sketchComponentsVisible ? <PanelLeftOpen size={20} /> : <Box size={20} />}
+          </button>
         </div>}
-        <div className="document-title">
+        {uiMode === 'figma' && <div className="document-title">
           <button ref={fileMenuTrigger} className="brand" aria-label={panelText.fileMenu} aria-expanded={menu} onClick={() => setMenu(!menu)}>
             <img className="brand-mark" src={webPath('/branding/futureox-desgin.svg')} width="28" height="28" alt="" aria-hidden="true" />
             <strong>Futureox Design</strong>
@@ -2001,7 +2006,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           <span className="draft-badge">{panelText.localBadge}</span>
           {!figmaNameInSidebar && uiCollapseButton}
 
-        </div>
+        </div>}
         {!documentChooserActive && figmaTabs}
         {uiMode === 'sketch' && !sketchComponentsVisible && <SketchWindowTools editor={editor} disabled={toolbarDisabled}
           onEditText={id => editText.current?.(id)}
@@ -2010,20 +2015,49 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           onInsertTextStyle={() => openSketchInsertion('text')}
           onInsertSymbol={() => openSketchInsertion('symbol')}
           onReplaceTemplate={replaceSketchTemplate}
-          onPreview={() => setShowSketchPreview(true)}
-          previewDisabled={!s.doc.pages.some((page) => page.children.length)}
           onDataPopulate={() => { if (commitPendingEdits(editor)) setShowSketchData(true) }}
           onDataRefresh={handleRefreshSketchData}
           onSystems={() => setShowTools('variables')} onShapeBuilder={() => setShowShapeBuilder(true)} />}
+          {uiMode === 'sketch' && <div ref={setSketchZoomHost} className="sketch-window-zoom" />}
         <div className="header-right">
+          {uiMode === 'sketch' && !sketchComponentsVisible && <div className="sketch-prototype-actions">
+            <button type="button" className="sketch-preview-tool" aria-label={locale === 'en' ? 'Preview' : '预览'}
+              title={locale === 'en' ? 'Preview prototype' : '预览交互原型'}
+              disabled={toolbarDisabled || !s.doc.pages.some(page => page.children.length)}
+              onClick={() => setShowSketchPreview(true)}><Play size={18} /></button>
+            <button type="button" id="sketch-show-prototype" aria-label={panelText.prototype}
+              aria-pressed={activeProperties === 'prototype'} disabled={toolbarDisabled}
+              title={activeProperties === 'prototype' ? panelText.design + ' · ⇧⌘1' : panelText.prototype + ' · ⇧⌘2'}
+              onClick={() => {
+                if (switchSketchProperties(activeProperties === 'prototype' ? 'design' : 'prototype')) {
+                  setShowInspector(true); setUiMinimized(false)
+                }
+              }}><Spline size={18} /></button>
+          </div>}
           <details ref={workspaceActions} className="workspace-actions" onKeyDown={event => {
             event.stopPropagation()
             if (event.key === 'Escape' && event.currentTarget.open) {
               event.preventDefault(); event.currentTarget.open = false; event.currentTarget.querySelector('summary')?.focus()
             }
           }}>
-            <summary ref={panelActionsSummary} aria-label={menuText.moreActions} title={menuText.moreActions}><SlidersHorizontal size={16} /></summary>
+            <summary data-save-error={saveStatusError || undefined} ref={panelActionsSummary} aria-label={menuText.moreActions} title={menuText.moreActions}><SlidersHorizontal size={16} /></summary>
             <div className="workspace-actions-menu" onClick={event => { if ((event.target as Element).closest('button')) { const menu = event.currentTarget.closest('details'); menu?.removeAttribute('open'); menu?.querySelector('summary')?.focus() } }}>
+          {uiMode === 'sketch' && <>
+            {documentNameField}
+            {uiCollapseButton}
+          <span
+            className={`save-status ${saveStatusDetail ? 'error' : ''}`}
+            title={saveStatusTitle}
+            role="status"
+          >
+            {saveStatusDirty || saveStatusError ? <span aria-hidden="true">●</span> : <Check size={13} />}
+            <span className="save-status-label" title={saveStatusTitle}>{saveStatusText}</span>
+          </span>
+          {desktopSession&&ready&&<LocalWindowControl editor={editor} session={desktopSession} live={localWindows}/>}
+          {!source&&!desktopSession&&<button type="button" disabled={!ready} onClick={() => void openLocalFiles()}>
+            <FolderOpen size={16} />{panelText.localFiles}
+          </button>}
+          </>}
           <button type="button" aria-pressed={showColor} onClick={() => setShowColor((v) => !v)}>
             {menuText.colorHdr}
           </button>
@@ -2045,6 +2079,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           </button>
             </div>
           </details>
+          {uiMode === 'figma' && <>
           <span
             className={`save-status ${saveStatusDetail ? 'error' : ''}`}
             title={saveStatusTitle}
@@ -2057,7 +2092,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           {!source&&!desktopSession&&<button type="button" disabled={!ready} onClick={() => void openLocalFiles()}>
             <FolderOpen size={16} />{panelText.localFiles}
           </button>}
-          <UiModeSwitch />
+          <UiModeSwitch disabled={editor.interactionActive || s.busy} />
+          </>}
           <label className="locale-switch" data-locale-switch>
             <span className="sr-only">{panelText.language}</span>
             <select aria-label={panelText.language} value={locale} onChange={event => interfacePreference.set({ locale: event.target.value === 'en' ? 'en' : 'zh-CN' })}>
@@ -2066,7 +2102,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             </select>
           </label>
           {uiMode === 'sketch' && agentLauncher}
-          {uiMode === 'sketch' && <div ref={setSketchZoomHost} className="sketch-window-zoom" />}
           {uiMode === 'figma' && !figmaViewsFloat && !figmaZoomDocked && figmaZoom}
           {!figmaPreviewDocked && previewPrototype}
           {!figmaInspectorDocked && workspaceExport}
