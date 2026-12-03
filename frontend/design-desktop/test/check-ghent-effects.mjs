@@ -328,7 +328,7 @@ async function checkElectron(file, scratch) {
   await page.mouse.move(16,100)
   const visible = await canvas.boundingBox()
   await expect.poll(async () => Number(await canvas.locator('.kernel-presentation')
-    .getAttribute('data-camera-zoom'))).toBeCloseTo((visible.width-80)/574,4)
+    .getAttribute('data-camera-zoom'))).toBeCloseTo(visible.width/(574+50),4)
   const ready = await waitForNativeZoomFrame(page)
   assertNativeZoomFrame(ready.current)
   const camera = ready.current.presentation.find(p => p.presentationBackend === 'gpu' && p.presentationReady === 'true')
