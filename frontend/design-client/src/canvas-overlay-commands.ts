@@ -47,13 +47,13 @@ export function canvasOverlayCommands(input: CanvasOverlayInputs): CanvasOverlay
   const zoom = Number.isFinite(input.zoom) && (input.zoom ?? 0) > 0 ? input.zoom! : 1
   const labels: CanvasLabel[] = frameTitles.flatMap(entry => {
     const node = document.nodes[entry.id]
-    const chrome = frameChromeLabel(node, selectedIds.has(entry.id))
+    const chrome = frameChromeLabel(node, selectedIds.has(entry.id), input.uiMode)
     const text = input.uiMode === 'figma' && chrome.kind === 'frame-title'
       ? fitFrameTitle(node.name, Math.floor(node.width * zoom) - 4)
       : node.name
-    return text ? [{anchor: apply(entry.matrix,{x:0,y:0}), offset:chrome.offset,
+    return text ? [{anchor: apply(entry.matrix,{x:0,y:0}),
       basis:entry.matrix.slice(0,4) as [number,number,number,number], text, size:FRAME_TITLE_SIZE,
-      color:chrome.color, kind:chrome.kind, ...(chrome.chip ? {chip:chrome.chip} : {}), owners:[...entry.ancestors,entry.id]}] : []
+      ...chrome, owners:[...entry.ancestors,entry.id]}] : []
   })
   const titleIdentity = labels.map(label => [label.owners, label.text, label.color, label.kind, label.chip])
   const uiMode = input.uiMode ?? 'figma'

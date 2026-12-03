@@ -9,11 +9,13 @@ import { frameCropPatches } from './selection-properties'
 import { readSketchSmartLayoutDirection, rebaseSketchSmartLayout } from './SketchSmartLayoutEditor'
 import { deleteSketchNodeBinding, readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
 import { suspendSketchContainerFit } from './sketch-container-sizing'
+import { prunePrototypeReferences } from './prototype'
+import { canChangeSketchContainer } from './sketch-sections'
 import type { DesignDocument, DesignNode } from './model'
 
-type ContainerType = 'frame' | 'graphic' | 'group'
-const names = { frame: ['画框', 'Frame'], graphic: ['图形', 'Graphic'], group: ['编组', 'Group'] } as const
-const typeOf = (n: DesignNode): ContainerType => n.graphic ? 'graphic' : n.kind === 'group' ? 'group' : 'frame'
+type ContainerType = 'frame' | 'graphic' | 'group' | 'section'
+const names = { section: ['分区', 'Section'], frame: ['画框', 'Frame'], graphic: ['图形', 'Graphic'], group: ['编组', 'Group'] } as const
+const typeOf = (n: DesignNode): ContainerType => n.kind === 'section' ? 'section' : n.graphic ? 'graphic' : n.kind === 'group' ? 'group' : 'frame'
 
 function readLayerFlags(doc: DesignDocument, node: DesignNode): Record<string, unknown> | undefined {
   const raw = readSketchNodeBinding(doc, node, 'sketchLayerFlags')
@@ -49,10 +51,7 @@ export function changeSketchContainerType(editor: Editor, target: ContainerType)
   const { uiMode, locale } = interfacePreference.getSnapshot()
   if (uiMode !== 'sketch') return
   const roots = pageMoveRoots(doc, page, selection, parents, true)
-  if (!roots?.length || roots.some(id => {
-    const n = doc.nodes[id]
-    return (n.kind !== 'group' && n.kind !== 'frame') || n.instance || n.instanceOrigin || n.component || n.componentSet || n.booleanOperation
-  })) return
+  if (!roots?.length || roots.some(id => !canChangeSketchContainer(doc, doc.nodes[id], doc.nodes[parents.get(id)!], target))) return
   const ids = roots.filter(id => typeOf(doc.nodes[id]) !== target)
   if (!ids.length) return
   const en = locale === 'en'
@@ -72,7 +71,7 @@ export function changeSketchContainerType(editor: Editor, target: ContainerType)
   }
   let remove: ReturnType<typeof prepareLayoutRemove> | undefined
   try {
-    if (stacks.length) remove = prepareLayoutRemove(doc, stacks, { fresh: true })
+    if (stacks.length) remove = prepareLayoutRemove(doc, stacks, { fresh: true }, true)
   } catch (error) {
     if (!(error instanceof SelectionCommandError)) throw error
     editor.notify(error.message)
@@ -106,7 +105,7 @@ export function changeSketchContainerType(editor: Editor, target: ContainerType)
     for (const [id, patch] of patches) Object.assign(draft.nodes[id], patch)
     for (const id of ids) {
       const n = draft.nodes[id], source = doc.nodes[id], flags = flagsById.get(id)!
-      const code = clippingCode(source, flags)
+      const code = target === 'section' ? 2 : clippingCode(source, flags)
       if (automaticName(source, typeOf(source), flags)) n.name = names[target][en ? 1 : 0]
       if (source.layout?.mode === 'horizontal' || source.layout?.mode === 'vertical') {
         captureStackPadding(source, flags)
@@ -126,10 +125,16 @@ export function changeSketchContainerType(editor: Editor, target: ContainerType)
         }
       }
       flags.clippingBehavior = code
-      if (target === 'group') flags.groupBehavior = 0
+      if (target === 'section') {
+        flags.groupBehavior = 4
+        delete n.prototypeOverflow
+        delete n.sketchTemplate
+        delete n.layoutGrid
+        delete n.layoutGrids
+      } else if (target === 'group') flags.groupBehavior = 0
       else delete flags.groupBehavior
       setSketchNodeBinding(draft, n, 'sketchLayerFlags', JSON.stringify(flags))
-      n.kind = target === 'group' ? 'group' : 'frame'
+      n.kind = target === 'graphic' ? 'frame' : target
       n.clip = target !== 'group' && code !== 2
       if (target === 'graphic') {
         n.graphic = true
@@ -137,5 +142,6 @@ export function changeSketchContainerType(editor: Editor, target: ContainerType)
       } else delete n.graphic
       if (hasSketchSmartLayout(doc, source)) rebaseSketchSmartLayout(draft, n)
     }
+    if (target === 'section') prunePrototypeReferences(doc, draft, ids)
   }, roots)
 }

@@ -4,6 +4,8 @@ import type { Editor } from './engine'
 import type { DesignNode, ComponentProperty } from './model'
 import { container } from './model'
 import { definitionOwner, instanceOwner, family } from './components'
+import { sketchComponentEntries } from './sketch-variants'
+import { useInterfacePreferences } from './interface-preference'
 import { usePropertyText } from './property-interface-messages'
 function ValueInput({
   label,
@@ -66,6 +68,7 @@ export function ComponentPanel({
     source = d.nodes[target?.instance?.componentId || ''],
     set = source ? family(d, source.id) : undefined
   const { locale, tr } = usePropertyText()
+  const sketch = useInterfacePreferences().uiMode === 'sketch'
   const [propertyName, setPropertyName] = useState(''),
     [axisName, setAxisName] = useState('')
   const variants = n.component?.variants || {},
@@ -103,7 +106,10 @@ export function ComponentPanel({
               <DraftInput
                 aria-label={locale === 'en' ? `Variant value ${axis}` : `变体值 ${axis}`}
                 value={value}
-                onCommit={(value) => editor.updateProperties([n.id], (node) => { node.component!.variants[axis] = value }, '修改变体值')}
+                onCommit={(value) => editor.updateProperties([n.id], (node) => {
+                  node.component!.variants[axis] = value
+                  if (sketch) node.name = Object.values(node.component!.variants).join('/')
+                }, '修改变体值')}
               />
             </label>
           ))}
@@ -154,6 +160,8 @@ export function ComponentPanel({
       )}
       {n.componentSet && (
         <>
+          {sketch && <button type="button" disabled={n.locked || !n.children.length || d.nodes[n.children[0]].locked}
+            onClick={() => editor.addVariant(n.children[0])}>{tr('添加变体')}</button>}
           <p className="muted">{locale === 'en' ? `${n.children.length} ${n.children.length === 1 ? 'variant' : 'variants'}` : `${n.children.length} 个变体`}</p>
           <div className="component-actions">
             <input
@@ -195,7 +203,7 @@ export function ComponentPanel({
               <button onClick={() => editor.assignComponentSlot(target.id, id, null)}>{tr('恢复默认')}</button>
             </div>
           ))}
-          <p className="component-source">{source?.name || tr('主组件缺失')}</p>
+          <p className="component-source">{(sketch && set?.name) || source?.name || tr('主组件缺失')}</p>
           <label className="labeled-select">
             {tr('替换组件')}
             <select
@@ -203,7 +211,7 @@ export function ComponentPanel({
               value={target.instance.componentId}
               onChange={(e) => editor.swapInstance(target.id, e.target.value)}
             >
-              {masters.map((c) => (
+              {(sketch ? sketchComponentEntries(d, target.instance.componentId) : masters).map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.name}
                 </option>

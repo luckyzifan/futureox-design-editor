@@ -1732,7 +1732,8 @@ async function buildWindow() {
       ...(sketchMenu ? [{
         label: 'Insert',
         submenu: [
-          { label: 'Artboard', click: () => sendCommand('set-tool-frame') },
+          { label: 'Frame', accelerator: 'F', registerAccelerator: false, click: () => sendCommand('set-tool-frame') },
+          { label: 'Section', accelerator: 'S', registerAccelerator: false, click: () => sendCommand('set-tool-section') },
           { label: 'Graphic', click: () => sendCommand('set-tool-graphic') },
           { type: 'separator' },
           { label: 'Rectangle', click: () => sendCommand('set-tool-rectangle') },
@@ -1757,8 +1758,9 @@ async function buildWindow() {
         label: 'Layer',
         submenu: [
           { label: 'Edit', accelerator: 'CmdOrCtrl+Enter', click: () => sendCommand('edit-selection') },
-          { label: 'Create Symbol', accelerator: 'CmdOrCtrl+Y', click: () => sendCommand('create-component') },
-          { label: 'Detach Symbol', accelerator: 'CmdOrCtrl+Alt+Y', click: () => sendCommand('detach-instance') },
+          { label: 'Size to Fit', accelerator: 'CmdOrCtrl+Shift+F', registerAccelerator: false, click: () => sendCommand('fit-frame-content') },
+          { label: 'Create Component', accelerator: 'CmdOrCtrl+Y', registerAccelerator: false, click: () => sendCommand('create-component') },
+          { label: 'Detach Instance', accelerator: 'CmdOrCtrl+Alt+Y', click: () => sendCommand('detach-instance') },
           { type: 'separator' },
           { label: 'Transform', submenu: [
             { label: 'Flip Horizontal', click: () => sendCommand('flip-horizontal') },
@@ -1794,7 +1796,7 @@ async function buildWindow() {
           { label: 'Convert to Outlines', accelerator: 'CmdOrCtrl+Alt+O', click: () => sendCommand('outline-stroke') },
           { label: 'Convert to Vector', click: () => sendCommand('convert-vector') },
           { type: 'separator' },
-          { label: 'Select Containing Symbol', click: () => sendCommand('select-containing-symbol') },
+          { label: 'Select Containing Component', click: () => sendCommand('select-containing-symbol') },
         ],
       }, {
         label: 'Text',
@@ -1885,6 +1887,7 @@ async function buildWindow() {
             { label: 'Frame', click: () => sendCommand('sketch-container-frame') },
             { label: 'Graphic', click: () => sendCommand('sketch-container-graphic') },
             { label: 'Group', click: () => sendCommand('sketch-container-group') },
+            { label: 'Section', click: () => sendCommand('sketch-container-section') },
             { type: 'separator' },
             { label: 'Set as Template', click: () => sendCommand('sketch-toggle-template') },
           ] },
@@ -1892,6 +1895,7 @@ async function buildWindow() {
           { label: 'Group', accelerator: 'CmdOrCtrl+G', click: () => sendCommand('group') },
           { label: 'Group as Frame', accelerator: 'CmdOrCtrl+F', click: () => sendCommand('frame-selection') },
           { label: 'Group as Graphic', click: () => sendCommand('graphic-selection') },
+          { label: 'Group as Section', accelerator: 'Control+S', registerAccelerator: false, click: () => sendCommand('section-selection') },
           { label: 'Ungroup', accelerator: 'CmdOrCtrl+Shift+G', click: () => sendCommand('ungroup') },
         ],
       }] : figmaMenu ? [{

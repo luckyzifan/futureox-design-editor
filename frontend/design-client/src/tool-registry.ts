@@ -153,7 +153,7 @@ export const SKETCH_ACTION_COMMANDS: readonly SketchActionCommandSpec[] = [
   { id: 'join-paths', zh: '连接路径', en: 'Join', group: 'path' },
   { id: 'reverse-order', zh: '倒序', en: 'Reverse Order', group: 'path' },
   { id: 'flatten-to-bitmap', zh: '拼合选中图像', en: 'Flatten Selection to Bitmap', group: 'geometry' },
-  { id: 'select-containing-symbol', zh: '选择包含的控件', en: 'Select Containing Symbol', group: 'selection', shortcut: 'Shift+Escape' },
+  { id: 'select-containing-symbol', zh: '选择包含的组件', en: 'Select Containing Component', group: 'selection', shortcut: 'Shift+Escape' },
   { id: 'edit-selection', zh: '进入编辑', en: 'Edit Selection', group: 'structure', shortcut: 'Mod+Enter' },
   { id: 'outline-stroke', zh: '轮廓化', en: 'Convert to Outlines', group: 'geometry', shortcut: 'Mod+Alt+O' },
   { id: 'toggle-pixel-grid', zh: '切换像素网格', en: 'Toggle Pixel Grid', group: 'view', shortcut: 'Ctrl+X' },

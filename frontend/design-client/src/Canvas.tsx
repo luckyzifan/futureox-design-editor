@@ -1009,6 +1009,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   const [pencilPreview, setPencilPreview] = useState<DesignNode | null>(null)
   const [shapePreview, setShapePreview] = useState<DesignNode | null>(null)
   const [heldCreation, setHeldCreation] = useState<DesignNode | null>(null)
+  const lastSketchSection = useRef<{ session: number; width: number; height: number } | undefined>(undefined)
   const lastPrimitive = useRef<{ session: number; polygon?: Pick<DesignNode, 'id' | 'points' | 'innerRadius'>;
     star?: Pick<DesignNode, 'id' | 'points' | 'innerRadius'> } | null>(null)
   const rememberCreatedPrimitive = (created: DesignNode) => {
@@ -1020,6 +1021,10 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   }
   const seedForTool = (kind: ShapeCreationKind | 'graphic') => {
     const seed = createShapeSeed(kind)
+    if (kind === 'section' && uiMode === 'sketch') {
+      seed.fills = []
+      seed.name = locale === 'en' ? 'Section' : '分区'
+    }
     if (kind === 'rectangle' && interfacePreference.getSnapshot().uiMode === 'sketch' && isSketchRoundedRectangleMode(editor)) {
       seed.radii = [8, 8, 8, 8]
       seed.name = locale === 'en' ? 'Rounded Rectangle' : '圆角矩形'
@@ -1358,12 +1363,26 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     const index = getDisplayedIndex()
     return index ? editor.hit(point, deep, index, displayViewRef.current.zoom, displayedSnapshot, eligible) : null
   }
+  // A viewport-filling Sketch section behaves as the page itself. Measure
+  // the viewport corners against the presented layer, including nested poses.
+  const sectionFillsView = (id: string) => {
+    const doc = displayedSnapshot?.document, section = doc?.nodes[id]
+    if (uiMode !== 'sketch' || !doc || section?.kind !== 'section' || !size.width || !size.height) return false
+    const toLocal = inverse(worldMatrix(doc, id, editor.parentMap(doc)))
+    return boxPoints({ x: 0, y: 0, width: size.width, height: size.height }).every(corner => {
+      const point = apply(toLocal, screenToWorld(displayViewRef.current, corner))
+      return point.x >= 0 && point.y >= 0 && point.x <= section.width && point.y <= section.height
+    })
+  }
   // Same target as the click: group until entered, frame child, or empty frame.
   const displayedHoverHit = (point: Point, deep = measureKeys.deep) => {
     const outlined = hitOutline(point)
     if (outlined || !displayedSnapshot) return outlined || null
     const index = getDisplayedIndex()
-    return index ? editor.selectionHit(point, deep, index, displayViewRef.current.zoom, displayedSnapshot) : null
+    const hit = index ? editor.selectionHit(point, deep, index, displayViewRef.current.zoom, displayedSnapshot) : null
+    if (uiMode === 'sketch' && hit && displayedSnapshot.document.nodes[hit]?.kind === 'section' &&
+        (!deep || sectionFillsView(hit))) return null
+    return hit
   }
   const adjacentEdges = (id: string) => {
     const frame = state.doc.nodes[id], parents = editor.parentMap(state.doc)
@@ -1593,6 +1612,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   const hidePanChrome = uiMode === 'sketch' && spaceHeld &&
     (ownedDrag?.kind === 'pan' || !ownedDrag && !editor.interactionActive)
   const showSelectionChrome = !hidePanChrome && (uiMode !== 'figma' || !editingBlur)
+  const canRotateSelection = uiMode !== 'sketch' || !state.selection.some(id => state.doc.nodes[id]?.kind === 'section')
   const showTransformHandles = !hidePanChrome && canTransform && !editingBlur && !hasSpatialSelection
   const spatialId = state.selection.length === 1 ? state.selection[0] : undefined
   const shownSpatialDocument = displayedSnapshot?.document
@@ -2567,7 +2587,8 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     const result = resolveShapeCreation(d.creationSeed, {
       anchor: d.start, pointer: d.pointer, screenDistance: d.screenDistance || 0,
       ...modifiers, snap: editor.state.snapPixels || ['frame', 'section'].includes(d.creationSeed.kind),
-      clickSize: d.figmaFrameClick?.size,
+      clickSize: uiMode === 'sketch' && d.creationTool === 'section' && lastSketchSection.current?.session === d.session
+        ? lastSketchSection.current : d.figmaFrameClick?.size,
     })
     d.creationClick = result.click
     if (uiMode === 'sketch' && d.creationTool === 'frame' && result.click) result.node.clip = false
@@ -2849,7 +2870,12 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         additive: e.shiftKey || s.tool === 'multiselect',
         readOnly: selectionFeedback.readOnly || !['select', 'scale'].includes(s.tool) }
       const hitNode = hit ? s.doc.nodes[hit] : null
-      const groupIntent = selectedOwnedDragIntent(selectedNode, hit, hitNode?.kind ?? null, selectionCorners, p, capturedView.zoom, intentOptions) ||
+      const sectionIntent = uiMode === 'sketch' && selectedNode?.kind === 'section'
+      const groupIntent = sectionIntent
+        ? !title && !hit && intentOptions.inside && !intentOptions.readOnly && !deepChord &&
+            !intentOptions.additive && !sectionFillsView(selectedNode.id)
+          ? { selection: [selectedNode.id], clickSelection: [] } : null
+        : selectedOwnedDragIntent(selectedNode, hit, hitNode?.kind ?? null, selectionCorners, p, capturedView.zoom, intentOptions) ||
         selectedGroupDragIntent(selectedNode, hit, intentOptions) ||
         selectedChildDragIntent(selectedNode, hit, selected.find(entry => entry.id === selectedNode?.id)?.ancestors || [], intentOptions)
       const containerHit=hit&&selected.length>1&&selected.every(entry=>entry.ancestors.includes(hit))
@@ -3542,7 +3568,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
             const { doc, page } = editor.state
             const ids = plan.apply ? canvasMarqueeSelection(doc, page, d.originSelection,
               (d.pickIndex || index).query(box), box, { deep: plan.deep, contained: plan.contained,
-                additive: plan.additive, toggle: plan.toggle, ignoreId: d.marqueeIgnoreId,
+                additive: plan.additive, toggle: plan.toggle, ignoreId: d.marqueeIgnoreId, sketch: d.sketchMarquee,
                 matching: marqueeUsesMatchingSelection({ sketch: !!d.sketchMarquee, deep: plan.deep, shift: e.shiftKey, startedWithShift: !!d.shiftMarquee }) }, editor.parentMap(doc)) : []
             setMarqueePreview(previous => previous && previous.length === ids.length && previous.every((id, i) => id === ids[i]) ? previous : ids)
           }
@@ -3889,7 +3915,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         return
       }
       const source = editor.state.doc
-      const wrapEnclosed = uiMode === 'sketch' && d.creationTool === 'frame' && !d.creationClick && !space.current
+      const wrapEnclosed = uiMode === 'sketch' && (d.creationTool === 'frame' || d.creationTool === 'section') && !d.creationClick && !space.current
       const created = editor.change(`创建${n.name}`, document => {
         if (d.creationTool === 'hotspot') authorSketchHotspot(document, n)
         if (n.graphic && document.schemaVersion < 23) document.schemaVersion = 23
@@ -3914,7 +3940,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         if (wrapEnclosed) {
           const frame = document.nodes[n.id]
           const frameWorld = worldMatrix(document, n.id)
-          const adopted = enclosedSketchFrameLayers(source, containerId ?? page.id, frameWorld, frame.width, frame.height)
+          const adopted = enclosedSketchFrameLayers(source, containerId ?? page.id, frameWorld, frame.width, frame.height, frame.kind === 'section')
           const siblings = containerId ? document.nodes[containerId].children : page.children
           for (const { id, transform } of adopted) {
             siblings.splice(siblings.indexOf(id), 1)
@@ -3928,6 +3954,8 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       }, [n.id])
       if (created.status === 'committed') {
         rememberCreatedPrimitive(n)
+        if (uiMode === 'sketch' && d.creationTool === 'section')
+          lastSketchSection.current = { session: d.session, width: n.width, height: n.height }
         if (d.creationTool === 'frame') rememberFigmaFrameSize(editor, n.id)
       }
       if (n.kind === 'text') setTextEdit(n.id)
@@ -3959,7 +3987,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         const { doc, page } = editor.state
         editor.select(canvasMarqueeSelection(doc, page, d.originSelection,
           (d.pickIndex || index).query(area), area, { deep: plan.deep, contained: plan.contained,
-            additive: plan.additive, toggle: plan.toggle, ignoreId: d.marqueeIgnoreId,
+            additive: plan.additive, toggle: plan.toggle, ignoreId: d.marqueeIgnoreId, sketch: d.sketchMarquee,
             matching: marqueeUsesMatchingSelection({ sketch: !!d.sketchMarquee, deep: plan.deep, shift: e.shiftKey, startedWithShift: !!d.shiftMarquee }) }, editor.parentMap(doc)))
       }
     } else if(d.kind==='pivot') {
@@ -4363,7 +4391,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
           const child = live.doc.nodes[tap.id]
           // Chromium rounds dblclick coordinates to CSS pixels after the
           // pointer events have reported the fractional handle position.
-          if ((typeof tap.handle === 'string' || e.altKey || child?.kind === 'frame') && matchesTap() &&
+          if ((typeof tap.handle === 'string' || e.altKey || child?.kind === 'frame' || child?.kind === 'text' || child?.kind === 'section') && matchesTap() &&
               Math.abs(tap.screen.x - point.x) < 1 && Math.abs(tap.screen.y - point.y) < 1) {
             e.preventDefault()
             if (typeof tap.handle === 'string') {
@@ -4554,7 +4582,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
           const p=world(e)
           for(const h of transformHandles){
             if(pointInContours(p,[h.resizePoints])){start(e,'resize',h.index);return true}
-            if(state.tool!=='scale'&&pointInContours(p,[h.rotatePoints])){start(e,'rotate',h.index);return true}
+            if(canRotateSelection&&state.tool!=='scale'&&pointInContours(p,[h.rotatePoints])){start(e,'rotate',h.index);return true}
             if(segmentDistance(p,h.point,h.next)*zoom<4){start(e,'resize',h.index+4);return true}
           }
           return false
@@ -4830,15 +4858,20 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
           ).map(entry => {
             const label = frameTitleLabels.get(entry.id)
             if (!label) return null
+            const section = uiMode === 'sketch' && label.kind === 'section-title' ? state.doc.nodes[entry.id] : undefined
             const shown = gpuOverlay ? 0 : 1
             const chromeEntry = chromeScene === currentScene ? entry : (chromeScene.entry(entry.id) ?? entry)
             return (
               <g key={entry.id} data-frame-title-owner={entry.id} transform={matrixString(chromeEntry.matrix)}>
+                {section && !section.fills.length && !section.strokes.length && !section.effects.length &&
+                  <rect data-section-outline={section.id} width={section.width} height={section.height}
+                    fill="none" stroke="#8e8e93" strokeWidth="1" strokeDasharray="4 4"
+                    vectorEffect="non-scaling-stroke" pointerEvents="none" />}
                 {label.chip && <rect data-section-chip={entry.id} opacity={shown} pointerEvents="none"
                   x={(label.offset.x - 6) / zoom} y={(label.offset.y - 14) / zoom}
                   width={(Math.max(label.text.length, 1) * 11 + 12) / zoom} height={18 / zoom} rx={4 / zoom} fill={label.chip} />}
                 <text data-frame-title={entry.id} opacity={shown} x={label.offset.x / zoom} y={label.offset.y / zoom}
-                  fontSize={label.size / zoom} fill={!hidePanChrome && (selection.has(entry.id) || hover === entry.id) ? SELECTION_BLUE : label.color} pointerEvents="all"
+                  fontWeight={label.bold ? 'bold' : undefined} fontSize={label.size / zoom} fill={!hidePanChrome && (selection.has(entry.id) || hover === entry.id) ? SELECTION_BLUE : label.color} pointerEvents="all"
                   style={{cursor:entry.locked?'default':state.tool==='hand'||spaceHeld?'grab':'default'}}>
                   {label.text}
                 </text>
@@ -4940,7 +4973,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                 x1={h.point.x} y1={h.point.y} x2={h.next.x} y2={h.next.y}
                 stroke="transparent" strokeWidth={8/zoom} pointerEvents="stroke" style={{cursor:h.edgeCursor}}
                 onPointerDown={e=>{e.stopPropagation();start(e,'resize',h.index+4)}} />)}
-              {showTransformHandles && state.tool!=='scale' && drawnHandles.map(h => <g key={`rotate-${h.index}`} className="selection-rotate">
+              {showTransformHandles && canRotateSelection && state.tool!=='scale' && drawnHandles.map(h => <g key={`rotate-${h.index}`} className="selection-rotate">
                 <polygon data-testid={`rotate-corner-${h.index}`} data-anchor-x={h.rotateAnchor.x} data-anchor-y={h.rotateAnchor.y}
                   points={h.rotatePoints.map(p=>`${p.x},${p.y}`).join(' ')} fill="transparent" pointerEvents="all"
                   style={{cursor:h.rotateCursor}} onPointerDown={e=>{e.stopPropagation();start(e,'rotate',h.index)}} />

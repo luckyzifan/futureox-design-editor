@@ -94,8 +94,10 @@ export function editableFrameCrop(editor: Editor): string | undefined {
   return id
 }
 
-export function canFitFrameContents(doc: DesignDocument, frame: DesignNode): boolean {
-  if (frame.kind !== 'frame' || frame.locked || frame.instance || frame.instanceOrigin || frame.layout?.mode === 'grid') return false
+export function canFitFrameContents(doc: DesignDocument, frame: DesignNode, sketch = false): boolean {
+  if (frame.locked || frame.instance || frame.instanceOrigin || frame.layout?.mode === 'grid') return false
+  if (sketch && frame.kind === 'text') return !frame.textPath
+  if (frame.kind !== 'frame' && !(sketch && frame.kind === 'section')) return false
   const stack = frame.layout?.mode === 'horizontal' || frame.layout?.mode === 'vertical'
   return frame.children.some(id => {
     const child = doc.nodes[id]

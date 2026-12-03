@@ -18,7 +18,9 @@ import { componentSourceId, containingSymbolId } from './component-navigation'
 import { canCloseSelectionPath, canJoinSelectionPaths, canOpenSelectionPath, canReverseSelectionOrder } from './sketch-path-commands'
 import { canFlattenSelectionToBitmap, canSketchConvertToOutlines } from './sketch-flatten-bitmap'
 import { canRotateCopies } from './sketch-rotate-copies'
-import { editableFrameCrop } from './selection-properties'
+import { canFitFrameContents, editableFrameCrop } from './selection-properties'
+import { sketchComponentAction, sketchComponentActionLabel } from './sketch-variants'
+import { canChangeSketchContainer } from './sketch-sections'
 import { sketchActionCommandLabel } from './tool-registry'
 
 export type CanvasMenuItem = { command: EditorCommand; label: string; group: string; disabled?: boolean; shortcut?: string; danger?: boolean }
@@ -94,6 +96,13 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
     disabled: !mutable || !siblings || (roots.length < 2 && !singleMask),
   })
   if (context.uiMode === 'sketch' && nodes.length) {
+    items.push({ command: 'fit-frame-content', label: '调整尺寸以适应内容', group: 'geometry',
+      disabled: !mutable || roots.length !== 1 || !canFitFrameContents(doc, doc.nodes[roots[0]], true) })
+    items.push({ command: 'section-selection', label: '编组为分区', group: 'structure',
+      disabled: !mutable || !selectionCommandAdmission(doc, selection, 'section-wrap', parents).ok })
+    items.push({ command: 'sketch-container-section', label: '转换为分区', group: 'structure',
+      disabled: !mutable || roots.every(id => doc.nodes[id].kind === 'section') ||
+        roots.some(id => !canChangeSketchContainer(doc, doc.nodes[id], doc.nodes[parents.get(id)!], 'section')) })
     const canIgnoreMask = mutable && roots.some(id => {
       const n = doc.nodes[id]
       return !!n && !n.instanceOrigin && !n.mask
@@ -135,7 +144,7 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
       { command: 'reverse-order', label: '倒序', group: 'path', disabled: !canReverseSelectionOrder(editor) },
       { command: 'rotate-copies', label: '旋转副本', group: 'path', disabled: !canRotateCopies(editor) },
       { command: 'flatten-to-bitmap', label: '拼合选中图像', group: 'geometry', disabled: !canFlattenSelectionToBitmap(editor) },
-      { command: 'select-containing-symbol', label: '选择包含的控件', group: 'selection',
+      { command: 'select-containing-symbol', label: '选择包含的组件', group: 'selection',
         disabled: !single || !containingSymbolId(doc, single.id, parents) },
     )
   }
@@ -158,6 +167,11 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
     'tidy-selection': 'Tidy up',
   }
   return items.map(item => {
+    if (context.uiMode === 'sketch' && item.command === 'create-component') {
+      const action = sketchComponentAction(doc, roots, parents)
+      return { ...item, label: sketchComponentActionLabel(action, locale), shortcut: shortcutLabel(item.command, context),
+        disabled: !!item.disabled || !action.enabled }
+    }
     const label = locale === 'en' && item.command === 'close-path' && item.label === '开放路径'
       ? 'Open Path'
       : locale === 'en' && extraEnglish[item.command]
@@ -179,7 +193,7 @@ export function sketchSelectionCommands(editor: Editor) {
       return chosen.has(id) && neighbor !== undefined && !chosen.has(neighbor)
     })
   })
-  const canGroup = mutable && selectionCommandAdmission(doc, selection, 'wrap', parents).ok
+  const canGroup = mutable && !roots.some(id => doc.nodes[id].kind === 'section') && selectionCommandAdmission(doc, selection, 'wrap', parents).ok
   return {
     canBringForward: canStep(1),
     canSendBackward: canStep(-1),
@@ -213,13 +227,13 @@ const sketchContextOrder: EditorCommand[] = [
   'paste-properties-no-corners',
   'swap-fills-and-strokes',
   'select-all-force', 'select-all-top-level', 'select-inverse',
-  'group', 'frame-selection', 'ungroup', 'rename', 'create-component', 'detach-instance', 'auto-layout', 'remove-auto-layout',
+  'group', 'frame-selection', 'section-selection', 'sketch-container-section', 'ungroup', 'rename', 'create-component', 'detach-instance', 'auto-layout', 'remove-auto-layout',
   'edit-selection', 'select-containing-symbol',
   'lock-selection', 'unlock-selection', 'hide-selection', 'show-selection',
   ...alignmentCommandIds,
   'make-grid', 'close-path', 'join-paths', 'reverse-order', 'rotate-copies',
   'flip-horizontal', 'flip-vertical', 'rotate-180', 'rotate-90-left', 'rotate-90-right',
-  'fit-pixel-bounds', 'round-to-pixel', 'mask-selection', 'ignore-underlying-mask', 'flatten', 'flatten-to-bitmap', 'convert-vector', 'outline-stroke',
+  'fit-frame-content', 'fit-pixel-bounds', 'round-to-pixel', 'mask-selection', 'ignore-underlying-mask', 'flatten', 'flatten-to-bitmap', 'convert-vector', 'outline-stroke',
 ]
 const sketchLabels: Partial<Record<EditorCommand, readonly [string, string]>> = {
   'copy': ['拷贝', 'Copy'],
@@ -232,10 +246,13 @@ const sketchLabels: Partial<Record<EditorCommand, readonly [string, string]>> = 
   'paste-properties': ['粘贴样式', 'Paste Style'],
   'group': ['编组', 'Group'],
   'frame-selection': ['编组画框', 'Group as Frame'],
+  'fit-frame-content': ['调整尺寸以适应内容', 'Size to Fit'],
+  'section-selection': ['编组为分区', 'Group as Section'],
+  'sketch-container-section': ['转换为分区', 'Change to Section'],
   'ungroup': ['取消编组', 'Ungroup'],
   'auto-layout': ['添加层叠布局', 'Add Stack Layout'],
   'remove-auto-layout': ['移除层叠布局', 'Remove Stack Layout'],
-  'create-component': ['创建控件', 'Create Symbol'],
+  'create-component': ['创建组件', 'Create Component'],
   'flatten': ['合并', 'Flatten'],
   'duplicate-behind': ['在后面复制', 'Duplicate Behind'],
   'set-prototype-start': ['将画框设为起点', 'Use Frame as Start Point'],
@@ -318,7 +335,7 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
       available.set('ungroup', { command: 'ungroup', label: '', group: 'structure', shortcut: shortcutLabel('ungroup', context) })
     return sketchContextOrder.flatMap(command => {
       const item = available.get(command)
-      const label = command === 'close-path' && canOpenSelectionPath(editor)
+      const label = command === 'create-component' ? item?.label : command === 'close-path' && canOpenSelectionPath(editor)
         ? (locale === 'en' ? 'Open Path' : '开放路径')
         : sketchCommandLabel(command, locale)
       if (!item || (command === 'detach-instance' && item.disabled)) return []

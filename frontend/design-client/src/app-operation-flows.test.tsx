@@ -133,14 +133,14 @@ test('Sketch component shortcuts use six local categories and preserve the canva
   await act(async () => { editor!.set({ view }); canvas().focus() })
   const original = editor!.authoredDocument
   await key('2', { code: 'Digit2', ctrlKey: true })
-  const region = document.querySelector<HTMLElement>('section[aria-label="组件视图"]')!
+  const region = document.querySelector<HTMLElement>('section[aria-label="资源视图"]')!
   const search = region.querySelector<HTMLInputElement>('input[aria-label="搜索组件"]')!
   expect(document.activeElement).toBe(search)
   expect(document.querySelector('[data-testid="canvas"]')).toBeNull()
   const press = (target: EventTarget, key: string, options: KeyboardEventInit) => act(async () =>
     target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...options })))
   for (const [i, [label, resource]] of [
-    ['符号', 'Local Symbol'], ['文本样式', 'Paragraph Style'], ['图层样式', 'Surface Style'],
+    ['组件', 'Local Symbol'], ['文本样式', 'Paragraph Style'], ['图层样式', 'Surface Style'],
     ['颜色变量', 'Brand Blue'], ['画框模板', 'Wide Template'], ['图形模板', 'Icon Template'],
   ].entries()) {
     await press(search, String(i + 1), { code: `Digit${i + 1}`, metaKey: true })
@@ -1414,7 +1414,7 @@ test('Sketch Command-Y creates an in-place instance and a source in one undo ste
   await act(async () => { editor!.load(doc); editor!.select([selected.id]); canvas().focus() })
   const initial = editor!.authoredDocument
   const open = () => key('y', { code: 'KeyY', metaKey: true })
-  const dialog = () => document.querySelector<HTMLElement>('[role="dialog"][aria-label="创建控件"]')!
+  const dialog = () => document.querySelector<HTMLElement>('[role="dialog"][aria-label="创建组件"]')!
   await open()
   expect(dialog()).toBeTruthy()
   expect(editor!.authoredDocument).toBe(initial)
@@ -1434,7 +1434,7 @@ test('Sketch Command-Y creates an in-place instance and a source in one undo ste
     expect(result.nodes[parent.id].children).toEqual([beforeSibling.id, instance.id, afterSibling.id])
     expect(result.nodes[selected.id].component).toBeDefined()
     expect(result.nodes[selected.id].children).toEqual([child.id])
-    expect(result.pages.find(page => page.children.includes(selected.id))?.name).toBe(send ? 'Symbols' : initial.pages[0].name)
+    expect(result.pages.find(page => page.children.includes(selected.id))?.name).toBe(send ? 'Components' : initial.pages[0].name)
     const displayed = editor!.state.doc
     const instanceChild = displayed.nodes[instance.id].children[0]
     expect(worldMatrix(displayed, instanceChild)).toEqual(worldMatrix(initial, child.id))
@@ -1447,7 +1447,7 @@ test('Sketch Command-Y creates an in-place instance and a source in one undo ste
 test('Sketch Y opens the symbol picker and inserts an existing source only after confirmation', async () => {
   applyInterfaceLayout('sketch')
   await render()
-  const picker = () => document.querySelector<HTMLElement>('[role="dialog"][aria-label="置入控件"]')!
+  const picker = () => document.querySelector<HTMLElement>('[role="dialog"][aria-label="置入组件"]')!
   const open = () => key('y', { code: 'KeyY' })
   const cancel = () => act(async () => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', {
     key: 'Escape', bubbles: true, cancelable: true,
@@ -1455,7 +1455,7 @@ test('Sketch Y opens the symbol picker and inserts an existing source only after
   const empty = editor!.authoredDocument
   await act(async () => canvas().focus())
   await open()
-  expect(picker().textContent).toContain('没有可置入的控件')
+  expect(picker().textContent).toContain('没有可置入的组件')
   expect(picker().querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true)
   await cancel()
   expect(picker()).toBeNull()
@@ -1609,7 +1609,7 @@ test('Sketch Control-Option-S restores the linked appearance and leaves a single
   expect(editor!.canUndo).toBe(false)
 })
 
-test('Sketch Control-S and Inspector Update sync the selected style without relinking other styles', async () => {
+test('Sketch Control-S groups a styled layer as a section while Inspector Update still syncs shared styles', async () => {
   Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' })
   applyInterfaceLayout('sketch')
   await render()
@@ -1623,18 +1623,23 @@ test('Sketch Control-S and Inspector Update sync the selected style without reli
     doc.nodes[layer.id] = layer
     doc.pages[0].children.push(layer.id)
   }
-  const sync = () => key('s', { code: 'KeyS', ctrlKey: true })
+  const groupSection = () => key('s', { code: 'KeyS', ctrlKey: true })
   await act(async () => { editor!.load(doc); editor!.select([unlinked.id]); canvas().focus() })
   const original = editor!.authoredDocument
-  await sync()
-  expect(editor!.authoredDocument).toBe(original)
+  await groupSection()
+  expect(editor!.authoredDocument.nodes[editor!.state.selection[0]].kind).toBe('section')
+  await act(async () => editor!.undo())
+  expect(editor!.authoredDocument).toEqual(original)
   await act(async () => {
     editor!.select([source.id])
     editor!.updateProperties([source.id], { fills: [newFill], strokes: [] })
   })
   const beforeSync = editor!.authoredDocument
+  await groupSection()
+  expect(editor!.authoredDocument.designSystem?.styles).toEqual(beforeSync.designSystem?.styles)
+  await act(async () => editor!.undo())
   const revision = editor!.state.version
-  await sync()
+  await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="更新图层样式"]')!.click())
   const afterSync = editor!.authoredDocument
   expect(editor!.state.version).toBe(revision + 1)
   expect(afterSync.designSystem?.styles.calendar).toMatchObject({ value: [newFill], strokes: [] })
@@ -2480,6 +2485,9 @@ test('a mismatched saved shortcut profile cannot override the active layout keyb
   expect(await press('π','KeyP',{ altKey: true })).toBe(false)
   expect(document.querySelector('.embedded-design-tools')).toBeNull()
   expect(await press('s','KeyS')).toBe(true)
+  expect(current.state.tool).toBe('section')
+  expect(document.querySelector('.command-search-dialog')).toBeNull()
+  expect(await press('k','KeyK',{ metaKey: true })).toBe(true)
   expect(document.querySelector('.command-search-dialog')).not.toBeNull()
   await act(async () => document.querySelector<HTMLButtonElement>('.command-search-dialog button[aria-label="关闭命令搜索"]')!.click())
   expect(await press('p','KeyP')).toBe(true)

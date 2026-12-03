@@ -711,6 +711,7 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "本地组件": "Local component",
   "暂无匹配的组件": "No matching components",
   "组件视图": "Components view",
+  "资源视图": "Assets view",
   "插入": "Insert",
   "符号": "Symbols",
   "文本样式": "Text styles",

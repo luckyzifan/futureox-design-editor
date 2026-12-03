@@ -94,6 +94,7 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
   }
   if (uiMode === 'sketch' && platform === 'mac') bindings.unshift(
     { command: 'create-component', combo: 'Mod+Y' },
+    { command: 'section-selection', combo: 'Ctrl+S' },
     { command: 'fit-pixel-bounds', combo: 'Ctrl+Mod+X' },
     { command: 'round-to-pixel', combo: 'Mod+Shift+P' },
     { command: 'paste-properties-no-corners', combo: 'Ctrl+Alt+Mod+V' },
@@ -114,12 +115,12 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
     tools.set('set-tool-default', undefined); tools.set('set-tool-pen', 'V'); tools.set('set-tool-pencil', 'P')
     tools.set('set-tool-slice', 'E'); tools.set('set-tool-eraser', undefined); tools.set('set-tool-comments', 'N')
     tools.set('set-tool-eyedropper', platform === 'mac' ? 'Ctrl+C' : 'Shift+I')
-    tools.set('set-tool-section', undefined)
+    tools.set('set-tool-section', 'S')
     tools.set('set-tool-graphic', 'G')
     tools.set('set-tool-rounded-rectangle', 'U')
     if (uiMode === 'sketch') {
       tools.set('set-tool-hotspot', 'I')
-      bindings.push({ command: 'open-sketch-components', combo: 'C' })
+      bindings.push({ command: 'open-sketch-components', combo: 'C' }, { command: 'open-sketch-components', combo: 'Y' })
       bindings.push({ command: 'auto-pin-selection', combo: 'Shift+A' }, { command: 'auto-pin-contents', combo: 'Alt+Shift+A' })
       bindings.push({ command: 'toggle-sketch-borders', combo: 'Shift+B' })
       bindings.push({ command: 'toggle-sketch-fills', combo: 'Shift+F' })
@@ -237,12 +238,11 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
     { command: 'keyboard-box-select', combo: platform === 'mac' ? 'Alt+Space' : 'Ctrl+Space', physicalCode: 'Space' },
   )
   // Figma Quick Actions and the Sketch command bar share Mod+K. S is
-  // reserved for the Sketch command bar and remains Slice in Figma.
+  // Section in Sketch 2026.4 and Slice in Figma.
   // The keyboard-layout table also opens Quick Actions with Mod+/ on
   // US/Generic, remapped to Mod+, for German QWERTZ. Mod+K stays.
   bindings.push({ command: 'open-command-search', combo: 'Mod+K' })
   if (profile === 'figma-like') bindings.push({ command: 'open-command-search', combo: 'Mod+/', physicalCode: 'Slash' })
-  if (profile === 'sketch-like') bindings.push({ command: 'open-command-search', combo: 'S' })
   // Desktop Figma Find. Browsers keep Mod+F. Sketch desktop Mod+F remains frame-selection.
   if (profile === 'figma-like' && desktop) bindings.push({ command: 'open-layer-find', combo: 'Mod+F' })
   if (profile === 'figma-like' && platform === 'mac') bindings.push({ command: 'set-tool-eyedropper', combo: 'Ctrl+C' })

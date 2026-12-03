@@ -14,9 +14,9 @@ export function SketchSymbolDialog({ editor, target, onClose }: {
 }) {
   const { locale } = useInterfacePreferences()
   const en = locale === 'en'
-  const title = en ? 'Create Symbol' : '创建控件'
+  const title = en ? 'Create Component' : '创建组件'
   const dialog = useRef<HTMLElement>(null), input = useRef<HTMLInputElement>(null)
-  const [name, setName] = useState(target.ids.length === 1 ? editor.authoredDocument.nodes[target.ids[0]].name : (en ? 'Symbol' : '控件'))
+  const [name, setName] = useState(target.ids.length === 1 ? editor.authoredDocument.nodes[target.ids[0]].name : (en ? 'Component' : '组件'))
   const [send, setSend] = useState(false), [error, setError] = useState('')
   useModalOwnership(dialog, input)
   const ownsSelection = () => {
@@ -41,11 +41,11 @@ export function SketchSymbolDialog({ editor, target, onClose }: {
           const label = name.trim()
           if (!label) return
           if (!ownsSelection() || !commitPendingEdits(editor) || !ownsSelection()) {
-            setError(en ? 'The selection changed. Reopen Create Symbol.' : '选区已变化，请重新打开创建控件。')
+            setError(en ? 'The selection changed. Reopen Create Component.' : '选区已变化，请重新打开创建组件。')
             return
           }
           let instanceId = ''
-          const result = editor.change('创建控件', doc => {
+          const result = editor.change('创建组件', doc => {
             instanceId = createSketchSymbol(doc, target.ids, target.page, label, send)
           })
           if (result.status !== 'committed') {
@@ -56,12 +56,12 @@ export function SketchSymbolDialog({ editor, target, onClose }: {
           onClose()
         }}>
           <div className="dialog-field">
-            <span>{en ? 'Symbol name' : '控件名称'}</span>
-            <input ref={input} aria-label={en ? 'Symbol name' : '控件名称'} value={name}
+            <span>{en ? 'Component name' : '组件名称'}</span>
+            <input ref={input} aria-label={en ? 'Component name' : '组件名称'} value={name}
               onFocus={event => event.currentTarget.select()} onChange={event => { setName(event.target.value); setError('') }} />
           </div>
           <label className="sketch-check-row"><input type="checkbox" checked={send} onChange={event => setSend(event.target.checked)} />
-            {en ? 'Send source to Symbols page' : '将源移到 Symbols 页'}
+            {en ? 'Send source to Components page' : '将源移到 Components 页'}
           </label>
           {error && <p role="alert">{error}</p>}
           <div className="sketch-dialog-actions">

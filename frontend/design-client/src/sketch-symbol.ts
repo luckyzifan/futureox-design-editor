@@ -23,9 +23,9 @@ export function createSketchSymbol(doc: DesignDocument, ids: string[], pageId: s
   const source = doc.nodes[sourceId]
   source.name = name
 
-  let sourcePage = sendToSymbols ? doc.pages.find(item => item.name === 'Symbols') : page
+  let sourcePage = sendToSymbols ? doc.pages.find(item => item.name === 'Components') ?? doc.pages.find(item => item.name === 'Symbols') : page
   if (!sourcePage) {
-    sourcePage = { id: uid(), name: 'Symbols', children: [], background: page.background }
+    sourcePage = { id: uid(), name: 'Components', children: [], background: page.background }
     doc.pages.push(sourcePage)
   }
   const matrix = worldMatrix(doc, sourceId)

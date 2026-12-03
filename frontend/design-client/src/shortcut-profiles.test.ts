@@ -44,7 +44,7 @@ describe('bounded keyboard presets', () => {
     const layoutGuides = bindings.filter(binding => binding.command === 'toggle-layout-guides').map(binding => binding.combo)
     expect(layoutGuides).toEqual(context.profile === 'figma-like' ? ['Shift+G'] : [])
     const search = bindings.filter(binding => binding.command === 'open-command-search').map(binding => binding.combo).sort()
-    expect(search).toEqual(context.profile === 'sketch-like' ? ['Mod+K', 'S'] : ['Mod+/', 'Mod+K'])
+    expect(search).toEqual(context.profile === 'sketch-like' ? ['Mod+K'] : ['Mod+/', 'Mod+K'])
     expect(bindings.filter(binding => binding.command === 'open-quick-insert').map(binding => binding.combo))
       .toEqual(context.profile === 'figma-like' ? ['Shift+I'] : [])
     const find = bindings.filter(binding => binding.command === 'open-layer-find').map(binding => binding.combo)
@@ -352,7 +352,7 @@ describe('bounded keyboard presets', () => {
     const { editor } = fixture(), before = editor.state.doc
     const sketch: ShortcutContext = { profile: 'sketch-like', platform: 'mac', desktop: true }
     const figma: ShortcutContext = { profile: 'figma-like', platform: 'mac', desktop: true }
-    expect(resolveShortcut(key('s'), sketch)?.command).toBe('open-command-search')
+    expect(resolveShortcut(key('s'), sketch)?.command).toBe('set-tool-section')
     expect(resolveShortcut(key('k', { metaKey: true }), sketch)?.command).toBe('open-command-search')
     expect(resolveShortcut(key('s', { shiftKey: true }), sketch)?.command).toBe('auto-layout')
     expect(resolveShortcut(key('s', { metaKey: true }), sketch)).toBeNull()
@@ -363,12 +363,12 @@ describe('bounded keyboard presets', () => {
     expect(formatShortcutCombo('Ctrl+Shift+/', 'mac')).toBe('⌃ ⇧ /')
     expect(formatShortcutCombo('Mod+/', 'mac')).toBe('⌘ /')
     expect(shortcutLabels('open-command-search', figma)).toBe('⌘ K / ⌘ /')
-    expect(shortcutLabels('open-command-search', sketch)).toBe('⌘ K / S')
-    await dispatchEditorShortcut(editor, key('s'), sketch)
+    expect(shortcutLabels('open-command-search', sketch)).toBe('⌘ K')
+    await dispatchEditorShortcut(editor, key('k', { metaKey: true }), sketch)
     expect(editor.state.doc).toBe(before)
     expect(editor.state.tool).toBe('select')
     expect(commandSearchSnapshot()).toBeGreaterThan(0)
-    const held = key('s', { repeat: true })
+    const held = key('k', { metaKey: true, repeat: true })
     expect(await dispatchEditorShortcut(editor, held, sketch)).toBe(true)
     expect(held.preventDefault).toHaveBeenCalledOnce()
     expect(editor.state.doc).toBe(before)

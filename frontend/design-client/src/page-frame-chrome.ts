@@ -14,6 +14,7 @@ export function cornerRadiusKind(node: DesignNode | undefined): boolean {
 export function frameTitleShown(entry: SceneEntry, node: DesignNode, selected: ReadonlySet<string>, parent?: DesignNode, uiMode?: UiMode): boolean {
   if (node.kind !== 'frame' && node.kind !== 'section') return false
   if ((node.instance || node.instanceOrigin) && !selected.has(entry.id)) return false
+  if (uiMode === 'sketch' && parent?.kind === 'section') return true
   if (entry.depth === 0 || selected.has(entry.id)) return true
   return !!parent && selected.has(parent.id) && (parent.kind === 'section' || parent.kind === 'frame' && uiMode !== 'figma')
 }
@@ -60,10 +61,14 @@ export type FrameChrome = {
   color: string
   kind: 'frame-title' | 'section-title'
   chip?: string
+  bold?: true
 }
 
-export function frameChromeLabel(node: DesignNode, selected: boolean): FrameChrome {
+export function frameChromeLabel(node: DesignNode, selected: boolean, uiMode?: UiMode): FrameChrome {
   if (node.kind === 'section') {
+    if (uiMode === 'sketch') return {
+      offset: { x: 0, y: -12 }, color: selected ? SELECTION_BLUE : '#73778b', kind: 'section-title', bold: true,
+    }
     const chip = sectionChipFill(node)
     return { offset: { x: 6, y: -6 }, color: selected ? SELECTION_BLUE : sectionLabelColor(chip), kind: 'section-title', chip }
   }

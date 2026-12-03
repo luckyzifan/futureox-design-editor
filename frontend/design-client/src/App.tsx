@@ -69,7 +69,7 @@ import { FigmaPropertiesWorkspace, SketchPropertiesWorkspace, workspaceLayoutHos
 import { UiModeSwitch } from './UiModeSwitch'
 import { SketchWindowTools } from './SketchWindowTools'
 import { SketchReplacementDialog, sketchReplacementTarget, type SketchReplacementTarget } from './SketchReplacementDialog'
-import { resetSketchLayerStyle, updateSketchLayerStyle } from './sketch-layer-style'
+import { resetSketchLayerStyle } from './sketch-layer-style'
 import { matchesTypefaceShortcut, openTypefaceSelect } from './typeface-shortcut'
 import { canvasStatusLabel } from './canvas-status-label'
 import { attachDesktopAutomation } from './automation/bridge'
@@ -1275,13 +1275,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         }
         return
       }
-      if (!editable && !event.metaKey && !event.ctrlKey && !event.altKey && event.code === 'KeyC') {
-        if (switchSketchWorkspace(!sketchComponentsVisible)) {
-          event.preventDefault()
-          event.stopPropagation()
-        }
-        return
-      }
       if (sketchComponentsVisible) {
         if ((editable && !componentSearchFocused) || !primary || !canUseSketchSelectionCommand()) return
         const digit = !event.altKey && /^Digit([1-6])$/.exec(event.code)
@@ -1294,7 +1287,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       }
       if (editable) return
       const insert = !event.metaKey && !event.altKey && (
-        event.code === 'KeyY' && !event.ctrlKey ? 'symbol' :
+        (event.code === 'KeyC' || event.code === 'KeyY') && !event.ctrlKey ? 'symbol' :
           event.code === 'KeyT' && event.ctrlKey && onMac ? 'text' : undefined
       )
       if (insert) {
@@ -1333,8 +1326,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         }
         return
       }
-      if (onMac && event.code === 'KeyS' && event.ctrlKey && !event.metaKey) {
-        if (canUseSketchSelectionCommand() && (event.altKey ? resetSketchLayerStyle(editor) : updateSketchLayerStyle(editor))) {
+      if (onMac && event.code === 'KeyS' && event.ctrlKey && event.altKey && !event.metaKey) {
+        if (canUseSketchSelectionCommand() && resetSketchLayerStyle(editor)) {
           event.preventDefault()
           event.stopPropagation()
         }

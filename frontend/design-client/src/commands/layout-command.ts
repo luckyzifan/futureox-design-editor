@@ -82,12 +82,12 @@ function childOrder(doc: DesignDocument, children: readonly string[], mode: Layo
   return children.map(id => doc.nodes[id].visible && !doc.nodes[id].sizing?.absolute ? flow[i++] : id)
 }
 export interface LayoutAddPlan { pageId: string; target: string; wrapper?: DesignNode; wrap?: SelectionWrap; layout: AutoLayout; childOrder: string[]; changed: boolean }
-export function prepareLayoutAdd(doc: DesignDocument, ids: readonly string[], options: LayoutAddOptions, state: SelectionGeometryState): LayoutAddPlan {
+export function prepareLayoutAdd(doc: DesignDocument, ids: readonly string[], options: LayoutAddOptions, state: SelectionGeometryState, sketch = false): LayoutAddPlan {
   const index = layoutCommandAdmission(doc, ids); fresh(state)
   if (!['horizontal', 'vertical'].includes(options.mode) || (options.order !== undefined && !['scene', 'axis'].includes(options.order))) reject('invalid_params', 'Invalid layout mode or child order')
   const selected = index.ids.map(id => doc.nodes[id]), target = selected[0]
   if (selected.some(n => n.booleanOperation || (n.mask && n.children.length))) reject('unsupported_layout_topology', 'Boolean and mask containers require their dedicated operations')
-  const inplace = selected.length === 1 && ['frame', 'group'].includes(target.kind)
+  const inplace = selected.length === 1 && (target.kind === 'frame' || target.kind === 'group' || sketch && target.kind === 'section')
   if (inplace && (target.booleanOperation || target.mask)) reject('unsupported_layout_topology', 'Boolean and mask groups cannot be converted to layout frames')
   if (inplace && (options.id !== undefined || options.name !== undefined)) reject('invalid_params', 'id and name apply only to newly created wrappers')
   const layout = { ...defaultLayout(), ...(inplace ? target.layout : undefined), mode: options.mode }
@@ -123,17 +123,18 @@ export function applyLayoutAdd(doc: DesignDocument, plan: LayoutAddPlan) {
   if (!plan.changed) return
   if (plan.wrapper && plan.wrap) applySelectionWrap(doc, plan.wrap, plan.wrapper)
   const target = doc.nodes[plan.target]
-  target.kind = 'frame'; target.layout = plan.layout; target.children = [...plan.childOrder]
+  if (target.kind !== 'section') target.kind = 'frame'
+  target.layout = plan.layout; target.children = [...plan.childOrder]
   restoreSketchContainerFit(doc, target)
 }
 export interface LayoutRemovePlan { pageId: string; ids: string[]; changedIds: string[] }
-export function prepareLayoutRemove(doc: DesignDocument, ids: readonly string[], state: SelectionGeometryState): LayoutRemovePlan {
+export function prepareLayoutRemove(doc: DesignDocument, ids: readonly string[], state: SelectionGeometryState, sketch = false): LayoutRemovePlan {
   const index = layoutCommandAdmission(doc, ids, 'remove')
   fresh(state)
   // Explicit overlapping selections must all be processed, not just roots.
   for (const id of ids) {
     const n = doc.nodes[id]
-    if (n.kind !== 'frame') reject('invalid_kind', 'layout.remove requires ordinary frames')
+    if (n.kind !== 'frame' && !(sketch && n.kind === 'section')) reject('invalid_kind', 'layout.remove requires ordinary frames')
     if (!active(n)) continue
     for (const target of [n, ...n.children.map(child => doc.nodes[child])]) {
       const s = target.sizing

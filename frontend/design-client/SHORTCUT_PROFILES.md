@@ -15,7 +15,10 @@
 | 钢笔 / 矢量绘制 | P | V |
 | 铅笔 | Shift+P，保留 Alt+P 别名 | P |
 | 切片 | S | E |
-| 命令搜索 | Mod+K，以及键盘布局表的 US Mod+/、德语 QWERTZ Mod+,（S 仍是切片） | S 与 Mod+K 打开命令搜索，不写入文档 |
+| 分区 | Shift+S | S 绘制分区，macOS ⌃S 编组为分区 |
+| 组件 | Mod+Alt+K | macOS ⌘Y 根据选区创建组件、添加变体或组合为变体，C 或 Y 置入组件 |
+| 适应内容 | — | macOS 桌面 ⇧⌘F 使文字、画框或分区适应内容 |
+| 命令搜索 | Mod+K，以及键盘布局表的 US Mod+/、德语 QWERTZ Mod+,（S 仍是切片） | Mod+K 打开命令搜索，不写入文档 |
 | 快捷键一览 | Ctrl+Shift+?，按类别显示当前键位，支持 US QWERTY 和德语 QWERTZ | — |
 | 查找图层 | 桌面 Mod+F 打开左侧查找，不写入文档。浏览器保留 Mod+F | 底栏搜索过滤图层树；Ctrl+F 仅显示相关图层。桌面 Mod+F 仍是框选成画板 |
 | 评论 | C | N |
@@ -23,7 +26,7 @@
 | 代码块 | Design 模式 B | — |
 | 复制为 PNG | Mod+Shift+C | 菜单 |
 | 切换轮廓 | Mod+Shift+O | — |
-| 添加 / 移除自动布局 | Shift+A / Alt+Shift+A | Shift+S / Alt+Shift+S |
+| 添加 / 移除自动布局 | Shift+A / Alt+Shift+A | ⌘L / ⌥⌘L，保留 Shift+S / Alt+Shift+S |
 | 自动固定选区 | — | Sketch 布局 Shift+A；再按一次恢复原约束 |
 | 自动固定容器的直接子图层 | — | Sketch 布局 Alt+Shift+A；一步撤销 |
 | 去掉描边 | Shift+/ | 不绑定 |

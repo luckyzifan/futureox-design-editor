@@ -1,5 +1,5 @@
 import { SketchAssetPicker } from './SketchAssetPicker'
-import { componentSources } from './components'
+import { sketchComponentEntries } from './sketch-variants'
 import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
 import { insertKeyboardPlacedNode, keyboardPlacedNode } from './keyboard-placement'
@@ -18,7 +18,7 @@ export function SketchInsertionDialog({ editor, anchor, onClose }: {
   const { locale } = useInterfacePreferences()
   const en = locale === 'en'
   const symbol = anchor.kind === 'symbol'
-  const candidates = symbol ? componentSources(editor.authoredDocument).map(({ id, name }) => ({ id, name })) :
+  const candidates = symbol ? sketchComponentEntries(editor.authoredDocument) :
     Object.entries(editor.authoredDocument.designSystem?.styles ?? {})
       .flatMap(([id, style]) => style.kind === 'text' ? [{ id, name: style.name }] : [])
   const unavailable = en ? 'Finish the current edit and try again.' : '请先完成当前编辑。'
@@ -31,7 +31,7 @@ export function SketchInsertionDialog({ editor, anchor, onClose }: {
     if (symbol) {
       const source = editor.authoredDocument.nodes[id]
       if (!source?.component || source.instanceOrigin)
-        return en ? 'The symbol is unavailable.' : '此控件已不可用。'
+        return en ? 'The component is unavailable.' : '此组件已不可用。'
       const inserted = editor.insertComponent(id, anchor.point)
       if (editor.state.doc.nodes[inserted]?.instance?.componentId === id) {
         editor.set({ tool: 'select' })
@@ -56,8 +56,8 @@ export function SketchInsertionDialog({ editor, anchor, onClose }: {
     }
     return result.status === 'rejected' ? result.message : unavailable
   }
-  if (symbol) return <SketchAssetPicker title={en ? 'Insert Symbol' : '置入控件'}
-    searchLabel={en ? 'Search symbols' : '搜索控件'} emptyLabel={en ? 'No symbols found' : '没有可置入的控件'}
+  if (symbol) return <SketchAssetPicker title={en ? 'Insert Component' : '置入组件'}
+    searchLabel={en ? 'Search components' : '搜索组件'} emptyLabel={en ? 'No components found' : '没有可置入的组件'}
     confirmLabel={en ? 'Insert' : '置入'} candidates={candidates} onChoose={insert} onClose={onClose} />
   return <SketchAssetPicker title={en ? 'Insert Text Style' : '置入文字样式'}
     searchLabel={en ? 'Search text styles' : '搜索文字样式'} emptyLabel={en ? 'No text styles found' : '没有匹配的文字样式'}

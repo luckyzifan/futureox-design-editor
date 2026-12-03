@@ -4,7 +4,7 @@ import type { DesignDocument, Matrix } from './model'
 
 /** A drawn Sketch frame adopts only complete, positionable siblings. Keep
  * painter order and measure in the new frame's own coordinate system. */
-export function enclosedSketchFrameLayers(doc: DesignDocument, parentId: string, frameWorld: Matrix, width: number, height: number) {
+export function enclosedSketchFrameLayers(doc: DesignDocument, parentId: string, frameWorld: Matrix, width: number, height: number, section = false) {
   const parent = doc.nodes[parentId]
   const siblings = parent?.children ?? doc.pages.find(page => page.id === parentId)?.children ?? []
   // Moving individual members of a mask chain changes the other members'
@@ -13,7 +13,7 @@ export function enclosedSketchFrameLayers(doc: DesignDocument, parentId: string,
   const parents = allParents(doc), frameInverse = inverse(frameWorld)
   return siblings.flatMap(id => {
     const node = doc.nodes[id]
-    if (!node?.visible || node.locked || node.instanceOrigin || node.kind === 'section' || node.kind === 'slice') return []
+    if (!node?.visible || node.locked || node.instanceOrigin || !section && node.kind === 'section' || node.kind === 'slice') return []
     const transform = multiply(frameInverse, worldMatrix(doc, id, parents))
     const enclosed = boxPoints(selectionLocalBounds(doc, id)).every(point => {
       const { x, y } = apply(transform, point)

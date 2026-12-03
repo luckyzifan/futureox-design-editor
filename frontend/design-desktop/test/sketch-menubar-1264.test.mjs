@@ -205,7 +205,7 @@ function loadPreloadCommandFilter() {
   }
 }
 
-test('Sketch 2025.1.3 macOS menu bar exposes full groups, keeps Figma Object intact, and routes every leaf through preload', async () => {
+test('Sketch macOS menu bar includes Ghent sections, keeps Figma Object intact, and routes every leaf through preload', async () => {
   const state = await startDesktopHost('darwin')
   const allowPreload = loadPreloadCommandFilter()
   try {
@@ -283,11 +283,11 @@ test('Sketch 2025.1.3 macOS menu bar exposes full groups, keeps Figma Object int
     state.sent = []
     smartItems().forEach(item => item.click(item))
     const containerMenu = arrange.find(item => item.label === 'Container').submenu
-    assert.deepEqual(containerMenu.filter(item => item.click).map(item => item.label), ['Frame', 'Graphic', 'Group', 'Set as Template'])
+    assert.deepEqual(containerMenu.filter(item => item.click).map(item => item.label), ['Frame', 'Graphic', 'Group', 'Section', 'Set as Template'])
     containerMenu.filter(item => item.click).forEach(item => item.click())
     assert.deepEqual(state.sent.map(([, id]) => id), ['sketch-smart-none', 'sketch-smart-ttb', 'sketch-smart-v-center', 'sketch-smart-btt',
       'sketch-smart-ltr', 'sketch-smart-h-center', 'sketch-smart-rtl', 'sketch-choose-smart-layout', 'sketch-toggle-smart-layout-pause',
-      'sketch-container-frame', 'sketch-container-graphic', 'sketch-container-group', 'sketch-toggle-template'])
+      'sketch-container-frame', 'sketch-container-graphic', 'sketch-container-group', 'sketch-container-section', 'sketch-toggle-template'])
 
     const mask = top('Layer').submenu.find(item => item.label === 'Mask')
     assert.ok(mask?.submenu, 'Layer > Mask')
@@ -314,9 +314,20 @@ test('Sketch 2025.1.3 macOS menu bar exposes full groups, keeps Figma Object int
     assert.equal(allowPreload('select-children'), 'select-children')
     assert.equal(allowPreload('select-parent'), 'select-parent')
 
-    // Insert covers Sketch 2025.1.3 shape, vector, text, hotspot, graphic, and slice tools.
+    // Sketch 2026.4 assigns S to Section and Control+S to Group as Section.
+    const section = top('Insert').submenu.find(item => item.label === 'Section')
+    const wrap = arrange.find(item => item.label === 'Group as Section')
+    assert.equal(section.accelerator, 'S')
+    assert.equal(wrap.accelerator, 'Control+S')
+    assert.equal(section.registerAccelerator, false)
+    assert.equal(wrap.registerAccelerator, false)
+    state.sent = []
+    section.click()
+    wrap.click()
+    assert.deepEqual(state.sent.map(([, id]) => id), ['set-tool-section', 'section-selection'])
+    for (const id of ['fit-frame-content', 'set-tool-section', 'section-selection', 'sketch-container-section']) assert.equal(allowPreload(id), id)
     const insertLabels = top('Insert').submenu.filter(item => item.label).map(item => item.label)
-    for (const expected of ['Artboard', 'Graphic', 'Rectangle', 'Rounded Rectangle', 'Ellipse', 'Triangle', 'Polygon', 'Star', 'Line', 'Arrow', 'Pen', 'Pencil', 'Text', 'Hotspot', 'Slice']) {
+    for (const expected of ['Frame', 'Graphic', 'Section', 'Rectangle', 'Rounded Rectangle', 'Ellipse', 'Triangle', 'Polygon', 'Star', 'Line', 'Arrow', 'Pen', 'Pencil', 'Text', 'Hotspot', 'Slice']) {
       assert.ok(insertLabels.includes(expected), `Insert > ${expected}`)
     }
 

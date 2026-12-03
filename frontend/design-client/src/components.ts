@@ -1,3 +1,5 @@
+import { nextSketchVariantValue, sketchVariantNames } from './sketch-variants'
+import { tileSketchSection, SKETCH_SECTION_PADDING } from './sketch-sections'
 import { isSlotHost } from './component-slots'
 import { cloneValue } from './draft'
 import { documentPatch } from './document-patch'
@@ -785,7 +787,7 @@ export function remapReferences(n: DesignNode, ids: Map<string, string>, source:
       if (p.kind === 'instance-swap' && typeof p.defaultValue === 'string')
         p.defaultValue = ids.get(p.defaultValue) || p.defaultValue
 }
-export function variantSet(d: DesignDocument, ids: string[], page: string): string {
+export function variantSet(d: DesignDocument, ids: string[], page: string, sketch = false): string {
   if (!ids.length || ids.some((id) => !d.nodes[id].component)) throw new Error('请选择主组件')
   const parents = allParents(d),
     parent = parents.get(ids[0]) || page
@@ -801,11 +803,13 @@ export function variantSet(d: DesignDocument, ids: string[], page: string): stri
         ),
       ),
     ),
-    set = node('section', 0, 0, b.width + 48, b.height + 72)
-  set.name = `${d.nodes[ids[0]].name} 组件集`
+    left = sketch ? SKETCH_SECTION_PADDING : 24, top = sketch ? SKETCH_SECTION_PADDING : 48,
+    set = node('section', 0, 0, b.width + 2 * left, b.height + top + left)
+  const naming = sketch ? sketchVariantNames(ids.map(id => d.nodes[id].name)) : undefined
+  set.name = naming?.name ?? `${d.nodes[ids[0]].name} 组件集`
   set.fills = []
   set.componentSet = true
-  set.transform = multiply(inverse(pm), translate(b.x - 24, b.y - 48))
+  set.transform = multiply(inverse(pm), translate(b.x - left, b.y - top))
   const wm = multiply(pm, set.transform),
     at = Math.min(...ids.map((id) => list.indexOf(id)))
   const firstVariant = d.nodes[list[at]]
@@ -816,7 +820,8 @@ export function variantSet(d: DesignDocument, ids: string[], page: string): stri
   }
   ids.forEach((id, i) => {
     d.nodes[id].transform = multiply(inverse(wm), worldMatrix(d, id))
-    d.nodes[id].component!.variants = { 状态: i === 0 ? '默认' : `变体 ${i + 1}` }
+    if (naming) d.nodes[id].name = Object.values(naming.properties[i]).join('/')
+    d.nodes[id].component!.variants = naming?.properties[i] ?? { 状态: i === 0 ? '默认' : `变体 ${i + 1}` }
     if (!d.nodes[id].mask) delete d.nodes[id].maskChain
     list.splice(list.indexOf(id), 1)
   })
@@ -825,14 +830,23 @@ export function variantSet(d: DesignDocument, ids: string[], page: string): stri
   list.splice(at, 0, set.id)
   return set.id
 }
-export function addVariant(d: DesignDocument, id: string, page: string) {
-  const setId = family(d, id)?.id || variantSet(d, [id], page)
+export function addVariant(d: DesignDocument, id: string, page: string, sketch = false) {
+  const setId = family(d, id)?.id || variantSet(d, [id], page, sketch)
   stampKeys(d, id)
   const copy = cloneTree(d, id),
     n = d.nodes[copy],
     set = d.nodes[setId],
-    axis = Object.keys(n.component!.variants)[0] || '状态'
+    axis = Object.keys(n.component!.variants)[0] || (sketch ? 'Property 1' : '状态')
   if (!n.mask) delete n.maskChain
+  if (sketch) {
+    const values = n.component!.variants
+    const taken = new Set(set.children.map(child => d.nodes[child].component!.variants[axis]))
+    values[axis] = nextSketchVariantValue(values[axis] || 'Value 1', taken)
+    n.name = Object.values(values).join('/')
+    set.children.push(copy)
+    tileSketchSection(d, setId, [copy])
+    return copy
+  }
   let index = set.children.length + 1
   while (set.children.some((id) => d.nodes[id].component!.variants[axis] === `变体 ${index}`))
     index++

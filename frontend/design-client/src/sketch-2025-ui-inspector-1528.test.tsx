@@ -124,7 +124,7 @@ afterEach(async () => {
 })
 
 describe('Issue #1528 Sketch 2025.1.3 Toolbar, Sidebar Filters, Components View & Inspector Parity', () => {
-  test('Toolbar keeps core insert tools visible with selected layers, omits Section, and inserts Rounded Rectangle (U) & Triangle', async () => {
+  test('Toolbar keeps core insert tools visible with selected layers, includes Ghent Section, and inserts Rounded Rectangle (U) & Triangle', async () => {
     const doc = blank('Toolbar 1528')
     const box = node('rectangle', 40, 40, 120, 80)
     doc.nodes = { [box.id]: box }
@@ -156,11 +156,11 @@ describe('Issue #1528 Sketch 2025.1.3 Toolbar, Sidebar Filters, Components View 
       expect(mount.querySelector(`button[aria-label="${label}"]`), label).not.toBeNull()
     }
 
-    // Open + Insert popover: Section ('分区') is absent; Rounded Rectangle ('圆角矩形') and Triangle ('三角形') are present.
+    // The Ghent insert popover includes Section and retains both shape presets.
     await act(async () => mount.querySelector<HTMLButtonElement>('button[aria-label="置入"]')!.click())
     const insertMenu = document.querySelector<HTMLElement>('[role="menu"][aria-label="置入"]')!
     const items = [...insertMenu.querySelectorAll('button')].map(btn => btn.textContent)
-    expect(items).not.toContain('分区')
+    expect(items).toContain('分区')
     expect(items).toContain('圆角矩形')
     expect(items).toContain('三角形')
 

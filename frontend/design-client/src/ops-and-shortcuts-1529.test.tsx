@@ -705,6 +705,9 @@ describe('Issue #1529 — Figma & Sketch 2025.1.3 Shortcuts and Canvas Operation
 
     // C opens Sketch Components view; pressing C on non-input (or Ctrl+1) returns to canvas.
     await pressKey(canvasEl(), 'c', { code: 'KeyC' })
+    expect(document.querySelector('[role="dialog"][aria-label="置入组件"]')).not.toBeNull()
+    await pressKey(document.activeElement as HTMLElement, 'Escape', { code: 'Escape' })
+    await pressKey(canvasEl(), '2', { code: 'Digit2', ctrlKey: true })
     expect(document.querySelector('[data-testid="canvas"]')).toBeNull()
     await pressKey(document.body, '1', { code: 'Digit1', ctrlKey: true })
     expect(document.querySelector('[data-testid="canvas"]')).not.toBeNull()

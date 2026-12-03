@@ -69,6 +69,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
   const { locale } = usePropertyText()
   const english = locale === 'en'
   const layer = selection.length === 1 ? doc.nodes[selection[0]] : undefined
+  if (layer?.kind === 'section') return null
   const hotspot = layer && isSketchHotspot(doc, layer) ? layer : undefined
   if (!layer) {
     if (!armed) return null

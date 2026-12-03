@@ -1,5 +1,6 @@
 import { Component, Frame, LayoutGrid, List, Paintbrush, Plus, Search, SquareDashed, SwatchBook, Type } from 'lucide-react'
 import { useContext, useId, useMemo, useState, useSyncExternalStore, type RefObject } from 'react'
+import { sketchComponentEntries } from './sketch-variants'
 import { validColor } from './color'
 import { emptySystem, variableValue } from './design-system'
 import { cloneValue } from './draft'
@@ -16,7 +17,7 @@ import { applySketchLayerStyle } from './sketch-layer-style'
 import { clearWholeTextRunColor } from './text'
 
 export const sketchComponentCategories = [
-  ['symbols', '符号', Component],
+  ['symbols', '组件', Component],
   ['text', '文本样式', Type],
   ['layer', '图层样式', Paintbrush],
   ['color', '颜色变量', SwatchBook],
@@ -47,12 +48,10 @@ function itemsFor(doc: DesignDocument, category: SketchComponentCategory): Item[
   }
   const libraryNodes = new Set(Object.values(system?.libraries ?? {})
     .flatMap(library => [...library.componentIds, ...Object.values(library.nodeMap)]))
+  if (category === 'symbols') return sketchComponentEntries(doc).filter(item => !libraryNodes.has(item.id))
+    .map(item => ({ ...item, detail: Object.values(doc.nodes[item.id].component!.variants).join(' / ') }))
   return Object.values(doc.nodes).flatMap(node => {
     if (node.instanceOrigin || libraryNodes.has(node.id)) return []
-    if (category === 'symbols') {
-      if (!node.component) return []
-      return [{ id: node.id, name: node.name, detail: Object.values(node.component.variants).join(' / ') }]
-    }
     if (!node.sketchTemplate || (category === 'graphics') !== !!node.graphic) return []
     return [{ id: node.id, name: node.name, detail: `${node.width} × ${node.height}` }]
   })
@@ -290,9 +289,9 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
   const applyLabel = en ? 'Apply' : '应用'
   const insertLabel = tr('插入')
 
-  return <section className="sketch-components-view" aria-label={tr('组件视图')} data-view-mode={viewMode}>
+  return <section className="sketch-components-view" aria-label={tr('资源视图')} data-view-mode={viewMode}>
     <div className="sketch-components-bar">
-      <div className="layer-tabs" role="tablist" aria-label={tr('组件视图')}>
+      <div className="layer-tabs" role="tablist" aria-label={tr('资源视图')}>
         {sketchComponentCategories.map(([key, label, CategoryIcon], index) =>
           <button key={key} type="button" role="tab" id={`${id}-${key}`} aria-controls={`${id}-panel`}
             aria-selected={category === key} aria-pressed={category === key} tabIndex={category === key ? 0 : -1}

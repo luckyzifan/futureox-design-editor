@@ -3,6 +3,7 @@ import { useInterfacePreferences } from './interface-preference'
 import { commitPendingEdits } from './pending-edits'
 import { interactivePath } from './selection-hierarchy'
 import { applySketchLayerStyle } from './sketch-layer-style'
+import { sketchComponentEntries } from './sketch-variants'
 import { SketchAssetPicker } from './SketchAssetPicker'
 
 export type SketchReplacementTarget = {
@@ -30,7 +31,7 @@ export function sketchReplacementTarget(editor: Editor): SketchReplacementTarget
 }
 
 const headings = {
-  symbol: ['替换组件', 'Replace Symbol'],
+  symbol: ['替换组件', 'Replace Component'],
   text: ['替换文字样式', 'Replace Text Style'],
   paint: ['替换图层样式', 'Replace Layer Style'],
 } as const
@@ -45,7 +46,7 @@ export function SketchReplacementDialog({ editor, target, onClose }: {
   const title = headings[target.kind][en ? 1 : 0]
   const { doc } = editor.state
   const candidates = target.kind === 'symbol'
-    ? Object.values(doc.nodes).filter(node => node.component).map(({ id, name }) => ({ id, name }))
+    ? sketchComponentEntries(doc, target.source)
     : Object.entries(doc.designSystem?.styles || {}).filter(([, style]) => style.kind === target.kind)
       .map(([id, { name }]) => ({ id, name }))
   const ownsTarget = () => {

@@ -1,5 +1,7 @@
 import { allParents, apply, bounds, boxPoints, inverse, multiply, worldMatrix, type ParentMap } from './geometry'
 import { kernelFillWorld } from './kernel/picking'
+import { interfacePreference } from './interface-preference'
+import { canNestSketchRoots } from './sketch-sections'
 import { interactivePath } from './selection-hierarchy'
 import type { DesignDocument, Point } from './model'
 
@@ -30,6 +32,7 @@ export function canvasDropFrame(doc: DesignDocument, page: string, roots: readon
   { pruneClippedRoots = false, allowOversize = false }: { pruneClippedRoots?: boolean; allowOversize?: boolean } = {}): string | undefined {
   const indexed=index?.document===doc.id&&index.page===page?index:createCanvasDropIndex(doc,page)
   const moving=new Set(roots),parents=indexed.parents
+  const sketchRoots = interfacePreference.getSnapshot().uiMode === 'sketch' ? roots.map(id => doc.nodes[id]) : undefined
   let lastRoot: string | undefined, outsideRoot = false
   for(const entry of indexed.frames) {
     if (pruneClippedRoots) {
@@ -45,6 +48,7 @@ export function canvasDropFrame(doc: DesignDocument, page: string, roots: readon
     }
     const n=doc.nodes[entry.id]
     if(!n || moving.has(n.id) || entry.ancestors.some(id=>moving.has(id)))continue
+    if (sketchRoots && !canNestSketchRoots(n, sketchRoots)) continue
     const path=interactivePath(doc,page,n.id,false,parents)
     if(!path.length || path.some(id=>doc.nodes[id].instance || doc.nodes[id].instanceOrigin))continue
     const world=worldMatrix(doc,n.id,parents),inv=inverse(world),local=apply(inv,point)
