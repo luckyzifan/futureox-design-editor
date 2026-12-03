@@ -8,6 +8,8 @@ import { commitPendingEdits } from './pending-edits'
 import { DraftInput } from './DraftInput'
 import { blank } from './model'
 
+const sketchOrders = new WeakMap<DesktopSession, string[]>()
+
 export function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOpenNewTab, newDocumentTab, onActivateDocument }: {
   session: DesktopSession; activeId: string; sidebar?: boolean; editor?: Editor; onOpenNewTab?: () => void
   newDocumentTab?: { selected: boolean; select: () => void; close: () => void }
@@ -33,9 +35,9 @@ export function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOp
   useEffect(() => rename(undefined), [activeId])
   const drag = useRef<string | null>(null)
   // Reordering in the Sketch document list does not rearrange Figma's tab strip.
-  const [order, setOrder] = useState<string[]>([])
-  const rank = (id: string) => order.includes(id) ? order.indexOf(id) : order.length
-  const shown = sidebar && order.length ? [...tabs].sort((a, b) => rank(a.id) - rank(b.id)) : tabs
+  const [order, setOrder] = useState(() => sketchOrders.get(session) ?? [])
+  const rank = new Map(order.map((id, i) => [id, i]))
+  const shown = sidebar && order.length ? [...tabs].sort((a, b) => (rank.get(a.id) ?? order.length) - (rank.get(b.id) ?? order.length)) : tabs
   useEffect(() => {
     if (!sidebar || !editor) return
     const switchDocument = (event: KeyboardEvent) => {
@@ -100,6 +102,7 @@ export function WorkspaceTabs({ session, activeId, sidebar = false, editor, onOp
             const rect = event.currentTarget.getBoundingClientRect()
             const ids = shown.map(item => item.id).filter(item => item !== id)
             ids.splice(ids.indexOf(tab.id) + Number(event.clientY >= rect.top + rect.height / 2), 0, id)
+            sketchOrders.set(session, ids)
             setOrder(ids)
           } : undefined}>
           {editor && selected && renaming === tab.id
