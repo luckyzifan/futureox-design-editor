@@ -629,13 +629,14 @@ function PencilCapSection({ editor, cap }: { editor: Editor; cap: PencilCap }) {
 }
 // Camera presentation updates re-render the parent shell. The controls consume
 // the editor's independent panel snapshot and must not rebuild for those frames.
-export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blurStopIndex, onSelectBlurStop, onEditBlur, allowSpatial = true, onOpenDocumentColors, onOpenPageStyles, onOpenPageExport }: {
+export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blurStopIndex, onSelectBlurStop, onEditBlur, allowSpatial = true, allowSourceCanvasColor = false, onOpenDocumentColors, onOpenPageStyles, onOpenPageExport }: {
   editor: Editor
   blurEffectIndex?: number
   blurStopIndex?: number
   onSelectBlurStop?: (index: number) => void
   onEditBlur?: (index: number | null) => void
   allowSpatial?: boolean
+  allowSourceCanvasColor?: boolean
   onOpenDocumentColors?: () => void
   onOpenPageStyles?: () => void
   onOpenPageExport?: () => void
@@ -663,9 +664,10 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     const space = s.doc.colorManagement?.documentSpace
     const defaultProfile = s.doc.designSystem?.sketchContainers?.sketchDocumentColorSpace === 1 ? 'sRGB' : tr('sRGB（默认）')
     const profile = space === 'display-p3' ? 'Display P3' : space === 'srgb' ? 'sRGB' : (space ?? defaultProfile)
-    const PageColorRow = onOpenDocumentColors ? 'div' : 'label'
+    const sketchColor = !!onOpenDocumentColors || (allowSourceCanvasColor && uiMode === 'sketch' && s.page === s.doc.pages[0].id)
+    const PageColorRow = sketchColor ? 'div' : 'label'
     const page = s.doc.pages.find(p => p.id === s.page)!
-    const canvasColor = onOpenDocumentColors ? sketchPageColor(s.doc, page) : undefined
+    const canvasColor = sketchColor ? sketchPageColor(s.doc, page) : undefined
     const viewOptions = <>
       <label className="check-row">
         <input type="checkbox" checked={s.grid} onChange={event => editor.set({ grid: event.target.checked })} />
@@ -690,7 +692,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         </section>}
         <section data-property-section="page">
           <h3>{tr("页面")}</h3>
-          <PageColorRow className={onOpenDocumentColors ? 'sketch-document-field' : 'paint-row'}>
+          <PageColorRow className={sketchColor ? 'sketch-document-field' : 'paint-row'}>
             {canvasColor && <label className="sketch-canvas-switch">
               <input type="checkbox" role="switch" checked={canvasColor.enabled} disabled={s.busy || editor.interactionActive}
                 onChange={event => {
@@ -700,7 +702,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               {locale === 'en' ? 'Canvas color' : '添加画布颜色'}
             </label>}
             <ColorInput
-              label={tr(onOpenDocumentColors ? "画布颜色" : "页面背景")}
+              label={tr(sketchColor ? "画布颜色" : "页面背景")}
               value={canvasColor?.color ?? page.background}
               editableHex={!!canvasColor}
               onChange={(color) =>
@@ -710,7 +712,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 })
               }
             />
-            {!onOpenDocumentColors && <span>{tr("画布背景")}</span>}
+            {!sketchColor && <span>{tr("画布背景")}</span>}
           </PageColorRow>
           {onOpenDocumentColors ? <details className="sketch-document-view-options">
             <summary>{tr('视图选项')}</summary>{viewOptions}

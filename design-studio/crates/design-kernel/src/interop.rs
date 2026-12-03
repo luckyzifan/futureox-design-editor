@@ -4084,7 +4084,7 @@ fn store_sketch_layer_flags(node: &mut Node, layer: &Value) {
 
 /// The page's single solid fill is the Sketch canvas color. Its disabled
 /// value remains editable, independent of the current display background.
-pub(crate) fn sketch_page_color(style: &Value, space: ColorSpace) -> Option<(bool, String)> {
+pub fn sketch_page_color(style: &Value, space: ColorSpace) -> Option<(bool, String)> {
     let fill = style.get("fills")?.as_array()?.first()?;
     if fill.get("fillType").and_then(Value::as_u64).unwrap_or(0) != 0 || fill.get("image").is_some() {
         return None;
@@ -4129,6 +4129,15 @@ fn export_sketch_page_color(doc: &Document, authored: &Page, map: &mut Map<Strin
         "_class":"fill", "fillType":0, "isEnabled":active, "color":color,
     }]}));
     Ok(())
+}
+
+/// Narrow source-page adapter. Use the same color-space conversion and
+/// disabled-swatch rules as complete archive export.
+#[cfg(not(target_arch="wasm32"))]
+pub fn sketch_page_style(doc:&Document, page:&Page) -> Result<Option<Value>> {
+    let mut fields=Map::new();
+    export_sketch_page_color(doc,page,&mut fields)?;
+    Ok(fields.remove("style"))
 }
 
 fn sketch_page_metadata(page: &Value) -> Map<String, Value> {

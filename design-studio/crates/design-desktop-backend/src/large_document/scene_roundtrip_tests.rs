@@ -1565,3 +1565,47 @@ fn ghent_source_can_activate_partial_variants_and_switch_a_placed_instance() {
     assert_eq!(new["layers"][0]["layers"][1]["layers"][0]["variantSpecs"][AXIS],ON);
     assert_eq!(new["layers"][2],page["layers"][2]);
 }
+
+#[test]
+fn ghent_page_color_persists_in_partial_source_without_rewriting_cold_roots() {
+    let source=SOURCE_PAGE.replace(r#""name":"source page","#,r#""name":"source page","style":{"_class":"style","unknown":1.2300e+2,
+      "fills":[{"_class":"fill","fillType":0,"isEnabled":false,
+      "color":{"_class":"color","alpha":0.5,"red":1,"green":0.13,"blue":0},
+      "unknownFill":123456789012345678901234}]},"#);
+    let (f, opened)=Fixture::with_metadata(&source,br#"{"version":197,"app":"com.bohemiancoding.sketch3","appVersion":"2026.4.1"}"#);
+    let key=f.key(PAGE);
+    f.call(&opened,"large.scene",json!({"key":key,"limit":1})).unwrap();
+    let slot=f.sessions.current.lock().unwrap();
+    let doc=&slot.as_ref().unwrap().scene.as_ref().unwrap().document;
+    let working_id=doc.pages[0].id.clone();
+    let color=&doc.design_system.as_ref().unwrap().sketch_containers["sketchPageMetadata"][&working_id]["canvasColor"];
+    assert_eq!(color["enabled"],false);
+    assert!(color["color"].as_str().unwrap().contains("0.13"));
+    drop(slot);
+    let mut patch=json!({"nodes":{RECT:{"patch":{"name":"Warm root"}}},
+        "pageColor":{"pageId":working_id,"background":"#123456","value":{"enabled":true,"color":"#123456"}}});
+    let apply=|v:&Value|f.call(&opened,"large.sceneCommit",json!({"key":key,"requestId":"set-canvas","json":v.to_string()}));
+    let before=f.snapshot();
+    patch["pageColor"]["pageId"]=json!("other");
+    assert!(apply(&patch).is_err());
+    assert_eq!(f.snapshot(),before);
+    patch["pageColor"]["pageId"]=json!(working_id);
+    let updated=apply(&patch).unwrap();
+    let members=f.export_members(&updated,"canvas.sketch");
+    let page=std::str::from_utf8(&members[&format!("pages/{PAGE}.json")]).unwrap();
+    assert!(page.contains("1.2300e+2") && page.contains("123456789012345678901234"));
+    assert!(page.contains(r#""privateUnknown": { "bytes":1e+02 }"#));
+    let parsed:Value=serde_json::from_str(page).unwrap();
+    assert_eq!(parsed["style"]["fills"][0]["isEnabled"],true);
+    assert_eq!(parsed["layers"][0]["name"],"Warm root");
+    assert_eq!(parsed["style"]["fills"][0]["color"]["red"].as_f64().unwrap(),18./255.);
+    assert!(apply(&patch).is_err());
+    let undo=f.call(&updated,"large.undo",json!({"requestId":"undo-color"})).unwrap();
+    assert_eq!(f.export_members(&undo,"before.sketch"),f.members);
+    let redo=f.call(&undo,"large.redo",json!({"requestId":"redo-color"})).unwrap();
+    assert_eq!(f.export_members(&redo,"after.sketch"),members);
+    let key=f.key(OTHER);
+    f.call(&redo,"large.scene",json!({"key":key})).unwrap();
+    let slot=f.sessions.current.lock().unwrap();
+    assert_eq!(slot.as_ref().unwrap().scene.as_ref().unwrap().document.pages[0].background,"#123456");
+}

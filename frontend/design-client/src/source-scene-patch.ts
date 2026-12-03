@@ -1,5 +1,7 @@
 import type { DesignDocument, DesignNode, VectorGeometry } from './model'
 import { equalValue, peekChangedNodes } from './document-patch'
+import { emptySystem } from './design-system'
+import { sketchPageColor } from './sketch-page-color'
 
 export type SourceNodeEdit={patch:Record<string,unknown>;geometryScale?:[number,number];variantCatalog?:{properties:string;inactive?:string}}
 // This is a transport proof, not a second mutation implementation. The native
@@ -35,6 +37,23 @@ export function sourceNodeEdit(before:DesignNode,after:DesignNode):SourceNodeEdi
 }
 
 type Metadata = Record<string,{bindings?:Record<string,string>}>
+type Header = Omit<DesignDocument,'nodes'>
+type PageColors = Record<string,{canvasColor?:ReturnType<typeof sketchPageColor>}>
+const colors = (header:Header) => header.designSystem?.sketchContainers?.sketchPageMetadata as PageColors | undefined
+function withoutPageColor(header:Header, pageId:string) {
+  const system = header.designSystem ?? emptySystem()
+  const containers = {...system.sketchContainers}
+  const metadata = { ...colors(header) }, page = { ...metadata[pageId] }
+  delete page.canvasColor
+  if (Object.keys(page).length) metadata[pageId]=page
+  else delete metadata[pageId]
+  if (Object.keys(metadata).length) containers.sketchPageMetadata=metadata
+  else delete containers.sketchPageMetadata
+  return { ...header, schemaVersion: Math.max(header.schemaVersion,4),
+    pages: header.pages.map((page,i) => i ? page : {...page,background:''}),
+    designSystem:{ ...system,sketchContainers:containers } }
+}
+
 const structureError='此页面会话支持已有图层的属性编辑；结构修改请先撤销，再进入局部对象编辑。'
 
 /** Persist only known property changes. Compare all remaining document
@@ -65,6 +84,12 @@ export function sourceSceneEdits(before: DesignDocument, after: DesignDocument) 
       change.variantCatalog = {properties:b.sketchVariantProperties,inactive:b.sketchInactiveVariantSpecs}
     }
     next.designSystem = {...next.designSystem!, sketchContainers:{...next.designSystem!.sketchContainers,nodeMetadata:checked}}
+  }
+  const page = after.pages[0], a=colors(old)?.[page.id]?.canvasColor, b=colors(next)?.[page.id]?.canvasColor
+  if (before.pages[0].background !== page.background || !equalValue(a,b)) {
+    if (!equalValue(withoutPageColor(old,page.id), withoutPageColor(next,page.id))) throw Error(structureError)
+    const value = sketchPageColor(after,page)
+    return { nodes: changes, pageColor:{ pageId:page.id, background:page.background, value:b || value.enabled ? value : null } }
   }
   if (!equalValue(old,next) && JSON.stringify(old)!==JSON.stringify(next)) throw Error(structureError)
   return changes

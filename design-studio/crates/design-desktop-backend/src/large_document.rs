@@ -39,6 +39,7 @@ mod opening;
 mod window_cache;
 mod working_groups;
 mod variants;
+mod page_color;
 #[cfg(test)]
 #[path = "large_document/fragment_validation_tests.rs"]
 mod fragment_validation_tests;

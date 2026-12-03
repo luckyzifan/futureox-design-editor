@@ -26,3 +26,24 @@ test('source saves keep Boolean operands authoritative across derived geometry c
  const detached={...changed,booleanOperation:undefined,children:[]}
  expect(sourceNodeEdit(shape,detached)?.patch.vectorGeometry).toBeDefined()
 })
+
+test('only the active source page swatch and node edits can share a metadata transaction',async()=>{
+  const {sourceSceneEdits}=await import('./source-scene-patch')
+  const {setSketchPageColor}=await import('./sketch-page-color')
+  const {blank}=await import('./model')
+  const before=blank('Source'), rect=node('rectangle')
+  before.nodes[rect.id]=rect
+  before.pages[0].children.push(rect.id)
+  const after=structuredClone(before), pageId=before.pages[0].id
+  after.nodes[rect.id].name='Changed'
+  setSketchPageColor(after,pageId,{enabled:true,color:'#123456'})
+  expect(sourceSceneEdits(before,after)).toEqual({
+    pageColor:{pageId,background:'#123456',value:{enabled:true,color:'#123456'}},
+    nodes:{[rect.id]:{patch:{name:'Changed'}}},
+  })
+  setSketchPageColor(after,pageId,{enabled:false,color:'#123456'})
+  expect(sourceSceneEdits(before,after)).toMatchObject({pageColor:{value:{enabled:false,color:'#123456'}}})
+  expect(sourceSceneEdits(after,before)).toMatchObject({pageColor:{value:null}})
+  after.pages[0].name='unauthorized'
+  expect(()=>sourceSceneEdits(before,after)).toThrow()
+})

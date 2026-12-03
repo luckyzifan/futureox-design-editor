@@ -21,6 +21,13 @@ struct NodeEdit {
     #[serde(default)]
     variant_catalog: Option<variants::Catalog>,
 }
+#[derive(Deserialize)]
+#[serde(rename_all="camelCase", deny_unknown_fields)]
+struct PageEdit {
+    nodes: BTreeMap<String,NodeEdit>,
+    page_color: page_color::Change,
+}
+
 // The shared Editor mirrors an instance resize into its $root overrides.
 // Accept that paired update without authorizing component replacement or
 // edits to descendants. Native Sketch still receives the real frame extent.
@@ -363,6 +370,10 @@ pub(super) fn build_range(
     doc.id = s.owner.document_id.clone();
     doc.name = format!("{} · {}", s.name, entry.name);
     doc.pages[0].name = entry.name.clone();
+    if part.name.starts_with("pages/") && page_color::load(s,p,&mut doc).is_err(){
+        warnings.insert("Sketch page style is outside the editable color window.".into());
+    }
+
     let roots = doc.pages[0]
         .children
         .iter()
@@ -446,9 +457,18 @@ pub(super) fn commit_nodes(
             .filter(|text| text.len() <= 2 * 1024 * 1024)
             .ok_or_else(|| issue("Select fewer changes for this source transaction (2 MiB)"))?;
         large_json::index(text.as_bytes(), MAX_FRAGMENT_BYTES).map_err(issue)?;
-        let updates: BTreeMap<String, NodeEdit> = serde_json::from_str(text).map_err(issue)?;
+        // Keep the established node-only message. Color edits additionally
+        // carry the working page ID, never a filename or a source offset.
+        let (updates,page_edit)=match serde_json::from_str::<BTreeMap<String,NodeEdit>>(text){
+            Ok(nodes) => (nodes,None),
+            Err(err) => {
+                let edit:PageEdit=serde_json::from_str(text).map_err(|_|issue(err))?;
+                (edit.nodes,Some(edit.page_color))
+            }
+        };
         let (p, root) = location(s, request.key.as_deref())?;
         let root_id = s.parts[p].index.entries[root].id.clone();
+        let page_edit=page_edit.map(|change|page_color::stage(s,p,&mut scene.document,change)).transpose()?;
         let mut source_nodes = Vec::new();
         let mut hierarchy = BTreeMap::new();
         let variant_edit = updates.values().any(|e|e.variant_catalog.is_some() ||
@@ -557,8 +577,8 @@ pub(super) fn commit_nodes(
             result["key"] = json!(scene.key);
             return Ok(result);
         }
-        let mut edits = Vec::new();
-        let mut added_fields = false;
+        let mut added_fields=page_edit.is_some();
+        let mut edits:Vec<_>=page_edit.into_iter().collect();
         let mut next = s.state.clone();
         let codec=working_groups::codec_views(s,p,&source_nodes,&baseline,&scene.document,&mut next)?;
         let (codec_before,codec_after)=codec.as_ref().map(|(a,b)|(a,b)).unwrap_or((&baseline,&scene.document));
