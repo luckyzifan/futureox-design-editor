@@ -14,6 +14,8 @@ import { canMakeSketchGrid } from './sketch-make-grid'
 import { selectedPaintSwap } from './sketch-paint-commands'
 import { container } from './model'
 import { componentSourceId, containingSymbolId } from './component-navigation'
+import { pageMoveRoots } from './layer-drop'
+import { navigateSelection } from './selection-hierarchy'
 import { commandRecentRank, recordCommandSearchUse } from './command-recent'
 import { canCloseSelectionPath, canJoinSelectionPaths, canReverseSelectionOrder } from './sketch-path-commands'
 import { canFlattenSelectionToBitmap, canSketchConvertToOutlines } from './sketch-flatten-bitmap'
@@ -117,6 +119,8 @@ const catalog: readonly Spec[] = [
   { command: 'bring-forward', zh: '向上一层', en: 'Bring forward', group: 'order' },
   { command: 'send-backward', zh: '向下一层', en: 'Send backward', group: 'order' },
   { command: 'send-to-back', zh: '置于底层', en: 'Send to back', group: 'order' },
+  { command: 'sketch-move-up', layout: 'sketch', zh: '上移', en: 'Move Up', group: 'order', aliases: ['move up', '上移一级'] },
+  { command: 'sketch-move-to-top', layout: 'sketch', zh: '移至顶部', en: 'Move to Top', group: 'order', aliases: ['move to top'] },
   { command: 'group', zh: '编组', en: 'Group selection', group: 'structure', aliases: ['group'] },
   { command: 'frame-selection', zh: '创建选区画板', en: 'Frame selection', group: 'structure' },
   { command: 'ungroup', zh: '解除编组', en: 'Ungroup', group: 'structure' },
@@ -151,6 +155,8 @@ const catalog: readonly Spec[] = [
   { command: 'select-instance', zh: '选择同一组件实例', en: 'Select instances of the same component', group: 'selection' },
   { command: 'select-inverse', zh: '反选', en: 'Invert selection', group: 'selection' },
   { command: 'select-all', zh: '全选', en: 'Select all', group: 'selection' },
+  { command: 'select-children', zh: '选择子级', en: 'Select children', group: 'selection', aliases: ['select children'] },
+  { command: 'select-parent', zh: '选择父级', en: 'Select parent', group: 'selection', aliases: ['select parent'] },
   { command: 'select-all-force', layout: 'sketch', zh: '全选（含隐藏与锁定）', en: 'Select all including hidden and locked', group: 'selection' },
   { command: 'select-all-top-level', layout: 'sketch', zh: '全选顶层画框与图形', en: 'Select all top-level frames and graphics', group: 'selection' },
   { command: 'zoom-in', zh: '放大', en: 'Zoom in', group: 'view' },
@@ -325,6 +331,24 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
   if (command === 'copy' || command === 'copy-as-png' || command === 'copy-as-svg') return nodes.length ? undefined : none
   if (command === 'copy-properties' || command === 'copy-fills' || command === 'copy-strokes' || command === 'copy-effects')
     return nodes.length === 1 ? undefined : phrase(locale, '请选择一个来源图层', 'Select one source layer')
+  if (command === 'select-children') {
+    if (!nodes.length) return none
+    return navigateSelection(doc, editor.state.page, editor.state.selection, 'children', editor.parentMap(), context.uiMode === 'sketch')
+      ? undefined : phrase(locale, '所选图层没有可选子级', 'The selected layers have no selectable children')
+  }
+  if (command === 'select-parent') {
+    if (!nodes.length) return none
+    return navigateSelection(doc, editor.state.page, editor.state.selection, 'parent', editor.parentMap(), context.uiMode === 'sketch')
+      ? undefined : phrase(locale, '所选图层没有父容器', 'The selected layers have no parent container')
+  }
+  if (command === 'sketch-move-up' || command === 'sketch-move-to-top') {
+    const owned = mutable()
+    if (owned) return owned
+    const parents = editor.parentMap()
+    const roots = pageMoveRoots(doc, editor.state.page, editor.state.selection, parents, true)
+    return roots?.some(id => parents.get(id) !== editor.state.page)
+      ? undefined : phrase(locale, '所选图层已在页面顶层，无法继续上移', 'The selected layers are already at the page root')
+  }
   if (command.startsWith('select-')) return nodes.length ? undefined : none
   if (command === 'zoom-selection' || command === 'center-selection') return nodes.length ? undefined : none
   if (command === 'lock-selection' || command === 'unlock-selection' || command === 'hide-selection' || command === 'show-selection') {
