@@ -1,6 +1,58 @@
 [
   {
+    "name": "LICENSE.txt",
+    "version": "4.1",
+    "license": "OFL-1.1",
+    "url": "https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip",
+    "archiveMember": "LICENSE.txt",
+    "bytes": 4380,
+    "sha1": "174b037934980ddcad39144da3ce7b0f9d73546c",
+    "sha256": "262481e844521b326f5ecd053e59b98c8b2da78c8ee1bdbb6e8174305e54935a"
+  },
+  {
+    "name": "Inter-Regular.ttf",
+    "version": "4.1",
+    "license": "OFL-1.1",
+    "url": "https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip",
+    "archiveMember": "extras/ttf/Inter-Regular.ttf",
+    "bytes": 411640,
+    "sha1": "6e3430f906a4b42b4b63fd8f33e498a43d9f8d84",
+    "sha256": "40d692fce188e4471e2b3cba937be967878f631ad3ebbbdcd587687c7ebe0c82"
+  },
+  {
+    "name": "Inter-Medium.ttf",
+    "version": "4.1",
+    "license": "OFL-1.1",
+    "url": "https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip",
+    "archiveMember": "extras/ttf/Inter-Medium.ttf",
+    "bytes": 417300,
+    "sha1": "c1d25d8c10adb45a970e71c387bbd6380f10992d",
+    "sha256": "97ad806f526e41546d46365bb3a393145f75b7b1568913db74549ad8b8dba872"
+  },
+  {
+    "name": "Inter-SemiBold.ttf",
+    "version": "4.1",
+    "license": "OFL-1.1",
+    "url": "https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip",
+    "archiveMember": "extras/ttf/Inter-SemiBold.ttf",
+    "bytes": 419744,
+    "sha1": "b4bdaf6bdd6a479b46c452a7bbae13f5cb2079bf",
+    "sha256": "78a843fade9d4612a5567302fb595b56976eb5fcebf4fea5a5912d638bafcde3"
+  },
+  {
+    "name": "Inter-Bold.ttf",
+    "version": "4.1",
+    "license": "OFL-1.1",
+    "url": "https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip",
+    "archiveMember": "extras/ttf/Inter-Bold.ttf",
+    "bytes": 420428,
+    "sha1": "9461e7c083137c2abe6d198f784fb0d341a527a1",
+    "sha256": "288316099b1e0a47a4716d159098005eef7c0066921f34e3200393dbdb01947f"
+  },
+  {
     "name": "v3.19/Inter.ttf",
+    "version": "3.19",
+    "license": "OFL-1.1",
     "url": "https://github.com/rsms/inter/releases/download/v3.19/Inter-3.19.zip",
     "archiveMember": "Inter Variable/Inter.ttf",
     "bytes": 805360,
@@ -9,6 +61,8 @@
   },
   {
     "name": "v3.19/LICENSE.txt",
+    "version": "3.19",
+    "license": "OFL-1.1",
     "url": "https://github.com/rsms/inter/releases/download/v3.19/Inter-3.19.zip",
     "archiveMember": "LICENSE.txt",
     "bytes": 4426,

@@ -1,7 +1,7 @@
 import { stageMcp } from './mcp-bundle.mjs'
 import { packager } from '@electron/packager'
 import { cp, mkdir, rm, readFile, writeFile } from 'node:fs/promises'
-import { createReadStream, existsSync } from 'node:fs'
+import { createReadStream, existsSync, readdirSync, statSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
@@ -35,15 +35,60 @@ await cp(path.join(root, 'dist/renderer'), path.join(staging, 'renderer'), {
 })
 assertCleanRendererStaging(staging, { requireIndexHtml: hasBuildManifest })
 const metadata = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'))
-const electronZipDir = process.env.ELECTRON_ZIP_DIR
-if (electronZipDir) {
-  const filename = `electron-v${metadata.devDependencies.electron}-${process.platform}-${process.arch}.zip`
-  const checksums = JSON.parse(await readFile(path.join(path.dirname(require.resolve('electron')), 'checksums.json'), 'utf8'))
-  const expected = checksums[filename]
-  if (typeof expected !== 'string') throw new Error(`Electron checksum is unavailable for ${filename}`)
+const electronArchive = `electron-v${metadata.devDependencies.electron}-${process.platform}-${process.arch}.zip`
+async function readExpectedElectronSha(strict) {
+  try {
+    const checksums = JSON.parse(await readFile(path.join(path.dirname(require.resolve('electron')), 'checksums.json'), 'utf8'))
+    return checksums[electronArchive]
+  } catch (error) {
+    if (strict) throw error
+    return undefined
+  }
+}
+async function fileSha256(targetPath) {
   const hash = createHash('sha256')
-  for await (const chunk of createReadStream(path.join(electronZipDir, filename))) hash.update(chunk)
-  if (hash.digest('hex') !== expected) throw new Error(`Electron ZIP checksum mismatch: ${filename}`)
+  for await (const chunk of createReadStream(targetPath)) hash.update(chunk)
+  return hash.digest('hex')
+}
+let electronZipDir = process.env.ELECTRON_ZIP_DIR
+if (electronZipDir) {
+  const expectedElectronSha = await readExpectedElectronSha(true)
+  if (typeof expectedElectronSha !== 'string') throw new Error(`Electron checksum is unavailable for ${electronArchive}`)
+  if ((await fileSha256(path.join(electronZipDir, electronArchive))) !== expectedElectronSha) {
+    throw new Error(`Electron ZIP checksum mismatch: ${electronArchive}`)
+  }
+} else {
+  const expectedElectronSha = await readExpectedElectronSha(false)
+  if (typeof expectedElectronSha === 'string') {
+    const cacheRoots = [
+      process.env.ELECTRON_CACHE,
+      process.env.electron_config_cache,
+      path.join(process.env.HOME ?? '', '.cache/electron'),
+      path.join(process.env.HOME ?? '', 'Library/Caches/electron'),
+      path.join(process.env.LOCALAPPDATA ?? '', 'electron/Cache'),
+    ].filter(Boolean)
+    for (const cacheRoot of cacheRoots) {
+      if (!existsSync(cacheRoot)) continue
+      const queue = [{ dir: cacheRoot, depth: 0 }]
+      while (queue.length && !electronZipDir) {
+        const { dir, depth } = queue.pop()
+        let entries = []
+        try { entries = readdirSync(dir, { withFileTypes: true }) } catch { continue }
+        for (const entry of entries) {
+          const full = path.join(dir, entry.name)
+          if (entry.isFile() && entry.name === electronArchive && statSync(full).size > 0) {
+            if ((await fileSha256(full)) === expectedElectronSha) {
+              electronZipDir = dir
+              break
+            }
+          } else if (entry.isDirectory() && depth < 2) {
+            queue.push({ dir: full, depth: depth + 1 })
+          }
+        }
+      }
+      if (electronZipDir) break
+    }
+  }
 }
 await writeFile(
   path.join(staging, 'package.json'),

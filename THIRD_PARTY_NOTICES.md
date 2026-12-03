@@ -10,8 +10,11 @@ versions and notice hashes. Keep these texts with distributed copies.
 
 ## UI runtime
 
-- Poppins Regular, Medium, SemiBold and Bold: Copyright 2020 The Poppins Project Authors; SIL Open Font License 1.1. Unmodified font bytes, license and download hashes are shipped in `fonts/poppins/`. Only explicitly matching imported FIG font identities use these faces.
-- Inter 3.19 variable font: Copyright 2016–2020 The Inter Project Authors; SIL Open Font License 1.1. The unmodified upstream font and notice ship in `fonts/inter/v3.19/`, with source hashes in `fonts/inter/sources.json`. FIG imports select it by source digest.
+- Poppins 4.004 (`Regular`, `Medium`, `SemiBold`, `Bold`, `Italic`, `MediumItalic`, `SemiBoldItalic`, and `BoldItalic`): Copyright 2020 The Poppins Project Authors; SIL Open Font License 1.1. Unmodified font bytes, `OFL.txt`, `METADATA.pb`, and download hashes are shipped in `fonts/poppins/` (`fonts/poppins/sources.json`).
+- Poppins 2.000 (`Regular`, `Medium`, and `Bold`): Copyright (c) 2014 Indian Type Foundry; SIL Open Font License 1.1 (`fonts/poppins/OFL.txt`). Unmodified upstream files from Google Fonts commit `c93ee27fc0` and their SHA-1 / SHA-256 digests ship in `fonts/poppins/v2.000/` (`fonts/poppins/v2.000/sources.json`) for exact FIG `fontDigest` selection.
+- Inter 4.1 (`Regular`, `Medium`, `SemiBold`, and `Bold`) and Inter 3.19 variable font: Copyright 2016–2024 The Inter Project Authors; SIL Open Font License 1.1. Unmodified upstream fonts and notices ship in `fonts/inter/` (`LICENSE.txt`) and `fonts/inter/v3.19/` (`LICENSE.txt`), with exact archive URLs and SHA-256 hashes in `fonts/inter/sources.json`.
+- ABeeZee 1.003 (`Regular` and `Italic`): Copyright 2011 The ABeeZee Project Authors, with Reserved Font Name `ABeeZee`; SIL Open Font License 1.1. Unmodified upstream fonts from Google Fonts commit `5bb28733cec313b63fbd415b574b5ae35c8aa8b8`, `OFL.txt`, and SHA-256 hashes ship in `fonts/abeezee/` (`fonts/abeezee/sources.json`).
+- DejaVu Sans 2.37 and DejaVu Serif 2.37 (`DejaVuSans.ttf`, `DejaVuSerif.ttf`): Copyright (c) 2003 by Bitstream, Inc. All Rights Reserved (Bitstream Vera license; DejaVu changes in public domain). Unmodified upstream fonts, `COPYRIGHT.txt`, and SHA-256 hashes ship in `fonts/dejavu/` (`fonts/dejavu/sources.json`).
 
 - fflate 0.8.3: MIT; `licenses/fflate-LICENSE.txt`.
 - fzstd 0.1.1: MIT; `licenses/fzstd-LICENSE.txt`.
@@ -26,7 +29,7 @@ versions and notice hashes. Keep these texts with distributed copies.
 - quickjs-emscripten 0.32.0, quickjs-emscripten-core 0.32.0, and `@jitl/quickjs-ffi-types` 0.32.0: MIT; `licenses/quickjs-emscripten-LICENSE.txt`.
 - `@jitl/quickjs-wasmfile-debug-asyncify`, `@jitl/quickjs-wasmfile-debug-sync`, `@jitl/quickjs-wasmfile-release-asyncify`, and `@jitl/quickjs-wasmfile-release-sync`, all 0.32.0: MIT, including the QuickJS terms in the npm `LICENSE`; `licenses/quickjs-wasmfile-LICENSE.txt`.
 
-The renderer imports `quickjs-emscripten`. That package's entry re-exports all four wasm variants. Which of those variants remain after the production bundle's tree-shaking was not measured, because this checkout has no built renderer.
+The renderer imports `quickjs-emscripten`, whose package entry re-exports all four WASM variants. Packaged production builds retain those four `.wasm` modules, and `release-component-inventory.mjs` verifies each packaged `.wasm` byte digest against the locked npm tarball integrity in `public/licenses/inventory.json`.
 
 Lucide's complete notice includes ISC and Feather-derived MIT terms and both
 copyright attributions. The generic ISC package field does not replace that text.
@@ -36,7 +39,7 @@ package source revision remains a release-verification task.
 
 ## Font and vendored code
 
-- Noto Sans SC: SIL OFL-1.1; `public/fonts/OFL.txt`, `public/fonts/source.json`, and
+- Noto Sans SC 2.004-H2: SIL OFL-1.1; `public/fonts/OFL.txt`, `public/fonts/source.json`, and
   `licenses/NotoSansSC-OFL.txt`. Copyright 2014-2021 Adobe; Reserved Font Name Source.
   Preserve the OFL and copyright notice, including with embedded or bundled fonts.
 - moxcms 0.8.1 and 0.9.1: BSD-3-Clause OR Apache-2.0. The kernel depends on 0.9.1.
@@ -53,14 +56,11 @@ package source revision remains a release-verification task.
 
 ## Release gates
 
-`node frontend/design-desktop/scripts/release-component-inventory.mjs --release-dir=<electron packager directory> --require-package` reads the distributed inventory from that directory's bytes. Lockfile names are attribution for files and linked binaries inside the package, not the component list. It does not accept a signed installer. On 2026-11-10 the locked graph had 381 package entries. The normal dependency trees of the four packaged binaries, across Linux x64, macOS arm64, Windows x64, and wasm32, contain 263 third-party crates. 253 of those had a license text under `frontend/design-desktop/third-party-notices/cargo/`. Ten published an SPDX identifier and no license file in the crate archive. `profiling` 1.0.18 and `spirv` 0.4.0+sdk-1.4.341.0 now have upstream texts recorded in `source.json`. Eight macOS crates publish an SPDX identifier and ship no license file in the crate archive: `block2` 0.6.2, `objc2` 0.6.5, `objc2-core-foundation` 0.3.2, `objc2-core-graphics` 0.3.2, `objc2-encode` 4.1.0, `objc2-foundation` 0.3.2, `objc2-metal` 0.3.2, and `objc2-quartz-core` 0.3.2. Each notice directory now carries `LICENSE.md` from the git revision in that crate's `.cargo_vcs_info.json`, with the URL and sha256 in `source.json`. That file names the SPDX license and links to the MIT, Zlib, and Apache-2.0 texts. It does not embed those grant texts. No generic license body was substituted, and no macOS package was built. `freetype` 0.7.1's `COPYRIGHT` is copied from the crate archive beside its MIT and Apache texts.
+`node frontend/design-desktop/scripts/release-component-inventory.mjs --release-dir=<electron packager directory> --require-package` reads the distributed inventory from that directory's bytes. Lockfile names are attribution for files and linked binaries inside the package, not the component list. It does not accept a signed installer. Across the current `Cargo.lock` (361 package entries), the normal dependency trees of the four packaged Rust binaries (`futureox-design-desktop-backend`, `design-render`, `design-prepare`, `futureox-design-agent`) across Linux x64, macOS arm64, Windows x64, and `wasm32-unknown-unknown` contain 278 third-party crates (including `futures-core` 0.3.34 linked by `futureox-design-agent`), all 278 of which carry verified license texts under `frontend/design-desktop/third-party-notices/cargo/`. Ten publish an SPDX identifier and no license file in the crate archive: `profiling` 1.0.18 and `spirv` 0.4.0+sdk-1.4.341.0 record their exact upstream git texts and hashes in `source.json`, and eight macOS crates (`block2` 0.6.2, `objc2` 0.6.5, `objc2-core-foundation` 0.3.2, `objc2-core-graphics` 0.3.2, `objc2-encode` 4.1.0, `objc2-foundation` 0.3.2, `objc2-metal` 0.3.2, and `objc2-quartz-core` 0.3.2) carry `LICENSE.md` from the git revision in each crate's `.cargo_vcs_info.json` with URL and SHA-256 in `source.json` (naming the SPDX license and linking to the MIT, Zlib, and Apache-2.0 texts without substituting a generic body). `freetype` 0.7.1's `COPYRIGHT` is copied from the crate archive beside its MIT and Apache texts, and `freetype-sys` 0.19.0 ships `LICENSE-FREETYPE` beside its MIT text.
 
-Installed development packages are not shipped runtime code. Vite, Lightning
-CSS, Playwright, and `@electron/packager` stay on that development side. The
-`electron` npm package is a downloader; the runtime that ships is the Electron
-distribution zip.
+Installed development packages (`vite`, `vitest`, `typescript`, `esbuild`, `postcss`, `jsdom`, `lightningcss`, `@playwright/test`, `@electron/packager`, `amaro`, and their 204-package dev closure) are not shipped runtime code and are verified absent from `app.asar` and bundle source maps. The `electron` npm package is a downloader; the runtime that ships is the Electron 44.7.0 distribution (`LICENSE` and `LICENSES.chromium.html` staged in-bundle). When inventorying a single-host `--release` bundle (such as `darwin-arm64`), Linux and Windows platform-specific binaries are explicitly marked `NOT_RUN_ON_MACOS_HOST` while their Cargo dependency graphs and vendored Linux FFmpeg provenance are audited deterministically from locked manifests.
 
-On 2026-11-13 an unsigned linux-x64 `release` profile packager directory was inventoried from its own bytes. That run is not a signed or notarized release. macOS and Windows packages were not built. `profiling` 1.0.18 and `spirv` 0.4.0+sdk-1.4.341.0 are linked into that Linux package. Their crate archives publish an SPDX identifier and no license file. The notice directory now carries the upstream texts from the git revisions in `frontend/design-desktop/third-party-notices/cargo/profiling/1.0.18/source.json` and `frontend/design-desktop/third-party-notices/cargo/spirv/0.4.0+sdk-1.4.341.0/source.json`. The macOS `objc2` / `block2` crates are not linked into this Linux package and still have no license file. `color_quant` 1.1.0, `fax` 0.2.7, `gif` 0.14.2, `tiff` 0.11.3, and `weezl` 0.1.12 are linked into the Linux package; their license files were copied from the crate archives.
+For historical published `v0.0.0.1` installers that predated in-package notice staging, `node frontend/design-desktop/scripts/release-notice-companion.mjs` generates and verifies a detached companion notice set (`index.json` + deduplicated `notices/<sha256>`) bound to the exact installer, ASAR, WASM, and native binary digests. `color_quant` 1.1.0, `fax` 0.2.7, `gif` 0.14.2, `tiff` 0.11.3, and `weezl` 0.1.12 carry their crate-archive license files in `third-party-notices/cargo/`.
 
 The three `public/color-fixtures` images are synthetic output of `design-studio/crates/design-kernel/examples/color_assets.rs`. `PROVENANCE.json` records each file hash. The highlight images are project MIT text. `p3-red-icc.png` also embeds an ICC profile emitted by moxcms 0.9.1, whose BSD-3-Clause and Apache-2.0 texts ship with the package. `canvas-chrome-verify.html` and `sdf-shadow-verify.html` stay in the source tree and are withheld from the package: their shader text is a Figma transcription, and this repository does not have a redistribution license for it. See [the release package note](docs/RELEASE_PACKAGE_ACCEPTANCE.zh-CN.md).
 
@@ -81,8 +81,8 @@ included in this pending replacement stage. See
 `docs/NOMI_PET_INTEGRATION.zh-CN.md` for current scope and validation limits.
 
 The built-in Figma AI Design Assistant (`design-studio/crates/design-agent/src/{presets,providers,stream,privacy,usage,router}.rs`,
-`frontend/design-desktop/src/{external-mcp-host,skills-host,memory-host,knowledge-host}.mjs`, and
-`frontend/design-client/src/design-ai/{provider-presets.ts,mcp-tool-bridge.ts,slash-commands.ts,local-ai-store.ts,design-changes.ts,design-system-extract.ts,ContextUsageRing.tsx,ToolTimeline.tsx,PermissionCard.tsx,ModelPickerPopover.tsx,DesignChangesPanel.tsx,SettingsSections.tsx,AgentSettings.tsx,design-agent.css}`)
+`frontend/design-desktop/src/{design-agent-host,external-mcp-host,skills-host,memory-host,knowledge-host}.mjs`, and
+`frontend/design-client/src/design-ai/{provider-presets.ts,mcp-tool-bridge.ts,slash-commands.ts,local-ai-store.ts,agent-loop.ts,design-changes.ts,design-system-extract.ts,ContextUsageRing.tsx,ToolTimeline.tsx,PermissionCard.tsx,ModelPickerPopover.tsx,MarkdownView.tsx,DesignChangesPanel.tsx,DesignAgentPanel.tsx,SettingsSections.tsx,AgentSettings.tsx,design-agent.css}`)
 adapts provider/Coding Plan presets, cross-provider fallback routing, outbound
 secret privacy redaction with streaming restoration, local usage/cost ledgers,
 local design memory and offline BM25 knowledge base, monotonic on-demand tool
