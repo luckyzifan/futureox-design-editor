@@ -15,7 +15,7 @@ export function CalculatedDimension({ label, value }: { label: 'W' | 'H'; value:
   </label>
 }
 
-export function NumberField({ label, value, onChange, resolveInput, min = -1e6, max = 1e6, clampMinimum = false, step = 1, unit = propertyUnit(label), unitDescription, diagnosticFamily, historyLabel = label, formatValue, caption, sliderLabel }: {
+export function NumberField({ label, value, onChange, resolveInput, min = -1e6, max = 1e6, clampMinimum = false, step = 1, unit = propertyUnit(label), unitDescription, diagnosticFamily, historyLabel = label, formatValue, caption, sliderLabel, placeholder }: {
   label: string
   value: number
   onChange: (v: number) => void
@@ -34,6 +34,7 @@ export function NumberField({ label, value, onChange, resolveInput, min = -1e6, 
   /** Short mark shown in the field. `label` remains the accessible name. */
   caption?: string
   sliderLabel?: string
+  placeholder?: string
 }) {
   const { locale, tr } = usePropertyText()
   const editor = useContext(PendingEditContext)
@@ -178,7 +179,7 @@ export function NumberField({ label, value, onChange, resolveInput, min = -1e6, 
       }} onPointerCancel={() => stopScrub(true)} onLostPointerCapture={() => stopScrub(true)}
       onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); stopScrub(true) } }}
     >{shownCaption}{shownUnit && <small title={shownUnit}>＊</small>}</span>
-    <input ref={input} aria-label={shownLabel} aria-description={shownUnit} type="text" inputMode={resolveInput ? 'text' : 'decimal'} role="spinbutton" aria-valuenow={value} aria-valuemin={min} aria-valuemax={max} title={shownUnit ? `${value}；${shownUnit}` : String(value)} defaultValue={shown(value)}
+    <input ref={input} placeholder={placeholder} aria-label={shownLabel} aria-description={shownUnit} type="text" inputMode={resolveInput ? 'text' : 'decimal'} role="spinbutton" aria-valuenow={value} aria-valuemin={min} aria-valuemax={max} title={shownUnit ? `${value}；${shownUnit}` : String(value)} defaultValue={shown(value)}
       onFocus={(e) => { diagnostic.event(InputPhase.focus); if (!dirty.current) e.currentTarget.select() }}
       onChange={(e) => { startDraft(); draftRevision.current++; diagnostic.start(); draft.current = e.currentTarget.value; dirty.current = true; setValidity(''); changed() }}
       onCompositionStart={() => { startDraft(); draftRevision.current++; diagnostic.start(); diagnostic.event(InputPhase.compositionStart); composing.current = true; changed() }}

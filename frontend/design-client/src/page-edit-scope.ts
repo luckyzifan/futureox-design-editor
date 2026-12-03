@@ -18,6 +18,7 @@ type EditIndex = {
   connectorTargets: Set<string>
   pageChildren: readonly string[][]
   hasPoseDisqualifiers: boolean
+  autoCorners: boolean
 }
 const indexes = new WeakMap<DesignDocument, EditIndex>()
 
@@ -33,9 +34,10 @@ function buildIndex(doc: DesignDocument, knownParents?: ParentMap): EditIndex {
   const parents = new Map<string, string>()
   const externalRefs = new Set<string>()
   const connectorTargets = new Set<string>()
-  let hasPoseDisqualifiers = false
+  let hasPoseDisqualifiers = false, autoCorners = false
   if (!knownParents) for (const page of doc.pages) for (const id of page.children) parents.set(id, page.id)
   for (const n of Object.values(doc.nodes)) {
+    autoCorners ||= !!n.autoCorners
     if (!knownParents) for (const child of n.children) parents.set(child, n.id)
     if (!hasPoseDisqualifiers && nodeHasPoseDisqualifier(n)) hasPoseDisqualifiers = true
     if (n.connector) {
@@ -55,7 +57,7 @@ function buildIndex(doc: DesignDocument, knownParents?: ParentMap): EditIndex {
     externalRefs,
     connectorTargets,
     pageChildren: doc.pages.map(page => page.children),
-    hasPoseDisqualifiers,
+    hasPoseDisqualifiers: hasPoseDisqualifiers || autoCorners, autoCorners,
   }
 }
 
@@ -77,6 +79,10 @@ function editIndex(doc: DesignDocument, knownParents?: ParentMap) {
   const built = buildIndex(doc, knownParents)
   indexes.set(doc, built)
   return built
+}
+
+export function hasAutoCorners(doc: DesignDocument): boolean {
+  return doc.schemaVersion >= 38 && editIndex(doc).autoCorners
 }
 
 export function hasPoseDisqualifierNodes(doc: DesignDocument): boolean {
@@ -118,7 +124,7 @@ export function connectorIntoSubtree(doc: DesignDocument, ids: readonly string[]
 }
 
 function crossNode(n: DesignNode | undefined): boolean {
-  return !!n && !!(n.component || n.componentSet || n.componentKey != null || n.instance || n.instanceOrigin ||
+  return !!n && !!(n.autoCorners || n.component || n.componentSet || n.componentKey != null || n.instance || n.instanceOrigin ||
     n.booleanOperation || n.connector || n.repeat || n.textPath ||
     (n.board?.kind === 'code-block' && n.board.language) ||
     Object.keys(n.bindings || {}).length || Object.keys(n.styleRefs || {}).length ||
@@ -220,7 +226,9 @@ function scopeFrom(before: DesignDocument, after: DesignDocument, ids: readonly 
     const parentLayout = directParent ? after.nodes[directParent]?.layout : undefined
     const affectsStackBorder = old.strokes !== next.strokes && parentLayout?.bordersAffectLayout &&
       (parentLayout.mode === 'horizontal' || parentLayout.mode === 'vertical')
-    const geometry = forceLayout ?? (geometryChange(old, next) || affectsStackBorder)
+    const affectsAutoCorners = index.autoCorners &&
+      (old.cornerStyle !== next.cornerStyle || old.smoothing !== next.smoothing || old.radii !== next.radii)
+    const geometry = affectsAutoCorners || (forceLayout ?? (geometryChange(old, next) || affectsStackBorder))
     if (geometry) {
       if (subtree(after, id, crossNode)) return
       if (index.externalRefs.size && subtree(after, id, n => index.externalRefs.has(n.id))) return

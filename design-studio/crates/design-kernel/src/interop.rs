@@ -665,7 +665,7 @@ pub(crate) fn sketch_smooth_corner_value(layer: &Value, style: &Value) -> f64 {
         return corners
             .get("smoothing")
             .and_then(Value::as_f64)
-            .filter(|v| v.is_finite() && *v > 0. && *v <= 1.)
+            .filter(|v| v.is_finite() && *v >= 0. && *v <= 1.)
             .unwrap_or(0.6);
     }
     if layer.get("pointRadiusBehaviour").and_then(Value::as_i64) == Some(2)
@@ -705,6 +705,10 @@ fn sketch_corner_code(node: &Node, point: bool) -> u8 {
 
 pub(crate) fn sketch_rectangle_style(node: &mut Node, layer: &Value, style: &Value, notes: &mut Vec<String>) {
     node.smoothing = sketch_smooth_corner_value(layer, style);
+    node.auto_corners = sketch_bool(style.pointer("/corners/prefersConcentric")) == Some(true);
+    if node.auto_corners {
+        notes.push("concentric-corners-reflow-supported-for-translated-inside-frame-geometry".into());
+    }
     if let Some(points) = layer["points"].as_array().filter(|p| p.len() == 4) {
         let shape = |i: usize| cut_corner_style(points[i]["cornerStyle"].as_i64().unwrap_or(0), true);
         let active = node.radii.iter().position(|r| *r > 0.).unwrap_or(0);
@@ -751,6 +755,10 @@ fn sketch_corner_receipt(corners: &Value) -> Value {
 
 pub(crate) fn sketch_container_corners(node: &mut Node, style: &Value, notes: &mut Vec<String>) -> Option<Value> {
     let corners = style.get("corners")?;
+    node.auto_corners = sketch_bool(corners.get("prefersConcentric")) == Some(true);
+    if node.auto_corners {
+        notes.push("concentric-corners-reflow-supported-for-translated-inside-frame-geometry".into());
+    }
     let Some(radii) = sketch_container_radii(corners) else {
         if corners.get("radii").is_some_and(|v| v.as_array().is_none_or(|a| !a.is_empty())) {
             notes.push("invalid-container-corner-radii".into());
@@ -761,9 +769,8 @@ pub(crate) fn sketch_container_corners(node: &mut Node, style: &Value, notes: &m
     node.corner_style = cut_corner_style(corners["style"].as_i64().unwrap_or(0), false);
     node.smoothing = sketch_smooth_corner_value(&Value::Null, style);
     if corners.get("style").and_then(Value::as_i64).is_some_and(|v| !matches!(v, 0..=4))
-        || sketch_bool(corners.get("prefersConcentric")) == Some(true)
     {
-        notes.push("container-corner-shape-or-concentric-sizing-not-modeled".into());
+        notes.push("unknown-container-corner-shape".into());
     }
     Some(sketch_corner_receipt(corners))
 }
@@ -8979,21 +8986,22 @@ fn export_prepared_layer(
             let original = sketch_binding(doc, n, "sketchContainerCorners")
                 .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
                 .filter(|corners| sketch_container_radii(corners) == Some(n.radii)
+                    && (sketch_bool(corners.get("prefersConcentric")) == Some(true)) == n.auto_corners
                     && cut_corner_style(corners["style"].as_i64().unwrap_or(0), false) == n.corner_style
                     && sketch_smooth_corner_value(&Value::Null, &json!({"corners":corners})) == n.smoothing);
             if let Some(corners) = original {
                 style.insert("corners".into(), sketch_corner_receipt(&corners));
-            } else if n.radii != [0.; 4] || n.smoothing > 0. || n.corner_style.is_some() {
+            } else if n.auto_corners || n.radii != [0.; 4] || n.smoothing > 0. || n.corner_style.is_some() {
                 let radii = if n.radii == [n.radii[0]; 4] { vec![n.radii[0]] } else { n.radii.to_vec() };
                 style.insert("corners".into(), json!({
                     "_class":"MSImmutableStyleCorners", "radii":radii,
                     "style":sketch_corner_code(n, false), "smoothing":n.smoothing,
-                    "prefersConcentric":false
+                    "prefersConcentric":n.auto_corners
                 }));
             }
         }
         if (matches!(class, "rectangle" | "shapePath") && n.smoothing > 0.)
-            || (class == "rectangle" && n.corner_style.is_some())
+            || (class == "rectangle" && (n.auto_corners || n.corner_style.is_some()))
         {
             if n.smoothing > 0. && (n.smoothing - 0.6).abs() >= 1e-6 {
                 note_lossy(&mut lossy, "corner-smoothing-quantized-to-sketch-smooth");
@@ -9017,7 +9025,7 @@ fn export_prepared_layer(
                     "_class": "MSImmutableStyleCorners",
                     "radii": corner_radii,
                     "style": sketch_corner_code(n, false),
-                    "prefersConcentric": false,
+                    "prefersConcentric": n.auto_corners,
                     "smoothing": n.smoothing,
                 }),
             );
@@ -10870,7 +10878,12 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
     if crate::spatial::has_spatial(doc) {
         return Err(Error::Unsupported("Sketch export cannot preserve editable 3D effects".into()));
     }
-    let source = boolean_worksets::source_view(doc)?;
+    let mut source = boolean_worksets::source_view(doc)?;
+    if source.nodes.values().any(|n| n.auto_corners) {
+        // Sketch's CLI paints the archived radius without a layout edit.
+        // Project current container geometry without mutating the author.
+        crate::layout::resolve_auto_corners(source.to_mut(), None);
+    }
     let doc = source.as_ref();
     if let Some(node) = doc.nodes.values().find(|n| n.vector_brush.is_some()) {
         return Err(Error::Unsupported(format!(

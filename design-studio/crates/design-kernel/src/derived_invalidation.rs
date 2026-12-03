@@ -89,6 +89,7 @@ fn same_non_paint_fields(old: &Node, next: &Node, check_paint_fields: bool) -> b
         effects: _,
         radii,
         corner_style,
+        auto_corners,
         smoothing,
         clip,
         mask,
@@ -156,6 +157,7 @@ fn same_non_paint_fields(old: &Node, next: &Node, check_paint_fields: bool) -> b
         && *stroke_weights == next.stroke_weights
         && *radii == next.radii
         && *corner_style == next.corner_style
+        && *auto_corners == next.auto_corners
         && *smoothing == next.smoothing
         && *clip == next.clip
         && *mask == next.mask

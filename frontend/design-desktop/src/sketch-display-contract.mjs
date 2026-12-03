@@ -20,6 +20,10 @@ export function admitSketchDisplay(value, expectedOwner, revision=0) {
   for(const id of ids){
     const n=d.nodes[id];require(name(id)&&record(n)&&n.id===id&&Array.isArray(n.children)&&n.children.every(k=>name(k)&&Object.hasOwn(d.nodes,k)))
     require(Array.isArray(n.fills)&&n.fills.length<=16&&Array.isArray(n.strokes)&&n.strokes.length<=16)
+    if (Object.hasOwn(n, 'autoCorners')) {
+      require(d.schemaVersion === 38 && n.autoCorners === true)
+      hasSchema38Geometry = true
+    }
     if (Object.hasOwn(n, 'cornerStyle')) {
       require(d.schemaVersion === 38 && ['angled','inside-square','inside-arc'].includes(n.cornerStyle))
       hasSchema38Geometry = true

@@ -157,3 +157,61 @@ test('Sketch corner picker renders each shape, survives native re-open and targe
     vi.unstubAllGlobals()
   }
 })
+
+test('Auto corners follow a container edit and child placement, and typing a radius exits Auto', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  interfacePreference.set({ uiMode: 'sketch', locale: 'en' })
+  const doc = blank('Auto')
+  const parent = node('frame', 8, 8, 48, 48)
+  const child = node('rectangle', 4, 4, 40, 40)
+  parent.radii = [16, 16, 16, 16]
+  parent.children = [child.id]
+  doc.nodes = { [parent.id]: parent, [child.id]: child }
+  doc.pages[0].children = [parent.id]
+  const editor = new Editor(doc)
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  const childNow = () => editor.state.doc.nodes[child.id]
+  try {
+    editor.select([child.id])
+    await act(async () => root.render(<PendingEditContext.Provider value={editor}>
+      <Inspector editor={editor} />
+    </PendingEditContext.Provider>))
+    const style = host.querySelector<HTMLSelectElement>('[aria-label="Corner style"]')!
+    await act(async () => {
+      style.value = 'auto'
+      style.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(editor.authoredDocument.schemaVersion).toBe(38)
+    expect(childNow().autoCorners).toBe(true)
+    expect(childNow().radii).toEqual([12, 12, 12, 12])
+    await act(async () => editor.update([parent.id], { radii: [16, 20, 10, 0], cornerStyle: 'angled' }, 'Parent corner'))
+    expect(childNow().radii).toEqual([16, 16, 16, 16])
+    expect(childNow().cornerStyle).toBe('angled')
+    await act(async () => editor.update([child.id], { transform: [1, 0, 0, 1, 2, 4] }, 'Move'))
+    expect(childNow().radii).toEqual([18, 18, 18, 18])
+    const reopened = JSON.parse(import_sketch_json(export_sketch_json(JSON.stringify(editor.authoredDocument)))).document
+    expect(reopened.nodes[child.id].autoCorners).toBe(true)
+    expect(reopened.nodes[child.id].cornerStyle).toBe('angled')
+    const field = host.querySelector<HTMLInputElement>('input[aria-label="Corner radius"]')!
+    expect(field.placeholder).toBe('18')
+    await act(async () => {
+      field.focus()
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, '7')
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+      field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+    expect(childNow().autoCorners).toBeFalsy()
+    expect(childNow().radii).toEqual([7, 7, 7, 7])
+    await act(async () => editor.undo())
+    expect(childNow().autoCorners).toBe(true)
+    expect(childNow().radii).toEqual([18, 18, 18, 18])
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    editor.dispose()
+    interfacePreference.reset()
+    vi.unstubAllGlobals()
+  }
+})

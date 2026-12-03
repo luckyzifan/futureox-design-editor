@@ -24,7 +24,7 @@ import { InitializationGate, readKernelAsset } from './initialization'
 import { loadKernelResourcePair } from './kernel-resources'
 import type { DesignNode, Point, DesignDocument, Bounds, Matrix } from '../model'
 import { defaultLayout, defaultSizing, validNodeTransform, validateVariableModes, validateDocument } from '../model'
-import { connectorIntoSubtree, hasSketchSmartLayout, pageEditScope, snapshotParent, type PageEditScope } from '../page-edit-scope'
+import { connectorIntoSubtree, hasAutoCorners, hasSketchSmartLayout, pageEditScope, snapshotParent, type PageEditScope } from '../page-edit-scope'
 import { translationOnlyChanges } from './translation-preview'
 import { immutableDocument } from '../immutable-document'
 import { poseOrigin } from './interaction-document-source'
@@ -724,7 +724,10 @@ export function booleanPoseUnchanged(doc:DesignDocument,roots:ReadonlySet<string
 export function kernelLayout(input: DesignDocument, previous?: DesignDocument, residentDiff=false, pauseSmartLayout=false): DesignDocument {
   const paused = pauseSmartLayout && Object.values(input.nodes).some(node => hasSketchSmartLayout(input, node))
   // Cached receipts and layout islands use the live policy. A paused solve is stateless.
-  if (paused) previous = undefined
+  // Moving a plain child or editing its ancestor's radius can change the
+  // child's local paths. Pose-only and layout-size-only deltas cannot carry it.
+  const autoCorners = hasAutoCorners(input)
+  if (paused || autoCorners) previous = undefined
   if(import.meta.env.VITE_DESIGN_COMPONENT_POSE!=='0'&&previous&&ready&&layoutEngine&&componentBase?.engine===layoutEngine&&
       (componentBase.document===previous||componentBase.head===previous||residentDiff&&componentBase.document.id===input.id)){
     const base=componentBase
@@ -897,7 +900,7 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
       return document
   }
   const components =
-    paused || !!document.designSystem ||
+    autoCorners || paused || !!document.designSystem ||
     !!document.prototype ||
     documentNodes.some(
       (n) => n.booleanOperation || Object.keys(n.variableModes || {}).length,

@@ -527,6 +527,7 @@ export type DesignNode = {
   strokeWeights?: [number, number, number, number]
   effects: Effect[]
   radii: [number, number, number, number]
+  autoCorners?: boolean
   cornerStyle?: 'angled' | 'inside-square' | 'inside-arc'
   smoothing: number
   clip: boolean
@@ -1489,6 +1490,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
           (e.blend === undefined || blendModes.includes(e.blend)) &&
           color.test(e.color),
       ) ||
+      (n.autoCorners !== undefined && typeof n.autoCorners !== 'boolean') ||
       (n.cornerStyle !== undefined && !['angled', 'inside-square', 'inside-arc'].includes(n.cornerStyle)) ||
       !Array.isArray(n.radii) ||
       n.radii.length !== 4 ||

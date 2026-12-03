@@ -2482,7 +2482,7 @@ impl Engine {
             if !doc
                 .nodes
                 .values()
-                .any(|n| n.layout.is_some() || n.sizing.is_some() || n.constraints.is_some())
+                .any(|n| n.auto_corners || n.layout.is_some() || n.sizing.is_some() || n.constraints.is_some())
                 && !crate::repeat::has_repeats(doc)
                 && !crate::vector_brush::has_layered_brushes(doc)
                 && !crate::components::has_components(doc)

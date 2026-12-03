@@ -10,7 +10,7 @@ import { UnitNumberField } from './UnitNumberField'
 import './sketch-corner-controls.css'
 
 const styles = [
-  ['rounded', 'Rounded', '圆角'], ['smooth', 'Smooth', '平滑'],
+  ['auto', 'Auto', '自动'], ['rounded', 'Rounded', '圆角'], ['smooth', 'Smooth', '平滑'],
   ['angled', 'Angled', '切角'], ['inside-square', 'Inside Square', '内直角'],
   ['inside-arc', 'Inside Arc', '内圆弧'],
 ] as const
@@ -29,8 +29,8 @@ export function SketchCornerControls({ node, update, unitDescription, unitScale 
   const [settings, setSettings] = useState(false)
   const focused = useRef<number | undefined>(undefined)
   const uniform = radiiAreUniform(node.radii)
-  const separate = showCorners ?? !uniform
-  const style = node.cornerStyle ?? (node.smoothing > 0 || settings ? 'smooth' : 'rounded')
+  const separate = !node.autoCorners && (showCorners ?? !uniform)
+  const style = node.autoCorners ? 'auto' : node.cornerStyle ?? (node.smoothing > 0 || settings ? 'smooth' : 'rounded')
   const maxLabel = en ? 'Toggle maximum corner radius' : '切换最大圆角'
   const settingsLabel = en ? 'Corner settings' : '圆角设置'
   const max = node.radii.every(value => value === MAX_SKETCH_RADIUS)
@@ -53,7 +53,7 @@ export function SketchCornerControls({ node, update, unitDescription, unitScale 
             const index = separate ? focused.current : undefined
             update(target => toggleSketchMaxRadius(target, index), '最大圆角')
           }}><SquareRoundCorner size={15} /></button>
-        <button type="button" title={tr('独立圆角')} aria-label={tr('独立圆角')} aria-pressed={separate}
+        <button type="button" disabled={node.autoCorners} title={tr('独立圆角')} aria-label={tr('独立圆角')} aria-pressed={separate}
           onClick={() => setShowCorners(!separate)}><Maximize size={14} /></button>
       </div>
       <div className="sketch-corner-main">
@@ -61,6 +61,11 @@ export function SketchCornerControls({ node, update, unitDescription, unitScale 
           const next = event.currentTarget.value as Style
           setSettings(false)
           update(target => {
+            if (next === 'auto') {
+              target.autoCorners = true
+              return
+            }
+            delete target.autoCorners
             if (next === 'smooth' || next === 'rounded') delete target.cornerStyle
             else target.cornerStyle = next
             target.smoothing = next === 'smooth' ? target.smoothing || 0.6 : 0
@@ -68,7 +73,15 @@ export function SketchCornerControls({ node, update, unitDescription, unitScale 
         }}>
           {styles.map(([value, english, chinese]) => <option key={value} value={value}>{en ? english : chinese}</option>)}
         </select>
-        {!separate && <MixedNumberField label={tr('圆角')} historyLabel="圆角" caption="⌜"
+        {node.autoCorners && <UnitNumberField key="auto" label={tr('圆角')} caption="⌜" historyLabel="圆角"
+          min={0} max={MAX_SKETCH_RADIUS} unitScale={unitScale} value={node.radii[0]}
+          unitDescription={unitDescription} unit="length" diagnosticFamily={2}
+          placeholder={format(node.radii[0] * unitScale)} formatValue={() => ''}
+          onChange={v => update(target => {
+            delete target.autoCorners
+            target.radii = uniformRadii(v)
+          }, '圆角')} />}
+        {!separate && !node.autoCorners && <MixedNumberField label={tr('圆角')} historyLabel="圆角" caption="⌜"
           diagnosticFamily={2} min={0} max={MAX_SKETCH_RADIUS * unitScale} unit="length"
           unitDescription={unitDescription} formatValue={format}
           value={uniform ? node.radii[0] * unitScale : undefined}

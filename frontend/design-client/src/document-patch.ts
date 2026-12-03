@@ -109,7 +109,7 @@ function transitionFlags(before: DesignDocument, after: DesignDocument, ids: rea
     const left = before.nodes[id], right = after.nodes[id]
     if (!left || !right) { structural = true; references = true; continue }
     if (!sameChildList(left.children, right.children)) structural = true
-    if (left.connector !== right.connector || left.textPath !== right.textPath || left.repeat !== right.repeat ||
+    if (left.autoCorners !== right.autoCorners || left.connector !== right.connector || left.textPath !== right.textPath || left.repeat !== right.repeat ||
       left.instance !== right.instance || left.instanceOrigin !== right.instanceOrigin || left.component !== right.component ||
       left.componentSet !== right.componentSet || left.componentKey !== right.componentKey ||
       left.booleanOperation !== right.booleanOperation || left.bindings !== right.bindings ||

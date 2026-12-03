@@ -388,3 +388,54 @@ fn native_cut_corner_pixels() {
     native_pixels("cut-rectangle", &cut_corners(false), false);
     native_pixels("cut-graphic", &cut_corners(true), false);
 }
+
+fn auto_corners() -> Vec<u8> {
+    let mut child = rectangle(20, 4, 4);
+    child["frame"]["width"] = json!(40);
+    child["frame"]["height"] = json!(40);
+    for point in child["points"].as_array_mut().unwrap() {
+        point["cornerRadius"] = json!(12);
+    }
+    child["style"]["corners"] = json!({"_class":"MSImmutableStyleCorners",
+        "style":0,"radii":[12],"prefersConcentric":true});
+    archive(vec![
+        json!({"_class":"group","name":"Parent","do_objectID":id(10),"groupBehavior":1,
+        "frame":{"_class":"rect","x":8,"y":8,"width":48,"height":48},
+        "style":{"_class":"style","corners":{"_class":"MSImmutableStyleCorners","style":0,"radii":[16]}},
+        "clippingBehavior":2,"layers":[child]}),
+    ])
+}
+
+#[test]
+fn concentric_reflows_after_placement_and_exports_the_resolved_corner() {
+    let doc = import_sketch_report(&auto_corners()).unwrap().document;
+    assert!(doc.nodes[&id(20)].auto_corners);
+    editing_roundtrip(doc.clone(), |d| {
+        d.nodes.get_mut(&id(10)).unwrap().radii = [20.; 4];
+    });
+    let mut moved = doc;
+    moved.nodes.get_mut(&id(20)).unwrap().transform.0[4] = 2.;
+    moved.nodes.get_mut(&id(10)).unwrap().corner_style =
+        Some(futureox_design_kernel::scene::CornerStyle::Angled);
+    let export = export_sketch(&moved).unwrap();
+    assert_eq!(
+        moved.nodes[&id(20)].radii,
+        [12.; 4],
+        "export must not mutate source"
+    );
+    let reopened = import_sketch_report(&export).unwrap().document;
+    assert!(reopened.nodes[&id(20)].auto_corners);
+    assert_eq!(reopened.nodes[&id(20)].radii, [14.; 4]);
+    assert_eq!(
+        reopened.nodes[&id(20)].corner_style,
+        reopened.nodes[&id(10)].corner_style
+    );
+    compare_bytes(&pixels(&moved, 1), &pixels(&reopened, 1));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires SKETCHTOOL from Sketch 2026.4.1"]
+fn native_auto_corner_pixels() {
+    native_pixels("concentric", &auto_corners(), false);
+}

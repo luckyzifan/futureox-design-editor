@@ -355,6 +355,8 @@ pub struct Node {
     pub radii: [f64; 4],
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub corner_style: Option<CornerStyle>,
+    #[serde(default, skip_serializing_if = "crate::components::is_false")]
+    pub auto_corners: bool,
     #[serde(default)]
     pub smoothing: f64,
     #[serde(default)]
@@ -1276,6 +1278,7 @@ impl Node {
             && self.corner_radius == other.corner_radius
             && self.radii == other.radii
             && self.corner_style == other.corner_style
+            && self.auto_corners == other.auto_corners
             && self.stroke_weights == other.stroke_weights
             && self.smoothing == other.smoothing
             && self.points == other.points
@@ -2163,8 +2166,8 @@ impl Document {
         Ok(())
     }
     fn has_cut_corners(&self) -> bool {
-        self.nodes.values().any(|n| n.corner_style.is_some() ||
-            n.instance.as_ref().is_some_and(|i| i.overrides.values().any(|ov| ov.contains_key("cornerStyle"))))
+        self.nodes.values().any(|n| n.auto_corners || n.corner_style.is_some() ||
+            n.instance.as_ref().is_some_and(|i| i.overrides.values().any(|ov| ov.contains_key("cornerStyle") || ov.contains_key("autoCorners"))))
     }
     pub fn requires_schema38(&self) -> bool {
         self.has_cut_corners() || crate::individual_stroke::requires_schema38(self)

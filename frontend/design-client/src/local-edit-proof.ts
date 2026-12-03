@@ -89,7 +89,7 @@ export function proveLocalEdit(before: DesignDocument, after: DesignDocument): L
     let at: string | undefined = id
     while (at) {
       const n = before.nodes[at]
-      if (!n || hasDerivedReferences(n) || (translation && (n.constraints ||
+      if (!n || hasDerivedReferences(n) || (translation && (n.autoCorners || n.constraints ||
         (n.layout && n.layout.mode !== 'none') ||
         (n.sizing && (n.sizing.width !== 'fixed' || n.sizing.height !== 'fixed'))))) return
       at = index.parents.get(at)

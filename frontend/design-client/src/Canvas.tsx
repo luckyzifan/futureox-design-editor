@@ -5143,7 +5143,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                 }
                 const marks: React.ReactNode[] = []
                 // Zero-radius rectangles must still support direct corner rounding.
-                if (rectangleCornerTarget(n)) {
+                if (rectangleCornerTarget(n) && !(uiMode === 'sketch' && n.autoCorners)) {
                   const corners: readonly CornerIndex[] = uiMode === 'figma' && n.radii.every(radius => radius === n.radii[0]) ? [0] : [0, 1, 2, 3]
                   corners.forEach((index) => {
                     const p = worldPoint(cornerHandlePoint(n.width, n.height, n.radii, index, 14 / zoom))

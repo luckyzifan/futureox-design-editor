@@ -82,6 +82,7 @@ export function cornerRadiiAfterDrag(
 export const MAX_SKETCH_RADIUS = 1e7
 
 export function toggleSketchMaxRadius(n: DesignNode, index?: number) {
+  delete n.autoCorners
   if (index === undefined) {
     const next = n.radii.every(r => r === MAX_SKETCH_RADIUS) ? 0 : MAX_SKETCH_RADIUS
     n.radii = [next, next, next, next]
