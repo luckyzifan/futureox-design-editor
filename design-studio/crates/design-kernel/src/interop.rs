@@ -2926,6 +2926,14 @@ impl<'a> Importer<'a> {
                             if from_archive && let Some(value) = c["archiveSrgb"].as_str() {
                                 return value.to_owned();
                             }
+                            if self.color_space == ColorSpace::Srgb && color_alpha(c) == 1. &&
+                                ["red", "green", "blue"].iter().all(|channel| {
+                                    let v = f64_at(adaptable_resolved(c), channel);
+                                    (0. ..=1.).contains(&v) && (v - (255. * v).round() / 255.).abs() < 1e-10
+                                })
+                            {
+                                return color_hex(c);
+                            }
                             gradient_stop_color(c, self.color_space)
                         });
                         let kerning = a.get("kerning").and_then(Value::as_f64)
