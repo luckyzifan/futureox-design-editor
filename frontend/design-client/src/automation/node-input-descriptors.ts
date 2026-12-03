@@ -70,7 +70,8 @@ const gridTracksInput = array({ anyOf: [
   obj({ mode: en('hug') }, ['mode']),
 ] }, 64)
 export const gridLayoutInputs = {
-  gridColumns: gridTracksInput, gridRows: gridTracksInput, alignContent: en('start','center','end','space-between','space-around','space-evenly'),
+  gridColumns: gridTracksInput, gridRows: gridTracksInput, alignContent: en('space-between'),
+  sketchWrapAlignment: en('start','center','end','space-between','space-around','space-evenly'),
   bordersAffectLayout: bool, stackingOrder: en('first-on-top', 'last-on-top'),
 }
 export const gridSizingInputs = {

@@ -2211,7 +2211,10 @@ impl Document {
     }
     pub fn requires_schema38(&self) -> bool {
         self.has_cut_corners() || crate::individual_stroke::requires_schema38(self)
-            || self.nodes.values().any(|n| n.sketch_fade.is_some())
+            || self.nodes.values().any(|n| n.sketch_fade.is_some() ||
+                n.layout.as_ref().is_some_and(|l| l.sketch_wrap_alignment.is_some()) ||
+                n.instance.as_ref().is_some_and(|i| i.overrides.values().any(|o|
+                    o.get("layout").is_some_and(|layout| layout.get("sketchWrapAlignment").is_some()))))
             || crate::gradient_color::requires_schema38(self)
             || crate::mesh_gradient::requires_schema38(self)
             || crate::vector_brush::requires_schema38(self)

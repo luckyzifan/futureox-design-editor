@@ -43,7 +43,7 @@ export function hasSchema38Features(d: DesignDocument): boolean {
       n.fills?.some(paintRequires38) ||
       n.strokes?.some(strokeHas38) ||
       brushHas38(n.vectorBrush) ||
-      n.layout?.alignContent !== undefined ||
+      n.layout?.alignContent !== undefined || n.layout?.sketchWrapAlignment !== undefined ||
       (n.layout?.gridColumns?.length ?? 0) > 0 ||
       (n.layout?.gridRows?.length ?? 0) > 0 ||
       n.sizing?.columnStart !== undefined ||
@@ -55,14 +55,14 @@ export function hasSchema38Features(d: DesignDocument): boolean {
         if (ov && typeof ov === 'object') {
           const ovFills = (ov as { fills?: unknown[] }).fills
           const ovStrokes = (ov as { strokes?: { paint?: unknown }[] }).strokes
-          const ovLayout = (ov as { layout?: { alignContent?: unknown; gridColumns?: unknown[]; gridRows?: unknown[] } }).layout
+          const ovLayout = (ov as { layout?: { alignContent?: unknown; sketchWrapAlignment?: unknown; gridColumns?: unknown[]; gridRows?: unknown[] } }).layout
           const ovSizing = (ov as { sizing?: { columnStart?: unknown; rowStart?: unknown } }).sizing
           if (
             Object.hasOwn(ov, 'strokeWeights') || Object.hasOwn(ov, 'cornerStyle') || Object.hasOwn(ov, 'cornerStyles') || Object.hasOwn(ov, 'autoCorners') ||
             (Array.isArray(ovFills) && ovFills.some(paintRequires38)) ||
             (Array.isArray(ovStrokes) && ovStrokes.some(strokeHas38)) ||
             brushHas38((ov as { vectorBrush?: unknown }).vectorBrush) ||
-            ovLayout?.alignContent !== undefined ||
+            ovLayout?.alignContent !== undefined || ovLayout?.sketchWrapAlignment !== undefined ||
             (ovLayout?.gridColumns?.length ?? 0) > 0 ||
             (ovLayout?.gridRows?.length ?? 0) > 0 ||
             ovSizing?.columnStart !== undefined ||

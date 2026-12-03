@@ -396,7 +396,8 @@ export type AutoLayout = {
   reverseFlow?: boolean
   bordersAffectLayout?: boolean
   stackingOrder?: StackingOrder
-  alignContent?: 'start' | 'center' | 'end' | 'space-between' | 'space-around' | 'space-evenly'
+  alignContent?: 'space-between'
+  sketchWrapAlignment?: 'start' | 'center' | 'end' | 'space-between' | 'space-around' | 'space-evenly'
   justify: LayoutAlign
   align: LayoutAlign | 'baseline'
   columns: number
@@ -1541,7 +1542,10 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
       if (l.bordersAffectLayout === true && d.schemaVersion < 30) throw new Error('边框计入布局需要设计文件版本 30')
       if (l.stackingOrder !== undefined && (d.schemaVersion < 31 || !['first-on-top', 'last-on-top'].includes(l.stackingOrder)))
         throw new Error('重叠顺序需要设计文件版本 31 和有效的叠放方向')
-      if (l.alignContent !== undefined && (d.schemaVersion < 38 || !l.wrap || !['start','center','end','space-between','space-around','space-evenly'].includes(l.alignContent)))
+      if (l.sketchWrapAlignment !== undefined && (d.schemaVersion < 38 ||
+          !['start','center','end','space-between','space-around','space-evenly'].includes(l.sketchWrapAlignment)))
+        throw new Error('无效的 Sketch 换行对齐')
+      if (l.alignContent !== undefined && (d.schemaVersion < 38 || !l.wrap || l.alignContent !== 'space-between'))
         throw new Error('换行多行分布需要设计文件版本 38 且开启换行')
       if ((l.gridColumns !== undefined || l.gridRows !== undefined) && (
         (l.gridColumns !== undefined && (!Array.isArray(l.gridColumns) || l.gridColumns.length > 64 || (l.gridColumns.length > 0 && l.gridColumns.length !== l.columns) || !l.gridColumns.every(validGridTrack))) ||

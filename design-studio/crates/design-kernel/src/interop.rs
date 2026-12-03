@@ -2620,8 +2620,8 @@ impl<'a> Importer<'a> {
                 justify: justify(f64_at(group_layout, "justifyContent") as i64),
                 // Lines and items have separate cross-axis alignments. Older
                 // archives omit alignContent and retain their existing fallback.
-                align_content: group_layout["alignContent"].as_i64()
-                    .filter(|code| wrap && (0..=5).contains(code)).map(justify),
+                sketch_wrap_alignment: group_layout["alignContent"].as_i64()
+                    .filter(|code| (wrap || *code != 0) && (0..=5).contains(code)).map(justify),
                 align,
                 ..crate::layout::Layout::default()
             }));
@@ -10192,11 +10192,9 @@ fn export_prepared_layer(
                 "justifyContent": justify, "alignItems": align,
                 "allGuttersGap": l.gap, "crossAxisGutterGap": l.line_gap, "wrappingEnabled": l.wrap
             });
-            if l.wrap {
-                let alignment = l.align_content.unwrap_or(match l.align {
-                    crate::layout::Align::Center | crate::layout::Align::End => l.align,
-                    _ => crate::layout::Align::Start,
-                });
+            if l.wrap || l.sketch_wrap_alignment.is_some() {
+                let alignment = l.align_content.or(l.sketch_wrap_alignment)
+                    .unwrap_or(crate::layout::Align::Start);
                 group["alignContent"] = json!(flex_justify(alignment, &mut lossy));
             }
             if l.borders_affect_layout {
