@@ -276,12 +276,18 @@ fn missing_style_master_and_corrupt_target_stay_distinct_and_blocked() {
     master["layers"] = json!([shape]);
     let mut instance = layer("INSTANCE", "symbolInstance");
     instance["symbolID"] = json!("SYMBOL-1");
-    instance["overrideValues"] = json!([{"overrideName": "DF9F8712-F384-496A-AFFD-EE3744A1A99B_symbolID", "value": "OTHER"}]);
-    let corrupt = interop::import_sketch_report(&archive(document_with(vec![]), vec![master, instance])).err().unwrap().to_string();
+    instance["overrideValues"] = json!([{"overrideName": "SHAPE_symbolID", "value": "SYMBOL-1"}]);
+    let corrupt = interop::import_sketch_report(&archive(document_with(vec![]), vec![master.clone(), instance])).err().unwrap().to_string();
     assert!(corrupt.contains("could not be resolved"), "{corrupt}");
     assert!(corrupt.contains("损坏的覆盖引用"), "{corrupt}");
-    assert!(corrupt.contains("DF9F8712-F384-496A-AFFD-EE3744A1A99B"), "{corrupt}");
+    assert!(corrupt.contains("SHAPE"), "{corrupt}");
     assert!(corrupt.contains("不会发明图层"), "{corrupt}");
+
+    let mut stale_instance = layer("INSTANCE", "symbolInstance");
+    stale_instance["symbolID"] = json!("SYMBOL-1");
+    stale_instance["overrideValues"] = json!([{"overrideName": "DF9F8712-F384-496A-AFFD-EE3744A1A99B_symbolID", "value": "OTHER"}]);
+    let stale_report = interop::import_sketch_report(&archive(document_with(vec![]), vec![master, stale_instance])).expect("dangling historical UUID admits with warning");
+    assert!(stale_report.warnings.iter().any(|w| w.contains("INSTANCE") && w.contains("DF9F8712-F384-496A-AFFD-EE3744A1A99B_symbolID")), "{:?}", stale_report.warnings);
 
     let mut layers = styled_symbol("STYLE-1", json!({}));
     layers[1]["overrideValues"] = json!([{"overrideName": "SHAPE_textStyle", "value": {}}]);
@@ -392,14 +398,25 @@ fn overrides_on_swapped_symbol_descendants_follow_the_effective_master() {
             make_master(NEW, "NEW", vec![text(NEW_TEXT)]),
             make_master(CARD, "CARD", vec![slot.clone()]), placed,
         ]);
-        let report = interop::import_sketch_report(&bytes);
-        if !valid {
-            assert!(report.err().unwrap().to_string().contains("could not be resolved"));
-            continue;
-        }
-        let mut doc = report.unwrap().document;
+        let report = interop::import_sketch_report(&bytes).expect("both active and swapped-out historical overrides admit");
+        let mut doc = report.document;
         let overrides = doc.nodes[INSTANCE].instance.as_ref().unwrap().overrides.clone();
         assert_eq!(overrides[SLOT]["swapComponent"], NEW);
+        if !valid {
+            assert!(!overrides.contains_key(&format!("{SLOT}/{ORIGINAL_TEXT}")));
+            assert!(!overrides.contains_key(&format!("{SLOT}/{NEW_TEXT}")));
+            assert!(report.warnings.iter().any(|w| w.contains(INSTANCE) && w.contains(&text_name)), "{:?}", report.warnings);
+            components::resolve(&mut doc).unwrap();
+            assert!(!doc.nodes.values().any(|n| n.text == "Skipped item"));
+            let exported = interop::export_sketch(&doc).unwrap();
+            let files = interop::read_zip_public(&exported).unwrap();
+            let (_, page) = files.iter().find(|(name, _)| name.starts_with("pages/")).unwrap();
+            let page: Value = serde_json::from_slice(page).unwrap();
+            let placement = page["layers"].as_array().unwrap().iter().find(|n| n["do_objectID"] == INSTANCE).unwrap();
+            let values = placement["overrideValues"].as_array().unwrap();
+            assert!(values.iter().any(|ov| ov["overrideName"] == text_name && ov["value"] == "Skipped item"));
+            continue;
+        }
         assert_eq!(overrides[&format!("{SLOT}/{NEW_TEXT}")]["text"], "Skipped item");
         components::resolve(&mut doc).unwrap();
         assert!(doc.nodes.values().any(|n| n.text == "Skipped item"
@@ -516,10 +533,8 @@ fn official_uswds_and_carbon_override_admission_matches_the_real_archives() {
     assert!(linked.contains("已核对本地库"), "{linked}");
     assert!(linked.contains("uswds"), "{linked}");
     assert!(linked.contains("不会发明主组件"), "{linked}");
-    let library_error = interop::import_sketch_report(&library).err().unwrap().to_string();
-    assert!(library_error.contains("DF9F8712-F384-496A-AFFD-EE3744A1A99B"), "{library_error}");
-    assert!(library_error.contains("could not be resolved"), "{library_error}");
-    assert!(library_error.contains("损坏的覆盖引用"), "{library_error}");
+    let library_report = interop::import_sketch_report(&library).expect("historical dangling override in USWDS library admits with warning");
+    assert!(library_report.warnings.iter().any(|w| w.contains("DF9F8712-F384-496A-AFFD-EE3744A1A99B")), "{:?}", library_report.warnings);
 
     let carbon = read("Carbon_DataViz_Master_v2.sketch");
     let color = carbon_color_window(&carbon);
@@ -552,4 +567,204 @@ fn carbon_color_window(bytes: &[u8]) -> Vec<u8> {
     let layers = color["layers"].take().as_array().unwrap().clone();
     document["pages"] = json!([{"_class":"MSJSONFileReference","_ref":"pages/page"}]);
     archive(document, layers)
+}
+
+#[test]
+fn dangling_override_uuid_never_rebinds_to_existing_or_newly_added_same_name_layer_and_round_trips() {
+    const DANGLING_UUID: &str = "A303C6AD-5773-4F42-88D1-87778EF11FBB";
+    const INSTANCE_ID: &str = "00EDE996-9837-4974-B8BE-A36FB496496E";
+    let mut existing_same_name = layer("ACTIVE-LABEL", "text");
+    existing_same_name["name"] = json!(DANGLING_UUID);
+    existing_same_name["attributedString"] = json!({"_class": "attributedString", "string": "Original label", "attributes": []});
+    let mut active_rect = layer("ACTIVE-RECT", "rectangle");
+    active_rect["name"] = json!("Button Surface");
+    active_rect["style"] = json!({"_class": "style", "fills": [{
+        "_class": "fill", "isEnabled": true, "fillType": 0,
+        "color": {"_class": "color", "red": 0.0, "green": 1.0, "blue": 0.0, "alpha": 1.0}
+    }]});
+    let mut master = layer("MASTER-DROPDOWN", "symbolMaster");
+    master["name"] = json!("dropdown/secondary");
+    master["symbolID"] = json!("SYM-DROPDOWN");
+    master["layers"] = json!([existing_same_name, active_rect]);
+
+    let mut instance = layer(INSTANCE_ID, "symbolInstance");
+    instance["name"] = json!("dropdown/secondary");
+    instance["symbolID"] = json!("SYM-DROPDOWN");
+    instance["overrideValues"] = json!([
+        {"_class": "overrideValue", "overrideName": format!("{DANGLING_UUID}_stringValue"), "value": "Hijacked by name"},
+        {"_class": "overrideValue", "overrideName": format!("{DANGLING_UUID}/81368208-B372-4EF0-9AF4-CFEA302DF3CB_layerStyle"), "value": "STYLE-1"},
+        {"_class": "overrideValue", "overrideName": "ACTIVE-LABEL_stringValue", "value": "Keep active"}
+    ]);
+
+    let bytes = archive(
+        document_with(vec![("layerStyles", json!({"_class": "sharedStyleContainer", "objects": [paint_style("STYLE-1")]}))]),
+        vec![master, instance],
+    );
+    let report = interop::import_sketch_report(&bytes).expect("dangling override admits");
+    assert!(
+        report.warnings.iter().any(|w| {
+            w.contains("dropdown/secondary")
+                && w.contains(INSTANCE_ID)
+                && w.contains(&format!("{DANGLING_UUID}_stringValue"))
+        }),
+        "{:?}",
+        report.warnings
+    );
+    assert!(
+        report.warnings.iter().any(|w| {
+            w.contains(INSTANCE_ID)
+                && w.contains(&format!("{DANGLING_UUID}/81368208-B372-4EF0-9AF4-CFEA302DF3CB_layerStyle"))
+        }),
+        "{:?}",
+        report.warnings
+    );
+
+    let mut authored = report.document;
+    authored.validate().unwrap();
+    let inst_overrides = &authored.nodes[INSTANCE_ID].instance.as_ref().unwrap().overrides;
+    assert_eq!(inst_overrides.len(), 1, "only active resolved override enters executable overrides");
+    assert_eq!(inst_overrides["ACTIVE-LABEL"]["text"], "Keep active");
+
+    // Add a brand-new text layer inside the master sharing the exact display name "Button Surface"
+    // AND another sharing DANGLING_UUID as its display name; neither may ever absorb the dangling override.
+    let mut added = futureox_design_kernel::facet::sample_node("NEW-SAME-NAME", "text");
+    added.name = DANGLING_UUID.into();
+    added.text = "Fresh layer".into();
+    added.component_key = Some("NEW-SAME-NAME".into());
+    authored.nodes.insert("NEW-SAME-NAME".into(), added);
+    authored.nodes.get_mut("MASTER-DROPDOWN").unwrap().children.push("NEW-SAME-NAME".into());
+    authored.validate().unwrap();
+
+    let mut resolved = authored.clone();
+    components::resolve(&mut resolved).unwrap();
+    for node in resolved.nodes.values().filter(|n| n.instance_origin.as_ref().is_some_and(|o| o.owner == INSTANCE_ID)) {
+        assert_ne!(node.text, "Hijacked by name", "dangling UUID must never rebind by display name");
+        if node.instance_origin.as_ref().unwrap().source == "NEW-SAME-NAME" {
+            assert_eq!(node.text, "Fresh layer");
+        }
+        if node.instance_origin.as_ref().unwrap().source == "ACTIVE-RECT" {
+            assert_eq!(node.fills[0].color, "#00ff00", "STYLE-1 (#ff0000) must not apply to active layers");
+        }
+    }
+
+    let exported = interop::export_sketch(&authored).unwrap();
+    let files = interop::read_zip_public(&exported).unwrap();
+    let page: Value = serde_json::from_slice(files.iter().find(|(name, _)| name.starts_with("pages/")).unwrap().1).unwrap();
+    let exported_inst = page["layers"].as_array().unwrap().iter().find(|l| l["do_objectID"] == INSTANCE_ID).unwrap();
+    let ovs = exported_inst["overrideValues"].as_array().unwrap();
+    assert!(ovs.iter().any(|ov| ov["overrideName"] == format!("{DANGLING_UUID}_stringValue") && ov["value"] == "Hijacked by name"));
+    assert!(ovs.iter().any(|ov| ov["overrideName"] == format!("{DANGLING_UUID}/81368208-B372-4EF0-9AF4-CFEA302DF3CB_layerStyle") && ov["value"] == "STYLE-1"));
+
+    let reopened = interop::import_sketch_report(&exported).expect("reopened archive keeps stale overrides");
+    assert!(reopened.warnings.iter().any(|w| w.contains(INSTANCE_ID) && w.contains(DANGLING_UUID)));
+    let mut reopened_doc = reopened.document;
+    components::resolve(&mut reopened_doc).unwrap();
+    assert!(reopened_doc.nodes.values().all(|n| n.text != "Hijacked by name"));
+}
+
+#[test]
+fn malformed_override_entries_invalid_syntax_and_swap_cycles_still_reject() {
+    let make_base = |override_values: Value| {
+        let mut slot = layer("SLOT", "symbolInstance");
+        slot["symbolID"] = json!("SYM-CHILD");
+        let mut child_master = layer("CHILD-MASTER", "symbolMaster");
+        child_master["symbolID"] = json!("SYM-CHILD");
+        child_master["layers"] = json!([layer("LEAF", "rectangle")]);
+        let mut card_master = layer("CARD-MASTER", "symbolMaster");
+        card_master["symbolID"] = json!("SYM-CARD");
+        card_master["layers"] = json!([slot, layer("BOX", "rectangle")]);
+        let mut inst = layer("CARD-INST", "symbolInstance");
+        inst["symbolID"] = json!("SYM-CARD");
+        inst["overrideValues"] = override_values;
+        archive(document_with(vec![]), vec![child_master, card_master, inst])
+    };
+
+    for bad in [
+        json!("not-an-array"),
+        json!([123]),
+        json!([{"_class": "wrongClass", "overrideName": "LEAF_stringValue", "value": "x"}]),
+        json!([{"value": "missing-name"}]),
+        json!([{"overrideName": "", "value": "empty-name"}]),
+        json!([{"overrideName": "LEAF_stringValue"}]),
+        json!([
+            {"overrideName": "MISSING_stringValue", "value": "a"},
+            {"overrideName": "MISSING_stringValue", "value": "b"}
+        ]),
+        json!([{"overrideName": "_stringValue", "value": "empty-target"}]),
+        json!([{"overrideName": "/SLOT_symbolID", "value": ""}]),
+        json!([{"overrideName": "SLOT//LEAF_stringValue", "value": "x"}]),
+        json!([{"overrideName": "SLOT/_symbolID", "value": ""}]),
+        json!([{"overrideName": "MISSING_unknownField", "value": "x"}]),
+        json!([{"overrideName": "MISSING_symbolID", "value": 42}]),
+        // Non-instance target for symbolID replacement
+        json!([{"overrideName": "BOX_symbolID", "value": "SYM-CHILD"}]),
+        // Direct cycle: swapping nested SLOT inside SYM-CARD to SYM-CARD itself!
+        json!([{"overrideName": "SLOT_symbolID", "value": "SYM-CARD"}]),
+    ] {
+        let err = interop::import_sketch_report(&make_base(bad.clone()))
+            .err()
+            .unwrap_or_else(|| panic!("expected rejection for malformed/cyclic override {bad}"));
+        assert!(!err.to_string().is_empty());
+    }
+}
+
+#[test]
+fn bootstrap_ui_kit_fixture_admits_all_12_pages_warns_and_preserves_stale_overrides() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../testing/fixtures/sketch-public-20261105/free-sketch-bootstrap-ui-kit/free-sketch-bootstrap5-ui-kit.sketch");
+    let bytes = std::fs::read(&fixture).expect("Bootstrap 5 UI kit fixture present");
+    let report = interop::import_sketch_report(&bytes).expect("Bootstrap 5 UI kit admits into shared editable model");
+    assert_eq!(report.document.pages.len(), 12);
+    assert!(report.warnings.len() <= interop::MAX_IMPORT_WARNINGS);
+    assert!(
+        report.warnings.iter().any(|w| {
+            w.contains("dropdown/secondary")
+                && w.contains("00EDE996-9837-4974-B8BE-A36FB496496E")
+                && w.contains("A303C6AD-5773-4F42-88D1-87778EF11FBB/81368208-B372-4EF0-9AF4-CFEA302DF3CB_layerStyle")
+        }),
+        "expected explicit warning for 00EDE996 / A303C6AD, got {:?}",
+        report.warnings
+    );
+    assert!(
+        report.warnings.iter().any(|w| w.contains("additional historical override records")),
+        "expected summary count warning for remaining stale overrides, got {:?}",
+        report.warnings
+    );
+    report.document.validate().unwrap();
+    let mut resolved = report.document.clone();
+    components::resolve(&mut resolved).unwrap();
+
+    let exported = interop::export_sketch(&report.document).expect("Bootstrap 5 UI kit exports to .sketch");
+    assert!(
+        exported.len() < 50 * 1024 * 1024,
+        "exported Bootstrap .sketch must externalize userInfo data:image payloads instead of duplicating base64 (got {} bytes)",
+        exported.len()
+    );
+    let files = interop::read_zip_public(&exported).unwrap();
+    let found_stale = files
+        .iter()
+        .filter(|(name, _)| name.starts_with("pages/") && name.ends_with(".json"))
+        .any(|(_, raw)| {
+            let page: Value = serde_json::from_slice(raw).unwrap();
+            fn has_target(node: &Value) -> bool {
+                if node["do_objectID"] == "00EDE996-9837-4974-B8BE-A36FB496496E" {
+                    return node["overrideValues"].as_array().is_some_and(|ovs| {
+                        ovs.iter().any(|ov| {
+                            ov["overrideName"]
+                                == "A303C6AD-5773-4F42-88D1-87778EF11FBB/81368208-B372-4EF0-9AF4-CFEA302DF3CB_layerStyle"
+                                && ov["value"] == "0BC3C2BF-D063-496B-8930-E63779EB74D1"
+                        })
+                    });
+                }
+                node["layers"]
+                    .as_array()
+                    .is_some_and(|children| children.iter().any(has_target))
+            }
+            has_target(&page)
+        });
+    assert!(found_stale, "00EDE996-9837-4974-B8BE-A36FB496496E must retain its historical override in exported .sketch");
+
+    let reopened = interop::import_sketch_report(&exported).expect("exported Bootstrap .sketch reopens cleanly");
+    assert_eq!(reopened.document.pages.len(), 12);
+    assert!(reopened.warnings.iter().any(|w| w.contains("00EDE996-9837-4974-B8BE-A36FB496496E")));
 }

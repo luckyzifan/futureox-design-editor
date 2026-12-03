@@ -1335,7 +1335,7 @@ async function buildWindow() {
       .slice(0, 200)
       const extension = path.extname(name).toLowerCase()
       // FD and ZIP panel exports use export-product-file.
-      const allowed = ['.png', '.svg', '.svgz', '.jpg', '.jpeg', '.webp', '.tiff', '.tif', '.heic', '.pdf', '.json', '.fdlib', '.sketch'].includes(
+      const allowed = ['.png', '.svg', '.svgz', '.jpg', '.jpeg', '.webp', '.tiff', '.tif', '.heic', '.pdf', '.json', '.fdlib', '.sketch', '.fig'].includes(
       extension,
     )
     if (
@@ -1720,6 +1720,10 @@ async function buildWindow() {
           click:()=>sendCommand('select-inverse') },
         { label: 'Select All', accelerator: 'CmdOrCtrl+A', click: () => sendCommand('select-all') },
         ...(sketchMenu ? [
+          { label: 'Select', submenu: [
+            { label: 'Select Children', click: () => sendCommand('select-children') },
+            { label: 'Select Parent', click: () => sendCommand('select-parent') },
+          ] },
           { type: 'separator' },
           { label: 'Rename', accelerator: 'CmdOrCtrl+R', click: () => sendCommand('rename') },
         ] : []),
@@ -1854,7 +1858,7 @@ async function buildWindow() {
             { id: 'sketch-toggle-smart-layout-pause', label: 'Pause Smart Layout', type: 'checkbox', checked: sketchSmartLayoutPause === true,
               enabled: sketchSmartLayoutPause !== null, click: item => {
                 // The renderer owns document switching, pending edits and the accepted state.
-                item.checked = sketchSmartLayoutPause === true
+                if (item) item.checked = sketchSmartLayoutPause === true
                 if (sketchSmartLayoutPause !== null) sendCommand('sketch-toggle-smart-layout-pause')
               } },
           ] },

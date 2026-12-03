@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { unzipSync, zipSync } from 'fflate'
 import init, { export_sketch_json, import_sketch_json } from '../src/generated/design-kernel/design_kernel.js'
-import { archiveEntries, officialSketchDirectories, sketchFixtures, sketchPages } from './sketch-native-fixtures.mjs'
+import { archiveEntries, officialSketchDirectories, sketchFixtures } from './sketch-native-fixtures.mjs'
+import { checkedPageIds as checkedArchivePageIds, verifyNativeMigrate } from './sketch-native-migrate.mjs'
 
 const tool = process.argv[2] || '/Applications/Sketch.app/Contents/MacOS/sketchtool'
 const run = (command, args) => execFileSync(command, args, { encoding: 'utf8', timeout: 60_000 })
@@ -41,17 +42,12 @@ function roundTrip(input, name) {
 }
 
 function checkedPageIds(path) {
-  run('/usr/bin/unzip', ['-tqq', path])
-  const bytes = readFileSync(path)
-  const identity = basename(path) + ' sha256=' + createHash('sha256').update(bytes).digest('hex')
-  const pages = sketchPages(unzipSync(bytes), identity)
-  assert.ok(pages.length > 0 && pages.every(page => page._class === 'page' && page.do_objectID), path)
-  const ids = pages.map(page => page.do_objectID)
-  assert.equal(new Set(ids).size, ids.length, `Duplicate page reference in ${path}`)
-  return ids
+  return checkedArchivePageIds(path, run)
 }
 
 let readableArchives = 0
+let reopenedFirstPassArchives = 0
+const migrateOracleAnomalies = []
 function reopen(bytes, name) {
   const written = roundTrip(bytes, name)
   const ids = checkedPageIds(written)
@@ -61,9 +57,17 @@ function reopen(bytes, name) {
   assert.equal(patch._class, 'patch', name + ': native reader did not return a patch')
   assert.ok(Array.isArray(patch.operations), name)
   readableArchives++
-  const reopened = join(scratch, name + '-reopened.sketch')
-  run(tool, ['migrate', written, '--output=' + reopened])
-  assert.deepEqual(checkedPageIds(reopened), ids, name + ': pages after native reopen')
+  const { attempts } = verifyNativeMigrate({
+    written,
+    expectedPageIds: ids,
+    name,
+    scratch,
+    tool,
+    run,
+    anomalies: migrateOracleAnomalies,
+    preserveAnomalies: Boolean(evidenceDirectory),
+  })
+  if (attempts === 1) reopenedFirstPassArchives++
 }
 
 function renderBoards(path, output) {
@@ -128,10 +132,21 @@ try {
     })
   }
   const pixelExactArtboards = Object.values(boards).reduce((sum, count) => sum + count, 0)
-  console.log(JSON.stringify({ sketchVersion, wasmSha256, readableArchives, reopenedArchives, versions, boards, pixelExactArtboards, failures }))
+  console.log(JSON.stringify({
+    sketchVersion,
+    wasmSha256,
+    readableArchives,
+    reopenedFirstPassArchives,
+    reopenedArchives,
+    migrateOracleAnomalies,
+    versions,
+    boards,
+    pixelExactArtboards,
+    failures,
+  }))
   passed = failures.length === 0
   if (!passed) process.exitCode = 1
 } finally {
-  if (evidenceDirectory && !passed) console.error('Native export evidence:', scratch)
+  if (evidenceDirectory && (!passed || migrateOracleAnomalies.length > 0)) console.error('Native export evidence:', scratch)
   else rmSync(scratch, { recursive: true, force: true })
 }

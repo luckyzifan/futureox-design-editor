@@ -486,12 +486,54 @@ function fontLicense(relative) {
 
 function sourceHashes(root) {
   const expected = new Map()
-  for (const family of ['poppins', 'inter']) {
-    const sources = JSON.parse(readFileSync(path.join(root, 'frontend/design-client/public/fonts', family, 'sources.json'), 'utf8'))
-    for (const item of sources) expected.set(`fonts/${family}/${item.name}`, item.sha256)
+  const fontsRoot = path.join(root, 'frontend/design-client/public/fonts')
+  for (const manifestRelative of [
+    'poppins/sources.json',
+    'poppins/v2.000/sources.json',
+    'inter/sources.json',
+    'abeezee/sources.json',
+    'dejavu/sources.json',
+  ]) {
+    const manifestPath = path.join(fontsRoot, manifestRelative)
+    if (!existsSync(manifestPath)) continue
+    const prefix = `fonts/${path.posix.dirname(manifestRelative)}`
+    const parsed = JSON.parse(readFileSync(manifestPath, 'utf8'))
+    if (Array.isArray(parsed)) {
+      for (const item of parsed) {
+        const entryName = item?.name ?? item?.file
+        if (!entryName || !item?.sha256) continue
+        expected.set(`${prefix}/${entryName}`, {
+          sha256: item.sha256,
+          version: item.version ?? null,
+          source: item.url ?? item.source ?? `frontend/design-client/public/fonts/${manifestRelative}`,
+          license: item.license ?? null,
+        })
+      }
+    } else if (parsed && typeof parsed === 'object' && Array.isArray(parsed.files)) {
+      for (const item of parsed.files) {
+        const entryName = item?.file ?? item?.name
+        if (!entryName || !item?.sha256) continue
+        expected.set(`${prefix}/${entryName}`, {
+          sha256: item.sha256,
+          version: item.version ?? parsed.version ?? null,
+          source: item.url ?? item.source ?? parsed.source ?? `frontend/design-client/public/fonts/${manifestRelative}`,
+          license: item.license ?? parsed.license ?? null,
+        })
+      }
+    }
   }
-  const noto = JSON.parse(readFileSync(path.join(root, 'frontend/design-client/public/fonts/source.json'), 'utf8'))
-  if (noto.sha256) expected.set('fonts/NotoSansSC.ttf', noto.sha256)
+  const notoPath = path.join(fontsRoot, 'source.json')
+  if (existsSync(notoPath)) {
+    const noto = JSON.parse(readFileSync(notoPath, 'utf8'))
+    if (noto.sha256) {
+      expected.set('fonts/NotoSansSC.ttf', {
+        sha256: noto.sha256,
+        version: noto.version ?? null,
+        source: noto.source ?? 'frontend/design-client/public/fonts/source.json',
+        license: noto.license ?? null,
+      })
+    }
+  }
   return expected
 }
 
@@ -499,6 +541,7 @@ function buildFontsAndPublic(root) {
   const publicDir = path.join(root, 'frontend/design-client/public')
   const expected = sourceHashes(root)
   const projectLicense = noticeRecord(root, 'LICENSE')
+  const projectVersion = JSON.parse(readFileSync(path.join(root, 'frontend/design-desktop/package.json'), 'utf8')).version ?? null
   const fonts = []
   const icons = []
   const other = []
@@ -515,23 +558,25 @@ function buildFontsAndPublic(root) {
       const terms = fontLicense(relative)
       const recorded = expected.get(relative)
       const notice = terms ? noticeRecord(root, terms.notice) : null
-      const hashAgrees = recorded ? recorded === digest : true
+      const hashAgrees = recorded ? recorded.sha256 === digest : true
       fonts.push({
         path: repoPath,
+        version: recorded?.version ?? null,
         sha256: digest,
-        source: recorded ? 'sources.json' : 'frontend/design-client/public/fonts/README.md',
-        recordedSha256: recorded ?? null,
-        license: terms?.license ?? null,
+        source: recorded?.source ?? 'frontend/design-client/public/fonts/README.md',
+        recordedSha256: recorded?.sha256 ?? null,
+        license: recorded?.license ?? terms?.license ?? null,
         notices: notice ? [notice] : [],
         distribution: 'renderer_package_input',
-        traceable: Boolean(terms && notice && hashAgrees),
-        gap: !terms ? 'font_license_unmapped' : (hashAgrees ? null : 'source_hash_mismatch'),
+        traceable: Boolean((recorded?.license ?? terms?.license) && notice && hashAgrees),
+        gap: !(recorded?.license ?? terms?.license) ? 'font_license_unmapped' : (hashAgrees ? null : 'source_hash_mismatch'),
       })
       continue
     }
     if (relative.startsWith('branding/')) {
       icons.push({
         path: repoPath,
+        version: projectVersion,
         sha256: digest,
         source: 'docs/BRANDING.md',
         license: 'MIT',
@@ -550,6 +595,7 @@ function buildFontsAndPublic(root) {
     const relative = path.relative(root, file).split(path.sep).join('/')
     icons.push({
       path: relative,
+      version: projectVersion,
       sha256: sha256File(file),
       source: 'docs/BRANDING.md',
       license: 'MIT',
@@ -572,6 +618,7 @@ function buildFontsAndPublic(root) {
   const provenance = other.find(item => item.path.endsWith('/PROVENANCE.json'))
   const colorFixtures = assessColorFixtures([...other, ...licenseInputs], {
     provenanceSha256: provenance?.sha256 ?? null,
+    version: projectVersion,
   }).map(item => ({ ...item, distribution: 'renderer_package_input' }))
   const unresolvedPackageInputs = colorFixtures.filter(item => !item.traceable)
   return { fonts, icons, colorFixtures, unresolvedPackageInputs, fidelityFilesExcluded }
@@ -848,6 +895,12 @@ export function buildComponentInventory({
     const digest = present ? sha256File(file) : null
     return { package: item.package, version: item.version, license: item.license, file: item.file, sha256: digest, matchesInventory: present && digest === item.sha256 }
   })
+  const referenceNotices = (licenseInventory.referenceImplementations ?? []).map(item => {
+    const file = path.join(root, 'frontend/design-client/public/licenses', item.file)
+    const present = existsSync(file)
+    const digest = present ? sha256File(file) : null
+    return { project: item.project, version: item.commit, source: item.source, license: item.license, file: item.file, sha256: digest, matchesInventory: present && digest === item.sha256 }
+  })
   const mcpFiles = walk(path.join(root, 'frontend/design-mcp/src'))
     .filter(file => file.endsWith('.mjs'))
     .map(file => ({ path: path.relative(root, file).split(path.sep).join('/'), sha256: sha256File(file) }))
@@ -962,6 +1015,7 @@ export function buildComponentInventory({
       distribution: electronDistReport,
     },
     notices,
+    referenceNotices,
     designMcpSourceCount: mcpFiles.length,
     designMcpSources: mcpFiles,
     packageResources: described
@@ -1123,7 +1177,7 @@ if (invoked) {
   }
   const writeReport = option('--write-report')
   if (writeReport) writeFileSync(writeReport, `${JSON.stringify(report, null, 2)}\n`)
-  const broken = report.notices.filter(item => !item.matchesInventory)
+  const broken = [...report.notices, ...(report.referenceNotices ?? [])].filter(item => !item.matchesInventory)
   const requirePackage = process.argv.includes('--require-package')
   const packageProblems = requirePackage ? auditReleasePackageProblems(report, { releaseVerification }) : []
   console.log(JSON.stringify({
@@ -1134,6 +1188,7 @@ if (invoked) {
     publishedRuntime: report.publishedRuntime,
     macElectronMetal: report.macElectronMetal,
     signature: report.fromPackage?.signature ?? 'not_run',
+    otherPlatformBinaries: report.fromPackage?.otherPlatformBinaries ?? null,
     measurement: report.measurement,
     fromPackage: report.fromPackage?.summary ?? null,
     notDistribution: report.fromPackage?.notDistribution?.note ?? report.notDistribution,
@@ -1147,6 +1202,12 @@ if (invoked) {
     javascriptDevelopmentOnly: report.fromPackage?.javascript.developmentOnly ?? report.javascript.developmentOnly,
     rustGaps: (report.fromPackage?.rust.distributed ?? report.rust.crates).filter(crate => crate.thirdParty && !crate.traceable).map(crate => crate.id),
     notices: report.notices.map(item => ({ package: item.package, version: item.version, license: item.license, matchesInventory: item.matchesInventory })),
+    referenceNotices: (report.fromPackage?.referenceNotices ?? report.referenceNotices ?? []).map(item => ({
+      project: item.id ?? item.project,
+      version: item.version,
+      license: item.license,
+      traceable: item.traceable ?? item.matchesInventory,
+    })),
     gaps: report.fromPackage?.gaps?.length ?? report.gaps.length,
     packageProblems,
   }, null, 2))

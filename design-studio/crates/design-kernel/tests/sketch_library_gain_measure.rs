@@ -95,7 +95,7 @@ fn corrupt_archive() -> Vec<u8> {
     });
     let instance = json!({
         "_class": "symbolInstance", "do_objectID": "INSTANCE", "name": "INSTANCE", "symbolID": "SYMBOL-1",
-        "overrideValues": [{"overrideName": "DF9F8712-F384-496A-AFFD-EE3744A1A99B_symbolID", "value": "OTHER"}],
+        "overrideValues": [{"overrideName": "SHAPE_symbolID", "value": "SYMBOL-1"}],
         "frame": {"_class": "rect", "x": 0, "y": 0, "width": 16, "height": 16}
     });
     let document = json!({
@@ -332,8 +332,8 @@ fn measure_sketch_library_admission_against_authored_ids() {
         assert!(report["official"]["projectAlone"]["error"].as_str().unwrap().contains("6F0139C2-C417-4447-8E8B-5926F071C14F"));
         assert!(report["official"]["projectWithLibrary"]["admitted"] == false, "real USWDS must stay blocked when the symbol is absent");
         assert!(report["official"]["projectWithLibrary"]["error"].as_str().unwrap().contains("6F0139C2-C417-4447-8E8B-5926F071C14F"));
-        assert!(report["official"]["libraryAlone"]["admitted"] == false);
-        assert!(report["official"]["libraryAlone"]["error"].as_str().unwrap().contains("DF9F8712-F384-496A-AFFD-EE3744A1A99B"));
+        assert!(report["official"]["libraryAlone"]["admitted"] == true);
+        assert!(report["official"]["libraryAlone"]["sourceUnchanged"] == true);
         assert!(report["official"]["projectAlone"]["sourceUnchanged"] == true);
         assert!(report["official"]["projectWithLibrary"]["sourceUnchanged"] == true);
     }

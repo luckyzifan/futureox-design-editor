@@ -1,10 +1,12 @@
+import { strFromU8, unzipSync } from 'fflate'
 import { afterEach, expect, test } from 'vitest'
 import { dispatchEditorCommand, resolveDesktopEditorCommand } from './editor-commands'
 import { Editor } from './engine'
 import { resolveEditorShortcut } from './editor-shortcuts'
+import { export_sketch_json, import_sketch_json } from './generated/design-kernel/design_kernel'
 import { worldMatrix } from './geometry'
 import { interfacePreference } from './interface-preference'
-import { blank, node } from './model'
+import { blank, node, type DesignDocument } from './model'
 
 const editors: Editor[] = []
 afterEach(() => { editors.splice(0).forEach(editor => editor.dispose()); interfacePreference.reset() })
@@ -65,4 +67,111 @@ test('the native Move Up chord keeps the large crop chord on an editable frame',
   expect(resolveEditorShortcut(editor, event, context)?.command).toBe('sketch-move-up')
   editor.select([frame.id])
   expect(resolveEditorShortcut(editor, event, context)).toMatchObject({ command: 'resize-height-decrease-large', preserveFrameContents: true })
+})
+
+function roundTripSketchDocument(doc: DesignDocument): { reopened: DesignDocument; rawPage: Record<string, unknown> } {
+  const archive = export_sketch_json(JSON.stringify(doc))
+  const entries = unzipSync(archive)
+  const pageEntry = Object.entries(entries).find(([path]) => path.startsWith('pages/') && path.endsWith('.json'))
+  expect(pageEntry).toBeDefined()
+  const reopened = JSON.parse(import_sketch_json(archive)).document as DesignDocument
+  return { reopened, rawPage: JSON.parse(strFromU8(pageEntry![1])) as Record<string, unknown> }
+}
+
+test('Issue #1652: two single-child groups (Page -> Group A -> Group B -> sole Target) never produce an empty page on Move Up, preserve world (130, 102), undo in one step, and round-trip .sketch', async () => {
+  interfacePreference.set({ uiMode: 'sketch' })
+  const doc = blank('Sole-Child Two-Group Chain')
+  const a = node('group', 45, 40, 175, 140)
+  a.name = 'Group A'
+  const b = node('group', 30, 30, 90, 70)
+  b.name = 'Group B'
+  const target = node('rectangle', 55, 32, 30, 30)
+  target.name = 'Target'
+  doc.pages[0].children = [a.id]
+  a.children = [b.id]
+  b.children = [target.id]
+  doc.nodes = Object.fromEntries([a, b, target].map(layer => [layer.id, layer]))
+
+  const editor = new Editor(doc)
+  editors.push(editor)
+  const before = editor.authoredDocument
+  expect(worldMatrix(before, target.id).slice(4)).toEqual([130, 102])
+
+  // Select All -> Group A, then Select Children twice -> Group B -> Target
+  expect(resolveDesktopEditorCommand('select-children')).toBe('select-children')
+  await dispatchEditorCommand(editor, 'select-all')
+  expect(editor.state.selection).toEqual([a.id])
+  await dispatchEditorCommand(editor, 'select-children')
+  expect(editor.state.selection).toEqual([b.id])
+  await dispatchEditorCommand(editor, 'select-children')
+  expect(editor.state.selection).toEqual([target.id])
+
+  // Arrange -> Move Up promotes Target from B into A without cascading deletion or producing an empty page
+  await dispatchEditorCommand(editor, 'sketch-move-up')
+  const after = editor.authoredDocument
+  expect(after.pages[0].children).toEqual([a.id])
+  expect(after.nodes[a.id].children).toEqual([b.id, target.id])
+  expect(after.nodes[b.id].children).toEqual([])
+  expect(after.nodes[target.id].transform.slice(4)).toEqual([85, 62])
+  expect(worldMatrix(after, target.id).slice(4)).toEqual([130, 102])
+  expect(editor.state.selection).toEqual([target.id])
+
+  // .sketch export -> reopen preserves Group A, empty Group B, and Target at world (130, 102)
+  const { reopened, rawPage } = roundTripSketchDocument(after)
+  expect((rawPage.layers as unknown[]).length).toBe(1)
+  expect(reopened.pages[0].children).toEqual([a.id])
+  expect(reopened.nodes[a.id].children).toEqual([b.id, target.id])
+  expect(reopened.nodes[b.id].children).toEqual([])
+  expect(worldMatrix(reopened, target.id).slice(4)).toEqual([130, 102])
+
+  // Single Undo restores original A -> B -> Target hierarchy, IDs, and local/world coordinates
+  editor.undo()
+  expect(editor.authoredDocument).toEqual(before)
+  expect(editor.authoredDocument.pages[0].children).toEqual([a.id])
+  expect(editor.authoredDocument.nodes[a.id].children).toEqual([b.id])
+  expect(editor.authoredDocument.nodes[b.id].children).toEqual([target.id])
+  expect(editor.authoredDocument.nodes[target.id].transform.slice(4)).toEqual([55, 32])
+  expect(worldMatrix(editor.authoredDocument, target.id).slice(4)).toEqual([130, 102])
+})
+
+test('Issue #1652 sibling control: Page -> Group A (with sibling) -> Group B (with sibling + Target) promotes Target to A at world (130, 102), keeps B with its sibling, undoes in one step, and round-trips .sketch', async () => {
+  interfacePreference.set({ uiMode: 'sketch' })
+  const doc = blank('Sibling Control Two-Group Chain')
+  const a = node('group', 45, 40, 175, 140)
+  a.name = 'Group A'
+  const aSibling = node('rectangle', 135, 77, 25, 25)
+  aSibling.name = 'A Sibling'
+  const b = node('group', 30, 30, 90, 70)
+  b.name = 'Group B'
+  const bSibling = node('rectangle', 0, 0, 28, 32)
+  bSibling.name = 'B Sibling'
+  const target = node('rectangle', 55, 32, 30, 30)
+  target.name = 'Target'
+  doc.pages[0].children = [a.id]
+  a.children = [b.id, aSibling.id]
+  b.children = [bSibling.id, target.id]
+  doc.nodes = Object.fromEntries([a, aSibling, b, bSibling, target].map(layer => [layer.id, layer]))
+
+  const editor = new Editor(doc)
+  editors.push(editor)
+  editor.select([target.id])
+  const before = editor.authoredDocument
+  expect(worldMatrix(before, target.id).slice(4)).toEqual([130, 102])
+
+  await dispatchEditorCommand(editor, 'sketch-move-up')
+  const after = editor.authoredDocument
+  expect(after.pages[0].children).toEqual([a.id])
+  expect(after.nodes[a.id].children).toEqual([b.id, target.id, aSibling.id])
+  expect(after.nodes[b.id].children).toEqual([bSibling.id])
+  expect(after.nodes[target.id].transform.slice(4)).toEqual([85, 62])
+  expect(worldMatrix(after, target.id).slice(4)).toEqual([130, 102])
+
+  const { reopened } = roundTripSketchDocument(after)
+  expect(reopened.pages[0].children).toEqual([a.id])
+  expect(reopened.nodes[a.id].children).toEqual([b.id, target.id, aSibling.id])
+  expect(reopened.nodes[b.id].children).toEqual([bSibling.id])
+  expect(worldMatrix(reopened, target.id).slice(4)).toEqual([130, 102])
+
+  editor.undo()
+  expect(editor.authoredDocument).toEqual(before)
 })

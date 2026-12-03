@@ -657,8 +657,8 @@ fn source_working_copy_edits_a_valid_layer_while_preserving_a_dangling_symbol_ov
     }));
     let (fixture, status) = Fixture::new(&page.to_string());
     let original = fs::read(&fixture.source).unwrap();
-    let error = futureox_design_kernel::interop::import_sketch_report(&original).err().unwrap();
-    assert!(error.to_string().contains("could not be resolved"));
+    let report = futureox_design_kernel::interop::import_sketch_report(&original).unwrap();
+    assert!(report.warnings.iter().any(|w| w.contains("OLD-LABEL_stringValue")));
 
     let key = fixture.key(RECT);
     fixture.call(&status, "large.scene", json!({"key":key})).unwrap();

@@ -179,7 +179,7 @@
       "file": "nomi-ai-MIT.txt",
       "sha256": "93d12ad55771e65d422db6171a02bfbe6e53e1209a6ce790a7f3915f0f31cf29",
       "source": "https://github.com/Cookieboty/nomi-ai",
-      "scope": "Provider and Coding Plan preset catalog, monotonic on-demand MCP tool gating, multi-key failover semantics, slash command patterns, and React chat/timeline/permission/composer CSS styles; implemented natively on Rust futureox-design-agent and Futureox React/Electron without adding runtime npm or Cargo packages."
+      "scope": "Provider and Coding Plan preset catalog, cross-provider fallback routing, outbound secret privacy redaction, local usage/cost ledgers, offline BM25 design memory/knowledge, monotonic on-demand MCP tool gating, multi-key failover, slash commands, context usage ring, per-layer change diff/revert, and React settings/chat/timeline/permission/composer CSS styles; implemented natively on Rust futureox-design-agent (linking workspace futures-core 0.3.34) and Futureox React/Electron."
     }
   ]
 }

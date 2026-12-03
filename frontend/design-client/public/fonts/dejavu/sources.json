@@ -1,0 +1,31 @@
+{
+  "family": "DejaVu",
+  "version": "2.37",
+  "license": "Bitstream Vera",
+  "licenseFile": "COPYRIGHT.txt",
+  "copyright": "Copyright (c) 2003 by Bitstream, Inc. All Rights Reserved. DejaVu changes are in public domain.",
+  "source": "https://github.com/dejavu-fonts/dejavu-fonts/releases/tag/version_2_37",
+  "files": [
+    {
+      "file": "COPYRIGHT.txt",
+      "url": "https://dejavu-fonts.github.io/License.html",
+      "bytes": 3859,
+      "sha1": "ced4273fc44f83c1820df98cd628781c50b45264",
+      "sha256": "63d3ba759d12804c5b31a9d5940d855c1820d1f5999e6b0872eb1c7ff045fbc9"
+    },
+    {
+      "file": "DejaVuSans.ttf",
+      "url": "https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-fonts-ttf-2.37.tar.bz2",
+      "bytes": 759720,
+      "sha1": "3061cf7af25793a655a1ff5a509385f3620f3eb3",
+      "sha256": "ae7b7855e115a5966d8b1b3f80f254ccc117ec86f9965e202ee2940453837280"
+    },
+    {
+      "file": "DejaVuSerif.ttf",
+      "url": "https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-fonts-ttf-2.37.tar.bz2",
+      "bytes": 380660,
+      "sha1": "8565e353606fb91ab1cff0d20e69151410111aaf",
+      "sha256": "8f2c103bfa3fd5de71f1b92b18f21906b5a26871fb7e19a9a4c9af539c3cc7ab"
+    }
+  ]
+}

@@ -8,6 +8,7 @@ const menuLabels = {
   'Copy as PNG': '复制为 PNG', 'Copy Properties': '复制属性', 'Paste Properties': '粘贴属性', 'Copy as SVG': '复制为 SVG',
   'Paste': '粘贴', 'Paste to Replace': '粘贴并替换', 'Paste Over Selection': '粘贴到所选图层上方', 'Paste in Place': '原位粘贴',
   'Duplicate': '创建副本', 'Select Matching': '选择相似图层', 'Select Inverse': '反向选择', 'Select All': '全选',
+  'Select': '选择', 'Select Children': '选择子级', 'Select Parent': '选择父级',
   'Object': '对象', 'Group': '编组', 'Ungroup': '取消编组', 'Group as Frame': '编组画框', 'Plugins': '插件', 'Open plugin host…': '打开插件宿主…',
   'Duplicate Behind': '在后面复制', 'Transform': '变换', 'Combine': '结合', 'Convert to Outlines': '轮廓化',
   'Prototype': '原型', 'Preview Prototype…': '预览原型…', 'Use Frame as Start Point': '将画框设为起点',

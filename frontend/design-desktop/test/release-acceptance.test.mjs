@@ -581,6 +581,13 @@ test('component inventory maps packaged inputs and keeps the lockfile out of the
     existsSync(path.resolve(import.meta.dirname, '../../design-client/src/generated/design-kernel/design_kernel.js')) ? 'present' : 'not_in_checkout')
   assert.equal(report.fonts.every(font => font.traceable), true)
   assert.ok(report.fonts.length >= 16)
+  for (const font of report.fonts) {
+    assert.ok(typeof font.version === 'string' && font.version.length > 0, `Font missing version: ${font.path}`)
+    assert.match(font.source, /^https:\/\//, `Font missing upstream URL: ${font.path}`)
+    assert.equal(font.recordedSha256, font.sha256, `Font digest mismatch: ${font.path}`)
+  }
+  assert.equal((report.referenceNotices ?? []).length, 2)
+  assert.equal(report.referenceNotices.every(item => item.matchesInventory), true)
   assert.equal(report.icons.every(icon => icon.traceable && icon.license === 'MIT'), true)
   assert.deepEqual(report.unresolvedPackageInputs, [])
   assert.deepEqual(report.colorFixtures.map(item => item.name).sort(), ['hlg-highlights.png', 'p3-red-icc.png', 'pq-highlights.png'])

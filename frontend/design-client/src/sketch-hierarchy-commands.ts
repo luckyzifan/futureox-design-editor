@@ -11,7 +11,9 @@ export function promoteSketchLayers(editor: Editor, toPage: boolean) {
   const ids = pageMoveRoots(doc, page, selection, parents, true)
   if (!ids?.length) return
   if (toPage) {
-    editor.reparentMany(ids, page)
+    const nested = ids.filter(id => parents.get(id) !== page)
+    if (!nested.length) return
+    editor.reparentMany(nested, page)
     return
   }
 

@@ -705,6 +705,19 @@ test('only own-window known Blob exports reach a native save dialog, with byte b
     )
     assert.equal(blocked, 1)
     assert.equal(options.defaultPath, 'board.svgz')
+    item.getFilename = () => 'board.fig'
+    state.session.emit(
+      'will-download',
+      {
+        preventDefault() {
+          blocked++
+        },
+      },
+      item,
+      state.window.webContents,
+    )
+    assert.equal(blocked, 1)
+    assert.equal(options.defaultPath, 'board.fig')
     item.getFilename = () => 'drawing.svg'
     item.emit('updated')
     assert.equal(cancelled, true)
@@ -1614,13 +1627,26 @@ test('Sketch menu bar follows the native 2025.1.3 groups and every leaf dispatch
     for (const label of ['Insert', 'Layer', 'Text', 'Prototype', 'Arrange', 'Help']) {
       for (const item of leaves(top(label))) {
         assert.equal(typeof item.click, 'function', `${label} > ${item.label}`)
+        if (item.enabled === false) {
+          state.sent = []
+          item.click()
+          assert.equal(state.sent.length, 0, `${label} > ${item.label}`)
+          continue
+        }
         state.sent = []
-        item.click()
+        item.click(item)
         assert.equal(state.sent.length, 1, `${label} > ${item.label}`)
         assert.equal(state.sent[0][0], 'design-desktop:command')
         assert.ok(typeof state.sent[0][1] === 'string' && state.sent[0][1].length > 0)
       }
     }
+    await state.invoke('set-sketch-smart-layout-pause', false)
+    const pauseItem = top('Arrange').submenu.find(item => item.label === 'Smart Layout (Legacy)').submenu
+      .find(item => item.id === 'sketch-toggle-smart-layout-pause')
+    assert.equal(pauseItem.enabled, true)
+    state.sent = []
+    pauseItem.click(pauseItem)
+    assert.deepEqual(state.sent, [['design-desktop:command', 'sketch-toggle-smart-layout-pause']])
     state.sent = []
     const layer = top('Layer').submenu.find(item => item.label === 'Path').submenu
     const prototype = top('Prototype').submenu
