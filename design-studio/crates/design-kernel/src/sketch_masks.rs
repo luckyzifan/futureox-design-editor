@@ -242,6 +242,11 @@ pub(crate) fn resolve(d: &mut Document, fonts: &crate::font::Fonts) -> Result<()
         mask.mask_type = Some("alpha".into());
         fade.apply_to_mask(d, &content, &mut mask, fonts)?;
         let mut group = crate::facet::sample_node(&id, "group");
+        // A faded alpha mask still masks its original sibling interval.
+        // Only the new internal gradient is the mask of the wrapper itself.
+        group.mask = content.mask;
+        group.mask_type = content.mask_type.take();
+        content.mask = false;
         group.name = content.name.clone();
         group.locked = content.locked;
         group.width = content.width;

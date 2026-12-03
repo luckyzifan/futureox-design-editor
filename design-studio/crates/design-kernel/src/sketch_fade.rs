@@ -170,7 +170,7 @@ impl Fade {
 }
 
 pub(crate) fn supported(n: &Node) -> bool {
-    !n.mask
+    (!n.mask || n.mask_type.as_deref() == Some("alpha"))
         && n.spatial.is_none()
         && n.repeat.is_none()
         && n.vector_brush.is_none()

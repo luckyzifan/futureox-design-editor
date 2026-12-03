@@ -175,3 +175,30 @@ async fn managed_multistop_gradients_retain_hdr_and_transparent_color() {
         assert!(max < 0.00003);
     }
 }
+
+#[tokio::test]
+#[cfg_attr(not(feature = "hardware-tests"), ignore = "requires a GPU host")]
+async fn nested_alpha_mask_fades_match_on_metal() {
+    let mut gpu = NativeGpu::new(Backends::PRIMARY).await.unwrap();
+    let mut engine = Engine::new();
+    let doc = json!({"schemaVersion":38,"id":"d","name":"Alpha",
+        "pages":[{"id":"p","name":"P","background":"#ffffff","children":["mask","ink"]}],
+        "nodes":{"mask":{"id":"mask","kind":"rectangle","width":48,"height":48,
+            "mask":true,"maskType":"alpha","maskChain":"start","fills":[{"kind":"solid","color":"#ff0000"}],
+            "sketchFade":{"enabled":true,"radial":false,"from":[0,0.5],"to":[1,0.5],"ellipse":0,
+                "stops":[{"position":0,"alpha":1},{"position":1,"alpha":0}]}},
+            "ink":{"id":"ink","kind":"rectangle","width":40,"height":40,"transform":[1,0,0,1,4,4],
+            "fills":[{"kind":"solid","color":"#0000ff"}]}}});
+    engine.load_document(&doc.to_string()).unwrap();
+    let options = serde_json::from_value(json!({"pageId":"p","width":48,"height":48,
+        "view":{"x":0,"y":0,"zoom":1},"rasterProfile":"analytic","transparent":true}))
+    .unwrap();
+    let expected = engine.render(&options).unwrap();
+    let rendered = gpu
+        .render(&engine.compile_gpu(&options).unwrap())
+        .unwrap()
+        .rgba;
+    assert_eq!(rendered[3], 0);
+    assert!(rendered[(24 * 48 + 24) * 4 + 3].abs_diff(125) <= 2);
+    assert_eq!(rendered, expected);
+}

@@ -638,3 +638,48 @@ fn ghent_native_srgb_p3_multistop_opacity() {
         }
     }
 }
+
+fn alpha_mask_fade() -> Vec<u8> {
+    let files = interop::read_zip_public(&fade_panel()).unwrap();
+    let page: Value = serde_json::from_slice(&files[&format!("pages/{}.json", id(2))]).unwrap();
+    let mut mask = page["layers"][0].clone();
+    mask["hasClippingMask"] = json!(true);
+    mask["clippingMaskMode"] = json!(1);
+    let mut ink = page["layers"][2].clone();
+    ink["frame"] = json!({"_class":"rect","x":12,"y":12,"width":40,"height":40});
+    ink["style"]["fills"][0]["color"] =
+        json!({"_class":"color","red":0,"green":0,"blue":1,"alpha":1});
+    archive(vec![mask, ink])
+}
+
+#[test]
+fn alpha_mask_fade_applies_only_to_its_siblings() {
+    let doc = interop::import_sketch_report(&alpha_mask_fade())
+        .unwrap()
+        .document;
+    let px = render(&doc, 1);
+    assert_eq!(px.get_pixel(10, 32)[3], 0);
+    assert_eq!(&px.get_pixel(32, 32).0[..3], &[0, 0, 255]);
+    assert!(px.get_pixel(32, 32)[3].abs_diff(125) <= 2);
+}
+
+#[test]
+#[ignore = "Requires SKETCHTOOL 2026.4.1 and scripts/run-test.mjs"]
+fn native_alpha_mask_fade() {
+    let source = alpha_mask_fade();
+    let doc = interop::import_sketch_report(&source).unwrap().document;
+    let saved = interop::export_sketch(&doc).unwrap();
+    for scale in [1, 2] {
+        let original = native("alpha-fade", &source, scale);
+        assert_eq!(original, native("alpha-fade-reopened", &saved, scale));
+        let cpu = render(&doc, scale);
+        let max = original
+            .pixels()
+            .zip(cpu.pixels())
+            .map(|(a, b)| a[3].abs_diff(b[3]))
+            .max()
+            .unwrap();
+        eprintln!("alpha mask Fade {scale}x maximum alpha difference: {max}");
+        assert!(max <= 5);
+    }
+}

@@ -74,8 +74,17 @@ function fixture() {
   const parent = frame(12, 'Angles', 510, [child])
   parent.style.corners = { _class:'MSImmutableStyleCorners', style: 0, radii: [20] }
   parent.exportOptions = options('png')
+  const mask = rectangle(21, box(8, 8, 48, 48))
+  mask.hasClippingMask = true
+  mask.clippingMaskMode = 1
+  mask.style.contextSettings = fade()
+  const blue = rectangle(22, box(12, 12, 40, 40))
+  blue.style = style(rgb(0, 0, 1))
+  const masked = frame(20, 'Alpha', 240, [mask, blue])
+  masked.frame.y = 96
+  masked.exportOptions = options('png')
   const layers = [
-    vector, gradient, ...ramps, mixed, parent,
+    vector, gradient, ...ramps, mixed, parent, masked,
     frame(3, 'Trim', 0, [rectangle(4, box(7, 11, 48, 36))]),
     frame(5, 'Empty', 72, []),
     { ...frame(7, 'Fade', 200, [layer]), exportOptions: options('png') },
@@ -233,6 +242,19 @@ async function checkElectron(file, scratch) {
   assert.equal(observed[2][0], 0)
   for (const pixel of observed.slice(1)) assert.ok(Math.abs(pixel[3] - 125) <= 5)
   outputs.push({ name: 'Fade.png', observed })
+  await row(20).click()
+  await generate.click()
+  await expect(panel.getByRole('status')).toHaveText('已生成 1 个文件')
+  const masked = await panel.getByAltText('图层导出预览 1').evaluate(async img => {
+    await img.decode()
+    const ctx = new OffscreenCanvas(64, 64).getContext('2d')
+    ctx.drawImage(img, 0, 0)
+    return [10, 32].map(x => Array.from(ctx.getImageData(x, 32, 1, 1).data))
+  })
+  assert.equal(masked[0][3], 0)
+  assert.deepEqual(masked[1].slice(0, 3), [0, 0, 255])
+  assert.ok(Math.abs(masked[1][3] - 125) <= 5)
+  outputs.push({ name: 'Alpha.png', masked })
   await row(9).click()
   const vector = await svg('Vector.svg', '48 36')
   assert.ok(vector.includes('mask="url(#fade-'))
