@@ -533,6 +533,9 @@ function svgSourceFromAuthored(
     // instance overrides. Native selection PNG export uses this same isolation.
     doc = { ...doc, pages: [{ ...page, children: roots.map((entry) => entry.id) }], nodes: { ...doc.nodes } }
     for (const entry of roots) doc.nodes[entry.id] = { ...doc.nodes[entry.id], transform: [...entry.matrix] }
+    // Subsequent spatial/path queries re-admit this as a complete document.
+    // Prune unselected siblings and their dependencies, as for vector PDF.
+    closeVectorExportSnapshot(doc, hasRepeats(authored))
     if (trim) {
       // The native vector viewport is expressed at logical 1x even when
       // the retained export preset uses 2x, a fixed width or a fixed height.

@@ -121,6 +121,7 @@ async function checkElectron(file, scratch) {
   await page.locator('input[type=file][accept*=".fd"]').setInputFiles(file)
   const row = n => page.getByTestId('layer-' + id(n))
   await expect(row(3)).toBeVisible({ timeout: 60000 })
+  await expect(page.locator('.document-transition')).toHaveCount(0, { timeout: 60000 })
   const notice = page.getByRole('button', { name: '关闭导入提示', exact: true })
   if (await notice.isVisible()) await notice.click()
   await page.locator('.ui-mode-switch').getByRole('button', { name: 'Sketch', exact: true }).click()

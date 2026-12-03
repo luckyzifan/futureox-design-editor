@@ -82,3 +82,17 @@ test('a vector Fade is one user-space opacity mask around the complete isolated 
   frame.sketchFade.enabled = false
   expect(svgSource(structuredClone(doc),page.id,target).source).not.toContain(`id="fade-${frame.id}"`)
 })
+
+test('trim isolates its frame even beside an unrelated schema 38 sibling', async () => {
+  const { doc, page, target } = fixture()
+  const extra = node('rectangle', 150, 130, 32, 32)
+  extra.cornerStyle = 'angled'
+  doc.nodes[extra.id] = extra
+  page.children.push(extra.id)
+  doc.schemaVersion = 38
+  const before = structuredClone(doc)
+  const svg = await (await exportImage(doc, page.id, 'svg', 1, undefined, undefined, target)).blob.text()
+  expect(svg).toContain('viewBox="0 0 48 36"')
+  expect(svg).not.toContain(extra.id)
+  expect(doc).toEqual(before)
+})
