@@ -95,6 +95,8 @@ test('configuration passes its actual captured WASM identity into the production
 
 test('desktop renderer staging filter excludes verification HTML and fidelity assets while preserving runtime files', async () => {
   assert.equal(isExcludedRendererPath('index.html'), false)
+  assert.equal(isExcludedRendererPath('prototype.html'), false)
+  assert.equal(isExcludedRendererPath('assets/prototype.html'), true)
   assert.equal(isExcludedRendererPath('assets/index-123.js'), false)
   assert.equal(isExcludedRendererPath('licenses/NotoSansSC-OFL.txt'), false)
   assert.equal(isExcludedRendererPath('fidelity/mcp-2026-10-06/compare.html'), true)
