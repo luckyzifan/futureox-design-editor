@@ -8,20 +8,24 @@ import { setTimeout as pause } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
 import { assertNativeZoomFrame, waitForNativeZoomFrame } from './lib/high-zoom-contract.mjs'
+import { measureWorkspaceRevisits, readWorkspaceRow } from './lib/workspace-tab-revisit.mjs'
 
 const desktop = fileURLToPath(new URL('..', import.meta.url))
 const args = process.argv.slice(2)
 if (args.includes('--help')) {
-  console.log('node scripts/check-real-canvas-regression.mjs --fixture=/absolute/design.fig [--application=/absolute/desktop] [--output=/new/directory] [--layer=exact-root-name] [--material=exact-source-material-name] [--measure-board-release] [--open-only] [--workspace-cycle-fixture=/absolute/second.fig] [--wfp-export]')
+  console.log('node scripts/check-real-canvas-regression.mjs --fixture=/absolute/design.fig [--application=/absolute/desktop] [--output=/new/directory] [--layer=exact-root-name] [--material=exact-source-material-name] [--measure-board-release] [--verify-compositor-pixels] [--open-only] [--workspace-cycle-fixture=/absolute/second.fig] [--measure-workspace-revisit] [--wfp-export]')
   process.exit(0)
 }
-for (const arg of args) assert.match(arg, /^(?:--open-only|--measure-board-release|--wfp-export|--(?:fixture|application|output|layer|material|workspace-cycle-fixture)=.+)$/)
+for (const arg of args) assert.match(arg, /^(?:--open-only|--measure-board-release|--measure-workspace-revisit|--verify-compositor-pixels|--wfp-export|--(?:fixture|application|output|layer|material|workspace-cycle-fixture)=.+)$/)
 const option = name => args.find(arg => arg.startsWith(`--${name}=`))?.slice(name.length + 3)
 const fixture = option('fixture'), application = option('application') ?? desktop
 const requestedOutput = option('output')
 const openOnly = args.includes('--open-only')
 const measureBoardRelease = args.includes('--measure-board-release')
+const verifyCompositor = args.includes('--verify-compositor-pixels')
 const secondFixture = option('workspace-cycle-fixture')
+const measureRevisit = args.includes('--measure-workspace-revisit')
+assert.ok(!measureRevisit || secondFixture, 'Workspace measurement requires a second file')
 const wfpExport = args.includes('--wfp-export')
 if (wfpExport) assert.ok(openOnly && !secondFixture && !option('material'), 'Run the WFP export with --open-only')
 assert.ok(fixture && path.isAbsolute(fixture) && /\.(fig|sketch)$/i.test(fixture), 'Supply a real, absolute .fig or .sketch file')
@@ -79,6 +83,24 @@ try {
   await page.locator('.app-shell[data-editor-ready="true"]').waitFor({ timeout: 45000 })
   canvas = page.getByTestId('canvas')
   const shot = async name => {
+    if (verifyCompositor) {
+      const frames = await canvas.locator('canvas.kernel-compositor:visible').evaluateAll(elements => Promise.all(elements.map(async el => {
+        // Resident Metal frames arrive through bitmaprenderer. Take a 1:1
+        // copy of the displayed backing without taking ownership of its context.
+        const { width, height } = el
+        const copy = new OffscreenCanvas(width, height)
+        const ctx = copy.getContext('2d', { colorSpace: 'srgb', willReadFrequently: true })
+        if (!ctx || !width || !height) throw Error('The displayed canvas has no readable backing')
+        ctx.drawImage(el, 0, 0)
+        const rgba = ctx.getImageData(0, 0, width, height).data
+        const sha = new Uint8Array(await crypto.subtle.digest('SHA-256', rgba))
+        return { width, height, hasColor: rgba.some((v, index) => index % 4 !== 3 && v !== 0),
+          sha256: Array.from(sha, value => value.toString(16).padStart(2, '0')).join('') }
+      })))
+      assert.ok(frames.length, 'The visible canvas has no native compositor')
+      result.compositorPixels ??= {}
+      result.compositorPixels[name] = frames
+    }
     const bounds = await canvas.boundingBox()
     assert.ok(bounds?.width > 100 && bounds.height > 100, 'Missing visible canvas')
     const filename = path.join(output, `${name}.png`)
@@ -209,21 +231,16 @@ try {
       const originalHash = await hash(secondFixture)
       const tabs = page.locator('[data-workspace-tabs]')
       const tab = name => tabs.getByRole('tab', { name, exact: true })
-      const stored = id => page.evaluate(async id => {
-        const row = await window.coreDesktop.workspace.open({ id })
-        if (row.status !== 'ok') return null
-        return { name: row.name, revision: row.revision, nodes: Object.keys(JSON.parse(row.documentJson).nodes).length }
-      }, id)
+      const stored = (id, expected) => readWorkspaceRow(page, expect, id, expected)
       await expect(tab(opened.name)).toBeEnabled({ timeout: 30000 })
-      await expect.poll(() => stored(opened.documentId), { timeout: 30000 }).toMatchObject({ nodes: opened.nodeCount })
+      await stored(opened.documentId, { nodes: opened.nodeCount })
       await page.locator('input[type=file][accept*=".fd"]').setInputFiles(secondFixture)
       await expect.poll(async () => (await authored()).documentId, { timeout: 90000 }).not.toBe(opened.documentId)
       const other = await authored()
       assert.ok(other.nodeCount > 0 && other.name !== opened.name)
       await dismissNotice()
       await ready()
-      await expect.poll(() => stored(other.documentId), { timeout: 30000 }).toMatchObject({ nodes: other.nodeCount })
-      const beforeEdit = await stored(other.documentId)
+      const beforeEdit = await stored(other.documentId, { nodes: other.nodeCount })
       const renamed = 'Workspace cycle saved edit'
       const title = page.getByLabel('文档名称', { exact: true })
       await title.fill(renamed)
@@ -231,8 +248,7 @@ try {
       stage = 'switch to the first workspace'
       await tab(opened.name).click()
       await expect.poll(async () => (await authored()).documentId, { timeout: 45000 }).toBe(opened.documentId)
-      const afterLeave = await stored(other.documentId)
-      assert.deepEqual(afterLeave, { name: renamed, nodes: other.nodeCount, revision: beforeEdit.revision + 1 })
+      const afterLeave = await stored(other.documentId, { name: renamed, nodes: other.nodeCount, revision: beforeEdit.revision + 1 })
       const readyA = await ready()
       const pixelA = await shot('workspace-first-revisit')
       stage = 'switch back and verify the edited workspace'
@@ -241,17 +257,24 @@ try {
       const readyB = await ready()
       const pixelB = await shot('workspace-second-revisit')
       assert.notEqual(pixelA, pixelB)
-      const warm = await page.evaluate(async id => {
-        const store = window.coreDesktop.workspace
-        const current = await store.open({ id })
-        if (current.status !== 'ok' || !store.openCurrent) throw Error('Workspace head verification unavailable')
-        const verified = await store.openCurrent({ id, revision: current.revision, hash: current.hash })
-        return { status: verified.status, revision: verified.revision, snapshotOmitted: verified.documentJson === undefined }
-      }, other.documentId)
-      assert.deepEqual(warm, { status: 'ok', revision: afterLeave.revision, snapshotOmitted: true })
+      if (measureRevisit) {
+        const visits = await measureWorkspaceRevisits({ app, page, tab, authored, ready, shot, documents: [
+          { id: opened.documentId, name: opened.name, nodes: opened.nodeCount, revision: 1 },
+          { id: other.documentId, name: renamed, nodes: other.nodeCount, revision: afterLeave.revision },
+        ] })
+        await record('workspace-measured-revisits', { visits })
+      }
+      let warm
+      await expect.poll(async () => {
+        warm = await page.evaluate(async head => {
+          const reply = await window.coreDesktop.workspace.openCurrent(head)
+          return { status: reply.status, revision: reply.revision, snapshotOmitted: reply.documentJson === undefined }
+        }, { id: other.documentId, revision: afterLeave.revision, hash: afterLeave.hash })
+        return warm
+      }, { timeout: 45000 }).toEqual({ status: 'ok', revision: afterLeave.revision, snapshotOmitted: true })
       await tabs.getByRole('button', { name: `关闭文档 ${opened.name}`, exact: true }).click()
       await expect(tab(opened.name)).toHaveCount(0)
-      assert.deepEqual(await stored(opened.documentId), { name: opened.name, nodes: opened.nodeCount, revision: 1 })
+      await stored(opened.documentId, { name: opened.name, nodes: opened.nodeCount, revision: 1 })
       assert.equal(await hash(secondFixture), originalHash)
       await record('workspace-edit-switch-reopen', { secondFixture: path.basename(secondFixture),
         secondSha256: originalHash, savedRevision: afterLeave.revision, warm, first: { ...readyA, pixelHash: pixelA },
@@ -333,11 +356,14 @@ try {
     const node = async () => (await state()).node
     const original = await node()
     let previousFrame = editFrame
+    let pointerReleasedAt
     const settleEdit = async (name, before, changed) => {
       await expect.poll(async () => changed(await node(), before), { timeout: 30000 }).toBe(true)
       const after = await node()
       previousFrame = await ready({ afterRevision: previousFrame.revision })
-      await record(name, { ...previousFrame, geometry: { transform: after.transform, width: after.width, height: after.height },
+      const releaseToDetailMs = pointerReleasedAt === undefined ? undefined : performance.now() - pointerReleasedAt
+      pointerReleasedAt = undefined
+      await record(name, { ...previousFrame, releaseToDetailMs, geometry: { transform: after.transform, width: after.width, height: after.height },
         pixelHash: await shot(name) })
       return after
     }
@@ -350,6 +376,7 @@ try {
         heldHash = await shot(`${heldName}-held`)
       }
       await page.mouse.move(to.x, to.y, { steps: 12 })
+      pointerReleasedAt = performance.now()
       await page.mouse.up()
       return heldHash
     }

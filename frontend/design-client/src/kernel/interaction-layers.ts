@@ -1,3 +1,4 @@
+import { relatedPoseNodeIds } from './interaction-document-source'
 import type { PoseActionToken } from './pose-action-correlation'
 import type { InteractionPreviewFailure } from './interaction-preview-recovery'
 import { effectsAreKnown } from './render-dependency'
@@ -246,7 +247,7 @@ export function interactionOffsets(plan: InteractionPlan, current: DesignDocumen
     .map(id => [id, { x: 0, y: 0 }]))
   if (Object.keys(current).length !== Object.keys(source).length ||
       Object.keys(current).some(key => key !== 'nodes' && current[key as keyof DesignDocument] !== source[key as keyof DesignDocument])) return null
-  const changed = documentTransitionNodeIds(source, current)
+  const changed = documentTransitionNodeIds(source, current) ?? relatedPoseNodeIds(source, current)
   if (!changed && Object.keys(current.nodes).length !== Object.keys(source.nodes).length) return null
   const moved = new Set(plan.ids), offsets = new Map<string, { x: number; y: number }>(
     changed ? plan.ids.filter(id => Object.hasOwn(source.nodes, id)).map(id => [id, { x: 0, y: 0 }]) : [])
@@ -272,7 +273,7 @@ export function interactionTransformsOnly(plan: InteractionPlan, current: Design
   if (current === source) return true
   if (Object.keys(current).length !== Object.keys(source).length ||
       Object.keys(current).some(key => key !== 'nodes' && current[key as keyof DesignDocument] !== source[key as keyof DesignDocument])) return false
-  const changed = documentTransitionNodeIds(source, current)
+  const changed = documentTransitionNodeIds(source, current) ?? relatedPoseNodeIds(source, current)
   if (!changed && Object.keys(current.nodes).length !== Object.keys(source.nodes).length) return false
   const moved = new Set(plan.ids)
   for (const [id, node] of changed ? [...changed].map(id => [id, current.nodes[id]] as const) : Object.entries(current.nodes)) {

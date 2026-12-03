@@ -1212,6 +1212,90 @@
 .nomi-change-arrow { color: var(--cd-color-text-subtle); }
 .nomi-change-after { color: #21734b; font-weight: 500; display: inline-flex; align-items: center; gap: 3px; }
 .nomi-color-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; border: 1px solid rgba(0, 0, 0, 0.2); }
+.nomi-changes-filters { display: flex; flex-wrap: wrap; gap: 4px; }
+.nomi-mini-btn.is-active { background: var(--cd-color-accent-soft); color: var(--cd-color-accent-strong); border-color: transparent; font-weight: 600; }
+.nomi-change-row-tail { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.nomi-change-row.is-reverted { opacity: 0.62; }
+
+/* Nomi Circular SVG Context Token Usage Ring */
+.nomi-ctx-ring-wrap { position: relative; display: inline-flex; align-items: center; }
+.nomi-ctx-ring-btn {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 9999px;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.nomi-ctx-ring-btn:hover { background: var(--cd-color-hover); }
+.nomi-ctx-ring-track { stroke: var(--cd-color-border-strong); opacity: 0.7; }
+.nomi-ctx-ring-prog { stroke: var(--cd-color-accent); transition: stroke-dasharray 200ms ease, stroke 200ms ease; }
+.nomi-ctx-ring-prog[data-level='mid'] { stroke: #d97706; }
+.nomi-ctx-ring-prog[data-level='high'] { stroke: var(--cd-color-danger); }
+.nomi-sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.nomi-ctx-ring-tip {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  right: 0;
+  z-index: 90;
+  width: 248px;
+  padding: 10px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--cd-color-border);
+  background: var(--cd-color-surface-raised);
+  box-shadow: var(--cd-shadow-popover);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--cd-color-text);
+}
+.nomi-ctx-ring-tip-main { font-weight: 600; font-size: 11px; color: var(--cd-color-text); }
+.nomi-ctx-ring-tip-rows { display: flex; flex-direction: column; gap: 3px; }
+.nomi-ctx-ring-tip-row { display: flex; justify-content: space-between; gap: 8px; color: var(--cd-color-text-muted); font-variant-numeric: tabular-nums; }
+.nomi-ctx-ring-tip-row.is-sep { padding-top: 4px; margin-top: 2px; border-top: 1px solid var(--cd-color-border); }
+.nomi-ctx-compact-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--cd-color-border);
+  background: var(--cd-color-surface-sunken);
+  color: var(--cd-color-text);
+  font-size: 11px;
+  cursor: pointer;
+}
+.nomi-ctx-compact-btn:hover { background: var(--cd-color-hover); }
+
+/* ModelPicker Vision & Reasoning Badges */
+.nomi-cap-tag { display: inline-flex; align-items: center; gap: 2px; }
+.nomi-cap-tag.is-vision { background: color-mix(in srgb, #2563eb 13%, transparent); border-color: transparent; color: #1d4ed8; }
+.nomi-cap-tag.is-reason { background: color-mix(in srgb, #9333ea 13%, transparent); border-color: transparent; color: #7e22ce; }
+
+/* Nomi Quota & Budget Cards Grid */
+.nomi-quota-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; }
+.nomi-quota-card {
+  padding: 9px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--workspace-border, #e6e6e6);
+  background: var(--workspace-field, #f7f7f7);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.nomi-quota-head { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.nomi-quota-meta { display: flex; justify-content: space-between; gap: 6px; font-size: 11px; color: var(--workspace-muted, #666); font-variant-numeric: tabular-nums; }
+.nomi-usage-bar-fill.is-level-ok { background: var(--workspace-accent, #c45425); }
+.nomi-usage-bar-fill.is-level-mid { background: #d97706; }
+.nomi-usage-bar-fill.is-level-high { background: #b8382f; }
+.nomi-quota-editor { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; align-items: end; padding-top: 4px; border-top: 1px dashed var(--workspace-border, #e6e6e6); }
+.nomi-quota-editor input { min-height: 24px !important; padding: 2px 6px !important; font-size: 11px !important; }
 
 /* Responsive collapse inside narrow SettingsDialog container */
 @media (max-width: 720px) {

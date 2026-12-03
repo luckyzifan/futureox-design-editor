@@ -1804,8 +1804,11 @@ if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask
     try {
       executionPolicy = pinRenderPolicy(executionPolicy, request.executionPolicy)
       const backend = effectiveBackend(executionPolicy, request.backend, request.png)
-      if (request.options?.rasterProfile === 'figmaBrowser' && backend !== 'cpu')
-        throw Error('The Figma browser PNG reference requires the CPU export renderer')
+      const rasterProfile = request.options?.rasterProfile
+      if ((rasterProfile === 'figmaBrowser' || rasterProfile === 'figmaMcp') && backend !== 'cpu') {
+        const endpoint = rasterProfile === 'figmaBrowser' ? 'browser' : 'MCP'
+        throw Error(`The Figma ${endpoint} PNG reference requires the CPU export renderer`)
+      }
       if (executionPolicy.cpuOnly && request.command === 'lose-device')
         throw new Error('CPU-only execution forbids device tests')
       if (import.meta.env.DEV && request.command === 'lose-device') {

@@ -64,7 +64,8 @@ fn packet_request_key(
 ) -> Result<String, String> {
     // The receiver must advertise the layout of any cached packet again.
     // Acknowledgement ranges themselves never enter an identity or key.
-    serde_json::to_string(&(curve_programs_requested(Some(request)), fields)).map_err(|e| e.to_string())
+    serde_json::to_string(&(curve_programs_requested(Some(request)), child_lists_requested(Some(request)), fields))
+        .map_err(|e| e.to_string())
 }
 fn curve_programs_requested(request: Option<&serde_json::Value>) -> bool {
     request.and_then(|value| value.get("frameResources"))
@@ -73,6 +74,13 @@ fn curve_programs_requested(request: Option<&serde_json::Value>) -> bool {
 }
 
 const CURVE_RESOURCE: u8 = 4;
+const CHILD_LIST_RESOURCE: u8 = 5;
+
+fn child_lists_requested(request: Option<&serde_json::Value>) -> bool {
+    request.and_then(|r| r.get("frameResources"))
+        .and_then(|r| r.get("childLists"))
+        .and_then(serde_json::Value::as_bool) == Some(true)
+}
 const MAX_CURVE_WORDS: usize = 8_000_000;
 const MAX_CURVE_SPANS: usize = 8192;
 const CURVE_CHUNK_WORDS: usize = 8192;
@@ -185,12 +193,16 @@ fn path_meshes(node: &super::GpuNode) -> impl Iterator<Item = &GpuPath> {
 /// Only a complete partition can replace the packed curve buffer. Program
 /// boundaries remain stable when a preceding rotated path changes length.
 fn curve_partition(scene: &GpuScene) -> Option<Vec<(usize, usize)>> {
-    if scene.curves.is_empty() { return None; }
+    if !(1..=MAX_CURVE_WORDS).contains(&scene.curves.len()) { return None; }
     let mut spans: Vec<_> = scene.nodes.values().flat_map(path_meshes)
         .chain(scene.shadow_spread_paths.values())
         .filter_map(curve_span).filter(|&(_, count)| count != 0).collect();
     spans.sort_unstable();
     spans.dedup();
+    // The decoder limits the number of span references, including repeated
+    // resource IDs. Preserve the original inline words when this table cannot
+    // be represented. Shared references to one span still count only once.
+    if spans.len() > MAX_CURVE_SPANS { return None; }
     let mut end = 0;
     for &(first, count) in &spans {
         if first != end { return None; }
@@ -540,7 +552,7 @@ fn inspect_fgsc(packet: &[u8]) -> Option<FgscInfo> {
         if at > packet.len() { return None }
         match kind {
             1 => image_sent = image_sent.saturating_add(len),
-            2 => node_sent = node_sent.saturating_add(len),
+            2 | CHILD_LIST_RESOURCE => node_sent = node_sent.saturating_add(len),
             3 => plan_sent = plan_sent.saturating_add(len),
             4 => {
                 curve_sent = curve_sent.saturating_add(len);
@@ -968,6 +980,8 @@ let curve_spans = if !self.scope.is_empty() && curve_resources_requested(request
         let mut node_resources=Vec::with_capacity(order.len());
         let mut source_ids=HashMap::<&str,u32>::with_capacity(order.len());
         let mut wire = frame_wire::Batch::new();
+        let share_children = !self.scope.is_empty() && child_lists_requested(request);
+        let compiled_count = nodes.len();
         let mut source_key = Vec::with_capacity(1024);
         let mut transport_images = Vec::<u32>::new();
         for name in order { let node=nodes.get_mut(name).unwrap();
@@ -1052,6 +1066,18 @@ let curve_spans = if !self.scope.is_empty() && curve_resources_requested(request
             }
             let source_id=self.source_identity_slice(name,&source_key)?;
             source_ids.insert(name.as_str(),source_id);
+            // A sparse tile still needs the authored sequence and every gap
+            // for masks, solid runs, focus prefixes and offscreen parent lookups.
+            // Intern it separately from the viewport-dependent node rectangle.
+            // Its full contents already participated in the source key above.
+            if share_children && node.children.len() >= 1024 && node.children.len() / 8 >= compiled_count {
+                let children = std::mem::take(&mut node.children);
+                let (child_id, data) = self.intern_slice(CHILD_LIST_RESOURCE, wire.encode_slice(&children)?)?;
+                record(child_id, CHILD_LIST_RESOURCE, &data)?;
+                wire.begin_node_resource(&*node, false)?;
+                wire.child_list_reference(child_id)?;
+                node.children = children;
+            }
             let (id,data)=self.intern_slice(2,wire.finish_node_resource(source_id)?)?;
             record(id,2,&data)?;node_resources.push((name.clone(),id));
         }
@@ -1219,6 +1245,45 @@ let encoded=self.frame_scene.encode_with_curves(scene,Some(&fields),self.geo_rev
             "nodes":{"r":{"id":"r","kind":"ellipse","width":30,"height":20,"fills":[{"kind":"solid","color":"#123456"}]}}}).to_string()).unwrap();
         let options=json!({"pageId":"p","width":64,"height":64,"view":{"x":0.125,"y":0.375,"zoom":1.3},"rasterProfile":"figmaSubpixel"}).to_string();
         (engine,options)
+    }
+    #[test]
+    fn sparse_child_lists_require_negotiation_and_survive_a_viewport_change() {
+        fn tables(packet: &[u8]) -> Vec<(u32, &[u8])> {
+            let mut at = packet.len() - u32::from_le_bytes(packet[20..24].try_into().unwrap()) as usize;
+            let mut found = Vec::new();
+            while at < packet.len() {
+                let id = u32::from_le_bytes(packet[at..at+4].try_into().unwrap());
+                let size = u32::from_le_bytes(packet[at+5..at+9].try_into().unwrap()) as usize;
+                if packet[at+4] == CHILD_LIST_RESOURCE { found.push((id, &packet[at+9..at+9+size])); }
+                at += 9 + size;
+            }
+            found
+        }
+        let (mut engine, options) = fixture();
+        let ids = (0..1100).map(|i| format!("offscreen-{i}")).collect::<Vec<_>>();
+        let make = |engine: &mut crate::Engine, x: i32| {
+            let mut scene = engine.compile_gpu_request(&options).unwrap();
+            let root = scene.nodes.get_mut("r").unwrap();
+            root.children = ids.clone();
+            root.rect.x += x;
+            scene
+        };
+        let mut store = FrameSceneContext::default();
+        store.bind("child-test");
+        let mut request = json!({"frameResources":{"childLists":true,"scope":"child-test","ranges":[]}});
+        let cold = store.encode(make(&mut engine, 0), Some(&request), 0).unwrap();
+        let records = tables(&cold);
+        assert_eq!(records.len(), 1);
+        let (table_id, data) = records[0];
+        assert_eq!(data, frame_wire::encode(&ids).unwrap());
+        request["frameResources"]["ranges"] = json!([[table_id, table_id]]);
+        let warm = store.encode(make(&mut engine, 1), Some(&request), 0).unwrap();
+        assert!(tables(&warm).is_empty());
+        assert!(warm.len() + data.len() <= cold.len() + 64);
+        let old = store.encode(make(&mut engine, 1), None, 0).unwrap();
+        assert!(tables(&old).is_empty());
+        assert_ne!(source_request_key((1,false,false), &json!({})).unwrap(),
+            source_request_key((1,false,false), &request).unwrap());
     }
     #[test]
     fn canceled_clipped_packet_preserves_index_eligibility_for_the_terminal_pose() {
@@ -1491,6 +1556,40 @@ let encoded=self.frame_scene.encode_with_curves(scene,Some(&fields),self.geo_rev
         } else { packet.to_vec() }
     }
     fn word_at(packet: &[u8], at: usize) -> usize { u32::from_le_bytes(packet[at..at+4].try_into().unwrap()) as usize }
+    #[test]
+    fn excessive_curve_span_references_fall_back_to_the_original_inline_words() {
+        let (mut engine, options) = fixture();
+        let mut scene = engine.compile_gpu_request_value(serde_json::from_str(&options).unwrap()).unwrap();
+        let shape = scene.nodes.get_mut("r").unwrap();
+        shape.fill.first = 0;
+        shape.fill.count = 0;
+        shape.fill.area = None;
+        shape.fill.analytic = None;
+        let mut path = shape.fill.clone();
+        scene.shadow_spread_paths.clear();
+        scene.curves.clear();
+        for index in 0..MAX_CURVE_SPANS {
+            path.analytic = Some(crate::gpu::AnalyticPath { first: (index * 4) as u32, count: 1, bands: None });
+            scene.shadow_spread_paths.insert(index.to_string(), path.clone());
+            scene.curves.extend((0..16).map(|word| (16 * index + word) as f32 * 0.25));
+        }
+        scene.shadow_spread_paths.insert("same geometry".into(), path.clone());
+        assert_eq!(curve_partition(&scene).unwrap().len(), MAX_CURVE_SPANS);
+        path.analytic.as_mut().unwrap().first = (MAX_CURVE_SPANS * 4) as u32;
+        scene.shadow_spread_paths.insert("last".into(), path);
+        scene.curves.extend([0.125; 16]);
+        assert!(curve_partition(&scene).is_none());
+
+        let mut expected = Vec::new();
+        append_geometry(&mut expected, &scene.vertices);
+        append_geometry(&mut expected, &scene.curves);
+        let words = scene.curves.len();
+        let mut context = FrameSceneContext::default();
+        context.bind("oversized-curve-partition");
+        let packet = context.encode(scene, Some(&json!({"frameResources":{"curvePrograms":true}})), 1).unwrap();
+        assert_eq!(word_at(&packet, 16), words);
+        assert_eq!(geometry_section(&packet), expected);
+    }
     fn geometry_section(packet: &[u8]) -> Vec<u8> {
         let packet = open_packet(packet);
         assert_eq!(&packet[..4], b"FGSC");
