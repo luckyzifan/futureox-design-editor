@@ -4915,7 +4915,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                   x={(label.offset.x - 6) / zoom} y={(label.offset.y - 14) / zoom}
                   width={(Math.max(label.text.length, 1) * 11 + 12) / zoom} height={18 / zoom} rx={4 / zoom} fill={label.chip} />}
                 <text data-frame-title={entry.id} opacity={shown} x={label.offset.x / zoom} y={label.offset.y / zoom}
-                  fontWeight={label.bold ? 'bold' : undefined} fontSize={label.size / zoom} fill={!hidePanChrome && (selection.has(entry.id) || hover === entry.id) ? SELECTION_BLUE : label.color} pointerEvents="all"
+                  fontWeight={label.bold ? 'bold' : undefined} fontSize={label.size / zoom} fill={!hidePanChrome && (selection.has(entry.id) || hover === entry.id) ? selectionColor : label.color} pointerEvents="all"
                   style={{cursor:entry.locked?'default':state.tool==='hand'||spaceHeld?'grab':'default'}}>
                   {label.text}
                 </text>
@@ -5148,7 +5148,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                   corners.forEach((index) => {
                     const p = worldPoint(cornerHandlePoint(n.width, n.height, n.radii, index, 14 / zoom))
                     marks.push(<circle key={`corner-${index}`} data-testid={`corner-radius-${index}`} cx={p.x} cy={p.y} r={5 / zoom}
-                      fill="white" stroke={uiMode === 'figma' ? SELECTION_BLUE : '#0d99ff'} strokeWidth={1 / zoom}
+                      fill="white" stroke={selectionColor} strokeWidth={1 / zoom}
                       shapeRendering={uiMode === 'figma' ? 'crispEdges' : undefined} style={{ cursor: 'crosshair' }}
                       onDoubleClick={uiMode !== 'sketch' ? undefined : event => {
                         event.stopPropagation()
@@ -5302,7 +5302,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
               ))}
               {vectorNode.network.vertices.map((v) => {
                 const mode = explicitCurveMode(vectorNode.network!, v.id)
-                const accent = uiMode === 'figma' ? SELECTION_BLUE : '#0d99ff'
+                const accent = selectionColor
                 return (
                 <rect
                   key={v.id}

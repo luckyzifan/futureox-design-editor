@@ -1609,6 +1609,14 @@ async function buildWindow() {
       ] : []),
       { label: 'Center Selection', click: () => sendCommand('center-selection') },
       ...(sketchMenu ? [
+        { label: 'Sidebar', submenu: [
+          { label: 'Show/Hide Sidebar', accelerator: 'Alt+Command+1', registerAccelerator: false, click: () => sendCommand('toggle-left-sidebar') },
+          { label: 'Focus Layer List', accelerator: 'Control+F', registerAccelerator: false, click: () => sendCommand('sketch-focus-layers') },
+          { label: 'Find Layer', accelerator: 'Alt+Command+F', registerAccelerator: false, click: () => sendCommand('sketch-find-layer') },
+          { label: 'Reveal Selection in Layer List', accelerator: 'Shift+Command+J', registerAccelerator: false, click: () => sendCommand('sketch-reveal-layer') },
+        ] },
+        { label: 'Show/Hide Inspector', accelerator: 'Alt+Command+2', registerAccelerator: false, click: () => sendCommand('toggle-right-inspector') },
+        { label: 'Show/Hide UI', accelerator: 'Command+.', registerAccelerator: false, click: () => sendCommand('toggle-ui') },
         { label: 'Previous Frame', click: () => sendCommand('zoom-previous-frame') },
         { label: 'Next Frame', click: () => sendCommand('zoom-next-frame') },
         // Native Sketch switches pages with Fn↑/Fn↓; the renderer owns that

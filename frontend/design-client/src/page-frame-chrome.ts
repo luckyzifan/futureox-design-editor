@@ -1,7 +1,7 @@
 import type { SceneEntry } from './geometry'
 import type { DesignNode } from './model'
 import type { UiMode } from './interface-preference'
-import { SELECTION_BLUE } from './selection-blue'
+import { SELECTION_BLUE, SKETCH_SELECTION } from './selection-blue'
 
 export const FRAME_TITLE_SIZE = 11
 export const CANVAS_CHROME_FONT = 'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", sans-serif'
@@ -67,10 +67,10 @@ export type FrameChrome = {
 export function frameChromeLabel(node: DesignNode, selected: boolean, uiMode?: UiMode): FrameChrome {
   if (node.kind === 'section') {
     if (uiMode === 'sketch') return {
-      offset: { x: 0, y: -12 }, color: selected ? SELECTION_BLUE : '#73778b', kind: 'section-title', bold: true,
+      offset: { x: 0, y: -12 }, color: selected ? SKETCH_SELECTION : '#73778b', kind: 'section-title', bold: true,
     }
     const chip = sectionChipFill(node)
     return { offset: { x: 6, y: -6 }, color: selected ? SELECTION_BLUE : sectionLabelColor(chip), kind: 'section-title', chip }
   }
-  return { offset: { x: 0, y: -12 }, color: selected ? SELECTION_BLUE : '#73778b', kind: 'frame-title' }
+  return { offset: { x: 0, y: -12 }, color: selected ? (uiMode === 'sketch' ? SKETCH_SELECTION : SELECTION_BLUE) : '#73778b', kind: 'frame-title' }
 }

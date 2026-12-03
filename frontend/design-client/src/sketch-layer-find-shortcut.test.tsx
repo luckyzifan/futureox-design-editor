@@ -127,7 +127,7 @@ test('Option+Command+F from the canvas focuses find and keeps layout, page, sele
   expect(mode()).toBe('sketch')
   await act(async () => {
     press(canvas, { key: 'f', code: 'KeyF', metaKey: true, ctrlKey: true, altKey: true })
-    press(canvas, { ...macFind, shiftKey: true })
+    press(canvas, { ...macFind, shiftKey: true, repeat: true })
     press(canvas, { ...macFind, isComposing: true })
   })
   expect(document.activeElement).toBe(canvas)

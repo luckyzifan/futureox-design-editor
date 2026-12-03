@@ -124,7 +124,7 @@ afterEach(async () => {
 })
 
 describe('Issue #1528 Sketch 2025.1.3 Toolbar, Sidebar Filters, Components View & Inspector Parity', () => {
-  test('Toolbar keeps core insert tools visible with selected layers, includes Ghent Section, and inserts Rounded Rectangle (U) & Triangle', async () => {
+  test('Toolbar swaps core insert tools for selection actions, includes Ghent Section, and inserts Rounded Rectangle (U) & Triangle', async () => {
     const doc = blank('Toolbar 1528')
     const box = node('rectangle', 40, 40, 120, 80)
     doc.nodes = { [box.id]: box }
@@ -151,11 +151,14 @@ describe('Issue #1528 Sketch 2025.1.3 Toolbar, Sidebar Filters, Components View 
     }
     await renderToolbar()
 
-    // Core insert buttons stay visible even when a layer is selected!
+    expect(mount.querySelector('.sketch-edit-tool')).not.toBeNull()
+    expect(mount.querySelector('.sketch-main-tool')).toBeNull()
+    await act(async () => { editor.select([]) })
     for (const label of ['画框', '图形', '字符', '形状', '矢量']) {
       expect(mount.querySelector(`button[aria-label="${label}"]`), label).not.toBeNull()
     }
 
+    await act(async () => { editor.select([box.id]) })
     // The Ghent insert popover includes Section and retains both shape presets.
     await act(async () => mount.querySelector<HTMLButtonElement>('button[aria-label="置入"]')!.click())
     const insertMenu = document.querySelector<HTMLElement>('[role="menu"][aria-label="置入"]')!

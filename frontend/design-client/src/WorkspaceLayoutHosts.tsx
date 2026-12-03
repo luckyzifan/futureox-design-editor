@@ -1,4 +1,3 @@
-import { useInterfacePreferences } from './interface-preference'
 import type { ReactNode, Ref } from 'react'
 import { createPortal } from 'react-dom'
 import { AnchoredMenu } from './anchored-menu'
@@ -6,13 +5,16 @@ import type { PropertiesTab } from './prototype-chrome'
 
 type LeftPanel = { panelRef: Ref<HTMLDivElement>; rail: ReactNode; navigation: ReactNode; resize: ReactNode; children: ReactNode; inactive?: boolean }
 
-function LayersWorkspace({ panelRef, rail, navigation, resize, children, inactive }: LeftPanel) {
-  const { uiMode } = useInterfacePreferences()
-  return <>{uiMode === 'figma' && rail}
-    <div ref={panelRef} className="adaptive-layers-shell" data-workspace-host={uiMode + '-layers'} inert={inactive}>
-      {navigation}{children}{resize}
-    </div>
-  </>
+function FigmaLayersWorkspace({ panelRef, rail, navigation, resize, children, inactive }: LeftPanel) {
+  return <>{rail}<div ref={panelRef} className="adaptive-layers-shell" data-workspace-host="figma-layers" inert={inactive}>
+    {navigation}{children}{resize}
+  </div></>
+}
+
+function SketchLayersWorkspace({ panelRef, navigation, resize, children }: LeftPanel) {
+  return <div ref={panelRef} className="adaptive-layers-shell" data-workspace-host="sketch-layers">
+    {navigation}{children}{resize}
+  </div>
 }
 
 type RightPanel = {
@@ -94,6 +96,6 @@ function SketchFileMenu(props: FileMenuProps) {
 }
 
 export const workspaceLayoutHosts = {
-  figma: { Layers: LayersWorkspace, FileMenu: FigmaFileMenu },
-  sketch: { Layers: LayersWorkspace, FileMenu: SketchFileMenu },
+  figma: { Layers: FigmaLayersWorkspace, FileMenu: FigmaFileMenu },
+  sketch: { Layers: SketchLayersWorkspace, FileMenu: SketchFileMenu },
 }

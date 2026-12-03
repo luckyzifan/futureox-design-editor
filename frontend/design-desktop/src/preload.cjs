@@ -330,6 +330,7 @@ contextBridge.exposeInMainWorld(
           'hide-selection', 'lock-selection', 'toggle-visibility', 'toggle-lock',
           'sketch-smart-none', 'sketch-smart-ttb', 'sketch-smart-v-center', 'sketch-smart-btt', 'sketch-smart-ltr', 'sketch-smart-h-center', 'sketch-smart-rtl',
           'sketch-choose-smart-layout', 'sketch-toggle-smart-layout-pause', 'sketch-toggle-template', 'sketch-container-frame', 'sketch-container-graphic', 'sketch-container-group',
+          'sketch-focus-layers', 'sketch-find-layer', 'sketch-reveal-layer', 'toggle-left-sidebar', 'toggle-right-inspector',
           'sketch-stack-horizontal', 'sketch-stack-vertical', 'sketch-stack-main-start', 'sketch-stack-main-center', 'sketch-stack-main-end',
           'sketch-stack-main-between', 'sketch-stack-main-evenly', 'sketch-stack-main-around', 'sketch-stack-cross-start', 'sketch-stack-cross-center', 'sketch-stack-cross-end', 'sketch-ignore-stack',
           'auto-layout', 'remove-auto-layout', 'make-grid', 'toggle-pixel-grid', 'toggle-layout-grids', 'toggle-rulers', 'toggle-outlines', 'toggle-ui', 'tidy-up',

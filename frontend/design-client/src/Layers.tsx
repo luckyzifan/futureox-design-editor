@@ -48,6 +48,7 @@ const Folder = memo(FolderGlyph)
 const Diamond = memo(DiamondGlyph)
 
 import type { Editor } from './engine'
+import type { SketchLayerAction } from './desktop'
 import { container, type DesignDocument, type DesignNode } from './model'
 import { effectiveNodeVariableModes } from './design-system'
 import { explicitVariableModeLabel } from './LayerVariableModes'
@@ -63,6 +64,12 @@ import { pageOfNode, readyForDevelopment } from './dev-status'
 import { LayerFindPanel } from './LayerFindPanel'
 import { closeLayerFind, layerFindRefocus, layerFindReturnTarget, layerFindSnapshot, requestLayerFind, subscribeLayerFind } from './layer-find-session'
 import { rememberDocumentEditor } from './sketch-document-editor'
+
+export type LayerDisclosures = {
+  session: number
+  document: string
+  byLayout: Record<UiMode, ReadonlyMap<string, boolean>>
+}
 
 export type SketchLayerFilter = 'text' | 'shape' | 'image' | 'group' | 'symbol' | 'prototyping' | 'exportable'
 const SKETCH_LAYER_FILTERS: readonly [SketchLayerFilter, string, string][] = [
@@ -123,9 +130,9 @@ function subscribeWindowFocus(update: () => void) {
   }
 }
 
-export function Layers({ editor, section, onSection, showPages=true, documentTitle, documents, openSketchSidebar, drawThumbnails = false, railNavigation = false, onOpenLibraries }: {
+export function Layers({ editor, section, onSection, showPages=true, documentTitle, documents, openSketchSidebar, sketchLayersAction, rememberDisclosures, drawThumbnails = false, railNavigation = false, onOpenLibraries }: {
   editor: Editor; section?: WorkspaceSection; onSection?: (section: WorkspaceSection) => void
-  showPages?: boolean; documentTitle?: ReactNode; documents?: ReactNode; openSketchSidebar?: () => void; drawThumbnails?: boolean
+  showPages?: boolean; documentTitle?: ReactNode; documents?: ReactNode; openSketchSidebar?: () => void; sketchLayersAction?: { current: ((action: SketchLayerAction) => void) | undefined }; rememberDisclosures?: {current: LayerDisclosures | undefined}; drawThumbnails?: boolean
   railNavigation?: boolean; onOpenLibraries?: () => void
 }) {
   const text = useInterfaceText()
@@ -145,7 +152,12 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
     setLocalTab(next); onSection?.(next)
     return true
   }
-  const [disclosure, setDisclosure] = useState<Record<UiMode, ReadonlyMap<string, boolean>>>(() => ({ figma: new Map(), sketch: new Map() })),
+  const readDisclosure = () => {
+    const saved = rememberDisclosures?.current
+    return saved && saved.document === s.doc.id && saved.session === renderSession
+      ? saved.byLayout : { figma: new Map<string, boolean>(), sketch: new Map<string, boolean>() }
+  }
+  const [disclosure, setDisclosure] = useState<LayerDisclosures['byLayout']>(readDisclosure),
     [search, setSearch] = useState(''),
     [typeFilters, setTypeFilters] = useState<ReadonlySet<SketchLayerFilter>>(() => new Set()),
     [scroll, setScroll] = useState(0),
@@ -248,7 +260,10 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
     setSearch(''); setTypeFilters(new Set()); setScroll(0)
     if (list.current) list.current.scrollTop = 0
   }, [editor, renderSession, s.doc.id, s.page])
-  useEffect(() => setDisclosure({ figma: new Map(), sketch: new Map() }), [editor, renderSession, s.doc.id])
+  useEffect(() => { setDisclosure(readDisclosure()) }, [editor, renderSession, s.doc.id])
+  useEffect(() => {
+    if (rememberDisclosures) rememberDisclosures.current = { session: renderSession, document: s.doc.id, byLayout: disclosure }
+  }, [rememberDisclosures, disclosure, renderSession, s.doc.id])
   useEffect(() => {
     const previous = findDocument.current
     findDocument.current = { editor, session: renderSession, id: s.doc.id }
@@ -285,9 +300,14 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
       if (revealSelection && !editor.state.selection.length) return
       event.preventDefault()
       event.stopPropagation()
+      perform(focusList ? 'sketch-focus-layers' : revealSelection ? 'sketch-reveal-layer' : 'sketch-find-layer')
+    }
+    const perform = (action: SketchLayerAction) => {
+      if (editor.state.busy || editor.interactionActive ||
+          (action === 'sketch-reveal-layer' && !editor.state.selection.length)) return
       flushSync(() => openSketchSidebar?.())
-      if (focusList) setRelatedOnly(value => !value)
-      else if (revealSelection) {
+      if (action === 'sketch-focus-layers') setRelatedOnly(value => !value)
+      else if (action === 'sketch-reveal-layer') {
         setSearch('')
         setTypeFilters(new Set())
         setRevealSerial(value => value + 1)
@@ -297,9 +317,13 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
         searchField.current?.select()
       }
     }
+    if (sketchLayersAction) sketchLayersAction.current = perform
     window.addEventListener('keydown', shortcut, true)
-    return () => window.removeEventListener('keydown', shortcut, true)
-  }, [editor, uiMode, openSketchSidebar])
+    return () => {
+      if (sketchLayersAction) sketchLayersAction.current = undefined
+      window.removeEventListener('keydown', shortcut, true)
+    }
+  }, [editor, uiMode, openSketchSidebar, sketchLayersAction])
   useEffect(() => {
     if (!s.selection.length) { reveal.current = null; return }
     const parents = editor.parentMap(s.doc), ancestors = new Set<string>()

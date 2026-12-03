@@ -140,7 +140,7 @@ import {
   PanelRightOpen,
 } from 'lucide-react'
 import { Editor, type Tool } from './engine'
-import { desktopBridge, type DesktopCloudStatus, type DesktopCommand } from './desktop'
+import { desktopBridge, type DesktopCloudStatus, type SketchLayerAction, type DesktopCommand } from './desktop'
 import { PluginPanel } from './plugins/PluginPanel'
 import { OPEN_PLUGINS_EVENT, pluginLaunchGrant } from './plugins/open-plugins'
 import { DesktopCatalog } from './DesktopCatalog'
@@ -161,7 +161,7 @@ import { initializePicking } from './kernel/picking'
 import { warmFigCanvas } from './kernel/fig-canvas-warmup'
 import { importPreparationRuntime, isPreparedDocument, prepareDesignInWorker, prepareDocument, type PreparedDocument } from './prepared-document'
 import { Canvas } from './Canvas'
-import { Layers } from './Layers'
+import { Layers, type LayerDisclosures } from './Layers'
 import { Inspector } from './Inspector'
 import { AnimationPanel } from './AnimationPanel'
 import { ColorPanel } from './ColorPanel'
@@ -312,6 +312,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const showLayers = adaptivePanels.leftOpen
   const setShowLayers = adaptivePanels.setLeftOpen
   const panelText = interfaceText[adaptivePanels.preferences.locale]
+  const sketchLayersAction = useRef<((action: SketchLayerAction) => void) | undefined>(undefined)
+  const layerDisclosures = useRef<LayerDisclosures | undefined>(undefined)
   const [minimized, setMinimized] = useState({ figma: false, sketch: false })
   const uiMinimized = minimized[uiMode]
   const setUiMinimized = useCallback((value: boolean | ((current: boolean) => boolean)) => {
@@ -1407,6 +1409,13 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       else if (name === 'duplicate-document' && uiMode === 'sketch') void desktopSession.duplicateDocument()
       else if (name === 'new') void desktopSession.replace(blank())
       else if (name === 'recover') void desktopSession.recover()
+      else if (name === 'sketch-focus-layers' || name === 'sketch-find-layer' || name === 'sketch-reveal-layer') {
+        if (uiMode === 'sketch' && !shortcutTargetOwnsKeyboard(document.activeElement)) sketchLayersAction.current?.(name)
+      }
+      else if (name === 'toggle-left-sidebar' || name === 'toggle-right-inspector') {
+        if (uiMode === 'sketch' && !shortcutTargetOwnsKeyboard(document.activeElement))
+          togglePanel(name === 'toggle-left-sidebar' ? 'left' : 'right')
+      }
       else if (name === 'toggle-ui') {
         if (!modalOwnsKeyboard(document.activeElement) && !shortcutTargetOwnsKeyboard(document.activeElement)) {
           if (uiMode === 'figma') setUiHidden(value => !value)
@@ -1623,9 +1632,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       resumeEditor()
     } : undefined} />
   const sketchDocuments = uiMode === 'sketch' && desktopSession?.supportsWorkspace
-    ? <WorkspaceTabs session={desktopSession} activeId={s.doc.id} sidebar /> : undefined
+    ? <WorkspaceTabs session={desktopSession} activeId={s.doc.id} sidebar editor={source ? undefined : editor} /> : undefined
   const figmaChromeHidden = uiMode === 'figma' && uiHidden
-  const selectionShowsInspector = uiMinimized ? s.selection.length > 0 : showInspector
+  const selectionShowsInspector = uiMinimized ? uiMode === 'figma' && s.selection.length > 0 : showInspector
   const figmaNameInSidebar = uiMode === 'figma' && !source && showLayers && !uiMinimized && !uiHidden && !showHome
   const figmaInspectorDocked = uiMode === 'figma' && !showHome && !uiHidden && selectionShowsInspector && !agentDockOpen
   const figmaViewsFloat = uiMode === 'figma' && !uiMinimized && !figmaInspectorDocked
@@ -2390,7 +2399,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               setShowToolPanel(false)
               toolsRailTrigger.current?.focus({ preventScroll: true })
             }} /> : (!source || source.showLayers) && <Layers editor={editor} section={workspaceSection} onSection={setWorkspaceSection} showPages={!source}
-            documents={sketchDocuments} openSketchSidebar={() => {
+            sketchLayersAction={sketchLayersAction} rememberDisclosures={layerDisclosures} documents={sketchDocuments} openSketchSidebar={() => {
               if (uiMinimized) setUiMinimized(false)
               if (!showLayers) setShowLayers(true)
             }} drawThumbnails={uiMode === 'figma' && figmaDraw}
