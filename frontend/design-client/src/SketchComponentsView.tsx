@@ -1,8 +1,11 @@
-import { Component, Frame, LayoutGrid, List, Paintbrush, Plus, Search, SquareDashed, SwatchBook, Type } from 'lucide-react'
+import { Orbit, Scan, LayoutGrid, List, Paintbrush, Plus, Search, SquarePen, Type } from 'lucide-react'
 import { useContext, useId, useMemo, useState, useSyncExternalStore, type RefObject } from 'react'
 import { placeSketchTemplate } from './sketch-templates'
 import { sketchComponentEntries } from './sketch-variants'
 import { validColor } from './color'
+import { SketchAssetBrowser, type AssetCommandRef } from './SketchAssetBrowser'
+import { assetDescription, type Asset as Item } from './sketch-assets'
+import './sketch-assets.css'
 import { createSketchSwatch } from './sketch-swatch'
 import { variableValue } from './design-system'
 import { cloneValue } from './draft'
@@ -16,17 +19,23 @@ import { lookupDocumentEditor, rememberDocumentEditor } from './sketch-document-
 import { applySketchLayerStyle } from './sketch-layer-style'
 import { clearWholeTextRunColor } from './text'
 
+function SwatchIcon({ size }: {size:number}) {
+  return <svg width={size} height={size} viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.5">
+    <path d="M4 1.5H10A8.5 8.5 0 1 1 1.5 10V4Q1.5 1.5 4 1.5Z M15.7 10A5.7 5.7 0 0 1 12.8 15" strokeLinecap="round"/>
+    <circle cx="10" cy="15.7" r=".75" fill="currentColor" stroke="none"/>
+  </svg>
+}
+
 export const sketchComponentCategories = [
-  ['symbols', '组件', Component],
+  ['symbols', '组件', Orbit],
   ['text', '文本样式', Type],
   ['layer', '图层样式', Paintbrush],
-  ['color', '颜色变量', SwatchBook],
-  ['frames', '画框模板', Frame],
-  ['graphics', '图形模板', SquareDashed],
+  ['color', '颜色变量', SwatchIcon],
+  ['frames', '画框模板', Scan],
+  ['graphics', '图形模板', SquarePen],
 ] as const
 export type SketchComponentCategory = typeof sketchComponentCategories[number][0]
 export type SketchComponentsViewMode = 'list' | 'grid'
-type Item = { id: string; name: string; detail?: string; color?: string }
 
 const noopSubscribe = () => () => {}
 
@@ -68,7 +77,8 @@ function placementPoint(editor: Editor): Point {
   }
 }
 
-export function SketchComponentsView({ document: sourceDocument, editor: propEditor, category, onCategory, searchField, onInsert }: {
+export function SketchComponentsView({ document: sourceDocument, editor: propEditor, category, onCategory, searchField, onInsert, commandRef }: {
+  commandRef?: AssetCommandRef
   document: DesignDocument
   editor?: Editor
   category: SketchComponentCategory
@@ -86,14 +96,13 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
 
   const id = useId()
   const [query, setQuery] = useState('')
-  const [viewMode, setViewMode] = useState<SketchComponentsViewMode>('list')
+  const [viewMode, setViewMode] = useState<SketchComponentsViewMode>('grid')
   const [creatingColor, setCreatingColor] = useState(false)
   const [colorName, setColorName] = useState('')
   const [colorValue, setColorValue] = useState('#007aff')
 
-  const items = useMemo(() => itemsFor(document, category), [document, category])
+  const items = useMemo(() => itemsFor(document, category).map(item => ({...item, keywords:assetDescription(document,category,item.id)})), [document, category])
   const needle = query.trim().toLocaleLowerCase()
-  const visible = items.filter(item => `${item.name} ${item.detail ?? ''}`.toLocaleLowerCase().includes(needle))
   const active = sketchComponentCategories.find(([key]) => key === category)!
   const Icon = active[2]
 
@@ -252,6 +261,17 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
 
   const applyLabel = en ? 'Apply' : '应用'
   const insertLabel = tr('插入')
+  const insert = (item:Item) => {
+    if (category==='symbols') onInsert(item.id)
+    else if (category==='text') insertTextStyle(item.id)
+    else if (category==='layer') insertLayerStyle(item.id)
+    else if (category==='color') applyOrInsertColor(item,true)
+    else insertTemplate(item.id)
+  }
+  const apply = category==='text' && selectedTextIds.length ? (item:Item)=>applyTextStyle(item.id)
+    : category==='layer' && selectedStyleTargetIds.length ? (item:Item)=>applyLayerStyle(item.id)
+    : category==='color' && selectedColorTargetIds.length ? (item:Item)=>applyOrInsertColor(item)
+    : undefined
 
   return <section className="sketch-components-view" aria-label={tr('资源视图')} data-view-mode={viewMode}>
     <div className="sketch-components-bar">
@@ -259,7 +279,7 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
         {sketchComponentCategories.map(([key, label, CategoryIcon], index) =>
           <button key={key} type="button" role="tab" id={`${id}-${key}`} aria-controls={`${id}-panel`}
             aria-selected={category === key} aria-pressed={category === key} tabIndex={category === key ? 0 : -1}
-            aria-keyshortcuts={`Meta+${index + 1}`} onClick={() => onCategory(key)} onKeyDown={event => {
+            title={tr(label)+' · ⌘'+(index+1)} aria-keyshortcuts={`Meta+${index + 1}`} onClick={() => onCategory(key)} onKeyDown={event => {
               if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
               const count = sketchComponentCategories.length
               const next = event.key === 'Home' ? 0 : event.key === 'End' ? count - 1 :
@@ -269,21 +289,23 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
               const target = sketchComponentCategories[next][0]
               onCategory(target)
               event.currentTarget.parentElement?.querySelectorAll('button')[next]?.focus()
-            }}><CategoryIcon size={15} aria-hidden="true" />{label === '图层样式' && locale === 'en' ? 'Layer styles' : tr(label)}</button>)}
+            }}><CategoryIcon size={19} aria-hidden="true" /><span>{label === '图层样式' && locale === 'en' ? 'Layer styles' : tr(label)}</span></button>)}
       </div>
       <div className="sketch-components-controls">
         {category === 'color' && activeEditor && (
-          <button type="button" className="text-button" aria-expanded={creatingColor}
+          <button type="button" className="asset-new" title={en ? 'New Color Variable' : '新建颜色变量'} aria-expanded={creatingColor}
             aria-label={en ? 'New Color Variable' : '新建颜色变量'} onClick={openCreateColor}>
-            <Plus size={14} aria-hidden="true" />{en ? 'New Color' : '新建颜色'}
+            <Plus size={19} aria-hidden="true" />
           </button>
         )}
-        <div className="sketch-components-view-toggle" role="group" aria-label={en ? 'View mode' : '视图模式'}>
-          <button type="button" aria-label={en ? 'Grid view' : '网格视图'} aria-pressed={viewMode === 'grid'}
-            onClick={() => setViewMode('grid')}><LayoutGrid size={14} aria-hidden="true" /></button>
-          <button type="button" aria-label={en ? 'List view' : '列表视图'} aria-pressed={viewMode === 'list'}
-            onClick={() => setViewMode('list')}><List size={14} aria-hidden="true" /></button>
-        </div>
+        <label className="asset-size" title={en ? 'Thumbnail size' : '缩略图大小'}>
+          {viewMode==='grid' ? <LayoutGrid size={17}/> : <List size={17}/>}⌄
+          <select value={viewMode} aria-label={en ? 'Thumbnail size' : '缩略图大小'}
+            onChange={e=>setViewMode(e.target.value as SketchComponentsViewMode)}>
+            <option value="list">{en ? 'Compact' : '紧凑'}</option>
+            <option value="grid">{en ? 'Regular' : '标准'}</option>
+          </select>
+        </label>
         <label className="layer-search">
           <Search size={14} aria-hidden="true" />
           <input ref={searchField} aria-label={tr('搜索组件')} placeholder={tr('搜索本地组件…')}
@@ -316,57 +338,17 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
         <button type="submit" disabled={!colorName.trim() || !validColor(colorValue.trim(),!!document.colorManagement)}>{en ? 'Save' : '保存'}</button>
       </form>
     )}
-    <div id={`${id}-panel`} role="tabpanel" aria-labelledby={`${id}-${category}`}
-      className={`sketch-components-list ${viewMode === 'grid' ? 'sketch-components-grid' : ''}`}>
-      {visible.length ? <ul>
-        {visible.map(item => <li key={item.id}>
-          {item.color ? <span className="component-swatch" style={{ background: item.color }} /> : <Icon size={17} aria-hidden="true" />}
-          <span><strong>{item.name}</strong>{item.detail && <small>{item.detail}</small>}</span>
-          <span className="sketch-component-actions">
-            {category === 'symbols' && (
-              <button type="button" className="text-button" aria-label={`${insertLabel} ${item.name}`} onClick={() => {
-                const beforeVersion = activeEditor?.state.version
-                onInsert(item.id)
-                if (activeEditor && activeEditor.state.version === beforeVersion) activeEditor.insertComponent(item.id)
-              }}>{insertLabel}</button>
-            )}
-            {category === 'text' && activeEditor && (
-              <>
-                {selectedTextIds.length > 0 && (
-                  <button type="button" className="text-button" aria-label={`${applyLabel} ${item.name}`}
-                    onClick={() => applyTextStyle(item.id)}>{applyLabel}</button>
-                )}
-                <button type="button" className="text-button" aria-label={`${insertLabel} ${item.name}`}
-                  onClick={() => insertTextStyle(item.id)}>{insertLabel}</button>
-              </>
-            )}
-            {category === 'layer' && activeEditor && (
-              <>
-                {selectedStyleTargetIds.length > 0 && (
-                  <button type="button" className="text-button" aria-label={`${applyLabel} ${item.name}`}
-                    onClick={() => applyLayerStyle(item.id)}>{applyLabel}</button>
-                )}
-                <button type="button" className="text-button" aria-label={`${insertLabel} ${item.name}`}
-                  onClick={() => insertLayerStyle(item.id)}>{insertLabel}</button>
-              </>
-            )}
-            {category === 'color' && activeEditor && item.color && (
-              <>
-                {selectedColorTargetIds.length > 0 && (
-                  <button type="button" className="text-button" aria-label={`${applyLabel} ${item.name}`}
-                    onClick={() => applyOrInsertColor(item, false)}>{applyLabel}</button>
-                )}
-                <button type="button" className="text-button" aria-label={`${insertLabel} ${item.name}`}
-                  onClick={() => applyOrInsertColor(item, true)}>{insertLabel}</button>
-              </>
-            )}
-            {(category === 'frames' || category === 'graphics') && activeEditor && (
-              <button type="button" className="text-button" aria-label={`${insertLabel} ${item.name}`}
-                onClick={() => insertTemplate(item.id)}>{insertLabel}</button>
-            )}
-          </span>
-        </li>)}
-      </ul> : <p className="muted">{tr(needle ? '暂无匹配的组件' : '此类别暂无本地资源')}</p>}
-    </div>
+    <SketchAssetBrowser key={document.id+':'+category} id={id} doc={document} items={items}
+      editor={activeEditor ?? undefined} commandRef={commandRef} category={category} en={en}
+      title={category==='layer' && en ? 'Layer styles' : tr(active[1])} needle={needle}
+      empty={tr(needle ? '暂无匹配的组件' : '此类别暂无本地资源')} icon={<Icon size={17}/>}
+      returnToCanvas={returnToCanvas} insert={insert} actions={item=>
+        <span className="sketch-component-actions">
+          {apply && <button type="button" aria-label={applyLabel+' '+item.name}
+            onClick={()=>apply(item)}>{applyLabel}</button>}
+          {(activeEditor || category==='symbols') && <button type="button" aria-label={insertLabel+' '+item.name}
+            onClick={()=>insert(item)}>{insertLabel}</button>}
+        </span>
+      } />
   </section>
 }

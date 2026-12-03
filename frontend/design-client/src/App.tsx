@@ -276,6 +276,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [workspaceSection, setWorkspaceSection] = useState<WorkspaceSection>('layers')
   const [sketchComponents, setSketchComponents] = useState(false)
   const [sketchCategory, setSketchCategory] = useState<SketchComponentCategory>('symbols')
+  const assetCommand = useRef<((action:string)=>boolean) | null>(null)
   const sketchComponentSearch = useRef<HTMLInputElement>(null)
   const sketchComponentsVisible = uiMode === 'sketch' && sketchComponents && !showHome
   const [sketchZoomHost, setSketchZoomHost] = useState<HTMLDivElement | null>(null)
@@ -1494,6 +1495,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         return
       }
       if (!ready || !desktopSession) return
+      if (uiMode === 'sketch' && assetCommand.current && !shortcutTargetOwnsKeyboard(document.activeElement)) {
+        if (assetCommand.current(name)) return
+        // The canvas is unmounted. Never edit its retained selection from the asset browser.
+        if (resolveDesktopEditorCommand(name) || name === 'sketch-select-next' || name === 'sketch-select-previous') return
+      }
       // Native editor/text commands retain the dispatcher's focused-input routing.
       // File commands must not act on the .fd document behind an independent modal.
       if (['open', 'openPending', 'new', 'recover', 'save', 'saveAs', 'duplicate-document'].includes(name) && modalOwnsKeyboard(document.activeElement) &&
@@ -2139,7 +2145,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             aria-label={sketchComponentsVisible ? (locale === 'en' ? 'Show canvas' : '显示画布') : (locale === 'en' ? 'Show assets' : '显示资源')}
             title={sketchComponentsVisible ? (locale === 'en' ? 'Show canvas · ⌃1' : '显示画布 · ⌃1') : (locale === 'en' ? 'Show assets · ⌃2' : '显示资源 · ⌃2')}
             aria-pressed={sketchComponentsVisible} onClick={() => switchSketchWorkspace(!sketchComponentsVisible)}>
-            {sketchComponentsVisible ? <PanelLeftOpen size={20} /> : <Box size={20} />}
+            <Box size={20} />
           </button>
         </div>}
         {uiMode === 'figma' && <div className="document-title">
@@ -2495,7 +2501,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         />
       )}
       {sketchComponentsVisible ? <main className="editor-workspace">
-        <SketchComponentsView editor={editor} document={editor.authoredDocument} category={sketchCategory} onCategory={setSketchCategory}
+        <SketchComponentsView commandRef={assetCommand} editor={editor} document={editor.authoredDocument} category={sketchCategory} onCategory={setSketchCategory}
           searchField={sketchComponentSearch} onInsert={id => {
             if (switchSketchWorkspace(false)) editor.insertComponent(id)
           }} />

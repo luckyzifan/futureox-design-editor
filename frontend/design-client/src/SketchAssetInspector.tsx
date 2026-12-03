@@ -1,0 +1,272 @@
+import { useState, type RefObject } from 'react'
+import { Copy } from 'lucide-react'
+import { notationChannels } from './color-field'
+import { ActionContextMenu } from './ActionContextMenu'
+import { SketchAssetSpectrum } from './SketchAssetSpectrum'
+import type { Editor } from './engine'
+import type { DesignDocument } from './model'
+import { colorFields, editSwatches, leaf, swatchMode, type Asset } from './sketch-assets'
+
+export function AssetField({
+  field,
+  label,
+  value,
+  placeholder,
+  disabled,
+  commit,
+  finish,
+  multiline,
+}: {
+  field?: RefObject<HTMLInputElement | null>
+  label: string
+  value: string
+  placeholder?: string
+  multiline?: boolean
+  disabled?: boolean
+  commit: (raw: string) => boolean
+  finish?: () => void
+}) {
+  const [draft, setDraft] = useState<{ value: string; submit: typeof commit }>()
+  const [invalid, setInvalid] = useState(false)
+  function apply() {
+    if (
+      draft &&
+      draft.value !== value &&
+      ((!multiline && !draft.value.trim()) || !draft.submit(draft.value.trim()))
+    ) {
+      setInvalid(true)
+      return false
+    }
+    return true
+  }
+  const props = {
+    disabled,
+    placeholder,
+    'aria-label': label,
+    'aria-invalid': invalid,
+    spellCheck: false,
+    value: draft?.value ?? value,
+    onFocus: (e: React.FocusEvent<HTMLInputElement | HTMLTextAreaElement>) => e.currentTarget.select(),
+    onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      setInvalid(false)
+      setDraft({ value: e.target.value, submit: draft?.submit ?? commit })
+    },
+    onBlur: () => {
+      apply()
+      setDraft(undefined)
+      setInvalid(false)
+    },
+    onKeyDown: (e: React.KeyboardEvent) => {
+      if (
+        e.nativeEvent.isComposing ||
+        e.keyCode === 229 ||
+        !['Escape', 'Enter'].includes(e.key) ||
+        (multiline && e.shiftKey && e.key === 'Enter')
+      )
+        return
+      e.preventDefault()
+      e.stopPropagation()
+      if (e.key === 'Enter' && !apply()) return
+      setDraft(undefined)
+      setInvalid(false)
+      queueMicrotask(() => finish?.())
+    },
+  }
+  return multiline ? <textarea {...props} /> : <input ref={field} {...props} />
+}
+
+function shared(values: (string | number)[]) {
+  return values.length && values.every(v => v === values[0]) ? String(values[0]) : ''
+}
+
+export function SketchAssetInspector({
+  items,
+  doc,
+  editor,
+  en,
+  title,
+  nameRef,
+  rename,
+  describe,
+  editable,
+  finish,
+  reveal,
+}: {
+  items: Asset[]
+  doc: DesignDocument
+  editor?: Editor
+  en: boolean
+  title: string
+  nameRef: RefObject<HTMLInputElement | null>
+  rename: (name: string) => boolean
+  describe: (text: string) => boolean
+  editable: boolean
+  finish: () => void
+  reveal?: () => void
+}) {
+  const t = (zh: string, english: string) => (en ? english : zh)
+  const mixed = t('混合', 'Mixed')
+  const none = t('无选择', 'No selection')
+  const [mode, setMode] = useState<'RGB' | 'HSL' | 'HSB'>('RGB')
+  const [copy, setCopy] = useState<{ x: number; y: number }>()
+  const fields = items.map(v => v.color && colorFields(v.color, doc.colorManagement?.documentSpace))
+  const colors = fields.flatMap(c => (c ? [[...notationChannels('#' + c.hex, mode), c.hex, c.percent + '%']] : []))
+  const color = fields[0]
+  const canEdit = editable && items.every(v => swatchMode(doc, v.id) !== undefined)
+  const patch = (field: number, value: string) => !!editor && editSwatches(editor, doc, items, field, value, mode)
+  const hints = items.map(a => a.keywords ?? '')
+  return (
+    <aside className="sketch-asset-inspector">
+      <h3>{title}</h3>
+      <AssetField
+        field={nameRef}
+        label={t('资源名称', 'Asset name')}
+        value={shared(items.map(a => leaf(a.name)))}
+        placeholder={items.length ? mixed : none}
+        disabled={!editable}
+        commit={rename}
+        finish={finish}
+      />
+      <AssetField
+        multiline
+        label={t('资源关键词', 'Asset keywords')}
+        value={shared(hints)}
+        placeholder={
+          !items.length
+            ? none
+            : hints.some(Boolean)
+              ? mixed
+              : t(
+                  '添加可用于搜索此资源的其他名称或关键词',
+                  'Add alternate names or keywords to search for this asset',
+                )
+        }
+        disabled={!editable}
+        commit={describe}
+        finish={finish}
+      />
+      {!!items.length && !editable && <p>{t('只读资源', 'Read-only asset')}</p>}
+      {items.length === 1 && reveal && (
+        <button type="button" onClick={reveal}>
+          {t('编辑来源', 'Edit Source')}
+        </button>
+      )}
+      {color && colors.length === items.length && (
+        <>
+          <h3>{t('编辑', 'Edit')}</h3>
+          <SketchAssetSpectrum color={color} disabled={!canEdit} en={en} commit={patch} />
+          <div className="asset-color-model">
+            <select
+              aria-label={t('颜色模式', 'Color model')}
+              value={mode}
+              onChange={e => setMode(e.target.value as typeof mode)}
+            >
+              <option value="RGB">RGBA</option>
+              <option value="HSL">HSLA</option>
+              <option value="HSB">HSBA</option>
+            </select>
+            <button
+              type="button"
+              aria-label={t('拷贝值', 'Copy value')}
+              disabled={items.length !== 1}
+              onClick={e => {
+                const r = e.currentTarget.getBoundingClientRect()
+                setCopy({ x: r.x, y: r.bottom })
+              }}
+            >
+              <Copy size={13} />
+            </button>
+            {copy && (
+              <ActionContextMenu label={t('拷贝值', 'Copy value')} point={copy} onClose={() => setCopy(undefined)}>
+                {copyValues(color).map(([label, text]) => (
+                  <button
+                    key={label}
+                    type="button"
+                    role="menuitem"
+                    onClick={async () => {
+                      setCopy(undefined)
+                      try {
+                        await navigator.clipboard.writeText(text)
+                      } catch {
+                        editor?.notify(t('无法拷贝颜色', 'Could not copy color'))
+                      }
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </ActionContextMenu>
+            )}
+          </div>
+          <div className="asset-rgba">
+            {[...mode, 'HEX', t('不透明度', 'Opacity')].map((channel, index) => (
+              <label key={channel}>
+                <span>{index === 3 ? '#' : index === 4 ? 'A' : channel}</span>
+                <AssetField
+                  label={channel}
+                  placeholder={mixed}
+                  disabled={!canEdit}
+                  finish={finish}
+                  value={shared(colors.map(row => row[index]))}
+                  commit={value => patch(index, value)}
+                />
+              </label>
+            ))}
+          </div>
+        </>
+      )}
+    </aside>
+  )
+}
+
+function copyValues(color: NonNullable<ReturnType<typeof colorFields>>) {
+  const { hex, alpha, bytes, channels, space } = color
+  const [h, s, l] = notationChannels('#' + hex, 'HSL')
+  const [r, g, b] = channels.map(n => +n.toFixed(6))
+  const swatch =
+    '#' +
+    hex +
+    (alpha === 1
+      ? ''
+      : Math.round(alpha * 255)
+          .toString(16)
+          .toUpperCase()
+          .padStart(2, '0'))
+  const p3 = space === 'display-p3'
+  const components = 'green: ' + g + ', blue: ' + b + ', alpha: ' + alpha
+  return [
+    ['Hex', swatch],
+    [
+      'RGB',
+      p3
+        ? 'color(display-p3 ' + channels.join(' ') + ' / ' + alpha + ')'
+        : 'rgba(' + [...bytes, alpha].join(', ') + ')',
+    ],
+    ['HSL', 'hsla(' + h + ', ' + s + '%, ' + l + '%, ' + alpha + ')'],
+    [
+      'SwiftUI',
+      'Color(.' +
+        (p3 ? 'displayP3' : 'sRGB') +
+        ', red: ' +
+        r +
+        ', green: ' +
+        g +
+        ', blue: ' +
+        b +
+        ', opacity: ' +
+        alpha +
+        ')',
+    ],
+    ...['UIColor', 'NSColor'].flatMap(api => {
+      const prefix = p3 ? 'displayP3Red' : api === 'UIColor' ? 'red' : 'srgbRed'
+      const selector = p3 ? 'DisplayP3Red' : api === 'UIColor' ? 'Red' : 'SRGBRed'
+      return [
+        [
+          api + ' · Objective-C',
+          '[' + api + ' colorWith' + selector + ':' + r + ' green:' + g + ' blue:' + b + ' alpha:' + alpha + ']',
+        ],
+        [api + ' · Swift', api + '(' + prefix + ': ' + r + ', ' + components + ')'],
+      ]
+    }),
+  ]
+}

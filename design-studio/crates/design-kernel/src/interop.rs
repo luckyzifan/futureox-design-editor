@@ -3650,6 +3650,9 @@ impl<'a> Importer<'a> {
         if bool_at(layer, "shouldBreakMaskChain") {
             node.mask_chain = Some(crate::scene::MaskChain::Break);
         }
+        if let Some(description) = layer["userDescription"].as_str() {
+            node.bindings.insert("sketchUserDescription".into(), description.into());
+        }
         if bool_at(layer, "hasClippingMask") {
             node.mask = true;
             // Sketch's outline clips to the layer path even when it has no
@@ -5045,6 +5048,9 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
             let mut colors = Map::new();
             let mut swatches = Map::new();
             let mut entry = Map::new();
+            if let Some(description) = object["userDescription"].as_str() {
+                entry.insert("userDescription".into(), json!(description));
+            }
             if let Some(fade) = sketch_fade(&style_object) {
                 entry.insert(SKETCH_FADE.into(), fade);
             }
@@ -8845,6 +8851,9 @@ fn export_prepared_layer(
     layer.insert("do_objectID".into(), json!(exported_layer_id(doc,id)));
     // Canonical base field set every real Sketch layer carries (the
     // unarchiver constructs these via initWithUnarchiver: even when default).
+    if let Some(description) = node.and_then(|n| sketch_binding(doc, n, "sketchUserDescription")) {
+        layer.insert("userDescription".into(), json!(description));
+    }
     layer.insert("booleanOperation".into(), json!(-1));
     layer.insert("clippingMaskMode".into(), json!(0));
     // Authored export formats return with their source-only fields by index;
@@ -11685,6 +11694,9 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
                 .get("sharedStyleFidelity")
                 .and_then(|f| f.get(style_id))
             {
+                if let Some(description) = fidelity["userDescription"].as_str() {
+                    object["userDescription"] = json!(description);
+                }
                 if let Some(fade) = fidelity.get(SKETCH_FADE) {
                     let context = &mut object["value"]["contextSettings"];
                     if !context.is_object() {

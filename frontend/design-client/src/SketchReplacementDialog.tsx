@@ -5,6 +5,7 @@ import { commitPendingEdits } from './pending-edits'
 import { interactivePath } from './selection-hierarchy'
 import { applySketchLayerStyle } from './sketch-layer-style'
 import { sketchComponentEntries } from './sketch-variants'
+import { assetDescription } from './sketch-assets'
 import { SketchAssetPicker } from './SketchAssetPicker'
 
 export type SketchReplacementTarget = {
@@ -73,7 +74,9 @@ export function SketchReplacementDialog({ editor, target, onClose }: {
 
   return <SketchAssetPicker title={title} searchLabel={en ? 'Search replacements' : '搜索替换项'}
     emptyLabel={en ? 'No replacements found' : '没有匹配的替换项'} confirmLabel={en ? 'Replace' : '替换'}
-    candidates={candidates.filter(({ id }) => id !== target.source)} onChoose={replace} onClose={onClose} />
+    candidates={candidates.filter(({ id }) => id !== target.source).map(item=>({...item,
+      keywords:assetDescription(doc, target.kind==='symbol'?'symbols':target.kind==='paint'?'layer':'text', item.id),
+    }))} onChoose={replace} onClose={onClose} />
 }
 
 /** Explicit Layer/context menu actions also accept unlinked regular layers.
@@ -86,6 +89,8 @@ export function SketchSelectionReplacementDialog({editor,target,onClose}:{
     : (en?'Replace with Component':'替换为组件')
   return <SketchAssetPicker title={title} searchLabel={en?'Search replacements':'搜索替换项'}
     emptyLabel={en?'No replacements found':'没有匹配的替换项'} confirmLabel={en?'Replace':'替换'}
-    candidates={sketchReplacementCandidates(target)}
+    candidates={sketchReplacementCandidates(target).map(item=>({...item,
+      keywords:assetDescription(target.base,target.kind==='paint'?'layer':'symbols',item.id),
+    }))}
     onChoose={id=>replaceSketchSelection(editor,target,id)} onClose={onClose}/>
 }

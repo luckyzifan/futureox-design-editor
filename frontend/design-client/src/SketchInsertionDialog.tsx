@@ -1,3 +1,4 @@
+import { assetDescription } from './sketch-assets'
 import { SketchAssetPicker } from './SketchAssetPicker'
 import { sketchComponentEntries } from './sketch-variants'
 import type { Editor } from './engine'
@@ -18,9 +19,12 @@ export function SketchInsertionDialog({ editor, anchor, onClose }: {
   const { locale } = useInterfacePreferences()
   const en = locale === 'en'
   const symbol = anchor.kind === 'symbol'
-  const candidates = symbol ? sketchComponentEntries(editor.authoredDocument) :
+  const entries = symbol ? sketchComponentEntries(editor.authoredDocument) :
     Object.entries(editor.authoredDocument.designSystem?.styles ?? {})
       .flatMap(([id, style]) => style.kind === 'text' ? [{ id, name: style.name }] : [])
+  const candidates = entries.map(entry=>({...entry,
+    keywords:assetDescription(editor.authoredDocument, symbol?'symbols':'text', entry.id),
+  }))
   const unavailable = en ? 'Finish the current edit and try again.' : '请先完成当前编辑。'
   const ownsAnchor = () => editor.sessionGeneration === anchor.generation &&
     editor.state.doc.id === anchor.documentId && editor.state.page === anchor.page &&
