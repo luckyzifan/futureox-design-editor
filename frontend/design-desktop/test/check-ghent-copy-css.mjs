@@ -75,6 +75,11 @@ try {
   await page.locator('input[type=file][accept*=".fd"]').first().setInputFiles(file)
   const row=page.getByTestId('layer-'+id(42))
   await expect(row).toBeVisible({timeout:60000})
+  // Rows appear while the imported working copy is still being committed.
+  // Await the final import notice before checking the command's own notice.
+  const footer=shell.locator('footer').last()
+  await expect(footer).toContainText('导入完成',{timeout:60000})
+  await expect(shell.locator('.save-status-label')).toHaveText('已自动保存到工作副本',{timeout:60000})
   const notice=page.getByRole('button',{name:'关闭导入提示'})
   if(await notice.isVisible())await notice.click()
   const label=()=>app.evaluate(({Menu})=>Menu.getApplicationMenu().getMenuItemById('sketch-copy-css')?.label)
@@ -89,7 +94,7 @@ try {
       action.click(action,BrowserWindow.getAllWindows()[0])
     })
     await expect.poll(()=>app.evaluate(()=>globalThis.cssCalls.length)).toBe(i+1)
-    await expect(shell.locator('footer').last()).toContainText(i===0?'渐变':'gradients')
+    await expect(footer).toContainText(i===0?'渐变':'gradients')
     await expect(row).toHaveAttribute('aria-selected','true')
   }
   const [zh,en]=await app.evaluate(()=>globalThis.cssCalls)
