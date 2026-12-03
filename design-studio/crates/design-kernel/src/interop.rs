@@ -5952,6 +5952,16 @@ fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String>> {
     let mut replacements = Vec::new();
     let mut stale_by_instance: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     let mut stale_notices: Vec<StaleOverrideNotice> = Vec::new();
+    let mut stale_swaps = BTreeSet::new();
+    // Only a standalone symbol library with all real instances resolved
+    // can treat a missing UUID replacement as a historical local swap.
+    // Declared dependencies and partial library reads must still block.
+    let standalone = library_context.is_empty()
+        && document.design_system.as_ref().is_none_or(|system|
+            ["perDocumentLibraries", "libraries", "foreignSymbolsUnresolved", "sketchCheckedLibraries"]
+                .iter().all(|key| system.sketch_containers.get(*key)
+                    .is_none_or(|v|v.as_array().is_some_and(Vec::is_empty))))
+        && !document.nodes.values().any(|node| node.bindings.contains_key("sketchForeignLibraryID"));
     for node in document.nodes.values() {
         let Some(instance) = &node.instance else {
             continue;
@@ -5970,6 +5980,10 @@ fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String>> {
                     .unwrap_or(ov_name)
                     .to_owned();
                 stale_by_instance.entry(node.id.clone()).or_default().push(entry.clone());
+                if entry["missingLocalSwap"] == true && let Some(symbol) = entry["value"].as_str() {
+                    stale_swaps.insert(clip_id(symbol));
+                    continue;
+                }
                 stale_notices.push(StaleOverrideNotice {
                     instance_id: node.id.clone(),
                     instance_name: node.name.clone(),
@@ -6071,6 +6085,18 @@ fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String>> {
                             push_override(&mut overrides, key, "visible".into(), json!(false))?;
                             continue;
                         }
+                        if standalone && symbol.len() == 36 && sketch_id(symbol) == symbol
+                            && !symbols.contains_key(&symbol.to_ascii_uppercase())
+                            && target_node.instance.as_ref().is_some_and(|i|
+                                document.nodes.get(&i.component_id).is_some_and(|n| n.component.is_some()))
+                        {
+                            stale_by_instance.entry(node.id.clone()).or_default().push(json!({
+                                "_class":"overrideValue","overrideName":raw_override_name,
+                                "value":symbol,"missingLocalSwap":true
+                            }));
+                            stale_swaps.insert(clip_id(symbol));
+                            continue;
+                        }
                         let master = symbols.get(&symbol.to_ascii_uppercase()).ok_or_else(|| {
                             let repair = if library_context.contains("未展开") {
                                 "未展开的成员不算已核对，也不会被当成缺失。不会按名称猜测，也不会发明主组件。"
@@ -6147,7 +6173,13 @@ fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String>> {
     if let Some(system) = document.design_system.as_mut() {
         system.sketch_containers.remove("sketchCheckedLibraries");
     }
-    Ok(format_stale_override_warnings(&stale_notices))
+    let mut warnings = format_stale_override_warnings(&stale_notices);
+    for symbol in stale_swaps.iter().take(MAX_DETAILED_STALE_OVERRIDE_WARNINGS) {
+        warnings.push(format!(
+            "Sketch nested replacement {symbol} is missing. The original symbol is used and the override retained for export."
+        ));
+    }
+    Ok(warnings)
 }
 
 pub fn import_sketch_report(bytes: &[u8]) -> Result<SketchImportReport> {
@@ -10253,6 +10285,13 @@ fn export_prepared_layer(
                 && let Ok(mut stale_val) = serde_json::from_str::<Value>(raw_stale)
             {
                 externalize_userinfo_data_images(&mut stale_val, images);
+                // An explicit replacement wins over a dormant swap in both
+                // native and private payloads, including subsequent reopens.
+                if let Some(entries) = stale_val.as_array_mut() {
+                    entries.retain(|entry| entry["missingLocalSwap"] != true ||
+                        layer.get("overrideValues").and_then(Value::as_array).is_some_and(|values|
+                            values.iter().any(|v| v["overrideName"] == entry["overrideName"] && v["value"] == entry["value"])));
+                }
                 user_info.insert("staleOverrides".into(), stale_val);
             }
         }

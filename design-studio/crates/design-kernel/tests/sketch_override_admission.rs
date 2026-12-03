@@ -768,3 +768,45 @@ fn bootstrap_ui_kit_fixture_admits_all_12_pages_warns_and_preserves_stale_overri
     assert_eq!(reopened.document.pages.len(), 12);
     assert!(reopened.warnings.iter().any(|w| w.contains("00EDE996-9837-4974-B8BE-A36FB496496E")));
 }
+
+#[test]
+fn missing_local_replacement_is_dormant_until_an_explicit_swap() {
+    const SLOT: &str = "B9FF9E56-4458-48F7-96F6-5F9EF1931EE7";
+    const GONE: &str = "334AB8D7-4536-479D-A3F4-64376E65BC45";
+    let master = |id: &str| {
+        let mut n = layer(id, "symbolMaster");
+        n["symbolID"] = json!(id);
+        n
+    };
+    let mut slot = layer(SLOT, "symbolInstance");
+    slot["symbolID"] = json!("Old");
+    let mut card = master("Card");
+    card["layers"] = json!([slot]);
+    let mut placed = layer("Placed", "symbolInstance");
+    placed["symbolID"] = json!("Card");
+    let name = format!("{SLOT}_symbolID");
+    placed["overrideValues"] = json!([{"overrideName":name,"value":GONE}]);
+    let layers = vec![master("Old"), master("New"), card, placed];
+    let linked = document_with(vec![("perDocumentLibraries",json!([{"documentID":"LIB","name":"External"}]))]);
+    assert!(interop::import_sketch_report(&archive(linked, layers.clone())).is_err());
+    let source = archive(document_with(vec![]), layers);
+    let report = interop::import_sketch_report(&source).unwrap();
+    assert!(report.warnings.iter().any(|w| w.contains(GONE)));
+    let mut doc = report.document;
+    assert!(doc.nodes["Placed"].instance.as_ref().unwrap().overrides.is_empty());
+    let bytes = interop::export_sketch(&doc).unwrap();
+    let reopened = interop::import_sketch_report(&bytes).unwrap();
+    assert!(reopened.warnings.iter().any(|w| w.contains(GONE)));
+    doc.nodes.get_mut("Placed").unwrap().instance.as_mut().unwrap().overrides =
+        serde_json::from_value(json!({SLOT:{"swapComponent":"New"}})).unwrap();
+    let bytes = interop::export_sketch(&doc).unwrap();
+    let files = interop::read_zip_public(&bytes).unwrap();
+    let (_, raw) = files.iter().find(|(p,_)|p.starts_with("pages/")).unwrap();
+    let page: Value = serde_json::from_slice(raw).unwrap();
+    let values = page["layers"][3]["overrideValues"].as_array().unwrap();
+    assert_eq!(values.len(),1);
+    assert_eq!(values[0]["overrideName"],name);
+    assert_eq!(values[0]["value"],"New");
+    let reopened = interop::import_sketch_report(&bytes).unwrap();
+    assert!(!reopened.warnings.iter().any(|w| w.contains(GONE)));
+}
