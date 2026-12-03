@@ -10,9 +10,15 @@ export const SKETCH_BACK_CURVES = {
 } as const
 
 export type BackgroundInteraction = 0 | 1 | 2
+type OverlayBackdrop = {
+  fill?: { isEnabled?: boolean; color?: { alpha?: number; red?: number; green?: number; blue?: number } }
+  blur?: { isEnabled?: boolean; radius?: number; saturation?: number }
+}
+
 const key = 'sketchOverlay'
+const flowKey = 'sketchFlowOverlay'
 export function sketchOverlay(doc: DesignDocument, layer: DesignNode | undefined): {
-  interaction: BackgroundInteraction; settings?: Record<string, unknown>
+  interaction: BackgroundInteraction; settings?: Record<string, unknown>; backdrop?: OverlayBackdrop
 } | undefined {
   if (layer?.kind !== 'frame') return
   const raw = readSketchNodeBinding(doc, layer, key)
@@ -39,6 +45,10 @@ export type SketchOverlayAlignment = {
 
 const center = { x: 0.5, y: 0.5 }
 function readPoint(raw: unknown, fallback: Point, min: number, max: number): Point {
+  if (raw && typeof raw === 'object') {
+    const { x, y } = raw as Point
+    if (Number.isFinite(x) && Number.isFinite(y) && x >= min && y >= min && x <= max && y <= max) return { x, y }
+  }
   if (typeof raw !== 'string' || raw.length > 128) return fallback
   const match = /^\{\s*([-+\d.e]+)\s*,\s*([-+\d.e]+)\s*\}$/i.exec(raw)
   if (!match) return fallback
@@ -57,10 +67,65 @@ export function overlayAlignment(settings?: Record<string, unknown>): SketchOver
 
 export function layoutSketchOverlay(alignment: SketchOverlayAlignment, viewport: Pick<Bounds, 'width' | 'height'>,
   size: Pick<Bounds, 'width' | 'height'>, trigger?: Bounds): Point {
-  const { layer, source, overlay, offset } = alignment
+  const { layer, overlay, offset } = alignment
+  // Switching to View in Sketch leaves the old sourceAnchor in the
+  // archive. Only the overlay origin controls alignment to the viewport.
+  const source = layer ? alignment.source : overlay
   const anchor = layer && trigger ? trigger : { ...viewport, x: 0, y: 0 }
   return {
     x: anchor.x + source.x * anchor.width - overlay.x * size.width + offset.x,
     y: anchor.y + source.y * anchor.height - overlay.y * size.height + offset.y,
   }
+}
+
+type FlowOverlay = { settings?: Record<string, unknown>; closeExisting?: boolean }
+export function sketchFlowOverlay(doc: DesignDocument, node: DesignNode | undefined): FlowOverlay | undefined {
+  if (!node) return
+  const origin = node.instanceOrigin?.source ?? node.instance?.componentId
+  const source = origin && !doc.prototype?.interactions[node.id]?.length ? doc.nodes[origin] : undefined
+  const raw = readSketchNodeBinding(doc, source ?? node, flowKey)
+  if (raw) try { return JSON.parse(raw) } catch { /* Unknown metadata is inert. */ }
+}
+
+export function setSketchFlowOverlay(doc: DesignDocument, node: DesignNode, value?: FlowOverlay) {
+  if (!value?.settings && !value?.closeExisting) deleteSketchNodeBinding(doc, node, flowKey)
+  else setSketchNodeBinding(doc, node, flowKey, JSON.stringify(value))
+}
+
+export function writeSketchAlignment(doc: DesignDocument, frame: DesignNode, link: DesignNode | undefined, position: SketchOverlayAlignment) {
+  const pair = (point: Point) => '{' + point.x + ', ' + point.y + '}'
+  const value = sketchOverlay(doc, frame)
+  if (!value) return
+  const settings = {
+    _class: 'MSImmutableFlowOverlaySettings', overlayType: position.layer ? 1 : 0,
+    overlayAnchor: pair(position.overlay), sourceAnchor: pair(position.source), offset: pair(position.offset),
+  }
+  if (link) setSketchFlowOverlay(doc, link, { ...sketchFlowOverlay(doc, link), settings })
+  else setSketchNodeBinding(doc, frame, key, JSON.stringify({ ...value, settings }))
+}
+
+export type SketchBackdrop = { color: string; enabled: boolean; opacity: number; blur: boolean; saturation: number; radius: number }
+export function sketchBackdrop(raw?: OverlayBackdrop): SketchBackdrop {
+  const number = (value: unknown, fallback: number, max = 1) =>
+    typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.min(max, value)) : fallback
+  const { fill, blur } = raw ?? {}
+  const color = [fill?.color?.red, fill?.color?.green, fill?.color?.blue]
+    .map(value => Math.round(255 * number(value, 0)).toString(16).padStart(2, '0')).join('')
+  return { color: '#' + color, enabled: fill?.isEnabled === true, opacity: number(fill?.color?.alpha, .6),
+    blur: blur?.isEnabled === true, saturation: number(blur?.saturation, 1, 2), radius: number(blur?.radius, 10, 1000) }
+}
+
+export function writeSketchBackdrop(doc: DesignDocument, frame: DesignNode, patch: Partial<SketchBackdrop>) {
+  const value = sketchOverlay(doc, frame)
+  if (!value) return
+  const backdrop = value.backdrop ?? {}
+  const next = { ...sketchBackdrop(backdrop), ...patch }
+  const [red, green, blue] = [1, 3, 5].map(start => parseInt(next.color.slice(start, start + 2), 16) / 255)
+  const color = !patch.color && backdrop.fill?.color ? backdrop.fill.color : { red, green, blue }
+  setSketchNodeBinding(doc, frame, key, JSON.stringify({ ...value, backdrop: {
+    fill: { ...backdrop.fill, _class: 'fill', layeringType: 2, fillType: 0, isEnabled: next.enabled,
+      color: { ...color, _class: 'color', alpha: next.opacity } },
+    blur: { ...backdrop.blur, _class: 'blur', layeringType: 2, type: 3, isEnabled: next.blur,
+      radius: next.radius, saturation: next.saturation },
+  } }))
 }

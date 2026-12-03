@@ -9,11 +9,12 @@ import {
   prototypeFixedViews,
   prototypeFrameView,
   type Interaction,
-  type PrototypeMediaRuntime,
+  type PrototypeMediaRuntime, type SketchOverlayMotion,
 } from './prototype'
 import { Flag, ChevronLeft, CircleArrowRight, Ellipsis, RotateCcw, X } from 'lucide-react'
 import { nestedPrototypeView, nestedPrototypeScroll, nestedPrototypeClip } from './prototype-nested-scroll'
-import { layoutSketchOverlay, overlayAlignment, sketchOverlay } from './sketch-overlay'
+import { layoutSketchOverlay, overlayAlignment, sketchBackdrop, sketchFlowOverlay, sketchOverlay } from './sketch-overlay'
+import { isSketchFrameFillIncludedInExport } from './export-metadata'
 import { sketchViewport } from './sketch-prototype-viewport'
 import { sketchFrameTargets } from './sketch-prototype-actions'
 import { animation_plan_sample_json } from './generated/design-kernel/design_kernel'
@@ -517,7 +518,8 @@ export function PrototypePlayer({
     const position = state.overlayPositions?.[layer.index]
     if (!position?.sketchSource) continue
     const anchor = overlayAnchor(position.sketchSource) ?? position.sketchAnchor
-    const align = overlayAlignment(sketchOverlay(doc, doc.nodes[layer.id])?.settings)
+    const override = sketchFlowOverlay(doc, doc.nodes[position.sketchSource])
+    const align = overlayAlignment(override?.settings ?? sketchOverlay(doc, doc.nodes[layer.id])?.settings)
     placed.push({ layer, ...layoutSketchOverlay(align, { width: width / zoom, height: height / zoom }, layer.box, anchor) })
   }
   const renderedDoc = fixedViews?.main ?? visibleDoc
@@ -835,6 +837,7 @@ export function PrototypePlayer({
             const overlay = sketchOverlay(doc, doc.nodes[id])
             const position = state.overlayPositions?.[index]
             const origin = position?.origin || 'center', padding = (position?.padding || 0) * zoom
+            const tint = sketchBackdrop(sketch ? overlay?.backdrop : undefined)
             const anchored = placed.find(p => p.layer.index === index)
             const left = anchored ? anchored.x * zoom : origin === 'manual' ? (position?.x || 0) * zoom : origin.endsWith('left') ? padding : origin.endsWith('right')
               ? frame.width * zoom - box.width * zoom - padding : (frame.width - box.width) * zoom / 2
@@ -851,12 +854,15 @@ export function PrototypePlayer({
               style={{
                 position: 'absolute',
                 inset: 0,
-                background: position?.background === false ? 'transparent' : '#0005',
+                overflow: sketch ? 'hidden' : undefined,
+                background: tint.enabled ? tint.color + Math.round(tint.opacity * 255).toString(16).padStart(2, '0')
+                  : position?.background === false ? 'transparent' : '#0005',
+                backdropFilter: tint.blur ? `blur(${tint.radius * zoom}px) saturate(${tint.saturation})` : undefined,
                 pointerEvents: overlay?.interaction === 2 ? 'none' : 'auto',
                 zIndex: index + (sketch ? 4 : 1),
               }}
             >
-              <div style={{ position: 'absolute', left, top, pointerEvents: 'auto' }}><Overlay doc={doc} id={id} pageId={pageId} entries={layers} box={box} zoom={zoom} valuesKey={valuesKey} inactive={visibleOverlays.slice(visibleIndex + 1).some(({ id }) => sketchOverlay(doc, doc.nodes[id])?.interaction !== 2)} dispatch={dispatch} hotspotEvents={hotspotEvents} /></div>
+              <div style={{ position: 'absolute', left, top, pointerEvents: 'auto' }}><Overlay sketch={sketch} motion={position?.motion} doc={doc} id={id} pageId={pageId} entries={layers} box={box} zoom={zoom} valuesKey={valuesKey} inactive={visibleOverlays.slice(visibleIndex + 1).some(({ id }) => sketchOverlay(doc, doc.nodes[id])?.interaction !== 2)} dispatch={dispatch} hotspotEvents={hotspotEvents} /></div>
             </div>
           )})}
         </div>
@@ -959,6 +965,8 @@ function PrototypeVideoLayer({
 }
 
 function Overlay({
+  sketch,
+  motion,
   doc,
   id,
   pageId,
@@ -970,6 +978,8 @@ function Overlay({
   dispatch,
   hotspotEvents,
 }: {
+  sketch: boolean
+  motion?: SketchOverlayMotion
   doc: DesignDocument
   id: string
   pageId: string
@@ -990,6 +1000,24 @@ function Overlay({
     doc.nodes[id].children.forEach(visit)
   }
   visit(id)
+  const omit = sketch && !isSketchFrameFillIncludedInExport(doc, nodes[id])
+  if (omit) nodes[id] = { ...nodes[id], fills: [] }
+  const element = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const el = element.current, host = el?.closest<HTMLElement>('[data-prototype-overlay]')
+    if (!el?.animate || !host || !motion?.duration || motion.style === 'none' || reducedMotionRequested()) return
+    const { style, duration, easing } = motion
+    const own = el.getBoundingClientRect(), view = host.getBoundingClientRect()
+    const x = style === 'slide-left' ? view.left - own.right : style === 'slide-right' ? view.right - own.left : 0
+    const y = style === 'slide-top' ? view.top - own.bottom : style === 'slide-bottom' ? view.bottom - own.top : 0
+    const frames = Array.from({ length: 61 }, (_, i) => {
+      const progress = prototypeEase(easing, i / 60)
+      return style === 'dissolve' ? { opacity: Math.max(0, Math.min(1, progress)) }
+        : { transform: `translate(${x * (1 - progress)}px, ${y * (1 - progress)}px)` }
+    })
+    const animation = el.animate(frames, { duration })
+    return () => animation.cancel()
+  }, [id, motion?.serial])
   let at = id
   while (parents.has(at)) {
     const parent = parents.get(at)!,
@@ -1010,12 +1038,13 @@ function Overlay({
   return (
     <div
       className="prototype-overlay"
+      ref={element}
       style={{
         position: 'relative',
         width: box.width * zoom,
         height: box.height * zoom,
-        background: 'white',
-        boxShadow: '0 8px 40px #0005',
+        background: sketch ? 'transparent' : 'white',
+        boxShadow: sketch ? undefined : '0 8px 40px #0005',
       }}
     >
       <KernelSurface

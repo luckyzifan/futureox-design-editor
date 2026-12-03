@@ -1,6 +1,7 @@
 // Imported Sketch 2026 overlay anchors in the independent Electron preview.
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
+import { crc32, deflateSync } from 'node:zlib'
+import { createHash, randomUUID } from 'node:crypto'
 import { readFile, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import path from 'node:path'
@@ -40,6 +41,13 @@ const menu = { ...frame(4, 'Menu', rect(400, -90, 100, 60), color(.13, .13, .24)
 const badge = { ...frame(5, 'Badge', rect(900, 20, 30, 18), color(.9, .5, .15)),
   presentationStyle: 1, overlayBackgroundInteraction: 1, overlaySettings: settings(1, '{1, 0.5}', '{0, 0.5}', '{4, 2}') }
 const loose = { _class: 'rectangle', name: 'Scratch', do_objectID: id(8), frame: rect(420, 120, 40, 50) }
+const replace = link(9, 'Replace menu', rect(58, 20, 32, 15), 5)
+replace.flow = { ...replace.flow, shouldCloseExistingOverlays: true, animationType: 0, animationTiming: 5,
+  duration: 1.2, overlaySettings: settings(0, '{1, 0.5}', '{0, 0}', '{16, 24}') }
+menu.layers.push(replace)
+menu.style.fills.push({ ...color(0, 0, 0).fills[0], layeringType: 2,
+  color: { _class: 'color', red: 0, green: 0, blue: 0, alpha: 0.6 } })
+menu.style.blurs = [{ _class: 'blur', type: 3, radius: 10, saturation: 1, layeringType: 2, isEnabled: true }]
 const entries = {
   'meta.json': { version: 197, compatibilityVersion: 99, app: 'com.bohemiancoding.sketch3', appVersion: '2026.4.1' },
   'document.json': { _class: 'document', do_objectID: id(1), colorSpace: 1,
@@ -64,6 +72,33 @@ for (const [i, [boxes]] of layouts.entries()) {
   const key = 'pages/' + id(n)
   entries['document.json'].pages.push({ _class: 'MSJSONFileReference', _ref_class: 'MSImmutablePage', _ref: key })
   entries[key + '.json'] = { _class: 'page', do_objectID: id(n), name: 'Layout ' + i, layers: [start, ...targets] }
+}
+// One valid 512 × 512 RGBA bitmap. In the Sketch archive 48 placements
+// reference one resource. The editable JSON has one data URI per placement.
+function largeSketch() {
+  const word = n => { const bytes = Buffer.alloc(4); bytes.writeUInt32BE(n); return bytes }
+  const chunk = (kind, data) => {
+    const payload = Buffer.concat([Buffer.from(kind), data])
+    return Buffer.concat([word(data.length), payload, word(crc32(payload))])
+  }
+  const rows = Buffer.alloc((512 * 4 + 1) * 512, 255)
+  for (let i = 0; i < 512; i++) rows[i * (512 * 4 + 1)] = 0
+  const png = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'),
+    chunk('IHDR', Buffer.concat([word(512), word(512), Buffer.from([8, 6, 0, 0, 0])])),
+    chunk('IDAT', deflateSync(rows, { level: 0 })), chunk('IEND', Buffer.alloc(0))])
+  const file = structuredClone(entries)
+  file['document.json'].do_objectID = id(91)
+  const page = file['pages/' + id(2) + '.json']
+  page.layers[0].name = 'Large Home'
+  const asset = 'images/' + createHash('sha1').update(png).digest('hex') + '.png'
+  for (let i = 0; i < 48; i++) page.layers.unshift({
+    _class: 'bitmap', do_objectID: randomUUID().toUpperCase(), name: 'Image ' + i,
+    frame: rect(410, 120 + i * 2, 40, 40), image: { _class: 'MSJSONFileReference',
+      _ref_class: 'MSImageData', _ref: asset },
+  })
+  assert(48 * png.toString('base64').length > 64 * 1024 * 1024)
+  return zipSync({ ...Object.fromEntries(Object.entries(file).map(([k, v]) => [k, strToU8(JSON.stringify(v))])),
+    [asset]: [png, { level: 0 }] })
 }
 const scratch = await createTestScratch('parity-prototype-')
 let app
@@ -108,6 +143,24 @@ try {
   console.log('PASS trigger-relative placement in a stacked overlay')
   if (process.env.SKETCH_SCREENSHOT_DIR)
     await player.screenshot({ path: path.join(process.env.SKETCH_SCREENSHOT_DIR, 'prototype-overlay.png') })
+  const cards = player.locator('[data-prototype-overlay]')
+  await expect(cards.first()).toHaveCSS('background-color', 'rgba(0, 0, 0, 0.6)')
+  await expect(cards.first()).toHaveCSS('backdrop-filter', /blur\(/)
+  await cards.nth(1).click({ position: { x: 8, y: 8 } })
+  await expect(overlays).toHaveCount(1)
+  await player.emulateMedia({ reducedMotion: 'no-preference' })
+  await activate('Replace menu')
+  await expect(overlays).toHaveCount(1)
+  const overshoots = await overlays.first().evaluate(async el => {
+    const animation = el.getAnimations()[0]
+    if (!animation) return false
+    const result = animation.effect.getKeyframes().some(frame => new DOMMatrix(frame.transform).e < 0)
+    await animation.finished
+    return result
+  })
+  assert(overshoots, 'Ease Out Back should move the sliding overlay past its origin')
+  await position(0, [16, 24])
+  console.log('PASS backdrop, flow position override, close-existing and overshooting slide')
   const picker = player.getByRole('combobox', { name: /预览画框|Preview frame/ })
   for (const [i, [, index]] of layouts.entries()) {
     await picker.selectOption({ label: 'Source ' + i })
@@ -123,14 +176,8 @@ try {
   })])
   await expect(page.getByRole('treeitem', { name: 'Scratch', exact: true })).toBeVisible()
 
-  // Give an otherwise small local document an editor-only archive receipt
-  // larger than the IPC limit. Do not raise the limit or bypass the importer.
-  const largeFile = path.join(scratch.root, 'Large.json')
-  preview.id = id(91)
-  Object.values(preview.nodes).find(layer => layer.name === 'Home').name = 'Large Home'
-  preview.designSystem.sketchContainers.archiveReceipt = 'x'.repeat(64 * 1024 * 1024)
-  await writeFile(largeFile, JSON.stringify(preview))
-  delete preview.designSystem.sketchContainers.archiveReceipt
+  const largeFile = path.join(scratch.root, 'Large.sketch')
+  await writeFile(largeFile, largeSketch())
   await page.locator('input[type=file][accept*=".fd"]').setInputFiles(largeFile)
   await expect(page.getByRole('treeitem', { name: 'Large Home', exact: true })).toBeVisible({ timeout: 120000 })
   if (await notice.isVisible()) await notice.click()
