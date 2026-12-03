@@ -38,6 +38,10 @@ pub(crate) enum DrawChange<'a> {
     },
 }
 
+pub(crate) fn group_id(id: &str) -> String {
+    crate::repeat::derived_id(&format!("sketch-mask-chain/{id}"))
+}
+
 pub(crate) fn starts(n: &Node) -> bool {
     n.mask && (n.mask_type.as_deref() == Some("shape") || n.mask_chain.is_some())
 }
@@ -76,7 +80,7 @@ pub(crate) fn stable_bitmap_pose(
         !(mask.kind == "rectangle" || vector_mask) || !mask.children.is_empty() {
         return false;
     }
-    let group_id = crate::repeat::derived_id(&format!("sketch-mask-chain/{mask_id}"));
+    let group_id = group_id(mask_id);
     let coverage_id = crate::repeat::derived_id(&format!("sketch-coverage/{}/{mask_id}{mask_id}", mask_id.len()));
     resolved.nodes.get(parent_id).is_some_and(|parent|
         matches!(parent.render_children(), [first, second] if first == mask_id && second == &group_id)) &&
@@ -229,7 +233,7 @@ fn siblings(
             out.push(id.clone());
         }
         if !shape || at != begin {
-            let group_id = crate::repeat::derived_id(&format!("sketch-mask-chain/{id}"));
+            let group_id = group_id(id);
             let mut group = crate::facet::sample_node(&group_id, "group");
             group.blend = "pass-through".into();
             group.children.push(if shape {

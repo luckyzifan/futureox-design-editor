@@ -1,4 +1,5 @@
 import { expect, test } from 'vitest'
+import { defaultColorSettings } from './color'
 import { blank, effect, node, paint } from './model'
 import { setSketchExportTrim, setSketchFrameFillIncludedInExport } from './export-metadata'
 import { exportImage, exportPdfVector, pdfVectorIssues, rasterExportBounds, svgExportIssues, svgSource } from './export'
@@ -116,7 +117,13 @@ test('a faded shape mask preserves the clipped sibling viewport in PNG, SVG and 
   const sibling = {kind:'selection' as const, nodeIds:[ink.id]}
   const pngBox = () => rasterExportBounds(structuredClone(doc), page.id, sibling)
   expect(pngBox()).toEqual({x:20,y:28,width:48,height:24})
-  expect(pdfVectorIssues(doc,page.id,target)).toContain('Sketch Fade')
+  expect(pdfVectorIssues(doc,page.id,target)).toEqual([])
+  const combined = await exportPdfVector(doc,page.id,target)
+  expect(combined.fallback).toBeFalsy()
+  const source = await combined.blob.text()
+  expect(source).toContain('/SMask << /S /Alpha')
+  expect(source).toContain('/SMask << /S /Luminosity')
+  expect(source).not.toContain('/Subtype /Image')
   expect(svgExportIssues(doc,page.id)).toEqual([])
   const composite = await (await exportImage(doc,page.id,'svg',1,undefined,undefined,target)).blob.text()
   expect(composite).not.toContain('<image')
@@ -126,6 +133,13 @@ test('a faded shape mask preserves the clipped sibling viewport in PNG, SVG and 
   const dependent = structuredClone(doc)
   dependent.nodes[mask.id].blend = 'multiply'
   expect(svgExportIssues(dependent,page.id)).toContain('Sketch Fade')
+  expect(pdfVectorIssues(dependent,page.id,target)).toContain('蒙版混合效果')
+  const wide = structuredClone(doc)
+  wide.rasterProfile = 'figma'
+  wide.colorManagement = {...defaultColorSettings(), documentSpace:'display-p3'}
+  wide.nodes[ink.id].fills[0].color = 'color(display-p3 1.4 0 0)'
+  expect(pdfVectorIssues(wide,page.id,target)).toContain('线性光广色域/HDR 合成')
+  await expect(exportPdfVector(wide,page.id,target)).rejects.toThrow('HDR')
   const svg = await (await exportImage(doc, page.id, 'svg', 2, undefined, undefined, sibling)).blob.text()
   expect(svg).toContain('width="48" height="24" viewBox="0 0 48 24"')
   expect(svg).not.toContain('<image')
@@ -178,6 +192,10 @@ test('SVG retains an alpha mask with its own opacity ramp even when its underpai
   expect(svg).toContain('mask="url(#mask-')
   expect(svg).not.toContain('<image')
   expect(doc).toEqual(before)
+  const vector = await exportPdfVector(doc,page.id,target)
+  expect(vector.fallback).toBeFalsy()
+  expect(await vector.blob.text()).toContain('/SMask << /S /Alpha')
   mask.effects.push(effect('blur'))
+  expect(pdfVectorIssues(structuredClone(doc), page.id, target)).toContain('滤镜效果')
   expect(svgExportIssues(structuredClone(doc), page.id)).toContain('滤镜效果')
 })

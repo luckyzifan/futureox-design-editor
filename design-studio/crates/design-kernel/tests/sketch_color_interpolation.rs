@@ -765,12 +765,11 @@ fn shape_mask_fades_one_completed_interval_but_not_independent_sibling_exports()
         "pageId": id(2), "width": 192, "height": 64, "view":{"x":0,"y":0,"zoom":1}
     }))
     .unwrap();
-    assert!(
-        engine
-            .export_pdf_vector(&vector_options)
-            .unwrap_err()
-            .contains("raster PDF")
-    );
+    let bytes = engine.export_pdf_vector(&vector_options).unwrap();
+    let pdf = String::from_utf8_lossy(&bytes);
+    assert_eq!(pdf.matches("/SMask << /S /Alpha").count(), 3);
+    assert_eq!(pdf.matches("/SMask << /S /Luminosity").count(), 2);
+    assert!(!pdf.contains("/Subtype /Image"));
     let alone = isolated_fade_layer(&mut engine, &[id(10)]);
     assert_eq!(&alone.get_pixel(32, 16).0[..3], &[255, 0, 0]);
     assert!(alone.get_pixel(32, 16)[3].abs_diff(125) <= 2);
@@ -858,4 +857,51 @@ fn native_shape_mask_and_fade_match_page_and_layer_exports() {
             assert_eq!(&p.0[..3], &q.0[..3]);
         }
     }
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+#[ignore = "Requires Quartz, SKETCHTOOL 2026.4.1 and scripts/run-test.mjs"]
+fn quartz_vector_mask_intervals_match_sketch_png_without_embedded_images() {
+    let dir = PathBuf::from(env::var_os("FUTUREOX_TEST_RUN_DIR").unwrap());
+    for (name, source) in [("shape", shape_mask_fade()), ("alpha", alpha_mask_fade())] {
+        let reference = native(name, &source, 1);
+        let doc = interop::import_sketch_report(&source).unwrap().document;
+        let bytes = futureox_design_kernel::pdf_export::encode_pdf_vector(
+            &doc, &id(2), 192., 64., None,
+        ).unwrap();
+        let pdf = String::from_utf8_lossy(&bytes);
+        assert!(!pdf.contains("/Subtype /Image"));
+        assert!(pdf.contains("/SMask << /S /Alpha"));
+        assert!(pdf.contains("/SMask << /S /Luminosity"));
+        let input = dir.join(format!("{name}.pdf"));
+        let output = dir.join(format!("quartz-{name}.png"));
+        fs::write(&input, bytes).unwrap();
+        let result = Command::new("/usr/bin/sips")
+            .args(["-s", "format", "png"])
+            .arg(input)
+            .arg("--out")
+            .arg(&output)
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        let actual = image::open(output).unwrap().into_rgba8();
+        assert_eq!(reference.dimensions(), actual.dimensions());
+        let difference = reference.pixels().zip(actual.pixels())
+            .map(|(a, b)| a[3].abs_diff(b[3])).max().unwrap();
+        eprintln!("Quartz vector PDF vs Sketch {name} mask max alpha {difference}");
+        assert!(difference <= 5);
+    }
+}
+
+#[test]
+fn pdf_opacity_groups_reject_dependent_blends_and_unrepresentable_color() {
+    use futureox_design_kernel::pdf_export::encode_pdf_vector;
+    let mut doc = interop::import_sketch_report(&shape_mask_fade()).unwrap().document;
+    doc.nodes.get_mut(&id(11)).unwrap().blend = "multiply".into();
+    assert!(encode_pdf_vector(&doc, &id(2), 192., 64., None).unwrap_err().contains("masking"));
+    doc.nodes.get_mut(&id(11)).unwrap().blend = "normal".into();
+    doc.color_management = Some(Default::default());
+    doc.nodes.get_mut(&id(11)).unwrap().fills[0].color = "color(display-p3 1.4 0 0)".into();
+    assert!(encode_pdf_vector(&doc, &id(2), 192., 64., None).unwrap_err().contains("color-managed"));
 }

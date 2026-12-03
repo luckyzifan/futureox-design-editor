@@ -1,0 +1,231 @@
+// Check the exported bytes in the actual sandboxed host. The reference is a
+// Sketch layer PNG; Sketch's own SVG writer drops progressive opacity.
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
+import * as builds from '../scripts/build-inputs.mjs'
+
+const desktop = fileURLToPath(new URL('..', import.meta.url))
+const client = createRequire(path.join(desktop, '../design-client/package.json'))
+const { zipSync, strToU8 } = client('fflate')
+const digest = bytes => createHash('sha256').update(bytes).digest('hex')
+const id = n => '55000000-0000-4000-8000-' + String(n).padStart(12, '0')
+const box = (x, y, width, height) => ({ _class: 'rect', x, y, width, height })
+const color = (red, green, blue, alpha = 1) => ({ _class: 'color', red, green, blue, alpha })
+const rectangle = (n, frame, ink) => ({
+  _class: 'rectangle', do_objectID: id(n), name: 'Shape' + n, frame,
+  points: ['{0, 0}', '{1, 0}', '{1, 1}', '{0, 1}'].map(point => ({ _class: 'curvePoint', point, curveMode: 1, cornerRadius: 0 })),
+  style: { _class:'style', fills: [{_class:'fill', isEnabled: true, fillType: 0, color: ink}] },
+})
+const fade = radial => ({
+  _class: 'graphicsContextSettings', opacity: 1, blendMode: 0, isProgressive: true,
+  gradient: { _class: 'gradient', gradientType: radial ? 1 : 0, from: radial ? '{0.5, 0.5}' : '{0, 0.5}',
+    to: '{1, 0.5}', elipseLength: radial ? 0.7 : 0,
+    stops: [[0, 1], [0.25, 0.9], [1, 0.1]].map(([position, a]) => ({
+      _class:'gradientStop', position, color: color(1,1,1,a),
+    })),
+  },
+})
+const names = ['Shape', 'Alpha', 'Nested', 'Hidden']
+
+function fixture() {
+  const layers = names.map((name, i) => {
+    const n = i * 10 + 10
+    const outline = rectangle(n+1, box(8,8,48,48), color(1,0,0, i === 1 ? 0.65 : 1))
+    outline.hasClippingMask = true
+    outline.clippingMaskMode = i === 1 ? 1 : 0
+    outline.isVisible = i !== 3
+    outline.style.contextSettings = fade(i === 1)
+    if (i !== 1) outline.style.contextSettings.opacity = 0.6
+    const overlay = rectangle(n+2, box(0,12,64,24), color(0,0,1,i === 1 ? 1 : 0.5))
+    const end = rectangle(n+3, box(0,40,64,2), color(0,1,0))
+    end.shouldBreakMaskChain = true
+    const contents = [outline,overlay,end]
+    if (i === 2) {
+      const mask = rectangle(n+4,box(0,0,64,48),color(0,0,0,0.75))
+      mask.hasClippingMask = true
+      mask.clippingMaskMode = 1
+      mask.style.contextSettings = fade(true)
+      contents[1] = { _class:'group', name:'Inner', do_objectID:id(n+5),
+        frame:box(0,0,64,64), groupBehavior:1, clippingBehavior:1,
+        style:{_class:'style'}, layers:[mask,overlay] }
+      for (const corner of outline.points) corner.cornerRadius = 6
+      outline.rotation = 21
+    }
+    return { _class:'group', name, do_objectID:id(n), frame:box(i*80,0,64,64), layers:contents,
+      groupBehavior:1, clippingBehavior:1, style:{_class:'style'},
+      exportOptions:{_class:'exportOptions', shouldTrim:false, exportFormats:[{
+        _class:'exportFormat', fileFormat:'svg', name:'', scale:1,
+        absoluteSize:0, visibleScaleType:0, namingScheme:0,
+      }]},
+    }
+  })
+  const page = 'pages/' + id(2)
+  const entries = {
+    'meta.json': { version:197, compatibilityVersion:99, appVersion:'2026.4.1' },
+    'user.json': {},
+    'document.json': { _class:'document', do_objectID:id(1), colorSpace:1, pages:[
+      {_class:'MSJSONFileReference', _ref_class:'MSImmutablePage', _ref:page},
+    ]},
+    [page+'.json']: { _class:'page', name:'Studio', do_objectID:id(2), layers },
+  }
+  return zipSync(Object.fromEntries(Object.entries(entries).map(([key,value])=>[key,strToU8(JSON.stringify(value))])),
+    { mtime:new Date(2026,0,1) })
+}
+
+async function reference(file, dir) {
+  const tool = process.env.SKETCHTOOL
+  assert.ok(tool, 'Set SKETCHTOOL to the signed Sketch 2026.4.1 executable')
+  const run = (...args) => execFileSync(tool,args,{ timeout:60000, encoding:'utf8' })
+  const version = run('--version').trim()
+  assert.match(version,/2026\.4\.1 \(238420\)/)
+  await mkdir(dir)
+  run('export','layers',file,'--items=' + names.map((_,i)=>id(i*10+10)).join(','),'--formats=png,pdf,svg','--output='+dir)
+  const layers = []
+  for (const name of names) {
+    const png = await readFile(path.join(dir,name+'.png'))
+    assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [64,64])
+    const svg = await readFile(path.join(dir,name+'.svg'),'utf8')
+    const pdf = await readFile(path.join(dir,name+'.pdf'),'latin1')
+    layers.push({name, png:digest(png), svgOpacityStops:svg.includes('stop-opacity'), pdfHasImage:pdf.includes('/Subtype /Image')})
+  }
+  return {version,layers}
+}
+
+let app
+async function checkHost(file, scratch) {
+  const manifest = await readFile(path.join(desktop,'dist/build-manifest.json'))
+  if (builds.assertCurrentDesktopBuild) await builds.assertCurrentDesktopBuild(desktop)
+  else assert.deepEqual(JSON.parse(manifest).sources, await builds.buildInputs(path.resolve(desktop,'../..')))
+  const { _electron, expect: assertions } = client('@playwright/test')
+  const expect = assertions.configure({ timeout: 30000 })
+  app = await _electron.launch({
+    executablePath:createRequire(path.join(desktop,'package.json'))('electron'),
+    cwd:desktop, args:[desktop,'--desktop-isolated-profile'], env:scratch.environment(),
+    chromiumSandbox:true, timeout:60000,
+  })
+  const page = await app.firstWindow()
+  const errors = []
+  page.on('pageerror', e => errors.push(String(e)))
+  await app.evaluate(({ BrowserWindow }) => {
+    const window = BrowserWindow.getAllWindows()[0]
+    window.setContentSize(1280,840)
+    window.webContents.setBackgroundThrottling(false)
+    window.showInactive()
+  })
+  await expect(page.locator('.app-shell')).toHaveAttribute('data-editor-ready','true',{timeout:60000})
+  await page.locator('input[type=file][accept*=".fd"]').setInputFiles(file)
+  const row = n => page.getByTestId('layer-' + id(n))
+  await expect(row(10)).toBeVisible({ timeout:60000 })
+  await expect(page.locator('.document-transition')).toHaveCount(0,{ timeout:60000 })
+  const notice = page.getByRole('button',{ name:'关闭导入提示', exact:true })
+  if (await notice.isVisible()) await notice.click()
+  await page.locator('.ui-mode-switch').getByRole('button',{ name:'Sketch', exact:true }).click()
+  const panel = page.getByRole('region',{ name:'图层导出设置' })
+  const format = panel.getByLabel('导出格式 1',{ exact:true })
+
+  async function download(name) {
+    const destination = path.join(scratch.root, name)
+    await panel.getByRole('button',{ name:'预览并导出此图层', exact:true }).click()
+    await expect(panel.getByRole('status')).toHaveText('已生成 1 个文件')
+    await app.evaluate(({ BrowserWindow }, args) => {
+      const contents = BrowserWindow.getAllWindows()[0].webContents
+      globalThis.parityDownload = new Promise((resolve,reject) => {
+        const timer = setTimeout(()=>reject(Error('Export download timed out')),20000)
+        contents.session.once('will-download',(event,item,owner) => {
+          if (owner !== contents || item.getFilename() !== args.name || !item.getURL().startsWith('blob:design-app:')) {
+            clearTimeout(timer)
+            event.preventDefault()
+            reject(Error('Unexpected download'))
+            return
+          }
+          item.setSavePath(args.destination)
+          item.once('done',(_,state) => {
+            clearTimeout(timer)
+            if (state === 'completed') resolve()
+            else reject(Error('Download ' + state))
+          })
+        })
+      })
+      void globalThis.parityDownload.catch(()=>{})
+    },{ name,destination })
+    await panel.getByRole('link',{ name,exact:true }).click()
+    await app.evaluate(async ()=>{ await globalThis.parityDownload; delete globalThis.parityDownload })
+    return destination
+  }
+
+  // Image.decode applies the embedded profile. Quartz may deliver Display P3
+  // PNG bytes on a P3 display, so compare in one explicit sRGB working space.
+  async function pixels(file) {
+    return page.evaluate(async ({bytes,type}) => {
+      const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)],{type}))
+      try {
+        const im = new Image()
+        im.src = url
+        await im.decode()
+        if (im.width !== 64 || im.height !== 64) throw Error('Unexpected viewport')
+        const ctx = new OffscreenCanvas(64,64).getContext('2d',{colorSpace:'srgb'})
+        ctx.drawImage(im,0,0)
+        return Array.from(ctx.getImageData(0,0,64,64).data)
+      } finally { URL.revokeObjectURL(url) }
+    },{bytes:Array.from(await readFile(file)),type:file.endsWith('.svg')?'image/svg+xml':'image/png'})
+  }
+
+  const outputs = []
+  for (const [i,name] of names.entries()) {
+    await row(i*10+10).click()
+    const control = await pixels(path.join(scratch.root,'native',name+'.png'))
+    await expect(format).toHaveValue('svg')
+    const svg = await download(name+'.svg')
+    const source = await readFile(svg,'utf8')
+    assert.ok(!source.includes('<image') && source.includes('<mask'))
+    assert.equal(source.includes('stop-opacity'),name !== 'Hidden')
+    await expect(format.locator('option[value=pdf-vector]')).toBeEnabled()
+    await format.selectOption('pdf-vector')
+    await expect(format).toHaveValue('pdf-vector')
+    const pdf = await download(name+'.pdf')
+    const pdfBytes = await readFile(pdf,'latin1')
+    assert.match(pdfBytes,/\/MediaBox \[0 0 64 64\]/)
+    assert.ok(!pdfBytes.includes('/Subtype /Image'))
+    if (name !== 'Hidden') assert.ok(pdfBytes.includes('/SMask') && pdfBytes.includes('/ShadingType'))
+    const quartz = pdf + '.png'
+    execFileSync('/usr/bin/sips',['-s','format','png',pdf,'--out',quartz],{timeout:30000})
+    for (const [kind,actual] of [['svg',svg],['pdf',quartz]]) {
+      const observed = await pixels(actual)
+      let max = 0, interior = 0, sum = 0
+      for (let y=0; y<64; y++) for (let x=0; x<64; x++) {
+        const start = 4*(64*y+x)
+        const premul = (p,i) => i === 3 ? p[start+3] : Math.round(p[start+i]*p[start+3]/255)
+        for (let c=0; c<4; c++) {
+          const diff = Math.abs(premul(observed,c)-premul(control,c))
+          sum += diff
+          max = Math.max(max,diff)
+          // Rotated rounded edges have renderer-specific coverage. Measure
+          // them over the full image and check interior/chain-break pixels.
+          if (name !== 'Nested' || (x>=18 && x<=45 && y>=18 && y<=45) || y===40 || y===41)
+            interior = Math.max(interior,diff)
+        }
+      }
+      const result = {name,kind,interior,max,mean:sum/control.length}
+      assert.ok(interior <= 6 && result.mean <= 2, JSON.stringify(result))
+      outputs.push(result)
+    }
+  }
+  assert.deepEqual(errors,[])
+  return {manifest:digest(manifest),outputs}
+}
+
+const scratch = await createTestScratch('ghent-parity-')
+try {
+  const source = fixture(), file = path.join(scratch.root,'Studio.sketch')
+  await writeFile(file, source)
+  const native = await reference(file,path.join(scratch.root,'native'))
+  const electron = process.argv.includes('--native-only') ? 'not run' : await checkHost(file,scratch)
+  assert.equal(digest(await readFile(file)),digest(source))
+  console.log(JSON.stringify({source:digest(source),native,electron}))
+} finally { await closeTestElectron(scratch,app,app?.process()) }

@@ -23,7 +23,8 @@
 //! - Layer opacity multiplies ancestor opacity, paint opacity and the color's
 //!   own alpha. Effects are still ignored here; the raster export multiplies
 //!   shadow opacity with the shadow color alpha and the layer opacity.
-//! - Mask nodes and effects are ignored. Strokes with inside/outside
+//! - Sketch mask intervals use isolated transparency groups. Other mask
+//!   nodes and effects are ignored. Strokes with inside/outside
 //!   alignment, width profiles, markers, or non-solid paint export as the
 //!   kernel's expanded outline geometry instead of the `S` operator.
 //! - `RenderOptions.view` is ignored; width/height become MediaBox points.
@@ -52,6 +53,14 @@ pub fn encode_pdf_vector(
     height: f64,
     background: Option<&str>,
 ) -> Result<Vec<u8>, String> {
+    // Engine already supplies the resolved graph. The free writer can
+    // also receive an authored document with ordered Sketch masks.
+    if doc.nodes.values().any(crate::sketch_masks::starts) {
+        doc.validate()?;
+        let mut scene = doc.clone();
+        crate::sketch_masks::resolve(&mut scene, &Fonts::default())?;
+        return encode(&scene, page_id, width, height, background, None);
+    }
     encode(doc, page_id, width, height, background, None)
 }
 
@@ -105,9 +114,7 @@ fn encode(
             }
         }
     }
-    for id in &page.children {
-        visit(&mut pdf, doc.color_management, fonts, doc, id, 1.)?;
-    }
+    visit_siblings(&mut pdf, doc.color_management, fonts, doc, &page.children, 1.)?;
     pdf.finish(width, height)
 }
 
@@ -142,35 +149,58 @@ impl Engine {
 
 /// Scene traversal in authored order: fills paint below children, strokes on
 /// top, exactly like the CPU renderer's node bundle.
-fn visit(
+fn visit_siblings(
     pdf: &mut Pdf,
     settings: Option<ColorSettings>,
     fonts: Option<&Fonts>,
     doc: &Document,
-    id: &str,
+    children: &[String],
+    opacity: f64,
+) -> Result<(), String> {
+    for (i, id) in children.iter().enumerate() {
+        let node = doc.nodes.get(id).ok_or_else(|| format!("Missing node {id}"))?;
+        if node.mask || !node.visible { continue; }
+        if node.kind == "group" && node.blend == "pass-through"
+            && let Some(mask) = node.children.first().and_then(|id| doc.nodes.get(id))
+            && mask.mask
+        {
+            // Recognize only kernel-owned intervals. An alpha mask is
+            // their first child. A shape's own paint precedes its clip.
+            let previous = children[..i].last();
+            if *id == crate::sketch_masks::group_id(&mask.id)
+                || previous.is_some_and(|paint| *id == crate::sketch_masks::group_id(paint))
+            {
+                fade::write_chain(pdf, settings, fonts, doc, node, opacity, mask)?;
+                continue;
+            }
+        }
+        visit_node(pdf, settings, fonts, doc, node, opacity)?;
+    }
+    Ok(())
+}
+
+fn visit_node(
+    pdf: &mut Pdf,
+    settings: Option<ColorSettings>,
+    fonts: Option<&Fonts>,
+    doc: &Document,
+    node: &Node,
     inherited_opacity: f64,
 ) -> Result<(), String> {
-    let node = doc
-        .nodes
-        .get(id)
-        .ok_or_else(|| format!("Missing node {id}"))?;
-    // Ancestor opacity multiplies. PDF `/ca` replaces rather than stacking, so
-    // each paint carries the product. Overlapping semi-transparent children
-    // still composite one after another; a true group isolation is the raster.
-    let layer_opacity = (inherited_opacity * node.opacity).clamp(0., 1.);
-    // This writer has a soft mask for a standalone layer, but cannot yet
-    // combine the geometry clip with a second opacity mask over siblings.
-    if (node.mask && node.sketch_fade.as_ref().is_some_and(|f| f.enabled))
-        || (node.kind == "group" && node.children.get(1).is_some_and(|paint|
-            node.id == crate::sketch_fade::interval_id(paint)))
+    let progressive = node.sketch_fade.as_ref().is_some_and(|f| f.enabled);
+    let opacity = if progressive { 1. } else { node.opacity };
+    let layer_opacity = (inherited_opacity * opacity).clamp(0., 1.);
+    if !node.visible || layer_opacity <= 0. { return Ok(()); }
+    // The opacity belongs to the completed underpaint plus clipped
+    // interval, in their common parent coordinates.
+    if let [mask, paint, ..] = node.children.as_slice()
+        && node.kind == "group"
+        && node.id == crate::sketch_fade::interval_id(paint)
+        && *mask == crate::sketch_fade::mask_id(paint)
     {
-        return Err("Use a raster PDF to preserve Fade on a Sketch mask".into());
+        return fade::write(pdf, settings, fonts, doc, node, layer_opacity, &doc.nodes[mask], node);
     }
-    if !node.visible || node.mask || layer_opacity <= 0. {
-        return Ok(());
-    }
-    // The renderer may already have lowered Fade into its private pair.
-    // Export just that pair as a PDF opacity group, never an authored mask.
+    // An isolated Fade can also supply coverage for a parent alpha mask.
     if let [mask, content] = node.children.as_slice()
         && node.kind == "group"
         && *content == crate::sketch_fade::content_id(&node.id)
@@ -190,6 +220,11 @@ fn visit(
         f.apply_to_mask(doc,node,&mut mask,metrics)?;
         return fade::write(pdf,settings,fonts,doc,node,layer_opacity,&mask,node);
     }
+    if pdf.in_mask && layer_opacity < 1.
+        && (!node.children.is_empty() || node.fills.len() + node.strokes.len() > 1)
+    {
+        return fade::write_isolated(pdf, settings, fonts, doc, node, layer_opacity);
+    }
     pdf.content.push_str("q\n");
     write_transform(&mut pdf.content, node.transform)?;
     visit_body(pdf, settings, fonts, doc, node, layer_opacity)?;
@@ -199,6 +234,31 @@ fn visit(
 
 fn visit_body(pdf: &mut Pdf, settings: Option<ColorSettings>, fonts: Option<&Fonts>,
     doc: &Document, node: &Node, layer_opacity: f64) -> Result<(), String> {
+    if pdf.in_mask {
+        if settings.is_some() {
+            return Err("Use an explicitly color-managed raster export for Sketch mask compositing".into());
+        }
+        if node.effects.iter().any(|e| e.visible) || !matches!(node.blend.as_str(), "normal" | "pass-through") {
+            return Err("Use a raster PDF to preserve this combination of effects and masking".into());
+        }
+        for paint in node.fills.iter().chain(node.strokes.iter().filter(|s| s.visible).map(|s| &s.paint))
+            .filter(|p| p.visible)
+        {
+            if paint.blend != "normal" || matches!(paint.kind.as_str(), "mesh" | "angular" | "diamond") {
+                return Err("Use a raster PDF to preserve this masked paint".into());
+            }
+            if matches!(paint.kind.as_str(), "linear" | "radial") {
+                let mut previous = None;
+                for stop in &paint.stops {
+                    let alpha = color(settings, &stop.color, 1.)?.1;
+                    if previous.is_some_and(|a| a != alpha) {
+                        return Err("Use a raster PDF to preserve transparent gradient stops".into());
+                    }
+                    previous = Some(alpha);
+                }
+            }
+        }
+    }
     if node.fills.iter().chain(node.strokes.iter().filter(|s| s.visible).map(|s| &s.paint))
         .any(|p| p.visible && p.color_interpolation.is_some() && matches!(p.kind.as_str(),"linear"|"radial"|"angular"|"diamond"))
     {
@@ -239,9 +299,7 @@ fn visit_body(pdf: &mut Pdf, settings: Option<ColorSettings>, fonts: Option<&Fon
         pdf.content
             .push_str(if evenodd { "W* n\n" } else { "W n\n" });
     }
-    for child in node.render_children() {
-        visit(pdf, settings, fonts, doc, child, layer_opacity)?;
-    }
+    visit_siblings(pdf, settings, fonts, doc, node.render_children(), layer_opacity)?;
     if clipped {
         pdf.content.push_str("Q\n");
     }
@@ -855,6 +913,7 @@ fn num(v: f64) -> Result<String, String> {
 /// Hand-written object table: objects 1-4 are catalog, pages, page and the
 /// content stream; every resource object follows in first-use order.
 struct Pdf {
+    in_mask: bool,
     content: String,
     objects: Vec<Vec<u8>>,
     gstates: BTreeMap<(u64, String), String>,
@@ -871,6 +930,7 @@ struct Pdf {
 impl Pdf {
     fn new() -> Self {
         Self {
+            in_mask: false,
             content: String::new(),
             objects: Vec::new(),
             gstates: BTreeMap::new(),

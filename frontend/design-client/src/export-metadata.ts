@@ -339,12 +339,23 @@ export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: Exp
   if (sketchSiblingClip(doc, target) === 'complex') issues.add('蒙版')
   const page = scopePageRoots ? doc.pages.find(page => page.id === pageId) : undefined
   const roots = page && selected && [...selected].every(id => page.children.includes(id)) ? selected : undefined
+  let opacityGroup = false, dependentBlend = false, transparentRamp = false
   const inspect = (n: DesignNode) => {
     if (!n.visible) return
-    if (vectorFadeIssue(n) || n.mask && n.sketchFade?.enabled) issues.add('Sketch Fade')
+    if (vectorFadeIssue(n)) issues.add('Sketch Fade')
+    if (orderedSketchMask(n) || n.sketchFade?.enabled || n.children.some(id => orderedSketchMask(doc.nodes[id]))) opacityGroup = true
     if (n.opacity <= 0 && !n.sketchFade?.enabled) return
     if (n.effects.some(e => e.visible)) issues.add('滤镜效果')
-    if (maskChild(doc, n)?.visible) issues.add('蒙版')
+    const mask = maskChild(doc, n)
+    if (mask?.visible && !orderedSketchMask(mask)) issues.add('蒙版')
+    if (n.mask && !orderedSketchMask(n) && n.sketchFade?.enabled) issues.add('蒙版')
+    const paints = [...n.fills, ...n.strokes.filter(s => s.visible).map(s => s.paint)]
+    for (const p of paints.filter(p => p.visible && (p.kind === 'linear' || p.kind === 'radial'))) {
+      const alpha = new Set(p.stops.map(s => Number(/\/([^)]*)\)$/.exec(s.color)?.[1] ?? 1)))
+      if (alpha.size > 1) transparentRamp = true
+    }
+    if ((n.blend !== 'normal' && n.blend !== 'pass-through') ||
+        paints.some(p => p.visible && (p.blend !== 'normal' || p.kind === 'mesh'))) dependentBlend = true
     if ([...n.fills, ...n.strokes.map(s => s.paint)].some(p =>
       (p.kind === 'linear' || p.kind === 'radial') && p.colorInterpolation))
       issues.add('Sketch gradient interpolation')
@@ -368,6 +379,9 @@ export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: Exp
       inspect(doc.nodes[entry.id])
     }
   }
+  if (opacityGroup && transparentRamp) issues.add('透明渐变')
+  if (opacityGroup && dependentBlend) issues.add('蒙版混合效果')
+  if (opacityGroup && doc.colorManagement) issues.add('线性光广色域/HDR 合成')
   return [...issues]
 }
 

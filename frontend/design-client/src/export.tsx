@@ -836,7 +836,10 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     let doc: DesignDocument
     ;({ doc, target } = repeatExport(kernelSpatialDocument(authored), target))
     doc = cachedProjectSlice(doc, pageId, target)
-    if (pdfVectorIssues(doc, pageId, target).length) {
+    const issues = pdfVectorIssues(doc, pageId, target)
+    if (issues.includes('线性光广色域/HDR 合成'))
+      throw new Error('矢量 PDF 无法保留广色域或 HDR 的蒙版合成，请选择输出编码并导出 PNG 或位图 PDF')
+    if (issues.length) {
       const bitmap = (await runRasterBatch(pageId, [1], originalTarget, undefined, 'pdf'))[0]
       return { ...bitmap, scale: 1, vector: true, fallback: true }
     }
@@ -853,13 +856,14 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     // are isolated from unselected siblings and ancestor effects exactly like
     // the native selection PNG/SVG export.
     const selected = target.kind === 'selection' ? new Set(target.nodeIds) : undefined
-    const roots = scene(doc, pageId).filter((entry) =>
-      selected
-        ? selected.has(entry.id) && !entry.ancestors.some((id) => selected.has(id))
-        : entry.ancestors.length === 0,
-    )
-    if (selected && !roots.length) throw new Error('请选择当前页面的可见图层')
     const page = doc.pages.find((p) => p.id === pageId)!
+    const roots = selected
+      ? scene(doc, pageId).filter(e => selected.has(e.id) && !e.ancestors.some(id => selected.has(id)))
+      // Hidden ordered masks are still geometric/alpha coverage. Retain
+      // them in order when shifting the whole page to the PDF origin.
+      : page.children.filter(id => doc.nodes[id].visible || orderedSketchMask(doc.nodes[id]))
+        .map(id => ({id, matrix:doc.nodes[id].transform}))
+    if (selected && !roots.length) throw new Error('请选择当前页面的可见图层')
     const shifted: DesignDocument = {
       ...doc,
       pages: [{ ...page, children: roots.map((entry) => entry.id) }],
