@@ -2336,7 +2336,7 @@ impl Engine {
             crate::curve_boolean::resolve(&mut sampled)?;
             crate::repeat::resolve(&mut sampled)?;
             crate::vector_brush::resolve_layers(&mut sampled)?;
-            if self.has_sketch_masks() { crate::sketch_masks::resolve(&mut sampled)?; }
+            if self.has_sketch_masks() { crate::sketch_masks::resolve(&mut sampled, &self.fonts)?; }
             crate::font::expand_rich_text(&mut sampled, &self.fonts)?;
             crate::spatial::resolve_with_fonts(&mut sampled, &self.fonts)?;
             self.doc = Some(sampled.into());
@@ -2356,7 +2356,7 @@ impl Engine {
             });
             crate::repeat::resolve(&mut base)?;
             crate::vector_brush::resolve_layers(&mut base)?;
-            if self.has_sketch_masks() { crate::sketch_masks::resolve(&mut base)?; }
+            if self.has_sketch_masks() { crate::sketch_masks::resolve(&mut base, &self.fonts)?; }
             crate::font::expand_rich_text(&mut base, &self.fonts)?;
             crate::spatial::resolve_with_fonts(&mut base, &self.fonts)?;
             self.doc = Some(base);
@@ -2495,7 +2495,7 @@ impl Engine {
             {
                 if sketch_masks {
                     let before = doc.clone();
-                    if let Err(error) = crate::sketch_masks::resolve(doc) {
+                    if let Err(error) = crate::sketch_masks::resolve(doc, &self.fonts) {
                         *doc = before;
                         return Err(error);
                     }
@@ -2528,7 +2528,7 @@ impl Engine {
                                 .any(|r| r.color.is_some() || r.underline || r.strikethrough)
                         })
                         .then(|| doc.clone());
-                    if sketch_masks { crate::sketch_masks::resolve(doc)?; }
+                    if sketch_masks { crate::sketch_masks::resolve(doc, &self.fonts)?; }
                     if scope.is_some()
                         && !sketch_masks
                         && let (Some(old_pre_rich), Some((old_resolved, _, _, _, _))) =

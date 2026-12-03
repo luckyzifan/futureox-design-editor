@@ -225,7 +225,7 @@ fn siblings(
     Ok(out)
 }
 
-pub(crate) fn resolve(d: &mut Document) -> Result<(), String> {
+pub(crate) fn resolve(d: &mut Document, fonts: &crate::font::Fonts) -> Result<(), String> {
     // Reuse the compositor's ordinary alpha masks for the complete layer,
     // including its interior strokes and clipped children. Only the private
     // render graph gains IDs. The user's layer remains the selection root.
@@ -238,11 +238,9 @@ pub(crate) fn resolve(d: &mut Document) -> Result<(), String> {
         let fade = content.sketch_fade.take().unwrap();
         let mask_id = crate::repeat::derived_id(&format!("sketch-fade-mask/{id}"));
         let mut mask = crate::facet::sample_node(&mask_id, "rectangle");
-        mask.width = content.width;
-        mask.height = content.height;
         mask.mask = true;
         mask.mask_type = Some("alpha".into());
-        mask.fills.push(fade.paint(&content));
+        fade.apply_to_mask(d, &content, &mut mask, fonts)?;
         let mut group = crate::facet::sample_node(&id, "group");
         group.name = content.name.clone();
         group.locked = content.locked;
@@ -250,6 +248,11 @@ pub(crate) fn resolve(d: &mut Document) -> Result<(), String> {
         group.height = content.height;
         group.visible = content.visible;
         group.opacity = content.opacity;
+        // A backdrop effect must read the actual preceding siblings. The
+        // passthrough mask interpolates the result with the original target.
+        if content.backdrop_effect().is_some() || content.blend != "normal" {
+            group.blend = "pass-through".into();
+        }
         group.transform = content.transform;
         content.transform = Default::default();
         content.opacity = 1.;

@@ -427,6 +427,11 @@ impl Projection<'_> {
             self.warnings.insert(crate::interop::FADE_WARNING.into());
         }
         n.opacity = number(&style["contextSettings"], "opacity", 1.)?;
+        let context = &style["contextSettings"];
+        n.sketch_fade = crate::sketch_fade::Fade::read(context);
+        if yes(context, "isProgressive", false) && n.sketch_fade.is_none() {
+            self.warnings.insert(crate::interop::FADE_WARNING.into());
+        }
         n.blend = blend(&style["contextSettings"])?;
         for (i, p) in array(style, "fills")
             .iter()

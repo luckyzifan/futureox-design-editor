@@ -7,12 +7,12 @@ import { usePropertyText } from './property-interface-messages'
 
 type Update = (edit: (node: DesignNode, doc: DesignDocument) => void, label?: string) => void
 
-/** Inspector availability mirrors the bounded Rust mask projection. */
+/** Component sources own the effect. Instances render their inherited
+ * Fade after resolution but do not expose editable stops in Sketch. */
 export function canUseSketchFade(n: DesignNode) {
-  return !n.mask && !n.booleanOperation && !n.component && !n.instance && !n.spatial &&
-    !n.repeat && !n.vectorBrush && n.blend === 'normal' && !n.effects.some(e => e.visible) &&
-    !n.strokes.some(s => s.visible && s.paint.visible && s.align !== 'inside') &&
-    (n.kind === 'frame' && n.clip || !n.children.length && ['rectangle', 'ellipse', 'polygon', 'star'].includes(n.kind))
+  return !n.mask && !n.instance && !n.instanceOrigin && !n.spatial && !n.repeat && !n.vectorBrush &&
+    n.width > 0 && n.height > 0 &&
+    ['rectangle', 'ellipse', 'polygon', 'star', 'text', 'vector', 'group', 'frame', 'line'].includes(n.kind)
 }
 
 export const defaultSketchFade = (): SketchFade => ({

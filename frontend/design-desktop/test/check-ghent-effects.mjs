@@ -33,10 +33,19 @@ const frame = (i, name, x, layers) => ({
   groupBehavior: 1, clippingBehavior: 1, style: style(), exportOptions: options('svg', true),
 })
 const pagePath = `pages/${id(2)}.json`
+const fade = () => ({ _class: 'graphicsContextSettings', opacity: 1, blendMode: 0, isProgressive: true,
+  gradient: { _class: 'gradient', gradientType: 0, from: '{0, 0.5}', to: '{1, 0.5}', elipseLength: 0,
+    stops: [0, 1].map(i => ({ _class: 'gradientStop', position: i, color: rgb(1, 1, 1, 1-i) })),
+  },
+})
 function fixture() {
+  const layer = rectangle(8, box(8, 8, 48, 36))
+  layer.style.contextSettings = fade()
+  layer.style.shadows = [{ _class: 'shadow', isEnabled: true, offsetX: -6, offsetY: 8, blurRadius: 0, spread: 0, color: rgb(0, 0, 0) }]
   const layers = [
     frame(3, 'Trim', 0, [rectangle(4, box(7, 11, 48, 36))]),
     frame(5, 'Empty', 72, []),
+    { ...frame(7, 'Fade', 200, [layer]), exportOptions: options('png') },
     { ...rectangle(6, box(144, 0, 32, 32)), name: 'Legacy', exportOptions: options('eps') },
   ]
   const contents = {
@@ -65,6 +74,8 @@ async function checkNative(file, dir) {
   run('export', 'layers', file, output)
   viewport(await readFile(path.join(dir, 'Trim.svg'), 'utf8'), '48 36')
   viewport(await readFile(path.join(dir, 'Empty.svg'), 'utf8'), '0 0')
+  const faded = await readFile(path.join(dir, 'Fade.png'))
+  assert.deepEqual([faded.readUInt32BE(16), faded.readUInt32BE(20)], [64, 64])
   assert.ok(!(await readdir(dir)).includes('Legacy.eps'))
   assert.equal((await readFile(path.join(dir, 'Legacy.png'))).subarray(0, 8).toString('hex'), '89504e470d0a1a0a')
   run('export', 'layers', file, '--items=' + id(3), '--formats=svg', '--trimmed=YES', '--scales=2', output)
@@ -111,11 +122,37 @@ async function checkElectron(file, scratch) {
   const format = panel.getByLabel('导出格式 1', { exact: true })
   const trim = panel.getByLabel('修剪透明像素')
   const outputs = []
+  async function download(name) {
+    const destination = path.join(scratch.root, String(outputs.length) + '-' + name)
+    await app.evaluate(({ BrowserWindow }, args) => {
+      const contents = BrowserWindow.getAllWindows()[0].webContents
+      globalThis.ghentDownload = new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(Error('Export download timed out')), 20000)
+        contents.session.once('will-download', (event, item, owner) => {
+          if (owner !== contents || item.getFilename() !== args.name) {
+            event.preventDefault()
+            clearTimeout(timer)
+            reject(Error('Unexpected download'))
+            return
+          }
+          item.setSavePath(args.destination)
+          item.once('done', (_, state) => {
+            clearTimeout(timer)
+            if (state === 'completed') resolve()
+            else reject(Error('Download ' + state))
+          })
+        })
+      })
+      void globalThis.ghentDownload.catch(() => {})
+    }, { name, destination })
+    await panel.getByRole('link', { name, exact: true }).click()
+    await app.evaluate(async () => { await globalThis.ghentDownload; delete globalThis.ghentDownload })
+    return readFile(destination)
+  }
   async function svg(name, expected) {
     await generate.click()
     await expect(panel.getByRole('status')).toHaveText('已生成 1 个文件')
-    const link = panel.getByRole('link', { name, exact: true })
-    const source = await link.evaluate(link => fetch(link.href).then(response => response.text()))
+    const source = (await download(name)).toString('utf8')
     viewport(source, expected)
     outputs.push({ name, expected, sha256: digest(source) })
     return source
@@ -140,6 +177,20 @@ async function checkElectron(file, scratch) {
   await generate.click()
   await expect(panel.getByRole('status')).toContainText('EPS')
   await expect(panel.getByRole('link')).toHaveCount(0)
+  await row(7).click()
+  await generate.click()
+  await expect(panel.getByRole('status')).toHaveText('已生成 1 个文件')
+  const observed = await panel.getByAltText('图层导出预览 1').evaluate(async img => {
+    await img.decode()
+    const ctx = new OffscreenCanvas(img.naturalWidth, img.naturalHeight).getContext('2d')
+    ctx.drawImage(img, 0, 0)
+    return [[4, 18], [32, 20], [32, 49]].map(([x, y]) => Array.from(ctx.getImageData(x, y, 1, 1).data))
+  })
+  assert.deepEqual(observed[0], [0, 0, 0, 255])
+  assert.equal(observed[1][0], 255)
+  assert.equal(observed[2][0], 0)
+  for (const pixel of observed.slice(1)) assert.ok(Math.abs(pixel[3] - 125) <= 5)
+  outputs.push({ name: 'Fade.png', observed })
   assert.deepEqual(errors, [])
   return { manifest: digest(manifest), outputs }
 }

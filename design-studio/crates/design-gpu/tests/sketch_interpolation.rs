@@ -78,3 +78,55 @@ async fn progressive_alpha_masks_match_cpu_for_shapes_and_clipped_frames() {
         }
     }
 }
+
+#[tokio::test]
+#[cfg_attr(not(feature = "hardware-tests"), ignore = "requires a GPU host")]
+async fn fade_preserves_shadow_and_backdrop_dependencies() {
+    let mut gpu = NativeGpu::new(Backends::PRIMARY).await.unwrap();
+    let mut engine = Engine::new();
+    let doc = json!({"schemaVersion":38,"id":"doc","name":"Fade on blur",
+    "pages":[{"id":"p","name":"P","background":"#ffffff","children":["left","right","r"]}],
+    "nodes":{
+        "left":{"id":"left","kind":"rectangle","width":32,"height":64,"fills":[{"kind":"solid","color":"#ff0000"}]},
+        "right":{"id":"right","kind":"rectangle","width":32,"height":64,"transform":[1,0,0,1,32,0],
+            "fills":[{"kind":"solid","color":"#0000ff"}]},
+        "r":{"id":"r","kind":"rectangle","width":48,"height":36,"transform":[1,0,0,1,8,8],
+            "sketchFade":{"enabled":true,"radial":false,"from":[0,0.5],"to":[1,0.5],"ellipse":0,
+                "stops":[{"position":0,"alpha":1},{"position":1,"alpha":0}]}}
+    }});
+    let options: RenderOptions =
+        serde_json::from_value(json!({"pageId":"p","width":64,"height":64,
+        "view":{"x":0,"y":0,"zoom":1},"rasterProfile":"analytic","transparent":true}))
+        .unwrap();
+    for backdrop in [false, true] {
+        let mut subject = doc.clone();
+        if backdrop {
+            subject["nodes"]["r"]["effects"] =
+                json!([{"kind":"background-blur","sketchBackdrop":true,"radius":4,"color":"#000000"}]);
+        } else {
+            subject["nodes"]["r"]["fills"] = json!([{"kind":"solid","color":"#ffffff"}]);
+            subject["nodes"]["r"]["effects"] =
+                json!([{"kind":"shadow","radius":0,"x":-6,"y":8,"opacity":1,"color":"#000000"}]);
+        }
+        engine.load_document(&subject.to_string()).unwrap();
+        let scene = engine.compile_gpu(&options).unwrap();
+        let cpu = engine.render(&options).unwrap();
+        let actual = gpu.render(&scene).unwrap().rgba;
+        let max = cpu
+            .iter()
+            .zip(&actual)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap();
+        eprintln!("Fade backdrop={backdrop} CPU vs GPU maxChannel={max}");
+        assert!(max <= 1);
+        if backdrop {
+            assert!(
+                (8..110).contains(&actual[(24 * 64 + 32) * 4]),
+                "red spreads onto blue under the fade"
+            );
+        } else {
+            assert!(actual[(24 * 64 + 4) * 4] < 8, "outer shadow is not clipped");
+        }
+    }
+}

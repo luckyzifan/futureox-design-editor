@@ -6,10 +6,10 @@ import {allParents} from './geometry'
 
 export const PROPERTY_PREFIX='FUTUREOX-DESGIN-PROPERTIES-V1\n'
 export type PropertyKind='all'|'fills'|'strokes'|'effects'
-const appearance=['opacity','blend','fills','strokes','strokeWeights','effects','radii','cornerStyle','autoCorners','smoothing','cornerRadius'] as const
+const appearance=['opacity','blend','fills','strokes','strokeWeights','effects','sketchFade','radii','cornerStyle','autoCorners','smoothing','cornerRadius'] as const
 const cornerFields = new Set(['radii', 'cornerStyle', 'autoCorners', 'smoothing', 'cornerRadius'])
 const typography=['fontSize','textStyle'] as const
-function fields(kind:PropertyKind,text:boolean):string[]{return kind==='all'?[...appearance,...(text?typography:[])]:kind==='strokes'?['strokes','strokeWeights']:[kind]}
+function fields(kind:PropertyKind,text:boolean):string[]{return kind==='all'?[...appearance,...(text?typography:[])]:kind==='strokes'?['strokes','strokeWeights']:kind==='effects'?['effects','sketchFade']:[kind]}
 function keepReferences(n:DesignNode,allowed:string[]){
   n.bindings=Object.fromEntries(Object.entries(n.bindings||{}).filter(([key])=>allowed.includes(key.split('.')[0])))
   n.styleRefs=Object.fromEntries(Object.entries(n.styleRefs||{}).filter(([key])=>allowed.includes(key)))
@@ -71,7 +71,7 @@ export function pasteProperties(target:DesignDocument,ids:string[],packet:Return
     }
     if (target.schemaVersion < 34 && (keys.includes('fills') && n.fills.some(paint => paint.video) ||
         keys.includes('strokes') && n.strokes.some(stroke => stroke.paint.video))) target.schemaVersion = 34
-    if (target.schemaVersion < 38 && (n.autoCorners || n.cornerStyle !== undefined || n.strokeWeights !== undefined || n.strokes.some(s => s.sideWeights !== undefined) || Object.keys(n.bindings || {}).some(k => k.startsWith('strokeWeights.')))) target.schemaVersion = 38
+    if (target.schemaVersion < 38 && (n.sketchFade !== undefined || n.autoCorners || n.cornerStyle !== undefined || n.strokeWeights !== undefined || n.strokes.some(s => s.sideWeights !== undefined) || Object.keys(n.bindings || {}).some(k => k.startsWith('strokeWeights.')))) target.schemaVersion = 38
     if(source.variableModes)n.variableModes={...n.variableModes,...cloneValue(source.variableModes)}
   }
 }

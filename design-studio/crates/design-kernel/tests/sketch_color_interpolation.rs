@@ -281,3 +281,166 @@ fn fade_selection_renders_after_opacity_edit_and_toggle_without_changing_authore
         .document;
     assert_eq!(render(&reopened, 1).get_pixel(32, 32)[3], 255);
 }
+
+fn fade_shapes(symbol: bool) -> Vec<u8> {
+    let files = interop::read_zip_public(&fade_panel()).unwrap();
+    let page: Value = serde_json::from_slice(&files[&format!("pages/{}.json", id(2))]).unwrap();
+    let mut layers: Vec<_> = (0..3)
+        .map(|i| {
+            let mut n = page["layers"][0].clone();
+            n["frame"]["height"] = json!(36);
+            n["name"] = json!(format!("Subject{i}"));
+            n["do_objectID"] = json!(id(10 + i));
+            n["frame"]["x"] = json!(8 + i * 64);
+            n
+        })
+        .collect();
+    if symbol {
+        let mut child = layers[0].clone();
+        child["do_objectID"] = json!(id(14));
+        child["frame"]["x"] = json!(-4);
+        child["frame"]["y"] = json!(0);
+        child["frame"]["width"] = json!(56);
+        child["style"]
+            .as_object_mut()
+            .unwrap()
+            .remove("contextSettings");
+        layers[0]["_class"] = json!("symbolMaster");
+        layers[0]["name"] = json!("Main");
+        layers[0]["symbolID"] = json!(id(50));
+        layers[0]["groupBehavior"] = json!(1);
+        layers[0]["clippingBehavior"] = json!(2);
+        layers[0]["style"]["fills"] = json!([]);
+        layers[0]["layers"] = json!([child]);
+        layers[0].as_object_mut().unwrap().remove("points");
+        layers[1] = json!({"_class":"symbolInstance","name":"Instance","symbolID":id(50),"do_objectID":id(11),
+            "frame":layers[1]["frame"], "scale":1, "overrideValues":[]});
+        layers[2]["style"]["contextSettings"]["gradient"]["from"] = json!("{0, 0}");
+        layers[2]["style"]["contextSettings"]["gradient"]["to"] = json!("{1, 1}");
+    } else {
+        layers[0]["style"]["shadows"] = json!([{"_class":"shadow","isEnabled":true,"offsetY":8,"offsetX":-6,
+            "blurRadius":0,"spread":0,"color":{"_class":"color","red":0,"green":0,"blue":0,"alpha":1}}]);
+        layers[1]["style"]["borders"] = json!([{"_class":"border","isEnabled":true,
+            "thickness":6,"position":2,"fillType":0,"color":{"_class":"color","red":0,"green":0,"blue":1,"alpha":1}}]);
+        layers[2]["style"]["blurs"] =
+            json!([{"_class":"blur","isEnabled":true,"type":0,"radius":3}]);
+    }
+    archive(layers)
+}
+
+#[test]
+fn fade_includes_an_outside_stroke_shadow_blur_and_inherited_component_children() {
+    for symbol in [true, false] {
+        let report = interop::import_sketch_report(&fade_shapes(symbol)).unwrap();
+        assert!(!report.warnings.iter().any(|w| w.contains("Sketch Fade")));
+        let doc = report.document;
+        let im = render(&doc, 1);
+        let pixel = |x, y| im.get_pixel(x, y).0;
+        if symbol {
+            assert_eq!(pixel(5, 16), [255, 0, 0, 255], "overflowing master child");
+            assert_eq!(pixel(69, 16), pixel(5, 16), "overflowing instance child");
+            assert_eq!(pixel(96, 24), pixel(32, 24), "inherited ramp");
+            assert!(pixel(137, 24)[3].abs_diff(208) <= 2, "non-square diagonal");
+        } else {
+            assert_eq!(pixel(4, 18), [0, 0, 0, 255], "outer shadow");
+            assert!(pixel(32, 49)[3].abs_diff(125) <= 2, "shadow under ramp");
+            assert_eq!(pixel(68, 20), [0, 0, 255, 255], "outside stroke");
+            assert!(pixel(96, 47)[3].abs_diff(125) <= 2, "stroke under ramp");
+            assert!(pixel(135, 20)[3] > 0, "blur outside source box");
+        }
+        assert!(pixel(32, 24)[3].abs_diff(125) <= 2);
+        let restored = interop::import_sketch_report(&interop::export_sketch(&doc).unwrap())
+            .unwrap()
+            .document;
+        assert_eq!(render(&restored, 1), im);
+    }
+}
+
+#[test]
+#[ignore = "Requires SKETCHTOOL 2026.4.1 and scripts/run-test.mjs"]
+fn ghent_native_complex_fade_pixels() {
+    for symbol in [false, true] {
+        let source = fade_shapes(symbol);
+        let doc = interop::import_sketch_report(&source).unwrap().document;
+        let saved = interop::export_sketch(&doc).unwrap();
+        for scale in [1, 2] {
+            let reference = native(&format!("effects-{symbol}"), &source, scale);
+            let rewritten = native(&format!("rewritten-{symbol}"), &saved, scale);
+            assert_eq!(
+                reference
+                    .as_raw()
+                    .iter()
+                    .zip(rewritten.as_raw())
+                    .position(|(a, b)| a != b),
+                None
+            );
+            let cpu = render(&doc, scale);
+            for i in 0..3 {
+                let mut maximum = 0;
+                for y in 0..64 * scale {
+                    for x in 64 * i * scale..64 * (i + 1) * scale {
+                        let a = reference.get_pixel(x, y).0;
+                        let b = cpu.get_pixel(x, y).0;
+                        maximum = maximum.max(a[3].abs_diff(b[3]));
+                    }
+                }
+                eprintln!(
+                    "Fade symbol={symbol} panel={i} {scale}x max alpha difference: {maximum}"
+                );
+                assert!(maximum <= 5, "Native fade mismatch");
+            }
+        }
+    }
+}
+
+#[test]
+fn faded_rich_text_matches_its_own_glyph_alpha_with_no_opaque_backplate() {
+    let mut engine = Engine::new();
+    engine
+        .load_font(include_bytes!("fixtures/sketch-fonts/font-0.ttf"))
+        .unwrap();
+    let mut doc = interop::import_sketch_report(&fade_panel())
+        .unwrap()
+        .document;
+    let n = doc.nodes.get_mut(&id(10)).unwrap();
+    n.kind = "text".into();
+    n.text = "ABC".into();
+    n.font_size = 34.;
+    n.text_runs = serde_json::from_value(json!([{"start":0,"end":1,"color":"#0000ff"}])).unwrap();
+    let mut paint = |doc: &Document| {
+        engine
+            .load_document(&serde_json::to_string(doc).unwrap())
+            .unwrap();
+        let png = engine
+            .render_region_png(
+                &serde_json::from_value(json!({
+                    "pageId":id(2),"nodeIds":[id(10)],"scale":1,
+                    "bounds":{"x":8,"y":8,"width":48,"height":48}
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        image::load_from_memory(&png).unwrap().into_rgba8()
+    };
+    let faded = paint(&doc);
+    doc.nodes
+        .get_mut(&id(10))
+        .unwrap()
+        .sketch_fade
+        .as_mut()
+        .unwrap()
+        .enabled = false;
+    let plain = paint(&doc);
+    let mut ink = 0;
+    for (x, y, p) in plain.enumerate_pixels() {
+        if p[3] != 0 {
+            ink += 1;
+        }
+        let expected = (f64::from(p[3]) * (1. - (f64::from(x) + 0.5) / 48.)).round() as u8;
+        assert!(
+            expected.abs_diff(faded.get_pixel(x, y)[3]) <= 1,
+            "alpha mismatch at {x},{y}"
+        );
+    }
+    assert!(ink > 40, "test must include glyph outlines");
+}
