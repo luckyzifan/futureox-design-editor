@@ -280,3 +280,45 @@ fn nested_sections_share_the_parent_catalog_and_uniqueness_check() {
         .insert("State".into(), "Off".into());
     assert!(doc.validate().unwrap_err().contains("unique"));
 }
+
+// Sketch 2026.4.1 stores external variants outside both page.layers and
+// foreignSymbols. The original set is an update baseline, not a second
+// definition that may participate in identity resolution.
+#[test]
+fn foreign_variant_sets_are_resolved_once_and_preserve_the_native_library_record() {
+    let mut outer=section();
+    let set=outer["layers"].as_array_mut().unwrap().remove(0);
+    let mut foreign=json!({"_class":"MSImmutableForeignVariantSet",
+        "do_objectID":"15799DFC-26B1-446F-A114-7CD34D602E15",
+        "libraryID":"5B5A5B40-BCA3-41EC-9458-EFECC8C1724B","sourceLibraryName":"Controls",
+        "originalVariantSet":set,"variantSet":set,"remoteToLocalIDMap":{},"custom":42});
+    let package=|entry:&Value| {
+        let mut files=read_zip_public(&archive(&outer)).unwrap();
+        let mut doc:Value=serde_json::from_slice(&files["document.json"]).unwrap();
+        doc["foreignVariantSets"]=json!([entry]);
+        files.insert("document.json".into(),serde_json::to_vec(&doc).unwrap());
+        let mut zip=zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for (name,bytes) in files {
+            zip.start_file(name,zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(&bytes).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    };
+    let imported=import_sketch_report(&package(&foreign)).unwrap().document;
+    assert!(imported.nodes["buttons"].component_set);
+    assert_eq!(imported.nodes["use"].instance.as_ref().unwrap().component_id,"b");
+    let bytes=export_sketch(&imported).unwrap();
+    let files=read_zip_public(&bytes).unwrap();
+    let doc:Value=serde_json::from_slice(&files["document.json"]).unwrap();
+    let item=&doc["foreignVariantSets"][0];
+    assert_eq!(item["libraryID"],foreign["libraryID"]);
+    assert_eq!(item["custom"],42);
+    assert_eq!(item["originalVariantSet"],set);
+    assert_eq!(item["variantSet"]["groupBehavior"],3);
+    assert_eq!(item["variantSet"]["layers"][1]["variantSpecs"][STATE],ON);
+    assert!(doc["foreignSymbols"].is_null() || doc["foreignSymbols"].as_array().unwrap().is_empty());
+    let again=import_sketch_report(&bytes).unwrap().document;
+    assert_eq!(again.nodes["use"].instance.as_ref().unwrap().component_id,"b");
+    foreign.as_object_mut().unwrap().remove("variantSet");
+    assert!(import_sketch_report(&package(&foreign)).is_err(),"original-only snapshots must not supply instances");
+}

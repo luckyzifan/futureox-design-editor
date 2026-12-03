@@ -16,6 +16,7 @@ use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 mod boolean_worksets;
+mod foreign_sets;
 mod sections;
 #[cfg(not(target_arch="wasm32"))]
 pub use sections::sketch_variant_source_changes;
@@ -4533,13 +4534,20 @@ fn foreign_symbol_import(
     importer: &mut Importer,
     document: &Value,
     sketch_containers: &mut BTreeMap<String, Value>,
+    sets: bool,
 ) {
-    let Some(entries) = document.get("foreignSymbols").and_then(Value::as_array) else {
+    let (container,embedded,binding,missing) = if sets {
+        ("foreignVariantSets","variantSet",foreign_sets::RAW,foreign_sets::UNRESOLVED)
+    } else {
+        ("foreignSymbols","symbolMaster","sketchForeignSymbolRaw","foreignSymbolsUnresolved")
+    };
+    let Some(entries) = document.get(container).and_then(Value::as_array) else {
         return;
     };
     let mut unresolved = Vec::new();
     for entry in entries {
-        let Some(master) = entry.get("symbolMaster").filter(|m| m.is_object()) else {
+        let Some(master) = entry.get(embedded).filter(|m|
+            m.is_object() && (!sets || m["_class"]=="group" && m["groupBehavior"]==3)) else {
             unresolved.push(entry.clone());
             continue;
         };
@@ -4575,7 +4583,7 @@ fn foreign_symbol_import(
             node.bindings
                 .insert("sketchForeignLibraryID".into(), library_id.into());
             if let Ok(raw) = serde_json::to_string(&source) {
-                node.bindings.insert("sketchForeignSymbolRaw".into(), raw);
+                node.bindings.insert(binding.into(), raw);
             }
             // The library link itself is static: updates published to the
             // source library never flow into the local copy.
@@ -4586,7 +4594,7 @@ fn foreign_symbol_import(
         }
     }
     if !unresolved.is_empty() {
-        sketch_containers.insert("foreignSymbolsUnresolved".into(), Value::Array(unresolved));
+        sketch_containers.insert(missing.into(), Value::Array(unresolved));
     }
 }
 
@@ -4643,6 +4651,10 @@ pub fn import_sketch(bytes: &[u8]) -> Result<Document> {
 }
 
 fn import_sketch_files(files: &BTreeMap<String, Vec<u8>>) -> Result<Document> {
+    import_sketch_file_roles(files,false)
+}
+
+fn import_sketch_file_roles(files: &BTreeMap<String, Vec<u8>>, library:bool) -> Result<Document> {
     let meta = json_part(files, "meta.json")?;
     let document = json_part(files, "document.json")?;
     let mut page_index: BTreeMap<String, Value> = BTreeMap::new();
@@ -4657,7 +4669,9 @@ fn import_sketch_files(files: &BTreeMap<String, Vec<u8>>) -> Result<Document> {
         }
     }
 
-    import_sketch_parts(files, &meta, &document, &page_index,None,&Default::default())
+    let mut doc=import_sketch_parts(files, &meta, &document, &page_index,None,&Default::default())?;
+    if library {foreign_sets::remember_library_sources(&mut doc,&page_index)?;}
+    Ok(doc)
 }
 
 // Both archive and native-source imports execute the same semantic codec.
@@ -5088,7 +5102,8 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
     }
     // P1-13: foreign symbols — the embedded symbolMaster copy becomes a
     // local master node (instances reference its symbolID as usual).
-    foreign_symbol_import(&mut importer, &document, &mut sketch_containers);
+    foreign_symbol_import(&mut importer, &document, &mut sketch_containers,false);
+    foreign_symbol_import(&mut importer, &document, &mut sketch_containers,true);
     if !importer.ruler_data.is_empty() {
         sketch_containers.insert("rulerData".into(), Value::Object(importer.ruler_data));
     }
@@ -6116,7 +6131,7 @@ fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String>> {
     // Declared dependencies and partial library reads must still block.
     let standalone = library_context.is_empty()
         && document.design_system.as_ref().is_none_or(|system|
-            ["perDocumentLibraries", "libraries", "foreignSymbolsUnresolved", "sketchCheckedLibraries"]
+            ["perDocumentLibraries", "libraries", "foreignSymbolsUnresolved", foreign_sets::UNRESOLVED, "sketchCheckedLibraries"]
                 .iter().all(|key| system.sketch_containers.get(*key)
                     .is_none_or(|v|v.as_array().is_some_and(Vec::is_empty))))
         && !document.nodes.values().any(|node| node.bindings.contains_key("sketchForeignLibraryID"));
@@ -6344,6 +6359,11 @@ pub fn import_sketch_report(bytes: &[u8]) -> Result<SketchImportReport> {
     finish_sketch_report(import_sketch(bytes)?)
 }
 
+pub fn import_sketch_library_report(bytes: &[u8]) -> Result<SketchImportReport> {
+    let files=crate::sketch::archive::read(bytes).map_err(|e|Error::Unsupported(e.to_string()))?;
+    finish_sketch_report(import_sketch_file_roles(&files,true)?)
+}
+
 /// Admit `bytes` together with local `.sketch` libraries. Symbols and shared
 /// styles are copied only when their IDs match; nothing is invented by name.
 /// Libraries that still lack a referenced ID leave admission blocked.
@@ -6456,6 +6476,11 @@ fn attach_sketch_libraries_with(files: &mut BTreeMap<String, Vec<u8>>, libraries
                 }
             }
         }
+        if let Some(entries)=lib_doc["foreignVariantSets"].as_array(){
+            for entry in entries{
+                index_library_masters(entry["variantSet"].get("layers"),&document_id,&name,&mut masters)?;
+            }
+        }
         index_library_styles(&lib_doc, &document_id, &name, &mut styles)?;
     }
     document["sketchCheckedLibraries"] = Value::Array(checked);
@@ -6523,6 +6548,11 @@ fn attach_sketch_libraries_with(files: &mut BTreeMap<String, Vec<u8>>, libraries
 }
 
 fn collect_archive_symbols(document: &Value, pages: &[Value], defined: &mut BTreeSet<String>, needed: &mut BTreeSet<String>, styles: &mut BTreeSet<String>, referenced: &mut BTreeSet<String>) {
+    if let Some(entries)=document["foreignVariantSets"].as_array(){
+        for entry in entries{
+            if let Some(set)=entry.get("variantSet"){collect_one_layer(set,defined,needed,referenced);}
+        }
+    }
     for page in pages {
         if let Some(layers) = page.get("layers").and_then(Value::as_array) {
             for layer in layers {
@@ -7052,7 +7082,7 @@ fn finish_sketch_report(mut document: Document) -> Result<SketchImportReport> {
     if document.design_system.as_ref().is_some_and(|system| {
         system
             .sketch_containers
-            .contains_key("foreignSymbolsUnresolved")
+            .contains_key("foreignSymbolsUnresolved") || system.sketch_containers.contains_key(foreign_sets::UNRESOLVED)
     }) {
         warnings.insert(
             "Sketch: external symbols without an embedded master remain source data.".into(),
@@ -10667,12 +10697,17 @@ pub(crate) fn restore_legacy_sketch_line_box(node: &mut Node, metadata: Option<&
         style.line_box_baseline = "sketch-font-leading".into();
     }
 }
-fn foreign_symbol_export(doc: &Document, images: &mut ExportedImages) -> Result<Vec<Value>> {
+fn foreign_symbol_export(doc: &Document, images: &mut ExportedImages, covered:&BTreeSet<String>) -> Result<Vec<Value>> {
     let mut out = Vec::new();
+    let roots:BTreeSet<_>=doc.pages.iter().flat_map(|p|&p.children).collect();
     for (id, node) in &doc.nodes {
+        if covered.contains(id){continue;}
         let Some(library_id) = sketch_binding(doc,node,"sketchForeignLibraryID") else {
             continue;
         };
+        if !roots.contains(id) {
+            return Err(Error::Unsupported("Refresh the local Sketch library to restore the complete external variant set before export".into()));
+        }
         let mut entry = sketch_binding(doc,node,"sketchForeignSymbolRaw")
             .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
             .and_then(|v| v.as_object().cloned())
@@ -11635,6 +11670,7 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
                 "sharedStyleFidelity"
                     | "sharedStyleIds"
                     | "foreignSymbolsUnresolved"
+                    | "foreignVariantSetsUnresolved"
                     | "nonEmbeddedFontReferences"
                     | "nodeMetadata"
                     | "textSourceLayouts"
@@ -11657,7 +11693,9 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
     }
     sync_foreign_paint_styles(&mut document, doc, &mut images)?;
     crate::interop_resources::export_fonts(doc, &mut document)?;
-    let mut foreign_symbols = foreign_symbol_export(doc, &mut images)?;
+    let (foreign_variants,covered)=foreign_sets::export(doc,&mut images)?;
+    if !foreign_variants.is_empty(){document["foreignVariantSets"]=Value::Array(foreign_variants);}
+    let mut foreign_symbols = foreign_symbol_export(doc, &mut images,&covered)?;
     if let Some(system) = &doc.design_system
         && let Some(unresolved) = system
             .sketch_containers

@@ -2813,6 +2813,13 @@ mod wasm {
         serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 
+    #[wasm_bindgen]
+    pub fn import_sketch_library_json(bytes: &[u8]) -> Result<String, JsValue> {
+        let report = interop::import_sketch_library_report(bytes)
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        serde_json::to_string(&report).map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
     /// Attach local .sketch libraries by symbol/style ID, then admit. Each
     /// library is a Uint8Array. Missing IDs stay blocked; names are not guessed.
     #[wasm_bindgen]
