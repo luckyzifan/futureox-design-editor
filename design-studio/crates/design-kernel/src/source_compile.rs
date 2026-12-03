@@ -170,7 +170,6 @@ struct Plan {
     catalog: Arc<Catalog>,
     margin: Option<Arc<MarginIndex>>,
     properties: PageProperties,
-    backdrop: bool,
     stage: String,
     page: String,
     children: Arc<Vec<String>>,
@@ -364,7 +363,6 @@ impl Runtime {
                         catalog,
                         margin: Some(Arc::new(margin)),
                         properties,
-                        backdrop: crate::fidelity::has_backdrop(doc, &query.options),
                         stage: stage.into(),
                         page: page.into(),
                         children: Arc::new(doc.nodes[stage].children.clone()),
@@ -474,7 +472,6 @@ impl Runtime {
         let base_units = demand.unit_key();
         let catalog = plan.catalog.clone();
         let properties = plan.properties;
-        let backdrop = plan.backdrop;
         let stage_id = plan.stage.clone();
         let stage_children = plan.children.clone();
         let mut expansions = 0;
@@ -532,7 +529,6 @@ impl Runtime {
                 camera: (view.x, view.y, view.zoom),
                 properties,
                 padding,
-                backdrop,
                 stage: stage_id.clone(),
                 stage_children: stage_children.clone(),
                 reserved_bytes: margin.bytes(),

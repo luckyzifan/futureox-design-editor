@@ -3,7 +3,13 @@ import { produceDocumentDraft, producePoseDocument as produceBoundedPose } from 
 import { freezeOwnedDocument, immutableDocument } from './immutable-document'
 
 type PoseSource = { before:WeakRef<DesignDocument>; transforms:Readonly<Record<string,Matrix>> }
-const sources = new WeakMap<DesignDocument, PoseSource>()
+type CommittedPose = { before: WeakRef<DesignDocument>; ids: string[] }
+const sources = new WeakMap<DesignDocument, PoseSource | CommittedPose>()
+
+function activePose(document: DesignDocument) {
+  const source = sources.get(document)
+  return source && 'transforms' in source ? source : undefined
+}
 
 function copyTransform(patch: Partial<DesignNode>): Matrix | undefined {
   const descriptor = Object.getOwnPropertyDescriptor(patch, 'transform')
@@ -33,7 +39,7 @@ export function producePoseDocument(before: DesignDocument, patches: Readonly<Re
     transforms[id]=transform
   }
   if (ids.every(id=>transforms[id].every((v,i)=>Object.is(v,before.nodes[id].transform[i])))) return before
-  const previous = sources.get(before), root = previous?.before.deref()
+  const previous = activePose(before), root = previous?.before.deref()
   const combined = root ? {...previous!.transforms,...transforms} : transforms
   if (Object.keys(combined).length>4096) return
   const base = root ?? before
@@ -50,7 +56,25 @@ export function producePoseDocument(before: DesignDocument, patches: Readonly<Re
 
 /** History must still admit these operations in the native graph. */
 export function poseDocumentSource(before: DesignDocument, after: DesignDocument) {
-  const receipt=sources.get(after)
+  const receipt=activePose(after)
   if (receipt?.before.deref()===before && immutableDocument(before) && immutableDocument(after)) return receipt.transforms
 }
-export function retirePoseDocument(document: DesignDocument) { sources.delete(document) }
+/** Release can commit before React reads the last pose. Keep just its
+ * bounded ID list for scene derivation. A new gesture starts at the
+ * committed root, and history cannot consume this record as an edit. */
+export function retirePoseDocument(document: DesignDocument) {
+  const source = activePose(document)
+  if (!source) return
+  const ids = Object.keys(source.transforms)
+  if (ids.length <= 256) sources.set(document, { before: source.before, ids })
+  else sources.delete(document)
+}
+
+export function scenePoseSource(document: DesignDocument) {
+  const source = sources.get(document)
+  const before = source?.before.deref()
+  if (!source || !before || !immutableDocument(before) || !immutableDocument(document)) return
+  const transforms = 'transforms' in source ? source.transforms
+    : Object.fromEntries(source.ids.map(id => [id, document.nodes[id].transform]))
+  return { document: before, transforms }
+}

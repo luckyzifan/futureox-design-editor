@@ -14,7 +14,7 @@ import type { SurfaceProps } from './kernel/Surface'
 import { worldToScreen } from './canvas-camera'
 
 const observed = vi.hoisted(() => ({
-  scenes: [] as {document: import('./model').DesignDocument; page: string; entries: import('./geometry').SceneEntry[]}[],
+  scenes: [] as {document: import('./model').DesignDocument; page: string; entries: import('./geometry').SceneEntry[]; partial: boolean}[],
   indexes: [] as import('./geometry').SpatialIndex[], surface: null as import('./kernel/Surface').SurfaceProps|null,
   gridQueries: 0,
 }))
@@ -26,10 +26,22 @@ vi.mock('./grid-overlay',async original=>{
 })
 vi.mock('./geometry', async original => {
   const actual = await original<typeof import('./geometry')>()
-  return {...actual,scene:(document:DesignDocument,page:string)=>{
-    const entries=actual.scene(document,page);observed.scenes.push({document,page,entries});return entries
+  return {...actual,scene:(...args:Parameters<typeof actual.scene>)=>{
+    const [document,page,roots]=args,entries=actual.scene(...args)
+    observed.scenes.push({document,page,entries,partial:!!roots})
+    return entries
+  },scenePoseChanges:(...args:Parameters<typeof actual.scenePoseChanges>)=>{
+    const entries=actual.scenePoseChanges(...args)
+    if(entries?.length){
+      const document=args[1],root=actual.sceneRootId(entries[0])
+      const page=document.pages.find(p=>p.children.includes(root))!.id
+      observed.scenes.push({document,page,entries,partial:true})
+    }
+    return entries
   },SpatialIndex:class extends actual.SpatialIndex {
-    constructor(entries:ReturnType<typeof actual.scene>){super(entries);observed.indexes.push(this)}
+    constructor(...args:ConstructorParameters<typeof actual.SpatialIndex<import('./geometry').SceneEntry>>){
+      super(...args);observed.indexes.push(this)
+    }
   }}
 })
 vi.mock('./kernel/Surface', () => ({KernelSurface(props:SurfaceProps){observed.surface=props;return <div data-testid="surface-boundary"/>}}))
@@ -81,9 +93,11 @@ async function present(){const p=observed.surface!;await act(async()=>p.onPresen
 function verifyBuilt(){
   for(const item of observed.scenes){
     const expected=original.scene(item.document,item.page)
-    expect(item.entries).toEqual(expected)
-    for(let i=0;i<expected.length;i++)for(let j=0;j<6;j++)expect(Object.is(item.entries[i].matrix[j],expected[i].matrix[j])).toBe(true)
-    const index=observed.indexes.find(value=>value.entries===item.entries)
+    const index=observed.indexes.find(value=>value.entries===item.entries||
+      (item.partial&&value.entries.includes(item.entries[0])))
+    const entries=item.partial?index!.entries:item.entries
+    expect(entries).toEqual(expected)
+    for(let i=0;i<expected.length;i++)for(let j=0;j<6;j++)expect(Object.is(entries[i].matrix[j],expected[i].matrix[j])).toBe(true)
     if(index){const reference=new original.SpatialIndex(expected);for(const rect of [{x:0,y:0,width:500,height:500},{x:-1e25,y:-1e25,width:2e25,height:2e25}])expect(index.query(rect)).toEqual(reference.query(rect))}
   }
 }
@@ -92,7 +106,7 @@ test.each([[3000,'sparse'],[10000,'sparse'],[3000,'dense'],[10000,'dense'],[3000
   await render(fixture(count,kind));const before=editor.state.doc,beforeHash=digest(before)
   await act(async()=>editor.begin('Snapshot preview'))
   let scenes=0,indexes=0,nodeVisits=0,oldBuilds=0,cells=0,cellReferences=0,largeEntries=0,durationMs=0
-  let first:typeof observed.scenes[number]|undefined
+  let first:typeof observed.scenes[number]|undefined,firstIndex:typeof observed.indexes[number]|undefined
   for(let i=1;i<=50;i++){
     const started=performance.now()
     await act(async()=>{expect(editor.preview({[id(1001)]:{transform:[1,0,0,1,i+.125,i-.375]}})).toBe(true)})
@@ -100,6 +114,7 @@ test.each([[3000,'sparse'],[10000,'sparse'],[3000,'dense'],[10000,'dense'],[3000
     for(const index of observed.indexes){const storage=index as unknown as {cells:Map<string,unknown[]>;large:unknown[]};cells+=storage.cells.size;for(const values of storage.cells.values())cellReferences+=values.length;largeEntries+=storage.large.length}
     scenes+=observed.scenes.length;indexes+=observed.indexes.length;nodeVisits+=observed.scenes.reduce((n,v)=>n+v.entries.length,0)
     oldBuilds+=observed.scenes.filter(v=>v.document===before).length;first??=observed.scenes[0]
+    firstIndex??=observed.indexes[0]
     if(i<50)reset() // Instrumentation must not retain the entire preview history.
   }
   expect(oldBuilds).toBe(baseline?50:0)
@@ -108,7 +123,9 @@ test.each([[3000,'sparse'],[10000,'sparse'],[3000,'dense'],[10000,'dense'],[3000
   const finalDocumentHash=digest(editor.state.doc),finalEntries=original.scene(editor.state.doc,editor.state.page)
   // The first/last complete scenes and query order are checked independently;
   // direct store tests cover every numeric field across edits/history/fonts.
-  if(first)observed.scenes.push(first);verifyBuilt()
+  if(first)observed.scenes.push(first)
+  if(firstIndex)observed.indexes.push(firstIndex)
+  verifyBuilt()
   report({kind:'fixed-displayed-preview',shape:kind,nodes:count,samples:50,scenes,indexes,nodeVisits,cells,cellReferences,largeEntries,durationMs,finalDocumentHash,finalEntriesHash:digest(finalEntries),baselineSnapshotHash:digest(before)})
   reset();await present();expect(observed.scenes).toHaveLength(0);expect(observed.indexes).toHaveLength(0)
   await act(async()=>editor.cancel());expect(editor.state.doc).toBe(before)

@@ -1,10 +1,11 @@
 //! Exact camera-dependent margin evaluation over the paths that can contribute.
 //! No affine operations are collapsed/reassociated. Empty/invisible branches
-//! contribute the same zero to the original per-parent max; effect values are
-//! read from the revision-owned document rather than copied into another model.
+//! contribute the same zero to the original per-parent max. Retain only
+//! topology: both local transforms and effects come from the resolved document,
+//! including affine poses of a non-effect ancestor.
 use crate::{math::Transform,scene::{Document,Node}};
 const ROOT:u32=u32::MAX;
-struct Step {parent:u32,transform:Transform,effect_node:Option<Box<str>>,zero_child:bool}
+struct Step {parent:u32,id:Box<str>,has_effect:bool,zero_child:bool}
 struct Walk<'a>{id:&'a str,node:&'a Node,child:usize,entered:bool,emitted:Option<u32>,zero_child:bool}
 impl<'a> Walk<'a>{fn new(id:&'a str,node:&'a Node)->Self{Self{id,node,child:0,entered:false,emitted:None,zero_child:false}}}
 pub(crate) struct MarginIndex {steps:Vec<Step>,root_zero:bool,bytes:usize}
@@ -24,10 +25,12 @@ impl MarginIndex {
                 if !top.entered {
                     top.entered=true;
                     if top.node.effects.iter().any(|e|e.visible){
-                        for depth in 0..stack.len(){
-                            if stack[depth].emitted.is_some(){continue}
+                        // All ancestors of an emitted step were emitted with
+                        // it. Visit only the new suffix on a deep effect chain.
+                        let first=stack.iter().rposition(|f|f.emitted.is_some()).map_or(0,|i|i+1);
+                        for depth in first..stack.len(){
                             let frame=&stack[depth];let own=frame.node.effects.iter().any(|e|e.visible);
-                            let key=if own{frame.id.len()+32}else{0};let count=steps.len()+1;
+                            let key=frame.id.len().saturating_add(32);let count=steps.len()+1;
                             // Reserve transient Vec growth and later evaluation scratch
                             // before allocating. No cache-specific allowance is raised.
                             let projected=overhead.saturating_add(count.saturating_mul(3*std::mem::size_of::<Step>()+Self::SCRATCH))
@@ -35,7 +38,7 @@ impl MarginIndex {
                             if projected>limit||count>=u32::MAX as usize||steps.try_reserve(1).is_err(){return Ok(None)}
                             let parent=depth.checked_sub(1).and_then(|i|stack[i].emitted).unwrap_or(ROOT);
                             let index=steps.len() as u32;
-                            steps.push(Step{parent,transform:frame.node.transform,effect_node:own.then(||frame.id.into()),zero_child:false});
+                            steps.push(Step{parent,id:frame.id.into(),has_effect:own,zero_child:false});
                             keys+=key;stack[depth].emitted=Some(index);
                         }
                     }
@@ -68,8 +71,9 @@ impl MarginIndex {
         for step in &self.steps {
             crate::render_cancellation::checkpoint()?;
             let parent=if step.parent==ROOT{camera}else{matrices[step.parent as usize]};
-            let matrix=parent.concat(step.transform);matrices.push(matrix);
-            own.push(step.effect_node.as_deref().map_or(0,|id|crate::geometry_snapshot::effect_read_halo(doc,&doc.nodes[id],matrix)));
+            let node=&doc.nodes[step.id.as_ref()];
+            let matrix=parent.concat(node.transform);matrices.push(matrix);
+            own.push(if step.has_effect{crate::geometry_snapshot::effect_read_halo(doc,node,matrix)}else{0});
             children.push(step.zero_child.then_some(0));
         }
         let mut result=self.root_zero.then_some(0);

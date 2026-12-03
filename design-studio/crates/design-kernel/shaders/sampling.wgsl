@@ -1,5 +1,5 @@
 // Exact bilinear: Q447, 19 limbs, 9 dyadic terms, one RNE.
-fn bsHigh(input:u32)->u32{var v=input;var n=0u;if(v>=65536u){v=v>>16u;n=n+16u;}if(v>=256u){v=v>>8u;n=n+8u;}if(v>=16u){v=v>>4u;n=n+4u;}if(v>=4u){v=v>>2u;n=n+2u;}if(v>=2u){n=n+1u;}return n;}
+fn bsHigh(input:u32)->u32{return firstLeadingBit(input|1u);}
 fn bsMultiply(a:u32,b:u32)->vec2<u32>{let a0=a&65535u;let a1=a>>16u;let b0=b&65535u;let b1=b>>16u;let p0=a0*b0;let p1=a1*b0;let p2=a0*b1;let carry=(p0>>16u)+(p1&65535u)+(p2&65535u);return vec2<u32>((p0&65535u)|(carry<<16u),a1*b1+(p1>>16u)+(p2>>16u)+(carry>>16u));}
 fn bsParts(value:f32)->vec3<u32>{let bits=bitcast<u32>(value);let exponent=(bits>>23u)&255u;return vec3<u32>((bits&0x7fffffu)|select(0u,0x800000u,exponent!=0u),max(exponent,1u),bits>>31u);}
 // BEGIN BOUNDED BILINEAR
@@ -39,10 +39,12 @@ fn bsFraction(bits:u32)->vec2<u32>{
  if(raw==0u){return vec2<u32>(0u,0u);}
  if(raw>0x3f800000u||bits>0x80000000u){return vec2<u32>(0u,255u);}
  let exponent:u32=(raw>>23u)&255u;
- var numerator:u32=(raw&0x7fffffu)|select(0u,0x800000u,exponent!=0u);
- var denominator:u32=150u-max(exponent,1u);
- while((numerator&1u)==0u&&denominator>0u){numerator=numerator>>1u;denominator=denominator-1u;}
- return vec2<u32>(numerator,denominator);
+ let numerator:u32=(raw&0x7fffffu)|select(0u,0x800000u,exponent!=0u);
+ let denominator:u32=150u-max(exponent,1u);
+ // Isolate the low bit of the nonzero mantissa. Its index counts all
+ // cancellable powers of two, also on the generated GLSL ES 3.00 path.
+ let shift:u32=min(bsHigh(numerator&(0u-numerator)),denominator);
+ return vec2<u32>(numerator>>shift,denominator-shift);
 }
 fn bsCompactRound(quantum:i32)->u32{
  let negative:bool=(bsCompact[3]&0x80000000u)!=0u;

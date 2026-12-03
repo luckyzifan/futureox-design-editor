@@ -16,7 +16,8 @@ try {
     server.on('exit', (code) => { clearTimeout(timer); reject(Error(`Vite exited ${code}`)) })
     server.stdout.on('data', (chunk) => { const match = String(chunk).match(/http:\/\/127\.0\.0\.1:\d+/); if (match) { clearTimeout(timer); resolve(match[0]) } })
   })
-  browser = await chromium.launch({ headless: true, chromiumSandbox: true, args: process.platform === 'darwin' ? ['--use-angle=metal'] : [] })
+  browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHROMIUM_CHANNEL,
+    headless: true, chromiumSandbox: true, args: process.platform === 'darwin' ? ['--use-angle=metal'] : [] })
   const page = await browser.newPage()
   await page.route('**/__bounded_sampling_probe__', (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Exact bounded sampling probe</title>' }))
   await page.goto(`${base}/__bounded_sampling_probe__`)

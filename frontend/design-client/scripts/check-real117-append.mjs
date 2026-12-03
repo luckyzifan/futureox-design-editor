@@ -2,11 +2,16 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { readFile, writeFile } from 'node:fs/promises'
+import { isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { withMatrixPage, matrixBuildIdentity } from './render-matrix-browser.mjs'
 
 const fixtures = new URL('../../../testing/fixtures/user-regression-20261109/', import.meta.url)
 const input = process.argv[2] || fileURLToPath(new URL('117.sketch', fixtures))
+// Optional, private fixture for replaying the exact same IDs and assets in
+// two freshly built desktop applications. Never overwrite an existing file.
+const layoutPath = process.argv[4]
+if (layoutPath) assert.ok(isAbsolute(layoutPath) && layoutPath.endsWith('.fd'))
 const manifest = JSON.parse(await readFile(new URL('manifest.json', fixtures), 'utf8'))
 const expected = manifest.files.find((row) => row.file === '117.sketch')
 const bytes = await readFile(input)
@@ -15,7 +20,7 @@ assert.equal(bytes.length, expected.bytes)
 assert.equal(digest(bytes), expected.sha256)
 
 const result = await withMatrixPage(async (page, browserVersion) => {
-  const receipt = await page.evaluate(async (base64) => {
+  const { layoutBytes, ...receipt } = await page.evaluate(async ({ base64, layout }) => {
     const { Editor } = await import('/src/engine.ts')
     const { initializePicking } = await import('/src/kernel/picking.ts')
     const { blank } = await import('/src/model.ts')
@@ -165,6 +170,18 @@ const result = await withMatrixPage(async (page, browserVersion) => {
             throw Error('Edit crossed copies')
         }
       }
+      if (layout) {
+        if (copies.some(copy => copy.roots.length !== 1)) throw Error('Expected one page per archive')
+        const first = editor.state.doc.nodes[copies[0].roots[0]]
+        const placed = editor.change('Arrange imported pages', draft => {
+          copies.forEach(({ roots }, i) => {
+            const root = draft.nodes[roots[0]]
+            root.transform[4] = first.transform[4] + (i % 3) * (first.width + 120)
+            root.transform[5] = first.transform[5] + Math.floor(i / 3) * (first.height + 120)
+          })
+        })
+        if (placed.status !== 'committed') throw Error('Layout edit was not committed')
+      }
       const saved = encodeDocumentBinary(editor.state.doc)
       reopened = new Editor(decodeDocumentBinary(saved))
       for (const [i, id] of representatives.entries()) {
@@ -218,8 +235,20 @@ const result = await withMatrixPage(async (page, browserVersion) => {
       }
       if (new Set(copies.map((row) => row.export.pngSha256)).size !== 10)
         throw Error('Different copies produced identical exports')
+      if (layout) {
+        const { scene } = await import('/src/geometry.ts')
+        const roots = scene(reopened.state.doc, reopened.state.page).filter(e => e.depth === 0)
+        if (roots.length !== copies.length) throw Error('Missing layout roots')
+        for (const [i, entry] of roots.entries()) {
+          const { x, y, width, height } = entry.bounds
+          if (entry.id !== copies[i].roots[0] || x !== (i % 3) * (width + 120) ||
+              y !== Math.floor(i / 3) * (height + 120)) throw Error('Reopened layout differs')
+          copies[i].bounds = entry.bounds
+        }
+      }
       return {
         copies,
+        layoutBytes: layout ? new Uint8Array(saved).toBase64() : undefined,
         sourceKey,
         savedBytes: saved.length,
         savedSha256: await hash(saved),
@@ -230,7 +259,12 @@ const result = await withMatrixPage(async (page, browserVersion) => {
       reopened?.dispose()
       editor.dispose()
     }
-  }, bytes.toString('base64'))
+  }, { base64: bytes.toString('base64'), layout: !!layoutPath })
+  if (layoutPath) {
+    const fd = Buffer.from(layoutBytes, 'base64')
+    assert.equal(digest(fd), receipt.savedSha256)
+    await writeFile(layoutPath, fd, { flag: 'wx', mode: 0o600 })
+  }
   return {
     ...receipt,
     ...matrixBuildIdentity(),

@@ -291,11 +291,40 @@ export function sceneRootId(entry: SceneEntry): string {
   return entry.rootId ?? entry.ancestors[0] ?? entry.id
 }
 
-export function scene(d: DesignDocument, pageId: string, roots?: ReadonlySet<string>, includeHidden = false): SceneEntry[] {
-  d = kernelSpatialDocument(d)
-  const result: SceneEntry[] = []
-  const page = d.pages.find((p) => p.id === pageId)
-  if (!page) return result
+// Keep the lazy getter in its own scope. Shared entries must not retain the
+// document or the array being assembled by a previous scene traversal.
+function sceneEntry(id: string, parent: string, wm: Matrix, lineage: SceneLineage | undefined,
+  b: Bounds, padding: number, locked: boolean, hidden: boolean): SceneEntry {
+  const depth = lineage?.depth ?? 0
+  const rootId = lineage?.rootId ?? id
+  let ancestorIds: string[] | undefined
+  return {
+    hitBounds: {
+      x: b.x - padding,
+      y: b.y - padding,
+      width: b.width + 2 * padding,
+      height: b.height + 2 * padding,
+    },
+    id,
+    parent,
+    matrix: wm,
+    bounds: b,
+    depth,
+    rootId,
+    get ancestors() {
+      if (!ancestorIds) {
+        ancestorIds = new Array<string>(depth)
+        let index = depth
+        for (let link = lineage; link; link = link.parent) ancestorIds[--index] = link.id
+      }
+      return ancestorIds
+    },
+    locked,
+    ...(hidden && { hidden: true }),
+  }
+}
+
+function sceneVisitor(d: DesignDocument, result: SceneEntry[], includeHidden: boolean) {
   const visit = (id: string, parent: string, m: Matrix, lineage: SceneLineage | undefined, locked: boolean, ancestorHidden = false) => {
     const n = d.nodes[id]
     if (!n || !n.visible && !includeHidden) return
@@ -312,36 +341,10 @@ export function scene(d: DesignDocument, pageId: string, roots?: ReadonlySet<str
       ? (n.strokes.some((s) => s.visible) ? Math.max(0, ...n.strokeWeights) : 0)
       : Math.max(0, ...n.strokes.filter((s) => s.visible).map(maximumStrokeWidth))
     const padding = maxStroke * 4 * Math.hypot(wm[0], wm[1], wm[2], wm[3])
-    const depth = lineage?.depth ?? 0
-    const rootId = lineage?.rootId ?? id
-    let ancestorIds: string[] | undefined
-    const entry: SceneEntry = {
-      hitBounds: {
-        x: b.x - padding,
-        y: b.y - padding,
-        width: b.width + 2 * padding,
-        height: b.height + 2 * padding,
-      },
-      id,
-      parent,
-      matrix: wm,
-      bounds: b,
-      depth,
-      rootId,
-      get ancestors() {
-        if (!ancestorIds) {
-          ancestorIds = new Array<string>(depth)
-          let index = depth
-          for (let link = lineage; link; link = link.parent) ancestorIds[--index] = link.id
-        }
-        return ancestorIds
-      },
-      locked: locked || n.locked,
-      ...(hidden && { hidden: true }),
-    }
+    const entry = sceneEntry(id, parent, wm, lineage, b, padding, locked || n.locked, hidden)
     result.push(entry)
     if (!n.children.length) return
-    const childLineage = { id, parent: lineage, depth: depth + 1, rootId }
+    const childLineage = { id, parent: lineage, depth: entry.depth + 1, rootId: entry.rootId! }
     const childBounds: Bounds[] = []
     n.children.forEach((c) => {
       const start = result.length
@@ -352,8 +355,64 @@ export function scene(d: DesignDocument, pageId: string, roots?: ReadonlySet<str
       if (childBounds.length) entry.bounds = unionBounds(childBounds)
     }
   }
+  return visit
+}
+
+export function scene(d: DesignDocument, pageId: string, roots?: ReadonlySet<string>, includeHidden = false): SceneEntry[] {
+  d = kernelSpatialDocument(d)
+  const result: SceneEntry[] = []
+  const page = d.pages.find((p) => p.id === pageId)
+  if (!page) return result
+  const visit = sceneVisitor(d, result, includeHidden)
   page.children.forEach((id) => { if (!roots || roots.has(id)) visit(id, page.id, identity(), undefined, false) })
   return result
+}
+
+/** Canvas supplies visible IDs from a private transform-only witness and the
+ * previous scene in the same geometry epoch. Spatial projections can change
+ * siblings too, so leave those on the original root rebuild path. */
+export function scenePoseChanges(before: DesignDocument, after: DesignDocument, ids: ReadonlySet<string>,
+  previous: (id: string) => SceneEntry | undefined): SceneEntry[] | undefined {
+  if (kernelSpatialDocument(before) !== before || kernelSpatialDocument(after) !== after) return
+  const changes: SceneEntry[] = []
+  const visit = sceneVisitor(after, changes, false)
+  const groups = new Set<SceneEntry>()
+  const bounds = new Map<string, Bounds>()
+  for (const id of ids) {
+    const entry = previous(id)
+    if (!entry) return
+    const path = entry.ancestors
+    if (path.some(parent => ids.has(parent))) continue
+    // Start with the actual parent matrix. Applying a delta to previous world
+    // matrices or bounds would change rounding and transformed curve extrema.
+    let lineage: SceneLineage | undefined
+    for (let i = 0; i < path.length; i++)
+      lineage = { id: path[i], parent: lineage, depth: i + 1, rootId: path[0] }
+    let parent = entry.depth ? previous(entry.parent) : undefined
+    const start = changes.length
+    visit(id, entry.parent, parent?.matrix ?? identity(), lineage, parent?.locked ?? false)
+    if (start === changes.length) return
+    bounds.set(id, changes[start].bounds)
+    while (parent && !groups.has(parent)) {
+      const node = after.nodes[parent.id]
+      if (node.kind !== 'group' || hasSketchSmartLayout(after, node)) break
+      groups.add(parent)
+      parent = parent.depth ? previous(parent.parent) : undefined
+    }
+  }
+  for (const group of [...groups].sort((a, b) => b.depth - a.depth)) {
+    const children: Bounds[] = []
+    for (const id of after.nodes[group.id].children) {
+      const child = bounds.get(id) ?? previous(id)?.bounds
+      if (child) children.push(child)
+    }
+    // Only bounds is the child union. hitBounds remains the group's own
+    // stroke-padded geometry, just as in the full traversal above.
+    const updated = { ...group, bounds: unionBounds(children) }
+    changes.push(updated)
+    bounds.set(group.id, updated.bounds)
+  }
+  return changes
 }
 /** Read-only topology shared within an immutable snapshot or one operation.
  * allParents deliberately stays fresh for callers working on mutable drafts. */

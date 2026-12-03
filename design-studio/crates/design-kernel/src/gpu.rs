@@ -506,7 +506,7 @@ impl CameraResidency {
 /// conservative flags below hidden nodes and raw-child backdrop dependencies.
 #[derive(Clone, Copy)]
 pub(crate) struct PageProperties {
-    backdrop_chain:bool,foreground_only:bool,noise_extra:Option<i32>,has_zoom:bool,has_gaussian_blur:bool,
+    backdrops:PageBackdrops,foreground_only:bool,noise_extra:Option<i32>,has_zoom:bool,has_gaussian_blur:bool,
 }
 impl PageProperties {
     #[cfg(all(not(target_arch="wasm32"),feature="mapped-source-snapshot"))]
@@ -534,7 +534,7 @@ impl PageProperties {
                 .iter()
                 .any(|e| e.visible && e.kind == "gaussian-blur" && e.gradient_blur.is_none())
         });
-        Self {backdrop_chain:single_backdrop_support_chain(doc,roots),
+        Self {backdrops:page_backdrops(doc,roots),
             foreground_only:doc.color_management.is_some()&&page_nodes.iter().all(|n|{
                 let phase_safe=noise_extra.is_none()||n.fills.iter().all(|p|!p.visible||p.kind=="solid")
                     &&n.strokes.iter().all(|s|!crate::individual_stroke::stroke_has_ink(n,s)||s.paint.kind=="solid")
@@ -549,7 +549,7 @@ impl PageProperties {
 #[derive(Clone)]
 pub(crate) struct SourceCompileContext {
     pub(crate) page:String,pub(crate) camera:(f64,f64,f64),pub(crate) properties:PageProperties,
-    pub(crate) padding:i32,pub(crate) backdrop:bool,pub(crate) stage:String,
+    pub(crate) padding:i32,pub(crate) stage:String,
     pub(crate) stage_children:Arc<Vec<String>>,pub(crate) reserved_bytes:usize,
     pub(crate) page_paint_rects:Option<Vec<[f64;4]>>,
 }
@@ -1401,8 +1401,14 @@ fn analytic_glass_halo(n: &Node, m: Transform, region: Rect) -> Option<i32> {
 /// siblings. Do not tighten it when another sibling filter/backdrop can feed
 /// the glass: such a dependency can require the sum of both supports. Noise is
 /// pointwise. Other effect-bearing nodes must lie on the sole backdrop's path.
-fn single_backdrop_support_chain(doc: &Document, roots: &[String]) -> bool {
-    fn visit(doc: &Document, id: &str) -> (usize, bool) {
+#[derive(Clone, Copy)]
+struct PageBackdrops {
+    single_chain: bool,
+    active: bool,
+}
+
+fn page_backdrops(doc: &Document, roots: &[String]) -> PageBackdrops {
+    fn visit(doc: &Document, id: &str, active: &mut bool) -> (usize, bool) {
         let node = &doc.nodes[id];
         if !node.visible || node.opacity <= 0. {
             return (0, true);
@@ -1412,9 +1418,15 @@ fn single_backdrop_support_chain(doc: &Document, roots: &[String]) -> bool {
             .iter()
             .filter(|e| e.visible && matches!(e.kind.as_str(), "glass" | "background-blur"))
             .count();
+        // Match fidelity::has_backdrop over the same visible, non-transparent
+        // raw children. The conservative chain counts even identity effects;
+        // sampling must use the first selected, optically active backdrop.
+        if count > 0 && !*active {
+            *active = node.backdrop_effect().is_some();
+        }
         let mut safe = true;
         for id in &node.children {
-            let (children, child_safe) = visit(doc, id);
+            let (children, child_safe) = visit(doc, id, active);
             count += children;
             safe &= child_safe;
         }
@@ -1425,12 +1437,13 @@ fn single_backdrop_support_chain(doc: &Document, roots: &[String]) -> bool {
     }
     let mut count = 0;
     let mut safe = true;
+    let mut active = false;
     for id in roots {
-        let (children, child_safe) = visit(doc, id);
+        let (children, child_safe) = visit(doc, id, &mut active);
         count += children;
         safe &= child_safe;
     }
-    safe && count == 1
+    PageBackdrops { single_chain: safe && count == 1, active }
 }
 // Only prove the convex central rectangle of an ordinary rounded box. Using
 // the whole effect-expanded working extent preserves backdrop/filter neighbours.
@@ -3294,7 +3307,7 @@ impl Engine {
         let mut metadata=if let Some(cached)=cached_metadata{cached}else{
             let indexed=if let Some(context)=&self.source_compile_context{Some(context.padding)}else if let Some(index)=&margin_index{index.padding(doc,camera)?}else{None};
             let padding=indexed.unwrap_or_else(||page.children.iter().map(|id|margin(doc,id,camera)).max().unwrap_or(0));
-            CameraMetadata{padding,backdrop_chain:properties.backdrop_chain,foreground_only:properties.foreground_only,
+            CameraMetadata{padding,backdrop_chain:properties.backdrops.single_chain,foreground_only:properties.foreground_only,
                 noise_guard:properties.noise_extra.map(|extra|padding.saturating_add(extra)), unmanaged_large_gaussian: None}
         };
         let padding = metadata.padding;
@@ -4014,7 +4027,7 @@ impl Engine {
             colors,
             shadow_spread_paths: compiler.shadow_spread_paths,
             backdrop_samples: options.raster_profile != crate::fidelity::RasterProfile::Analytic
-                && self.source_compile_context.as_ref().map_or_else(||crate::fidelity::has_backdrop(doc, options),|c|c.backdrop),
+                && properties.backdrops.active,
             coherent_samples,
             integrated_blur: doc.color_management.is_some()
                 || options.raster_profile != crate::fidelity::RasterProfile::Analytic,
@@ -4299,7 +4312,7 @@ mod analytic_glass_support_tests {
                     "effects":[{"kind":"noise","radius":12,"amount":0.75,"opacity":0.18,"color":"#000000"}]}}});
         let check = |value: serde_json::Value| {
             let doc: Document = serde_json::from_value(value).unwrap();
-            single_backdrop_support_chain(&doc, &doc.pages[0].children)
+            page_backdrops(&doc, &doc.pages[0].children).single_chain
         };
         assert!(
             check(base.clone()),
@@ -5123,6 +5136,56 @@ mod integrated_leaf_culling_tests {
 mod page_predicate_cache_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn backdrop_samples_follow_ancestor_opacity_and_the_selected_effect() {
+        let mut doc: Document = serde_json::from_value(json!({
+            "schemaVersion":20,"id":"d","name":"sampling",
+            "pages":[{"id":"p","name":"p","background":"#ffffff","children":["group"]}],
+            "nodes":{
+                "group":{"id":"group","kind":"group","width":80,"height":60,"children":["lens"]},
+                "lens":{"id":"lens","kind":"rectangle","width":16,"height":20,
+                        "effects":[{"kind":"background-blur","radius":2,"color":"#000000"}]}
+            }
+        })).unwrap();
+        let options: RenderOptions = serde_json::from_value(json!({
+            "pageId":"p","width":32,"height":32,"rasterProfile":"figmaSubpixel",
+            "view":{"x":0.25,"y":0.125,"zoom":1.5}
+        })).unwrap();
+        let mut engine = Engine::new();
+        let verify = |engine: &mut Engine, expected: bool| {
+            for x in [0, 1024] {
+                let scene = engine.compile_gpu_region(&options, Rect::new(x, 0, 32, 32), None).unwrap();
+                assert_eq!(scene.backdrop_samples, expected);
+                assert_eq!(scene.backdrop_samples, crate::fidelity::has_backdrop(engine.doc.as_ref().unwrap(), &options));
+            }
+        };
+        // Complete same-document installs may retain a previous camera.
+        for opacity in [1., 0., 0.125] {
+            doc.nodes.get_mut("group").unwrap().opacity = opacity;
+            engine.load_document(&serde_json::to_string(&doc).unwrap()).unwrap();
+            verify(&mut engine, opacity > 0.);
+        }
+        // A material patch followed by an identical reinstall before any
+        // redraw must not revive the pre-patch page predicates.
+        let before = doc.clone();
+        doc.nodes.get_mut("group").unwrap().opacity = 0.;
+        engine.apply_document_patch(&crate::editing::DocumentPatch::between(&before, &doc).unwrap()).unwrap();
+        engine.load_document(&serde_json::to_string(&doc).unwrap()).unwrap();
+        verify(&mut engine, false);
+
+        doc.nodes.get_mut("group").unwrap().opacity = 1.;
+        let lens = doc.nodes.get_mut("lens").unwrap();
+        let mut identity = lens.effects[0].clone();
+        identity.radius = 0.;
+        lens.effects.insert(0, identity);
+        for visible in [true, false] {
+            doc.nodes.get_mut("lens").unwrap().effects[0].visible = visible;
+            engine.load_document(&serde_json::to_string(&doc).unwrap()).unwrap();
+            verify(&mut engine, !visible);
+        }
+    }
+
     #[test]
     fn cached_presence_tracks_page_effect_visibility_and_document_mutation() {
         let mut d:Document=serde_json::from_value(json!({"schemaVersion":20,"id":"cache","name":"cache",
@@ -5145,7 +5208,8 @@ mod page_predicate_cache_tests {
                 let a=actual.compile_gpu_request(&options).unwrap();
                 let properties=actual.world_support.as_ref().unwrap().properties;
                 assert_eq!(properties.has_zoom,page=="p"&&mode==1);
-                assert_eq!(properties.backdrop_chain,page=="q"&&mode==4);
+                assert_eq!(properties.backdrops.single_chain,page=="q"&&mode==4);
+                assert_eq!(a.backdrop_samples,page=="q"&&mode==4);
                 let mut fresh=Engine::new();fresh.load_document(&serde_json::to_string(&d).unwrap()).unwrap();let b=fresh.compile_gpu_request(&options).unwrap();
                 // Canonical JSON retains numeric spelling/sign rather than
                 // Value's numeric equality; program arrays remain included.

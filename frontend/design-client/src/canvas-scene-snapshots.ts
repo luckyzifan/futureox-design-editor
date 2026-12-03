@@ -1,5 +1,5 @@
 import type { Bounds, DesignDocument } from './model'
-import { scene, sceneRootId, SpatialIndex, unionBounds, type SceneEntry } from './geometry'
+import { scene, scenePoseChanges, sceneRootId, SpatialIndex, unionBounds, type SceneEntry } from './geometry'
 import { pickingGeometryEpoch } from './kernel/picking'
 import { documentPatch } from './document-patch'
 import { relatedPoseNodeIds } from './kernel/interaction-document-source'
@@ -41,30 +41,57 @@ class CanvasSceneSnapshot {
   private sceneEntries?: SceneEntry[]
   private readonly rootForId: ReadonlyMap<string, string>
   private readonly ranks: ReadonlyMap<string, number>
-  private readonly islands: Map<string, Map<string, SceneEntry>>
+  // A root occupies a contiguous range of paint ranks. Copying this array
+  // preserves order without rebuilding a second ID map for every changed pose.
+  private readonly islands: Map<string, SceneEntry[]>
   constructor(readonly key: SnapshotKey, previous?: CanvasSceneSnapshot, poseIds?: ReadonlySet<string>) {
     const incremental = previous && previous.key.pageId===key.pageId && previous.key.pages===key.pages &&
       previous.key.fonts===key.fonts && previous.key.geometryEpoch===key.geometryEpoch
         ? this.changedRoots(previous, poseIds) : undefined
     const group = (entries: Iterable<SceneEntry>) => {
-      const islands = new Map<string, Map<string, SceneEntry>>()
+      const islands = new Map<string, SceneEntry[]>()
       for (const entry of entries) {
         const root = sceneRootId(entry)
         let island = islands.get(root)
-        if (!island) islands.set(root, island = new Map())
-        island.set(entry.id, entry)
+        if (!island) islands.set(root, island = [])
+        island.push(entry)
       }
       return islands
     }
     if (incremental && previous) {
       this.islands = new Map(previous.islands)
+      // Moving just a page root already takes the full-subtree path below.
+      const changes = poseIds && [...poseIds].some(id => !incremental.has(id))
+        ? scenePoseChanges(previous.key.document, key.document, poseIds, id => previous.entry(id))
+        : undefined
+      if (changes) {
+        this.rootForId = previous.rootForId
+        this.ranks = previous.ranks
+        this.rootBounds = previous.rootBounds
+        for (const root of incremental) this.islands.set(root, previous.islands.get(root)!.slice())
+        // An active index already needs the flat array. Copy it directly
+        // instead of flattening every other board to construct that index.
+        if (previous.spatialIndex && this.islands.size > 1) this.sceneEntries = previous.entries.slice()
+        const removed: SceneEntry[] = []
+        for (const entry of changes) {
+          const root = sceneRootId(entry), island = this.islands.get(root)!
+          const rank = this.ranks.get(entry.id)!, index = rank - this.ranks.get(root)!
+          removed.push(island[index])
+          island[index] = entry
+          if (this.sceneEntries) this.sceneEntries[rank] = entry
+          if (entry.depth === 0) this.rootBounds = undefined
+        }
+        if (previous.spatialIndex)
+          this.spatialIndex = new SpatialIndex(this.entries, previous.spatialIndex, { removed, added: changes })
+        return
+      }
       const rebuilt = group(incremental.size ? scene(key.document, key.pageId, incremental) : [])
       const removed: SceneEntry[] = [], added: SceneEntry[] = []
       let stableRanks = true
       for (const root of incremental) {
-        const before = [...(previous.islands.get(root)?.values() || [])]
+        const before = previous.islands.get(root) || []
         const next = rebuilt.get(root)
-        const after = [...(next?.values() || [])]
+        const after = next || []
         if (before.length !== after.length || before.some((e, i) => e.id !== after[i].id)) stableRanks = false
         for (const entry of before) removed.push(entry)
         for (const entry of after) added.push(entry)
@@ -103,19 +130,28 @@ class CanvasSceneSnapshot {
     }
     const roots = new Set<string>()
     for (const id of changed) {
-      const a=before.nodes[id],b=after.nodes[id],root=previous.rootForId.get(id)
-      if(!a||!b||!root||a.children.length!==b.children.length||a.children.some((child,i)=>child!==b.children[i]))return
+      const a = before.nodes[id], b = after.nodes[id], root = previous.rootForId.get(id)
+      if (!a || !b || !root) return
+      if (a.children !== b.children &&
+          (a.children.length !== b.children.length || a.children.some((child, i) => child !== b.children[i]))) return
       roots.add(root)
     }
     return roots
   }
   get entries(): SceneEntry[] {
-    return this.sceneEntries ??= (this.key.document.pages.find(p => p.id === this.key.pageId)?.children || [])
-      .flatMap(root => [...(this.islands.get(root)?.values() || [])])
+    if (!this.sceneEntries) {
+      const roots = this.key.document.pages.find(p => p.id === this.key.pageId)?.children || []
+      this.sceneEntries = roots.length === 1 ? this.islands.get(roots[0]) || []
+        : roots.flatMap(root => this.islands.get(root) || [])
+    }
+    return this.sceneEntries
   }
   entry(id: string) {
-    const root = this.rootForId.get(id)
-    return root === undefined ? undefined : this.islands.get(root)?.get(id)
+    const rank = this.ranks.get(id)
+    if (rank === undefined) return
+    if (this.sceneEntries) return this.sceneEntries[rank]
+    const root = this.rootForId.get(id)!
+    return this.islands.get(root)![rank - this.ranks.get(root)!]
   }
   selected(ids: readonly string[]) {
     return [...new Set(ids)].flatMap(id => {
@@ -124,7 +160,18 @@ class CanvasSceneSnapshot {
     }).sort((a, b) => this.ranks.get(a.id)! - this.ranks.get(b.id)!)
   }
   get index() { return this.spatialIndex ??= new SpatialIndex(this.entries) }
-  get overview() { return this.rootBounds ??= rootOverview(this.entries) }
+  get overview() {
+    if (!this.rootBounds) {
+      const roots = this.key.document.pages.find(p => p.id === this.key.pageId)?.children || []
+      const bounds: Bounds[] = []
+      for (const root of roots) {
+        const entry = this.islands.get(root)?.[0]
+        if (entry) bounds.push(entry.bounds)
+      }
+      this.rootBounds = unionBounds(bounds)
+    }
+    return this.rootBounds
+  }
 }
 
 /** Canvas-only reuse of published Editor snapshots, never mutable edit drafts.
