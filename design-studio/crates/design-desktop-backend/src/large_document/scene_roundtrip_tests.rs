@@ -1682,8 +1682,9 @@ fn ghent_source_swaps_preserve_raw_overrides_and_refuse_ambiguous_or_disabled_ta
     let swap=|key:&String, label:&str| json!({"key":key,"requestId":"with-overrides","json":json!({
         USE:{"patch":{"instance":{"componentId":TARGET,"overrides":{SECOND:{"visible":false},LABEL:{"text":label}}}}}
     }).to_string()});
-    for case in ["local", "missing", "disabled", "disabled field", "same name twice", "different path", "changed value"] {
+    for case in ["local", "numeric", "missing", "disabled", "disabled field", "same name twice", "different path", "changed value"] {
         let mut input=page.clone();
+        if case=="numeric" {input["layers"][1]["overrideValues"][0]["value"]=json!(0);}
         let master=&mut input["layers"][2]["layers"][0];
         match case {
             "missing"=>master["layers"][0]["layers"]=json!([]),
@@ -1703,7 +1704,7 @@ fn ghent_source_swaps_preserve_raw_overrides_and_refuse_ambiguous_or_disabled_ta
         f.call(&opened,"large.scene",json!({"key":key,"limit":3})).unwrap();
         let before=f.snapshot();
         let change=f.call(&opened,"large.sceneCommit",swap(&key,if case=="changed value"{"Other"}else{"Ada"}));
-        if case!="local" {
+        if case!="local" && case!="numeric" {
             assert!(change.is_err(),"{case}");
             assert_eq!(before,f.snapshot());
             continue;
@@ -1715,7 +1716,7 @@ fn ghent_source_swaps_preserve_raw_overrides_and_refuse_ambiguous_or_disabled_ta
         let saved:Value=serde_json::from_str(text).unwrap();
         let overrides=&saved["layers"][1]["overrideValues"];
         assert_eq!(overrides[0]["overrideName"],format!("{SECOND}_isVisible"));
-        assert_eq!(overrides[0]["value"],false);
+        assert_eq!(overrides[0]["value"],input["layers"][1]["overrideValues"][0]["value"]);
         assert_eq!(overrides[1]["overrideName"],format!("{LABEL}_stringValue"));
         assert_eq!(overrides[1]["value"],"Ada");
         assert_eq!(saved["layers"][1]["symbolID"],SYMBOL);

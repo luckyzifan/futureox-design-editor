@@ -5733,7 +5733,8 @@ fn valid_sketch_override_syntax(full_path: &str, native_field: &str) -> bool {
 fn valid_stale_sketch_override_payload(native_field: &str, value: &Value) -> bool {
     match native_field {
         "stringValue" | "symbolID" | "textStyle" | "flowDestination" => value.is_string(),
-        "isVisible" | "canOverride" => value.is_boolean(),
+        "isVisible" => value.is_boolean() || matches!(value.as_u64(), Some(0 | 1)),
+        "canOverride" => value.is_boolean(),
         "layerStyle" => value.is_string() || is_layer_style_dict(value),
         "image" => {
             value.as_str().is_some_and(|s| s.starts_with("data:image/"))
@@ -6205,7 +6206,12 @@ fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String>> {
                 if crate::components::FIELDS.contains(&field.as_str())
                     || matches!(field.as_str(), "swapComponent" | "propertyValues")
                 {
-                    push_override(&mut overrides, path.clone(), field.clone(), value.clone())?;
+                    // Native Sketch may serialize booleans in overrideValue
+                    // and plugin dictionaries as NSNumber 0 or 1.
+                    let canonical=if field=="visible" && matches!(value.as_u64(),Some(0|1)) {
+                        json!(sketch_flag(value))
+                    } else { value.clone() };
+                    push_override(&mut overrides, path.clone(), field.clone(), canonical)?;
                     continue;
                 }
                 let raw_override_name = if path == "self" {
@@ -6321,8 +6327,8 @@ fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String>> {
                         })?;
                         push_override(&mut overrides, key, "swapComponent".into(), json!(master))?;
                     }
-                    "isVisible" if value.is_boolean() => {
-                        push_override(&mut overrides, key, "visible".into(), value.clone())?;
+                    "isVisible" if value.is_boolean() || matches!(value.as_u64(), Some(0 | 1)) => {
+                        push_override(&mut overrides, key, "visible".into(), json!(sketch_flag(value)))?;
                     }
                     "image" if value.as_str().is_some_and(|s| s.starts_with("data:image/")) => {
                         let uri = value.as_str().unwrap();

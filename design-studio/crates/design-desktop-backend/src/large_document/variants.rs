@@ -349,7 +349,11 @@ pub(super) fn rebase_overrides(
         let name = original["overrideName"].as_str().ok_or_else(invalid)?;
         let next = names.get(name).ok_or_else(invalid)?;
         let value = a.remove(name).ok_or_else(invalid)?;
-        if original["value"] != value || b.remove(next) != Some(value) {
+        let number_flag = name.ends_with("_isVisible")
+            && value
+                .as_bool()
+                .is_some_and(|v| original["value"].as_u64() == Some(u64::from(v)));
+        if (!number_flag && original["value"] != value) || b.remove(next) != Some(value) {
             return Err(invalid());
         }
         let changed = projection::raw_object_units(
