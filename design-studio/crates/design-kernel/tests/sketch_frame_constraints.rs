@@ -983,3 +983,61 @@ fn ghent_native_placements_keep_their_name_and_fixed_child_centers() {
         ],
     );
 }
+
+#[test]
+fn two_relative_symbol_placements_reflow_auto_corners_without_affine_scaling() {
+    let corners = |radius| {
+        json!({"_class":"style","corners":{"_class":"MSImmutableStyleCorners",
+        "radii":[radius],"style":0,"prefersConcentric":true}})
+    };
+    let layers = json!({
+        "_class":"group","do_objectID":"root","name":"Root",
+        "frame":{"x":0,"y":0,"width":184,"height":200},
+        "layers":[
+            {"_class":"symbolMaster","do_objectID":"badge","name":"Badge","symbolID":"badge-key",
+                "frame":{"x":0,"y":0,"width":32,"height":32},"style":corners(8), "layers":[
+                {"_class":"rectangle","do_objectID":"face","name":"Face",
+                 "horizontalPins":0,"verticalPins":0,"horizontalSizing":3,"verticalSizing":3,
+                 "frame":{"x":2,"y":2,"width":28,"height":28},"style":corners(6)}]},
+            {"_class":"symbolMaster","do_objectID":"outer","name":"Outer","symbolID":"outer-key",
+                "frame":{"x":0,"y":96,"width":64,"height":64},"style":corners(20),"layers":[
+                {"_class":"symbolInstance","do_objectID":"inside","name":"Inside","symbolID":"badge-key",
+                 "horizontalPins":0,"verticalPins":0,"horizontalSizing":3,"verticalSizing":3,
+                 "frame":{"x":4,"y":4,"width":44,"height":48},"style":corners(16)}]},
+            {"_class":"group","do_objectID":"panel","name":"Panel","groupBehavior":1,
+                "frame":{"x":80,"y":96,"width":104,"height":104},"style":corners(30),"layers":[
+                {"_class":"symbolInstance","do_objectID":"instance","name":"Tile","symbolID":"outer-key",
+                 "frame":{"x":5,"y":10,"width":88,"height":76},"style":corners(25)}]}
+        ]
+    });
+    let source = sketch_archive(
+        json!({"version":197,"app":"com.bohemiancoding.sketch3"}),
+        layers,
+    );
+    let mut doc = import_sketch_report(&source).unwrap().document;
+    let fonts = Fonts::new();
+    for _ in 0..2 {
+        components::resolve(&mut doc).unwrap();
+        layout::resolve(&mut doc, &fonts).unwrap();
+        // Values from the 238420 SVG of this frame. Each placement keeps
+        // a rigid transform, and the innermost radius depends on both.
+        let inside = &doc.nodes["instance"].children[0];
+        let leaf = &doc.nodes[inside].children[0];
+        assert_box(&doc, "instance", [5., 10., 88., 76.]);
+        assert_box(&doc, inside, [5.5, 4.75, 60.5, 57.]);
+        assert_box(&doc, leaf, [3.78125, 3.5625, 52.9375, 49.875]);
+        assert_eq!(doc.nodes[leaf].transform.0[..4], [1., 0., 0., 1.]);
+        assert_eq!(doc.nodes[inside].radii, [20.25; 4]);
+        assert_eq!(doc.nodes[leaf].radii, [16.6875; 4]);
+        doc = import_sketch_report(&export_sketch(&doc).unwrap())
+            .unwrap()
+            .document;
+    }
+    doc.nodes.get_mut("inside").unwrap().transform.0[2] = 0.2;
+    assert!(
+        export_sketch(&doc)
+            .unwrap_err()
+            .to_string()
+            .contains("sheared")
+    );
+}

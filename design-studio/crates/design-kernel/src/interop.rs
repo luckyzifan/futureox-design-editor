@@ -6086,6 +6086,22 @@ fn node_location_in(document: &Document, parent: &BTreeMap<String, String>, id: 
     }
 }
 
+/// A migrated unpinned Ghent child can declare both axes as Relative.
+/// Admit only the fully modeled pair. Pins, flex items and unknown modern
+/// fields still take the conservative non-responsive path.
+fn unpinned_relative_symbol_child(child: &Node, fields: &str) -> bool {
+    use crate::layout::{Anchor, SizeMode};
+    let Ok(fields) = serde_json::from_str::<Map<String, Value>>(fields) else { return false };
+    let size = child.sizing_value();
+    fields.len() == 2
+        && fields.iter().all(|(k,v)| matches!(k.trim_start_matches('_'),
+            "horizontalSizing" | "verticalSizing") && v.as_u64() == Some(3))
+        && size.width == SizeMode::Relative && size.height == SizeMode::Relative
+        && size.width_ratio.is_some() && size.height_ratio.is_some()
+        && child.constraints.as_ref().is_none_or(|c|
+            c.horizontal == Anchor::Scale && c.vertical == Anchor::Scale)
+}
+
 /// Resolve the separate Sketch symbol identity before shared-model admission.
 /// The low-level archival importer intentionally retains native spellings.
 fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String>> {
@@ -6138,13 +6154,15 @@ fn admit_sketch_symbols(document: &mut Document) -> Result<Vec<String>> {
             let master = &document.nodes[master_id];
             let eligible = master.children.iter().all(|id| {
                 let Some(child) = document.nodes.get(id) else { return false };
-                if !child.children.is_empty()
-                    || !has_standard_sketch_resize_geometry(child)
-                    || sketch_binding(document, child, "sketchModernLayout").is_some()
+                let modern = sketch_binding(document, child, "sketchModernLayout");
+                if !child.children.is_empty() || !has_standard_sketch_resize_geometry(child)
+                    || modern.is_some_and(|fields| !unpinned_relative_symbol_child(child, fields))
                 {
                     return false;
                 }
-                let (x, y) = if let Some(receipt) = LegacyConstraintReceipt::from_node(document, child) {
+                let (x, y) = if modern.is_some() {
+                    (7,7)
+                } else if let Some(receipt) = LegacyConstraintReceipt::from_node(document, child) {
                     ((receipt.mask & 7) as u8, ((receipt.mask >> 3) & 7) as u8)
                 } else if child.constraints.is_none() {
                     // Default Sketch resizingConstraint=63 (0b111_111): both axes scale proportionally.
