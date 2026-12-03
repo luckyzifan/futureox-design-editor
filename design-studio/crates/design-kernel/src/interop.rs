@@ -10172,15 +10172,14 @@ fn export_prepared_layer(
         {
             note_lossy(&mut lossy, "stack-grid-layout-omitted");
         }
-        // 21 号 P2-11: prototype flows. Sketch's classic model is one click
-        // flow per layer (MSImmutableFlowConnection + MSTransition duration
-        // in seconds + overlaySettings presence marking overlay actions,
-        // fig2sketch sketchformat.prototype). Everything beyond that
-        // (multiple interactions, non-click triggers, easing curves, overlay
-        // positions, conditions) rides userInfo verbatim.
+        // A Ghent layer supports one native navigation reaction plus independent
+        // visibility triggers. Emit an authoritative userInfo copy only for
+        // semantics this native projection cannot represent. Otherwise a stale
+        // private copy would mask subsequent edits made in Sketch itself.
         if let Some(events) = doc.prototype.as_ref().and_then(|p| p.interactions.get(id)) {
             let mut visibility = None;
             let mut triggers = 0;
+            let mut modeled = 0;
             for event in events {
                 if event.condition.is_some() || event.delay_ms != 0 || event.end_actions.is_some() ||
                     event.actions.len() != 1 { continue }
@@ -10196,9 +10195,15 @@ fn export_prepared_layer(
                 };
                 if visibility.is_some_and(|v| v != mode) {
                     visibility = None;
+                    modeled = 0;
                     break;
                 }
                 visibility = Some(mode);
+                let plain = crate::prototype::Action {
+                    kind: "set-visibility".into(), target: action.target.clone(),
+                    value: action.value.clone(), ..Default::default()
+                };
+                if triggers & bit == 0 && event.key.is_none() && action == &plain { modeled += 1; }
                 triggers |= bit;
             }
             if let Some(mode) = visibility {
@@ -10206,7 +10211,6 @@ fn export_prepared_layer(
                 layer.insert("prototypeVisibility".into(), json!(mode));
                 layer.insert("prototypeVisibilityTrigger".into(), json!(triggers));
             }
-            let mut exported_flow = false;
             let auto = |a: &crate::prototype::Action| a.kind == "navigate" &&
                 a.target.as_deref() == Some(id) && a.value.as_ref().and_then(Value::as_str) == Some("sketch-auto-link-right");
             if let Some(first) = events.iter().find(|e| e.condition.is_none() &&
@@ -10249,7 +10253,9 @@ fn export_prepared_layer(
                     Some("dissolve")=>4,None if action.kind=="navigate" && action.transition_should_smart_animate!=Some(false)=>5,
                     _=>-1,
                 }));
-                flow.insert("maintainScrollPosition".into(), json!(action.transition_preserve_scroll.unwrap_or(false)));
+                if let Some(preserve) = action.transition_preserve_scroll {
+                    flow.insert("maintainScrollPosition".into(), json!(preserve));
+                }
                 if action.kind == "overlay" {
                     // The archived overlay position fields are not documented;
                     // the class marker plus the userInfo payload keep the
@@ -10260,7 +10266,21 @@ fn export_prepared_layer(
                     );
                 }
                 layer.insert("flow".into(), Value::Object(flow));
-                exported_flow = true;
+                let plain = crate::prototype::Action {
+                    kind: action.kind.clone(), target: action.target.clone(),
+                    value: if auto(action) { action.value.clone() } else { None },
+                    transition_style: action.transition_style.clone(),
+                    transition_preserve_scroll: action.transition_preserve_scroll,
+                    duration_ms: action.duration_ms, easing_curve: action.easing_curve.clone(),
+                    ..Default::default()
+                };
+                if first.actions.len() == 1 && first.delay_ms == 0 && first.key.is_none() &&
+                    first.end_actions.is_none() && action == &plain &&
+                    (action.easing_curve.is_none() || timing.is_some()) &&
+                    (action.kind != "back" || action.transition_style.is_some() && action.target.is_none())
+                {
+                    modeled += 1;
+                }
                 if action.easing_curve.is_some() && timing.is_none() {
                     note_lossy(&mut lossy, "flow-easing-curve-not-in-sketch-flow");
                 }
@@ -10268,21 +10288,7 @@ fn export_prepared_layer(
                     note_lossy(&mut lossy, "flow-overlay-position-not-serialized");
                 }
             }
-            let beyond_native = events.len() > 1
-                || events
-                    .iter()
-                    .any(|e| e.trigger != "click" || e.condition.is_some() || e.delay_ms != 0)
-                || events.iter().any(|e| {
-                    e.actions.len() > 1
-                        || e.actions.iter().any(|a| {
-                            !matches!(a.kind.as_str(), "navigate" | "overlay")
-                                || a.easing_curve.is_some()
-                                || (a.transition_style.is_none() && a.duration_ms > 0)
-                                || a.overlay_position.is_some()
-                        })
-                })
-                || !exported_flow;
-            if beyond_native {
+            if modeled != events.len() {
                 note_lossy(&mut lossy, "prototype-interactions-in-userInfo");
                 pending_user_prototype = Some(serde_json::to_value(events).unwrap_or(Value::Null));
             }
@@ -14262,6 +14268,32 @@ mod tests {
             let back = import_sketch(&archive).unwrap();
             assert_eq!(back.prototype.as_ref().unwrap().interactions[id], *events);
         }
+    }
+
+    #[test]
+    fn ghent_native_edits_take_precedence_for_fully_representable_reactions() {
+        let layers = json!([{
+            "_class":"rectangle","do_objectID":"trigger",
+            "frame":{"_class":"rect","x":0,"y":0,"width":100,"height":40},
+            "hasCustomPrototypeVisibility":true,"prototypeVisibility":2,"prototypeVisibilityTrigger":4,
+            "flow":{"_class":"MSImmutableFlowConnection","destinationArtboardID":"automatic",
+                "interactionTrigger":2,"animationType":4,"animationTiming":2,"duration":0.3}
+        }]);
+        let doc = import_sketch(&gap_test_files(layers, json!({}))).unwrap();
+        let mut files = read_zip(&export_sketch(&doc).unwrap()).unwrap();
+        let page = files.keys().find(|k| k.starts_with("pages/")).unwrap().clone();
+        let mut body: Value = serde_json::from_slice(&files[&page]).unwrap();
+        let layer = &mut body["layers"][0];
+        layer["flow"]["duration"] = json!(0.6);
+        layer["flow"]["interactionTrigger"] = json!(1);
+        layer["prototypeVisibility"] = json!(1);
+        files.insert(page, serde_json::to_vec(&body).unwrap());
+        let archive = write_zip(&files.into_iter().collect::<Vec<_>>()).unwrap();
+        let edited = import_sketch(&archive).unwrap();
+        let events = &edited.prototype.as_ref().unwrap().interactions[&doc.pages[0].children[0]];
+        assert_eq!(events[0].trigger, "click");
+        assert_eq!(events[0].actions[0].duration_ms, 600);
+        assert_eq!(events[1].actions[0].value, Some(json!("show")));
     }
 
     #[test]
