@@ -1,0 +1,32 @@
+{
+  "family": "ABeeZee",
+  "version": "1.003",
+  "license": "OFL-1.1",
+  "licenseFile": "OFL.txt",
+  "copyright": "Copyright 2011 The ABeeZee Project Authors (https://github.com/googlefonts/abeezee), with Reserved Font Name 'ABeeZee'",
+  "sourceCommit": "5bb28733cec313b63fbd415b574b5ae35c8aa8b8",
+  "source": "https://github.com/google/fonts/tree/5bb28733cec313b63fbd415b574b5ae35c8aa8b8/ofl/abeezee",
+  "files": [
+    {
+      "file": "OFL.txt",
+      "url": "https://raw.githubusercontent.com/google/fonts/5bb28733cec313b63fbd415b574b5ae35c8aa8b8/ofl/abeezee/OFL.txt",
+      "bytes": 4516,
+      "sha1": "8474c8faebb2c8882f62462bdee54fa81ffcf85d",
+      "sha256": "f0376d04eb58fb19e9f1690a99a1eb37380ad0246f7d503f2abd8e8a74ed12be"
+    },
+    {
+      "file": "ABeeZee-Regular.ttf",
+      "url": "https://raw.githubusercontent.com/google/fonts/5bb28733cec313b63fbd415b574b5ae35c8aa8b8/ofl/abeezee/ABeeZee-Regular.ttf",
+      "bytes": 46016,
+      "sha1": "27a9e143d0a2f245006abdc4e1c644f6c6c50233",
+      "sha256": "2901c8df256648cc2bb2e3afb381cb8d28e65ed3dbe11de20695ae4d5ffdeda9"
+    },
+    {
+      "file": "ABeeZee-Italic.ttf",
+      "url": "https://raw.githubusercontent.com/google/fonts/5bb28733cec313b63fbd415b574b5ae35c8aa8b8/ofl/abeezee/ABeeZee-Italic.ttf",
+      "bytes": 47012,
+      "sha1": "6c31f36044a58b0f2129c79ac74eafa5e7919888",
+      "sha256": "3892bb74578207ed6edae040a0869e54dcae13a466d005460570947062137dd8"
+    }
+  ]
+}

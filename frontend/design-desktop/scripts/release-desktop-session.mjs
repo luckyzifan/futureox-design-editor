@@ -989,6 +989,15 @@ async function main() {
     observation.originals.sourceUnchanged = sourceHashAfter === observation.originals.sourceHashBefore
     observation.originals.namesAfter = namesAfter
     if (!observation.originals.sourceUnchanged) throw new Error('The source design file given to the runner changed')
+    if (process.argv.includes('--full-gui-journey')) {
+      stage = 'full_packaged_gui_journey'
+      const { runFullPackagedGuiJourney } = await import('./lib/full-packaged-gui-journey.mjs')
+      observation.fullGuiJourney = await runFullPackagedGuiJourney({
+        executable,
+        sidecarBinary,
+        outputDir: output,
+      })
+    }
     observation.install.afterSha256 = hashPackageIdentity(installed).sha256
     reached.freeze_release_package = true
     reached.record_package_hash_and_platform = true
