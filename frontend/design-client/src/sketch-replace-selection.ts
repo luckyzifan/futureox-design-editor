@@ -99,7 +99,9 @@ function replaceComponent(doc:DesignDocument, page:string, n:DesignNode, source:
   placement.exportSettings=cloneValue(n.exportSettings)
   placement.maskChain=n.maskChain
   delete placement.sketchTemplate
-  placement.instance!.overrides.$root={ ...bounds, name }
+  placement.instance!.overrides.$root={ ...bounds, name,
+    ...(placement.exportSettings?.length ? {exportSettings:cloneValue(placement.exportSettings)} : {}),
+  }
   doc.nodes[id]=placement
   // Let the existing responsive Sketch resolver scale unpinned children.
   setSketchNodeBinding(doc,placement,'sketchResponsiveSymbolInstance','true')

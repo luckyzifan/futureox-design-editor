@@ -25,6 +25,7 @@ test('replacing an ordinary layer with a component keeps its bounds, identity, p
     const doc=editor.state.doc
     expect(doc.nodes[id(40)].children).toEqual([id(41),id(42),id(43)])
     expect(doc.nodes[id(42)]).toMatchObject({width:96,height:54,instance:{componentId:id(4)},transform:[1,0,0,1,32,8]})
+    expect(doc.nodes[id(42)].exportSettings).toEqual(initial.nodes[id(42)].exportSettings)
     expect(editor.state.selection).toEqual([id(42)])
     const imported = JSON.parse(import_sketch_json(export_sketch_json(JSON.stringify(editor.authoredDocument)))).document
     expect(imported.nodes[id(42)]).toMatchObject({width:96,height:54,instance:{componentId:id(4)}})
