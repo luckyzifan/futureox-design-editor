@@ -1,0 +1,94 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
+import { expect, test, vi } from 'vitest'
+import { Editor } from './engine'
+import { export_sketch_json, import_sketch_json, forma_encode_json, forma_decode_json, VectorEngine } from './generated/design-kernel/design_kernel'
+import { Inspector } from './Inspector'
+import { interfacePreference } from './interface-preference'
+import { blank, node, stroke, validateDocument, type DesignDocument } from './model'
+import { PendingEditContext } from './pending-edit-context'
+import { preciseHit } from './geometry'
+
+function pixels(doc: DesignDocument) {
+  const engine = new VectorEngine()
+  try {
+    engine.load_document(JSON.stringify(doc))
+    return engine.render_rgba(JSON.stringify({ pageId: doc.pages[0].id, width: 64, height: 64,
+      transparent: true, rasterProfile: 'analytic', view: { x: 0, y: 0, zoom: 1 } }))
+  } finally { engine.free() }
+}
+
+test('Sketch Inspector edits each border independently, preserves history and switches layouts without a document edit', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  interfacePreference.set({ uiMode: 'sketch', locale: 'en' })
+  const doc = blank('Borders')
+  const a = node('rectangle', 4, 4, 48, 48), b = node('frame', 64, 4, 48, 48)
+  for (const n of [a, b]) {
+    n.fills = []
+    n.strokes = [stroke('#ff0000', 2), stroke('#0000ff', 4)].map(s => ({ ...s, align: 'inside' }))
+    doc.nodes[n.id] = n
+    doc.pages[0].children.push(n.id)
+  }
+  const editor = new Editor(doc)
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  const select = (row: number) => host.querySelector<HTMLSelectElement>(`select[aria-label="Border ${row} sides"]`)
+  const set = async (row: number, side: string) => act(async () => {
+    const field = select(row)!
+    field.value = side
+    field.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  const layers = () => editor.authoredDocument.nodes
+  try {
+    editor.select([a.id])
+    await act(async () => root.render(<PendingEditContext.Provider value={editor}>
+      <Inspector editor={editor} />
+    </PendingEditContext.Provider>))
+    await set(1, 'bottom')
+    await set(2, 'right')
+    expect(editor.authoredDocument.schemaVersion).toBe(38)
+    expect(layers()[a.id].strokeWeights).toBeUndefined()
+    expect(layers()[a.id].strokes.map(s => s.sideWeights)).toEqual([[0, 0, 2, 0], [0, 4, 0, 0]])
+    expect(preciseHit(layers()[a.id], { x: 20, y: 1 }, 0)).toBe(false)
+    expect(preciseHit(layers()[a.id], { x: 46, y: 20 }, 0)).toBe(true)
+    const version = editor.state.version
+    await act(async () => interfacePreference.set({ uiMode: 'figma' }))
+    expect(select(1)).toBeNull()
+    await act(async () => interfacePreference.set({ uiMode: 'sketch' }))
+    expect(select(1)?.value).toBe('bottom')
+    expect(select(2)?.value).toBe('right')
+    expect(editor.state.version).toBe(version)
+    await set(2, 'custom')
+    const input = host.querySelector<HTMLInputElement>('input[aria-label="Top stroke weight"]')!
+    await act(async () => {
+      input.focus()
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '6')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+    expect(layers()[a.id].strokes[1].sideWeights).toEqual([6, 4, 0, 0])
+    await act(async () => editor.undo())
+    expect(layers()[a.id].strokes[1].sideWeights).toEqual([0, 4, 0, 0])
+    await act(async () => editor.redo())
+    const authored = editor.authoredDocument
+    const fd = forma_decode_json(forma_encode_json(JSON.stringify(authored)))
+    const reopened = JSON.parse(import_sketch_json(export_sketch_json(fd))).document as DesignDocument
+    expect(reopened.nodes[a.id].strokes[1].sideWeights).toEqual([6, 4, 0, 0])
+    expect(pixels(reopened)).toEqual(pixels(authored))
+    expect(() => validateDocument({ ...authored, schemaVersion: 37 })).toThrow()
+    await act(async () => editor.select([a.id, b.id]))
+    await set(2, 'left')
+    expect(layers()[a.id].strokes[1].sideWeights).toEqual([0, 0, 0, 6])
+    expect(layers()[b.id].strokes[1].sideWeights).toEqual([0, 0, 0, 4])
+    expect(layers()[a.id].strokes[0].sideWeights).toEqual([0, 0, 2, 0])
+    expect(layers()[b.id].strokes[0].sideWeights).toBeUndefined()
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    editor.dispose()
+    interfacePreference.reset()
+    vi.unstubAllGlobals()
+  }
+})

@@ -134,6 +134,8 @@ export type WidthPoint = { position: number; left: number; right: number }
 export type DynamicStroke = { frequency: number; wiggle: number; smoothen: number; seed?: number }
 export type StrokeMarker = 'none' | 'arrow' | 'triangle' | 'circle' | 'diamond' | 'square' | 'bar'
 export type Stroke = {
+  /** Sketch widths per border, clockwise from the top. */
+  sideWeights?: [number, number, number, number]
   startMarker?: StrokeMarker
   endMarker?: StrokeMarker
   id: string

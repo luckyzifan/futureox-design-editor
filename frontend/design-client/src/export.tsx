@@ -9,7 +9,8 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { Scene } from './Renderer'
 import { sketchMaskScene } from './render-outline-mask'
 import { scene, unionBounds, boxPoints, apply, bounds as pointBounds, inverse, multiply, translate, type SceneEntry } from './geometry'
-import { maskChild, container, supportsIndividualStrokes, type DesignDocument, type Bounds } from './model'
+import { individualStrokeWeights } from './stroke-profile'
+import { maskChild, container, type DesignDocument, type Bounds } from './model'
 import { KernelClient } from './kernel/client'
 import { pdfVectorIssues, sketchGroupPngBounds, sketchTrimsExport, type ExportTarget } from './export-metadata'
 // Keep the existing synchronous public exports; UI-only metadata callers can
@@ -305,9 +306,8 @@ function entryStrokeExpandedBounds(doc: DesignDocument, entry: SceneEntry, cache
   if (cached) return cached
   const n = doc.nodes[entry.id]
   let value: Bounds
-  const hasStrokeInk = Array.isArray(n.strokeWeights) && supportsIndividualStrokes(n)
-    ? n.strokeWeights.some((w) => w > 0) && n.strokes.some((s) => s.visible && s.paint.visible)
-    : n.strokes.some((s) => s.visible && s.paint.visible && s.width > 0)
+  const hasStrokeInk = n.strokes.some(s => s.visible && s.paint.visible &&
+    (individualStrokeWeights(n, s)?.some(w => w > 0) ?? s.width > 0))
   if (container(n) || !hasStrokeInk) {
     value = entry.bounds
   } else {

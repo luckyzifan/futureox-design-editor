@@ -7,6 +7,7 @@ pub(crate) enum PaintChange { Material, ZoomFocus, Bounds }
 
 fn same_stroke_geometry(old: &Stroke, next: &Stroke) -> bool {
     let Stroke {
+        side_weights,
         start_marker,
         end_marker,
         id,
@@ -22,7 +23,8 @@ fn same_stroke_geometry(old: &Stroke, next: &Stroke) -> bool {
         visible,
         width_profile,
     } = old;
-    *start_marker == next.start_marker
+    *side_weights == next.side_weights
+        && *start_marker == next.start_marker
         && *end_marker == next.end_marker
         && *id == next.id
         && *width == next.width

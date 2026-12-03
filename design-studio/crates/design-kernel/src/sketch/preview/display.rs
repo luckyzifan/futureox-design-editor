@@ -290,6 +290,21 @@ impl Projection<'_> {
     fn geometry(&self, v: &Value, n: &mut Node) -> Result<()> {
         let path_field = |key| v.as_object().and_then(|fields| crate::sketch::path_field(fields, key));
         let raw = path_field("points").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+        if v["_class"] == "rectangle" && (raw.is_empty() || (raw.len() == 4
+            && raw.iter().zip([(0.,0.), (1.,0.), (1.,1.), (0.,1.)]).all(|(p,(x,y))|
+                point(&p["point"]).is_ok_and(|v| v.x == x && v.y == y)
+                    && !yes(p, "hasCurveFrom", false) && !yes(p, "hasCurveTo", false))))
+        {
+            // A native rectangle remains rectangular even when Sketch also
+            // writes the four canonical points. Vectorizing it here would
+            // disable individual border geometry in the detached display.
+            n.radii = [number(v, "fixedRadius", 0.)?; 4];
+            for (radius, p) in n.radii.iter_mut().zip(raw) {
+                *radius = number(p, "cornerRadius", *radius)?;
+            }
+            n.smoothing = crate::interop::sketch_smooth_corner_value(v, &v["style"]);
+            return Ok(());
+        }
         if raw.is_empty() {
             return Ok(());
         }
@@ -434,6 +449,7 @@ impl Projection<'_> {
         {
             let paint = self.paint(p, format!("{id}:border-paint{i}"), [n.width, n.height], true)?;
             n.strokes.push(Stroke {
+                side_weights: crate::interop::sketch_border_weights(p).map_err(|note| Error::Invalid(note.into()))?,
                 id: format!("{id}:border{i}"),
                 paint,
                 width: number(p, "thickness", 1.)?,
@@ -961,6 +977,9 @@ pub fn display_snapshot(session: &Session, page_id: &str) -> Result<DisplaySnaps
                 ]
             }
         }
+    }
+    if crate::individual_stroke::requires_schema38(&document) {
+        document.schema_version = 38;
     }
     if document.requires_schema20() {
         document.schema_version = document.schema_version.max(20);

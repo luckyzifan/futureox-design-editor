@@ -32,6 +32,7 @@ import { InputFamily } from './input-diagnostics'
 import { rememberPaintChannel } from './eyedropper-target'
 import type { PaintColorTarget } from './property-preview'
 import { FigmaLinkedStyleBadge, FigmaSharedStylePicker } from './FigmaSharedStylePicker'
+import { SketchBorderControls, setSketchBorderWidth } from './SketchBorderControls'
 import { StrokeProfilePanel, syncSingleSideStrokeWeight } from './StrokeProfilePanel'
 import { TextInput } from './TextEditor'
 import { TextStylePanel } from './TextStylePanel'
@@ -1390,7 +1391,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 max={10000}
                 onChange={(v) =>
                   update((n) => {
-                    if (n.strokes[i]) {
+                    if (uiMode === 'sketch') setSketchBorderWidth(n, i, v)
+                    else if (n.strokes[i]) {
                       n.strokes[i].width = v
                       if (i === 0) syncSingleSideStrokeWeight(n, v)
                     }
@@ -1540,10 +1542,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                     })
                   }
                 />
-                <div className="field-grid">
-                  {weightField}
-                  {alignSelect}
-                </div>
+                <SketchBorderControls key={n.id} nodes={[n]} index={i} update={update} scale={() => units.style}
+                  widthField={weightField} positionField={alignSelect} description={styleDescription} />
                 {advancedStrokeBody}
               </StylePropertyRow>
             )

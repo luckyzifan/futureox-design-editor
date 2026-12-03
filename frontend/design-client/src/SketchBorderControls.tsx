@@ -1,0 +1,103 @@
+import { useState, type ReactNode } from 'react'
+import { MixedNumberField } from './MixedNumberField'
+import { type DesignNode, type Stroke, supportsIndividualStrokes } from './model'
+import { usePropertyText } from './property-interface-messages'
+import { commonValue } from './selection-properties'
+import { individualStrokeWeights } from './stroke-profile'
+import {
+  INDIVIDUAL_STROKE_SIDE_LABELS,
+  individualStrokePresetWeights,
+  individualStrokeSideOf,
+  type IndividualStrokeSide,
+} from './StrokeProfilePanel'
+import './sketch-border-controls.css'
+
+const sides = [['all', '全部'], ['top', '上'], ['bottom', '下'], ['left', '左'], ['right', '右'], ['custom', '自定义']] as const
+
+function mode(n: DesignNode, index: number): IndividualStrokeSide {
+  const s = n.strokes[index]
+  // An explicit uniform row masks a layer-wide Figma setting. Leave the
+  // other rows and any bound Figma variables alone.
+  if (n.strokeWeights && s.sideWeights?.every(w => w === s.width)) return 'all'
+  return individualStrokeSideOf(individualStrokeWeights(n, s))
+}
+
+function setPreset(n: DesignNode, s: Stroke, side: IndividualStrokeSide, width: number) {
+  const weights = individualStrokePresetWeights(side, width, individualStrokeWeights(n, s))
+  if (weights) s.sideWeights = weights
+  else if (n.strokeWeights) s.sideWeights = [width, width, width, width]
+  else delete s.sideWeights
+  s.width = width
+}
+
+export function setSketchBorderWidth(n: DesignNode, index: number, width: number) {
+  const s = n.strokes[index]
+  if (!s) return
+  if (supportsIndividualStrokes(n)) setPreset(n, s, mode(n, index), width)
+  else s.width = width
+}
+
+export function SketchBorderControls({ nodes, index, update, scale, widthField, positionField, description }: {
+  nodes: DesignNode[]
+  index: number
+  update: (change: (node: DesignNode) => void, label: string) => void
+  scale: (node: DesignNode) => number
+  widthField: ReactNode
+  positionField: ReactNode
+  description?: string
+}) {
+  const { tr, locale } = usePropertyText()
+  const [expanded, setExpanded] = useState(false)
+  if (!nodes.every(supportsIndividualStrokes)) {
+    return <div className="field-grid">{widthField}{positionField}</div>
+  }
+  const modes = nodes.map(n => mode(n, index))
+  const custom = modes.includes('custom') ||
+    (expanded && nodes.every(n => !!individualStrokeWeights(n, n.strokes[index])))
+  const active = custom && expanded ? 'custom' : commonValue(modes)
+  const label = locale === 'en' ? `Border ${index + 1} sides` : `边框 ${index + 1} 边`
+  return (
+    <div className="sketch-border-controls">
+      <div className="sketch-border-main">
+        {!custom && widthField}
+        {positionField}
+        <label className="sketch-border-picker" title={label}>
+          <span data-side={active ?? 'mixed'} aria-hidden="true" />
+          <select aria-label={label} value={active ?? ''} onChange={event => {
+            const side = event.currentTarget.value as IndividualStrokeSide
+            setExpanded(side === 'custom')
+            update(n => {
+              const stroke = n.strokes[index]
+              if (!stroke || !supportsIndividualStrokes(n)) return
+              const weights = individualStrokeWeights(n, stroke)
+              setPreset(n, stroke, side, weights ? Math.max(...weights) : stroke.width)
+            }, '修改四边描边')
+          }}>
+            {!active && <option disabled value="">{tr('混合')}</option>}
+            {sides.map(([key, text]) => <option key={key} value={key}>{tr(text)}</option>)}
+          </select>
+        </label>
+      </div>
+      {custom && <div className="sketch-border-weights">
+        {INDIVIDUAL_STROKE_SIDE_LABELS.map((key, side) => {
+          const values = nodes.map(n => {
+            const stroke = n.strokes[index]
+            return (individualStrokeWeights(n, stroke)?.[side] ?? stroke.width) * scale(n)
+          })
+          return <MixedNumberField key={key} unit="length" diagnosticFamily={2}
+            unitDescription={description} historyLabel={key} label={tr(key)}
+            caption={(locale === 'en' ? ['T', 'R', 'B', 'L'] : ['上', '右', '下', '左'])[side]}
+            value={commonValue(values)} min={0} max={10000 * Math.min(...nodes.map(scale))}
+            onChange={value => update(n => {
+              const stroke = n.strokes[index]
+              if (!stroke || !supportsIndividualStrokes(n)) return
+              const next = individualStrokePresetWeights('custom', stroke.width, individualStrokeWeights(n, stroke))!
+              next[side] = value / scale(n)
+              stroke.sideWeights = next
+              stroke.width = Math.max(...next)
+            }, key)} />
+        })}
+      </div>}
+    </div>
+  )
+}

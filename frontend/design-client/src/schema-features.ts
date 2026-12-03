@@ -24,6 +24,8 @@ export function hasSchema38Features(d: DesignDocument): boolean {
     !!bindings && typeof bindings === 'object' && Object.keys(bindings as Record<string, unknown>).some(k => k.startsWith('strokeWeights.'))
   const paintHasMesh = (p: unknown) =>
     !!p && typeof p === 'object' && ((p as { kind?: unknown }).kind === 'mesh' || (p as { mesh?: unknown }).mesh != null)
+  const strokeHas38 = (s: { paint?: unknown; sideWeights?: unknown }) =>
+    s?.sideWeights !== undefined || paintHasMesh(s?.paint)
   const brushHas38 = (b: unknown) =>
     !!b && typeof b === 'object' && (
       (b as { sourceBounds?: unknown }).sourceBounds != null ||
@@ -37,7 +39,7 @@ export function hasSchema38Features(d: DesignDocument): boolean {
       n.sketchData !== undefined ||
       n.strokeWeights !== undefined ||
       n.fills?.some(paintHasMesh) ||
-      n.strokes?.some(s => paintHasMesh(s?.paint)) ||
+      n.strokes?.some(strokeHas38) ||
       brushHas38(n.vectorBrush) ||
       n.layout?.alignContent !== undefined ||
       (n.layout?.gridColumns?.length ?? 0) > 0 ||
@@ -56,7 +58,7 @@ export function hasSchema38Features(d: DesignDocument): boolean {
           if (
             Object.hasOwn(ov, 'strokeWeights') ||
             (Array.isArray(ovFills) && ovFills.some(paintHasMesh)) ||
-            (Array.isArray(ovStrokes) && ovStrokes.some(s => paintHasMesh(s?.paint))) ||
+            (Array.isArray(ovStrokes) && ovStrokes.some(strokeHas38)) ||
             brushHas38((ov as { vectorBrush?: unknown }).vectorBrush) ||
             ovLayout?.alignContent !== undefined ||
             (ovLayout?.gridColumns?.length ?? 0) > 0 ||
@@ -72,14 +74,14 @@ export function hasSchema38Features(d: DesignDocument): boolean {
   if (d.designSystem?.styles) {
     for (const style of Object.values(d.designSystem.styles)) {
       if (
-        style.strokes?.some(s => paintHasMesh(s?.paint)) ||
+        style.strokes?.some(strokeHas38) ||
         (Array.isArray(style.value) && style.value.some(paintHasMesh)) ||
         paintHasMesh(style.value)
       ) return true
     }
   }
   if (d.animations?.some(clip => clip.tracks.some(t => t.keyframes.some(kf =>
-    kf.value.fills.some(paintHasMesh) || kf.value.strokes.some(s => paintHasMesh(s?.paint))
+    kf.value.fills.some(paintHasMesh) || kf.value.strokes.some(strokeHas38)
   )))) return true
   const hasAction38 = (actions: unknown): boolean =>
     Array.isArray(actions) && actions.some(a =>

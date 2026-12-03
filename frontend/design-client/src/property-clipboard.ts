@@ -71,7 +71,7 @@ export function pasteProperties(target:DesignDocument,ids:string[],packet:Return
     }
     if (target.schemaVersion < 34 && (keys.includes('fills') && n.fills.some(paint => paint.video) ||
         keys.includes('strokes') && n.strokes.some(stroke => stroke.paint.video))) target.schemaVersion = 34
-    if (target.schemaVersion < 38 && (n.strokeWeights !== undefined || Object.keys(n.bindings || {}).some(k => k.startsWith('strokeWeights.')))) target.schemaVersion = 38
+    if (target.schemaVersion < 38 && (n.strokeWeights !== undefined || n.strokes.some(s => s.sideWeights !== undefined) || Object.keys(n.bindings || {}).some(k => k.startsWith('strokeWeights.')))) target.schemaVersion = 38
     if(source.variableModes)n.variableModes={...n.variableModes,...cloneValue(source.variableModes)}
   }
 }

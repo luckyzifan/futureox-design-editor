@@ -2700,7 +2700,6 @@ impl Compiler<'_> {
         let rgba8 = self.compatible;
         let sketch_bitmap_sampling = !rgba8 && self.doc.color_management.is_none()
             && crate::interop::sketch_binding(self.doc, n, "sketchSourceBitmap") == Some("true");
-        let pre_aligned = crate::individual_stroke::active_weights(n).is_some();
         for (index, s) in n
             .strokes
             .iter()
@@ -2746,7 +2745,7 @@ impl Compiler<'_> {
                     rgba8 && self.profile.is_export(),
                     self.doc.color_management,
                 )?.with_sketch_bitmap_sampling(sketch_bitmap_sampling),
-                align: if pre_aligned {
+                align: if crate::individual_stroke::weights_for(n,s).is_some() {
                     "center".into()
                 } else {
                     s.align.clone()

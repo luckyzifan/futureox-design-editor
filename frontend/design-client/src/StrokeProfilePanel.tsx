@@ -74,7 +74,7 @@ export function StrokeProfilePanel({
   const s = n.strokes[index],
     ps = s.widthProfile || [],
     topology = profileTopology(n)
-  const canUseIndividual = index === 0 && supportsIndividualStrokes(n)
+  const canUseIndividual = uiMode === 'figma' && index === 0 && supportsIndividualStrokes(n)
   const detectedSide = individualStrokeSideOf(n.strokeWeights)
   const hasSideBindings = Object.keys(n.bindings || {}).some(k => k.startsWith('strokeWeights.'))
   const customOpen = customExpandedId === n.id || detectedSide === 'custom' || (hasSideBindings && n.strokeWeights !== undefined)

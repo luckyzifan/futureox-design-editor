@@ -499,6 +499,10 @@ impl Paint {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Stroke {
+    /// Optional per-border [top, right, bottom, left] thicknesses. Sketch can
+    /// give each border its own sides. Figma's layer-wide weights stay on Node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side_weights: Option<Box<[f64; 4]>>,
     #[serde(default, skip_serializing_if = "crate::stroke::Marker::is_none")]
     pub start_marker: crate::stroke::Marker,
     #[serde(default, skip_serializing_if = "crate::stroke::Marker::is_none")]

@@ -14,7 +14,6 @@ use crate::{
     path::{Command, Contour, Path, SmoothCoverageBias},
     scene::{Document, Node, Stroke},
 };
-use std::sync::Arc;
 
 pub const INDIVIDUAL_STROKE_SCHEMA: u32 = 38;
 
@@ -27,6 +26,9 @@ pub fn supports_node(node: &Node) -> bool {
 }
 
 pub fn validate_node(node: &Node, schema_version: u32) -> Result<(), String> {
+    if schema_version < INDIVIDUAL_STROKE_SCHEMA && node.strokes.iter().any(|s| s.side_weights.is_some()) {
+        return Err("Individual stroke weights require document schema 38".into());
+    }
     let Some(weights) = node.stroke_weights.as_deref() else {
         return Ok(());
     };
@@ -50,12 +52,19 @@ pub fn validate_node(node: &Node, schema_version: u32) -> Result<(), String> {
 
 pub fn requires_schema38(doc: &Document) -> bool {
     let has_binding = |key: &str| key.starts_with("strokeWeights.");
-    doc.nodes.values().any(|node| {
-        node.stroke_weights.is_some()
+    let has_sides = |stroke: &Stroke| stroke.side_weights.is_some();
+    doc.design_system.as_ref().is_some_and(|system| {
+        system.styles.values().any(|style| style.strokes.iter().any(has_sides))
+    }) || doc.animations.iter().flat_map(|clip| &clip.tracks)
+        .flat_map(|track| &track.keyframes).any(|frame| frame.value.strokes.iter().any(has_sides))
+    || doc.nodes.values().any(|node| {
+        node.stroke_weights.is_some() || node.strokes.iter().any(has_sides)
             || node.bindings.keys().any(|k| has_binding(k))
             || node.instance.as_ref().is_some_and(|instance| {
                 instance.overrides.values().any(|ov| {
                     ov.contains_key("strokeWeights")
+                        || ov.get("strokes").and_then(|v| v.as_array())
+                            .is_some_and(|items| items.iter().any(|s| s.get("sideWeights").is_some()))
                         || ov
                             .get("bindings")
                             .and_then(|b| b.as_object())
@@ -71,11 +80,20 @@ pub fn active_weights(node: &Node) -> Option<[f64; 4]> {
         .flatten()
 }
 
+/// A per-border setting takes precedence on rectangular shapes. If a path
+/// is edited into a non-rectangle Sketch reverts to the uniform width.
+pub fn weights_for(node: &Node, stroke: &Stroke) -> Option<[f64; 4]> {
+    if !supports_node(node) {
+        return None;
+    }
+    stroke.side_weights.as_deref().or(node.stroke_weights.as_deref()).copied()
+}
+
 pub fn stroke_has_ink(node: &Node, stroke: &Stroke) -> bool {
     if !stroke.visible {
         return false;
     }
-    match active_weights(node) {
+    match weights_for(node, stroke) {
         Some(ws) => ws.iter().any(|w| *w > 0.),
         None => stroke.width > 0.,
     }
@@ -86,7 +104,7 @@ pub fn node_has_visible_stroke(node: &Node) -> bool {
 }
 
 pub fn node_max_stroke_width(node: &Node, stroke: &Stroke) -> f64 {
-    match active_weights(node) {
+    match weights_for(node, stroke) {
         Some(ws) => ws.into_iter().fold(0., f64::max),
         None => crate::stroke::maximum_width(stroke),
     }
@@ -720,7 +738,7 @@ pub fn expand_node_stroke(
     tolerance: f64,
     dilation: f64,
 ) -> Result<Option<Vec<Contour>>, String> {
-    let Some(weights) = active_weights(node) else {
+    let Some(weights) = weights_for(node, stroke) else {
         return Ok(None);
     };
     crate::stroke::validate(stroke)?;
@@ -763,62 +781,26 @@ pub fn expand_node_stroke(
 }
 
 /// Device-space contour preparation for `geometry_snapshot::prepare_node_geometry_supported`.
-pub(crate) fn prepare_device_strokes(
-    node: &Node,
-    matrix: Transform,
-    scale: f64,
-    compatible: bool,
-    fill: &[Contour],
-    bound: &mut Rect,
-    strokes: &mut Vec<Arc<Vec<Contour>>>,
-    stroke_program_bounds: &mut Vec<Rect>,
-) -> Result<(), String> {
-    let Some(weights) = active_weights(node) else {
-        return Ok(());
-    };
-    strokes.clear();
-    stroke_program_bounds.clear();
-    *bound = Rect::from_points(fill.iter().flat_map(|p| p.points.iter().copied()));
-    let full_guard = Rect::new(-16_000_000, -16_000_000, 32_000_000, 32_000_000);
-    let fill_tol = if compatible { 0.0001220703125 } else { 0.015625 };
-    let local_tol = (0.0625 / scale.max(1e-6)).clamp(1e-4, 1.);
-
-    for s in &node.strokes {
-        if !stroke_has_ink(node, s) {
-            strokes.push(Arc::new(Vec::new()));
-            stroke_program_bounds.push(Rect::default());
-            continue;
-        }
-        let pattern = crate::stroke::pattern(&s.dash)?;
-        let outline = if pattern.is_empty() {
-            let path = band_path(
-                node.width,
-                node.height,
-                node.radii,
-                node.smoothing,
-                weights,
-                &s.align,
-                &s.join,
-                0.,
-            );
-            path.flatten_for_fill(matrix, fill_tol, full_guard, compatible)?
-        } else {
-            let mut local = expand_node_stroke(node, s, local_tol, 0.)?.unwrap_or_default();
-            for c in &mut local {
-                for p in &mut c.points {
-                    *p = matrix.point(*p);
-                }
-            }
-            local
-        };
-        crate::drag_profile::add_stroke_points(outline.iter().map(|c| c.points.len()).sum());
-        let stroke_bounds =
-            Rect::from_points(outline.iter().flat_map(|c| c.points.iter().copied()));
-        *bound = bound.union(stroke_bounds);
-        stroke_program_bounds.push(stroke_bounds.expand(1));
-        strokes.push(Arc::new(outline));
+pub(crate) fn device_outline(
+    node: &Node, s: &Stroke, matrix: Transform, scale: f64, compatible: bool,
+    weights: [f64; 4],
+) -> Result<Vec<Contour>, String> {
+    if crate::stroke::pattern(&s.dash)?.is_empty() {
+        let path = band_path(
+            node.width, node.height, node.radii, node.smoothing, weights, &s.align, &s.join, 0.,
+        );
+        let guard = Rect::new(-16_000_000, -16_000_000, 32_000_000, 32_000_000);
+        let tolerance = if compatible { 0.0001220703125 } else { 0.015625 };
+        return path.flatten_for_fill(matrix, tolerance, guard, compatible);
     }
-    Ok(())
+    let local_tol = (0.0625 / scale.max(1e-6)).clamp(1e-4, 1.);
+    let mut local = expand_node_stroke(node, s, local_tol, 0.)?.unwrap_or_default();
+    for c in &mut local {
+        for p in &mut c.points {
+            *p = matrix.point(*p);
+        }
+    }
+    Ok(local)
 }
 
 #[cfg(test)]

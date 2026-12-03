@@ -525,6 +525,9 @@ pub(super) fn commit_nodes(
             if node.layout.as_ref().is_some_and(|layout| layout.stacking_order.is_some()) {
                 scene.document.schema_version = scene.document.schema_version.max(31);
             }
+            if node.stroke_weights.is_some() || node.strokes.iter().any(|s| s.side_weights.is_some()) {
+                scene.document.schema_version = scene.document.schema_version.max(38);
+            }
             source_nodes.push((id.clone(), found[0]));
             scene.document.nodes.insert(id.clone(), node);
         }

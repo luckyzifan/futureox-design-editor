@@ -238,3 +238,92 @@ fn native_pixels(case: &str, bytes: &[u8], straight_edges: bool) {
 fn native_frame_pixels() {
     native_pixels("frames", &rounded_frames(), false);
 }
+
+fn border(position: u32, thickness: u32, insets: Option<[u32; 4]>) -> Value {
+    let mut part = json!({"_class":"border","isEnabled":true,"fillType":0,"position":position,"thickness":thickness,"color":black()});
+    if let Some([top, right, bottom, left]) = insets {
+        part["sides"] = json!({"_class":"MSImmutableStyleBorderSides",
+            "topInset":top,"rightInset":right,"bottomInset":bottom,"leftInset":left});
+    }
+    part
+}
+fn individual_borders() -> Vec<u8> {
+    // Include two differently sized stacked borders as well as a regular
+    // uniform stroke next to a per-side stroke. Each row owns its geometry.
+    let layers = [
+        vec![border(1, 8, Some([0, 2, 4, 6]))],
+        vec![border(0, 6, Some([6, 6, 0, 6]))],
+        vec![
+            border(2, 6, Some([6, 0, 6, 6])),
+            border(1, 4, Some([0, 4, 4, 4])),
+        ],
+        vec![border(1, 6, Some([6, 6, 6, 0])), border(2, 2, None)],
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, borders)| {
+        let mut n = rectangle(i as u32 + 10, 8 + i as i32 * 64, 8);
+        n["style"]["fills"] = json!([]);
+        n["style"]["borders"] = json!(borders);
+        n
+    })
+    .collect();
+    archive(layers)
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires SKETCHTOOL from Sketch 2026.4.1"]
+fn native_individual_border_pixels() {
+    native_pixels("borders", &individual_borders(), true);
+}
+
+#[test]
+fn each_sketch_border_owns_its_sides_and_edits_independently() {
+    let bytes = individual_borders();
+    let doc = import_sketch_report(&bytes).unwrap().document;
+    assert_eq!(doc.schema_version, 38);
+    let weights = |index, row: usize| {
+        doc.nodes[&id(index)].strokes[row]
+            .side_weights
+            .as_deref()
+            .copied()
+    };
+    assert_eq!(weights(10, 0), Some([8., 6., 4., 2.]));
+    assert_eq!(weights(11, 0), Some([0., 0., 6., 0.]));
+    assert_eq!(weights(12, 0), Some([0., 6., 0., 0.]));
+    assert_eq!(weights(12, 1), Some([4., 0., 0., 0.]));
+    assert_eq!(weights(13, 1), None);
+    let baseline = pixels(&doc, 1);
+    compare_bytes(&baseline, &pixels(&projected(&bytes), 1));
+    for (x, y, a) in [
+        (8, 32, 255),
+        (10, 32, 0),
+        (32, 15, 255),
+        (32, 16, 0),
+        (49, 32, 0),
+        (50, 32, 255),
+        (96, 8, 0),
+        (96, 55, 255),
+        (185, 32, 255),
+        (159, 9, 255),
+        (159, 55, 0),
+    ] {
+        assert_eq!(baseline[(256 * y + x) * 4 + 3], a, "at ({x},{y})");
+    }
+    let mut bad = doc.clone();
+    bad.schema_version = 37;
+    assert!(bad.validate().is_err());
+    bad.schema_version = 38;
+    for bad_weight in [f64::NAN, -1., 10001.] {
+        bad.nodes.get_mut(&id(12)).unwrap().strokes[0]
+            .side_weights
+            .as_mut()
+            .unwrap()[0] = bad_weight;
+        assert!(bad.validate().is_err());
+    }
+    editing_roundtrip(doc, |d| {
+        d.nodes.get_mut(&id(12)).unwrap().strokes[1].side_weights =
+            Some(Box::new([0., 0., 0., 4.]));
+    });
+}

@@ -620,11 +620,45 @@ pub(crate) const SKETCH_SYMBOL_BACKGROUND: &str = "sketch-symbol-background";
 pub(crate) const SKETCH_INSTANCE_TINT: &str = "sketch-instance-tint";
 pub(crate) const SKETCH_MASTER_STYLE_FILL: &str = "sketch-master-style-fill";
 
+/// Sketch stores side *insets* relative to the border thickness. These
+/// belong to the border, unlike Figma's one set of weights for the layer.
+const SKETCH_SIDE_INSETS: [&str; 4] = ["topInset", "rightInset", "bottomInset", "leftInset"];
+
+pub(crate) fn sketch_border_weights(border: &Value) -> std::result::Result<Option<Box<[f64; 4]>>, &'static str> {
+    let Some(sides) = border.get("sides").filter(|v| !v.is_null()) else { return Ok(None); };
+    let error = "invalid-sketch-border-sides";
+    if !sides.is_object() || sides.get("_class").is_some_and(|v| v != "MSImmutableStyleBorderSides") {
+        return Err(error);
+    }
+    let width = border.get("thickness").and_then(Value::as_f64)
+        .filter(|w| (0. ..=10000.).contains(w)).ok_or(error)?;
+    let mut weights = [0.; 4];
+    for (out, field) in weights.iter_mut().zip(SKETCH_SIDE_INSETS) {
+        let inset = match sides.get(field) {
+            Some(value) => value.as_f64().ok_or(error)?,
+            None => 0.,
+        };
+        *out = (width - inset).max(0.);
+        if *out > 10000. { return Err(error); }
+    }
+    Ok(Some(Box::new(weights)))
+}
+
+fn write_sketch_sides(border: &mut Value, weights: [f64; 4], width: f64) {
+    let thickness = weights.iter().copied().fold(width, f64::max);
+    let mut sides = json!({"_class":"MSImmutableStyleBorderSides"});
+    for (field, weight) in SKETCH_SIDE_INSETS.into_iter().zip(weights) {
+        sides[field] = json!(thickness - weight);
+    }
+    border["thickness"] = json!(thickness);
+    border["sides"] = sides;
+}
+
 /// Sketch continuous corners (`MSCornerStyle::Smooth` / `pointRadiusBehaviour == 2`).
 /// Real Sketch archives `pointRadiusBehaviour = 1` on ordinary circular rectangles
 /// and `2` on V1Smooth (`smoothing = 0.6`), or `style.corners.style = 1` in Marina.
 /// Plural `pointsRadiusBehaviour` (`1` or `2`) is also accepted for compatibility.
-fn sketch_smooth_corner_value(layer: &Value, style: &Value) -> f64 {
+pub(crate) fn sketch_smooth_corner_value(layer: &Value, style: &Value) -> f64 {
     if let Some(corners) = style.get("corners")
         && corners.get("style").and_then(Value::as_i64) == Some(1)
     {
@@ -1885,12 +1919,17 @@ impl<'a> Importer<'a> {
                 continue;
             };
             paint.id = String::new();
+            let side_weights = sketch_border_weights(part).unwrap_or_else(|note| {
+                lossy.push(note.into());
+                None
+            });
             out.push((part,Stroke {
+                side_weights,
                 start_marker,
                 end_marker,
                 id: String::new(),
                 paint,
-                width: f64_at(part, "thickness").max(0.01),
+                width: f64_at(part, "thickness").max(0.),
                 align: match part.get("position").and_then(Value::as_i64).unwrap_or(0) {
                     1 => "inside",
                     2 => "outside",
@@ -7230,7 +7269,7 @@ fn export_style_parts(
             stroke.paint.kind
         )));
     }
-    let borders: Vec<Value> = strokes
+    let mut borders: Vec<Value> = strokes
         .iter()
         .map(|s| -> Result<Value> {
             if s.paint.kind != "solid" {
@@ -7251,6 +7290,11 @@ fn export_style_parts(
             }))
         })
         .collect::<Result<Vec<_>>>()?;
+    for (border, stroke) in borders.iter_mut().zip(strokes) {
+        if let Some(weights) = stroke.side_weights.as_deref() {
+            write_sketch_sides(border, *weights, stroke.width);
+        }
+    }
     // Dash/cap/join live on the style's borderOptions in Sketch (one set
     // shared by every border); kernel strokes each own them, so mixed sets
     // are reported instead of silently collapsed.
@@ -8728,6 +8772,13 @@ fn export_prepared_layer(
             [n.width, n.height],
             true,
         )?;
+        if let Some(weights) = crate::individual_stroke::active_weights(n) {
+            for (border, stroke) in borders.iter_mut().zip(&n.strokes) {
+                if stroke.side_weights.is_none() {
+                    write_sketch_sides(border, weights, stroke.width);
+                }
+            }
+        }
         if let Some(positions) = n.bindings.get("sketchOpenBorderPositions")
             .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
         {

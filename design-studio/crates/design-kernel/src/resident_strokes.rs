@@ -51,7 +51,8 @@ impl ResidentStrokes {
         let zero_seam = network.is_some_and(crate::stroke::has_zero_seam_edge);
         // Exhaustive destructuring requires revisiting this proof when Stroke
         // gains a field. Material/id/visibility do not enter stroke::expand.
-        let Stroke {paint:_,id:_,visible:_,width,align,cap,join,miter_limit,dash,dash_offset,center_dashes,width_profile,start_marker,end_marker}=stroke;
+        // Per-side borders bypass this uniform expansion cache.
+        let Stroke {side_weights:_,paint:_,id:_,visible:_,width,align,cap,join,miter_limit,dash,dash_offset,center_dashes,width_profile,start_marker,end_marker}=stroke;
         let style={
             let _span = crate::drag_profile::Span::stroke_style_key();
             serde_json::to_vec(&(zero_seam,width.to_bits(),align,cap,join,miter_limit.to_bits(),dash,dash_offset.to_bits(),center_dashes,start_marker,end_marker,

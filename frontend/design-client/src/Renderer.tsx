@@ -3,7 +3,8 @@ import { expandRepeats } from './repeat-transforms'
 import { EditableSvgText } from './svg-editable-text'
 import { kernelTextLayout, kernelStrokePaths, kernelSvgPaths } from './kernel/picking'
 import React, { useMemo, useRef } from 'react'
-import { maskChild, supportsIndividualStrokes } from './model'
+import { maskChild } from './model'
+import { individualStrokeWeights } from './stroke-profile'
 import { outlineMaskForRendering, sketchMaskScene } from './render-outline-mask'
 import type { DesignDocument, DesignNode, Paint, Effect, Matrix, Bounds, Point, Stroke } from './model'
 import {
@@ -210,8 +211,8 @@ function Filter({ id, effects }: { id: string; effects: Effect[] }) {
 const Surface = React.memo(function Surface({ n, fonts, textMode }: { n: DesignNode; fonts?: DesignDocument['fonts']; textMode?: 'outlines' | 'editable' }) {
   const fillD = shapeD(n, true),
     strokeD = shapeD(n)
-  const hasIndividualStroke = supportsIndividualStrokes(n) && Array.isArray(n.strokeWeights)
-  const outlineStroke = (s: Stroke) => hasIndividualStroke || !!(s.widthProfile?.length || s.centerDashes || (s.startMarker && s.startMarker !== 'none') || (s.endMarker && s.endMarker !== 'none'))
+  const hasIndividualStroke = (s: Stroke) => !!individualStrokeWeights(n, s)
+  const outlineStroke = (s: Stroke) => hasIndividualStroke(s) || !!(s.widthProfile?.length || s.centerDashes || (s.startMarker && s.startMarker !== 'none') || (s.endMarker && s.endMarker !== 'none'))
   const expanded = n.strokes.some(outlineStroke) ? kernelStrokePaths(n) : null
   const shape = (props: React.SVGProps<SVGPathElement>, key: string) =>
     n.kind === 'text' && textMode === 'editable' ? <EditableSvgText key={key} n={n} fonts={fonts} paintProps={props} /> : n.kind === 'text' && props.fill !== 'none' && n.textRuns?.some(r=>r.color||r.underline||r.strikethrough||r.link) ? <g key={key}>{kernelTextLayout(n).spans.map((span,i)=>span.link?<a key={i} href={span.link} target="_blank" rel="noopener noreferrer"><path d={span.path} {...props} fill={span.color||props.fill}/></a>:<path key={i} d={span.path} {...props} fill={span.color||props.fill}/>)}</g> : n.kind === 'text' && !kernelSvgPaths(n) ? (
@@ -258,8 +259,8 @@ const Surface = React.memo(function Surface({ n, fonts, textMode }: { n: DesignN
                 fill={color(s.paint, `stroke-${n.id}-${i}`)}
                 fillOpacity={s.paint.opacity}
                 fillRule="nonzero"
-                clipPath={!hasIndividualStroke && s.align === 'inside' ? `url(#clip-${n.id})` : undefined}
-                mask={!hasIndividualStroke && s.align === 'outside' ? `url(#outside-${n.id})` : undefined}
+                clipPath={!hasIndividualStroke(s) && s.align === 'inside' ? `url(#clip-${n.id})` : undefined}
+                mask={!hasIndividualStroke(s) && s.align === 'outside' ? `url(#outside-${n.id})` : undefined}
                 style={{ mixBlendMode: cssBlend(s.paint.blend) }}
               />
             ) : null

@@ -5204,13 +5204,13 @@ impl Painter<'_> {
             }
             self.sample = None;
             self.paint_siblings(n.render_children(), targets, None, geometric, None)?;
-            let pre_aligned = crate::individual_stroke::active_weights(n).is_some();
             for (i, stroke) in n
                 .strokes
                 .iter()
                 .enumerate()
                 .filter(|(_, s)| crate::individual_stroke::stroke_has_ink(n, s))
             {
+                let pre_aligned = crate::individual_stroke::weights_for(n, stroke).is_some();
                 let masks = self.rasterize_bundle(&prepared.strokes[i], r, false)?;
                 for sample in 0..4 {
                     self.sample = Some(sample);
@@ -5603,13 +5603,13 @@ impl Painter<'_> {
         } else {
             self.paint_siblings(n.render_children(), &mut layers, if n.clip { Some(&fill) } else { None }, geometric, None)?;
         }
-        let pre_aligned = crate::individual_stroke::active_weights(n).is_some();
         for (i, stroke) in n
             .strokes
             .iter()
             .enumerate()
             .filter(|(_, s)| crate::individual_stroke::stroke_has_ink(n, s))
         {
+            let pre_aligned = crate::individual_stroke::weights_for(n, stroke).is_some();
             let masks = self.rasterize_bundle(&prepared.strokes[i], r, false)?;
             for sample in 0..4 {
                 self.sample = Some(sample);
@@ -7481,8 +7481,8 @@ impl Painter<'_> {
                 self.node_with_outline(child, &mut layer, child_mask, geometric)?;
             }
         }
-        let pre_aligned = crate::individual_stroke::active_weights(n).is_some();
         for (i, s) in n.strokes.iter().enumerate() {
+            let pre_aligned = crate::individual_stroke::weights_for(n, s).is_some();
             if !crate::individual_stroke::stroke_has_ink(n, s) {
                 continue;
             }

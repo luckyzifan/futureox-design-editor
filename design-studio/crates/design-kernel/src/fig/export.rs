@@ -1152,7 +1152,9 @@ impl<'a> FigExporter<'a> {
                 stroke_paints.push(self.encode_paint(&sp, bound)?);
             }
             let first = &n.strokes[0];
-            if n.strokes.iter().any(|st| st.width != first.width || st.align != first.align
+            let weights = crate::individual_stroke::weights_for(n, first);
+            if n.strokes.iter().any(|st| crate::individual_stroke::weights_for(n, st) != weights
+                || st.width != first.width || st.align != first.align
                 || st.cap != first.cap || st.join != first.join || st.miter_limit != first.miter_limit
                 || st.end_marker != first.end_marker || st.dash != first.dash || st.dash_offset != 0.
                 || st.center_dashes || !st.width_profile.is_empty() || !st.start_marker.is_none()
@@ -1181,7 +1183,7 @@ impl<'a> FigExporter<'a> {
                     m.insert("dashPattern".into(), json!(dash_vals));
                 }
             }
-            if let Some(weights) = &n.stroke_weights {
+            if let Some(weights) = weights {
                 m.insert("borderStrokeWeightsIndependent".into(), json!(true));
                 m.insert("borderTopWeight".into(), json!(weights[0]));
                 m.insert("borderRightWeight".into(), json!(weights[1]));

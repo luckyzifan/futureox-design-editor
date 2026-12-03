@@ -2060,6 +2060,7 @@ impl<'a, 'f> Runner<'a, 'f> {
                 1.
             };
             node.strokes.push(Stroke {
+                side_weights: None,
                 start_marker: Default::default(),
                 end_marker: Default::default(),
                 id: String::new(),
