@@ -625,14 +625,28 @@ export function searchProviderPresets(
 }
 
 export function findModelMeta(presetId: string | undefined, modelId: string): PresetModelMeta | undefined {
+  const clean = modelId.trim().toLowerCase()
+  if (!clean) return undefined
   const preset = findProviderPreset(presetId)
   if (preset?.modelMeta) {
-    const exact = preset.modelMeta.find(m => m.id.toLowerCase() === modelId.toLowerCase())
+    const exact = preset.modelMeta.find(m => m.id.toLowerCase() === clean)
     if (exact) return exact
   }
   for (const p of PROVIDER_PRESETS) {
-    const found = p.modelMeta?.find(m => m.id.toLowerCase() === modelId.toLowerCase())
+    const found = p.modelMeta?.find(m => m.id.toLowerCase() === clean)
     if (found) return found
+  }
+  // Heuristic capability inference for custom/fetched model IDs (vision, reasoning, context window)
+  const bare = clean.includes('/') ? clean.slice(clean.lastIndexOf('/') + 1) : clean
+  const vision = /(?:gpt-4o|gpt-4\.1|gpt-5|claude-3|claude-4|claude-sonnet|claude-opus|claude-haiku|gemini-1\.5|gemini-2|gemini-3|qwen.*vl|qwen3|glm-4v|glm-4\.6v|glm-5\.3-flash|kimi-k2|kimi-k3|grok-4|minimax-m3)/i.test(bare)
+  const reasoning = /(?:reasoner|deepseek-r1|deepseek-v4|^o1\b|^o3\b|^o4\b|thinking|claude-sonnet-4|claude-opus-4|gemini-2\.5|gpt-5|glm-5|kimi-k2\.7|kimi-k3|minimax-m3|qwq)/i.test(bare)
+  let ctx: number | undefined
+  if (/gemini-2|gpt-4\.1|qwen3|glm-5|minimax-m3|deepseek-v4|kimi-k3/.test(bare)) ctx = 1_000_000
+  else if (/gpt-5/.test(bare)) ctx = 400_000
+  else if (/claude-/.test(bare)) ctx = 200_000
+  else if (/gpt-4o|deepseek|grok|kimi|qwen/.test(bare)) ctx = 128_000
+  if (vision || reasoning || ctx) {
+    return { id: modelId, ctx, vision, reasoning, toolCalling: true }
   }
   return undefined
 }

@@ -208,3 +208,43 @@ fn single_shadow_cropped_viewports_are_exact_subrects_across_profiles_radii_zoom
         );
     }
 }
+
+#[test]
+fn png_shadow_regions_use_the_same_sampling_lattice_as_the_visual_frame() {
+    let case = shadow_case();
+    let mut document = case["document"].clone();
+    let mut engine = Engine::new();
+    // One opaque caster crosses the halfway mark of the first export and
+    // the column and row tile boundaries of the second one.
+    for (profile, width, height, scale, x, y) in [
+        ("figma", 128, 128, 1, 32, 32),
+        ("figmaBrowser", 128, 128, 2, 32, 32),
+        ("figmaSoftware", 288, 144, 2, 236, 52),
+    ] {
+        let origin = (-319, 193);
+        document["nodes"]["frame"]["width"] = json!(width);
+        document["nodes"]["frame"]["height"] = json!(height);
+        document["nodes"]["frame"]["transform"] = json!([1, 0, 0, 1, origin.0, origin.1]);
+        document["nodes"]["a"]["transform"] = json!([1, 0, 0, 1, x, y]);
+        engine.load_document(&document.to_string()).unwrap();
+        let options: RenderOptions = serde_json::from_value(json!({
+            "pageId": "p", "width": width * scale, "height": height * scale,
+            "transparent": true, "grid": false, "rasterProfile": profile,
+            "view": { "x": -origin.0 * scale, "y": -origin.1 * scale, "zoom": scale }
+        }))
+        .unwrap();
+        let expected = engine.render(&options).unwrap();
+        let region = serde_json::from_value(json!({
+            "pageId": "p", "nodeIds": ["frame"], "scale": scale, "rasterProfile": profile,
+            "bounds": { "x": origin.0, "y": origin.1, "width": width, "height": height }
+        }))
+        .unwrap();
+        let png = engine.render_region_png(&region).unwrap();
+        let actual = image::load_from_memory(&png).unwrap().to_rgba8();
+        assert_eq!(actual.dimensions(), (options.width, options.height));
+        assert_eq!(
+            gap(actual.as_raw(), &expected), (0, 0),
+            "{profile} {width}x{height} @{scale}"
+        );
+    }
+}

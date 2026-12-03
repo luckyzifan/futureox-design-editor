@@ -5,6 +5,7 @@ import { emptySystem } from './design-system'
 import { matchBundledImportFonts } from './bundled-import-fonts'
 import { retainFigTextBoxes } from './import-fig'
 import { prepareDocumentForEditing } from './kernel/picking'
+import { Editor } from './engine'
 
 test('a FIG instance keeps its measured face and box until its text inputs change', async () => {
   const doc = blank('Measured FIG instance')
@@ -65,6 +66,17 @@ test('a FIG instance keeps its measured face and box until its text inputs chang
   const explicit = structuredClone(doc)
   explicit.nodes[instance.id].instance!.overrides[label.id] = { textStyle: label.textStyle }
   expect(resolve(explicit).textStyle?.fontId).toBe(label.textStyle.fontId)
+
+  const editor = new Editor(blank('Receiving document'))
+  try {
+    const [group] = editor.appendDocument(doc)
+    const copiedOwner = editor.state.doc.nodes[group].children.find(id => editor.state.doc.nodes[id].instance)!
+    expect(copiedOwner).not.toBe(instance.id)
+    const occurrence = Object.values(editor.state.doc.nodes).find(n => n.instanceOrigin?.owner === copiedOwner && n.kind === 'text')!
+    expect(occurrence).toMatchObject({ width: 43, height: 21 })
+    expect(occurrence.transform[4]).toBe(9)
+    expect(occurrence.textStyle?.fontId).toBe(resolve(doc).textStyle?.fontId)
+  } finally { editor.dispose() }
 })
 
 test('component properties with several targets and stroke overrides are kept', () => {
