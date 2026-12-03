@@ -41,11 +41,11 @@ function workspace() {
       data.addPage(page.sketchObject);
       var use=page.layers[1];
       use.master=page.layers[2].layers[0];
-      console.log(JSON.stringify(use.overrides
-        .filter(o=>o.property==='stringValue'||(o.property==='isVisible'&&o.value==='0'))
-        .map(o=>[o.path+'_'+o.property,o.property==='isVisible'?false:o.value])));`
+      var relevant=use.overrides.filter(o=>o.property==='stringValue'||(o.property==='isVisible'&&o.value==='0'));
+      console.log(JSON.stringify(relevant.map(o=>[o.path,o.property,o.value])));`
     const reply=execFileSync(tool,['run-script','--without-activating',script],{encoding:'utf8',timeout:60000})
     const result=JSON.parse(reply.trim().replace(/^'|'$/g,''))
+      .map(([path,property,value])=>[path+'_'+property,property==='isVisible'?value!=='0':value])
     assert.deepEqual(result.sort(),expectedOverrides.map(o=>[o.overrideName,o.value]).sort())
     console.log('PASS native Sketch component replacement maps text and visibility to the new UUIDs')
   }
