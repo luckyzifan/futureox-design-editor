@@ -132,6 +132,7 @@ async function reference(file, dir) {
   assert.match(version,/2026\.4\.1 \(238420\)/)
   await mkdir(dir)
   run('export','layers',file,'--items=' + names.map((_,i)=>id(i*10+10)).join(','),'--formats=png,pdf,svg','--output='+dir)
+  if (rotated && !p3) run('export','layers',file,'--items='+id(30),'--formats=png','--scales=2,4','--output='+dir)
   const layers = []
   for (const name of names) {
     const png = await readFile(path.join(dir,name+'.png'))
@@ -207,20 +208,20 @@ async function checkHost(file, scratch) {
 
   // Image.decode applies the embedded profile. Quartz may deliver Display P3
   // PNG bytes on a P3 display. Compare in the actual document space.
-  async function pixels(file) {
-    return page.evaluate(async ({bytes,type,colorSpace}) => {
+  async function pixels(file,size=64) {
+    return page.evaluate(async ({bytes,type,colorSpace,size}) => {
       const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)],{type}))
       try {
         const im = new Image()
         im.src = url
         await im.decode()
-        if (im.width !== 64 || im.height !== 64) throw Error('Unexpected viewport')
-        const ctx = new OffscreenCanvas(64,64).getContext('2d',{colorSpace})
+        if (im.width !== size || im.height !== size) throw Error('Unexpected viewport')
+        const ctx = new OffscreenCanvas(size,size).getContext('2d',{colorSpace})
         if (ctx.getContextAttributes().colorSpace !== colorSpace) throw Error('Color space unavailable')
         ctx.drawImage(im,0,0)
-        return Array.from(ctx.getImageData(0,0,64,64,{colorSpace}).data)
+        return Array.from(ctx.getImageData(0,0,size,size,{colorSpace}).data)
       } finally { URL.revokeObjectURL(url) }
-    },{bytes:Array.from(await readFile(file)),colorSpace,type:file.endsWith('.svg')?'image/svg+xml':'image/png'})
+    },{bytes:Array.from(await readFile(file)),colorSpace,size,type:file.endsWith('.svg')?'image/svg+xml':'image/png'})
   }
 
   const reader=path.join(scratch.root,'pdf-compare')
@@ -306,7 +307,7 @@ async function checkHost(file, scratch) {
         // In addition to the interior and full-image mean, bound the
         // worst edge pixel and the number of significant deviations.
         const [edgeLimit,flatLimit,countLimit] = kind === 'svg' ? [42,8,12]
-          : kind === 'pdf' ? [28,5,11] : p3 ? [46,24,45] : [32,5,12]
+          : kind === 'pdf' ? [28,5,11] : p3 ? [46,24,45] : [5,5,0]
         assert.ok(max <= edgeLimit && flat <= flatLimit && overTen <= countLimit, JSON.stringify(result))
       }
       if (kind === 'svg' && ramps && i < 2) {
@@ -322,6 +323,28 @@ async function checkHost(file, scratch) {
         : ramps && kind === 'pdf' ? 9 : 6
       assert.ok(interior <= limit && result.mean <= 2, JSON.stringify(result))
       outputs.push(result)
+    }
+    if (rotated && !p3) {
+      await format.selectOption('png')
+      const field = panel.getByRole('spinbutton',{name:'导出倍率 1',exact:true})
+      for (const scale of [2,4]) {
+        await field.fill(scale+'x')
+        await field.press('Enter')
+        const filename = name+'@'+scale+'x.png'
+        const actual = await pixels(await download(filename),scale*64)
+        const expected = await pixels(path.join(scratch.root,'native',filename),scale*64)
+        let max = 0, sum = 0
+        for (let i=0;i<expected.length;i++) {
+          const a = i | 3
+          const channel = p => i === a ? p[i] : Math.round(p[i]*p[a]/255)
+          const delta = Math.abs(channel(actual)-channel(expected))
+          max = Math.max(max,delta)
+          sum += delta
+        }
+        const result = {name,kind:'png',scale,max,mean:sum/expected.length}
+        assert.ok(max <= 5 && result.mean <= 0.25, JSON.stringify(result))
+        outputs.push(result)
+      }
     }
   }
   assert.deepEqual(errors,[])

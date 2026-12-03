@@ -219,7 +219,12 @@ fn fade_interval(
         let paint = doc.nodes.get_mut(id).unwrap();
         paint.radii = [0.; 4];
         (paint.transform, paint.width, paint.height) = box_size;
-        doc.nodes.get_mut(group).unwrap().children.insert(1, id.to_owned());
+        let clip = doc.nodes.get_mut(group).unwrap();
+        clip.children.insert(1, id.to_owned());
+        let silhouette = clip.children[0].clone();
+        doc.nodes.get_mut(&silhouette).unwrap().bindings.insert(
+            crate::sketch_round::STENCIL.into(), "true".into(),
+        );
         scope.children.push(group.clone());
     } else {
         scope.children.extend(children);

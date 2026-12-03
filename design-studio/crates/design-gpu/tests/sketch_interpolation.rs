@@ -234,3 +234,44 @@ async fn nested_alpha_and_shape_mask_fades_match_on_metal() {
         assert!(max <= 2);
     }
 }
+
+#[tokio::test]
+#[cfg_attr(not(feature = "hardware-tests"), ignore = "requires a GPU host")]
+async fn metal_preserves_the_single_coverage_of_rotated_mask_edges() {
+    let mut gpu = NativeGpu::new(Backends::PRIMARY).await.unwrap();
+    let mut engine = Engine::new();
+    let (s, c) = (-21f64).to_radians().sin_cos();
+    let doc = json!({"schemaVersion":38,"id":"d","name":"Rotated",
+        "pages":[{"id":"p","name":"P","background":"#ffffff","children":["mask","ink"]}],
+        "nodes":{"mask":{"id":"mask","kind":"rectangle","width":48,"height":48,"radii":[6,6,6,6],
+            "transform":[c,s,-s,c,32.-24.*c+24.*s,32.-24.*c-24.*s],
+            "mask":true,"maskType":"shape","maskChain":"start","fills":[{"kind":"solid","color":"#ff0000"}],
+            "sketchFade":{"enabled":true,"radial":false,"from":[0,0.5],"to":[1,0.5],"ellipse":0,
+                "stops":[{"position":0,"alpha":1},{"position":1,"alpha":0}]}},
+            "ink":{"id":"ink","kind":"rectangle","width":64,"height":24,"transform":[1,0,0,1,0,12],
+            "fills":[{"kind":"solid","color":"#0000ff"}]}}});
+    engine.load_document(&doc.to_string()).unwrap();
+    for scale in [1, 2, 4] {
+        let options =
+            serde_json::from_value(json!({"pageId":"p","width":64*scale,"height":64*scale,
+            "view":{"x":0,"y":0,"zoom":scale},"rasterProfile":"analytic","transparent":true}))
+            .unwrap();
+        let expected = engine.render(&options).unwrap();
+        let actual = gpu
+            .render(&engine.compile_gpu(&options).unwrap())
+            .unwrap()
+            .rgba;
+        let max = expected
+            .iter()
+            .zip(&actual)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap();
+        eprintln!("rotated mask {scale}x Metal vs CPU max RGBA {max}");
+        assert!(max <= 2);
+        if scale == 1 {
+            let edge = 4 * (27 * 64 + 4);
+            assert!(actual[edge] == 0 && actual[edge + 3].abs_diff(110) <= 2);
+        }
+    }
+}

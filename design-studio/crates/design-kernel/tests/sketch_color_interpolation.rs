@@ -1116,7 +1116,7 @@ fn rotated_mask_edge_coverage_matches_sketch_at_multiple_scales() {
                 }
             }
             eprintln!("Rotated mask opaque={opaque} {scale}x maximum flat/curve {maximum:?}");
-            assert!(maximum[0] <= 11 && maximum[1] <= 38);
+            assert!(maximum[0] <= 5 && maximum[1] <= 4);
         }
     }
 }
@@ -1138,4 +1138,68 @@ fn an_opaque_clipped_layer_does_not_leak_underpaint_at_an_edge() {
     let ink = isolated_fade_layer(&mut engine, &[id(11)]);
     assert_eq!(ink.get_pixel(32, 20).0, [0, 0, 255, 255]);
     assert_eq!(ink.get_pixel(0, 20)[3], 0);
+}
+
+#[test]
+#[ignore = "Requires SKETCHTOOL 2026.4.1 and scripts/run-test.mjs"]
+fn rotated_stencil_matches_other_radii_and_orientations() {
+    let files = interop::read_zip_public(&rotated_mask_archive(true)).unwrap();
+    let page: Value = serde_json::from_slice(&files[&format!("pages/{}.json", id(2))]).unwrap();
+    let angles = [7, 21, -30, 45, 70, 172];
+    let radii = [2, 6, 8, 12, 18, 24];
+    let mut layers = Vec::new();
+    for (row, radius) in radii.iter().enumerate() {
+        for (column, angle) in angles.iter().enumerate() {
+            let mut tile = page["layers"][0].clone();
+            let base = 10 + 4 * layers.len() as u8;
+            tile["do_objectID"] = json!(id(base));
+            tile["frame"]["x"] = json!(column * 64);
+            tile["frame"]["y"] = json!(row * 64);
+            for (i, child) in tile["layers"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .enumerate()
+            {
+                child["do_objectID"] = json!(id(base + 1 + i as u8));
+            }
+            let mask = &mut tile["layers"][0];
+            mask["rotation"] = json!(angle);
+            for point in mask["points"].as_array_mut().unwrap() {
+                point["cornerRadius"] = json!(radius);
+            }
+            layers.push(tile);
+        }
+    }
+    let bytes = archive(layers);
+    let doc = interop::import_sketch_report(&bytes).unwrap().document;
+    let mut engine = Engine::new();
+    engine
+        .load_document(&serde_json::to_string(&doc).unwrap())
+        .unwrap();
+    for scale in [1, 2] {
+        let reference = native_region("rotated-matrix", &bytes, scale, 384, 384);
+        let options = serde_json::from_value(json!({"pageId":id(2),"scale":scale,
+            "bounds":{"x":0,"y":0,"width":384,"height":384}}))
+        .unwrap();
+        let actual = image::load_from_memory(&engine.render_region_png(&options).unwrap())
+            .unwrap()
+            .into_rgba8();
+        assert_eq!(reference.dimensions(), actual.dimensions());
+        let mut worst = (0u8, 0, 0);
+        for (x, y, p) in reference.enumerate_pixels() {
+            let q = actual.get_pixel(x, y);
+            let mut delta = p[3].abs_diff(q[3]);
+            for c in 0..3 {
+                let premul =
+                    |v: &image::Rgba<u8>| ((u32::from(v[c]) * u32::from(v[3]) + 127) / 255) as u8;
+                delta = delta.max(premul(p).abs_diff(premul(q)));
+            }
+            if delta > worst.0 {
+                worst = (delta, x, y);
+            }
+        }
+        eprintln!("36 Sketch masks {scale}x max RGBA and location {worst:?}");
+        assert!(worst.0 <= 7);
+    }
 }
