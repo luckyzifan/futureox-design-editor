@@ -1,3 +1,5 @@
+import { SketchScrollControls } from './SketchScrollControls'
+import { isSketchAutoLink } from './sketch-auto-link'
 import { useState } from 'react'
 import { canConvertToHotspot, canSetPrototypeStart, convertSelectionToHotspot, setSketchStart, setSketchNavigation, sketchFrameTargets,
   sketchPrimaryInteraction as primaryInteraction, sketchNavigationIndex as navigationIndex, sketchWireSources } from './sketch-prototype-actions'
@@ -10,6 +12,7 @@ import { isSketchHotspot } from './sketch-hotspot'
 import { usePropertyText } from './property-interface-messages'
 import { DraftInput } from './DraftInput'
 
+const automatic = '__automatic_frame__'
 const previous = '__previous_frame__'
 const visibilityIndex = (event: Interaction | undefined) =>
   event?.actions.findIndex(action => action.kind === 'set-visibility') ?? -1
@@ -74,10 +77,11 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
       <select aria-label={english ? 'Target' : '目标'} value="" onChange={event => {
         const target = event.currentTarget.value, ids = sketchWireSources(editor)
         if (target && ids.length) editor.change('连接原型画框', draft =>
-          setSketchNavigation(draft, ids, target === previous ? null : target))
+          setSketchNavigation(draft, ids, target === previous || target === automatic ? null : target, target === automatic))
       }}>
         <option value="">{english ? 'None' : '无'}</option>
         <option value={previous}>{english ? 'Previous Frame' : '上一个画框'}</option>
+        <option value={automatic}>{english ? 'Auto Link to Right Frame' : '自动链接到右侧的画框'}</option>
         {sketchFrameTargets(doc).map(({page, frames}) => <optgroup key={page.id} label={page.name}>
           {frames.map(n => <option key={n.id} value={n.id}>{n.name}</option>)}
         </optgroup>)}
@@ -114,7 +118,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
   const action = navigationAction(event)
   const visIdx = visibilityIndex(event)
   const visAction = visIdx >= 0 ? event!.actions[visIdx] : undefined
-  const target = action?.kind === 'back' ? previous : action?.target ?? ''
+  const target = isSketchAutoLink(action, layer.id) ? automatic : action?.kind === 'back' ? previous : action?.target ?? ''
   const trigger = event?.trigger ?? 'click'
   const animation = action && action.kind !== 'overlay' ? action.transitionStyle ?? 'smart' : 'none'
   const durationDisabled = !action || animation === 'none'
@@ -129,8 +133,8 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
 
   return <>
     {!inline && layer.kind === 'frame' && <section className="sketch-interaction-panel sketch-prototype-frame" aria-label={frameTitle}>
-      <h3>{frameTitle}</h3>
-      <label>{startLabel}<input type="checkbox" aria-label={startLabel} disabled={!canSetPrototypeStart(editor)}
+      {!floating && <h3>{frameTitle}</h3>}
+      <label>{floating ? (english ? 'Use as Start Point' : '设为起点') : startLabel}<input type="checkbox" aria-label={startLabel} disabled={!canSetPrototypeStart(editor)}
         checked={doc.prototype?.startNode === layer.id || !!doc.prototype?.flows?.some(flow => flow.startNode === layer.id)} onChange={event => {
           const enabled = event.currentTarget.checked
           update('设置原型起点', draft => {
@@ -138,7 +142,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
             setSketchStart(draft, editor.state.page, layer.id, enabled)
           })
         }} /></label>
-      <label>{scrollLabel}<select aria-label={scrollLabel} value={layer.prototypeOverflow ?? 'none'} disabled={layer.locked}
+      {floating ? <SketchScrollControls editor={editor} layer={layer} english={english} /> : <label>{scrollLabel}<select aria-label={scrollLabel} value={layer.prototypeOverflow ?? 'none'} disabled={layer.locked}
         onChange={event => {
           const overflow = event.currentTarget.value as PrototypeOverflow
           editor.updateProperties([layer.id], frame => { frame.prototypeOverflow = overflow }, '设置原型溢出滚动')
@@ -147,7 +151,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
         <option value="vertical">{english ? 'Vertical' : '垂直'}</option>
         <option value="horizontal">{english ? 'Horizontal' : '水平'}</option>
         <option value="both">{english ? 'Both axes' : '双向'}</option>
-      </select></label>
+      </select></label>}
     </section>}
     <section className="sketch-interaction-panel" aria-label={title} data-hotspot={hotspot ? 'true' : undefined} data-inline={inline ? 'true' : undefined}>
     <header className="sketch-interaction-header">
@@ -200,46 +204,25 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
       onChange={change => {
         const selected = change.currentTarget.value
         update('修改交互', (draft, event) => {
-          if (floating) {
-            setSketchNavigation(draft, [layer.id], selected === previous ? null : selected)
-            return
+          setSketchNavigation(draft, [layer.id], selected === previous || selected === automatic ? null : selected, selected === automatic)
+          if (!floating && !selected && event && !event.actions.length) {
+            const interactions = draft.prototype!.interactions
+            const list = interactions[layer.id]
+            list.splice(list.indexOf(event), 1)
+            if (!list.length) delete interactions[layer.id]
           }
-          const interactions = (draft.prototype ??= { interactions: {} }).interactions
-          const list = interactions[layer.id] ??= []
-          let current = event
-          if (!selected) {
-            if (!current) return
-            const index = navigationIndex(current)
-            if (index >= 0) current.actions.splice(index, 1)
-            if (!current.actions.length) {
-              list.splice(list.indexOf(current), 1)
-              if (!list.length) delete interactions[layer.id]
-            }
-            return
-          }
-          if (selected !== previous && draft.nodes[selected]?.kind !== 'frame') return
-          if (!current) {
-            current = { trigger: 'click', actions: [] }
-            list.push(current)
-          }
-          const index = navigationIndex(current)
-          const old = current.actions[index]
-          const kind = selected === previous ? 'back' : old?.kind === 'overlay' ? 'overlay' : 'navigate'
-          const next: PrototypeAction = old?.kind === kind ? { ...old } : { kind, transitionStyle: 'none' }
-          if (kind !== 'back') next.target = selected
-          if (index >= 0) current.actions[index] = next
-          else current.actions.push(next)
         })
       }}>
       <option value="">{english ? 'None' : '无'}</option>
       <option value={previous}>{english ? 'Previous frame' : '上一画框'}</option>
-      {action?.target && doc.nodes[action.target]?.kind !== 'frame' &&
+      <option value={automatic}>{english ? 'Auto Link to Right Frame' : '自动链接到右侧的画框'}</option>
+      {action?.target && target !== automatic && doc.nodes[action.target]?.kind !== 'frame' &&
         <option value={action.target}>{doc.nodes[action.target]?.name ?? action.target}</option>}
       {floating ? sketchFrameTargets(doc).map(({page, frames}) => <optgroup key={page.id} label={page.name}>
         {frames.map(frame => <option key={frame.id} value={frame.id}>{frame.name}</option>)}
       </optgroup>) : frames.map(frame => <option key={frame.id} value={frame.id}>{frame.name}</option>)}
     </select></label>
-    <label hidden={floating && !action?.target}>{openAsLabel}<select aria-label={openAsLabel} value={action?.kind === 'overlay' ? 'overlay' : 'navigate'}
+    <label hidden={target === automatic || floating && !action?.target}>{openAsLabel}<select aria-label={openAsLabel} value={action?.kind === 'overlay' ? 'overlay' : 'navigate'}
       disabled={!action?.target} onChange={change => {
         const kind = change.currentTarget.value as 'navigate' | 'overlay'
         update('修改交互打开方式', (_draft, event) => {

@@ -347,7 +347,7 @@ contextBridge.exposeInMainWorld(
           'text-bold', 'text-italic', 'text-underline', 'text-strikethrough', 'text-align-left', 'text-align-center', 'text-align-right',
           'close-path', 'join-paths', 'reverse-order', 'rotate-copies', 'outline-stroke', 'convert-vector', 'boolean-add',
           'boolean-union', 'boolean-subtract', 'boolean-intersect', 'boolean-exclude', 'next-page', 'previous-page', 'command-search', 'shortcut-reference',
-          'sketch-create-interaction', 'sketch-link-back', 'set-prototype-start', 'convert-to-hotspot', 'remove-prototype-links', 'preview-prototype'].includes(value),
+          'sketch-create-interaction', 'sketch-link-back', 'sketch-auto-link-right', 'set-prototype-start', 'convert-to-hotspot', 'remove-prototype-links', 'preview-prototype'].includes(value),
       ),
   }),
 )

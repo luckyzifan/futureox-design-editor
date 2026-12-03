@@ -1853,6 +1853,7 @@ async function buildWindow() {
           { label: 'Interaction', submenu: [
             { label: 'Create Interaction', accelerator: 'I', registerAccelerator: false, click: () => sendCommand('sketch-create-interaction') },
             { label: 'Link to Previous Frame', click: () => sendCommand('sketch-link-back') },
+            { id: 'sketch-auto-link-right', label: 'Auto Link to Right Frame', click: () => sendCommand('sketch-auto-link-right') },
           ] },
           { type: 'separator' },
           { label: 'Use Frame as Start Point', click: () => sendCommand('set-prototype-start') },

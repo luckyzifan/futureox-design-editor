@@ -88,3 +88,18 @@
   box-shadow: 0 4px 25px #0002;
 }
 .prototype-window-settings label { display: flex; align-items: center; padding: 6px; gap: 8px; font-size: 13px; }
+.sketch-scroll-directions {
+  display: flex; background: var(--workspace-field); border-radius: 7px; overflow: hidden;
+}
+.sketch-scroll-directions button {
+  flex: 1; height: 25px; border: 0; border-radius: 7px;
+  display: grid; place-items: center; color: var(--workspace-muted); background: transparent;
+}
+.sketch-scroll-directions button[aria-checked=true] { color: white; background: var(--workspace-accent); }
+.sketch-viewport-size {
+  display: grid; grid-template-columns: 68px repeat(2, minmax(0, 1fr)); gap: 4px; align-items: center;
+}
+.sketch-prototype-popup .sketch-viewport-size label {
+  display: flex; padding-left: 6px; background: var(--workspace-field); border-radius: 6px;
+}
+.sketch-viewport-size input { text-align: right; }

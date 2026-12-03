@@ -102,3 +102,52 @@ test('Sketch preview honors page, nested selection and multiple start points', a
     expect(start(other.id)).toBe(other.id)
   } finally { editor.dispose() }
 })
+
+test('Ghent automatic links follow reordered frames and fall back below, even after a Sketch round-trip', async () => {
+  const { editor, frame, other, button } = fixture()
+  const { prototypeEvent, initialPrototype } = await import('./prototype')
+  const { prototypeLinks } = await import('./canvas-navigation')
+  const { dispatchEditorCommand } = await import('./editor-commands')
+  const { interfacePreference } = await import('./interface-preference')
+  const { export_sketch_json, import_sketch_json } = await import('./generated/design-kernel/design_kernel')
+  const { sketchViewport, writeSketchViewport } = await import('./sketch-prototype-viewport')
+  try {
+    interfacePreference.set({ uiMode: 'sketch' })
+    editor.reparent(button.id, frame.id)
+    const third = editor.add('frame', { x: 720, y: 0, width: 320, height: 640 })
+    editor.select([button.id])
+    const before = editor.authoredDocument
+    await dispatchEditorCommand(editor, 'sketch-auto-link-right')
+    const check = (expected: string | undefined) => {
+      const { doc, page } = editor.state
+      expect(prototypeLinks(doc, page)[0]?.targetId).toBe(expected)
+      const result = prototypeEvent(doc, initialPrototype(doc, frame.id), button.id, 'click')
+      expect(result.current).toBe(expected ?? frame.id)
+    }
+    check(other.id)
+    editor.update([other.id], n => { n.transform[4] = 0; n.transform[5] = 700 })
+    check(third)
+    editor.update([third], { visible: false })
+    check(other.id)
+    editor.update([other.id], { visible: false })
+    check(undefined)
+    editor.undo(); editor.undo(); editor.undo(); editor.undo()
+    expect(editor.authoredDocument).toEqual(before)
+    editor.redo()
+    editor.change('Set viewport', draft => {
+      draft.nodes[frame.id].prototypeOverflow = 'vertical'
+      writeSketchViewport(draft, frame.id, { name: 'Custom', width: 320, height: 420 })
+      draft.prototype!.interactions[button.id][0].trigger = 'mouse-down'
+    })
+    const back = JSON.parse(import_sketch_json(export_sketch_json(JSON.stringify(editor.authoredDocument)))).document
+    expect(sketchViewport(back, back.nodes[frame.id])).toEqual({ name: 'Custom', width: 320, height: 420 })
+    expect(back.nodes[frame.id].height).toBe(640)
+    const result = prototypeEvent(back, initialPrototype(back, frame.id), button.id, 'mouse-down')
+    expect(result.current).toBe(other.id)
+    interfacePreference.set({ uiMode: 'figma' })
+    editor.select([third])
+    const current = editor.authoredDocument
+    await dispatchEditorCommand(editor, 'sketch-auto-link-right')
+    expect(editor.authoredDocument).toBe(current)
+  } finally { interfacePreference.reset(); editor.dispose() }
+})

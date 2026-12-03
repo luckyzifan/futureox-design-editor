@@ -1,3 +1,4 @@
+import { resolveSketchAutoLinks } from './sketch-auto-link'
 import type { Editor } from './engine'
 import { selectTopLevelCanvasIds } from './canvas-workflow-shortcuts'
 import { userPages } from './fig-document'
@@ -73,7 +74,7 @@ export function prototypeLinks(doc: DesignDocument, pageId: string, entries: rea
   for (const [sourceId, events] of Object.entries(interactions)) {
     const source = onPage.get(sourceId)
     if (!source) continue
-    events.forEach((event, eventIndex) => {
+    resolveSketchAutoLinks(doc, events, sourceId).forEach((event, eventIndex) => {
       event.actions.forEach((action, actionIndex) => {
         if (!action.target || !['navigate', 'overlay', 'scroll-to'].includes(action.kind) || !doc.nodes[action.target]) return
         const target = onPage.get(action.target)

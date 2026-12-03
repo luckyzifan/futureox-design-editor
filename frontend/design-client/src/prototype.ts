@@ -1,3 +1,4 @@
+import { resolveSketchAutoLinks } from './sketch-auto-link'
 import { animation_plan_json } from './generated/design-kernel/design_kernel'
 import { resolvePrototypeMotion } from './prototype-motion'
 import type { ComponentInstance, DesignDocument, DesignNode } from './model'
@@ -479,7 +480,7 @@ export function effectivePrototypeInteractions(doc: DesignDocument, id: string):
   const out: Interaction[] = []
   for (const sourceId of sources) {
     const list = doc.prototype.interactions[sourceId]
-    if (list?.length) out.push(...list)
+    if (list?.length) out.push(...resolveSketchAutoLinks(doc, list, sourceId, id))
   }
   return out
 }

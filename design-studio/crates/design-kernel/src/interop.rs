@@ -3485,6 +3485,27 @@ impl<'a> Importer<'a> {
             node.layout_grid = None;
             node.layout_grids = grids.into();
         }
+        if node.kind == "frame" {
+            use crate::prototype::Overflow;
+            node.prototype_overflow = match layer["prototypeScrolling"].as_i64() {
+                Some(1) => Some(Overflow::Horizontal),
+                Some(2) => Some(Overflow::Vertical),
+                Some(3) => Some(Overflow::Both),
+                _ => None,
+            };
+            let viewport = &layer["prototypeViewport"];
+            if layer["prototypeScrollingArea"].as_i64() == Some(1) {
+                if let Some([width, height]) = sketch_point(&viewport["size"])
+                    && (1. ..=100_000.).contains(&width) && (1. ..=100_000.).contains(&height)
+                {
+                    node.bindings.insert("sketchPrototypeViewport".into(), json!({
+                        "width":width,"height":height,"name":viewport["name"].as_str().unwrap_or("Custom")
+                    }).to_string());
+                } else {
+                    import_lossy.push("unsupported-custom-prototype-viewport".into());
+                }
+            }
+        }
         if let Some(overflow) = user_ns.get("prototypeOverflow")
             && let Ok(overflow) = serde_json::from_value(overflow.clone())
         {
@@ -3503,7 +3524,7 @@ impl<'a> Importer<'a> {
         // Prototype flow: any non-hotspot layer with a flow payload becomes
         // a click interaction (03-layer-tree.md: MSImmutableFlowConnection;
         // hotspots keep their raw-layer limited mapping).
-        if let Some(flow) = layer.get("flow").filter(|f| !f.is_null())
+        if !self.has_user_prototype.contains(&id) && let Some(flow) = layer.get("flow").filter(|f| !f.is_null())
         {
             self.flows.push((id.clone(), flow.clone()));
         }
@@ -5055,12 +5076,13 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
         }
         let mut notes: Vec<String> = Vec::new();
         let back = payload.get("destinationArtboardID").and_then(Value::as_str)==Some("back");
+        let automatic = payload.get("destinationArtboardID").and_then(Value::as_str)==Some("automatic");
         let destination = payload
             .get("destinationArtboardID")
             .and_then(Value::as_str)
             .map(str::to_ascii_uppercase)
             .and_then(|uuid| importer.uuids.get(&uuid).cloned());
-        if !back && destination.is_none()
+        if !back && !automatic && destination.is_none()
             && payload
                 .get("destinationArtboardID")
                 .and_then(Value::as_str)
@@ -5077,7 +5099,7 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
             "shouldCloseExistingOverlays",
             "overlayRelativePosition",
         ] {
-            if payload.get(field).is_some_and(|v| !v.is_null()) {
+            if payload.get(field).is_some_and(|v| !v.is_null() && v.as_bool() != Some(false)) {
                 notes.push(format!("flow-{field}-unmapped"));
             }
         }
@@ -5087,35 +5109,50 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
             // documented archived names.
             notes.push("flow-overlaySettings-position-unmapped".into());
         }
-        let duration_ms = payload
-            .get("transition")
-            .and_then(|t| t.get("duration"))
-            .and_then(Value::as_f64)
+        let modern_duration = payload.get("duration").and_then(Value::as_f64);
+        let duration_ms = modern_duration.or_else(|| payload
+            .get("transition").and_then(|t| t.get("duration")).and_then(Value::as_f64))
             .map(|seconds| (seconds * 1000.).round().clamp(0., 10000.) as u32)
             .unwrap_or(0);
-        let transition_style = if back { None } else if !overlay {
+        let transition_style = if back && modern_duration.is_none() { None } else if !overlay {
             match payload.get("animationType").and_then(Value::as_i64).unwrap_or(-1) {
                 -1=>Some("none".into()), 0=>Some("slide-right".into()), 1=>Some("slide-left".into()),
                 2=>Some("slide-bottom".into()), 3=>Some("slide-top".into()),
+                4=>Some("dissolve".into()), 5=>None,
                 other=>{notes.push(format!("flow-animationType={other}")); None}
             }
         } else { if payload.get("animationType").and_then(Value::as_i64).is_some_and(|v|v!=-1) {notes.push("flow-overlay-animation-unmapped".into());} None };
-        let duration_ms=if transition_style.as_deref()==Some("none") {0} else if duration_ms==0 && transition_style.is_some() {300} else {duration_ms};
-        if destination.is_some() || back {
+        let duration_ms = if modern_duration.is_none() && duration_ms == 0 &&
+            transition_style.as_deref().is_some_and(|style| style != "none") { 300 } else { duration_ms };
+        let trigger = match payload.get("interactionTrigger").and_then(Value::as_i64) {
+            None | Some(1) => "click",
+            Some(2) => "hover",
+            Some(4) => "mouse-down",
+            Some(code) => { notes.push(format!("flow-interactionTrigger={code}")); "click" }
+        };
+        let easing_curve = match payload.get("animationTiming").and_then(Value::as_i64) {
+            None => None,
+            Some(0) => Some("linear".into()),
+            Some(1) => Some("ease-in".into()),
+            Some(2) => Some("ease-out".into()),
+            Some(3) => Some("ease-in-out".into()),
+            Some(code) => { notes.push(format!("flow-animationTiming={code}")); None }
+        };
+        if destination.is_some() || back || automatic {
             node.bindings.insert("sketchFlowModeled".into(), "true".into());
             interactions
                 .entry(node_id.clone())
                 .or_default()
                 .push(crate::prototype::Interaction {
-                    trigger: "click".into(),
+                    trigger: trigger.into(),
                     actions: vec![crate::prototype::Action {
                         kind: if back { "back" } else if overlay { "overlay" } else { "navigate" }.into(),
-                        target: destination,
+                        target: if automatic { Some(node_id.clone()) } else { destination },
                         transition_style,
                         transition_preserve_scroll: payload.get("maintainScrollPosition").and_then(Value::as_bool),
-                        value: None,
+                        value: automatic.then(|| json!("sketch-auto-link-right")),
                         duration_ms,
-                        easing_curve: None,
+                        easing_curve,
                         overlay_position: None,
                         ..Default::default()
                     }],
@@ -5149,6 +5186,10 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
     // newly imported constraints/layouts/components/text styles need 4+,
     // stroke markers 8, slices 10
     let mut version = doc.schema_version.max(1);
+    if doc.prototype.as_ref().is_some_and(|p| p.interactions.values().flatten()
+        .flat_map(|e| &e.actions).any(|a| a.easing_curve.is_some())) {
+        version = version.max(12);
+    }
     if doc.nodes.values().any(|n| n.effects.iter().any(|e| e.glass.is_some() || e.texture.is_some())) { version = version.max(5); }
     if doc.nodes.values().any(|n| n.effects.iter().any(|e| e.noise.is_some())) { version = version.max(13); }
     if doc.color_management.is_some() {
@@ -10063,10 +10104,13 @@ fn export_prepared_layer(
         // positions, conditions) rides userInfo verbatim.
         if let Some(events) = doc.prototype.as_ref().and_then(|p| p.interactions.get(id)) {
             let mut exported_flow = false;
-            if let Some(first) = events.first()
-                && first.trigger == "click"
+            let auto = |a: &crate::prototype::Action| a.kind == "navigate" &&
+                a.target.as_deref() == Some(id) && a.value.as_ref().and_then(Value::as_str) == Some("sketch-auto-link-right");
+            if let Some(first) = events.iter().find(|e| e.condition.is_none() &&
+                matches!(e.trigger.as_str(), "click" | "hover" | "mouse-down") &&
+                e.actions.iter().any(|a| matches!(a.kind.as_str(), "back" | "navigate" | "overlay")))
                 && let Some(action) = first.actions.iter().find(|a| {
-                    a.kind == "back" || (matches!(a.kind.as_str(), "navigate" | "overlay")
+                    auto(a) || a.kind == "back" || (matches!(a.kind.as_str(), "navigate" | "overlay")
                         && a.target
                             .as_ref()
                             .is_some_and(|t| doc.nodes.get(t).is_some_and(|n| n.kind == "frame")))
@@ -10076,14 +10120,29 @@ fn export_prepared_layer(
                 flow.insert("_class".into(), json!("MSImmutableFlowConnection"));
                 flow.insert(
                     "destinationArtboardID".into(),
-                    json!(if action.kind=="back" {Some("back".into())} else {action.target.as_deref().map(sketch_id)}),
+                    json!(if auto(action) {Some("automatic".into())} else if action.kind=="back" {Some("back".into())} else {action.target.as_deref().map(sketch_id)}),
                 );
                 flow.insert(
                     "transition".into(),
                     json!({"_class": "MSTransition",
                            "duration": action.duration_ms as f64 / 1000.}),
                 );
-                flow.insert("animationType".into(), json!(match action.transition_style.as_deref() {Some("slide-right")=>0,Some("slide-left")=>1,Some("slide-bottom")=>2,Some("slide-top")=>3,_=>-1}));
+                flow.insert("interactionAction".into(), json!(1));
+                flow.insert("interactionTrigger".into(), json!(match first.trigger.as_str() {
+                    "hover" => 2, "mouse-down" => 4, _ => 1
+                }));
+                flow.insert("duration".into(), json!(action.duration_ms as f64 / 1000.));
+                let timing = match action.easing_curve.as_deref() {
+                    Some("linear") => Some(0), Some("ease-in") => Some(1),
+                    Some("ease-out") => Some(2), Some("ease-in-out") => Some(3),
+                    _ => None,
+                };
+                if let Some(code) = timing { flow.insert("animationTiming".into(), json!(code)); }
+                flow.insert("animationType".into(), json!(match action.transition_style.as_deref() {
+                    Some("slide-right")=>0,Some("slide-left")=>1,Some("slide-bottom")=>2,Some("slide-top")=>3,
+                    Some("dissolve")=>4,None if action.kind=="navigate" && action.transition_should_smart_animate!=Some(false)=>5,
+                    _=>-1,
+                }));
                 flow.insert("maintainScrollPosition".into(), json!(action.transition_preserve_scroll.unwrap_or(false)));
                 if action.kind == "overlay" {
                     // The archived overlay position fields are not documented;
@@ -10096,7 +10155,7 @@ fn export_prepared_layer(
                 }
                 layer.insert("flow".into(), Value::Object(flow));
                 exported_flow = true;
-                if action.easing_curve.is_some() {
+                if action.easing_curve.is_some() && timing.is_none() {
                     note_lossy(&mut lossy, "flow-easing-curve-not-in-sketch-flow");
                 }
                 if action.overlay_position.is_some() {
@@ -10327,7 +10386,22 @@ fn export_prepared_layer(
             user_info.insert("layoutGrids".into(), json!(&n.layout_grids));
         }
         if let Some(overflow) = n.prototype_overflow {
+            use crate::prototype::Overflow;
+            layer.insert("prototypeScrolling".into(), json!(match overflow {
+                Overflow::None => 0, Overflow::Horizontal => 1, Overflow::Vertical => 2, Overflow::Both => 3
+            }));
             user_info.insert("prototypeOverflow".into(), json!(overflow));
+        }
+        if n.kind == "frame" && let Some(raw) = sketch_binding(doc, n, "sketchPrototypeViewport")
+            && let Ok(viewport) = serde_json::from_str::<Value>(raw)
+            && let (Some(w), Some(h)) = (viewport["width"].as_f64(), viewport["height"].as_f64())
+            && (1. ..=100_000.).contains(&w) && (1. ..=100_000.).contains(&h)
+        {
+            layer.insert("prototypeScrollingArea".into(), json!(1));
+            layer.insert("prototypeViewport".into(), json!({
+                "_class":"MSImmutablePrototypeViewport","name":viewport["name"].as_str().unwrap_or("Custom"),
+                "size":format!("{{{w}, {h}}}")
+            }));
         }
         if let Some(events) = pending_user_prototype {
             user_info.insert("prototypeInteractions".into(), events);
@@ -13951,12 +14025,9 @@ mod tests {
             Some("ease-in-out"),
             "kernel-native curve travels through userInfo"
         );
-        assert!(
-            lossy_of(back.nodes.get("n2").unwrap())
-                .iter()
-                .any(|n| n.contains("easing-curve")),
-            "easing downgrade must be reported"
-        );
+        assert_eq!(text_layer["flow"]["animationTiming"], 3);
+        assert!(!lossy_of(back.nodes.get("n2").unwrap())
+            .iter().any(|n| n.contains("easing-curve")));
 
         // Foreign native flow (overlay flavor) imports as an overlay action
         // and reports the unmapped overlaySettings position fields.
@@ -14020,6 +14091,48 @@ mod tests {
             ),
         ]);
         write_zip(&files.into_iter().collect::<Vec<_>>()).unwrap()
+    }
+
+    #[test]
+    fn ghent_automatic_flow_and_custom_scrolling_roundtrip() {
+        // Minimal values from independent frames saved with Sketch 2026.4.1.
+        let layers = json!([{
+            "_class":"group","groupBehavior":1,"do_objectID":"root","name":"Art",
+            "frame":{"_class":"rect","x":0,"y":0,"width":280,"height":260},
+            "prototypeScrolling":2,"prototypeScrollingArea":1,"isFlowHome":true,
+            "prototypeViewport":{"_class":"MSImmutablePrototypeViewport","name":"Custom","size":"{280, 170}"},
+            "layers":[{
+                "_class":"rectangle","do_objectID":"item","name":"Chip",
+                "frame":{"_class":"rect","x":40,"y":54,"width":110,"height":65},
+                "flow":{"_class":"MSImmutableFlowConnection","destinationArtboardID":"automatic",
+                    "interactionTrigger":2,"interactionAction":1,"animationType":4,
+                    "animationTiming":3,"duration":0.45,"maintainScrollPosition":true}
+            }]
+        }]);
+        let doc = import_sketch(&gap_test_files(layers, json!({}))).unwrap();
+        let frame = &doc.nodes[&doc.pages[0].children[0]];
+        assert_eq!(frame.prototype_overflow, Some(crate::prototype::Overflow::Vertical));
+        let chip = &frame.children[0];
+        let event = &doc.prototype.as_ref().unwrap().interactions[chip][0];
+        assert_eq!(event.trigger, "hover");
+        assert_eq!(event.actions[0].value, Some(json!("sketch-auto-link-right")));
+        assert_eq!(event.actions[0].duration_ms, 450);
+        assert_eq!(event.actions[0].transition_style.as_deref(), Some("dissolve"));
+        let archive = export_sketch(&doc).unwrap();
+        let files = read_zip(&archive).unwrap();
+        let page: Value = serde_json::from_slice(files.iter().find(|(k, _)| k.starts_with("pages/")).unwrap().1).unwrap();
+        let art = &page["layers"][0];
+        assert_eq!(art["prototypeScrolling"], 2);
+        assert_eq!(art["prototypeScrollingArea"], 1);
+        assert_eq!(art["prototypeViewport"]["size"], "{280, 170}");
+        let flow = &art["layers"][0]["flow"];
+        assert_eq!(flow["destinationArtboardID"], "automatic");
+        assert_eq!(flow["interactionTrigger"], 2);
+        assert_eq!(flow["animationType"], 4);
+        assert_eq!(flow["animationTiming"], 3);
+        assert_eq!(flow["duration"], 0.45);
+        let back = import_sketch(&archive).unwrap();
+        assert_eq!(back.prototype.as_ref().unwrap().interactions[chip][0], *event);
     }
 
     #[test]

@@ -12,6 +12,7 @@ import {
   type PrototypeMediaRuntime,
 } from './prototype'
 import { ChevronLeft, CircleArrowRight, Ellipsis, RotateCcw, X } from 'lucide-react'
+import { sketchViewport } from './sketch-prototype-viewport'
 import { sketchFrameTargets } from './sketch-prototype-actions'
 import { animation_plan_sample_json } from './generated/design-kernel/design_kernel'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type DOMAttributes, type PointerEvent } from 'react'
@@ -240,13 +241,14 @@ export function PrototypePlayer({
   const overflow = n.prototypeOverflow
   const scrollX = overflow === 'horizontal' || overflow === 'both'
   const scrollY = overflow === 'vertical' || overflow === 'both'
-  const fitWidth = viewport.width / Math.max(1, frame.width)
+  const screen = sketch && (scrollX || scrollY) ? sketchViewport(doc, n) ?? frame : frame
+  const fitWidth = viewport.width / Math.max(1, screen.width)
   const zoom = sketch
     ? displayMode === 'actual' ? 1 : displayMode === 'width' ? fitWidth
-      : Math.min(1, fitWidth, viewport.height / Math.max(1, frame.height))
+      : Math.min(1, fitWidth, viewport.height / Math.max(1, screen.height))
     : Math.min(1, 900 / Math.max(1, frame.width), overflow === undefined ? 1 : 720 / Math.max(1, frame.height))
-  const width = Math.min(sketch ? viewport.width : Infinity, Math.ceil(frame.width * zoom))
-  const height = Math.min(sketch ? viewport.height : 720, Math.ceil(frame.height * zoom))
+  const width = Math.min(sketch ? viewport.width : Infinity, Math.ceil(screen.width * zoom))
+  const height = Math.min(sketch ? viewport.height : 720, Math.ceil(screen.height * zoom))
   // Keep the renderer viewport-sized. Only the scroll spacer grows with
   // the visible descendants, and clipped nested frames constrain that growth.
   let contentRight = frame.x + frame.width
@@ -268,9 +270,10 @@ export function PrototypePlayer({
       contentBottom = Math.max(contentBottom, bottom)
     }
   }
-  const contentWidth = (scrollX || sketch) ? Math.ceil((contentRight - frame.x) * zoom) : width
-  const contentHeight = scrollY ? Math.ceil((contentBottom - frame.y) * zoom)
-    : sketch || overflow === undefined ? Math.ceil(frame.height * zoom) : height
+  const contentWidth = scrollX ? Math.max(width, Math.ceil((contentRight - frame.x) * zoom)) :
+    sketch ? Math.ceil(screen.width * zoom) : width
+  const contentHeight = scrollY ? Math.max(height, Math.ceil((contentBottom - frame.y) * zoom))
+    : sketch || overflow === undefined ? Math.ceil(screen.height * zoom) : height
   const slideProgress = prototypeEase(state.transitionEasing, progress)
   const slideOffset = state.transitionStyle?.startsWith('slide-') && progress < 1
     ? `${state.transitionStyle==='slide-left'?-(1-slideProgress)*100:state.transitionStyle==='slide-right'?(1-slideProgress)*100:0}%,${state.transitionStyle==='slide-top'?-(1-slideProgress)*100:state.transitionStyle==='slide-bottom'?(1-slideProgress)*100:0}%` : '0%,0%'

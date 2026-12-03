@@ -1,3 +1,4 @@
+import { SKETCH_AUTO_LINK } from './sketch-auto-link'
 import { userPages } from './fig-document'
 import { interactivePath } from './selection-hierarchy'
 import type { Interaction, PrototypeAction } from './prototype'
@@ -145,7 +146,7 @@ export function sketchPreviewStart(doc: DesignDocument, page: string, selected?:
 }
 
 /** Empty target disables navigation. Null links back to the previous frame. */
-export function setSketchNavigation(doc: DesignDocument, ids: readonly string[], target: string | null) {
+export function setSketchNavigation(doc: DesignDocument, ids: readonly string[], target: string | null, automatic = false) {
   const prototype = doc.prototype ??= { interactions: {} }
   if (target && doc.nodes[target]?.kind !== 'frame') throw new Error('无效的目标画框')
   for (const id of ids) {
@@ -156,14 +157,20 @@ export function setSketchNavigation(doc: DesignDocument, ids: readonly string[],
       events.push(event)
     }
     const index = sketchNavigationIndex(event)
-    if (target === '') {
+    if (!automatic && target === '') {
       if (index >= 0) event.actions.splice(index, 1)
       continue
     }
     const old = event.actions[index]
-    const kind = target === null ? 'back' : old?.kind === 'overlay' ? 'overlay' : 'navigate'
+    const kind = automatic ? 'navigate' : target === null ? 'back' : old?.kind === 'overlay' ? 'overlay' : 'navigate'
     const next: PrototypeAction = old?.kind === kind ? { ...old } : { kind, transitionStyle: 'none' }
-    if (target) next.target = target
+    if (automatic) {
+      next.target = id
+      next.value = SKETCH_AUTO_LINK
+    } else {
+      if (next.value === SKETCH_AUTO_LINK) delete next.value
+      if (target) next.target = target
+    }
     if (index < 0) event.actions.push(next)
     else event.actions[index] = next
     if (!prototype.startNode && !prototype.flows?.length) {
