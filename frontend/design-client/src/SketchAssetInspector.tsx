@@ -119,7 +119,17 @@ export function SketchAssetInspector({
   const patch = (field: number, value: string) => !!editor && editSwatches(editor, doc, items, field, value, mode)
   const hints = items.map(a => a.keywords ?? '')
   return (
-    <aside className="sketch-asset-inspector">
+    <aside className="sketch-asset-inspector" onKeyDown={event => {
+      // DraftInput blurs on a successful Enter. Restore the Assets command
+      // scope, just as AssetField does, without stealing an invalid draft.
+      const input = event.target
+      if (!(input instanceof HTMLInputElement) || !input.closest('.asset-style') ||
+          event.nativeEvent.isComposing || event.keyCode === 229) return
+      if (event.key === 'Escape' || event.key === 'Enter' && input !== document.activeElement) {
+        event.stopPropagation()
+        queueMicrotask(finish)
+      }
+    }}>
       <h3>{title}</h3>
       <AssetField
         field={nameRef}

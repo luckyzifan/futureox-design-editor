@@ -2,7 +2,7 @@ import { expect, test } from 'vitest'
 import { Editor } from './engine'
 import { emptySystem } from './design-system'
 import { validateDocument, blank, node, paint, defaultTextStyle, stroke, effect } from './model'
-import { editAssetStyles, styleSpecimen, type Typography } from './sketch-shared-style'
+import { applyAssetTextStyle, editAssetStyles, styleSpecimen, type Typography } from './sketch-shared-style'
 import { export_sketch_json, import_sketch_json } from './generated/design-kernel/design_kernel'
 
 function example() {
@@ -62,5 +62,23 @@ test('layer effects can be removed; other references, manual changes and foreign
     })
     expect(editAssetStyles(editor, editor.authoredDocument, [surface], s => { s.value = [paint('#abcdef')] })).toBe(true)
     expect(editor.authoredDocument.nodes[side].fills[0].color).toBe('#ffffff')
+  } finally { editor.dispose() }
+})
+
+test('applying imported typography unwraps the nested font settings inside an editor transaction', () => {
+  const { editor, type } = example()
+  try {
+    const r = node('text', 0, 0, 120, 36)
+    const edit = editor.change('Insert Caption', draft => {
+      const shared = draft.designSystem!.styles[type].value as Typography
+      shared.variations = [{ tag: 'wdth', value: 91 }]
+      shared.features = ['kern']
+      applyAssetTextStyle(draft, r, type, shared)
+      draft.nodes[r.id] = r
+      draft.pages[0].children.push(r.id)
+    })
+    expect(edit.status).toBe('committed')
+    expect(editor.authoredDocument.nodes[r.id].textStyle?.variations).toEqual([{ tag: 'wdth', value: 91 }])
+    expect(editor.authoredDocument.nodes[r.id].fills[0].color).toBe('#000000')
   } finally { editor.dispose() }
 })

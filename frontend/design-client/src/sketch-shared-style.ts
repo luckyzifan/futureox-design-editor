@@ -18,8 +18,10 @@ export function sourceFace(doc: DesignDocument, id: string) {
 
 /** Color and size are layer properties. Do not leak them into TextStyle. */
 export function applyAssetTextStyle(doc: DesignDocument, n: DesignNode, id: string, shared: Typography) {
-  const { color, fontSize, ...typography } = shared
-  n.textStyle = { ...defaultTextStyle(), ...n.textStyle, ...cloneValue(typography) }
+  // Unwrap the draft before destructuring it. A plain rest object can
+  // still contain nested proxies for fallbacks, features and variations.
+  const { color, fontSize, ...typography } = cloneValue(shared)
+  n.textStyle = { ...defaultTextStyle(), ...cloneValue(n.textStyle), ...typography }
   if (fontSize && Number.isFinite(fontSize) && fontSize >= 1 && fontSize <= 4096) n.fontSize = fontSize
   if (color && validColor(color, true)) {
     n.fills = [paint(color)]
