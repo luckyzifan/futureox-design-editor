@@ -262,6 +262,17 @@ fn swatch_edit_and_detach_follow_the_bound_uuid_and_keep_unknown_records() {
     let detached=import_sketch_report(&export_sketch(&doc).unwrap()).unwrap().document;
     assert!(!detached.nodes[&layer].bindings.contains_key("fills.0.color"));
 
+    let mut translucent=swatches.clone();
+    translucent["objects"][0]["value"]["alpha"]=json!(0.5);
+    let mut half=page.clone();
+    half["layers"][0]["style"]["fills"][0]["color"]["alpha"]=json!(0.25);
+    let input=sketch_zip(document_json(vec![("sharedSwatches",translucent)]),half);
+    let doc=import_sketch_report(&input).unwrap().document;
+    assert_eq!(doc.nodes[&layer].bindings["fills.0.color"],ID);
+    assert_eq!(doc.nodes[&layer].fills[0].opacity,0.5);
+    let returned=import_sketch_report(&export_sketch(&doc).unwrap()).unwrap().document;
+    assert_eq!(returned.nodes[&layer].fills[0].opacity,0.5);
+
     let mut duplicate=swatches.clone();
     duplicate["objects"].as_array_mut().unwrap().push(swatches["objects"][0].clone());
     let archive=sketch_zip(document_json(vec![("sharedSwatches",duplicate.clone())]),page);

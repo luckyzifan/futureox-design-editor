@@ -2495,7 +2495,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         />
       )}
       {sketchComponentsVisible ? <main className="editor-workspace">
-        <SketchComponentsView document={editor.authoredDocument} category={sketchCategory} onCategory={setSketchCategory}
+        <SketchComponentsView editor={editor} document={editor.authoredDocument} category={sketchCategory} onCategory={setSketchCategory}
           searchField={sketchComponentSearch} onInsert={id => {
             if (switchSketchWorkspace(false)) editor.insertComponent(id)
           }} />

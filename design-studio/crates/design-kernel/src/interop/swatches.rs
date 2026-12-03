@@ -173,6 +173,34 @@ pub(super) fn admit(doc: &mut Document) {
             if bindings.contains_key(&format!("sketchAdaptableColor.{slot}")) {
                 continue;
             }
+            let Some(swatch) = system.variables[key].values["Default"].as_str() else {
+                continue;
+            };
+            // Solid fills move their native alpha to paint.opacity on import.
+            // Once linked, the variable supplies its own intrinsic alpha.
+            // Keep only the independent factor so it isn't applied twice.
+            let paint = if let Some(i) = slot.strip_prefix("fill.") {
+                &mut node.fills[i.parse::<usize>().unwrap()]
+            } else {
+                &mut node.strokes[slot[7..].parse::<usize>().unwrap()].paint
+            };
+            let (Ok((_, _, source)), Ok((_, _, target))) = (
+                crate::color::parse(&paint.color, space),
+                crate::color::parse(swatch, space),
+            ) else {
+                continue;
+            };
+            let alpha = source as f64 * paint.opacity;
+            let target = target as f64;
+            if alpha > target + 1e-7 {
+                continue;
+            }
+            paint.opacity = if target == 0. {
+                1.
+            } else {
+                (alpha / target).min(1.)
+            };
+            paint.color = swatch.to_owned();
             node.bindings.insert(path, key.clone());
             // If detached later, the stale receipt must not resurrect the link.
             bindings.remove(&receipt);

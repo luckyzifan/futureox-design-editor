@@ -2,7 +2,7 @@ import { afterEach, expect, test } from 'vitest'
 import { Editor } from './engine'
 import { emptySystem } from './design-system'
 import { interfacePreference } from './interface-preference'
-import { blank, node, paint } from './model'
+import { blank, node, paint, uid } from './model'
 import { colorPlan, replaceDocumentColors, type FindColorOptions } from './sketch-find-color'
 import { inheritLibraryTextSize } from './sketch-library-resources'
 import { previewLibraryResources } from './sketch-library-replacement'
@@ -16,7 +16,7 @@ test('document replacement searches across pages and preserves intrinsic stop al
   b.fills=[{...paint('#ffffff'),kind:'linear',stops:[
     {offset:0,color:'color(srgb 1 0 0 / 0.6)'},{offset:1,color:'#000000'}]}]
   doc.pages[0].children=[a.id]
-  doc.pages.push({...doc.pages[0],id:'pageB',children:[b.id]})
+  doc.pages.push({...doc.pages[0],id:uid(),children:[b.id]})
   doc.nodes={[a.id]:a,[b.id]:b}
   const opts:FindColorOptions={find:{color:'#ff0000',opacity:.4},replace:{color:'#0000ff',opacity:1},
     allOpacities:false,preserveOpacity:true}
