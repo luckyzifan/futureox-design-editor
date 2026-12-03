@@ -349,14 +349,14 @@ export function LayoutPanel({
               />
               {uiMode === 'figma' && layout.mode !== 'grid' && layout.wrap && (
                 <label className="labeled-select">{tr('换行间距模式')}
-                  <select aria-label={tr('换行间距模式')} value={layout.alignContent ?? 'fixed'}
+                  <select aria-label={tr('换行间距模式')} value={layout.alignContent === 'space-between' ? layout.alignContent : 'fixed'}
                     onChange={e => updateLayout({ alignContent: e.currentTarget.value === 'space-between' ? 'space-between' : undefined })}>
                     <option value="fixed">{tr('固定')}</option>
                     <option value="space-between">{tr('自动')}</option>
                   </select>
                 </label>
               )}
-              {(uiMode !== 'figma' || layout.mode === 'grid' || (layout.wrap && !layout.alignContent)) && (
+              {(uiMode !== 'figma' || layout.mode === 'grid' || (layout.wrap && layout.alignContent !== 'space-between')) && (
                 <UnitNumberField historyLabel={layout.mode === 'grid' ? '行间距' : '换行间距'} unit="length" diagnosticFamily={2} unitScale={layout.mode === 'vertical' ? units.x : units.y}
                   label={tr(layout.mode === 'grid' ? '行间距' : '换行间距')}
                   caption={uiMode === 'figma' ? (layout.mode === 'grid' ? (locale === 'en' ? 'Row' : '行距') : '↵') : undefined}

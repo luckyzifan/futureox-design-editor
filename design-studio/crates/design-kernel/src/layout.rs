@@ -227,7 +227,8 @@ impl Node {
                 || l.grid_columns.iter().any(|t| !t.is_valid())
                 || l.grid_rows.iter().any(|t| !t.is_valid())
                 || l.align_content
-                    .is_some_and(|ac| !l.wrap || ac != Align::SpaceBetween))
+                    .is_some_and(|ac| !l.wrap || !matches!(ac, Align::Start | Align::Center | Align::End
+                        | Align::SpaceBetween | Align::SpaceAround | Align::SpaceEvenly)))
         {
             return Err("Invalid auto layout configuration".into());
         }
@@ -812,18 +813,15 @@ fn flex(doc: &mut Document, id: &str, l: &Layout, fonts: Option<&Fonts>) -> Resu
     // A single line already spans cross_capacity. Align a wrapped block once,
     // then align each child within its own line.
     let line_sum: f64 = line_cross.iter().sum();
-    let effective_line_gap = if lines.len() > 1 && l.align_content == Some(Align::SpaceBetween) {
-        if cross_capacity > line_sum {
-            (cross_capacity - line_sum) / (lines.len() - 1) as f64
-        } else {
-            0.
-        }
-    } else {
-        l.line_gap
+    let (line_offset, effective_line_gap) = match l.align_content {
+        _ if lines.len() <= 1 => (0., l.line_gap),
+        // Keep the existing automatic spacing rule, including its overflow clamp.
+        Some(Align::SpaceBetween) => (0., (cross_capacity - line_sum).max(0.) / (lines.len() - 1) as f64),
+        Some(alignment) => distribution(alignment, (cross_capacity - intrinsic_cross).max(0.),
+            lines.len(), l.line_gap, 0.),
+        None => (l.align.overflow_offset(cross_capacity - intrinsic_cross), l.line_gap),
     };
-    let mut cross_cursor = pad_start[cross] + if lines.len() > 1 && l.align_content != Some(Align::SpaceBetween) {
-        l.align.overflow_offset(cross_capacity - intrinsic_cross)
-    } else { 0. };
+    let mut cross_cursor = pad_start[cross] + line_offset;
     for (row, (line, span)) in lines.iter().zip(line_cross).enumerate() {
         let total = line
             .iter()

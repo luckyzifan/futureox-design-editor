@@ -2617,6 +2617,10 @@ impl<'a> Importer<'a> {
                 borders_affect_layout: bool_at(group_layout, "bordersAffectLayout"),
                 stacking_order,
                 justify: justify(f64_at(group_layout, "justifyContent") as i64),
+                // Lines and items have separate cross-axis alignments. Older
+                // archives omit alignContent and retain their existing fallback.
+                align_content: group_layout["alignContent"].as_i64()
+                    .filter(|code| wrap && (0..=5).contains(code)).map(justify),
                 align,
                 ..crate::layout::Layout::default()
             }));
@@ -10158,6 +10162,13 @@ fn export_prepared_layer(
                 "justifyContent": justify, "alignItems": align,
                 "allGuttersGap": l.gap, "crossAxisGutterGap": l.line_gap, "wrappingEnabled": l.wrap
             });
+            if l.wrap {
+                let alignment = l.align_content.unwrap_or(match l.align {
+                    crate::layout::Align::Center | crate::layout::Align::End => l.align,
+                    _ => crate::layout::Align::Start,
+                });
+                group["alignContent"] = json!(flex_justify(alignment, &mut lossy));
+            }
             if l.borders_affect_layout {
                 group["bordersAffectLayout"] = json!(true);
                 group["version"] = json!(1);
@@ -10165,7 +10176,7 @@ fn export_prepared_layer(
             // In a post-Athens archive every Frame needs groupBehavior=1.
             // A forward stack must then declare the order explicitly.
             let order = l.stacking_order.or_else(|| {
-                (images.archive_version >= 196 && class == "artboard" && !l.reverse_flow)
+                (!l.reverse_flow)
                     .then_some(crate::layout::StackingOrder::LastOnTop)
             });
             if let Some(order) = order {
@@ -11316,6 +11327,8 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
     // cause Sketch to migrate modern pins and Section layouts as artboards.
     let ghent = doc.requires_schema38() || doc.nodes.values().any(|n|
         n.kind == "section" || n.component_set || n.graphic
+            || n.layout.as_ref().is_some_and(|l| matches!(l.mode,
+                crate::layout::Flow::Horizontal | crate::layout::Flow::Vertical))
             || n.kind == "frame" && (n.smoothing > 0. || n.radii.iter().any(|v| *v > 0.))
             || sketch_binding(doc, n, "sketchModernLayout").is_some()
             || sketch_binding(doc, n, SKETCH_FADE).is_some()
