@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -34,7 +34,14 @@ function workspace() {
   files[member]=strToU8(JSON.stringify(data))
   return zipSync(files,{mtime:new Date(2026,0,1)})
 }
-const input=crossSet ? workspace() : variantFixture(true,false,8)
+// Only the optional large-file run reads the repository regression sample.
+// Every write, including the native readback, targets a fresh scratch copy.
+const large=process.argv.includes('--large')
+assert.ok(!(crossSet && large))
+const input=large ? await readFile(path.resolve(desktop,'../../testing/fixtures/user-regression-20261109/test.sketch'))
+  : crossSet ? workspace() : variantFixture(true,false,8)
+const expectedHash=hash(input)
+if (large) assert.equal(expectedHash,'f47440b04c194753a0cd04730ff896feb77ba03209d5453702e732bd04687f60')
 const scratch=await createTestScratch('ghent-source-')
 const errors=[]
 let app
@@ -102,7 +109,7 @@ try {
     return (await status()).revision
   }
   const savedPage=bytes=>JSON.parse(strFromU8(unzipSync(bytes)['pages/'+id(2)+'.json']))
-  const original=savedPage(input)
+  const original=large ? null : savedPage(input)
   const exportFile=async name=>{
     const file=path.join(scratch.root,name+'.sketch')
     await app.evaluate(({dialog},dest)=>{
@@ -111,11 +118,57 @@ try {
     },file)
     await menu()
     await page.getByRole('button',{name:/导出完整文件/}).click()
-    await expect.poll(async()=>readFile(file).then(bytes=>bytes.length).catch(()=>0)).toBeGreaterThan(0)
+    await expect.poll(()=>stat(file).then(info=>info.size).catch(()=>0),{timeout:120000}).toBeGreaterThan(0)
     return file
   }
 
-  if (crossSet) {
+  if (large) {
+    const jsonMember=(file,member)=>JSON.parse(execFileSync('unzip',['-p',file,member],{maxBuffer:64*1024*1024}))
+    const pages=jsonMember(source,'document.json').pages.map(p=>p._ref+'.json')
+    assert.equal(pages.length,3)
+    const material=page.locator('[data-source-material-id]:enabled').first()
+    await expect(material).toBeVisible({timeout:120000})
+    const root=await material.getAttribute('data-source-material-id')
+    const entry=pages.find(member=>jsonMember(source,member).layers.some(l=>l.do_objectID===root))
+    assert.ok(entry)
+    const original=jsonMember(source,entry)
+    await material.dblclick()
+    await expect(page.locator('.source-board-navigation')).toHaveAttribute('data-has-canvas','true',{timeout:120000})
+    await dismiss()
+    const rootRow=page.getByTestId('layer-'+root)
+    await expect(rootRow).toBeVisible({timeout:60000})
+    await rootRow.click()
+    await rootRow.press('ArrowRight')
+    const child=page.getByRole('tree').locator('[aria-level="2"]').first()
+    await child.click()
+    await expect(child).toHaveAttribute('aria-selected','true')
+    await shortcut('Control+Escape')
+    const enabled=page.getByRole('switch',{name:'添加画布颜色'})
+    const hex=page.getByRole('textbox',{name:'画布颜色',exact:true})
+    await hex.fill('#123456'); await hex.press('Enter')
+    await expect(enabled).toBeChecked()
+    let revision=await save(activeState.revision)
+    await enabled.uncheck()
+    revision=await save(revision)
+    await shortcut('Meta+z')
+    await expect(enabled).toBeChecked()
+    await save(revision)
+    const exported=await exportFile('Large')
+    const actual=jsonMember(exported,entry)
+    const checkColor=data=>{
+      const color=data.style.fills[0].color
+      assert.equal(data.style.fills[0].isEnabled,true)
+      assert.deepEqual(['red','green','blue'].map(k=>Math.round(color[k]*255)),[18,52,86])
+    }
+    checkColor(actual)
+    assert.ok((await import('node:util')).isDeepStrictEqual(actual.layers,original.layers), 'Layer metadata changed')
+    for (const member of pages.filter(p=>p!==entry))
+      assert.equal(hash(JSON.stringify(jsonMember(source,member))),hash(JSON.stringify(jsonMember(exported,member))))
+    execFileSync(tool,['migrate',exported],{timeout:180000})
+    checkColor(jsonMember(exported,entry))
+    console.log('PASS large Sketch archive',input.length,'bytes',activeState.indexed,'indexed objects',
+      'nested selection, color change, saved undo, unchanged layer metadata and native reopen')
+  } else if (crossSet) {
     await material(97,true)
     const item=page.getByTestId('layer-'+id(8))
     if (!await item.isVisible()) await page.getByTestId('layer-'+id(97)).press('ArrowRight')
@@ -202,9 +255,9 @@ try {
     await check(written,true,false)
     console.log('PASS active and disabled page colors, original and cold roots, native reopen')
   }
-  assert.deepEqual(await readFile(source),Buffer.from(input))
+  assert.equal(hash(await readFile(source)),expectedHash)
   assert.deepEqual(errors,[])
-  console.log(JSON.stringify({input:hash(input),manifest:hash(manifest),revision:(await status()).revision}))
+  console.log(JSON.stringify({input:expectedHash,manifest:hash(manifest),revision:(await status()).revision}))
 }catch(error){
   console.error(error)
   const page=app?.windows()[0]
