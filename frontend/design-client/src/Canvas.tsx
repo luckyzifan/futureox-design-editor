@@ -20,7 +20,7 @@ import { anchorPlacementBox, diagramFromLines, guidePositionReadout, guideSpacin
 import { canvasText } from './canvas-interface-messages'
 import { sketchSectionCoversViewport } from './sketch-sections'
 import { SketchVariantPills } from './SketchVariantPills'
-import { sketchComponentAction } from './sketch-variants'
+import { sketchComponentAction, variantOwner } from './sketch-variants'
 import { frameTitleShown } from './page-frame-chrome'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import { figmaDevMode, setFigmaDevMode, useFigmaDevMode } from './figma-dev-mode'
@@ -4904,7 +4904,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
           ).map(entry => {
             const label = frameTitleLabels.get(entry.id)
             if (!label) {
-              const node = state.doc.nodes[entry.id], owner = state.doc.nodes[entry.parent]
+              const node = state.doc.nodes[entry.id], owner = variantOwner(state.doc, node.id, editor.parentMap())
               if (uiMode !== 'sketch' || !node.component || !owner?.componentSet) return null
               const pose = chromeScene.entry(entry.id) ?? entry
               return <g key={entry.id} transform={matrixString(pose.matrix) + ' scale(' + (1 / zoom) + ')'}>

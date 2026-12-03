@@ -294,7 +294,8 @@ export async function publishLibrary(
   const doc = structuredClone(document),
     nodes: Record<string, DesignNode> = {}
   const roots = Object.values(doc.nodes)
-    .filter((n) => (n.component || n.componentSet) && !n.instanceOrigin)
+    .filter(n => (n.component || n.componentSet ||
+      (n.kind === 'section' && sketchMetadata(doc)[n.id]?.bindings?.sketchInactiveVariantSpecs)) && !n.instanceOrigin)
     .filter(
       (n) =>
         !Object.values(doc.nodes).some(
@@ -460,6 +461,14 @@ export function installLibrary(doc: DesignDocument, p: LibraryPackage) {
     for (const [id] of authored) if (source?.[id] !== undefined) {
       const value = structuredClone(source[id])
       if (key==='nodeMetadata') {
+        const fields = (value as SketchNodeMetadata).bindings
+        if (fields?.sketchInactiveVariantSpecs) {
+          // Only the member references move to local node identities. Native
+          // property, value and symbol UUIDs continue to belong to the source.
+          const specs = Object.entries(JSON.parse(fields.sketchInactiveVariantSpecs))
+          if (specs.some(([id]) => !Object.hasOwn(map,id))) throw new Error('组件库变体引用缺失')
+          fields.sketchInactiveVariantSpecs = JSON.stringify(Object.fromEntries(specs.map(([id,spec]) => [map[id],spec])))
+        }
         const prior=(previous?.[map[id]] as SketchNodeMetadata | undefined)?.bindings
         if (prior?.sketchForeignLibraryID) {
           const metadata=value as SketchNodeMetadata;metadata.bindings ??= {}

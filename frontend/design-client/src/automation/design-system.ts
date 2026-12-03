@@ -335,7 +335,7 @@ export function validateDesignSystemDocument(d: DesignDocument): void {
     if (n.componentSet) {
       let axes: string | undefined
       const combinations = new Set<string>()
-      for (const id of n.children) {
+      for (const id of Components.variantMembers(d, n)) {
         const variants = component(d, id).component!.variants, keys = Object.keys(variants).sort(), shape = JSON.stringify(keys)
         const combination = JSON.stringify(keys.map(k => [k, variants[k]]))
         if (!keys.length || (axes !== undefined && axes !== shape) || combinations.has(combination)) throw new Error('Variants must have matching axes and unique combinations')
@@ -630,8 +630,9 @@ export const designSystemExtensions: AutomationExtension[] = [
     const set = requiredNode(d, p.setId), name = key(p.name, 'axis name', 128), value = key(p.defaultValue ?? 'Default', 'axis value', 128)
     if (!set.componentSet) throw new Error('Node is not a component set')
     assertStructureUnlocked(d, set.id)
-    for (const id of set.children) assertStructureUnlocked(d, id)
-    for (const id of set.children) {
+    const members = Components.variantMembers(d, set)
+    for (const id of members) assertStructureUnlocked(d, id)
+    for (const id of members) {
       const variants = component(d, id).component!.variants
       if (Object.hasOwn(variants, name)) throw new Error('Variant axis already exists')
       variants[name] = value

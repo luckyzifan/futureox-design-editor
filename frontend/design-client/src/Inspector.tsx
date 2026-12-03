@@ -47,6 +47,7 @@ import { figmaRotationDegrees, nodeDegreesForFigmaAngle, type LiveRotation } fro
 import { canAutoPinChild, nextConstraint } from './layout-constraints'
 import { SketchPinControls } from './SketchPinControls'
 import { ComponentPanel } from './ComponentPanel'
+import { dormantVariantSet } from './sketch-variants'
 import { CornerRadiusFields } from './corner-radius-fields'
 import { SketchCornerControls } from './SketchCornerControls'
 import { VectorCornerFields } from './VectorCornerFields'
@@ -995,7 +996,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const usesSketchRamp = (effect: Effect) => !!(effect.gradientBlur?.sketch || effect.inactiveGradientBlur?.parameters.sketch)
   const nativeBlurSettings = (kind: Effect['kind']) =>
     uiMode === 'figma' ? kind === 'blur' || kind === 'background-blur' : isMotionZoomBlur(kind) || isSketchProgressiveBlur(kind)
-  const activeComponent = n.component || n.componentSet || n.instance
+  const dormant = uiMode === 'sketch' && dormantVariantSet(s.doc,n)
+  const activeComponent = n.component || n.componentSet || n.instance || dormant
   const extraLayerControls = uiMode === 'figma' ? <>
     <VectorBrushPanel editor={editor} node={n} />
     {(n.pathOffset !== undefined || s.tool === 'offset-path') &&
@@ -1023,7 +1025,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         {uiMode === 'figma' ? <div className="property-selection-title">
           <h2 title={`${n.name} (${layerKind})`}>{layerKind}</h2>
         </div> : (n.kind === 'group' || n.kind === 'frame' || n.kind === 'section') &&
-          !n.component && !n.componentSet && !n.instance && !n.booleanOperation ? (
+          !n.component && !n.componentSet && !n.instance && !n.booleanOperation && !dormant ? (
           <select className="sketch-container-type" aria-label={locale === 'en' ? 'Layer type' : '图层类型'}
             disabled={s.busy || editor.interactionActive || !editor.topSelection().length}
             value={n.graphic ? 'graphic' : n.kind}
@@ -1036,7 +1038,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               .map(([target, zh, en]) => <option key={target} value={target}
                 disabled={!canChangeSketchContainer(s.doc, n, constraintParent, target)}>{locale === 'en' ? en : zh}</option>)}
           </select>
-        ) : <span>{n.componentSet ? (locale === 'en' ? 'Variant Set' : '变体集') : n.component ? tr('组件') : n.instance ? tr('实例') : layerKind}</span>}
+        ) : <span>{n.componentSet || dormant ? (locale === 'en' ? 'Variant Set' : '变体集') : n.component ? tr('组件') : n.instance ? tr('实例') : layerKind}</span>}
         <div className="property-context-actions">
           {uiMode === 'figma' && <>
             <button

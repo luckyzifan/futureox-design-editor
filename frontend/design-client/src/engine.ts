@@ -2342,7 +2342,7 @@ export class Editor {
         ['__proto__', 'constructor', 'prototype'].includes(name)
       )
         throw new Error('变体属性名称无效')
-      for (const id of set.children) {
+      for (const id of Components.variantMembers(d,set)) {
         const variants = d.nodes[id].component!.variants
         if (Object.hasOwn(variants, name)) throw new Error('变体属性已存在')
         const { uiMode, locale } = interfacePreference.getSnapshot()

@@ -1,20 +1,63 @@
 import type { Editor } from './engine'
 import { interactivePath } from './selection-hierarchy'
 import { allParents, type ParentMap } from './geometry'
-import type { DesignDocument } from './model'
+import type { DesignDocument, DesignNode } from './model'
+import { readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
+
+export const SKETCH_VARIANT_PROPERTIES = 'sketchVariantProperties'
+export const SKETCH_INACTIVE_SPECS = 'sketchInactiveVariantSpecs'
+
+export function dormantVariantSet(doc: DesignDocument, node: DesignNode) {
+  return node.kind === 'section' && !node.componentSet && readSketchNodeBinding(doc, node, SKETCH_INACTIVE_SPECS) !== undefined
+}
+
+/** A Sketch set can organize its sources in ordinary nested sections.
+ * Never cross a different component, instance or other group boundary. */
+export function variantOwner(doc: DesignDocument, id: string, parents: ParentMap = allParents(doc)) {
+  let current = parents.get(id)
+  for (let depth = 0; current && depth < 128; depth++) {
+    const parent = doc.nodes[current]
+    if (!parent) break
+    if (parent.componentSet || dormantVariantSet(doc, parent)) return parent
+    if (parent.kind !== 'section' || parent.component || parent.instance) break
+    current = parents.get(parent.id)
+  }
+}
+
+export function variantMembers(doc: DesignDocument, set: DesignNode): string[] {
+  const members: string[] = []
+  const queue = [...set.children].reverse()
+  const visited = new Set<string>()
+  while (queue.length) {
+    const id = queue.pop()!
+    if (visited.has(id)) throw new Error('Repeated node in variant set')
+    visited.add(id)
+    const node = doc.nodes[id]
+    if (node?.kind === 'section' && !node.component && !node.componentSet && !node.instance) {
+      for (let i = node.children.length - 1; i >= 0; i--) queue.push(node.children[i])
+    } else {
+      members.push(id)
+    }
+  }
+  return members
+}
+
 
 /** The toolbar, command bar, and ⌘Y use the same context-sensitive action. */
 export function sketchComponentAction(doc: DesignDocument, ids: readonly string[], parents: ParentMap) {
   const [first] = ids
   const set = doc.nodes[first]
-  if (ids.length === 1 && set?.componentSet && doc.nodes[set.children[0]]?.component)
-    return { kind: 'add', source: set.children[0], enabled: !doc.nodes[set.children[0]].locked } as const
+  if (ids.length === 1 && set?.componentSet) {
+    const source = variantMembers(doc, set)[0]
+    return { kind: 'add', source, enabled: !!source && !doc.nodes[source].locked } as const
+  }
   if (!ids.length || !ids.every(id => doc.nodes[id]?.component))
     return { kind: 'create', enabled: ids.length > 0 && !ids.some(id => doc.nodes[id].kind === 'section') } as const
   const parent = parents.get(first), owner = doc.nodes[parent!]
-  const eligible = !owner || owner.kind === 'section' || owner.componentSet === true
+  const family = variantOwner(doc, first, parents)
+  const eligible = (!family || family.componentSet === true) && (!owner || owner.kind === 'section' || owner.componentSet === true)
   if (ids.length === 1) return { kind: 'add', source: first, enabled: eligible } as const
-  return { kind: 'combine', enabled: eligible && !owner?.componentSet && ids.every(id => parents.get(id) === parent) } as const
+  return { kind: 'combine', enabled: eligible && !family && ids.every(id => parents.get(id) === parent) } as const
 }
 
 const labels = {
@@ -61,11 +104,16 @@ export function nextSketchVariantValue(value: string, taken: Set<string>) {
  * the insertion target so existing instances remain linked to their variant. */
 export function sketchComponentEntries(doc: DesignDocument, current?: string) {
   const parents = allParents(doc)
+  const firsts = new Map<string, string>()
   return Object.values(doc.nodes).flatMap(node => {
     if (!node.component || node.instanceOrigin) return []
-    const family = doc.nodes[parents.get(node.id)!]
+    const family = variantOwner(doc, node.id, parents)
     if (!family?.componentSet) return [{ id: node.id, name: node.name }]
-    const source = current && parents.get(current) === family.id ? current : family.children[0]
+    let source = firsts.get(family.id)
+    if (!source) {
+      source = current && variantOwner(doc, current, parents)?.id === family.id ? current : variantMembers(doc, family)[0]
+      firsts.set(family.id, source)
+    }
     return node.id === source ? [{ id: node.id, name: family.name }] : []
   })
 }
@@ -85,11 +133,21 @@ export function setSketchVariantValue(editor: Editor, id: string, axis: string, 
 /** Rename one axis across all members, keeping order, values and instance IDs. */
 export function renameSketchVariantAxis(editor: Editor, setId: string, axis: string, next: string) {
   const { doc, page } = editor.state, parents = editor.parentMap(), owner = doc.nodes[setId]
+  const members = owner?.componentSet ? variantMembers(doc, owner) : []
   if (!owner?.componentSet || !next.trim() || ['__proto__', 'constructor', 'prototype'].includes(next) ||
-      !interactivePath(doc, page, setId, false, parents).length || owner.children.some(id =>
-        doc.nodes[id].locked || Object.hasOwn(doc.nodes[id].component!.variants, next))) return
+      !interactivePath(doc, page, setId, false, parents).length || members.some(id =>
+        !interactivePath(doc, page, id, false, parents).length || Object.hasOwn(doc.nodes[id].component!.variants, next))) return
   editor.change('重命名变体属性', draft => {
-    for (const id of owner.children) {
+    const raw = readSketchNodeBinding(draft, draft.nodes[setId], SKETCH_VARIANT_PROPERTIES)
+    if (raw) {
+      const catalog = JSON.parse(raw) as {name:string}[]
+      const previous = catalog.find(p => p.name === axis)
+      if (previous) {
+        previous.name = next
+        setSketchNodeBinding(draft, draft.nodes[setId], SKETCH_VARIANT_PROPERTIES, JSON.stringify(catalog))
+      }
+    }
+    for (const id of members) {
       const component = draft.nodes[id].component!
       component.variants = Object.fromEntries(Object.entries(component.variants).map(([name, value]) =>
         [name === axis ? next : name, value]))

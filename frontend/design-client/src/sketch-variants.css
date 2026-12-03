@@ -39,3 +39,9 @@
   margin: 4px 0;
 }
 .sketch-variant-axis > * { min-width: 0; }
+.sketch-edit-variants { width: fit-content; min-width: min(460px, 94vw); max-width: min(900px, 94vw); }
+.sketch-edit-variants-grid { overflow: auto; max-height: 60vh; }
+.sketch-edit-variants-grid table { border-spacing: 8px; min-width: 100%; text-align: left; }
+.sketch-edit-variants-grid input { min-width: 90px; width: 100%; }
+.sketch-edit-variants-grid th { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sketch-edit-variants-grid td[role=status] { white-space: nowrap; color: #ac440b; }

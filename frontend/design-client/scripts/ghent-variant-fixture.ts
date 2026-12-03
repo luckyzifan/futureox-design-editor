@@ -1,0 +1,54 @@
+// Reduced from Sketch 2026.4.1 Group.VariantSet with a Group.Section child.
+import { zipSync, strToU8 } from 'fflate'
+export const variantId = (n:number) => '16000000-0000-4000-8000-'+String(n).padStart(12,'0')
+const id = variantId
+const box = (x:number,y:number,width:number,height:number) => ({_class:'rect',x,y,width,height})
+const layout = { _class:'MSImmutableSectionGroupLayout' }
+type State = 'off' | 'on' | 'hover'
+const variants:Record<State,[string,string,number[]]> = {
+  off:['Off',id(31),[1,0,0]], on:['On',id(32),[0,0,1]], hover:['Hover',id(33),[0,1,0]],
+}
+export function variantFixture(conflict = true, updated = false, extraRoots = 0) {
+  function source(n:number,state:State,selected:State|undefined) {
+    const [name,,rgb] = variants[state]
+    const [red,green,blue] = updated && state==='on' ? [0,1,1] : rgb
+    return {
+      _class:'symbolMaster',do_objectID:id(n),symbolID:id(n+10),name,isVisible:true,
+      frame:box(0,n===6?90:0,48,36),
+      variantSpecs:selected?{[id(30)]:variants[selected][1]}:{},
+      style:{_class:'style',fills:[{_class:'fill',isEnabled:true,fillType:0,
+        color:{_class:'color',red,green,blue,alpha:1}}]},layers:[],
+    }
+  }
+  const section = {
+    _class:'group',name:'Nested',do_objectID:id(7),groupBehavior:4,groupLayout:layout,
+    frame:box(85,0,150,160),layers:[
+      source(5,'on',conflict?'off':'on'), source(6,'hover',conflict?undefined:'hover'),
+    ],
+  }
+  const set = {
+    _class:'group',name:'Button',do_objectID:id(3),groupBehavior:3,groupLayout:layout,
+    frame:box(0,0,320,190),variantProperties:[{
+      _class:'variantProperty',do_objectID:id(30),name:'State',
+      values:[...Object.values(variants).map(([name,do_objectID]) => ({_class:'variantPropertyValue',name,do_objectID})),
+        {_class:'variantPropertyValue',do_objectID:id(34),name:'Disabled'}],
+    }], layers:[source(4,'off','off'),section],
+  }
+  const use = {
+    _class:'symbolInstance',name:'Use',do_objectID:id(8),symbolID:id(14),frame:box(360,0,48,36),
+    exportOptions:{_class:'exportOptions', exportFormats:[{_class:'exportFormat',scale:1,fileFormat:'png',name:''}]},
+  }
+  const files = {
+    'meta.json':{version:197,app:'com.bohemiancoding.sketch3',appVersion:'2026.4.1',compatibilityVersion:99},
+    'document.json':{_class:'document',do_objectID:id(1),colorSpace:1,pages:[{
+      _class:'MSJSONFileReference',_ref_class:'MSImmutablePage',_ref:'pages/'+id(2),
+    }]},
+    'user.json':{},
+    ['pages/'+id(2)+'.json']:{_class:'page',do_objectID:id(2),name:'Sources',layers:[set,use,
+      ...Array.from({length:extraRoots},(_,i)=>({
+        _class:'rectangle',do_objectID:id(100+i),name:'Control '+i,frame:box(420+i,0,1,1),
+      }))]},
+  }
+  return zipSync(Object.fromEntries(Object.entries(files).map(([key,value])=>[key,strToU8(JSON.stringify(value))])),
+    {mtime:new Date(2026,0,1)})
+}

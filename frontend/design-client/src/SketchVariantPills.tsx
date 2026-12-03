@@ -2,7 +2,7 @@ import { useId, useState } from 'react'
 import type { Editor } from './engine'
 import type { DesignNode } from './model'
 import { commitPendingEdits } from './pending-edits'
-import { setSketchVariantValue } from './sketch-variants'
+import { setSketchVariantValue, variantMembers } from './sketch-variants'
 import './sketch-variants.css'
 
 /** Only the selected variant is editable. The other labels remain drag targets. */
@@ -25,7 +25,7 @@ export function SketchVariantPills({ editor, node, owner, selected, editable, en
         return <button key={name} type="button" title={name} aria-label={name + ' ' + value}
           onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
           onClick={() => { if (commitPendingEdits(editor)) setAxis(name) }}>{value}</button>
-      const values = owner.children.map(id => editor.state.doc.nodes[id].component!.variants[name])
+      const values = variantMembers(editor.state.doc, owner).map(id => editor.state.doc.nodes[id].component!.variants[name])
       return <label key={name} onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
         <input list={list} aria-label={name} autoFocus defaultValue={value}
           onFocus={event => event.currentTarget.select()}

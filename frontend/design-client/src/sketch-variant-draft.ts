@@ -1,0 +1,116 @@
+import type { Editor } from './engine'
+import { uid, type DesignDocument, type DesignNode } from './model'
+import { interactivePath } from './selection-hierarchy'
+import { deleteSketchNodeBinding, readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
+import { SKETCH_INACTIVE_SPECS, SKETCH_VARIANT_PROPERTIES, variantMembers } from './sketch-variants'
+
+type NamedId = { do_objectID: string; name: string; _class?: string }
+type Property = NamedId & { values: NamedId[] }
+export type VariantDraft = {
+  properties: Property[]
+  rows: { id: string; values: string[] }[]
+}
+
+const label = (name: unknown): name is string =>
+  typeof name === 'string' && !!name.trim() && new TextEncoder().encode(name).length <= 128
+const axis = (name: string) => label(name) && !['__proto__','constructor','prototype'].includes(name) &&
+  !/[\u0000-\u001F\u007F-\u009F]/.test(name)
+const newProperty = (name: string): Property => ({
+  _class: 'variantProperty', do_objectID: uid().toUpperCase(), name, values: [],
+})
+const addValue = (property: Property, name: string) => {
+  if (!property.values.some(value => value.name === name))
+    property.values.push({ _class:'variantPropertyValue', do_objectID:uid().toUpperCase(), name })
+}
+
+/** Interpret the inert Sketch catalog in a draft only. Ambiguous identities
+ * and foreign children must never be silently relabelled or dropped. */
+export function readVariantDraft(doc: DesignDocument, set: DesignNode): VariantDraft | undefined {
+  try {
+    const ids = variantMembers(doc,set)
+    if (!ids.length || ids.some(id => !doc.nodes[id]?.component)) return
+    const original = readSketchNodeBinding(doc,set,SKETCH_VARIANT_PROPERTIES)
+    const catalog:Property[] = original ? JSON.parse(original) : []
+    if (!Array.isArray(catalog) || catalog.length>16) return
+    const identities = new Set<string>()
+    const unique = (item:NamedId) => {
+      if (!item || typeof item.do_objectID !== 'string' || !item.do_objectID ||
+          identities.has(item.do_objectID) || !label(item.name)) return false
+      identities.add(item.do_objectID)
+      return true
+    }
+    if (new Set(catalog.map(p => p.name)).size !== catalog.length ||
+        catalog.some(p => !unique(p) || !axis(p.name) || !Array.isArray(p.values) ||
+          p.values.some(v => !unique(v)) || new Set(p.values.map(v => v.name)).size !== p.values.length)) return
+    if (set.componentSet) {
+      const first = doc.nodes[ids[0]].component!.variants
+      const properties = catalog.filter(p => Object.hasOwn(first,p.name))
+      for (const key of Object.keys(first))
+        if (!properties.some(p => p.name === key)) properties.push(newProperty(key))
+      const rows = ids.map(id => ({id,values: properties.map(p => {
+        const value = doc.nodes[id].component!.variants[p.name]
+        addValue(p,value)
+        return value
+      })}))
+      return {properties,rows}
+    }
+    const raw = readSketchNodeBinding(doc,set,SKETCH_INACTIVE_SPECS)
+    if (!raw) return
+    const specs:Record<string,Record<string,string> | null> = JSON.parse(raw)
+    if (!specs || Array.isArray(specs) || Object.keys(specs).length !== ids.length ||
+        ids.some(id => !Object.hasOwn(specs,id))) return
+    const keys = new Set(catalog.map(p => p.do_objectID))
+    if (Object.values(specs).some(spec => spec != null &&
+        (typeof spec !== 'object' || Array.isArray(spec) || Object.keys(spec).some(key => !keys.has(key))))) return
+    const properties = catalog.length ? catalog : [newProperty('Property 1')]
+    const rows = ids.map(id => ({id,values:properties.map(p => {
+      const value = specs[id]?.[p.do_objectID]
+      return p.values.find(v => v.do_objectID === value)?.name ?? ''
+    })}))
+    return {properties, rows}
+  } catch {
+    return undefined
+  }
+}
+
+export function variantIssues(draft: VariantDraft) {
+  const counts = new Map<string, number>()
+  for (const row of draft.rows) {
+    const key = JSON.stringify(row.values)
+    counts.set(key, (counts.get(key) ?? 0) + 1)
+  }
+  return draft.rows.map(({values}) => {
+    if (values.length !== draft.properties.length || values.some(value => !label(value))) return 'incomplete'
+    if (counts.get(JSON.stringify(values))! > 1) return 'duplicate'
+    return undefined
+  })
+}
+
+/** The editor re-validates this single transaction in Rust. A partially
+ * resolved combination never becomes an executable component set. */
+export function commitVariantDraft(editor: Editor, setId: string, base: DesignDocument, changes: VariantDraft) {
+  if (editor.authoredDocument !== base || editor.state.busy || editor.interactionActive ||
+      !base.nodes[setId] || variantIssues(changes).some(Boolean)) return false
+  const members = variantMembers(base, base.nodes[setId])
+  const parents = editor.parentMap(base)
+  if (members.length !== changes.rows.length || members.some((id,i) =>
+      changes.rows[i].id !== id || !interactivePath(base,editor.state.page,id,false,parents).length)) return false
+  const { properties, rows } = structuredClone(changes)
+  const result = editor.change('编辑变体属性', doc => {
+    const owner = doc.nodes[setId]
+    for (const row of rows) {
+      const member = doc.nodes[row.id]
+      const previous = member.component!.variants
+      const next = properties.map((p,i) => {
+        addValue(p,row.values[i])
+        return [p.name,row.values[i]]
+      })
+      if (next.some(([name,value]) => value !== previous[name])) member.name = row.values.join('/')
+      member.component!.variants = Object.fromEntries(next)
+    }
+    owner.componentSet = true
+    setSketchNodeBinding(doc, owner, SKETCH_VARIANT_PROPERTIES, JSON.stringify(properties))
+    deleteSketchNodeBinding(doc,owner,SKETCH_INACTIVE_SPECS)
+  })
+  return result.status === 'committed' || result.status === 'unchanged'
+}
