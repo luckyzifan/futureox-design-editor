@@ -16,6 +16,7 @@ use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 mod boolean_worksets;
+mod extended_fills;
 mod foreign_sets;
 mod swatches;
 mod sections;
@@ -964,9 +965,9 @@ fn sketch_css_color(color: &Value, space: ColorSpace, alpha: f64) -> String {
         } else {
             "srgb"
         },
-        f64_at(resolved, "red").clamp(0., 1.),
-        f64_at(resolved, "green").clamp(0., 1.),
-        f64_at(resolved, "blue").clamp(0., 1.),
+        f64_at(resolved, "red"),
+        f64_at(resolved, "green"),
+        f64_at(resolved, "blue"),
         alpha
     )
 }
@@ -2372,7 +2373,10 @@ impl<'a> Importer<'a> {
                 import_lossy.push("plus-blend-native-roundtrip-preserved-portable-compositing-differs".into());
             }
             let size = [node.width, node.height];
-            let fills=self.paint_sources(style,"fills",size);
+            let mut fills=self.paint_sources(style,"fills",size);
+            if class!="symbolInstance" {
+                extended_fills::capture(&mut node,&mut fills,self.color_space);
+            }
             let source_gradients: BTreeMap<String, Value> = fills.iter()
                 .enumerate()
                 .filter_map(|(index, (part, paint))| {
@@ -6881,6 +6885,9 @@ fn import_sketch_source_parts_inner(files:&BTreeMap<String,Vec<u8>>,meta:&Value,
 fn finish_sketch_report(mut document: Document) -> Result<SketchImportReport> {
     let stale_override_warnings = admit_sketch_symbols(&mut document)?;
     let mut warnings = std::collections::BTreeSet::new();
+    if document.nodes.values().any(|n|n.bindings.keys().any(|key|key.starts_with("sketchExtendedFill."))) {
+        warnings.insert(extended_fills::NOTICE.to_owned());
+    }
     warnings.insert("Sketch compatibility import: unsupported source fields may not be editable or survive export; keep the original .sketch file.".to_owned());
     for warning in stale_override_warnings {
         warnings.insert(warning);
@@ -7436,10 +7443,17 @@ fn export_paint(
     images: &mut ExportedImages,
     size: [f64; 2],
 ) -> Result<Option<Value>> {
+    export_source_paint(paint,images,size,None)
+}
+
+fn export_source_paint(paint:&Paint,images:&mut ExportedImages,size:[f64;2],original:Option<Value>) -> Result<Option<Value>> {
     Ok(match paint.kind.as_str() {
         "solid" if !paint.color.is_empty() => Some(json!({
             "_class": "fill", "isEnabled": paint.visible, "fillType": 0,
-            "color": hex_to_rgba(&paint.color, paint.opacity, images.color_settings.unwrap_or_default())?,
+            "color": match original {
+                Some(color)=>color,
+                None=>hex_to_rgba(&paint.color, paint.opacity, images.color_settings.unwrap_or_default())?,
+            },
             "noiseIndex": 0, "noiseIntensity": 0., "noiseFillType": 0,
             "patternFillType": 1, "patternTileScale": 1.,
             "contextSettings": {"_class": "graphicsContextSettings",
@@ -9173,7 +9187,8 @@ fn export_prepared_layer(
                         note_lossy(&mut lossy, "fill-radial-skew-approximated");
                     }
                 }
-                let Some(mut part) = export_paint(p, images, [n.width, n.height])? else {
+                let original=extended_fills::restore(n,p,images.color_settings.unwrap_or_default())?;
+                let Some(mut part) = export_source_paint(p, images, [n.width, n.height],original)? else {
                     return Ok(None);
                 };
                 if let Some(source) = source_gradients

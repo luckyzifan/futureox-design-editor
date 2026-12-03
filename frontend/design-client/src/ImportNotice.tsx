@@ -10,6 +10,8 @@ export function isStaleOverrideWarning(message: string): boolean {
 }
 
 export function importWarningText(message: string, locale: InterfaceLocale = 'zh-CN'): string {
+  if (message.startsWith('Sketch extended RGB fills')) return locale==='en' ? message
+    : '扩展 RGB 填充会按原色彩配置保存。sRGB 预览和图像导出会裁切高亮和负值分量。其他 SDR 屏幕也可能裁切高亮。'
   const replacement = MISSING_SWAP.exec(message)
   if (replacement) return locale === 'en' ? message :
     `找不到用于替换的嵌套组件 ${replacement[1]}。画布显示原组件，导出 .sketch 时会保留这条替换记录。`
@@ -48,7 +50,7 @@ export function ImportNotice({ warnings, onClose }: { warnings: string[]; onClos
       <span role="status">{tr('已导入，可以继续编辑')} · {warnings.length} {tr('项兼容提示')}</span>
       <button type="button" aria-label={tr('关闭导入提示')} onClick={onClose}>×</button>
     </div>
-    <details open={hasStaleOverrides || undefined}>
+    <details open={hasStaleOverrides || warnings.some(w=>w.startsWith('Sketch extended RGB fills')) || undefined}>
       <summary>{tr('查看兼容说明')}</summary>
       <ul>{warnings.map(message => <li key={message}>{isStaleOverrideWarning(message) ? importWarningText(message, locale) : tr(importWarningText(message, locale))}</li>)}</ul>
     </details>
