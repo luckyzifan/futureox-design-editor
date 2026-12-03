@@ -576,41 +576,47 @@ vec4 figmaFourPass(vec4 a,vec4 b,vec4 c,vec4 d,bool software){
 vec4 figmaQuarterSum(uvec4 sum){
  return vec4(figmaNormalizeQ4(sum.x*4u),figmaNormalizeQ4(sum.y*4u),figmaNormalizeQ4(sum.z*4u),figmaNormalizeQ4(sum.w*4u));
 }
-void softwareSpatialTaps(highp sampler2D tex,vec2 p,vec4 r,out uvec4 taps[4]){
- taps[0]=softwareEncodeBytes(at(tex,p,r));
- taps[1]=softwareEncodeBytes(at(tex,p+vec2(1,0),r));
- taps[2]=softwareEncodeBytes(at(tex,p+vec2(0,1),r));
- taps[3]=softwareEncodeBytes(at(tex,p+vec2(1,1),r));
+struct ColorTaps { uvec4 colors[4]; };
+struct ColorPlanes { ColorTaps rows[4]; };
+ColorTaps softwareSpatialTaps(highp sampler2D tex,vec2 p,vec4 r){
+ uvec4 a=softwareEncodeBytes(at(tex,p,r));
+ uvec4 b=softwareEncodeBytes(at(tex,p+vec2(1,0),r));
+ uvec4 c=softwareEncodeBytes(at(tex,p+vec2(0,1),r));
+ uvec4 d=softwareEncodeBytes(at(tex,p+vec2(1,1),r));
+ return ColorTaps(uvec4[4](a,b,c,d));
 }
-vec4 softwareSpatialSample(uvec4 taps[4]){
- return softwareByteValue(softwareSampleBytes(taps[0],taps[1],taps[2],taps[3],128u,128u));
+vec4 softwareSpatialSample(ColorTaps taps){
+ return softwareByteValue(softwareSampleBytes(taps.colors[0],taps.colors[1],taps.colors[2],taps.colors[3],128u,128u));
 }
-// Check the four taps of each plane against the same two opaque colors.
-bool recordOpaqueCoverageEndpoints(uvec4 taps[4],uvec4 first,inout uvec4 second){
- for(int i=0;i<4;i++){
-  uvec4 pixel=taps[i];
-  if(pixel.a!=255u){return false;}
-  if(any(notEqual(pixel,first))&&any(notEqual(pixel,second))){
-   if(any(notEqual(second,first))){return false;}
-   second=pixel;
+// The coverage proof uses just these sixteen taps. Other pixels and effects
+// never select the resolve of this neighborhood.
+bool opaqueColorEndpoints(ColorPlanes planes){
+ uvec4 first=planes.rows[0].colors[0];
+ uvec4 second=first;
+ for(uint j=0u;j<4u;j++){
+  for(uint i=0u;i<4u;i++){
+   uvec4 pixel=planes.rows[j].colors[i];
+   if(pixel.a!=255u){return false;}
+   if(any(notEqual(pixel,first))&&any(notEqual(pixel,second))){
+    if(any(notEqual(second,first))){return false;}
+    second=pixel;
+   }
   }
  }
- return true;
+ bool chromatic=first.r!=first.g||first.g!=first.b||second.r!=second.g||second.g!=second.b;
+ bool blackWhite=min(first.r,second.r)==0u&&max(first.r,second.r)==255u;
+ return any(notEqual(second,first))&&(chromatic||blackWhite);
 }
-vec4 exportTapSum(uvec4 taps[4]){
- return figmaQuarterSum(taps[0]+taps[1]+taps[2]+taps[3]);
+vec4 exportTapSum(ColorTaps taps){
+ return figmaQuarterSum(taps.colors[0]+taps.colors[1]+taps.colors[2]+taps.colors[3]);
 }
 vec4 figmaSpatialResolve(vec2 p){
  if(softwareRasterByte()){
-  uvec4 a[4],b[4],c[4],d[4];
-  softwareSpatialTaps(sourceA,p,u[1],a);softwareSpatialTaps(sourceB,p,u[2],b);
-  softwareSpatialTaps(sourceC,p,u[3],c);softwareSpatialTaps(sourceD,p,u[1],d);
-  uvec4 first=a[0],second=first;
-  bool coverage=u[9].w>0.5&&recordOpaqueCoverageEndpoints(a,first,second)&&recordOpaqueCoverageEndpoints(b,first,second)&&
-   recordOpaqueCoverageEndpoints(c,first,second)&&recordOpaqueCoverageEndpoints(d,first,second);
-  bool chromatic=first.r!=first.g||first.g!=first.b||second.r!=second.g||second.g!=second.b;
-  bool blackWhite=min(first.r,second.r)==0u&&max(first.r,second.r)==255u;
-  if(coverage&&any(notEqual(second,first))&&(chromatic||blackWhite)){return figmaFourPass(exportTapSum(a),exportTapSum(b),exportTapSum(c),exportTapSum(d),false);}
+  ColorTaps a=softwareSpatialTaps(sourceA,p,u[1]);ColorTaps b=softwareSpatialTaps(sourceB,p,u[2]);
+  ColorTaps c=softwareSpatialTaps(sourceC,p,u[3]);ColorTaps d=softwareSpatialTaps(sourceD,p,u[1]);
+  if(u[9].w>0.5&&opaqueColorEndpoints(ColorPlanes(ColorTaps[4](a,b,c,d)))){
+   return figmaFourPass(exportTapSum(a),exportTapSum(b),exportTapSum(c),exportTapSum(d),false);
+  }
   return figmaFourPass(softwareSpatialSample(a),softwareSpatialSample(b),softwareSpatialSample(c),softwareSpatialSample(d),true);
  }
  uvec4 a=uvec4(0u);uvec4 b=uvec4(0u);uvec4 c=uvec4(0u);uvec4 d=uvec4(0u);
@@ -638,16 +644,16 @@ vec4 linearTexture(vec2 p){
 }
 vec4 legacyTexture(vec2 p,bool linear){
  vec4 original=at(sourceA,p,u[1]);
- if(original.a<=0.)return original;
+ if(original.a<=0.){return original;}
  vec4 shifted;
- if(linear)shifted=linearTexture(p);
+ if(linear){shifted=linearTexture(p);}
  else {
   ivec2 q=ivec2(floor(local(p)));
-  vec2 delta=(vec2(noise(q,13u),noise(q,29u))-.5)*u[10].x;
+  vec2 delta=(vec2(noise(q,13u),noise(q,29u))-0.5)*u[10].x;
   vec2 device=vec2(u[45].x*delta.x+u[45].z*delta.y,u[45].y*delta.x+u[45].w*delta.y);
   shifted=smp(sourceA,p+device,u[1]);
  }
- if(original.a==1.&&shifted.a<1.)return over(original,shifted,0);
+ if(original.a==1.&&shifted.a<1.){return over(original,shifted,0);}
  return shifted;
 }
 float linearDistance(vec2 p){
@@ -756,6 +762,9 @@ vec4 measuredGradientOver(vec2 p){
  if(color.a==0.){return dst;}
  vec4 source=min(abs(addRN4(color,vec4(field.y))),vec4(1));
  if(color.a==1.){source.a=1.;}
+ // u[8].y is isolating group opacity applied after this RGBA8 stage.
+ // Decode the bytes and round each scaling step as binary32. Metal may
+ // lower division by 255 to multiplication by a rounded reciprocal.
  if(u[8].y>0.){
   uvec4 encoded=uvec4(figmaEncodeUnorm8(clamp(source.x,0.,1.)),figmaEncodeUnorm8(clamp(source.y,0.,1.)),figmaEncodeUnorm8(clamp(source.z,0.,1.)),figmaEncodeUnorm8(clamp(source.w,0.,1.)));
   source=mulRN4(mulRN4(figmaByteValue(encoded),vec4(u[8].y)),vec4(coverage));
@@ -805,12 +814,26 @@ vec2 opticalRayChannelAlpha(vec2 p,vec2 delta,float factor,uint channel){
  vec2 base=p+floor(offset);vec2 k=offset-floor(offset);
  return bsBilinearChannelAlpha(at(sourceA,base,u[1]),at(sourceA,base+vec2(1,0),u[1]),at(sourceA,base+vec2(0,1),u[1]),at(sourceA,base+vec2(1,1),u[1]),k,channel,uint(u[63].w),uint(u[63].z));
 }
+int glassFieldAxis(int index,vec4 fold){
+ ivec4 bounds=ivec4(fold);
+ if(index<bounds.x){return index;}
+ if(index<bounds.y){return bounds.x;}
+ if(index<bounds.z){return bounds.x+1;}
+ return index-bounds.w;
+}
 vec4 analyticGlass(vec2 p){
  // Explicit caller contract: immediate same-pixel mode-3 masked composition.
  // Its zero-alpha source returns the destination before source RGB is used.
  // Do not apply to arbitrary unmasked or masked optical outputs.
  if(!BYTE_SURFACE && u[10].y>0.5 && at(sourceC,p,u[3]).a==0.){return vec4(0);}
- vec4 field=at(sourceB,p,u[2]);if(!BYTE_SURFACE&&u[12].x==2.){field=u[13];}float dispersion=u[10].x;
+ vec4 field=vec4(0);
+ if(!BYTE_SURFACE&&u[12].x==3.){
+  ivec2 q=ivec2(floor(p-u[2].xy));
+  if(all(greaterThanEqual(q,ivec2(0)))&&all(lessThan(q,ivec2(u[2].zw)))){
+   field=texelFetch(sourceB,ivec2(glassFieldAxis(q.x,u[13]),glassFieldAxis(q.y,u[14])),0);
+  }
+ }else if(!BYTE_SURFACE&&u[12].x==2.){field=u[13];}else{field=at(sourceB,p,u[2]);}
+ float dispersion=u[10].x;
  bool capturedSpectrum=BYTE_SURFACE&&u[12].x>0.5;
  // Flat interior: finite nonnegative ray factors all multiply the exact
  // zero displacement to the same offset. Keep every weighted accumulation.
@@ -924,9 +947,23 @@ vec4 bytePreview(vec2 point){
 }
 // Image addresses are compiled from the same binary64 transforms as CPU
 // sampling. This field carries no colors; the GPU fetches its own source image.
+// A straight RGBA8 upload stores the Rust sRGB table in the two rows under the
+// image. Hosted WebGPU replaces linearImageTexel with rgba8uint loads selected
+// by u[51].w, then bsBilinear4. u[46].w stays clear: that branch mixes bytes
+// and skips the table.
+float sourceTableWord(int index,int row){
+ uvec4 bits=uvec4(round(texelFetch(sourceB,ivec2(index,row),0)*255.));
+ return uintBitsToFloat(bits.r|(bits.g<<8u)|(bits.b<<16u)|(bits.a<<24u));
+}
 vec4 linearImageTexel(ivec2 q){
  if(any(lessThan(q,ivec2(0)))||any(greaterThanEqual(q,ivec2(u[2].zw)))){return vec4(0);}
- return texelFetch(sourceB,q,0);
+ vec4 v=texelFetch(sourceB,q,0);
+ if(u[4].x==2.&&u[7].x==3.&&u[51].w==1.){
+  ivec4 b=ivec4(round(v*255.));int row=int(u[2].w);
+  float a=sourceTableWord(b.a,row+1);
+  return vec4(mulRN4(vec4(sourceTableWord(b.r,row),sourceTableWord(b.g,row),sourceTableWord(b.b,row),1.),vec4(a)).rgb,a);
+ }
+ return v;
 }
 // W=1 identifies two independent coordinate rows; general affine fields
 // retain the dense address layout. Both carry metadata only, never colours.
@@ -939,7 +976,24 @@ vec4 byteImageAddress(vec2 p){
  }
  return texelFetch(sourceD,pixel,0);
 }
+vec4 linearImage(vec2 p);
+vec4 hostedStraightByteImage(vec2 p){return linearImage(p);}
 vec4 linearImage(vec2 p){
+ // A two-row field whose first word is negative is the compact axis layout
+ // (W=-1). Taller fields, and a two-row dense strip, keep u[0] indexing.
+ // Hosted WebGPU replaces this body; the replacement uses the same W test.
+ uvec2 dims=uvec2(textureSize(sourceD,0));
+ if(dims.y==2u){
+  vec4 probe=texelFetch(sourceD,ivec2(0),0);
+  if(probe.w<0.){
+   ivec2 pixel=ivec2(floor(p-u[51].xy));
+   vec4 x=texelFetch(sourceD,ivec2(pixel.x,0),0);
+   vec4 y=texelFetch(sourceD,ivec2(pixel.y,1),0);
+   if(x.z==0.||y.z==0.){return vec4(0.);}
+   ivec2 q=ivec2(int(x.x),int(y.x));
+   return bsBilinear4(linearImageTexel(q),linearImageTexel(q+ivec2(1,0)),linearImageTexel(q+ivec2(0,1)),linearImageTexel(q+ivec2(1,1)),vec2(x.y,y.y),uint(u[63].w),uint(u[63].z));
+  }
+ }
  vec4 grid=texelFetch(sourceD,ivec2(floor(p-u[0].xy)),0);ivec2 q=ivec2(grid.xy);
  return bsBilinear4(linearImageTexel(q),linearImageTexel(q+ivec2(1,0)),linearImageTexel(q+ivec2(0,1)),linearImageTexel(q+ivec2(1,1)),grid.zw,uint(u[63].w),uint(u[63].z));
 }
