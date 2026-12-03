@@ -183,3 +183,40 @@ test('Ghent visibility keeps the same hotspot live when hidden, restores on rele
     expect(editor.authoredDocument).toEqual(original)
   } finally { editor.dispose() }
 })
+
+test('Native Sketch menu edits are undoable and leave unrelated visibility reactions intact', async () => {
+  const { editor, frame, button, other } = fixture()
+  const { dispatchEditorCommand, resolveDesktopEditorCommand } = await import('./editor-commands')
+  const { canEditSketchPrototype, sketchPrototypeEditIds } = await import('./sketch-prototype-menu')
+  const { setSketchNavigation } = await import('./sketch-prototype-actions')
+  const { interfacePreference } = await import('./interface-preference')
+  const { sketchVisibility } = await import('./sketch-visibility')
+  try {
+    interfacePreference.set({ uiMode: 'sketch' })
+    editor.reparent(button.id, frame.id)
+    editor.select([button.id])
+    for (const id of sketchPrototypeEditIds) expect(resolveDesktopEditorCommand(id)).toBe(id)
+    expect(canEditSketchPrototype(editor, 'sketch-trigger-hover')).toBe(false)
+    editor.change('Navigation', doc => setSketchNavigation(doc, [button.id], other.id))
+    await dispatchEditorCommand(editor, 'sketch-trigger-hover')
+    await dispatchEditorCommand(editor, 'sketch-visibility-hide')
+    await dispatchEditorCommand(editor, 'sketch-visibility-both')
+    await dispatchEditorCommand(editor, 'sketch-slide-left')
+    const original = editor.authoredDocument
+    expect(original.prototype?.interactions[button.id][0]).toMatchObject({
+      trigger: 'hover', actions: [{ kind: 'navigate', target: other.id, transitionStyle: 'slide-left', durationMs: 300 }],
+    })
+    await dispatchEditorCommand(editor, 'sketch-remove-interaction')
+    expect(sketchVisibility(editor.authoredDocument, button.id)).toEqual({ mode:'hide', trigger:'both' })
+    expect(editor.authoredDocument.prototype?.interactions[button.id].length).toBe(2)
+    editor.undo()
+    expect(editor.authoredDocument).toEqual(original)
+    editor.select([button.id, other.id])
+    expect(canEditSketchPrototype(editor, 'sketch-scroll-horizontal')).toBe(false)
+    await dispatchEditorCommand(editor, 'sketch-scroll-horizontal')
+    expect(editor.authoredDocument).toEqual(original)
+    interfacePreference.set({ uiMode: 'figma' }); editor.select([button.id])
+    await dispatchEditorCommand(editor, 'sketch-trigger-press')
+    expect(editor.authoredDocument).toEqual(original)
+  } finally { interfacePreference.reset(); editor.dispose() }
+})

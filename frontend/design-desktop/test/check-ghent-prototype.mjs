@@ -1,4 +1,5 @@
 // Real Electron, isolated profile, synthetic document, no workspace access.
+import edits from '../src/sketch-prototype-menu.json' with { type: 'json' }
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { mkdir, readFile } from 'node:fs/promises'
@@ -201,6 +202,47 @@ try {
   await expect.poll(centerPixel).toBe(hiddenColor)
   await close(visible)
   console.log('PASS visibility on press and release, including the displayed pixel')
+  const verified = new Set()
+  const menu = async (id, verify) => {
+    await canvas.focus()
+    await app.evaluate(({ Menu, BrowserWindow }, id) => {
+      const item = Menu.getApplicationMenu().getMenuItemById(id)
+      if (!item?.enabled) throw Error('Unavailable native prototype action ' + id)
+      item.click(item, BrowserWindow.getAllWindows()[0])
+    }, id)
+    await verify()
+    verified.add(id)
+    console.log('PASS native prototype menu', id)
+  }
+  const choice = name => popup.getByRole('combobox', { name })
+  const visibilityMode = choice(/可见性操作|Visibility action/)
+  for (const value of ['hide', 'toggle', 'show'])
+    await menu('sketch-visibility-' + value, () => expect(visibilityMode).toHaveValue(value))
+  for (const value of ['press', 'hover', 'both'])
+    await menu('sketch-visibility-' + value, () => expect(choice(/可见性触发方式|Visibility trigger/)).toHaveValue(value))
+  await menu('sketch-scroll-fixed', () => expect(popup.getByRole('checkbox', { name: /滚动时保持固定|Fix position/ })).toBeChecked())
+  await select(a)
+  for (const [key, value] of [['tap','click'], ['hover','hover'], ['press','mouse-down']])
+    await menu('sketch-trigger-' + key, () => expect(choice(/^(触发方式|Trigger On)$/)).toHaveValue(value))
+  const animation = choice(/动画类型|Animation Type/)
+  for (const [key, value] of [['dissolve','dissolve'], ['smart','smart'], ['instant','none']])
+    await menu('sketch-animation-' + key, () => expect(animation).toHaveValue(value))
+  for (const edge of ['right', 'bottom', 'left', 'top'])
+    await menu('sketch-slide-' + edge, () => expect(animation).toHaveValue('slide-' + edge))
+  for (const [key, value] of [['linear','linear'], ['in','ease-in'], ['out','ease-out'], ['in-out','ease-in-out']])
+    await menu('sketch-easing-' + key, () => expect(choice(/缓动|Easing/)).toHaveValue(value))
+  await menu('sketch-preserve-scroll', () => expect(popup.getByRole('checkbox', { name: /保持滚动位置|Maintain scroll/ })).toBeChecked())
+  await menu('sketch-scroll-none', () => expect(popup.getByRole('button', { name: /添加滚动|Add scrolling/ })).toBeVisible())
+  for (const [key, label] of [['horizontal',/水平|Horizontal/], ['vertical',/垂直|Vertical/], ['both',/两者都有|Both/]])
+    await menu('sketch-scroll-' + key, () => expect(popup.getByRole('radio', { name: label })).toHaveAttribute('aria-checked','true'))
+  for (const mode of ['frame', 'custom'])
+    await menu('sketch-viewport-' + mode, () => expect(choice(/^(视口|Viewport)$/)).toHaveValue(mode))
+  await menu('sketch-go-to-target', () => expect(selected).toHaveAttribute('data-layer-id', b))
+  await select(a)
+  await menu('sketch-remove-interaction', () => expect(choice(/链接到|Link to/)).toHaveCount(0))
+  await shortcut('Meta+z')
+  await expect(choice(/链接到|Link to/)).toHaveValue('__automatic_frame__')
+  assert.deepEqual([...verified].sort(), Object.keys(edits).sort())
   assert.deepEqual(errors, [])
   console.log('PASS preview settings survive reopening, reveal frame and Figma switch', {
     manifest: createHash('sha256').update(manifest).digest('hex'),

@@ -1,3 +1,4 @@
+import { setSketchAnimation, setSketchTrigger } from './sketch-prototype-menu'
 import { SketchScrollControls } from './SketchScrollControls'
 import { isSketchAutoLink } from './sketch-auto-link'
 import { sketchVisibility, setSketchVisibility, type SketchVisibility } from './sketch-visibility'
@@ -249,12 +250,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
         const next = change.currentTarget.value as Interaction['trigger']
         update('修改交互触发', (_draft, event) => {
           if (!event) return
-          event.trigger = next
-          if (next === 'after-delay') event.delayMs ??= 500
-          else delete event.delayMs
-          if (next === 'key') event.key = normalizePrototypeKey(event.key) ?? 'Enter'
-          else delete event.key
-          if (next !== 'while-hovering' && next !== 'while-pressing') delete event.endActions
+          setSketchTrigger(event, next)
         })
       }}>
       {triggers.filter(item => !floating || ['click', 'hover', 'mouse-down', trigger].includes(item.value)).map(item =>
@@ -298,17 +294,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
         update('修改交互动画', (_draft, event) => {
           const action = navigationAction(event)
           if (!action || action.kind === 'overlay') return
-          if (next === 'smart') {
-            delete action.transitionStyle
-            delete action.transitionShouldSmartAnimate
-            return
-          }
-          action.transitionStyle = next
-          if (next === 'none') {
-            delete action.durationMs
-            delete action.easingCurve
-            delete action.transitionShouldSmartAnimate
-          }
+          setSketchAnimation(action, next, floating)
         })
       }}>
       {animations.map(item => <option key={item.value} value={item.value}>{floating && item.value === 'none'

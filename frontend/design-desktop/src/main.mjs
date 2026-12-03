@@ -63,6 +63,7 @@ import { selectGpuWorkingBudgetMiB } from './gpu-working-budget.mjs'
 import { createPluginCatalogWatcher, createPluginDirectoryHost, scanDeclaredPlugins } from './plugin-package.mjs'
 import { createPluginStorageHost } from './plugin-storage-host.mjs'
 import { compilePluginTypeScript } from './plugin-source.mjs'
+import sketchPrototypeMenu from './sketch-prototype-menu.json' with { type: 'json' }
 import { createPrototypeWindow } from './prototype-window.mjs'
 import { createPluginUiHost } from './plugin-ui.mjs'
 
@@ -1605,6 +1606,9 @@ async function buildWindow() {
   rebuildApplicationMenu = () => {
   const sketchMenu = interfaceMode === 'sketch' && process.platform === 'darwin'
   const figmaMenu = interfaceMode === 'figma'
+  const prototypeItems = family => Object.entries(sketchPrototypeMenu)
+    .filter(([, [group]]) => group === family)
+    .map(([id, [, zh, en]]) => ({ id, label: interfaceLocale === 'en' ? en : zh, click: () => sendCommand(id) }))
   const sketchAlignments = [
     ['Left', 'align-left', 'Control+Command+Left'],
     ['Horizontally', 'align-horizontal-center', 'Control+Command+H'],
@@ -1874,10 +1878,27 @@ async function buildWindow() {
             { label: 'Create Interaction', accelerator: 'I', registerAccelerator: false, click: () => sendCommand('sketch-create-interaction') },
             { label: 'Link to Previous Frame', click: () => sendCommand('sketch-link-back') },
             { id: 'sketch-auto-link-right', label: 'Auto Link to Right Frame', click: () => sendCommand('sketch-auto-link-right') },
+            { type: 'separator' },
+            ...prototypeItems('trigger'),
+            { label: interfaceLocale === 'en' ? 'Animation' : '动画', submenu: [
+              ...prototypeItems('animation'),
+              { label: interfaceLocale === 'en' ? 'Slide' : '滑动', submenu: prototypeItems('slide') },
+            ] },
+            { label: interfaceLocale === 'en' ? 'Easing' : '缓动', submenu: prototypeItems('easing') },
+            ...prototypeItems('navigation'),
+          ] },
+          { label: interfaceLocale === 'en' ? 'Scrolling' : '滚动', submenu: [
+            ...prototypeItems('scroll'),
+            { label: interfaceLocale === 'en' ? 'Scroll Viewport' : '滚动视口', submenu: prototypeItems('viewport') },
+            ...prototypeItems('fixed'),
+          ] },
+          { label: interfaceLocale === 'en' ? 'Visibility' : '可见性', submenu: [
+            ...prototypeItems('visibility'), { type: 'separator' }, ...prototypeItems('visibilityTrigger'),
           ] },
           { type: 'separator' },
           { label: 'Use Frame as Start Point', click: () => sendCommand('set-prototype-start') },
           { label: 'Convert to Hotspot Layer', click: () => sendCommand('convert-to-hotspot') },
+          ...prototypeItems('remove'),
           { label: 'Remove Links', click: () => sendCommand('remove-prototype-links') },
         ],
       }, {
