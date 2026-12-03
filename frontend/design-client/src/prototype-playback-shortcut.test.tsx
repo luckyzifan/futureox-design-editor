@@ -315,8 +315,8 @@ test.each(['open','update'])('oversized %s does not send a partial or oversized 
     expect(host.update).not.toHaveBeenCalled()
     expect(host.close).toHaveBeenCalledTimes(1)
     expect(document.querySelector('.prototype-local-notice')?.textContent).toContain('64 MiB')
-    const dialog=document.querySelector('.prototype-player')!
-    await act(async()=>dialog.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Escape',bubbles:true})))
+    const target=when==='open'?document.querySelector('.prototype-player')!:document.body
+    await act(async()=>target.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Escape',bubbles:true})))
     expect(exit).toHaveBeenCalledTimes(1)
     expect(owner.authoredDocument).toBe(before)
     expect(owner.state.selection).toEqual([frame.id])

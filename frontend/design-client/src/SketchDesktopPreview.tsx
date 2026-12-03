@@ -32,6 +32,20 @@ export function SketchDesktopPreview({ editor, host, locale, sequence, start, cl
   const [inWindow,setInWindow] = useState(false)
   const onClose = useRef(close)
   onClose.current = close
+  useEffect(()=>{
+    if (!inWindow) return
+    // Navigating replaces the focused hotspot. Esc must still close this
+    // modal when Chromium restores focus to the now-inert editor body.
+    const dismiss=(event:KeyboardEvent)=>{
+      if (event.key!=='Escape' || event.isComposing || event.repeat ||
+          event.metaKey || event.shiftKey || event.ctrlKey || event.altKey) return
+      event.preventDefault()
+      event.stopPropagation()
+      onClose.current()
+    }
+    window.addEventListener('keydown',dismiss,true)
+    return ()=>window.removeEventListener('keydown',dismiss,true)
+  },[inWindow])
   const { doc, page, selection, version, busy } = editor.state
   const selected = selection.length ? outerPrototypeFrame(doc, selection[0], editor.parentMap()) ?? null : null
   const paused = busy || editor.interactionActive || editor.propertyPreviewActive
