@@ -901,3 +901,85 @@ fn page_island_without_design_system_solves_injected_sketch_pin_receipts() {
         }
     }
 }
+
+#[test]
+fn ghent_native_placements_keep_their_name_and_fixed_child_centers() {
+    let archive = |app, modern| {
+        let mut first = json!({"_class":"rectangle","do_objectID":"panel","name":"Panel",
+            "frame":{"x":16,"y":22,"width":208,"height":190},"resizingConstraint":63});
+        if modern {
+            for field in [
+                "horizontalSizing",
+                "verticalSizing",
+                "horizontalPins",
+                "verticalPins",
+            ] {
+                first[field] = json!(0);
+            }
+        }
+        let mut second = first.clone();
+        second["do_objectID"] = json!("chip");
+        second["name"] = json!("Chip");
+        second["frame"] = json!({"x":40,"y":54,"width":110,"height":65});
+        sketch_archive(
+            json!({"app":app,"version":197}),
+            json!({
+            "_class":"group","do_objectID":"space","name":"Space",
+            "frame":{"x":0,"y":0,"width":520,"height":490},
+            "layers":[
+                {"_class":"symbolMaster","name":"Icons/Art","symbolID":"symbol","do_objectID":"main",
+                 "frame":{"x":0,"y":0,"width":280,"height":260},"layers":[first,second]},
+                {"_class":"symbolInstance","name":"Placed","symbolID":"symbol","do_objectID":"inst",
+                 "frame":{"x":330,"y":270,"width":180,"height":220},"overrideValues":[]}
+            ]}),
+        )
+    };
+    let fonts = Fonts::new();
+    let check = |mut doc: Document| {
+        components::resolve(&mut doc).unwrap();
+        layout::resolve(&mut doc, &fonts).unwrap();
+        let inst = &doc.nodes["inst"];
+        assert_eq!(inst.name, "Placed");
+        assert_box(&doc, "inst", [330., 270., 180., 220.]);
+        assert_eq!(
+            doc.nodes[&inst.children[0]].transform.0[..4],
+            [1., 0., 0., 1.]
+        );
+        // Native 238420's detached group, down to the subpixel offset.
+        assert_box(&doc, &inst.children[0], [-26.8571428571428, 4., 208., 190.]);
+        assert_box(
+            &doc,
+            &inst.children[1],
+            [6.07142857142858, 40.6923076923077, 110., 65.],
+        );
+        assert_box(&doc, "panel", [16., 22., 208., 190.]);
+        doc
+    };
+    for app in ["com.bohemiancoding.sketch3", "com.futureox.design-kernel"] {
+        let source = import_sketch_report(&archive(app, true)).unwrap().document;
+        assert!(
+            source.nodes["panel"].constraints.is_none(),
+            "master remains editable"
+        );
+        let resolved = check(source);
+        let exported = export_sketch(&resolved).unwrap();
+        let reopened = import_sketch_report(&exported).unwrap().document;
+        check(reopened);
+    }
+    let mut unpinned = import_sketch_report(&archive("com.bohemiancoding.sketch3", false))
+        .unwrap()
+        .document;
+    components::resolve(&mut unpinned).unwrap();
+    layout::resolve(&mut unpinned, &fonts).unwrap();
+    let child = &unpinned.nodes["inst"].children[0];
+    assert_box(
+        &unpinned,
+        child,
+        [
+            16. * 180. / 280.,
+            22. * 220. / 260.,
+            208. * 180. / 280.,
+            190. * 220. / 260.,
+        ],
+    );
+}

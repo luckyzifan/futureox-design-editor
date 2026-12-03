@@ -517,11 +517,11 @@ fn has_standard_sketch_resize_geometry(node: &Node) -> bool {
     !node.constrain_proportions && node.transform.0[..4] == [1., 0., 0., 1.]
 }
 
-fn sketch_fixed_unpinned_axes(doc: &Document, node: &Node) -> [bool; 2] {
+fn sketch_fixed_unpinned_axes(doc: &Document, node: &Node, source: &Node) -> [bool; 2] {
     let Some(constraints) = node.constraints.as_ref().filter(|_| has_standard_sketch_resize_geometry(node)) else {
         return [false; 2];
     };
-    let Some([x, y]) = sketch_binding(doc, node, SKETCH_FIXED_UNPINNED_AXES)
+    let Some([x, y]) = sketch_binding(doc, source, SKETCH_FIXED_UNPINNED_AXES)
         .and_then(|raw| serde_json::from_str::<[bool; 2]>(raw).ok()) else {
         return [false; 2];
     };
@@ -545,12 +545,12 @@ pub(crate) fn sketch_resize_axes(doc: &Document, node: &Node, use_master_source:
     let Some(constraints) = node.constraints.as_ref().filter(|_| standard || rigid) else {
         return [None; 2];
     };
-    let [fixed_x, fixed_y] = sketch_fixed_unpinned_axes(doc, node);
     let source = if use_master_source {
         node.instance_origin.as_ref().and_then(|origin| doc.nodes.get(&origin.source))
     } else {
         None
     }.unwrap_or(node);
+    let [fixed_x, fixed_y] = sketch_fixed_unpinned_axes(doc, node, source);
     let [horizontal, vertical] = LegacyConstraintReceipt::from_node(doc, source)
         .map_or([None; 2], |receipt| receipt.retained_axes(constraints, [None; 2]));
     if !fixed_x && !fixed_y && horizontal.is_none() && vertical.is_none() {
@@ -1775,6 +1775,7 @@ pub type SourceBitmapRefs = BTreeMap<String,(std::sync::Arc<str>,[u32;2])>;
 struct SketchParentFrame {
     size: [f64; 2],
     native: bool,
+    symbol: bool,
 }
 
 struct Importer<'a> {
@@ -1786,6 +1787,7 @@ struct Importer<'a> {
     shared_paint_sources: BTreeMap<&'a str, &'a Value>,
     futureox_archive: bool,
     native_archive: bool,
+    ghent_symbols: bool,
     legacy_transparent_artboards: bool,
     nodes: BTreeMap<String, Node>,
     ruler_data: Map<String, Value>,
@@ -3350,8 +3352,11 @@ impl<'a> Importer<'a> {
                 if let Some(symbol_id) = layer.get("symbolID").and_then(Value::as_str) {
                     node.bindings.insert("instanceOf".into(), symbol_id.into());
                     if layer.get("scale").is_none_or(|v| v.as_f64() == Some(1.))
-                        && (self.native_archive || self.futureox_archive
-                            && user_ns.get("responsiveSymbolInstance").and_then(Value::as_bool) == Some(true))
+                        && (self.native_archive || self.futureox_archive && (
+                            user_ns.get("responsiveSymbolInstance").and_then(Value::as_bool) == Some(true)
+                            // An added native placement may coexist with
+                            // kernel-authored layers in a Ghent archive.
+                            || self.ghent_symbols && user_ns.get("instance").is_none()))
                     {
                         node.bindings.insert(SKETCH_RESPONSIVE_INSTANCE.into(), "true".into());
                     }
@@ -3866,7 +3871,7 @@ impl<'a> Importer<'a> {
                 if modeled.len()!=modern.len() {import_lossy.push("modern-layout-untranslated-fields-retained".into());}
                 if !modeled.is_empty() {node.bindings.insert("sketchModernLayoutModeled".into(),json!(modeled).to_string());}
             }
-            if parent_frame.is_some_and(|frame| frame.native)
+            if parent_frame.is_some_and(|frame| frame.native || frame.symbol)
                 && has_standard_sketch_resize_geometry(&node)
                 && layer.get("resizingConstraint").is_none_or(|value| value.as_u64() == Some(63))
             {
@@ -3879,7 +3884,15 @@ impl<'a> Importer<'a> {
                 };
                 let x = declares_zero("horizontalPins") && declares_zero("horizontalSizing");
                 let y = declares_zero("verticalPins") && declares_zero("verticalSizing");
-                if node.kind == "group" {
+                if parent_frame.is_some_and(|frame| frame.symbol) {
+                    // A symbol's authored child still has no model pins.
+                    // Only responsive placements read this receipt, after
+                    // adding the master reference dimensions. Absent modern
+                    // axes and old RC=63 layers keep proportional sizing.
+                    if (x || y) && node.constraints.is_none() {
+                        node.bindings.insert(SKETCH_FIXED_UNPINNED_AXES.into(), json!([x, y]).to_string());
+                    }
+                } else if node.kind == "group" {
                     if x && y && node.constraints.is_none() && class == "group"
                         && layer.get("groupBehavior").and_then(Value::as_u64) == Some(0)
                         && layer.pointer("/groupLayout/_class").and_then(Value::as_str) == Some("MSImmutableFreeformGroupLayout")
@@ -3959,6 +3972,7 @@ impl<'a> Importer<'a> {
                 size: [node.width, node.height],
                 native: self.native_archive && class == "group"
                     && layer.get("groupBehavior").and_then(Value::as_u64) == Some(1),
+                symbol: self.ghent_symbols && class == "symbolMaster",
             });
         let mut children = Vec::new();
         if let Some(layers) = layer.get("layers").and_then(Value::as_array) {
@@ -4818,6 +4832,7 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
         futureox_archive: meta.get("app").and_then(Value::as_str) == Some("com.futureox.design-kernel"),
         native_archive: matches!(meta.get("app").and_then(Value::as_str),
             Some("com.bohemiancoding.sketch3" | "com.bohemiancoding.sketchtool")),
+        ghent_symbols: meta.get("version").and_then(Value::as_u64).is_some_and(|version| version >= 197),
         legacy_transparent_artboards: crate::sketch::uses_legacy_transparent_artboards(meta),
         nodes: BTreeMap::new(),
         ruler_data: Map::new(),
@@ -5636,6 +5651,7 @@ fn layer_style_parts(document: &Document, style: &Value) -> Result<(Value, Value
         shared_paint_sources: BTreeMap::new(),
         futureox_archive: false,
         native_archive: false,
+        ghent_symbols: false,
         legacy_transparent_artboards: false,
         nodes: BTreeMap::new(),
         ruler_data: Map::new(),
@@ -9053,7 +9069,7 @@ fn export_prepared_layer(
             && !(n.bindings.get("sketchGraphicReferenceOnly").is_some_and(|flag| flag == "true")
                 && c.horizontal == crate::layout::Anchor::Start && c.vertical == crate::layout::Anchor::Start)
         {
-            let [fixed_x, fixed_y] = sketch_fixed_unpinned_axes(doc, n);
+            let [fixed_x, fixed_y] = sketch_fixed_unpinned_axes(doc, n, n);
             let receipt = LegacyConstraintReceipt::from_node(doc, n);
             let [legacy_x, legacy_y] = receipt.as_ref().map_or([None; 2], |source| {
                 // A modeled modern pin can override the imported legacy
