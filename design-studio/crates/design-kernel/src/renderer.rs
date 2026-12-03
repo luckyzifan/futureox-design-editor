@@ -2161,7 +2161,10 @@ if retain_translated_roots {
                 });
         self.pending_layout = resolved_source.then(|| pre_rich_base.cloned()).flatten();
         let stashed_camera = self.camera_prepare.take();
-        let stashed_world = self.world_support.take();
+        // A material edit or shared interaction can invalidate these page
+        // facts lazily. Never retag an older snapshot as the current one
+        // during a second install before the next compilation.
+        let stashed_world = self.world_support.take().filter(|cache| cache.revision == self.geo_revision);
         let stashed_page = self.page_support.take();
         self.pending_camera = if stashed_camera.is_some()
             || stashed_world.is_some()
@@ -2430,6 +2433,7 @@ if retain_translated_roots {
                 .zip(&next.transform.0[..4])
                 .all(|(a, b)| a.to_bits() == b.to_bits());
             if old.visible != next.visible
+                || (old.opacity > 0.) != (next.opacity > 0.)
                 || old.effects != next.effects
                 || old.blend != next.blend
                 || old.mask != next.mask
