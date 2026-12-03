@@ -19,7 +19,7 @@ export function NumberField({ label, value, onChange, resolveInput, min = -1e6, 
   label: string
   value: number
   onChange: (v: number) => void
-  resolveInput?: (text: string, original: number) => { value: number; commit?: (value: number) => void } | undefined
+  resolveInput?: (text: string, original: number) => { value: number; unitChanged?: boolean; commit?: (value: number) => void } | undefined
   min?: number
   max?: number
   clampMinimum?: boolean
@@ -89,7 +89,7 @@ export function NumberField({ label, value, onChange, resolveInput, min = -1e6, 
       return false
     }
     diagnostic.valid(true)
-    const changedValue = v !== original.current
+    const changedValue = v !== original.current || !!resolved?.unitChanged
     const compare = dimensionExpectation(editor, family, v)
     const revision = draftRevision.current, previousOriginal = original.current
     const previousDraft = draft.current, ownerSession = session.current, ownerTarget = draftTarget.current

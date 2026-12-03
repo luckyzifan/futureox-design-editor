@@ -102,3 +102,23 @@ test('All Assets keeps the Sketch shortcut and the shared file-menu label', () =
   expect(app).toContain("openExportPanel('assets')")
   expect(app).toContain('matchesAllAssetsShortcut')
 })
+
+test('Sketch width and height presets execute against the current layer size', async () => {
+  const { setSketchNodeBinding } = await import('./sketch-node-bindings')
+  const { doc, rectId, pageId } = issueFixture()
+  const rect = doc.nodes[rectId]
+  rect.exportSettings = [
+    { id: 'width', format: 'png', scale: 0, suffix: '' },
+    { id: 'height', format: 'jpg', scale: 0, suffix: 'small-' },
+  ]
+  // Sketch 2026.4.1 wire format for { size:'50w' } and { size:'42h' }.
+  setSketchNodeBinding(doc, rect, 'sketchExportFormatFields', JSON.stringify([
+    { index: 0, fields: { visibleScaleType: 1, absoluteSize: 50, namingScheme: 0 } },
+    { index: 1, fields: { visibleScaleType: 2, absoluteSize: 42, namingScheme: 1 } },
+  ]))
+  const plan = () => planAllAssets(doc, { scope: 'selection', pageId, revision: 0, nodeIds: [rectId] }).tasks
+  expect(plan()[0]).toMatchObject({ executable: true, scale: 1.25, path:'矩形.png', pixelCount: 50 * 38 })
+  expect(plan()[1]).toMatchObject({ executable: true, scale: 1.4, path: 'small-矩形.jpg', pixelCount: 56 * 42 })
+  rect.width = 100
+  expect(plan()[0]).toMatchObject({ executable: true, scale: 0.5, pixelCount: 50 * 15 })
+})

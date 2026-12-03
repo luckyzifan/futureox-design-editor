@@ -2,14 +2,15 @@
 //! survives. Two streaming passes avoid a full-size decoded image copy.
 use std::io::{Cursor, Write};
 
-pub(super) fn transparent_edges(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
-    let decode = || {
-        png::Decoder::new(Cursor::new(&bytes))
-            .read_info()
-            .map_err(|e| e.to_string())
-    };
-    let mut reader = decode()?;
-    let mut info = reader.info().clone();
+fn decode(bytes: &[u8]) -> Result<png::Reader<Cursor<&[u8]>>, String> {
+    png::Decoder::new(Cursor::new(bytes))
+        .read_info()
+        .map_err(|e| e.to_string())
+}
+
+fn edges(bytes: &[u8]) -> Result<[usize; 4], String> {
+    let mut reader = decode(bytes)?;
+    let info = reader.info();
     let (width, height) = (info.width as usize, info.height as usize);
     let sample = match info.bit_depth {
         png::BitDepth::Eight => 1,
@@ -38,12 +39,69 @@ pub(super) fn transparent_edges(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
             }
         }
     }
-    drop(reader);
+    Ok([x0, y0, x1, y1])
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum Axis {
+    Width,
+    Height,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Fit {
+    axis: Axis,
+    remaining_pixels: u64,
+}
+
+/// A fixed-width or fixed-height preset measures the visible bounds before
+/// scaling. Re-render there to keep the raster sharp and the requested side
+/// exact. Admission applies to the probe and the final render independently.
+pub(super) fn fit(
+    engine: &mut crate::Engine,
+    mut request: super::RegionRequest,
+    fit: Fit,
+) -> Result<Vec<u8>, String> {
+    let requested = super::region_plan(request.bounds, request.scale)?;
+    request.scale = 1.;
+    let probe = engine.render_region_png(&request)?;
+    let [x0, y0, x1, y1] = edges(&probe)?;
+    if x1 == 0 && fit.remaining_pixels >= 1 {
+        return transparent_edges(probe);
+    }
+    drop(probe);
+    if fit.remaining_pixels == 0 {
+        return Err("Export batch exceeds its pixel budget".into());
+    }
+    request.bounds.x += x0 as f64;
+    request.bounds.y += y0 as f64;
+    request.bounds.width = (x1 - x0) as f64;
+    request.bounds.height = (y1 - y0) as f64;
+    request.scale = match fit.axis {
+        Axis::Width => requested.width as f64 / request.bounds.width,
+        Axis::Height => requested.height as f64 / request.bounds.height,
+    };
+    let planned = super::region_plan(request.bounds, request.scale)?;
+    if u64::from(planned.width) * u64::from(planned.height) > fit.remaining_pixels {
+        return Err("Export batch exceeds its pixel budget".into());
+    }
+    engine.render_region_png(&request)
+}
+
+pub(super) fn transparent_edges(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+    let [mut x0, mut y0, mut x1, mut y1] = edges(&bytes)?;
+    let mut reader = decode(&bytes)?;
+    let mut info = reader.info().clone();
+    let (width, height) = (info.width as usize, info.height as usize);
+    let stride = 4 * (info.bit_depth as usize / 8);
     // Sketch exports a fully transparent bitmap as one pixel.
     if x1 == 0 {
         (x0, x1, y0, y1) = (0, 1, 0, 1);
     }
     if x1 - x0 == width && y1 - y0 == height {
+        drop(reader);
         return Ok(bytes);
     }
     info.width = (x1 - x0) as u32;
@@ -74,7 +132,6 @@ pub(super) fn transparent_edges(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
             )
             .map_err(|e| e.to_string())?;
     }
-    let mut reader = decode()?;
     let mut rows = writer.stream_writer().map_err(|e| e.to_string())?;
     for y in 0..y1 {
         let row = reader

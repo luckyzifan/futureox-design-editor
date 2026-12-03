@@ -3681,9 +3681,12 @@ impl<'a> Importer<'a> {
                     .unwrap_or("png")
                     .to_lowercase();
                 let scale = f.get("scale").and_then(Value::as_f64).unwrap_or(1.);
-                // Positive-scale TIFF and HEIC are executable exports. EPS and the
-                // Sketch absolute-size sentinel (scale 0) stay source-only.
-                if format == "eps" || scale == 0. {
+                // Native width and height presets use zero as a sentinel.
+                // Only valid absolute sizes are executable by the export planner.
+                let absolute = matches!(f["visibleScaleType"].as_u64(), Some(1 | 2))
+                    && f["absoluteSize"].as_f64().is_some_and(|v|
+                        (1. ..=f64::from(crate::export::MAX_SIDE)).contains(&v) && v.fract() == 0.);
+                if format == "eps" || scale == 0. && !absolute {
                     import_lossy.push("export-setting-preserved-without-local-render-support".into());
                 }
                 node.export_settings.push(ExportSetting {

@@ -147,6 +147,8 @@ fn is_figma_export_document(doc: &crate::scene::Document, request: &RegionReques
 struct ImageRegion {
     #[serde(default)]
     trim_transparent_pixels: bool,
+    #[serde(default)]
+    fit_trimmed: Option<trim::Fit>,
     #[serde(flatten)]
     region: RegionRequest,
 }
@@ -155,6 +157,9 @@ impl Engine {
     /// Shared wire entry point for the browser and native preparation worker.
     pub(crate) fn render_region_png_json(&mut self, request: &str) -> Result<Vec<u8>, String> {
         let request: ImageRegion = serde_json::from_str(request).map_err(|e| e.to_string())?;
+        if request.trim_transparent_pixels && let Some(fit) = request.fit_trimmed {
+            return trim::fit(self, request.region, fit);
+        }
         let bytes = self.render_region_png(&request.region)?;
         if request.trim_transparent_pixels {
             trim::transparent_edges(bytes)

@@ -12,7 +12,7 @@ import { scene, unionBounds, boxPoints, apply, bounds as pointBounds, inverse, m
 import { individualStrokeWeights } from './stroke-profile'
 import { maskChild, container, type DesignDocument, type Bounds } from './model'
 import { KernelClient } from './kernel/client'
-import { pdfVectorIssues, sketchGroupPngBounds, sketchTrimsExport, type ExportTarget } from './export-metadata'
+import { isSketchFrameFillIncludedInExport, pdfVectorIssues, sketchGroupPngBounds, sketchTrimsExport, type ExportTarget } from './export-metadata'
 // Keep the existing synchronous public exports; UI-only metadata callers can
 // use the light module without pulling React's SVG serializer into startup.
 export { pdfVectorIssues, sliceExportTarget, type ExportTarget } from './export-metadata'
@@ -720,6 +720,11 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     // remove the selected ID. Composite selections keep their full bounds.
     const layer = target.kind === 'selection' && target.nodeIds.length === 1 ? authored.nodes[target.nodeIds[0]] : undefined
     const trim = target.kind === 'slice' ? target.trimTransparentPixels : layer && sketchTrimsExport(authored, layer)
+    // Sketch calculates absolute size from the full frame when its visible
+    // background is explicitly omitted. Trim that raster after scaling.
+    const omittedFrameFill = layer?.kind === 'frame' && !isSketchFrameFillIncludedInExport(authored, layer)
+      && layer.fills.some(paint => paint.visible)
+    const fitTrimmed = omittedFrameFill ? undefined : target.fitTrimmed
     const client = ensureKernel()
     const assets: RasterExportAsset[] = []
     for (const [index, scale] of scales.entries()) {
@@ -733,7 +738,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
           exportRegion: {
             bounds: box,
             scale,
-            ...(trim ? { trimTransparentPixels: true } : {}),
+            ...(trim ? { trimTransparentPixels: true, fitTrimmed } : {}),
             nodeIds: !materialView && resolvedTarget.kind === 'selection' ? resolvedTarget.nodeIds : undefined,
           },
           transparent: true,

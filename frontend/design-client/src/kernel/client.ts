@@ -308,7 +308,7 @@ export type KernelOptions = {
   coverageTiles?: boolean
   /** Explicit displayed-document session owner for exact tile reuse. */
   tileOwner?: { documentId: string; sessionEpoch: number }
-  exportRegion?: { bounds: import('../model').Bounds; scale: number; nodeIds?: string[]; trimTransparentPixels?: boolean }
+  exportRegion?: { bounds: import('../model').Bounds; scale: number; nodeIds?: string[]; trimTransparentPixels?: boolean; fitTrimmed?: import('../export-metadata').FitTrimmed }
   colorOutput?: import('../color').ColorOutput
   animation?: import('../animation').AnimationSample
   rasterProfile?: 'analytic' | 'figma' | 'figmaSubpixel' | 'figmaSoftware' | 'figmaBrowser' | 'figmaMcp'

@@ -4,10 +4,14 @@ import { kernelSpatialDocument } from './kernel/picking'
 import { maskChild, uid, type DesignDocument, type DesignNode, type Bounds, type ExportSetting, type Matrix } from './model'
 import type { ColorOutput } from './color'
 
-export type ExportTarget =
+export type SketchExportSize = { unit: 'x' | 'w' | 'h'; value: number }
+export type FitTrimmed = { axis: 'width' | 'height'; remainingPixels: number }
+
+export type ExportTarget = (
   | { kind: 'page'; padding?: number }
   | { kind: 'selection'; nodeIds: string[] }
   | { kind: 'slice'; bounds: Bounds; transform?: Matrix; trimTransparentPixels?: boolean }
+) & { fitTrimmed?: FitTrimmed }
 
 export type ExportAffixMode = 'suffix' | 'prefix'
 export type SketchExportPresetId = 'ios' | 'android' | 'web'
@@ -91,6 +95,46 @@ function commitSketchExportFormatEntries(doc: DesignDocument, node: DesignNode, 
     .filter(entry => Object.keys(entry.fields).length > 0)
     .sort((a, b) => a.index - b.index)
   writeNodeMetadataBinding(doc, node, 'sketchExportFormatFields', cleaned.length > 0 ? JSON.stringify(cleaned) : undefined)
+}
+
+export function readSketchExportSize(doc: DesignDocument, node: DesignNode, index: number): SketchExportSize {
+  const scale = node.exportSettings?.[index]?.scale ?? 1
+  if (scale === 0) {
+    const fields = parseSketchExportFormatEntries(doc, node).find(entry => entry.index === index)?.fields
+    const unit = fields?.visibleScaleType === 1 ? 'w' : fields?.visibleScaleType === 2 ? 'h' : undefined
+    const value = fields?.absoluteSize
+    if (unit && typeof value === 'number' && Number.isInteger(value) && value > 0 && value <= 16384)
+      return { unit, value }
+  }
+  return { unit: 'x', value: scale }
+}
+
+export function setSketchExportSize(doc: DesignDocument, node: DesignNode, index: number, size: SketchExportSize) {
+  const setting = node.exportSettings?.[index]
+  if (!setting) return
+  if (size.unit === 'x' && setting.scale > 0) {
+    setting.scale = size.value
+    return
+  }
+  const entries = parseSketchExportFormatEntries(doc, node)
+  let entry = entries.find(item => item.index === index)
+  if (!entry) {
+    entry = { index, fields: {} }
+    entries.push(entry)
+  }
+  entry.fields.absoluteSize = size.unit === 'x' ? 0 : size.value
+  entry.fields.visibleScaleType = size.unit === 'x' ? 0 : size.unit === 'w' ? 1 : 2
+  setting.scale = size.unit === 'x' ? size.value : 0
+  commitSketchExportFormatEntries(doc, node, entries)
+}
+
+export function sketchExportScale(size: SketchExportSize, box: Bounds): number {
+  return size.unit === 'x' ? size.value : size.value / (size.unit === 'w' ? box.width : box.height)
+}
+
+export function fitSketchExport(target: ExportTarget, size: SketchExportSize | undefined, remainingPixels: number): ExportTarget {
+  return !size || size.unit === 'x' ? target
+    : { ...target, fitTrimmed: { axis: size.unit === 'w' ? 'width' : 'height', remainingPixels } }
 }
 
 export function readSketchExportAffixMode(doc: DesignDocument, node: DesignNode, index: number): ExportAffixMode {

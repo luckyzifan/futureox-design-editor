@@ -272,3 +272,24 @@ test('Sketch 2026 shouldTrim crops frame and slice raster exports including actu
     await png(frame.id, 1, 1, 1)
   } finally { dom.window.close() }
 })
+
+test('Sketch 50w and 50h fit the visible artwork when trim is enabled', async () => {
+  const { setSketchExportSize, setSketchExportTrim, setSketchFrameFillIncludedInExport } = await import('./export-metadata')
+  const { planAllAssets } = await import('./all-assets-plan')
+  const { encodeAllAssetTask } = await import('./all-assets-run')
+  const dom = mountDom()
+  const { doc, frame } = transparentFrame()
+  const render = async (unit: 'w' | 'h') => {
+    setSketchExportSize(doc, frame, 0, { unit, value: 50 })
+    const [task] = planAllAssets(doc, { scope: 'page', pageId: doc.pages[0].id, revision: 1 }).tasks
+    return encodeAllAssetTask(task, doc, new AbortController().signal, '')
+  }
+  try {
+    setSketchExportTrim(doc, frame, true)
+    expect(await render('w')).toMatchObject({ width:50, height:38 })
+    expect(await render('h')).toMatchObject({ width:67, height:50 })
+    frame.fills = [paint('#ff0000')]
+    setSketchFrameFillIncludedInExport(doc, frame, false)
+    expect(await render('w')).toMatchObject({ width:38, height:29 })
+  } finally { dom.window.close() }
+})
