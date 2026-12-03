@@ -1352,6 +1352,17 @@ pub(crate) fn sketch_point(value: &Value) -> Option<[f64; 2]> {
     (x.is_finite() && y.is_finite()).then_some([x, y])
 }
 
+fn sketch_overlay_placement(settings: &Value) -> bool {
+    settings["_class"] == "MSImmutableFlowOverlaySettings"
+        && matches!(settings["overlayType"].as_i64(), Some(0 | 1))
+        && ["sourceAnchor", "overlayAnchor"].iter().all(|field| {
+            sketch_point(&settings[*field]).is_some_and(|point|
+                point.iter().all(|n| (0. ..=1.).contains(n)))
+        })
+        && sketch_point(&settings["offset"]).is_some_and(|point|
+            point.iter().all(|n| n.abs() <= 1_000_000.))
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum SketchProgressiveBlur {
     NotProgressive,
@@ -2325,6 +2336,21 @@ impl<'a> Importer<'a> {
         }
 
         let style = layer.get("style").unwrap_or(&Value::Null);
+        // An overlay backdrop lives beside the frame's ordinary fill and
+        // blur in the archive. It is only drawn in prototype playback.
+        let mut backdrop = Map::new();
+        let mut visual_style = std::borrow::Cow::Borrowed(style);
+        if kind == "frame" && layer["presentationStyle"] == 1 {
+            for (field, name) in [("fills", "fill"), ("blurs", "blur")] {
+                if let Some(items) = style[field].as_array()
+                    && let Some(i) = items.iter().position(|item| item["layeringType"] == 2)
+                {
+                    let part = visual_style.to_mut()[field].as_array_mut().unwrap().remove(i);
+                    backdrop.insert(name.into(), part);
+                }
+            }
+        }
+        let style = visual_style.as_ref();
         if kind == "frame" && let Some(receipt) = sketch_container_corners(&mut node, style, &mut import_lossy) {
             node.bindings.insert("sketchContainerCorners".into(), receipt.to_string());
         }
@@ -3541,6 +3567,14 @@ impl<'a> Importer<'a> {
             node.layout_grid = None;
             node.layout_grids = grids.into();
         }
+        if let Some(flow) = layer.get("flow") {
+            let settings = flow.get("overlaySettings").filter(|v| sketch_overlay_placement(v));
+            let close = flow["shouldCloseExistingOverlays"] == true;
+            if settings.is_some() || close {
+                node.bindings.insert("sketchFlowOverlay".into(),
+                    json!({"settings": settings, "closeExisting": close}).to_string());
+            }
+        }
         if node.kind == "frame" {
             use crate::prototype::Overflow;
             node.prototype_overflow = match layer["prototypeScrolling"].as_i64() {
@@ -3552,7 +3586,7 @@ impl<'a> Importer<'a> {
             if layer["presentationStyle"].as_i64() == Some(1) {
                 let overlay = json!({
                     "interaction":layer["overlayBackgroundInteraction"].as_u64().unwrap_or(0),
-                    "settings":layer.get("overlaySettings")
+                    "settings":layer.get("overlaySettings"), "backdrop":backdrop
                 });
                 node.bindings.insert("sketchOverlay".into(), overlay.to_string());
             }
@@ -5153,6 +5187,9 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
             .insert("textSourceLayouts".into(), Value::Object(text_layouts));
     }
     let mut interactions: BTreeMap<String, Vec<crate::prototype::Interaction>> = BTreeMap::new();
+    let overlay_frames: std::collections::BTreeSet<_> = doc.nodes.values()
+        .filter(|node| node.bindings.contains_key("sketchOverlay"))
+        .map(|node| node.id.clone()).collect();
     for (node_id, payload) in &importer.flows {
         let Some(node) = doc.nodes.get_mut(node_id) else {
             continue;
@@ -5194,18 +5231,16 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
         {
             notes.push(format!("flow-actionType={action_type}"));
         }
-        for field in [
-            "shouldCloseExistingOverlays",
-            "overlayRelativePosition",
-        ] {
-            if payload.get(field).is_some_and(|v| !v.is_null() && v.as_bool() != Some(false)) {
-                notes.push(format!("flow-{field}-unmapped"));
-            }
+        if payload.get("overlayRelativePosition").is_some_and(|v| !v.is_null() && v != false) {
+            notes.push("flow-overlayRelativePosition-unmapped".into());
         }
-        let overlay = payload.get("overlaySettings").is_some_and(|s| !s.is_null());
-        if overlay {
-            // MSImmutableFlowOverlaySettings position fields have no
-            // documented archived names.
+        let settings = &payload["overlaySettings"];
+        let has_placement = sketch_overlay_placement(settings);
+        // In modern Sketch a flow overrides the destination's position.
+        // Preserve the old explicit overlay action for legacy destinations.
+        let overlay = !settings.is_null() && !automatic
+            && !destination.as_ref().is_some_and(|id| overlay_frames.contains(id));
+        if !settings.is_null() && !has_placement {
             notes.push("flow-overlaySettings-position-unmapped".into());
         }
         let modern_duration = payload.get("duration").and_then(Value::as_f64);
@@ -10333,13 +10368,20 @@ fn export_prepared_layer(
                     flow.insert("maintainScrollPosition".into(), json!(preserve));
                 }
                 if action.kind == "overlay" {
-                    // The archived overlay position fields are not documented;
-                    // the class marker plus the userInfo payload keep the
-                    // intent identifiable.
+                    // Legacy explicit overlay actions may only carry a marker.
                     flow.insert(
                         "overlaySettings".into(),
                         json!({"_class": "MSImmutableFlowOverlaySettings"}),
                     );
+                }
+                if action.kind != "back"
+                    && let Some(raw) = sketch_binding(doc, n, "sketchFlowOverlay")
+                    && let Ok(options) = serde_json::from_str::<Value>(raw)
+                {
+                    if sketch_overlay_placement(&options["settings"]) {
+                        flow.insert("overlaySettings".into(), options["settings"].clone());
+                    }
+                    flow.insert("shouldCloseExistingOverlays".into(), json!(options["closeExisting"] == true));
                 }
                 layer.insert("flow".into(), Value::Object(flow));
                 let plain = crate::prototype::Action {
@@ -10593,6 +10635,16 @@ fn export_prepared_layer(
                     "sourceAnchor":"{0.5, 0.5}","overlayAnchor":"{0.5, 0.5}"})
             };
             layer.insert("overlaySettings".into(), settings);
+            if let Some(style) = layer.get_mut("style").and_then(Value::as_object_mut) {
+                for (field, name) in [("fills", "fill"), ("blurs", "blur")] {
+                    let part = &overlay["backdrop"][name];
+                    if part["_class"] == name && part["layeringType"] == 2 {
+                        if let Some(items) = style.entry(field).or_insert_with(|| json!([])).as_array_mut() {
+                            items.push(part.clone());
+                        }
+                    }
+                }
+            }
         }
         if n.kind == "frame" && let Some(raw) = sketch_binding(doc, n, "sketchPrototypeViewport")
             && let Ok(viewport) = serde_json::from_str::<Value>(raw)
@@ -11364,6 +11416,7 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
                 crate::layout::Flow::Horizontal | crate::layout::Flow::Vertical))
             || n.kind == "frame" && (n.smoothing > 0. || n.radii.iter().any(|v| *v > 0.))
             || sketch_binding(doc, n, "sketchModernLayout").is_some()
+            || sketch_binding(doc, n, "sketchOverlay").is_some()
             || sketch_binding(doc, n, SKETCH_FADE).is_some()
             || sketch_binding(doc, n, SKETCH_FIXED_UNPINNED_AXES).is_some());
     let has_glass = doc.nodes.values().any(|n| n.effects.iter().any(|e|e.glass.is_some())) ||
@@ -14326,6 +14379,36 @@ mod tests {
             assert_eq!(layer["overlaySettings"], layers[0]["overlaySettings"]);
             assert_eq!(layer["flow"]["animationTiming"], code + 4);
         }
+    }
+
+    #[test]
+    fn ghent_overlay_backdrop_and_flow_placement_roundtrip_separately() {
+        let settings = json!({"_class":"MSImmutableFlowOverlaySettings","offset":"{6, -3}",
+            "overlayAnchor":"{0, 0}","overlayType":0,"sourceAnchor":"{1, 0.5}"});
+        let fill = json!({"_class":"fill","fillType":0,"layeringType":2,"isEnabled":true,
+            "color":{"_class":"color","alpha":0.6,"red":0,"green":0,"blue":0}});
+        let blur = json!({"_class":"blur","type":3,"radius":10,"layeringType":2,"isEnabled":true});
+        let layers = json!([
+            {"_class":"rectangle","do_objectID":"source",
+             "frame":{"_class":"rect","x":0,"y":0,"width":80,"height":40},
+             "flow":{"_class":"MSImmutableFlowConnection","destinationArtboardID":"overlay",
+                "overlaySettings":settings,"shouldCloseExistingOverlays":true,"animationType":4,"duration":0.4}},
+            {"_class":"group","groupBehavior":1,"do_objectID":"overlay","presentationStyle":1,
+             "frame":{"_class":"rect","x":420,"y":0,"width":30,"height":20},
+             "style":{"_class":"style","fills":[fill],"blurs":[blur]}}
+        ]);
+        let doc = import_sketch(&gap_test_files(layers, json!({}))).unwrap();
+        let overlay = &doc.nodes[&doc.pages[0].children[1]];
+        assert!(overlay.fills.is_empty() && overlay.effects.is_empty());
+        let files = read_zip(&export_sketch(&doc).unwrap()).unwrap();
+        let page: Value = serde_json::from_slice(files.iter().find(|(k, _)| k.starts_with("pages/")).unwrap().1).unwrap();
+        let flow = &page["layers"][0]["flow"];
+        assert_eq!(flow["overlaySettings"], settings);
+        assert_eq!(flow["shouldCloseExistingOverlays"], true);
+        assert_eq!(flow["animationType"], 4);
+        let style = &page["layers"][1]["style"];
+        assert_eq!(style["fills"].as_array().unwrap().last(), Some(&fill));
+        assert_eq!(style["blurs"].as_array().unwrap().last(), Some(&blur));
     }
 
     #[test]
