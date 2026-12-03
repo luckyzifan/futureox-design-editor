@@ -1521,8 +1521,8 @@ self.onmessage = (e) => {
       if (Number.isFinite(density) && density > 0) {
         for (const wait of canvasTilePreparations) {
           const outOfBand = displayFrame.view.zoom < previous.view.zoom
-            ? wait.density >= density * 2
-            : wait.density * 2 < density || wait.prefetch === true
+            ? wait.density > density * 1.15
+            : wait.density * 1.5 < density || wait.prefetch === true
           if (wait.controller.signal.aborted || !outOfBand) continue
           terminalDiagnostics.record('cancel', { requestId: wait.requestId, reasonCode: 3, channel: 0,
             generation: previewGenerations.canvas, fillGeneration: tileFillGeneration })
@@ -1727,11 +1727,16 @@ if (poseSession && (poseSession.native || poseSession.scene.interactionFixedMask
         wait.controller.abort()
       }
     } else if (density === undefined) {
-      const liveDensity = displayFrame && !displayFrame.interaction ? displayFrame.view.zoom * displayFrame.dpr : 0
+      const explicitLive = typeof request.liveDensity === 'number' && Number.isFinite(request.liveDensity) && request.liveDensity > 0
+        ? request.liveDensity : 0
+      const liveDensity = explicitLive || (displayFrame && !displayFrame.interaction ? displayFrame.view.zoom * displayFrame.dpr : 0)
+      const reversing = request.reversing === true
       for (const wait of canvasTilePreparations) {
         if (wait.controller.signal.aborted) continue
         const samePanDensity = Number.isFinite(liveDensity) && liveDensity > 0 && Math.abs(wait.density - liveDensity) <= 1e-6
-        if (!wait.prefetch && (wait.density <= LOW_ZOOM_SAMPLING_LIMIT || samePanDensity)) continue
+        const keepLowZoom = !reversing && wait.density <= LOW_ZOOM_SAMPLING_LIMIT &&
+          !(liveDensity > 0 && (wait.density > liveDensity * 1.15 || wait.density * 1.5 < liveDensity))
+        if (!wait.prefetch && (keepLowZoom || samePanDensity)) continue
         terminalDiagnostics.record('cancel', { requestId: wait.requestId, reasonCode: 3, channel: 0,
           generation: previewGenerations.canvas, fillGeneration: tileFillGeneration })
         wait.controller.abort()

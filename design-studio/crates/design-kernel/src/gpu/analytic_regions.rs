@@ -26,6 +26,13 @@ pub struct BoxRegion {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct BackdropPatchGroup {
+    pub rect: Rect,
+    pub nodes: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BackdropRegion {
     #[serde(flatten)]
     pub filter: BoxRegion,
@@ -34,7 +41,11 @@ pub struct BackdropRegion {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_patch: Option<Rect>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub patch_groups: Vec<BackdropPatchGroup>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tiles: Vec<BoxRegion>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_bounds: Option<Rect>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -62,6 +73,7 @@ pub struct NodeRegion {
 pub(super) struct Plan {
     pub root: Rect,
     pub nodes: HashMap<String, NodeRegion>,
+    pub extra_nodes: Vec<(String, String, Rect)>,
 }
 
 fn bounded(r: Rect) -> bool {
@@ -229,14 +241,28 @@ fn prior_paint_bounds(n: &Node, p: &Prepared) -> Option<Rect> {
 }
 
 /// Each input is reconstructed from the solid frame and the supplied painter
-/// patch. Keep the original six rounded passes and the original zero domain.
+/// patch. Keep the original six rounded passes and the original zero domain,
+/// while bounding peak simultaneous `result + captured + pass0` pixels so SDR
+/// `rgba16float` working allocations stay well inside the 256 MiB GPU budget.
+const MAX_TILED_BACKDROP_PASS0_PIXELS: usize = 13_000_000;
+const MAX_TILED_BACKDROP_PASS12_PIXELS: usize = 14_200_000;
+const MAX_PATCH_GROUP_PIXELS: usize = 589_824;
+const MAX_CACHED_BACKDROP_PIXELS: usize = 4_500_000;
+
 fn backdrop_tiles(weights: [u32; 3], domain: Rect, output: Rect) -> Option<Vec<BoxRegion>> {
     let mut pending = vec![output];
     let mut tiles = Vec::new();
     while let Some(r) = pending.pop() {
         if let Some(filter) = box_region(weights, domain, r, domain) {
-            tiles.push(filter);
-            continue;
+            let pass0 = filter.axes.first().map_or(0, |a| a.output.pixels());
+            let pass1 = filter.axes.get(1).map_or(0, |a| a.output.pixels());
+            let pass2 = filter.axes.get(2).map_or(0, |a| a.output.pixels());
+            if output.pixels() + pass0 <= MAX_TILED_BACKDROP_PASS0_PIXELS
+                && output.pixels() + pass1 + pass2 <= MAX_TILED_BACKDROP_PASS12_PIXELS
+            {
+                tiles.push(filter);
+                continue;
+            }
         }
         if tiles.len() + pending.len() >= 63 || r.w.max(r.h) < 2 { return None; }
         if r.w >= r.h {
@@ -252,11 +278,36 @@ fn backdrop_tiles(weights: [u32; 3], domain: Rect, output: Rect) -> Option<Vec<B
     Some(tiles)
 }
 
+fn partition_patch(patch: Rect, max_pixels: usize) -> Option<Vec<Rect>> {
+    let mut pending = vec![patch];
+    let mut out = Vec::new();
+    while let Some(r) = pending.pop() {
+        if r.empty() { continue; }
+        if bounded(r) && r.pixels() <= max_pixels {
+            out.push(r);
+            continue;
+        }
+        if out.len() + pending.len() >= 64 || r.w.max(r.h) < 2 { return None; }
+        if r.h > 128 || r.h > r.w {
+            let height = r.h / 2;
+            pending.push(Rect::new(r.x, r.y + height as i32, r.w, r.h - height));
+            pending.push(Rect::new(r.x, r.y, r.w, height));
+        } else {
+            let width = r.w / 2;
+            pending.push(Rect::new(r.x + width as i32, r.y, r.w - width, r.h));
+            pending.push(Rect::new(r.x, r.y, width, r.h));
+        }
+    }
+    Some(out)
+}
+
 struct Walk<'a> {
     doc: &'a Document,
     prepared: &'a HashMap<String, Prepared>,
     legacy: Rect,
+    eager_prefix: bool,
     nodes: HashMap<String, NodeRegion>,
+    extra_nodes: Vec<(String, String, Rect)>,
 }
 
 impl Walk<'_> {
@@ -274,6 +325,41 @@ impl Walk<'_> {
         Some(patch)
     }
 
+    fn build_patch_groups(&mut self, owner_id: &str, patch: Rect, previous: &[String]) -> Option<Vec<BackdropPatchGroup>> {
+        let mut contributing = Vec::new();
+        for id in previous {
+            let n = &self.doc.nodes[id];
+            if !n.visible || n.opacity == 0. { continue; }
+            let bounds = prior_paint_bounds(n, self.prepared.get(id)?)?.intersect(patch);
+            if bounds.empty() { continue; }
+            if n.effects.iter().any(|e| e.visible)
+                || !n.background_fills().all(bounded_paint)
+                || n.strokes.iter().any(|s| s.visible && s.width > 0.)
+            {
+                return None;
+            }
+            contributing.push((id.clone(), bounds));
+            if contributing.len() > 16 { return None; }
+        }
+        if contributing.is_empty() { return None; }
+        let rects = partition_patch(patch, MAX_PATCH_GROUP_PIXELS)?;
+        let mut groups = Vec::new();
+        for rect in rects {
+            let mut nodes = Vec::new();
+            for (orig_id, bounds) in &contributing {
+                let sub = bounds.intersect(rect);
+                if sub.empty() { continue; }
+                let syn_id = format!("$bp:{owner_id}:{}", self.extra_nodes.len());
+                self.extra_nodes.push((syn_id.clone(), orig_id.clone(), sub));
+                nodes.push(syn_id);
+            }
+            if !nodes.is_empty() {
+                groups.push(BackdropPatchGroup { rect, nodes });
+            }
+        }
+        (!groups.is_empty()).then_some(groups)
+    }
+
     fn list(&mut self, ids: &[String], mut demand: Rect, parent: Rect, uniform: Option<(Rect, &str)>) -> Option<Rect> {
         // Never turn overlapping backdrop rejection into quadratic prefix scans.
         let mut proof_work = ids.len().saturating_mul(4);
@@ -284,8 +370,13 @@ impl Walk<'_> {
             if p.bounds.intersect(demand).empty() { continue; }
             if let Some(region) = self.node(n, p, demand, uniform, &ids[..rank], &mut proof_work)? {
                 if let Some(capture) = &region.backdrop {
-                    let input = if capture.base_color.is_some() { capture.source_patch.unwrap_or_default() }
-                        else { capture.filter.input };
+                    let input = if !capture.patch_groups.is_empty() {
+                        Rect::default()
+                    } else if capture.base_color.is_some() {
+                        capture.source_patch.unwrap_or_default()
+                    } else {
+                        capture.filter.input
+                    };
                     demand = demand.union(input.intersect(parent));
                 }
                 if !bounded(demand) { return None; }
@@ -320,6 +411,7 @@ impl Walk<'_> {
         }
         bounds = bounds.intersect(domain);
         if bounds.empty() { return Some(None); }
+        let sharp_bounds = bounds.intersect(domain);
         let mut captures = visible.iter().copied().filter(|effect| effect.kind == "background-blur");
         let background = captures.next();
         if let Some(effect) = background {
@@ -359,6 +451,7 @@ impl Walk<'_> {
         let output = output.intersect(bounds);
         if output.empty() { return Some(None); }
         let mut need = output;
+        let mut rgb_need = output;
         let mut effects = Vec::new();
         for (effect, weights, source, dx, dy, small_gaussian_sigma) in stages.into_iter().rev() {
             let shadow = matches!(effect.kind.as_str(), "shadow" | "inner-shadow");
@@ -366,7 +459,13 @@ impl Walk<'_> {
             let filter = box_region(weights, source, filter_output, domain)?;
             let filtered_input = filter.input;
             effects.push(EffectRegion { output: need, filter, small_gaussian_sigma });
-            need = if shadow { need.intersect(source).union(filtered_input) } else { filtered_input };
+            if shadow {
+                rgb_need = rgb_need.intersect(source);
+                need = need.intersect(source).union(filtered_input);
+            } else {
+                need = filtered_input;
+                rgb_need = filtered_input;
+            }
         }
         if need.empty() { return Some(None); }
         effects.reverse();
@@ -374,6 +473,9 @@ impl Walk<'_> {
         // The renderer masks the filtered backdrop into the sharp layer
         // before foreground effects. Earlier siblings must supply the whole
         // capture used by those stages, including pixels outside the tile.
+        // Shadow/inner-shadow stages blur only the layer's alpha channel; over
+        // an opaque uniform base, normal-blended siblings preserve alpha == 1
+        // identically across `captured`, so only `rgb_captured` can affect RGB.
         let backdrop = match background {
             Some(effect) => {
                 // Sketch captures use their own GPU filter and input footprint.
@@ -385,29 +487,103 @@ impl Walk<'_> {
                 let neighbours = weights.into_iter().filter(|r| *r > 0).count() as i32;
                 let support = need.expand(reach + neighbours);
                 let captured = support.intersect(domain);
-                let prove = previous.is_empty() || !bounded(demand.union(captured));
-                let prefix = uniform.filter(|_| prove).and_then(|(solid, color)| {
-                    let patch = self.painted_prefix(captured, solid, previous, proof_work)?;
-                    (patch.pixels() < captured.pixels() && bounded(demand.union(patch))).then_some((color, patch))
+                let rgb_captured = if rgb_need.empty() {
+                    Rect::default()
+                } else {
+                    rgb_need.expand(reach + neighbours).intersect(domain)
+                };
+                let single_filter = box_region(weights, domain, need, domain);
+                let prove = self.eager_prefix || previous.is_empty() || !bounded(demand.union(captured)) || single_filter.is_none();
+                let before_prefix_extra = self.extra_nodes.len();
+                let prefix = uniform.filter(|(solid, _)| prove && solid.intersect(captured) == captured).and_then(|(solid, color)| {
+                    let full_patch = if captured.empty() {
+                        Rect::default()
+                    } else {
+                        self.painted_prefix(captured, solid, previous, proof_work)?
+                    };
+                    let accepts = |patch: Rect| {
+                        (patch.pixels() < captured.pixels() || single_filter.is_none()) && bounded(demand.union(patch))
+                    };
+                    if accepts(full_patch) {
+                        return Some((color, full_patch, Vec::new()));
+                    }
+                    if rgb_captured != captured {
+                        let rgb_patch = if rgb_captured.empty() {
+                            Rect::default()
+                        } else {
+                            self.painted_prefix(rgb_captured, solid, previous, proof_work)?
+                        };
+                        if accepts(rgb_patch) {
+                            return Some((color, rgb_patch, Vec::new()));
+                        }
+                        if single_filter.is_none() && !rgb_patch.empty() && bounded(demand) {
+                            let groups = self.build_patch_groups(&n.id, rgb_patch, previous)?;
+                            return Some((color, Rect::default(), groups));
+                        }
+                        return None;
+                    }
+                    if single_filter.is_none() && !full_patch.empty() && bounded(demand) {
+                        let groups = self.build_patch_groups(&n.id, full_patch, previous)?;
+                        return Some((color, Rect::default(), groups));
+                    }
+                    None
                 });
                 let identity = || BoxRegion { input: need, output: need, axes: Vec::new() };
-                let (filter, base_color, source_patch, tiles) = match prefix {
-                    Some((_, patch)) if patch.empty() && captured == support && bounded(demand.union(need)) =>
-                        (identity(), None, None, Vec::new()),
+                let (filter, base_color, source_patch, patch_groups, tiles, cache_bounds) = match prefix {
+                    Some((_, patch, groups)) if patch.empty() && groups.is_empty() && captured == support && bounded(demand.union(need)) =>
+                        (identity(), None, None, Vec::new(), Vec::new(), None),
                     // Earlier paint is read from the actual composited parent.
                     // Outside its complete write bound the source is the same
                     // frame color. Zero taps at the legacy edge still participate.
-                    Some((color, patch)) => {
+                    Some((color, patch, groups)) => {
                         let patch = (!patch.empty()).then_some(patch);
-                        let (filter, tiles) = match box_region(weights, domain, need, domain) {
-                            Some(filter) => (filter, Vec::new()),
-                            None => (identity(), backdrop_tiles(weights, domain, need)?),
-                        };
-                        (filter, Some(color.to_owned()), patch, tiles)
+                        match single_filter {
+                            Some(filter) => (filter, Some(color.to_owned()), patch, groups, Vec::new(), None),
+                            None => {
+                                let cached = (!sharp_bounds.empty()
+                                    && sharp_bounds.pixels() <= MAX_CACHED_BACKDROP_PIXELS
+                                    && sharp_bounds.intersect(need) == need
+                                    && bounded(demand))
+                                .then(|| {
+                                    let (solid, _) = uniform?;
+                                    let full_captured = sharp_bounds.expand(reach + neighbours).intersect(domain);
+                                    if solid.intersect(full_captured) != full_captured { return None; }
+                                    let saved_extra = std::mem::take(&mut self.extra_nodes);
+                                    self.extra_nodes.extend_from_slice(&saved_extra[..before_prefix_extra]);
+                                    let build = (|| {
+                                        let full_patch = if full_captured.empty() {
+                                            Rect::default()
+                                        } else {
+                                            self.painted_prefix(full_captured, solid, previous, proof_work)?
+                                        };
+                                        let full_groups = if full_patch.empty() {
+                                            Vec::new()
+                                        } else {
+                                            self.build_patch_groups(&n.id, full_patch, previous)?
+                                        };
+                                        let full_tiles = backdrop_tiles(weights, domain, sharp_bounds)?;
+                                        Some((full_groups, full_tiles))
+                                    })();
+                                    match build {
+                                        Some((full_groups, full_tiles)) => Some((full_groups, full_tiles)),
+                                        None => {
+                                            self.extra_nodes = saved_extra;
+                                            None
+                                        }
+                                    }
+                                })
+                                .flatten();
+                                if let Some((full_groups, full_tiles)) = cached {
+                                    (identity(), Some(color.to_owned()), None, full_groups, full_tiles, Some(sharp_bounds))
+                                } else {
+                                    (identity(), Some(color.to_owned()), patch, groups, backdrop_tiles(weights, domain, need)?, None)
+                                }
+                            }
+                        }
                     },
-                    None => (box_region(weights, domain, need, domain)?, None, None, Vec::new()),
+                    None => (single_filter?, None, None, Vec::new(), Vec::new(), None),
                 };
-                Some(BackdropRegion { filter, base_color, source_patch, tiles })
+                Some(BackdropRegion { filter, base_color, source_patch, patch_groups, tiles, cache_bounds })
             },
             None => None,
         };
@@ -415,11 +591,28 @@ impl Walk<'_> {
     }
 }
 
-pub(super) fn plan(doc: &Document, roots: &[String], viewport: Rect, legacy: Rect,
-    prepared: &HashMap<String, Prepared>) -> Option<Plan> {
-    let mut walk = Walk { doc, prepared, legacy, nodes: HashMap::new() };
-    let root = walk.list(roots, viewport.expand(2).intersect(legacy), legacy, None)?;
-    Some(Plan { root, nodes: walk.nodes })
+pub(super) fn plan(
+    doc: &Document,
+    roots: &[String],
+    viewport: Rect,
+    legacy: Rect,
+    prepared: &HashMap<String, Prepared>,
+    root_background: Option<&str>,
+) -> Option<Plan> {
+    let root_uniform = root_background.and_then(|color| {
+        (bounded_color(color)
+            && crate::color::parse(color, crate::color::ColorSpace::Srgb)
+                .is_ok_and(|(_, _, alpha)| alpha == 1.))
+        .then_some((legacy, color))
+    });
+    let initial = viewport.expand(2).intersect(legacy);
+    for eager_prefix in [false, true] {
+        let mut walk = Walk { doc, prepared, legacy, eager_prefix, nodes: HashMap::new(), extra_nodes: Vec::new() };
+        if let Some(root) = walk.list(roots, initial, legacy, root_uniform) {
+            return Some(Plan { root, nodes: walk.nodes, extra_nodes: walk.extra_nodes });
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -747,5 +940,93 @@ mod tests {
         assert!(blur.effects[1].filter.axes.iter().any(|pass| pass.radius > 512));
         assert!(frost.backdrop.is_some());
         assert_eq!(scene.output, Some(Rect::new(256, 300, 514, 514)));
+    }
+
+    #[test]
+    fn bare_page_compound_backdrop_at_64x_tiles_against_opaque_page_background() {
+        let doc = json!({"schemaVersion":20,"id":"bare-compound","name":"bare-compound",
+            "pages":[{"id":"p","name":"p","background":"#f8fafc","children":["under","compound"]}],
+            "nodes":{
+                "under":{"id":"under","kind":"rectangle","width":72,"height":52,"fills":[{"kind":"solid","color":"#2358ab"}]},
+                "compound":{"id":"compound","kind":"rectangle","width":96,"height":64,"radii":[12,12,12,12],
+                    "fills":[{"kind":"solid","color":"#ffffff","opacity":0.22}],
+                    "effects":[
+                        {"kind":"shadow","radius":4,"x":0,"y":2,"color":"#0f172a","opacity":0.25},
+                        {"kind":"background-blur","radius":16,"color":"#000000","opacity":1},
+                        {"kind":"blur","radius":8,"color":"#000000","opacity":1}
+                    ]}
+            }});
+        let mut engine = crate::Engine::new();
+        engine.load_document(&doc.to_string()).unwrap();
+        let mut request = json!({"pageId":"p","width":512,"height":512,"view":{"x":0.,"y":0.,"zoom":64.},
+            "rasterProfile":"analytic","gpuViewport":{"x":256,"y":256,"w":512,"h":512}});
+        assert_eq!(engine.compile_gpu_request(&request.to_string()).err().as_deref(), Some("GPU surface budget exceeded"));
+        request["gpuAnalyticRegions"] = json!(true);
+        let scene = engine.compile_gpu_request(&request.to_string()).unwrap();
+        assert!(scene.extent.pixels() <= MAX_SURFACE_PIXELS);
+        let region = scene.nodes["compound"].analytic_region.as_ref().unwrap();
+        let backdrop = region.backdrop.as_ref().unwrap();
+        assert_eq!(backdrop.base_color.as_deref(), Some("#f8fafc"));
+        assert!(!backdrop.tiles.is_empty());
+        assert!(backdrop.tiles.iter().all(|tile| tile.axes.iter().all(|pass| bounded(pass.output))));
+        assert_eq!(region.effects.len(), 2);
+
+        let mut transparent = request.clone();
+        transparent["transparent"] = json!(true);
+        assert_eq!(engine.compile_gpu_request(&transparent.to_string()).err().as_deref(), Some("GPU surface budget exceeded"));
+
+        // Exact E300/E3000/E20000 Pattern 0 (72x66 linear gradient) + Frost 1 (36x28 compound ellipse)
+        // at 3200% (density=64): Pattern 0 covers 100% of `captured` on a center 64x64 subtile, so
+        // `patch == captured` fits <= 16,777,216 while `single_filter` needs `backdrop_tiles` (#131).
+        let e300_frost = json!({"schemaVersion":20,"id":"e300-frost","name":"e300-frost",
+            "pages":[{"id":"p","name":"E300","background":"#231b39","children":["pattern0","frost1"]}],
+            "nodes":{
+                "pattern0":{"id":"pattern0","kind":"rectangle","transform":[1,0,0,1,-10.,-9.],"width":72,"height":66,
+                    "fills":[{"kind":"linear","color":"#ffffff","stops":[{"offset":0,"color":"#2461b9"},{"offset":0.45,"color":"#f3ae31"},{"offset":1,"color":"#a21393"}]}]},
+                "frost1":{"id":"frost1","kind":"ellipse","transform":[1,0,0,1,0.375,-0.125],"width":36,"height":28,"opacity":0.84,
+                    "fills":[{"kind":"solid","color":"#48b372","opacity":0.38}],
+                    "effects":[
+                        {"kind":"shadow","radius":4,"x":1.25,"y":2.125,"color":"#741934","opacity":0.72},
+                        {"kind":"background-blur","radius":16,"color":"#000000","opacity":0.25},
+                        {"kind":"blur","radius":8,"color":"#000000","opacity":0.25}
+                    ]}
+            }});
+        engine.load_document(&e300_frost.to_string()).unwrap();
+        let center_subtile = json!({"pageId":"p","width":64,"height":64,"view":{"x":-431.,"y":-106.,"zoom":64.},
+            "rasterProfile":"analytic","gpuViewport":{"x":713,"y":750,"w":64,"h":64},"gpuAnalyticRegions":true});
+        let frost_scene = engine.compile_gpu_request(&center_subtile.to_string()).unwrap();
+        assert!(frost_scene.extent.pixels() <= MAX_SURFACE_PIXELS);
+        let frost_backdrop = frost_scene.nodes["frost1"].analytic_region.as_ref().unwrap().backdrop.as_ref().unwrap();
+        assert_eq!(frost_backdrop.base_color.as_deref(), Some("#231b39"));
+        assert!(frost_backdrop.source_patch.is_some() || !frost_backdrop.patch_groups.is_empty());
+        assert!(frost_backdrop.cache_bounds.is_some());
+        assert!(frost_backdrop.tiles.len() > 1);
+
+        // Verify EVERY 64x64 subtile across the entire 2560x1664 DPR=2 Electron viewport compiles <= 16,777,216 pixels,
+        // and that center subtiles where Pattern 0 exceeds 16,777,216 pixels emit bounded `patch_groups`.
+        let mut used_patch_groups = false;
+        for gy in (0..1664).step_by(64) {
+            for gx in (0..2560).step_by(64) {
+                let mut sub = center_subtile.clone();
+                sub["gpuViewport"] = json!({"x": gx, "y": gy, "w": 64, "h": 64});
+                let compiled = engine.compile_gpu_request(&sub.to_string())
+                    .unwrap_or_else(|e| panic!("subtile ({gx},{gy}) failed: {e}"));
+                assert!(compiled.extent.pixels() <= MAX_SURFACE_PIXELS);
+                if let Some(node) = compiled.nodes.get("frost1")
+                    && let Some(region) = &node.analytic_region
+                    && let Some(backdrop) = &region.backdrop
+                    && !backdrop.patch_groups.is_empty()
+                {
+                    used_patch_groups = true;
+                    for group in &backdrop.patch_groups {
+                        assert!(group.rect.pixels() <= MAX_PATCH_GROUP_PIXELS);
+                        for syn_id in &group.nodes {
+                            assert!(compiled.nodes.contains_key(syn_id));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(used_patch_groups);
     }
 }

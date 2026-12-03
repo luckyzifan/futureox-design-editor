@@ -131,9 +131,57 @@ export function redundantActiveZoomComposite(
     accepted.has(tile.gpuTile) && tile.zoom <= backingDensity + 1e-6)
 }
 
+/** Decide whether an active wheel-zoom camera sample can stay on main-thread CSS
+ * reprojection without submitting a redundant `display-frame` -> `ImageBitmap`
+ * worker composite. Yields immediately whenever a sharper focal tile arrives,
+ * cold zoom-out exposes unbacked margins (#60), or zoom input settles. */
+export function canDeferActiveZoomComposite(
+  backing: ResidentAcknowledgement | undefined,
+  target: CameraWindow & { dpr: number },
+  activeGpuTiles: readonly { gpuTile: number; zoom: number }[],
+  hasOutwardHistory: boolean,
+) {
+  if (!backing || backing.interaction || !activeGpuTiles.length ||
+      backing.dpr !== target.dpr ||
+      (backing.view.x === target.view.x && backing.view.y === target.view.y && backing.view.zoom === target.view.zoom)) {
+    return false
+  }
+  const gapFreeBacking = !backing.preview || ((backing.zoomUnderlay === true || backing.previewGaps !== undefined) && !(backing.previewGaps?.length))
+  if (!gapFreeBacking) return false
+  const accepted = new Set(backing.ids)
+  const backingDensity = backing.view.zoom * backing.dpr
+  if (target.view.zoom >= backing.view.zoom) {
+    // Zooming in: if any active tile brings a new GPU handle that is sharper
+    // than the current backing density, let ResidentPresenter promote it now!
+    const hasNewSharperTile = activeGpuTiles.some(tile =>
+      !accepted.has(tile.gpuTile) && tile.zoom > backingDensity * (1 + 1e-6))
+    if (hasNewSharperTile) return false
+    if (previewCameraScaleWithinLimit(backing.view.zoom, target.view.zoom)) {
+      return frameMargins(backing, target).length === 0 &&
+        activeGpuTiles.every(tile => accepted.has(tile.gpuTile) || tile.zoom <= backingDensity * (1 + 1e-6))
+    }
+    // Past 2× during active zoom-in without any new sharper focal tile: CSS
+    // reprojection already holds the best available backing/underlay.
+    return activeGpuTiles.every(tile => accepted.has(tile.gpuTile) || tile.zoom <= backingDensity * (1 + 1e-6))
+  }
+  // Reverse / zoom-out during active wheel input:
+  // Only defer when either `backing` itself covers `target` without gaps, OR
+  // warm `NavigationBacking` history covers the exposed outward margins (#60)
+  // AND no new near-target GPU tile has arrived yet.
+  const holes = frameMargins(backing, target)
+  if (holes.length === 0) {
+    return activeGpuTiles.every(tile => accepted.has(tile.gpuTile))
+  }
+  if (!hasOutwardHistory) return false
+  const minNearDensity = target.view.zoom * target.dpr * 0.5
+  const hasNewNearTile = activeGpuTiles.some(tile => !accepted.has(tile.gpuTile) && tile.zoom >= minNearDensity - 1e-6)
+  return !hasNewNearTile
+}
+
 export function keepCompleteCameraBacking(backing: ResidentAcknowledgement | undefined, next: ResidentAcknowledgement,
   allowed: boolean, zooming = false, target?: CameraWindow, history?: CameraWindow, preserveZoomBasis = false) {
-  if (!allowed || !backing || backing.preview || backing.interaction || next.interaction) return false
+  const backingComplete = !!backing && (!backing.preview || (backing.zoomUnderlay === true && !(backing.previewGaps?.length)))
+  if (!allowed || !backing || !backingComplete || backing.interaction || next.interaction) return false
   // A fit or zoom-out past 2× still owns the last complete picture. A preview
   // or a frame with gaps is not the closer replacement, so it must not punch
   // rectangles through that picture. A gap-free frame may replace it only when

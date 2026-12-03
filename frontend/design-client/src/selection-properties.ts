@@ -138,16 +138,32 @@ export function resizedNode(source: DesignNode, transform: Matrix, editedAxes?: 
   const axes = editedAxes ?? ['width', 'height'] as const
   const sizing = { ...defaultSizing(), ...source.sizing }
   for (const axis of axes) sizing[axis] = 'fixed'
+  const unchangedSizing = !!source.sizing &&
+    Object.keys(sizing).length === Object.keys(source.sizing).length &&
+    (Object.keys(sizing) as (keyof typeof sizing)[]).every(k => Object.is(sizing[k], source.sizing![k]))
+  const b0 = transform[0] / sx, b1 = transform[1] / sx, b2 = transform[2] / sy, b3 = transform[3] / sy
+  const near = (a: number, b: number) => Math.abs(a - b) <= 1e-12 * Math.max(1, Math.abs(b))
+  const sameLinear = near(b0, source.transform[0]) && near(b1, source.transform[1]) &&
+    near(b2, source.transform[2]) && near(b3, source.transform[3])
+  const sameOrigin = near(transform[4], source.transform[4]) && near(transform[5], source.transform[5])
+  const normalizedTransform: Matrix = [
+    sameLinear ? source.transform[0] : b0,
+    sameLinear ? source.transform[1] : b1,
+    sameLinear ? source.transform[2] : b2,
+    sameLinear ? source.transform[3] : b3,
+    sameOrigin ? source.transform[4] : transform[4],
+    sameOrigin ? source.transform[5] : transform[5],
+  ]
   const point = (p: { x: number; y: number }) => ({ x: p.x * sx, y: p.y * sy })
   return {
-    transform: [transform[0] / sx, transform[1] / sx, transform[2] / sy, transform[3] / sy, transform[4], transform[5]],
+    transform: normalizedTransform,
     width: source.width * sx, height: source.height * sy,
     ...(source.vectorGeometry?{vectorGeometry:kernelScaleGeometry(source.vectorGeometry,sx,sy)}:{}),
     ...(source.network ? { network: { ...source.network,
       vertices: source.network.vertices.map(v => ({ ...v, ...point(v) })),
       edges: source.network.edges.map(e => ({ ...e, ...(e.c1 ? { c1: point(e.c1) } : {}), ...(e.c2 ? { c2: point(e.c2) } : {}) })),
     } } : {}),
-    ...(source.sizing || source.kind === 'text' ? { sizing } : {}),
+    ...((source.sizing || source.kind === 'text') && !unchangedSizing ? { sizing } : {}),
     ...(source.kind === 'text' ? { textStyle: { ...defaultTextStyle(), ...source.textStyle, wrap: true } } : {}),
   }
 }

@@ -135,7 +135,7 @@ import {
 import { proveLocalEdit } from './local-edit-proof'
 import { stackOrder } from './layer-order'
 import { documentForSchema, hasPoseDisqualifierNodes, pageEditScope, singlePageScope } from './page-edit-scope'
-import { shareDocument, documentPatch, produceDocumentDraft, producePoseDocument as produceBoundedPose, type EditResult } from './document-patch'
+import { shareDocument, documentPatch, peekChangedNodes, produceDocumentDraft, producePoseDocument as produceBoundedPose, type EditResult } from './document-patch'
 import { createEditingHistory } from './kernel/graph-history'
 import { ensurePreparedDocument, takePreparedDocument, preparedDocumentEncoding, forgetPreparedDocumentEncoding, validatedPreparedPublication } from './prepared-document'
 import {captureImmutable,immutableDocument} from './immutable-document'
@@ -934,13 +934,40 @@ export class Editor {
       const authored = produceDocumentDraft(before.doc, draft => { fn(draft as DesignDocument) })
       const local = proveLocalEdit(before.doc, authored)
       const scope = local ? singlePageScope(before.doc, local.ids) : invalidatedFlowStarts(before.doc, authored).length ? undefined : pageEditScope(before.doc, authored)
-      if (!local && !scope) validateStructure(authored)
+      let certifiedPose: DesignDocument | undefined
+      let certifiedIds: string[] | undefined
+      if (!local && (!scope || scope.layout) && !this.pausesSmartLayout && before.doc.schemaVersion >= 2 && !!before.doc.rasterProfile &&
+          before.doc !== authored && before.doc.pages === authored.pages) {
+        const rootKeys = Object.keys(before.doc) as (keyof DesignDocument)[]
+        const sameRoots = rootKeys.length === Object.keys(authored).length &&
+          rootKeys.every(key => key === 'nodes' || Object.is(before.doc[key], authored[key]))
+        if (sameRoots) {
+          const changed = peekChangedNodes(before.doc, authored)
+          const changedIds = Object.keys(changed)
+          const posePatches: Record<string, Partial<DesignNode>> = {}
+          let onlyTransform = changedIds.length > 0 && changedIds.length <= 256
+          for (const id of changedIds) {
+            const old = before.doc.nodes[id], next = changed[id]
+            if (!onlyTransform || !old || !next || Object.keys(old).length !== Object.keys(next).length ||
+                Object.keys(next).some(k => !Object.hasOwn(old, k) || (k !== 'transform' && !Object.is(old[k as keyof DesignNode], next[k as keyof DesignNode])))) {
+              onlyTransform = false
+              break
+            }
+            posePatches[id] = { transform: next.transform }
+          }
+          if (onlyTransform) {
+            certifiedPose = this.certifiedGesturePose(before.doc, posePatches, true)
+            if (certifiedPose) certifiedIds = changedIds
+          }
+        }
+      }
+      if (!local && !scope && !certifiedPose) validateStructure(authored)
       let cachedFeatureNodes: DesignNode[] | undefined
       let cachedFeatureDoc: DesignDocument | undefined
       const featureNodesOf = (_doc: DesignDocument) => cachedFeatureNodes ??= (scope ? scope.ids.map(id => authored.nodes[id]).filter((n): n is DesignNode => !!n) : Object.values(authored.nodes))
       const featureDocOf = (_doc: DesignDocument) => cachedFeatureDoc ??= (scope ? documentForSchema(authored, scope.ids) : authored)
       let components = false
-      if (!local && !scope) {
+      if (!local && !scope && !certifiedPose) {
         const beforeNodes = before.doc.nodes
         for (const id in beforeNodes) {
           const n = beforeNodes[id]
@@ -949,7 +976,7 @@ export class Editor {
       }
       const componentScope = components ? Components.propertyEditScope(before.doc, authored) : undefined
       let detached = false
-      const d = local ? authored : produceDraft(authored, (draft) => {
+      const d = local ? authored : certifiedPose ?? produceDraft(authored, (draft) => {
         draft.schemaVersion = Math.max(2, draft.schemaVersion) as 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10
         if (draft.schemaVersion < 15 && hasSchema15Features(featureDocOf(authored))) draft.schemaVersion = 15
         if(draft.schemaVersion < 16 && featureNodesOf(authored).some(n=>n.vectorGeometry))draft.schemaVersion=16
@@ -1067,22 +1094,26 @@ export class Editor {
         if (!scope) prunePrototypeReferences(before.doc, draft as DesignDocument)
       })
       const paused = this.pausesSmartLayout
-      const resolvedLayout = local || (scope && !scope.layout) ? d : kernelLayout(d, before.doc, false, paused)
+      const resolvedLayout = local || certifiedPose || (scope && !scope.layout) ? d : kernelLayout(d, before.doc, false, paused)
       const laid = paused ? rebasePausedSmartLayouts(before.doc, resolvedLayout) : resolvedLayout
       const hinted = pageLimitedEditIds(laid)
       const validationIds = !scope ? undefined : hinted ?? (!scope.layout || local ? scope.ids : undefined)
-      const inspect = validationIds
-        ? validationIds.map(id => laid.nodes[id]).filter((n): n is DesignNode => !!n)
+      const inspectIds = certifiedIds ?? validationIds
+      const inspect = inspectIds
+        ? inspectIds.map(id => laid.nodes[id]).filter((n): n is DesignNode => !!n)
         : Object.values(laid.nodes)
       for (const n of inspect)
         if (n !== before.doc.nodes[n.id]) invalidateGeometry(n)
       // Layout-independent edits still restore the correct native font owner.
-      if (local || (scope && !scope.layout)) activateDocumentFonts(laid)
-      let resolved = shareDocument(before.doc, laid)
+      if (local || certifiedPose || (scope && !scope.layout)) activateDocumentFonts(laid)
+      let resolved = certifiedPose ?? shareDocument(before.doc, laid)
       for (const n of inspect)
         if ((n.pathOffset || n.vectorBrush) && n !== before.doc.nodes[n.id]) kernelBounds(n)
-      if (!local && !validationIds) validateStructure(resolved)
-      resolved=this.validatePublication(resolved,before.doc, scope && validationIds ? { pageId: scope.pageId, ids: validationIds } : undefined)
+      if (!local && !validationIds && !certifiedIds && !this.publicationValid(resolved)) validateStructure(resolved)
+      const pubScope = certifiedIds && scope
+        ? { pageId: scope.pageId, ids: certifiedIds }
+        : scope && validationIds ? { pageId: scope.pageId, ids: validationIds } : undefined
+      resolved=this.validatePublication(resolved,before.doc, pubScope)
       if (local) proveLocalEdit(before.doc,resolved)
       admitResolved?.(resolved)
       if (resolved === before.doc) { finish('unchanged'); return { status: 'unchanged' as const, revision: this.state.version } }
@@ -1426,20 +1457,50 @@ export class Editor {
       const visible = measureCpuStage(CpuStage.previewPrepare, () => {
         const candidate = { ...base, nodes }
         const editScope = pageEditScope(base, candidate)
-        const featureDoc = editScope ? documentForSchema(candidate, editScope.ids) : candidate
-        const featureNodes = editScope ? editScope.ids.map(id => candidate.nodes[id]).filter((n): n is DesignNode => !!n) : Object.values(candidate.nodes)
+        let cachedFeatureDoc: DesignDocument | undefined
+        let cachedFeatureNodes: DesignNode[] | undefined
+        const featureDocOf = () => cachedFeatureDoc ??= (editScope ? documentForSchema(candidate, editScope.ids) : candidate)
+        const featureNodesOf = () => cachedFeatureNodes ??= (editScope ? editScope.ids.map(id => candidate.nodes[id]).filter((n): n is DesignNode => !!n) : Object.values(candidate.nodes))
         // Ordinary pointer patches preserve the published tree. Explicit
         // topology/ID edits must be checked before any dependency traversal.
-        if (Object.entries(patches).some(([id, patch]) => !base.nodes[id] ||
+        const patchEntries = Object.entries(patches)
+        if (patchEntries.some(([id, patch]) => !base.nodes[id] ||
             Object.hasOwn(patch, 'children') || Object.hasOwn(patch, 'id')))
           validateStructure(candidate)
-        if (!editScope) Components.captureOverrides(base, candidate)
-        if (candidate.schemaVersion < 6 && hasLocalVariableModes(featureDoc)) candidate.schemaVersion = Math.max(candidate.schemaVersion, 6) as 6 | 7 | 8 | 9 | 10
-        if (candidate.schemaVersion < 7 && featureNodes.some(n => n.arc || n.cornerRadius || n.constrainProportions)) candidate.schemaVersion = Math.max(7, candidate.schemaVersion) as 7 | 8 | 9 | 10
-        if (candidate.schemaVersion < 9 && hasGradientBlur(featureDoc)) candidate.schemaVersion = Math.max(9,candidate.schemaVersion) as 9 | 10
-        if(candidate.schemaVersion < 10 && hasLocalTools(featureDoc))candidate.schemaVersion=Math.max(10,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 11 && hasRulerGuides(featureDoc))candidate.schemaVersion=Math.max(11,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 12 && hasSchema12FrameProperties(featureDoc))candidate.schemaVersion=Math.max(12,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 13 && hasImageAdjusts(featureDoc))candidate.schemaVersion=Math.max(13,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 14 && hasPatternTiles(featureDoc))candidate.schemaVersion=Math.max(14,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 15 && hasSchema15Features(featureDoc))candidate.schemaVersion=15;if(candidate.schemaVersion < 16 && featureNodes.some(n=>n.vectorGeometry))candidate.schemaVersion=16;if(candidate.schemaVersion < 17 && hasSchema17Features(featureDoc))candidate.schemaVersion=17;if(candidate.schemaVersion < 18 && hasSchema18Features(featureDoc))candidate.schemaVersion=18;if(candidate.schemaVersion < 20 && hasSchema20Features(featureDoc))candidate.schemaVersion=20;if(candidate.schemaVersion < 21 && hasSchema21Features(featureDoc))candidate.schemaVersion=21;if(candidate.schemaVersion < 19 && hasSchema19Features(featureDoc))candidate.schemaVersion=19
-        if (candidate.schemaVersion < 22 && hasSchema22Features(featureDoc)) candidate.schemaVersion = 22
-        if (candidate.schemaVersion < 8 && (hasStrokeMarkers(featureDoc) || hasLayerExports(featureDoc))) candidate.schemaVersion = Math.max(8,candidate.schemaVersion) as 8 | 9 | 10
+        if (!editScope) {
+          const topologyKeys = ['id', 'kind', 'children', 'instance', 'instanceOrigin', 'component', 'componentSet', 'componentKey'] as const
+          const topologyEdited = patchEntries.some(([id, patch]) => !base.nodes[id] ||
+            topologyKeys.some(key => Object.hasOwn(patch, key) && patch[key] !== base.nodes[id][key]))
+          if (topologyEdited || base.designSystem !== candidate.designSystem) {
+            Components.captureOverrides(base, candidate)
+          } else {
+            const parents = this.pickContext(base).parents
+            let touchesComponentOrInstance = false
+            for (const [id] of patchEntries) {
+              let at: string | undefined = id
+              const seen = new Set<string>()
+              while (at && !seen.has(at)) {
+                seen.add(at)
+                const n = base.nodes[at]
+                if (n && (n.component || n.instance || n.instanceOrigin || n.componentSet)) {
+                  touchesComponentOrInstance = true
+                  break
+                }
+                at = parents.get(at)
+              }
+              if (touchesComponentOrInstance) break
+            }
+            if (touchesComponentOrInstance) {
+              Components.captureOverrides(base, candidate, Components.propertyEditScope(base, candidate))
+            }
+          }
+        }
+        if (candidate.schemaVersion < 6 && hasLocalVariableModes(featureDocOf())) candidate.schemaVersion = Math.max(candidate.schemaVersion, 6) as 6 | 7 | 8 | 9 | 10
+        if (candidate.schemaVersion < 7 && featureNodesOf().some(n => n.arc || n.cornerRadius || n.constrainProportions)) candidate.schemaVersion = Math.max(7, candidate.schemaVersion) as 7 | 8 | 9 | 10
+        if (candidate.schemaVersion < 9 && hasGradientBlur(featureDocOf())) candidate.schemaVersion = Math.max(9,candidate.schemaVersion) as 9 | 10
+        if(candidate.schemaVersion < 10 && hasLocalTools(featureDocOf()))candidate.schemaVersion=Math.max(10,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 11 && hasRulerGuides(featureDocOf()))candidate.schemaVersion=Math.max(11,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 12 && hasSchema12FrameProperties(featureDocOf()))candidate.schemaVersion=Math.max(12,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 13 && hasImageAdjusts(featureDocOf()))candidate.schemaVersion=Math.max(13,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 14 && hasPatternTiles(featureDocOf()))candidate.schemaVersion=Math.max(14,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 15 && hasSchema15Features(featureDocOf()))candidate.schemaVersion=15;if(candidate.schemaVersion < 16 && featureNodesOf().some(n=>n.vectorGeometry))candidate.schemaVersion=16;if(candidate.schemaVersion < 17 && hasSchema17Features(featureDocOf()))candidate.schemaVersion=17;if(candidate.schemaVersion < 18 && hasSchema18Features(featureDocOf()))candidate.schemaVersion=18;if(candidate.schemaVersion < 20 && hasSchema20Features(featureDocOf()))candidate.schemaVersion=20;if(candidate.schemaVersion < 21 && hasSchema21Features(featureDocOf()))candidate.schemaVersion=21;if(candidate.schemaVersion < 19 && hasSchema19Features(featureDocOf()))candidate.schemaVersion=19
+        if (candidate.schemaVersion < 22 && hasSchema22Features(featureDocOf())) candidate.schemaVersion = 22
+        if (candidate.schemaVersion < 8 && (hasStrokeMarkers(featureDocOf()) || hasLayerExports(featureDocOf()))) candidate.schemaVersion = Math.max(8,candidate.schemaVersion) as 8 | 9 | 10
         const visible=move?this.movePreviewDocument(candidate, move):candidate
         if (visible !== candidate) validateStructure(visible)
         return visible

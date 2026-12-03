@@ -310,7 +310,7 @@ export class InteractionRenderer {
       },
       releaseInput:gesture=>{
         const r=this.resident
-        if(gesture==='rotate' && (!r?.affine || !exactInnerShadowGesture(r)))return
+        if(gesture==='rotate' && !r?.affine)return
         if(r?.active&&r.live&&r.workerPoses&&!this.error&&!this.inlineDisabled&&r.tiles[0]?.gpuTile) {
           if(r.containedForeground&&!exactInnerShadowGesture(r))this.sharedClient?.stopResidentInteraction(r.tiles[0].gpuTile)
           else this.sharedClient?.settleResidentInteraction(r.tiles[0].gpuTile,this.lastInput.sequence)
@@ -571,7 +571,7 @@ export class InteractionRenderer {
           // r.active describes visible preview ownership, not permission to
           // enqueue more work. Hiding it here would jump back to old page pixels.
           r.active = !contentRelease || r.tiles.length > 0
-          if (contentRelease || r.containedForeground || interruptedBitmapMove) {
+          if (contentRelease || r.containedForeground || interruptedBitmapMove || (affine && this.liveRunning)) {
             // Keep the completed preview visible while ordinary page tiles
             // repair the released document, without queuing another preview.
             if (r.tiles[0]?.gpuTile) this.sharedClient.stopResidentInteraction(r.tiles[0].gpuTile)

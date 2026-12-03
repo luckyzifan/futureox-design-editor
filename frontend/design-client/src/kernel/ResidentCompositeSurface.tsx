@@ -24,7 +24,7 @@ import { previewCameraScaleWithinLimit, zoomOutBeyondPreview } from './tile-prev
 import { tilesCoverBounds } from './tile-cache'
 import { allowsReducedSampling } from './render-quality'
 import {CameraReprojection,atomicPresentationContext,coalescedSameZoomPan,consumePresentationBitmap,keepCompleteCameraBacking,nativePanBackingCovers,subscribeCoalescedPan,type PanFollowOwner} from './camera-reprojection'
-import { canProjectCoalescedZoom, keepReversibleZoomBasis, redundantActiveZoomComposite } from './navigation-backing'
+import { canDeferActiveZoomComposite, canProjectCoalescedZoom, keepReversibleZoomBasis, redundantActiveZoomComposite } from './navigation-backing'
 
 const activeAffineGesture = (interaction?: InteractionProps) =>
   !!interaction?.active && !!interaction.gestureKind && interaction.gestureKind !== 'move'
@@ -314,20 +314,28 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     // The accepted bitmap already covers this camera. Skip a submission that
     // would be discarded, keeping current selection ownership and measure UI.
     const activeCompositeItems = !moved ? items.filter(item => item.active) : []
+    const activePlainItems = activeCompositeItems.length > 0 &&
+      activeCompositeItems.every(item => item.tile.gpuTile !== undefined && !item.placement && !item.clip && !item.blend)
+    const hasOutwardHistory = !!camera && !!p.overview &&
+      !!cameraProjection.current?.history.canProject(camera.actual, { view: p.view, width: p.width, height: p.height }, p.overview)
     const deferZoomComposite = !moved && p.zoomInputActive && projected?.active && projected.allowed &&
       !overlay?.measurements?.length &&
       camera && camera.client === p.client &&
       camera.source.document === p.sourceDocument && camera.source.pageId === p.pageId &&
       camera.source.epoch === p.presentation?.epoch &&
-      camera.source.gpuOverlayIdentity === (overlay ? scopedOverlay?.uiIdentity : undefined) &&
+      Boolean(camera.actual.gpuOverlay) === Boolean(overlay) &&
       camera.source.gpuSelectionIdentity === (overlay?.selection ? scopedOverlay?.selectionIdentity : undefined) &&
-      activeCompositeItems.length > 0 &&
-      activeCompositeItems.every(item => item.tile.gpuTile !== undefined && !item.placement && !item.clip && !item.blend) &&
-      redundantActiveZoomComposite(
+      activePlainItems &&
+      (redundantActiveZoomComposite(
         camera.actual,
         { view: p.view, width: p.width, height: p.height, dpr: p.dpr },
         activeCompositeItems.map(item => ({ gpuTile: item.tile.gpuTile!, zoom: item.tile.zoom })),
-      )
+      ) || canDeferActiveZoomComposite(
+        camera.actual,
+        { view: p.view, width: p.width, height: p.height, dpr: p.dpr },
+        activeCompositeItems.map(item => ({ gpuTile: item.tile.gpuTile!, zoom: item.tile.zoom })),
+        hasOutwardHistory,
+      ))
     const narrowCandidate: ResidentAcknowledgement = {
       view: p.view, width: p.width, height: p.height, dpr: p.dpr, interaction: false, ids: [],
     }
@@ -341,15 +349,17 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     // composite that lacks a sharper focal tile (zoomUnderlay) or native density.
     const deferDiscardedPreviewComposite = !moved && p.zoomInputActive && projected?.active && projected.allowed &&
       !overlay?.measurements?.length &&
-      camera && camera.client === p.client && !camera.actual.preview && !camera.actual.interaction &&
+      camera && camera.client === p.client && !camera.actual.interaction &&
+      (!camera.actual.preview || (camera.actual.zoomUnderlay === true && !(camera.actual.previewGaps?.length))) &&
       camera.source.document === p.sourceDocument && camera.source.pageId === p.pageId &&
       camera.source.epoch === p.presentation?.epoch &&
       camera.source.gpuSelectionIdentity === (overlay?.selection ? scopedOverlay?.selectionIdentity : undefined) &&
       p.view.zoom > camera.actual.view.zoom &&
       !previewCameraScaleWithinLimit(camera.actual.view.zoom, p.view.zoom) &&
-      activeCompositeItems.length > 0 &&
-      activeCompositeItems.every(item => item.tile.gpuTile !== undefined && !item.placement && !item.clip && !item.blend &&
-        item.tile.zoom <= camera.actual.view.zoom * camera.actual.dpr * (1 + 1e-6))
+      activePlainItems &&
+      activeCompositeItems.every(item =>
+        item.tile.zoom <= camera.actual.view.zoom * camera.actual.dpr * (1 + 1e-6) ||
+        camera.actual.ids.includes(item.tile.gpuTile!))
     const activeRepairItems = p.progressiveBlurDragActive && !moved ? items.filter(item=>item.active) : undefined
     // The last complete bitmap can remain on screen while the next repair
     // arrives. Repainting the same viewport would queue another full copy.
@@ -392,12 +402,16 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
         (atomicCanvas.current || actualPresentation.current?.view.zoom===p.view.zoom),frame:p.presentation,
         document:p.sourceDocument,revision:p.contentRevision,pageId:p.pageId,width:p.width,height:p.height,dpr:p.dpr,items:p.items,backing:p.panBacking})
       const backingDensity = camera && !camera.actual.interaction ? camera.actual.view.zoom * camera.actual.dpr : 0
-      const hasSharperFocalTile = backingDensity > 0 && p.view.zoom > (camera?.actual.view.zoom ?? 0) &&
-        activeCompositeItems.some(item => item.tile.gpuTile !== undefined && !item.placement && !item.clip && !item.blend &&
-          item.tile.zoom > backingDensity * (1 + 1e-6))
+      const sharperFocalTiles = backingDensity > 0 && p.view.zoom > (camera?.actual.view.zoom ?? 0)
+        ? activeCompositeItems
+            .filter(item => item.tile.gpuTile !== undefined && !item.placement && !item.clip && !item.blend &&
+              item.tile.zoom > backingDensity * (1 + 1e-6))
+            .map(item => item.tile)
+        : []
+      const hasSharperFocalTile = sharperFocalTiles.length > 0
       const activeWorld = { x: -p.view.x / p.view.zoom, y: -p.view.y / p.view.zoom, width: p.width / p.view.zoom, height: p.height / p.view.zoom }
       const zoomUnderlay = (!moved && !panPreview && hasSharperFocalTile &&
-        !tilesCoverBounds(activeCompositeItems.map(item => item.tile), activeWorld)) || undefined
+        !tilesCoverBounds(sharperFocalTiles, activeWorld)) || undefined
       const frame: ResidentFrame = {
         presentationId,
         overlayPoseSlot:overlay?capturedOverlay?.overlayPoseSlot:undefined,
