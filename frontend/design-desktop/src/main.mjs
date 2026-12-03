@@ -67,6 +67,7 @@ import { createPluginUiHost } from './plugin-ui.mjs'
 
 let interfaceLocale = 'zh-CN'
 let interfaceMode = 'figma'
+let sketchSmartLayoutPause = null
 let figmaKeyboardLayout = 'us-qwerty'
 let rebuildApplicationMenu = () => {}
 
@@ -453,6 +454,14 @@ register('set-interface-mode', value => {
   if (value !== 'figma' && value !== 'sketch') throw new TypeError('Unsupported interface mode')
   if (value !== interfaceMode) {
     interfaceMode = value
+    rebuildApplicationMenu()
+  }
+  return { status: 'ok' }
+}, false)
+register('set-sketch-smart-layout-pause', value => {
+  if (value !== null && typeof value !== 'boolean') throw new TypeError('Invalid Smart Layout pause state')
+  if (value !== sketchSmartLayoutPause) {
+    sketchSmartLayoutPause = value
     rebuildApplicationMenu()
   }
   return { status: 'ok' }
@@ -1842,6 +1851,12 @@ async function buildWindow() {
             { label: 'Right to Left', click: () => sendCommand('sketch-smart-rtl') },
             { type: 'separator' },
             { label: 'Choose Smart Layout…', click: () => sendCommand('sketch-choose-smart-layout') },
+            { id: 'sketch-toggle-smart-layout-pause', label: 'Pause Smart Layout', type: 'checkbox', checked: sketchSmartLayoutPause === true,
+              enabled: sketchSmartLayoutPause !== null, click: item => {
+                // The renderer owns document switching, pending edits and the accepted state.
+                item.checked = sketchSmartLayoutPause === true
+                if (sketchSmartLayoutPause !== null) sendCommand('sketch-toggle-smart-layout-pause')
+              } },
           ] },
           { label: 'Align', submenu: [
             ...sketchAlignments.map(([label, command, accelerator]) => ({

@@ -1808,6 +1808,12 @@ pub fn resolve(doc: &mut Document, fonts: &Fonts) -> Result<(), String> {
     resolve_roots(doc,fonts,None)
 }
 pub(crate) fn resolve_roots(doc:&mut Document,fonts:&Fonts,roots:Option<&std::collections::BTreeSet<String>>)->Result<(),String>{
+    resolve_with_smart_layout(doc, fonts, roots, true)
+}
+
+pub(crate) fn resolve_with_smart_layout(
+    doc: &mut Document, fonts: &Fonts, roots: Option<&std::collections::BTreeSet<String>>, reflow_smart: bool,
+) -> Result<(), String> {
     if roots.is_none(){crate::code_blocks::resolve(doc)?;}
     if !doc
         .nodes
@@ -1906,11 +1912,13 @@ pub(crate) fn resolve_roots(doc:&mut Document,fonts:&Fonts,roots:Option<&std::co
             }
             if let Some(l) = doc.nodes[id].layout.clone() {
                 match l.mode {
-                    Flow::None => crate::sketch_smart_layout::reflow(doc, id),
+                    Flow::None => {
+                        if reflow_smart { crate::sketch_smart_layout::reflow(doc, id); }
+                    }
                     Flow::Horizontal | Flow::Vertical => flex(doc, id, &l, Some(fonts))?,
                     Flow::Grid => grid(doc, id, &l)?,
                 }
-            } else {
+            } else if reflow_smart {
                 // Archived Sketch Smart Layout groups keep their own one-axis
                 // reflow; an explicit stack above always wins.
                 crate::sketch_smart_layout::reflow(doc, id);

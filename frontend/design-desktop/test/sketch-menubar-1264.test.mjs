@@ -271,14 +271,22 @@ test('Sketch 2025.1.3 macOS menu bar exposes full groups, keeps Figma Object int
     }
     assert.equal(arrange.find(item => item.label === 'Ignore Stack').accelerator, 'CmdOrCtrl+Shift+I')
 
-    const smart = arrange.find(item => item.label === 'Smart Layout (Legacy)').submenu.filter(item => item.click)
+    const smartItems = () => top('Arrange').submenu.find(item => item.label === 'Smart Layout (Legacy)').submenu.filter(item => item.click)
+    const pause = () => smartItems().find(item => item.label === 'Pause Smart Layout')
+    assert.equal(pause().enabled, false)
+    assert.equal((await state.invoke('set-sketch-smart-layout-pause', true)).status, 'ok')
+    assert.equal(pause().checked, true)
+    assert.equal((await state.invoke('set-sketch-smart-layout-pause', false)).status, 'ok')
+    assert.equal(pause().checked, false)
+    assert.equal(pause().enabled, true)
+    assert.equal((await state.invoke('set-sketch-smart-layout-pause', 'true')).status, 'error')
     state.sent = []
-    smart.forEach(item => item.click())
+    smartItems().forEach(item => item.click(item))
     const containerMenu = arrange.find(item => item.label === 'Container').submenu
     assert.deepEqual(containerMenu.filter(item => item.click).map(item => item.label), ['Frame', 'Graphic', 'Group', 'Set as Template'])
     containerMenu.filter(item => item.click).forEach(item => item.click())
     assert.deepEqual(state.sent.map(([, id]) => id), ['sketch-smart-none', 'sketch-smart-ttb', 'sketch-smart-v-center', 'sketch-smart-btt',
-      'sketch-smart-ltr', 'sketch-smart-h-center', 'sketch-smart-rtl', 'sketch-choose-smart-layout',
+      'sketch-smart-ltr', 'sketch-smart-h-center', 'sketch-smart-rtl', 'sketch-choose-smart-layout', 'sketch-toggle-smart-layout-pause',
       'sketch-container-frame', 'sketch-container-graphic', 'sketch-container-group', 'sketch-toggle-template'])
 
     const mask = top('Layer').submenu.find(item => item.label === 'Mask')
@@ -341,7 +349,7 @@ test('Sketch 2025.1.3 macOS menu bar exposes full groups, keeps Figma Object int
       for (const item of leaves(top(group))) {
         if (!item.click || item.enabled === false) continue
         state.sent = []
-        item.click()
+        item.click(item)
         assert.equal(state.sent.length, 1, `${group} > ${item.label}`)
         const [, command] = state.sent[0]
         assert.equal(allowPreload(command), command, `preload admits ${group} > ${item.label} (${command})`)

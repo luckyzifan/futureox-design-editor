@@ -40,6 +40,7 @@ import { duplicateGraph, numberFigmaSiblingCopies, type GraphCopy } from './dupl
 import { appendDocument } from './append-document'
 import { commitPendingEdits } from './pending-edits'
 import { cloneValue, produceDraft } from './draft'
+import { rebasePausedSmartLayouts } from './sketch-smart-layout-baseline'
 import { keepSketchLayerStyleEdit } from './sketch-layer-style'
 import { validStroke, validProfiles } from './stroke-profile'
 import { isMotionVariable, MOTION_VARIABLE_SCHEMA, remapDesignDependencies } from './design-system'
@@ -268,6 +269,7 @@ export type EditorState = {
   outlineHiddenLayers?: boolean
   outlineObjectBounds?: boolean
   frameCrop?: string | null
+  sketchSmartLayoutPaused?: boolean
   showAuthoredLayout?: boolean
   showOverview?: boolean
   pixelPreview: 0 | 1 | 2
@@ -1063,7 +1065,9 @@ export class Editor {
         if (!scope) pruneAnimations(draft as DesignDocument)
         if (!scope) prunePrototypeReferences(before.doc, draft as DesignDocument)
       })
-      const laid = local || (scope && !scope.layout) ? d : kernelLayout(d, before.doc)
+      const paused = this.pausesSmartLayout
+      const resolvedLayout = local || (scope && !scope.layout) ? d : kernelLayout(d, before.doc, false, paused)
+      const laid = paused ? rebasePausedSmartLayouts(before.doc, resolvedLayout) : resolvedLayout
       const hinted = pageLimitedEditIds(laid)
       const validationIds = !scope ? undefined : hinted ?? (!scope.layout || local ? scope.ids : undefined)
       const inspect = validationIds
@@ -1371,7 +1375,8 @@ export class Editor {
     const previewStarted = performance.now()
     const previewOwner=this.transaction
     const base = this.transaction?.previewBase || this.transaction?.doc || this.state.doc
-    if(move){
+    const paused = this.pausesSmartLayout
+    if(move && !paused){
       const cached=this.cachedMovePreview(patches,move)
       if(cached){
         const document=this.posePublication(this.state.doc,cached.patches,reuseOwnedPose)||produceDocumentDraft(this.state.doc,draft=>{for(const id of move.ids)draft.nodes[id].transform=cached.patches[id].transform!})
@@ -1386,7 +1391,7 @@ export class Editor {
       }
       if (this.publishTranslationPreview(base, patches, move, previewOwner, previewStarted, reuseOwnedPose)) return true
     }
-    if (!move && this.transaction) {
+    if (!move && this.transaction && !paused) {
       const pose=this.certifiedGesturePose(base,patches,reuseOwnedPose)
       if (pose) {
         const published=performance.now()
@@ -1439,7 +1444,8 @@ export class Editor {
         return visible
       })
       const layoutStarted = performance.now()
-      const resolved=measureCpuStage(CpuStage.previewLayout, () => kernelLayout(visible,this.state.doc,true))
+      const resolvedLayout = measureCpuStage(CpuStage.previewLayout, () => kernelLayout(visible, this.state.doc, true, paused))
+      const resolved = paused ? rebasePausedSmartLayouts(base, resolvedLayout) : resolvedLayout
       const resolvedEpoch=pickingGeometryEpoch()
       // A failed derived offset must never become the React scene. Scene/hit
       // queries are synchronous: publishing it first can unmount the editor.
@@ -1602,6 +1608,22 @@ export class Editor {
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
     finally { action.finish() }
   }
+  private readonly pausedSketchTabs = new Set<string>()
+  toggleSketchSmartLayoutPause() {
+    if (this.disposed || this.mutationRestriction || this.state.busy || this.interactionActive ||
+      interfacePreference.getSnapshot().uiMode !== 'sketch') return
+    const paused = !this.state.sketchSmartLayoutPaused
+    if (paused) this.pausedSketchTabs.add(this.state.doc.id)
+    else this.pausedSketchTabs.delete(this.state.doc.id)
+    this.set({ sketchSmartLayoutPaused: paused })
+  }
+  forgetSketchSmartLayoutPause(id: string) {
+    this.pausedSketchTabs.delete(id)
+    if (id === this.state.doc.id && this.state.sketchSmartLayoutPaused) this.set({ sketchSmartLayoutPaused: false })
+  }
+  private get pausesSmartLayout() {
+    return !!this.state.sketchSmartLayoutPaused && interfacePreference.getSnapshot().uiMode === 'sketch'
+  }
   private readonly sketchTabViews = new Map<string, { page: string; selection: string[]; view: View }>()
   load(value: unknown, preserveView=false, restoreSketchTab=false) {
     if (this.disposed) return false
@@ -1610,6 +1632,7 @@ export class Editor {
     const previousView = this.temporaryZoom?.view ?? this.effectiveView()
     const prepared = ensurePreparedDocument(value), encoding = preparedDocumentEncoding(prepared)
     const doc = takePreparedDocument(prepared)!
+    if (!restoreSketchTab && !(preserveView && previous.doc.id === doc.id)) this.pausedSketchTabs.clear()
     this.cameraState.remember(previous.doc.id, previous.page, previousView)
     if (restoreSketchTab && previous.doc.id !== doc.id) {
       this.sketchTabViews.delete(previous.doc.id)
@@ -1654,6 +1677,7 @@ export class Editor {
     }
     this.set({
       doc,
+      sketchSmartLayoutPaused: this.pausedSketchTabs.has(doc.id),
       page: tabPage ?? visiblePage(saved?.pageId) ?? (preserveView ? visiblePage(previous.page) : undefined)
         ?? visiblePage(archivedPage) ?? visiblePages[0]?.id ?? doc.pages[0].id,
       selection:preserveView?previous.selection.filter(id=>!!doc.nodes[id]):tabSelection,

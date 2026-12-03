@@ -45,7 +45,7 @@ const menuLabels = {
   'Direction': '方向', 'Horizontal': '水平', 'Vertical': '垂直', 'Align Main-Axis': '主轴对齐', 'Align Cross-Axis': '交叉轴对齐',
   'Start': '开始', 'Center': '居中对齐', 'End': '末尾', 'Space Between': '两端对齐', 'Space Evenly': '均匀对齐', 'Space Around': '分散对齐', 'Ignore Stack': '忽略层叠',
   'Smart Layout (Legacy)': '智能布局（旧版）', 'No Layout': '无布局', 'Top to Bottom': '从上往下', 'Middle': '居中',
-  'Bottom to Top': '从下往上', 'Left to Right': '从左往右', 'Right to Left': '从右往左', 'Choose Smart Layout…': '选择智能布局…',
+  'Bottom to Top': '从下往上', 'Left to Right': '从左往右', 'Right to Left': '从右往左', 'Choose Smart Layout…': '选择智能布局…', 'Pause Smart Layout': '暂停智能布局',
   'Container': '容器', 'Frame': '画框', 'Set as Template': '设置为模板',
   'Move Up': '上移', 'Move to Top': '移至顶部',
   'Stack': '层叠', 'Align': '对齐', 'Align in Frame': '与画框对齐', 'Distribute': '分布', 'Tidy': '整理',
