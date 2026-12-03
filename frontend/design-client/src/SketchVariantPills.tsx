@@ -1,6 +1,7 @@
-import { useId, useState } from 'react'
+import { Fragment, useId, useState } from 'react'
 import type { Editor } from './engine'
 import type { DesignNode } from './model'
+import { VariantPropertyButton } from './SketchVariantProperty'
 import { commitPendingEdits } from './pending-edits'
 import { setSketchVariantValue, sketchVariantChoices, variantAxisOrder, variantMembers } from './sketch-variants'
 import './sketch-variants.css'
@@ -23,9 +24,11 @@ export function SketchVariantPills({ editor, node, owner, selected, editable, en
       if (!selected || !editable)
         return <span key={name} data-frame-title={node.id} title={name}>{value}</span>
       if (axis !== name)
-        return <button key={name} type="button" title={name} aria-label={name + ' ' + value}
+        return <Fragment key={name}><button type="button" title={name} aria-label={name + ' ' + value}
           onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
           onClick={() => { if (commitPendingEdits(editor)) setAxis(name) }}>{value}</button>
+          <VariantPropertyButton editor={editor} owner={owner} axis={name} value={value}/>
+        </Fragment>
       const values = variantMembers(editor.state.doc, owner).map(id => editor.state.doc.nodes[id].component!.variants[name])
       return <label key={name} onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
         <input list={list} aria-label={name} autoFocus defaultValue={value}

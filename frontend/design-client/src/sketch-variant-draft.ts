@@ -16,12 +16,14 @@ const label = (name: unknown): name is string =>
   typeof name === 'string' && !!name.trim() && new TextEncoder().encode(name).length <= 128
 const axis = (name: string) => label(name) && !['__proto__','constructor','prototype'].includes(name) &&
   !/[\u0000-\u001F\u007F-\u009F]/.test(name)
-const newProperty = (name: string): Property => ({
+export const newProperty = (name: string): Property => ({
   _class: 'variantProperty', do_objectID: uid().toUpperCase(), name, values: [],
 })
+export const newValue = (name: string): NamedId => ({
+  _class: 'variantPropertyValue', do_objectID: uid().toUpperCase(), name,
+})
 const addValue = (property: Property, name: string) => {
-  if (!property.values.some(value => value.name === name))
-    property.values.push({ _class:'variantPropertyValue', do_objectID:uid().toUpperCase(), name })
+  if (!property.values.some(value => value.name === name)) property.values.push(newValue(name))
 }
 
 /** Interpret the inert Sketch catalog in a draft only. Ambiguous identities
@@ -87,6 +89,41 @@ export function variantIssues(draft: VariantDraft) {
   })
 }
 
+/** Match values by their native identity. Swapping or renaming two labels
+ * together must never switch the instances or change their variantSpecs. */
+export function editVariantProperty(draft: VariantDraft, property: Property): VariantDraft | undefined {
+  const index = draft.properties.findIndex(p => p.do_objectID === property.do_objectID)
+  const values = new Map(property.values.map(v => [v.do_objectID, v.name]))
+  if (!axis(property.name) || draft.properties.some((p,i) => i !== index && p.name === property.name) ||
+      !values.size || values.size !== property.values.length || property.values.some(v => !label(v.name)) ||
+      new Set(values.values()).size !== values.size) return
+  if (index < 0) {
+    if (draft.properties.length >= 16) return
+    return {
+      properties: [...draft.properties, property],
+      rows: draft.rows.map(row => ({...row, values: [...row.values, property.values[0].name]})),
+    }
+  }
+  const renamed = new Map(draft.properties[index].values.map(v => [v.name, values.get(v.do_objectID)]))
+  if (draft.rows.some(row => !renamed.has(row.values[index]) || !renamed.get(row.values[index]))) return
+  return {
+    properties: draft.properties.map((p,i) => i === index ? property : p),
+    rows: draft.rows.map(row => ({
+      ...row, values: row.values.map((name,i) => i === index ? renamed.get(name)! : name),
+    })),
+  }
+}
+
+/** A removed axis cannot make two previously unique sources ambiguous. */
+export function removeVariantProperty(draft: VariantDraft, index: number): VariantDraft | undefined {
+  if (!draft.properties[index] || draft.properties.length === 1) return
+  const next = {
+    properties: draft.properties.filter((_,i) => i !== index),
+    rows: draft.rows.map(row => ({...row, values: row.values.filter((_,i) => i !== index)})),
+  }
+  if (!variantIssues(next).some(Boolean)) return next
+}
+
 /** The editor re-validates this single transaction in Rust. A partially
  * resolved combination never becomes an executable component set. */
 export function commitVariantDraft(editor: Editor, setId: string, base: DesignDocument, changes: VariantDraft) {
@@ -108,7 +145,8 @@ export function commitVariantDraft(editor: Editor, setId: string, base: DesignDo
         addValue(p,row.values[i])
         return [p.name,row.values[i]]
       })
-      if (next.some(([name,value]) => value !== previous[name])) member.name = row.values.join('/')
+      if (next.length !== Object.keys(previous).length || next.some(([name,value]) => value !== previous[name]))
+        member.name = row.values.join('/')
       member.component!.variants = Object.fromEntries(next)
     }
     owner.componentSet = true

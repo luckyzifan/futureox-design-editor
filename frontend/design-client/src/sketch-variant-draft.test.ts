@@ -4,7 +4,7 @@ import {variantFixture,variantId as id} from '../scripts/ghent-variant-fixture'
 import {export_sketch_json,import_sketch_json,forma_encode_json,forma_decode_json} from './generated/design-kernel/design_kernel'
 import {Editor} from './engine'
 import {blank,validateDocument,type DesignDocument} from './model'
-import {commitVariantDraft,readVariantDraft,variantIssues} from './sketch-variant-draft'
+import {commitVariantDraft,editVariantProperty,newProperty,newValue,readVariantDraft,removeVariantProperty,variantIssues} from './sketch-variant-draft'
 import {sketchComponentEntries,variantMembers,renameSketchVariantAxis} from './sketch-variants'
 import {family} from './components'
 import {installLibrary,prepareSketchLibrary} from './design-system'
@@ -104,4 +104,31 @@ test('matching layers use the parent variant set across subsections only in Sket
   expect(querySelection(doc,id(2),[id(61)],'matching','figma')).toEqual([id(61)])
   doc.nodes[id(62)].name='Changed path'
   expect(querySelection(doc,id(2),[id(61)],'matching','sketch')).toEqual([id(61)])
+})
+
+test('editing a property swaps labels by UUID, keeps every linked source and rejects ambiguous removal',()=>{
+  const editor=new Editor(source(false))
+  const root=id(3), draft=()=>readVariantDraft(editor.authoredDocument,editor.authoredDocument.nodes[root])!
+  try {
+    const property={...newProperty('Theme'),values:[newValue('Dark'),newValue('Light')]}
+    const withTheme=editVariantProperty(draft(),property)!
+    expect(commitVariantDraft(editor,root,editor.authoredDocument,withTheme)).toBe(true)
+    const base=draft()
+    expect(removeVariantProperty(base,0)).toBeUndefined()
+    const renamed=structuredClone(base.properties[1])
+    renamed.values[0].name='Light'
+    expect(editVariantProperty(base,renamed)).toBeUndefined()
+    renamed.values[1].name='Dark'
+    expect(commitVariantDraft(editor,root,editor.authoredDocument,editVariantProperty(base,renamed)!)).toBe(true)
+    const saved=native(editor.authoredDocument)
+    expect(saved.variantProperties[1].do_objectID).toBe(property.do_objectID)
+    expect(saved.variantProperties[1].values[0]).toMatchObject({name:'Light',do_objectID:property.values[0].do_objectID})
+    expect(saved.layers[0].variantSpecs[property.do_objectID]).toBe(property.values[0].do_objectID)
+    expect(draft().rows.map(row=>row.values[1])).toEqual(['Light','Light','Light'])
+    expect(commitVariantDraft(editor,root,editor.authoredDocument,removeVariantProperty(draft(),1)!)).toBe(true)
+    expect(editor.authoredDocument.nodes[id(5)].name).toBe('On')
+    editor.undo()
+    expect(draft().properties[1]).toEqual(renamed)
+    expect(editor.authoredDocument.nodes[id(8)].instance!.componentId).toBe(id(4))
+  } finally {editor.dispose()}
 })

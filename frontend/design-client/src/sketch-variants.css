@@ -34,11 +34,18 @@
 .sketch-add-variant:hover { background: #9d00b9; }
 .sketch-variant-axis {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: 1fr 1fr 24px;
   gap: 5px;
   margin: 4px 0;
 }
 .sketch-variant-axis > * { min-width: 0; }
+.sketch-variant-axis span { overflow-wrap: anywhere; }
+.sketch-variant-axis > button.sketch-property-button { padding: 0; }
+.sketch-variant-pills > button.sketch-property-button { margin-left: -3px; }
+.remote-modal.sketch-property-dialog { width: min(326px, 92vw); }
+.sketch-property-dialog > label, .sketch-property-values { display: grid; gap: 6px; }
+.sketch-property-values { overflow-y: auto; max-height: 37vh; margin: 10px 0; }
+.sketch-property-values > div { display: flex; justify-content: space-between; align-items: center; }
 .sketch-edit-variants { width: fit-content; min-width: min(460px, 94vw); max-width: min(900px, 94vw); }
 .sketch-edit-variants-grid { overflow: auto; max-height: 60vh; }
 .sketch-edit-variants-grid table { border-spacing: 8px; min-width: 100%; text-align: left; }

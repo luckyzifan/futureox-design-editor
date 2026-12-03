@@ -64,6 +64,7 @@ function EditVariants({editor,base,setId,draft,close}:{editor:Editor;base:Design
            onChange={event=>setNewName(event.currentTarget.value)}/>
         <button type="button" disabled={!newName.trim()} onClick={()=>{
           setProperties([{...properties[0],name:newName.trim()}])
+          setRows(rows.map((row,i)=>({...row,values:[label('值 ','Value ')+(i+1)]})))
           setNeedsProperty(false)
         }}>{label('添加属性','Add Property')}</button>
       </div> : <div className="sketch-edit-variants-grid">
