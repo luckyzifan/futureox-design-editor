@@ -11,6 +11,8 @@ const menuLabels = {
   'Find Layer': '查找图层', 'Focus Layer List': '聚焦图层列表', 'Reveal Selection in Layer List': '在图层列表中显示选中项',
   'Comments': '评论', 'Show Comments': '显示评论', 'Include Resolved': '包括已解决项目',
   'Close Document': '关闭文档', 'Open Workspace Document…': '打开工作区文档…', 'Document Settings…': '文档设置…',
+  'Replace Library…': '替换组件库…',
+  'Replace Library for Selected Items…': '替换所选项目的组件库…',
   'Copy CSS Attributes': '拷贝 CSS 代码',
   'Close Window': '关闭窗口',
   'Clear Recent': '清除最近记录', 'Save': '保存', 'Save As…': '另存为…', 'Recover unsaved design…': '恢复未保存的设计…', 'Command Bar': '命令栏',

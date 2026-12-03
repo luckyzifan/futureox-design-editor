@@ -70,6 +70,7 @@ import { createPluginUiHost } from './plugin-ui.mjs'
 let interfaceLocale = 'zh-CN'
 let interfaceMode = 'figma'
 let sketchSmartLayoutPause = null
+let sketchLibrarySwap = 'none'
 let sketchView = { commandBar:'Mod+K', selection:true, highlight:true, guides:true, comments:true, resolved:false }
 let figmaKeyboardLayout = 'us-qwerty'
 let rebuildApplicationMenu = () => {}
@@ -477,7 +478,10 @@ register('set-sketch-view-options', value => {
       !/^Mod[+](?:Ctrl[+])?(?:Alt[+])?(?:Shift[+])?[A-Z]$/.test(value.commandBar) ||
       !Object.keys(sketchView).every(key => key === 'commandBar' || typeof value[key] === 'boolean'))
     throw new TypeError('Unsupported Sketch view options')
-  if (Object.keys(sketchView).some(key => value[key] !== sketchView[key])) {
+  const librarySwap = value.librarySwap ?? 'none'
+  if (!['none','all','selection'].includes(librarySwap)) throw new TypeError('Unsupported library scope')
+  if (sketchLibrarySwap !== librarySwap || Object.keys(sketchView).some(key => value[key] !== sketchView[key])) {
+    sketchLibrarySwap = librarySwap
     const { commandBar, selection, highlight, guides, comments, resolved } = value
     sketchView = { commandBar, selection, highlight, guides, comments, resolved }
     if (interfaceMode === 'sketch') rebuildApplicationMenu()
@@ -1771,6 +1775,10 @@ async function buildWindow() {
         { label: 'Paste in Place', click: () => sendCommand('paste-in-place') },
         { label: 'Duplicate', accelerator: 'CmdOrCtrl+D', click: () => sendCommand('duplicate') },
         ...(sketchMenu ? [
+          { id:'sketch-replace-selected-library', label:'Replace Library for Selected Items…',
+            enabled:sketchLibrarySwap==='selection', click:()=>sendCommand('sketch-replace-selected-library') },
+          { id:'sketch-replace-library', label:'Replace Library…',
+            enabled:sketchLibrarySwap!=='none', click:()=>sendCommand('sketch-replace-library') },
           { label: 'Duplicate Behind', accelerator: 'CmdOrCtrl+Shift+D', click: () => sendCommand('duplicate-behind') },
           // Display ⌫ in the macOS Edit menu without hijacking Backspace from focused inputs or canvas handlers.
           { label: 'Delete', accelerator: 'Backspace', registerAccelerator: false, click: () => sendCommand('delete') },
