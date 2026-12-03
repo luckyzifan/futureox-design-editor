@@ -18,6 +18,7 @@ import {
   Sparkles,
 } from 'lucide-react'
 import { agentAvailability, AGENT_CONNECTION_CHANGED } from './agent-availability'
+import type { Editor } from '../engine'
 import { desktopBridge, type DesktopResult } from '../desktop'
 import {
   findModelMeta,
@@ -82,7 +83,13 @@ function canDelete(provider: ProviderView) {
   return !builtinIds.has(provider.id)
 }
 
-export function AgentSettings({ initialSection = 'models' }: { initialSection?: AgentSettingsSectionId } = {}) {
+export function AgentSettings({
+  initialSection = 'models',
+  editor,
+}: {
+  initialSection?: AgentSettingsSectionId
+  editor?: Editor
+} = {}) {
   const { locale, tr } = useProfessionalDialogText()
   const desktop = desktopBridge()
   const [section, setSection] = useState<AgentSettingsSectionId>(initialSection)
@@ -586,7 +593,7 @@ export function AgentSettings({ initialSection = 'models' }: { initialSection?: 
         )}
 
         {section === 'usage' && (
-          <UsageSection onNotify={notify} />
+          <UsageSection providers={providers} onNotify={notify} />
         )}
 
         {section === 'mcp' && (
@@ -598,11 +605,11 @@ export function AgentSettings({ initialSection = 'models' }: { initialSection?: 
         )}
 
         {section === 'memory' && (
-          <MemorySection onNotify={notify} />
+          <MemorySection editor={editor} onNotify={notify} />
         )}
 
         {section === 'knowledge' && (
-          <KnowledgeSection onNotify={notify} />
+          <KnowledgeSection editor={editor} onNotify={notify} />
         )}
       </div>
     </div>

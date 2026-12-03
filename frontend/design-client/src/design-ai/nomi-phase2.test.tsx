@@ -8,7 +8,9 @@ import type { DesktopBridge } from '../desktop'
 import { AgentSettings } from './AgentSettings'
 import DesignAgentPanel from './DesignAgentPanel'
 import { DesignMcpBridge, DesignToolGate } from './mcp-tool-bridge'
-import { captureCanvasSnapshot, diffCanvasSnapshots } from './design-changes'
+import { captureCanvasSnapshot, diffCanvasSnapshots, revertDesignChange } from './design-changes'
+import { extractDesignSystemFromCanvas } from './design-system-extract'
+import { findModelMeta } from './provider-presets'
 import { compactLlmMessages, type LlmMessage } from './agent-loop'
 
 let root: Root | undefined
@@ -174,12 +176,13 @@ test('Nomi 7-section local-first Settings UI covers routing/privacy, usage, MCP,
   expect(document.body.textContent).toContain('命中 1 处敏感片段')
   expect(document.body.textContent).toContain('{{API_KEY_')
 
-  // 3. Usage tab renders 4 KPI cards & provider bars
+  // 3. Usage tab renders 4 KPI cards, Quota Cards grid & provider bars
   await act(async () => clickNav('usage'))
   await flush()
   expect(document.body.textContent).toContain('50%')
   expect(document.body.textContent).toContain('$0.0142')
   expect(document.body.textContent).toContain('GLM Coding Plan')
+  expect(document.querySelector('[aria-label="套餐与预算额度卡片"]')?.textContent).toContain('Coding Plan')
 
   // 4. MCP tab updates trust level and inspects tools
   await act(async () => clickNav('mcp'))
@@ -410,4 +413,79 @@ test('DesignAgentPanel opens Nomi Settings modal, runs /memory & /changes, queue
   await act(async () => forkBtns[0].click())
   await flush()
   expect(document.querySelector('.nomi-session-bar')?.textContent).toContain('分支 ·')
+
+  // 4. Nomi circular SVG Token Usage Ring renders beside composer Send button and opens breakdown popover
+  const ringBtn = document.querySelector<HTMLButtonElement>('[data-testid="context-usage-ring"] button')!
+  expect(ringBtn).not.toBeNull()
+  await act(async () => ringBtn.click())
+  await flush()
+  expect(document.querySelector('[aria-label="上下文 Token 占用明细"]')?.textContent).toContain('当前上下文')
+})
+
+test('per-layer revert restores modified, added, and deleted layers independently, and canvas token extractor populates brand memory & KB', () => {
+  const doc = blank('Brand Kit')
+  const hero = node('frame', 0, 0, 1440, 900)
+  hero.name = 'Hero'
+  hero.radii = [16, 16, 16, 16]
+  hero.fills = [{ ...hero.fills[0], kind: 'solid', color: '#C45425', opacity: 1, visible: true }]
+  const title = node('text', 40, 40, 400, 48)
+  title.name = 'Headline'
+  title.text = 'Original'
+  title.fontSize = 36
+  const subtitle = node('text', 40, 100, 400, 28)
+  subtitle.name = 'Subtitle'
+  subtitle.text = 'KeepMe'
+  subtitle.fontSize = 16
+  hero.children = [title.id, subtitle.id]
+  doc.nodes[hero.id] = hero
+  doc.nodes[title.id] = title
+  doc.nodes[subtitle.id] = subtitle
+  doc.pages[0].children = [hero.id]
+
+  const editor = new Editor(doc)
+  editors.push(editor)
+
+  // 1. Canvas Design System Extractor produces brand colors, typography & Markdown spec
+  const extracted = extractDesignSystemFromCanvas(editor)
+  expect(extracted.colors.some(c => c.hex === '#C45425')).toBe(true)
+  expect(extracted.memoryItems.length).toBeGreaterThanOrEqual(2)
+  expect(extracted.knowledgeDoc.content).toContain('#C45425')
+  expect(extracted.knowledgeDoc.content).toContain('36px')
+
+  // 2. Model capability heuristic infers vision & reasoning even for custom model names
+  const inferred = findModelMeta(undefined, 'claude-sonnet-4-5-custom')
+  expect(inferred?.vision).toBe(true)
+  expect(inferred?.reasoning).toBe(true)
+
+  // 3. Per-layer revert for modified, added, and deleted layers independently
+  const beforeSnap = captureCanvasSnapshot(editor)
+  const badge = node('rectangle', 40, 150, 80, 32)
+  badge.name = 'NewBadge'
+  editor.change('AI batch', draft => {
+    draft.nodes[title.id].text = 'AI Edited Title'
+    draft.nodes[subtitle.id].text = 'AI Edited Subtitle'
+    draft.nodes[badge.id] = badge
+    draft.nodes[hero.id].children.push(badge.id)
+    draft.nodes[hero.id].children = draft.nodes[hero.id].children.filter(id => id !== subtitle.id)
+    delete draft.nodes[subtitle.id]
+  })
+  const diffs = diffCanvasSnapshots(beforeSnap, captureCanvasSnapshot(editor), 'design_batch_apply')
+  const modTitle = diffs.find(d => d.nodeId === title.id && d.changeType === 'modified')!
+  const addedBadge = diffs.find(d => d.nodeId === badge.id && d.changeType === 'added')!
+  const deletedSub = diffs.find(d => d.nodeId === subtitle.id && d.changeType === 'deleted')!
+
+  // Revert ONLY title -> badge remains added, subtitle remains deleted
+  expect(revertDesignChange(editor, modTitle)).toBe(true)
+  expect(editor.state.doc.nodes[title.id].text).toBe('Original')
+  expect(editor.state.doc.nodes[badge.id]).toBeDefined()
+  expect(editor.state.doc.nodes[subtitle.id]).toBeUndefined()
+
+  // Revert ONLY added badge -> badge removed, title stays restored
+  expect(revertDesignChange(editor, addedBadge)).toBe(true)
+  expect(editor.state.doc.nodes[badge.id]).toBeUndefined()
+
+  // Revert ONLY deleted subtitle -> subtitle restored into Hero children
+  expect(revertDesignChange(editor, deletedSub)).toBe(true)
+  expect(editor.state.doc.nodes[subtitle.id]?.text).toBe('KeepMe')
+  expect(editor.state.doc.nodes[hero.id].children).toContain(subtitle.id)
 })
