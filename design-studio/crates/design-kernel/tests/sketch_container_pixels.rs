@@ -546,3 +546,125 @@ fn mixed_rectangle_styles_apply_to_the_next_corner_and_radii_to_the_current() {
 fn native_mixed_rectangle_corners() {
     native_pixels("mixed-corners", &mixed_corner_layers(), false);
 }
+
+// Saved after editing the sole parent's BR radius from 20 to 26 in the
+// macOS Sketch 2026.4.1 (238420) Inspector. sketchtool alone does not
+// recompute pending Auto values, so the individual expected radii matter.
+#[test]
+fn native_auto_corners_use_composed_rotations_flips_and_the_largest_authored_radius() {
+    use futureox_design_kernel::{font::Fonts, layout, math::Transform};
+    let mut children = Vec::new();
+    let child = |id, x, y, angle, flip| {
+        let mut n = rectangle(id, x, y);
+        n["frame"]["width"] = json!(40);
+        n["frame"]["height"] = json!(40);
+        n["rotation"] = json!(angle);
+        n["isFlippedHorizontal"] = json!(flip);
+        n["style"]["corners"] = json!({"_class":"MSImmutableStyleCorners","style":0,
+             "prefersConcentric":true,"radii":[4]});
+        n
+    };
+    for (i, (angle, flip, y)) in [
+        (0., false, 12),
+        (90., false, 12),
+        (45., false, 12),
+        (22.5, false, 12),
+        (0., true, 12),
+        (0., false, -4),
+        (0., false, 110),
+        (45., false, 1),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        children.push(child(10 + i as u32, 40 + 65 * i as i32, y, angle, flip));
+    }
+    for (i, (angle, group)) in [(0., 0.), (22.5, 22.5), (0., 45.), (45., 0.)]
+        .into_iter()
+        .enumerate()
+    {
+        let mut parent = json!({"_class":"group","name":format!("Group{i}"),"do_objectID":id(65+i as u32),
+            "groupBehavior":if i==3{2}else{0},"clippingBehavior":2,"rotation":group,
+            "frame":{"_class":"rect","x":42+135*i,"y":172,"width":64,"height":64},"style":{"_class":"style","fills":[]},
+            "layers":[child(44+i as u32,12,12,angle,false)]});
+        if i == 3 {
+            parent["style"]["corners"] =
+                json!({"_class":"MSImmutableStyleCorners","style":0,"radii":[24]});
+        }
+        children.push(parent);
+    }
+    let bytes = archive(vec![
+        json!({"_class":"group","name":"Case frame","do_objectID":id(3),
+        "groupBehavior":1,"clippingBehavior":2,"frame":{"_class":"rect","x":0,"y":0,"width":620,"height":240},
+        "style":{"_class":"style","corners":{"_class":"MSImmutableStyleCorners","style":0,"radii":[20]}},
+        "layers":children}),
+    ]);
+    let mut doc = import_sketch_report(&bytes).unwrap().document;
+    doc.nodes.get_mut(&id(3)).unwrap().radii[2] = 26.;
+    layout::resolve(&mut doc, &Fonts::default()).unwrap();
+    for (index, radius) in [
+        (10, 14.),
+        (11, 14.),
+        (12, 22.2842712474619),
+        (13, 20.13125929752753),
+        (14, 14.),
+        (15, 26.),
+        (16, 0.),
+        (17, 26.),
+        (44, 10.),
+        (45, 18.28427124746187),
+        (46, 18.2842712474619),
+        (47, 20.28427124746193),
+    ] {
+        let actual = doc.nodes[&id(index)].radii;
+        assert!(
+            actual.iter().all(|r| (r - radius).abs() < 1e-9),
+            "subject {index}: {actual:?} vs {radius}"
+        );
+    }
+    doc.nodes.get_mut(&id(3)).unwrap().radii[2] = 300.;
+    layout::resolve(&mut doc, &Fonts::default()).unwrap();
+    assert_eq!(doc.nodes[&id(10)].radii, [288.; 4]);
+    // Only the local storage unit changes under uniform scaling.
+    doc.nodes.get_mut(&id(10)).unwrap().transform = Transform([2., 0., 0., 2., 40., 12.]);
+    layout::resolve(&mut doc, &Fonts::default()).unwrap();
+    assert_eq!(doc.nodes[&id(10)].radii, [144.; 4]);
+    doc.nodes.get_mut(&id(10)).unwrap().transform = Transform([1., 0., 0.5, 1., 40., 12.]);
+    layout::resolve(&mut doc, &Fonts::default()).unwrap();
+    assert_eq!(
+        doc.nodes[&id(10)].radii,
+        [144.; 4],
+        "shear preserves the authored value"
+    );
+}
+
+#[test]
+fn native_max_radius_is_reversible_and_propagates_without_overflow() {
+    use futureox_design_kernel::interop::read_zip_public;
+    let mut doc = import_sketch_report(&auto_corners()).unwrap().document;
+    doc.nodes.get_mut(&id(10)).unwrap().radii = [20., 20., 1e7, 20.];
+    let bytes = export_sketch(&doc).unwrap();
+    let json = read_zip_public(&bytes).unwrap();
+    let page: Value = serde_json::from_slice(&json[&format!("pages/{}.json", id(2))]).unwrap();
+    let frame = &page["layers"][0];
+    assert_eq!(
+        frame["style"]["corners"]["radii"][2].as_f64(),
+        Some(f64::from(f32::MAX))
+    );
+    assert_eq!(
+        frame["layers"][0]["points"][0]["cornerRadius"].as_f64(),
+        Some(f64::from(f32::MAX))
+    );
+    let back = import_sketch_report(&bytes).unwrap().document;
+    assert_eq!(back.nodes[&id(10)].radii, [20., 20., 1e7, 20.]);
+    assert_eq!(back.nodes[&id(20)].radii, [1e7; 4]);
+    // Sketch's writer rounds the sentinel to 16 significant digits.
+    let mut rounded = rectangle(10, 0, 0);
+    rounded["points"][0]["cornerRadius"] = json!(3.402823466385289e38);
+    let native = archive(vec![rounded]);
+    assert_eq!(projected(&native).nodes[&id(10)].radii[0], 1e7);
+    assert_eq!(
+        import_sketch_report(&native).unwrap().document.nodes[&id(10)].radii[0],
+        1e7
+    );
+}

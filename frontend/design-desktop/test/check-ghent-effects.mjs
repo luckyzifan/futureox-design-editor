@@ -58,8 +58,15 @@ function fixture() {
   mixed.name = 'Mixed'
   mixed.exportOptions = options('png')
   mixed.points.forEach((point, i) => { point.cornerStyle = i; point.cornerRadius = 16 })
+  const child = rectangle(13, box(12, 12, 40, 40))
+  child.rotation = 45
+  child.style.corners = { _class:'MSImmutableStyleCorners', style: 0, radii: [16.2842712474619], prefersConcentric: true }
+  for (const point of child.points) point.cornerRadius = 16.2842712474619
+  const parent = frame(12, 'Angles', 510, [child])
+  parent.style.corners = { _class:'MSImmutableStyleCorners', style: 0, radii: [20] }
+  parent.exportOptions = options('png')
   const layers = [
-    vector, gradient, mixed,
+    vector, gradient, mixed, parent,
     frame(3, 'Trim', 0, [rectangle(4, box(7, 11, 48, 36))]),
     frame(5, 'Empty', 72, []),
     { ...frame(7, 'Fade', 200, [layer]), exportOptions: options('png') },
@@ -263,6 +270,16 @@ async function checkElectron(file, scratch) {
   await page.keyboard.press('ControlOrMeta+z')
   await expect(cornerStyle).toHaveValue('mixed')
   await corners([0, 255, 0, 255])
+  await row(12).click()
+  const radius = page.getByRole('spinbutton', { name: '圆角', exact: true })
+  await radius.fill('26')
+  await radius.press('Enter')
+  if (await row(12).getAttribute('aria-expanded') === 'false')
+    await row(12).getByRole('button', { name: /展开.*Angles/ }).click()
+  await row(13).click()
+  await expect(cornerStyle).toHaveValue('auto')
+  await expect(radius).toHaveAttribute('placeholder', '22.28')
+  outputs.push({ name: 'Rotated Auto', resolved: await radius.getAttribute('placeholder') })
   assert.deepEqual(errors, [])
   return { manifest: digest(manifest), outputs }
 }

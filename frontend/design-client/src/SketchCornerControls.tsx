@@ -27,13 +27,20 @@ export function SketchCornerControls({ node, update, unitDescription, unitScale 
   const en = locale === 'en'
   const [showCorners, setShowCorners] = useState<boolean>()
   const [settings, setSettings] = useState(false)
-  const focused = useRef<number | undefined>(undefined)
+  const [focused, setFocused] = useState<number>()
+  const focusedNow = useRef<number | undefined>(undefined)
+  const focus = (index?: number) => {
+    // Max may be activated before React has published the focus event.
+    focusedNow.current = index
+    setFocused(index)
+  }
   const uniform = radiiAreUniform(node.radii)
   const separate = !node.autoCorners && (showCorners ?? !uniform)
   const style = node.autoCorners ? 'auto' : node.cornerStyles ? 'mixed' : node.cornerStyle ?? (node.smoothing > 0 || settings ? 'smooth' : 'rounded')
   const maxLabel = en ? 'Toggle maximum corner radius' : '切换最大圆角'
   const settingsLabel = en ? 'Corner settings' : '圆角设置'
-  const max = node.radii.every(value => value === MAX_SKETCH_RADIUS)
+  const max = separate && focused !== undefined ? node.radii[focused] === MAX_SKETCH_RADIUS
+    : node.radii.every(value => value === MAX_SKETCH_RADIUS)
   const format = (value: number) => value === MAX_SKETCH_RADIUS * unitScale
     ? (en ? 'Max' : '最大') : String(+value.toFixed(2))
   return (
@@ -50,7 +57,7 @@ export function SketchCornerControls({ node, update, unitDescription, unitScale 
         <button type="button" title={maxLabel} aria-label={maxLabel} aria-pressed={max}
           onPointerDown={event => event.preventDefault()}
           onClick={() => {
-            const index = separate ? focused.current : undefined
+            const index = separate ? focusedNow.current : undefined
             update(target => toggleSketchMaxRadius(target, index), '最大圆角')
           }}><SquareRoundCorner size={15} /></button>
         <button type="button" disabled={node.autoCorners} title={tr('独立圆角')} aria-label={tr('独立圆角')} aria-pressed={separate}
@@ -90,11 +97,11 @@ export function SketchCornerControls({ node, update, unitDescription, unitScale 
           onChange={v => update(target => { target.radii = uniformRadii(v / unitScale) }, '圆角')} />}
       </div>
       {separate && <div className="sketch-corner-values">
-        {node.radii.map((radius, i) => (
-          <div key={i} onFocusCapture={() => { focused.current = i }} onBlurCapture={() => { focused.current = undefined }}>
+        {[0, 1, 3, 2].map(i => (
+          <div key={i} onFocusCapture={() => focus(i)} onBlurCapture={() => focus()}>
             <UnitNumberField label={tr(labels[i])} caption={['⌜', '⌝', '⌟', '⌞'][i]} historyLabel={labels[i]}
               unit="length" unitScale={unitScale} min={0} max={MAX_SKETCH_RADIUS} diagnosticFamily={2}
-              formatValue={format} unitDescription={unitDescription} value={radius}
+              formatValue={format} unitDescription={unitDescription} value={node.radii[i]}
               onChange={v => update(target => { target.radii[i] = v }, labels[i])} />
           </div>
         ))}

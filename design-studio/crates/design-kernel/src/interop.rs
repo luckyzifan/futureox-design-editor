@@ -724,10 +724,10 @@ fn sketch_corner_code(node: &Node, point: bool) -> u8 {
 pub(crate) fn sketch_rectangle_style(node: &mut Node, layer: &Value, style: &Value, notes: &mut Vec<String>) {
     node.smoothing = sketch_smooth_corner_value(layer, style);
     node.auto_corners = sketch_bool(style.pointer("/corners/prefersConcentric")) == Some(true);
-    if node.auto_corners {
-        notes.push("concentric-corners-reflow-supported-for-translated-inside-frame-geometry".into());
-    }
     if let Some(points) = layer["points"].as_array().filter(|p| p.len() == 4) {
+        if points.iter().any(|p| p["cornerStyle"].as_i64().is_some_and(|v| !(0..=4).contains(&v))) {
+            notes.push("unknown-rectangle-point-corner-style".into());
+        }
         // Native point styles address the corner reached by the outgoing
         // segment. Radii, in contrast, address the current point.
         let styles = std::array::from_fn(|i| cut_corner_style(
@@ -746,6 +746,27 @@ pub(crate) fn sketch_rectangle_style(node: &mut Node, layer: &Value, style: &Val
     }
 }
 
+/// Sketch archives Max as FLT_MAX (sometimes rounded at JSON's last
+/// decimal place). The editor uses the upper end of its finite radius range.
+/// Normalize only that sentinel. Normal numeric admission stays unchanged.
+pub(crate) const MAX_SKETCH_RADIUS: f64 = 1e7;
+pub(crate) fn sketch_radius(radius: f64) -> f64 {
+    if (radius / f64::from(f32::MAX) - 1.).abs() <= 1e-15 {
+        MAX_SKETCH_RADIUS
+    } else {
+        radius
+    }
+}
+
+fn export_sketch_radius(radius: f64) -> f64 {
+    if radius == MAX_SKETCH_RADIUS { f64::from(f32::MAX) } else { radius }
+}
+
+fn sketch_corner_list(radii: [f64; 4]) -> Vec<f64> {
+    let values = radii.map(export_sketch_radius);
+    if values == [values[0]; 4] { vec![values[0]] } else { values.to_vec() }
+}
+
 /// Frame and Graphic have no curve points. Sketch repeats the compact radius
 /// list clockwise starting at the top left (including two- and three-entry
 /// lists). Rectangles still use their individual point radii.
@@ -756,7 +777,7 @@ fn sketch_container_radii(corners: &Value) -> Option<[f64; 4]> {
     }
     let mut radii = [0.; 4];
     for (i, radius) in radii.iter_mut().enumerate() {
-        *radius = source[i % source.len()].as_f64().filter(|r| (0. ..=1e7).contains(r))?;
+        *radius = source[i % source.len()].as_f64().map(sketch_radius).filter(|r| (0. ..=MAX_SKETCH_RADIUS).contains(r))?;
     }
     Some(radii)
 }
@@ -780,9 +801,6 @@ fn sketch_corner_receipt(corners: &Value) -> Value {
 pub(crate) fn sketch_container_corners(node: &mut Node, style: &Value, notes: &mut Vec<String>) -> Option<Value> {
     let corners = style.get("corners")?;
     node.auto_corners = sketch_bool(corners.get("prefersConcentric")) == Some(true);
-    if node.auto_corners {
-        notes.push("concentric-corners-reflow-supported-for-translated-inside-frame-geometry".into());
-    }
     let Some(radii) = sketch_container_radii(corners) else {
         if corners.get("radii").is_some_and(|v| v.as_array().is_none_or(|a| !a.is_empty())) {
             notes.push("invalid-container-corner-radii".into());
@@ -2665,7 +2683,7 @@ impl<'a> Importer<'a> {
             "rectangle" => {
                 // Shared rectangle corners use radii; cornerRadius belongs to
                 // polygon/star fillets and is invalid on a rectangle.
-                node.radii = [f64_at(layer, "fixedRadius"); 4];
+                node.radii = [sketch_radius(f64_at(layer, "fixedRadius")); 4];
                 if let Some(points) = layer
                     .get("points")
                     .and_then(Value::as_array)
@@ -2673,7 +2691,7 @@ impl<'a> Importer<'a> {
                 {
                     for (radius, point) in node.radii.iter_mut().zip(points) {
                         if point.get("cornerRadius").is_some() {
-                            *radius = f64_at(point, "cornerRadius");
+                            *radius = sketch_radius(f64_at(point, "cornerRadius"));
                         }
                     }
                 }
@@ -9212,7 +9230,7 @@ fn export_prepared_layer(
             if let Some(corners) = original {
                 style.insert("corners".into(), sketch_corner_receipt(&corners));
             } else if n.auto_corners || n.radii != [0.; 4] || n.smoothing > 0. || n.corner_style.is_some() {
-                let radii = if n.radii == [n.radii[0]; 4] { vec![n.radii[0]] } else { n.radii.to_vec() };
+                let radii = sketch_corner_list(n.radii);
                 style.insert("corners".into(), json!({
                     "_class":"MSImmutableStyleCorners", "radii":radii,
                     "style":sketch_corner_code(n, false), "smoothing":n.smoothing,
@@ -9227,17 +9245,13 @@ fn export_prepared_layer(
             && n.strokes.iter().any(|s| crate::individual_stroke::weights_for(n, s).is_some());
         if rounded_border
             || (matches!(class, "rectangle" | "shapePath") && n.smoothing > 0.)
-            || (class == "rectangle" && (n.auto_corners || n.corner_style.is_some() || n.corner_styles.is_some()))
+            || (class == "rectangle" && (n.auto_corners || n.corner_style.is_some() || n.corner_styles.is_some() || n.radii.contains(&MAX_SKETCH_RADIUS)))
         {
             if n.smoothing > 0. && (n.smoothing - 0.6).abs() >= 1e-6 {
                 note_lossy(&mut lossy, "corner-smoothing-quantized-to-sketch-smooth");
             }
             let corner_radii: Vec<f64> = if class == "rectangle" {
-                if n.radii.iter().all(|r| *r == n.radii[0]) {
-                    vec![n.radii[0]]
-                } else {
-                    n.radii.to_vec()
-                }
+                sketch_corner_list(n.radii)
             } else {
                 n.bindings
                     .get("sketchPointCornerRadii")
@@ -9283,12 +9297,12 @@ fn export_prepared_layer(
                 layer.insert(
                     "fixedRadius".into(),
                     json!(if n.radii.iter().all(|r| *r == n.radii[0]) {
-                        n.radii[0]
+                        export_sketch_radius(n.radii[0])
                     } else {
                         0.
                     }),
                 );
-                let points = ["{0, 0}", "{1, 0}", "{1, 1}", "{0, 1}"].into_iter().zip(n.radii).enumerate().map(|(i,(point, radius))| {
+                let points = ["{0, 0}", "{1, 0}", "{1, 1}", "{0, 1}"].into_iter().zip(n.radii.map(export_sketch_radius)).enumerate().map(|(i,(point, radius))| {
                     let mut entry = json!({"_class":"curvePoint","point":point,"cornerRadius":radius,"curveMode":1,"hasCurveFrom":false,"hasCurveTo":false});
                     if let Some(styles) = &n.corner_styles {
                         use crate::scene::CornerStyle::*;

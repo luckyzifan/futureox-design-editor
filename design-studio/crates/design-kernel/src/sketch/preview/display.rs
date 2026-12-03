@@ -300,9 +300,17 @@ impl Projection<'_> {
             // A native rectangle remains rectangular even when Sketch also
             // writes the four canonical points. Vectorizing it here would
             // disable individual border geometry in the detached display.
-            n.radii = [number(v, "fixedRadius", 0.)?; 4];
+            let read_radius = |obj: &Value, key: &str, default: f64| {
+                match obj.get(key) {
+                    None => Ok(default),
+                    Some(v) => v.as_f64().map(crate::interop::sketch_radius)
+                        .filter(|r| (0. ..=crate::interop::MAX_SKETCH_RADIUS).contains(r))
+                        .ok_or_else(|| Error::Invalid("Sketch radius".into())),
+                }
+            };
+            n.radii = [read_radius(v, "fixedRadius", 0.)?; 4];
             for (radius, p) in n.radii.iter_mut().zip(raw) {
-                *radius = number(p, "cornerRadius", *radius)?;
+                *radius = read_radius(p, "cornerRadius", *radius)?;
             }
             let mut notes = Vec::new();
             crate::interop::sketch_rectangle_style(n, v, &v["style"], &mut notes);
