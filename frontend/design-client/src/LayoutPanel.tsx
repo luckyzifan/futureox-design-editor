@@ -619,9 +619,8 @@ export function LayoutPanel({
         </>
       )}
       {!(uiMode === 'figma' && embedded) && parent && !parent.graphic && (parent.kind === 'frame' || parent.kind === 'section') && (!flow || sizing.absolute) && (
-        <>
-          <details className="layout-options" open={!sketchMode || !embedded || undefined}>
-          <summary>{tr("父画板尺寸约束")}</summary>
+        (() => {
+          const controls = <>
           {(['horizontal', 'vertical'] as const).map((axis, i) => (
             <label className="labeled-select" key={axis}>
               {i ? tr("垂直约束") : tr("水平约束")}
@@ -638,8 +637,11 @@ export function LayoutPanel({
               </select>
             </label>
           ))}
-          </details>
-        </>
+          </>
+          return sketchMode && embedded
+            ? <details className="layout-options"><summary>{tr("父画板尺寸约束")}</summary>{controls}</details>
+            : <><h4>{tr("父画板尺寸约束")}</h4>{controls}</>
+        })()
       )}
       {n.kind === 'frame' && !(uiMode === 'figma' && embedded) &&
         <LayoutGuidePanel editor={editor} frame={n} ids={ids} />}

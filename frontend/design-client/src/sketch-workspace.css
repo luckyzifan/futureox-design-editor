@@ -279,19 +279,21 @@
   .sketch-document-field { min-height: 32px; gap: 4px; }
   .sketch-canvas-switch { display: flex; align-items: center; gap: 5px; font-size: 11px; }
   .sketch-canvas-switch input {
-    appearance: none; width: 19px; height: 12px; margin: 0; border: 0;
+    appearance: none; position: relative; width: 19px; height: 12px; padding: 0; margin: 0; flex: none; border: 0;
     border-radius: 8px; background: #abaeb8; cursor: pointer;
   }
   .sketch-canvas-switch input:checked { background: var(--workspace-accent); }
   .sketch-canvas-switch input::before {
-    content: ""; display: block; width: 8px; height: 8px; margin: 2px;
+    content: ""; position: absolute; width: 8px; height: 8px; top: 2px; left: 2px;
     border-radius: 50%; background: white;
   }
   .sketch-canvas-switch input:checked::before { transform: translateX(7px); }
-  .sketch-document-field .color-input { display: flex; align-items: center; gap: 2px; flex: none; }
-  input[type=color] { width: 21px; height: 21px; border: 0; overflow: hidden; border-radius: 50%; }
+  .sketch-document-field .color-input { display: flex; align-items: center; gap: 4px; flex: none; }
+  .sketch-document-field .color-input > button { width: 17px; }
+  .sketch-canvas-switch input:focus-visible { outline: 2px solid var(--workspace-accent); }
+  .color-input input[type=color] { flex: 0 0 21px; width: 21px; height: 21px; padding: 0; border: 1px solid #d7d7d7; overflow: hidden; border-radius: 50%; }
   input[type=color]::-webkit-color-swatch-wrapper { padding: 0; }
-  .color-input input.color-readout { width: 65px; min-width: 0; height: 25px; padding: 0 4px; border: 0; background: var(--workspace-field); border-radius: 8px; font-size: 11px; }
+  .color-input input.color-readout { flex: 0 0 65px; width: 65px; min-width: 0; height: 25px; padding: 0 4px; border: 0; background: var(--workspace-field); border-radius: 8px; font-size: 11px; }
 }
 
 .editor-shell[data-ui-mode="sketch"] .sketch-color-options { display: flex; align-items: center; margin-inline-start: auto; gap: 5px; }

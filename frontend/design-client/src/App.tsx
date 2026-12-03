@@ -320,7 +320,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const setUiMinimized = useCallback((value: boolean | ((current: boolean) => boolean)) => {
     setMinimized(old => ({ ...old, [uiMode]: typeof value === 'function' ? value(old[uiMode]) : value }))
   }, [uiMode])
-  const [uiHidden, setUiHidden] = useState(false)
+  const [figmaHidden, setUiHidden] = useState(false)
+  const uiHidden = uiMode === 'figma' && figmaHidden
   useLayoutEffect(() => {
     if (!uiHidden) return
     const active = document.activeElement
@@ -679,7 +680,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     setBlurEdit({ session: editor.sessionGeneration, document: state.doc.id, page: state.page,
       node: node.id, index, effect: effect.id, count: node.effects.length })
   }, [editor, exitBlurEdit])
-  useEffect(() => { if (s.renamingLayer) { setShowToolPanel(false); setShowLayers(true); setUiMinimized(false); setUiHidden(false); setWorkspaceSection('layers') } }, [s.renamingLayer])
+  useEffect(() => { if (s.renamingLayer) { setShowToolPanel(false); setShowLayers(true); setUiMinimized(false); if (uiMode === 'figma') setUiHidden(false); setWorkspaceSection('layers') } }, [s.renamingLayer])
   useEffect(() => {
     if (uiMode !== 'figma') return
     if (['select', 'hand', 'scale', 'zoom'].includes(s.tool)) setLastMoveTool(s.tool)
@@ -721,7 +722,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     setShowDrawing(false); setShowUtility(false)
     closeCommandSearch()
     closeShortcutReference(false)
-    setUiHidden(false)
   }, [uiMode])
   useEffect(() => { if (showHome) closeShortcutReference(false) }, [showHome])
   useEffect(() => () => closeShortcutReference(false), [])
@@ -1255,7 +1255,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         if (switchSketchProperties(event.code === 'Digit2' ? 'prototype' : 'design') !== false) {
           setShowInspector(true)
           setUiMinimized(false)
-          setUiHidden(false)
           event.preventDefault()
           event.stopPropagation()
         }
