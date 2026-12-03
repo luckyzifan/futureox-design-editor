@@ -1038,3 +1038,74 @@ fn quartz_perceptual_and_vibrant_pdf_matches_native_multi_stop_gradient_pixels()
         assert!(worst.iter().all(|d|*d<=8));
     }
 }
+
+fn rotated_mask_archive() -> Vec<u8> {
+    let files = interop::read_zip_public(&shape_mask_fade()).unwrap();
+    let page: Value = serde_json::from_slice(&files[&format!("pages/{}.json", id(2))]).unwrap();
+    let mut frame = page["layers"][0].clone();
+    let mask = &mut frame["layers"][0];
+    mask["rotation"] = json!(21);
+    for corner in mask["points"].as_array_mut().unwrap() {
+        corner["cornerRadius"] = json!(6);
+    }
+    // Match the Nested Electron panel: the single sibling contains a
+    // radial alpha mask, with an independent horizontal break above it.
+    let mut alpha = frame["layers"][0].clone();
+    alpha["do_objectID"] = json!(id(30));
+    alpha["rotation"] = json!(0);
+    alpha["clippingMaskMode"] = json!(1);
+    alpha["frame"] = json!({"_class":"rect","x":0,"y":0,"width":64,"height":48});
+    alpha["style"]["fills"][0]["color"]["alpha"] = json!(0.75);
+    for point in alpha["points"].as_array_mut().unwrap() {
+        point["cornerRadius"] = json!(0);
+    }
+    let fade = &mut alpha["style"]["contextSettings"]["gradient"];
+    fade["gradientType"] = json!(1);
+    fade["elipseLength"] = json!(0.7);
+    fade["from"] = json!("{0.5, 0.5}");
+    let mut ink = frame["layers"][1].clone();
+    ink["style"]["contextSettings"]["opacity"] = json!(0.5);
+    let mut inner = frame.clone();
+    inner["do_objectID"] = json!(id(31));
+    inner["layers"] = json!([alpha, ink]);
+    frame["layers"][1] = inner;
+    archive(vec![frame])
+}
+
+#[test]
+fn rotated_fade_masks_do_not_square_edge_coverage() {
+    let doc = interop::import_sketch_report(&rotated_mask_archive()).unwrap().document;
+    let pixels = render(&doc, 1);
+    // At x=11.5, y=45.5 this pixel is 0.02 pt inside the left edge.
+    // The opacity gradient starts at 100%, so coverage is about one
+    // half, even though both the shape and ramp have a 48-point box.
+    assert!(pixels.get_pixel(11,45)[3].abs_diff(134) <= 6);
+}
+
+#[test]
+#[ignore = "Requires SKETCHTOOL 2026.4.1 and scripts/run-test.mjs"]
+fn rotated_mask_edge_coverage_matches_sketch_at_multiple_scales() {
+    let raw = rotated_mask_archive();
+    let doc = interop::import_sketch_report(&raw).unwrap().document;
+    let inverse = doc.nodes[&id(10)].transform.inverse().unwrap();
+    for scale in [1,2,4] {
+        let sketch = native("rotated-mask",&raw,scale);
+        let cpu = render(&doc,scale);
+        assert_eq!(cpu.dimensions(), sketch.dimensions());
+        let mut maximum = [0u8;2];
+        for (x,y,p) in sketch.enumerate_pixels() {
+            let local = inverse.point(futureox_design_kernel::math::Point::new(
+                (f64::from(x)+0.5)/f64::from(scale),(f64::from(y)+0.5)/f64::from(scale)));
+            let curve = (local.x-24.).abs() > 17.5 && (local.y-24.).abs() > 17.5;
+            let max = &mut maximum[usize::from(curve)];
+            let q = cpu.get_pixel(x,y);
+            *max = (*max).max(p[3].abs_diff(q[3]));
+            for k in 0..3 {
+                let premul = |s:&image::Rgba<u8>| ((u32::from(s[k])*u32::from(s[3])+127)/255) as u8;
+                *max = (*max).max(premul(p).abs_diff(premul(q)));
+            }
+        }
+        eprintln!("Rotated mask {scale}x maximum flat/curve {maximum:?}");
+        assert!(maximum[0] <= 11 && maximum[1] <= 38);
+    }
+}

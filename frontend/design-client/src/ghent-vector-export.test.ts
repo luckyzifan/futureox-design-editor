@@ -304,3 +304,30 @@ test('encoded Sketch P3 exports straight SVG colors and opacity without quantizi
   blend.nodes[ink.id].blend='multiply'
   expect(svgExportIssues(blend,page.id)).toContain('Display P3 混合效果')
 })
+
+test('rotated uniform Sketch rounded masks preserve the native SVG rect and its clip', () => {
+  const {doc,page,ink,frame,target} = fixture()
+  doc.schemaVersion = 38
+  const mask = node('rectangle',8,8,48,48)
+  mask.maskType = 'shape'
+  mask.mask = true
+  mask.maskChain = 'start'
+  mask.radii = [6,6,6,6]
+  mask.sketchFade = {enabled:true,radial:false,from:[0,.5],to:[1,.5],ellipse:0,
+    stops:[{position:0,alpha:1},{position:1,alpha:0}]}
+  const angle = -21*Math.PI/180, c = Math.cos(angle), s = Math.sin(angle)
+  mask.transform = [c,s,-s,c,32-24*c+24*s,32-24*s-24*c]
+  doc.nodes[mask.id] = mask
+  frame.children = [mask.id,ink.id]
+  const output = () => svgSource(structuredClone(doc),page.id,target).source
+  const svg = output()
+  expect(svg.match(/rx="6" ry="6"/g)).toHaveLength(2)
+  expect(svg).not.toContain('<image')
+  mask.radii[2] = 5
+  expect(output()).not.toContain('rx="6"')
+  mask.radii[2] = 6
+  delete mask.sketchFade
+  mask.maskType = 'outline'
+  delete mask.maskChain
+  expect(output()).not.toContain('rx="6"')
+})

@@ -33,6 +33,8 @@ const fade = radial => ({
 })
 const ramps = process.argv.includes('--ramps')
 const blends = process.argv.includes('--blends')
+const rotated = process.argv.includes('--rotated')
+assert.ok(!rotated || (!ramps && !blends), '--rotated uses the original Nested fixture')
 assert.ok(!ramps || !blends, 'Choose one fixture')
 const extraSets = ['--contrast', '--channels'].filter(option => process.argv.includes(option))
 assert.ok(!extraSets.length || (blends && extraSets.length === 1), 'Use --blends with just one extra set')
@@ -221,6 +223,7 @@ async function checkHost(file, scratch) {
     '-o',reader],{timeout:90000})
   const outputs = []
   for (const [i,name] of names.entries()) {
+    if (rotated && name !== 'Nested') continue
     await row(i*10+10).click()
     const control = await pixels(path.join(scratch.root,'native',name+'.png'))
     await expect(format).toHaveValue('svg')
@@ -243,6 +246,10 @@ async function checkHost(file, scratch) {
       if (!ramps || i >= 2) assert.ok(source.includes('<mask'))
       assert.equal(source.includes('stop-opacity'),name !== 'Hidden')
       comparisons.push(['svg',svg])
+      if (rotated) {
+        await format.selectOption('png')
+        comparisons.push(['png', await download(name+'.png')])
+      }
     }
     await expect(format.locator('option[value=pdf-vector]')).toBeEnabled()
     await format.selectOption('pdf-vector')
@@ -259,21 +266,38 @@ async function checkHost(file, scratch) {
       // instead of introducing the machine's current display ICC transform.
       const observed = kind === 'pdf' ? Array.from(execFileSync(reader,[actual,colorSpace],{timeout:30000})) : await pixels(actual)
       assert.equal(observed.length,64*64*4)
-      let max = 0, interior = 0, sum = 0
+      let max = 0, interior = 0, sum = 0, flat = 0, overTen = 0
+      const angle = 21*Math.PI/180, c21 = Math.cos(angle), s21 = Math.sin(angle)
       for (let y=0; y<64; y++) for (let x=0; x<64; x++) {
         const start = 4*(64*y+x)
         const premul = (p,i) => i === 3 ? p[start+3] : Math.round(p[start+i]*p[start+3]/255)
+        let worst = 0
         for (let c=0; c<4; c++) {
           const diff = Math.abs((kind==='pdf'?observed[start+c]:premul(observed,c))-premul(control,c))
           sum += diff
           max = Math.max(max,diff)
+          worst = Math.max(worst,diff)
           // Rotated rounded edges have renderer-specific coverage. Measure
           // them over the full image and check interior/chain-break pixels.
           if (name !== 'Nested' || (x>=18 && x<=45 && y>=18 && y<=45) || y===40 || y===41)
             interior = Math.max(interior,diff)
         }
+        if (name === 'Nested') {
+          if (worst > 10) overTen++
+          const u = (x-31.5)*c21 - (y-31.5)*s21
+          const v = (x-31.5)*s21 + (y-31.5)*c21
+          if (Math.abs(u) <= 17.5 || Math.abs(v) <= 17.5) flat = Math.max(flat,worst)
+        }
       }
       const result = {name,kind,interior,max,mean:sum/control.length, green:observed.slice(40*64*4,40*64*4+4)}
+      if (name === 'Nested') {
+        Object.assign(result, {flat,overTen})
+        // In addition to the interior and full-image mean, bound the
+        // worst edge pixel and the number of significant deviations.
+        const [edgeLimit,flatLimit,countLimit] = kind === 'svg' ? [46,13,18]
+          : kind === 'pdf' ? [31,9,15] : p3 ? [46,24,45] : [36,10,16]
+        assert.ok(max <= edgeLimit && flat <= flatLimit && overTen <= countLimit, JSON.stringify(result))
+      }
       if (kind === 'svg' && ramps && i < 2) {
         // Both SVGs use the same stop and endpoint geometry. Compare
         // them in one rasterizer separately from the native Quartz PNG.

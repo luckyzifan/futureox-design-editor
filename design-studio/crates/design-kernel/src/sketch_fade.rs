@@ -133,7 +133,12 @@ impl Fade {
         let mut paint = self.paint(content);
         mask.width = content.width;
         mask.height = content.height;
-        if content.effects.iter().any(|e| e.visible)
+        // A second rectangle on the same slanted edge would multiply
+        // the shape's fractional coverage by itself. Extend the opacity
+        // surface to the conservative render bounds and keep its original
+        // endpoints. The shape and sibling silhouette still own clipping.
+        if content.transform.0[1] != 0. || content.transform.0[2] != 0.
+            || content.effects.iter().any(|e| e.visible)
             || content
                 .strokes
                 .iter()
