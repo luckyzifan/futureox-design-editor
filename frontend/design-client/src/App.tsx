@@ -92,6 +92,7 @@ import { sketchPreviewStart } from './sketch-prototype-actions'
 import { SketchInteractionPanel } from './SketchInteractionPanel'
 import { WorkspaceRail, DesignToolbar, ToolPopover, type WorkspaceSection } from './EditorChrome'
 import { WorkspaceTools, type WorkspaceToolGroup } from './WorkspaceTools'
+import { SketchDesktopPreview } from './SketchDesktopPreview'
 import { PrototypePlayer } from './PrototypePlayer'
 import { WorkspaceLibrary } from './WorkspaceLibrary'
 import { CloudWorkspacePanel } from './CloudWorkspacePanel'
@@ -285,9 +286,13 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   useEffect(() => subscribePrototypeTab(() => setPropertiesTabState(getPrototypeTab())), [])
   const [sketchPropertiesTab, setSketchPropertiesTab] = useState<'design' | 'prototype'>('design')
   const [showPrototype, setShowPrototype] = useState<{ kind: 'inline' | 'present'; startNode?: string } | false>(false)
-  const [showSketchPreview, setShowSketchPreview] = useState(false)
+  const [sketchPreview, setSketchPreview] = useState<{ session: number; request: number }>()
+  const requestSketchPreview = () => {
+    if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
+    const session = editor.sessionGeneration
+    setSketchPreview(current => ({ session, request: (current?.request ?? 0) + 1 }))
+  }
   useEffect(() => { if (uiMode !== 'figma') setShowPrototype(false) }, [uiMode])
-  useEffect(() => { if (uiMode !== 'sketch') setShowSketchPreview(false) }, [uiMode])
   const [showCommands, setShowCommands] = useState(false)
   const [showShapeBuilder, setShowShapeBuilder] = useState(false)
   const [showMove, setShowMove] = useState(false)
@@ -637,6 +642,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const activeProperties = uiMode === 'figma' ? propertiesTab : sketchHotspotArmed || s.sketchWire ? 'prototype' : sketchPropertiesTab
   const sketchStart = useMemo(() => uiMode === 'sketch' ? sketchPreviewStart(s.doc, s.page, s.selection[0]) : undefined,
     [uiMode, s.doc, s.page, s.selection[0]])
+  useEffect(() => {
+    if (uiMode !== 'sketch' || showHome || sketchPreview?.session !== editor.sessionGeneration) setSketchPreview(undefined)
+  }, [uiMode, showHome, editor.sessionGeneration, sketchPreview?.session])
   const sketchDocumentInspector = uiMode === 'sketch' && !source && !s.selection.length &&
     (s.tool === 'select' || s.tool === 'hand')
   useEffect(() => {
@@ -1266,7 +1274,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           event.preventDefault()
           event.stopPropagation()
           if (sketchPreviewStart(editor.state.doc, editor.state.page, editor.state.selection[0]) &&
-              commitPendingEdits(editor)) setShowSketchPreview(true)
+              commitPendingEdits(editor)) requestSketchPreview()
           return
         }
         if (event.key === 'Escape' && !event.metaKey && !event.ctrlKey && activeProperties === 'prototype') {
@@ -1395,7 +1403,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       if (name === 'preview-prototype') {
         setMenu(false)
         if (uiMode === 'sketch') {
-          if (sketchPreviewStart(editor.state.doc, editor.state.page, editor.state.selection[0])) setShowSketchPreview(true)
+          if (sketchPreviewStart(editor.state.doc, editor.state.page, editor.state.selection[0])) requestSketchPreview()
           return
         }
         if (prototypePlaybackReady(editor.state.doc, editor.state.page)) setShowPrototype({ kind: 'present' })
@@ -2060,7 +2068,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             <button type="button" className="sketch-preview-tool" aria-label={locale === 'en' ? 'Preview' : '预览'}
               title={locale === 'en' ? 'Preview prototype' : '预览交互原型'}
               disabled={toolbarDisabled || !sketchStart}
-              onClick={() => setShowSketchPreview(true)}><Play size={18} /></button>
+              onClick={() => requestSketchPreview()}><Play size={18} /></button>
             <button type="button" id="sketch-show-prototype" aria-label={panelText.prototype}
               aria-pressed={activeProperties === 'prototype'} disabled={toolbarDisabled}
               title={activeProperties === 'prototype' ? panelText.design + ' · ⇧⌘1' : panelText.prototype + ' · ⇧⌘2'}
@@ -2332,9 +2340,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       {uiMode === 'figma' && showPrototype && <PrototypePlayer key={`${showPrototype.kind}:${showPrototype.startNode || ''}:${s.doc.id}:${s.page}`} inline={showPrototype.kind === 'inline'} document={s.doc} pageId={s.page}
         startNode={showPrototype.startNode ?? prototypeFlowsOnPage(s.doc, s.page).find(flow => flow.startNode === s.selection[0])?.startNode}
         onClose={() => setShowPrototype(false)} />}
-      {uiMode === 'sketch' && showSketchPreview && sketchStart && <PrototypePlayer sketch
-        key={editor.sessionGeneration} document={s.doc} pageId={s.page} startNode={sketchStart}
-        onClose={() => setShowSketchPreview(false)} />}
+      {uiMode === 'sketch' && !showHome && sketchPreview?.session === editor.sessionGeneration && sketchStart &&
+        (desktop?.prototypePreview
+          ? <SketchDesktopPreview key={editor.sessionGeneration} editor={editor} host={desktop.prototypePreview}
+              locale={locale} start={sketchStart} sequence={sketchPreview.request} close={() => setSketchPreview(undefined)} />
+          : <PrototypePlayer sketch key={editor.sessionGeneration} document={s.doc} pageId={s.page} startNode={sketchStart}
+              onClose={() => setSketchPreview(undefined)} />)}
       {showWorkspaceLibrary && desktopSession && <WorkspaceLibrary session={desktopSession} onClose={() => setShowWorkspaceLibrary(false)} />}
       {showCloudWorkspace && cloudWorkspace && desktopSession && <CloudWorkspacePanel workspace={cloudWorkspace} status={cloudStatusInWorkspace} documentId={s.doc.id}
         canSync={ready && !showHome && !switching} locale={locale}
@@ -2434,7 +2445,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               <header>
                 <strong>{english ? 'Prototyping' : '原型设计'}</strong>
                 <button type="button" aria-label={english ? 'Preview Prototype' : '预览交互原型'} disabled={!sketchStart}
-                  title="⌘P" onClick={() => setShowSketchPreview(true)}><Play size={14}/></button>
+                  title="⌘P" onClick={() => requestSketchPreview()}><Play size={14}/></button>
                 <button type="button" aria-label={english ? 'Close Prototyping' : '关闭原型设计'}
                   onClick={() => switchSketchProperties('design')}>×</button>
               </header>

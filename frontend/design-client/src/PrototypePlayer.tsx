@@ -11,6 +11,7 @@ import {
   type Interaction,
   type PrototypeMediaRuntime,
 } from './prototype'
+import { ChevronLeft, CircleArrowRight, Ellipsis, RotateCcw, X } from 'lucide-react'
 import { sketchFrameTargets } from './sketch-prototype-actions'
 import { animation_plan_sample_json } from './generated/design-kernel/design_kernel'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type DOMAttributes, type PointerEvent } from 'react'
@@ -69,6 +70,7 @@ export function PrototypePlayer({
   document: liveDocument,
   inline = false,
   sketch = false,
+  nativePreview,
   startNode,
   pageId: startPage,
   onClose,
@@ -77,6 +79,11 @@ export function PrototypePlayer({
   document: DesignDocument
   inline?: boolean
   sketch?: boolean
+  nativePreview?: {
+    follow: boolean; floating: boolean
+    onFollow: (enabled: boolean) => void; onFloating: (enabled: boolean) => void
+    onCurrent: (id: string) => void; onReveal: (id: string) => void
+  }
   startNode?: string
   pageId?: string
   onClose: () => void
@@ -84,23 +91,27 @@ export function PrototypePlayer({
 }) {
   const { locale, tr } = useProfessionalDialogText()
   const [openingDocument] = useState(liveDocument)
-  const [displayMode, setDisplayMode] = useState('fit')
+  const [displayMode, setDisplayMode] = useState(() =>
+    nativePreview ? sessionStorage.getItem('preview-size') || 'fit' : 'fit')
+  const native = !!nativePreview
+  useEffect(() => { if (native) sessionStorage.setItem('preview-size', displayMode) }, [native, displayMode])
   const [viewport, setViewport] = useState({ width: 900, height: 720 })
   useLayoutEffect(() => {
     if (!sketch) return
     const update = () => setViewport({
-      width: Math.max(1, Math.min(900, window.innerWidth - 64)),
-      height: Math.max(1, Math.min(720, window.innerHeight - 132)),
+      width: Math.max(1, Math.min(native ? 4096 : 900, window.innerWidth - (native ? 0 : 64))),
+      height: Math.max(1, Math.min(native ? 4096 : 720, window.innerHeight - (native ? 44 : 132))),
     })
     update()
     window.addEventListener('resize', update)
     return () => window.removeEventListener('resize', update)
-  }, [sketch])
+  }, [sketch, native])
   const source = inline || sketch ? openingDocument : liveDocument
   const [state, setState] = useState(() => initialPrototype(source, startNode, startPage)),
     [error, setError] = useState(''),
     [exporting, setExporting] = useState(false),
     [videoAsset, setVideoAsset] = useState<{ url: string; name: string } | null>(null)
+  useLayoutEffect(() => { nativePreview?.onCurrent(state.current) }, [state.current])
   const videoReady = useVideoEncodeAvailable()
   const scroll = useRef<HTMLDivElement>(null),
     snapshot = useRef(source),
@@ -459,7 +470,7 @@ export function PrototypePlayer({
     }
   }
   return (
-    <div ref={inline ? null : backdrop} className={inline ? 'prototype-inline' : 'feature-backdrop'} onKeyDown={event => {
+    <div ref={inline ? null : backdrop} className={native ? 'prototype-native' : inline ? 'prototype-inline' : 'feature-backdrop'} onKeyDown={event => {
       if (sketch && !event.repeat && !event.metaKey && !event.ctrlKey && !event.altKey &&
           !event.nativeEvent.isComposing && !(event.target as HTMLElement).matches('input,select,textarea')) {
         const mode = event.shiftKey && event.code === 'Digit0' ? 'fit' :
@@ -485,6 +496,10 @@ export function PrototypePlayer({
     }}>
       <div className="prototype-player" data-sketch-preview={sketch || undefined} data-transition-progress={progress} data-transition-ms={state.transitionMs} data-transition-easing={state.transitionEasing || 'linear'} data-transition-kind={transition ? 'smart' : lightweight ? 'fade' : state.transitionStyle === 'dissolve' ? 'dissolve' : state.transitionStyle?.startsWith('slide-') ? 'slide' : 'none'} data-animation-plan={lightweight ? 'opacity' : transition ? (bakeSession ? "kernel-baked" : "kernel") : "none"} role="dialog" aria-modal={inline ? undefined : true} aria-label={tr('交互原型预览')} tabIndex={-1}>
         <header>
+          {nativePreview && <button type="button" aria-label={tr('返回')} title={tr('返回')}
+            disabled={!state.history.length && !state.overlays.length}
+            onClick={() => dispatch(current, 'click', { trigger:'click', actions:[{kind:'back',durationMs:state.transitionMs}] })}>
+            <ChevronLeft size={17} /></button>}
           {sketch ? <>
             <select aria-label={locale === 'en' ? 'Preview frame' : '预览画框'} value={current} onChange={event =>
               dispatch(current, 'click', { trigger: 'click', actions: [{ kind: 'navigate', target: event.currentTarget.value, transitionStyle: 'none' }] })
@@ -493,6 +508,10 @@ export function PrototypePlayer({
                 {frames.map(node => <option key={node.id} value={node.id}>{node.name}</option>)}
               </optgroup>)}
             </select>
+            {nativePreview && <button type="button" data-testid="prototype-reveal"
+              aria-label={locale === 'en' ? 'View Frame in Canvas' : '在画布中显示画框'}
+              title={locale === 'en' ? 'View Frame in Canvas' : '在画布中显示画框'}
+              onClick={() => nativePreview.onReveal(current)}><CircleArrowRight size={16}/></button>}
             <select aria-label={locale === 'en' ? 'Display mode' : '显示模式'} value={displayMode}
               onChange={event => { setDisplayMode(event.currentTarget.value); closeButton.current?.focus() }}>
               <option value="fit">{locale === 'en' ? 'Fit' : '适应窗口'}　⇧0</option>
@@ -500,19 +519,28 @@ export function PrototypePlayer({
               <option value="actual">{locale === 'en' ? 'Actual Size' : '实际大小'}　Z</option>
             </select>
           </> : <strong>{prototypeTitle(n.name, locale)}</strong>}
-          <button type="button" onClick={() => { setVideoAsset(null); setState(initialPrototype(snapshot.current, startNode, startPage)); setError(''); scroll.current?.scrollTo(0, 0); setScrollPosition({ left: 0, top: 0 }) }}>
-            {tr('重新开始')}
+          {nativePreview && <details className="prototype-window-settings">
+            <summary aria-label={locale === 'en' ? 'Preview Options' : '预览选项'}><Ellipsis size={17}/></summary>
+            <div>
+              <label><input type="checkbox" checked={nativePreview.follow} data-testid="prototype-follow"
+                onChange={event => nativePreview.onFollow(event.target.checked)} />{locale === 'en' ? 'Follow Selection' : '跟随选择'}</label>
+              <label><input type="checkbox" checked={nativePreview.floating} data-testid="prototype-float"
+                onChange={event => nativePreview.onFloating(event.target.checked)} />{locale === 'en' ? 'Float on Top' : '保持置顶'}</label>
+            </div>
+          </details>}
+          <button type="button" title={tr('重新开始')} aria-label={tr('重新开始')} onClick={() => { setVideoAsset(null); setState(initialPrototype(snapshot.current, startNode, startPage)); setError(''); scroll.current?.scrollTo(0, 0); setScrollPosition({ left: 0, top: 0 }) }}>
+            {native ? <RotateCcw size={15} /> : tr('重新开始')}
           </button>
-          <button
+          {!native && <button
             type="button"
             onClick={() =>
               dispatch(current, 'click', { trigger:'click', actions:[{kind:'back',durationMs:state.transitionMs}] })
             }
           >
             {tr('返回')}
-          </button>
-          <button ref={closeButton} type="button" onClick={onClose}>
-            {tr('关闭预览')}
+          </button>}
+          <button ref={closeButton} type="button" onClick={onClose} title={tr('关闭预览')} aria-label={tr('关闭预览')}>
+            {native ? <X size={15} /> : tr('关闭预览')}
           </button>
           {!sketch && videoReady && (
             <>

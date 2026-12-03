@@ -50,6 +50,13 @@ contextBridge.exposeInMainWorld(
   'coreDesktop',
   Object.freeze({
     version: 1,
+    prototypePreview: Object.freeze({
+      open: value => invoke('prototype-open', value),
+      update: value => invoke('prototype-update', value),
+      close: owner => invoke('prototype-close', owner),
+      subscribe: callback => subscribe('design-desktop:prototype-event', callback,
+        value => typeof value?.owner === 'string' && ['closed', 'settings', 'reveal'].includes(value.kind)),
+    }),
     designAi: Object.freeze({
       status: () => invoke('design-ai-status'),
       configure: value => invoke('design-ai-configure', value),

@@ -63,6 +63,7 @@ import { selectGpuWorkingBudgetMiB } from './gpu-working-budget.mjs'
 import { createPluginCatalogWatcher, createPluginDirectoryHost, scanDeclaredPlugins } from './plugin-package.mjs'
 import { createPluginStorageHost } from './plugin-storage-host.mjs'
 import { compilePluginTypeScript } from './plugin-source.mjs'
+import { createPrototypeWindow } from './prototype-window.mjs'
 import { createPluginUiHost } from './plugin-ui.mjs'
 
 let interfaceLocale = 'zh-CN'
@@ -450,10 +451,21 @@ register('set-interface-locale', value => {
   rebuildApplicationMenu()
   return { status: 'ok' }
 }, false)
+const prototypeWindow = createPrototypeWindow({
+  session, BrowserWindow, ipcMain, getWindow: () => window, isSketch: () => interfaceMode === 'sketch',
+  root: rendererRoot, preload: path.join(here, 'prototype-preload.cjs'), mime: MIME,
+})
+register('prototype-open', prototypeWindow.open, false)
+register('prototype-update', prototypeWindow.update, false)
+register('prototype-close', value => {
+  if (typeof value !== 'string') throw new TypeError('Missing prototype owner')
+  return prototypeWindow.close(value)
+}, false)
 register('set-interface-mode', value => {
   if (value !== 'figma' && value !== 'sketch') throw new TypeError('Unsupported interface mode')
   if (value !== interfaceMode) {
     interfaceMode = value
+    if (value !== 'sketch') prototypeWindow.close()
     rebuildApplicationMenu()
   }
   return { status: 'ok' }
@@ -1521,9 +1533,13 @@ async function buildWindow() {
   window.webContents.on('will-redirect', (event) => event.preventDefault())
   window.webContents.on('will-attach-webview', (event) => event.preventDefault())
   window.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
-    if (isMainFrame && !isInPlace) void automationBridge.close()
+    if (isMainFrame && !isInPlace) {
+      prototypeWindow.close()
+      void automationBridge.close()
+    }
   })
   window.webContents.on('render-process-gone', () => {
+    prototypeWindow.close()
     void automationBridge.close()
     pluginStorage.clear()
     dirty = true
@@ -1554,6 +1570,7 @@ async function buildWindow() {
     requestRendererClose()
   })
   window.on('closed', () => {
+    prototypeWindow.close()
     designAi.dispose()
     designAgent.dispose()
     externalMcp.dispose()

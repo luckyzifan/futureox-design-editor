@@ -88,12 +88,16 @@ try {
 
   await draw('f', 'frame', 270, 180, 110, 140)
   const targetFrame = await id()
-  await shortcut('Meta+p')
-  const preview = page.locator('.prototype-player[data-sketch-preview]')
-  const currentFrame = preview.getByRole('combobox', { name: /预览画框|Preview frame/ })
-  await expect(currentFrame).toHaveValue(targetFrame)
-  await page.keyboard.press('Escape')
-  await expect(preview).toHaveCount(0)
+  const openPreview = async frame => {
+    const [player] = await Promise.all([app.waitForEvent('window'), shortcut('Meta+p')])
+    await expect(player.getByRole('combobox', { name: /预览画框|Preview frame/ })).toHaveValue(frame, { timeout: 60000 })
+    return player
+  }
+  const closePreview = async player => {
+    await Promise.all([player.waitForEvent('close'), player.keyboard.press('Escape')])
+    await page.bringToFront()
+  }
+  await closePreview(await openPreview(targetFrame))
   await row(sourceFrame).click()
   await shortcut('i')
   const popup = page.locator('.sketch-prototype-popup')
@@ -103,12 +107,10 @@ try {
   await page.mouse.click(box.x + 325, box.y + 245)
   await expect(popup.getByRole('combobox', { name: /链接到|Link to/ })).toHaveValue(targetFrame)
   await expect(canvas.getByTestId('prototype-link')).toHaveCount(1)
-  await shortcut('Meta+p')
-  await expect(currentFrame).toHaveValue(sourceFrame)
-  await page.keyboard.press('Shift+1')
-  await expect(preview.getByRole('combobox', { name: /显示模式|Display mode/ })).toHaveValue('width')
-  await page.keyboard.press('Escape')
-  await expect(preview).toHaveCount(0)
+  const player = await openPreview(sourceFrame)
+  await player.keyboard.press('Shift+1')
+  await expect(player.getByRole('combobox', { name: /显示模式|Display mode/ })).toHaveValue('width')
+  await closePreview(player)
   await shortcut('Escape')
   await expect(popup).toHaveCount(0)
   await shortcut('Meta+z')

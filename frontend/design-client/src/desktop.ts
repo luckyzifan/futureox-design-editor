@@ -303,6 +303,7 @@ export type DesignKnowledgeHit = {
 }
 
 export interface DesktopBridge {
+  readonly prototypePreview?: import('./prototype-window-contract').PrototypeHost
   readonly designAgent?: {
     status(): Promise<DesktopResult<{
       providers: Array<{

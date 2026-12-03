@@ -30,6 +30,7 @@ export const BUILD_FILES = [
   'THIRD_PARTY_NOTICES.md',
   'frontend/design-client/tsconfig.json',
   'frontend/design-client/index.html',
+  'frontend/design-client/prototype.html',
   'frontend/design-desktop/package.json',
   'docs/ELECTRON_LOCAL_MCP.zh-CN.md',
   'design-studio/Cargo.toml',
