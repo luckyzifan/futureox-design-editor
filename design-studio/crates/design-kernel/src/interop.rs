@@ -486,6 +486,7 @@ impl LegacyConstraintReceipt {
     }
 }
 
+const SKETCH_TRIM_EXPORT: &str = "sketchTrimTransparentPixels";
 const SKETCH_FIXED_UNPINNED_AXES: &str = "sketchFixedUnpinnedAxes";
 const SKETCH_RESPONSIVE_MASTER: &str = "sketchResponsiveSymbolMaster";
 const SKETCH_RESPONSIVE_INSTANCE: &str = "sketchResponsiveSymbolInstance";
@@ -1576,6 +1577,7 @@ struct Importer<'a> {
     native_archive: bool,
     legacy_transparent_artboards: bool,
     nodes: BTreeMap<String, Node>,
+    ruler_data: Map<String, Value>,
     /// do_objectID → kernel id (prototype flow destinations address the
     /// archived UUID, not our restored original id).
     uuids: BTreeMap<String, String>,
@@ -2013,6 +2015,9 @@ impl<'a> Importer<'a> {
         node.graphic = kind == "frame" && layer.get("groupBehavior").and_then(Value::as_i64) == Some(2);
         node.sketch_template = kind == "frame" && class != "symbolMaster" && bool_at(layer, "isTemplate");
         if kind == "frame" {
+            let wire_id = sketch_id(&id);
+            node.guides = crate::sketch::rulers::import(&mut node, &wire_id, layer, &mut self.ruler_data)
+                .into_iter().collect();
             // Artboards and Frames clip by default. Symbol masters only clip
             // when explicitly enabled. This is separate from sibling masks.
             node.clip = match clipping {
@@ -3485,6 +3490,9 @@ impl<'a> Importer<'a> {
                 }
             }
         }
+        if layer.pointer("/exportOptions/shouldTrim").is_some_and(sketch_flag) {
+            node.bindings.insert(SKETCH_TRIM_EXPORT.into(), "true".into());
+        }
         if let Some(formats) = layer
             .get("exportOptions")
             .and_then(|e| e.get("exportFormats"))
@@ -4243,6 +4251,7 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
         native_archive: meta.get("app").and_then(Value::as_str) == Some("com.bohemiancoding.sketch3"),
         legacy_transparent_artboards: crate::sketch::uses_legacy_transparent_artboards(meta),
         nodes: BTreeMap::new(),
+        ruler_data: Map::new(),
         uuids: BTreeMap::new(),
         flows: Vec::new(),
         has_user_prototype: std::collections::HashSet::new(),
@@ -4311,7 +4320,6 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
             Some((index, ordered.get(index)?.1.clone()))
         });
 
-    let mut ruler_pages: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
     let mut page_metadata: Map<String, Value> = Map::new();
     for (file_id, kernel_id, page_name) in ordered {
         let page_json = page_index
@@ -4326,48 +4334,7 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
             }
         }
         page_node.children = children.clone();
-        // Ruler guides (03-layer-tree.md `_horizontalRulerData`): the
-        // horizontal ruler archives vertical guide lines (x positions) and
-        // the vertical ruler horizontal ones (y positions). The kernel
-        // models {id, axis, position}; guide colors and other ruler payload
-        // survive in the raw rulerData container keyed by page id.
-        let mut guides = Vec::new();
-        let mut ruler_raw = Map::new();
-        for (data_key, axis) in [("horizontalRulerData", "x"), ("verticalRulerData", "y")] {
-            let Some(data) = page_json.get(data_key) else {
-                continue;
-            };
-            ruler_raw.insert(data_key.to_string(), data.clone());
-            let Some(list) = data.get("guides").and_then(Value::as_array) else {
-                continue;
-            };
-            for (i, guide) in list.iter().enumerate() {
-                if let Some(position) = guide
-                    .get("pos")
-                    .and_then(Value::as_f64)
-                    .filter(|p| p.is_finite() && p.abs() <= 1e7)
-                {
-                    guides.push(crate::scene::RulerGuide {
-                        id: format!("sketch-guide-{file_id}-{axis}-{i}"),
-                        axis: axis.into(),
-                        position,
-                    });
-                }
-            }
-        }
-        if guides.len() > 1000 {
-            page_node.bindings.insert(
-                "sketchGuidesTruncated".into(),
-                (guides.len() - 1000).to_string(),
-            );
-            guides.truncate(1000);
-        }
-        if !ruler_raw.is_empty() {
-            ruler_pages
-                .entry(kernel_id.clone())
-                .or_default()
-                .extend(ruler_raw);
-        }
+        let guides = crate::sketch::rulers::import(&mut page_node, &file_id, page_json, &mut importer.ruler_data);
         let fields = sketch_page_metadata(page_json);
         if !fields.is_empty() {
             page_metadata.insert(kernel_id.clone(), Value::Object(fields));
@@ -4611,17 +4578,6 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
         }
     }
     retain_sketch_asset_images(document, files, &mut sketch_containers)?;
-    if !ruler_pages.is_empty() {
-        sketch_containers.insert(
-            "rulerData".into(),
-            Value::Object(
-                ruler_pages
-                    .into_iter()
-                    .map(|(page, raw)| (page, Value::Object(raw)))
-                    .collect(),
-            ),
-        );
-    }
     if !style_fidelity.is_empty() {
         sketch_containers.insert(
             "sharedStyleFidelity".into(),
@@ -4631,6 +4587,9 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
     // P1-13: foreign symbols — the embedded symbolMaster copy becomes a
     // local master node (instances reference its symbolID as usual).
     foreign_symbol_import(&mut importer, &document, &mut sketch_containers);
+    if !importer.ruler_data.is_empty() {
+        sketch_containers.insert("rulerData".into(), Value::Object(importer.ruler_data));
+    }
     if !page_metadata.is_empty() {
         sketch_containers.insert("sketchPageMetadata".into(), Value::Object(page_metadata));
     }
@@ -4846,7 +4805,7 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
     }
     // ruler guides (scene.rs validate_guides) and pattern tiling
     // (Paint.tile) gate on schema 11 / 14 respectively
-    if doc.pages.iter().any(|p| !p.guides.is_empty()) {
+    if doc.pages.iter().any(|p| !p.guides.is_empty()) || doc.nodes.values().any(|n| !n.guides.is_empty()) {
         version = version.max(11);
     }
     if doc.nodes.values().any(|n| {
@@ -5043,6 +5002,7 @@ fn layer_style_parts(document: &Document, style: &Value) -> Result<(Value, Value
         native_archive: false,
         legacy_transparent_artboards: false,
         nodes: BTreeMap::new(),
+        ruler_data: Map::new(),
         uuids: BTreeMap::new(),
         flows: Vec::new(),
         has_user_prototype: Default::default(),
@@ -5105,7 +5065,59 @@ fn push_override(overrides: &mut crate::components::Overrides, key: String, fiel
     Ok(())
 }
 
-fn native_override_target<'a>(document: &'a Document, root: &str, path: &str) -> std::result::Result<(String, &'a Node), String> {
+type NativeSymbolSwaps<'a> = BTreeMap<String, BTreeMap<String, &'a str>>;
+
+/// Index native swaps before decoding their descendant overrides. Archive
+/// entry order does not give the evaluation order of nested Symbol choices.
+fn native_symbol_swaps<'a>(document: &Document, symbols: &'a BTreeMap<String, String>) -> NativeSymbolSwaps<'a> {
+    let mut swaps = NativeSymbolSwaps::new();
+    for node in document.nodes.values() {
+        let Some(instance) = &node.instance else { continue };
+        for (parent, fields) in &instance.overrides {
+            for (field, value) in fields {
+                let Some(layer) = field.strip_suffix("_symbolID") else { continue };
+                let Some(target) = value.as_str().and_then(|id| symbols.get(&id.to_ascii_uppercase())) else { continue };
+                let path = if parent == "self" { layer.to_owned() } else { format!("{parent}/{layer}") };
+                swaps.entry(node.id.clone()).or_default().insert(path.to_ascii_uppercase(), target);
+            }
+        }
+    }
+    swaps
+}
+
+// Outer instance overrides take precedence over the nested placement's
+// defaults, as they do in components::resolve. Each path is relative to the
+// placement that authored it.
+fn effective_symbol_swap<'a>(
+    placements: &[(&'a Node, usize)],
+    parts: &[&str],
+    index: usize,
+    native: Option<&NativeSymbolSwaps<'a>>,
+) -> Option<&'a str> {
+    for &(placement, start) in placements {
+        let path = parts[start..=index].join("/");
+        if let Some(target) = native.and_then(|owners| owners.get(&placement.id))
+            .and_then(|swaps| swaps.get(&path.to_ascii_uppercase()))
+        {
+            return Some(*target);
+        }
+        if let Some(target) = placement.instance.as_ref().and_then(|instance| instance.overrides.get(&path))
+            .and_then(|fields| fields.get("swapComponent")).and_then(Value::as_str)
+        {
+            return Some(target);
+        }
+    }
+    None
+}
+
+fn native_override_target<'a>(
+    document: &'a Document,
+    root: &str,
+    path: &str,
+    owner: Option<&'a Node>,
+    swaps: Option<&NativeSymbolSwaps<'a>>,
+) -> std::result::Result<(String, &'a Node), String> {
+    let mut placements: Vec<_> = owner.into_iter().map(|node| (node, 0)).collect();
     let mut scope = root.to_owned();
     let mut keys = Vec::new();
     let parts: Vec<_> = path.split('/').filter(|part| !part.is_empty()).collect();
@@ -5126,7 +5138,7 @@ fn native_override_target<'a>(document: &'a Document, root: &str, path: &str) ->
             };
             if id.eq_ignore_ascii_case(part) ||
                 sketch_binding(document, node, "sketchLayerFromLibraryObjectID")
-                    .is_some_and(|wire| wire.eq_ignore_ascii_case(part)) {
+                    .is_some_and(|wire| wire.eq_ignore_ascii_case(part) || sketch_id(wire).eq_ignore_ascii_case(part)) {
                 found = Some(node);
                 break;
             }
@@ -5146,7 +5158,9 @@ fn native_override_target<'a>(document: &'a Document, root: &str, path: &str) ->
             target_node = Some(node);
         } else if let Some(instance) = &node.instance {
             keys.push(node.component_key.as_ref().unwrap_or(&node.id).clone());
-            scope = instance.component_id.clone();
+            scope = effective_symbol_swap(&placements, &parts, index, swaps)
+                .unwrap_or(&instance.component_id).to_owned();
+            placements.push((node, index + 1));
         } else {
             scope = node.id.clone();
         }
@@ -5156,7 +5170,7 @@ fn native_override_target<'a>(document: &'a Document, root: &str, path: &str) ->
 }
 
 fn native_override_path(document: &Document, root: &str, path: &str) -> std::result::Result<String, String> {
-    native_override_target(document, root, path).map(|(key, _)| key)
+    native_override_target(document, root, path, None, None).map(|(key, _)| key)
 }
 
 fn unresolved_override_message(document: &Document, full_path: &str, missing: &str, instance_name: &str, instance_id: &str, master_id: &str) -> String {
@@ -5364,6 +5378,7 @@ fn admit_sketch_symbols(document: &mut Document) -> Result<()> {
     if !symbols.is_empty() {
         document.schema_version = document.schema_version.max(4);
     }
+    let swaps = native_symbol_swaps(document, &symbols);
     let mut replacements = Vec::new();
     for node in document.nodes.values() {
         let Some(instance) = &node.instance else {
@@ -5384,7 +5399,7 @@ fn admit_sketch_symbols(document: &mut Document) -> Result<()> {
                     ))
                 })?;
                 let full_path = if path == "self" { layer.to_owned() } else { format!("{path}/{layer}") };
-                let (key, target_node) = native_override_target(document, &instance.component_id, &full_path).map_err(|missing| {
+                let (key, target_node) = native_override_target(document, &instance.component_id, &full_path, Some(node), Some(&swaps)).map_err(|missing| {
                     Error::Unsupported(unresolved_override_message(
                         document, &full_path, &missing, &node.name, &node.id, &instance.component_id,
                     ))
@@ -7551,7 +7566,8 @@ fn exported_symbol_id(doc: &Document, id: &str) -> String {
         .unwrap_or_else(|| if master.component.is_some() { sketch_id(id) } else { id.to_owned() })
 }
 
-fn exported_override_path(doc: &Document, component: &str, path: &str) -> Option<String> {
+fn exported_override_path<'a>(doc: &'a Document, component: &str, path: &str, owner: Option<&'a Node>) -> Option<String> {
+    let mut placements: Vec<_> = owner.into_iter().map(|node| (node, 0)).collect();
     let mut scope = component.to_owned();
     let mut native = Vec::new();
     let parts: Vec<_> = path.split('/').collect();
@@ -7577,7 +7593,10 @@ fn exported_override_path(doc: &Document, component: &str, path: &str) -> Option
         let node = found?;
         native.push(sketch_id(&node.id));
         if index + 1 < parts.len() {
-            scope = node.instance.as_ref()?.component_id.clone();
+            let instance = node.instance.as_ref()?;
+            scope = effective_symbol_swap(&placements, &parts, index, None)
+                .unwrap_or(&instance.component_id).to_owned();
+            placements.push((node, index + 1));
         }
     }
     Some(native.join("/"))
@@ -7863,7 +7882,8 @@ fn export_prepared_layer(
         "exportOptions".into(),
         json!({
             "_class": "exportOptions", "includedLayerIds": [], "layerOptions": 0,
-            "shouldTrim": false, "exportFormats": export_formats
+            "shouldTrim": node.is_some_and(|n| sketch_binding(doc, n, SKETCH_TRIM_EXPORT) == Some("true")),
+            "exportFormats": export_formats
         }),
     );
     layer.insert("hasClippingMask".into(), json!(false));
@@ -8370,6 +8390,9 @@ fn export_prepared_layer(
                                           "isProgressive": false}),
         );
         layer.insert("style".into(), Value::Object(style));
+        if n.kind == "frame" && n.instance.is_none() {
+            crate::sketch::rulers::export(doc, id, &n.guides, &mut layer);
+        }
         if n.graphic {
             layer.insert("groupBehavior".into(), json!(2));
             layer.insert("clippingBehavior".into(), json!(if n.clip { 1 } else { 2 }));
@@ -8483,7 +8506,21 @@ fn export_prepared_layer(
                         .and_then(|s| serde_json::from_str::<Value>(s).ok())
                         .filter(|v| v.is_array());
                     match stored_properties {
-                        Some(properties) => {
+                        Some(mut properties) => {
+                            if n.bindings.get("sketchRemapOverrideProperties").is_some_and(|flag| flag == "true")
+                                && let Some(entries) = properties.as_array_mut()
+                            {
+                                for property in entries {
+                                    let Some((path, field)) = property["overrideName"].as_str()
+                                        .and_then(|name| name.rsplit_once('_')) else { continue };
+                                    if let Ok(key) = native_override_path(doc, id, path)
+                                        && let Some(native) = exported_override_path(doc, id, &key, None)
+                                        && native != path
+                                    {
+                                        property["overrideName"] = json!(format!("{native}_{field}"));
+                                    }
+                                }
+                            }
                             layer.insert("overrideProperties".into(), properties);
                         }
                         None => {
@@ -8516,7 +8553,7 @@ fn export_prepared_layer(
                     for (path, fields) in &inst.overrides {
                         for (field, value) in fields {
                             if field == "styleRefs" {
-                                let Some(native_path) = exported_override_path(doc, &inst.component_id, path) else {
+                                let Some(native_path) = exported_override_path(doc, &inst.component_id, path, Some(n)) else {
                                     note_lossy(&mut lossy, "component-override-path-in-userInfo");
                                     continue;
                                 };
@@ -8553,7 +8590,7 @@ fn export_prepared_layer(
                                     }
                                 };
                                 let Some(native_path) =
-                                    exported_override_path(doc, &inst.component_id, path)
+                                    exported_override_path(doc, &inst.component_id, path, Some(n))
                                 else {
                                     note_lossy(&mut lossy, "component-override-path-in-userInfo");
                                     continue;
@@ -8620,7 +8657,7 @@ fn export_prepared_layer(
                         }
                     }
                     for (path, parts) in paint_overrides {
-                        let Some(native_path) = exported_override_path(doc, &inst.component_id, &path) else {
+                        let Some(native_path) = exported_override_path(doc, &inst.component_id, &path, Some(n)) else {
                             note_lossy(&mut lossy, "component-override-path-in-userInfo");
                             continue;
                         };
@@ -9520,7 +9557,7 @@ fn foreign_symbol_export(doc: &Document, images: &mut ExportedImages) -> Result<
                     if let Some(name) = property.get("overrideName").and_then(Value::as_str)
                         && let Some((path, field)) = name.rsplit_once('_')
                         && let Ok(key) = native_override_path(doc, id, path)
-                        && let Some(native) = exported_override_path(doc, id, &key)
+                        && let Some(native) = exported_override_path(doc, id, &key, None)
                         && native != path {
                         property["overrideName"] = json!(format!("{native}_{field}"));
                     }
@@ -10153,46 +10190,7 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
                     "userInfo".into(),
                     json!({"com.futureox.design-kernel":{"originalId":page.id}}),
                 );
-                // Ruler guides (schema-11 Page.guides): the raw imported
-                // rulerData is authoritative while its guide count still
-                // matches the modeled guides (preserving colors and other
-                // payload); otherwise the modeled {axis, position} pairs
-                // rebuild the containers. The horizontal ruler archives
-                // vertical lines (x), the vertical one horizontal (y).
-                let raw_rulers = doc
-                    .design_system
-                    .as_ref()
-                    .and_then(|s| s.sketch_containers.get("rulerData"))
-                    .and_then(|r| r.get(&page.id));
-                let counts_match = |raw: &Value| {
-                    let raw_count = |key: &str| {
-                        raw.get(key)
-                            .and_then(|d| d.get("guides"))
-                            .and_then(Value::as_array)
-                            .map(|a| a.len())
-                            .unwrap_or(0)
-                    };
-                    raw_count("horizontalRulerData")
-                        == page.guides.iter().filter(|g| g.axis == "x").count()
-                        && raw_count("verticalRulerData")
-                            == page.guides.iter().filter(|g| g.axis == "y").count()
-                };
-                if let Some(raw) = raw_rulers.filter(|raw| counts_match(raw)) {
-                    for key in ["horizontalRulerData", "verticalRulerData"] {
-                        if let Some(value) = raw.get(key) {
-                            map.insert(key.into(), value.clone());
-                        }
-                    }
-                } else if !page.guides.is_empty() {
-                    let build = |axis: &str| {
-                        json!({"_class": "rulerData", "noLabelsOnExport": false,
-                               "guides": page.guides.iter().filter(|g| g.axis == axis)
-                                   .map(|g| json!({"_class": "rulerGuide", "pos": g.position}))
-                                   .collect::<Vec<_>>()})
-                    };
-                    map.insert("horizontalRulerData".into(), build("x"));
-                    map.insert("verticalRulerData".into(), build("y"));
-                }
+                crate::sketch::rulers::export(doc, &page.id, &page.guides, map);
                 map.remove("frame");
                 map.remove("style");
                 overlay_sketch_page_metadata(doc, &page.id, map);

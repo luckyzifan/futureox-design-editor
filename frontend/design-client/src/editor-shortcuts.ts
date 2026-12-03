@@ -6,10 +6,20 @@ import { requestCommandSearch } from './command-search-session'
 import { requestLayerFind } from './layer-find-session'
 import { recordShortcutUse, requestShortcutReference } from './shortcut-reference-session'
 import { editableFrameCrop } from './selection-properties'
-import { resolveShortcut, shortcutContextForLayout, type ShortcutContext, type ShortcutKey } from './shortcut-profiles'
+import { resolveShortcut, shortcutContextForLayout, type ShortcutBinding, type ShortcutContext, type ShortcutKey } from './shortcut-profiles'
 import { applyFigmaTextShortcut, figmaTextCommandRepeats, isFigmaTextCommand } from './figma-text-shortcuts'
 import { applyWholeTextStyle, styleTextRange } from './text'
 import { commitPendingEdits } from './pending-edits'
+export function resolveEditorShortcut(editor: Editor, event: ShortcutKey, context: ShortcutContext): ShortcutBinding | null {
+  const binding = resolveShortcut(event, context)
+  // Sketch also assigns this chord to a large frame crop. Nested layers which
+  // cannot crop can use the Arrange command without stealing a frame resize.
+  if (context.uiMode === 'sketch' && binding?.preserveFrameContents && binding.command === 'resize-height-decrease-large'
+      && !editableFrameCrop(editor) && editor.state.selection.some(id => editor.parentMap().get(id) !== editor.state.page))
+    return { command: 'sketch-move-up', combo: binding.combo }
+  return binding
+}
+
 export function shortcutTargetOwnsKeyboard(target: EventTarget | null): boolean {
   return editableOwnsKeyboard(target) || modalOwnsKeyboard(target)
 }
@@ -98,7 +108,7 @@ export function applyOpacityDigit(editor: Editor, digit: number) {
 export async function dispatchEditorShortcut(editor: Editor, event: ShortcutKey & { target: EventTarget | null; preventDefault(): void }, context: ShortcutContext): Promise<boolean> {
   if (shortcutTargetOwnsKeyboard(event.target)) { opacityDigits.delete(editor); return false }
   const layout = shortcutContextForLayout(context)
-  const binding = resolveShortcut(event, layout)
+  const binding = resolveEditorShortcut(editor, event, layout)
   if (binding?.command === 'opacity-digit') {
     if (event.repeat || !applyOpacityDigit(editor, Number(binding.combo))) return false
     event.preventDefault()

@@ -13,15 +13,16 @@ import { measureWorkspaceRevisits, readWorkspaceRow } from './lib/workspace-tab-
 const desktop = fileURLToPath(new URL('..', import.meta.url))
 const args = process.argv.slice(2)
 if (args.includes('--help')) {
-  console.log('node scripts/check-real-canvas-regression.mjs --fixture=/absolute/design.fig [--application=/absolute/desktop] [--output=/new/directory] [--layer=exact-root-name] [--material=exact-source-material-name] [--measure-board-release] [--open-only] [--workspace-cycle-fixture=/absolute/second.fig] [--measure-workspace-revisit] [--wfp-export]')
+  console.log('node scripts/check-real-canvas-regression.mjs --fixture=/absolute/design.fig [--application=/absolute/desktop] [--output=/new/directory] [--layer=exact-root-name] [--material=exact-source-material-name] [--measure-board-release] [--verify-compositor-pixels] [--open-only] [--workspace-cycle-fixture=/absolute/second.fig] [--measure-workspace-revisit] [--wfp-export]')
   process.exit(0)
 }
-for (const arg of args) assert.match(arg, /^(?:--open-only|--measure-board-release|--measure-workspace-revisit|--wfp-export|--(?:fixture|application|output|layer|material|workspace-cycle-fixture)=.+)$/)
+for (const arg of args) assert.match(arg, /^(?:--open-only|--measure-board-release|--measure-workspace-revisit|--verify-compositor-pixels|--wfp-export|--(?:fixture|application|output|layer|material|workspace-cycle-fixture)=.+)$/)
 const option = name => args.find(arg => arg.startsWith(`--${name}=`))?.slice(name.length + 3)
 const fixture = option('fixture'), application = option('application') ?? desktop
 const requestedOutput = option('output')
 const openOnly = args.includes('--open-only')
 const measureBoardRelease = args.includes('--measure-board-release')
+const verifyCompositor = args.includes('--verify-compositor-pixels')
 const secondFixture = option('workspace-cycle-fixture')
 const measureRevisit = args.includes('--measure-workspace-revisit')
 assert.ok(!measureRevisit || secondFixture, 'Workspace measurement requires a second file')
@@ -82,6 +83,24 @@ try {
   await page.locator('.app-shell[data-editor-ready="true"]').waitFor({ timeout: 45000 })
   canvas = page.getByTestId('canvas')
   const shot = async name => {
+    if (verifyCompositor) {
+      const frames = await canvas.locator('canvas.kernel-compositor:visible').evaluateAll(elements => Promise.all(elements.map(async el => {
+        // Resident Metal frames arrive through bitmaprenderer. Take a 1:1
+        // copy of the displayed backing without taking ownership of its context.
+        const { width, height } = el
+        const copy = new OffscreenCanvas(width, height)
+        const ctx = copy.getContext('2d', { colorSpace: 'srgb', willReadFrequently: true })
+        if (!ctx || !width || !height) throw Error('The displayed canvas has no readable backing')
+        ctx.drawImage(el, 0, 0)
+        const rgba = ctx.getImageData(0, 0, width, height).data
+        const sha = new Uint8Array(await crypto.subtle.digest('SHA-256', rgba))
+        return { width, height, hasColor: rgba.some((v, index) => index % 4 !== 3 && v !== 0),
+          sha256: Array.from(sha, value => value.toString(16).padStart(2, '0')).join('') }
+      })))
+      assert.ok(frames.length, 'The visible canvas has no native compositor')
+      result.compositorPixels ??= {}
+      result.compositorPixels[name] = frames
+    }
     const bounds = await canvas.boundingBox()
     assert.ok(bounds?.width > 100 && bounds.height > 100, 'Missing visible canvas')
     const filename = path.join(output, `${name}.png`)
@@ -337,11 +356,14 @@ try {
     const node = async () => (await state()).node
     const original = await node()
     let previousFrame = editFrame
+    let pointerReleasedAt
     const settleEdit = async (name, before, changed) => {
       await expect.poll(async () => changed(await node(), before), { timeout: 30000 }).toBe(true)
       const after = await node()
       previousFrame = await ready({ afterRevision: previousFrame.revision })
-      await record(name, { ...previousFrame, geometry: { transform: after.transform, width: after.width, height: after.height },
+      const releaseToDetailMs = pointerReleasedAt === undefined ? undefined : performance.now() - pointerReleasedAt
+      pointerReleasedAt = undefined
+      await record(name, { ...previousFrame, releaseToDetailMs, geometry: { transform: after.transform, width: after.width, height: after.height },
         pixelHash: await shot(name) })
       return after
     }
@@ -354,6 +376,7 @@ try {
         heldHash = await shot(`${heldName}-held`)
       }
       await page.mouse.move(to.x, to.y, { steps: 12 })
+      pointerReleasedAt = performance.now()
       await page.mouse.up()
       return heldHash
     }

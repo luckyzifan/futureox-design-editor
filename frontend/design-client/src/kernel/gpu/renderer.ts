@@ -48,7 +48,7 @@ import { planDisplayMaterialSource } from './display-material-source'
 import { planSequentialDisplay, type SequentialDisplayPlan } from './sequential-display-plan'
 import { isRecoverablePreviewBudget } from '../preview-budget-recovery'
 import { planExactImageXTable } from './exact-image-x-table'
-import type { BoxRegion, ExactImageTable } from './types'
+import type { BackdropRegion, BoxRegion, ExactImageTable } from './types'
 import { completeFilterAxisSupport } from './opaque-filter'
 import { gpuDiagnosticsEnabled, gpuDiagnosticEpoch, recordGpuDiagnostic } from '../../../../design-desktop/src/render-terminal-diagnostics.mjs'
 import { markRuntimeConfiguration } from '../../../../design-desktop/src/render-runtime-configuration.mjs'
@@ -5453,6 +5453,32 @@ export class GpuRenderer {
         if (invariantCoverage) this.retireLeafMasks(n, undefined, clip, targets)
         continue
       }
+      const partialGradient = n.directPartialGradient && !this.driver.managed && n.fills[0]?.figmaGradient
+        ? n.fills[0] : undefined
+      if (partialGradient) {
+        // Isolating this paint in a transparent RGBA8 layer rounds it once
+        // before the measured source-over rounds the composite a second time.
+        for (let i = 0; i < 4; i++) {
+          await this.reclaimScratch()
+          this.sampleIndex = i
+          const mask = await this.nodeMask(n, true)
+          let clipped: Surface | undefined
+          try {
+            if (clip) {
+              await this.reclaimForSurface(n.rect)
+              clipped = this.combine(mask, clip[i], n.rect)
+            }
+            const coverage = clipped ?? mask
+            const admission = this.reclaimForPaintOver(n, partialGradient, coverage, targets[i])
+            if (admission) await admission
+            targets[i] = this.measuredGradientOver(n, partialGradient, coverage, targets[i], i)
+          } finally {
+            this.release(clipped)
+          }
+        }
+        this.retireLeafMasks(n, undefined, clip, targets, true)
+        continue
+      }
       // Quantize a measured gradient before applying its isolating frame's
       // opacity, then blend it over the destination once.
       const gradientNode = this.scene.resolve && !this.scene.softwareRaster && !this.driver.managed &&
@@ -9070,12 +9096,44 @@ export class GpuRenderer {
     }
   }
 
-  private async analyticBackdrop(backdrop: Surface, plan: BoxRegion): Promise<Surface> {
+  private async analyticBackdrop(backdrop: Surface, plan: BackdropRegion): Promise<Surface> {
     if (!plan.input.w || !plan.input.h) return this.empty(plan.output)
+    const color = plan.baseColor ?? plan.uniformSource
+    if (plan.tiles?.length) {
+      const copy = this.driver.copyColorRegion
+      if (!copy || !color) throw Error('Unsupported tiled analytic backdrop')
+      await this.reclaimForSurface(plan.output)
+      const result = this.acquire(plan.output)
+      try {
+        for (const tile of plan.tiles) {
+          const filtered = await this.analyticBackdrop(backdrop, { ...tile, baseColor: color, sourcePatch: plan.sourcePatch })
+          try {
+            const { x, y, w, h } = tile.output
+            copy.call(this.driver, result.texture, filtered.texture, rect(0, 0, w, h), [x - plan.output.x, y - plan.output.y])
+          } finally { this.release(filtered) }
+        }
+        return result
+      } catch (error) { this.release(result); throw error }
+    }
     await this.reclaimForSurface(plan.input)
-    const captured = this.copy(backdrop, plan.input)
+    // This is the same opaque solid paint as the isolated parent. The region
+    // retains the original logical zero boundary and each filter rounding step.
+    const captured = color
+      ? this.run(12, plan.input, [], u => u.set([...this.color(color), 1], 48))
+      : this.copy(backdrop, plan.input)
     let filtered: Surface | undefined
     try {
+      const patch = plan.sourcePatch && intersect(plan.sourcePatch, plan.input)
+      if (patch?.w && patch.h) {
+        const copy = this.driver.copyColorRegion
+        if (!copy || !color) throw Error('Unsupported analytic backdrop patch')
+        await this.reclaimForSurface(patch)
+        const pixels = this.copy(backdrop, patch)
+        try {
+          copy.call(this.driver, captured.texture, pixels.texture, rect(0, 0, patch.w, patch.h),
+            [patch.x - plan.input.x, patch.y - plan.input.y])
+        } finally { this.release(pixels) }
+      }
       filtered = await this.filterBoxRegion(captured, plan)
       return filtered
     } finally {

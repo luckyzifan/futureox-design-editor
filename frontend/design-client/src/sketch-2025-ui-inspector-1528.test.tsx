@@ -390,6 +390,7 @@ describe('Issue #1528 Sketch 2025.1.3 Toolbar, Sidebar Filters, Components View 
       await act(async () => {
         root.render(
           <SketchPropertiesWorkspace
+            documentView={!editor.state.selection.length}
             panelRef={null}
             label="属性工作区"
             resize={null}
@@ -406,9 +407,9 @@ describe('Issue #1528 Sketch 2025.1.3 Toolbar, Sidebar Filters, Components View 
       })
     }
 
-    // 1. Empty selection has ONLY ONE tab bar (no duplicate .panel-tabs).
+    // An empty selection shows the document inspector without layer tabs.
     await renderWorkspaceInspector()
-    expect(document.querySelectorAll('[role="tablist"]')).toHaveLength(1)
+    expect(document.querySelectorAll('[role="tablist"]')).toHaveLength(0)
     expect(document.querySelector('.panel-tabs')).toBeNull()
 
     // 2. Select shape: 4 separate collapsible style sections, hiding Figma-only Noise & Texture.

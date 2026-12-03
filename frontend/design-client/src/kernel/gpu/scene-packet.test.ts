@@ -6,7 +6,51 @@ import { FrameResources, frameResource } from './frame-resources'
 import { decodeFrameValue } from './frame-wire'
 import { emptyFrame, frameValue } from './frame-wire.test-helper'
 import {copyWitness} from '../compilation-witness'
+import { sceneIndex, opaqueSolidRuns } from './scene-index'
 const png='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jhxsAAAAASUVORK5CYII='
+
+test('leased child lists preserve offscreen slots and resolve before reusing materialized nodes', () => {
+  const children = ['absent', '__proto__', ...Array.from({ length: 8 }, (_, i) => 'visible' + i)]
+  const names = ['root', ...children.slice(2)]
+  const meta = frameValue({ version: 8, roots: ['root'], resourceScope: 'children', frameSequence: 1,
+    nodeResources: names.map((name, i) => [name, i + 1]), scenePlan: 20 })
+  const plan = { version: 1, nodes: names, roots: ['root'], parents: children.map(id => [id, 'root']),
+    rootFor: ['root', ...children].map(id => [id, 'root']), unknownEffectSubtrees: [], imageUses: [], features: 0,
+    opaqueSolidRuns: [['root', 2, 10, '#000000']] }
+  type Record = [number, number, unknown]
+  const nodes: Record[] = names.map((id, i) => [i + 1, 2, { node: { id, fills: [], strokes: [], children: [] },
+    sourceIdentity: i + 1, ...(i === 0 ? { childList: 21 } : {}) }])
+  function packet(records: Record[]) {
+    const bodies = records.map(([id, kind, value]) => ({ id, kind, bytes: frameValue(value) }))
+    const start = Math.ceil((meta.length + 24) / 4) * 4, length = bodies.reduce((n, r) => n + 9 + r.bytes.length, 0)
+    const data = new Uint8Array(start + length), h = new DataView(data.buffer)
+    ;[0x43534746, 1, meta.length, 0, 0, length].forEach((value, i) => h.setUint32(4 * i, value, true))
+    data.set(meta, 24)
+    let at = start
+    for (const r of bodies) {
+      h.setUint32(at, r.id, true); data[at + 4] = r.kind; h.setUint32(at + 5, r.bytes.length, true)
+      data.set(r.bytes, at + 9); at += 9 + r.bytes.length
+    }
+    return data
+  }
+  const store = new FrameResources(), empty = store.capture()
+  const first = decodeScenePacket(packet([...nodes, [20, 3, plan], [21, 5, children]]), store, empty)
+  empty.release()
+  const lease = store.capture()
+  try {
+    const warm = decodeScenePacket(packet([]), store, lease)
+    expect(warm.nodes.root).toBe(first.nodes.root)
+    expect(warm.nodes.root.children).toEqual(children)
+    expect(Object.isFrozen(warm.nodes.root.children)).toBe(true)
+    expect(opaqueSolidRuns(warm, warm.nodes.root.children)).toEqual([{ start: 2, end: 10, color: '#000000' }])
+    expect(sceneIndex(warm).parents.get('__proto__')).toBe('root')
+    const missing = new Map(lease.entries); missing.delete(21)
+    expect(() => decodeScenePacket(packet([]), undefined, { ...lease, entries: missing })).toThrow('Missing frame resource')
+    expect(() => decodeScenePacket(packet([[21, 5, [...children].reverse()]]), store, lease)).toThrow('identity changed')
+    expect(() => decodeScenePacket(packet([[22, 5, ['unused']]]), store, lease)).toThrow('Unbound frame child list')
+    expect(() => frameResource(30, 5, frameValue([42]))).toThrow('Invalid frame child list')
+  } finally { lease.release() }
+})
 function fixture(){
   const doc=blank(),shape=node('ellipse',.3,-.7,43.8,27.9),image={...paint('#ffffff'),kind:'image' as const,image:png}
   shape.fills=[image,{...image,opacity:.5}];doc.nodes[shape.id]=shape;doc.pages[0].children=[shape.id]

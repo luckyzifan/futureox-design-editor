@@ -56,9 +56,18 @@ import { ReasoningBlock, ToolTimeline } from './ToolTimeline'
 import { PermissionCard } from './PermissionCard'
 import { ModelPickerPopover, type PickerProvider } from './ModelPickerPopover'
 import { ContextCompactionBar, DesignChangesPanel, TaskPlanCard } from './DesignChangesPanel'
+import { ContextUsageRing } from './ContextUsageRing'
 import { AgentSettings, type AgentSettingsSectionId } from './AgentSettings'
-import { captureCanvasSnapshot, diffCanvasSnapshots, type DesignChangeItem } from './design-changes'
 import {
+  captureCanvasSnapshot,
+  diffCanvasSnapshots,
+  findNodePageId,
+  revertDesignChange,
+  type DesignChangeItem,
+} from './design-changes'
+import { extractDesignSystemFromCanvas } from './design-system-extract'
+import {
+  addDesignKnowledge,
   addDesignMemory,
   AI_STORE_CHANGED,
   getGatewayConfig,
@@ -224,10 +233,6 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   const knownNodeIds = useMemo(() => new Set(Object.keys(snapshot.doc.nodes)), [snapshot.doc.nodes])
   const slashMatches = useMemo(() => filterSlashCommands(input), [input])
   const activeProvider = useMemo(() => providers.find(p => p.active), [providers])
-  const estimatedCtxTokens = useMemo(
-    () => (llmMessages.current.length ? estimateMessageTokens(llmMessages.current) : 0),
-    [rows],
-  )
 
   const getBridge = useCallback(() => {
     if (!bridgeRef.current) {
@@ -319,7 +324,18 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
 
   const selectCanvasNode = useCallback((nodeId: string) => {
     if (!editor.state.doc.nodes[nodeId]) return
+    const ownerPageId = findNodePageId(editor, nodeId)
+    if (ownerPageId && ownerPageId !== editor.state.page) {
+      editor.switchPage(ownerPageId)
+    }
     editor.select([nodeId])
+  }, [editor])
+
+  const handleRevertChange = useCallback((item: DesignChangeItem) => {
+    const ok = revertDesignChange(editor, item)
+    if (ok) {
+      setDesignChanges(prev => prev.map(c => (c.id === item.id ? { ...c, reverted: true } : c)))
+    }
   }, [editor])
 
   const captureCanvasAttachment = useCallback(async () => {
@@ -533,6 +549,20 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     }
 
     if (cmd.name === 'memory') {
+      if (parsed.args.toLowerCase() === 'extract') {
+        const extracted = extractDesignSystemFromCanvas(editor)
+        let added = 0
+        for (const m of extracted.memoryItems) {
+          const saved = await addDesignMemory({ ...m, source: 'user' }, desktop)
+          if (saved.ok && !saved.deduplicated) added += 1
+        }
+        pushSystemCard({
+          title: `已从当前画布提取 ${added} 条品牌设计记忆`,
+          subtitle: `扫描 ${extracted.scannedNodes} 个可见图层，提取高频色板、字号与圆角规范。`,
+          items: extracted.memoryItems.map(m => ({ label: m.content, badge: m.pinned ? `置顶·${m.category}` : m.category })),
+        })
+        return true
+      }
       if (parsed.args.toLowerCase().startsWith('add ')) {
         const textToSave = parsed.args.slice(4).trim()
         const saved = await addDesignMemory({ content: textToSave, category: 'preference', source: 'user' }, desktop)
@@ -545,15 +575,25 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       const hits = await searchDesignMemories(parsed.args, 10, desktop)
       pushSystemCard({
         title: parsed.args ? `设计记忆检索：「${parsed.args}」（${hits.length}）` : `本地设计记忆（${hits.length} 条）`,
-        subtitle: '输入 /memory add <规范> 快速添加，或在「设置 → 设计记忆」中分类管理。',
+        subtitle: '输入 /memory add <规范> 快速添加，或 /memory extract 一键从当前画布提取品牌规范。',
         items: hits.length
           ? hits.map(m => ({ label: m.content, badge: m.pinned ? `置顶·${m.category}` : m.category }))
-          : [{ label: '暂无已启用的本地设计记忆', detail: '可在设置中新增品牌色、字体与圆角偏好' }],
+          : [{ label: '暂无已启用的本地设计记忆', detail: '可在设置中新增或运行 /memory extract 自动提取' }],
       })
       return true
     }
 
     if (cmd.name === 'kb') {
+      if (parsed.args.toLowerCase() === 'extract') {
+        const extracted = extractDesignSystemFromCanvas(editor)
+        const saved = await addDesignKnowledge(extracted.knowledgeDoc, desktop)
+        if (saved.ok) setKbDocCount(c => c + 1)
+        pushSystemCard({
+          title: saved.ok ? `已从画布生成规范知识库：《${saved.doc.title}》` : '生成规范知识库失败',
+          subtitle: saved.ok ? `自动切分 ${saved.doc.chunkCount} 个离线 BM25 片段，后续开启「知识库」即可引用。` : saved.error,
+        })
+        return true
+      }
       if (parsed.args) {
         const hits = await searchDesignKnowledge(parsed.args, 5, desktop)
         pushSystemCard({
@@ -1284,6 +1324,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         <DesignChangesPanel
           changes={designChanges}
           onSelectNode={selectCanvasNode}
+          onRevertItem={handleRevertChange}
           onUndo={() => editor.undo()}
           onClear={() => setDesignChanges([])}
           onClose={() => setShowChanges(false)}
@@ -1498,14 +1539,15 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
             </div>
 
             <div className="nomi-composer-right">
-              {(sessionUsage.totalTokens > 0 || estimatedCtxTokens > 0) && (
-                <span
-                  className="nomi-ctx-meter"
-                  title={`会话用量 ${formatTokenCount(sessionUsage.totalTokens)} tok · 当前上下文约 ${formatTokenCount(estimatedCtxTokens)} / ${formatTokenCount(autoCompactTokens)}`}
-                >
-                  {formatTokenCount(sessionUsage.totalTokens || estimatedCtxTokens)}
-                </span>
-              )}
+              <ContextUsageRing
+                messages={llmMessages.current}
+                sessionUsage={sessionUsage}
+                presetId={activeProvider?.preset_id}
+                model={selectedModel || activeProvider?.model}
+                autoCompactTokens={autoCompactTokens}
+                canCompact={!busy && llmMessages.current.length > 4}
+                onCompact={() => void executeSlashCommand('/compact')}
+              />
               {busy ? (
                 <>
                   {input.trim() && (
@@ -1560,7 +1602,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
               </button>
             </header>
             <div className="nomi-settings-modal-body">
-              <AgentSettings initialSection={settingsOpen} />
+              <AgentSettings initialSection={settingsOpen} editor={editor} />
             </div>
           </section>
         </div>,

@@ -1,6 +1,9 @@
 import type { DesignDocument,Matrix } from '../model'
+import { documentTransition } from '../document-patch'
+import { immutableDocument } from '../immutable-document'
+import { poseDocumentSource } from '../pose-document'
 
-type PoseSource={document:DesignDocument;transforms:Record<string,Matrix>}
+type PoseSource = Readonly<{ document: DesignDocument; transforms: Readonly<Record<string, Matrix>> }>
 const sources=new WeakMap<DesignDocument,PoseSource>()
 /** Private producer witness. Only a transforms-only snapshot constructed here
  * may request derivation from an acknowledged authored document. */
@@ -16,7 +19,31 @@ export function interactionPatchedDocument(document:DesignDocument,patches:Recor
     if(eligible)Object.defineProperty(transforms,id,{value:transform,enumerable:true})
   }
   const candidate={...document,nodes}
-  if(eligible){Object.freeze(nodes);Object.freeze(candidate);Object.freeze(transforms);sources.set(candidate,{document,transforms})}
+  if (eligible) {
+    Object.freeze(nodes)
+    Object.freeze(candidate)
+    sources.set(candidate, Object.freeze({ document, transforms: Object.freeze(transforms) }))
+  }
   return candidate
 }
 export function interactionDocumentSource(document:DesignDocument){return sources.get(document)}
+
+/** Both a worker presentation and an Editor pose can be derived independently
+ * from the same immutable document. Their producers own every changed node;
+ * accepting their union avoids scanning unrelated layers during a handoff. */
+function poseOrigin(document: DesignDocument) {
+  const view = sources.get(document)
+  if (view && immutableDocument(view.document)) return view
+  const base = documentTransition(document)?.before
+  const transforms = base && poseDocumentSource(base, document)
+  return base && transforms ? { document: base, transforms } : undefined
+}
+
+export function relatedPoseNodeIds(before: DesignDocument, after: DesignDocument): ReadonlySet<string> | undefined {
+  const to = poseOrigin(after)
+  if (to?.document === before) return new Set(Object.keys(to.transforms))
+  const from = poseOrigin(before)
+  if (from?.document === after) return new Set(Object.keys(from.transforms))
+  if (from && to && from.document === to.document)
+    return new Set([...Object.keys(from.transforms), ...Object.keys(to.transforms)])
+}

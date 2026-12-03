@@ -224,6 +224,67 @@ test('Sketch Command-E marks only the missing selection presets and opens the se
   })
 })
 
+test('Sketch swaps document and layer inspectors across selections and uses the existing document color controls', async () => {
+  applyInterfaceLayout('sketch')
+  await render()
+  const doc = blank('Inspector'), frame = node('frame')
+  doc.nodes[frame.id] = frame
+  doc.pages[0].children.push(frame.id)
+  const second = { id: uid(), name: 'Second page', children: [], background: '#789abc' }
+  doc.pages.push(second)
+  const instance = editor!
+  await act(async () => instance.load(doc))
+  const inspector = () => document.querySelector<HTMLElement>('[data-workspace-host="sketch-inspector"]')!
+  const profile = () => inspector().querySelector<HTMLButtonElement>('[aria-label="色彩配置文件"]')
+  const authored = instance.authoredDocument
+  expect(inspector().querySelector('.properties-tabs')).toBeNull()
+  expect(inspector().querySelector('[data-property-section="document"] h3')?.textContent).toBe('文档')
+  expect(profile()?.textContent).toContain('sRGB')
+
+  await act(async () => profile()!.click())
+  const dialog = document.querySelector<HTMLElement>('.color-modal')!
+  expect(dialog).not.toBeNull()
+  expect(instance.authoredDocument).toBe(authored)
+  await act(async () => [...dialog.querySelectorAll('button')].find(button => button.textContent?.includes('启用广色域'))!.click())
+  const space = dialog.querySelector<HTMLSelectElement>('select[aria-label="默认颜色空间"]')!
+  await act(async () => { space.value = 'display-p3'; space.dispatchEvent(new Event('change', { bubbles: true })) })
+  await act(async () => dialog.querySelector<HTMLButtonElement>('.dialog-close-btn')!.click())
+  expect(profile()?.textContent).toContain('Display P3')
+  expect(instance.authoredDocument.colorManagement?.documentSpace).toBe('display-p3')
+  await act(async () => { instance.undo(); instance.undo() })
+  expect(instance.authoredDocument.colorManagement).toBeUndefined()
+
+  const canvasColor = inspector().querySelector<HTMLInputElement>('input[type=color][aria-label="画布颜色"]')!
+  const originalColor = instance.authoredDocument.pages[0].background
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(canvasColor, '#224466')
+    canvasColor.dispatchEvent(new Event('input', { bubbles: true }))
+    canvasColor.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  expect(instance.authoredDocument.pages.map(page => page.background)).toEqual(['#224466', '#789abc'])
+  await act(async () => instance.undo())
+  expect(instance.authoredDocument.pages[0].background).toBe(originalColor)
+  const views = inspector().querySelector('details')!
+  expect(views.querySelector('summary')?.textContent).toBe('视图选项')
+  const grid = instance.state.grid
+  await act(async () => { views.open = true; views.querySelector<HTMLInputElement>('input[type=checkbox]')!.click() })
+  expect(instance.state.grid).toBe(!grid)
+  await act(async () => instance.switchPage(second.id))
+  expect(inspector().querySelector<HTMLInputElement>('input[type=color]')!.value).toBe('#789abc')
+  await act(async () => instance.switchPage(doc.pages[0].id))
+  await act(async () => instance.select([frame.id]))
+  expect(profile()).toBeNull()
+  const prototype = () => inspector().querySelector<HTMLButtonElement>('#prototype-properties-tab')
+  expect(inspector().querySelector('#design-properties-tab')?.getAttribute('aria-selected')).toBe('true')
+  await act(async () => prototype()!.click())
+  await act(async () => instance.select([]))
+  expect(inspector().querySelector('[role=tabpanel]')).toBeNull()
+  expect(profile()?.textContent).toContain('sRGB')
+  await act(async () => instance.select([frame.id]))
+  expect(prototype()?.getAttribute('aria-selected')).toBe('true')
+  expect(inspector().querySelector('.sketch-interaction-panel')).not.toBeNull()
+})
+
 test('Sketch Interaction arms the prototype tool and preserves an invisible hotspot in both file formats', async () => {
   applyInterfaceLayout('sketch')
   await render()
@@ -233,7 +294,7 @@ test('Sketch Interaction arms the prototype tool and preserves an invisible hots
   doc.pages[0].children = [frame.id]
   await act(async () => { editor!.load(doc); canvas().focus() })
   try {
-    expect(document.querySelector('#design-properties-tab')?.getAttribute('aria-selected')).toBe('true')
+    expect(document.querySelector('#design-properties-tab')).toBeNull()
     expect(document.querySelector('.sketch-interaction-panel')).toBeNull()
     await key('i', { code: 'KeyI' })
     expect(editor!.state.tool).toBe('hotspot')

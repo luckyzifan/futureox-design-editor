@@ -154,6 +154,21 @@ pub fn resolve_candidates(
             }
         }
     }
+    // When auto_fallback is enabled and no explicit chain was configured,
+    // automatically append other configured remote providers as failover backups.
+    if cfg.fallback_order.is_empty() {
+        for p in &set.items {
+            if ordered.iter().any(|x| x.id == p.id) {
+                continue;
+            }
+            if p.kind != ProviderKind::Local
+                && !p.base_url.trim().is_empty()
+                && (p.kind == ProviderKind::CcSwitch || !p.effective_secrets().is_empty() || crate::privacy::is_local_url(&p.base_url))
+            {
+                ordered.push(p.clone());
+            }
+        }
+    }
 
     if ordered.len() <= 1 {
         return ordered;
@@ -204,5 +219,10 @@ mod tests {
         cd.mark("primary", 60, "HTTP 429".into());
         let list2 = resolve_candidates(&set, None, &cfg, &cd);
         assert_eq!(list2.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), vec!["backup1", "backup2", "primary"]);
+
+        // Empty fallback_order with auto_fallback=true still discovers other configured remote providers
+        let auto_cfg = GatewayConfig::default();
+        let list3 = resolve_candidates(&set, None, &auto_cfg, &CooldownTracker::default());
+        assert_eq!(list3.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), vec!["primary", "backup1", "backup2"]);
     }
 }

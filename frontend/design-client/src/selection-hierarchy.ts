@@ -86,8 +86,36 @@ function ancestorIds(document: DesignDocument, page: string, id: string, parents
   return chain
 }
 
+function sketchSiblingSelection(document: DesignDocument, page: string, roots: readonly string[],
+  parents: ParentMap, forward: boolean): string[] {
+  const selected = new Set(roots)
+  const targets = new Map<string, string>()
+  const pageChildren = document.pages.find(item => item.id === page)?.children ?? []
+  for (const parent of new Set(roots.map(id => parents.get(id)!))) {
+    const children = parent === page ? pageChildren : document.nodes[parent].children
+    const order = forward ? children : [...children].reverse()
+    const eligible = order.filter(id => document.nodes[id]?.visible && !document.nodes[id].locked)
+    if (!eligible.length) continue
+    // Tab visits the previous layer in paint order. When the whole level is
+    // selected, Sketch restarts with one layer at the far edge.
+    let next = eligible[eligible.length - 1]
+    const allSelected = eligible.every(id => selected.has(id))
+    for (const id of order) {
+      if (selected.has(id)) targets.set(id, next)
+      if (!allSelected && document.nodes[id]?.visible && !document.nodes[id].locked) next = id
+    }
+  }
+  return [...new Set(roots.flatMap(id => targets.has(id) ? [targets.get(id)!] : []))]
+}
+
 export function navigateSelection(document: DesignDocument, page: string, selection: readonly string[],
-  action: 'children' | 'parent' | 'next' | 'previous', parents: ParentMap = allParents(document)): string[] | null {
+  action: 'children' | 'parent' | 'next' | 'previous', parents: ParentMap = allParents(document), sketch = false): string[] | null {
+  const sketchSiblings = sketch && (action === 'next' || action === 'previous')
+  if (sketchSiblings && !selection.length) {
+    const children = document.pages.find(item => item.id === page)?.children
+    const edge = action === 'next' ? children?.[0] : children?.at(-1)
+    return edge && document.nodes[edge] ? [edge] : null
+  }
   // Canvas hits. Hidden and locked layers, and anything under them, stay out.
   const canvasEligible = (id: string) => interactivePath(document, page, id, false, parents).length > 0
   // Shift+Return may start from a hidden or locked layer selected in the tree.
@@ -106,9 +134,10 @@ export function navigateSelection(document: DesignDocument, page: string, select
   }
   const selected = new Set(selection)
   const roots = [...selected].filter(id =>
-    (action === 'parent' ? canClimb(id) : canvasEligible(id)) &&
+    (action === 'parent' || sketchSiblings ? canClimb(id) : canvasEligible(id)) &&
     !ancestorIds(document, page, id, parents).some(parent => selected.has(parent)))
   if (!roots.length) return null
+  if (sketchSiblings) return sketchSiblingSelection(document, page, roots, parents, action === 'next')
   let consumed = false
   const result = roots.flatMap(id => {
     if (action === 'children') {

@@ -58,6 +58,25 @@ test('copy and paste offsets a page layer and a sibling by 10, including the cli
   expect(round.transform[4]).toBeCloseTo(40, 8)
   expect(round.transform[5]).toBeCloseTo(50, 8)
 })
+test('Figma Duplicate numbers default siblings per container and preserves authored and descendant names', () => {
+  const doc = blank(), frame = node('frame'), first = node('rectangle'), third = node('rectangle')
+  const authored = node('rectangle'), buttonText = node('text')
+  frame.name = 'Frame 1'; first.name = 'Rectangle 1'; third.name = 'Rectangle 3'
+  authored.name = 'Flight 99'; buttonText.name = 'Rectangle 24'
+  frame.children = [first.id, third.id, authored.id, buttonText.id]
+  doc.nodes = Object.fromEntries([frame, first, third, authored, buttonText].map(n => [n.id, n]))
+  doc.pages[0].children = [frame.id]
+  const editor = new Editor(doc); editors.push(editor)
+  editor.select([first.id, third.id, authored.id, buttonText.id])
+  editor.duplicate()
+  expect(editor.state.selection.map(id => editor.state.doc.nodes[id].name)).toEqual(['Rectangle 4', 'Rectangle 5', 'Flight 99', 'Rectangle 24'])
+  editor.undo()
+  editor.select([frame.id]); editor.duplicate()
+  const copy = editor.state.doc.nodes[editor.state.selection[0]]
+  expect(copy.name).toBe('Frame 2')
+  expect(copy.children.map(id => editor.state.doc.nodes[id].name)).toEqual(['Rectangle 1', 'Rectangle 3', 'Flight 99', 'Rectangle 24'])
+})
+
 test('ordinary duplicate keeps the affine parent, appearance and one native history action', () => {
   const { editor, doc, frame, a } = fixture(); editor.select([a.id]); editor.duplicate()
   const copy = editor.state.selection[0]

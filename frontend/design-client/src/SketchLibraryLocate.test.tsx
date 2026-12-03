@@ -1,5 +1,8 @@
-import { readFileSync } from 'node:fs'
-import { expect, test } from 'vitest'
+// @vitest-environment jsdom
+import appSource from './App.tsx?raw'
+import { expect, test, vi } from 'vitest'
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { SketchLibraryLocate } from './SketchLibraryLocate'
 
@@ -23,10 +26,34 @@ test('corrupt references and unread library members do not offer another attach'
   expect(unread).not.toContain('选择本地 Sketch 库')
 })
 
+test('the desktop corrupt-reference dialog opens a source working copy only on request', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  const onOpenSource = vi.fn()
+  const render = (busy: boolean) => act(async () => root.render(
+    <SketchLibraryLocate block={{ kind: 'corrupt', canAttach: false }} error="could not be resolved" busy={busy}
+      onClose={() => {}} onAttach={async () => {}} onOpenSource={onOpenSource} />,
+  ))
+  try {
+    await render(true)
+    const button = [...host.querySelectorAll('button')].find(item => item.textContent === '打开源文件工作副本')
+    expect(button).toBeDefined()
+    expect(button!.disabled).toBe(true)
+    button!.click()
+    expect(onOpenSource).not.toHaveBeenCalled()
+    await render(false)
+    button!.click()
+    expect(onOpenSource).toHaveBeenCalledTimes(1)
+  } finally {
+    await act(async () => root.unmount())
+    vi.unstubAllGlobals()
+  }
+})
+
 test('the open callback does not read library bytes before the shared size check', () => {
-  const source = readFileSync(new URL('./App.tsx', import.meta.url), 'utf8')
-  const start = source.indexOf('<SketchLibraryLocate')
-  const slice = source.slice(start, start + 1800)
+  const start = appSource.indexOf('<SketchLibraryLocate')
+  const slice = appSource.slice(start, start + 1800)
   expect(start).toBeGreaterThan(0)
   expect(slice).toContain('importSketchWithLibraries(libraryGap.file, libraries')
   expect(slice).not.toContain('arrayBuffer')

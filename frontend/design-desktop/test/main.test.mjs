@@ -1565,18 +1565,18 @@ for (const platform of ['darwin', 'win32', 'linux']) {
       assert.deepEqual(state.sent, ['save', 'duplicate-document', 'saveAs'].map(command => ['design-desktop:command', command]))
       const sketchArrange = state.menu.find(item => item.label === 'Arrange')?.submenu ?? []
       const alignment = [
-        ['Align Left', 'Control+Command+Left', 'align-left'],
-        ['Align Horizontal Center', 'Control+Command+H', 'align-horizontal-center'],
-        ['Align Right', 'Control+Command+Right', 'align-right'],
-        ['Align Top', 'Control+Command+Up', 'align-top'],
-        ['Align Vertical Center', 'Control+Command+V', 'align-vertical-center'],
-        ['Align Bottom', 'Control+Command+Down', 'align-bottom'],
-        ['Distribute Horizontally', undefined, 'distribute-horizontal'],
-        ['Distribute Vertically', undefined, 'distribute-vertical'],
+        ['Align', 'Left', 'Control+Command+Left', 'align-left'],
+        ['Align', 'Horizontally', 'Control+Command+H', 'align-horizontal-center'],
+        ['Align', 'Right', 'Control+Command+Right', 'align-right'],
+        ['Align', 'Top', 'Control+Command+Up', 'align-top'],
+        ['Align', 'Vertically', 'Control+Command+V', 'align-vertical-center'],
+        ['Align', 'Bottom', 'Control+Command+Down', 'align-bottom'],
+        ['Distribute', 'Horizontally', undefined, 'distribute-horizontal'],
+        ['Distribute', 'Vertically', undefined, 'distribute-vertical'],
       ]
       state.sent = []
-      for (const [label, accelerator, command] of alignment) {
-        const item = sketchArrange.find(item => item.label === label)
+      for (const [group, label, accelerator, command] of alignment) {
+        const item = sketchArrange.find(item => item.label === group)?.submenu.find(item => item.label === label)
         if (platform === 'darwin') {
           assert.ok(item)
           assert.equal(item.accelerator, accelerator)
@@ -1590,7 +1590,7 @@ for (const platform of ['darwin', 'win32', 'linux']) {
       assert.deepEqual(await state.invoke('set-interface-mode', 'figma'), { status: 'ok' })
       const figmaFile = state.menu.find(item => item.label === 'File').submenu
       const figmaObjects = state.menu.find(item => item.label === 'Object').submenu
-      assert.ok(alignment.every(([label]) => !figmaObjects.some(item => item.label === label)))
+      assert.ok(!figmaObjects.some(item => item.label === 'Align' || item.label === 'Distribute'))
       assert.equal(figmaFile.some(item => item.label === 'Save' || item.label === 'Duplicate document'), false)
       assert.equal(figmaFile.find(item => item.label === 'Export copy…').accelerator, 'CmdOrCtrl+Shift+S')
       assert.equal(state.requests.length, beforeRequests, 'Locale and menu dispatch do not create sidecar document mutations')
@@ -1652,7 +1652,7 @@ test('Sketch menu bar follows the native 2025.1.3 groups and every leaf dispatch
     assert.equal(edit.find(item => item.label === 'Duplicate Behind').accelerator, 'CmdOrCtrl+Shift+D')
     assert.equal(edit.find(item => item.label === 'Rename').accelerator, 'CmdOrCtrl+R')
     const arrange = top('Arrange').submenu
-    assert.equal(arrange.find(item => item.label === 'Align Left').accelerator, 'Control+Command+Left')
+    assert.equal(arrange.find(item => item.label === 'Align').submenu.find(item => item.label === 'Left').accelerator, 'Control+Command+Left')
     assert.equal(arrange.find(item => item.label === 'Group').accelerator, 'CmdOrCtrl+G')
     assert.equal(arrange.find(item => item.label === 'Group as Frame').accelerator, 'CmdOrCtrl+F')
     assert.equal(arrange.find(item => item.label === 'Ungroup').accelerator, 'CmdOrCtrl+Shift+G')

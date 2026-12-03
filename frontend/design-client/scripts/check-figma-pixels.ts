@@ -263,7 +263,8 @@ for (const pack of packs) {
       if (typeof entry.reference === 'string') seen.add(resolve(pack.directory, entry.reference))
       const exporter = origin !== 'unattributed' ? origin :
         (entry.referenceSha256 && originalPngs.get(entry.referenceSha256)) || 'unattributed'
-      const result = await compareCase(pack, manifest, entry, font, exporter === 'browser' ? 'figmaBrowser' : 'figma')
+      const profile = exporter === 'browser' ? 'figmaBrowser' : exporter === 'mcp' ? 'figmaMcp' : 'figma'
+      const result = await compareCase(pack, manifest, entry, font, profile)
       if (byExporter) result.referenceExporter = exporter
       rows.push(result)
     }

@@ -11,7 +11,7 @@ export function tileComputationDependsOnCamera(
   colorManaged: boolean,
 ) {
   return !!options.checkerboard || !!options.pixelPreview || !!options.grid || (!colorManaged &&
-    (options.rasterProfile === 'figma' || options.rasterProfile === 'figmaSoftware'))
+    (options.rasterProfile === 'figma' || options.rasterProfile === 'figmaSoftware' || options.rasterProfile === 'figmaMcp'))
 }
 
 /** Camera-translation quantum that reproduces byte-identical tiles for the

@@ -35,7 +35,10 @@ const armedCreationTools = new Set([
   'shape-whiteboard-triangle-up', 'shape-whiteboard-triangle-down', 'shape-whiteboard-diamond',
   'connector-straight', 'connector-elbowed',
 ])
-export function creationToolStaysArmed(tool: string) { return armedCreationTools.has(tool) }
+const sketchShapeTools = new Set(['rectangle', 'ellipse', 'polygon', 'star', 'line', 'arrow'])
+export function creationToolStaysArmed(tool: string, mode: 'figma' | 'sketch' = 'figma') {
+  return armedCreationTools.has(tool) && !(mode === 'sketch' && sketchShapeTools.has(tool))
+}
 
 export function creationPointCount(current: number, delta: number) {
   if (!Number.isFinite(current) || !Number.isFinite(delta)) throw new Error('Invalid polygon point count')

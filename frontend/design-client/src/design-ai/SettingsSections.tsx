@@ -23,6 +23,7 @@ import {
   ChevronUp,
   Eye,
   FilePlus2,
+  Gauge,
   Pin,
   Plug,
   RefreshCw,
@@ -31,7 +32,10 @@ import {
   Sparkles,
   Trash2,
   Upload,
+  Wand2,
 } from 'lucide-react'
+import type { Editor } from '../engine'
+import { extractDesignSystemFromCanvas } from './design-system-extract'
 import {
   desktopBridge,
   type DesktopResult,
@@ -54,6 +58,7 @@ import {
   DEFAULT_GATEWAY_CONFIG,
   EMPTY_USAGE_SUMMARY,
   getGatewayConfig,
+  getProviderQuotas,
   getUsageSummary,
   listDesignKnowledge,
   listDesignMemories,
@@ -63,9 +68,11 @@ import {
   saveGatewayConfig,
   searchDesignKnowledge,
   setDesignMemoryEnabled,
+  setProviderQuota,
   testPrivacyRedaction,
   toggleDesignKnowledge,
   updateDesignMemory,
+  type ProviderQuotaLimit,
 } from './local-ai-store'
 
 export type ProviderLite = {
@@ -276,16 +283,28 @@ export function RoutingPrivacySection({
         <div className="nomi-setting-row">
           <div className="nomi-setting-meta">
             <strong>备用连接优先级链</strong>
-            <span>按顺序依次尝试；已冷却的连接会自动降权到健康连接之后。</span>
+            <span>留空时开启自动故障转移会自动按剩余已配置云端连接顺延切换；也可在此显式排序。</span>
           </div>
-          <div className="nomi-fallback-adder">
+          <div className="nomi-fallback-adder" style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            {availableToAdd.length > 0 && (
+              <button
+                type="button"
+                className="agent-connection-action"
+                onClick={() => setConfig(prev => ({
+                  ...prev,
+                  fallbackOrder: [...prev.fallbackOrder, ...availableToAdd.map(p => p.id)],
+                }))}
+              >
+                一键填入全部云端 ({availableToAdd.length})
+              </button>
+            )}
             <select
               aria-label="添加备用连接"
               value=""
               disabled={!availableToAdd.length}
               onChange={e => addFallback(e.target.value)}
             >
-              <option value="">{availableToAdd.length ? '+ 添加备用连接…' : '暂无可添加的云端连接'}</option>
+              <option value="">{availableToAdd.length ? '+ 添加备用连接…' : '已全部加入'}</option>
               {availableToAdd.map(p => (
                 <option key={p.id} value={p.id}>{p.name} ({p.model || p.kind})</option>
               ))}
@@ -497,18 +516,27 @@ export function RoutingPrivacySection({
 // ============================================================================
 
 export function UsageSection({
+  providers = [],
   onNotify,
 }: {
+  providers?: ProviderLite[]
   onNotify: (tone: 'status' | 'error', text: string) => void
 }) {
   const desktop = desktopBridge()
   const [summary, setSummary] = useState<UsageSummary>(EMPTY_USAGE_SUMMARY)
+  const [range, setRange] = useState<'all' | '1d' | '7d' | '30d'>('all')
+  const [quotas, setQuotas] = useState<Record<string, ProviderQuotaLimit>>(() => getProviderQuotas())
+  const [editingQuotaId, setEditingQuotaId] = useState<string | null>(null)
+  const [quotaTokensDraft, setQuotaTokensDraft] = useState('')
+  const [quotaUsdDraft, setQuotaUsdDraft] = useState('')
+  const [quotaWindowDraft, setQuotaWindowDraft] = useState('每月')
   const [loading, setLoading] = useState(false)
 
   const reload = useCallback(async () => {
     setLoading(true)
     try {
       setSummary(await getUsageSummary(desktop))
+      setQuotas(getProviderQuotas())
     } finally {
       setLoading(false)
     }
@@ -522,16 +550,112 @@ export function UsageSection({
     onNotify('status', '已清空本地用量账本。')
   }
 
-  const maxProviderTokens = Math.max(1, ...summary.byProvider.map(b => b.totalTokens))
-  const maxModelTokens = Math.max(1, ...summary.byModel.map(b => b.totalTokens))
-  const successRate = summary.totalCalls > 0 ? Math.round((summary.okCalls / summary.totalCalls) * 100) : 100
+  // Time-range filtered view derived from recentCalls when user picks 1d / 7d / 30d
+  const scopedSummary = useMemo<UsageSummary>(() => {
+    if (range === 'all' || summary.recentCalls.length === 0) return summary
+    const windowMs = range === '1d' ? 86_400_000 : range === '7d' ? 7 * 86_400_000 : 30 * 86_400_000
+    const cutoff = Date.now() - windowMs
+    const calls = summary.recentCalls.filter(c => c.atMs >= cutoff)
+    let inputTokens = 0
+    let outputTokens = 0
+    let cacheReadTokens = 0
+    let cacheWriteTokens = 0
+    let totalTokens = 0
+    let estimatedCostUsd = 0
+    let okCalls = 0
+    let codingPlanCalls = 0
+    let codingPlanTokens = 0
+    let redactedTotal = 0
+    const pMap = new Map<string, UsageSummary['byProvider'][number]>()
+    const mMap = new Map<string, UsageSummary['byModel'][number]>()
+    for (const c of calls) {
+      if (c.ok) okCalls += 1
+      inputTokens += c.inputTokens
+      outputTokens += c.outputTokens
+      cacheReadTokens += c.cacheReadTokens
+      cacheWriteTokens += c.cacheWriteTokens
+      totalTokens += c.totalTokens
+      estimatedCostUsd += c.estimatedCostUsd
+      if (c.codingPlan) { codingPlanCalls += 1; codingPlanTokens += c.totalTokens }
+      redactedTotal += c.redactedCount
+      const pb = pMap.get(c.providerId) || { key: c.providerId, label: c.providerName, codingPlan: c.codingPlan, calls: 0, okCalls: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, totalTokens: 0, estimatedCostUsd: 0 }
+      pb.calls += 1; if (c.ok) pb.okCalls += 1; pb.inputTokens += c.inputTokens; pb.outputTokens += c.outputTokens; pb.cacheReadTokens += c.cacheReadTokens; pb.totalTokens += c.totalTokens; pb.estimatedCostUsd += c.estimatedCostUsd
+      pMap.set(c.providerId, pb)
+      const mb = mMap.get(c.model) || { key: c.model, label: c.model, codingPlan: c.codingPlan, calls: 0, okCalls: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, totalTokens: 0, estimatedCostUsd: 0 }
+      mb.calls += 1; if (c.ok) mb.okCalls += 1; mb.inputTokens += c.inputTokens; mb.outputTokens += c.outputTokens; mb.cacheReadTokens += c.cacheReadTokens; mb.totalTokens += c.totalTokens; mb.estimatedCostUsd += c.estimatedCostUsd
+      mMap.set(c.model, mb)
+    }
+    const denom = inputTokens + cacheReadTokens
+    return {
+      totalCalls: calls.length,
+      okCalls,
+      failedCalls: calls.length - okCalls,
+      inputTokens,
+      outputTokens,
+      cacheReadTokens,
+      cacheWriteTokens,
+      totalTokens,
+      cacheHitRate: denom > 0 ? cacheReadTokens / denom : 0,
+      estimatedCostUsd,
+      codingPlanCalls,
+      codingPlanTokens,
+      redactedTotal,
+      byProvider: [...pMap.values()].sort((a, b) => b.totalTokens - a.totalTokens),
+      byModel: [...mMap.values()].sort((a, b) => b.totalTokens - a.totalTokens),
+      recentCalls: calls,
+    }
+  }, [range, summary])
+
+  const quotaCards = useMemo(() => {
+    const map = new Map<string, { id: string; label: string; codingPlan: boolean; totalTokens: number; calls: number; costUsd: number }>()
+    for (const p of providers) {
+      if (p.kind === 'local') continue
+      map.set(p.id, { id: p.id, label: p.name, codingPlan: Boolean(p.coding_plan || p.kind === 'token_plan'), totalTokens: 0, calls: 0, costUsd: 0 })
+    }
+    for (const b of scopedSummary.byProvider) {
+      const prev = map.get(b.key)
+      map.set(b.key, {
+        id: b.key,
+        label: prev?.label || b.label,
+        codingPlan: prev?.codingPlan || b.codingPlan,
+        totalTokens: b.totalTokens,
+        calls: b.calls,
+        costUsd: b.estimatedCostUsd,
+      })
+    }
+    return [...map.values()]
+  }, [providers, scopedSummary.byProvider])
+
+  const openQuotaEditor = (providerId: string, codingPlan: boolean) => {
+    const existing = quotas[providerId]
+    setEditingQuotaId(providerId)
+    setQuotaTokensDraft(String(existing?.tokenLimit ?? (codingPlan ? 5_000_000 : 1_000_000)))
+    setQuotaUsdDraft(String(existing?.usdLimit ?? (codingPlan ? 0 : 20)))
+    setQuotaWindowDraft(existing?.windowLabel || (codingPlan ? '每 5 小时' : '每月'))
+  }
+
+  const saveQuotaEditor = (providerId: string) => {
+    const updated = setProviderQuota({
+      providerId,
+      tokenLimit: Math.max(0, Number(quotaTokensDraft) || 0),
+      usdLimit: Math.max(0, Number(quotaUsdDraft) || 0),
+      windowLabel: quotaWindowDraft.trim() || '每月',
+    })
+    setQuotas(updated)
+    setEditingQuotaId(null)
+    onNotify('status', '已保存本机套餐/预算额度上限。')
+  }
+
+  const maxProviderTokens = Math.max(1, ...scopedSummary.byProvider.map(b => b.totalTokens))
+  const maxModelTokens = Math.max(1, ...scopedSummary.byModel.map(b => b.totalTokens))
+  const successRate = scopedSummary.totalCalls > 0 ? Math.round((scopedSummary.okCalls / scopedSummary.totalCalls) * 100) : 100
 
   return (
     <div className="nomi-sec-stack" aria-label="本地用量与费用统计">
       <div className="nomi-sec-header">
         <div>
-          <h3>用量统计与套餐账本</h3>
-          <p className="nomi-sec-desc">完全在本地统计每次模型调用的 Token、缓存命中率、估算费用、Coding Plan 套餐节省与外发脱敏次数。</p>
+          <h3>用量统计与套餐额度账本</h3>
+          <p className="nomi-sec-desc">完全在本地统计每个套餐与模型的 Token、缓存命中率、估算费用、预算水位与外发脱敏次数。</p>
         </div>
         <div className="nomi-header-actions">
           <button type="button" className="agent-connection-action" disabled={loading} onClick={() => void reload()}>
@@ -543,37 +667,107 @@ export function UsageSection({
         </div>
       </div>
 
+      <div className="nomi-preset-tabs" role="tablist" aria-label="统计时间范围">
+        {([['all', '全部'], ['1d', '今日'], ['7d', '近 7 天'], ['30d', '近 30 天']] as const).map(([key, label]) => (
+          <button key={key} type="button" className={`nomi-preset-tab${range === key ? ' is-active' : ''}`} onClick={() => setRange(key)}>
+            {label}
+          </button>
+        ))}
+      </div>
+
       {/* Nomi 4-Card KPI Grid */}
       <div className="nomi-usage-cards">
         <div className="nomi-usage-card">
           <span className="nomi-usage-label">总 Token 消耗</span>
-          <strong className="nomi-usage-value">{formatTokenCount(summary.totalTokens)}</strong>
-          <span className="nomi-usage-sub">输入 {formatTokenCount(summary.inputTokens)} · 输出 {formatTokenCount(summary.outputTokens)}</span>
+          <strong className="nomi-usage-value">{formatTokenCount(scopedSummary.totalTokens)}</strong>
+          <span className="nomi-usage-sub">输入 {formatTokenCount(scopedSummary.inputTokens)} · 输出 {formatTokenCount(scopedSummary.outputTokens)}</span>
         </div>
         <div className="nomi-usage-card">
           <span className="nomi-usage-label">Prompt 缓存命中率</span>
-          <strong className="nomi-usage-value">{Math.round((summary.cacheHitRate || 0) * 100)}%</strong>
-          <span className="nomi-usage-sub">命中读取 {formatTokenCount(summary.cacheReadTokens)} tok</span>
+          <strong className="nomi-usage-value">{Math.round((scopedSummary.cacheHitRate || 0) * 100)}%</strong>
+          <span className="nomi-usage-sub">命中读取 {formatTokenCount(scopedSummary.cacheReadTokens)} tok</span>
         </div>
         <div className="nomi-usage-card">
           <span className="nomi-usage-label">调用次数与成功率</span>
-          <strong className="nomi-usage-value">{summary.totalCalls} 次</strong>
-          <span className="nomi-usage-sub">成功 {summary.okCalls} · 失败 {summary.failedCalls}（{successRate}%）</span>
+          <strong className="nomi-usage-value">{scopedSummary.totalCalls} 次</strong>
+          <span className="nomi-usage-sub">成功 {scopedSummary.okCalls} · 失败 {scopedSummary.failedCalls}（{successRate}%）</span>
         </div>
         <div className="nomi-usage-card">
           <span className="nomi-usage-label">估算费用 / 套餐</span>
-          <strong className="nomi-usage-value">${summary.estimatedCostUsd.toFixed(4)}</strong>
+          <strong className="nomi-usage-value">${scopedSummary.estimatedCostUsd.toFixed(4)}</strong>
           <span className="nomi-usage-sub">
-            套餐调用 {summary.codingPlanCalls} 次 · 脱敏 {summary.redactedTotal} 处
+            套餐调用 {scopedSummary.codingPlanCalls} 次 · 脱敏 {scopedSummary.redactedTotal} 处
           </span>
         </div>
       </div>
 
-      {summary.byProvider.length > 0 && (
+      {/* Nomi Quota & Budget Cards Grid */}
+      {quotaCards.length > 0 && (
+        <div className="settings-card nomi-card">
+          <div className="nomi-card-title"><Gauge size={14} /> <span>套餐额度与预算水位卡片</span></div>
+          <div className="nomi-quota-grid" aria-label="套餐与预算额度卡片">
+            {quotaCards.map(card => {
+              const q = quotas[card.id]
+              const tokenLimit = q?.tokenLimit ?? (card.codingPlan ? 5_000_000 : 0)
+              const usdLimit = q?.usdLimit ?? 0
+              const pct = tokenLimit > 0
+                ? Math.min(100, Math.round((card.totalTokens / tokenLimit) * 100))
+                : usdLimit > 0
+                  ? Math.min(100, Math.round((card.costUsd / usdLimit) * 100))
+                  : 0
+              const level: 'ok' | 'mid' | 'high' = pct >= 90 ? 'high' : pct >= 70 ? 'mid' : 'ok'
+              const isEditing = editingQuotaId === card.id
+              return (
+                <article key={card.id} className="nomi-quota-card">
+                  <div className="nomi-quota-head">
+                    <strong>{card.label}</strong>
+                    <span className="nomi-preset-badge">{card.codingPlan ? 'Coding Plan' : 'API'}</span>
+                    <button
+                      type="button"
+                      className="nomi-mini-btn"
+                      style={{ marginLeft: 'auto' }}
+                      onClick={() => isEditing ? setEditingQuotaId(null) : openQuotaEditor(card.id, card.codingPlan)}
+                    >
+                      {isEditing ? '取消' : '设额度'}
+                    </button>
+                  </div>
+                  <div className="nomi-quota-meta">
+                    <span>{q?.windowLabel || (card.codingPlan ? '套餐窗口' : '预算周期')} · {card.calls} 次调用</span>
+                    <span>
+                      {tokenLimit > 0
+                        ? `${formatTokenCount(card.totalTokens)} / ${formatTokenCount(tokenLimit)} (${pct}%)`
+                        : usdLimit > 0
+                          ? `$${card.costUsd.toFixed(3)} / $${usdLimit.toFixed(2)} (${pct}%)`
+                          : `${formatTokenCount(card.totalTokens)} tok · $${card.costUsd.toFixed(4)}`}
+                    </span>
+                  </div>
+                  {(tokenLimit > 0 || usdLimit > 0) && (
+                    <div className="nomi-usage-bar-track">
+                      <div className={`nomi-usage-bar-fill is-level-${level}`} style={{ width: `${Math.max(3, pct)}%` }} />
+                    </div>
+                  )}
+                  {isEditing && (
+                    <div className="nomi-quota-editor">
+                      <label>周期<input value={quotaWindowDraft} onChange={e => setQuotaWindowDraft(e.target.value)} /></label>
+                      <label>Token 上限<input type="number" min={0} value={quotaTokensDraft} onChange={e => setQuotaTokensDraft(e.target.value)} /></label>
+                      <label>USD 预算<input type="number" min={0} step="0.5" value={quotaUsdDraft} onChange={e => setQuotaUsdDraft(e.target.value)} /></label>
+                      <button type="button" className="nomi-btn-primary" style={{ minHeight: 26, padding: '2px 10px' }} onClick={() => saveQuotaEditor(card.id)}>
+                        保存额度
+                      </button>
+                    </div>
+                  )}
+                </article>
+              )
+            })}
+          </div>
+        </div>
+      )}
+
+      {scopedSummary.byProvider.length > 0 && (
         <div className="settings-card nomi-card">
           <div className="nomi-card-title"><span>按供应商 / 套餐分布</span></div>
           <div className="nomi-usage-bars">
-            {summary.byProvider.map(b => (
+            {scopedSummary.byProvider.map(b => (
               <div key={b.key} className="nomi-usage-bar-row">
                 <span className="nomi-usage-bar-name" title={b.label}>
                   {b.label}
@@ -591,11 +785,11 @@ export function UsageSection({
         </div>
       )}
 
-      {summary.byModel.length > 0 && (
+      {scopedSummary.byModel.length > 0 && (
         <div className="settings-card nomi-card">
           <div className="nomi-card-title"><span>按模型分布</span></div>
           <div className="nomi-usage-bars">
-            {summary.byModel.slice(0, 10).map(b => (
+            {scopedSummary.byModel.slice(0, 10).map(b => (
               <div key={b.key} className="nomi-usage-bar-row">
                 <span className="nomi-usage-bar-name" title={b.label}>{b.label}</span>
                 <div className="nomi-usage-bar-track">
@@ -611,12 +805,12 @@ export function UsageSection({
       )}
 
       <div className="settings-card nomi-card">
-        <div className="nomi-card-title"><span>最近调用记录 ({summary.recentCalls.length})</span></div>
-        {summary.recentCalls.length === 0 ? (
-          <p className="nomi-empty-note">尚无本地模型调用记录。发送一条 AI 设计对话后将自动在此记录 Token 与费用明细。</p>
+        <div className="nomi-card-title"><span>最近调用记录 ({scopedSummary.recentCalls.length})</span></div>
+        {scopedSummary.recentCalls.length === 0 ? (
+          <p className="nomi-empty-note">当前时间范围内暂无本地模型调用记录。发送一条 AI 设计对话后将自动在此记录 Token 与费用明细。</p>
         ) : (
           <ul className="nomi-recent-calls">
-            {summary.recentCalls.slice(0, 15).map(call => (
+            {scopedSummary.recentCalls.slice(0, 15).map(call => (
               <li key={call.id}>
                 <span className={`nomi-dot ${call.ok ? 'is-ok' : 'is-err'}`} />
                 <span className="agent-saved-summary">
@@ -1009,8 +1203,10 @@ export function SkillsSection({
 // ============================================================================
 
 export function MemorySection({
+  editor,
   onNotify,
 }: {
+  editor?: Editor
   onNotify: (tone: 'status' | 'error', text: string) => void
 }) {
   const desktop = desktopBridge()
@@ -1040,6 +1236,22 @@ export function MemorySection({
       return true
     })
   }, [items, filterCat, query])
+
+  const handleExtractFromCanvas = async () => {
+    if (!editor) return
+    const extracted = extractDesignSystemFromCanvas(editor)
+    if (!extracted.memoryItems.length) {
+      onNotify('error', '当前画布暂无可提取的色板或排版图层。')
+      return
+    }
+    let added = 0
+    for (const m of extracted.memoryItems) {
+      const res = await addDesignMemory({ ...m, source: 'user' }, desktop)
+      if (res.ok && !res.deduplicated) added += 1
+    }
+    onNotify('status', `已从画布「${extracted.docName}」提取并写入 ${added} 条品牌设计记忆。`)
+    await reload()
+  }
 
   const handleToggleMaster = async (next: boolean) => {
     setEnabled(await setDesignMemoryEnabled(next, desktop))
@@ -1085,6 +1297,11 @@ export function MemorySection({
           <p className="nomi-sec-desc">持久记住您的品牌色、圆角规范、排版字号与交互偏好，纯本地存储，自动拒绝保存 API 密钥与私钥。</p>
         </div>
         <div className="nomi-header-actions">
+          {editor && (
+            <button type="button" className="agent-connection-action" onClick={() => void handleExtractFromCanvas()}>
+              <Wand2 size={12} /> 从当前画布提取
+            </button>
+          )}
           <label className="nomi-switch" title="启用/暂停注入长期设计记忆">
             <input type="checkbox" aria-label="启用设计记忆" checked={enabled} onChange={e => void handleToggleMaster(e.target.checked)} />
             <span className="nomi-switch-track" />
@@ -1192,8 +1409,10 @@ export function MemorySection({
 // ============================================================================
 
 export function KnowledgeSection({
+  editor,
   onNotify,
 }: {
+  editor?: Editor
   onNotify: (tone: 'status' | 'error', text: string) => void
 }) {
   const desktop = desktopBridge()
@@ -1214,6 +1433,15 @@ export function KnowledgeSection({
   }, [desktop])
 
   useEffect(() => { void reload() }, [reload])
+
+  const handleExtractSpec = async () => {
+    if (!editor) return
+    const extracted = extractDesignSystemFromCanvas(editor)
+    const res = await addDesignKnowledge(extracted.knowledgeDoc, desktop)
+    if (!res.ok) { onNotify('error', res.error); return }
+    onNotify('status', `已从画布生成《${res.doc.title}》并建立 ${res.doc.chunkCount} 个离线检索片段。`)
+    await reload()
+  }
 
   const handleAdd = async () => {
     if (!title.trim() || !content.trim()) return
@@ -1251,9 +1479,16 @@ export function KnowledgeSection({
           <h3>本地设计规范知识库（Knowledge Base）</h3>
           <p className="nomi-sec-desc">导入团队 Design System、品牌手册、组件规范 Markdown 文档，零云端依赖离线切块与 BM25+中文双字检索。</p>
         </div>
-        <button type="button" className="agent-connection-action" onClick={() => fileRef.current?.click()}>
-          <Upload size={12} /> 导入 .md / .txt
-        </button>
+        <div className="nomi-header-actions">
+          {editor && (
+            <button type="button" className="agent-connection-action" onClick={() => void handleExtractSpec()}>
+              <Wand2 size={12} /> 从画布生成规范
+            </button>
+          )}
+          <button type="button" className="agent-connection-action" onClick={() => fileRef.current?.click()}>
+            <Upload size={12} /> 导入 .md / .txt
+          </button>
+        </div>
         <input
           ref={fileRef}
           type="file"

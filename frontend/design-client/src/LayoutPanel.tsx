@@ -1,6 +1,6 @@
 import { layoutSuggestionText, layoutSuggestionError } from './layout-suggestion-messages'
 import { usePropertyText } from './property-interface-messages'
-import { Fragment, type ReactNode, useState } from 'react'
+import { Fragment, type KeyboardEvent, type ReactNode, useState } from 'react'
 import type { LayoutSuggestionPreview } from './layout-suggestions'
 import { UnitNumberField } from './UnitNumberField'
 import { propertyUnits } from './property-units'
@@ -27,19 +27,22 @@ import {
 import { NumberField } from './fields'
 import { LayoutGuidePanel } from './LayoutGuidePanel'
 import { SketchSmartLayoutEditor } from './SketchSmartLayoutEditor'
+import { safeAlignment, setAbsolutePositioning, setLayoutProperties } from './layout-properties'
 import { LayoutDashboard, Rows3, Columns3, Grid2X2 } from 'lucide-react'
 const packed = ['start', 'center', 'end'] as const
+type PackedAlignment = typeof packed[number]
+const alignmentKeys: Record<string, readonly [number, number]> = {
+  arrowup: [-1, 0], arrowdown: [1, 0], arrowleft: [0, -1], arrowright: [0, 1],
+  w: [-2, 0], s: [2, 0], a: [0, -2], d: [0, 2],
+}
 const alignments = [
   ['start', '起点'],
   ['center', '居中'],
   ['end', '终点'],
   ['stretch', '拉伸'],
 ] as const
-/** Sketch stacks keep overflowing content at the leading edge, so the
- * Figma-only allow-overflow choices collapse to their safe counterparts. */
-const safeAlignment = (value: string) =>
-  value === 'unsafe-center' ? 'center' : value === 'unsafe-end' ? 'end' : value
-
+const figmaPackedAlignment = (value: PackedAlignment) =>
+  value === 'center' ? 'unsafe-center' : value === 'end' ? 'unsafe-end' : 'start'
 function isUnstackedFrame(node: DesignNode | undefined): node is DesignNode {
   return node?.kind === 'frame' && !node.graphic && (node.layout?.mode ?? 'none') === 'none'
 }
@@ -106,18 +109,34 @@ export function LayoutPanel({
   const gapMin = layoutGapMinimum(layout.mode, 'gap', uiMode)
   const lineGapMin = layoutGapMinimum(layout.mode, 'lineGap', uiMode)
   const updateLayout = (patch: Partial<AutoLayout>) =>
-    editor.updateProperties(
-      ids,
-      (n) => {
-        n.layout = { ...defaultLayout(), ...n.layout, ...patch }
-        if (n.layout.mode !== 'horizontal' && n.layout.align === 'baseline') n.layout.align = 'start'
-        if (sketchMode) {
-          n.layout.justify = safeAlignment(n.layout.justify) as AutoLayout['justify']
-          n.layout.align = safeAlignment(n.layout.align) as AutoLayout['align']
-        }
-      },
-      '修改自动布局',
-    )
+    editor.updateProperties(ids, target => setLayoutProperties(target, patch, sketchMode), '修改自动布局')
+  const verticalFlow = layout.mode === 'vertical'
+  const autoGap = uiMode === 'figma' && justifyValue.startsWith('space-')
+  const setAlignment = (row: PackedAlignment, column: PackedAlignment) => {
+    const justify = verticalFlow ? row : column, align = verticalFlow ? column : row
+    if (uiMode !== 'figma') return updateLayout({ justify, align })
+    updateLayout(autoGap ? { align: figmaPackedAlignment(align) }
+      : { justify: figmaPackedAlignment(justify), align: figmaPackedAlignment(align) })
+  }
+  const handleAlignmentKey = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (uiMode !== 'figma' || event.defaultPrevented || event.nativeEvent.isComposing ||
+        event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+    const key = event.key.toLowerCase()
+    const step = alignmentKeys[key]
+    if (key !== 'x' && !step) return
+    event.preventDefault()
+    event.stopPropagation()
+    if (key === 'x') {
+      updateLayout({ justify: autoGap ? 'start' : 'space-between' })
+      return
+    }
+    const move = (value: string, delta: number) => {
+      const index = packed.findIndex(position => position === safeAlignment(value))
+      return packed[Math.max(0, Math.min(2, Math.max(0, index) + delta))]
+    }
+    setAlignment(move(verticalFlow ? justifyValue : alignValue, step[0]),
+      move(verticalFlow ? alignValue : justifyValue, step[1]))
+  }
   const updateSize = (patch: Partial<Sizing>) =>
     editor.updateProperties(
       ids,
@@ -290,15 +309,22 @@ export function LayoutPanel({
         <>
           {existingGridInSketch && <p>{tr("Sketch 兼容导出时，网格以当前位置导出。")}</p>}
           <div className={uiMode === 'figma' && (layout.mode === 'horizontal' || layout.mode === 'vertical') ? 'figma-autolayout-align-gap' : undefined}>
-            {(layout.mode === 'horizontal' || layout.mode === 'vertical') && <div className="align-pad" role="group" aria-label={tr("对齐")}>
+            {(layout.mode === 'horizontal' || layout.mode === 'vertical') && <div className="align-pad" role="group" aria-label={tr("对齐")}
+              data-auto-flow={autoGap ? layout.mode : undefined} tabIndex={uiMode === 'figma' ? 0 : undefined}
+              onKeyDown={handleAlignmentKey}>
               {packed.flatMap(row => packed.map(col => {
-                const justify = layout.mode === 'vertical' ? row : col
-                const align = layout.mode === 'vertical' ? col : row
-                const horizontal = layout.mode === 'vertical' ? align : justify
-                const vertical = layout.mode === 'vertical' ? justify : align
-                return <button key={`${row}-${col}`} type="button" aria-pressed={justifyValue === justify && alignValue === align}
-                  aria-label={`${tr(horizontal === 'start' ? '左侧' : horizontal === 'end' ? '右侧' : '居中')} ${tr(vertical === 'start' ? '顶部' : vertical === 'end' ? '底部' : '居中')}`}
-                  onClick={() => updateLayout({ justify, align })} />
+                const justify = verticalFlow ? row : col, align = verticalFlow ? col : row
+                if (autoGap && justify !== 'center') return null
+                const horizontal = tr(col === 'start' ? '左侧' : col === 'end' ? '右侧' : '居中')
+                const vertical = tr(row === 'start' ? '顶部' : row === 'end' ? '底部' : '居中')
+                return <button key={`${row}-${col}`} type="button"
+                  tabIndex={uiMode === 'figma' ? -1 : undefined}
+                  aria-pressed={(autoGap || safeAlignment(justifyValue) === justify) && safeAlignment(alignValue) === align}
+                  aria-label={autoGap ? (verticalFlow ? horizontal : vertical) : `${horizontal} ${vertical}`}
+                  onClick={event => {
+                    if (uiMode === 'figma') event.currentTarget.parentElement?.focus()
+                    setAlignment(row, col)
+                  }} />
               }))}
             </div>}
             <div className={uiMode === 'figma' && (layout.mode === 'horizontal' || layout.mode === 'vertical') ? 'figma-autolayout-gaps' : 'field-grid'}>
@@ -311,7 +337,16 @@ export function LayoutPanel({
                 clampMinimum={gapMin === 0}
                 onChange={(gap) => updateLayout({ gap })}
               />
-              {(uiMode !== 'figma' || layout.mode === 'grid' || layout.wrap) && (
+              {uiMode === 'figma' && layout.mode !== 'grid' && layout.wrap && (
+                <label className="labeled-select">{tr('换行间距模式')}
+                  <select aria-label={tr('换行间距模式')} value={layout.alignContent ?? 'fixed'}
+                    onChange={e => updateLayout({ alignContent: e.currentTarget.value === 'space-between' ? 'space-between' : undefined })}>
+                    <option value="fixed">{tr('固定')}</option>
+                    <option value="space-between">{tr('自动')}</option>
+                  </select>
+                </label>
+              )}
+              {(uiMode !== 'figma' || layout.mode === 'grid' || (layout.wrap && !layout.alignContent)) && (
                 <UnitNumberField historyLabel={layout.mode === 'grid' ? '行间距' : '换行间距'} unit="length" diagnosticFamily={2} unitScale={layout.mode === 'vertical' ? units.x : units.y}
                   label={tr(layout.mode === 'grid' ? '行间距' : '换行间距')}
                   caption={uiMode === 'figma' ? (layout.mode === 'grid' ? (locale === 'en' ? 'Row' : '行距') : '↵') : undefined}
@@ -395,7 +430,7 @@ export function LayoutPanel({
               <input
                 type="checkbox"
                 checked={layout.wrap}
-                onChange={(e) => updateLayout({ wrap: e.target.checked })}
+                onChange={(e) => updateLayout(e.target.checked ? { wrap: true } : { wrap: false, alignContent: undefined })}
               />{tr("自动换行")}</label>
           )}
           <AutoLayoutPaddingFields
@@ -508,9 +543,10 @@ export function LayoutPanel({
               type="checkbox"
               aria-label={tr("忽略自动布局")}
               checked={sizing.absolute}
-              onChange={(e) =>
-                updateSize({ absolute: e.target.checked, width: 'fixed', height: 'fixed' })
-              }
+              onChange={e => {
+                const absolute = e.currentTarget.checked
+                editor.updateProperties(ids, target => setAbsolutePositioning(target, absolute), '修改响应式尺寸')
+              }}
             />{tr("忽略自动布局（绝对定位）")}</label>
           {!sizing.absolute && (
             <>

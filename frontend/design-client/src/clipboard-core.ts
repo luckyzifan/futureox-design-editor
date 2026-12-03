@@ -81,7 +81,10 @@ export function captureNodeGraph(source:DesignDocument,nodeIds:string[]){
     return { nodes, roots, document: source }
 }
 
-export function selectedDocument(source:DesignDocument,nodeIds:string[],name:string,rootLimit=1000){
+export function selectedDocument(
+  source: DesignDocument, nodeIds: string[], name: string, rootLimit = 1000,
+  remappedSources?: Map<string, string>,
+) {
   const content=captureNodeGraph(source,nodeIds)
   if(content.roots.length>rootLimit)throw Error(`Selection exceeds ${rootLimit} roots`)
   const semantics=captureClipboardSemantics(content.document,Object.values(content.nodes),content.roots,{external:true})
@@ -89,6 +92,11 @@ export function selectedDocument(source:DesignDocument,nodeIds:string[],name:str
   document.colorManagement=cloneValue(source.colorManagement);document.rasterProfile=source.rasterProfile
   const mapping=new Map(Object.keys(content.nodes).map(id=>[id,id]))
   const dependencies=Components.importClipboardDependencies(document,content.document,clipboardDependencyNodes(Object.values(content.nodes),semantics),mapping)
+  if (remappedSources) {
+    for (const [sourceId, exportedId] of dependencies.nodeIds) {
+      if (sourceId !== exportedId) remappedSources.set(exportedId, sourceId)
+    }
+  }
   for(const [id,original]of Object.entries(content.nodes)){
     const n=cloneValue(original);Components.remapReferences(n,dependencies.nodeIds,content.document);remapDesignDependencies(n,dependencies.designSystem);document.nodes[id]=n
   }

@@ -643,6 +643,43 @@ fn legacy_subtree_commit_rejects_the_same_false_save_atomically() {
 }
 
 #[test]
+fn source_working_copy_edits_a_valid_layer_while_preserving_a_dangling_symbol_override() {
+    let mut page: Value = serde_json::from_str(SOURCE_PAGE).unwrap();
+    let layers = page["layers"].as_array_mut().unwrap();
+    layers.push(json!({
+        "_class":"symbolMaster", "do_objectID":"10000000-0000-4000-8000-000000000041",
+        "name":"Button", "symbolID":"BUTTON", "frame":{"x":0,"y":150,"width":80,"height":32}, "layers":[]
+    }));
+    layers.push(json!({
+        "_class":"symbolInstance", "do_objectID":"10000000-0000-4000-8000-000000000042",
+        "name":"Button instance", "symbolID":"BUTTON", "frame":{"x":0,"y":200,"width":80,"height":32},
+        "overrideValues":[{"_class":"overrideValue","overrideName":"OLD-LABEL_stringValue","value":"Legacy label"}]
+    }));
+    let (fixture, status) = Fixture::new(&page.to_string());
+    let original = fs::read(&fixture.source).unwrap();
+    let error = futureox_design_kernel::interop::import_sketch_report(&original).err().unwrap();
+    assert!(error.to_string().contains("could not be resolved"));
+
+    let key = fixture.key(RECT);
+    fixture.call(&status, "large.scene", json!({"key":key})).unwrap();
+    let saved = fixture.call(&status, "large.sceneCommit", json!({
+        "key":key, "requestId":"rename-after-recovery",
+        "json":json!({RECT:{"patch":{"name":"Recovered rectangle"}}}).to_string()
+    })).unwrap();
+    let undone = fixture.call(&saved, "large.undo", json!({})).unwrap();
+    assert_eq!(fixture.export_members(&undone, "undone.sketch"), fixture.members);
+    let redone = fixture.call(&undone, "large.redo", json!({})).unwrap();
+    let output = fixture.export_members(&redone, "recovered.sketch");
+    let mut expected = fixture.members.clone();
+    let page_path = format!("pages/{PAGE}.json");
+    let mut edited = String::from_utf8(expected[&page_path].clone()).unwrap();
+    edited = edited.replace("original rectangle", "Recovered rectangle");
+    expected.insert(page_path, edited.into_bytes());
+    assert_eq!(output, expected);
+    assert_eq!(fs::read(&fixture.source).unwrap(), original);
+}
+
+#[test]
 fn supported_dependency_edit_returns_the_selected_identity_for_the_next_save() {
     let page = json!({"_class":"page","do_objectID":PAGE,"layers":[
         {"_class":"symbolMaster","do_objectID":RECT,"symbolID":"10000000-0000-4000-8000-000000000020",

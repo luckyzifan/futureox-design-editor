@@ -1,6 +1,6 @@
 import type { Bounds, DesignDocument, DesignNode, Matrix, Point } from '../model'
 import { identity } from '../model'
-import { allParents, boxPoints, bounds, type ParentMap } from '../geometry'
+import { allParents, boxPoints, bounds, worldMatrix, type ParentMap } from '../geometry'
 import { kernelBounds } from '../kernel/picking'
 import { apply, inverse as affineInverse, multiply, translate, unionBounds } from './affine'
 import { planArrangement, type ArrangementMode } from './arrangement-plan'
@@ -158,6 +158,13 @@ function geometry(doc: DesignDocument, index: SelectionIndex, state: SelectionGe
   }
   return { measure, matrix }
 }
+/** Measure authored descendants in a container's own axes, including nested groups. */
+export function containerContentBounds(doc: DesignDocument, id: string, parents: ParentMap): Bounds {
+  const index = indexSelection(doc, [id], false, parents)
+  const reader = geometry(doc, index, { fresh: true }, inverse(worldMatrix(doc, id, parents)))
+  return unionBounds(doc.nodes[id].children.map(reader.measure))
+}
+
 export interface SelectionArrangement { ids: string[]; patches: TransformPatch[]; pixelPatches?: TransformPatch[] }
 export type AlignmentTarget = { kind: 'layer' | 'frame'; id: string }
 export function prepareSelectionArrangement(doc: DesignDocument, selected: readonly string[], axis: 'x' | 'y', mode: ArrangementMode,

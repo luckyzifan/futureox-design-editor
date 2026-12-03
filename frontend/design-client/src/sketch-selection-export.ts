@@ -3,25 +3,41 @@ import { emptySystem } from './design-system'
 import { cloneValue } from './draft'
 import { validateDocument, type DesignDocument } from './model'
 
-const fontBindings = ['sketchSourceFonts', 'sketchSourceStyleFontDescriptor'] as const
+const layerBindings = [
+  'sketchExportFormatFields', 'sketchOmitFrameFillInExport', 'sketchSourceBitmap', 'sketchTrimTransparentPixels',
+  'sketchInferredGroupLayout', 'sketchSmartLayout', 'sketchLayerFlags', 'sketchLayerFromLibraryObjectID',
+] as const
+const textBindings = [...layerBindings, 'sketchSourceFonts', 'sketchSourceStyleFontDescriptor'] as const
+const symbolBindings = [...layerBindings, 'sketchIncludeBackgroundInInstance', 'sketchOverrideProperties'] as const
 type SketchNodeMetadata = Record<string, { bindings?: Record<string, unknown> }>
 
-/** Keep source font identities on the text nodes emitted by Sketch export. */
+/** Project the native fields needed to export the selected layers and their component definitions. */
 export function selectedSketchDocument(source: DesignDocument, nodeIds: string[], name: string) {
-  const { document } = selectedDocument(source, nodeIds, name)
+  const remappedSources = new Map<string, string>()
+  const { document } = selectedDocument(source, nodeIds, name, undefined, remappedSources)
   const sourceSystem = source.designSystem
   if (!sourceSystem) return document
   const sourceMetadata = sourceSystem.sketchContainers?.nodeMetadata as SketchNodeMetadata | undefined
   for (const [id, exported] of Object.entries(document.nodes)) {
-    // The projection reserves all source IDs when remapping a dependency.
-    // An emitted text node with the same ID still refers to the source text.
-    if (exported.kind !== 'text' || source.nodes[id]?.kind !== 'text') continue
-    const sourceFont = sourceSystem.fontSources?.[id]
+    const sourceId = remappedSources.get(id) ?? id
+    const original = source.nodes[sourceId]
+    if (!original) continue
+    const isText = exported.kind === 'text' && original.kind === 'text'
+    const sourceFont = isText ? sourceSystem.fontSources?.[sourceId] : undefined
     const bindings: Record<string, string> = {}
-    for (const key of fontBindings) {
-      const value = sourceMetadata?.[id]?.bindings?.[key]
+    const native = sourceMetadata?.[sourceId]?.bindings
+    const keys = exported.component ? symbolBindings : isText ? textBindings : layerBindings
+    for (const key of keys) {
+      const value = native?.[key]
       if (typeof value === 'string') bindings[key] = value
     }
+    if (id !== sourceId) {
+      // A separately selected template child and the cloned definition can both be present.
+      bindings.sketchLayerFromLibraryObjectID ??= sourceId
+    } else if (exported.component && typeof native?.symbolID === 'string') {
+      bindings.symbolID = native.symbolID
+    }
+    if (bindings.sketchOverrideProperties && remappedSources.size) bindings.sketchRemapOverrideProperties = 'true'
     const hasBindings = Object.keys(bindings).length > 0
     if (!sourceFont && !hasBindings) continue
     const system = document.designSystem ??= emptySystem()

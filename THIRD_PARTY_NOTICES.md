@@ -82,7 +82,7 @@ included in this pending replacement stage. See
 
 The built-in Figma AI Design Assistant (`design-studio/crates/design-agent/src/{presets,providers,stream,privacy,usage,router}.rs`,
 `frontend/design-desktop/src/{external-mcp-host,skills-host,memory-host,knowledge-host}.mjs`, and
-`frontend/design-client/src/design-ai/{provider-presets.ts,mcp-tool-bridge.ts,slash-commands.ts,local-ai-store.ts,design-changes.ts,ToolTimeline.tsx,PermissionCard.tsx,ModelPickerPopover.tsx,DesignChangesPanel.tsx,SettingsSections.tsx,AgentSettings.tsx,design-agent.css}`)
+`frontend/design-client/src/design-ai/{provider-presets.ts,mcp-tool-bridge.ts,slash-commands.ts,local-ai-store.ts,design-changes.ts,design-system-extract.ts,ContextUsageRing.tsx,ToolTimeline.tsx,PermissionCard.tsx,ModelPickerPopover.tsx,DesignChangesPanel.tsx,SettingsSections.tsx,AgentSettings.tsx,design-agent.css}`)
 adapts provider/Coding Plan presets, cross-provider fallback routing, outbound
 secret privacy redaction with streaming restoration, local usage/cost ledgers,
 local design memory and offline BM25 knowledge base, monotonic on-demand tool

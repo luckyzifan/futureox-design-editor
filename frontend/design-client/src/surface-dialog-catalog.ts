@@ -394,6 +394,8 @@ export const surfaceEnglish: Readonly<Record<string, string>> = Object.freeze({
   "关闭库定位": "Close library locate",
   "定位本地 .sketch 库": "Locate a local .sketch library",
   "选择本地 Sketch 库": "Choose a local Sketch library",
+  "打开源文件工作副本": "Open source working copy",
+  "源文件工作副本保留原始覆盖，可按画板编辑其他内容。": "The source working copy keeps the original overrides and lets you edit other content by frame.",
   "按 ID 核对并重新打开": "Match by ID and reopen",
   "技术详情": "Technical details",
   "独立 Sketch 编辑会话（有限支持）": "Separate Sketch editing session (limited)",

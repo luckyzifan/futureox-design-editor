@@ -36,10 +36,11 @@ import { canDeletePage, userPages } from './fig-document'
 import { inferred_hierarchy_json, inferred_layout_json } from './generated/design-kernel/design_kernel'
 import { prepareSelectionScale } from './selection-scale'
 import { canvasDropFrame, canvasMoveKeepsContainer, containingFrame, createCanvasDropIndex, type CanvasDropIndex } from './canvas-drop'
-import { duplicateGraph, type GraphCopy } from './duplicate-graph'
+import { duplicateGraph, numberFigmaSiblingCopies, type GraphCopy } from './duplicate-graph'
 import { appendDocument } from './append-document'
 import { commitPendingEdits } from './pending-edits'
 import { cloneValue, produceDraft } from './draft'
+import { rebasePausedSmartLayouts } from './sketch-smart-layout-baseline'
 import { keepSketchLayerStyleEdit } from './sketch-layer-style'
 import { validStroke, validProfiles } from './stroke-profile'
 import { isMotionVariable, MOTION_VARIABLE_SCHEMA, remapDesignDependencies } from './design-system'
@@ -268,6 +269,7 @@ export type EditorState = {
   outlineHiddenLayers?: boolean
   outlineObjectBounds?: boolean
   frameCrop?: string | null
+  sketchSmartLayoutPaused?: boolean
   showAuthoredLayout?: boolean
   showOverview?: boolean
   pixelPreview: 0 | 1 | 2
@@ -1063,7 +1065,9 @@ export class Editor {
         if (!scope) pruneAnimations(draft as DesignDocument)
         if (!scope) prunePrototypeReferences(before.doc, draft as DesignDocument)
       })
-      const laid = local || (scope && !scope.layout) ? d : kernelLayout(d, before.doc)
+      const paused = this.pausesSmartLayout
+      const resolvedLayout = local || (scope && !scope.layout) ? d : kernelLayout(d, before.doc, false, paused)
+      const laid = paused ? rebasePausedSmartLayouts(before.doc, resolvedLayout) : resolvedLayout
       const hinted = pageLimitedEditIds(laid)
       const validationIds = !scope ? undefined : hinted ?? (!scope.layout || local ? scope.ids : undefined)
       const inspect = validationIds
@@ -1371,7 +1375,8 @@ export class Editor {
     const previewStarted = performance.now()
     const previewOwner=this.transaction
     const base = this.transaction?.previewBase || this.transaction?.doc || this.state.doc
-    if(move){
+    const paused = this.pausesSmartLayout
+    if(move && !paused){
       const cached=this.cachedMovePreview(patches,move)
       if(cached){
         const document=this.posePublication(this.state.doc,cached.patches,reuseOwnedPose)||produceDocumentDraft(this.state.doc,draft=>{for(const id of move.ids)draft.nodes[id].transform=cached.patches[id].transform!})
@@ -1386,7 +1391,7 @@ export class Editor {
       }
       if (this.publishTranslationPreview(base, patches, move, previewOwner, previewStarted, reuseOwnedPose)) return true
     }
-    if (!move && this.transaction) {
+    if (!move && this.transaction && !paused) {
       const pose=this.certifiedGesturePose(base,patches,reuseOwnedPose)
       if (pose) {
         const published=performance.now()
@@ -1439,7 +1444,8 @@ export class Editor {
         return visible
       })
       const layoutStarted = performance.now()
-      const resolved=measureCpuStage(CpuStage.previewLayout, () => kernelLayout(visible,this.state.doc,true))
+      const resolvedLayout = measureCpuStage(CpuStage.previewLayout, () => kernelLayout(visible, this.state.doc, true, paused))
+      const resolved = paused ? rebasePausedSmartLayouts(base, resolvedLayout) : resolvedLayout
       const resolvedEpoch=pickingGeometryEpoch()
       // A failed derived offset must never become the React scene. Scene/hit
       // queries are synchronous: publishing it first can unmount the editor.
@@ -1602,6 +1608,22 @@ export class Editor {
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
     finally { action.finish() }
   }
+  private readonly pausedSketchTabs = new Set<string>()
+  toggleSketchSmartLayoutPause() {
+    if (this.disposed || this.mutationRestriction || this.state.busy || this.interactionActive ||
+      interfacePreference.getSnapshot().uiMode !== 'sketch') return
+    const paused = !this.state.sketchSmartLayoutPaused
+    if (paused) this.pausedSketchTabs.add(this.state.doc.id)
+    else this.pausedSketchTabs.delete(this.state.doc.id)
+    this.set({ sketchSmartLayoutPaused: paused })
+  }
+  forgetSketchSmartLayoutPause(id: string) {
+    this.pausedSketchTabs.delete(id)
+    if (id === this.state.doc.id && this.state.sketchSmartLayoutPaused) this.set({ sketchSmartLayoutPaused: false })
+  }
+  private get pausesSmartLayout() {
+    return !!this.state.sketchSmartLayoutPaused && interfacePreference.getSnapshot().uiMode === 'sketch'
+  }
   private readonly sketchTabViews = new Map<string, { page: string; selection: string[]; view: View }>()
   load(value: unknown, preserveView=false, restoreSketchTab=false) {
     if (this.disposed) return false
@@ -1610,6 +1632,7 @@ export class Editor {
     const previousView = this.temporaryZoom?.view ?? this.effectiveView()
     const prepared = ensurePreparedDocument(value), encoding = preparedDocumentEncoding(prepared)
     const doc = takePreparedDocument(prepared)!
+    if (!restoreSketchTab && !(preserveView && previous.doc.id === doc.id)) this.pausedSketchTabs.clear()
     this.cameraState.remember(previous.doc.id, previous.page, previousView)
     if (restoreSketchTab && previous.doc.id !== doc.id) {
       this.sketchTabViews.delete(previous.doc.id)
@@ -1654,6 +1677,7 @@ export class Editor {
     }
     this.set({
       doc,
+      sketchSmartLayoutPaused: this.pausedSketchTabs.has(doc.id),
       page: tabPage ?? visiblePage(saved?.pageId) ?? (preserveView ? visiblePage(previous.page) : undefined)
         ?? visiblePage(archivedPage) ?? visiblePages[0]?.id ?? doc.pages[0].id,
       selection:preserveView?previous.selection.filter(id=>!!doc.nodes[id]):tabSelection,
@@ -1699,7 +1723,8 @@ export class Editor {
     this.set({ hover: id, hoverSource: id ? source : null })
   }
   private navigateSelection(action: 'children' | 'parent' | 'next' | 'previous') {
-    const ids = navigateSelection(this.state.doc, this.state.page, this.state.selection, action, this.parentMap())
+    const ids = navigateSelection(this.state.doc, this.state.page, this.state.selection, action, this.parentMap(),
+      interfacePreference.getSnapshot().uiMode === 'sketch')
     if (!ids) return false
     this.select(ids)
     return ids.length === this.state.selection.length && ids.every((id, i) => id === this.state.selection[i])
@@ -2747,6 +2772,7 @@ export class Editor {
             const n=d.nodes[id];n.transform[4]+=dx;n.transform[5]+=dy
             if(replace){n.constraints=cloneValue(box.constraints);n.sizing=cloneValue(box.sizing)}
           }
+          if (!replace && interfacePreference.getSnapshot().uiMode === 'figma') numberFigmaSiblingCopies(d, content.roots, roots)
         },roots)
         if(!roots.every(id=>allParents(this.state.doc).get(id)===destination))throw new Error(this.state.message)
         selection.push(...roots)
@@ -2815,6 +2841,7 @@ export class Editor {
           const local = placement ? cloneValue(placement.transform) : multiply(inverse(parentWorld), d.nodes[id].transform)
           d.nodes[id].transform = multiply(translate(step, step), local)
         }
+        if (interfacePreference.getSnapshot().uiMode === 'figma') numberFigmaSiblingCopies(d, content.roots, created)
       }, created)
       const committed = this.commit()
       if (!committed) throw new Error(this.state.message || '未能粘贴图层')
@@ -2840,6 +2867,23 @@ export class Editor {
     if (!n || n.locked || n.instance || n.instanceOrigin || !container(n)) return undefined
     return ids[0]
   }
+  private figmaPasteFrame(point: Point): string | undefined {
+    const { doc, page } = this.state
+    const frame = canvasDropFrame(doc, page, [], point)
+    if (!frame) return undefined
+    const parents = this.parentMap()
+    const path = interactivePath(doc, page, frame, false, parents)
+    const hit = this.hit(point, true)
+    const paintedPath = hit && !path.includes(hit) ? interactivePath(doc, page, hit, false, parents) : null
+    // The frame tool's geometric target includes transparent frames. A painted
+    // layer in front can still cover that target. Paste above auto layout so the
+    // pointer position survives the next layout pass.
+    return path.reverse().find(id => {
+      const n = doc.nodes[id]
+      return (n.kind === 'frame' || n.kind === 'section') && (!n.layout || n.layout.mode === 'none') &&
+        (!paintedPath || paintedPath.includes(id))
+    })
+  }
   paste(inPlace = false, position?: Point, nestInSelection = true) {
     const action = beginEditorAction(this, CanvasAction.paste, ActionSource.unknown, 226)
     try {
@@ -2851,7 +2895,9 @@ export class Editor {
       this.notify('粘贴位置无效'); return
     }
     const content = this.clipboard
-    const placeIn = inPlace && !position && nestInSelection ? this.openContainerSelection() : undefined
+    const placeIn = position && nestInSelection && interfacePreference.getSnapshot().uiMode === 'figma'
+      ? this.figmaPasteFrame(position)
+      : inPlace && !position && nestInSelection ? this.openContainerSelection() : undefined
     // Mac Paste Over Selection / paste-in-place keeps a multi-parent copy
     // under each source frame. A single selected container still receives it.
     if (inPlace && !position && nestInSelection && !placeIn && this.pasteUnderSourceParents(content, this.state.doc, 0, false)) return
@@ -2927,12 +2973,14 @@ export class Editor {
         const page = d.pages.find((p) => p.id === this.state.page)!
         const existing = new Set(page.children)
         page.children.push(...roots)
-        applyClipboardSemantics(d, content.document, content.roots, dependencies.nodeIds, dependencies.designSystem, semantics, this.state.page, delta, { internal })
+        const basis = placeIn && d.nodes[placeIn] ? inverse(worldMatrix(d, placeIn)) : undefined
+        const wrapAnimatedRoots = !!basis && basis.some((value, i) => value !== identity()[i])
+        applyClipboardSemantics(d, content.document, content.roots, dependencies.nodeIds, dependencies.designSystem,
+          semantics, this.state.page, delta, { internal, wrapAnimatedRoots })
         const placed = page.children.filter(id => !existing.has(id))
-        if (placeIn && d.nodes[placeIn] && placed.length && !placed.includes(placeIn)) {
+        if (placeIn && basis && placed.length && !placed.includes(placeIn)) {
           page.children = page.children.filter(id => !placed.includes(id))
           d.nodes[placeIn].children.push(...placed)
-          const basis = inverse(worldMatrix(d, placeIn))
           for (const id of placed) d.nodes[id].transform = multiply(basis, d.nodes[id].transform)
         } else if (nestInSelection && placed.length) {
           const first = d.nodes[placed[0]]
@@ -2940,6 +2988,7 @@ export class Editor {
             breakOpenPageMaskChain(d, page.children, first)
           }
         }
+        if (nestInSelection && interfacePreference.getSnapshot().uiMode === 'figma') numberFigmaSiblingCopies(d, content.roots, roots)
       },
       content.selection?.map(id => ids.get(id)!) || roots,
     )
@@ -3228,7 +3277,10 @@ export class Editor {
     })
     if (!blocked && relocating.length) this.reparentMany(relocating,target)
     const restore = new Map([...(transaction.placementSizing || []), ...(transaction.flow?.sizing || []), ...(transaction.copy?.flowSizing || [])])
-    if (restore.size || (absolute && placed.length)) this.change('完成图层放置', draft=> {
+    const copy = transaction.copy && interfacePreference.getSnapshot().uiMode === 'figma' &&
+      transaction.copy.roots.some(id => doc.nodes[id]) ? transaction.copy : undefined
+    if (copy || restore.size || (absolute && placed.length)) this.change('完成图层放置', draft=> {
+      if (copy) numberFigmaSiblingCopies(draft, copy.originals, copy.roots)
       for (const [id,sizing] of restore) if (draft.nodes[id]) {
         if (sizing) draft.nodes[id].sizing=cloneValue(sizing);else delete draft.nodes[id].sizing
       }

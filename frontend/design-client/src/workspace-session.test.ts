@@ -1,6 +1,8 @@
 import { AUTOSAVE_IDLE_MS } from './buffered-autosave'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Editor } from './engine'
+import { applyInterfaceLayout } from './interface-layout'
+import { interfacePreference } from './interface-preference'
 import { blank, node } from './model'
 import { DesktopSession } from './desktop-session'
 import type { DesktopBridge, WorkspaceBridge, WorkspaceOpened, WorkspaceDocument } from './desktop'
@@ -35,6 +37,32 @@ function fixture(initial=blank()) {
 }
 afterEach(()=>{sessions.splice(0).forEach(s=>s.dispose());vi.useRealTimers()})
 describe('Rust workspace persistence session',()=>{
+  it('keeps a paused Sketch tab across navigation and drops its pause when the tab actually closes', async () => {
+    applyInterfaceLayout('sketch')
+    const f = fixture()
+    try {
+      await f.session.start()
+      f.rename('First')
+      expect(await f.session.save()).toBe(true)
+      const first = f.editor.state.doc.id, second = blank('Second')
+      f.rows.set(second.id, { id: second.id, name: second.name, revision: 1, hash: 'second',
+        updatedAt: Date.now(), deleted: false, documentJson: JSON.stringify(second) })
+      f.editor.toggleSketchSmartLayoutPause()
+      expect(f.session.dirty).toBe(false)
+      expect(await f.session.openWorkspace(second.id)).toBe(true)
+      expect(f.editor.state.sketchSmartLayoutPaused).toBeFalsy()
+      expect(await f.session.openWorkspace(first)).toBe(true)
+      expect(f.editor.state.sketchSmartLayoutPaused).toBe(true)
+      expect(await f.session.closeWorkspaceTab(first)).toBe(true)
+      expect(f.editor.state.doc.id).toBe(second.id)
+      expect(await f.session.openWorkspace(first)).toBe(true)
+      expect(f.editor.state.sketchSmartLayoutPaused).toBeFalsy()
+    } finally {
+      f.editor.dispose()
+      interfacePreference.reset()
+    }
+  })
+
   it('commits the full authored snapshot to SQLite without a file dialog',async()=>{
     const f=fixture();await f.session.start();f.rename('Offline design')
     expect(await f.session.save()).toBe(true)

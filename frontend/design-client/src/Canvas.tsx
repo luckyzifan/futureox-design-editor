@@ -8,7 +8,7 @@ import {renderExecutionPolicy} from './kernel/client'
 import { CpuStage, measureCpuStage } from './cpu-stage-diagnostics'
 import { recoverInteractionPreview } from './kernel/interaction-preview-recovery'
 import { selectionSizeLabel } from './selection-size-label'
-import { HOVER_BLUE, HOVER_STROKE_PX, MARQUEE_FILL, SELECTION_BLUE, SELECTION_MEMBER_STROKE_PX, SELECTION_UNION_STROKE_PX, SIZE_PILL_TEXT } from './selection-blue'
+import { HOVER_BLUE, HOVER_STROKE_PX, MARQUEE_FILL, SELECTION_BLUE, selectionStroke, SKETCH_HANDLE_BORDER, SELECTION_MEMBER_STROKE_PX, SELECTION_UNION_STROKE_PX, SIZE_PILL_TEXT } from './selection-blue'
 import { SpatialCanvasControls, spatialPivotPoint, spatialPoseAfterDrag, type SpatialHandle } from './spatial-canvas-controls'
 import { kernelSpatialPivotPlane, kernelSpatialSelectionCorners, type SpatialPivotPlane } from './kernel/picking'
 import { rotationChromeHeldToTexture, rotationDocumentChromeSuppressed, rotationStartMemberCorners, rotationStartOutline } from './selection-chrome-pose'
@@ -55,12 +55,12 @@ import {createSmartGuidesIndex, placedSmartGuides, type SmartGuideSegment, type 
 import {useCanvasColorPicker} from './canvas-color-picker'
 import { captureContentPlane } from './kernel/content-plane'
 import { useUtilityTools, translateVertices } from './utility-tools'
-import { resolveShortcut, shortcutProfileForUiMode, shortcutPlatform } from './shortcut-profiles'
+import { shortcutProfileForUiMode, shortcutPlatform } from './shortcut-profiles'
 import { closeShortcutReference, recordShortcutUse, shortcutReferenceOpen } from './shortcut-reference-session'
 import { isSketchBooleanCommand } from './sketch-boolean-commands'
 import { requestCommandSearch } from './command-search-session'
 import { closeLayerFind, layerFindSnapshot, requestLayerFind } from './layer-find-session'
-import { dispatchEditorShortcut, shortcutTargetOwnsKeyboard } from './editor-shortcuts'
+import { dispatchEditorShortcut, resolveEditorShortcut, shortcutTargetOwnsKeyboard } from './editor-shortcuts'
 import { createPortal, flushSync } from 'react-dom'
 import { scheduleCanvasView } from './canvas-view-schedule'
 import { gridOverlayCells, gridOverlayPlan, layoutGridRectangles } from './grid-overlay'
@@ -368,7 +368,7 @@ function SelectionResizeHandle({ handle, zoom, figma, opacity, onPointerDown }: 
   const points = (corners: readonly Point[]) => corners.map(point => `${point.x},${point.y}`).join(' ')
   return <g opacity={opacity}>
     <polygon data-testid={`resize-${handle.index}`} points={points(handle.resizePoints)}
-      fill={figma ? SELECTION_BLUE : 'white'} stroke={figma ? undefined : SELECTION_BLUE}
+      fill={figma ? SELECTION_BLUE : 'white'} stroke={figma ? undefined : SKETCH_HANDLE_BORDER}
       strokeWidth={figma ? undefined : 1 / zoom} strokeLinejoin="miter"
       shapeRendering={figma || onPointerDown ? 'crispEdges' : undefined}
       pointerEvents={onPointerDown ? 'all' : 'none'} style={onPointerDown ? { cursor: handle.resizeCursor } : undefined}
@@ -445,6 +445,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   const canvasChromeSelector = 'button,input,select,textarea,[contenteditable="true"],.canvas-controls,.canvas-scrollbars,.canvas-overview,.pencil-controls,.rich-text-editor'
   const state = useSyncExternalStore(editor.subscribe, editor.snapshot)
   const { locale, uiMode } = useInterfacePreferences()
+  const selectionColor = selectionStroke(uiMode)
   const devMode = useFigmaDevMode()
   const devInspect = devMode && uiMode === 'figma'
   useEffect(() => {
@@ -1608,14 +1609,15 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
     const n = state.doc.nodes[e.id]
     return frameTitleShown(e, n, selection, e.depth ? state.doc.nodes[e.parent] : undefined, uiMode)
   }), [entries, state.doc, selection, uiMode])
+  const activeGesture = !!ownedDrag
   const overlay = useMemo(() => canvasOverlayCommands({
     document:state.doc,pageId:state.page,epoch:editor.sessionGeneration,tool:state.tool,pixelGrid:showPixelGrid,
     canTransform:showTransformHandles,selected:showSelectionChrome ? selected : [],owners:selectionFeedback.ids,frameTitles,localSelection,
     selectionCorners:spatialOutline ?? selectionCorners,selectionBox,
     orientedFrame:sharedOutline,measurementTarget:measurementTarget&&measurementBounds?{id:measurementTarget,bounds:measurementBounds}:null,
-    directMeasurement, zoom, uiMode,
+    directMeasurement, zoom, uiMode, activeGesture,
   }), [state.doc,state.page,state.tool,showPixelGrid,editor.sessionGeneration,frameTitles,showSelectionChrome,showTransformHandles,selected,
-    measurementTarget,measurementBounds,directMeasurement,spatialOutline,selectionCorners,selectionBox,localSelection,selectionFeedback,zoom,uiMode,sharedOutline])
+    measurementTarget,measurementBounds,directMeasurement,spatialOutline,selectionCorners,selectionBox,localSelection,selectionFeedback,zoom,uiMode,sharedOutline,activeGesture])
   const frameTitleLabels = useMemo(() => new Map(overlay.commands.labels.filter(label =>
     label.kind === 'frame-title' || label.kind === 'section-title').map(label => [label.owners?.at(-1), label])), [overlay])
   const measurements = overlay.commands.measurements || []
@@ -1990,7 +1992,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         if (editor.beginTemporaryZoom(anchor)) temporaryZoomKey.current = e.code || e.key
         return
       }
-      const shortcut = resolveShortcut(e, shortcutContext)
+      const shortcut = resolveEditorShortcut(editor, e, shortcutContext)
       if (shortcut?.command === 'keyboard-box-select') {
         const canvas = host.current
         if (!canvas || e.target !== canvas || e.repeat || drag.current || penRef.current || pencil.current || space.current ||
@@ -2283,11 +2285,11 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         }
         return
       }
-      if (e.key === 'Tab' && !mod && !e.altKey && editor.state.selection.length &&
-        e.target === host.current) {
-        e.preventDefault()
-        if (penRef.current) { finishPen(); return }
-        editor.selectSibling(e.shiftKey ? -1 : 1)
+      if (e.key === 'Tab' && !mod && !e.altKey && e.target === host.current) {
+        const hasSelection = editor.state.selection.length > 0
+        if (!hasSelection && (mode !== 'sketch' || editor.state.tool !== 'select' || drag.current || editor.state.busy)) return
+        if (penRef.current) { e.preventDefault(); finishPen(); return }
+        if (editor.selectSibling(e.shiftKey ? -1 : 1) || hasSelection) e.preventDefault()
         return
       }
       if (penRef.current && mod && !e.shiftKey && e.key.toLowerCase() === 'z') {
@@ -3227,7 +3229,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
           width: host.current.clientWidth || size.width,
           height: host.current.clientHeight || size.height,
         },
-        corners: selectionCorners, drawSelection: true, ids: d.ids,
+        corners: selectionCorners, drawSelection: true, selectionColor, ids: d.ids,
         onPaintError: () => { d.rotationSourceRejected = true },
         onDestroy: () => {
           if (gestureFollow.current === mounted) gestureFollow.current = null
@@ -3273,7 +3275,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       const mounted = mountGestureFollow(host.current, {
         box: fitted, view:d.view, corners:selectionCorners,
         hole:d.followPlan.source.pages.find(page=>page.id===state.page)!.background,
-        drawSelection: true, ids: d.ids,
+        drawSelection: true, selectionColor, ids: d.ids,
         onDestroy: () => {
           if (gestureFollow.current === mounted) gestureFollow.current = null
           restoreGpuOverlays()
@@ -3932,7 +3934,10 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
       // Hold the filled ghost until this document is the presented frame.
       if (d.creationTool !== 'hotspot') setHeldCreation(n)
       setShapePreview(null)
-      if (!creationToolStaysArmed(editor.state.tool)) editor.set({ tool: 'select' })
+      if (created.status === 'committed' && d.session === editor.sessionGeneration && d.page === editor.state.page &&
+          editor.state.tool === d.creationTool && !creationToolStaysArmed(d.creationTool, uiMode)) {
+        editor.set({ tool: 'select' })
+      }
     } else if(d.kind==='zoom') {
       const area=createBox(d.start,screenToWorld(d.view,release),false)
       editor.set({view:area.width*d.view.zoom>=3&&area.height*d.view.zoom>=3
@@ -4896,7 +4901,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                 const points = geometric.map(point => `${point.x},${point.y}`).join(' ')
                 return <polygon key={entry.id} data-testid="canvas-selection-member" data-node-id={entry.id} points={points}
                   opacity={documentChromeOpacity}
-                  data-alignment-reference={reference || undefined} fill="none" stroke={SELECTION_BLUE}
+                  data-alignment-reference={reference || undefined} fill="none" stroke={selectionColor}
                   strokeWidth={reference ? 2 * SELECTION_MEMBER_STROKE_PX : SELECTION_MEMBER_STROKE_PX}
                   vectorEffect="non-scaling-stroke" shapeRendering={uiMode === 'figma' ? 'crispEdges' : undefined} pointerEvents="none" />
               })}
@@ -4907,7 +4912,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                 opacity={cropFrame ? 1 : documentChromeOpacity}
                 points={(spatialOutline ?? drawnCorners).map((p) => `${p.x},${p.y}`).join(' ')}
                 fill="none"
-                stroke={SELECTION_BLUE}
+                stroke={selectionColor}
                 strokeWidth={SELECTION_UNION_STROKE_PX}
                 strokeDasharray={cropFrame ? '5 3' : undefined}
                 strokeLinejoin="miter"
@@ -5098,7 +5103,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
                 }
                 return marks.length ? <g data-testid="material-handles">{marks}</g> : null
               })()}
-              {showSelectionChrome && <SelectionChromeChip testId="canvas-selection-size" opacity={gpuOverlay ? 0 : 1} centered tone="accent"
+              {showSelectionChrome && overlay.commands.labels.some(label => label.kind === 'selection-size') && <SelectionChromeChip testId="canvas-selection-size" opacity={gpuOverlay ? 0 : 1} centered tone="accent"
                 x={chromeSelectionBox.x + chromeSelectionBox.width / 2}
                 y={chromeSelectionBox.y + chromeSelectionBox.height + 21 / zoom}
                 text={selectionSizeLabel(chromeSharedOutline?.box ?? chromeLocalSelection, chromeSelectionBox, chromeSharedOutline?.basis ?? chromeSelected[0]?.matrix)}
@@ -5273,12 +5278,12 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
               if (!corners?.length) return null
               const points = corners.map(point => `${point.x},${point.y}`).join(' ')
               return <polygon key={entry.id} data-testid="canvas-selection-member" data-node-id={entry.id} points={points}
-                fill="none" stroke={SELECTION_BLUE} strokeWidth={SELECTION_MEMBER_STROKE_PX} vectorEffect="non-scaling-stroke"
+                fill="none" stroke={selectionColor} strokeWidth={SELECTION_MEMBER_STROKE_PX} vectorEffect="non-scaling-stroke"
                 shapeRendering={uiMode === 'figma' ? 'crispEdges' : undefined} />
             })}
             <polygon data-testid="canvas-selection-outline" data-selection-role={marqueeChrome.chosen.length > 1 ? 'union' : 'object'}
               points={marqueeChrome.corners.map(point => `${point.x},${point.y}`).join(' ')}
-              fill="none" stroke={SELECTION_BLUE} strokeWidth={SELECTION_UNION_STROKE_PX} strokeLinejoin="miter"
+              fill="none" stroke={selectionColor} strokeWidth={SELECTION_UNION_STROKE_PX} strokeLinejoin="miter"
               vectorEffect="non-scaling-stroke" shapeRendering="crispEdges" />
             {marqueeChrome.handles.map(handle => <SelectionResizeHandle key={handle.index} handle={handle}
               zoom={zoom} figma={uiMode === 'figma'} />)}

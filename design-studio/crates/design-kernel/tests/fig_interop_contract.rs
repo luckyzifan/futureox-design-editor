@@ -16,6 +16,148 @@ fn import(layer: Value) -> Document {
 }
 
 #[test]
+fn fig_export_keeps_overflow_pixels_when_frame_clipping_is_disabled() {
+    let mut input = tree(json!({"type": "FRAME", "frameMaskDisabled": true, "fillPaints": []}));
+    input["nodeChanges"].as_array_mut().unwrap().push(json!({
+        "guid": {"sessionID": 1, "localID": 4}, "type": "RECTANGLE",
+        "parentIndex": {"guid": {"sessionID": 1, "localID": 3}, "position": "a"},
+        "size": {"x": 20, "y": 20}, "transform": {"m00": 1, "m01": 0, "m02": 30, "m10": 0, "m11": 1, "m12": 0},
+        "fillPaints": [{"type": "SOLID", "color": {"r": 1, "g": 0, "b": 0, "a": 1}}]
+    }));
+    let mut doc = fig::document_from_canvas(&input, BTreeMap::new(), vec![]).unwrap();
+    for (clip, alpha) in [(false, 255), (true, 0)] {
+        doc.nodes.get_mut("fig-1-3").unwrap().clip = clip;
+        let bytes = fig::export_fig(&doc).unwrap();
+        let reopened = fig::import_fig_native(&bytes).unwrap();
+        for document in [&doc, &reopened] {
+            let mut engine = Engine::new();
+            engine.load_document(&serde_json::to_string(document).unwrap()).unwrap();
+            let options = serde_json::from_value(json!({"pageId": document.pages[0].id, "width": 64,
+                "height": 32, "view": {"x": 0, "y": 0, "zoom": 1}, "transparent": true})).unwrap();
+            let pixels = engine.render(&options).unwrap();
+            assert_eq!(pixels[(10 * 64 + 35) * 4 + 3], 255, "inside frame");
+            assert_eq!(pixels[(10 * 64 + 45) * 4 + 3], alpha, "outside frame with clip={clip}");
+        }
+        let (raw, _, _) = fig::read_fig(&bytes).unwrap();
+        let frame = raw["nodeChanges"].as_array().unwrap().iter().find(|n| n["name"] == "Subject").unwrap();
+        assert_eq!(frame["frameMaskDisabled"], !clip);
+    }
+}
+
+#[test]
+fn desktop_fig_scrolling_frames_and_fixed_child_survive_edit_export_and_reopen() {
+    let original = include_bytes!("../../../../testing/fixtures/fig-tools-public-20261106/fig2sketch/tests/data/prototyping.fig");
+    let mut doc = fig::import_fig_native(original).unwrap();
+    let expected: Vec<_> = doc.nodes.values().filter_map(|n| n.prototype_overflow.map(|mode| (n.id.clone(), mode))).collect();
+    assert_eq!(expected.len(), 3);
+    for pinned in [true, false] {
+        let child = doc.nodes.get_mut("fig-2-5").unwrap();
+        if pinned {
+            assert_eq!(child.fixed_to_viewport, Some(true), "fixed child from desktop Figma");
+        } else {
+            child.fixed_to_viewport = None;
+        }
+        let bytes = fig::export_fig(&doc).unwrap();
+        let reopened = fig::import_fig_native(&bytes).unwrap();
+        assert_eq!(reopened.nodes["fig-2-5"].fixed_to_viewport, pinned.then_some(true));
+        for (id, mode) in &expected {
+            assert_eq!(reopened.nodes[id].prototype_overflow, Some(*mode));
+        }
+    }
+    // Older local copies used these names in their embedded Kiwi schema.
+    let old = import(json!({"type": "FRAME", "clipsContent": false, "scrollDirection": "BOTH_DIRECTIONS",
+        "scrollBehavior": "FIXED_WHEN_SCROLLING"}));
+    let frame = &old.nodes["fig-1-3"];
+    assert!(!frame.clip);
+    assert_eq!(frame.prototype_overflow, Some(futureox_design_kernel::prototype::Overflow::Both));
+    assert_eq!(frame.fixed_to_viewport, Some(true));
+}
+
+#[test]
+fn fig_component_names_survive_native_export_of_a_real_design_file() {
+    let input = include_bytes!("../../../../testing/fixtures/fig-tools-public-20261106/fig2sketch/tests/data/structure.fig");
+    let mut doc = fig::import_fig_native(input).unwrap();
+    let mut edited = Vec::new();
+    for node in doc.nodes.values_mut() {
+        if let Some(instance) = &mut node.instance {
+            for (path, fields) in &mut instance.overrides {
+                let name = format!("Renamed {}", edited.len());
+                fields.insert("name".into(), json!(name));
+                edited.push((node.id.clone(), path.clone(), name));
+            }
+        }
+    }
+    assert!(edited.iter().any(|(_, path, _)| path == "$root"));
+    assert!(edited.iter().any(|(_, path, _)| path != "$root"));
+    let bytes = fig::export_fig(&doc).unwrap();
+    let reopened = fig::import_fig_native(&bytes).unwrap();
+    assert_eq!(reopened.pages.len(), doc.pages.len());
+    assert_eq!(reopened.nodes.len(), doc.nodes.len());
+    for (id, path, name) in edited {
+        assert_eq!(reopened.nodes[&id].instance.as_ref().unwrap().overrides[&path]["name"], name);
+    }
+}
+
+#[test]
+fn fig_tiled_image_exports_keep_the_image_and_editable_pattern_geometry() {
+    use futureox_design_kernel::pattern_fill::{GRID, STAGGER_HORIZONTAL, STAGGER_VERTICAL};
+    let input = include_bytes!("../../../../testing/fixtures/design/fig-interop-v106.fig");
+    let mut doc = fig::import_fig_native(input).unwrap();
+    let id = doc.nodes.values().find(|n| n.fills.iter().any(|p| p.tile.is_some())).unwrap().id.clone();
+    let index = doc.nodes[&id].fills.iter().position(|p| p.tile.is_some()).unwrap();
+    let original = doc.nodes[&id].fills[index].tile.clone().unwrap();
+    for mode in [GRID, STAGGER_HORIZONTAL, STAGGER_VERTICAL] {
+        let mut expected = original.clone();
+        expected.mode = mode.into();
+        if mode != GRID {
+            expected.scale = 1.5;
+            expected.rotation = -30.;
+            expected.spacing = [2., 7.];
+            expected.alignment = ["center".into(), "end".into()];
+        }
+        doc.nodes.get_mut(&id).unwrap().fills[index].tile = Some(expected.clone());
+        let bytes = fig::export_fig(&doc).unwrap();
+        let reopened = fig::import_fig_native(&bytes).unwrap();
+        assert_eq!(reopened.pages.len(), doc.pages.len());
+        assert_eq!(reopened.nodes.len(), doc.nodes.len());
+        assert_eq!(reopened.nodes[&id].fills[index].tile.as_ref(), Some(&expected));
+        assert_eq!(reopened.nodes[&id].fills[index].image, doc.nodes[&id].fills[index].image);
+    }
+    doc.nodes.get_mut(&id).unwrap().fills[index].tile.as_mut().unwrap().offset = [5., 0.];
+    assert!(fig::export_fig(&doc).unwrap_err().to_string().contains("tile"));
+}
+
+#[test]
+fn public_fig_corpus_keeps_pages_editable_layers_and_frame_clipping_after_export() {
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../testing/fixtures");
+    let public = fixtures.join("fig-tools-public-20261106/fig2sketch/tests/data");
+    let design = fixtures.join("design");
+    let cases = [
+        (&design, "fig-interop-v106.fig", 12), (&design, "figma-materials-native-2026-10-08.fig", 381),
+        (&public, "corners.fig", 10), (&public, "noise_and_grain.fig", 3),
+        (&public, "prototyping.fig", 63), (&public, "prototyping_components.fig", 7),
+        (&public, "prototyping_swaps_and_instances.fig", 20), (&public, "sections.fig", 18),
+        (&public, "stacks_wrap.fig", 54), (&public, "structure.fig", 23), (&public, "vector.fig", 9),
+    ];
+    for (directory, file, node_count) in cases {
+        let bytes = std::fs::read(directory.join(file)).unwrap();
+        let mut doc = fig::import_fig_native(&bytes).unwrap();
+        assert_eq!(doc.nodes.len(), node_count, "{file}");
+        doc.name = format!("Edited {file}");
+        let bytes = fig::export_fig(&doc).unwrap_or_else(|e| panic!("{file}: {e}"));
+        let reopened = fig::import_fig_native(&bytes).unwrap();
+        assert_eq!(reopened.name, doc.name);
+        assert_eq!(reopened.nodes.len(), node_count, "{file}");
+        assert!(reopened.pages.iter().map(|p| &p.name).eq(doc.pages.iter().map(|p| &p.name)), "{file}");
+        for frame in doc.nodes.values().filter(|n| n.kind == "frame") {
+            assert_eq!(reopened.nodes[&frame.id].clip, frame.clip, "{file}: {}", frame.name);
+        }
+    }
+    let missing_image = std::fs::read(public.join("broken_images.fig")).unwrap();
+    assert!(fig::import_fig_native(&missing_image).unwrap_err().to_string().contains("image resource missing"));
+}
+
+#[test]
 fn fig_scroll_behavior_survives_fd_round_trip_as_inert_receipt() {
     let input = include_bytes!(
         "../../../../testing/fixtures/fig-tools-public-20261106/fig2sketch/tests/data/prototyping.fig"

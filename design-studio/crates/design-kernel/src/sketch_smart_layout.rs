@@ -311,8 +311,9 @@ fn try_collapsed(
     doc: &Document,
     child_ids: &[String],
     plan: &FlowPlan,
-    axis: usize,
+    model: &SmartLayoutModel,
 ) -> Option<(Vec<(String, f64)>, f64)> {
+    let axis = plan.axis;
     let mut ids = Vec::with_capacity(plan.flow.len());
     let mut visible = Vec::with_capacity(plan.flow.len());
     let mut sizes = Vec::with_capacity(plan.flow.len());
@@ -324,7 +325,25 @@ fn try_collapsed(
         }
         ids.push(child_id.clone());
         visible.push(child.visible);
-        sizes.push(main_size(child, axis));
+        let archived = &model.baseline[index];
+        let sizing = child.sizing_value();
+        let hug = if axis == 0 { sizing.width } else { sizing.height } == crate::layout::SizeMode::Hug;
+        // The display shaper may measure a different extent from Sketch.
+        // A sibling edit keeps an untouched native label's allocated slot.
+        let native_slot = if hug && archived.text.as_deref() == Some(child.text.as_str()) {
+            doc.design_system.as_ref()
+                .and_then(|system| system.sketch_containers.get("textSourceLayouts"))
+                .and_then(|layouts| layouts.get(child_id))
+                .filter(|source| source.get("format").is_none() && source["frame"].is_object()
+                    && (sizing.width == crate::layout::SizeMode::Hug || source["width"].as_f64() == Some(child.width))
+                    && (sizing.height == crate::layout::SizeMode::Hug || source["height"].as_f64() == Some(child.height))
+                    && crate::interop::text_layout_signature_matches(child, source))
+                .and_then(|source| source[if axis == 0 { "width" } else { "height" }].as_f64())
+                .filter(|extent| *extent > 0. && *extent == archived_span(archived, axis, usize::from(model.axis)).1)
+        } else {
+            None
+        };
+        sizes.push(native_slot.unwrap_or_else(|| main_size(child, axis)));
     }
     let (positions, target) = collapsed_positions(plan, &visible, &sizes);
     let placements = ids.into_iter().zip(positions).filter_map(|(id, at)| at.map(|at| (id, at))).collect();
@@ -421,7 +440,7 @@ pub(crate) fn reflow(doc: &mut Document, id: &str) {
     // collapse a hidden child's two neighboring spaces to the larger one.
     // Added, deleted, or rotated children keep the single inferred gap.
     let collapsed = (child_ids.len() == model.baseline.len())
-        .then(|| try_collapsed(doc, &child_ids, &plan, axis))
+        .then(|| try_collapsed(doc, &child_ids, &plan, &model))
         .flatten();
     let (placements, mut target) = if let Some(collapsed) = collapsed {
         collapsed

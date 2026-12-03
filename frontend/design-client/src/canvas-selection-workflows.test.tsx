@@ -80,6 +80,71 @@ function unchanged(doc: typeof editor.state.doc) {
 }
 const ordered = (values: string[]) => [...values].sort()
 
+test.each([['r', 'rectangle'], ['o', 'ellipse']])('Sketch %s returns to selection after drawing a shape', async (shortcut, kind) => {
+  await render([])
+  await act(async () => { key(shortcut) })
+  await marquee([100, 100], [170, 150])
+  const [id] = editor.state.selection
+  expect(editor.state.doc.nodes[id].kind).toBe(kind)
+  expect(editor.state.tool).toBe('select')
+  await act(async () => {
+    pointer('pointerdown', 300, 200)
+    pointer('pointerup', 300, 200)
+  })
+  expect(editor.state.selection).toEqual([])
+  expect(editor.state.doc.pages[0].children).toEqual([id])
+  await act(async () => editor.undo())
+  expect(editor.state.doc.pages[0].children).toEqual([])
+})
+
+test('Sketch canvas Tab starts at the page edges, cycles siblings, and stays off other pages', async () => {
+  const back = node('group'), middle = node('ellipse'), front = node('rectangle'), elsewhere = node('frame')
+  const first = node('rectangle'), second = node('ellipse')
+  back.children = [first.id, second.id]
+  const doc = await render([back, middle, front, first, second, elsewhere], [back.id, middle.id, front.id], [elsewhere.id])
+  const press = async (value: string, expected: string[], shiftKey = false) => {
+    await act(async () => { expect(key(value, { shiftKey }).defaultPrevented).toBe(true) })
+    expect(editor.state.selection).toEqual(expected)
+  }
+  await press('Tab', [back.id])
+  await press('Tab', [front.id])
+  await press('Tab', [middle.id])
+  await press('Tab', [front.id], true)
+  await act(async () => editor.clearSelection())
+  await press('Tab', [front.id], true)
+  await act(async () => editor.select([back.id]))
+  await press('Enter', [second.id, first.id])
+  await press('Tab', [second.id])
+  await press('Tab', [first.id])
+  await press('Escape', [back.id])
+  await press('Enter', [second.id, first.id])
+  await press('Tab', [first.id], true)
+  await act(async () => editor.select([front.id, middle.id]))
+  await press('Tab', [middle.id, back.id])
+  unchanged(doc)
+})
+
+test('Sketch can start Tab on a locked edge and then skips locked and hidden siblings', async () => {
+  const back = node('rectangle'), visible = node('ellipse'), hidden = node('group'), locked = node('rectangle')
+  hidden.visible = false
+  locked.locked = true
+  const doc = await render([back, visible, hidden, locked])
+  await act(async () => { key('Tab', { shiftKey: true }) })
+  expect(editor.state.selection).toEqual([locked.id])
+  await act(async () => { key('Tab') })
+  expect(editor.state.selection).toEqual([visible.id])
+  await act(async () => { key('Tab', { shiftKey: true }) })
+  expect(editor.state.selection).toEqual([back.id])
+  const input = document.createElement('input')
+  mount.append(input)
+  await act(async () => {
+    input.focus()
+    expect(key('Tab', {}, 'keydown', input).defaultPrevented).toBe(false)
+  })
+  expect(editor.state.selection).toEqual([back.id])
+  unchanged(doc)
+})
+
 test('Sketch Option marquee uses final release bounds, full world AABB containment, and no history', async () => {
   const inside = node('rectangle', 100, 100, 30, 30), crossing = node('rectangle', 145, 100, 30, 30)
   const rotated = node('rectangle', 110, 160, 20, 20); rotated.transform = [Math.SQRT1_2, Math.SQRT1_2, -Math.SQRT1_2, Math.SQRT1_2, 120, 160]

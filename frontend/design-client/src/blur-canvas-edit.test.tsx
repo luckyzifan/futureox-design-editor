@@ -15,7 +15,7 @@ import { PendingEditContext } from './pending-edit-context'
 import { interfacePreference } from './interface-preference'
 import { shortcutPreference } from './shortcut-preference'
 import { readFile } from 'node:fs/promises'
-import init, { forma_decode_json, forma_encode_json, VectorEngine } from './generated/design-kernel/design_kernel'
+import { forma_decode_json, forma_encode_json, VectorEngine } from './generated/design-kernel/design_kernel'
 
 const bootstrap = await vi.hoisted(async () => {
   // React's input listener is chosen once, when this module first loads.
@@ -346,7 +346,6 @@ test('Figma progressive settings opens the guide and restores the edited start a
   expect(mount.querySelector('[data-testid="canvas-selection-outline"]')).toBeTruthy()
   expect(mount.querySelector('[data-testid="resize-0"]')).toBeTruthy()
   await changeField('模糊', 9)
-  await init({ module_or_path: await readFile(new URL('../public/kernel/design_kernel_bg.wasm', import.meta.url)) })
   const bytes = forma_encode_json(JSON.stringify(editor.authoredDocument))
   const reopened = JSON.parse(forma_decode_json(bytes))
   expect(reopened.nodes[shape.id].effects[0]).toEqual(fx())
@@ -397,7 +396,6 @@ test('Sketch adds one motion and zoom effect and preserves angle and canvas orig
 })
 
 test('Figma backdrop blur exposes saturation in uniform and progressive modes, promotes legacy schemas cleanly, and renders WASM pixels accurately', async () => {
-  await init({ module_or_path: await readFile(new URL('../public/kernel/design_kernel_bg.wasm', import.meta.url)) })
   const font = await readFile(new URL('../public/fonts/NotoSansSC.ttf', import.meta.url))
 
   const legacy = blank('Legacy uniform backdrop')

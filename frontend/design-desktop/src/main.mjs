@@ -67,6 +67,7 @@ import { createPluginUiHost } from './plugin-ui.mjs'
 
 let interfaceLocale = 'zh-CN'
 let interfaceMode = 'figma'
+let sketchSmartLayoutPause = null
 let figmaKeyboardLayout = 'us-qwerty'
 let rebuildApplicationMenu = () => {}
 
@@ -453,6 +454,14 @@ register('set-interface-mode', value => {
   if (value !== 'figma' && value !== 'sketch') throw new TypeError('Unsupported interface mode')
   if (value !== interfaceMode) {
     interfaceMode = value
+    rebuildApplicationMenu()
+  }
+  return { status: 'ok' }
+}, false)
+register('set-sketch-smart-layout-pause', value => {
+  if (value !== null && typeof value !== 'boolean') throw new TypeError('Invalid Smart Layout pause state')
+  if (value !== sketchSmartLayoutPause) {
+    sketchSmartLayoutPause = value
     rebuildApplicationMenu()
   }
   return { status: 'ok' }
@@ -1566,7 +1575,14 @@ async function buildWindow() {
   rebuildApplicationMenu = () => {
   const sketchMenu = interfaceMode === 'sketch' && process.platform === 'darwin'
   const figmaMenu = interfaceMode === 'figma'
-  const alignAccelerator = (value) => process.platform === 'darwin' && sketchMenu ? value : undefined
+  const sketchAlignments = [
+    ['Left', 'align-left', 'Control+Command+Left'],
+    ['Horizontally', 'align-horizontal-center', 'Control+Command+H'],
+    ['Right', 'align-right', 'Control+Command+Right'],
+    ['Top', 'align-top', 'Control+Command+Up'],
+    ['Vertically', 'align-vertical-center', 'Control+Command+V'],
+    ['Bottom', 'align-bottom', 'Control+Command+Down'],
+  ]
   const viewMenu = {
     label: 'View',
     submenu: [
@@ -1762,7 +1778,14 @@ async function buildWindow() {
             { label: 'Flatten', click: () => sendCommand('flatten') },
           ] },
           { type: 'separator' },
-          { label: 'Mask', click: () => sendCommand('mask-selection') },
+          { label: 'Mask', submenu: [
+            { label: 'Use as Mask', accelerator: 'Control+Command+M', registerAccelerator: false, click: () => sendCommand('mask-selection') },
+            { label: 'Ignore Underlying Mask', click: () => sendCommand('ignore-underlying-mask') },
+            { label: 'Mask Mode', submenu: [
+              { label: 'Outline Mask', click: () => sendCommand('sketch-mask-outline') },
+              { label: 'Alpha Mask', click: () => sendCommand('sketch-mask-alpha') },
+            ] },
+          ] },
           { label: 'Flatten Selection to Bitmap', click: () => sendCommand('flatten-to-bitmap') },
           { label: 'Convert to Outlines', accelerator: 'CmdOrCtrl+Alt+O', click: () => sendCommand('outline-stroke') },
           { label: 'Convert to Vector', click: () => sendCommand('convert-vector') },
@@ -1788,32 +1811,84 @@ async function buildWindow() {
       }, {
         label: 'Arrange',
         submenu: [
-          { label: 'Bring to Front', accelerator: 'CmdOrCtrl+Alt+]', click: () => sendCommand('bring-to-front') },
           { label: 'Bring Forward', accelerator: 'CmdOrCtrl+]', click: () => sendCommand('bring-forward') },
+          { label: 'Bring to Front', accelerator: 'CmdOrCtrl+Alt+]', click: () => sendCommand('bring-to-front') },
           { label: 'Send Backward', accelerator: 'CmdOrCtrl+[', click: () => sendCommand('send-backward') },
           { label: 'Send to Back', accelerator: 'CmdOrCtrl+Alt+[', click: () => sendCommand('send-to-back') },
-          { label: 'Reverse Order', click: () => sendCommand('reverse-order') },
+          { label: 'Move Up', accelerator: 'CmdOrCtrl+Alt+Shift+Up', registerAccelerator: false, click: () => sendCommand('sketch-move-up') },
+          { label: 'Move to Top', click: () => sendCommand('sketch-move-to-top') },
+          { type: 'separator' },
+          { label: 'Stack', submenu: [
+            { label: 'Add Stack Layout', accelerator: 'CmdOrCtrl+L', registerAccelerator: false, click: () => sendCommand('auto-layout') },
+            { label: 'Direction', submenu: [
+              { label: 'Horizontal', click: () => sendCommand('sketch-stack-horizontal') },
+              { label: 'Vertical', click: () => sendCommand('sketch-stack-vertical') },
+            ] },
+            { label: 'Align Main-Axis', submenu: [
+              { label: 'Start', click: () => sendCommand('sketch-stack-main-start') },
+              { label: 'Center', click: () => sendCommand('sketch-stack-main-center') },
+              { label: 'End', click: () => sendCommand('sketch-stack-main-end') },
+              { label: 'Space Between', click: () => sendCommand('sketch-stack-main-between') },
+              { label: 'Space Evenly', click: () => sendCommand('sketch-stack-main-evenly') },
+              { label: 'Space Around', click: () => sendCommand('sketch-stack-main-around') },
+            ] },
+            { label: 'Align Cross-Axis', submenu: [
+              { label: 'Start', click: () => sendCommand('sketch-stack-cross-start') },
+              { label: 'Center', click: () => sendCommand('sketch-stack-cross-center') },
+              { label: 'End', click: () => sendCommand('sketch-stack-cross-end') },
+            ] },
+            { label: 'Remove Stack Layout', accelerator: 'CmdOrCtrl+Alt+L', registerAccelerator: false, click: () => sendCommand('remove-auto-layout') },
+          ] },
+          { label: 'Smart Layout (Legacy)', submenu: [
+            { label: 'No Layout', click: () => sendCommand('sketch-smart-none') },
+            { type: 'separator' },
+            { label: 'Top to Bottom', click: () => sendCommand('sketch-smart-ttb') },
+            { label: 'Middle', click: () => sendCommand('sketch-smart-v-center') },
+            { label: 'Bottom to Top', click: () => sendCommand('sketch-smart-btt') },
+            { type: 'separator' },
+            { label: 'Left to Right', click: () => sendCommand('sketch-smart-ltr') },
+            { label: 'Center', click: () => sendCommand('sketch-smart-h-center') },
+            { label: 'Right to Left', click: () => sendCommand('sketch-smart-rtl') },
+            { type: 'separator' },
+            { label: 'Choose Smart Layout…', click: () => sendCommand('sketch-choose-smart-layout') },
+            { id: 'sketch-toggle-smart-layout-pause', label: 'Pause Smart Layout', type: 'checkbox', checked: sketchSmartLayoutPause === true,
+              enabled: sketchSmartLayoutPause !== null, click: item => {
+                // The renderer owns document switching, pending edits and the accepted state.
+                item.checked = sketchSmartLayoutPause === true
+                if (sketchSmartLayoutPause !== null) sendCommand('sketch-toggle-smart-layout-pause')
+              } },
+          ] },
+          { label: 'Align', submenu: [
+            ...sketchAlignments.map(([label, command, accelerator]) => ({
+              label, accelerator, click: () => sendCommand(command),
+            })),
+            { type: 'separator' },
+            { label: 'Align in Frame', submenu: sketchAlignments.map(([label, command]) => ({
+              label: `${label} in Frame`, click: () => sendCommand(`${command}-in-frame`),
+            })) },
+          ] },
+          { label: 'Distribute', submenu: [
+            { label: 'Horizontally', click: () => sendCommand('distribute-horizontal') },
+            { label: 'Vertically', click: () => sendCommand('distribute-vertical') },
+          ] },
+          { label: 'Tidy', click: () => sendCommand('tidy-up') },
+          { label: 'Make Grid…', click: () => sendCommand('make-grid') },
+          { type: 'separator' },
+          { label: 'Hide/Show Layers', accelerator: 'CmdOrCtrl+Shift+H', registerAccelerator: false, click: () => sendCommand('toggle-visibility') },
+          { label: 'Lock/Unlock Layers', accelerator: 'CmdOrCtrl+Shift+L', registerAccelerator: false, click: () => sendCommand('toggle-lock') },
+          { label: 'Ignore Stack', accelerator: 'CmdOrCtrl+Shift+I', registerAccelerator: false, click: () => sendCommand('sketch-ignore-stack') },
+          { label: 'Container', submenu: [
+            { label: 'Frame', click: () => sendCommand('sketch-container-frame') },
+            { label: 'Graphic', click: () => sendCommand('sketch-container-graphic') },
+            { label: 'Group', click: () => sendCommand('sketch-container-group') },
+            { type: 'separator' },
+            { label: 'Set as Template', click: () => sendCommand('sketch-toggle-template') },
+          ] },
           { type: 'separator' },
           { label: 'Group', accelerator: 'CmdOrCtrl+G', click: () => sendCommand('group') },
           { label: 'Group as Frame', accelerator: 'CmdOrCtrl+F', click: () => sendCommand('frame-selection') },
+          { label: 'Group as Graphic', click: () => sendCommand('graphic-selection') },
           { label: 'Ungroup', accelerator: 'CmdOrCtrl+Shift+G', click: () => sendCommand('ungroup') },
-          { type: 'separator' },
-          { label: 'Add Stack Layout', click: () => sendCommand('auto-layout') },
-          { label: 'Remove Stack Layout', click: () => sendCommand('remove-auto-layout') },
-          { label: 'Make Grid…', click: () => sendCommand('make-grid') },
-          { type: 'separator' },
-          { label: 'Align Left', accelerator: alignAccelerator('Control+Command+Left'), click: () => sendCommand('align-left') },
-          { label: 'Align Horizontal Center', accelerator: alignAccelerator('Control+Command+H'), click: () => sendCommand('align-horizontal-center') },
-          { label: 'Align Right', accelerator: alignAccelerator('Control+Command+Right'), click: () => sendCommand('align-right') },
-          { label: 'Align Top', accelerator: alignAccelerator('Control+Command+Up'), click: () => sendCommand('align-top') },
-          { label: 'Align Vertical Center', accelerator: alignAccelerator('Control+Command+V'), click: () => sendCommand('align-vertical-center') },
-          { label: 'Align Bottom', accelerator: alignAccelerator('Control+Command+Down'), click: () => sendCommand('align-bottom') },
-          { type: 'separator' },
-          { label: 'Distribute Horizontally', click: () => sendCommand('distribute-horizontal') },
-          { label: 'Distribute Vertically', click: () => sendCommand('distribute-vertical') },
-          { type: 'separator' },
-          { label: 'Hide Layer', click: () => sendCommand('hide-selection') },
-          { label: 'Lock Layer', click: () => sendCommand('lock-selection') },
         ],
       }] : figmaMenu ? [{
         label: 'Object',

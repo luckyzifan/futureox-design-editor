@@ -122,6 +122,7 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
       bindings.push({ command: 'toggle-sketch-borders', combo: 'Shift+B' })
       bindings.push({ command: 'toggle-sketch-fills', combo: 'Shift+F' })
       bindings.push({ command: 'select-matching', combo: 'Mod+Shift+M' })
+      if (platform === 'mac') bindings.push({ command: 'sketch-ignore-stack', combo: 'Mod+Shift+I', physicalCode: 'KeyI' })
       bindings.push(
         { command: 'toggle-left-sidebar', combo: 'Mod+Alt+1', physicalCode: 'Digit1' },
         { command: 'toggle-right-inspector', combo: 'Mod+Alt+2', physicalCode: 'Digit2' },

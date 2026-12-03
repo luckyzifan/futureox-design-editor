@@ -4,6 +4,7 @@ import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import { import_sketch_json, export_sketch_json } from './generated/design-kernel/design_kernel'
 import { uid, validateDocument } from './model'
 import { Editor } from './engine'
+import { worldGuides } from './ruler-guides'
 
 function archive() {
   const page = '10000000-0000-0000-0000-000000000001'
@@ -68,6 +69,37 @@ test.each([false, true])('the editor keeps the archived Sketch page through reor
     expect(exported.currentPageIndex).toBe(0)
     const reopened = JSON.parse(import_sketch_json(bytes)).document
     expect(reopened.pages[0].id).toBe(pages[1])
+  } finally { editor.dispose() }
+})
+
+test('native page and frame rulers reach canvas geometry and stay editable through Sketch save', () => {
+  const page = '20000000-0000-0000-0000-000000000101'
+  const frame = '20000000-0000-0000-0000-000000000102'
+  const ruler = (guides: number[]) => ({ _class: 'rulerData', base: 0, guides })
+  const bytes = zipSync({
+    'meta.json': strToU8(JSON.stringify({ version: 168, appVersion: '2025.1.3' })),
+    'document.json': strToU8(JSON.stringify({ do_objectID: '20000000-0000-0000-0000-000000000100', pages: [{ _ref: `pages/${page}` }] })),
+    [`pages/${page}.json`]: strToU8(JSON.stringify({ _class: 'page', do_objectID: page,
+      horizontalRulerData: ruler([-16, 24.5]), layers: [{
+        _class: 'group', groupBehavior: 1, name: 'Frame', do_objectID: frame,
+        frame: { x: 40, y: 25, width: 60, height: 80 }, verticalRulerData: ruler([-3]), layers: [],
+      }] })),
+  })
+  const { document } = JSON.parse(import_sketch_json(bytes))
+  const editor = new Editor()
+  try {
+    expect(editor.load(document)).toBe(true)
+    expect(worldGuides(editor.state.doc, page).map(g => [g.owner, g.from])).toEqual([
+      [page, { x: -16, y: 0 }], [page, { x: 24.5, y: 0 }], [frame, { x: 40, y: 22 }],
+    ])
+    editor.change('Move frame guide', doc => { doc.nodes[frame].guides![0].position = 5.5 })
+    editor.undo()
+    expect(editor.state.doc.nodes[frame].guides![0].position).toBe(-3)
+    editor.redo()
+    const saved = export_sketch_json(JSON.stringify(editor.authoredDocument))
+    const reopened = validateDocument(JSON.parse(import_sketch_json(saved)).document)
+    const guide = worldGuides(reopened, page).find(g => g.owner === frame)!
+    expect([guide.from, guide.to]).toEqual([{ x: 40, y: 30.5 }, { x: 100, y: 30.5 }])
   } finally { editor.dispose() }
 })
 

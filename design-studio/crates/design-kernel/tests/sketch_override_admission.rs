@@ -358,6 +358,66 @@ fn empty_symbol_id_hides_nested_slot_and_image_override_preserves_overlay_fills(
 }
 
 #[test]
+fn overrides_on_swapped_symbol_descendants_follow_the_effective_master() {
+    const OLD: &str = "BB000000-0000-4000-8000-000000000001";
+    const NEW: &str = "BB000000-0000-4000-8000-000000000002";
+    const CARD: &str = "BB000000-0000-4000-8000-000000000003";
+    const SLOT: &str = "BB000000-0000-4000-8000-000000000004";
+    const ORIGINAL_TEXT: &str = "BB000000-0000-4000-8000-000000000005";
+    const NEW_TEXT: &str = "BB000000-0000-4000-8000-000000000006";
+    const INSTANCE: &str = "BB000000-0000-4000-8000-000000000007";
+    let make_master = |id, symbol, contents: Vec<Value>| {
+        let mut node = layer(id, "symbolMaster");
+        node["symbolID"] = json!(symbol);
+        node["layers"] = json!(contents);
+        node
+    };
+    let text = |id| {
+        let mut node = layer(id, "text");
+        node["attributedString"] = json!({"_class": "attributedString", "string": "Default", "attributes": []});
+        node
+    };
+    let mut slot = layer(SLOT, "symbolInstance");
+    slot["symbolID"] = json!("OLD");
+    for (target, valid) in [(NEW_TEXT, true), (ORIGINAL_TEXT, false)] {
+        let mut placed = layer(INSTANCE, "symbolInstance");
+        placed["symbolID"] = json!("CARD");
+        let text_name = format!("{SLOT}/{target}_stringValue");
+        placed["overrideValues"] = json!([
+            {"_class":"overrideValue", "overrideName": text_name, "value":"Skipped item"},
+            {"_class":"overrideValue", "overrideName": format!("{SLOT}_symbolID"), "value":"NEW"}
+        ]);
+        let bytes = archive(document_with(vec![]), vec![
+            make_master(OLD, "OLD", vec![text(ORIGINAL_TEXT)]),
+            make_master(NEW, "NEW", vec![text(NEW_TEXT)]),
+            make_master(CARD, "CARD", vec![slot.clone()]), placed,
+        ]);
+        let report = interop::import_sketch_report(&bytes);
+        if !valid {
+            assert!(report.err().unwrap().to_string().contains("could not be resolved"));
+            continue;
+        }
+        let mut doc = report.unwrap().document;
+        let overrides = doc.nodes[INSTANCE].instance.as_ref().unwrap().overrides.clone();
+        assert_eq!(overrides[SLOT]["swapComponent"], NEW);
+        assert_eq!(overrides[&format!("{SLOT}/{NEW_TEXT}")]["text"], "Skipped item");
+        components::resolve(&mut doc).unwrap();
+        assert!(doc.nodes.values().any(|n| n.text == "Skipped item"
+            && n.instance_origin.as_ref().is_some_and(|origin| origin.owner == INSTANCE && origin.source == NEW_TEXT)));
+
+        let exported = interop::export_sketch(&doc).unwrap();
+        let files = interop::read_zip_public(&exported).unwrap();
+        let (_, page) = files.iter().find(|(name, _)| name.starts_with("pages/")).unwrap();
+        let page: Value = serde_json::from_slice(page).unwrap();
+        let placement = page["layers"].as_array().unwrap().iter().find(|n| n["do_objectID"] == INSTANCE).unwrap();
+        let values = placement["overrideValues"].as_array().unwrap();
+        assert!(values.iter().any(|ov| ov["overrideName"] == text_name && ov["value"] == "Skipped item"));
+        let reopened = interop::import_sketch_report(&exported).unwrap().document;
+        assert_eq!(reopened.nodes[INSTANCE].instance.as_ref().unwrap().overrides, overrides);
+    }
+}
+
+#[test]
 fn text_style_override_uses_the_embedded_text_style() {
     let text = json!({
         "_class": "sharedStyle", "do_objectID": "TEXT-1", "name": "Body",
