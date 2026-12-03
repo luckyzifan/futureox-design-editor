@@ -250,3 +250,22 @@ test('Classic transparent stops remain vector paint; unsupported interpolation s
     expect(svgExportIssues(unsupported,page.id)).toContain('扩展渐变或图片裁切')
   }
 })
+
+test('ordered SVG masks use their local viewport for distant page coordinates', () => {
+  const doc = blank()
+  doc.schemaVersion = 38
+  const region = { x:234567, y:-123456, width:64, height:64 }
+  const mask = node('rectangle',region.x+8,region.y+8,48,48)
+  mask.mask = true
+  mask.maskType = 'shape'
+  mask.maskChain = 'start'
+  mask.sketchFade = {enabled:true,radial:false,ellipse:0,from:[0,0.5],to:[1,0.5],
+    stops:[{position:0,alpha:1},{position:1,alpha:0}]}
+  const ink = node('rectangle',region.x,region.y,64,64)
+  doc.nodes[mask.id] = mask
+  doc.nodes[ink.id] = ink
+  doc.pages[0].children = [mask.id,ink.id]
+  const {source, issues} = svgSource(doc,doc.pages[0].id,{kind:'slice',bounds:region})
+  expect(issues).toEqual([])
+  expect(source).toMatch(/<mask id="mask-[^"]+" maskUnits="userSpaceOnUse" x="234567" y="-123456" width="64" height="64"/)
+})

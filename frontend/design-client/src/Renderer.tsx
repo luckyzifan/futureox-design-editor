@@ -330,7 +330,8 @@ const Surface = React.memo(function Surface({ n, fonts, textMode }: { n: DesignN
 })
 type Props = { doc: DesignDocument; pageId: string; viewport?: Bounds; exportViewport?: Bounds; exporting?: boolean; retainedNodeId?: string; textMode?: 'outlines' | 'editable' }
 export function Scene({ doc, pageId, viewport, exportViewport, exporting = false, retainedNodeId, textMode = 'outlines' }: Props) {
-  doc = useMemo(() => sketchMaskScene(expandRepeats(doc)), [doc])
+  const expanded = useMemo(() => expandRepeats(doc), [doc])
+  doc = useMemo(() => sketchMaskScene(expanded), [expanded])
   const page = doc.pages.find((p) => p.id === pageId)!
   const definitions = useRef(new Map<string, {node:DesignNode; children:string; mask:DesignNode|undefined; fonts:DesignDocument['fonts']; textMode: 'outlines' | 'editable'; element:React.ReactNode}>())
   const parents = useMemo(() => allParents(doc), [doc])
@@ -436,7 +437,12 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
           // definitions. A parent translation does not change either.
           const fadeBox = n.sketchFade?.enabled && (!n.mask || n.maskType === 'alpha') && fadeViewport
             ? bounds(boxPoints(fadeViewport).map(p => apply(inverse(matrix), p))) : undefined
-          if (!background && !fadeBox && old?.node === n && old.children === children && old.mask === mask && old.fonts === doc.fonts && old.textMode === textMode) return old.element
+          // Generated intervals keep their original parent coordinates,
+          // even on a distant page. A fixed mask rectangle can cut off
+          // the entire clipped layer outside that rectangle.
+          const maskBox = mask && !expanded.nodes[id] && exportViewport
+            ? bounds(boxPoints(exportViewport).map(p => apply(inverse(matrix), p))) : undefined
+          if (!background && !fadeBox && !maskBox && old?.node === n && old.children === children && old.mask === mask && old.fonts === doc.fonts && old.textMode === textMode) return old.element
           const element = (
             <React.Fragment key={id}>
               {fadeBox && <FadeMask n={n} box={fadeBox} />}
@@ -471,10 +477,7 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
                 <mask
                   id={`mask-${id}`}
                   maskUnits="userSpaceOnUse"
-                  x={-1e5}
-                  y={-1e5}
-                  width={2e5}
-                  height={2e5}
+                  {...(maskBox ?? {x:-1e5, y:-1e5, width:2e5, height:2e5})}
                   style={{ maskType: mask.maskType === 'luminance' ? 'luminance' : 'alpha' }}
                 >
                   <use href={`#visual-${mask.id}`} />
