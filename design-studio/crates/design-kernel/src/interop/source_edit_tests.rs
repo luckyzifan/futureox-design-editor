@@ -51,7 +51,6 @@ fn unsupported_authored_fields_are_rejected_even_beside_a_supported_change() {
     for (id, field, value) in [
         (RECT, "smoothing", json!(0.4)),
         (FRAME, "clip", json!(!baseline.nodes[FRAME].clip)),
-        (FRAME, "radii", json!([1., 2., 3., 4.])),
         (
             ELLIPSE,
             "arc",
@@ -179,7 +178,6 @@ fn new_source_layer_rejects_each_proven_omission_with_a_fixed_error() {
     for (kind, field, value) in [
         ("rectangle", "smoothing", json!(0.4)),
         ("rect", "smoothing", json!(0.4)),
-        ("frame", "smoothing", json!(0.6)),
         ("section", "smoothing", json!(0.6)),
         ("slice", "smoothing", json!(0.6)),
         ("frame", "clip", json!(true)),
@@ -202,7 +200,6 @@ fn new_source_layer_rejects_each_proven_omission_with_a_fixed_error() {
         ),
         ("polygon", "cornerRadius", json!(4.)),
         ("star", "cornerRadius", json!(4.)),
-        ("frame", "radii", json!([1., 2., 3., 4.])),
         ("section", "radii", json!([1., 2., 3., 4.])),
         ("slice", "radii", json!([1., 2., 3., 4.])),
         (
@@ -238,7 +235,7 @@ fn new_source_layer_rejects_each_proven_omission_with_a_fixed_error() {
 }
 
 #[test]
-fn new_source_layer_allows_zero_defaults_and_supported_rectangle_radii() {
+fn new_source_layer_allows_zero_defaults_and_rectangle_or_frame_radii() {
     for kind in [
         "rectangle",
         "rect",
@@ -261,7 +258,7 @@ fn new_source_layer_allows_zero_defaults_and_supported_rectangle_radii() {
             node.radii = [zero; 4];
             validate_sketch_new_layer_for_source_save(&node).unwrap();
         }
-        if matches!(kind, "rectangle" | "rect") {
+        if matches!(kind, "rectangle" | "rect" | "frame") {
             node.radii = [1., 2., 3., 4.];
             validate_sketch_new_layer_for_source_save(&node).unwrap();
             node.smoothing = 0.6;
@@ -288,15 +285,15 @@ fn new_source_guard_stays_kind_scoped_not_a_generic_leaf_oracle() {
 
 #[test]
 fn new_source_guard_retains_fixed_field_precedence() {
-    let mut frame = crate::facet::sample_node("new", "frame");
-    frame.smoothing = 0.6;
-    frame.clip = true;
-    frame.radii = [8.; 4];
-    frame.export_settings =
+    let mut section = crate::facet::sample_node("new", "section");
+    section.smoothing = 0.6;
+    section.clip = true;
+    section.radii = [8.; 4];
+    section.export_settings =
         serde_json::from_value(json!([{"id":"export","format":"png","scale":1.,"suffix":""}]))
             .unwrap();
     for expected in ["smoothing", "clip", "radii", "exportSettings"] {
-        let error = validate_sketch_new_layer_for_source_save(&frame).unwrap_err();
+        let error = validate_sketch_new_layer_for_source_save(&section).unwrap_err();
         assert_eq!(
             error.to_string(),
             format!(
@@ -304,13 +301,13 @@ fn new_source_guard_retains_fixed_field_precedence() {
             )
         );
         match expected {
-            "smoothing" => frame.smoothing = 0.,
-            "clip" => frame.clip = false,
-            "radii" => frame.radii = [0.; 4],
-            _ => frame.export_settings.clear(),
+            "smoothing" => section.smoothing = 0.,
+            "clip" => section.clip = false,
+            "radii" => section.radii = [0.; 4],
+            _ => section.export_settings.clear(),
         }
     }
-    validate_sketch_new_layer_for_source_save(&frame).unwrap();
+    validate_sketch_new_layer_for_source_save(&section).unwrap();
 }
 
 #[test]

@@ -645,11 +645,60 @@ fn sketch_smooth_corner_value(layer: &Value, style: &Value) -> f64 {
     0.
 }
 
+/// Frame and Graphic have no curve points. Sketch repeats the compact radius
+/// list clockwise starting at the top left (including two- and three-entry
+/// lists). Rectangles still use their individual point radii.
+fn sketch_container_radii(corners: &Value) -> Option<[f64; 4]> {
+    let source = corners.get("radii")?.as_array()?;
+    if source.is_empty() || source.len() > 4 {
+        return None;
+    }
+    let mut radii = [0.; 4];
+    for (i, radius) in radii.iter_mut().enumerate() {
+        *radius = source[i % source.len()].as_f64().filter(|r| (0. ..=1e7).contains(r))?;
+    }
+    Some(radii)
+}
+
+/// Retain only the typed native corner options. Bindings from imported FD
+/// files are untrusted too, so export uses the same projection.
+fn sketch_corner_receipt(corners: &Value) -> Value {
+    let mut receipt = json!({"_class":"MSImmutableStyleCorners", "radii":corners["radii"]});
+    if let Some(style) = corners.get("style").and_then(Value::as_u64).filter(|v| *v <= 4) {
+        receipt["style"] = json!(style);
+    }
+    if let Some(smooth) = corners.get("smoothing").and_then(Value::as_f64).filter(|v| (0. ..=1.).contains(v)) {
+        receipt["smoothing"] = json!(smooth);
+    }
+    if let Some(auto) = sketch_bool(corners.get("prefersConcentric")) {
+        receipt["prefersConcentric"] = json!(auto);
+    }
+    receipt
+}
+
+pub(crate) fn sketch_container_corners(node: &mut Node, style: &Value, notes: &mut Vec<String>) -> Option<Value> {
+    let corners = style.get("corners")?;
+    let Some(radii) = sketch_container_radii(corners) else {
+        if corners.get("radii").is_some_and(|v| v.as_array().is_none_or(|a| !a.is_empty())) {
+            notes.push("invalid-container-corner-radii".into());
+        }
+        return None;
+    };
+    node.radii = radii;
+    node.smoothing = sketch_smooth_corner_value(&Value::Null, style);
+    if corners.get("style").and_then(Value::as_i64).is_some_and(|v| !matches!(v, 0 | 1))
+        || sketch_bool(corners.get("prefersConcentric")) == Some(true)
+    {
+        notes.push("container-corner-shape-or-concentric-sizing-not-modeled".into());
+    }
+    Some(sketch_corner_receipt(corners))
+}
+
 fn sketch_smoothing_rejected(kind: &str, smoothing: f64) -> bool {
     smoothing != 0.
         && match kind {
             "rectangle" | "rect" => (smoothing - 0.6).abs() >= 1e-6,
-            "frame" | "section" | "slice" => true,
+            "section" | "slice" => true,
             _ => false,
         }
 }
@@ -2126,6 +2175,9 @@ impl<'a> Importer<'a> {
         }
 
         let style = layer.get("style").unwrap_or(&Value::Null);
+        if kind == "frame" && let Some(receipt) = sketch_container_corners(&mut node, style, &mut import_lossy) {
+            node.bindings.insert("sketchContainerCorners".into(), receipt.to_string());
+        }
         if !style.is_null() {
             if ["fills","borders"].iter().any(|key|style.get(key).and_then(Value::as_array).into_iter().flatten().any(|part|matches!(part.pointer("/contextSettings/blendMode").and_then(Value::as_u64),Some(16|17)))) {
                 import_lossy.push("plus-blend-native-roundtrip-preserved-portable-compositing-differs".into());
@@ -8829,6 +8881,22 @@ fn export_prepared_layer(
             }}
         }
         style.insert("colorControls".into(), color_controls);
+        if n.kind == "frame" && n.instance.is_none() {
+            let original = sketch_binding(doc, n, "sketchContainerCorners")
+                .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                .filter(|corners| sketch_container_radii(corners) == Some(n.radii)
+                    && sketch_smooth_corner_value(&Value::Null, &json!({"corners":corners})) == n.smoothing);
+            if let Some(corners) = original {
+                style.insert("corners".into(), sketch_corner_receipt(&corners));
+            } else if n.radii != [0.; 4] || n.smoothing > 0. {
+                let radii = if n.radii == [n.radii[0]; 4] { vec![n.radii[0]] } else { n.radii.to_vec() };
+                style.insert("corners".into(), json!({
+                    "_class":"MSImmutableStyleCorners", "radii":radii,
+                    "style":u8::from(n.smoothing > 0.), "smoothing":n.smoothing,
+                    "prefersConcentric":false
+                }));
+            }
+        }
         if matches!(class, "rectangle" | "shapePath") && n.smoothing > 0. {
             if (n.smoothing - 0.6).abs() >= 1e-6 {
                 note_lossy(&mut lossy, "corner-smoothing-quantized-to-sketch-smooth");
@@ -10207,7 +10275,7 @@ pub fn export_sketch_layer_edit(
     else if old.text_path != next.text_path { Some("textPath") }
     else if old.path_offset != next.path_offset { Some("pathOffset") }
     else if old.smoothing != next.smoothing
-        && sketch_smoothing_rejected(&next.kind, next.smoothing)
+        && (sketch_smoothing_rejected(&next.kind, next.smoothing) || next.instance.is_some())
     {
         Some("smoothing")
     } else if old.clip != next.clip {
@@ -10221,9 +10289,9 @@ pub fn export_sketch_layer_edit(
         // Rectangle cornerRadius point fields encode Node.radii, not the
         // polygon/star fillet property Node.corner_radius.
         Some("cornerRadius")
-    } else if old.radii != next.radii && matches!(next.kind.as_str(), "frame" | "section" | "slice")
+    } else if old.radii != next.radii && (matches!(next.kind.as_str(), "section" | "slice") || next.instance.is_some())
     {
-        // Only the rectangle class emits fixedRadius and four curve-point radii.
+        // Sections, slices and instances have no supported corner carrier.
         Some("radii")
     } else if old.component.as_ref().map(|c| &c.variants) != next.component.as_ref().map(|c| &c.variants)
         && (old.component.as_ref().is_some_and(|c| !c.variants.is_empty())
@@ -10256,7 +10324,7 @@ pub fn export_sketch_layer_edit(
 /// unrelated dormant UI defaults remain on the existing compatibility path.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn validate_sketch_new_layer_for_source_save(node: &Node) -> Result<()> {
-    let unsupported = if sketch_smoothing_rejected(&node.kind, node.smoothing) {
+    let unsupported = if sketch_smoothing_rejected(&node.kind, node.smoothing) || (node.instance.is_some() && node.smoothing != 0.) {
         // Preserve unrepresentable smoothing even with zero radii or no visible pixels.
         Some("smoothing")
     } else if node.clip {
@@ -10269,9 +10337,9 @@ pub fn validate_sketch_new_layer_for_source_save(node: &Node) -> Result<()> {
     } else if node.corner_radius != 0. && matches!(node.kind.as_str(), "polygon" | "star") {
         Some("cornerRadius")
     } else if node.radii.iter().any(|radius| *radius != 0.)
-        && matches!(node.kind.as_str(), "frame" | "section" | "slice")
+        && (matches!(node.kind.as_str(), "section" | "slice") || node.instance.is_some())
     {
-        // Rectangle radii have a native mapping and remain admissible.
+        // Rectangles and Frames have native corner carriers.
         Some("radii")
     } else if node.text_path.is_some() {Some("textPath")}
     else if node.path_offset != 0. {Some("pathOffset")}

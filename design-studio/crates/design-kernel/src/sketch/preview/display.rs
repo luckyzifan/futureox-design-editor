@@ -366,6 +366,7 @@ impl Projection<'_> {
         let id = layer.id().to_string();
         let kind = match class {
             "artboard" | "frame" | "canvasFrame" | "symbolMaster" => "frame",
+            "group" if matches!(v["groupBehavior"].as_i64(), Some(1 | 2)) => "frame",
             "group" | "shapeGroup" => "group",
             "shapePath" => "vector",
             "rectangle" => "rectangle",
@@ -576,8 +577,17 @@ impl Projection<'_> {
         {
             n.fills.clear();
         }
+        if kind == "frame" {
+            n.clip = match v["clippingBehavior"].as_i64() {
+                Some(1) => true,
+                Some(2) => false,
+                _ => class != "symbolMaster",
+            };
+            let mut notes = Vec::new();
+            crate::interop::sketch_container_corners(&mut n, style, &mut notes);
+            self.warnings.extend(notes);
+        }
         if class == "artboard" {
-            n.clip = true;
             if yes(&v, "hasBackgroundColor", false) {
                 n.fills.insert(
                     0,
@@ -881,7 +891,8 @@ pub fn display_snapshot(session: &Session, page_id: &str) -> Result<DisplaySnaps
             matches!(
                 l.fields().get("_class").and_then(Value::as_str),
                 Some("artboard" | "frame" | "canvasFrame")
-            )
+            ) || (l.fields().get("_class").and_then(Value::as_str) == Some("group")
+                && l.fields().get("groupBehavior").and_then(Value::as_i64) == Some(1))
         })
         .map(|l| l.id().to_string())
         .collect();

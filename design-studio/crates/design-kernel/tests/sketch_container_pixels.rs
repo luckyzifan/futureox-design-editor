@@ -1,0 +1,240 @@
+//! Synthetic Sketch 2026.4.1 archives. The optional macOS checks export the
+//! input and the rewritten file independently with the same sketchtool.
+use futureox_design_kernel::{
+    Engine, RenderOptions, binfmt,
+    editing::{DocumentEditor, DocumentPatch},
+    interop::{export_sketch, import_sketch_report},
+    scene::Document,
+};
+use serde_json::{Value, json};
+use std::io::{Cursor, Write};
+
+fn id(n: u32) -> String {
+    format!("10000000-0000-4000-8000-{n:012X}")
+}
+
+fn archive(layers: Vec<Value>) -> Vec<u8> {
+    let page_id = id(2);
+    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, val) in [
+        (
+            "meta.json",
+            json!({"version":197, "compatibilityVersion":99, "appVersion":"2026.4.1","build":238420}),
+        ),
+        (
+            "document.json",
+            json!({"_class":"document","do_objectID":id(1),"colorSpace":1,"pages":[
+            {"_class":"MSJSONFileReference","_ref":format!("pages/{page_id}"),"_ref_class":"MSImmutablePage"}]}),
+        ),
+        ("user.json", json!({})),
+        (
+            &format!("pages/{page_id}.json"),
+            json!({"_class":"page","do_objectID":page_id,"name":"Control","layers":layers}),
+        ),
+    ] {
+        out.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        out.write_all(&serde_json::to_vec(&val).unwrap()).unwrap();
+    }
+    out.finish().unwrap().into_inner()
+}
+
+fn black() -> Value {
+    json!({"_class":"color","red":0,"green":0,"blue":0,"alpha":1})
+}
+fn rectangle(index: u32, x: i32, y: i32) -> Value {
+    json!({"_class":"rectangle","do_objectID":id(index),"name":format!("Rectangle{index}"),
+    "frame":{"_class":"rect","x":x,"y":y,"width":48,"height":48},
+    "style":{"_class":"style","fills":[{"_class":"fill","isEnabled":true,"fillType":0,"color":black()}]},
+    "points":(["{0, 0}","{1, 0}","{1, 1}","{0, 1}"].map(|p|json!({
+        "_class":"curvePoint","point":p,"curveMode":1,"cornerRadius":0
+    })))})
+}
+fn rounded_frames() -> Vec<u8> {
+    let layers = [vec![16, 0, 12, 6], vec![12], vec![16, 0], vec![16, 0, 0]]
+        .into_iter()
+        .enumerate()
+        .map(|(i, radii)| {
+            let mut layer = rectangle(i as u32 + 10, 8 + i as i32 * 64, 8);
+            layer.as_object_mut().unwrap().remove("points");
+            layer["_class"] = json!("group");
+            layer["groupBehavior"] = json!(if i % 2 == 0 { 1 } else { 2 });
+            layer["clippingBehavior"] = json!(1);
+            layer["layers"] = json!([]);
+            if i == 0 {
+                // The silhouette here comes exclusively from clipping an
+                // overflowing child, not from the parent's own fill.
+                let mut child = rectangle(20, -4, -4);
+                child["frame"]["width"] = json!(56);
+                child["frame"]["height"] = json!(56);
+                layer["layers"] = json!([child]);
+                layer["style"]["fills"] = json!([]);
+            }
+            layer["style"]["corners"] = json!({"_class":"MSImmutableStyleCorners",
+                "style":0,"radii":radii,"smoothing":0.6,"prefersConcentric":false});
+            layer
+        })
+        .collect();
+    archive(layers)
+}
+
+fn pixels(doc: &Document, scale: u32) -> Vec<u8> {
+    let mut engine = Engine::new();
+    engine
+        .load_document(&serde_json::to_string(doc).unwrap())
+        .unwrap();
+    let opts: RenderOptions = serde_json::from_value(json!({"pageId":doc.pages[0].id,
+        "width":256*scale,"height":64*scale,"view":{"x":0,"y":0,"zoom":scale},
+        "transparent":true,"rasterProfile":"analytic"}))
+    .unwrap();
+    engine.render(&opts).unwrap()
+}
+fn projected(bytes: &[u8]) -> Document {
+    use futureox_design_kernel::sketch::{
+        Document as NativeDocument, Session, preview::display_snapshot,
+    };
+    let session = Session::new(NativeDocument::from_sketch(bytes).unwrap(), id(1), 1).unwrap();
+    display_snapshot(&session, &id(2)).unwrap().document
+}
+fn compare_bytes(expected: &[u8], actual: &[u8]) {
+    assert_eq!(expected.len(), actual.len());
+    assert_eq!(
+        expected.iter().zip(actual).position(|(a, b)| a != b),
+        None,
+        "first differing RGBA byte"
+    );
+}
+fn editing_roundtrip(doc: Document, change: impl FnOnce(&mut Document)) {
+    let mut edited = doc.clone();
+    change(&mut edited);
+    let mut editor = DocumentEditor::new(doc.clone()).unwrap();
+    editor
+        .apply(0, DocumentPatch::between(&doc, &edited).unwrap())
+        .unwrap();
+    let new = pixels(editor.document(), 1);
+    let old = pixels(&doc, 1);
+    assert!(new != old, "edit must change pixels");
+    editor.undo().unwrap();
+    compare_bytes(&old, &pixels(editor.document(), 1));
+    editor.redo().unwrap();
+    compare_bytes(&new, &pixels(editor.document(), 1));
+    for d in [&doc, editor.document()] {
+        let fd = binfmt::decode(&binfmt::encode(d)).unwrap();
+        let sketch = import_sketch_report(&export_sketch(&fd).unwrap())
+            .unwrap()
+            .document;
+        compare_bytes(&pixels(d, 1), &pixels(&fd, 1));
+        compare_bytes(&pixels(d, 1), &pixels(&sketch, 1));
+    }
+}
+
+#[test]
+fn frame_and_graphic_corner_radii_repeat_and_clip_children() {
+    let doc = import_sketch_report(&rounded_frames()).unwrap().document;
+    for (index, radii) in [
+        [16., 0., 12., 6.],
+        [12.; 4],
+        [16., 0., 16., 0.],
+        [16., 0., 0., 16.],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let n = &doc.nodes[&id(10 + index as u32)];
+        assert_eq!(n.kind, "frame");
+        assert_eq!(n.graphic, index % 2 == 1);
+        assert_eq!(n.radii, radii);
+        assert_eq!(n.smoothing, 0., "dormant smoothing on rounded corners");
+    }
+    let rgba = pixels(&doc, 1);
+    compare_bytes(&rgba, &pixels(&projected(&rounded_frames()), 1));
+    for (x, y, alpha) in [
+        (5, 32, 0),
+        (8, 8, 0),
+        (55, 8, 255),
+        (55, 55, 0),
+        (8, 55, 0),
+        (32, 32, 255),
+    ] {
+        assert_eq!(rgba[(y * 256 + x) * 4 + 3], alpha, "at ({x},{y})");
+    }
+    editing_roundtrip(doc, |d| {
+        let n = d.nodes.get_mut(&id(10)).unwrap();
+        n.radii = [2., 14., 8., 0.];
+        n.smoothing = 0.6;
+    });
+}
+
+#[cfg(target_os = "macos")]
+fn native_pixels(case: &str, bytes: &[u8], straight_edges: bool) {
+    use std::{fs, path::PathBuf, process::Command};
+    let tool =
+        std::env::var_os("SKETCHTOOL").expect("set SKETCHTOOL to the Sketch 2026.4.1 executable");
+    let version = Command::new(&tool).arg("--version").output().unwrap();
+    assert!(
+        version.status.success()
+            && String::from_utf8_lossy(&version.stdout).contains("2026.4.1 (238420)")
+    );
+    struct Owned(PathBuf);
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let dir = std::env::temp_dir().join(format!("futureox-sketch-{case}-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let owned = Owned(dir);
+    let doc = import_sketch_report(bytes).unwrap().document;
+    let rewritten = export_sketch(&doc).unwrap();
+    let render = |archive: &[u8], label: &str| {
+        let folder = owned.0.join(label);
+        fs::create_dir(&folder).unwrap();
+        let file = folder.join("input.sketch");
+        fs::write(&file, archive).unwrap();
+        let out = Command::new(&tool)
+            .args(["export", "pages"])
+            .arg(file)
+            .args(["--bounds=0,0,256,64", "--scales=1,2", "--formats=png"])
+            .arg(format!("--output={}", folder.display()))
+            .output()
+            .unwrap();
+        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+        ["Control.png", "Control@2x.png"].map(|f| image::open(folder.join(f)).unwrap().to_rgba8())
+    };
+    let original = render(bytes, "source");
+    let reopened = render(&rewritten, "reopened");
+    for (i, (expected, restored)) in original.iter().zip(reopened.iter()).enumerate() {
+        let scale = i as u32 + 1;
+        assert_eq!(expected.dimensions(), (256 * scale, 64 * scale));
+        let actual = pixels(&doc, scale);
+        assert_eq!(expected.len(), actual.len());
+        let mut gt16 = 0;
+        let mut max = 0;
+        let mut sum = 0usize;
+        for (a, b) in actual
+            .chunks_exact(4)
+            .zip(expected.as_raw().chunks_exact(4))
+        {
+            let delta = (0..4).map(|i| a[i].abs_diff(b[i])).max().unwrap();
+            max = max.max(delta);
+            gt16 += usize::from(delta > 16);
+            sum += usize::from(delta);
+        }
+        let count = actual.len() / 4;
+        eprintln!("{case} {scale}x CPU vs Sketch gt16={gt16}/{count} max={max} sum={sum}");
+        if straight_edges {
+            assert_eq!(max, 0);
+        } else {
+            assert!(gt16 * 100 < count && sum < count);
+        }
+        assert_eq!(expected.dimensions(), restored.dimensions());
+        compare_bytes(expected.as_raw(), restored.as_raw());
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires SKETCHTOOL from Sketch 2026.4.1"]
+fn native_frame_pixels() {
+    native_pixels("frames", &rounded_frames(), false);
+}
