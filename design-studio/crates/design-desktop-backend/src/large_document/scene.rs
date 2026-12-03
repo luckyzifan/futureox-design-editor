@@ -374,12 +374,19 @@ pub(super) fn build_range(
         warnings.insert("Sketch page style is outside the editable color window.".into());
     }
 
-    let roots = doc.pages[0]
-        .children
-        .iter()
-        .cloned()
-        .collect::<HashSet<_>>();
-    doc.pages[1].children.retain(|id| !roots.contains(id));
+    // Another window may have loaded an already-owned nested set or
+    // master as a dependency root. Keep the authored hierarchy only once.
+    if !doc.pages[1].children.is_empty() {
+        let mut dependencies: HashSet<_> = doc.pages[1].children.iter().cloned().collect();
+        let mut pending: Vec<_> = doc.pages[0].children.iter().collect();
+        let mut seen = HashSet::new();
+        while let Some(id) = pending.pop() {
+            if !seen.insert(id) { return Err(issue("Repeated source tree member")); }
+            dependencies.remove(id);
+            pending.extend(doc.nodes[id].children.iter());
+        }
+        doc.pages[1].children.retain(|id| dependencies.contains(id));
+    }
     doc.raster_profile = Some(if doc.color_management.is_some() {
         RasterProfile::Figma
     } else {

@@ -1609,3 +1609,17 @@ fn ghent_page_color_persists_in_partial_source_without_rewriting_cold_roots() {
     let slot=f.sessions.current.lock().unwrap();
     assert_eq!(slot.as_ref().unwrap().scene.as_ref().unwrap().document.pages[0].background,"#123456");
 }
+
+#[test]
+fn source_set_under_an_outer_section_is_not_also_a_dependency_page_root() {
+    let mut page=ghent_variants_page();
+    let set=page["layers"][0].take();
+    page["layers"][0]=json!({"_class":"group","groupBehavior":4,"do_objectID":"outer",
+        "frame":{"x":0,"y":0,"width":100,"height":80},"layers":[set]});
+    let (f,opened)=Fixture::with_metadata(&page.to_string(),br#"{"version":197,"app":"com.bohemiancoding.sketch3","appVersion":"2026.4.1"}"#);
+    f.call(&opened,"large.scene",json!({"key":f.key(PAGE)})).unwrap();
+    let slot=f.sessions.current.lock().unwrap();
+    let doc=&slot.as_ref().unwrap().scene.as_ref().unwrap().document;
+    assert!(doc.nodes[SET].component_set);
+    assert!(doc.pages[1].children.is_empty());
+}
