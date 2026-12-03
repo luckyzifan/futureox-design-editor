@@ -209,6 +209,9 @@ async function checkHost(file, scratch) {
     },{bytes:Array.from(await readFile(file)),colorSpace,type:file.endsWith('.svg')?'image/svg+xml':'image/png'})
   }
 
+  const reader=path.join(scratch.root,'pdf-compare')
+  execFileSync('/usr/bin/swiftc', [fileURLToPath(new URL('./ghent-pdf-compare.swift',import.meta.url)),
+    '-o',reader],{timeout:90000})
   const outputs = []
   for (const [i,name] of names.entries()) {
     await row(i*10+10).click()
@@ -243,17 +246,18 @@ async function checkHost(file, scratch) {
     assert.ok(!pdfBytes.includes('/Subtype /Image'))
     if (name !== 'Hidden') assert.ok(pdfBytes.includes('/SMask') && pdfBytes.includes('/ShadingType'))
     if (blends) assert.ok(pdfBytes.includes('/BM /' + name + ' /SMask'))
-    const quartz = pdf + '.png'
-    execFileSync('/usr/bin/sips',['-s','format','png',pdf,'--out',quartz],{timeout:30000})
-    comparisons.push(['pdf',quartz])
+    comparisons.push(['pdf',pdf])
     for (const [kind,actual] of comparisons) {
-      const observed = await pixels(actual)
+      // Read premultiplied PDF channels in the document's named CGColorSpace
+      // instead of introducing the machine's current display ICC transform.
+      const observed = kind === 'pdf' ? Array.from(execFileSync(reader,[actual,colorSpace],{timeout:30000})) : await pixels(actual)
+      assert.equal(observed.length,64*64*4)
       let max = 0, interior = 0, sum = 0
       for (let y=0; y<64; y++) for (let x=0; x<64; x++) {
         const start = 4*(64*y+x)
         const premul = (p,i) => i === 3 ? p[start+3] : Math.round(p[start+i]*p[start+3]/255)
         for (let c=0; c<4; c++) {
-          const diff = Math.abs(premul(observed,c)-premul(control,c))
+          const diff = Math.abs((kind==='pdf'?observed[start+c]:premul(observed,c))-premul(control,c))
           sum += diff
           max = Math.max(max,diff)
           // Rotated rounded edges have renderer-specific coverage. Measure
