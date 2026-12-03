@@ -13,8 +13,9 @@ export function sketchColors(colorSpace:1|2) {
     points:['{0, 0}','{1, 0}','{1, 1}','{0, 1}'].map(point=>({_class:'curvePoint',point,curveMode:1,cornerRadius:0})),
     exportOptions:{_class:'exportOptions',exportFormats:[{_class:'exportFormat',fileFormat:'png',name:'',scale:1}]},
   })
-  const gradient=(colorInterpolation:number)=>layer(colorInterpolation+3,{
-    fillType:1,gradient:{_class:'gradient',gradientType:0,from:'{0, 0.5}',to:'{1, 0.5}',colorInterpolation,
+  const gradient=(colorInterpolation:number,radial=false)=>layer(colorInterpolation+(radial?7:3),{
+    fillType:1,gradient:{_class:'gradient',gradientType:radial?1:0,from:radial?'{0.5, 0.5}':'{0, 0.5}',
+      to:'{1, 0.5}',elipseLength:1,colorInterpolation,
       stops:colors.map((color,i)=>({_class:'gradientStop',position:i/2,color})),
     },
   })
@@ -22,6 +23,7 @@ export function sketchColors(colorSpace:1|2) {
     gradient(0),gradient(1),gradient(2),
     layer(6,{fillType:0,color:rgba(1.25,-0.05,0.625,0.75)}),
     layer(7,{fillType:0,color:rgba(0.844987654321,0.135792468,0.996,0.625)}),
+    gradient(1,true),gradient(2,true),
   ]
   const page='pages/'+id(2)
   const files={

@@ -21,6 +21,7 @@ const executablePath=createRequire(path.join(desktop,'package.json'))('electron'
 const expect=assertions.configure({timeout:30000})
 const tool=process.env.SKETCHTOOL
 const svgMode=process.argv.includes('--svg')
+const pdfMode=process.argv.includes('--pdf')
 assert.ok(tool,'Supply SKETCHTOOL for Sketch 2026.4.1')
 assert.match(execFileSync(tool,['--version'],{encoding:'utf8'}),/2026.4.1 \(238420\)/)
 const hash=b=>createHash('sha256').update(b).digest('hex')
@@ -86,9 +87,10 @@ try {
     const info=await inspect(file)
     assert.equal(info.space,space)
     assert.deepEqual(info.paint(6).color,{_class:'color',red:1.25,green:-0.05,blue:0.625,alpha})
-    for(const n of [3,4,5]){
+    for(const n of [3,4,5,8,9]){
       const g=info.paint(n).gradient
-      assert.equal(g.colorInterpolation,n-3)
+      assert.equal(g.colorInterpolation,n-(n>=8?7:3))
+      assert.equal(g.gradientType,n>=8?1:0)
       assert.equal(g.stops[1].color.red,0.214123456789)
       assert.equal(g.stops[2].color.alpha,0)
     }
@@ -144,6 +146,42 @@ try {
     console.log('P3 SVG vs native SVG on the same P3 canvas',n,diff)
     assert.ok(diff.worst<=3)
   }
+  const reader=path.join(scratch.root,'pdf-compare')
+  if(pdfMode)execFileSync('/usr/bin/swiftc',[fileURLToPath(new URL('./ghent-pdf-compare.swift',import.meta.url)),'-o',reader],{timeout:90000})
+  const pdf=async(source,n,space)=>{
+    await row(n).click()
+    const profile=space===1?'srgb':'display-p3'
+    if(space===2)await encoding.selectOption(profile)
+    await expect(format.locator('option[value=pdf-vector]')).toBeEnabled()
+    await format.selectOption('pdf-vector')
+    const name='Paint'+n,dest=path.join(scratch.root,profile+name+'.pdf')
+    await asset(name+'.pdf',dest)
+    const bytes=await readFile(dest)
+    assert.ok(bytes.includes('/FunctionType 4') && bytes.includes('/SMask') && !bytes.includes('/Subtype /Image'))
+    assert.ok(bytes.includes('/ShadingType '+(n>=8?'3':'2')))
+    if(space===2)assert.ok(bytes.includes('/ICCBased'))
+    const observed=execFileSync(reader,[dest,profile,'128','32'],{timeout:60000})
+    execFileSync(tool,['export','layers',source,'--item='+id(n),'--formats=png','--output='+scratch.root],{timeout:60000})
+    const reference=await page.evaluate(async ({bytes,profile})=>{
+      const blob=new Blob([Uint8Array.from(bytes)],{type:'image/png'})
+      const bitmap=await createImageBitmap(blob)
+      if(bitmap.width!==128 || bitmap.height!==32)throw Error('Unexpected native PNG dimensions')
+      const ctx=new OffscreenCanvas(128,32).getContext('2d',{colorSpace:profile})
+      ctx.drawImage(bitmap,0,0)
+      return Array.from(ctx.getImageData(0,0,128,32,{colorSpace:profile}).data)
+    },{bytes:Array.from(await readFile(path.join(scratch.root,name+'.png'))),profile})
+    assert.equal(observed.length,reference.length)
+    let max=0,sum=0
+    for(let i=0;i<observed.length;i++) {
+      const expected=i%4===3?reference[i]:Math.round(reference[i]*reference[i-i%4+3]/255)
+      const diff=Math.abs(observed[i]-expected)
+      max=Math.max(max,diff)
+      sum+=diff
+    }
+    const mean=sum/observed.length
+    console.log('PDF vs Sketch PNG',profile,name,{max,mean,sha256:hash(bytes)})
+    assert.ok(max<=8 && mean<=2)
+  }
   for(const space of svgMode?[2]:[1,2]){
     const source=path.join(scratch.root,'Input'+space+'.sketch')
     await writeFile(source,sketchColors(space))
@@ -151,6 +189,12 @@ try {
     const before=hash(await readFile(source))
     await color(source,space,.75)
     await open(source)
+    if(pdfMode){
+      for(const n of [4,5,8,9])await pdf(source,n,space)
+      assert.equal(hash(await readFile(source)),before)
+      console.log('PASS perceptual and vibrant vector PDF fills',space,hash(manifest))
+      continue
+    }
     if(svgMode){
       for(const n of [7,3])await svg(source,n)
       await row(6).click()
