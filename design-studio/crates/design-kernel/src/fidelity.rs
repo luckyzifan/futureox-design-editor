@@ -544,15 +544,17 @@ pub enum RasterProfile {
     /// Versioned software-raster export arithmetic. Explicit opt-in keeps
     /// existing documents' measured macOS/Metal output stable.
     FigmaSoftware,
+    /// Explicit MCP PNG export uses its software sine at filter quantization.
+    FigmaMcp,
 }
 
 impl RasterProfile {
     pub fn is_export(self) -> bool {
-        matches!(self, Self::Figma | Self::FigmaBrowser | Self::FigmaSoftware)
+        matches!(self, Self::Figma | Self::FigmaBrowser | Self::FigmaMcp | Self::FigmaSoftware)
     }
 
     pub(crate) fn is_device_export(self) -> bool {
-        matches!(self, Self::Figma | Self::FigmaBrowser)
+        matches!(self, Self::Figma | Self::FigmaBrowser | Self::FigmaMcp)
     }
 
     pub fn is_software(self) -> bool {
@@ -567,6 +569,7 @@ impl RasterProfile {
             Self::Analytic => "analytic",
             Self::Figma => "figma",
             Self::FigmaBrowser => "figmaBrowser",
+            Self::FigmaMcp => "figmaMcp",
             Self::FigmaSubpixel => "figmaSubpixel",
             Self::FigmaSoftware => "figmaSoftware",
         }
@@ -616,6 +619,7 @@ pub fn source(
         raster_profile: match options.raster_profile {
             RasterProfile::FigmaSoftware => RasterProfile::FigmaSoftware,
             RasterProfile::FigmaBrowser => RasterProfile::FigmaBrowser,
+            RasterProfile::FigmaMcp => RasterProfile::FigmaMcp,
             _ => RasterProfile::Figma,
         },
     })

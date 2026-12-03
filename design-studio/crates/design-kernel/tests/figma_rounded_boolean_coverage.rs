@@ -175,7 +175,7 @@ fn official_alpha_mask_and_smooth_corner_frames_stay_exact() {
         assert_eq!(gap(&actual, &chrome), (4096, 1), "{profile} chrome");
     }
     engine.load_document(&mask["document"].to_string()).unwrap();
-    for (profile, reference) in [("figmaBrowser", &chrome), ("figma", &mcp), ("figmaBrowser", &chrome)] {
+    for (profile, reference) in [("figmaBrowser", &chrome), ("figma", &mcp), ("figmaMcp", &mcp), ("figmaBrowser", &chrome)] {
         let mut options = mask["options"].clone();
         options["rasterProfile"] = json!(profile);
         let options: RenderOptions = serde_json::from_value(options).unwrap();

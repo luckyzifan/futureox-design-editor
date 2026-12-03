@@ -6,7 +6,7 @@
 use crate::{
     blend::{Pixel, Surface},
     capture_plan::{CaptureInput, compile},
-    fidelity::SAMPLE_OFFSETS,
+    fidelity::{RasterProfile, SAMPLE_OFFSETS},
     math::{Point, Rect, Transform},
     scene::{Document, Effect, Node},
 };
@@ -1026,9 +1026,9 @@ pub(crate) fn render_backdrop_blur_captured_planes(
     radius: f32,
     scale: f32,
     viewport: Rect,
-    software: bool,
+    profile: RasterProfile,
 ) -> Result<usize, String> {
-    if software {
+    if profile.is_software() {
         render_backdrop_blur_captured_impl::<true>(
             layers,
             backdrop_inputs,
@@ -1038,6 +1038,7 @@ pub(crate) fn render_backdrop_blur_captured_planes(
             radius,
             scale,
             viewport,
+            profile,
         )
     } else {
         render_backdrop_blur_captured_impl::<false>(
@@ -1049,6 +1050,7 @@ pub(crate) fn render_backdrop_blur_captured_planes(
             radius,
             scale,
             viewport,
+            profile,
         )
     }
 }
@@ -1086,6 +1088,7 @@ fn render_backdrop_blur_captured_impl<const SOFTWARE: bool>(
     radius: f32,
     scale: f32,
     viewport: Rect,
+    profile: RasterProfile,
 ) -> Result<usize, String> {
     let side = 512usize;
     let out_rect = layers[0].rect;
@@ -1295,7 +1298,7 @@ fn render_backdrop_blur_captured_impl<const SOFTWARE: bool>(
                                 &normal,
                             );
                             let pixel = if interior {
-                                crate::effects::figma_dithered_pixel(pixel, x - origin[0], y - origin[1])?
+                                crate::effects::figma_dithered_pixel(pixel, x - origin[0], y - origin[1], profile)?
                             } else {
                                 pixel.rgba8_quantized()
                             };
