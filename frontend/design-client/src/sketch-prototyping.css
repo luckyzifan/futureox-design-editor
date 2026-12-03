@@ -114,3 +114,11 @@
 .prototype-native [data-sketch-hints=true] .prototype-hotspot:not(:disabled) {
   opacity: .35; background: #4263eb; border: 1px solid #3843cf;
 }
+/* Hit regions must never paint the ordinary button hover background over
+   the preview. Only an explicit hint or keyboard focus exposes them. */
+.prototype-native .prototype-player [data-testid="prototype-scroll"] .prototype-hotspot:not(:focus-visible) {
+  opacity: 0;
+}
+.prototype-native .prototype-player [data-sketch-hints=true] [data-testid="prototype-scroll"] .prototype-hotspot:not(:disabled) {
+  opacity: .35;
+}
