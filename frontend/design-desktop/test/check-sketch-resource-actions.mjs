@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
-import { readFile } from 'node:fs/promises'
+import { readFile, mkdir } from 'node:fs/promises'
 import path from 'node:path'
 import { ghentUIFixture, layerId as id } from './ghent-ui-fixture.mjs'
 import { withGhentWindow } from './ghent-window.mjs'
@@ -76,7 +76,7 @@ async function fixture() {
 }
 
 await withGhentWindow(
-  async ({ page, app, scratch, expect, press, sel, row, camera, shot }) => {
+  async ({ page, app, scratch, expect, press, sel, row, camera, shot, file: input }) => {
     const assets = page.locator('.sketch-components-view')
     const card = name => assets.locator('.asset-select').and(assets.getByRole('button', { name, exact: true }))
     const key = k => page.keyboard.press(k)
@@ -131,6 +131,14 @@ await withGhentWindow(
     }, file)
     await page.locator('button[aria-label="文件菜单"],button[aria-label="更多工作区操作"]').first().click()
     await page.getByRole('button', { name: /导出 Sketch（兼容格式）/ }).click()
+    await expect
+      .poll(() =>
+        readFile(file).then(
+          b => b.length,
+          () => 0,
+        ),
+      )
+      .toBeGreaterThan(12)
     await app.evaluate(() => globalThis.saved)
     const output = path.join(scratch.root, 'Reopened.sketch')
     execFileSync(process.env.SKETCHTOOL, ['migrate', file, '--output=' + output], { timeout: 60000 })
@@ -147,7 +155,36 @@ await withGhentWindow(
     assert.equal(find('Mark 2').isTemplate, true)
     assert.equal(find('Placed').symbolID, undefined)
     assert.equal(find('Placed').layers.length, 2)
-    assert.equal(find('Placed').frame.x, 330)
+    const placed = find('Placed')
+    assert.equal(placed.frame.x, 330)
+    for (const [layer, x, y, w, h] of [
+      ['Panel', -26.857142857, 4, 208, 190],
+      ['Chip', 6.0714285714, 40.692307692, 110, 65],
+    ]) {
+      const frame = placed.layers.find(l => l.name === layer).frame
+      assert.deepEqual([frame.width, frame.height], [w, h])
+      assert.ok(Math.abs(frame.x - x) < 1e-5 && Math.abs(frame.y - y) < 1e-5)
+    }
+    for (const [archive, uuid, label] of [
+      [input, id(21), 'original'],
+      [output, placed.do_objectID, 'detached'],
+    ]) {
+      const dir = path.join(scratch.root, label)
+      await mkdir(dir)
+      execFileSync(
+        process.env.SKETCHTOOL,
+        ['export', 'layers', archive, '--items=' + uuid, '--output=' + dir, '--formats=png'],
+        { timeout: 60000 },
+      )
+    }
+    execFileSync(
+      process.env.PYTHON || 'python3',
+      [
+        '-c',
+        "from PIL import Image; a,b=(Image.open(k+'/Placed.png').convert('RGBA') for k in ['original','detached']); assert a.size==b.size and a.tobytes()==b.tobytes()",
+      ],
+      { cwd: scratch.root },
+    )
     assert.ok(!find('Wash').sharedStyleID)
     const [style] = doc.layerStyles.objects
     assert.equal(style.name, 'Finish 2')
