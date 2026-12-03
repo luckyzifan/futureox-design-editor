@@ -230,8 +230,10 @@ test('Sketch macOS menu bar includes Ghent sections, keeps Figma Object intact, 
     assert.equal(arrange.find(item => item.label === 'Move Up').accelerator, 'CmdOrCtrl+Alt+Shift+Up')
     state.sent = []
     arrange.find(item => item.label === 'Move Up').click()
+    arrange.find(item => item.label === 'Move to Frame').click()
+    assert.equal(allowPreload('sketch-move-to-frame'), 'sketch-move-to-frame')
     arrange.find(item => item.label === 'Move to Top').click()
-    assert.deepEqual(state.sent.map(([, id]) => id), ['sketch-move-up', 'sketch-move-to-top'])
+    assert.deepEqual(state.sent.map(([, id]) => id), ['sketch-move-up', 'sketch-move-to-frame', 'sketch-move-to-top'])
     const align = arrange.find(item => item.label === 'Align')
     assert.ok(align?.submenu, 'Arrange > Align')
     const inFrame = align.submenu.find(item => item.label === 'Align in Frame')

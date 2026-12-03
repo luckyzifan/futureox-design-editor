@@ -1834,6 +1834,7 @@ async function buildWindow() {
           { label: 'Send Backward', accelerator: 'CmdOrCtrl+[', click: () => sendCommand('send-backward') },
           { label: 'Send to Back', accelerator: 'CmdOrCtrl+Alt+[', click: () => sendCommand('send-to-back') },
           { label: 'Move Up', accelerator: 'CmdOrCtrl+Alt+Shift+Up', registerAccelerator: false, click: () => sendCommand('sketch-move-up') },
+          { id: 'sketch-move-to-frame', label: 'Move to Frame', click: () => sendCommand('sketch-move-to-frame') },
           { label: 'Move to Top', click: () => sendCommand('sketch-move-to-top') },
           { type: 'separator' },
           { label: 'Stack', submenu: [

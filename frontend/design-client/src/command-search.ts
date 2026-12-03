@@ -123,6 +123,7 @@ const catalog: readonly Spec[] = [
   { command: 'bring-forward', zh: '向上一层', en: 'Bring forward', group: 'order' },
   { command: 'send-backward', zh: '向下一层', en: 'Send backward', group: 'order' },
   { command: 'send-to-back', zh: '置于底层', en: 'Send to back', group: 'order' },
+  { command: 'sketch-move-to-frame', layout: 'sketch', zh: '移到画框', en: 'Move to Frame', group: 'order' },
   { command: 'sketch-move-up', layout: 'sketch', zh: '上移', en: 'Move Up', group: 'order', aliases: ['move up', '上移一级'] },
   { command: 'sketch-move-to-top', layout: 'sketch', zh: '移至顶部', en: 'Move to Top', group: 'order', aliases: ['move to top'] },
   { command: 'group', zh: '编组', en: 'Group selection', group: 'structure', aliases: ['group'] },
@@ -348,6 +349,8 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     return navigateSelection(doc, editor.state.page, editor.state.selection, 'parent', editor.parentMap(), context.uiMode === 'sketch')
       ? undefined : phrase(locale, '所选图层没有父容器', 'The selected layers have no parent container')
   }
+  if (command === 'sketch-move-to-frame') return mutable() ??
+    phrase(locale, '请选择顶层画框内可自由移动的嵌套图层', 'Select nested layers that can be freely positioned in their top-level frame')
   if (command === 'sketch-move-up' || command === 'sketch-move-to-top') {
     const owned = mutable()
     if (owned) return owned

@@ -175,3 +175,48 @@ test('Issue #1652 sibling control: Page -> Group A (with sibling) -> Group B (wi
   editor.undo()
   expect(editor.authoredDocument).toEqual(before)
 })
+
+test('Move to Frame lifts across groups and nested frames in one undoable transaction', async () => {
+  const { editor, frame, b, as, target } = sample()
+  const section = node('section', 510, 0, 500, 400), second = node('frame', 80, 40, 210, 120)
+  const nested = node('frame', 20, 10, 140, 80), child = node('rectangle', 20, 15, 55, 30)
+  section.children = [second.id]; second.children = [nested.id]; nested.children = [child.id]
+  editor.change('Fixture', draft => {
+    draft.nodes[b.id].transform = [0, 1, -1, 0, 100, 35]
+    for (const n of [section, second, nested, child]) draft.nodes[n.id] = n
+    draft.pages[0].children.push(section.id)
+  })
+  editor.select([child.id, as.id, target.id])
+  const before = editor.authoredDocument, revision = editor.state.version
+  const { canvasContextItems } = await import('./canvas-menu-model')
+  const menu = (uiMode: 'figma' | 'sketch') => canvasContextItems(editor,
+    { profile: 'sketch-like', platform: 'mac', uiMode }, uiMode, 'layers').find(item => item.command === 'sketch-move-to-frame')
+  expect(menu('figma')).toBeUndefined()
+  expect(menu('sketch')?.disabled).toBe(false)
+  expect(resolveDesktopEditorCommand('sketch-move-to-frame')).toBe('sketch-move-to-frame')
+  await dispatchEditorCommand(editor, 'sketch-move-to-frame')
+  const after = editor.authoredDocument
+  expect(editor.state.version).toBe(revision + 1)
+  expect(after.nodes[frame.id].children.slice(-2)).toEqual([target.id, as.id])
+  expect(after.nodes[second.id].children).toContain(child.id)
+  expect(after.nodes[nested.id].children).toEqual([])
+  for (const id of [target.id, as.id, child.id]) expect(worldMatrix(after, id)).toEqual(worldMatrix(before, id))
+  expect(editor.state.selection).toEqual([target.id, as.id, child.id])
+  expect(menu('sketch')?.disabled).toBe(true)
+  editor.undo(); expect(editor.authoredDocument).toEqual(before)
+  editor.redo(); expect(editor.authoredDocument).toEqual(after)
+})
+
+test('Move to Frame is inert in Figma and rejects a mixed locked selection without partial moves', async () => {
+  const { editor, target, as } = sample()
+  interfacePreference.set({uiMode:'figma'})
+  let before = editor.authoredDocument
+  await dispatchEditorCommand(editor, 'sketch-move-to-frame')
+  expect(editor.authoredDocument).toBe(before)
+  interfacePreference.set({uiMode:'sketch'})
+  editor.update([as.id], {locked:true})
+  before = editor.authoredDocument
+  editor.select([target.id, as.id])
+  await dispatchEditorCommand(editor, 'sketch-move-to-frame')
+  expect(editor.authoredDocument).toBe(before)
+})

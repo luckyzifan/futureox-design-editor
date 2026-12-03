@@ -13,6 +13,7 @@ import { alignmentAvailability, alignmentCommandIds, alignmentCommands } from '.
 import { canMakeSketchGrid } from './sketch-make-grid'
 import { selectedPaintSwap } from './sketch-paint-commands'
 import { selectTopLevelCanvasIds } from './canvas-workflow-shortcuts'
+import { sketchFrameMovePlan } from './sketch-hierarchy-commands'
 import { pageMoveRoots } from './layer-drop'
 import { componentSourceId, containingSymbolId } from './component-navigation'
 import { canCloseSelectionPath, canJoinSelectionPaths, canOpenSelectionPath, canReverseSelectionOrder } from './sketch-path-commands'
@@ -98,6 +99,8 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
   if (context.uiMode === 'sketch' && nodes.length) {
     items.push({ command: 'fit-frame-content', label: '调整尺寸以适应内容', group: 'geometry',
       disabled: !mutable || roots.length !== 1 || !canFitFrameContents(doc, doc.nodes[roots[0]], true) })
+    items.push({ command: 'sketch-move-to-frame', label: '移到画框', group: 'order',
+      disabled: !mutable || !sketchFrameMovePlan(editor) })
     items.push({ command: 'section-selection', label: '编组为分区', group: 'structure',
       disabled: !mutable || !selectionCommandAdmission(doc, selection, 'section-wrap', parents).ok })
     items.push({ command: 'sketch-container-section', label: '转换为分区', group: 'structure',
@@ -223,7 +226,7 @@ const contextOrder: EditorCommand[] = [
 ]
 const sketchContextOrder: EditorCommand[] = [
   'cut', 'copy', 'paste', 'paste-in-place', 'paste-to-replace', 'duplicate', 'delete',
-  'move-to-page', 'bring-forward', 'send-backward', 'copy-properties', 'paste-properties',
+  'move-to-page', 'sketch-move-to-frame', 'bring-forward', 'send-backward', 'copy-properties', 'paste-properties',
   'paste-properties-no-corners',
   'swap-fills-and-strokes',
   'select-all-force', 'select-all-top-level', 'select-inverse',
@@ -247,6 +250,7 @@ const sketchLabels: Partial<Record<EditorCommand, readonly [string, string]>> = 
   'group': ['编组', 'Group'],
   'frame-selection': ['编组画框', 'Group as Frame'],
   'fit-frame-content': ['调整尺寸以适应内容', 'Size to Fit'],
+  'sketch-move-to-frame': ['移到画框', 'Move to Frame'],
   'section-selection': ['编组为分区', 'Group as Section'],
   'sketch-container-section': ['转换为分区', 'Change to Section'],
   'ungroup': ['取消编组', 'Ungroup'],
