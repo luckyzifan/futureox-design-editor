@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
+import { setSketchNavigation, sketchWireSources } from './sketch-prototype-actions'
 import { Play, Plus } from 'lucide-react'
 import type { Editor } from './engine'
 import { screenToWorld, worldToScreen, type CanvasCamera, type CanvasSize } from './canvas-camera'
@@ -35,14 +36,15 @@ type WirePress = { pointer: number; origin: Point; session: number; revision: nu
 
 /** The handle owns pointer input until release. The wire and target outline
  * are transient canvas chrome and never enter the rendering document. */
-export function PrototypeWire({ editor, entries, view, locale }: {
-  editor: Editor; entries: readonly SceneEntry[]; view: CanvasCamera; locale: string
+export function PrototypeWire({ editor, entries, view, locale, sketch = false }: {
+  sketch?: boolean; editor: Editor; entries: readonly SceneEntry[]; view: CanvasCamera; locale: string
 }) {
   const { doc, page, selection } = editor.state
-  const selected = selection.length === 1 ? selection[0] : undefined
+  const armed = sketch && !!editor.state.sketchWire
+  const selected = selection.length === 1 || armed ? selection[0] : undefined
   const source = selected ? entries.find(entry => entry.id === selected && !entry.hidden && !entry.locked) : undefined
   const node = source && doc.nodes[source.id]
-  const usable = node && node.kind !== 'slice' && !node.instanceOrigin
+  const usable = node && (!sketch || node.kind !== 'section') && node.kind !== 'slice' && !node.instanceOrigin
   const layer = useRef<HTMLDivElement>(null)
   const press = useRef<WirePress | null>(null)
   const ignoreMouseClick = useRef(false)
@@ -59,7 +61,7 @@ export function PrototypeWire({ editor, entries, view, locale }: {
   useEffect(() => {
     clear()
     setChoosing(false)
-  }, [editor, editor.sessionGeneration, editor.state.version, page, selected])
+  }, [editor, editor.sessionGeneration, editor.state.version, page, selected, armed, sketch])
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || (!press.current && !choosing)) return
@@ -95,6 +97,13 @@ export function PrototypeWire({ editor, entries, view, locale }: {
         expected && (editor.sessionGeneration !== expected.session || editor.state.version !== expected.revision) ||
         !commitPendingEdits(editor)) return
     if (editor.state.doc !== doc) return
+    if (sketch) {
+      const ids = sketchWireSources(editor)
+      if (!ids.length || ids.includes(target)) return
+      editor.change('连接原型画框', draft => setSketchNavigation(draft, ids, target))
+      editor.set({ sketchWire: false })
+      return
+    }
     editor.change('连接原型画框', draft => {
       const prototype = draft.prototype ??= { interactions: {} }
       const existing = prototype.interactions[source.id] ??= []
@@ -114,6 +123,19 @@ export function PrototypeWire({ editor, entries, view, locale }: {
   const en = locale === 'en'
   const label = en ? 'Connect prototype' : '连接原型'
   return <div ref={layer} className="prototype-wire-layer">
+    {armed && <div data-testid="sketch-wire-target" className="sketch-wire-target"
+      onPointerMove={event => {
+        const point = position(event)
+        setPreview({ point, target: match(point) })
+      }}
+      onPointerDown={event => { event.preventDefault(); event.stopPropagation() }}
+      onPointerUp={event => {
+        event.stopPropagation()
+        if (event.button !== 0 || !editor.state.sketchWire) return
+        const target = match(position(event))
+        if (target) link(target.id)
+        else editor.set({ sketchWire: false })
+      }} onDoubleClick={event => event.stopPropagation()} />}
     {to && <svg className="prototype-wire-preview" aria-hidden="true">
       <path d={`M${from.x} ${from.y} C${from.x+bend} ${from.y} ${to.x-bend} ${to.y} ${to.x} ${to.y}`} />
       {outline && <rect x={outline.x*view.zoom+view.x} y={outline.y*view.zoom+view.y}

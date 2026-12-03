@@ -272,6 +272,7 @@ export type EditorState = {
   outlines?: boolean
   outlineHiddenLayers?: boolean
   outlineObjectBounds?: boolean
+  sketchWire?: boolean
   frameCrop?: string | null
   sketchSmartLayoutPaused?: boolean
   showAuthoredLayout?: boolean
@@ -724,6 +725,8 @@ export class Editor {
           next.selection.some((id, index) => id !== this.state.selection[index]))))) {
       next.alignmentReference = undefined
     }
+    if (next.sketchWire && (navigationChanged || next.doc !== this.state.doc || next.tool !== 'select' ||
+        !next.selection.length || !patch.sketchWire && patch.selection)) next.sketchWire = false
     if (next.frameCrop && (navigationChanged || next.tool !== 'select' ||
         next.selection.length !== 1 || next.selection[0] !== next.frameCrop ||
         next.doc.nodes[next.frameCrop]?.kind !== 'frame'))

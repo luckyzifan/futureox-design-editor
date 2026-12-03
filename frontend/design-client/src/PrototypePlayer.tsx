@@ -11,6 +11,7 @@ import {
   type Interaction,
   type PrototypeMediaRuntime,
 } from './prototype'
+import { sketchFrameTargets } from './sketch-prototype-actions'
 import { animation_plan_sample_json } from './generated/design-kernel/design_kernel'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type DOMAttributes, type PointerEvent } from 'react'
 import { uid, type DesignDocument, type DesignNode } from './model'
@@ -67,6 +68,7 @@ function buildChangeToBakeDocument(settled: DesignDocument, beforeDoc: DesignDoc
 export function PrototypePlayer({
   document: liveDocument,
   inline = false,
+  sketch = false,
   startNode,
   pageId: startPage,
   onClose,
@@ -74,6 +76,7 @@ export function PrototypePlayer({
 }: {
   document: DesignDocument
   inline?: boolean
+  sketch?: boolean
   startNode?: string
   pageId?: string
   onClose: () => void
@@ -81,7 +84,19 @@ export function PrototypePlayer({
 }) {
   const { locale, tr } = useProfessionalDialogText()
   const [openingDocument] = useState(liveDocument)
-  const source = inline ? openingDocument : liveDocument
+  const [displayMode, setDisplayMode] = useState('fit')
+  const [viewport, setViewport] = useState({ width: 900, height: 720 })
+  useLayoutEffect(() => {
+    if (!sketch) return
+    const update = () => setViewport({
+      width: Math.max(1, Math.min(900, window.innerWidth - 64)),
+      height: Math.max(1, Math.min(720, window.innerHeight - 132)),
+    })
+    update()
+    window.addEventListener('resize', update)
+    return () => window.removeEventListener('resize', update)
+  }, [sketch])
+  const source = inline || sketch ? openingDocument : liveDocument
   const [state, setState] = useState(() => initialPrototype(source, startNode, startPage)),
     [error, setError] = useState(''),
     [exporting, setExporting] = useState(false),
@@ -214,9 +229,13 @@ export function PrototypePlayer({
   const overflow = n.prototypeOverflow
   const scrollX = overflow === 'horizontal' || overflow === 'both'
   const scrollY = overflow === 'vertical' || overflow === 'both'
-  const zoom = Math.min(1, 900 / Math.max(1, frame.width), overflow === undefined ? 1 : 720 / Math.max(1, frame.height))
-  const width = Math.ceil(frame.width * zoom)
-  const height = Math.min(720, Math.ceil(frame.height * zoom))
+  const fitWidth = viewport.width / Math.max(1, frame.width)
+  const zoom = sketch
+    ? displayMode === 'actual' ? 1 : displayMode === 'width' ? fitWidth
+      : Math.min(1, fitWidth, viewport.height / Math.max(1, frame.height))
+    : Math.min(1, 900 / Math.max(1, frame.width), overflow === undefined ? 1 : 720 / Math.max(1, frame.height))
+  const width = Math.min(sketch ? viewport.width : Infinity, Math.ceil(frame.width * zoom))
+  const height = Math.min(sketch ? viewport.height : 720, Math.ceil(frame.height * zoom))
   // Keep the renderer viewport-sized. Only the scroll spacer grows with
   // the visible descendants, and clipped nested frames constrain that growth.
   let contentRight = frame.x + frame.width
@@ -238,9 +257,9 @@ export function PrototypePlayer({
       contentBottom = Math.max(contentBottom, bottom)
     }
   }
-  const contentWidth = scrollX ? Math.ceil((contentRight - frame.x) * zoom) : width
+  const contentWidth = (scrollX || sketch) ? Math.ceil((contentRight - frame.x) * zoom) : width
   const contentHeight = scrollY ? Math.ceil((contentBottom - frame.y) * zoom)
-    : overflow === undefined ? Math.ceil(frame.height * zoom) : height
+    : sketch || overflow === undefined ? Math.ceil(frame.height * zoom) : height
   const slideProgress = prototypeEase(state.transitionEasing, progress)
   const slideOffset = state.transitionStyle?.startsWith('slide-') && progress < 1
     ? `${state.transitionStyle==='slide-left'?-(1-slideProgress)*100:state.transitionStyle==='slide-right'?(1-slideProgress)*100:0}%,${state.transitionStyle==='slide-top'?-(1-slideProgress)*100:state.transitionStyle==='slide-bottom'?(1-slideProgress)*100:0}%` : '0%,0%'
@@ -441,6 +460,16 @@ export function PrototypePlayer({
   }
   return (
     <div ref={inline ? null : backdrop} className={inline ? 'prototype-inline' : 'feature-backdrop'} onKeyDown={event => {
+      if (sketch && !event.repeat && !event.metaKey && !event.ctrlKey && !event.altKey &&
+          !event.nativeEvent.isComposing && !(event.target as HTMLElement).matches('input,select,textarea')) {
+        const mode = event.shiftKey && event.code === 'Digit0' ? 'fit' :
+          event.shiftKey && event.code === 'Digit1' ? 'width' : !event.shiftKey && event.code === 'KeyZ' ? 'actual' : null
+        if (mode) {
+          event.preventDefault(); event.stopPropagation()
+          setDisplayMode(mode)
+          return
+        }
+      }
       if (!event.repeat && !event.metaKey && !event.ctrlKey && !event.altKey && !event.nativeEvent.isComposing && playKey(event.key)) {
         event.preventDefault()
         event.stopPropagation()
@@ -454,9 +483,23 @@ export function PrototypePlayer({
         if (!event.repeat && !exportingRef.current) onClose()
       }
     }}>
-      <div className="prototype-player" data-transition-progress={progress} data-transition-ms={state.transitionMs} data-transition-easing={state.transitionEasing || 'linear'} data-transition-kind={transition ? 'smart' : lightweight ? 'fade' : state.transitionStyle === 'dissolve' ? 'dissolve' : state.transitionStyle?.startsWith('slide-') ? 'slide' : 'none'} data-animation-plan={lightweight ? 'opacity' : transition ? (bakeSession ? "kernel-baked" : "kernel") : "none"} role="dialog" aria-modal={inline ? undefined : true} aria-label={tr('交互原型预览')} tabIndex={-1}>
+      <div className="prototype-player" data-sketch-preview={sketch || undefined} data-transition-progress={progress} data-transition-ms={state.transitionMs} data-transition-easing={state.transitionEasing || 'linear'} data-transition-kind={transition ? 'smart' : lightweight ? 'fade' : state.transitionStyle === 'dissolve' ? 'dissolve' : state.transitionStyle?.startsWith('slide-') ? 'slide' : 'none'} data-animation-plan={lightweight ? 'opacity' : transition ? (bakeSession ? "kernel-baked" : "kernel") : "none"} role="dialog" aria-modal={inline ? undefined : true} aria-label={tr('交互原型预览')} tabIndex={-1}>
         <header>
-          <strong>{prototypeTitle(n.name, locale)}</strong>
+          {sketch ? <>
+            <select aria-label={locale === 'en' ? 'Preview frame' : '预览画框'} value={current} onChange={event =>
+              dispatch(current, 'click', { trigger: 'click', actions: [{ kind: 'navigate', target: event.currentTarget.value, transitionStyle: 'none' }] })
+            }>
+              {sketchFrameTargets(source).map(({ page, frames }) => <optgroup key={page.id} label={page.name}>
+                {frames.map(node => <option key={node.id} value={node.id}>{node.name}</option>)}
+              </optgroup>)}
+            </select>
+            <select aria-label={locale === 'en' ? 'Display mode' : '显示模式'} value={displayMode}
+              onChange={event => { setDisplayMode(event.currentTarget.value); closeButton.current?.focus() }}>
+              <option value="fit">{locale === 'en' ? 'Fit' : '适应窗口'}　⇧0</option>
+              <option value="width">{locale === 'en' ? 'Fill Width' : '填满宽度'}　⇧1</option>
+              <option value="actual">{locale === 'en' ? 'Actual Size' : '实际大小'}　Z</option>
+            </select>
+          </> : <strong>{prototypeTitle(n.name, locale)}</strong>}
           <button type="button" onClick={() => { setVideoAsset(null); setState(initialPrototype(snapshot.current, startNode, startPage)); setError(''); scroll.current?.scrollTo(0, 0); setScrollPosition({ left: 0, top: 0 }) }}>
             {tr('重新开始')}
           </button>
@@ -471,7 +514,7 @@ export function PrototypePlayer({
           <button ref={closeButton} type="button" onClick={onClose}>
             {tr('关闭预览')}
           </button>
-          {videoReady && (
+          {!sketch && videoReady && (
             <>
               <button type="button" disabled={exporting || !transition} title={transition ? tr('用打包的 FFmpeg 编码这次智能动画') : tr('先触发一次智能动画过渡')} onClick={() => void exportTransition('mp4')}>
                 {tr('导出过渡 MP4')}
@@ -524,8 +567,8 @@ export function PrototypePlayer({
             tabIndex={scrollX || scrollY ? 0 : undefined}
             onScroll={event => setScrollPosition({ left: event.currentTarget.scrollLeft, top: event.currentTarget.scrollTop })}
             style={{
-              overflowX: scrollX ? 'auto' : 'hidden',
-              overflowY: scrollY || overflow === undefined ? 'auto' : 'hidden',
+              overflowX: scrollX || sketch && contentWidth > width ? 'auto' : 'hidden',
+              overflowY: scrollY || overflow === undefined || sketch && contentHeight > height ? 'auto' : 'hidden',
               width,
               height,
               position: 'relative',
@@ -533,7 +576,7 @@ export function PrototypePlayer({
             }}
           >
             {previous?.entry && progress<1 && (lightweight || state.transitionStyle?.startsWith('slide-') || state.transitionStyle === 'dissolve') && <div key={previous.key} aria-hidden="true" style={{position:'absolute',inset:0,pointerEvents:'none',opacity:state.transitionStyle==='dissolve'?1-slideProgress:lightweight?1-progress:1}}>
-              <StillFrame document={previous.document} pageId={previous.pageId} width={Math.ceil(frame.width*zoom)} height={Math.ceil(frame.height*zoom)} x={-previous.entry.bounds.x*zoom} y={-previous.entry.bounds.y*zoom} zoom={zoom}/>
+              <StillFrame document={previous.document} pageId={previous.pageId} width={sketch ? width : Math.ceil(frame.width*zoom)} height={sketch ? height : Math.ceil(frame.height*zoom)} x={-previous.entry.bounds.x*zoom} y={-previous.entry.bounds.y*zoom} zoom={zoom}/>
             </div>}
             <div
               key={current}

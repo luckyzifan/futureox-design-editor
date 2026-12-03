@@ -88,6 +88,7 @@ import { cancelPendingOperations, commitPendingEdits, hasPendingEdits, pendingEd
 import { modalOwnsKeyboard } from './modal-keyboard'
 import { DesignTools, type DesignToolsTab } from './DesignTools'
 import { VariablesWorkspace } from './VariablesWorkspace'
+import { sketchPreviewStart } from './sketch-prototype-actions'
 import { SketchInteractionPanel } from './SketchInteractionPanel'
 import { WorkspaceRail, DesignToolbar, ToolPopover, type WorkspaceSection } from './EditorChrome'
 import { WorkspaceTools, type WorkspaceToolGroup } from './WorkspaceTools'
@@ -632,14 +633,19 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     return () => window.removeEventListener('keydown', closeUnfocused, true)
   }, [editor, variablesExpanded, returnFromVariables])
   const sketchHotspotArmed = uiMode === 'sketch' && s.tool === 'hotspot'
-  const activeProperties = uiMode === 'figma' ? propertiesTab : sketchHotspotArmed ? 'prototype' : sketchPropertiesTab
+  const activeProperties = uiMode === 'figma' ? propertiesTab : sketchHotspotArmed || s.sketchWire ? 'prototype' : sketchPropertiesTab
+  const sketchStart = useMemo(() => uiMode === 'sketch' ? sketchPreviewStart(s.doc, s.page, s.selection[0]) : undefined,
+    [uiMode, s.doc, s.page, s.selection[0]])
   const sketchDocumentInspector = uiMode === 'sketch' && !source && !s.selection.length &&
     (s.tool === 'select' || s.tool === 'hand')
   useEffect(() => {
-    if (sketchHotspotArmed) setSketchPropertiesTab('prototype')
-  }, [sketchHotspotArmed])
+    if (uiMode !== 'sketch') {
+      if (s.sketchWire) editor.set({ sketchWire: false })
+    } else if (sketchHotspotArmed || s.sketchWire) setSketchPropertiesTab('prototype')
+  }, [editor, uiMode, sketchHotspotArmed, s.sketchWire])
   const switchSketchProperties = (next: 'design' | 'prototype') => {
     if (!commitPendingEdits(editor)) return false
+    if (next === 'design' && editor.state.sketchWire) editor.set({ sketchWire: false })
     if (next === 'design' && sketchHotspotArmed) void activateTool(editor, 'select')
     setSketchPropertiesTab(next)
   }
@@ -1256,6 +1262,22 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         return
       }
       if (event.shiftKey) return
+      if (!editable && !event.altKey && !sketchComponentsVisible && canUseSketchSelectionCommand()) {
+        if (primary && event.code === 'KeyP') {
+          event.preventDefault()
+          event.stopPropagation()
+          if (sketchPreviewStart(editor.state.doc, editor.state.page, editor.state.selection[0]) &&
+              commitPendingEdits(editor)) setShowSketchPreview(true)
+          return
+        }
+        if (event.key === 'Escape' && !event.metaKey && !event.ctrlKey && activeProperties === 'prototype') {
+          if (switchSketchProperties('design') !== false) {
+            event.preventDefault()
+            event.stopPropagation()
+          }
+          return
+        }
+      }
       if (!editable && primary && event.altKey && (event.code === 'Digit1' || event.code === 'Digit2')) {
         if (!canUseSketchSelectionCommand() || editor.propertyPreviewActive) return
         if (event.code === 'Digit1') {
@@ -1374,7 +1396,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       if (name === 'preview-prototype') {
         setMenu(false)
         if (uiMode === 'sketch') {
-          if (editor.state.doc.pages.some(page => page.id === editor.state.page && page.children.length)) setShowSketchPreview(true)
+          if (sketchPreviewStart(editor.state.doc, editor.state.page, editor.state.selection[0])) setShowSketchPreview(true)
           return
         }
         if (prototypePlaybackReady(editor.state.doc, editor.state.page)) setShowPrototype({ kind: 'present' })
@@ -1709,19 +1731,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     : uiMode === 'figma' && activeProperties === 'prototype' ?
       <DesignTools editor={editor} initialTab="prototype" embedded onClose={() => setPropertiesTab('design')} />
     : <PendingEditContext.Provider value={editor} key={`${editor.sessionGeneration}:${s.selection.join(',')}`}>
-        {activeProperties === 'prototype' && !sketchDocumentInspector
-          ? <aside className="inspector sketch-prototype-inspector">
-              <div className="inspector-scroll">
-                {sketchHotspotArmed || s.selection.length === 1
-                  ? <SketchInteractionPanel editor={editor} doc={s.doc} selection={s.selection} armed={sketchHotspotArmed} />
-                  : <p className="sketch-prototype-empty">{locale === 'en' ? 'Select a layer to edit its interactions.' : '选择图层以编辑交互。'}</p>}
-              </div>
-            </aside>
-          : <Inspector editor={editor} allowSpatial={!source} blurEffectIndex={blurEffectIndex} blurStopIndex={blurStopIndex}
+        <Inspector editor={editor} allowSpatial={!source} blurEffectIndex={blurEffectIndex} blurStopIndex={blurStopIndex}
               onSelectBlurStop={selectBlurStop} onEditBlur={editBlur}
               onOpenDocumentColors={sketchDocumentInspector ? () => { if (commitPendingEdits(editor)) setShowColor(true) } : undefined}
               onOpenPageStyles={uiMode === 'figma' && !source ? () => setShowTools('styles') : undefined}
-              onOpenPageExport={uiMode === 'figma' && !source ? () => openExportPanel() : undefined} />}
+              onOpenPageExport={uiMode === 'figma' && !source ? () => openExportPanel() : undefined} />
       </PendingEditContext.Provider>
   const designToolbar = (
           <DesignToolbar disabled={toolbarDisabled} className={figmaDraw && !figmaDev ? 'figma-workspace-tools figma-draw-toolbelt' : 'figma-workspace-tools'}>
@@ -2327,7 +2341,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       {uiMode === 'figma' && showPrototype && <PrototypePlayer key={`${showPrototype.kind}:${showPrototype.startNode || ''}:${s.doc.id}:${s.page}`} inline={showPrototype.kind === 'inline'} document={s.doc} pageId={s.page}
         startNode={showPrototype.startNode ?? prototypeFlowsOnPage(s.doc, s.page).find(flow => flow.startNode === s.selection[0])?.startNode}
         onClose={() => setShowPrototype(false)} />}
-      {uiMode === 'sketch' && showSketchPreview && <PrototypePlayer document={s.doc} onClose={() => setShowSketchPreview(false)} />}
+      {uiMode === 'sketch' && showSketchPreview && sketchStart && <PrototypePlayer sketch
+        key={editor.sessionGeneration} document={s.doc} pageId={s.page} startNode={sketchStart}
+        onClose={() => setShowSketchPreview(false)} />}
       {showWorkspaceLibrary && desktopSession && <WorkspaceLibrary session={desktopSession} onClose={() => setShowWorkspaceLibrary(false)} />}
       {showCloudWorkspace && cloudWorkspace && desktopSession && <CloudWorkspacePanel workspace={cloudWorkspace} status={cloudStatusInWorkspace} documentId={s.doc.id}
         canSync={ready && !showHome && !switching} locale={locale}
@@ -2422,7 +2438,19 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           </div>}
           {source&&<SourceDocumentStatus source={source}/>}
           {importReport?.documentId === s.doc.id && <ImportNotice warnings={importReport.warnings} onClose={() => setImportReport(null)} />}
-          <HomeCanvasGate home={showHome}><Canvas editor={editor} peers={localWindows.peers} compactChrome loading={!ready||!!source&&!source.ready}
+          {uiMode === 'sketch' && activeProperties === 'prototype' && !showHome && !source && !uiMinimized &&
+            <aside className="sketch-prototype-inspector sketch-prototype-popup" aria-label={english ? 'Prototyping' : '原型设计'}>
+              <header>
+                <strong>{english ? 'Prototyping' : '原型设计'}</strong>
+                <button type="button" aria-label={english ? 'Preview Prototype' : '预览交互原型'} disabled={!sketchStart}
+                  title="⌘P" onClick={() => setShowSketchPreview(true)}><Play size={14}/></button>
+                <button type="button" aria-label={english ? 'Close Prototyping' : '关闭原型设计'}
+                  onClick={() => switchSketchProperties('design')}>×</button>
+              </header>
+              <SketchInteractionPanel key={s.selection.join(',')} editor={editor} doc={s.doc}
+                selection={s.selection} armed={sketchHotspotArmed} floating />
+            </aside>}
+          <HomeCanvasGate home={showHome}><Canvas sketchPrototype={uiMode === 'sketch' && activeProperties === 'prototype'} editor={editor} peers={localWindows.peers} compactChrome loading={!ready||!!source&&!source.ready}
             editTextRef={editText} onToggleUi={toggleUi} onPreviewFlow={startNode => setShowPrototype({ kind: 'inline', startNode })}
             blurEffectIndex={blurEffectIndex} blurStopIndex={blurStopIndex} onSelectBlurStop={selectBlurStop} onExitBlurEdit={exitBlurEdit}
             onSelectSourcePoint={source?.selectMaterialAt} selectedMaterialBox={source?.selectedMaterialBox} pickSourceMaterial={source?.pickMaterial} prepareSourceDisplay={source?.prepareSourceDisplay} nativeSource={source?.nativeCanvas?.snapshot} openingSource={source?.openingPreview} openingPage={source?.openingPage} focusedMaterial={source?.focusedMaterial} onSourceDetail={source?.onDetail} onSourceViewport={source?.onViewport} hideNative={source?.hideNative} parkNative={source?.parkNative} sourcePageBoxes={source?.pageBoxes} onSourcePresented={source?.onSourcePresented} onNativeSourceStatus={source?.nativeCanvas?.onStatus} onOpenSourcePoint={source?.nativeCanvas?.openPoint??source?.openPreviewPoint}

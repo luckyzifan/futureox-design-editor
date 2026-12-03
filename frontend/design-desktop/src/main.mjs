@@ -1816,7 +1816,11 @@ async function buildWindow() {
       }, {
         label: 'Prototype',
         submenu: [
-          { label: 'Preview Prototype…', accelerator: 'CmdOrCtrl+P', click: () => sendCommand('preview-prototype') },
+          { label: 'Preview Prototype…', accelerator: 'CmdOrCtrl+P', registerAccelerator: false, click: () => sendCommand('preview-prototype') },
+          { label: 'Interaction', submenu: [
+            { label: 'Create Interaction', accelerator: 'I', registerAccelerator: false, click: () => sendCommand('sketch-create-interaction') },
+            { label: 'Link to Previous Frame', click: () => sendCommand('sketch-link-back') },
+          ] },
           { type: 'separator' },
           { label: 'Use Frame as Start Point', click: () => sendCommand('set-prototype-start') },
           { label: 'Convert to Hotspot Layer', click: () => sendCommand('convert-to-hotspot') },

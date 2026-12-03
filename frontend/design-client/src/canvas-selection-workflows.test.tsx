@@ -918,3 +918,34 @@ test('Sketch Add Variant on the canvas and editing a property pill are reversibl
   await act(async () => editor.undo())
   expect(editor.state.doc).toEqual(before)
 })
+
+test('Sketch I arms a wire from the selected layer, links the clicked frame and does not create a hotspot', async () => {
+  const home = node('frame', 80, 70, 160, 140), button = node('rectangle', 40, 60, 40, 20)
+  const detail = node('frame', 340, 70, 160, 140)
+  home.children = [button.id]
+  const original = await render([home, button, detail], [home.id, detail.id])
+  await act(async () => editor.select([button.id]))
+  await act(async () => key('i'))
+  expect(editor.state.tool).toBe('select')
+  expect(editor.state.doc).toBe(original)
+  const overlay = host().querySelector<HTMLElement>('[data-testid="sketch-wire-target"]')!
+  expect(overlay).not.toBeNull()
+  await act(async () => pointer('pointermove', 380, 150, {}, overlay))
+  expect(host().querySelector('.prototype-wire-preview rect')).not.toBeNull()
+  await act(async () => pointer('pointerdown', 380, 150, {}, overlay))
+  await act(async () => pointer('pointerup', 380, 150, {}, overlay))
+  expect(editor.state.selection).toEqual([button.id])
+  expect(editor.state.doc.prototype?.startNode).toBe(home.id)
+  expect(editor.state.doc.prototype?.interactions[button.id]).toEqual([
+    { trigger: 'click', actions: [{ kind: 'navigate', target: detail.id, transitionStyle: 'none' }] },
+  ])
+  expect(editor.state.sketchWire).toBeFalsy()
+  await act(async () => editor.undo())
+  expect(editor.state.doc).toEqual(original)
+  await act(async () => { key('i'); editor.select([detail.id]) })
+  expect(editor.state.sketchWire).toBeFalsy()
+  await act(async () => applyInterfaceLayout('figma'))
+  await act(async () => key('i'))
+  expect(editor.state.tool).toBe('eyedropper')
+  expect(editor.state.doc).toEqual(original)
+})

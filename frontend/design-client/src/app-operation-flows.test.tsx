@@ -2879,3 +2879,33 @@ test('the displayed canvas receives pointer and keyboard input while the adopted
     await act(async () => { finishWrite(); await opening })
   }
 })
+
+test('Sketch preview opens the selected frame, supports viewport shortcuts and returns without editing', async () => {
+  Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' })
+  applyInterfaceLayout('sketch')
+  await render()
+  const first = node('frame', 100, 100, 220, 240), second = node('frame', 400, 100, 220, 240)
+  const doc = blank('Frames')
+  doc.nodes = { [first.id]: first, [second.id]: second }; doc.pages[0].children = [first.id, second.id]
+  await act(async () => { editor!.load(doc); editor!.select([second.id]); canvas().focus() })
+  const before = editor!.authoredDocument
+  await key('i', { code: 'KeyI' })
+  expect(document.querySelector('.sketch-prototype-popup')).not.toBeNull()
+  expect(document.querySelector('.properties-content .inspector')).not.toBeNull()
+  await key('Escape')
+  expect(document.querySelector('.sketch-prototype-popup')).toBeNull()
+  expect(editor!.state.selection).toEqual([second.id])
+  await key('p', { code: 'KeyP', metaKey: true })
+  const player = document.querySelector<HTMLElement>('.prototype-player')!
+  expect(player).not.toBeNull()
+  expect(player.querySelector<HTMLSelectElement>('[aria-label="预览画框"]')?.value).toBe(second.id)
+  const mode = player.querySelector<HTMLSelectElement>('[aria-label="显示模式"]')!
+  for (const [code, expected] of [['Digit1', 'width'], ['KeyZ', 'actual'], ['Digit0', 'fit']]) {
+    await act(async () => player.dispatchEvent(new KeyboardEvent('keydown', { code, key: code.slice(-1), shiftKey: code.startsWith('Digit'), bubbles: true, cancelable: true })))
+    expect(mode.value).toBe(expected)
+  }
+  await act(async () => player.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })))
+  expect(document.querySelector('.prototype-player')).toBeNull()
+  expect(editor!.authoredDocument).toBe(before)
+  expect(editor!.canUndo).toBe(false)
+})

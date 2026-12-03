@@ -424,7 +424,8 @@ function MoveGapGuides({ gaps, zoom, crisp }: { gaps: NonNullable<SmartSnapResul
     testId="canvas-gap-snap" pillPrefix="canvas-gap-pill" />
 }
 
-export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome = false, startupPreview, loading = false, onCapturePreview, prepareSourceDisplay, nativeSource, openingSource, openingPage, focusedMaterial, onSourceDetail, onSourceViewport, hideNative, parkNative, sourcePageBoxes, onSourcePresented, onNativeSourceStatus, onOpenSourcePoint, pickSourceMaterial, onSelectSourcePoint, selectedMaterialBox, blurEffectIndex, blurStopIndex, onSelectBlurStop, onExitBlurEdit, editTextRef, onToggleUi, onPreviewFlow }: {
+export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome = false, startupPreview, loading = false, onCapturePreview, prepareSourceDisplay, nativeSource, openingSource, openingPage, focusedMaterial, onSourceDetail, onSourceViewport, hideNative, parkNative, sourcePageBoxes, onSourcePresented, onNativeSourceStatus, onOpenSourcePoint, pickSourceMaterial, onSelectSourcePoint, selectedMaterialBox, blurEffectIndex, blurStopIndex, onSelectBlurStop, onExitBlurEdit, editTextRef, onToggleUi, onPreviewFlow, sketchPrototype = false }: {
+  sketchPrototype?: boolean
   editor: Editor; peers?:LocalPeer[]; zoomControlsTarget?: HTMLElement | null; compactChrome?: boolean
   blurEffectIndex?: number; blurStopIndex?: number; onSelectBlurStop?: (index: number) => void; onExitBlurEdit?: () => void
   editTextRef?: React.Ref<(id: string) => void>
@@ -1187,7 +1188,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   const [penShift, setPenShift] = useState(false)
   const prototypeTab = usePrototypeTab()
   const figmaPrototype = uiMode === 'figma' && prototypeTab === 'prototype'
-  const sketchInteraction = uiMode === 'sketch' && (state.tool === 'hotspot' ||
+  const sketchInteraction = uiMode === 'sketch' && (sketchPrototype || state.sketchWire || state.tool === 'hotspot' ||
     state.selection.length === 1 && isSketchHotspot(state.doc, state.doc.nodes[state.selection[0]]))
   const penRef = useRef(pen)
   penRef.current = pen
@@ -1258,8 +1259,7 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
   [sketchInteraction, entries, state.doc])
   const links = useMemo(() => {
     if (!figmaPrototype && !sketchInteraction) return []
-    const links = prototypeLinks(state.doc, state.page, entries)
-    return figmaPrototype ? links : links.filter(link => isSketchHotspot(state.doc, state.doc.nodes[link.sourceId]))
+    return prototypeLinks(state.doc, state.page, entries)
   }, [figmaPrototype, sketchInteraction, state.doc, state.page, entries])
   const gridFrameId = state.selection.length === 1 && state.doc.nodes[state.selection[0]]?.kind === 'frame' &&
     state.doc.nodes[state.selection[0]].layout?.mode === 'grid' ? state.selection[0] : undefined
@@ -3924,6 +3924,16 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         finishDragTrace(d, ActionOutcome.cancelled, ActionReason.staleSession)
         return
       }
+      if (uiMode === 'sketch' && d.creationTool === 'hotspot' && d.creationClick) {
+        const hit = displayedHit(d.start, true)
+        if (hit && !['section', 'slice'].includes(editor.state.doc.nodes[hit]?.kind)) {
+          setShapePreview(null)
+          setRubber(null)
+          editor.set({ tool: 'select', selection: [hit], sketchWire: true })
+          finishDragTrace(d, ActionOutcome.observed, ActionReason.none)
+          return
+        }
+      }
       const source = editor.state.doc
       const wrapEnclosed = uiMode === 'sketch' && (d.creationTool === 'frame' || d.creationTool === 'section') && !d.creationClick && !space.current
       const created = editor.change(`创建${n.name}`, document => {
@@ -5484,11 +5494,11 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
           </g>
         </g>}
       </svg>
-      {figmaPrototype && state.tool === 'select' && !drag.current && !textEdit && !devMode &&
+      {(figmaPrototype || sketchInteraction) && state.tool === 'select' && !drag.current && !textEdit && !devMode &&
         displayedSnapshot?.document === state.doc && <>
-          {onPreviewFlow && <PrototypeFlowBadges document={state.doc} page={state.page} entries={entries}
+          {figmaPrototype && onPreviewFlow && <PrototypeFlowBadges document={state.doc} page={state.page} entries={entries}
             view={displayView} size={size} locale={locale} onPreview={onPreviewFlow} />}
-          <PrototypeWire editor={editor} entries={entries} view={displayView} locale={locale} />
+          <PrototypeWire sketch={uiMode === 'sketch'} editor={editor} entries={entries} view={displayView} locale={locale} />
         </>}
       {selectionFeedback.message && <div role="status" data-testid="canvas-selection-reason"
         style={{position:'absolute',left:12,top:12,zIndex:4,pointerEvents:'none',padding:'5px 8px',borderRadius:4,background:'#ffffffeb',color:'#616675',fontSize:11}}>

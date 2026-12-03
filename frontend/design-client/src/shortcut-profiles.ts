@@ -119,7 +119,7 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
     tools.set('set-tool-graphic', 'G')
     tools.set('set-tool-rounded-rectangle', 'U')
     if (uiMode === 'sketch') {
-      tools.set('set-tool-hotspot', 'I')
+      bindings.push({ command: 'sketch-create-interaction', combo: 'I' })
       bindings.push({ command: 'open-sketch-components', combo: 'C' }, { command: 'open-sketch-components', combo: 'Y' })
       bindings.push({ command: 'auto-pin-selection', combo: 'Shift+A' }, { command: 'auto-pin-contents', combo: 'Alt+Shift+A' })
       bindings.push({ command: 'toggle-sketch-borders', combo: 'Shift+B' })

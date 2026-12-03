@@ -1,3 +1,7 @@
+import { userPages } from './fig-document'
+import { interactivePath } from './selection-hierarchy'
+import type { Interaction, PrototypeAction } from './prototype'
+import { addPrototypeFlow, prototypeFlowsOnPage, removePrototypeFlow, outerPrototypeFrame } from './prototype-flows'
 import type { Editor } from './engine'
 import type { DesignDocument, DesignNode } from './model'
 import { authorSketchHotspot, isSketchHotspot } from './sketch-hotspot'
@@ -12,11 +16,24 @@ export function prototypeStartCandidate(editor: Editor): DesignNode | undefined 
   const { doc, selection } = editor.state
   if (selection.length !== 1) return
   const node = doc.nodes[selection[0]]
-  return startable(node) ? node : undefined
+  return startable(node) && interactivePath(doc, editor.state.page, node.id, false, editor.parentMap()).length &&
+    outerPrototypeFrame(doc, node.id, editor.parentMap()) === node.id ? node : undefined
 }
 
 export function canSetPrototypeStart(editor: Editor) {
   return !!prototypeStartCandidate(editor)
+}
+
+export function setSketchStart(doc: DesignDocument, page: string, id: string, enabled: boolean) {
+  if (enabled) {
+    const prototype = doc.prototype ??= { interactions: {} }
+    if (!prototype.startNode && !prototype.flows?.length) prototype.startNode = id
+    else addPrototypeFlow(doc, page, id)
+  } else {
+    for (const flow of prototypeFlowsOnPage(doc, page))
+      if (flow.startNode === id) removePrototypeFlow(doc, page, flow.id)
+    if (doc.prototype?.startNode === id) delete doc.prototype.startNode
+  }
 }
 
 export function setPrototypeStart(editor: Editor) {
@@ -25,7 +42,7 @@ export function setPrototypeStart(editor: Editor) {
   const result = editor.change('将画框设为起点', draft => {
     const target = draft.nodes[node.id]
     if (!target || !startable(target)) return
-    ;(draft.prototype ??= { interactions: {} }).startNode = target.id
+    setSketchStart(draft, editor.state.page, target.id, true)
   })
   return result.status === 'committed'
 }
@@ -82,4 +99,76 @@ export function removePrototypeLinks(editor: Editor) {
       delete draft.prototype
   })
   return result.status === 'committed'
+}
+/** Only authored, editable layers can begin a Sketch wire. */
+export function sketchWireSources(editor: Editor) {
+  const { doc, page, selection } = editor.state, parents = editor.parentMap()
+  if (!selection.every(id => interactivePath(doc, page, id, false, parents).length &&
+      !doc.nodes[id].instanceOrigin && !['section', 'slice'].includes(doc.nodes[id].kind))) return []
+  return editor.topSelection()
+}
+
+export const sketchNavigationIndex = (event: Interaction | undefined) =>
+  event?.actions.findIndex(action => action.kind === 'navigate' || action.kind === 'overlay' || action.kind === 'back') ?? -1
+
+export function sketchPrimaryInteraction(events: Interaction[] | undefined) {
+  return events?.find(event => !event.condition && sketchNavigationIndex(event) >= 0) ??
+    events?.find(event => !event.condition && event.trigger === 'click') ??
+    events?.find(event => !event.condition)
+}
+
+export function sketchFrameTargets(doc: DesignDocument) {
+  return userPages(doc).map(page => {
+    const frames: DesignNode[] = []
+    const visit = (ids: string[]) => {
+      for (const id of ids) {
+        const node = doc.nodes[id]
+        if (node.instanceOrigin || !node.visible) continue
+        if (node.kind === 'frame') frames.push(node)
+        else if (node.kind === 'section') visit(node.children)
+      }
+    }
+    visit(page.children)
+    return { page, frames }
+  }).filter(group => group.frames.length)
+}
+
+export function sketchPreviewStart(doc: DesignDocument, page: string, selected?: string) {
+  const groups = sketchFrameTargets(doc)
+  const starts = [doc.prototype?.startNode, ...(doc.prototype?.flows?.map(flow => flow.startNode) ?? [])]
+  const current = groups.find(group => group.page.id === page)?.frames ?? []
+  const frame = selected && outerPrototypeFrame(doc, selected)
+  if (frame && starts.includes(frame) && current.some(n => n.id === frame)) return frame
+  return starts.find(id => current.some(n => n.id === id)) ??
+    current.find(n => n.id === frame)?.id ?? current[0]?.id ??
+    starts.find(id => groups.some(group => group.frames.some(n => n.id === id))) ?? groups[0]?.frames[0]?.id
+}
+
+/** Empty target disables navigation. Null links back to the previous frame. */
+export function setSketchNavigation(doc: DesignDocument, ids: readonly string[], target: string | null) {
+  const prototype = doc.prototype ??= { interactions: {} }
+  if (target && doc.nodes[target]?.kind !== 'frame') throw new Error('无效的目标画框')
+  for (const id of ids) {
+    const events = prototype.interactions[id] ??= []
+    let event = sketchPrimaryInteraction(events)
+    if (!event) {
+      event = { trigger: 'click', actions: [] }
+      events.push(event)
+    }
+    const index = sketchNavigationIndex(event)
+    if (target === '') {
+      if (index >= 0) event.actions.splice(index, 1)
+      continue
+    }
+    const old = event.actions[index]
+    const kind = target === null ? 'back' : old?.kind === 'overlay' ? 'overlay' : 'navigate'
+    const next: PrototypeAction = old?.kind === kind ? { ...old } : { kind, transitionStyle: 'none' }
+    if (target) next.target = target
+    if (index < 0) event.actions.push(next)
+    else event.actions[index] = next
+    if (!prototype.startNode && !prototype.flows?.length) {
+      const frame = outerPrototypeFrame(doc, id)
+      if (frame) prototype.startNode = frame
+    }
+  }
 }

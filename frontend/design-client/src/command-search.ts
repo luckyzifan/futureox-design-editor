@@ -26,6 +26,7 @@ import { commitPendingEdits } from './pending-edits'
 import { componentSources } from './components'
 import { formatShortcutCombo, shortcutBindings, shortcutContextForLayout, type ShortcutContext } from './shortcut-profiles'
 import { sketchComponentAction, sketchComponentActionLabel, sketchComponentEntries } from './sketch-variants'
+import { sketchWireSources } from './sketch-prototype-actions'
 import { localizedToolCommands, toolForCommand, unavailableReason } from './tool-registry'
 
 /** Presentation only. Running a row always goes through the existing command routes. */
@@ -101,6 +102,8 @@ const catalog: readonly Spec[] = [
   { command: 'join-paths', layout: 'sketch', zh: '连接路径', en: 'Join', group: 'path', aliases: ['join paths'] },
   { command: 'reverse-order', layout: 'sketch', zh: '倒序', en: 'Reverse Order', group: 'path', aliases: ['reverse path', '反转路径'] },
   { command: 'rotate-copies', layout: 'sketch', zh: '旋转副本', en: 'Rotate Copies', group: 'path', aliases: ['rotate copies', '旋转复制'] },
+  { command: 'sketch-create-interaction', layout: 'sketch', zh: '创建交互', en: 'Create Interaction', group: 'prototype' },
+  { command: 'sketch-link-back', layout: 'sketch', zh: '链接到上一个画框', en: 'Link to Previous Frame', group: 'prototype' },
   { command: 'set-prototype-start', layout: 'sketch', zh: '将画框设为起点', en: 'Use Frame as Start Point', group: 'prototype', aliases: ['start point', '原型起点'] },
   { command: 'convert-to-hotspot', layout: 'sketch', zh: '转换为热区', en: 'Convert to Hotspot Layer', group: 'prototype', aliases: ['hotspot', '热区'] },
   { command: 'remove-prototype-links', layout: 'sketch', zh: '移除链接', en: 'Remove Links', group: 'prototype', aliases: ['remove links', '移除原型链接'] },
@@ -425,6 +428,9 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
       return phrase(locale, '此快捷键方案的覆盖粘贴需要一个目标', 'Paste over selection needs one target in this shortcut profile')
     return undefined
   }
+  if (command === 'sketch-create-interaction' || command === 'sketch-link-back')
+    return !editor.state.selection.length && command === 'sketch-create-interaction' || sketchWireSources(editor).length
+      ? undefined : phrase(locale, '请选择可创建链接的图层', 'Select an editable layer for navigation')
   if (command === 'fit-frame-content') return mutable() ??
     phrase(locale, '请选择单个文字图层或包含内容的画框、分区', 'Select one text layer or a frame or section with content')
   if (command === 'section-selection') return mutable() ?? sameParent() ??
