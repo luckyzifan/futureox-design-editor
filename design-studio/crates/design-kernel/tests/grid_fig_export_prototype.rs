@@ -37,6 +37,39 @@ fn base_doc() -> Document {
 }
 
 #[test]
+fn native_fig_ids_survive_mixed_imported_and_new_layers_pages_and_variables() {
+    let mut doc = base_doc();
+    doc.pages[0].id = "fig-0-7".into();
+    doc.pages.push(Page { id: "new-page".into(), name: "New page".into(), children: vec![],
+        guides: vec![], background: "#ffffff".into() });
+    for id in ["a-new-layer", "fig-0-2", "fig-1-1", "fig-9-1"] {
+        let mut n = sample_node(id, "frame");
+        n.name = id.into();
+        doc.pages[0].children.push(id.into());
+        doc.nodes.insert(id.into(), n);
+    }
+    doc.design_system = Some(serde_json::from_value(json!({
+        "collections": {"theme": {"name": "Theme", "modes": ["Day"], "defaultMode": "Day"}},
+        "variables": {"gap": {"name": "Gap", "kind": "number", "collection": "theme", "values": {"Day": 8}}}
+    })).unwrap());
+    let bytes = fig::export_fig(&doc).unwrap();
+    let (message, _, _) = fig::read_fig(&bytes).unwrap();
+    let mut seen = std::collections::HashSet::new();
+    for record in message["nodeChanges"].as_array().unwrap() {
+        let guid = &record["guid"];
+        let pair = (guid["sessionID"].as_u64().unwrap(), guid["localID"].as_u64().unwrap());
+        assert!(seen.insert(pair), "duplicate FIG record GUID {pair:?}");
+    }
+    let reopened = fig::import_fig_native(&bytes).unwrap();
+    assert_eq!(reopened.pages[0].id, "fig-0-7");
+    assert_eq!(reopened.nodes.len(), 4);
+    for id in ["fig-0-2", "fig-1-1", "fig-9-1"] {
+        assert_eq!(reopened.nodes[id].name, id);
+    }
+    assert_eq!(reopened.design_system.unwrap().variables.values().next().unwrap().name, "Gap");
+}
+
+#[test]
 fn heterogeneous_grid_tracks_and_explicit_cell_placement_resolve_exact_geometry() {
     let mut doc = base_doc();
     let mut grid = sample_node("grid-root", "frame");
@@ -598,6 +631,9 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
 
     let fig_bytes = interop::export_fig(&doc).expect("export_fig succeeds");
     assert!(fig_bytes.starts_with(b"PK\x03\x04"), "must be a valid ZIP archive");
+    let (message, _, _) = fig::read_fig(&fig_bytes).unwrap();
+    let avatar = message["nodeChanges"].as_array().unwrap().iter().find(|n| n["name"] == "Avatar").unwrap();
+    assert_eq!(avatar["fillPaints"][0]["imageScaleMode"], "STRETCH", "native v106 crop uses the paint transform");
 
     // Roundtrip back through native .fig report importer!
     let report = interop::import_fig_report(&fig_bytes).expect("re-import exported .fig");
@@ -710,7 +746,7 @@ fn fig_export_reports_unrepresentable_paints_prototype_and_stroke_geometry() {
         "kind":"image","color":"#000000","image":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
         "video":"data:video/webm;base64,GkXfo4EBAQEB"
     })).unwrap()];
-    assert!(fig::export_fig(&doc).unwrap_err().to_string().contains("video or pattern"));
+    assert!(fig::export_fig(&doc).unwrap_err().to_string().contains("video paint"));
     doc.nodes.get_mut("node").unwrap().fills.clear();
     doc.prototype = Some(Prototype {
         interactions: BTreeMap::from([("node".into(), vec![Interaction {

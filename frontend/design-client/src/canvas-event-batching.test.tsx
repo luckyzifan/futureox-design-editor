@@ -18,6 +18,7 @@ import { appendFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { paint, stroke } from './model'
 import { PencilInput } from './freehand'
+import { constrainToAngles } from './pen-geometry'
 import * as handles from './selection-handles'
 
 vi.mock('./kernel/Surface', async () => {
@@ -354,6 +355,40 @@ test('width Shift transitions consume the newest queued sample and preserve symm
   await act(async () => pointer('pointerup', start.x + 5.125, start.y + 7.25, { shiftKey: true }))
   const points = editor.state.doc.nodes['aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'].strokes[0].widthProfile!
   expect(points[0].left).toBe(points[0].right); expect(points[0]).toEqual({ ...points.at(-1), position: 0 })
+  await verifyHistory(before)
+})
+
+test('a Shift-dragged deep Bézier handle uses the published parent index until its preview', async () => {
+  const path = vector(), groups = Array.from({ length: 8 }, () => node('group', 0, 0, 600, 600))
+  groups[0].transform = [-1.2, .2, .15, 1.3, 500, 130]
+  groups.forEach((group, index) => { group.children = [groups[index + 1]?.id ?? path.id] })
+  const before = await render([...groups, path], [groups[0].id])
+  await act(async () => { editor.select([path.id]); editor.set({ tool: 'vector' }) })
+  const target = [...mount.querySelectorAll('circle')].find(circle => circle.getAttribute('r') === '3.5')!
+  const matrix = worldMatrix(before, path.id), edge = path.network!.edges[0]
+  const start = apply(matrix, edge.c1!), end = { x: start.x + 13.625, y: start.y - 3.125 }
+  await act(async () => pointer('pointerdown', start.x, start.y, {}, target))
+  const published = editor.state.doc
+  const values = Object.values, originalPreview = editor.preview.bind(editor)
+  let scans = 0, converting = true
+  const enumeration = vi.spyOn(Object, 'values').mockImplementation(value => {
+    if (converting && value === published.nodes) scans++
+    return values(value)
+  })
+  const preview = vi.spyOn(editor, 'preview').mockImplementation((...args) => {
+    converting = false
+    return originalPreview(...args)
+  })
+  try {
+    await act(async () => pointer('pointermove', end.x, end.y, { shiftKey: true }))
+    await flushFrames()
+    expect(preview).toHaveBeenCalledTimes(1)
+    expect(scans).toBe(0)
+  } finally { enumeration.mockRestore(); preview.mockRestore() }
+  await act(async () => pointer('pointerup', end.x, end.y, { shiftKey: true }))
+  const anchor = path.network!.vertices.find(vertex => vertex.id === edge.from)!
+  const handle = apply(inverse(matrix), constrainToAngles(apply(matrix, anchor), end))
+  expect(editor.state.doc.nodes[path.id].network!.edges[0].c1).toEqual(handle)
   await verifyHistory(before)
 })
 

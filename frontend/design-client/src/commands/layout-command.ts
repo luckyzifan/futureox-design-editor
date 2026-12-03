@@ -48,10 +48,19 @@ function layoutAffectedAdmission(doc: DesignDocument, ids: readonly string[], in
 }
 export function layoutCommandAdmission(doc: DesignDocument, ids: readonly string[], intent: 'add' | 'remove' = 'add') {
   const index = layoutAffectedAdmission(doc, ids, intent)
+  // A fixed frame keeps its footprint in the parent flow when its internal
+  // arrangement changes. Wrapping siblings or freezing a parent-sized child
+  // can alter the surrounding flow and still needs its own admission.
+  const target = ids.length === 1 ? doc.nodes[ids[0]] : undefined
+  const fixedFrame = target?.kind === 'frame' && !target.component && !target.graphic &&
+    (target.sizing?.width ?? 'fixed') === 'fixed' && (target.sizing?.height ?? 'fixed') === 'fixed'
   for (const id of index.ids) {
     for (let at = index.parents.get(id); at && doc.nodes[at]; at = index.parents.get(at)) {
       const p = doc.nodes[at]
-      if (active(p)) reject('unsupported_layout_topology', 'Layout changes inside an active layout ancestor require a dedicated responsive command')
+      if (active(p) && (!fixedFrame || p.board || p.connector || p.textPath))
+        reject('unsupported_layout_topology', 'Changing the surrounding flow inside an active layout ancestor is not supported')
+      if (!fixedFrame && intent === 'remove' && active(doc.nodes[id]) && (p.sizing?.width === 'hug' || p.sizing?.height === 'hug'))
+        reject('unsupported_layout_topology', 'Removing layout inside a responsive ancestor is not supported for this selection')
       if (p.component || p.componentSet || Object.keys(p.bindings || {}).length || Object.keys(p.variableModes || {}).length || Object.keys(p.styleRefs || {}).length) reject('unsupported_layout_topology', 'Derived ancestor layout is not supported')
       if (!p.transform.every(Number.isFinite) || Math.abs(p.transform[0] * p.transform[3] - p.transform[1] * p.transform[2]) < 1e-12) reject('unsupported_transform', 'Ancestor basis must be finite and invertible')
     }
@@ -117,16 +126,13 @@ export function applyLayoutAdd(doc: DesignDocument, plan: LayoutAddPlan) {
 }
 export interface LayoutRemovePlan { pageId: string; ids: string[]; changedIds: string[] }
 export function prepareLayoutRemove(doc: DesignDocument, ids: readonly string[], state: SelectionGeometryState): LayoutRemovePlan {
-  const index = layoutCommandAdmission(doc, ids, 'remove'); fresh(state)
+  const index = layoutCommandAdmission(doc, ids, 'remove')
+  fresh(state)
   // Explicit overlapping selections must all be processed, not just roots.
   for (const id of ids) {
     const n = doc.nodes[id]
     if (n.kind !== 'frame') reject('invalid_kind', 'layout.remove requires ordinary frames')
     if (!active(n)) continue
-    for (let at = index.parents.get(id); at && doc.nodes[at]; at = index.parents.get(at)) {
-      const p = doc.nodes[at]
-      if (active(p) || p.sizing?.width === 'hug' || p.sizing?.height === 'hug') reject('unsupported_layout_topology', 'Removing layout inside a responsive ancestor is not yet supported')
-    }
     for (const target of [n, ...n.children.map(child => doc.nodes[child])]) {
       const s = target.sizing
       if (s && (target.width < s.minWidth || target.width > s.maxWidth || target.height < s.minHeight || target.height > s.maxHeight)) reject('unsupported_layout_topology', 'Current geometry conflicts with min/max sizing constraints')

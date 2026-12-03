@@ -1,16 +1,55 @@
 import { cloneValue } from './draft'
 import { insertInstance, remapReferences } from './components'
 import { allParents, apply, inverse, multiply, worldMatrix } from './geometry'
-import { identity, node, uid, type DesignDocument, type DesignNode, type Matrix } from './model'
+import { defaultNodeNames, identity, node, uid, type DesignDocument, type DesignNode, type Matrix } from './model'
 import { allActions } from './prototype-logic'
 
 export type GraphCopy = { nodes: Record<string, DesignNode>; roots: string[]; document: DesignDocument }
 export type Duplication = { roots: string[]; ids: Map<string, string>; sourceRoots: string[]; reference: Map<string, Matrix> }
 
+function numberedLayer(node: DesignNode) {
+  if (node.instance || node.component || node.componentSet || node.instanceOrigin) return
+  const match = /^(.+) ([1-9]\d*)$/.exec(node.name)
+  if (!match || (match[1].toLowerCase() !== node.kind && match[1] !== defaultNodeNames[node.kind])) return
+  const number = Number(match[2])
+  if (Number.isSafeInteger(number)) return { stem: match[1], number }
+}
+
+/** Figma numbers a copied default layer in its own container. The same layer
+ * pasted into another frame keeps its name for matching and Smart Animate. */
+export function numberFigmaSiblingCopies(doc: DesignDocument, sources: readonly string[], copies: readonly string[]) {
+  let parents: ReturnType<typeof allParents> | undefined
+  const maxima = new Map<string, Map<string, number>>()
+  sources.forEach((id, index) => {
+    const original = doc.nodes[id], copy = doc.nodes[copies[index]]
+    if (!original || !copy || copy.name !== original.name) return
+    const name = numberedLayer(copy)
+    if (!name) return
+    parents ??= allParents(doc)
+    const parent = parents.get(id)
+    if (!parent || parents.get(copy.id) !== parent) return
+    let numbers = maxima.get(parent)
+    if (!numbers) {
+      numbers = new Map()
+      const children = doc.nodes[parent]?.children ?? doc.pages.find(page => page.id === parent)!.children
+      for (const child of children) {
+        const parsed = numberedLayer(doc.nodes[child])
+        if (parsed) numbers.set(parsed.stem, Math.max(parsed.number, numbers.get(parsed.stem) ?? 0))
+      }
+      maxima.set(parent, numbers)
+    }
+    const next = (numbers.get(name.stem) ?? name.number) + 1
+    if (Number.isSafeInteger(next)) {
+      copy.name = name.stem + ' ' + next
+      numbers.set(name.stem, next)
+    }
+  })
+}
+
 /** Copy inside one native document. Existing resource/variable references stay
  * local, copied component/interaction targets are remapped together. */
 export function duplicateGraph(target: DesignDocument, content: GraphCopy,
-  options: { page?: string; wrapAnimated?: boolean; transforms?: Map<string, Matrix>; behindSource?: boolean } = {}): Duplication {
+  options: { page?: string; wrapAnimated?: boolean; transforms?: Map<string, Matrix>; behindSource?: boolean; numberFigmaCopies?: boolean } = {}): Duplication {
   const source = content.document, parents = allParents(source)
   const siblingOffset = options.behindSource ? 0 : 1
   const master = content.roots.length === 1 ? source.nodes[content.roots[0]] : undefined
@@ -77,6 +116,7 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
     list.splice(at < 0 ? list.length : at + siblingOffset, 0, root)
     roots.push(root)
   }
+  if (options.numberFigmaCopies) numberFigmaSiblingCopies(target, content.roots, roots)
   if (source.prototype) {
     target.prototype ??= { interactions: {} }
     const flows = source.prototype.flows?.flatMap(flow => {

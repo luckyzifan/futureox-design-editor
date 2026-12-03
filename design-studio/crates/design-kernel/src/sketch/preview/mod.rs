@@ -530,6 +530,7 @@ fn visit(
             matrix,
             inverse: matrix.inverse_composed(rect).map_err(Error::Invalid)?,
             size: [w, h],
+            direct_partial_gradient: false,
             sharp_linear_layer: false,
             sketch_zoom_sampling: false,
             sketch_motion_output: None,

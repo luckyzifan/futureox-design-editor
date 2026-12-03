@@ -324,6 +324,32 @@ test('Paste here preserves nested animation world frames with independent x/y of
   editor.dispose()
 })
 
+test('Paste here into a translated frame preserves animated world poses even with zero paste offset', () => {
+  const doc = blank(), shape = node('rectangle', 120, 100, 20, 30), frame = node('frame', 100, 80, 200, 150)
+  doc.pages[0].children = [shape.id, frame.id]
+  doc.nodes = { [shape.id]: shape, [frame.id]: frame }
+  doc.animations = [createClip(doc, doc.pages[0].id, [shape.id])]
+  const clip = doc.animations[0]
+  clip.tracks[0].keyframes[1].value.transform = [0, 1, -1, 0, 180, 135]
+  const editor = new Editor(prepareDocumentForEditing(doc)), kernel = new VectorEngine()
+  try {
+    editor.select([shape.id]); editor.copy()
+    const before = editor.state.doc
+    editor.paste(false, { x: 120, y: 100 })
+    const after = editor.state.doc, pasted = editor.state.selection[0]
+    const wrapper = allParents(after).get(pasted)!
+    expect(after.nodes[frame.id].children).toContain(wrapper)
+    const copiedClip = after.animations!.find(c => c.id !== clip.id)!
+    for (const timeMs of [0, 173, 500, 1000]) {
+      const source = JSON.parse(kernel.animation_document(JSON.stringify(before), JSON.stringify({ clipId: clip.id, timeMs })))
+      const copy = JSON.parse(kernel.animation_document(JSON.stringify(after), JSON.stringify({ clipId: copiedClip.id, timeMs })))
+      expect(worldMatrix(copy, pasted)).toEqual(worldMatrix(source, shape.id))
+    }
+    editor.undo()
+    expect(animationHistoryShape(editor.state.doc)).toEqual(animationHistoryShape(before))
+  } finally { kernel.free(); editor.dispose() }
+})
+
 test('ordinary Figma and Sketch Duplicate steps 10px; top-level frames move right at unchanged y', () => {
   interfacePreference.set({ uiMode: 'figma' })
   const { editor, a, parent } = rotatedFixture()

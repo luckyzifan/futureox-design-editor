@@ -29,8 +29,8 @@ export interface DuplicationPlan {
   content: GraphCopy
   transforms: Map<string, Matrix>
   pageId: string
-  /** Figma default/repeat only. Grows ancestor sections after the copy lands. */
-  accommodateSections: boolean
+  /** Apply Figma sibling numbering and section growth after the default duplicate. */
+  figmaDefault: boolean
 }
 const reject = (code: string, message: string): never => { throw new SelectionCommandError(code, message) }
 /** Explicit MCP axes retain their established world-space meaning, including
@@ -109,7 +109,7 @@ export function prepareDuplication(doc: DesignDocument, selected: readonly strin
     transforms.set(id, delta)
   }
   return { content: copyForDuplication(doc, index.ids, state.mutable, index.parents), transforms, pageId: index.pageId,
-    accommodateSections: state.canvas === 'figma' && intent.kind === 'default' }
+    figmaDefault: state.canvas === 'figma' && intent.kind === 'default' }
 }
 function activeFlow(node: DesignNode | undefined) {
   return !!node?.layout && node.layout.mode !== 'none'
@@ -199,8 +199,8 @@ function accommodateFigmaDuplicateSections(doc: DesignDocument, created: Duplica
   }
 }
 export function applyDuplication(doc: DesignDocument, plan: DuplicationPlan, behindSource = false): Duplication {
-  const created = duplicateGraph(doc, plan.content, { transforms: plan.transforms, behindSource })
-  if (plan.accommodateSections) accommodateFigmaDuplicateSections(doc, created, allParents(plan.content.document))
+  const created = duplicateGraph(doc, plan.content, { transforms: plan.transforms, behindSource, numberFigmaCopies: plan.figmaDefault })
+  if (plan.figmaDefault) accommodateFigmaDuplicateSections(doc, created, allParents(plan.content.document))
   return created
 }
 /** Retain repeat only across a provable authored root transform-only chain.

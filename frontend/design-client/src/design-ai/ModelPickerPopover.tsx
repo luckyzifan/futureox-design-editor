@@ -4,7 +4,7 @@
  * Cookieboty and contributors).
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Check, ChevronDown, Search, Settings2 } from 'lucide-react'
+import { Brain, Check, ChevronDown, Eye, Search, Settings2 } from 'lucide-react'
 import { findModelMeta, findProviderPreset, formatTokenCount } from './provider-presets'
 
 export interface PickerProvider {
@@ -145,8 +145,16 @@ export function ModelPickerPopover({
                         <span className="nomi-model-option-name">{m}</span>
                         <span className="nomi-model-option-tags">
                           {meta?.ctx && <span className="nomi-cap-tag">{formatTokenCount(meta.ctx)}</span>}
-                          {meta?.vision && <span className="nomi-cap-tag">视觉</span>}
-                          {meta?.reasoning && <span className="nomi-cap-tag">思考</span>}
+                          {meta?.vision && (
+                            <span className="nomi-cap-tag is-vision" title="支持图像与画布截图视觉理解">
+                              <Eye size={10} /> 视觉
+                            </span>
+                          )}
+                          {meta?.reasoning && (
+                            <span className="nomi-cap-tag is-reason" title="支持深度思考推理链">
+                              <Brain size={10} /> 推理
+                            </span>
+                          )}
                           {isCurrent && <Check size={12} className="nomi-model-check" />}
                         </span>
                       </button>

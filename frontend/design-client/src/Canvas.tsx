@@ -3563,18 +3563,20 @@ export function Canvas({ editor, peers = [], zoomControlsTarget, compactChrome =
         network = structuredClone(n.network)!
       const pointer =
         d.kind === 'vertex' && vectorPointSnaps(editor.state.snapPixels, e.ctrlKey, editor.state.view.zoom) ? kernelSnapPoint(p) : p
-      const local = apply(inverse(worldMatrix(editor.state.doc, n.id)), pointer),
-        start = apply(inverse(worldMatrix(editor.state.doc, n.id)), d.start),
-        delta = { x: local.x - start.x, y: local.y - start.y }
-      if (d.kind === 'vertex' && delta.x === 0 && delta.y === 0) return
+      const matrix = worldMatrix(editor.state.doc, n.id, editor.parentMap())
+      const localFromWorld = inverse(matrix)
+      const local = apply(localFromWorld, pointer)
       if (d.kind === 'vertex') {
+        const start = apply(localFromWorld, d.start)
+        const delta = { x: local.x - start.x, y: local.y - start.y }
+        if (delta.x === 0 && delta.y === 0) return
         Object.assign(network,translateVertices(network,d.vertices||[d.vertex!],delta))
       } else {
         const sourceEdge = n.network!.edges.find(edge => edge.id === d.edge)
         const anchorId = d.control === 'c1' ? sourceEdge?.from : sourceEdge?.to
         const anchor = n.network!.vertices.find(vertex => vertex.id === anchorId)
         let handle = local
-        if (e.shiftKey && anchor) handle = apply(inverse(worldMatrix(editor.state.doc, n.id)), constrainToAngles(apply(worldMatrix(editor.state.doc, n.id), anchor), p))
+        if (e.shiftKey && anchor) handle = apply(localFromWorld, constrainToAngles(apply(matrix, anchor), p))
         const edited = dragBezierHandle(n.network!, d.edge!, d.control!, handle, e.altKey)
         const previous = n.network!.edges.find(edge => edge.id === d.edge)?.[d.control!]
         const current = edited.edges.find(edge => edge.id === d.edge)?.[d.control!]

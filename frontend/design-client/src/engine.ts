@@ -36,7 +36,7 @@ import { canDeletePage, userPages } from './fig-document'
 import { inferred_hierarchy_json, inferred_layout_json } from './generated/design-kernel/design_kernel'
 import { prepareSelectionScale } from './selection-scale'
 import { canvasDropFrame, canvasMoveKeepsContainer, containingFrame, createCanvasDropIndex, type CanvasDropIndex } from './canvas-drop'
-import { duplicateGraph, type GraphCopy } from './duplicate-graph'
+import { duplicateGraph, numberFigmaSiblingCopies, type GraphCopy } from './duplicate-graph'
 import { appendDocument } from './append-document'
 import { commitPendingEdits } from './pending-edits'
 import { cloneValue, produceDraft } from './draft'
@@ -2748,6 +2748,7 @@ export class Editor {
             const n=d.nodes[id];n.transform[4]+=dx;n.transform[5]+=dy
             if(replace){n.constraints=cloneValue(box.constraints);n.sizing=cloneValue(box.sizing)}
           }
+          if (!replace && interfacePreference.getSnapshot().uiMode === 'figma') numberFigmaSiblingCopies(d, content.roots, roots)
         },roots)
         if(!roots.every(id=>allParents(this.state.doc).get(id)===destination))throw new Error(this.state.message)
         selection.push(...roots)
@@ -2816,6 +2817,7 @@ export class Editor {
           const local = placement ? cloneValue(placement.transform) : multiply(inverse(parentWorld), d.nodes[id].transform)
           d.nodes[id].transform = multiply(translate(step, step), local)
         }
+        if (interfacePreference.getSnapshot().uiMode === 'figma') numberFigmaSiblingCopies(d, content.roots, created)
       }, created)
       const committed = this.commit()
       if (!committed) throw new Error(this.state.message || '未能粘贴图层')
@@ -2841,6 +2843,23 @@ export class Editor {
     if (!n || n.locked || n.instance || n.instanceOrigin || !container(n)) return undefined
     return ids[0]
   }
+  private figmaPasteFrame(point: Point): string | undefined {
+    const { doc, page } = this.state
+    const frame = canvasDropFrame(doc, page, [], point)
+    if (!frame) return undefined
+    const parents = this.parentMap()
+    const path = interactivePath(doc, page, frame, false, parents)
+    const hit = this.hit(point, true)
+    const paintedPath = hit && !path.includes(hit) ? interactivePath(doc, page, hit, false, parents) : null
+    // The frame tool's geometric target includes transparent frames. A painted
+    // layer in front can still cover that target. Paste above auto layout so the
+    // pointer position survives the next layout pass.
+    return path.reverse().find(id => {
+      const n = doc.nodes[id]
+      return (n.kind === 'frame' || n.kind === 'section') && (!n.layout || n.layout.mode === 'none') &&
+        (!paintedPath || paintedPath.includes(id))
+    })
+  }
   paste(inPlace = false, position?: Point, nestInSelection = true) {
     const action = beginEditorAction(this, CanvasAction.paste, ActionSource.unknown, 226)
     try {
@@ -2852,7 +2871,9 @@ export class Editor {
       this.notify('粘贴位置无效'); return
     }
     const content = this.clipboard
-    const placeIn = inPlace && !position && nestInSelection ? this.openContainerSelection() : undefined
+    const placeIn = position && nestInSelection && interfacePreference.getSnapshot().uiMode === 'figma'
+      ? this.figmaPasteFrame(position)
+      : inPlace && !position && nestInSelection ? this.openContainerSelection() : undefined
     // Mac Paste Over Selection / paste-in-place keeps a multi-parent copy
     // under each source frame. A single selected container still receives it.
     if (inPlace && !position && nestInSelection && !placeIn && this.pasteUnderSourceParents(content, this.state.doc, 0, false)) return
@@ -2928,12 +2949,14 @@ export class Editor {
         const page = d.pages.find((p) => p.id === this.state.page)!
         const existing = new Set(page.children)
         page.children.push(...roots)
-        applyClipboardSemantics(d, content.document, content.roots, dependencies.nodeIds, dependencies.designSystem, semantics, this.state.page, delta, { internal })
+        const basis = placeIn && d.nodes[placeIn] ? inverse(worldMatrix(d, placeIn)) : undefined
+        const wrapAnimatedRoots = !!basis && basis.some((value, i) => value !== identity()[i])
+        applyClipboardSemantics(d, content.document, content.roots, dependencies.nodeIds, dependencies.designSystem,
+          semantics, this.state.page, delta, { internal, wrapAnimatedRoots })
         const placed = page.children.filter(id => !existing.has(id))
-        if (placeIn && d.nodes[placeIn] && placed.length && !placed.includes(placeIn)) {
+        if (placeIn && basis && placed.length && !placed.includes(placeIn)) {
           page.children = page.children.filter(id => !placed.includes(id))
           d.nodes[placeIn].children.push(...placed)
-          const basis = inverse(worldMatrix(d, placeIn))
           for (const id of placed) d.nodes[id].transform = multiply(basis, d.nodes[id].transform)
         } else if (nestInSelection && placed.length) {
           const first = d.nodes[placed[0]]
@@ -2941,6 +2964,7 @@ export class Editor {
             breakOpenPageMaskChain(d, page.children, first)
           }
         }
+        if (nestInSelection && interfacePreference.getSnapshot().uiMode === 'figma') numberFigmaSiblingCopies(d, content.roots, roots)
       },
       content.selection?.map(id => ids.get(id)!) || roots,
     )
@@ -3229,7 +3253,10 @@ export class Editor {
     })
     if (!blocked && relocating.length) this.reparentMany(relocating,target)
     const restore = new Map([...(transaction.placementSizing || []), ...(transaction.flow?.sizing || []), ...(transaction.copy?.flowSizing || [])])
-    if (restore.size || (absolute && placed.length)) this.change('完成图层放置', draft=> {
+    const copy = transaction.copy && interfacePreference.getSnapshot().uiMode === 'figma' &&
+      transaction.copy.roots.some(id => doc.nodes[id]) ? transaction.copy : undefined
+    if (copy || restore.size || (absolute && placed.length)) this.change('完成图层放置', draft=> {
+      if (copy) numberFigmaSiblingCopies(draft, copy.originals, copy.roots)
       for (const [id,sizing] of restore) if (draft.nodes[id]) {
         if (sizing) draft.nodes[id].sizing=cloneValue(sizing);else delete draft.nodes[id].sizing
       }

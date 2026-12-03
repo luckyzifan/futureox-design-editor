@@ -8,6 +8,23 @@ import { pixelContentProof, pixelSourceContract } from './gpu/page-background'
 import { PreparationChannel } from './preparation-channel'
 import { RenderKernel } from './render-kernel'
 
+test('high-zoom native scene readers negotiate child tables without sharing their packet with a raw reader', async () => {
+  const ports = new MessageChannel(), assets = new VectorEngine(), channel = new PreparationChannel(ports.port1)
+  const kernel = new RenderKernel(assets, 'canvas', channel), flags: boolean[] = []
+  ports.port2.onmessage = ({ data: { id, args } }) => {
+    flags.push(JSON.parse(args[0]).frameResources.childLists === true)
+    ports.port2.postMessage({ id, value: emptyFrame() })
+  }
+  try {
+    const high = JSON.stringify({ gpuAnalyticRegions: true })
+    await Promise.all([kernel.prepare_gpu_scene(high), kernel.compile_gpu_packet(high), kernel.prepare_gpu_scene(high)])
+    expect(flags.sort()).toEqual([false, true])
+    flags.length = 0
+    await Promise.all([kernel.prepare_gpu_scene('{}'), kernel.compile_gpu_packet('{}')])
+    expect(flags).toEqual([false])
+  } finally { channel.close(); ports.port2.close(); assets.free() }
+})
+
 test('native source loads carry an opaque token and adopt the actual native identity',async()=>{
  const ports=new MessageChannel(),assets=new VectorEngine(),channel=new PreparationChannel(ports.port1),kernel=new RenderKernel(assets,'canvas',channel)
  const identity={documentId:'native-source',pageId:'source-page',stageId:'source-stage',nodes:124447},seen:unknown[]=[]

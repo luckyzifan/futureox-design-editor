@@ -234,7 +234,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
             </div>
           </section>
           <section role="tabpanel" id={`${id}-panel-agent`} aria-labelledby={`${id}-tab-agent`} hidden={section !== 'agent'}>
-            {section === 'agent' && <AgentSettings />}
+            {section === 'agent' && <AgentSettings editor={editor} />}
           </section>
           <section role="tabpanel" id={`${id}-panel-diagnostics`} aria-labelledby={`${id}-tab-diagnostics`} hidden={section !== 'diagnostics'}>
             {section === 'diagnostics' && <LocalDiagnosticsPanel />}

@@ -258,6 +258,28 @@ test('expandU16Curves and restoreLaneRanges match scalar DataView reference acro
   )
 })
 
+test('short LZ4 matches preserve each byte at every overlap and word alignment', () => {
+  const tail = [0, 127, 128, 254, 255]
+  for (let alignment = 0; alignment < 4; alignment++) {
+    const seed = Array.from({ length: 36 + alignment }, (_, i) => (i * 73 + 11) & 255)
+    for (let offset = 1; offset <= seed.length; offset++) {
+      for (let length = 4; length <= 33; length++) {
+        const expected = [...seed]
+        for (let i = 0; i < length; i++) expected.push(expected[expected.length - offset])
+        expected.push(...tail)
+        const block = [0xf0 | Math.min(15, length - 4), seed.length - 15, ...seed, offset, 0,
+          ...(length >= 19 ? [length - 19] : []), tail.length << 4, ...tail]
+        const backing = new Uint8Array(alignment + 12 + block.length)
+        const wire = backing.subarray(alignment)
+        wire.set([0x46, 0x47, 0x53, 0x5a, 1])
+        new DataView(wire.buffer, wire.byteOffset).setUint32(8, expected.length, true)
+        wire.set(block, 12)
+        expect(equalBytes(inflateScenePacket(wire), Uint8Array.from(expected))).toBe(true)
+      }
+    }
+  }
+})
+
 test('shared fatal UTF-8 decoder rejects malformed sequences and recovers cleanly on subsequent decodes', () => {
   const invalidPayloads = [
     new Uint8Array([0xff]),

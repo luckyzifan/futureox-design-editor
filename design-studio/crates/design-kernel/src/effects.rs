@@ -1,3 +1,4 @@
+use crate::fidelity::RasterProfile;
 use crate::{
     blend::{Pixel, Surface},
     math::Rect,
@@ -416,13 +417,14 @@ pub fn portable_tent_blur_edge(
 pub(crate) fn figma_dithered_tent_blur(
     surface: Surface,
     radius: f64,
+    profile: RasterProfile,
 ) -> Result<Surface, String> {
     let radius = f64::from(radius as f32);
     // Preserve the intermediate coverage of wide separable filters. Rounding
     // the horizontal pass to a byte biases the vertical edge and tail samples.
     let wide = radius > 4.;
     tent_blur_impl_core(surface, radius, false, !wide && radius.fract() != 0. && radius > 0.,
-        wide, true, [None; 2])
+        wide, Some(profile), [None; 2])
 }
 
 /// The first tap across a flush frame edge may sample backing coverage.
@@ -471,7 +473,7 @@ fn tent_blur_impl(
         clamp_edges,
         portable,
         linear,
-        false,
+        None,
         trailing_samples,
     )
 }
@@ -481,7 +483,7 @@ fn tent_blur_impl_core(
     clamp_edges: bool,
     portable: bool,
     linear: bool,
-    dither_pass2: bool,
+    dither_pass2: Option<RasterProfile>,
     trailing_samples: [Option<&[Pixel]>; 2],
 ) -> Result<Surface, String> {
     if radius <= 0. {
@@ -530,6 +532,7 @@ fn tent_blur_impl_core(
         current.quantize_rgba8();
     }
     for horizontal in [true, false] {
+        let output_profile = if horizontal { None } else { dither_pass2 };
         let rect = current.rect;
         let (lines, len) = if horizontal {
             (rect.h as i32, rect.w as i32)
@@ -650,8 +653,8 @@ fn tent_blur_impl_core(
                 };
                 if linear {
                     let filtered = Pixel(value.map(|v| v as f32));
-                    current.pixels[index] = if dither_pass2 && !horizontal {
-                        figma_dithered_pixel(filtered, rect.x + line, rect.y + at)?
+                    current.pixels[index] = if let Some(profile) = output_profile {
+                        figma_dithered_pixel(filtered, rect.x + line, rect.y + at, profile)?
                     } else {
                         filtered
                     };
@@ -700,11 +703,11 @@ fn tent_blur_impl_core(
                             exact[c] += (a[c] as u32 + b[c] as u32) * weight;
                         }
                     }
-                    if dither_pass2 && !horizontal {
+                    if let Some(profile) = output_profile {
                         let scale = 255. * f64::from(TENT_WEIGHT_SCALE);
                         let unit = exact.map(|n| (f64::from(n) / scale) as f32);
                         current.pixels[index] =
-                            figma_dithered_pixel(Pixel(unit), rect.x + line, rect.y + at)?;
+                            figma_dithered_pixel(Pixel(unit), rect.x + line, rect.y + at, profile)?;
                     } else {
                         // sum(weights) == 2^24; max total == 255*2^24 < u32::MAX.
                         current.pixels[index] = Pixel(exact.map(|n| {
@@ -713,10 +716,10 @@ fn tent_blur_impl_core(
                             (q + u32::from(r > 0x800000 || (r == 0x800000 && q % 2 == 1))) as f32 / 255.
                         }));
                     }
-                } else if dither_pass2 && !horizontal {
+                } else if let Some(profile) = output_profile {
                     let unit = bytes.map(|b| (b / 255.) as f32);
                     current.pixels[index] =
-                        figma_dithered_pixel(Pixel(unit), rect.x + line, rect.y + at)?;
+                        figma_dithered_pixel(Pixel(unit), rect.x + line, rect.y + at, profile)?;
                 } else {
                     current.pixels[index] = Pixel(bytes.map(|b| b.round_ties_even() as f32 / 255.));
                 }
@@ -726,13 +729,21 @@ fn tent_blur_impl_core(
     Ok(current)
 }
 
-pub(crate) fn figma_dithered_pixel(pixel: Pixel, px: i32, py: i32) -> Result<Pixel, String> {
+pub(crate) fn figma_dithered_pixel(
+    pixel: Pixel, px: i32, py: i32, profile: RasterProfile,
+) -> Result<Pixel, String> {
     let alpha = pixel.0[3];
     if !(alpha > 0.) {
         return Ok(Pixel::default());
     }
     let phase = [px.rem_euclid(512) as u32, py.rem_euclid(512) as u32];
-    let noise = crate::figma_gradient::dither_offset(phase).map_err(|error| error.to_string())?;
+    // The exporters use the same 2× lattice and folding rule, but different
+    // sine arithmetic. Coverage, filter weights and UNORM rounding are shared.
+    let noise = if profile == RasterProfile::FigmaMcp {
+        crate::figma_gradient::software_dither_offset(phase)
+    } else {
+        crate::figma_gradient::dither_offset(phase).map_err(|error| error.to_string())?
+    };
     let mut rgba = pixel.0.map(|value| (value.clamp(0., 1.) + noise).abs().min(1.));
     if alpha >= 1. {
         rgba[3] = 1.;
@@ -752,6 +763,7 @@ pub(crate) fn apply_figma_uniform_opaque_dither(
     source: &Surface,
     target: &mut Surface,
     radius: f64,
+    profile: RasterProfile,
 ) -> Result<(), String> {
     let rect = source.rect;
     debug_assert_eq!(rect, target.rect);
@@ -798,7 +810,7 @@ pub(crate) fn apply_figma_uniform_opaque_dither(
                     let base = Pixel(p);
                     for (px, py) in [(px0, py0), (px0 + 1, py0), (px0, py0 + 1), (px0 + 1, py0 + 1)] {
                         let index = rect.index(px, py).expect("complete export pair");
-                        target.pixels[index] = figma_dithered_pixel(base, px, py)?;
+                        target.pixels[index] = figma_dithered_pixel(base, px, py, profile)?;
                     }
                 }
             }
@@ -831,7 +843,9 @@ pub(crate) fn figma_export_tent_radius(device_radius: f64) -> f64 {
 /// export resolve. Lift those ties only when the resolved byte then equals
 /// the half-up mean of the unrounded tent. Keep separate samples for clips
 /// and later paint, which can cover any subset of the 2×2 group.
-pub(crate) fn figma_portable_layer_blur(source: Surface) -> Result<Surface, String> {
+pub(crate) fn figma_portable_layer_blur(
+    source: Surface, profile: RasterProfile,
+) -> Result<Surface, String> {
     let mut quantized = portable_tent_blur_edge(&source, 1., false)?;
     let rect = source.rect;
     let pair_start = |edge: i32| edge + edge.rem_euclid(2);
@@ -854,7 +868,7 @@ pub(crate) fn figma_portable_layer_blur(source: Surface) -> Result<Surface, Stri
                     let base = taps[0][0];
                     for (px, py) in [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)] {
                         let index = rect.index(px, py).expect("complete export pair");
-                        quantized.pixels[index] = figma_dithered_pixel(base, px, py)?;
+                        quantized.pixels[index] = figma_dithered_pixel(base, px, py, profile)?;
                     }
                 }
                 continue;
@@ -3326,7 +3340,7 @@ mod figma_layer_half_up_tests {
                 source.pixels[source.rect.index(x, y).unwrap()] = Pixel::rgba(1., 1., 1., 1.);
             }
         }
-        let out = figma_portable_layer_blur(source).unwrap();
+        let out = figma_portable_layer_blur(source, RasterProfile::Figma).unwrap();
         let byte = |x: i32, y: i32, channel: usize| -> u8 {
             (out.at(x, y).0[channel] * 255.).round() as u8
         };
