@@ -13,6 +13,7 @@ pub mod geometry;
 mod model;
 mod raw_json;
 mod resize;
+pub(crate) mod rulers;
 mod session;
 pub mod preview;
 

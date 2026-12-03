@@ -5,12 +5,13 @@ import { sourceErrorSummary } from './source-error-text'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 
 /** Locate a local .sketch library before open. Failure stays an error and does not adopt a document. */
-export function SketchLibraryLocate({ block, error, busy, onClose, onAttach }: {
+export function SketchLibraryLocate({ block, error, busy, onClose, onAttach, onOpenSource }: {
   block: SketchOpenBlock
   error: string
   busy: boolean
   onClose: () => void
   onAttach: (libraries: File[]) => Promise<void>
+  onOpenSource?: () => void
 }) {
   const { tr } = useProfessionalDialogText()
   const [files, setFiles] = useState<File[]>([])
@@ -19,8 +20,10 @@ export function SketchLibraryLocate({ block, error, busy, onClose, onAttach }: {
     : block.kind === 'symbol' ? '缺少外部符号'
     : block.kind === 'corrupt' ? '损坏的覆盖引用'
     : '无法映射的字段'
-  const guidance = block.kind === 'corrupt'
-    ? '这是损坏的图层引用。更换无关库不能生成这个图层，源文件保持未打开。'
+  const canOpenSource = block.kind === 'corrupt' && !!onOpenSource
+  const guidance = canOpenSource
+    ? '源文件工作副本保留原始覆盖，可按画板编辑其他内容。'
+    : block.kind === 'corrupt' ? '这是损坏的图层引用。更换无关库不能生成这个图层，源文件保持未打开。'
     : block.kind === 'unmapped'
       ? '这个覆盖没有可编辑映射。不会跳过该字段，也不会关闭无损保护。源文件保持未打开。'
       : block.canAttach
@@ -39,6 +42,9 @@ export function SketchLibraryLocate({ block, error, busy, onClose, onAttach }: {
       {localError && <p role="alert">{localError}</p>}
       {block.canAttach && <div className="sketch-library-actions">
         <button type="button" className="dialog-btn primary" disabled={busy || files.length === 0} onClick={() => void onAttach(files).catch(failure => setLocalError(failure instanceof Error ? failure.message : String(failure)))}>{tr('按 ID 核对并重新打开')}</button>
+      </div>}
+      {canOpenSource && <div className="sketch-library-actions">
+        <button type="button" className="dialog-btn primary" disabled={busy} onClick={onOpenSource}>{tr('打开源文件工作副本')}</button>
       </div>}
       <details className="dialog-details" style={{ marginTop: 8 }}><summary>{tr('技术详情')}</summary><div className="dialog-details-body"><pre style={{ margin: 0 }}>{error}</pre></div></details>
     </section>

@@ -317,3 +317,17 @@ test('repeated Sketch layer-list clicks publish no reveal and leave the camera p
   expect(editor.state.view.zoom).toBe(before.zoom)
   expect(editor.canUndo).toBe(false)
 })
+
+
+test('the Sketch layer list tracks active and inactive window selection separately from the editor selection', async () => {
+  const focus = vi.spyOn(document, 'hasFocus')
+  const selected = [...editor.state.selection]
+  try {
+    for (const active of [true, false, true]) {
+      focus.mockReturnValue(active)
+      await act(async () => { window.dispatchEvent(new Event(active ? 'focus' : 'blur')) })
+      expect(document.querySelector('.layers-panel')!.hasAttribute('data-window-inactive')).toBe(!active)
+      expect(editor.state.selection).toEqual(selected)
+    }
+  } finally { focus.mockRestore() }
+})

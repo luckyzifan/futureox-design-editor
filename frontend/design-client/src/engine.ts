@@ -1699,7 +1699,8 @@ export class Editor {
     this.set({ hover: id, hoverSource: id ? source : null })
   }
   private navigateSelection(action: 'children' | 'parent' | 'next' | 'previous') {
-    const ids = navigateSelection(this.state.doc, this.state.page, this.state.selection, action, this.parentMap())
+    const ids = navigateSelection(this.state.doc, this.state.page, this.state.selection, action, this.parentMap(),
+      interfacePreference.getSnapshot().uiMode === 'sketch')
     if (!ids) return false
     this.select(ids)
     return ids.length === this.state.selection.length && ids.every((id, i) => id === this.state.selection[i])

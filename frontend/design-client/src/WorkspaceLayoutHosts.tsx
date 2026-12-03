@@ -69,11 +69,14 @@ export function FigmaPropertiesWorkspace({ panelRef, label, resize, children, ag
   </div>
 }
 
-export function SketchPropertiesWorkspace({ panelRef, label, resize, children, agent, tab, onTab, titles }: RightPanel & InspectorTabs) {
+export function SketchPropertiesWorkspace({ panelRef, label, resize, children, agent, tab, onTab, titles, documentView }:
+  RightPanel & InspectorTabs & { documentView: boolean }) {
   return <div ref={panelRef} className="properties-workspace" data-workspace-host="sketch-inspector">
     {resize}
-    <div className="properties-tabs"><PropertyTabs label={label} tab={tab} onTab={onTab} titles={titles} /></div>
-    <PropertyTabContent tab={tab}>{children}</PropertyTabContent>
+    {documentView ? <div className="properties-content">{children}</div> : <>
+      <div className="properties-tabs"><PropertyTabs label={label} tab={tab} onTab={onTab} titles={titles} /></div>
+      <PropertyTabContent tab={tab}>{children}</PropertyTabContent>
+    </>}
     {agent}
   </div>
 }

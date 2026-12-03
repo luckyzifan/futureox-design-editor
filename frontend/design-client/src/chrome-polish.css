@@ -329,6 +329,15 @@ html[data-reduced-motion="true"] .prototype-hotspot { transition: none; }
   background: var(--workspace-selected);
   box-shadow: inset 2px 0 0 var(--workspace-accent);
 }
+.editor-shell[data-ui-mode="sketch"] .layers-panel .layer-row.selected {
+  background: #ff5b00;
+  color: white;
+  box-shadow: none;
+}
+.editor-shell[data-ui-mode="sketch"] .layers-panel[data-window-inactive] .layer-row.selected {
+  background: #d2d3d5;
+  color: var(--workspace-text);
+}
 .editor-shell .layers-panel .layer-row[data-search-context=true] {
   color: var(--workspace-muted);
 }

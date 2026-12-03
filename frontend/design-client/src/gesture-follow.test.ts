@@ -1,7 +1,8 @@
-import { expect, test } from 'vitest'
+// @vitest-environment jsdom
+import { expect, test, vi } from 'vitest'
 import { blank, node } from './model'
 import { apply, around, rotate, translate } from './geometry'
-import { elementMatrix, followCamera, isolatedGestureCrop, gestureHoleColor, screenWarp, visibleFollowBox } from './gesture-follow'
+import { elementMatrix, followCamera, mountGestureFollow, isolatedGestureCrop, gestureHoleColor, screenWarp, visibleFollowBox } from './gesture-follow'
 
 test('a world translation becomes the same screen translation at the crop origin', () => {
   const view = { x: 10, y: 20, zoom: 2 }
@@ -58,4 +59,37 @@ test('an isolated screen crop excludes a stationary neighbor at both ends of a d
   expect(isolatedGestureCrop(box,[neighbor],view,[1,0,0,1,180,0],460,275)).toEqual(box)
   expect(isolatedGestureCrop(box,[neighbor],view,[1,0,0,1,50,0],460,275)).toBeUndefined()
   expect(isolatedGestureCrop(box,[{...neighbor,x:131}],view,[1,0,0,1,180,0],460,275)).toBeUndefined()
+})
+
+
+test('the lifted canvas and commit hold retain the selected outline color', () => {
+  const host = document.createElement('div')
+  host.innerHTML = '<div class="kernel-presentation" data-presentation-ready="true"><canvas></canvas></div>'
+  document.body.append(host)
+  const context = { scale() {}, drawImage() {}, clearRect() {}, setTransform() {}, fillRect() {} }
+  const getContext = ((kind: string) => kind === '2d' ? context : null) as unknown as HTMLCanvasElement['getContext']
+  const canvas = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(getContext)
+  const bounds = vi.spyOn(host, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 200, 200))
+  try {
+    for (const color of ['#ff5b00', '#4597f7']) {
+      const layer = mountGestureFollow(host, {
+        box: { x: 20, y: 20, width: 40, height: 40 }, view: { x: 0, y: 0, zoom: 1 },
+        corners: [{x:20,y:20},{x:60,y:20},{x:60,y:60},{x:20,y:60}],
+        ids: ['shape'], hole: '#ffffff', drawSelection: true, selectionColor: color,
+      })
+      expect(layer).not.toBeNull()
+      try {
+        layer!.place(translate(8, 9), { x: 38, y: 39 })
+        const outline = host.querySelector('[data-testid="gesture-follow"] polygon')!
+        expect(outline.getAttribute('points')).toContain('28,29')
+        expect(outline.getAttribute('stroke')).toBe(color)
+        layer!.holdForCommit()
+        expect(outline.getAttribute('stroke')).toBe(color)
+      } finally { layer?.destroy() }
+    }
+  } finally {
+    canvas.mockRestore()
+    bounds.mockRestore()
+    host.remove()
+  }
 })

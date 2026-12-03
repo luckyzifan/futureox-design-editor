@@ -61,9 +61,11 @@ test('Sketch selection preserves only emitted text font metadata and keeps expli
   expect(source.nodes[remappedText]).toBeUndefined()
   expect(withDependency.designSystem?.fontSources?.[label.id]).toEqual(typed)
   expect(withDependency.designSystem?.fontSources?.[masked.id]).toEqual({})
-  expect(withDependency.designSystem?.fontSources?.[remappedText]).toBeUndefined()
+  expect(withDependency.designSystem?.fontSources?.[remappedText]).toEqual(typed)
   expect(withDependency.designSystem?.sketchContainers?.nodeMetadata).toMatchObject({
     [label.id]: { bindings: { sketchSourceFonts: rawFonts, sketchSourceStyleFontDescriptor: rawStyle } },
   })
-  expect(withDependency.designSystem?.sketchContainers?.nodeMetadata).not.toHaveProperty(remappedText)
+  expect(withDependency.designSystem?.sketchContainers?.nodeMetadata).toMatchObject({
+    [remappedText]: { bindings: { sketchSourceFonts: rawFonts, sketchSourceStyleFontDescriptor: rawStyle } },
+  })
 })

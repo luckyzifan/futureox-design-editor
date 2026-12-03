@@ -225,6 +225,74 @@ test('Sketch 2025.1.3 macOS menu bar exposes full groups, keeps Figma Object int
     )
     assert.equal(top('Object'), undefined)
 
+    // Installed Sketch 2025.1.3 exposes selection alignment and frame alignment as separate leaves.
+    const arrange = top('Arrange').submenu
+    assert.equal(arrange.find(item => item.label === 'Move Up').accelerator, 'CmdOrCtrl+Alt+Shift+Up')
+    state.sent = []
+    arrange.find(item => item.label === 'Move Up').click()
+    arrange.find(item => item.label === 'Move to Top').click()
+    assert.deepEqual(state.sent.map(([, id]) => id), ['sketch-move-up', 'sketch-move-to-top'])
+    const align = arrange.find(item => item.label === 'Align')
+    assert.ok(align?.submenu, 'Arrange > Align')
+    const inFrame = align.submenu.find(item => item.label === 'Align in Frame')
+    assert.ok(inFrame?.submenu, 'Arrange > Align > Align in Frame')
+    for (const [index, axis] of ['left', 'horizontal-center', 'right', 'top', 'vertical-center', 'bottom'].entries()) {
+      state.sent = []
+      inFrame.submenu[index].click()
+      assert.deepEqual(state.sent, [['design-desktop:command', `align-${axis}-in-frame`]])
+    }
+    assert.deepEqual(arrange.find(item => item.label === 'Distribute').submenu.map(item => item.label),
+      ['Horizontally', 'Vertically'])
+    for (const [label, command, accelerator] of [
+      ['Tidy', 'tidy-up'], ['Group as Graphic', 'graphic-selection'],
+      ['Hide/Show Layers', 'toggle-visibility', 'CmdOrCtrl+Shift+H'],
+      ['Lock/Unlock Layers', 'toggle-lock', 'CmdOrCtrl+Shift+L'],
+    ]) {
+      const item = arrange.find(entry => entry.label === label)
+      assert.ok(item, label)
+      assert.equal(item.accelerator, accelerator)
+      state.sent = []
+      item.click()
+      assert.deepEqual(state.sent, [['design-desktop:command', command]])
+    }
+
+    const stack = arrange.find(item => item.label === 'Stack').submenu
+    for (const [section, choices] of [
+      ['Direction', [['Horizontal', 'horizontal'], ['Vertical', 'vertical']]],
+      ['Align Main-Axis', [['Start', 'main-start'], ['Center', 'main-center'], ['End', 'main-end'],
+        ['Space Between', 'main-between'], ['Space Evenly', 'main-evenly'], ['Space Around', 'main-around']]],
+      ['Align Cross-Axis', [['Start', 'cross-start'], ['Center', 'cross-center'], ['End', 'cross-end']]],
+    ]) {
+      const items = stack.find(item => item.label === section).submenu
+      assert.deepEqual(items.map(item => item.label), choices.map(([label]) => label))
+      state.sent = []
+      items.forEach(item => item.click())
+      assert.deepEqual(state.sent.map(([, command]) => command), choices.map(([, suffix]) => `sketch-stack-${suffix}`))
+    }
+    assert.equal(arrange.find(item => item.label === 'Ignore Stack').accelerator, 'CmdOrCtrl+Shift+I')
+
+    const smart = arrange.find(item => item.label === 'Smart Layout (Legacy)').submenu.filter(item => item.click)
+    state.sent = []
+    smart.forEach(item => item.click())
+    const containerMenu = arrange.find(item => item.label === 'Container').submenu
+    assert.deepEqual(containerMenu.filter(item => item.click).map(item => item.label), ['Frame', 'Graphic', 'Group', 'Set as Template'])
+    containerMenu.filter(item => item.click).forEach(item => item.click())
+    assert.deepEqual(state.sent.map(([, id]) => id), ['sketch-smart-none', 'sketch-smart-ttb', 'sketch-smart-v-center', 'sketch-smart-btt',
+      'sketch-smart-ltr', 'sketch-smart-h-center', 'sketch-smart-rtl', 'sketch-choose-smart-layout',
+      'sketch-container-frame', 'sketch-container-graphic', 'sketch-container-group', 'sketch-toggle-template'])
+
+    const mask = top('Layer').submenu.find(item => item.label === 'Mask')
+    assert.ok(mask?.submenu, 'Layer > Mask')
+    const maskMode = mask.submenu.find(item => item.label === 'Mask Mode').submenu
+    const useMask = mask.submenu.find(item => item.label === 'Use as Mask')
+    assert.equal(useMask.accelerator, 'Control+Command+M')
+    state.sent = []
+    useMask.click()
+    mask.submenu.find(item => item.label === 'Ignore Underlying Mask').click()
+    maskMode.find(item => item.label === 'Outline Mask').click()
+    maskMode.find(item => item.label === 'Alpha Mask').click()
+    assert.deepEqual(state.sent.map(([, id]) => id), ['mask-selection', 'ignore-underlying-mask', 'sketch-mask-outline', 'sketch-mask-alpha'])
+
     // Edit > Select Matching carries ⇧⌘M in Sketch mode.
     assert.equal(top('Edit').submenu.find(item => item.label === 'Select Matching').accelerator, 'CmdOrCtrl+Shift+M')
     assert.equal(top('Edit').submenu.find(item => item.label === 'Select Inverse').accelerator, undefined)
@@ -241,9 +309,9 @@ test('Sketch 2025.1.3 macOS menu bar exposes full groups, keeps Figma Object int
     combine.find(item => item.label === 'Flatten').click()
     top('Layer').submenu.find(item => item.label === 'Flatten Selection to Bitmap').click()
     top('Text').submenu.find(item => item.label === 'Convert to Outlines').click()
-    top('Arrange').submenu.find(item => item.label === 'Reverse Order').click()
-    top('Arrange').submenu.find(item => item.label === 'Add Stack Layout').click()
-    top('Arrange').submenu.find(item => item.label === 'Remove Stack Layout').click()
+    top('Layer').submenu.find(item => item.label === 'Path').submenu.find(item => item.label === 'Reverse Order').click()
+    arrange.find(item => item.label === 'Stack').submenu.find(item => item.label === 'Add Stack Layout').click()
+    arrange.find(item => item.label === 'Stack').submenu.find(item => item.label === 'Remove Stack Layout').click()
     top('Arrange').submenu.find(item => item.label === 'Make Grid…').click()
     top('View').submenu.find(item => item.label === 'Fit Canvas').click()
     top('View').submenu.find(item => item.label === 'Zoom to Selection').click()
@@ -285,7 +353,7 @@ test('Sketch 2025.1.3 macOS menu bar exposes full groups, keeps Figma Object int
     assert.ok(top('图层').submenu.find(item => item.label === '结合').submenu.some(item => item.label === '合并'))
     assert.ok(top('图层').submenu.some(item => item.label === '拼合选中图像'))
     assert.ok(top('文本').submenu.some(item => item.label === '轮廓化'))
-    assert.ok(top('排列').submenu.some(item => item.label === '添加层叠布局'))
+    assert.ok(top('排列').submenu.find(item => item.label === '层叠').submenu.some(item => item.label === '添加层叠布局'))
     assert.ok(top('排列').submenu.some(item => item.label === '制作网格…'))
     assert.ok(top('视图').submenu.some(item => item.label === '切换像素网格'))
   } finally {

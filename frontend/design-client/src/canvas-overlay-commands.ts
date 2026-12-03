@@ -20,6 +20,7 @@ export type CanvasOverlayContext = {
 export type CanvasOverlayInputs = {
   document: DesignDocument; pageId: string; epoch: number
   tool: string; pixelGrid: boolean; canTransform: boolean
+  activeGesture?: boolean
   selected: readonly SceneEntry[]; owners: string[]; frameTitles: readonly SceneEntry[]
   localSelection: Bounds | null; selectionCorners: Point[]; selectionBox: Bounds
   /** Multi-selection whose layers share one rotation. Size uses this box. */
@@ -55,13 +56,17 @@ export function canvasOverlayCommands(input: CanvasOverlayInputs): CanvasOverlay
       color:chrome.color, kind:chrome.kind, ...(chrome.chip ? {chip:chrome.chip} : {}), owners:[...entry.ancestors,entry.id]}] : []
   })
   const titleIdentity = labels.map(label => [label.owners, label.text, label.color, label.kind, label.chip])
-  const selectionIdentity = showSelection ? [owners, input.canTransform] : null
-  const selectionName = showSelection && selected.length === 1 ? document.nodes[selected[0].id]?.name ?? '' : ''
+  const uiMode = input.uiMode ?? 'figma'
+  const selectionIdentity = showSelection ? [owners, input.canTransform, uiMode] : null
+  const single = showSelection && selected.length === 1 ? document.nodes[selected[0].id] : undefined
+  const selectionName = single?.name ?? ''
   const targetIdentity = measurementTarget ? [measurementTarget.id, measurementTarget.bounds.x, measurementTarget.bounds.y,
     measurementTarget.bounds.width, measurementTarget.bounds.height] : null
   const sizeLocal = input.orientedFrame?.box ?? localSelection
   const sizeBasis = input.orientedFrame?.basis ?? selected[0]?.matrix
-  const sizeText = showSelection ? selectionSizeLabel(sizeLocal, selectionBox, sizeBasis) : ''
+  const restingSketchRectangle = uiMode === 'sketch' && !input.activeGesture && input.tool === 'select' &&
+    single?.kind === 'rectangle' && !single.instance && !single.instanceOrigin && !single.component && !single.mask
+  const sizeText = showSelection && !restingSketchRectangle ? selectionSizeLabel(sizeLocal, selectionBox, sizeBasis) : ''
   // Tenths of a degree. A frozen overlay identity kept the W×H chip on the
   // pre-rotation box while the glyphs turned. Prefix 4 also retires labels
   // from before the warm pill frame.
@@ -82,7 +87,7 @@ export function canvasOverlayCommands(input: CanvasOverlayInputs): CanvasOverlay
     targetIdentity, measurementZoom, ...(directIdentity ? [directIdentity] : []), crispMeasurements])
   // Mac Figma does not draw a layer name above an ordinary shape. Frame and
   // section titles are the names on the canvas. The chip under the box is the size.
-  if(showSelection) labels.push({anchor:{x:selectionBox.x+selectionBox.width/2,y:selectionBox.y+selectionBox.height},offset:{x:0,y:21},
+  if(sizeText) labels.push({anchor:{x:selectionBox.x+selectionBox.width/2,y:selectionBox.y+selectionBox.height},offset:{x:0,y:21},
     text:sizeText,size:10,color:SIZE_PILL_TEXT,centered:true,kind:'selection-size',frame:'accent',owners})
   for (const pill of diagram.pills) {
     labels.push({ anchor: pill.anchor, offset: pill.offset, text: pill.text,
@@ -92,7 +97,7 @@ export function canvasOverlayCommands(input: CanvasOverlayInputs): CanvasOverlay
     selectionIdentity:selectionIdentity ? JSON.stringify(selectionIdentity) : undefined,
     commands:{pixelGrid:input.pixelGrid,labels,measurements,...(crispMeasurements ? { crispMeasurements } : {}),
     transforms:Object.fromEntries(owners.map(id=>[id,document.nodes[id].transform])),
-    selection:showSelection?{corners:selectionCorners,handles:input.canTransform,owners}:undefined}}
+    selection:showSelection?{corners:selectionCorners,handles:input.canTransform,owners,uiMode}:undefined}}
 }
 
 /** A late ACK for the same document must not hide a newer UI state. */

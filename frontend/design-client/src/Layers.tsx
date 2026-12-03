@@ -112,6 +112,15 @@ const DrawLayerThumbnail = memo(function DrawLayerThumbnail({ layer, fallback }:
     </svg> : fallback}
   </span>
 })
+function subscribeWindowFocus(update: () => void) {
+  window.addEventListener('focus', update)
+  window.addEventListener('blur', update)
+  return () => {
+    window.removeEventListener('focus', update)
+    window.removeEventListener('blur', update)
+  }
+}
+
 export function Layers({ editor, section, onSection, showPages=true, documentTitle, documents, drawThumbnails = false, railNavigation = false, onOpenLibraries }: {
   editor: Editor; section?: WorkspaceSection; onSection?: (section: WorkspaceSection) => void
   showPages?: boolean; documentTitle?: ReactNode; documents?: ReactNode; drawThumbnails?: boolean
@@ -119,6 +128,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
 }) {
   const text = useInterfaceText()
   const { uiMode, locale } = useInterfacePreferences()
+  const windowFocused = useSyncExternalStore(subscribeWindowFocus, () => document.hasFocus(), () => true)
   const devMode = useFigmaDevMode() && uiMode === 'figma'
   const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
   rememberDocumentEditor(editor)
@@ -147,7 +157,7 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
   const searchField = useRef<HTMLInputElement>(null), searchToggle = useRef<HTMLButtonElement>(null)
   const pendingFindFocus = useRef(false)
   const expansion = useMemo(() => ({ rootFramesOpen: uiMode === 'sketch', overrides: disclosure[uiMode] }), [disclosure, uiMode])
-  const rowHeight = uiMode === 'sketch' ? 26 : 32
+  const rowHeight = uiMode === 'sketch' ? 27 : 32
   const setLayerExpanded = (id: string, expanded: boolean) => setDisclosure(old => ({
     ...old, [uiMode]: new Map(old[uiMode]).set(id, expanded),
   }))
@@ -446,28 +456,76 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
     if (!payload || payload.session !== editor.sessionGeneration || payload.page !== editor.state.page || payload.document !== editor.state.doc.id) return
     return layerDropPlan(editor.state.doc, editor.state.page, payload.ids, id, position, editor.parentMap(), figmaFlow)
   }
-  const layerSearch = <label className="layer-search">
-    <Search size={13} />
-    <input ref={searchField} aria-label={text.searchLayers} placeholder={text.searchLayersPlaceholder} value={search}
-      onChange={event => {
-        setSearch(event.target.value); setScroll(0)
-        if (list.current) list.current.scrollTop = 0
-      }}
-      onKeyDown={event => {
-        if (event.key !== 'Escape') return
-        event.stopPropagation()
-        setSearch('')
-      }} />
-  </label>
+  function collapseAllLayers() {
+    const parents = editor.parentMap(s.doc), next = new Map<string, boolean>()
+    for (const id of s.doc.pages.find(page => page.id === s.page)?.children || []) next.set(id, false)
+    for (const id of s.selection) for (let parent = parents.get(id); parent && s.doc.nodes[parent]; parent = parents.get(parent)) next.set(parent, true)
+    setDisclosure(old => ({ ...old, [uiMode]: next }))
+  }
   const relatedLabel = locale === 'en' ? 'Show only selected and related layers' : '仅显示所选内容及相关图层'
+  const filterLabel = locale === 'en' ? 'Filter layers' : '筛选图层'
+  const clearLabel = locale === 'en' ? 'Clear layer filters' : '清除图层筛选'
   return (
-    <aside ref={panel} className="layers-panel" aria-label={tab === 'assets' ? text.componentAssetsLabel : text.pagesAndLayersLabel}>
-      {documents}
+    <aside ref={panel} className="layers-panel" data-window-inactive={uiMode === 'sketch' && !windowFocused || undefined}
+      aria-label={tab === 'assets' ? text.componentAssetsLabel : text.pagesAndLayersLabel}>
+      {uiMode === 'sketch' && <div className="sketch-layer-search" role="search" aria-label={text.searchLayers}>
+        <div className="layer-search">
+          <details className="sketch-layer-filters" onBlur={event => {
+            if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false
+          }} onKeyDown={event => {
+            if (event.key !== 'Escape' || !event.currentTarget.open) return
+            event.preventDefault()
+            event.stopPropagation()
+            event.currentTarget.open = false
+            event.currentTarget.querySelector('summary')?.focus()
+          }}>
+            <summary aria-label={filterLabel} title={filterLabel} data-active={activeTypeFilters || filterRelated || undefined}>
+              <Search size={13} /><ChevronDown size={9} />
+            </summary>
+            <div className="sketch-layer-filter-options" role="group" aria-label={filterLabel}>
+              <button type="button" aria-label={relatedLabel} aria-pressed={filterRelated} aria-keyshortcuts="Control+F"
+                title={`${relatedLabel} (Ctrl+F)`} disabled={!s.selection.length || s.busy}
+                onClick={() => setRelatedOnly(value => !value)}><Focus size={14}/>{relatedLabel}</button>
+              {SKETCH_LAYER_FILTERS.map(([key, zh, en]) => <button key={key} type="button"
+                className="sketch-layer-filter-pill" data-layer-filter={key} aria-pressed={typeFilters.has(key)}
+                onClick={() => {
+                  setTypeFilters(previous => {
+                    const next = new Set(previous)
+                    if (next.has(key)) next.delete(key)
+                    else next.add(key)
+                    return next
+                  })
+                  setScroll(0)
+                  if (list.current) list.current.scrollTop = 0
+                }}>{locale === 'en' ? en : zh}</button>)}
+              <button type="button" onClick={collapseAllLayers}>{text.collapseAllLayers}</button>
+            </div>
+          </details>
+          <input ref={searchField} aria-label={text.searchLayers} placeholder={text.searchLayersPlaceholder} value={search}
+            onChange={event => {
+              setSearch(event.target.value); setScroll(0)
+              if (list.current) list.current.scrollTop = 0
+            }}
+            onKeyDown={event => {
+              if (event.key !== 'Escape') return
+              event.stopPropagation()
+              setSearch('')
+            }} />
+          {(activeTypeFilters || !!search) && <button type="button" className="sketch-layer-filter-clear"
+            data-testid="clear-layer-filters" aria-label={clearLabel} title={clearLabel} onClick={() => {
+              setSearch('')
+              setTypeFilters(new Set())
+              setScroll(0)
+              if (list.current) list.current.scrollTop = 0
+              searchField.current?.focus()
+            }}>×</button>}
+        </div>
+      </div>}
       {showPages && uiMode === 'figma' && <div className="layers-document-title" title={s.doc.name}>{documentTitle || s.doc.name}</div>}
       {showPages && <PageList editor={editor} onRename={renameIntendedPage} layerDropPage={layerDropPage}
         hidden={railNavigation && tab === 'assets'} defaultExpanded={railNavigation} />}
-      <div className="layer-heading">
-        {railNavigation || uiMode === 'sketch' ? <h2>{tab === 'layers' ? text.layerTree : (locale === 'en' ? 'Assets' : '资源')}</h2>
+      {uiMode === 'figma' && <div className="layer-heading">
+        {railNavigation ? <h2>{tab === 'layers' ? text.layerTree : (locale === 'en' ? 'Assets' : '资源')}</h2>
           : <div role="tablist" aria-label={text.sidebarContent} className="layer-tabs">
           {(['layers', 'assets'] as const).map((name, index) => <button key={name} type="button"
             id={`${tabId}-${name}-tab`} role="tab" aria-selected={tab === name} aria-pressed={tab === name}
@@ -481,18 +539,14 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
               if (setTab(next)) document.getElementById(`${tabId}-${next}-tab`)?.focus()
             }}>{name === 'layers' ? text.layerTree : text.componentsTab}</button>)}
         </div>}
-        {uiMode === 'figma' && tab === 'layers' && <button type="button" ref={searchToggle} aria-label={text.searchLayers}
+        {tab === 'layers' && <button type="button" ref={searchToggle} aria-label={text.searchLayers}
           title={text.searchLayers} aria-expanded={findOpen} onClick={() => {
             if (findOpen) closeLayerFind()
             else requestLayerFind(searchToggle.current)
           }}><Search size={14} /></button>}
-        {tab === 'layers' && <button type="button" title={text.collapseAllLayers} aria-label={text.collapseAllLayers} onClick={() => {
-          const parents = editor.parentMap(s.doc), next = new Map<string, boolean>()
-          for (const id of s.doc.pages.find(page => page.id === s.page)?.children || []) next.set(id, false)
-          for (const id of s.selection) for (let parent = parents.get(id); parent && s.doc.nodes[parent]; parent = parents.get(parent)) next.set(parent, true)
-          setDisclosure(old => ({ ...old, [uiMode]: next }))
-        }}><ChevronDown size={13} /></button>}
-      </div>
+        {tab === 'layers' && <button type="button" title={text.collapseAllLayers} aria-label={text.collapseAllLayers}
+          onClick={collapseAllLayers}><ChevronDown size={13} /></button>}
+      </div>}
       <div id={`${tabId}-assets-panel`} role={railNavigation ? 'region' : 'tabpanel'} className="layers-tabpanel" hidden={tab !== 'assets'}
         aria-label={railNavigation ? text.componentAssetsLabel : undefined} aria-labelledby={railNavigation ? undefined : `${tabId}-assets-tab`}>
         {tab === 'assets' && <AssetsPanel editor={editor} onOpenLibraries={onOpenLibraries} />}
@@ -744,38 +798,8 @@ export function Layers({ editor, section, onSection, showPages=true, documentTit
           })}
         </div>
       </div>}
-      {uiMode === 'sketch' && tab === 'layers' && <footer className="sketch-layer-search">
-        <div className="sketch-layer-search-row">
-          {layerSearch}
-          <button type="button" aria-label={relatedLabel} aria-pressed={filterRelated} aria-keyshortcuts="Control+F"
-            title={`${relatedLabel} (Ctrl+F)`} disabled={!s.selection.length || s.busy}
-            onClick={() => setRelatedOnly(value => !value)}><Focus size={15}/></button>
-          {(activeTypeFilters || !!search.trim()) && <button type="button" className="sketch-layer-filter-clear"
-            data-testid="clear-layer-filters"
-            aria-label={locale === 'en' ? 'Clear layer filters' : '清除图层筛选'}
-            onClick={() => {
-              setSearch('')
-              setTypeFilters(new Set())
-              setScroll(0)
-              if (list.current) list.current.scrollTop = 0
-            }}>{locale === 'en' ? 'Clear' : '清除'}</button>}
-        </div>
-        <div className="sketch-layer-filter-pills" role="group" aria-label={locale === 'en' ? 'Filter layers by type' : '按类型筛选图层'}>
-          {SKETCH_LAYER_FILTERS.map(([key, zh, en]) => <button key={key} type="button"
-            className="sketch-layer-filter-pill" data-layer-filter={key} aria-pressed={typeFilters.has(key)}
-            onClick={() => {
-              setTypeFilters(previous => {
-                const next = new Set(previous)
-                if (next.has(key)) next.delete(key)
-                else next.add(key)
-                return next
-              })
-              setScroll(0)
-              if (list.current) list.current.scrollTop = 0
-            }}>{locale === 'en' ? en : zh}</button>)}
-        </div>
-      </footer>}
       </div>
+      {documents}
       {context && s.doc.nodes[context.id] && <CanvasContextMenu editor={editor} x={context.x} y={context.y}
         origin="layers" worldPoint={editor.selectionBounds()} onClose={() => setContext(null)} />}
     </aside>

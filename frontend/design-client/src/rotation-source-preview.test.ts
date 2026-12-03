@@ -68,9 +68,10 @@ test('a viewport slice cannot supply the pixel that rotates onto screen (3, 3)',
   document.body.append(host)
   const layer = mountRotationSource(host, {
     plan: plan!, view, viewport: { width: 100, height: 100 },
-    corners: boxPoints(source), drawSelection: true, ids: [shape.id],
+    corners: boxPoints(source), drawSelection: true, selectionColor: '#ff5b00', ids: [shape.id],
   })
   expect(layer).not.toBeNull()
+  expect(host.querySelector('polygon')?.getAttribute('stroke')).toBe('#ff5b00')
   expect(host.querySelector('canvas')).toBeNull()
   const paint = host.querySelector('[data-testid="rotation-source-paint"]') as HTMLElement
   expect(paint.dataset.sourceBox).toBe('-100,-100,300,300')

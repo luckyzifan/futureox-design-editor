@@ -1,0 +1,74 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { mkdir, readFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
+
+const desktop = fileURLToPath(new URL('..', import.meta.url))
+const requireClient = createRequire(path.join(desktop, '../design-client/package.json'))
+const { _electron, expect } = requireClient('@playwright/test')
+const { unzipSync, strFromU8 } = requireClient('fflate')
+const fixture = process.argv[2] || fileURLToPath(new URL('../../../testing/fixtures/regression/sketch-text-layout-flow/library-v1.sketch', import.meta.url))
+const sketchtool = process.env.SKETCHTOOL || '/Applications/Sketch.app/Contents/MacOS/sketchtool'
+const hash = bytes => createHash('sha256').update(bytes).digest('hex')
+function pagesOf(archive) {
+  const entries = unzipSync(archive)
+  const doc = JSON.parse(strFromU8(entries['document.json']))
+  return doc.pages.map(page => JSON.parse(strFromU8(entries[page._ref + '.json'])))
+}
+const original = await readFile(fixture)
+const originalPages = pagesOf(original)
+const target = originalPages[0].layers.at(-1)
+assert.ok(target?.name, 'The test requires a named root layer on the first page')
+const renamed = 'Sketch round-trip ' + target.name
+const scratch = await createTestScratch('sketch-file-workflow-')
+let app
+try {
+  const profile = path.join(scratch.root, 'profile'), output = path.join(scratch.root, 'edited.sketch')
+  await mkdir(profile, { mode: 0o700 })
+  app = await _electron.launch({ executablePath: createRequire(path.join(desktop, 'package.json'))('electron'),
+    args: [desktop, '--desktop-acceptance-profile=' + profile], cwd: desktop, env: scratch.environment(), timeout: 60000 })
+  const page = await app.firstWindow()
+  page.setDefaultTimeout(30000)
+  await expect(page.getByTestId('home-new-design')).toBeEnabled({ timeout: 90000 })
+  await page.locator('.local-home .ui-mode-switch').getByRole('button', { name: 'Sketch', exact: true }).click()
+  await page.locator('input[type=file][accept*=".fd"]').setInputFiles(fixture)
+  await expect(page.locator('.local-home')).toHaveCount(0, { timeout: 120000 })
+  const notice = page.locator('.import-notice button')
+  if (await notice.count()) await notice.first().click()
+  const tree = page.locator('[data-workspace-host="sketch-layers"]').getByRole('tree')
+  const row = tree.getByRole('treeitem', { name: target.name, exact: true }).first()
+  await row.press('F2')
+  const field = tree.locator('.layer-rename input')
+  await field.fill(renamed)
+  await field.press('Enter')
+  await expect(tree.getByRole('treeitem', { name: renamed, exact: true })).toBeVisible()
+  // The test supplies only the save destination. The production file menu,
+  // export worker, Electron download and native Sketch reader handle the data.
+  await app.evaluate(({ BrowserWindow }, filePath) => {
+    const win = BrowserWindow.getAllWindows().find(item => item.webContents.getURL().startsWith('design-app://app/'))
+    win.webContents.session.once('will-download', (event, item, contents) => {
+      if (!event.defaultPrevented && contents === win.webContents && item.getFilename().endsWith('.sketch') &&
+          item.getURL().startsWith('blob:design-app://app/')) item.setSavePath(filePath)
+    })
+  }, output)
+  await page.locator('.editor-header button.brand').click()
+  await page.getByRole('button', { name: '导出 Sketch（兼容格式）', exact: true }).click()
+  await expect.poll(async () => {
+    try { return pagesOf(await readFile(output))[0].layers.some(layer => layer.name === renamed) }
+    catch { return false }
+  }, { timeout: 90000 }).toBe(true)
+  const written = await readFile(output), savedPages = pagesOf(written)
+  assert.equal(savedPages.length, originalPages.length)
+  // The native reader exits nonzero on an invalid archive. Its otherwise
+  // unused patch can include all of the document's embedded font data.
+  execFileSync(sketchtool, ['diff', output, output], { stdio: ['ignore', 'ignore', 'pipe'], timeout: 60000 })
+  assert.equal(hash(await readFile(fixture)), hash(original))
+  console.log(JSON.stringify({ status: 'passed', fixture: path.basename(fixture), inputSha256: hash(original),
+    outputSha256: hash(written), pages: savedPages.length, editedLayer: target.name }))
+} finally {
+  await closeTestElectron(scratch, app)
+}

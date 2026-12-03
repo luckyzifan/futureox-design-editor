@@ -19,7 +19,7 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
   const listId = useId()
   const state = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
   const [collapsed, setCollapsed] = useState<Record<UiMode, boolean>>(() => ({ figma: !defaultExpanded, sketch: false }))
-  const [paneHeight, setPaneHeight] = useState<Record<UiMode, number>>(() => ({ figma: defaultExpanded ? 104 : 209, sketch: 118 }))
+  const [paneHeight, setPaneHeight] = useState<Record<UiMode, number>>(() => ({ figma: defaultExpanded ? 104 : 209, sketch: 85 }))
   const open = !collapsed[uiMode]
   const pane = useRef<HTMLElement>(null), list = useRef<HTMLElement>(null)
   const drag = useRef<{ mode: UiMode; pointer: number; y: number; height: number } | null>(null)
@@ -79,7 +79,7 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
     <div className="pages-heading">
       <button type="button" className="pages-current" aria-expanded={open} aria-controls={listId} aria-label={open ? text.collapsePages : text.expandPages}
         onClick={() => setCollapsed(value => ({ ...value, [uiMode]: open }))}>
-        {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+        {uiMode === 'figma' && (open ? <ChevronDown size={14} /> : <ChevronRight size={14} />)}
         <span title={open ? text.pages : current?.name || text.pages}>{open ? text.pages : current?.name || text.pages}</span>
       </button>
       {uiMode === 'figma' && <button type="button" ref={filterToggle} title={text.searchPages} aria-label={text.searchPages}
@@ -87,6 +87,7 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
           if (open && filterOpen) { setFilterOpen(false); setSearch('') }
           else { setCollapsed(value => ({ ...value, figma: false })); setFilterOpen(true) }
         }}><Search size={15} /></button>}
+      <button type="button" title={text.addPage} aria-label={text.addPage} onClick={() => { if (canMutatePages() && commitPendingEdits(editor) && canMutatePages()) { setSearch(''); editor.addPage() } }}><Plus size={15} /></button>
       {uiMode === 'sketch' && <button type="button" className="sketch-pages-toggle" data-testid="sketch-pages-toggle"
         title={open ? text.collapsePages : text.expandPages}
         aria-label={locale === 'en' ? (open ? 'Collapse page list' : 'Expand page list') : (open ? '折叠页面列表' : '展开页面列表')}
@@ -94,7 +95,6 @@ export function PageList({ editor, onRename, layerDropPage, hidden = false, defa
         onClick={() => setCollapsed(value => ({ ...value, sketch: open }))}>
         {open ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
       </button>}
-      <button type="button" title={text.addPage} aria-label={text.addPage} onClick={() => { if (canMutatePages() && commitPendingEdits(editor) && canMutatePages()) { setSearch(''); editor.addPage() } }}><Plus size={15} /></button>
     </div>
     <div id={listId} className="page-list-body" hidden={!open} style={{ height: paneHeight[uiMode] }}>
     {uiMode === 'figma' && filterOpen && <label className="layer-search page-search"><Search size={13} /><input ref={filterInput}
