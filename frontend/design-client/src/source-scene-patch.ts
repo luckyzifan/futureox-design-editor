@@ -56,15 +56,70 @@ function withoutPageColor(header:Header, pageId:string) {
 
 const structureError='此页面会话支持已有图层的属性编辑；结构修改请先撤销，再进入局部对象编辑。'
 
+/** A materialized instance has no native child records. Check every child
+ * against its real template before omitting the generated subtree. Authored
+ * slot content, a missing source or an unrelated child must still fail. */
+function swapChildren(doc:DesignDocument, owners:Set<string>) {
+  const generated=new Map<string,string>()
+  for (const owner of owners) {
+    const instance=doc.nodes[owner]
+    const source=doc.nodes[instance.instance!.componentId]
+    if (!source?.component) throw Error(structureError)
+    function visit(ids:string[],expected:string[],prefix:string) {
+      if (ids.length!==expected.length) throw Error(structureError)
+      for (const [index,id] of ids.entries()) {
+        const layer=doc.nodes[id], origin=layer?.instanceOrigin
+        const source=doc.nodes[expected[index]]
+        const path=prefix+(source?.componentKey || source?.id)
+        if (!source || !origin || origin.owner!==owner || origin.source!==source.id ||
+            origin.key!==path || generated.has(id) || !!layer.instance!==!!source.instance)
+          throw Error(structureError)
+        generated.set(id,owner)
+        const target=layer.instance ? doc.nodes[layer.instance.componentId] : source
+        if (!target || layer.instance && !target.component) throw Error(structureError)
+        visit(layer.children,target.children,layer.instance ? path+'/' : prefix)
+      }
+    }
+    visit(instance.children,source.children,'')
+  }
+  return generated
+}
+
 /** Persist only known property changes. Compare all remaining document
  * metadata with the baseline before sending anything to the source host. */
 export function sourceSceneEdits(before: DesignDocument, after: DesignDocument) {
   const changes:Record<string,SourceNodeEdit> = {}
-  for (const [id,node] of Object.entries(peekChangedNodes(before,after))) {
-    if (!node) throw Error(structureError)
+  const edits = Object.entries(peekChangedNodes(before,after))
+  const swaps = new Set<string>()
+  for (const [id,node] of edits) {
+    const old=before.nodes[id]
+    if (!old?.instance || !node?.instance || old.instanceOrigin || node.instanceOrigin ||
+        old.instance.componentId===node.instance.componentId) continue
+    if (!equalValue({...old.instance,componentId:node.instance.componentId},node.instance)) throw Error(structureError)
+    swaps.add(id)
+  }
+  const oldGenerated=swapChildren(before,swaps), nextGenerated=swapChildren(after,swaps)
+  for (const [id,node] of edits) {
     const previous = before.nodes[id]
+    const owner=oldGenerated.get(id) ?? nextGenerated.get(id)
+    if (owner) {
+      if ((previous && oldGenerated.get(id)!==owner) || (node && nextGenerated.get(id)!==owner))
+        throw Error(structureError)
+      continue
+    }
+    if (!node) throw Error(structureError)
     if (!previous) throw Error('新增图层需要局部对象编辑会话。')
     const edit = sourceNodeEdit(previous,node)
+    if (edit && swaps.has(id)) {
+      delete edit.patch.children
+      // Template paint and labels on a resolved instance are derived. Keep
+      // actual pose, tint and any other independent placement edits.
+      const oldSource=before.nodes[previous.instance!.componentId], source=after.nodes[node.instance!.componentId]
+      for (const key of ['name','radii','smoothing','clip','strokes','exportSettings'] as const)
+        if (equalValue(previous[key],oldSource[key]) && equalValue(node[key],source[key])) delete edit.patch[key]
+      const localFills=(n:DesignNode)=>n.fills.filter(p=>p.id!=='sketch-master-style-fill' && p.id!=='sketch-symbol-background')
+      if (equalValue(localFills(previous),localFills(node))) delete edit.patch.fills
+    }
     if (edit) changes[id] = edit
   }
   const {nodes:_a,...old} = before, {nodes:_b,...next} = after

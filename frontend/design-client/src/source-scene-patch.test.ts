@@ -47,3 +47,32 @@ test('only the active source page swatch and node edits can share a metadata tra
   after.pages[0].name='unauthorized'
   expect(()=>sourceSceneEdits(before,after)).toThrow()
 })
+
+test('a source swap sends the actual symbol link without inserting or deleting generated children',async()=>{
+  const {matchingVariantFixture,variantId:id}=await import('../scripts/ghent-variant-fixture')
+  const {import_sketch_json}=await import('./generated/design-kernel/design_kernel')
+  const {sourceSceneEdits}=await import('./source-scene-patch')
+  const {Editor}=await import('./engine')
+  const doc=JSON.parse(import_sketch_json(matchingVariantFixture())).document
+  doc.rasterProfile='analytic'
+  const editor=new Editor(doc)
+  try{
+    const old=editor.authoredDocument
+    expect(editor.swapInstance(id(8),id(92)).status).toBe('committed')
+    const next=editor.authoredDocument, view=next.nodes[id(8)]
+    expect(view.children).toHaveLength(1)
+    expect(view.children[0]).not.toBe(old.nodes[id(8)].children[0])
+    expect(sourceSceneEdits(old,next)).toEqual({[id(8)]:{patch:{instance:view.instance}}})
+    expect(sourceSceneEdits(next,old)).toEqual({[id(8)]:{patch:{instance:old.nodes[id(8)].instance}}})
+    const broken=structuredClone(next)
+    delete broken.nodes[view.children[0]].instanceOrigin
+    expect(()=>sourceSceneEdits(old,broken)).toThrow()
+    const added=structuredClone(next), real=node('rectangle')
+    added.nodes[real.id]=real
+    added.pages[0].children.push(real.id)
+    expect(()=>sourceSceneEdits(old,added)).toThrow()
+    const customized=structuredClone(next)
+    customized.nodes[id(8)].instance!.overrides.$root={name:'Other'}
+    expect(()=>sourceSceneEdits(old,customized)).toThrow()
+  }finally{editor.dispose()}
+})
