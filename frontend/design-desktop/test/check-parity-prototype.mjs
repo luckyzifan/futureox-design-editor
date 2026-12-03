@@ -47,6 +47,24 @@ const entries = {
   ['pages/' + id(2) + '.json']: { _class: 'page', do_objectID: id(2), name: 'Flows', layers: [home, menu, badge, loose] },
   'user.json': {},
 }
+// Coordinates sampled in the native 2026.4.1 preview. Source is 260 × 260.
+const layouts = [
+  [[[290, 207], [610, 0]], 0], [[[290, 208], [610, 0]], 1],
+  [[[290, 239, 60], [610, 0]], 0], [[[290, 250, 60], [610, 0]], 1],
+  [[[410, 280, 240], [0, 320, 240], [-340, 320, 240]], 2],
+  [[[280, 55], [280, -95]], 1], [[[0, 0], [300, 0]], 0],
+  [[[290, 215], [610, 110]], 0],
+]
+for (const [i, [boxes]] of layouts.entries()) {
+  const n = 20 + i * 6, route = link(n + 2, 'Auto link', rect(10, 40, 48, 48), 0)
+  route.flow.destinationArtboardID = 'automatic'
+  const start = frame(n + 1, 'Source ' + i, rect(0, 0, 260, 260), color(.92, .96, 1), [route])
+  const targets = boxes.map(([x, y, size = 260], j) =>
+    frame(n + 3 + j, 'Frame ' + i + '-' + j, rect(x, y, size, size), color(.2, .7, .55)))
+  const key = 'pages/' + id(n)
+  entries['document.json'].pages.push({ _class: 'MSJSONFileReference', _ref_class: 'MSImmutablePage', _ref: key })
+  entries[key + '.json'] = { _class: 'page', do_objectID: id(n), name: 'Layout ' + i, layers: [start, ...targets] }
+}
 const scratch = await createTestScratch('parity-prototype-')
 let app
 try {
@@ -90,6 +108,13 @@ try {
   console.log('PASS trigger-relative placement in a stacked overlay')
   if (process.env.SKETCH_SCREENSHOT_DIR)
     await player.screenshot({ path: path.join(process.env.SKETCH_SCREENSHOT_DIR, 'prototype-overlay.png') })
+  const picker = player.getByRole('combobox', { name: /预览画框|Preview frame/ })
+  for (const [i, [, index]] of layouts.entries()) {
+    await picker.selectOption({ label: 'Source ' + i })
+    await activate('Auto link')
+    await expect(picker.locator('option:checked')).toHaveText('Frame ' + i + '-' + index)
+  }
+  console.log('PASS automatic navigation across ' + layouts.length + ' overlapping frame layouts')
   const sourcePreview = await player.evaluate(async () => (await window.prototypeWindow.read(null)).snapshot)
   const preview = JSON.parse(sourcePreview)
   assert(!Object.values(preview.nodes).some(layer => layer.name === 'Scratch'))
