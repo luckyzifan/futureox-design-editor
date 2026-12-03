@@ -185,12 +185,16 @@ fn path_meshes(node: &super::GpuNode) -> impl Iterator<Item = &GpuPath> {
 /// Only a complete partition can replace the packed curve buffer. Program
 /// boundaries remain stable when a preceding rotated path changes length.
 fn curve_partition(scene: &GpuScene) -> Option<Vec<(usize, usize)>> {
-    if scene.curves.is_empty() { return None; }
+    if !(1..=MAX_CURVE_WORDS).contains(&scene.curves.len()) { return None; }
     let mut spans: Vec<_> = scene.nodes.values().flat_map(path_meshes)
         .chain(scene.shadow_spread_paths.values())
         .filter_map(curve_span).filter(|&(_, count)| count != 0).collect();
     spans.sort_unstable();
     spans.dedup();
+    // The decoder limits the number of span references, including repeated
+    // resource IDs. Preserve the original inline words when this table cannot
+    // be represented. Shared references to one span still count only once.
+    if spans.len() > MAX_CURVE_SPANS { return None; }
     let mut end = 0;
     for &(first, count) in &spans {
         if first != end { return None; }
@@ -1491,6 +1495,38 @@ let encoded=self.frame_scene.encode_with_curves(scene,Some(&fields),self.geo_rev
         } else { packet.to_vec() }
     }
     fn word_at(packet: &[u8], at: usize) -> usize { u32::from_le_bytes(packet[at..at+4].try_into().unwrap()) as usize }
+    #[test]
+    fn excessive_curve_span_references_fall_back_to_the_original_inline_words() {
+        let (mut engine, options) = fixture();
+        let mut scene = engine.compile_gpu_request_value(serde_json::from_str(&options).unwrap()).unwrap();
+        let shape = scene.nodes.get_mut("r").unwrap();
+        shape.fill.area = None;
+        shape.fill.analytic = None;
+        let mut path = shape.fill.clone();
+        scene.shadow_spread_paths.clear();
+        scene.curves.clear();
+        for index in 0..MAX_CURVE_SPANS {
+            path.analytic = Some(crate::gpu::AnalyticPath { first: (index * 4) as u32, count: 1, bands: None });
+            scene.shadow_spread_paths.insert(index.to_string(), path.clone());
+            scene.curves.extend((0..16).map(|word| (16 * index + word) as f32 * 0.25));
+        }
+        scene.shadow_spread_paths.insert("same geometry".into(), path.clone());
+        assert_eq!(curve_partition(&scene).unwrap().len(), MAX_CURVE_SPANS);
+        path.analytic.as_mut().unwrap().first = (MAX_CURVE_SPANS * 4) as u32;
+        scene.shadow_spread_paths.insert("last".into(), path);
+        scene.curves.extend([0.125; 16]);
+        assert!(curve_partition(&scene).is_none());
+
+        let mut expected = Vec::new();
+        append_geometry(&mut expected, &scene.vertices);
+        append_geometry(&mut expected, &scene.curves);
+        let words = scene.curves.len();
+        let mut context = FrameSceneContext::default();
+        context.bind("oversized-curve-partition");
+        let packet = context.encode(scene, Some(&json!({"frameResources":{"curvePrograms":true}})), 1).unwrap();
+        assert_eq!(word_at(&packet, 16), words);
+        assert_eq!(geometry_section(&packet), expected);
+    }
     fn geometry_section(packet: &[u8]) -> Vec<u8> {
         let packet = open_packet(packet);
         assert_eq!(&packet[..4], b"FGSC");
