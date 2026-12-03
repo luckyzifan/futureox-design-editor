@@ -10,5 +10,7 @@ contextBridge.exposeInMainWorld('prototypeWindow', Object.freeze({
   },
   follow: enabled => ipcRenderer.invoke('design-prototype:action', { kind: 'follow', enabled }),
   floating: enabled => ipcRenderer.invoke('design-prototype:action', { kind: 'floating', enabled }),
+  flag: (id, page, revision, enabled) =>
+    ipcRenderer.invoke('design-prototype:action', { kind: 'flag', id, page, revision, enabled }),
   reveal: (id, revision) => ipcRenderer.invoke('design-prototype:action', { kind: 'reveal', id, revision }),
 }))

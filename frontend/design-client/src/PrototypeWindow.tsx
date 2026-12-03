@@ -76,6 +76,8 @@ function Preview({ host }: { host: PrototypeWindowBridge }) {
       onCurrent: id => { current.current = id },
       onFollow: enabled => void host.follow(enabled).catch(error => setError(String(error))),
       onFloating: enabled => void host.floating(enabled).catch(error => setError(String(error))),
+      page: playback.page,
+      onFlag: (id, enabled) => void host.flag(id, playback.page, playback.revision, enabled).catch(error => setError(String(error))),
       onReveal: id => void host.reveal(id, playback.revision).catch(error => setError(String(error))),
     }}
     onClose={() => void host.close()} />

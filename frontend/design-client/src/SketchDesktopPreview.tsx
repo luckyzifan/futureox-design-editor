@@ -5,7 +5,8 @@ import { jumpToNode } from './canvas-navigation'
 import { outerPrototypeFrame } from './prototype-flows'
 import type { PrototypeHost, PrototypePreferences } from './prototype-window-contract'
 import { commitPendingEdits } from './pending-edits'
-import { sketchFrameTargets } from './sketch-prototype-actions'
+import { interactivePath } from './selection-hierarchy'
+import { setSketchStart, sketchFrameTargets } from './sketch-prototype-actions'
 
 const preferencesKey = 'futureox.sketch.preview'
 function preferences(): PrototypePreferences {
@@ -28,7 +29,7 @@ export function SketchDesktopPreview({ editor, host, locale, sequence, start, cl
   const active = useRef<{ key: string; request: number; version?: number } | undefined>(undefined)
   const onClose = useRef(close)
   onClose.current = close
-  const { doc, selection, version, busy } = editor.state
+  const { doc, page, selection, version, busy } = editor.state
   const selected = selection.length ? outerPrototypeFrame(doc, selection[0], editor.parentMap()) ?? null : null
   const paused = busy || editor.interactionActive || editor.propertyPreviewActive
   useEffect(() => {
@@ -40,6 +41,14 @@ export function SketchDesktopPreview({ editor, host, locale, sequence, start, cl
       if (event.kind === 'settings') {
         try { localStorage.setItem(preferencesKey, JSON.stringify({ follow: event.follow, floating: event.floating })) }
         catch { editor.notify('无法保存预览偏好设置') }
+      }
+      if (event.kind === 'flag') {
+        const { state } = editor
+        if (state.busy || editor.interactionActive || editor.propertyPreviewActive || state.version !== event.revision ||
+            state.page !== event.page || !interactivePath(state.doc, state.page, event.id, false, editor.parentMap()).length ||
+            !sketchFrameTargets(state.doc).some(group => group.page.id === state.page && group.frames.some(n => n.id === event.id)) ||
+            !commitPendingEdits(editor) || editor.sessionGeneration !== session || editor.state !== state) return
+        editor.change('设置原型起点', doc => setSketchStart(doc, state.page, event.id, event.enabled))
       }
       if (event.kind === 'reveal') {
         const canvas = document.querySelector<HTMLElement>('[data-testid="canvas"]')
@@ -59,7 +68,7 @@ export function SketchDesktopPreview({ editor, host, locale, sequence, start, cl
   useEffect(() => {
     const state = active.current
     if (!state || paused) return
-    const request = { owner: state.key, revision: version, locale, start, selection: selected }
+    const request = { owner: state.key, revision: version, locale, start, page, selection: selected }
     const opening = state.request !== sequence
     const snapshot = opening || version !== state.version ? JSON.stringify(editor.authoredDocument) : undefined
     state.version = version
@@ -75,6 +84,6 @@ export function SketchDesktopPreview({ editor, host, locale, sequence, start, cl
       if (reply.status === 'error' || reply.status === 'conflict') fail(reply.message)
       if (reply.status === 'cancelled' && active.current === state) onClose.current()
     }).catch(fail)
-  }, [editor, host, sequence, version, locale, start, selected, paused])
+  }, [editor, host, sequence, version, locale, start, page, selected, paused])
   return null
 }

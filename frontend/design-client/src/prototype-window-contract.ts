@@ -6,12 +6,14 @@ type Snapshot = {
   locale: InterfaceLocale
   revision: number
   start: string
+  page: string
   selection: string | null
   snapshot?: string
 }
 export type PrototypeWindowState = Snapshot & PrototypePreferences
 type Update = Snapshot & { owner: string }
 type OwnerEvent = { owner: string } & (
+  { kind: 'flag'; id: string; revision: number; page: string; enabled: boolean } |
   { kind: 'closed' } | { kind: 'reveal'; id: string; revision: number } |
   ({ kind: 'settings' } & PrototypePreferences)
 )
@@ -27,5 +29,6 @@ export type PrototypeWindowBridge = {
   onChange(callback: () => void): () => void
   follow(enabled: boolean): Promise<void>
   floating(enabled: boolean): Promise<void>
+  flag(id: string, page: string, revision: number, enabled: boolean): Promise<void>
   reveal(id: string, revision: number): Promise<void>
 }

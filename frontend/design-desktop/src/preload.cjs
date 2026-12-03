@@ -55,7 +55,7 @@ contextBridge.exposeInMainWorld(
       update: value => invoke('prototype-update', value),
       close: owner => invoke('prototype-close', owner),
       subscribe: callback => subscribe('design-desktop:prototype-event', callback,
-        value => typeof value?.owner === 'string' && ['closed', 'settings', 'reveal'].includes(value.kind)),
+        value => typeof value?.owner === 'string' && ['closed', 'settings', 'reveal', 'flag'].includes(value.kind)),
     }),
     designAi: Object.freeze({
       status: () => invoke('design-ai-status'),

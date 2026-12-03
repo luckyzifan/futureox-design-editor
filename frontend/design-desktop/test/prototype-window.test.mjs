@@ -37,7 +37,7 @@ test('Preview receives one current document and tears down without closing a new
     },
     getWindow: () => parent, isSketch: () => true,
   })
-  const input = { owner: randomUUID(), revision: 2, start: 'a', selection: 'a',
+  const input = { owner: randomUUID(), revision: 2, page: 'p', start: 'a', selection: 'a',
     follow: true, floating: false, locale: 'en', snapshot: '{}' }
   await host.open(input)
   const sender = { sender: child.webContents, senderFrame: child.webContents.mainFrame }
@@ -54,7 +54,11 @@ test('Preview receives one current document and tears down without closing a new
   assert.equal(read(sender, 2).snapshot, '{"new":true}')
   assert.equal(host.update(input).status, 'cancelled')
   action(sender, { kind: 'reveal', id: 'a', revision: 2 })
+  action(sender, { kind: 'flag', id: 'a', revision: 2, page: 'p', enabled: true })
+  action(sender, { kind: 'flag', id: 'a', revision: 3, page: 'other', enabled: true })
   assert.equal(received.length, 0)
+  action(sender, { kind: 'flag', id: 'a', revision: 3, page: 'p', enabled: true })
+  assert.deepEqual(received.pop(), { kind: 'flag', id: 'a', revision: 3, page: 'p', enabled: true, owner: input.owner })
   const previous = child
   await host.open({ ...input, owner: randomUUID() })
   assert.equal(previous.isDestroyed(), true)

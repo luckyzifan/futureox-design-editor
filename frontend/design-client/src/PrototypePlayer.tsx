@@ -11,7 +11,7 @@ import {
   type Interaction,
   type PrototypeMediaRuntime,
 } from './prototype'
-import { ChevronLeft, CircleArrowRight, Ellipsis, RotateCcw, X } from 'lucide-react'
+import { Flag, ChevronLeft, CircleArrowRight, Ellipsis, RotateCcw, X } from 'lucide-react'
 import { sketchViewport } from './sketch-prototype-viewport'
 import { sketchFrameTargets } from './sketch-prototype-actions'
 import { animation_plan_sample_json } from './generated/design-kernel/design_kernel'
@@ -81,7 +81,8 @@ export function PrototypePlayer({
   inline?: boolean
   sketch?: boolean
   nativePreview?: {
-    follow: boolean; floating: boolean
+    follow: boolean; floating: boolean; page: string
+    onFlag: (id: string, enabled: boolean) => void
     onFollow: (enabled: boolean) => void; onFloating: (enabled: boolean) => void
     onCurrent: (id: string) => void; onReveal: (id: string) => void
   }
@@ -95,18 +96,26 @@ export function PrototypePlayer({
   const [displayMode, setDisplayMode] = useState(() =>
     nativePreview ? sessionStorage.getItem('preview-size') || 'fit' : 'fit')
   const native = !!nativePreview
+  const [hideHints, setHideHints] = useState(() => native && sessionStorage.getItem('hide-hints') === 'true')
+  const [hideToolbar, setHideToolbar] = useState(false)
+  const [hint, setHint] = useState(0)
+  useEffect(() => {
+    if (!hint) return
+    const timer = window.setTimeout(() => setHint(0), 700)
+    return () => window.clearTimeout(timer)
+  }, [hint])
   useEffect(() => { if (native) sessionStorage.setItem('preview-size', displayMode) }, [native, displayMode])
   const [viewport, setViewport] = useState({ width: 900, height: 720 })
   useLayoutEffect(() => {
     if (!sketch) return
     const update = () => setViewport({
       width: Math.max(1, Math.min(native ? 4096 : 900, window.innerWidth - (native ? 0 : 64))),
-      height: Math.max(1, Math.min(native ? 4096 : 720, window.innerHeight - (native ? 44 : 132))),
+      height: Math.max(1, Math.min(native ? 4096 : 720, window.innerHeight - (native ? (hideToolbar ? 0 : 44) : 132))),
     })
     update()
     window.addEventListener('resize', update)
     return () => window.removeEventListener('resize', update)
-  }, [sketch, native])
+  }, [sketch, native, hideToolbar])
   const source = inline || sketch ? openingDocument : liveDocument
   const [state, setState] = useState(() => initialPrototype(source, startNode, startPage, sketch)),
     [error, setError] = useState(''),
@@ -218,6 +227,7 @@ export function PrototypePlayer({
     entry = entries.find((e) => e.id === current)!
   // An active overlay may live on another page, or become invisible through
   // an interaction on the overlay or an ancestor.
+  const isStart = doc.prototype?.startNode === current || !!doc.prototype?.flows?.some(flow => flow.startNode === current)
   const overlayScenes = new Map([[page.id, entries]])
   const visibleOverlays = state.overlays.flatMap((id, index) => {
     let pageId = id
@@ -499,11 +509,18 @@ export function PrototypePlayer({
       }
     }}>
       <div className="prototype-player" data-sketch-preview={sketch || undefined} data-transition-progress={progress} data-transition-ms={state.transitionMs} data-transition-easing={state.transitionEasing || 'linear'} data-transition-kind={transition ? 'smart' : lightweight ? 'fade' : state.transitionStyle === 'dissolve' ? 'dissolve' : state.transitionStyle?.startsWith('slide-') ? 'slide' : 'none'} data-animation-plan={lightweight ? 'opacity' : transition ? (bakeSession ? "kernel-baked" : "kernel") : "none"} role="dialog" aria-modal={inline ? undefined : true} aria-label={tr('交互原型预览')} tabIndex={-1}>
-        <header>
+        {hideToolbar && <button type="button" className="prototype-restore-toolbar" data-testid="prototype-restore-toolbar"
+          aria-label={locale === 'en' ? 'Show Toolbar' : '显示工具栏'} onClick={() => setHideToolbar(false)}><Ellipsis size={17}/></button>}
+        <header hidden={hideToolbar}>
           {nativePreview && <button type="button" aria-label={tr('返回')} title={tr('返回')}
             disabled={!state.history.length && !state.overlays.length}
             onClick={() => dispatch(current, 'click', { trigger:'click', actions:[{kind:'back',durationMs:state.transitionMs}] })}>
             <ChevronLeft size={17} /></button>}
+          {nativePreview && <button type="button" data-testid="prototype-flag" aria-pressed={isStart}
+            disabled={n.locked || page.id !== nativePreview.page}
+            aria-label={locale === 'en' ? 'Use as Start Point' : '设为起点'}
+            title={locale === 'en' ? 'Use as Start Point' : '设为起点'}
+            onClick={() => nativePreview.onFlag(current, !isStart)}><Flag size={16} fill={isStart ? 'currentColor' : 'none'} /></button>}
           {sketch ? <>
             <select aria-label={locale === 'en' ? 'Preview frame' : '预览画框'} value={current} onChange={event =>
               dispatch(current, 'click', { trigger: 'click', actions: [{ kind: 'navigate', target: event.currentTarget.value, transitionStyle: 'none' }] })
@@ -528,6 +545,17 @@ export function PrototypePlayer({
             <div>
               <label><input type="checkbox" checked={nativePreview.follow} data-testid="prototype-follow"
                 onChange={event => nativePreview.onFollow(event.target.checked)} />{locale === 'en' ? 'Follow Selection' : '跟随选择'}</label>
+              <label><input type="checkbox" checked={hideHints} data-testid="prototype-hide-hints"
+                onChange={event => {
+                  sessionStorage.setItem('hide-hints', String(event.target.checked))
+                  setHideHints(event.target.checked)
+                }} />{locale === 'en' ? 'Hide Hotspot Hints' : '隐藏热区提示'}</label>
+              <label><input type="checkbox" checked={hideToolbar} data-testid="prototype-hide-toolbar"
+                onChange={event => {
+                  event.currentTarget.closest('details')!.open = false
+                  setHideToolbar(event.currentTarget.checked)
+                  backdrop.current?.querySelector<HTMLElement>('.prototype-player')?.focus()
+                }} />{locale === 'en' ? 'Hide Toolbar' : '隐藏工具栏'}</label>
               <label><input type="checkbox" checked={nativePreview.floating} data-testid="prototype-float"
                 onChange={event => nativePreview.onFloating(event.target.checked)} />{locale === 'en' ? 'Float on Top' : '保持置顶'}</label>
             </div>
@@ -591,7 +619,11 @@ export function PrototypePlayer({
             </button>
           </div>
         )}
-        <div style={{ position: 'relative' }}>
+        <div data-sketch-hints={native && !hideHints && !!hint || undefined}
+          style={{ position: 'relative', marginTop: hideToolbar ? 'auto' : undefined }}
+          onClick={native ? event => {
+            if (!hideHints && !(event.target as HTMLElement).closest('.prototype-hotspot')) setHint(n => n + 1)
+          } : undefined}>
           <div
             ref={scroll}
             data-testid="prototype-scroll"

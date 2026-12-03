@@ -9,9 +9,9 @@ const validOwner = value => typeof value === 'string' && /^[\da-f-]{36}$/.test(v
 const snapshotLimit = Math.min(MAX_DOCUMENT_BYTES, 64 * 1024 * 1024)
 
 function checkSnapshot(input, opening) {
-  record(input, ['owner', 'locale', 'revision', 'start', 'selection', 'snapshot', 'follow', 'floating'])
+  record(input, ['owner', 'locale', 'revision', 'start', 'page', 'selection', 'snapshot', 'follow', 'floating'])
   if (!validOwner(input.owner) || !revision(input.revision) || !['zh-CN', 'en'].includes(input.locale) ||
-      !identifier(input.start) || input.selection !== null && !identifier(input.selection))
+      !identifier(input.start) || !identifier(input.page) || input.selection !== null && !identifier(input.selection))
     throw new Error('Invalid prototype snapshot owner or frame')
   if (opening && (typeof input.follow !== 'boolean' || typeof input.floating !== 'boolean'))
     throw new Error('Invalid prototype window preferences')
@@ -88,19 +88,23 @@ export function createPrototypeWindow({ session, BrowserWindow, ipcMain, getWind
     const state = source(event)
     if (last !== null && !revision(last)) throw new Error('Invalid prototype revision')
     state.ready = true
-    const { locale, start, selection, follow, floating, revision: current } = state
-    return { locale, revision: current, start, selection, follow, floating,
+    const { locale, start, page, selection, follow, floating, revision: current } = state
+    return { locale, revision: current, start, page, selection, follow, floating,
       ...(last !== current ? { snapshot: state.snapshot } : {}) }
   })
   ipcMain.handle('design-prototype:action', (event, value) => {
     const state = source(event)
-    record(value, ['kind', 'enabled', 'id', 'revision'])
+    record(value, ['kind', 'enabled', 'id', 'revision', 'page'])
     if (value.kind === 'follow' || value.kind === 'floating') {
       if (typeof value.enabled !== 'boolean') throw new Error('Invalid prototype preference')
       if (value.kind === 'floating') state.child.setAlwaysOnTop(value.enabled)
       state[value.kind] = value.enabled
       ownerEvent(state, { kind: 'settings', follow: state.follow, floating: state.floating })
       invalidate(state)
+    } else if (value.kind === 'flag') {
+      if (value.revision !== state.revision || !identifier(value.id) || value.page !== state.page ||
+          typeof value.enabled !== 'boolean') return
+      ownerEvent(state, { kind: 'flag', id: value.id, revision: state.revision, page: state.page, enabled: value.enabled })
     } else if (value.kind === 'reveal') {
       if (value.revision !== state.revision || !identifier(value.id)) return
       ownerEvent(state, { kind: 'reveal', id: value.id, revision: state.revision })
@@ -116,7 +120,7 @@ export function createPrototypeWindow({ session, BrowserWindow, ipcMain, getWind
     if (input.revision < state.revision) return { status: 'cancelled' }
     if (input.revision > state.revision && !input.snapshot) throw new Error('Missing new prototype document')
     if (input.revision > state.revision) state.snapshot = input.snapshot
-    Object.assign(state, { locale: input.locale, start: input.start, selection: input.selection, revision: input.revision })
+    Object.assign(state, { locale: input.locale, start: input.start, page: input.page, selection: input.selection, revision: input.revision })
     invalidate(state)
     return { status: 'ok' }
   }
