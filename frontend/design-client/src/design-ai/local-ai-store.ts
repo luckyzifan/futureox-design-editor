@@ -31,6 +31,26 @@ const MEMORY_KEY = 'futureox.design-memory.v1'
 const KB_KEY = 'futureox.design-kb.v1'
 const GATEWAY_KEY = 'futureox.design-agent.gateway.v1'
 const USAGE_KEY = 'futureox.design-agent.usage.v1'
+const QUOTA_KEY = 'futureox.design-agent.quotas.v1'
+
+export interface ProviderQuotaLimit {
+  providerId: string
+  tokenLimit: number // 0 = unlimited
+  usdLimit: number // 0 = unlimited
+  windowLabel: string // e.g. '每 5 小时' | '每日' | '每月'
+}
+
+export function getProviderQuotas(): Record<string, ProviderQuotaLimit> {
+  return readLocal<Record<string, ProviderQuotaLimit>>(QUOTA_KEY, {})
+}
+
+export function setProviderQuota(limit: ProviderQuotaLimit): Record<string, ProviderQuotaLimit> {
+  const all = getProviderQuotas()
+  all[limit.providerId] = limit
+  writeLocal(QUOTA_KEY, all)
+  notifyChange()
+  return all
+}
 
 const SECRET_LEAK_RE = /(?:sk-(?:ant-|proj-|or-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{16,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)/
 
