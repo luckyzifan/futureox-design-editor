@@ -2,6 +2,7 @@ import { useState, type RefObject } from 'react'
 import { Copy } from 'lucide-react'
 import { notationChannels } from './color-field'
 import { ActionContextMenu } from './ActionContextMenu'
+import { SketchSharedStyleEditor } from './SketchSharedStyleEditor'
 import { SketchAssetSpectrum } from './SketchAssetSpectrum'
 import type { Editor } from './engine'
 import type { DesignDocument } from './model'
@@ -84,7 +85,6 @@ export function SketchAssetInspector({
   doc,
   editor,
   en,
-  children,
   title,
   nameRef,
   rename,
@@ -92,12 +92,13 @@ export function SketchAssetInspector({
   editable,
   finish,
   reveal,
+  children,
 }: {
+  children?: React.ReactNode
   items: Asset[]
   doc: DesignDocument
   editor?: Editor
   en: boolean
-  children?: React.ReactNode
   title: string
   nameRef: RefObject<HTMLInputElement | null>
   rename: (name: string) => boolean
@@ -147,13 +148,16 @@ export function SketchAssetInspector({
         commit={describe}
         finish={finish}
       />
-      {!children && !!items.length && !editable && <p>{t('只读资源', 'Read-only asset')}</p>}
+      {!!items.length && !editable && <p>{t('只读资源', 'Read-only asset')}</p>}
       {children}
       {items.length === 1 && reveal && (
         <button type="button" onClick={reveal}>
           {t('编辑来源', 'Edit Source')}
         </button>
       )}
+      {items.length === 1 && !items[0].color && doc.designSystem?.styles[items[0].id] &&
+        <SketchSharedStyleEditor key={items[0].id} editor={editor} doc={doc} en={en}
+          id={items[0].id} disabled={!editor || !editable} />}
       {color && colors.length === items.length && (
         <>
           <h3>{t('编辑', 'Edit')}</h3>

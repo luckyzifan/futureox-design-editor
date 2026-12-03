@@ -5041,16 +5041,27 @@ fn import_sketch_parts(files: &BTreeMap<String, Vec<u8>>, meta: &Value,
                             "paragraphIndent": para.get("firstLineHeadIndent").and_then(Value::as_f64).unwrap_or(0.),
                             "align": alignment_from_code(
                                 para.get("alignment").and_then(Value::as_i64).unwrap_or(0)),
-                            "lineHeight": para
-                                .get("minimumLineHeight")
-                                .or_else(|| para.get("maximumLineHeight"))
-                                .and_then(Value::as_f64)
-                                .map(|px| px / attrs.pointer("/MSAttributedStringFontAttribute/attributes/size").and_then(Value::as_f64).filter(|v| *v > 0.).unwrap_or(16.))
-                                .unwrap_or(1.35),
                             "wrap": false
                         });
                         if let Some(size) = font_size {
                             style["fontSize"] = json!(size);
+                        }
+                        let line_px = para.get("minimumLineHeight").or_else(|| para.get("maximumLineHeight"))
+                            .and_then(Value::as_f64).filter(|n| (0.1 ..=40960.).contains(n));
+                        if let Some(px) = line_px {
+                            style["lineHeightPixels"] = json!(px);
+                            style["lineHeight"] = json!((px / font_size.unwrap_or(16.)).clamp(0.1, 10.));
+                        } else {
+                            style["lineHeight"] = json!(1.35);
+                            style["lineHeightAuto"] = json!(true);
+                        }
+                        if let Some(axes) = sketch_font_axes(
+                            attrs.pointer("/MSAttributedStringFontAttribute/attributes/variation"), &mut style_lossy)
+                        {
+                            style["variations"] = json!(axes);
+                        }
+                        if let Some(ink) = attrs.get("MSAttributedStringColorAttribute") {
+                            style["color"] = json!(gradient_stop_color(ink, importer.color_space));
                         }
                         style
                     })
@@ -11688,12 +11699,27 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
                         serde_json::from_value(shared.value.clone()).ok();
                     let font_size = shared.value.get("fontSize").and_then(Value::as_f64)
                         .filter(|size| (1. ..=4096.).contains(size)).unwrap_or(16.);
-                    let encoded = style.as_ref().map(|s| {
+                    let original_face = system.sketch_containers.get("sharedStyleFidelity")
+                        .and_then(|styles| styles.get(style_id))
+                        .and_then(|f| f.pointer("/model/value/fontId")).and_then(Value::as_str)
+                        .filter(|name| *name != "default" && !name.is_empty() && name.len() <= 128 && !name.chars().any(char::is_control));
+                    let mut encoded = style.as_ref().map(|s| {
+                        let mut descriptor = sketch_font_descriptor(doc, &mut images.font_weight_axes,
+                            &s.font_id, font_size, s.weight, original_face);
+                        if s.weight != 400. {
+                            descriptor["attributes"]["variation"]["2003265652"] =
+                                json!(s.weight.to_string().parse::<f64>().unwrap_or(f64::from(s.weight)));
+                        }
+                        for axis in &s.variations {
+                            if let Ok(bytes) = axis.tag.as_bytes().try_into() {
+                                descriptor["attributes"]["variation"][u32::from_be_bytes(bytes).to_string()] = json!(axis.value);
+                            }
+                        }
                         json!({
                             "_class": "textStyle",
                             "verticalAlignment":match s.vertical_align.as_str() { "center"=>1,"bottom"=>2,_=>0 },
                             "encodedAttributes": {
-                                "MSAttributedStringFontAttribute": sketch_font_descriptor(doc, &mut images.font_weight_axes, &s.font_id, font_size, s.weight, None),
+                                "MSAttributedStringFontAttribute": descriptor,
                                 "kerning": s.letter_spacing,
                                 "paragraphStyle": {"_class": "paragraphStyle",
                                     "alignment": paragraph_alignment(&s.align),
@@ -11705,6 +11731,10 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
                             }
                         })
                     });
+                    if let (Some(text), Some(color)) = (encoded.as_mut(), shared.value.get("color").and_then(Value::as_str)) {
+                        text["encodedAttributes"]["MSAttributedStringColorAttribute"] =
+                            hex_to_rgba(color, 1., images.color_settings.unwrap_or_default())?;
+                    }
                     json!({"_class":"sharedStyle", "do_objectID": sketch_shared_style_id(style_id), "name": shared.name,
                            "value": {"_class":"style", "do_objectID": sketch_id(&format!("{style_id}-value")),
                                "textStyle": encoded.unwrap_or(Value::Null)}})

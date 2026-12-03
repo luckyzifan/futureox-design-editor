@@ -299,7 +299,11 @@ pub(crate) fn import_fonts(
 pub(crate) fn replace_shared_text_style(value: &mut Value, style: crate::font::TextStyle) -> Result<(), Error> {
     let size = value.get("fontSize").and_then(Value::as_f64)
         .filter(|size| (1. ..=4096.).contains(size));
+    // A Sketch text style also supplies a layer size and text paint.
+    // Neither is part of the TextStyle struct normalized by the kernel.
+    let color = value.get("color").filter(|v| v.is_string()).cloned();
     *value = serde_json::to_value(style).map_err(|error| Error::MalformedJson(error.to_string()))?;
+    if let Some(color) = color { value["color"] = color; }
     if let Some(size) = size {
         value["fontSize"] = json!(size);
     }

@@ -11,11 +11,12 @@ import { variableValue } from './design-system'
 import { cloneValue } from './draft'
 import type { Editor } from './engine'
 import { insertKeyboardPlacedNode, keyboardPlacedNode, keyboardPlacementPoint } from './keyboard-placement'
-import { defaultTextStyle, paint, type DesignDocument, type Effect, type Point, type TextStyle } from './model'
+import { paint, type DesignDocument, type Effect, type Point } from './model'
 import { PendingEditContext } from './pending-edit-context'
 import { commitPendingEdits } from './pending-edits'
 import { usePropertyText } from './property-interface-messages'
 import { lookupDocumentEditor, rememberDocumentEditor } from './sketch-document-editor'
+import { applyAssetTextStyle, type Typography } from './sketch-shared-style'
 import { applySketchLayerStyle } from './sketch-layer-style'
 import { clearWholeTextRunColor } from './text'
 
@@ -138,13 +139,10 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
     const result = activeEditor.change('应用文字样式', draft => {
       const style = draft.designSystem?.styles[styleId]
       if (style?.kind !== 'text') return
-      const { fontSize, ...typography } = style.value as Partial<TextStyle> & { fontSize?: number }
       for (const targetId of selectedTextIds) {
         const node = draft.nodes[targetId]
         if (!node || node.kind !== 'text' || node.locked) continue
-        node.textStyle = { ...defaultTextStyle(), ...node.textStyle, ...typography }
-        if (typeof fontSize === 'number' && Number.isFinite(fontSize) && fontSize >= 1 && fontSize <= 4096)
-          node.fontSize = fontSize
+        applyAssetTextStyle(draft, node, styleId, style.value as Typography)
         node.styleRefs = { ...node.styleRefs, textStyle: styleId }
       }
       if (draft.schemaVersion < 4) draft.schemaVersion = 4
@@ -159,12 +157,9 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
     const result = activeEditor.change('置入文字样式', draft => {
       const style = draft.designSystem?.styles[styleId]
       if (style?.kind !== 'text') return
-      const { fontSize, ...typography } = style.value as Partial<TextStyle> & { fontSize?: number }
       layer.name = style.name
       layer.text = style.name
-      layer.textStyle = { ...defaultTextStyle(), ...typography }
-      if (typeof fontSize === 'number' && Number.isFinite(fontSize) && fontSize >= 1 && fontSize <= 4096)
-        layer.fontSize = fontSize
+      applyAssetTextStyle(draft, layer, styleId, style.value as Typography)
       layer.styleRefs = { textStyle: styleId }
       if (draft.schemaVersion < 4) draft.schemaVersion = 4
       insertKeyboardPlacedNode(draft, activeEditor.state.page, layer)
